@@ -1,8 +1,10 @@
 /* tests/test_oot_fov_rust.py's program: the Field of view's C as it was (tests/fixtures/oot_fov.c, renamed c_hos_oot_fov)
-   and its Rust (game/crates/oot/src/fov.rs, hos_oot_fov in liblongshot_rs.a) run on the same cases over the same made-up
-   guest memory, and every result compared: V0 as both halves' bits (a NaN's too), and guest memory, which neither may
-   write. The host's side for the Rust is here too: the guest memory functions (host/game_guest.c's) over the made-up
-   memory, and rx_option answering the case's percentage.
+   and its Rust (game/crates/oot/src/fov.rs's hos_oot_fov, over oot::sysmods::fov::lens, in the test's library of the oot
+   crate) run on the same cases over the same made-up guest memory, and every result compared: V0 as both halves' bits (a
+   NaN's too), and guest memory, which neither may write. The host's side for the Rust is here too: what of
+   host/game_host.h the path calls (hos_guest_bytes and hos_guest_mark, host/game_guest.c's) over the made-up memory, and
+   rx_option answering the case's percentage. The program is linked with --gc-sections: the rest of the library's host
+   calls are never reached, and are left out with what names them.
 
    The guest memory is 32 MB from 0x84000000, where the game's singletons' slots are (CameraMgr's at 0x84ca6bc0,
    EventMgr's at 0x84c9e090); a case's objects are put at 0x85000000 and on. Prints each mismatch (at most 20) and the
@@ -23,26 +25,18 @@ static int rust_outside;  /* (the Rust's reads outside the made-up memory: where
 
 int rx_option(int id, int otherwise) { return id == HOS_OPT_FOV ? percent : otherwise; }
 
-/* ---- the host's guest memory, for the Rust (host/game_guest.c's, over the made-up memory) */
-uint64_t hos_guest_end(void) { return BASE + SIZE; }
-uint64_t hos_guest_load(Ctx *c, uint64_t a, unsigned size) {
-    (void)c;
-    uint64_t v = 0;
-    if (a >= BASE && a + size <= BASE + SIZE) memcpy(&v, memory + (a - BASE), size);
-    else rust_outside++;
-    return v;
+/* ---- the host's guest memory, for the Rust (host/game_guest.c's, over the made-up memory): the Rust reads and writes
+   through a range's host address, and marks what it wrote, which counts as a write here */
+void *hos_guest_bytes(uint64_t a, uint64_t n) {
+    if (a >= BASE && n <= SIZE && a - BASE <= SIZE - n) return memory + (a - BASE);
+    rust_outside++;
+    return NULL;
 }
-void hos_guest_store(Ctx *c, uint64_t a, unsigned size, uint64_t v) {
-    (void)c;
+void hos_guest_mark(uint64_t a, unsigned size) {
+    (void)a;
+    (void)size;
     rust_stores++;
-    if (a >= BASE && a + size <= BASE + SIZE) memcpy(memory + (a - BASE), &v, size);
 }
-
-/* (the guest words for atomics, which the library holds beside the callbacks: not called by Field of view) */
-void *hos_guest_word(uint64_t a, unsigned size) { (void)a; (void)size; return NULL; }
-void hos_guest_mark(uint64_t a, unsigned size) { (void)a; (void)size; }
-int hos_guest_wait32(uint64_t a, uint32_t expected, uint32_t ms) { (void)a; (void)expected; (void)ms; return 0; }
-void hos_guest_wake32(uint64_t a, int all) { (void)a; (void)all; }
 
 void c_hos_oot_fov(Ctx *c, uint64_t camera);   /* (the fixture, renamed) */
 void hos_oot_fov(Ctx *c, uint64_t camera);     /* (the Rust) */
@@ -85,7 +79,7 @@ static uint64_t world(int kind) {
 static int mismatches, cases;
 
 /* The bytes a case can reach: the two singletons' slots and the objects. The C writes guest memory only through
-   them (it has no store at all); the Rust only through hos_guest_store, which counts. */
+   them (it has no store at all); the Rust's writes are marked through hos_guest_mark, which counts, and seen here too. */
 #define OBJECTS 0x85000000ULL
 #define OBJECTS_SIZE 0x1000ULL
 static uint8_t seen_objects[OBJECTS_SIZE];

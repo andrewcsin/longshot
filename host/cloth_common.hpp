@@ -1,12 +1,12 @@
-/* Shared pieces of the native kernels for f_81c7bd00 (the skinned-anchor distance pass) and f_81c88940's loop (the
-   tether pass): both are "move a particle along d towards a target when |d| leaves a limit", with the same reciprocal
-   square root step and the same FMIN. Copied (not included) from cloth_bend.cpp where
-   marked; private to cloth_anchor.cpp and cloth_tether.cpp (C++, header-only, inline).
+/* Shared float helpers for the cloth kernels (C++, header-only, inline). The Arm architecture's rules as the Arm
+   Architecture Reference Manual defines them (its pseudocode functions are named where used); nothing here is taken
+   from the game.
 
-   The exactness class (as cloth_bend.cpp): every operand of every float operation zero or of magnitude in R = [2^-63, 2^63)
-   (bits 0x20000000..0x5effffff). Then a product of two class values lies in [2^-126, 2^126) or is zero, a sum is zero
-   or a multiple of 2^-86 below 2^64: never tiny, infinite or NaN, so IEEE round-to-nearest gives the Arm bits, FZ
-   flushes nothing, and the only flag is IXC (the hook's RECOMP_FPX_OPEN gate needs it set already). */
+   The exactness class used by the kernels: every operand of every float operation zero or of magnitude in
+   R = [2^-63, 2^63) (bits 0x20000000..0x5effffff). Then a product of two class values lies in [2^-126, 2^126) or is
+   zero, a sum is zero or a multiple of 2^-86 below 2^64: never tiny, infinite or NaN, so IEEE round-to-nearest gives
+   the Arm bits, flush-to-zero flushes nothing, and the only flag such an operation raises is Inexact (which the caller
+   guarantees is already set in the guest's float status). */
 #ifndef CLOTH_COMMON_HPP
 #define CLOTH_COMMON_HPP
 #include <float.h>
@@ -30,8 +30,12 @@
 
 namespace kc {
 
-/* ---- FRSQRTE, single precision, positive normal input (copied from cloth_bend.cpp; checked there on
-   every positive normal float) --------------------------------------------------------------------------------- */
+/* ---- the Arm's single-precision reciprocal square root estimate (FPRSqrtEstimate / RecipSqrtEstimate in the Arm
+   manual) for a positive normal input --------------------------------------------------------------------------------
+   The index is the exponent's low bit and the fraction's top 8 bits (the pseudocode looks at 7 of them for an odd biased
+   exponent); a in units of 1/512 (or 1/256), b the largest with a*b*b < 2^28, r = (b + 1) / 2, the result's fraction is
+   r's low 8 bits, its exponent (380 - e) / 2. Checked against the Arm definition on every positive normal float, flush
+   to zero off and on: equal, no flag raised. */
 struct RsqTab {
     uint8_t t[512];
     constexpr RsqTab() : t() {
@@ -50,6 +54,7 @@ struct RsqTab {
 };
 constexpr RsqTab RSQ{};
 
+/* the estimate's bits for the bits u of a positive normal float */
 inline uint32_t frsqrte_bits(uint32_t u) {
     const uint32_t e = u >> 23, f = u & 0x7fffffu;
     return (((380u - e) >> 1) << 23) | ((uint32_t)RSQ.t[((e & 1u) << 8) | (f >> 15)] << 15);
@@ -62,16 +67,21 @@ inline uint32_t ld16(const uint8_t *p) { uint16_t u; memcpy(&u, p, 2); return u;
 /* zero, or magnitude in [2^-63, 2^63) */
 inline bool in_r(float x) { const uint32_t a = fb(x) & 0x7fffffffu; return a == 0 || a - 0x20000000u < 0x3f000000u; }
 inline bool in_r_bits(uint32_t u) { return in_r(bf(u)); }
-/* not a NaN and not a nonzero subnormal (a value only compared or only an FMIN operand) */
+/* not a NaN and not a nonzero subnormal (a value only compared or only a minimum's operand) */
 inline bool plain_bits(uint32_t u) {
     const uint32_t a = u & 0x7fffffffu;
     return a <= 0x7f800000u && (a == 0 || a >= 0x00800000u);
 }
 
-/* The routines' reciprocal square root of a squared length L (zero or in R here): FRSQRTE, x*x, FRSQRTS, x*step, or 0
-   when L is not above the subnormal constant 0x007fffff (for L zero or in R: exactly when L is zero, FZ or not).
-   FRSQRTS rounds (3 - L*e) / 2 once: fmaf with FMA3, else exactly in binary64 when L*e is in [1/8, 8] (see
-   cloth_bend.cpp); the [1/8, 8] test stays either way. (copied from cloth_bend.cpp's rsq_step) */
+/* The reciprocal square root of a squared length L (zero or in R here), refined once: e = estimate(L), x = e*e,
+   s = the Arm's fused step (3 - L*x) / 2 rounded once (FPRSqrtStepFused), r = e*s; or 0 when L is not above the
+   largest subnormal 0x007fffff (for L zero or in R: exactly when L is zero, flush-to-zero or not).
+   The step rounds (3 - L*x) / 2 once: with a hardware FMA (x86 FMA3, the x86-64-v3 level) that is fmaf(-L, x, 3) (one
+   rounding of the exact 3 - L*x) halved exactly; without one, (float)(3.0 - (double)L*(double)x) * 0.5f, exact when L*x
+   is in [1/8, 8]: the product is exact in binary64 (at most 48 significant bits), 3 - L*x then spans at most 53 bits so
+   it is exact too, one rounding to binary32, and halving a value >= 2^-50 is exact. L*x is about 1 by the estimate's
+   accuracy; `bad` is set when it is outside [1/8, 8] (the test is made either way; the caller then cannot vouch for
+   the result). */
 #if defined(__FMA__) && !defined(CLOTH_NO_FMA)
 #define KC_FRSQRTS_FMA 1
 #else
@@ -91,8 +101,8 @@ inline float rsq_step(float L, unsigned &bad) {
     return v * s;
 }
 
-/* Arm FMIN of two values that are not NaN (and, under FZ, not subnormal; class values here): the smaller; of two equal
-   ones the OR of their bits (min(-0, +0) = -0; equal nonzero values have equal bits). No flag. */
+/* The Arm's minimum (FPMin) of two values that are not NaN (and, under flush-to-zero, not subnormal): the smaller; of
+   two equal ones the OR of their bits (min(-0, +0) = -0; equal nonzero values have equal bits). No flag. */
 inline float fmin_arm(float a, float b) {
     if (a < b) return a;
     if (b < a) return b;
@@ -105,7 +115,7 @@ inline void note_slot(uint32_t &lo, uint32_t &hi, uint32_t s) {
 }
 
 #if KC_SIMD
-/* packed class check (cloth_bend.cpp's): unsigned max of |bits| and unsigned min of |bits| - 1 (a zero wraps to all ones) */
+/* packed class check: unsigned max of |bits| and unsigned min of |bits| - 1 (a zero wraps to all ones) */
 struct Checks {
     __m128i mx, mn;
     inline void reset() { mx = _mm_setzero_si128(), mn = _mm_set1_epi32(-1); }
@@ -130,7 +140,8 @@ inline float lane0(__m128 v) { return _mm_cvtss_f32(v); }
 inline float lane1(__m128 v) { return _mm_cvtss_f32(_mm_shuffle_ps(v, v, _MM_SHUFFLE(1, 1, 1, 1))); }
 inline float lane2(__m128 v) { return _mm_cvtss_f32(_mm_movehl_ps(v, v)); }
 #define KC_SPLAT(v, i) _mm_shuffle_ps((v), (v), _MM_SHUFFLE(i, i, i, i))
-/* Arm FMIN lane by lane for non-NaN operands: minps, but the OR of the two where they compare equal (signed zeros) */
+/* the Arm's minimum lane by lane for non-NaN operands: minps, but the OR of the two where they compare equal (signed
+   zeros) */
 inline __m128 fmin_arm4(__m128 a, __m128 b) {
     return _mm_blendv_ps(_mm_min_ps(a, b), _mm_or_ps(a, b), _mm_cmpeq_ps(a, b));
 }

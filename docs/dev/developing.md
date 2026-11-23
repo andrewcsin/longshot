@@ -96,6 +96,9 @@ python -I scripts/dev.py packs warm ../base-main --run "<command that plays {run
 python -I scripts/dev.py packs run [--tree <checkout>] -- <longshot-builder args>  # that checkout's longshot-builder, with the tree and the store
 ```
 
+- `dev.py packs --json <subcommand> ...` (or `LONGSHOT_BUILD_JSON=1`) runs longshot-builder with `--json`: its
+  [events](reference/build-events.md) are stdout as it wrote them, error codes and all (what the Test Farm reads);
+  everything else goes to stderr.
 - `--game` is a .nup, or a dump folder with `romfs/` and `exefs/`. A pack is built in one work folder the base keeps,
   `<base>/pack-work`; its objects come from the store, so a pack compiles only what its change touched.
 

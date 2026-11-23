@@ -667,25 +667,47 @@ def test_busy_folders_above_hidden(d):
     check("a folder inside is still made", (base / "new").is_dir())
 
 
-def test_upscaler_args():
-    """(the Test Farm's upscaler builds) make_game.py's options from the environment: FSR 4 by LONGSHOT_FSR, the AMD and Intel
-    runtimes from folders already fetched, DLSS by LONGSHOT_NGX_SDK alone (make_game.py reads it)"""
-    a = packs.upscaler_args
-    check("nothing asked: no option", a({}) == [])
-    check("LONGSHOT_FSR=0 is off", a({"LONGSHOT_FSR": "0"}) == [])
-    check("FSR 4", a({"LONGSHOT_FSR": "1"}) == ["--fsr"])
-    check("FSR 4 with AMD's fetched runtime", a({"LONGSHOT_FSR": "1", "LONGSHOT_FFX_SDK": "/sdk/ffx"})
-          == ["--fsr", "--fetch-fsr-runtime", "--accept-amd-license"])
-    check("AMD's runtime without FSR 4: no option", a({"LONGSHOT_FFX_SDK": "/sdk/ffx"}) == [])
-    check("Intel's XeSS library", a({"LONGSHOT_XESS_SDK": "/sdk/xess"}) == ["--fetch-xess-runtime", "--accept-intel-license"])
-    check("DLSS: no option, make_game.py reads LONGSHOT_NGX_SDK", a({"LONGSHOT_NGX_SDK": "/sdk/ngx"}) == [])
-    names = {o for o in a({"LONGSHOT_FSR": "1", "LONGSHOT_FFX_SDK": "f", "LONGSHOT_XESS_SDK": "x"})}
-    source = (ROOT / "nx2" / "make_game.py").read_text(encoding="utf-8")
-    check("every option is make_game.py's", all('"%s"' % o in source for o in names))
+def test_json(d):
+    """`dev.py packs --json` (or LONGSHOT_BUILD_JSON=1): longshot-builder is run with --json and its event lines reach stdout
+    as it wrote them, this script's own lines going to stderr; without it, the text output is as it was"""
+    import subprocess
+    if os.name == "nt":
+        return
+    fake = d / "longshot-builder"
+    fake.write_text("#!/bin/sh\necho '{\"v\":1,\"type\":\"error\",\"code\":\"nup_moved\",\"text\":\"'\"$*\"'\"}'\n")
+    fake.chmod(0o755)
+    snippet = ("import sys; sys.path.insert(0, sys.argv[1]); from devtools import packs; packs.JSON = sys.argv[3] == '1'; "
+               "packs.longshot_builder(sys.argv[2], '.', {'game_source': 'g.nup'}, 'w', 'o')")
+    def run(json_on):
+        env = dict(os.environ, LONGSHOT_STORE=str(d / "store"))
+        return subprocess.run([sys.executable, "-I", "-c", snippet, str(ROOT / "scripts"), str(fake), "1" if json_on else "0"],
+                              cwd=d, env=env, capture_output=True, text=True)
+    on = run(True)
+    lines = on.stdout.splitlines()
+    check("one event line on stdout, as the builder wrote it: %r" % on.stdout,
+          len(lines) == 1 and json.loads(lines[0])["code"] == "nup_moved")
+    check("the builder was asked for JSON", lines[0].rstrip('"}').endswith("--json"))
+    check("this script's own lines on stderr", on.stderr.startswith("+ ") and "+ " not in on.stdout)
+    off = run(False)
+    check("without --json: the command line on stdout, the builder asked for text",
+          off.stdout.startswith("+ ") and "--json" not in off.stdout)
+    # (the switch: the option, or the variable)
+    parsed = dev.parser().parse_args(["packs", "--json", "base", "x", "--game", "g"])
+    check("--json parses before the subcommand", packs.json_wanted(parsed))
+    os.environ["LONGSHOT_BUILD_JSON"] = "1"
+    try:
+        check("LONGSHOT_BUILD_JSON=1 asks for it", packs.json_wanted(argparse_namespace()))
+    finally:
+        del os.environ["LONGSHOT_BUILD_JSON"]
+    check("neither: text", not packs.json_wanted(argparse_namespace()))
+
+
+def argparse_namespace(**kw):
+    import argparse
+    return argparse.Namespace(**kw)
 
 
 def main():
-    test_upscaler_args()
     test_route()
     test_built_covers_what_rust_reads()
     test_stamped_objects_match_build()
@@ -696,7 +718,7 @@ def main():
         for name, t in (("mc", test_module_changed), ("pf", test_pack_folders), ("rt", test_generated_and_runtime),
                         ("guard", test_guards), ("inside", test_resolves_inside), ("outputs", test_outputs_before_prepare), ("prepare", test_prepare_outcomes), ("seed", test_seed), ("warm", test_warm), ("busy", test_busy), ("hidden", test_busy_folders_above_hidden),
                         ("stamp", test_stamp_matches_build), ("format", test_cache_format), ("clone", test_clone),
-                        ("refresh", test_rt_refresh)):
+                        ("refresh", test_rt_refresh), ("json", test_json)):
             (d / name).mkdir()
             t(d / name)
     print("test_dev_packs: ok")

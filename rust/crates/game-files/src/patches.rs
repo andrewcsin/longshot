@@ -444,20 +444,55 @@ pub fn same_build(name: &str, build_id: &str) -> bool {
     }
 }
 
-/// IPS (`PATCH` ... `EOF`, 3-byte offsets) or IPS32 (`IPS32` ... `EEOF`, 4-byte offsets).
-pub fn parse_ips(data: &[u8]) -> std::result::Result<Writes, String> {
+/// The largest patch file read (an IPS or pchtxt of a mod is a few KB): a larger one is not a patch of main's.
+pub const MAX_PATCH_FILE: u64 = 4 << 20;
+/// The most bytes one file may write, runs and repeats counted (an IPS run of 64 KB is 3 bytes of the file).
+pub const MAX_WRITTEN: usize = 1 << 20;
+
+/// A file's writes, each inside main's image of `size` bytes: the first outside it, or past [`MAX_WRITTEN`], stops the
+/// file (an offset or a run nothing in main could mean: a damaged or hostile file, not a patch).
+struct Bounded {
+    writes: Writes,
+    size: u64,
+    written: usize,
+}
+
+impl Bounded {
+    fn new(size: u64) -> Bounded {
+        Bounded { writes: Writes::new(), size, written: 0 }
+    }
+
+    fn put(&mut self, at: i64, bytes: &[u8]) -> std::result::Result<(), String> {
+        let end = at.checked_add(bytes.len() as i64);
+        if at < 0 || end.is_none_or(|e| e as u64 > self.size) {
+            return Err(format!("a write at {at:#x} is outside main ({:#x} bytes)", self.size));
+        }
+        self.written += bytes.len();
+        if self.written > MAX_WRITTEN {
+            return Err(format!("it writes more than {} MB", MAX_WRITTEN >> 20));
+        }
+        for (i, &b) in bytes.iter().enumerate() {
+            self.writes.insert(at + i as i64, b);
+        }
+        Ok(())
+    }
+}
+
+/// IPS (`PATCH` ... `EOF`, 3-byte offsets) or IPS32 (`IPS32` ... `EEOF`, 4-byte offsets), writing main's image of
+/// `size` bytes.
+pub fn parse_ips(data: &[u8], size: u64) -> std::result::Result<Writes, String> {
     let (width, end): (usize, &[u8]) = match data.get(..5) {
         Some(b"PATCH") => (3, b"EOF"),
         Some(b"IPS32") => (4, b"EEOF"),
         _ => return Err("not an IPS or IPS32 file".into()),
     };
     let be = |b: &[u8]| b.iter().fold(0u64, |v, &x| v << 8 | u64::from(x));
-    let mut writes = Writes::new();
+    let mut writes = Bounded::new(size);
     let mut at = 5;
     loop {
         // (the end marker, and at most a 3-byte truncation record after it)
         if data.get(at..at + end.len()) == Some(end) && at + end.len() + 3 >= data.len() {
-            return Ok(writes);
+            return Ok(writes.writes);
         }
         let cut = || "the IPS file is cut short".to_string();
         let off = be(data.get(at..at + width).ok_or_else(cut)?) as i64;
@@ -474,9 +509,7 @@ pub fn parse_ips(data: &[u8]) -> std::result::Result<Writes, String> {
             at += 3;
             vec![b; run]
         };
-        for (i, b) in body.into_iter().enumerate() {
-            writes.insert(off - NSO_HEADER + i as i64, b);
-        }
+        writes.put(off - NSO_HEADER, &body)?;
     }
 }
 
@@ -562,9 +595,9 @@ pub fn pchtxt_value(token: &str) -> std::result::Result<Vec<u8>, String> {
     Ok((0..token.len()).step_by(2).map(|i| u8::from_str_radix(&token[i..i + 2], 16).unwrap_or(0)).collect())
 }
 
-/// An IPSwitch file's build id (if it names one) and writes.
-pub fn parse_pchtxt(text: &str) -> std::result::Result<(Option<String>, Writes), String> {
-    let (mut bid, mut shift, mut enabled, mut writes) = (None, 0i64, false, Writes::new());
+/// An IPSwitch file's build id (if it names one) and writes, into main's image of `size` bytes.
+pub fn parse_pchtxt(text: &str, size: u64) -> std::result::Result<(Option<String>, Writes), String> {
+    let (mut bid, mut shift, mut enabled, mut writes) = (None, 0i64, false, Bounded::new(size));
     for raw in text.lines() {
         let line = raw.split("//").next().unwrap_or_default().trim();
         if line.is_empty() {
@@ -599,13 +632,14 @@ pub fn parse_pchtxt(text: &str) -> std::result::Result<(Option<String>, Writes),
             if !is_value {
                 continue;
             }
-            let off = i64::from_str_radix(&line[..hex_end], 16).map_err(|e| e.to_string())? + shift - NSO_HEADER;
-            for (i, b) in pchtxt_value(value)?.into_iter().enumerate() {
-                writes.insert(off + i as i64, b);
-            }
+            let off = i64::from_str_radix(&line[..hex_end], 16)
+                .ok()
+                .and_then(|o| o.checked_add(shift)?.checked_sub(NSO_HEADER))
+                .ok_or_else(|| format!("an offset past any module: {line}"))?;
+            writes.put(off, &pchtxt_value(value)?)?;
         }
     }
-    Ok((bid, writes))
+    Ok((bid, writes.writes))
 }
 
 // ---- what a write meets in main
@@ -756,10 +790,10 @@ impl<'a> Main<'a> {
             if !same_build(&stem, &self.nso.build_id) {
                 return (Kind::Other, String::new(), Writes::new());
             }
-            parse_ips(raw)
+            parse_ips(raw, self.nso.image.len() as u64)
         } else {
             let text = String::from_utf8_lossy(raw);
-            match parse_pchtxt(text.strip_prefix('\u{feff}').unwrap_or(&text)) {
+            match parse_pchtxt(text.strip_prefix('\u{feff}').unwrap_or(&text), self.nso.image.len() as u64) {
                 Ok((Some(bid), w)) if same_build(&bid, &self.nso.build_id) => Ok(w),
                 Ok(_) => return (Kind::Other, String::new(), Writes::new()),
                 Err(e) => Err(e),
@@ -830,9 +864,15 @@ pub fn collect(
     let mut out = Vec::new();
     for (name, path, on, f) in files {
         let p = path.join("exefs").join(&f);
-        let raw = std::fs::read(&p).at(&p)?;
-        let (kind, note, writes) =
-            if on { m.classify_file(&f, &raw) } else { (Kind::Off, String::new(), Writes::new()) };
+        let len = std::fs::metadata(&p).at(&p)?.len();
+        let raw = if len > MAX_PATCH_FILE { Vec::new() } else { std::fs::read(&p).at(&p)? };
+        let (kind, note, writes) = if !on {
+            (Kind::Off, String::new(), Writes::new())
+        } else if len > MAX_PATCH_FILE {
+            (Kind::Unsupported, format!("{} MB: larger than any patch file", len >> 20), Writes::new())
+        } else {
+            m.classify_file(&f, &raw)
+        };
         let shown = if !note.is_empty() {
             format!(" ({note})")
         } else if !writes.is_empty() {
@@ -1072,20 +1112,39 @@ mod tests {
 
     #[test]
     fn ips_and_ips32() {
-        let w = parse_ips(&ips(&[(0x140, &[1, 2])])).unwrap();
+        let w = parse_ips(&ips(&[(0x140, &[1, 2])]), 0x1000).unwrap();
         assert_eq!(w.into_iter().collect::<Vec<_>>(), [(0x40, 1), (0x41, 2)]);
         let mut run = b"IPS32".to_vec();
         run.extend_from_slice(&[0, 0, 1, 0, 0, 0, 0, 3, 9]);
         run.extend_from_slice(b"EEOF");
-        assert_eq!(parse_ips(&run).unwrap().len(), 3);
-        assert!(parse_ips(b"PATCH\x00\x01").is_err());
-        assert!(parse_ips(b"NOPE!").is_err());
+        assert_eq!(parse_ips(&run, 0x1000).unwrap().len(), 3);
+        assert!(parse_ips(b"PATCH\x00\x01", 0x1000).is_err());
+        assert!(parse_ips(b"NOPE!", 0x1000).is_err());
+    }
+
+    #[test]
+    fn a_write_outside_main_or_a_bomb_of_runs_stops_the_file() {
+        assert!(parse_ips(&ips(&[(0x100 + 0xfff, &[1, 2])]), 0x1000).is_err(), "one byte past main's end");
+        assert!(parse_ips(&ips(&[(0x10, &[1])]), 0x1000).is_err(), "inside the NSO header, before main's image");
+        // (runs of 64 KB, each 8 bytes of the file: 20 of them write 1.3 MB)
+        let mut bomb = b"PATCH".to_vec();
+        for i in 0..20u32 {
+            bomb.extend_from_slice(&(0x100 + (i % 16) * 0x10000).to_be_bytes()[1..]);
+            bomb.extend_from_slice(&[0, 0, 0xff, 0xff, 7]);
+        }
+        bomb.extend_from_slice(b"EOF");
+        let e = parse_ips(&bomb, 1 << 22).unwrap_err();
+        assert!(e.contains("more than"), "{e}");
+        assert!(parse_pchtxt("@enabled\n7fffffffffffffff 00\n", 0x1000).is_err(), "an offset that overflows");
+        assert!(parse_pchtxt("@flag offset_shift 0x7fffffffffffffff\n@enabled\n10 00\n", 0x1000).is_err());
+        assert!(parse_pchtxt("@enabled\n10ff 0000\n", 0x1000).is_err(), "past main");
+        assert!(parse_pchtxt("@enabled\n10fe 0000\n", 0x1000).is_ok(), "main's last two bytes");
     }
 
     #[test]
     fn pchtxt() {
         let text = "@nsobid-E0\n@flag offset_shift 0x100\n// a comment\n[a title]\n@enabled\n00000040 1F2003D5 // nop\n44 \"A\\n\"\n@disabled\n48 FF\n@enabled\n@stop\n4c FF\n";
-        let (bid, w) = parse_pchtxt(text).unwrap();
+        let (bid, w) = parse_pchtxt(text, 0x1000).unwrap();
         assert_eq!(bid.as_deref(), Some("E0"));
         assert_eq!(
             w.into_iter().collect::<Vec<_>>(),

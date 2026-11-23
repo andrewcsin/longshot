@@ -626,6 +626,11 @@ impl Display for Callee {
 }
 
 /// One argument of an [`Op::HostCall`].
+///
+/// The contract: a host call given [`HostArg::Ctx`] syncs the guest state (it goes to the context before the call and
+/// comes back after); one without it syncs nothing, the state staying in the lifted function's slots, so its callee
+/// must neither read nor write the guest's registers nor run guest code (host/game/game.c's game_call refuses a call
+/// with no context, and a callee that needs to call the game is declared with the context).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum HostArg {
     /// The guest context (`Ctx *`): the guest state goes to it before the call and comes back after.

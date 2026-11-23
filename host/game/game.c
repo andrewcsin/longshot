@@ -20,8 +20,10 @@ int game_call(Ctx *c, uint64_t fn, uint64_t sp, int nargs, const uint64_t *args,
 int game_call_more(Ctx *c, uint64_t fn, uint64_t sp, int nargs, const uint64_t *args, uint64_t *ret, const GameCallMore *more) {
     const A64Fn f = fn ? a64_lookup(fn) : NULL;
     Ctx *const own = hos_self() ? hos_ctx() : NULL;   /* (the thread's context, or the fiber's it runs) */
-    if (!c) c = own;
-    const char *const why = !own ? "not on a guest thread" : c != own ? "not the calling thread's context" :
+    /* (no context: refused. Host code runs guest code only with the Ctx * the lifted code gave it, which a call given
+       the context (mir HostArg::Ctx) synced; a host call without it leaves the guest state in the caller's slots, so
+       the context is stale) */
+    const char *const why = !c ? "no context given" : !own ? "not on a guest thread" : c != own ? "not the calling thread's context" :
         nargs < 0 ? "a negative argument count" : nargs > 8 ? "more than 8 arguments" : nargs && !args ? "no arguments given" : NULL;
     if (!f || why) {
         static volatile int told;

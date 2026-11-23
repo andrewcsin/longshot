@@ -328,11 +328,14 @@ struct Shared<'a> {
     o: &'a LiftOptions,
     instrument: bool,
     runs: &'a (dyn Fn(u64) -> llvm::Runs<'a> + Sync),
+    /// The entries of the lifted functions (with [`llvm::Options::reg_calls`], called with registers).
+    lifted: std::sync::Arc<BTreeSet<u64>>,
 }
 
 fn lift_unit(s: &Shared<'_>, unit: &Unit) -> Result<Done> {
     let mut m =
         if s.instrument { llvm::Module::instrumented(s.o.codegen, &unit.name) } else { llvm::Module::new(s.o.codegen) };
+    m.set_lifted(s.lifted.clone());
     let mut sizes = Vec::new();
     let (mut marks, mut simplified) = (passes::MarkStats::default(), passes::SimplifyStats::default());
     let (mut split, mut pieces) = (0usize, 0usize);
@@ -503,6 +506,15 @@ pub fn run(o: &LiftOptions, r: &Reporter) -> Result<LiftOutcome> {
     };
     let instrument = matches!(o.profiling, Profiling::Generate);
     let list: Vec<(u64, u64)> = plan.functions.iter().map(|(&e, f)| (e, f.len() as u64)).collect();
+    // (with register calls a unit's IR also depends on which of its direct callees are lifted functions: every unit
+    // again when that list changes)
+    let lifted: std::sync::Arc<BTreeSet<u64>> = std::sync::Arc::new(plan.functions.keys().copied().collect());
+    let base = if o.codegen.reg_calls {
+        let entries: String = lifted.iter().map(|e| format!("{e:x} ")).collect();
+        build_core::key::sha1_hex(format!("{base}\nlifted {entries}").as_bytes())
+    } else {
+        base
+    };
     let planned = units::plan(&list, &hot, o.sizing, &base, &key_of);
 
     // (the units the last lift wrote with these keys are kept; an instrumented lift writes every unit again, as
@@ -532,7 +544,7 @@ pub fn run(o: &LiftOptions, r: &Reporter) -> Result<LiftOutcome> {
     }
     r.log(format!("lift: {} units, {} kept from the last lift, {} to write", planned.len(), kept.len(), todo.len()));
 
-    let shared = Shared { program, previous: &previous, o, instrument, runs: &runs };
+    let shared = Shared { program, previous: &previous, o, instrument, runs: &runs, lifted };
     let next = AtomicUsize::new(0);
     let finished = AtomicUsize::new(0);
     let results: Mutex<Vec<Result<(String, Done)>>> = Mutex::new(Vec::new());

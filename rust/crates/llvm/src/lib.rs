@@ -21,6 +21,7 @@ use mir::{
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
+pub mod regs;
 mod sync;
 
 /// The context's layout (a64-kit's rt/a64.h with nx2/rtgen.py's `poll`): byte offsets of its fields.
@@ -66,6 +67,10 @@ pub struct Options {
     /// Each fast path ([`Op::Checked`]) counts its runs into the external `i64` `lifter_fast_checks`, and those that
     /// took the slow path into `lifter_slow_checks` (for tests/test_lifter_semantics.py: both paths run).
     pub count_checks: bool,
+    /// Direct calls and tail calls of lifted functions pass guest registers in machine registers ([`regs`]): each
+    /// function gets a body `f_<entry>.r` beside its context entry `f_<entry>`. Which entries are lifted functions
+    /// (have a body) the module is told ([`Module::set_lifted`]); the others are called through the context.
+    pub reg_calls: bool,
 }
 
 impl Default for Options {
@@ -78,6 +83,7 @@ impl Default for Options {
             memory_base: 0x1000_0000_0000,
             callee_saved: true,
             count_checks: false,
+            reg_calls: false,
         }
     }
 }
@@ -89,6 +95,11 @@ pub struct Module {
     globals: String,
     defined: BTreeSet<u64>,
     called: BTreeSet<u64>,
+    /// The bodies ([`regs`]) called, and those the module defines, by entry.
+    called_bodies: BTreeSet<u64>,
+    defined_bodies: BTreeSet<u64>,
+    /// The entries of the lifted functions (each has a body), with [`Options::reg_calls`].
+    lifted: std::sync::Arc<BTreeSet<u64>>,
     runtime: BTreeSet<&'static str>,
     intrinsics: BTreeSet<String>,
     tables: BTreeSet<Table>,
@@ -153,6 +164,9 @@ impl Module {
             globals: String::new(),
             defined: BTreeSet::new(),
             called: BTreeSet::new(),
+            called_bodies: BTreeSet::new(),
+            defined_bodies: BTreeSet::new(),
+            lifted: std::sync::Arc::new(BTreeSet::new()),
             runtime: BTreeSet::new(),
             intrinsics: BTreeSet::new(),
             tables: BTreeSet::new(),
@@ -166,6 +180,17 @@ impl Module {
             host_functions: BTreeMap::new(),
             host_globals: BTreeMap::new(),
         }
+    }
+
+    /// The entries of every lifted function of the program (each has a body, [`regs`]): with
+    /// [`Options::reg_calls`], a direct call of one of them passes registers; any other is called through the context.
+    pub fn set_lifted(&mut self, lifted: std::sync::Arc<BTreeSet<u64>>) {
+        self.lifted = lifted;
+    }
+
+    /// Whether a direct call of `entry` passes registers.
+    fn reg_target(&self, entry: u64) -> bool {
+        self.opts.reg_calls && self.lifted.contains(&entry)
     }
 
     /// A module whose functions count their blocks' entries and their branches' taken edges, for a profile: `unit` is
@@ -276,6 +301,9 @@ impl Module {
         }
         for t in self.called.difference(&self.defined) {
             let _ = writeln!(out, "declare void @f_{t:08x}(ptr nocapture)");
+        }
+        for t in self.called_bodies.difference(&self.defined_bodies) {
+            let _ = writeln!(out, "{}", regs::declaration(&format!("f_{t:08x}")));
         }
         for decl in self.host_globals.values() {
             let _ = writeln!(out, "{decl}");
@@ -443,6 +471,8 @@ struct FnWriter<'m, 'f> {
     runs: Runs<'f>,
     /// Its counters, when the module is instrumented.
     counters: Vec<(profile::Counter, u32)>,
+    /// Whether its code is a register body ([`regs`]): `f_<entry>.r`, with a thunk `f_<entry>`.
+    reg_body: bool,
 }
 
 impl<'m, 'f> FnWriter<'m, 'f> {
@@ -458,7 +488,20 @@ impl<'m, 'f> FnWriter<'m, 'f> {
                 }
             }
         }
-        let sync = sync::sync(f, m.opts.callee_saved);
+        // (a plain function of the guest's is a register body; a wrapper, a split function's pieces and trampoline, a
+        // body under another symbol are not)
+        let reg_body = m.opts.reg_calls && f.symbol().is_none() && f.pieces.is_none() && !f.wrapper;
+        let has_reg_call = f.blocks().any(|(_, b)| {
+            b.insts.iter().any(|&v| matches!(f.inst(v).op, Op::Call { target } if m.reg_target(target)))
+                || b.term
+                    .as_ref()
+                    .is_some_and(|t| t.edges().iter().any(|e| matches!(e.to, Dest::Tail(t) if m.reg_target(t))))
+        });
+        if reg_body || has_reg_call {
+            used.extend(regs::ARGS);
+        }
+        let target = |t: u64| m.reg_target(t);
+        let sync = sync::sync(f, m.opts.callee_saved, &sync::RegSync { body: reg_body, target: &target });
         FnWriter {
             m,
             f,
@@ -472,6 +515,7 @@ impl<'m, 'f> FnWriter<'m, 'f> {
             at: "entry".into(),
             runs,
             counters: Vec::new(),
+            reg_body,
         }
     }
 
@@ -551,10 +595,26 @@ impl<'m, 'f> FnWriter<'m, 'f> {
             None => String::new(),
         };
         let linkage = if self.f.pieces.as_ref().is_some_and(|p| p.index > 0) { "internal " } else { "" };
-        let _ = writeln!(self.out, "define {linkage}void @{name}(ptr noalias nocapture %c) {attrs}{prof} {{");
+        if self.reg_body {
+            let params: String = regs::ARGS.iter().map(|&l| format!(", i64 %a.{l}")).collect();
+            let _ = writeln!(
+                self.out,
+                "define preserve_nonecc {} @{}(ptr noalias nocapture %c{params}) {attrs}{prof} {{",
+                regs::RET_TYPE,
+                regs::body(&name)
+            );
+            self.m.defined_bodies.insert(self.f.entry);
+        } else {
+            let _ = writeln!(self.out, "define {linkage}void @{name}(ptr noalias nocapture %c) {attrs}{prof} {{");
+        }
         self.label("entry");
         for loc in self.used.clone() {
             self.line(format!("{} = alloca {}", loc_name(loc), llvm_type(loc.ty())));
+        }
+        if self.reg_body {
+            for l in regs::ARGS {
+                self.line(format!("store i64 %a.{l}, ptr {}", loc_name(l)));
+            }
         }
         self.line("%x.lo = alloca i64");
         self.line("%x.hi = alloca i64");
@@ -591,6 +651,15 @@ impl<'m, 'f> FnWriter<'m, 'f> {
             }
         }
         self.out.push_str("}\n\n");
+        // (the context's entry of a register body, or the body of a function whose code takes the context)
+        if self.reg_body {
+            self.thunk(&name);
+        } else if self.m.opts.reg_calls
+            && self.f.symbol().is_none()
+            && self.f.pieces.as_ref().is_none_or(|p| p.index == 0)
+        {
+            self.adapter(&name);
+        }
         if self.m.unit.is_some() && !self.f.wrapper {
             let counters = std::mem::take(&mut self.counters);
             // (the pieces of a split function count as the function: their counters one list)
@@ -697,6 +766,125 @@ impl<'m, 'f> FnWriter<'m, 'f> {
         let scale = (n.max(1) >> 31) + 1;
         let node = self.m.node(format!("!{{!\"branch_weights\", i32 {}, i32 {}}}", t / scale, not / scale));
         format!(", !prof {node}")
+    }
+
+    /// `f_<entry>`, the context's entry of a register body: the arguments from the context, the body called, what it
+    /// returns into the context.
+    fn thunk(&mut self, name: &str) {
+        let _ = writeln!(self.out, "define void @{name}(ptr noalias nocapture %c) #0 {{");
+        self.label("entry");
+        let args = self.args_from_ctx();
+        let r = self.temp();
+        self.line(format!("{r} = call preserve_nonecc {} @{}(ptr %c{args})", regs::RET_TYPE, regs::body(name)));
+        self.rets_to_ctx(&r);
+        self.line("ret void");
+        self.out.push_str("}\n\n");
+    }
+
+    /// `f_<entry>.r` of a function whose code takes the context: the arguments into the context, the function called,
+    /// what it leaves in the context returned.
+    fn adapter(&mut self, name: &str) {
+        let params: String = regs::ARGS.iter().map(|&l| format!(", i64 %a.{l}")).collect();
+        let _ = writeln!(
+            self.out,
+            "define preserve_nonecc {} @{}(ptr noalias nocapture %c{params}) #0 {{",
+            regs::RET_TYPE,
+            regs::body(name)
+        );
+        self.m.defined_bodies.insert(self.f.entry);
+        self.label("entry");
+        for l in regs::ARGS {
+            let p = self.ctx_ptr(loc_offset(l));
+            self.line(format!("store i64 %a.{l}, ptr {p}, align 8"));
+        }
+        self.line(format!("call void @{name}(ptr %c)"));
+        self.ret_ctx();
+        self.out.push_str("}\n\n");
+    }
+
+    /// The arguments of a body's call, from the context: `, i64 %t1, ...`.
+    fn args_from_ctx(&mut self) -> String {
+        let mut args = String::new();
+        for l in regs::ARGS {
+            let p = self.ctx_ptr(loc_offset(l));
+            let t = self.temp();
+            self.line(format!("{t} = load i64, ptr {p}, align 8"));
+            let _ = write!(args, ", i64 {t}");
+        }
+        args
+    }
+
+    /// The arguments of a body's call, from the slots.
+    fn args_from_slots(&mut self) -> String {
+        let mut args = String::new();
+        for l in regs::ARGS {
+            let t = self.temp();
+            self.line(format!("{t} = load i64, ptr {}", loc_name(l)));
+            let _ = write!(args, ", i64 {t}");
+        }
+        args
+    }
+
+    /// A body's value `r` into the context.
+    fn rets_to_ctx(&mut self, r: &str) {
+        for (i, l) in regs::RETS.iter().enumerate() {
+            let (x, p) = (self.temp(), self.ctx_ptr(loc_offset(*l)));
+            self.line(format!("{x} = extractvalue {} {r}, {i}", regs::RET_TYPE));
+            self.line(format!("store i64 {x}, ptr {p}, align 8"));
+        }
+    }
+
+    /// Return from a register body or an adapter with [`regs::RETS`] as the context holds them.
+    fn ret_ctx(&mut self) {
+        let mut v = "undef".to_string();
+        for (i, l) in regs::RETS.iter().enumerate() {
+            let (x, p, n) = (self.temp(), self.ctx_ptr(loc_offset(*l)), self.temp());
+            self.line(format!("{x} = load i64, ptr {p}, align 8"));
+            self.line(format!("{n} = insertvalue {} {v}, i64 {x}, {i}", regs::RET_TYPE));
+            v = n;
+        }
+        self.line(format!("ret {} {v}", regs::RET_TYPE));
+    }
+
+    /// Return from a register body with [`regs::RETS`] from the slots.
+    fn ret_slots(&mut self) {
+        let mut v = "undef".to_string();
+        for (i, l) in regs::RETS.iter().enumerate() {
+            let (x, n) = (self.temp(), self.temp());
+            self.line(format!("{x} = load i64, ptr {}", loc_name(*l)));
+            self.line(format!("{n} = insertvalue {} {v}, i64 {x}, {i}", regs::RET_TYPE));
+            v = n;
+        }
+        self.line(format!("ret {} {v}", regs::RET_TYPE));
+    }
+
+    /// The end of a body after the state went to the context (a trap, an indirect jump, a tail call through it):
+    /// `ret void`, or a register body's return of what the context holds.
+    fn ret_after_ctx(&mut self) {
+        if self.reg_body { self.ret_ctx() } else { self.line("ret void") }
+    }
+
+    /// A direct call of the body of `target` with the slots' registers: what it returns into the slots.
+    fn call_body(&mut self, target: u64) {
+        self.m.called_bodies.insert(target);
+        let args = self.args_from_slots();
+        let r = self.temp();
+        self.line(format!(
+            "{r} = call preserve_nonecc {} @{}(ptr %c{args})",
+            regs::RET_TYPE,
+            regs::body(&format!("f_{target:08x}"))
+        ));
+        for (i, l) in regs::RETS.iter().enumerate() {
+            let x = self.temp();
+            self.line(format!("{x} = extractvalue {} {r}, {i}", regs::RET_TYPE));
+            self.line(format!("store i64 {x}, ptr {}", loc_name(*l)));
+        }
+    }
+
+    /// The current block's dirty slots into the context but `keep` (what goes on in registers).
+    fn spill_exit_but(&mut self, keep: &[Loc]) {
+        let locs: Vec<Loc> = self.sync.exit[self.cur].iter().copied().filter(|l| !keep.contains(l)).collect();
+        self.spill(&locs);
     }
 
     fn call_guest(&mut self, target: u64) {
@@ -1042,7 +1230,11 @@ impl<'m, 'f> FnWriter<'m, 'f> {
             Op::Call { target } => {
                 let (spill, reload) = self.around(v);
                 self.spill(&spill);
-                self.call_guest(target);
+                if self.m.reg_target(target) {
+                    self.call_body(target)
+                } else {
+                    self.call_guest(target)
+                }
                 self.reload(&reload);
             }
             Op::SetjmpCall { target, rets } => {
@@ -1317,6 +1509,23 @@ impl<'m, 'f> FnWriter<'m, 'f> {
                 }
                 self.line(format!("br label %b{}", b.0));
             }
+            Dest::Tail(t) if self.reg_body && self.m.reg_target(t) => {
+                // (a register body's tail call of another: the same convention, its registers passed on, the context
+                // as at any exit)
+                self.spill_exit();
+                self.m.called_bodies.insert(t);
+                let args = self.args_from_slots();
+                let r = self.temp();
+                let callee = regs::body(&format!("f_{t:08x}"));
+                self.line(format!("{r} = musttail call preserve_nonecc {} @{callee}(ptr %c{args})", regs::RET_TYPE));
+                self.line(format!("ret {} {r}", regs::RET_TYPE));
+            }
+            Dest::Tail(t) if self.reg_body => {
+                // (of a function the host implements: called through the context, not a tail call across conventions)
+                self.spill_exit();
+                self.call_guest(t);
+                self.ret_ctx();
+            }
             Dest::Tail(t) => {
                 self.spill_exit();
                 self.m.called.insert(t);
@@ -1356,7 +1565,7 @@ impl<'m, 'f> FnWriter<'m, 'f> {
         self.spill_exit();
         self.m.runtime.insert("a64_trap");
         self.line(format!("call void @a64_trap(ptr %c, i64 {pc}, i32 {word})"));
-        self.line("ret void");
+        self.ret_after_ctx();
     }
 
     fn term(&mut self, term: &Term) {
@@ -1389,6 +1598,11 @@ impl<'m, 'f> FnWriter<'m, 'f> {
                 self.label(&default);
                 self.indirect_jump(&v);
             }
+            Term::Return if self.reg_body => {
+                // (the registers returned go back in registers, the rest to the context)
+                self.spill_exit_but(&regs::RETS);
+                self.ret_slots();
+            }
             Term::Return => {
                 self.spill_exit();
                 self.line("ret void");
@@ -1405,7 +1619,7 @@ impl<'m, 'f> FnWriter<'m, 'f> {
     fn indirect_jump(&mut self, target: &str) {
         self.spill_exit();
         self.site_call(target, "a64_ijump_site");
-        self.line("ret void");
+        self.ret_after_ctx();
     }
 }
 

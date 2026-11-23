@@ -61,6 +61,9 @@ longshot-build compile --work <dir> [--upscaler ..]
 longshot-build share <game folder> [--out <dir>] [--json]   # the pipeline list zipped for the "Submit your pipelines" issue (a `shared` event)
 ```
 
+`LONGSHOT_LIFT_REG_CALLS=1`, a developer's switch for an A/B: direct calls of lifted functions pass guest registers
+in machine registers (`llvm::regs`; off until a game A/B proves it).
+
 With `--json` it writes versioned JSON Lines events on stdout and nothing else there
 ([the events](../docs/dev/reference/build-events.md)); without it, the same as text for a person. Every failure a
 player can act on is an `error` event with a stable `code`. Exit status 0 done, 1 stopped, 2 a command line it does

@@ -719,3 +719,199 @@ fn a_split_function_runs_as_the_whole_one() {
     let _ = std::fs::remove_dir_all(&dir);
     assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stdout));
 }
+
+// ---- guest registers passed in machine registers behave as the context's calls ----
+
+/// The C harness of [`calls_in_registers_leave_the_state_the_context_s_calls_do`]: the host functions the program
+/// calls (one calling back into a lifted function's context entry, one tail-called, one that longjmps to a setjmp
+/// owner's resume point), the indirect calls' dispatch, and the guest state after each run printed.
+const REG_HARNESS: &str = r#"
+#include <setjmp.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+typedef struct { uint64_t x[32], pc; uint8_t nzcv[4]; int halted; uint64_t v[32][2]; uint8_t rest[856 - 784]; uint32_t poll, piece; } Ctx;
+uint8_t a64_dirty[4096];
+void a64_poll_cur(void) {}
+void *a64_lookup(uint64_t t) { (void)t; return 0; }
+void f_80000000(Ctx *); void f_8000003c(Ctx *); void f_80000048(Ctx *); void f_80000060(Ctx *);
+void f_80000068(Ctx *); void f_8000007c(Ctx *); void f_80000094(Ctx *);
+/* host: x5 = x0 & 1, x6 = f1 (called by the blr when x5 is set), x12 += x3, and f1 called back through its context
+   entry */
+void f_800000a0(Ctx *c) { c->x[5] = c->x[0] & 1; c->x[6] = 0x8000003c; c->x[12] += c->x[3]; f_8000003c(c); }
+/* host2, tail-called: */
+void f_800000a4(Ctx *c) { c->x[0] ^= 0x55; c->x[1] += c->x[8]; c->x[13] = c->x[31] + c->x[30]; }
+static jmp_buf bufs[4];
+static uint64_t resume[4];
+static int depth, jumps;
+void **recomp_sj_push(Ctx *c, uint64_t r0, uint64_t r1, uint64_t r2, uint64_t r3) {
+    (void)c; (void)r1; (void)r2; (void)r3; resume[depth] = r0; return (void **)&bufs[depth++];
+}
+uint64_t recomp_sj_target(void **slot) { return resume[(jmp_buf *)slot - bufs]; }
+void recomp_sj_pop(void **slot) { (void)slot; depth--; }
+/* longj: on an odd x0, back to the owner's resume point */
+void f_800000a8(Ctx *c) { c->x[14] += 1; if ((c->x[0] & 1) && depth) { jumps++; longjmp(bufs[depth - 1], 1); } }
+static void call(Ctx *c, uint64_t t) {
+    switch (t) {
+    case 0x80000000: f_80000000(c); break; case 0x8000003c: f_8000003c(c); break;
+    case 0x80000048: f_80000048(c); break; case 0x80000060: f_80000060(c); break;
+    case 0x80000068: f_80000068(c); break; case 0x8000007c: f_8000007c(c); break;
+    case 0x80000094: f_80000094(c); break; case 0x800000a0: f_800000a0(c); break;
+    default: printf("no function at %llx\n", (unsigned long long)t);
+    }
+}
+void a64_icall(Ctx *c, uint64_t t) { call(c, t); }
+void a64_icall_site(Ctx *c, uint64_t t, void *site) { (void)site; call(c, t); }
+static void show(const char *what, const Ctx *c) {
+    printf("%s", what);
+    for (int i = 0; i < 32; i++) printf(" %llx", (unsigned long long)c->x[i]);
+    printf(" nzcv %x%x%x%x\n", c->nzcv[0], c->nzcv[1], c->nzcv[2], c->nzcv[3]);
+}
+int main(void) {
+    static const uint64_t fs[] = {0x80000000, 0x8000003c, 0x80000048, 0x80000060, 0x80000068, 0x8000007c};
+    for (unsigned f = 0; f < sizeof fs / sizeof *fs; f++)
+        for (uint64_t x0 = 0; x0 < 6; x0++)
+            for (uint64_t x1 = 0; x1 < 3; x1++) {
+                Ctx c; memset(&c, 0, sizeof c);
+                for (int i = 0; i < 31; i++) c.x[i] = 0x1000 * i + x0 * 3 + x1;
+                c.x[0] = x0; c.x[1] = x1; c.x[30] = 0x7777; c.x[31] = 0x10000;
+                call(&c, fs[f]);
+                char what[64]; snprintf(what, sizeof what, "%llx %llu %llu:", (unsigned long long)fs[f],
+                    (unsigned long long)x0, (unsigned long long)x1);
+                show(what, &c);
+            }
+    printf("longjmps %d\n", jumps);
+    return depth != 0;
+}
+"#;
+
+#[test]
+fn calls_in_registers_leave_the_state_the_context_s_calls_do() {
+    // (f0 calls f1 twice, f2 with its SP moved, a host function (which calls f1 back through its context entry), f1
+    // through a BLR, and a setjmp owner, then tail-calls f3; f2 calls f1 and tail-calls it; f3 tail-calls a host
+    // function; the owner calls f4, which calls a host function that longjmps back to the owner's resume point)
+    let words = [
+        0xaa1e_03f3,
+        0xaa00_03f4,
+        0x9400_000d,
+        0x8b00_0063,
+        0x9400_000b,
+        0xd100_83ff,
+        0x9400_000c,
+        0x9100_83ff,
+        0x8b14_0004,
+        0x9400_001f,
+        0xb400_0045,
+        0xd63f_00c0,
+        0x9400_000e,
+        0xaa13_03fe,
+        0x1400_000a, // f0
+        0x8b01_0000,
+        0x9100_0442,
+        RET, // f1
+        0xaa1e_03f5,
+        0x9100_0821,
+        0x97ff_fffb,
+        0x9100_03e7,
+        0xaa15_03fe,
+        0x17ff_fff8, // f2
+        0x8b00_0108,
+        0x1400_0010, // f3
+        0xaa1e_03f6,
+        0x9100_1529,
+        0x9400_0003,
+        0xaa16_03fe,
+        RET, // owner
+        0xaa1e_03f7,
+        0x9100_054a,
+        0x9400_0009,
+        0x9101_914a,
+        0xaa17_03fe,
+        RET, // f4
+        0x9100_1d6b,
+        0xaa16_03fe,
+        RET, // resume
+        RET,
+        RET,
+        RET, // host, host2, longj (the host's)
+    ];
+    let img = image(&words);
+    let lifted_fns = [(0x00, 15), (0x3c, 3), (0x48, 6), (0x60, 2), (0x68, 5), (0x7c, 6), (0x94, 3)];
+    let mut p = plan(&lifted_fns.map(|(o, n)| (BASE + o, n)));
+    for host in [0xa0, 0xa4, 0xa8] {
+        p.entries.insert(BASE + host);
+    }
+    p.setjmp_owners.insert(BASE + 0x68, vec![BASE + 0x94]);
+    let module = |reg_calls: bool| {
+        let opts =
+            llvm::Options { polls: true, mark_bitmap: false, dirty_pages: 4096, reg_calls, ..llvm::Options::default() };
+        let mut m = llvm::Module::new(opts);
+        m.set_lifted(std::sync::Arc::new(lifted_fns.iter().map(|&(o, _)| BASE + o).collect()));
+        for &(o, _) in &lifted_fns {
+            let mut l = Program::new(&img, &p, &NONE).lift(BASE + o).unwrap();
+            for g in l.functions_mut() {
+                passes::simplify(g);
+                g.verify().unwrap();
+            }
+            for g in l.functions() {
+                m.add(g);
+            }
+        }
+        // (the harness's setjmp is the C library's own: a function returning twice can't be wrapped)
+        m.finish().replace("@recomp_sj_setjmp(", "@_setjmp(")
+    };
+    let (plain, regs) = (module(false), module(true));
+    assert!(!plain.contains("preserve_nonecc"));
+    for want in [
+        "define preserve_nonecc { i64, i64 } @f_80000000.r(",
+        "define void @f_80000000(ptr noalias nocapture %c)",
+        "call preserve_nonecc { i64, i64 } @f_8000003c.r(",
+        "musttail call preserve_nonecc { i64, i64 } @f_8000003c.r(",
+        "call void @f_800000a0(ptr %c)",
+    ] {
+        assert!(regs.contains(want), "{want} in\n{regs}");
+    }
+    let Some(clang) = ["clang", "clang-23"]
+        .into_iter()
+        .find(|c| std::process::Command::new(c).arg("--version").output().is_ok_and(|o| o.status.success()))
+    else {
+        return;
+    };
+    if !(cfg!(target_arch = "x86_64") && cfg!(target_os = "linux")) {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("longshot-lift-regs-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("h.c"), REG_HARNESS).unwrap();
+    let mut outs = Vec::new();
+    for (name, text) in [("plain", &plain), ("regs", &regs)] {
+        let ll = dir.join(format!("{name}.ll"));
+        std::fs::write(&ll, text).unwrap();
+        let exe = dir.join(name);
+        for level in ["-O0", "-O2"] {
+            let built = std::process::Command::new(clang)
+                .args([level, "-Wno-override-module"])
+                .arg(dir.join("h.c"))
+                .arg(&ll)
+                .arg("-o")
+                .arg(&exe)
+                .output()
+                .unwrap();
+            assert!(built.status.success(), "{name} {level}: {}", String::from_utf8_lossy(&built.stderr));
+            let ran = std::process::Command::new(&exe).output().unwrap();
+            assert!(ran.status.success(), "{name} {level}: {}", String::from_utf8_lossy(&ran.stdout));
+            outs.push((format!("{name} {level}"), String::from_utf8(ran.stdout).unwrap()));
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    let (first, want) = &outs[0];
+    assert_eq!(want.lines().count(), 6 * 6 * 3 + 1, "{want}");
+    assert!(!want.contains("longjmps 0\n"), "a run longjmps to the owner");
+    assert!(want.contains(" 7777 "), "the runs' link register");
+    for (name, got) in &outs[1..] {
+        assert_eq!(want.lines().count(), got.lines().count(), "{name}");
+        for (a, b) in want.lines().zip(got.lines()) {
+            assert_eq!(a, b, "{name} against {first}");
+        }
+    }
+}

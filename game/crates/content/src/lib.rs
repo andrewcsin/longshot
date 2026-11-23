@@ -23,6 +23,7 @@
 //! - [`text`]: the game's message files (MSBT), a text's control tags, and texts patches applied to a text archive.
 //! - [`read`]: what content.read reads of the game's data: table rows, documents, placements and texts.
 //! - [`ainb`]: behaviour trees (AINB) read, shown as JSON and changed in place, and a content stage's tree with its new nodes.
+//! - [`pack`]: a new actor's pack (or a game actor's, changed in place) made from its content-stage spec.
 
 mod bin;
 pub mod ainb;
@@ -31,6 +32,7 @@ pub mod assets;
 pub mod byml;
 pub mod json;
 pub mod layers;
+pub mod pack;
 pub mod patch;
 pub mod read;
 pub mod sarc;

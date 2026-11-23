@@ -283,8 +283,8 @@ PFN_vkCmdBindPipeline real_bind = nullptr;
 PFN_vkCmdDispatch real_dispatch = nullptr;
 PFN_vkCmdUpdateBuffer real_update = nullptr;
 PFN_vkCmdPipelineBarrier real_barrier = nullptr;
-// (immutable dispatch pointers initialized once in prepare_device() before device_proc is exposed, so background
-// build_unrolled threads never race with device_proc writing the real_* pointers)
+// (the driver's functions a build_unrolled thread calls: a copy of its own, set once in prepare_device() before AMD is
+// handed device_proc, and never written again)
 struct WorkerDispatch {
     PFN_vkCreateShaderModule csm = nullptr;
     PFN_vkDestroyShaderModule dsm = nullptr;

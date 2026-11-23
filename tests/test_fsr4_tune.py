@@ -980,6 +980,153 @@ def build_synthetic_regressions():
     w += spv_inst(56)
     cases["R6_zero_index_access_chain"] = spv_module(50, w)
 
+    # R7: a header phi fed by the loop's own test (flag = phi(false, i < 2)), read in the body. The test is not cloned, so
+    # a copy would branch on an id nothing defines -> must refuse unrolling (left == 1)
+    w = preamble(16, 10, 5, 6) + base_types()
+    w += spv_inst(42, 3, 20)               # %20 = false
+    w += spv_inst(54, 1, 16, 0, 2)
+    w += spv_inst(248, 30)
+    w += spv_inst(249, 31)
+    w += spv_inst(248, 31)                 # header
+    w += spv_inst(245, 4, 32, 11, 30, 33, 34)   # i
+    w += spv_inst(245, 3, 35, 20, 30, 36, 34)   # flag = phi(false from entry, %36 the test from the continue block)
+    w += spv_inst(176, 3, 36, 32, 13)      # i < 2
+    w += spv_inst(246, 37, 34, 0)
+    w += spv_inst(250, 36, 38, 37)
+    w += spv_inst(248, 38)                 # body: if (flag) buf[i] = 4
+    w += spv_inst(247, 39, 0)
+    w += spv_inst(250, 35, 40, 39)
+    w += spv_inst(248, 40)
+    w += spv_inst(65, 8, 41, 10, 11, 32)
+    w += spv_inst(62, 41, 15)
+    w += spv_inst(249, 39)
+    w += spv_inst(248, 39)
+    w += spv_inst(249, 34)
+    w += spv_inst(248, 34)                 # continue block
+    w += spv_inst(128, 4, 33, 32, 12)
+    w += spv_inst(249, 31)
+    w += spv_inst(248, 37)
+    w += spv_inst(253)
+    w += spv_inst(56)
+    cases["R7_phi_fed_by_loop_test"] = spv_module(50, w)
+
+    # R8: for (uint i = 0; i < 4; i++) if (i < 2) buf[i] = arr[i]; over uint arr[2]. Unrolled, copies 2 and 3 would hold
+    # arr[2] and arr[3] as constant indices in a branch never taken -> must refuse unrolling (left == 1)
+    w = preamble(16, 10, 5, 6) + base_types()
+    w += spv_inst(28, 24, 4, 13)           # %24 = uint[2]
+    w += spv_inst(32, 25, 7, 24)           # %25 = ptr Function uint[2]
+    w += spv_inst(43, 4, 26, 101)
+    w += spv_inst(43, 4, 27, 202)
+    w += spv_inst(44, 24, 28, 26, 27)
+    w += spv_inst(54, 1, 16, 0, 2)
+    w += spv_inst(248, 30)
+    w += spv_inst(59, 25, 31, 7)
+    w += spv_inst(62, 31, 28)
+    w += spv_inst(249, 32)
+    w += spv_inst(248, 32)                 # header
+    w += spv_inst(245, 4, 33, 11, 30, 34, 35)
+    w += spv_inst(176, 3, 36, 33, 15)      # i < 4
+    w += spv_inst(246, 37, 35, 0)
+    w += spv_inst(250, 36, 38, 37)
+    w += spv_inst(248, 38)
+    w += spv_inst(176, 3, 39, 33, 13)      # i < 2
+    w += spv_inst(247, 40, 0)
+    w += spv_inst(250, 39, 41, 40)
+    w += spv_inst(248, 41)
+    w += spv_inst(65, 9, 43, 31, 33)       # arr[i]
+    w += spv_inst(61, 4, 44, 43)
+    w += spv_inst(65, 8, 45, 10, 11, 33)
+    w += spv_inst(62, 45, 44)
+    w += spv_inst(249, 40)
+    w += spv_inst(248, 40)
+    w += spv_inst(249, 35)
+    w += spv_inst(248, 35)
+    w += spv_inst(128, 4, 34, 33, 12)
+    w += spv_inst(249, 32)
+    w += spv_inst(248, 37)
+    w += spv_inst(253)
+    w += spv_inst(56)
+    cases["R8_counter_index_past_array"] = spv_module(50, w)
+
+    # R9: a constant composite no instruction reads, decorated BuiltIn WorkgroupSize -> DCE must keep it and its decoration
+    w = preamble(16, 10, 5, 6, extra_decor=spv_inst(71, 21, 11, 25)) + base_types()
+    w += spv_inst(23, 20, 4, 3)            # %20 = uvec3
+    w += spv_inst(44, 20, 21, 12, 12, 12)  # %21 = (1, 1, 1)
+    w += spv_inst(54, 1, 16, 0, 2)
+    w += spv_inst(248, 30)
+    w += spv_inst(249, 33)
+    w += spv_inst(248, 33)
+    w += spv_inst(245, 4, 34, 11, 30, 35, 36)
+    w += spv_inst(176, 3, 37, 34, 13)
+    w += spv_inst(246, 38, 36, 0)
+    w += spv_inst(250, 37, 36, 38)
+    w += spv_inst(248, 36)
+    w += spv_inst(128, 4, 40, 34, 15)      # i + 4
+    w += spv_inst(65, 8, 41, 10, 11, 34)
+    w += spv_inst(62, 41, 40)              # buf[i] = i + 4
+    w += spv_inst(128, 4, 35, 34, 12)
+    w += spv_inst(249, 33)
+    w += spv_inst(248, 38)
+    w += spv_inst(253)
+    w += spv_inst(56)
+    cases["R9_decorated_unused_composite"] = spv_module(50, w)
+
+    # R10: loop A (i = 5, 6) is refused late, after the constant 6 was made for its copies: past it, a branch never taken
+    # reads arr[i] over uint arr[2], and i is 7 there. Loop B needs the same 6: it must get a constant the module defines,
+    # not the id A's refused attempt gave back -> A stays rolled (left == 1), B unrolls, the output is valid
+    w = preamble(16, 10, 5, 6) + base_types()
+    w += spv_inst(43, 4, 20, 5)
+    w += spv_inst(43, 4, 21, 7)
+    w += spv_inst(43, 4, 22, 12345)
+    w += spv_inst(28, 24, 4, 13)           # %24 = uint[2]
+    w += spv_inst(32, 25, 7, 24)
+    w += spv_inst(43, 4, 26, 101)
+    w += spv_inst(43, 4, 27, 202)
+    w += spv_inst(44, 24, 28, 26, 27)
+    w += spv_inst(54, 1, 16, 0, 2)
+    w += spv_inst(248, 30)
+    w += spv_inst(59, 25, 31, 7)
+    w += spv_inst(62, 31, 28)
+    w += spv_inst(65, 8, 29, 10, 11, 11)
+    w += spv_inst(61, 4, 46, 29)           # %46 = buf[0]
+    w += spv_inst(249, 32)
+    w += spv_inst(248, 32)                 # loop A: for (i = 5; i < 7; i++) buf[1] = i
+    w += spv_inst(245, 4, 33, 20, 30, 34, 35)
+    w += spv_inst(176, 3, 36, 33, 21)
+    w += spv_inst(246, 37, 35, 0)
+    w += spv_inst(250, 36, 35, 37)
+    w += spv_inst(248, 35)
+    w += spv_inst(65, 8, 38, 10, 11, 12)
+    w += spv_inst(62, 38, 33)
+    w += spv_inst(128, 4, 34, 33, 12)
+    w += spv_inst(249, 32)
+    w += spv_inst(248, 37)                 # past A: if (buf[0] == 12345) buf[2] = arr[i]
+    w += spv_inst(170, 3, 39, 46, 22)
+    w += spv_inst(247, 40, 0)
+    w += spv_inst(250, 39, 41, 40)
+    w += spv_inst(248, 41)
+    w += spv_inst(65, 9, 42, 31, 33)       # arr[i]: i is 7 here
+    w += spv_inst(61, 4, 43, 42)
+    w += spv_inst(65, 8, 44, 10, 11, 13)
+    w += spv_inst(62, 44, 43)
+    w += spv_inst(249, 40)
+    w += spv_inst(248, 40)
+    w += spv_inst(249, 50)
+    w += spv_inst(248, 50)                 # loop B: for (j = 5; j < 7; j++) buf[3] = j
+    w += spv_inst(245, 4, 51, 20, 40, 52, 53)
+    w += spv_inst(176, 3, 54, 51, 21)
+    w += spv_inst(246, 55, 53, 0)
+    w += spv_inst(250, 54, 53, 55)
+    w += spv_inst(248, 53)
+    w += spv_inst(65, 8, 56, 10, 11, 14)
+    w += spv_inst(62, 56, 51)
+    w += spv_inst(128, 4, 52, 51, 12)
+    w += spv_inst(249, 50)
+    w += spv_inst(248, 55)
+    w += spv_inst(253)
+    w += spv_inst(56)
+    cases["R10_refused_loop_constants"] = spv_module(60, w)
+
     return cases
 
 
@@ -1266,22 +1413,28 @@ def main():
                 if ok:
                     problems.append("synthetic %s: malformed truncated SPIR-V should fail cleanly" % name)
                 continue
-            if name in ("L2a_decorated_loop", "L8_non_trivial_continue", "L9_opline_before_merge_phi"):
+            if name in ("L2a_decorated_loop", "L8_non_trivial_continue", "L9_opline_before_merge_phi",
+                        "R7_phi_fed_by_loop_test", "R8_counter_index_past_array"):
                 if sleft != 1:
                     problems.append("synthetic %s: expected loop to stay rolled (left=1), got ok=%s left=%d" % (name, ok, sleft))
                 if ok:
                     valid_bytes(out_b, "synthetic output %s" % name)
                 continue
-            if not ok or sleft != 0:
-                problems.append("synthetic %s: expected full unroll (ok=1, left=0), got ok=%s left=%d" % (name, ok, sleft))
+            want_left = 1 if name == "R10_refused_loop_constants" else 0   # (its first loop stays rolled, its second unrolls)
+            if not ok or sleft != want_left:
+                problems.append("synthetic %s: expected an unroll (ok=1, left=%d), got ok=%s left=%d" % (name, want_left, ok, sleft))
                 continue
             valid_bytes(out_b, "synthetic output %s" % name)
             # Semantic check for L1, L2b, L3, L4, L5, R1, R2
             orig_w, out_w = words_from_bytes(spv_b), words_from_bytes(out_b)
             b0 = {"buf": [777, 888, 999, 1111, 0, 0, 0, 0]}
             b1 = {"buf": [777, 888, 999, 1111, 0, 0, 0, 0]}
-            run_spv_vm(orig_w, b0)
-            run_spv_vm(out_w, b1)
+            try:
+                run_spv_vm(orig_w, b0)
+                run_spv_vm(out_w, b1)
+            except (KeyError, IndexError) as e:   # (an id nothing defines: reported as this case's, the rest still run)
+                problems.append("synthetic %s: the interpreter stopped on %s %s" % (name, type(e).__name__, e))
+                continue
             if b0["buf"] != b1["buf"]:
                 problems.append("synthetic %s: semantic mismatch orig=%s out=%s" % (name, b0["buf"], b1["buf"]))
             if name == "L1_mixed_vec_construct" and b1["buf"] != [777, 20, 30, 40, 777, 20, 30, 40]:
@@ -1301,6 +1454,14 @@ def main():
                 problems.append("synthetic %s: unexpected forwarded-neg result %s" % (name, b1["buf"][0]))
             if name == "R6_zero_index_access_chain" and b1["buf"][:2] != [4, 5]:
                 problems.append("synthetic %s: unexpected zero-index alias result %s" % (name, b1["buf"][:2]))
+            if name == "R9_decorated_unused_composite":
+                if b1["buf"][:2] != [4, 5]:
+                    problems.append("synthetic %s: unexpected result %s" % (name, b1["buf"][:2]))
+                sized = {ins[1] for op, ins in instructions(out_w) if op == 71 and ins[2:4] == [11, 25]}
+                if not sized or not sized <= {ins[2] for op, ins in instructions(out_w) if op == 44}:
+                    problems.append("synthetic %s: the WorkgroupSize constant or its decoration was removed" % name)
+            if name == "R10_refused_loop_constants" and b1["buf"][:4] != [777, 6, 999, 6]:
+                problems.append("synthetic %s: unexpected result %s" % (name, b1["buf"][:4]))
 
         # --- a table the shader writes into stays
         written_bytes = (FIXTURES / "written.spv").read_bytes()

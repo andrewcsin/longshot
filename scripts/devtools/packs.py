@@ -21,7 +21,8 @@ shared bases through the queue; the Test Farm runs them on its own.
     dev.py packs rt DIR RUNTIME [PACK...]
         A game folder to run: the base's (a dump's romfs hard-linked; the rest copied, as clones where the file system has
         them: the game writes its caches), the packs' files over it, the shaders prepared again when a pack changed the
-        translator, the program cache's format (kProgramCacheFormat) or the shader seed. A runtime this made before is
+        translator (the translator_stamp longshot-builder wrote in its longshot_version.txt, not the base's), the program
+        cache's format (kProgramCacheFormat) or the shader seed. A runtime this made before is
         refreshed in place: only the files that differ are replaced, the ones no longer wanted removed, and its caches,
         logs, saves and settings kept.
     dev.py packs run [--tree T] -- ARGS...
@@ -34,7 +35,9 @@ shared bases through the queue; the Test Farm runs them on its own.
 
 longshot-builder: LONGSHOT_BUILD names a program to use for every build; else each build compiles the tree's own (cargo
 build --release -p longshot-builder in its builder/, with the development folder's cargo target folder) and keeps a copy beside
-what it built (DIR/longshot-builder, DIR/packs/NAME/longshot-builder). A pack's modules come from the same base as the rest of
+what it built (DIR/longshot-builder, DIR/packs/NAME/longshot-builder). Its settings go to it as flags (--store, --root,
+--upscaler, --accept-licenses; LONGSHOT_NGX_SDK, the environment's NGX SDK, as --ngx-sdk), the tools' variables as the
+developer's overrides they are (dev.py env). A pack's modules come from the same base as the rest of
 the runtime, so the game and the renderer always match (MKWVK_API_VERSION). Two packs that bring the same file are refused:
 build one pack of both branches. base, pack, rt and warm hold DIR/dev_packs.busy while they run, so a second job on a base
 is refused. base.json, pack.json and a runtime's dev_packs.json are read by the Test Farm too.
@@ -101,11 +104,6 @@ BUILT = ("builder/", "Cargo.toml", "Cargo.lock", "longshot-rs/", "host/", "gpu/"
          "assets/longshot.png", "assets/longshot.ico", "assets/addresses.ini", "VERSION")
 HEADERS = (".h", ".hpp", ".hh", ".inc", ".inl")
 SOURCES = (".c", ".cc", ".cpp") + HEADERS
-# (the shader translator's stamp, which the renderer carries and its caches are checked against: build-compile's
-# generated/shader_stamp.rs, every file of these folders and these files, and that file itself)
-STAMP_DIRS = ("gpu/vk/eden/", "gpu/vk/sirit/", "gpu/vk/compat/")
-STAMP_FILES = ("gpu/vk/vk_shader.cpp", "gpu/vk/vk_bank.cpp", "gpu/vk/vk_state.h",
-               "builder/crates/build-compile/src/generated/shader_stamp.rs")
 # (what the game writes beside itself while it runs, never a build's output: settings, logs and reports, and the markers of a
 # skipped preparation and of a slow load (vk_main.cpp, vk_draw.cpp); not seeded either)
 WRITTEN_IN_PLAY = ("longshot_options.ini", "longshot_log.txt", "longshot_log.1.txt", "longshot_driver_faults.txt",
@@ -119,10 +117,25 @@ BUILDER_NOTES = (".longshot_installed.json", "longshot_builder.json")
 UPSCALERS = ("dlss", "fsr4", "xess")
 
 
-def translator_changed(changed):
-    """Whether the shader stamp of a build differs from its base's, given the files changed since (paths relative to the
-    checkout, / separated): a stamped file, or what says which files are stamped"""
-    return any(p.startswith(STAMP_DIRS) or p in STAMP_FILES for p in changed)
+def translator_stamp(game):
+    """The shader translator's stamp of the build in a game folder, as longshot-builder wrote it in longshot_version.txt
+    (translator_stamp=: build-compile's generated/shader_stamp.rs, what the renderer's caches are checked against), or None"""
+    try:
+        with open(os.path.join(game, "longshot_version.txt"), encoding="utf-8", errors="replace") as f:
+            for line in f:
+                k, _, v = line.partition("=")
+                if k.strip() == "translator_stamp":
+                    return v.strip() or None
+    except OSError:
+        pass
+    return None
+
+
+def translator_changed(base_game, game):
+    """Whether the build in game has another shader translator than its base's (both stamps as the builder wrote them; a
+    folder without one counts as changed)"""
+    old, new = translator_stamp(base_game), translator_stamp(game)
+    return old is None or new is None or old != new
 
 
 PROGRAM_CACHE = "gpu/vk/vk_progcache.cpp"
@@ -414,13 +427,20 @@ def env_upscalers(environ):
     return upscalers, licenses
 
 
+def setting_flags(environ, args=()):
+    """longshot-builder's flags for the settings the environment names to dev.py (docs/dev/reference/build.md, Build
+    switches): LONGSHOT_NGX_SDK as --ngx-sdk; none that args give already"""
+    ngx = (environ.get("LONGSHOT_NGX_SDK") or "").strip()
+    return ["--ngx-sdk", ngx] if ngx and "--ngx-sdk" not in args else []
+
+
 def longshot_builder(program, tree, b, work, game):
     """longshot-builder's build of tree into game, in work, with the base's game and upscalers, the shaders left to prepare"""
     upscalers = b.get("upscalers") or []
     licenses = b.get("licenses") or []
     run([program, "build", "--game", b["game_source"], "--out", game, "--work", work, "--store", store(), "--root", tree,
          "--language", b.get("language", "en-US"), "--upscaler", ",".join(upscalers) or "none", "--no-prepare-shaders"]
-        + (["--accept-licenses", ",".join(licenses)] if licenses else [])
+        + (["--accept-licenses", ",".join(licenses)] if licenses else []) + setting_flags(os.environ)
         + (["--json"] if JSON else []), tree, events=True)
 
 
@@ -572,7 +592,8 @@ def cmd_pack(a):
             dst = os.path.join(pack, "files", rel)
             os.makedirs(os.path.dirname(dst), exist_ok=True)
             clone(os.path.join(w["game_out"], rel), dst)
-    prepare_again = translator_changed(changed) or cache_format_changed(tree, b["commit"], changed) or SEED in extra
+    prepare_again = (bool(how) and translator_changed(b["game"], w["game_out"])) \
+        or cache_format_changed(tree, b["commit"], changed) or SEED in extra
     with open(os.path.join(pack, "pack.json"), "w", encoding="utf-8") as f:
         json.dump({"base": b["commit"], "tree": tree, "head": head(tree), "changed": sorted(changed),
                    "route": how, "files": files, "generated": extra, "deleted": gone, "prepare": prepare_again,
@@ -911,6 +932,7 @@ def cmd_run(a):
     if args[0] in RUNS_IN_TREE:
         from . import build
         env = build.environment(quiet=True)
+        args += setting_flags(env, args)
     if JSON and "--json" not in args:
         args.append("--json")
     say("+ " + " ".join([program] + args), flush=True)

@@ -14,6 +14,7 @@ use crate::layout::{self, Stores, Work};
 use crate::options::{BuildOptions, CompileShaders, GameSource, Upscaler};
 use crate::stages::{self, LiftAsk, Stages};
 use crate::times::{self, BuildTime};
+use crate::tools::ToolVars;
 use crate::{env, runtimes, shaders};
 use build_compile::{Failure, Outcome, Stopped};
 use build_core::report::{Event, Reporter, Stage};
@@ -112,10 +113,11 @@ fn language(o: &BuildOptions, out: &Path) -> Result<&'static str> {
     }
 }
 
-/// The compile's options for a player's build; `ngx`: the DLSS SDK the runtimes' step put together (crate::runtimes),
-/// else `LONGSHOT_NGX_SDK`'s.
+/// The compile's options for a player's build: the builder's own tools (crate::tools); `ngx`: the DLSS SDK the
+/// runtimes' step put together (crate::runtimes), else `LONGSHOT_NGX_SDK`'s.
 pub fn compile_options(p: &Places, upscalers: &[Upscaler], ngx: Option<&Path>) -> Result<build_compile::Options> {
     let mut c = build_compile::Options::new(&p.root, &p.work.dir);
+    c.settings = ToolVars::of_tree(&p.root).settings();
     if let Some(sdk) = ngx {
         c.settings.ngx_sdk = Some(sdk.to_path_buf());
     }
@@ -273,8 +275,11 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
         p.jobs
     ));
 
+    let tools = ToolVars::of_tree(&p.root);
+    r.log(tools.describe());
+
     // ---- the upscalers' vendor files (the licenses checked before anything is read or downloaded)
-    let env_settings = build_compile::Settings::from_env();
+    let env_settings = tools.settings();
     let needed = runtimes::vendors(&o.upscalers, env_settings.windows, env_settings.ngx_sdk.is_some());
     runtimes::check_accepted(&needed, &o.licenses)?;
 
@@ -418,10 +423,12 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
     let packaged = ["VERSION", "version.txt"].iter().any(|f| p.root.join(f).is_file());
     let addresses =
         if packaged { folder::read_addresses(&p.root.join("assets/addresses.ini")) } else { Default::default() };
-    fsx::write_if_changed(
-        &p.out.join("longshot_version.txt"),
-        folder::version_text(&release, &describe, &addresses).as_bytes(),
-    )?;
+    // (and the stamps a launcher keys the game folder's shader caches by: `longshot-build stamps`)
+    let mut version = folder::version_text(&release, &describe, &addresses);
+    if let Ok((compiler, translator)) = crate::tools::stamps(&p.root) {
+        version.push_str(&format!("compiler_stamp={compiler}\ntranslator_stamp={translator}\n"));
+    }
+    fsx::write_if_changed(&p.out.join("longshot_version.txt"), version.as_bytes())?;
     let mut record = Record::new(&release, &o.game, &o.upscalers, o.user.as_deref());
     record.licenses = o.licenses.clone();
     record.write(&p.out)?;

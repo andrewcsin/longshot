@@ -15,7 +15,9 @@
 //! The lift is the builder's, with the tree's site tables (none for this build). The events are the ones `--json`
 //! writes, read back as JSON.
 //!
-//! It needs the pinned clang (EMSDK, else PATH: the one the builder compiles with), able to target AArch64, and lld:
+//! It needs the pinned clang (the checkout's tools.lock tools at tools/, `python -I scripts/tools.py install .
+//! --system linux-x64`, which the synthetic tree takes as its own; else LONGSHOT_LLVM, EMSDK or the PATH, as
+//! build-driver's tools.rs), able to target AArch64, and lld:
 //! `cargo test -p synthetic-game -- --ignored`. Without them it says so and passes, unless `LONGSHOT_E2E=1` (CI) asks
 //! for it. Linux only (the host maps guest memory with mmap).
 #![cfg(target_os = "linux")]
@@ -67,7 +69,7 @@ fn run(cmd: &mut Command) -> std::result::Result<(), String> {
 
 /// The clang the builder compiles with, when it can assemble and link for AArch64 (with lld).
 fn clang(dir: &Path) -> Option<PathBuf> {
-    let settings = build_compile::options::Settings::from_env();
+    let settings = build_driver::tools::ToolVars::of_tree(&repo()).settings();
     let cc = build_compile::toolchain::find("clang", &settings);
     let probe = dir.join("probe.s");
     std::fs::write(&probe, ".text\n.global f\nf:\n  ret\n").ok()?;
@@ -144,6 +146,10 @@ fn write_tree(tree: &Path) {
     std::os::unix::fs::symlink(repo.join("third_party/zstd"), tp.join("zstd")).unwrap();
     std::fs::create_dir_all(tree.join("assets")).unwrap();
     std::fs::write(tree.join("VERSION"), "synthetic\n").unwrap();
+    // (the checkout's build tools, where a builder's bundle has them: the build compiles with them as a player's does)
+    if repo.join("tools").is_dir() {
+        std::os::unix::fs::symlink(repo.join("tools"), tree.join("tools")).unwrap();
+    }
 }
 
 /// An FFmpeg of empty archives and headers at `prefix` (LONGSHOT_FFMPEG's form): the plan links the game with FFmpeg,

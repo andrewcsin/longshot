@@ -715,6 +715,9 @@ fn links(
         if linux {
             // (Tracy's client is C++: the C++ driver links, its runtime inside, its C API exported for the renderer)
             cmd = vec![if s.tracy { &tc.cxx } else { &tc.cc }.display().to_string()];
+            if s.tracy {
+                cmd.extend(tc.cxx_mode.iter().cloned());
+            }
             cmd.extend(tc.target.iter().cloned());
             cmd.extend(["-fuse-ld=lld".into(), "-o".into(), exe.display().to_string()]);
             cmd.extend(tc.linker(&[format!("-Map={}.map", exe.display())]));
@@ -745,11 +748,7 @@ fn links(
                 cmd.extend([tc.link_opt("/subsystem:windows"), tc.link_opt("/entry:mainCRTStartup")]);
             }
             if let Some(ff) = &p.ffmpeg_windows {
-                cmd.extend(
-                    packages::FFMPEG_LIBS
-                        .iter()
-                        .map(|lib| ff.join("lib").join(format!("{lib}.lib")).display().to_string()),
-                );
+                cmd.extend(packages::ffmpeg_windows_libs(ff).iter().map(|p| p.display().to_string()));
                 cmd.extend(["-lbcrypt", "-lmfplat", "-lmfuuid", "-lstrmiids", "-lole32"].map(String::from));
             }
             if let Some(d) = &p.dav1d {
@@ -802,9 +801,11 @@ fn links(
                     }
                 }
             }
-            // (SDL2.dll is sdl2-compat over SDL3, the controllers' library: host/pad_sdl.c)
+            // (SDL2.dll is sdl2-compat over SDL3, the controllers' library: host/pad_sdl.c. The builder's sdl tool, else
+            // the tree's third_party/sdl2)
+            let sdl = s.sdl_dir.clone().unwrap_or_else(|| o.root.join("third_party/sdl2"));
             for f in ["SDL2.dll", "SDL3.dll"] {
-                beside(&o.root.join("third_party/sdl2").join(f), &l.out.join(f))?;
+                beside(&sdl.join(f), &l.out.join(f))?;
             }
             beside(&o.root.join("third_party/renhdrum/renhdrum.dll"), &l.out.join("renhdrum.dll"))?;
         }
@@ -819,6 +820,7 @@ fn links(
         if linux {
             // (its C++ runtime inside: the game folder runs where tools.lock's sysroot is older than the system)
             cmd = vec![tc.cxx.display().to_string()];
+            cmd.extend(tc.cxx_mode.iter().cloned());
             cmd.extend(tc.target.iter().cloned());
             cmd.extend(["-fuse-ld=lld".into(), "-shared".into(), "-o".into(), vdll.display().to_string()]);
             cmd.extend(tc.linker(&[format!("-Map={}.map", vdll.display())]));

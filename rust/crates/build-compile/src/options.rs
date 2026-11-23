@@ -87,7 +87,10 @@ pub struct Settings {
     pub windows: bool,
     /// `LONGSHOT_MINGW`: llvm-mingw's folder, whose clang, headers and libraries build the Windows game.
     pub mingw: Option<PathBuf>,
-    /// `EMSDK`: where clang and lld are looked for when not on the PATH.
+    /// `LONGSHOT_LLVM`: the Linux compiler's folder (`bin/clang`, `bin/ld.lld`): the builder's tools/llvm (build-driver's
+    /// tools.rs), or a developer's LLVM release.
+    pub llvm: Option<PathBuf>,
+    /// `EMSDK`: an emsdk checkout, where clang and lld are looked for (`upstream/bin`) when `LONGSHOT_LLVM` names none.
     pub emsdk: PathBuf,
     /// `LONGSHOT_SYSROOT`: the root a Linux build compiles and links against (tools.lock's `sysroot`).
     pub sysroot: Option<PathBuf>,
@@ -99,8 +102,10 @@ pub struct Settings {
     pub header_dirs: [Option<PathBuf>; 3],
     /// `LONGSHOT_FFMPEG`: a prefix with FFmpeg's static libraries (Linux; else pkg-config's).
     pub ffmpeg: Option<PathBuf>,
-    /// `LONGSHOT_SDL2`: `libSDL2-2.0.so.0` to put beside a Linux game.
+    /// `LONGSHOT_SDL2`: `libSDL2-2.0.so.0` to put beside a Linux game (the file, or the folder that holds it).
     pub sdl2: Option<PathBuf>,
+    /// `LONGSHOT_SDL_DIR`: the folder of `SDL2.dll` and `SDL3.dll` for a Windows game (else the tree's third_party/sdl2).
+    pub sdl_dir: Option<PathBuf>,
     /// `LONGSHOT_NGX_SDK`: NVIDIA's NGX SDK (DLSS).
     pub ngx_sdk: Option<PathBuf>,
     /// `LONGSHOT_FSR=1`: AMD FSR 4.
@@ -163,6 +168,7 @@ impl Settings {
         Settings {
             windows,
             mingw: if windows { path(get("LONGSHOT_MINGW")) } else { None },
+            llvm: path(get("LONGSHOT_LLVM")),
             emsdk,
             sysroot: path(get("LONGSHOT_SYSROOT")),
             march: get("RX_MARCH").map(|v| v.trim().to_string()).filter(|v| !v.is_empty()),
@@ -173,7 +179,8 @@ impl Settings {
                 path(get("LONGSHOT_VMA_HEADERS")),
             ],
             ffmpeg: path(get("LONGSHOT_FFMPEG")),
-            sdl2: path(get("LONGSHOT_SDL2")),
+            sdl2: path(get("LONGSHOT_SDL2")).map(|p| if p.is_dir() { p.join("libSDL2-2.0.so.0") } else { p }),
+            sdl_dir: path(get("LONGSHOT_SDL_DIR")),
             ngx_sdk: path(get("LONGSHOT_NGX_SDK")),
             fsr: get("LONGSHOT_FSR").as_deref() == Some("1"),
             tracy: get("LONGSHOT_TRACY").as_deref() == Some("1"),

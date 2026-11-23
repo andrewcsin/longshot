@@ -17,6 +17,7 @@
 //! {"v":1,"type":"log","text":"..."}
 //! {"v":1,"type":"warning","code":"slow_disk","text":"..."}
 //! {"v":1,"type":"check","ok":true,"build":"e0f3ccfa","text":"..."}
+//! {"v":1,"type":"stamps","stamps":{"compiler":"<sha256>","translator":"<hex>"}}
 //! {"v":1,"type":"error","code":"disk_full","text":"..."}
 //! {"v":1,"type":"done","folder":"...","seconds":812.0,"compile_seconds":530.4,"previous_seconds":790.1}
 //! ```
@@ -140,6 +141,12 @@ pub enum Event {
         /// The sentence.
         text: String,
     },
+    /// What a launcher keys shader caches by (`longshot-build stamps`): two builders with the same two keep each
+    /// other's caches.
+    Stamps {
+        /// The two.
+        stamps: Stamps,
+    },
     /// The pipeline list zipped to share (`longshot-build share`).
     Shared {
         /// The zip's path.
@@ -169,6 +176,15 @@ pub enum Event {
         /// How long the last build in this work folder took, if there was one.
         previous_seconds: Option<f64>,
     },
+}
+
+/// What a launcher keys shader caches by (the `stamps` event).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Stamps {
+    /// The compiler's: the archives that compile the renderer and its shaders (tools.lock's lines).
+    pub compiler: String,
+    /// The shader translator's (the renderer's `LONGSHOT_SHADER_STAMP`).
+    pub translator: String,
 }
 
 /// How the events are written.
@@ -292,6 +308,7 @@ fn text_line(event: &Event, shown_percent: &mut i64, shown_eta: &mut u64) -> Opt
         Event::Check { ok, build, text } => {
             format!("{} (build {build}): {text}", if *ok { "supported" } else { "not supported" })
         }
+        Event::Stamps { stamps } => format!("compiler {}\ntranslator {}", stamps.compiler, stamps.translator),
         Event::Shared { zip, pipelines, issue, template } => {
             format!("{zip}: {pipelines} pipelines\nAttach it to {issue} and paste:\n\n{template}")
         }

@@ -28,6 +28,7 @@ pub mod shaders;
 pub mod sources;
 pub mod stages;
 pub mod times;
+pub mod tools;
 
 pub use build::{Built, Places};
 /// What a compile makes (`longshot-build compile`'s modes).

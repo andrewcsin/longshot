@@ -1,5 +1,5 @@
 /* tests/test_perf_pose.py: Link's pose for the performance summary's one-second samples, the host's code run on a made-up guest.
-   The pieces of host/hos_main.c (hos_perf_info, oot_perf_pose and what it calls, the map line's refresh) are cut out of the
+   The pieces of game/oot_tools.c (hos_perf_info, oot_perf_pose and what it calls, the map line's refresh) are cut out of the
    source by their text into perf_pose_cut.h and included below; what the game would give them is made here: guest memory (the
    camera manager's chain to the gameplay view, its eye and target, the event manager, Link's place), the clock, the locks, and
    what the save says (the map, loaded or not). Nothing is taken from a dump: the addresses are the ones the host already

@@ -573,7 +573,7 @@ class Scenario(unittest.TestCase):
         mods = (ROOT / "game" / "mods.c").read_text(encoding="utf-8")
         self.assertIn('hos_log("mods: none in %s', mods)
         self.assertIn('hos_log("mods: %d mods from %s', mods)
-        self.assertIn('"save trace: reason=', (ROOT / "host" / "hos_main.c").read_text(encoding="utf-8"))
+        self.assertIn('"save trace: reason=', (ROOT / "game" / "oot_tools.c").read_text(encoding="utf-8"))
 
 
 class FakeGame:

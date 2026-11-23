@@ -8,7 +8,7 @@ where the game would, with the real client (scripts/longshot_bridge.py Bridge) i
 profile on the tour's route: a counting renderer told apart, RX_VK_PGO_FILE's reset after control and dump at each run's end
 against a stand-in for host/pgo_rt.c's writer, the refusals when nothing counts, and merge-profile (a stand-in llvm-profdata).
 
-The tour teleports through the bridge by the destination's index and switches the age through it (host/control.c, host/hos_main.c),
+The tour teleports through the bridge by the destination's index and switches the age through it (host/control.c, game/oot_tools.c),
 and gives the items through the live input file's "!cheat <action>" lines (host/nn_hid.c), whose numbers are the Insert menu's
 (game/oot_cheat_items.h): a renumbered action or a reordered teleport list must not send the tour somewhere else.
 Synthetic data only. Linux only (the bridge's Unix socket).
@@ -62,10 +62,10 @@ def text(path):
 def source(tour, a):
     """What the tour reads from the source, and what it relies on there"""
     # (the menu: vk_menu.cpp and its modules' rows, #1633)
-    main_c, hid, menu, ctl_c = text("host/hos_main.c"), text("host/nn_hid.c"), menu_text(), text("host/control.c")
+    tools_c, hid, menu, ctl_c = text("game/oot_tools.c"), text("host/nn_hid.c"), menu_text(), text("host/control.c")
     # the bridge: a teleport by index is the Debug tab's OOT_TELEPORT_ACTION + index, the age switch OOT_AGE_ACTION
-    if "action = OOT_TELEPORT_ACTION + asked - 1" not in main_c or "action = OOT_AGE_ACTION" not in main_c:
-        fail("host/hos_main.c no longer takes the bridge's teleport and age switch as the Debug tab's actions")
+    if "action = OOT_TELEPORT_ACTION + asked - 1" not in tools_c or "action = OOT_AGE_ACTION" not in tools_c:
+        fail("game/oot_tools.c no longer takes the bridge's teleport and age switch as the Debug tab's actions")
     for cmd in ("teleport", "age", "status", "wait", "sequence", "press", "quit"):
         if '!strcmp(cmd, "%s")' % cmd not in ctl_c:
             fail("host/control.c has no %s command" % cmd)
@@ -87,9 +87,9 @@ def source(tour, a):
     if '"refused"' not in ctl_c or '"cancelled"' not in ctl_c:
         fail("host/control.c no longer replies refused or cancelled")
     # the refusals asking again cannot change are named in the game's words
-    whys = re.findall(r'teleport\.why = (?:child \? )?"([^"]+)"', main_c)
+    whys = re.findall(r'teleport\.why = (?:child \? )?"([^"]+)"', tools_c)
     if not whys:
-        fail("host/hos_main.c's teleport refusals not found")
+        fail("game/oot_tools.c's teleport refusals not found")
     for why in whys:
         permanent = any(p in why for p in drive.PERMANENT)
         transient = any(w in why for w in ("event is playing", "map is loading", "in progress", "not there yet"))
@@ -103,10 +103,10 @@ def source(tour, a):
     if "cheat_action.store(999)" not in menu or a["age"] != 999:
         fail("the menu's age action and OOT_AGE_ACTION (%d) differ" % a["age"])
     # the teleports: one for each destination, in its order; the adult-only ones those without a child map
-    table = main_c.split("oot_destinations[] = {", 1)[1].split("\n};", 1)[0]
+    table = tools_c.split("oot_destinations[] = {", 1)[1].split("\n};", 1)[0]
     entries = re.findall(r"\{(NULL|\"[^\"]*\"),.*?\},\s*/\* ([^*]+) \*/", table, re.S)
     if [label for _, label in entries] != [name for name, _ in a["teleports"]]:
-        fail("the teleport names and host/hos_main.c's destinations differ:\n%s\n%s" % (
+        fail("the teleport names and game/oot_tools.c's destinations differ:\n%s\n%s" % (
             [label for _, label in entries], [name for name, _ in a["teleports"]]))
     for (child, label), (_, adult_only) in zip(entries, a["teleports"]):
         if (child == "NULL") != adult_only:
@@ -115,9 +115,9 @@ def source(tour, a):
         fail("the destinations' maps and the teleport list differ")
     if not 0 < a["dungeons"] < len(a["teleports"]):
         fail("the teleport list's Dungeons section not found (vk_menu.cpp teleport_sections)")
-    main_time = re.search(r"action >= (\d+) && action < (\d+)\) \{\s*oot_set_time\(c, action - (\d+)\)", main_c)
+    main_time = re.search(r"action >= (\d+) && action < (\d+)\) \{\s*oot_set_time\(c, action - (\d+)\)", tools_c)
     if not main_time or int(main_time.group(1)) != route.TIME_ACTION or int(main_time.group(2)) < route.TIME_ACTION + 23:
-        fail("host/hos_main.c's clock action is not TIME_ACTION + hour")
+        fail("game/oot_tools.c's clock action is not TIME_ACTION + hour")
     # the inventory: the item list's order is the action's index; kinds 0 (unlock) and 1 (a quantity)
     names = list(a["items"])
     for must in ("Item_Bomb", "Item_Hookshot", "Item_Longshot", "Item_Arrow_Fire", "Item_DinFire", "Weapon_Range_Bow",
@@ -138,7 +138,7 @@ def source(tour, a):
         fail("the quest items (the story's flags) are given")
     # the switches the tour sets are ones the game reads, and the options its menu writes
     env_src = "".join(text(p) for p in ("host/nn_vi.c", "host/nn_hid.c", "host/pad_sdl.c", "host/nn_audio.c", "host/hos_main.c",
-                                        "host/nn_applet.c", "game/discord_rpc.c", "host/display.c")) + menu + \
+                                        "game/oot_tools.c", "host/nn_applet.c", "game/discord_rpc.c", "host/display.c")) + menu + \
         "".join(p.read_text(encoding="utf-8", errors="replace") for p in (ROOT / "gpu" / "vk").glob("*.cpp"))
     for name in list(tour.BASE_ENV) + ["HOS_SKIP_OPENING", "HOS_CONTROL", "HOS_INPUT_LIVE", "HOS_WINDOW_SIZE", "HOS_WINDOW_NOACTIVATE",
                                        "RX_VK_SHOTS"]:

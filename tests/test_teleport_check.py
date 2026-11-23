@@ -1,10 +1,10 @@
-"""The debug teleport sends a dropped request once more (game/oot_teleport_check.h, host/hos_main.c oot_teleport_followup).
+"""The debug teleport sends a dropped request once more (game/oot_teleport_check.h, game/oot_tools.c oot_teleport_followup).
 
 A request sent in the first frames after a save has loaded was answered 0 and then dropped by the game: nothing reserved, no
 event, Link where he was; the control bridge's `teleport --arrive` timed out, in about one scripted start in four. The
 follow-up 1.5 s later read exactly that and only logged it. Game-free: the decision compiled with its cases, and the follow-up
 run on its own: teleport's state, the start of oot_teleport (its refusals, the 8 s guard among them), the bookkeeping of a
-request sent and oot_teleport_followup, all cut from host/hos_main.c, with the game's reads stubbed. It sends a dropped
+request sent and oot_teleport_followup, all cut from game/oot_tools.c, with the game's reads stubbed. It sends a dropped
 request again, once, to the same destination, also when a call in between was refused (which clears teleport.banc, the
 bridge's reply), and leaves alone one the game took (answered other than 0) or one with an event playing or a map loading
 at the check.
@@ -44,7 +44,7 @@ int main(void) {
 }
 """
 
-# The follow-up run on its own. @STATE@, @PRELUDE@, @SENT@ and @FOLLOWUP@ are cut from host/hos_main.c: oot_teleport is its
+# The follow-up run on its own. @STATE@, @PRELUDE@, @SENT@ and @FOLLOWUP@ are cut from game/oot_tools.c: oot_teleport is its
 # own start (every refusal before the game is asked) and its own bookkeeping of a request sent, around a stand-in for the
 # request the game takes.
 SEQUENCE = r"""
@@ -158,8 +158,8 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("--cc", default=os.environ.get("CC", "gcc"))
     a = p.parse_args()
-    src = (ROOT / "host" / "hos_main.c").read_text(encoding="utf-8")
-    where = "host/hos_main.c"
+    src = (ROOT / "game" / "oot_tools.c").read_text(encoding="utf-8")
+    where = "game/oot_tools.c"
     state = srccut.between(src, "static struct {\n    int64_t requested_at, check_at;", "\nstatic int oot_teleport(", where=where)
     prelude = srccut.between(src, "static int oot_teleport(Ctx *c, uint64_t actor, unsigned index) {",
                              "    const uint64_t events = oot_singleton(c, OOT_EVENTMGR_SLOT);\n", where=where)

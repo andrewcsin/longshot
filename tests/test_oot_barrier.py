@@ -626,7 +626,7 @@ def main():
         for i, (where, edits, mode, what) in enumerate(BROKEN):
             text = header if where == "header" else glue
             for old, _ in edits:
-                check(text.count(old) == 1, "host/oot_barrier.%s no longer has the text broken variant %d changes: %r"
+                check(text.count(old) == 1, "game/oot_barrier.%s no longer has the text broken variant %d changes: %r"
                       % ("h" if where == "header" else "c", i, old))
             for old, new in edits:
                 text = text.replace(old, new, 1)

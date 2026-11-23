@@ -53,6 +53,8 @@ int rx_option(int id, int otherwise) {
     return otherwise;
 }
 int hos_oot_player_seen(void) { return player; }
+static int loading;   /* (the game's Sequence_IsLoadingBanc: game/oot_tools.c hos_oot_loading) */
+int hos_oot_loading(void) { return loading; }
 static int sites;   /* (whether the build has the menu.buttonWait sites: game/oot_sites.c) */
 int hos_oot_button_wait_sites(void) { return sites; }
 volatile int64_t hos_present_count;

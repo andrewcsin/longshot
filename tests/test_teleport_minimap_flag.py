@@ -4,7 +4,7 @@ An area's saved MapIconDeactivateByAreaActor flag can outlive a debug teleport. 
 the HUD but leaves the save's copy hidden. The teleport must use the game's queued Bool setter, which owns both.
 
 Linux only (the stand-in game is a mapping of the guest's addresses). Builds oot_teleport and what it calls from the
-source (with the game services it goes through, game/flags.c and game.c) over a stand-in GameDataMgr, event manager
+source (game/oot_tools.c) (with the game services it goes through, game/flags.c and host/game_call.c) over a stand-in GameDataMgr, event manager
 and guest functions. The fixture keeps the live flags and serialized
 flags separate: only processing an engine-setter request updates both. It checks:
 
@@ -193,23 +193,24 @@ def block_end(text, start):
 
 
 def service(name):
-    """game/<name>.c with its header, as one text over the stand-in (its own includes of the runtime's left out)"""
+    """<name>.c with its header (game/flags, host/game_call), as one text over the stand-in (its own includes of the
+    runtime's left out)"""
     text = ""
     for part in ("%s.h" % name, "%s.c" % name):
-        text += "".join(line for line in (ROOT / "game" / part).read_text(encoding="utf-8").splitlines(keepends=True)
+        text += "".join(line for line in (ROOT / part).read_text(encoding="utf-8").splitlines(keepends=True)
                         if not line.startswith('#include "') and not line.startswith("typedef struct GuestContext Ctx;"))
     return text
 
 
 def build(cc, tmp, source_path=None):
-    source = (source_path or ROOT / "host" / "hos_main.c").read_text(encoding="utf-8")
+    source = (source_path or ROOT / "game" / "oot_tools.c").read_text(encoding="utf-8")
     places = source.index("typedef struct {\n    const char *child_banc")   # (OotDestination and the table of them)
     places = source[places:source.index("};", source.index("static const OotDestination oot_destinations[] = {")) + 2]
     start = source.index("#define OOT_EVENTMGR_SLOT")
     end = block_end(source, source.index("static int oot_teleport(Ctx *c, uint64_t actor, unsigned index) {"))
     src, exe = tmp / "teleport.c", tmp / "teleport"
-    # (the game services the teleport reads the flags and calls the game through: game/flags.c and game.c as they are)
-    src.write_text(STAND_IN + service("flags") + service("game") + places + "\n" + source[start:end] + RUN, encoding="utf-8")
+    # (the game services the teleport reads the flags and calls the game through: game/flags.c and host/game_call.c as they are)
+    src.write_text(STAND_IN + service("game/flags") + service("host/game_call") + places + "\n" + source[start:end] + RUN, encoding="utf-8")
     subprocess.run([cc, "-std=gnu11", "-O1", "-w", str(src), "-o", str(exe)], check=True)
     return exe
 
@@ -217,7 +218,7 @@ def build(cc, tmp, source_path=None):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--cc", default="gcc")
-    p.add_argument("--source", type=Path, help="host/hos_main.c from another revision (the regression negative)")
+    p.add_argument("--source", type=Path, help="game/oot_tools.c from another revision (the regression negative)")
     a = p.parse_args()
     if os.name == "nt" or sys.platform == "darwin":
         print("SKIP: the stand-in game maps the guest's addresses as Linux does")

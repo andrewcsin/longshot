@@ -46,6 +46,30 @@ pub fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
+/// `from` renamed to `to` (over it, if it is there). On Windows an antivirus or the search indexer opening a file
+/// just written refuses its rename for a moment (access denied, a sharing violation): tried again for about two
+/// seconds, backing off, before the error is said.
+pub fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut wait = std::time::Duration::from_millis(10);
+    let mut tries = 0;
+    loop {
+        match fs::rename(from, to) {
+            Err(e) if cfg!(windows) && tries < 8 && transient(&e) => {
+                std::thread::sleep(wait);
+                wait *= 2;
+                tries += 1;
+            }
+            done => return done,
+        }
+    }
+}
+
+/// An error a Windows rename gives while another program has the file open for a moment: ERROR_ACCESS_DENIED (5),
+/// ERROR_SHARING_VIOLATION (32), ERROR_LOCK_VIOLATION (33).
+fn transient(e: &std::io::Error) -> bool {
+    matches!(e.raw_os_error(), Some(5 | 32 | 33))
+}
+
 /// `bytes` written to `path` whole: to a temporary file beside it, flushed to the disk, then renamed over it.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     parent_made(path)?;
@@ -59,7 +83,7 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
         let _ = fs::remove_file(&tmp);
         return Err(crate::Error::io(path, e));
     }
-    fs::rename(&tmp, path).map_err(|e| {
+    rename(&tmp, path).map_err(|e| {
         let _ = fs::remove_file(&tmp);
         crate::Error::io(path, e)
     })
@@ -118,7 +142,7 @@ pub fn link_or_copy(from: &Path, to: &Path) -> Result<Placed> {
             Placed::Copied
         }
     };
-    fs::rename(&tmp, to).map_err(|e| {
+    rename(&tmp, to).map_err(|e| {
         let _ = fs::remove_file(&tmp);
         crate::Error::io(to, e)
     })?;

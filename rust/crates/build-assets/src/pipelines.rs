@@ -504,6 +504,32 @@ pub fn ship(dir: &Path, game: &Path, log: &mut dyn FnMut(String)) -> Result<usiz
     Ok(n)
 }
 
+/// The pipelines recorded on the development PC (`longshot_pipelines_seed.bin` in the tools: program keys and draw
+/// states, no game code), as the game folder's list (`cache/longshot_pipelines.bin`, where the game keeps its notes),
+/// so its first start builds them before the title. The file's first 8 bytes are the stamp of the build that made it:
+/// a list the folder has from the same build is kept (it grows as the player plays). One loose beside the game goes
+/// into `cache/` first, as the game's own start moves it. Whether it was written.
+pub fn seed(seed: &Path, game: &Path) -> Result<bool> {
+    let Ok(data) = std::fs::read(seed) else { return Ok(false) };
+    let cache = game.join("cache");
+    let dst = cache.join("longshot_pipelines.bin");
+    let loose = game.join("longshot_pipelines.bin");
+    std::fs::create_dir_all(&cache).at(&cache)?;
+    if loose.is_file() && !dst.exists() {
+        let _ = std::fs::rename(&loose, &dst);
+    }
+    let stamp = &data[..data.len().min(8)];
+    let mut head = [0u8; 8];
+    let same = std::fs::File::open(&dst)
+        .and_then(|mut f| std::io::Read::read(&mut f, &mut head))
+        .is_ok_and(|n| &head[..n] == stamp);
+    if same {
+        return Ok(false);
+    }
+    fsx::write_atomic(&dst, &data)?;
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -560,6 +586,21 @@ mod tests {
         assert_eq!(parse(cut, "t", false).unwrap().len(), 1);
         assert!(parse(cut, "t", true).is_err());
         assert!(parse(b"HKSTATE9xxxx", "t", false).is_err());
+    }
+
+    #[test]
+    fn a_seed_list_is_kept_while_its_build_is_the_same() {
+        let d = std::env::temp_dir().join(format!("build-assets-seed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("seed.bin"), b"STAMP001records").unwrap();
+        std::fs::write(d.join("longshot_pipelines.bin"), b"OLDSTAMPloose").unwrap();
+        assert!(seed(&d.join("seed.bin"), &d).unwrap(), "a list of another build is replaced");
+        assert!(!d.join("longshot_pipelines.bin").exists(), "the loose one moved first");
+        std::fs::write(d.join("cache/longshot_pipelines.bin"), b"STAMP001records and more").unwrap();
+        assert!(!seed(&d.join("seed.bin"), &d).unwrap(), "the same build's, grown: kept");
+        assert!(!seed(&d.join("none.bin"), &d).unwrap());
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

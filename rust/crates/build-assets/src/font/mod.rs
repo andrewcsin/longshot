@@ -10,6 +10,8 @@ pub mod outline;
 use build_core::{Error, Result};
 use outline::Outline;
 use std::collections::{BTreeMap, BTreeSet};
+#[cfg(test)]
+use std::path::Path;
 
 fn be16(d: &[u8], at: usize) -> Option<u16> {
     Some(u16::from_be_bytes(d.get(at..at + 2)?.try_into().ok()?))
@@ -568,6 +570,39 @@ impl<'a> Cff<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A font of the repository's (Kenney's, CC0): no game file in a test.
+    fn kenney() -> Vec<u8> {
+        let p =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../third_party/kenney_input/kenney_input_steam_deck.otf");
+        std::fs::read(p).expect("Kenney's font in third_party")
+    }
+
+    #[test]
+    fn a_glyph_added_reads_back_with_its_outline_and_code() {
+        let data = kenney();
+        let mut f = FontEdit::new(&data).unwrap();
+        let n = f.glyph_count();
+        let src = f.glyph_by_name("steamdeck_button_a").unwrap();
+        let o = f.outline(src).transformed(0.5, 10.0, 20.0);
+        let g = f.add("made_a", &o, 777);
+        assert_eq!(g, n);
+        let mut mapping = f.cmap();
+        mapping.insert(0xF700, g);
+        let out = f.write(&mapping, &BTreeSet::from([0xF700])).unwrap();
+        assert_eq!(f.write(&mapping, &BTreeSet::from([0xF700])).unwrap(), out, "the same bytes each time");
+        let back = ttf_parser::Face::parse(&out, 0).unwrap();
+        assert_eq!(back.number_of_glyphs(), n + 1);
+        let id = back.glyph_index('\u{F700}').unwrap();
+        assert_eq!(id.0, g);
+        assert_eq!(back.glyph_hor_advance(id), Some(777));
+        assert_eq!(back.glyph_name(id), Some("made_a"));
+        let round =
+            |o: &Outline| o.transformed(1.0, 0.0, 0.0).bounds().map(|b| [b.0, b.1, b.2, b.3].map(|v| v.round()));
+        assert_eq!(round(&Outline::of(&back, id)), round(&o));
+        // (the font's own glyphs are as they were)
+        assert_eq!(Outline::of(&back, ttf_parser::GlyphId(src)), f.outline(src));
+    }
 
     #[test]
     fn a_cmap_s_segments() {

@@ -861,12 +861,6 @@ pub fn collect(
 /// another's function), its function's entry (word index), and the words it needs as they are.
 type Placed<'a> = (&'a sites::Site, &'a sites::CodeSite, Option<usize>, i64, std::collections::BTreeSet<i64>);
 
-/// The forms whose hook goes at an instruction inside the function (its offset counts).
-fn at_offset(form: sites::Form) -> bool {
-    use sites::Form::*;
-    matches!(form, After | Before | Replace | Branch | Allow | Jump)
-}
-
 /// A code or data file that changes the code a hook site is found by or hooked at, or makes its signature match a
 /// second place, is refused, its note naming the site: the site is the engine's, and without this the lift would stop.
 /// Each file is checked on its own against main as it ships. Returns the refused files' indexes.
@@ -895,7 +889,7 @@ pub fn refuse_clashes(main: &Nso, tables: &sites::Tables, files: &mut [PatchFile
             out.extend((at as i64)..(at + sig.len()) as i64);
         }
         if let Some(off) = c.offset {
-            out.insert(entry + if at_offset(c.form) { (off / 4) as i64 } else { 0 });
+            out.insert(entry + if c.form.at_offset() { (off / 4) as i64 } else { 0 });
         }
         for g in &c.guards {
             let start = entry + (g.offset / 4) as i64;

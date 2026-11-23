@@ -206,8 +206,7 @@ pub fn plan_edits(inputs: &Inputs<'_>) -> Result<Planned, EditError> {
         let code = site::code(p, is_call);
         let why = format!("site: {}", p.name);
         // (entry and return: the site's own function; the forms inside: each function its instruction is lifted in)
-        let holders = if p.holders.is_empty() { vec![p.entry] } else { p.holders.clone() };
-        for h in holders {
+        for h in p.functions() {
             let e = edits.entry(h).or_default();
             e.why.push(why.clone());
             let clash = |why: String| EditError::Clash { function: h, why: format!("{}: {why}", p.name) };

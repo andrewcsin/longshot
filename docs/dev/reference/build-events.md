@@ -102,4 +102,5 @@ code the builder can say is in this table, and only those (`build-driver/tests/c
 ## Exit status
 
 0: done (`check`: the supported build). 1: stopped, said by the `error` event (`check`: another build, said by the
-`check` event). 2: a command line it does not take, said on stderr.
+`check` event; `prepare`: the shaders were not prepared, said by the `shaders_not_prepared` warning). 2: a command
+line it does not take, said on stderr.

@@ -45,6 +45,7 @@ const USAGE: &str =
        longshot-builder lift --work <dir> [--root <tools>] [--store <dir>] [--jobs N] [--json]
        longshot-builder compile --work <dir> [--root <tools>] [--store <dir>] [--jobs N] [--upscaler ..] [--json]
                               [--only renderer|game | --dry-run | --third-party-objects <dir>]
+       longshot-builder prepare <folder> [--compile-shaders most|all] [--jobs N] [--json]
        longshot-builder share <folder> [--out <dir>] [--json]
        longshot-builder sources [--json]
        longshot-builder perf-report <game folder> [--send | --tick on|off [--keep-sent on|off]] [--json]
@@ -136,7 +137,7 @@ fn parse(args: &[String]) -> std::result::Result<Args, Usage> {
             }
             other
                 if !other.starts_with("--")
-                    && matches!(a.command.as_str(), "update" | "share" | "perf-report")
+                    && matches!(a.command.as_str(), "update" | "share" | "perf-report" | "prepare")
                     && a.folder.is_none() =>
             {
                 a.folder = Some(other.into())
@@ -148,7 +149,7 @@ fn parse(args: &[String]) -> std::result::Result<Args, Usage> {
         |what: &Option<PathBuf>, name: &str| what.is_none().then(|| Usage(format!("{} needs {name}", a.command)));
     let missing = match a.command.as_str() {
         "build" => need(&a.game, "--game").or_else(|| need(&a.out, "--out")),
-        "update" | "share" => need(&a.folder, "a game folder"),
+        "update" | "share" | "prepare" => need(&a.folder, "a game folder"),
         "perf-report" if a.send && a.tick.is_some() => Some(Usage("perf-report: --send or --tick, not both".into())),
         "perf-report" if a.keep_sent.is_some() && a.tick.is_none() => {
             Some(Usage("perf-report: --keep-sent goes with --tick".into()))
@@ -335,6 +336,23 @@ fn run(a: &Args, r: &Reporter) -> Result<bool> {
             for (name, dir) in &u.tools {
                 r.log(format!("tool {name}: {}", dir.display()));
             }
+        }
+        "prepare" => {
+            // (a built game folder's shaders prepared again, as a build's last step does, supervised: a development
+            // runtime's, `dev.py packs rt`. Exit status 1 when they were not: the warning says why)
+            let folder = std::path::absolute(a.folder.as_deref().unwrap_or(Path::new(".")))
+                .map_err(|e| Error::io(a.folder.as_deref().unwrap_or(Path::new(".")), e))?;
+            let name = if cfg!(windows) { "longshot.exe" } else { "longshot" };
+            let Some(exe) = [folder.join(name), folder.join("bin").join(name)].into_iter().find(|p| p.is_file()) else {
+                return Err(Error::player("game_folder_incomplete", format!("{} has no {name}.", folder.display())));
+            };
+            let level = a
+                .compile_shaders
+                .or_else(|| build_driver::folder::folder_compile_shaders(&folder))
+                .unwrap_or(CompileShaders::Most);
+            let jobs = build_core::jobs::chosen(a.jobs, env("LONGSHOT_JOBS").as_deref())?;
+            let dir = exe.parent().unwrap_or(&folder);
+            return Ok(build_driver::shaders::prepare(&exe, dir, level, jobs, r));
         }
         "share" => {
             // (the zip a player attaches to the "Submit your pipelines" issue; its path, then the lines to paste)

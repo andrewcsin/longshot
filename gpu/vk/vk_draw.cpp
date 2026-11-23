@@ -1743,7 +1743,7 @@ VkResult note_out_of_memory(VkResult r) {
 }
 // ---- (longshot) The preparation's journal (prepare_journal.h; docs/dev/reference/shader-preparation.md) ----
 // A --prepare-shaders run that was given a file (--prepare-journal) writes a line before and after each driver compile call
-// it makes, so that the Builder's supervisor (nx2/prepare_supervisor.py) can tell which shader a run died or hung in, leave
+// it makes, so that the builder's supervisor (build-driver supervisor.rs) can tell which shader a run died or hung in, leave
 // that one out and start again. Here and not in the guards above: they are compiled alone by the checks, and a begin must
 // be written outside the armed window. The calls covered are the three the preparation makes: a program's shader modules
 // (vk_shader.cpp make_module, through extern_guarded_shader_module) and the pipelines built with a cache

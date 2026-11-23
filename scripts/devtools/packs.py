@@ -326,14 +326,6 @@ def run(cmd, cwd, env=None, events=False):
                    stdout=sys.stderr if JSON and not events else None)
 
 
-def game_env():
-    """The environment the game runs in when a build tool starts it, as longshot-builder's (build-driver shaders::game_env):
-    without the tools' and the build's variables, the shader store's switch kept"""
-    drop = ("LONGSHOT_", "PYTHON", "APPDIR", "APPIMAGE", "ARGV0", "OWD")
-    return {k: v for k, v in os.environ.items()
-            if not (k == "LD_LIBRARY_PATH" or (k != "LONGSHOT_SHADER_STORE" and k.startswith(drop)))}
-
-
 def folder_compile_level(game):
     """The game folder's Compile shaders choice (longshot_options.ini's compile_shaders=, as gpu/vk/vk_draw.cpp reads it:
     1 all, else most), or None when it has none"""
@@ -348,33 +340,54 @@ def folder_compile_level(game):
     return None
 
 
-PREPARE_FAILED = {3: "no usable Vulkan here", 4: "the GPU driver stopped responding"}   # (build-driver shaders::prepare's codes)
+def run_events(cmd, cwd):
+    """longshot-builder cmd (with --json) run in cwd, its events said as they come: on stdout as it wrote them with JSON,
+    else their text through say. Returns its exit status and the events read"""
+    say("+ " + " ".join(cmd), flush=True)
+    events = []
+    with subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE, text=True, encoding="utf-8", errors="replace") as p:
+        for line in p.stdout:
+            if JSON:
+                print(line, end="", flush=True)
+            try:
+                event = json.loads(line)
+            except ValueError:
+                event = {"type": "log", "text": line.rstrip("\n")}
+            events.append(event)
+            if not JSON and event.get("type") != "progress" and event.get("text"):
+                say(event["text"], flush=True)
+    return p.returncode, events
 
 
-def prepare(game, required=True):
-    """The game's own preparation in a game folder, as longshot-builder runs it (the game's environment, without the build's
-    switches); nothing on a Windows game built on Linux, which prepares at its first start. required: a failure stops (a
-    runtime); otherwise (a base) it leaves the work to the first start, as longshot-builder's own preparation does. Returns
-    why the shaders were not prepared now, or None"""
+NOT_PREPARED = re.compile(r"The shaders were not prepared now \((.*)\): the game prepares them at its first start")
+
+
+def prepare(game, program, required=True):
+    """The game's own preparation in a game folder, as longshot-builder runs it at a build: `longshot-builder prepare`, which
+    starts the game in its own environment and supervises it (build-driver supervisor.rs: a run that dies or hangs inside one
+    shader's compile is started again without that shader); nothing on a Windows game built on Linux, which prepares at its
+    first start. required: a failure stops (a runtime); otherwise (a base) it leaves the work to the first start, as
+    longshot-builder's own preparation does. Returns why the shaders were not prepared now, or None"""
     if CROSS:
         why = "a Windows game built on Linux"
         say("the shaders were not prepared now (%s): the game prepares them at its first start" % why, flush=True)
         return why
-    cmd = [os.path.join(game, GAME), "--prepare-shaders", "--compile-shaders", folder_compile_level(game) or "most"]
-    say("+ " + " ".join([GAME] + cmd[1:]), flush=True)
+    cmd = [program, "prepare", game, "--compile-shaders", folder_compile_level(game) or "most", "--json"]
     try:
-        code = subprocess.run(cmd, cwd=game, check=required, env=game_env(),
-                              stdout=sys.stderr if JSON else None).returncode
-    except OSError as e:   # (the game could not start: a missing DLL, launch denied)
+        code, events = run_events(cmd, game)
+    except OSError as e:   # (longshot-builder could not start)
         if required:
             raise
-        code, why = None, str(e)
-    if code:
-        why = PREPARE_FAILED.get(code, "the game stopped with exit status %d" % code)
-    if code != 0:
-        say("the shaders were not prepared now (%s): the game prepares them at its first start" % why, flush=True)
-        return why
-    return None
+        code, events = None, [{"type": "error", "text": str(e)}]
+    if code == 0:
+        return None
+    if required:
+        raise subprocess.CalledProcessError(code if code is not None else 1, cmd)
+    said = [e.get("text", "") for e in events if e.get("code") == "shaders_not_prepared" or e.get("type") == "error"]
+    why = next((m.group(1) for m in map(NOT_PREPARED.search, said) if m), None) or (said[-1] if said else None) \
+        or "longshot-builder prepare stopped with exit status %s" % code
+    say("the shaders were not prepared now (%s): the game prepares them at its first start" % why, flush=True)
+    return why
 
 
 def longshot_builder(program, tree, b, work, game):
@@ -480,7 +493,7 @@ def cmd_base(a):
         b["not_prepared"] = "LONGSHOT_NO_PREPARE is set"
         say("the shaders were not prepared now (LONGSHOT_NO_PREPARE is set): the game prepares them at its first start", flush=True)
     else:   # (a failure keeps the compiled base, its reason in base.json)
-        b["not_prepared"] = prepare(game, required=False)
+        b["not_prepared"] = prepare(game, program, required=False)
     b["build_s"] = round(time.time() - t)
     for m in MODULES:   # (the maps beside the modules, for profilers)
         if m[1] and os.path.isfile(os.path.join(work, "build", m[1])):
@@ -715,7 +728,7 @@ def cmd_rt(a):
     written = refresh_runtime(rt, want, made, guard)
     seed_play_state(b["game"], rt)
     if needs_prepare:
-        prepare(rt)
+        prepare(rt, os.environ.get("LONGSHOT_BUILD") or os.path.join(d, "longshot-builder" + (".exe" if os.name == "nt" else "")))
     with open(os.path.join(rt, "dev_packs.json"), "w", encoding="utf-8") as f:
         json.dump({"base": b["commit"], "packs": a.packs, "modules": {m[0]: sha(os.path.join(rt, m[0])) for m in MODULES},
                    "layout": RT_LAYOUT, "files": sorted(want)}, f, indent=1)

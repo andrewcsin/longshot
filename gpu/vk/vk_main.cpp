@@ -1525,7 +1525,7 @@ void prepare_watchdog() {
 // stops a run in which nothing moves and cannot say which shader the driver is stuck in, so the whole preparation was given
 // up for one shader. With a journal, an entry that has been inside the driver for longer than one gets is named in the
 // journal and the run ends at once with exit status 6 (prepare_journal::kExitEntryLimit), through prepare_end as the
-// watchdog's stop: the supervisor (nx2/prepare_supervisor.py) starts it again without that program. Looked at once a
+// watchdog's stop: the supervisor (build-driver supervisor.rs) starts it again without that program. Looked at once a
 // second, on a thread of its own: the watchdog's is compiled alone by its check. No journal, or no limit: nothing to do
 void prepare_entry_watch() {
     const char* limit = getenv("LONGSHOT_PREPARE_ENTRY_S");

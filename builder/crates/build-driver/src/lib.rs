@@ -2,9 +2,9 @@
 //!
 //! [`build::build`] runs the stages in order, each with its cache ([`build`]'s docs): the read stage
 //! ([`read::ReadStage`], over game-files and image-build), the lift (lift::whole), the compile (build_compile), the
-//! finish (the game folder's files, [`folder`]; the assets, [`assets`], over build-assets) and the shader
-//! preparation ([`shaders`]). Each stage is called through one seam ([`stages`]), so a test runs the driver with its
-//! own and a stage still being written is one change to bring in.
+//! finish (the game folder's files, [`folder`]; the assets, [`assets`], over build-assets) and the shader preparation
+//! ([`shaders`], supervised by [`supervisor`]). Each stage is called through one seam ([`stages`]), so a test runs the
+//! driver with its own and a stage still being written is one change to bring in.
 //!
 //! - [`options`]: what a build is asked (the game, the folder, the player's choices);
 //! - [`layout`]: the per-user cache, a work folder per game folder, the stores every work folder shares;
@@ -28,6 +28,7 @@ pub mod runtimes;
 pub mod shaders;
 pub mod sources;
 pub mod stages;
+pub mod supervisor;
 pub mod times;
 pub mod tools;
 

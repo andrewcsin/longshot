@@ -21,6 +21,7 @@ pub mod hle;
 pub mod layout;
 pub mod log;
 pub mod options;
+pub mod perf;
 pub mod read;
 pub mod redact;
 pub mod runtimes;

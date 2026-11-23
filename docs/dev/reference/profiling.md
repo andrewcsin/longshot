@@ -234,15 +234,15 @@ user name, saves, logs, game files or IDs are sent.
 |---|---|
 | Counting, summaries, sending (system curl, off the render thread) | [`gpu/vk/perf_report.cpp`](../../../gpu/vk/perf_report.cpp), [`perf_curl.cpp`](../../../gpu/vk/perf_curl.cpp) |
 | The tick | `send=1` in the game folder's `longshot_perf.ini` (`keep_sent=0` keeps no copies), written by the launcher |
-| Waiting and sent summaries | `perf_pending/` (48 at most), `perf_sent/` (each summary the relay took, as sent; the game keeps them all, `scripts/perf_report.py` keeps the last 48) |
+| Waiting and sent summaries | `perf_pending/` (48 at most), `perf_sent/` (each summary the relay took, as sent; the game keeps them all, `longshot-build perf-report --send` keeps the last 48) |
 | Relay address | `perf_reports=` in `longshot_version.txt`, which the build's finish stamps from [`assets/addresses.ini`](../../../assets/addresses.ini), in a build from packaged tools only (a `VERSION` or `version.txt` at the tools' root) |
 | Map, movies and Link's pose | the host's `hos_perf_info` (`MkwVkHost::perf_info`) |
-| Local stand-in sender, for checks and testing | see [Tools](#tools) |
+| The launcher's sender | `longshot-build perf-report <game folder> --send` ([build-driver's `perf.rs`](../../../rust/crates/build-driver/src/perf.rs)), started by the launcher in a process of its own; its answer is the [`perf_report` event](build-events.md#the-events) |
 
 A summary goes every `RX_VK_PERF_INTERVAL` seconds of play (default 300, 60 to 840) and at exit, holds at most 16 maps,
 and stays under 60 KiB (`perf_report::kMaxBody`; samples are thinned to fit). The log says `vk: performance statistics
 on (...)` at the first frame. `RX_VK_PERF_TEST_CURL=<path>` (test builds only) replaces curl in the checks.
-The stand-in sender reads its own switches: `LONGSHOT_PERF_URL`, `LONGSHOT_PERF_TIMEOUT`, `LONGSHOT_PERF_MAX_SENDS`
+The launcher's sender reads its own switches: `LONGSHOT_PERF_URL`, `LONGSHOT_PERF_TIMEOUT`, `LONGSHOT_PERF_MAX_SENDS`
 (at most 5 a start by default: the ingest route takes 6 a minute with a burst of 6 per address — the two numbers live together, if you
 raise one, raise the other; one sender at a time, holding `perf_pending/.sending`, a lease it renews while it sends),
 `LONGSHOT_PERF_BACKOFF`, `LONGSHOT_PERF_KEEP_SENT`.
@@ -262,5 +262,5 @@ or `RX_MAPS=<folder>` (the game folder on Linux, a folder of `.map` files on Win
 | `scripts/perf.py chain` | an `HOS_CHAIN` file (+ a sample file of the same run) | The frame's critical path: which thread ran, waited or slept on it, and the hand-offs |
 | `scripts/perf.py cpu` | sampled run folders + Windows maps | CPU time by category, thread and function, publishable (lifted code as one row) |
 | `scripts/perf.py ab` | frame traces of `HOS_AB` runs | Is side 1 faster than side 0, with a confidence interval? |
-| `scripts/perf_report.py` | a game folder | What would the performance statistics send (`--send` sends it, `--tick on\|off` sets the tick, with `--keep-sent on\|off`)? |
+| `longshot-build perf-report` | a game folder | What would the performance statistics send (`--send` sends it, `--tick on\|off` sets the tick, with `--keep-sent on\|off`)? |
 | `mise run tracy-tools` | | Builds `tracy-capture` and `tracy-csvexport` 0.15.0 |

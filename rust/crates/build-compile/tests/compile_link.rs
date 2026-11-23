@@ -45,7 +45,7 @@ fn build(cc: &Path, src: &Path, work: &Path, store: &Path) -> (Vec<serde_json::V
         extra: vec![],
         depfile: true,
         third_party: false,
-        kept: None,
+        listed: None,
     };
     let units = vec![unit("main.c"), unit("other.c")];
     let state = State::load(work);
@@ -59,9 +59,7 @@ fn build(cc: &Path, src: &Path, work: &Path, store: &Path) -> (Vec<serde_json::V
     let keys = Keys::new(anchors, &state, &store, None, compilers);
     let buf = Buf::default();
     let r = Reporter::to(Format::Json, Box::new(buf.clone()));
-    let costs = HashMap::new();
-    let c = compile_all(&units, &keys, &Session { jobs: 1, gate: None, costs: &costs, reporter: &r, compdb: None })
-        .unwrap();
+    let c = compile_all(&units, &keys, &Session { jobs: 1, gate: None, reporter: &r, compdb: None }).unwrap();
     assert!(c.failed.is_empty(), "{:?}", c.failed);
     state.save().unwrap();
     let exe = work.join("prog");

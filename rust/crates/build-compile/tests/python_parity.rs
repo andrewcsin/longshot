@@ -39,17 +39,6 @@ fn the_shader_stamp_is_translator_files_s() {
 
 #[test]
 #[ignore]
-fn the_runtime_is_rtgen_s() {
-    let d = scratch("rt64");
-    python(&format!("import rtgen; rtgen.write({:?})", d.join("py").display().to_string()));
-    build_compile::generated::rt64::write(&root().join("third_party/a64-kit/rt"), &d.join("rs")).unwrap();
-    for f in ["a64.h", "a64_rt.c"] {
-        assert_eq!(std::fs::read(d.join("py").join(f)).unwrap(), std::fs::read(d.join("rs").join(f)).unwrap(), "{f}");
-    }
-}
-
-#[test]
-#[ignore]
 fn generated_files_are_the_old_builder_s() {
     let root = root();
     let d = scratch("generated");
@@ -76,43 +65,4 @@ fn generated_files_are_the_old_builder_s() {
         root.join("builder/setup/longshot.ico").display().to_string()
     ));
     assert_eq!(icon.iter().map(|b| format!("{b:02x}")).collect::<String>(), want);
-}
-
-/// A synthetic lifted file: functions of growing sizes, some with the lifter's note before them, LF and CRLF.
-fn synthetic() -> String {
-    let mut t = String::from("#include \"a64.h\"\nstatic int decl;\n");
-    for i in 0..40u64 {
-        if i % 3 == 0 {
-            t.push_str(&format!("/* f_{:x} note */\n", 0x1000 + i));
-        }
-        t.push_str(&format!("void f_{:x}(Ctx *__restrict A64_NOESC c) {{\n", 0x1000 + i));
-        let body = "    c->x[0] += 1;\n".repeat((i * i * 37 % 700 + 1) as usize);
-        t.push_str(&if i % 5 == 0 { body.replace('\n', "\r\n") } else { body });
-        t.push_str("}\n");
-    }
-    t
-}
-
-#[test]
-#[ignore]
-fn costs_and_cuts_are_chunks_s() {
-    let d = scratch("cuts");
-    let text = synthetic();
-    std::fs::write(d.join("code_000.c"), &text).unwrap();
-    let path = d.join("code_000.c").display().to_string();
-    let want_cost = python(&format!("import kit, chunks; print(chunks.text_cost(open({path:?}, newline='').read()))"));
-    assert_eq!(build_compile::lifted::text_cost(text.as_bytes()).to_string(), want_cost);
-    for budget in [4096u64, 20_000, 1 << 20] {
-        let want = python(&format!(
-            "import kit, chunks, hashlib\np, t = chunks._cut(open({path:?}, newline='').read(), {budget})\n\
-             print('whole' if p is None else ' '.join('%s:%d' % (hashlib.sha1(x.encode()).hexdigest(), c) for x, c in p))"
-        ));
-        let got = match build_compile::lifted::cut(text.as_bytes(), budget) {
-            None => "whole".to_string(),
-            Some(parts) => {
-                parts.iter().map(|(x, c)| format!("{}:{c}", build_core::key::sha1_hex(x))).collect::<Vec<_>>().join(" ")
-            }
-        };
-        assert_eq!(got, want, "budget {budget}");
-    }
 }

@@ -7,6 +7,10 @@
 //! first ([`schedule`], [`compile`]), and links ([`link`]). It says what it does through the build's [`Reporter`]:
 //! a `compile_plan` event, a `unit` event per unit, `eta` as the work goes, the log.
 //!
+//! It builds the new lift's gen/ folder (rust/README.md, "The gen/ folder"): the units `units.txt` lists, each one
+//! object keyed from the content hash the list gives, and the lift's C against `gen/rt`, whose `a64_config.h` the host
+//! is compiled against too (no lift choice is defined on the command line).
+//!
 //! An unchanged rebuild compiles nothing and links nothing: each object's key is found by its source's recorded hash
 //! and its headers' ([`state`]), and each link's record matches. One changed source compiles that unit and relinks its
 //! module. No build-wide input is in a unit's key: a mod, a hook or a patch that changes one lifted unit changes that
@@ -15,9 +19,7 @@
 
 pub mod compile;
 pub mod generated;
-pub mod kept;
 pub mod key;
-pub mod lifted;
 pub mod link;
 pub mod options;
 pub mod packages;
@@ -33,8 +35,8 @@ pub use options::{Mode, Options, Settings};
 use build_core::report::{Event, Reporter, UnitResult};
 use build_core::{Error, IoContext, Result};
 use compile::{Keys, Made};
-use plan::{Kind, Layout, Module, Unit};
-use std::collections::{BTreeMap, HashMap};
+use plan::{Layout, Module, Unit};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -143,12 +145,6 @@ pub enum Outcome {
         /// Their bytes.
         bytes: u64,
     },
-    /// The kept lift does not fit this build (its objects are gone, or another compiler, other flags or headers): the
-    /// driver lifts again. Nothing was compiled.
-    KeptLiftStale {
-        /// The lifted files whose objects were not found (empty: no usable list).
-        files: Vec<String>,
-    },
     /// The compile or a link failed.
     Failed(Failure),
 }
@@ -163,27 +159,6 @@ pub(crate) fn testdir(name: &str) -> PathBuf {
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
     d
-}
-
-/// Whether the compiler takes the light passes' flags (`-opt-disable` is LLVM 22's; a Linux system's older clang
-/// would fail every light chunk): one tiny compile.
-fn light_flags_work(cc: &Path) -> bool {
-    use std::io::Write;
-    use std::process::{Command, Stdio};
-    let Ok(mut child) = Command::new(cc)
-        .args(["-x", "c", "-O1", "-Wno-everything", "-S", "-o", "-", "-"])
-        .args(plan::light_flags())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-    else {
-        return false;
-    };
-    if let Some(mut i) = child.stdin.take() {
-        let _ = i.write_all(b"int f(int x) { return x + 1; }\n");
-    }
-    child.wait().is_ok_and(|s| s.success())
 }
 
 /// The folders a key names instead of spelling them ([`key::Anchors`]).
@@ -225,8 +200,6 @@ struct Prepared {
     l: Layout,
     state: state::State,
     tc: toolchain::Toolchain,
-    kept: BTreeMap<String, plan::KeptFile>,
-    lifted_on_disk: bool,
     p: plan::Plan,
     store: store::Store,
     set: Option<prebuilt::Prebuilt>,
@@ -237,7 +210,7 @@ struct Prepared {
 /// The tools found, the build's own files written, the plan made, the store opened.
 fn prepare(o: &Options, r: &Reporter) -> Result<Prepared> {
     let l = Layout::of(o);
-    for d in [&l.obj, &l.made, &l.gen_dir] {
+    for d in [&l.obj, &l.made] {
         std::fs::create_dir_all(d).at(d)?;
     }
     let state = state::State::load(&l.out);
@@ -245,7 +218,6 @@ fn prepare(o: &Options, r: &Reporter) -> Result<Prepared> {
     let tc = toolchain::Toolchain::find(&o.settings, &o.work, &log)?;
 
     // ---- the files the build writes
-    generated::rt64::write(&o.root.join("third_party/a64-kit/rt"), &l.rt64)?;
     let describe = generated::version::describe(&o.root, o.settings.version.as_deref());
     r.log(format!("version: {describe}"));
     let version = generated::version::define(&describe);
@@ -266,46 +238,13 @@ fn prepare(o: &Options, r: &Reporter) -> Result<Prepared> {
         None
     };
 
-    // ---- the kept lift
-    let kept = if o.kept_lift { kept::read(&l.gen_dir) } else { BTreeMap::new() };
-    let lifted_on_disk = std::fs::read_dir(&l.gen_dir)
-        .map(|d| {
-            d.flatten().any(|e| {
-                let n = e.file_name().to_string_lossy().into_owned();
-                (n.starts_with("code_") && n.ends_with(".c")) || (n.starts_with("lifted_") && n.ends_with(".ll"))
-            })
-        })
-        .unwrap_or(false);
-
     // ---- the compilers, and the plan
     let mut compilers = HashMap::new();
     for cc in [&tc.cc, &tc.cxx] {
         let id = state.compiler(cc, || key::compiler_identity(cc))?;
         compilers.insert(cc.clone(), id);
     }
-    let cc_id = compilers[&tc.cc].clone();
-    let light_ok = match state.light_ok(&cc_id) {
-        Some(ok) => ok,
-        None => {
-            let ok = light_flags_work(&tc.cc);
-            state.set_light_ok(&cc_id, ok);
-            ok
-        }
-    };
-    if !light_ok && o.settings.light_passes_kb.is_some() {
-        r.log("this compiler does not take the light passes' flags: every lifted chunk keeps -O1's module passes");
-    }
-    let largest = |p: &Path| state.largest(p, |t| lifted::largest_function(t) as u64);
-    let inputs = plan::Inputs {
-        options: o,
-        tc: &tc,
-        layout: &l,
-        kept: &kept,
-        light_ok,
-        largest: &largest,
-        version,
-        shader_stamp,
-    };
+    let inputs = plan::Inputs { options: o, tc: &tc, layout: &l, version, shader_stamp };
     let p = plan::plan(&inputs)?;
     for n in &p.notes {
         r.log(n.as_str());
@@ -317,7 +256,7 @@ fn prepare(o: &Options, r: &Reporter) -> Result<Prepared> {
     };
     let set = set_dir.as_deref().and_then(prebuilt::Prebuilt::open);
     let anchors = anchors(o, &tc, &p);
-    Ok(Prepared { l, state, tc, kept, lifted_on_disk, p, store, set, compilers, anchors })
+    Ok(Prepared { l, state, tc, p, store, set, compilers, anchors })
 }
 
 /// What a unit would come to, as [`preview`] tells it.
@@ -367,12 +306,7 @@ pub fn preview(o: &Options, r: &Reporter) -> Result<Vec<Preview>> {
 /// Does the compile [`Options`] ask for, saying what it does through `r`.
 pub fn run(o: &Options, r: &Reporter) -> Result<Outcome> {
     let t0 = Instant::now();
-    let pr = prepare(o, r)?;
-    if o.kept_lift && !pr.lifted_on_disk && pr.kept.is_empty() {
-        r.log("the list of the kept translation is empty or from another translation: translating the game again");
-        return Ok(Outcome::KeptLiftStale { files: Vec::new() });
-    }
-    let Prepared { l, state, tc, kept, lifted_on_disk, p, store, set, compilers, anchors } = pr;
+    let Prepared { l, state, tc, p, store, set, compilers, anchors } = prepare(o, r)?;
     let keys = Keys::new(anchors, &state, &store, set.as_ref(), compilers);
     let units = &p.units;
 
@@ -393,29 +327,14 @@ pub fn run(o: &Options, r: &Reporter) -> Result<Outcome> {
 
     // ---- each unit's key, what the store holds, and the compile of the rest
     let jobs = build_core::jobs::chosen(o.jobs, o.settings.jobs_env.as_deref())?;
-    let costs =
-        std::fs::read_to_string(l.gen_dir.join("chunk_costs.txt")).map(|t| lifted::chunk_costs(&t)).unwrap_or_default();
     let gate = o.settings.mem_gate.then(build_core::memory::Gate::from_env);
     let compdb_dir = l.out.clone();
     let lift_dir = l.gen_dir.clone();
     let c = compile_all(
         units,
         &keys,
-        &Session { jobs, gate: gate.as_ref(), costs: &costs, reporter: r, compdb: Some((&compdb_dir, &lift_dir)) },
+        &Session { jobs, gate: gate.as_ref(), reporter: r, compdb: Some((&compdb_dir, &lift_dir)) },
     )?;
-    if !c.stale.is_empty() {
-        r.log(format!(
-            "the translation kept from the last build does not fit this one ({} of {} files: {}): translating the game again",
-            c.stale.len(),
-            kept.len(),
-            c.stale.iter().take(4).cloned().collect::<Vec<_>>().join(", ")
-        ));
-        let _ = state.save();
-        return Ok(Outcome::KeptLiftStale { files: c.stale });
-    }
-    if !kept.is_empty() && !lifted_on_disk {
-        r.log(format!("the translation kept from the last build: {} files, their objects cached", kept.len()));
-    }
     state.save()?;
     if !c.failed.is_empty() {
         return Ok(Outcome::Failed(Failure {
@@ -435,27 +354,6 @@ pub fn run(o: &Options, r: &Reporter) -> Result<Outcome> {
         let bytes = objects.values().map(|h| h.size).sum();
         r.log(format!("the third-party objects: {} in {} ({} MB)", objects.len(), out.display(), bytes >> 20));
         return Ok(Outcome::ThirdPartySet { objects: objects.len(), bytes });
-    }
-
-    // ---- the kept list, for an update that lets the lifted code go
-    if matches!(o.mode, Mode::Game | Mode::GameOnly) && !p.cut && lifted_on_disk {
-        let mut files = BTreeMap::new();
-        for u in units
-            .iter()
-            .filter(|u| matches!(u.kind, Kind::LiftedC | Kind::LiftedHotC | Kind::LiftedIr | Kind::LiftedHotIr))
-        {
-            let sha1 = state.sha1(&u.source)?;
-            let largest = if u.kind == Kind::LiftedC {
-                state.largest(&u.source, |t| lifted::largest_function(t) as u64)?
-            } else {
-                0
-            };
-            files.insert(
-                u.name.clone(),
-                plan::KeptFile { sha1, size: std::fs::metadata(&u.source).at(&u.source)?.len(), largest },
-            );
-        }
-        kept::write(&l.gen_dir, &files)?;
     }
 
     // ---- the links
@@ -491,8 +389,6 @@ pub struct Session<'a> {
     pub jobs: usize,
     /// The memory gate (`None`: the job count alone).
     pub gate: Option<&'a build_core::memory::Gate>,
-    /// The lift's cost estimates (`chunk_costs.txt`), by file name.
-    pub costs: &'a HashMap<String, u64>,
     /// Where events go.
     pub reporter: &'a Reporter,
     /// Where to write `compile_commands.json`, and the lift's folder it leaves out.
@@ -512,8 +408,6 @@ pub struct Compiled {
     pub retried: usize,
     /// Units that did not compile, alone either.
     pub failed: Vec<FailedUnit>,
-    /// Kept lifted units whose objects were not found (then nothing was compiled).
-    pub stale: Vec<String>,
     /// The compilers' seconds, summed (game, renderer).
     pub seconds_by: (f64, f64),
 }
@@ -529,7 +423,6 @@ pub fn compile_all(units: &[Unit], keys: &Keys, s: &Session) -> Result<Compiled>
     }
     let mut key: Vec<Option<String>> = vec![None; units.len()];
     let mut work = Vec::new();
-    let mut stale = Vec::new();
     for (i, u) in units.iter().enumerate() {
         if let Some(k) = keys.find(&base[i], u.third_party) {
             if compile::up_to_date(&u.object, &k) {
@@ -542,13 +435,7 @@ pub fn compile_all(units: &[Unit], keys: &Keys, s: &Session) -> Result<Compiled>
                 continue;
             }
         }
-        if u.kept.is_some() && !u.source.exists() {
-            stale.push(u.name.clone());
-        }
         work.push(i);
-    }
-    if !stale.is_empty() {
-        return Ok(Compiled { bases: base, keys: key, stale, ..Compiled::default() });
     }
     for (i, u) in units.iter().enumerate() {
         if key[i].is_some() {
@@ -565,20 +452,14 @@ pub fn compile_all(units: &[Unit], keys: &Keys, s: &Session) -> Result<Compiled>
         link::write_compdb(dir, &compdb);
     }
 
-    let size = |u: &Unit| match &u.kept {
-        Some(k) if !u.source.exists() => k.size,
-        _ => std::fs::metadata(&u.source).map_or(0, |m| m.len()),
-    };
+    let size = |u: &Unit| std::fs::metadata(&u.source).map_or(0, |m| m.len());
     let mut expect = vec![0.0; units.len()];
     let mut need = vec![0u64; units.len()];
     for &i in &work {
         let u = &units[i];
         let n = object_name(u);
-        expect[i] = compile::seconds(u, size(u), s.costs.get(&u.name).copied(), state.seconds(&n));
-        let largest = matches!(u.kind, Kind::LiftedC)
-            .then(|| state.largest(&u.source, |t| lifted::largest_function(t) as u64).ok())
-            .flatten();
-        need[i] = compile::mem_need(u, size(u), largest, state.peak_mb(&n));
+        expect[i] = compile::seconds(u, size(u), state.seconds(&n));
+        need[i] = compile::mem_need(u, size(u), state.peak_mb(&n));
     }
     // (the longest first: no long one starts late and runs alone at the end)
     work.sort_by(|&a, &b| expect[b].total_cmp(&expect[a]).then(a.cmp(&b)));
@@ -700,7 +581,7 @@ pub fn compile_all(units: &[Unit], keys: &Keys, s: &Session) -> Result<Compiled>
         "compiler time (summed across parallel jobs): host and game {:.1}s, renderer {:.1}s",
         seconds_by.0, seconds_by.1
     ));
-    Ok(Compiled { bases: base, keys: key, compiled, retried, failed: still, stale: Vec::new(), seconds_by })
+    Ok(Compiled { bases: base, keys: key, compiled, retried, failed: still, seconds_by })
 }
 
 /// `f` over `0..n`, on up to `jobs` threads, the results in order.
@@ -790,17 +671,6 @@ fn links(
     let vk_objs = objs(Module::Renderer);
     // (lld's own threads: the link runs alone, after the compile, with the build's workers)
     let threads = tc.linker(&[if linux { format!("--threads={jobs}") } else { format!("/threads:{jobs}") }]);
-    let hot_order = || -> Vec<String> {
-        let f = o.work.join("hot_order.txt");
-        if !f.exists() || s.no_order {
-            return vec![];
-        }
-        if linux {
-            tc.linker(&[format!("--symbol-ordering-file={}", f.display()), "--no-warn-symbol-ordering".into()])
-        } else {
-            tc.linker(&[format!("/order:@{}", f.display().to_string().replace('\\', "/")), "/ignore:4037".into()])
-        }
-    };
     let host_libs: Vec<String> = if linux {
         ["-lpthread", "-ldl", "-lm"].map(String::from).to_vec()
     } else {
@@ -839,14 +709,10 @@ fn links(
                 "-Wl,--export-dynamic-symbol=hos_posix_*".into(),
                 format!("@{}", rsp.display()),
             ]);
-            cmd.extend(hot_order());
             if s.tracy {
                 cmd.extend(
                     ["-Wl,--export-dynamic-symbol=___tracy_*", "-static-libstdc++", "-static-libgcc"].map(String::from),
                 );
-            }
-            if s.pgo == options::Pgo::Generate {
-                cmd.push("-fprofile-instr-generate".into());
             }
             cmd.extend(p.ffmpeg_linux_libs.iter().cloned());
             cmd.extend(host_libs.iter().cloned());
@@ -857,11 +723,7 @@ fn links(
             cmd.extend(["-o".into(), exe.display().to_string()]);
             cmd.extend(tc.linker(&[format!("/map:{}", exe.with_extension("map").display())]));
             cmd.extend([tc.link_opt("/stack:8388608"), format!("@{}", rsp.display())]);
-            cmd.extend(hot_order());
             cmd.extend(host_libs.iter().cloned());
-            if s.pgo == options::Pgo::Generate {
-                cmd.push(tc.link_opt("/nodefaultlib:clang_rt.profile.lib"));
-            }
             cmd.extend(exe_resources(o, l)?.iter().map(|p| p.display().to_string()));
             if s.release {
                 // (no console window)

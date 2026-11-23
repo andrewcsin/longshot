@@ -44,17 +44,6 @@ impl Pgo {
     }
 }
 
-/// Which lifted chunks `LONGSHOT_CHUNK_OPT` sends to its level.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ChunkOpt {
-    /// None: the lifted chunks at the lifted code's level.
-    Off,
-    /// Every one.
-    All,
-    /// The chunks a file names: a `code_*.c` a line, or `f_` names for the chunks that define them.
-    List(PathBuf),
-}
-
 /// An optimisation level.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Level {
@@ -122,31 +111,14 @@ pub struct Settings {
     pub tracy_fibers: bool,
     /// `RX_RELEASE=1`: a release (no console window; shaders prepared before the title).
     pub release: bool,
-    /// `RX_PGO`: the hot code's profile.
-    pub pgo: Pgo,
     /// `RX_VK_PGO`: the renderer's profile.
     pub vk_pgo: Pgo,
-    /// `RX_MARK_BITMAP` (on unless off): lifted stores mark only GPU pages.
-    pub mark_bitmap: bool,
-    /// The lifted code's level (today -O1). Not a switch of build.py's: see [`Settings::ir_level`].
-    pub lifted_level: Level,
-    /// `RX_HOT_OPT`: the hot pieces' and hot units' level (O2).
+    /// `RX_HOT_OPT`: the guest profile's hot units' level (O2).
     pub hot_level: Level,
-    /// `RX_A64_RT_O2` (on unless off): the shared A64 helpers at -O2.
+    /// `RX_A64_RT_O2` (on unless off): the lift's runtime (`gen/rt/a64_rt.c`, `a64_fp.c`) at -O2.
     pub a64_rt_o2: bool,
-    /// `LONGSHOT_LIGHT_PASSES` / `_KB`: lifted chunks whose largest function is under this many KB compile without
-    /// -O1's module passes; `None`: off.
-    pub light_passes_kb: Option<u64>,
-    /// `LONGSHOT_CHUNK_OPT`.
-    pub chunk_opt: ChunkOpt,
-    /// `LONGSHOT_CHUNK_LEVEL` (O2).
-    pub chunk_level: Level,
-    /// `LONGSHOT_CHUNK_PART_MB` (6): a chunk sent to `chunk_level` is cut into parts of about this much compile cost.
-    pub chunk_part_mb: u64,
-    /// The new lifter's units' level (`LONGSHOT_IR_LEVEL`, default the lifted code's, as build.py compiles them).
+    /// The lifted units' level (`LONGSHOT_IR_LEVEL`, O1).
     pub ir_level: Level,
-    /// `RX_NO_ORDER`: no link order from `hot_order.txt`.
-    pub no_order: bool,
     /// `LONGSHOT_MEM_GATE=0`: compilers start by the job count alone.
     pub mem_gate: bool,
     /// `LONGSHOT_OBJ_STORE`: one object store for every work folder; else the work folder's own.
@@ -181,17 +153,6 @@ impl Settings {
         let emsdk = path(get("EMSDK")).unwrap_or_else(|| {
             if cfg!(windows) { PathBuf::from(r"C:\emsdk") } else { PathBuf::from(home).join("emsdk") }
         });
-        let light_passes_kb = (!matches!(
-            get("LONGSHOT_LIGHT_PASSES").map(|v| v.trim().to_ascii_lowercase()).as_deref(),
-            Some("0" | "false" | "off" | "no")
-        ))
-        .then(|| get("LONGSHOT_LIGHT_PASSES_KB").and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(1024).max(1));
-        let chunk_opt = match get("LONGSHOT_CHUNK_OPT").map(|v| v.trim().to_string()) {
-            None => ChunkOpt::Off,
-            Some(v) if v.is_empty() || !on(Some(&v)) => ChunkOpt::Off,
-            Some(v) if v.eq_ignore_ascii_case("all") => ChunkOpt::All,
-            Some(v) => ChunkOpt::List(PathBuf::from(v)),
-        };
         let level = |name: &str, default: Level| get(name).and_then(|v| Level::parse(&v)).unwrap_or(default);
         let third_party_objects = match get("LONGSHOT_THIRD_PARTY_OBJECTS").map(|v| v.trim().to_string()) {
             None => None,
@@ -218,24 +179,13 @@ impl Settings {
             tracy: get("LONGSHOT_TRACY").as_deref() == Some("1"),
             tracy_fibers: get("LONGSHOT_TRACY_FIBERS").as_deref() == Some("1"),
             release: get("RX_RELEASE").as_deref() == Some("1"),
-            pgo: Pgo::from(get("RX_PGO")),
             vk_pgo: Pgo::from(get("RX_VK_PGO")),
-            mark_bitmap: !matches!(
-                get("RX_MARK_BITMAP").map(|v| v.trim().to_ascii_lowercase()).as_deref(),
-                Some("0" | "off" | "false" | "no")
-            ),
-            lifted_level: Level::O1,
             hot_level: level("RX_HOT_OPT", Level::O2),
             a64_rt_o2: !matches!(
                 get("RX_A64_RT_O2").map(|v| v.trim().to_ascii_lowercase()).as_deref(),
                 Some("" | "0" | "false" | "off" | "no")
             ),
-            light_passes_kb,
-            chunk_opt,
-            chunk_level: level("LONGSHOT_CHUNK_LEVEL", Level::O2),
-            chunk_part_mb: get("LONGSHOT_CHUNK_PART_MB").and_then(|v| v.trim().parse().ok()).unwrap_or(6),
             ir_level: level("LONGSHOT_IR_LEVEL", Level::O1),
-            no_order: get("RX_NO_ORDER").is_some_and(|v| !v.is_empty()),
             mem_gate: get("LONGSHOT_MEM_GATE").as_deref() != Some("0"),
             obj_store: path(get("LONGSHOT_OBJ_STORE")).filter(|p| p.as_os_str() != "0"),
             third_party_objects,
@@ -248,16 +198,19 @@ impl Settings {
 /// A compile.
 #[derive(Clone, Debug)]
 pub struct Options {
-    /// The builder's source tree: `host/`, `gpu/`, `third_party/`, `nx2/rt`, `assets/`.
+    /// The builder's source tree: `host/`, `gpu/`, `third_party/`, `assets/`.
     pub root: PathBuf,
-    /// The work folder: the lift's output in `sa/gen`, the build in `sa/build`.
+    /// The work folder: the Windows resources the driver writes (`longshot_game.res`), the toolchain's probes.
     pub work: PathBuf,
+    /// The lift's output (rust/README.md, "The gen/ folder"): `units.txt` and its units, `table.c`, `imports.c`,
+    /// `image.c`, `rt/`.
+    pub gen_dir: PathBuf,
+    /// The build's folder: the objects, the executable and the renderer's module, the compile's state.
+    pub build_dir: PathBuf,
     /// What to make.
     pub mode: Mode,
     /// Compilers at once (`--jobs`); `None`: `LONGSHOT_JOBS`, else one per CPU thread but one.
     pub jobs: Option<usize>,
-    /// The lifted C was let go after the last build: its objects are taken by the kept list ([`crate::kept`]).
-    pub kept_lift: bool,
     /// The object store's folder: one the builder's updates leave alone (a per-user cache the driver chooses), else
     /// `LONGSHOT_OBJ_STORE`, else the work folder's `objects/`.
     pub store: Option<PathBuf>,
@@ -266,7 +219,8 @@ pub struct Options {
 }
 
 impl Options {
-    /// A compile of the game in `work`, from the tree at `root`, with the environment's switches.
+    /// A compile of the game in `work` (the lift's output in `<work>/gen`, the build in `<work>/build`), from the tree
+    /// at `root`, with the environment's switches.
     pub fn new(root: impl Into<PathBuf>, work: impl Into<PathBuf>) -> Options {
         let settings = Settings::from_env();
         let mode = if on(std::env::var("RX_VK_ONLY").ok().as_deref()) {
@@ -276,22 +230,22 @@ impl Options {
         } else {
             Mode::Game
         };
-        Options { root: root.into(), work: work.into(), mode, jobs: None, kept_lift: false, store: None, settings }
-    }
-
-    /// The lift's output (`<work>/sa/gen`).
-    pub fn gen_dir(&self) -> PathBuf {
-        self.work.join("sa").join("gen")
+        let work: PathBuf = work.into();
+        Options {
+            root: root.into(),
+            gen_dir: work.join("gen"),
+            build_dir: work.join("build"),
+            work,
+            mode,
+            jobs: None,
+            store: None,
+            settings,
+        }
     }
 
     /// The object store's folder.
     pub fn store_dir(&self) -> PathBuf {
         self.store.clone().or_else(|| self.settings.obj_store.clone()).unwrap_or_else(|| self.work.join("objects"))
-    }
-
-    /// The build's folder (`<work>/sa/build`).
-    pub fn build_dir(&self) -> PathBuf {
-        self.work.join("sa").join("build")
     }
 }
 
@@ -308,26 +262,19 @@ mod tests {
     #[test]
     fn the_switches_read_as_build_py_reads_them() {
         let s = settings(&[]);
-        assert!(s.mark_bitmap && s.a64_rt_o2 && s.mem_gate);
-        assert_eq!(s.light_passes_kb, Some(1024));
-        assert_eq!((s.hot_level, s.chunk_level, s.chunk_part_mb), (Level::O2, Level::O2, 6));
-        assert_eq!(s.chunk_opt, ChunkOpt::Off);
+        assert!(s.a64_rt_o2 && s.mem_gate);
+        assert_eq!((s.hot_level, s.ir_level), (Level::O2, Level::O1));
         let s = settings(&[
-            ("LONGSHOT_LIGHT_PASSES", "off"),
             ("RX_HOT_OPT", "O1"),
-            ("RX_PGO", "gen"),
             ("RX_VK_PGO", "/p.profdata"),
-            ("LONGSHOT_CHUNK_OPT", "all"),
             ("RX_A64_RT_O2", ""),
+            ("LONGSHOT_IR_LEVEL", "-O2"),
             ("LONGSHOT_THIRD_PARTY_OBJECTS", "0"),
         ]);
-        assert_eq!(s.light_passes_kb, None);
-        assert_eq!(s.hot_level, Level::O1);
-        assert_eq!((s.pgo, s.vk_pgo), (Pgo::Generate, Pgo::Use("/p.profdata".into())));
-        assert_eq!(s.chunk_opt, ChunkOpt::All);
+        assert_eq!((s.hot_level, s.ir_level), (Level::O1, Level::O2));
+        assert_eq!(s.vk_pgo, Pgo::Use("/p.profdata".into()));
         assert!(!s.a64_rt_o2, "RX_A64_RT_O2 set but empty is off");
         assert_eq!(s.third_party_objects, Some(None));
-        assert_eq!(settings(&[("LONGSHOT_CHUNK_OPT", "no")]).chunk_opt, ChunkOpt::Off);
-        assert_eq!(settings(&[("LONGSHOT_LIGHT_PASSES_KB", "x")]).light_passes_kb, Some(1024));
+        assert_eq!(settings(&[("RX_VK_PGO", "gen")]).vk_pgo, Pgo::Generate);
     }
 }

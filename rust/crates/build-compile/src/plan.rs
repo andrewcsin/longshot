@@ -1,6 +1,7 @@
 //! Every unit the compile builds, with its compiler and flags, and the two links (`build.py`'s `main` up to the compile).
 //!
-//! The game's executable is the lift's output (the lifted units and the lift's tables), the runtime in `host/`, and the
+//! The game's executable is the lift's output (rust/README.md, "The gen/ folder": the units `units.txt` lists, the
+//! function table, the import stubs, the boot constants and the lift's runtime in `gen/rt`), the host in `host/`, and the
 //! libraries it uses (libopus, zstd's decoder, Tracy's client in a Tracy build). The renderer, `longshot_vk.so` /
 //! `longshot_vk.dll`, is a module of its own: `gpu/vk` with Eden's shader recompiler, sirit, Dear ImGui, ReShade's FX
 //! compiler and zbic's zstd.
@@ -9,8 +10,7 @@
 //! build.py's object keys (a profile's hash, the include order, the splitter's hash), it is left off the command and
 //! the thing itself goes in the key ([`Unit::extra`]), as the compiled code is the same.
 
-use crate::lifted;
-use crate::options::{ChunkOpt, Level, Mode, Options, Pgo, Settings};
+use crate::options::{Level, Mode, Options, Pgo};
 use crate::packages;
 use crate::toolchain::Toolchain;
 use build_core::{Error, IoContext, Result};
@@ -28,15 +28,11 @@ pub enum Module {
 /// What a unit is, for its memory need, its time estimate and the failure's account.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
-    /// The old lifter's C chunk (`code_NNN.c`).
-    LiftedC,
-    /// The old lifter's hot piece (`code_hot*.c`).
-    LiftedHotC,
-    /// The new lifter's LLVM IR unit (`lifted_*.ll`).
+    /// A lifted unit, LLVM IR (`lifted_*.ll`).
     LiftedIr,
-    /// The new lifter's hot unit (`lifted_hot_*.ll`).
+    /// A hot lifted unit (`lifted_hot_*.ll`), at the hot code's level.
     LiftedHotIr,
-    /// The lift's other C: its tables, stubs, the runtime it is compiled against.
+    /// The lift's C: the function table, the import stubs, the boot constants, its runtime (`gen/rt`).
     LiftC,
     /// A source of the tree (host/, gpu/vk's own files).
     Tree,
@@ -49,19 +45,20 @@ pub enum Kind {
 impl Kind {
     /// Whether the lift wrote it (a failure there may be the lift's: the driver lifts again).
     pub fn from_lift(self) -> bool {
-        matches!(self, Kind::LiftedC | Kind::LiftedHotC | Kind::LiftedIr | Kind::LiftedHotIr | Kind::LiftC)
+        matches!(self, Kind::LiftedIr | Kind::LiftedHotIr | Kind::LiftC)
     }
 }
 
-/// A lifted file the last build let go ([`crate::kept`]): what was recorded of it.
+/// What the lift's `units.txt` says of a lifted unit.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct KeptFile {
-    /// Its content's hash.
+pub struct Listed {
+    /// Its text's SHA-1: its object's key starts from it, so a cold build hashes none of the IR again (while the file
+    /// is at this size; else it is read).
     pub sha1: String,
-    /// Its size.
-    pub size: u64,
-    /// Its largest function, in bytes.
-    pub largest: u64,
+    /// Its file's size.
+    pub bytes: u64,
+    /// Its estimated compile cost (bytes of IR, a function's size plus its square over 1.4 MB): the compile's order.
+    pub cost: u64,
 }
 
 /// One compile.
@@ -87,8 +84,8 @@ pub struct Unit {
     pub depfile: bool,
     /// Whether the release's prebuilt set may hold its object.
     pub third_party: bool,
-    /// The lifted source is not on disk: what the kept list says of it.
-    pub kept: Option<KeptFile>,
+    /// A lifted unit: what `units.txt` says of it.
+    pub listed: Option<Listed>,
 }
 
 /// The folders of the tree and the build.
@@ -106,21 +103,21 @@ pub struct Layout {
     pub obj: PathBuf,
     /// The files the build writes for the renderer.
     pub made: PathBuf,
-    /// The runtime written from a64-kit's (`rt64/`).
-    pub rt64: PathBuf,
+    /// The lift's runtime and its headers (`gen/rt`: `a64.h`, `a64_config.h`), which the host is compiled against.
+    pub rt: PathBuf,
 }
 
 impl Layout {
     /// The layout of a compile.
     pub fn of(o: &Options) -> Layout {
-        let out = o.build_dir();
+        let out = o.build_dir.clone();
         Layout {
             root: o.root.clone(),
             work: o.work.clone(),
-            gen_dir: o.gen_dir(),
+            gen_dir: o.gen_dir.clone(),
             obj: out.join("obj"),
-            made: out.join("gen"),
-            rt64: out.join("rt64"),
+            made: out.join("made"),
+            rt: o.gen_dir.join("rt"),
             out,
         }
     }
@@ -147,8 +144,6 @@ pub struct Plan {
     pub ngx: Option<PathBuf>,
     /// Whether the game's executable is linked.
     pub link_game: bool,
-    /// Whether a lifted chunk was cut into parts (then no kept list: the parts are not the chunk's object).
-    pub cut: bool,
     /// The log's lines about the plan.
     pub notes: Vec<String>,
 }
@@ -174,77 +169,9 @@ fn file_name(p: &Path) -> String {
     p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
-/// The light passes: the module passes -O1 runs that LLVM marks optional, turned off for ordinary lifted chunks
-/// (measured on single chunks: -21..-34 % compile time, +3..5 % code, the same peak memory; -O1's inliner barely
-/// inlines lifted code). A chunk with a function of `light_passes_kb` or more keeps them: without the module passes a
-/// giant's later passes blow up.
-pub const LIGHT_PASSES: [&str; 14] = [
-    "ipsccp",
-    "called-value-propagation",
-    "globalopt",
-    "openmp-opt",
-    "deadargelim",
-    "globaldce",
-    "elim-avail-extern",
-    "rpo-function-attrs",
-    "function-attrs",
-    "constmerge",
-    "cg-profile",
-    "rel-lookup-table-converter",
-    "inline",
-    "inliner-ml-advisor-release",
-];
-
-/// The light passes' flags (the option prints a line per pass and function without the second).
-pub fn light_flags() -> Vec<String> {
-    vec![
-        "-mllvm".into(),
-        format!("-opt-disable={}", LIGHT_PASSES.join(",")),
-        "-mllvm".into(),
-        "-opt-bisect-verbose=false".into(),
-    ]
-}
-
 /// `flags` with the level `from` replaced by `to`.
 fn relevel(flags: &[String], from: Level, to: Level) -> Vec<String> {
     flags.iter().map(|f| if f == from.flag() { to.flag().to_string() } else { f.clone() }).collect()
-}
-
-/// The lifted C's chunks `LONGSHOT_CHUNK_OPT` selects (`None`: none; `Some(None)`: all).
-fn chunk_selection(s: &Settings, gen_dir: &Path) -> Result<Option<Option<Vec<String>>>> {
-    match &s.chunk_opt {
-        ChunkOpt::Off => Ok(None),
-        ChunkOpt::All => Ok(Some(None)),
-        ChunkOpt::List(file) => {
-            let text = std::fs::read_to_string(file).map_err(|e| {
-                Error::player(
-                    "chunk_opt_unreadable",
-                    format!("LONGSHOT_CHUNK_OPT: cannot read {} ({e})", file.display()),
-                )
-            })?;
-            let (mut chunks, mut want) = (Vec::new(), std::collections::HashSet::new());
-            for n in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
-                if n.starts_with("code_") {
-                    chunks.push(n.to_string());
-                } else {
-                    want.insert(n.as_bytes().to_vec());
-                }
-            }
-            if !want.is_empty() {
-                for p in sorted_files(gen_dir, |n| n.starts_with("code_") && n.ends_with(".c")) {
-                    let name = file_name(&p);
-                    if chunks.contains(&name) {
-                        continue;
-                    }
-                    let text = std::fs::read(&p).at(&p)?;
-                    if lifted::definitions(&text).iter().any(|d| want.contains(d.name(&text))) {
-                        chunks.push(name);
-                    }
-                }
-            }
-            Ok(Some(Some(chunks)))
-        }
-    }
 }
 
 /// Context for the plan: what it reads besides the options.
@@ -255,12 +182,6 @@ pub struct Inputs<'a> {
     pub tc: &'a Toolchain,
     /// The folders.
     pub layout: &'a Layout,
-    /// The lifted files the last build let go, when the lifted C is not on disk.
-    pub kept: &'a std::collections::BTreeMap<String, KeptFile>,
-    /// Whether the compiler takes the light passes' flags.
-    pub light_ok: bool,
-    /// A lifted file's largest function (from the state, or read).
-    pub largest: &'a dyn Fn(&Path) -> Result<u64>,
     /// The version line's define.
     pub version: String,
     /// The shader translator's stamp (when the renderer is built).
@@ -289,138 +210,51 @@ pub fn plan(i: &Inputs) -> Result<Plan> {
         extra: Vec::new(),
         depfile: true,
         third_party: false,
-        kept: None,
+        listed: None,
     };
 
     // ---- the lift's output
     let base = [tc.target.clone(), tc.cpu.clone()].concat();
-    let mut fl = base.clone();
-    fl.extend([inc(&l.rt64), inc(gen_dir), inc(&l.r("third_party/a64-kit/rt"))]);
-    // (the old lifter's C includes headers of nx2/rt; the new lifter's IR includes nothing)
-    fl.push(inc(&l.r("nx2/rt")));
-    fl.extend(s(&["-Wno-everything", "-fno-strict-aliasing", "-mcx16", st.lifted_level.flag(), "-g0"]));
-    // (LoopRotate's header copies capped: most of the compile time in goto-dense giants otherwise; capture tracking
-    // past LLVM's 100 uses: the context parameter is noescape)
-    fl.extend(s(&["-mllvm", "-rotation-max-header-size=0", "-ffunction-sections"]));
-    fl.extend(s(&["-mllvm", "-capture-tracking-max-uses-to-explore=5000", "-DA64_POLLING", "-DA64_WRITE_TRACK"]));
-    if st.mark_bitmap {
-        fl.push("-DA64_MARK_BITMAP".into());
-    }
-    let lifted_level = st.lifted_level;
-    let mut hot_fl = relevel(&fl, lifted_level, st.hot_level);
-    let mut hot_extra = Vec::new();
-    match &st.pgo {
-        Pgo::Off => {}
-        // (counted at -O1, which builds much sooner; the counters are placed before the optimiser, so a profile from it
-        // fits the -O2 build)
-        Pgo::Generate => {
-            hot_fl = relevel(&hot_fl, Level::O2, Level::O1);
-            hot_fl.extend(s(&["-fprofile-instr-generate", "-mllvm", "-disable-vp=true"]));
-        }
-        Pgo::Use(prof) => {
-            let bytes = std::fs::read(prof).at(prof)?;
-            hot_fl.push(format!("-fprofile-instr-use={}", prof.display()));
-            // (the profile's content in the key, not its path: an update with a new profile at the same path builds again)
-            hot_extra.push(("profile".to_string(), sha1_smol::Sha1::from(&bytes).digest().to_string().into_bytes()));
-        }
-    }
-    let rt_fl = if st.a64_rt_o2 { relevel(&fl, lifted_level, Level::O2) } else { fl.clone() };
-    p.notes.push(format!(
-        "shared A64 runtime helpers at {} (RX_A64_RT_O2=0: the lifted code's level)",
-        if st.a64_rt_o2 { "O2" } else { lifted_level.flag() }
-    ));
-    // (the new lifter's IR: the lifted flags that reach code generation; -I and -D mean nothing to IR)
-    let ir_fl: Vec<String> = fl
-        .iter()
-        .filter(|f| !f.starts_with("-I") && !f.starts_with("-D") && *f != "-fno-strict-aliasing")
-        .map(|f| if f == lifted_level.flag() { st.ir_level.flag().to_string() } else { f.clone() })
-        .collect();
+    // (the units: IR includes nothing and defines nothing, so only what reaches code generation. LoopRotate's header
+    // copies capped and capture tracking past LLVM's 100 uses: the context parameter is noescape)
+    let mut ir_fl = base.clone();
+    ir_fl.extend(s(&["-Wno-everything", "-mcx16", st.ir_level.flag(), "-g0", "-ffunction-sections"]));
+    ir_fl.extend(s(&["-mllvm", "-rotation-max-header-size=0", "-mllvm", "-capture-tracking-max-uses-to-explore=5000"]));
     let ir_hot_fl = relevel(&ir_fl, st.ir_level, st.hot_level);
-    let light_kb = st.light_passes_kb.filter(|_| i.light_ok);
-    let chunks_sel = chunk_selection(st, gen_dir)?;
-    let part_mb = if chunks_sel.is_some() && i.kept.is_empty() { st.chunk_part_mb } else { 0 };
-    let mut light_names = Vec::new();
+    // (the lift's C: against gen/rt alone, the lift's choices in its a64_config.h, none on the command line)
+    let mut lift_fl = base.clone();
+    lift_fl.push(inc(&l.rt));
+    lift_fl.extend(s(&["-Wno-everything", "-fno-strict-aliasing", "-mcx16", "-O1", "-g0", "-ffunction-sections"]));
+    let rt_fl = if st.a64_rt_o2 { relevel(&lift_fl, Level::O1, Level::O2) } else { lift_fl.clone() };
+    p.notes.push(format!("the lift's runtime at {} (RX_A64_RT_O2=0: -O1)", if st.a64_rt_o2 { "-O2" } else { "-O1" }));
 
-    if with_lift {
-        let mut lifted: Vec<(PathBuf, Option<KeptFile>)> =
-            sorted_files(gen_dir, |n| n.starts_with("code_") && n.ends_with(".c"))
-                .into_iter()
-                .map(|p| (p, None))
-                .collect();
-        lifted.extend(
-            sorted_files(gen_dir, |n| n.starts_with("lifted_") && n.ends_with(".ll")).into_iter().map(|p| (p, None)),
-        );
-        if o.kept_lift && lifted.is_empty() {
-            lifted = i.kept.iter().map(|(n, k)| (gen_dir.join(n), Some(k.clone()))).collect();
-        }
-        for (src, kept) in lifted {
-            let name = file_name(&src);
-            let stem = name.rsplit_once('.').map_or(name.as_str(), |x| x.0).to_string();
-            let mut u =
-                unit(name.clone(), Module::Game, Kind::LiftedC, &tc.cc, src.clone(), &format!("{stem}.o"), fl.clone());
-            if name.starts_with("lifted_hot_") && name.ends_with(".ll") {
-                // (the guest profile's hottest: branch weights and entry counts are in the IR itself)
-                (u.kind, u.flags, u.depfile) = (Kind::LiftedHotIr, ir_hot_fl.clone(), false);
-            } else if name.ends_with(".ll") {
-                (u.kind, u.flags, u.depfile) = (Kind::LiftedIr, ir_fl.clone(), false);
-            } else if name.starts_with("code_hot") {
-                (u.kind, u.flags, u.extra) = (Kind::LiftedHotC, hot_fl.clone(), hot_extra.clone());
-            } else {
-                let selected = chunks_sel.as_ref().is_some_and(|sel| sel.as_ref().is_none_or(|v| v.contains(&name)));
-                if selected {
-                    u.flags = relevel(&fl, lifted_level, st.chunk_level);
-                    if part_mb > 0
-                        && let Some(parts) = chunk_parts(&src, part_mb, &l.out.join("split"))?
-                    {
-                        p.cut = true;
-                        for (n, part) in parts.into_iter().enumerate() {
-                            let mut pu = u.clone();
-                            pu.name = file_name(&part);
-                            pu.source = part;
-                            pu.object = l.obj.join(format!("{stem}.p{n}.o"));
-                            pu.extra.push(("chunk part".into(), format!("{part_mb}").into_bytes()));
-                            p.units.push(pu);
-                        }
-                        continue;
-                    }
-                } else if let Some(kb) = light_kb {
-                    let largest = match &kept {
-                        Some(k) => k.largest,
-                        None => (i.largest)(&src)?,
-                    };
-                    if largest < kb * 1024 {
-                        u.flags.extend(light_flags());
-                        light_names.push(name.clone());
-                    }
-                }
-            }
-            u.kept = kept;
+    if with_lift && matches!(o.mode, Mode::Game | Mode::GameOnly) {
+        for (name, listed) in lifted_units(gen_dir)? {
+            let hot = name.starts_with("lifted_hot_");
+            let stem = name.trim_end_matches(".ll").to_string();
+            let mut u = unit(
+                name.clone(),
+                Module::Game,
+                if hot { Kind::LiftedHotIr } else { Kind::LiftedIr },
+                &tc.cc,
+                gen_dir.join(&name),
+                &format!("{stem}.o"),
+                // (the guest profile's hottest: their branch weights and entry counts are in the IR itself)
+                if hot { ir_hot_fl.clone() } else { ir_fl.clone() },
+            );
+            u.depfile = false;
+            u.listed = Some(listed);
             p.units.push(u);
         }
-        let mut lift_c: Vec<PathBuf> =
-            ["a64_table.c", "a64_hooks.c", "a64_suyu.c"].iter().map(|f| gen_dir.join(f)).collect();
-        lift_c.push(l.rt64.join("a64_rt.c"));
-        lift_c.extend(["a64_stubs.c", "hos_image.c", "nvn2_exports.c"].iter().map(|f| gen_dir.join(f)));
-        for src in lift_c {
+    }
+    if with_lift {
+        for rel in LIFT_C {
+            let src = gen_dir.join(rel);
             let name = file_name(&src);
-            let flags = if name == "a64_rt.c" || name == "a64_suyu.c" { rt_fl.clone() } else { fl.clone() };
-            let obj = format!("{}.o", &name[..name.len() - 2]);
+            let flags = if rel.starts_with("rt/") { rt_fl.clone() } else { lift_fl.clone() };
+            let obj = format!("lift_{}.o", name.trim_end_matches(".c"));
             p.units.push(unit(name, Module::Game, Kind::LiftC, &tc.cc, src, &obj, flags));
         }
-    }
-    if let Some(sel) = &chunks_sel {
-        let level = st.chunk_level.flag();
-        p.notes.push(match sel {
-            None => format!("LONGSHOT_CHUNK_OPT=all: every lifted chunk at {level}"),
-            Some(v) => format!("LONGSHOT_CHUNK_OPT: {} lifted chunks at {level}: {}", v.len(), v.join(" ")),
-        });
-    }
-    if let Some(kb) = light_kb {
-        p.notes.push(format!(
-            "{} lifted chunks without -O1's module passes (LONGSHOT_LIGHT_PASSES, functions under {kb} KB): {}",
-            light_names.len(),
-            light_names.join(" ")
-        ));
     }
 
     // ---- the runtime (host/), and what only it uses
@@ -558,8 +392,8 @@ pub fn plan(i: &Inputs) -> Result<Plan> {
         plan_renderer(i, &mut p, &tracy_flags, &dirs)?;
     }
     if matches!(o.mode, Mode::DryRun | Mode::ThirdPartySet(_)) {
-        // (the lift's files: there is no game here; the runtime from a64-kit's stays)
-        p.units.retain(|u| u.source.parent() != Some(gen_dir.as_path()));
+        // (the lift's files: there is no game here)
+        p.units.retain(|u| !u.source.starts_with(gen_dir));
     }
     if let Mode::ThirdPartySet(_) = o.mode {
         p.units.retain(|u| u.third_party);
@@ -598,7 +432,7 @@ fn zstd_units(l: &Layout, cc: &Path, flags: &[String]) -> Vec<Unit> {
                 extra: Vec::new(),
                 depfile: true,
                 third_party: true,
-                kept: None,
+                listed: None,
             }
         })
         .collect()
@@ -625,9 +459,10 @@ fn plan_host(
         p.notes.push(format!("AV1 movies: dav1d ({})", d.display()));
     }
     p.dav1d = dav1d.clone();
+    // (pgo_rt.c: the renderer's profile counters' writer, compiled into the renderer alone)
     let mut srcs = sorted_files(host, |f| {
         f.ends_with(".c")
-            && (f != "pgo_rt.c" || st.pgo == Pgo::Generate)
+            && f != "pgo_rt.c"
             && (f != "hos_tracy_game.c" || st.tracy)
             && !(linux && matches!(f, "display.c" | "mf_av1.c" | "rx_nowgpu.c"))
             && (f != "dav1d_av1.c" || dav1d.is_some())
@@ -640,8 +475,9 @@ fn plan_host(
     if linux {
         hf.extend([inc(posix), "-D_GNU_SOURCE".into()]);
     }
-    hf.extend([inc(host), inc(&l.rt64), inc(&l.gen_dir)]);
-    hf.extend(s(&["-Wno-everything", "-O2", "-g0", "-mcx16", "-DA64_POLLING", "-DA64_WRITE_TRACK"]));
+    // (the lift's headers: a64.h with the lift's choices in a64_config.h, so the host is built as the IR was written)
+    hf.extend([inc(host), inc(&l.rt)]);
+    hf.extend(s(&["-Wno-everything", "-O2", "-g0", "-mcx16"]));
     if st.tracy {
         hf.extend(tracy_flags.iter().cloned());
         hf.push("-DTRACY_EXPORTS".into());
@@ -678,7 +514,7 @@ fn plan_host(
             extra: Vec::new(),
             depfile: true,
             third_party: false,
-            kept: None,
+            listed: None,
         });
     }
     Ok(())
@@ -796,7 +632,7 @@ fn plan_renderer(i: &Inputs, p: &mut Plan, tracy_flags: &[String], _dirs: &[Path
         extra: Vec::new(),
         depfile: true,
         third_party: tp,
-        kept: None,
+        listed: None,
     };
     let (cc, cxx) = (&tc.cc, &tc.cxx);
     for f in ["imgui.cpp", "imgui_draw.cpp", "imgui_tables.cpp", "imgui_widgets.cpp", "backends/imgui_impl_vulkan.cpp"]
@@ -963,43 +799,59 @@ fn plan_renderer(i: &Inputs, p: &mut Plan, tracy_flags: &[String], _dirs: &[Path
     Ok(())
 }
 
-/// A lifted chunk cut at function starts into parts of about `part_mb` MB of compile cost ([`lifted::cut`]), written
-/// beside the build's objects with the chunk's declarations; the parts' paths, or `None` when it stays whole. A stamp
-/// beside them names the chunk's content, so a build that changed nothing writes nothing.
-fn chunk_parts(src: &Path, part_mb: u64, dir: &Path) -> Result<Option<Vec<PathBuf>>> {
-    let name = file_name(src);
-    let stem = &name[..name.len() - 2];
-    let text = std::fs::read(src).at(src)?;
-    let sha = sha1_smol::Sha1::from(&text).digest().to_string();
-    let stamp = dir.join(format!("{name}.split"));
-    let want = format!("{sha} {part_mb}\n");
-    let part = |n: usize| dir.join(format!("{stem}.p{n}.c"));
-    if let Ok(have) = std::fs::read_to_string(&stamp)
-        && let Some(n) = have.strip_prefix(&want).and_then(|r| r.trim().parse::<usize>().ok())
-    {
-        let paths: Vec<PathBuf> = (0..n).map(part).collect();
-        if paths.iter().all(|p| p.exists()) {
-            return Ok(Some(paths));
+/// The lift's C files in gen/ (the function table, the import stubs, the boot constants, the runtime).
+pub const LIFT_C: [&str; 5] = ["table.c", "imports.c", "image.c", "rt/a64_rt.c", "rt/a64_fp.c"];
+
+/// The units `gen/units.txt` lists (`<file> <compile cost> <bytes> <key> <content sha1> <functions>` a line), by name:
+/// those alone are the game's, whatever other `.ll` files are there. A gen/ without the list was not lifted.
+pub fn lifted_units(gen_dir: &Path) -> Result<Vec<(String, Listed)>> {
+    let path = gen_dir.join("units.txt");
+    let text = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(Error::player(
+                "lift_missing",
+                format!("The translated game is not in {} (no units.txt): translate it first.", gen_dir.display()),
+            ));
         }
-    }
-    let old = |keep: usize| {
-        for f in sorted_files(dir, |f| f.starts_with(&format!("{stem}.p")) && f.ends_with(".c")) {
-            let n = file_name(&f)[stem.len() + 2..].trim_end_matches(".c").parse::<usize>();
-            if n.is_ok_and(|n| n >= keep) {
-                let _ = std::fs::remove_file(&f);
-            }
+        Err(e) => return Err(Error::io(&path, e)),
+    };
+    let mut out = Vec::new();
+    for line in text.lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty()) {
+        let f: Vec<&str> = line.split(' ').collect();
+        let bad = || Error::format(path.display().to_string(), format!("not a unit line: {line:?}"));
+        let [file, cost, bytes, _key, sha1, _functions] = f[..] else { return Err(bad()) };
+        if !file.ends_with(".ll") || file.contains(['/', '\\']) {
+            return Err(bad());
         }
-    };
-    let Some(pieces) = lifted::cut(&text, part_mb << 20) else {
-        old(0); // (a chunk that is small now: an earlier cut's parts are not used)
-        let _ = std::fs::remove_file(&stamp);
-        return Ok(None);
-    };
-    let paths: Vec<PathBuf> = (0..pieces.len()).map(part).collect();
-    for (path, (body, _)) in paths.iter().zip(&pieces) {
-        build_core::fsx::write_if_changed(path, body)?;
+        let (Ok(cost), Ok(bytes)) = (cost.parse(), bytes.parse()) else { return Err(bad()) };
+        out.push((file.to_string(), Listed { sha1: sha1.to_string(), bytes, cost }));
     }
-    old(paths.len());
-    build_core::fsx::write_atomic(&stamp, format!("{want}{}\n", paths.len()).as_bytes())?;
-    Ok(Some(paths))
+    // (in name order: the link's, the same from build to build whatever the costs)
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_units_are_those_units_txt_lists() {
+        let d = crate::testdir("units");
+        assert!(matches!(lifted_units(&d), Err(Error::Player { code: "lift_missing", .. })));
+        std::fs::write(
+            d.join("units.txt"),
+            "# longshot-lift units 1: ...\nlifted_hot_80000010.ll 9 20 k1 s1 1\nlifted_80000000.ll 5 10 k2 s2 3\n",
+        )
+        .unwrap();
+        let u = lifted_units(&d).unwrap();
+        assert_eq!(
+            u.iter().map(|x| x.0.as_str()).collect::<Vec<_>>(),
+            ["lifted_80000000.ll", "lifted_hot_80000010.ll"]
+        );
+        assert_eq!(u[0].1, Listed { sha1: "s2".into(), bytes: 10, cost: 5 });
+        std::fs::write(d.join("units.txt"), "../x.ll 1 1 k s 1\n").unwrap();
+        assert!(lifted_units(&d).is_err());
+    }
 }

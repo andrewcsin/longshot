@@ -152,8 +152,8 @@ fn tokens(d: &[u8]) -> std::result::Result<Vec<u8>, Unsure> {
             widen(&mut space, b" ");
             i = j;
         } else if d[i..].starts_with(b"/*") {
-            let j = crate::lifted::find(&d[i + 2..], b"*/").map(|p| i + 2 + p).ok_or(Unsure)?;
-            if crate::lifted::find(&d[i + 2..j], b"\\\n").is_some() {
+            let j = find(&d[i + 2..], b"*/").map(|p| i + 2 + p).ok_or(Unsure)?;
+            if find(&d[i + 2..j], b"\\\n").is_some() {
                 return Err(Unsure);
             }
             widen(&mut space, if d[i + 2..j].contains(&b'\n') { SPLIT } else { b" " });
@@ -238,6 +238,14 @@ pub fn stamp(vk: &Path) -> Result<String> {
         h.update(&normal(&rel, &crlf_to_lf(&data)));
     }
     Ok(h.digest().to_string()[..16].to_string())
+}
+
+/// The first place `needle` is in `hay`.
+fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() {
+        return Some(0);
+    }
+    hay.windows(needle.len()).position(|w| w == needle)
 }
 
 #[cfg(test)]

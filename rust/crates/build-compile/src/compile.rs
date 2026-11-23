@@ -96,8 +96,9 @@ impl<'a> Keys<'a> {
 
     /// A unit's base key.
     pub fn base(&self, u: &Unit) -> Result<String> {
-        let sha1 = match &u.kept {
-            Some(k) if !u.source.exists() => k.sha1.clone(),
+        // (a lifted unit's hash is the lift's, while its file is the size the lift listed: 5.7 GB not read again)
+        let sha1 = match &u.listed {
+            Some(l) if std::fs::metadata(&u.source).is_ok_and(|m| m.len() == l.bytes) => l.sha1.clone(),
             _ => self.state.sha1(&u.source)?,
         };
         let cc = self.compilers.get(&u.compiler).map_or("?", String::as_str);
@@ -298,35 +299,31 @@ fn depfile_headers(dep: &Path, source: &Path, keys: &Keys) -> Option<Vec<(String
 }
 
 /// The memory a unit's compile takes at its peak, in MB, a little over: what it was seen to take last time, else an
-/// estimate measured on a cold build (clang 23, x86-64): a lifted chunk 0.4 GB + 50 MB per MB of C + 250 MB per MB of
-/// its largest function; a hot piece 1.5 GB whatever its size (-O2, the profile, inlining); a new lifter's unit
-/// 0.4 GB + 16 MB per MB of IR; C++ 1 GB; other C 0.4 GB.
-pub fn mem_need(u: &Unit, size: u64, largest: Option<u64>, measured: Option<u64>) -> u64 {
+/// estimate measured on a cold build (clang 23, x86-64): a lifted unit 0.4 GB + 16 MB per MB of IR (a hot one 0.4 GB
+/// more: -O2 inlines); C++ 1 GB; other C 0.4 GB.
+pub fn mem_need(u: &Unit, size: u64, measured: Option<u64>) -> u64 {
     if let Some(m) = measured {
         return m + m / 8 + 64;
     }
     let mb = |b: u64| b as f64 / (1u64 << 20) as f64;
     match u.kind {
-        Kind::LiftedHotC => 1500,
-        Kind::LiftedC => (400.0 + 50.0 * mb(size) + 250.0 * mb(largest.unwrap_or(size))) as u64,
-        Kind::LiftedIr | Kind::LiftedHotIr => (400.0 + 16.0 * mb(size)) as u64,
+        Kind::LiftedIr => (400.0 + 16.0 * mb(size)) as u64,
+        Kind::LiftedHotIr => (800.0 + 16.0 * mb(size)) as u64,
         _ if u.source.extension().is_some_and(|e| e == "cpp") => 1000,
         _ => 400,
     }
 }
 
 /// A unit's expected compile time, in seconds: what it took last time, else the rates a full build on the
-/// development PC showed (per MB: 23.5 s for a hot piece, 3.4 s + 1 for a chunk by the lift's cost estimate where it
-/// gave one; a new lifter's unit, about four times the text of the same functions' C, 1 s; 1.3 s for the rest).
-pub fn seconds(u: &Unit, size: u64, cost: Option<u64>, measured: Option<f64>) -> f64 {
+/// development PC showed: a lifted unit 1 s per MB of its compile cost (`units.txt`'s, which grows with its largest
+/// functions), plus 1; 1.3 s for the rest.
+pub fn seconds(u: &Unit, size: u64, measured: Option<f64>) -> f64 {
     if let Some(s) = measured {
         return s.max(0.05);
     }
     let mb = |b: u64| b as f64 / (1u64 << 20) as f64;
     match u.kind {
-        Kind::LiftedHotC => 23.5 * mb(size),
-        Kind::LiftedC => 3.4 * mb(cost.unwrap_or(size)) + 1.0,
-        Kind::LiftedIr | Kind::LiftedHotIr => mb(size) + 1.0,
+        Kind::LiftedIr | Kind::LiftedHotIr => mb(u.listed.as_ref().map_or(size, |l| l.cost.max(size))) + 1.0,
         _ => 1.3,
     }
 }

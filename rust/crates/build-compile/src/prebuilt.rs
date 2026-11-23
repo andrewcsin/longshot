@@ -161,7 +161,7 @@ mod tests {
             extra: vec![],
             depfile: true,
             third_party: true,
-            kept: None,
+            listed: None,
         };
         write(&set_dir, &d, &made, &[(&u, "ba01".into(), "ab01".into())]).unwrap();
         let set = Prebuilt::open(&set_dir).unwrap();

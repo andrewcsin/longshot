@@ -35,10 +35,29 @@ and writes the game folder and its assets.
 | `crates/synthetic-game` | The builder end to end on a synthetic game: a small AArch64 program of its own (`game/main.S`) packed as a .nup, built through every stage, run with a test host, and built again after a one-instruction change ([below](#building-and-checking-the-builder)) |
 | `rt/` | The runtime the lifted code and the host share (`a64.h`, `a64_rt.c`, `a64_fp.c`), written into gen/rt/ by the lift ([below](#the-runtime)) |
 
-The dependencies are few (serde, serde_json, thiserror, toml) and pinned by checksum in `Cargo.lock`. A new one is
-named in its pull request.
+The dependencies are few and pinned by checksum in `Cargo.lock`: serde, serde_json, thiserror, toml, sha1_smol, sha2,
+miniz_oxide, ruzstd, lz4_flex, libc and windows-sys, and for build-assets' fonts, pictures and xz the pure-Rust
+ab_glyph_rasterizer, ttf-parser, png, zune-jpeg, flate2, crc32fast and lzma-rs. A new one is named in its pull
+request.
 
 ## A build
+
+The stages, and what each keeps for the next build. The romfs's index and the assets are made on a thread of their
+own beside the image, the lift and the compile; nothing reaches the game folder before the finish's swap:
+
+```mermaid
+flowchart TD
+    game[".nup, or a dump folder"] --> exefs["read: the exefs<br/>(work folder: exefs/)"]
+    exefs --> image["read: the mods' ExeFS patches, the image<br/>(work folder: image/)"]
+    exefs --> romfs["the romfs's index<br/>(kept while .longshot_romfs.json matches)"]
+    romfs --> assets["the assets<br/>(work folder: finish/, each by its inputs)"]
+    image --> lift["lift<br/>(gen/lift.key, units.txt, the lifts' store)"]
+    lift --> compile["compile<br/>(the object store, by each object's key)"]
+    compile --> link["the links<br/>(build/: each output's .linkkey)"]
+    link --> finish["finish: every new file as name.new,<br/>then swapped in together<br/>(.longshot_installed.json)"]
+    assets --> finish
+    finish --> shaders["shaders: the game run with --prepare-shaders<br/>(cache/longshot_prepared_key.txt)"]
+```
 
 `build_driver::build::build`, in order:
 
@@ -47,10 +66,10 @@ named in its pull request.
    into one game folder), the PC kept awake, the game folder apart from the work folder, the stores and the tools
    (`game_folder_overlaps`) and writable, warnings for a hard drive (`slow_disk`) or little room (`low_disk_space`).
 2. **Read** (`read`): the exefs from the .nup (game-files), the mods' ExeFS patches (`mods.json`'s order, clashes with
-   hook sites refused), the image (image-build). The romfs's index is written on a thread of its own from then on,
-   beside the lift and the compile: it reads the .nup, they compute. Then, on that thread, the assets (texts, prompts,
-   shader list, pipeline lists, icon), into the work folder's `finish/`: nothing of the game folder changes before the
-   finish.
+   hook sites refused), the image (image-build). Once the exefs is read, the romfs's index is written on a thread of
+   its own, beside the patches, the image, the lift and the compile: it reads the .nup, they compute. Then, on that
+   thread, the assets (texts, prompts, shader list, pipeline lists, icon), into the work folder's `finish/`: nothing of
+   the game folder changes before the finish.
 3. **Lift** (`lift`, `lift::whole`): unchanged units kept by their keys, a whole lift taken from the lifts' store by
    its key. The units' texts are not written ([below](#the-units-texts)).
 4. **Compile** (`compile`, `build_compile`): every object by its key from the object store, the rest compiled (a lifted
@@ -157,10 +176,32 @@ store). `longshot-builder dev` with no arguments prints its usage, with the rest
    entries, `--devirt` devirtualised calls. Two seconds on the game.
 2. **The edits** (`edits`): the sites `sites` places from `host/game`'s tables, the supported build's patches,
    `host/`'s `ENTRY_HOOK_SYM` hooks, planned per function and written in as each function is built
-   (`lift::Program`). Every function is lifted; an instruction the semantics do not cover stops the lift.
-3. **The units**: every function lifted, its marks shared and its state simplified, into units cut by estimated
-   compile cost ([below](#units)), several units at once (`--jobs`).
+   (`lift::Program`). Every function is lifted. An instruction that does not decode, that the semantics call
+   undefined, or that they do not cover yet (the few FP16 forms left, `sem::Fault::Unsupported`) becomes a trap at its
+   address: the guest stops there if it reaches it, and the build goes on. The lift's log counts the forms not
+   covered (`Lifted::unsupported`: "instructions lowering does not do, each a trap where it is"). An edit that cannot
+   be written, or a hook site that does not resolve, still stops the lift.
+3. **The units**: every function lifted, its marks shared and its state simplified, a function too big for the
+   compiler split into pieces, into units cut by estimated compile cost ([below](#units)), several units at once
+   (`--jobs`).
 4. **The other files**: the function table, the boot constants, the import stubs, the runtime ([below](#the-gen-folder)).
+
+One function's way through the lift, from the image's words to the object clang makes of its unit:
+
+```mermaid
+flowchart TD
+    words["image.bin's words"] --> a64["decode (a64): a word to an Insn"]
+    a64 --> cfg["discovery (cfg): the functions, jump tables,<br/>PLT stubs, setjmp owners"]
+    cfg --> sites["the hook sites placed (sites),<br/>every edit planned per function (edits)"]
+    sites --> build["the function builder (lift),<br/>each instruction's semantics (sem),<br/>the edits written in as it builds"]
+    build --> mir["mid IR (mir): typed SSA blocks<br/>over the guest state"]
+    mir --> marks["page marks shared (passes::share_marks)"]
+    marks --> simplify["dead state removed, pure ops shared<br/>(passes::simplify), then verified"]
+    simplify --> split["a function too big split into pieces<br/>(passes::split)"]
+    split --> llvm["LLVM IR writer (llvm): the ABI,<br/>the state synced with the context where it must be"]
+    llvm --> unit["its unit's text (lifted_*.ll),<br/>made when the compile needs it"]
+    unit --> clang["clang -x ir -: the unit's object"]
+```
 
 ### The lift's cache
 
@@ -178,6 +219,31 @@ All of it is in gen/:
   IR options and its functions' keys. A unit whose key is the one `units.txt` lists (with its file at its size, when
   the texts are kept) is not lifted again. A unit lifted again to the same text is not written again (its time kept), so the compile, which keys
   objects by their bytes, sees only the units whose text changed.
+
+What goes into each key, from the lift to the links. The whole lift's key decides only whether the lift is skipped;
+what is lifted and compiled again follows the function, unit, object and link keys:
+
+```mermaid
+flowchart TD
+    whole["the lift's key (gen/lift.key): the lifter's sources, the edits' data,<br/>image.bin and image.json, the options, the site tables,<br/>the host sources it reads, main.npdm, the guest profile"]
+    fn["a function's key: its words, labels and tables, where its code goes,<br/>its edits' key (FunctionEdits::key), its profile counts"]
+    base["the lifter's sources and the IR options"]
+    unitk["a unit's key (units.txt)"]
+    text["the unit's text, by its content hash (units.txt)"]
+    obj["an object's key: the key scheme, the compiler's identity,<br/>the flags, the source's content, every header it read"]
+    linkk["a link's key (output.linkkey): the command, the compiler,<br/>each object's key, the other files it names"]
+    whole -->|the same: lift skipped| skip["gen/ kept as it is"]
+    fn --> unitk
+    base --> unitk
+    unitk -->|changed: lifted again| text
+    text --> obj
+    obj --> linkk
+```
+
+So a change reaches only what it touches. A hook site's table entry or a mod's ExeFS patch changes one function's
+edits' key or words: the lift's key changes, so the lift runs, but only that function's unit has a new key and is
+lifted again; if its text changed, that one object compiles; and the game's link runs again (the renderer's does not:
+none of its objects changed). No path, builder version or build-wide option is in any of these keys.
 
 ### The units' texts
 
@@ -391,7 +457,9 @@ python -I tests/test_lifter_semantics.py --cargo cargo --cxx clang++    #  tools
 ```
 
 - `tests/test_lifter.py` runs rustfmt's check, clippy with warnings as errors, and `cargo test`. The workspace lints
-  forbid `unsafe` and ask for docs on every public item.
+  deny `unsafe` and ask for docs on every public item. Two modules allow it, each for plain system queries:
+  `build-core/src/sys.rs`'s Windows module (Win32) and `game-files/src/disk.rs`'s (`statvfs`, the Windows volume
+  queries).
 - `crates/a64/tests/llvm_mc.rs` checks the decoder against LLVM's disassembler (`llvm-mc -mcpu=cortex-a78c -M
   no-aliases`) word for word: random words in every encoding group, both must agree on whether each is an instruction
   and on its text. `LIFTER_WORDS=<n>` sets the words per group (40000 by default; 400000 has been run).

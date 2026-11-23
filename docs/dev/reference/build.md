@@ -20,6 +20,8 @@ longshot-builder update <game folder>                            # the same fold
 longshot-builder check --game <file.nup>                         # the supported build? (exit 0: yes; 1: no)
 longshot-builder share <game folder> [--out <dir>]               # the pipeline list zipped for the "Submit your pipelines" issue
 longshot-builder sources                                         # unpack the pack it carries now, and print the folders
+longshot-builder stamps                                          # the compiler's and the shader translator's stamps
+longshot-builder perf-report <game folder> [--send | --tick on|off]   # the performance statistics (profiling.md)
 longshot-builder --version                                       # the release it carries and its tree's hash
 longshot-builder --help                                          # the usage (also -h, help)
 ```
@@ -298,7 +300,7 @@ the build log, `build.log` in the work folder.
 | `unsupported_build`, `not_a_module` | Not the supported version (program `0400486024DEC000`, v131072, build `e0f3ccfa`) | Dump the supported version; `check` says which build it is |
 | `romfs_incomplete`, `dump_damaged`, `dump_has_links`, `dump_unreadable` | Files missing or damaged (more than the stand-ins can cover), or links in an unpacked dump | Dump again; `longshot_damaged_files.txt` lists what was damaged |
 | `work_folder_busy` | Another build holds the work folder | Wait for it, or stop it |
-| `game_folder_not_writable`, `game_folder_link`, `game_folder_overlaps` | The game folder can't be written, has a link in it, or is inside the builder's own folders | Choose a folder of your own |
+| `game_folder_not_writable`, `game_folder_overlaps`, `game_files_overlap` | The game folder can't be written, or it and the builder's own folders or the game files are inside one another | Choose a folder of your own |
 | `game_running`, `stage_failed` | The new files could not replace the old (the game is running from there) or could not be written; the old game is untouched | Close the game, free room, build again |
 | `disk_full`, `drive_error` | No room, or the drive could not read its own files | Free room; repair the drive (`chkdsk <drive> /f` on Windows) |
 | `not_built_here` | `update` of a folder this builder did not build (no `longshot_builder.json`) | `build` into it once |
@@ -313,9 +315,9 @@ the build log, `build.log` in the work folder.
 | `bad_jobs`, `bad_language`, `bad_upscaler`, `bad_compile_shaders` | An option's value | The text names what it takes |
 
 Warnings do not stop a build: `slow_disk`, `low_disk_space`, `asset_not_made` (the game shows its own text, prompts or
-shaders without it), `shaders_not_prepared` (the game prepares them at its first start), `old_romfs` (an older build's
-romfs folder in the game folder, removed), `romfs_copied` (an unpacked dump's romfs copied, not linked: another drive),
-`no_npdm`.
+shaders without it), `shaders_not_prepared` (the game prepares them at its first start), `romfs_copied` (an unpacked
+dump's romfs copied, not linked: another drive), `no_npdm`, and the button prompts' (`prompts_*`, `prompt_picture_*`);
+[the events](build-events.md#codes) list them all.
 
 A [hook site](hooks.md#why-a-build-stops-here) that does not resolve stops the lift with its own message, naming the
 site.

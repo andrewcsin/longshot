@@ -1,7 +1,7 @@
 """Game-free FOV hook, camera ownership, live changes and menu wiring.
 
 Compile the actual host helper with the hook site camera.lens (after the camera update's load of its vertical angle,
-host/game/sites.toml), its callback from host/oot_sites.c and its hook as nx2/hooks.py emits it, against
+host/game/sites.toml), its callback from host/oot_sites.c and its hook as the lifted code runs it (tests/sitetable.py), against
 authored camera objects. No dump, lifted code or game assets are needed.
 """
 import argparse
@@ -35,7 +35,6 @@ class InstallTests(unittest.TestCase):
         self.assertEqual([w for w, _ in x.signature], list(WORDS))
         self.assertTrue(all(m == 0xffffffff for _, m in x.signature))
         self.assertIn("hos_oot_fov(c, c->x[19]);\n    return 0;", hooked(x, "int hos_site_camera_lens(")[0])
-        self.assertFalse((ROOT / "nx2" / "oot_fov.py").exists(), "nx2/oot_fov.py, the old install, is back")
 
     def test_lift_and_menu_wiring(self):
         menu = menu_text()   # (vk_menu.cpp and its modules' rows, #1633)

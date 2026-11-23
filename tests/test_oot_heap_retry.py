@@ -33,7 +33,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # (env_on, the switches' rule, before the code cut out of the sources: gpu/vk/compat/longshot_env.h)
 ENV_ON_H = str(Path(__file__).resolve().parents[1] / "gpu" / "vk" / "compat" / "longshot_env.h")
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves this folder off the path)
-from sitecheck import site, callback, gone, hooks, slot  # noqa: E402
+from sitecheck import site, callback, hooks, slot  # noqa: E402
 
 # (the four calls as the lift writes them, and as the text patch had them on main)
 GPU_CALL = "c->x[30] = %#xULL; f_80522050(c);"
@@ -344,7 +344,6 @@ def main():
     p.add_argument("--cc", default="gcc")
     a = p.parse_args()
 
-    gone("804566e0", "80522050", "hos_oot_gpu_alloc", "hos_oot_heap_")
     sites = [site(name, "f_804566e0", "replace", offset) for name, offset, _, _ in SITES]
     functions, hooked_names, patched_names = [], [], []
     for x, (name, offset, call, old) in zip(sites, SITES):

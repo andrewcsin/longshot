@@ -50,7 +50,7 @@ static void mark(const char *s) { strncat(trail, s, sizeof trail - strlen(trail)
 static int fails;
 #define CHECK(c, what) do { if (!(c)) { printf("FAIL: %s\n", what); fails++; } } while (0)
 
-/* (what the lifted hook does at the site: nx2/hooks.py line()) */
+/* (what the lifted hook does at the site: tests/sitetable.py line()) */
 static int hook(volatile uint8_t *on, HosSiteFn volatile *fn, Ctx *c) { return *on ? (*fn)(c) : -1; }
 #define HOOK(id, c) hook(&hos_site_on_##id, &hos_site_fn_##id, c)
 

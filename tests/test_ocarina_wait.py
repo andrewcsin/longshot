@@ -7,7 +7,7 @@ the done store clear it. The tick's three gates (the mode check, the input conte
 that refuses, say a dialogue took the buttons, must not leave the host swapping the pads.
 
 The two functions, made up in the shape the lift writes them (the sites in their order inside the tick), are built with the
-sites' hooks as nx2/hooks.py emits them (after an instruction, or before one: after its label) and, side by side, with the
+sites' hooks as the lifted code runs them (tests/sitetable.py) (after an instruction, or before one: after its label) and, side by side, with the
 patch's edits of the form main made them (OLD_EDITS), and run over every input kind, flag byte, mode, context and owner: the same wait, kind and beat, and the
 same registers. The input kinds that arm the note buttons are the ocarina's performances (13, a dialogue's, is not).
 
@@ -22,7 +22,7 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves this folder off the path)
-from sitecheck import check, site, callback, gone, hooks, slot  # noqa: E402
+from sitecheck import check, site, callback, hooks, slot  # noqa: E402
 
 # (the text patch's edits, each (the lifted text, the text in its place), and the declarations it put at the file's head: the
 # side-by-side check below runs the functions both ways. The lifted text is made up, in the lift's form: the registers and
@@ -145,7 +145,6 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--cc", default="gcc")
     a = p.parse_args()
-    gone("828a9190", "828a9280", "hos_oc_")
     calls = (Path(__file__).resolve().parents[1] / "host" / "oot_sites.c").read_text(encoding="utf-8")
     kinds = {int(k) for k in re.findall(r"\(k\) == (\d+)", calls.split("#define HOS_OC_BUTTONS(k)")[1].split("\n")[0])}
     check(kinds == {1, 2, 3, 7, 10, 11}, "the kinds that arm the note buttons are not the ocarina's performances: "

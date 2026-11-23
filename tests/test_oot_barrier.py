@@ -18,7 +18,7 @@ no timeout, a wake for another job ending the wait, the core not given up, the s
 
 And the hook sites that put the calls in (host/game/sites.toml barrier.*, host/oot_sites.c; the text patch they
 replaced, nx2/oot_patches.py patch_barrier_wait, is deleted): five replace sites on the sleeps and seven after sites on the
-ORs into polled words, each where the patch put its text. Each place is built with the site's hook as nx2/hooks.py emits it
+ORs into polled words, each where the patch put its text. Each place is built with the site's hook as the lifted code runs it (tests/sitetable.py)
 and, side by side, with the patch's text there (OLD_PLACES, made-up places of the lift's form), and run over stand-ins that log every call
 (the switch on or off, the wait answering yes or no): the same calls with the same arguments in the same order, and the
 same registers and memory. A wait told the wrong word, or a wake told the wrong block, is caught (the side-by-side run of
@@ -37,7 +37,7 @@ RUN_ALL_ARGS = ["--cc", "gcc"]
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves this folder off the path)
-from sitecheck import check, site, callback, gone, hooks, slot, engine_fn  # noqa: E402
+from sitecheck import check, site, callback, hooks, slot, engine_fn  # noqa: E402
 
 
 # (the glue's hos.h: the guest memory as a 64 KB arena at 0x80000000; the rest it calls, defined by the fixture)
@@ -556,7 +556,6 @@ BROKEN_CALLBACKS = [
 
 
 def sites_checks(cc, tmp):
-    gone("800998a0", "800738e0", "8007e200", "hos_oot_barrier_")
     r = run_side(cc, tmp, side_by_side(), "side")
     check(r.returncode == 0 and "same" in r.stdout, "the sites and the text patch differ:\n" + r.stdout + r.stderr)
     fns = []

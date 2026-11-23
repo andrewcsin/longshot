@@ -1,15 +1,14 @@
-"""The checks a feature converted from a text patch (nx2/oot_patches.py) to hook sites (host/game/sites.toml,
-nx2/hooks.py, docs/dev/reference/hooks.md) makes of its sites, game-free. Standard library and nx2/hooks.py only.
+"""The checks a feature's hook sites (host/game/sites.toml, docs/dev/reference/hooks.md) make of them, game-free. Standard
+library and tests/sitetable.py only.
 
     sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
-    from sitecheck import site, callback, gone
+    from sitecheck import site, callback
 
 site(name, function, at, offset=None, can_return=False): the supported build's site of that name, at that place and of that
 form, with its host slot (host/game/sites.def); the Site. callback(marker, source="host/oot_sites.c"): the C of a callback of
-that host file, from its marker to its closing brace, after the file's block of the build's address names. gone(*addresses): nx2/oot_patches.py names none of them (the text patch was deleted with its
-addresses, so nx2/guest_locals.py no longer keeps those functions in the context for it). slot(x, on=1): C defining the site's
-flag (on or off) and its slot, holding the engine's callback host/game/sites.def names for it (a fixture defines or cuts the
-callback before it); engine_fn(x): that callback's name.
+that host file, from its marker to its closing brace, after the file's block of the build's address names. slot(x, on=1): C
+defining the site's flag (on or off) and its slot, holding the engine's callback host/game/sites.def names for it (a
+fixture defines or cuts the callback before it); engine_fn(x): that callback's name.
 
 A failed check stops with SystemExit("FAIL: ...").
 """
@@ -17,14 +16,13 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "nx2"))
-import hooks  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import sitetable as hooks  # noqa: E402
 from srccut import block, between  # noqa: E402
 
 BUILD = "e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348"   # (the supported dump's build: the one table)
 
-__all__ = ["BUILD", "ROOT", "hooks", "check", "site", "callback", "gone", "slot", "engine_fn"]
+__all__ = ["BUILD", "ROOT", "hooks", "check", "site", "callback", "slot", "engine_fn"]
 
 
 def check(cond, what):
@@ -53,12 +51,6 @@ def callback(marker, source="host/oot_sites.c"):
     return between(text, *ADDRESSES) + block(text, marker)
 
 
-def gone(*addresses):
-    text = (ROOT / "nx2" / "oot_patches.py").read_text(encoding="utf-8")
-    left = [a for a in addresses if a in text]
-    check(not left, "nx2/oot_patches.py still names %s: the text patch is not deleted" % ", ".join(left))
-
-
 def engine_fn(x):
     import re
     text = (ROOT / "host" / "game" / "sites.def").read_text(encoding="utf-8")
@@ -74,5 +66,5 @@ def slot(x, on=1):
 
 def hooked(x, marker):
     """(the C a fixture puts at file scope before the hooked code: the site's callback, cut from host/oot_sites.c at marker,
-    and its flag (on) and slot; the hook's line at the site, as nx2/hooks.py emits it)"""
+    and its flag (on) and slot; the hook's line at the site, as the lifted code runs it: sitetable.line)"""
     return ("#ifndef A64_NOESC\n#define A64_NOESC\n#endif\n" + callback(marker) + "\n" + slot(x), hooks.line(x))

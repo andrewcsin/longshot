@@ -1,7 +1,7 @@
 """The camera's two near-plane clearance inputs retain the game's 16:9 shape (issue 1703).
 
-The hook sites wide.clearance and wide.clearanceFollow (host/oot_wide_sites.c), after the two loads main's nx2/oot_wide.py
-put its C after, are compiled as nx2/hooks.py emits them with authored registers. Matching picture ratios become 16:9;
+The hook sites wide.clearance and wide.clearanceFollow (host/oot_wide_sites.c), after the two loads main's widescreen C
+went after, are compiled as the lifted code runs them (tests/sitetable.py) with authored registers. Matching picture ratios become 16:9;
 other values and every other register stay unchanged. With A64_CAMERA_DIAGNOSTICS=1 in the game's environment the sites
 count and, while camera-clearance.trace is there, log their hits. No game image, lifted code or GPU is used.
 
@@ -10,17 +10,14 @@ python -I -B tests/test_oot_camera_clearance.py [--cc gcc]
 import argparse
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "nx2"))
 sys.path.insert(0, str(ROOT / "tests"))
 from widesites import hook, site  # noqa: E402
-import kit  # noqa: E402,F401
-import toolchain  # noqa: E402
+from compiler_command import compiler_command  # noqa: E402
 from run_all import bundled_mingw  # noqa: E402
 
 # Authored from Arm ARM LDR SIMD/FP unsigned-immediate fields: size=10,
@@ -153,18 +150,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cc")
     args = parser.parse_args()
-    cc = args.cc or os.environ.get("CC")
+    cc = args.cc
     if not cc:
-        bundled_mingw()
-        cc = toolchain.find("clang", host=True)
-        if not os.path.isfile(cc):
-            cc = shutil.which("gcc") or shutil.which("cc") or cc
-    mingw = toolchain.mingw(host=True)
-    selected = shutil.which(cc) or cc
-    bundled_cc = os.path.join(mingw, "bin", "clang.exe") if mingw else ""
-    flags = (toolchain.native_target(host=True) + toolchain.native_link(host=True)
-             if os.name == "nt" and bundled_cc and os.path.normcase(os.path.realpath(selected)) ==
-             os.path.normcase(os.path.realpath(bundled_cc)) else [])
+        bundled_mingw()   # (Windows: the clone's llvm-mingw on PATH's place, as the build has it)
+        mingw = os.environ.get("LONGSHOT_MINGW")
+        cc = (os.path.join(mingw, "bin", "clang.exe") if mingw else None) or compiler_command("CC", "clang", "gcc", "cc")[0]
+    flags = []
     if os.name == "nt":
         flags.append("-D_CRT_SECURE_NO_WARNINGS")
     names = ("wide.clearance", "wide.clearanceFollow")

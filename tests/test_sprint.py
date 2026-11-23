@@ -13,7 +13,7 @@ its pad_ line and lays them out again as it resets.
 host/oot_sprint.c is compiled alone against a fake game (Link's state chain, the actor and event managers): the dash input
 while held or toggled, ended by Link's state, ZL, standing still (by the frames' time) or the host's reset, kept through
 a roll; A never added; in a conversation the left stick's press handed to the game as LS. The fake game reaches it through
-the hook sites sprint.link and sprint.stance (after the loads of Link's input flags) as nx2/hooks.py emits them.
+the hook sites sprint.link and sprint.stance (after the loads of Link's input flags) as the lifted code runs them (tests/sitetable.py).
 
 Physical review: compare ae8e78b0910d with the updated head using an Xbox controller and keyboard on Windows and a
 controller on Linux or Steam Deck. With Sprint Off and On, release Sprint while steering, press A during Sprint and press the left stick in a conversation;
@@ -682,7 +682,7 @@ def engine_source():
     text = re.sub(r"^#include.*$", "", text, flags=re.M)
     text = text.replace("extern volatile uint32_t hos_frame_seconds_bits;", "")
     text = text.replace("int hos_mem_region(uint64_t addr, uint64_t size);", "")
-    # (the sites' callbacks from host/oot_sites.c, their slots, and each site's hook as nx2/hooks.py emits it: Link's two
+    # (the sites' callbacks from host/oot_sites.c, their slots, and each site's hook as the lifted code runs it (tests/sitetable.py): Link's two
     # updates are the hooks after the loads, so the fake game reaches host/oot_sprint.c the way the lifted game does)
     link, stance = sprint_sites()
     sites = ("#define A64_NOESC\n" + callback("int hos_site_sprint_link(") + "\n" + callback("int hos_site_sprint_stance(") + "\n"
@@ -749,9 +749,6 @@ class SprintSiteTests(unittest.TestCase):
         from sitecheck import callback
         self.assertIn("hos_sprint_link(c);\n    return 0;", callback("int hos_site_sprint_link("))
         self.assertIn("hos_sprint_stance(c);\n    return 0;", callback("int hos_site_sprint_stance("))
-        patches = (ROOT / "nx2" / "oot_patches.py").read_text(encoding="utf-8")
-        for gone in ("hos_sprint_", "804caa80", "80c225d0"):
-            self.assertNotIn(gone, patches, "nx2/oot_patches.py still edits Sprint's functions")
 
 
 if __name__ == "__main__":

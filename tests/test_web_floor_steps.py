@@ -1,6 +1,6 @@
 """The floor web keeps its 60-Hz simulation above a 60 frame-rate cap (#2667, #2271).
 
-Compile the production hook site frame.wholeFloorWeb (a replace site on the cut, as nx2/hooks.py emits it
+Compile the production hook site frame.wholeFloorWeb (a replace site on the cut, as the lifted code runs it (tests/sitetable.py)
 with host/oot_sites.c's callback) in an authored update with its 0..3 clamp, and the text patch's line it
 replaced, side by side.
 Without this site the same executable checks fail: quarter-frame updates never

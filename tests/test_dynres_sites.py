@@ -5,7 +5,7 @@ f_80825aa0 tests the engine's config flag (tbz w8, #0 to the fixed path); the pa
 #0x3f800000). The sites (host/game/sites.toml): dynres.fixedPath, a branch site before the tbz; dynres.dynamicFrame,
 before the instruction after it (reached only from it); dynres.fixedScale, a replace site on the mov. Checked here, game-free:
 the sites are in the table where the patch was, the host gives them the callbacks of host/oot_sites.c, and the patch's C
-and the hooks nx2/hooks.py emits, with those callbacks, run side by side over every flag and setting, leave the same
+and the hooks as the lifted code runs them (tests/sitetable.py), with those callbacks, run side by side over every flag and setting, leave the same
 registers, the same count of dynamic frames and take the same path.
 
 python -I -B tests/test_dynres_sites.py [--cc gcc]
@@ -19,8 +19,8 @@ from pathlib import Path
 RUN_ALL_ARGS = ["--cc", "gcc"]
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "nx2"))
-import hooks  # noqa: E402
+sys.path.insert(0, str(ROOT / "tests"))
+import sitetable as hooks  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (tests/srccut.py: python -I leaves this folder off the path)
 from srccut import block   # noqa: E402
 
@@ -48,8 +48,6 @@ def main():
         check(x is not None and (x.function, x.at, x.offset) == ("f_80825aa0", at, offset),
               "%s is not the %s site at f_80825aa0+%#x" % (name, at, offset))
         check(hooks.host_sites().get(hooks.ident(name)) == name, "host/game/sites.def has no slot for " + name)
-    old = (ROOT / "nx2" / "oot_patches.py").read_text(encoding="utf-8")
-    check("8082640c" not in old and "hos_dynres_runs" not in old, "nx2/oot_patches.py still edits f_80825aa0")
 
     calls = (ROOT / "host" / "oot_sites.c").read_text(encoding="utf-8")
     branch = hooks.line(sites["dynres.fixedPath"]).replace(hooks.GOTO, "goto L_fixed;")

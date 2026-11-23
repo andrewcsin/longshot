@@ -10,7 +10,7 @@ as the step (carry), hos_frame_whole adds the amount to the counter's own remain
 give 0. Without it, the amount is cut as the game cuts it (60 fps as before). The water renderer (f_800672e0) runs its ripple
 simulation (int)step times a frame the same way, its remainder kept per water object: forty surfaces stepped in turn each still
 count their 60 frames a second (its substeps are carried rather than its frames: tests/test_water_substeps.py). Each site is a
-replace site on its cut (fcvtzs or fcvtzu of s0); the seven are built with their hooks as nx2/hooks.py emits them and, side by
+replace site on its cut (fcvtzs or fcvtzu of s0); the seven are built with their hooks as the lifted code runs them (tests/sitetable.py) and, side by
 side, with the text patch's lines they replaced (nx2/oot_patches.py patch_whole_frames on main), over stand-ins that log each
 call to the host: the same registers and the same calls; with a site's flag off, the game's own cut.
 
@@ -25,7 +25,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves this folder off the path)
-from sitecheck import site, gone  # noqa: E402
+from sitecheck import site  # noqa: E402
 from whole_sites import SITES, cut, hook_whole, old_whole  # noqa: E402
 
 FIXTURE = r"""
@@ -150,7 +150,6 @@ class FrameWholeTests(unittest.TestCase):
         for name, function, reg, signed, *_ in SITES:
             x = site(name, function, "replace")
             self.assertIn("s0:f32:amount", x.args)
-        gone("80a87e50", "800672e0", "803edf70", "832b32b0", "832b6840", "832b2690", "80652cb0", "hos_frame_whole")
         self.assertEqual(hook_whole('#include "a64.h"\n' + FUNCTIONS)[1], len(SITES))
 
     def test_as_the_text_patch(self):

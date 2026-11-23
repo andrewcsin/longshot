@@ -12,7 +12,7 @@ game asks no vertical speed there. The sites (host/game/sites.toml) are where th
 replaced put their calls: after f_80b97d10's last store of the vector, and before f_804f5030's set-velocity call.
 
 An authored f_80b97d10 (its last store of the vector as the lift writes it) and an authored f_804f5030 (the velocity built
-on the stack and the set-velocity call as the lift writes them) get each site's hook as nx2/hooks.py emits it and are
+on the stack and the set-velocity call as the lift writes them) get each site's hook as the lifted code runs it (tests/sitetable.py) and are
 compiled with the sites' callbacks (host/oot_sites.c) and the host's part cut from host/oot_high_fps.c; guest memory, the time object, the host clock, the switches and
 Havok's call (it keeps the velocity it is handed) are stand-ins. Each case takes off at a frame rate and plays the takeoff's
 update, 0.2 ms after f_80b97d10 as in the game, and the update after it, a frame later:
@@ -28,8 +28,7 @@ update, 0.2 ms after f_80b97d10 as in the game, and the update after it, a frame
   update more than 50 ms after it, no takeoff, and HOS_FPS_TAKEOFF=0 are left as the game has them;
 - without the hooks, with only jump.takeoffSpeed's, and with both sites' flags off, the build fails the 94 fps check (the bug,
   and the speed alone does nothing);
-- the sites are at those places (their signatures and the velocity site's guard cover the store and the call), and
-  nx2/oot_patches.py no longer edits the two functions.
+- the sites are at those places (their signatures and the velocity site's guard cover the store and the call).
 No game files or lifted function body are used.
 
 python -I -B tests/test_jump_takeoff_step.py [--cc gcc]
@@ -48,7 +47,7 @@ RUN_ALL_ARGS = ["--cc", "gcc"]
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))   # (python -I leaves the check's own folder off the path)
 from srccut import between  # noqa: E402
-from sitecheck import callback, gone, hooks, site, slot  # noqa: E402
+from sitecheck import callback, hooks, site, slot  # noqa: E402
 
 # (the set-velocity call as the lift writes it at 0x804f6694: through x8, its return address 0x804f6698)
 CALL = "{ uint64_t _t = c->x[8]; c->x[30] = 0x804f6698ULL; A64_ICALL(c, _t); }\n"
@@ -269,7 +268,6 @@ def main():
     p = velocity.point
     assert (p.kind, p.target, p.start, p.end, p.ordinal, p.shift) == ("vcall", 0x190, "physics.driveTargetOther", None, 1, 0), \
         "jump.takeoffVelocity is not before the set-velocity call: " + p.describe()
-    gone("80b97d10", "804f6698", "hos_oot_jump_speed", "hos_oot_takeoff_velocity")
     text = (ROOT / "host" / "oot_high_fps.c").read_text(encoding="utf-8")
     host = between(text, "/* A jump's takeoff speed (host/oot_high_fps.h oot_takeoff_rest_speed)", "static volatile uint64_t link_body;")
     callbacks = "\n" + callback("int hos_site_jump_takeoff_speed(") + "\n" + callback("int hos_site_jump_takeoff_velocity(") + "\n"

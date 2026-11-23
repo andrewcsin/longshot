@@ -9,7 +9,7 @@ the pull-up fell 0.3 m short and Link slid back on the lip (issue 1494). The sit
 copy's load of the body; host/oot_sites.c) have the host add last update's shortfall to the target before it is read.
 
 An authored f_804f5030 (the game's gate to the path, the controller's flags +0x100 bit 0x80, then both copies of the path's
-load of the body and reads of the target as the lift writes them) is built with the sites' hooks as nx2/hooks.py emits them
+load of the body and reads of the target as the lift writes them) is built with the sites' hooks as the lifted code runs them (tests/sitetable.py)
 and, side by side, with the text patch's lines they replaced (OLD_CALL, as main had them), each compiled with the host's
 part cut from host/oot_high_fps.c (Link's body and his update count from his components, the target's carry); guest memory,
 the time object and the switches are stand-ins. Each update calls hos_oot_note_link (Link's update, host/hos_main.c), then
@@ -46,7 +46,7 @@ RUN_ALL_ARGS = ["--cc", "gcc"]
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))   # (python -I leaves the check's own folder off the path)
 from srccut import between, block  # noqa: E402
-from sitecheck import site, callback, gone, hooks, slot  # noqa: E402
+from sitecheck import site, callback, hooks, slot  # noqa: E402
 
 # (the body update as the lift writes it: the game's gate to the path, then both copies of the body's load and the target's
 # reads; the stand-in keeps the target it read in c->read)
@@ -341,7 +341,6 @@ def main():
     args = parser.parse_args()
     sites = (site("physics.driveTarget", "f_804f5030", "after", 0x1b4),
              site("physics.driveTargetOther", "f_804f5030", "after", 0xe6c))
-    gone("804f5030", "hos_oot_drive_target")
     text = (ROOT / "host" / "oot_high_fps.c").read_text(encoding="utf-8")
     host = between(text, "static volatile uint64_t link_body;", "/* The time f_81b3aa48 loads from the cloth's step context")
     callbacks = "\n" + callback("int hos_site_drive_target(") + "\n" + callback("int hos_site_drive_target_other(") + "\n"

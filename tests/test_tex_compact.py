@@ -23,7 +23,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves this folder off the path)
-from sitecheck import site, callback, gone, hooks  # noqa: E402
+from sitecheck import site, callback, hooks  # noqa: E402
 
 TEST = "if (!((c->x[8] >> 1) & 1)) { goto L_80001000; }\n"   # (a tbz in the lift's form; the label made up)
 OLD = ("if (!((c->x[8] >> 1) & 1) || !hos_oot_tex_compact_due()) { goto L_80001000; }"   # (the text patch's, on main)
@@ -143,7 +143,6 @@ class TexCompactTests(unittest.TestCase):
     def test_site(self):
         x = site("texture.compactAsk", "f_80797240", "branch", 0x38)
         self.assertIn("w8:u32:flags", x.args)
-        gone("80797240", "hos_oot_tex_compact_due")
 
     def test_as_the_text_patch(self):
         compiler = shutil.which("gcc") or shutil.which("clang")

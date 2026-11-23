@@ -11,7 +11,7 @@ whole 60th since the frame before: about 60 solves a second, each a 60th, and ev
 frame the gate holds returns from the job at once with the job's own result (0), before the job saves anything.
 
 The job is lifted as the game has it at its head (its first line, the prologue's first store), then a stand-in for its work that
-counts the solves, with the entry hook nx2/hooks.py emits for the site (and its callback cut from host/oot_sites.c), compiled
+counts the solves, with the entry hook the lifted code runs for the site (and its callback cut from host/oot_sites.c), compiled
 with stand-ins for guest memory, the repository's switch rule (gpu/vk/
 compat/longshot_env.h) and the host's hos_oot_cloth_solve (cut from host/oot_high_fps.c, when there), and run for 240 frames of
 3 jobs each at frame steps 0.25 (240 fps), 60/144 (144 fps), 0.5 (120 fps), 1 (60 fps) and 2 (30 fps), at a cap of 60 (no frame
@@ -32,11 +32,11 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "nx2"))
-import hooks  # noqa: E402
+sys.path.insert(0, str(ROOT / "tests"))
+import sitetable as hooks  # noqa: E402
 sys.path.insert(0, str(ROOT / "tests"))   # (python -I leaves the check's own folder off the path)
 from srccut import between, block  # noqa: E402
-from sitecheck import site, gone, callback as sitecheck_callback  # noqa: E402
+from sitecheck import site, callback as sitecheck_callback  # noqa: E402
 
 # (f_81b47080's head as the lift writes it, its prologue's first store, then a stand-in for the solve: it counts, and returns as
 # the job does, 0 in x0 and the stack pointer given back)
@@ -147,7 +147,7 @@ def compiler():
 
 
 def hooked():
-    """the job with the site's entry hook as nx2/hooks.py emits it, its flag on and its slot host/oot_sites.c's callback"""
+    """the job with the site's entry hook as the lifted code runs it (tests/sitetable.py), its flag on and its slot host/oot_sites.c's callback"""
     x = site("cloth.solve", "f_81b47080", can_return=True)
     callback = sitecheck_callback("int hos_site_cloth_solve(")   # (with the build's address names it uses)
     job = hooks.splice_entry(LIFTED_SOLVE.replace('#include "a64.h"\n', ""), 0x81b47080, hooks.line(x))
@@ -235,7 +235,6 @@ class ClothSolveTests(unittest.TestCase):
     def test_site(self):
         x = site("cloth.solve", "f_81b47080", can_return=True)
         self.assertEqual(hooks.line(x).count("return;"), 1)
-        gone("81b47080", "hos_oot_cloth_solve")
 
 
 if __name__ == "__main__":

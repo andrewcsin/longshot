@@ -2,7 +2,7 @@
 sun's cascade 0 only, a world-fixed basis, a steady square on whole texels that holds the game's box, the switch, and by
 default the steady fit on Shadow resolution Highest's 3072 texels only, the game's below.
 
-The host helper is compiled with the sites' callbacks (host/oot_sites.c) and their hooks as nx2/hooks.py emits them against
+The host helper is compiled with the sites' callbacks (host/oot_sites.c) and their hooks as the lifted code runs them (tests/sitetable.py) against
 authored game objects: a camera turning and walking
 over a slice like Hyrule Field's (0.1 to about 10 m, an ultrawide view). No dump, lifted code or game assets are needed.
 
@@ -88,7 +88,6 @@ class InstallTests(unittest.TestCase):
     def test_callbacks(self):
         self.assertIn("hos_shadow_fit_basis(c, c->x[19]);\n    return 0;", hooked(basis(), "int hos_site_shadow_fit_basis(")[0])
         self.assertIn("hos_shadow_fit_box(c, c->x[20], b)", hooked(box(), "int hos_site_shadow_fit_box(")[0])
-        self.assertFalse((ROOT / "nx2" / "oot_shadow_fit.py").exists(), "nx2/oot_shadow_fit.py, the old install, is back")
 
 
 HEAD = r'''

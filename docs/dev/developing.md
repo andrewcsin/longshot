@@ -107,8 +107,10 @@ python -I scripts/dev.py packs run [--tree <checkout>] -- <longshot-builder args
   `longshot_romfs.idx`, so keep the .nup where it is while you use them (`nup_moved` otherwise). Nothing of the romfs
   is copied or compared.
 - Upscalers: `--upscaler`, or with none, the ones the environment names (as the Test Farm sets them): `LONGSHOT_NGX_SDK`
-  (DLSS), `LONGSHOT_FSR=1` (FSR 4), `LONGSHOT_XESS_SDK` (XeSS). A base's packs build with the base's, so build a new base
-  to change them.
+  (DLSS, from that SDK), `LONGSHOT_FSR=1` (FSR 4), `LONGSHOT_XESS_SDK` (XeSS). `LONGSHOT_FFX_SDK` beside `LONGSHOT_FSR=1`,
+  and `LONGSHOT_XESS_SDK`, say the vendor's license was accepted when `scripts/fetch.py` fetched it: the base passes
+  `--accept-licenses amd` or `intel`, and longshot-builder puts its own pinned copy of the runtime in the game folder. A
+  base's packs build with the base's, so build a new base to change them.
 - `warm` plays a pack-less runtime and copies the caches it grew back into the base, so no runtime compiles pipelines
   for those scenes again.
 - One job at a time per base: `base`, `pack`, `rt` and `warm` hold `<dir>/dev_packs.busy` (`dev.py pack` and `rt` wait for the base instead).

@@ -620,13 +620,13 @@ fn parallel<T: Send>(n: usize, jobs: usize, f: impl Fn(usize) -> T + Sync) -> Ve
     out.into_inner().unwrap_or_else(|p| p.into_inner()).into_iter().flatten().collect()
 }
 
-/// The game's Windows resources: Longshot's icon (`builder/setup/longshot.ico`, icon 1 the window loads), and the
+/// The game's Windows resources: Longshot's icon (`assets/longshot.ico`, icon 1 the window loads), and the
 /// name Windows shows for the exe when the driver wrote it (`<work>/longshot_game.res`; a resource of an older
 /// builder with a game icon in it is kept without the icon); and the manifest.
 fn exe_resources(o: &Options, l: &Layout) -> Result<Vec<PathBuf>> {
     use generated::res;
     let mut out = Vec::new();
-    if let Ok(ico) = std::fs::read(o.root.join("builder/setup/longshot.ico")) {
+    if let Ok(ico) = std::fs::read(o.root.join("assets/longshot.ico")) {
         let brand = o.work.join("longshot_brand.res");
         generated::write(&brand, &res::icon_res(&res::ico_images(&ico)?))?;
         out.push(brand);

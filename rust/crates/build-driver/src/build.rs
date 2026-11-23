@@ -190,15 +190,8 @@ fn finished_files(
     windows: bool,
 ) -> Result<(Vec<(PathBuf, PathBuf)>, PathBuf)> {
     let build = &p.work.build;
-    // (a packaged builder's launcher: in the folder as the game's exe, the game and its libraries in bin/, its files
-    // (image.bin, the romfs's index, saves, settings, caches) in the folder: host/hos_paths.h. Without it (a checkout's
-    // build) the game is the folder's own exe)
-    let launcher = if windows {
-        p.root.parent().map(|d| d.join("LongshotBuilder-Setup.exe")).filter(|l| l.is_file())
-    } else {
-        Some(p.root.join("builder/linux/longshot-folder")).filter(|l| env("LONGSHOT_TOOLS").is_some() && l.is_file())
-    };
-    let game_dir = if launcher.is_some() { p.out.join("bin") } else { p.out.clone() };
+    // (the game is the folder's own exe, its libraries beside it)
+    let game_dir = p.out.clone();
     let exe_name = if windows { "longshot.exe" } else { "longshot" };
     let mut files = Vec::new();
     let exe = built.game.clone().ok_or_else(|| Error::format("the compile", "no game linked"))?;
@@ -233,9 +226,6 @@ fn finished_files(
                 files.push((src, p.out.join("licenses").join(vendor).join(name)));
             }
         }
-    }
-    if let Some(l) = launcher {
-        files.push((l, p.out.join(exe_name)));
     }
     Ok((files, game_dir.join(exe_name)))
 }

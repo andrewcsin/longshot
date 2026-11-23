@@ -25,6 +25,7 @@ pub mod read;
 pub mod redact;
 pub mod runtimes;
 pub mod shaders;
+pub mod sources;
 pub mod stages;
 pub mod times;
 

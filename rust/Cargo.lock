@@ -84,6 +84,7 @@ dependencies = [
  "game-files",
  "image-build",
  "lift",
+ "ruzstd",
  "serde",
  "serde_json",
  "sha1_smol",

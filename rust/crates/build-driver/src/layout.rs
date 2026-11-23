@@ -127,8 +127,9 @@ pub fn is_tree(dir: &Path) -> bool {
     ["host", "gpu/vk", "third_party", "assets"].iter().all(|d| dir.join(d).is_dir())
 }
 
-/// The builder's tree: `given`, else `LONGSHOT_ROOT`, else the first folder at or above the program's own that is one
-/// (a release's tools hold the program in `bin/` beside the tree; a checkout's is under `rust/target/<profile>/`).
+/// The builder's tree: `given`, else `LONGSHOT_ROOT`, else the sources the program carries, unpacked into the cache
+/// (a release's: crate::sources), else the first folder at or above the program's own that is one (a checkout's
+/// program is under `rust/target/<profile>/`).
 pub fn tree_root(given: Option<&Path>, get: impl Fn(&str) -> Option<String>) -> Result<PathBuf> {
     let named = given
         .map(Path::to_path_buf)
@@ -142,14 +143,18 @@ pub fn tree_root(given: Option<&Path>, get: impl Fn(&str) -> Option<String>) -> 
             format!("{} is not Longshot's tools (no host/, gpu/vk/, third_party/ and assets/ in it).", dir.display()),
         ));
     }
+    let carried = crate::sources::embedded();
+    if !carried.is_empty() {
+        return Ok(crate::sources::unpack(carried, &cache_root(&get))?.dir);
+    }
     let exe = std::env::current_exe().ok().and_then(|e| std::fs::canonicalize(e).ok());
     if let Some(found) = exe.as_deref().and_then(|e| e.ancestors().skip(1).find(|d| is_tree(d))) {
         return Ok(found.to_path_buf());
     }
     Err(Error::player(
         "tools_incomplete",
-        "Longshot's tools are incomplete: the game's sources (host/, gpu/, third_party/, assets/) are not beside the \
-         builder. Install the tools again, or name them with --root.",
+        "This longshot-build carries no sources (a developer's build): name a checkout of Longshot with --root or \
+         LONGSHOT_ROOT, or get a release's longshot-build.",
     ))
 }
 

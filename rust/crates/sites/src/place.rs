@@ -6,7 +6,7 @@ use crate::ResolveError;
 use crate::code::{InsnKind, Lift};
 use crate::host::HostList;
 use crate::resolve::Found;
-use crate::table::{Arg, Form, Rule, Shape, Site, Thread};
+use crate::table::{Arg, Form, Rule, Site};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Where a site's hook goes, by form. `pc` is the site's instruction.
@@ -102,59 +102,9 @@ pub struct Placed {
     pub hook: Hook,
     /// The registers its callback reads.
     pub args: Vec<Arg>,
-    /// What its callback is.
-    pub shape: Shape,
-    /// Where it is reached.
-    pub thread: Thread,
     /// The functions its instruction is lifted in (its own, and any whose body runs into it); empty for entry and
     /// return. Each gets the hook, and keeps its registers in the context there.
     pub holders: Vec<u64>,
-    /// Whether its instruction can be reached again from itself: the hook runs once each time round.
-    pub in_loop: bool,
-    /// How it was found.
-    pub how: String,
-}
-
-impl Placed {
-    /// The record the old lifter writes for it in the lift plan (nx2/lift_plan.py), to compare the two.
-    pub fn record(&self) -> plan::SiteRecord {
-        let mut fields = BTreeMap::new();
-        fields.insert(
-            "can_return".into(),
-            if matches!(self.point, Point::Entry { can_return: true }) { "1" } else { "0" }.into(),
-        );
-        if let Point::Jump { to, .. } = self.point {
-            fields.insert("to".into(), format!("{to:x}"));
-        }
-        if let Hook::Rule { rule, value, .. } = &self.hook {
-            fields.insert("rule".into(), rule.name().into());
-            fields.insert("value".into(), value.clone());
-        }
-        if !self.args.is_empty() {
-            fields.insert("args".into(), self.args.iter().map(ToString::to_string).collect::<Vec<_>>().join(";"));
-        }
-        if let Point::Replace { callee: Some(c), .. } = self.point {
-            fields.insert("callee".into(), format!("{c:x}"));
-        }
-        let form = match self.point {
-            Point::Entry { .. } => Form::Entry,
-            Point::Return => Form::Return,
-            Point::After { .. } => Form::After,
-            Point::Before { .. } => Form::Before,
-            Point::Replace { .. } => Form::Replace,
-            Point::Branch { .. } => Form::Branch,
-            Point::Allow { .. } => Form::Allow,
-            Point::Jump { .. } => Form::Jump,
-        };
-        plan::SiteRecord {
-            name: self.name.clone(),
-            ident: self.ident.clone(),
-            form: form.name().into(),
-            entry: self.entry,
-            pc: self.point.pc().unwrap_or(self.entry),
-            fields,
-        }
-    }
 }
 
 /// Every placed site, and what placing them asks of the lift.
@@ -162,12 +112,8 @@ impl Placed {
 pub struct Placement {
     /// The sites, in the table's order (the order of several hooks at one instruction).
     pub sites: Vec<Placed>,
-    /// The functions with a jump site: the flow analysis does not know its edge, so they keep every flag.
-    pub keep_flags: BTreeSet<u64>,
     /// Labels the sites add: a jump's target, in each function its code is lifted in.
     pub labels: BTreeMap<u64, BTreeSet<u64>>,
-    /// The functions a hook inside them reads and writes the context in.
-    pub keep_context: BTreeSet<u64>,
     /// A line per site saying where it went and how it was found, and a summary.
     pub log: Vec<String>,
 }
@@ -286,11 +232,7 @@ pub fn place(sites: &[Site], lift: &Lift<'_>, found: &Found, host: &HostList) ->
             point: Point::Return,
             hook,
             args: s.args.clone(),
-            shape: s.shape,
-            thread: s.thread,
             holders: Vec::new(),
-            in_loop: false,
-            how: how.clone(),
         };
         if !c.form.at_offset() {
             placed.point =
@@ -343,11 +285,20 @@ pub fn place(sites: &[Site], lift: &Lift<'_>, found: &Found, host: &HostList) ->
                     ));
                     continue;
                 }
+                // (where it jumps is another function's entry in a holder: the lifted code would tail-call that function
+                // there, not jump to the instruction)
+                if let Some(h) = holders.iter().find(|&&h| target != h && lift.is_entry(target)) {
+                    bad.push(format!(
+                        "  {}: f_{entry:08x}+{to:#x}, where it jumps, is a function's entry: in f_{h:08x} it would be a \
+                         tail call of it",
+                        s.name
+                    ));
+                    continue;
+                }
                 jumps.insert(pc);
                 for &h in &holders {
                     out.labels.entry(h).or_default().insert(target);
                 }
-                out.keep_flags.extend(&holders);
                 Point::Jump { pc, to: target }
             }
             Form::After => {
@@ -401,7 +352,6 @@ pub fn place(sites: &[Site], lift: &Lift<'_>, found: &Found, host: &HostList) ->
                 Point::Replace { pc, callee }
             }
         };
-        out.keep_context.extend(&holders);
         let looping = in_loop(&f, lift, pc) || (c.form == Form::Jump && c.to.unwrap_or(0) <= offset);
         // (a before site on the instruction after a call stands for code after the call only when nothing else reaches it)
         let after_call = c.form == Form::Before
@@ -428,7 +378,6 @@ pub fn place(sites: &[Site], lift: &Lift<'_>, found: &Found, host: &HostList) ->
             },
         ));
         placed.holders = holders;
-        placed.in_loop = looping;
         out.sites.push(placed);
     }
     if !bad.is_empty() {

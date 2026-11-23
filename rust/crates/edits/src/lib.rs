@@ -246,6 +246,13 @@ pub fn plan_edits(inputs: &Inputs<'_>) -> Result<Planned, EditError> {
         if let Some(pc) = e.replace.keys().find(|pc| e.after.contains_key(pc)) {
             return Err(EditError::Clash { function: h, why: format!("{pc:#x} is replaced and has code after it") });
         }
+        // (a PLT stub is lifted as its jump, not its instructions: an edit there would never run)
+        if plan.plt.contains_key(&h) && !e.is_empty() {
+            return Err(EditError::Clash {
+                function: h,
+                why: "a PLT stub: its code is not lifted, so no edit can go in it".into(),
+            });
+        }
     }
     Ok(Planned { edits, notes })
 }

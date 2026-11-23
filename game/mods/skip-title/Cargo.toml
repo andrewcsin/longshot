@@ -1,0 +1,14 @@
+[package]
+name = "skip-title"
+description = "Skip title screen, a system mod: a launch starts with the most recent saved game"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+api.workspace = true
+
+[lints]
+workspace = true

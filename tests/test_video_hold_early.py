@@ -81,6 +81,7 @@ int main(int argc, char **argv) {
     uint64_t r;
 
     setup(200, 0, 3);   /* 100 ms ahead of the clock */
+    const int64_t shown_before = movie_totals[0], late_before = movie_totals[2];
     r = acquire();
     if (off) {
         check(r == 0 && index_out == 1 && dec.slot_pts[1] == 200000000 && dec.qn == 0,
@@ -92,11 +93,20 @@ int main(int argc, char **argv) {
         check(pool_b.nv12[0] == 0xAA && pool_b.nv12[4 * 4 * 3 / 2 - 1] == 0xAA,
               "the buffer handed out shows the last picture again, not what it held before");
         check(dec.qn == 1 && dec.queue[dec.qhead].pts == 200000000, "the early picture waits in the queue for its time");
+        dec.busy[0] = 0;
+        clock_ns = 130000000;
+        acquire();
+        dec.busy[1] = 0;
+        clock_ns = 160000000;
+        acquire();
         /* its time comes: handed out */
         dec.busy[0] = 0;
         clock_ns = 190000000;
         r = acquire();
         check(r == 0 && dec.last_pts == 200000000 && dec.qn == 0, "the held picture is handed out once it is due");
+        check(movie_totals[0] - shown_before == 4 && movie_totals[2] == late_before &&
+              dec.out_ns == 190000000 && dec.gap_worst_ns == 30000000 && dec.gaps[0][1] == 3,
+              "held buffers count as deliveries and reset the time between pictures");
     }
 
     setup(120, 0, 3);   /* 20 ms ahead: within a frame and a half, as the late side's 25 ms */

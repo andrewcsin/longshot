@@ -838,6 +838,7 @@ static void dec_acquire(Ctx *c) {
         __atomic_add_fetch(&movie_totals[1], skipped, __ATOMIC_RELAXED);
         if (skipped && video_log()) hos_log("video: %d pictures skipped to catch up with the movie's clock", skipped);
     }
+    int held = 0;
     {   /* (longshot, issue 1964) and none ahead of it. The game takes the next picture when its count of the movie's 60ths
            says so (hos_movie_frames, host/nn_vi.c), and while a movie plays the frames are paced at 240 and the count
            follows their time, not the clock: on an RTX 3080 at ~226 fps the opening's picture ran ahead, 0.2 s after 6 s
@@ -863,50 +864,70 @@ static void dec_acquire(Ctx *c) {
             }
             d->slot_pts[slot] = d->last_pts, d->slot_last[slot] = 0, d->busy[slot] = 1, d->shown_slot = slot + 1;
             d->held++;
+            held = 1;
             if (video_log())
                 hos_log("video: acquire %lld: the next picture is %.0f ms ahead of the movie's clock: buffer %d shows the last again",
                         (long long)d->acquires, (double)(h->pts - d->clock_pts - (hos_now_ns() - d->clock_ns)) / 1e6, slot);
-            input_room(d);
-            ReleaseSRWLockExclusive(&d->lock);
-            if (away) hos_vcore_back();
-            if (ARG(0)) G32(ARG(0)) = (uint32_t)slot;
-            RET(0);
-            return;
         }
     }
-    Picture *p = &d->queue[d->qhead];
-    Pool *o = (Pool *)host_of(d->slots[slot], POOL_MAGIC);
-    /* (the picture at the pool's size: rows and columns past either are left out) */
-    const int ok = o->nv12 != NULL && p->nv12 != NULL;   /* (an allocation that failed: nothing copied) */
-    const int w = !ok ? 0 : p->w < o->w ? p->w : o->w, h = !ok ? 0 : p->h < o->h ? p->h : o->h;
-    for (int y = 0; y < h; y++) {
-        if (p->rgba && o->rgba) memcpy(o->rgba + (size_t)y * o->w * 4, p->rgba + (size_t)y * p->w * 4, (size_t)w * 4);
-        memcpy(o->nv12 + (size_t)y * o->w, p->nv12 + (size_t)y * p->w, (size_t)w);
-    }
-    for (int y = 0; y < h / 2; y++)
-        memcpy(o->nv12 + (size_t)o->w * o->h + (size_t)y * o->w, p->nv12 + (size_t)p->w * p->h + (size_t)y * p->w,
-               (size_t)w);
-    o->rgba_stale = !p->rgba;
-    /* (longshot) and into the pool's guest memory, as the hardware decoder leaves it (NV12, pitch = width, chroma right
-       after the luma rows; RGBA when the memory has room for it and the pool's format is not NV12's). Not once the
-       game reads the pool through ReadDecoderOutputImageNv12 / Rgba, as OoT's movie library does: its pools are
-       format 3, so each 1080p picture was made RGBA and copied there for nothing (the movie is the same without it) */
-    if (o->mem && o->mem_size && !o->read_by_api) {
-        const size_t nv12_size = (size_t)o->w * o->h * 3 / 2, rgba_size = (size_t)o->w * o->h * 4;
-        const int rgba = o->format != 0 && o->mem_size >= rgba_size;   /* (VideoDecoderOutputFormat 0: NV12) */
-        const size_t need = rgba ? rgba_size : nv12_size;
-        void *to = hos_guest_range(o->mem, need);   /* (longshot: only into guest memory) */
-        if (o->mem_size >= need && ok && to && (rgba ? o->rgba != NULL : 1)) {
-            if (rgba && o->rgba_stale) pool_rgba(o);
-            memcpy(to, rgba ? o->rgba : o->nv12, need);
-            HOS_WRITTEN(to, need);
+    if (!held) {
+        Picture *p = &d->queue[d->qhead];
+        Pool *o = (Pool *)host_of(d->slots[slot], POOL_MAGIC);
+        /* (the picture at the pool's size: rows and columns past either are left out) */
+        const int ok = o->nv12 != NULL && p->nv12 != NULL;   /* (an allocation that failed: nothing copied) */
+        const int w = !ok ? 0 : p->w < o->w ? p->w : o->w, h = !ok ? 0 : p->h < o->h ? p->h : o->h;
+        for (int y = 0; y < h; y++) {
+            if (p->rgba && o->rgba) memcpy(o->rgba + (size_t)y * o->w * 4, p->rgba + (size_t)y * p->w * 4, (size_t)w * 4);
+            memcpy(o->nv12 + (size_t)y * o->w, p->nv12 + (size_t)y * p->w, (size_t)w);
         }
+        for (int y = 0; y < h / 2; y++)
+            memcpy(o->nv12 + (size_t)o->w * o->h + (size_t)y * o->w, p->nv12 + (size_t)p->w * p->h + (size_t)y * p->w,
+                   (size_t)w);
+        o->rgba_stale = !p->rgba;
+        /* (longshot) and into the pool's guest memory, as the hardware decoder leaves it (NV12, pitch = width, chroma right
+           after the luma rows; RGBA when the memory has room for it and the pool's format is not NV12's). Not once the
+           game reads the pool through ReadDecoderOutputImageNv12 / Rgba, as OoT's movie library does: its pools are
+           format 3, so each 1080p picture was made RGBA and copied there for nothing (the movie is the same without it) */
+        if (o->mem && o->mem_size && !o->read_by_api) {
+            const size_t nv12_size = (size_t)o->w * o->h * 3 / 2, rgba_size = (size_t)o->w * o->h * 4;
+            const int rgba = o->format != 0 && o->mem_size >= rgba_size;   /* (VideoDecoderOutputFormat 0: NV12) */
+            const size_t need = rgba ? rgba_size : nv12_size;
+            void *to = hos_guest_range(o->mem, need);   /* (longshot: only into guest memory) */
+            if (o->mem_size >= need && ok && to && (rgba ? o->rgba != NULL : 1)) {
+                if (rgba && o->rgba_stale) pool_rgba(o);
+                memcpy(to, rgba ? o->rgba : o->nv12, need);
+                HOS_WRITTEN(to, need);
+            }
+        }
+        d->slot_pts[slot] = d->last_pts = p->pts;
+        d->slot_last[slot] = p->last;
+        d->shown_slot = slot + 1;
+        d->busy[slot] = 1;
+        {   /* (longshot) HOS_VIDEO_LOG: the picture's time against this decoder's movie clock, to see it fall behind the sound */
+            if (video_log() && d->acquires % 60 == 0) {
+                const int64_t now = hos_now_ns();
+                hos_log("video: acquire %lld: picture at %.2f s, wall clock %.2f s (behind by %.2f s), %d decoded ahead", (long long)d->acquires,
+                        (double)(p->pts - d->clock_pts) / 1e9, (double)(now - d->clock_ns) / 1e9,
+                        (double)(now - d->clock_ns - (p->pts - d->clock_pts)) / 1e9, d->qn);
+            }
+        }
+        if (video_log() && (d->acquires <= 8 || p->last || d->acquires % 300 == 0)) {
+            uint64_t sum = 0, n = 0;   /* (the picture's mean luma and RGB, sampled: a black or garbage decode shows) */
+            uint64_t rgb[3] = {0, 0, 0};
+            for (int y = 0; y < p->h; y += 37)
+                for (int x = 0; x < p->w; x += 41, n++) {
+                    sum += p->nv12[(size_t)y * p->w + x];
+                    for (int k = 0; k < 3 && p->rgba; k++) rgb[k] += p->rgba[((size_t)y * p->w + x) * 4 + k];
+                }
+            hos_log("video: acquire %lld: %dx%d pts %lld%s into buffer %d (mean Y %llu, RGB %llu %llu %llu)",
+                    (long long)d->acquires, p->w, p->h, (long long)p->pts, p->last ? " (last)" : "", slot,
+                    (unsigned long long)(n ? sum / n : 0), (unsigned long long)(n ? rgb[0] / n : 0),
+                    (unsigned long long)(n ? rgb[1] / n : 0), (unsigned long long)(n ? rgb[2] / n : 0));
+        }
+        picture_free(p);
+        d->qhead = (d->qhead + 1) % MAX_QUEUE, d->qn--;
     }
-    d->slot_pts[slot] = d->last_pts = p->pts;
-    d->slot_last[slot] = p->last;
-    d->shown_slot = slot + 1;
-    d->busy[slot] = 1;
-    {   /* (longshot) the time since the picture before it, for the movie's report */
+    {   /* (longshot) the time since the buffer before it, including repeated pictures */
         const int64_t now = hos_now_ns(), gap = d->out_ns ? now - d->out_ns : 0;
         if (gap > d->gap_worst_ns) d->gap_worst_ns = gap;
         if (d->out_ns) d->gaps[now - d->clock_ns >= 5000000000ll][gap < 20000000 ? 0 : gap < 50000000 ? 1 : gap < 90000000 ? 2 : 3]++;
@@ -914,29 +935,6 @@ static void dec_acquire(Ctx *c) {
         __atomic_add_fetch(&movie_totals[0], 1, __ATOMIC_RELAXED);   /* (shown: a picture the game took) */
         if (gap >= 50000000) __atomic_add_fetch(&movie_totals[2], 1, __ATOMIC_RELAXED);   /* (and late) */
     }
-    {   /* (longshot) HOS_VIDEO_LOG: the picture's time against this decoder's movie clock, to see it fall behind the sound */
-        if (video_log() && d->acquires % 60 == 0) {
-            const int64_t now = hos_now_ns();
-            hos_log("video: acquire %lld: picture at %.2f s, wall clock %.2f s (behind by %.2f s), %d decoded ahead", (long long)d->acquires,
-                    (double)(p->pts - d->clock_pts) / 1e9, (double)(now - d->clock_ns) / 1e9,
-                    (double)(now - d->clock_ns - (p->pts - d->clock_pts)) / 1e9, d->qn);
-        }
-    }
-    if (video_log() && (d->acquires <= 8 || p->last || d->acquires % 300 == 0)) {
-        uint64_t sum = 0, n = 0;   /* (the picture's mean luma and RGB, sampled: a black or garbage decode shows) */
-        uint64_t rgb[3] = {0, 0, 0};
-        for (int y = 0; y < p->h; y += 37)
-            for (int x = 0; x < p->w; x += 41, n++) {
-                sum += p->nv12[(size_t)y * p->w + x];
-                for (int k = 0; k < 3 && p->rgba; k++) rgb[k] += p->rgba[((size_t)y * p->w + x) * 4 + k];
-            }
-        hos_log("video: acquire %lld: %dx%d pts %lld%s into buffer %d (mean Y %llu, RGB %llu %llu %llu)",
-                (long long)d->acquires, p->w, p->h, (long long)p->pts, p->last ? " (last)" : "", slot,
-                (unsigned long long)(n ? sum / n : 0), (unsigned long long)(n ? rgb[0] / n : 0),
-                (unsigned long long)(n ? rgb[1] / n : 0), (unsigned long long)(n ? rgb[2] / n : 0));
-    }
-    picture_free(p);
-    d->qhead = (d->qhead + 1) % MAX_QUEUE, d->qn--;
     input_room(d);   /* (longshot: a picture taken, the skipped ones gone: the game may submit again) */
     ReleaseSRWLockExclusive(&d->lock);
     if (away) hos_vcore_back();

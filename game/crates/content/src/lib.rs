@@ -16,9 +16,11 @@
 //! The parts:
 //!
 //! - [`texts`]: the game's text archives with the console's wording made the PC's.
+//! - [`layers`]: the RomFS layers over the host's index: what the game's opens are served.
 
 mod bin;
 pub mod byml;
 pub mod json;
+pub mod layers;
 pub mod sarc;
 pub mod texts;

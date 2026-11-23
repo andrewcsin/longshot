@@ -37,6 +37,10 @@ what it built (DIR/longshot-builder, DIR/packs/NAME/longshot-builder). A pack's 
 the runtime, so the game and the renderer always match (MKWVK_API_VERSION). Two packs that bring the same file are refused:
 build one pack of both branches. base, pack, rt and warm hold DIR/dev_packs.busy while they run, so a second job on a base
 is refused. base.json, pack.json and a runtime's dev_packs.json are read by the Test Farm too.
+
+--json (before the subcommand: dev.py packs --json base ...), or LONGSHOT_BUILD_JSON=1: longshot-builder runs with --json and
+its event lines (docs/dev/reference/build-events.md: an error's code among them) are this command's stdout as it wrote them;
+this script's own lines, cargo's and the game's go to stderr. Without it, the output is text as before.
 """
 import argparse
 import hashlib
@@ -300,9 +304,26 @@ def builder(tree, keep):
     return keep
 
 
-def run(cmd, cwd, env=None):
-    print("+ " + " ".join(cmd), flush=True)
-    subprocess.run(cmd, cwd=cwd, check=True, env=dict(os.environ, **(env or {})))
+# (`dev.py packs --json`, or LONGSHOT_BUILD_JSON=1: longshot-builder's events as JSON lines on stdout, as it writes them, for
+# the Test Farm to read its error codes; this script's own lines go to stderr then)
+JSON = False
+
+
+def say(*args, **kw):
+    """A line of this script's own: stdout, or stderr when stdout carries longshot-builder's events (JSON)"""
+    print(*args, file=sys.stderr if JSON else sys.stdout, **kw)
+
+
+def json_wanted(a):
+    """Whether longshot-builder's events are asked for as JSON: `--json`, or LONGSHOT_BUILD_JSON=1"""
+    return bool(getattr(a, "json", False)) or os.environ.get("LONGSHOT_BUILD_JSON", "").strip() == "1"
+
+
+def run(cmd, cwd, env=None, events=False):
+    """cmd run in cwd; events: its stdout is longshot-builder's events (left on stdout), else, with JSON, sent to stderr"""
+    say("+ " + " ".join(cmd), flush=True)
+    subprocess.run(cmd, cwd=cwd, check=True, env=dict(os.environ, **(env or {})),
+                   stdout=sys.stderr if JSON and not events else None)
 
 
 def game_env():
@@ -337,12 +358,13 @@ def prepare(game, required=True):
     why the shaders were not prepared now, or None"""
     if CROSS:
         why = "a Windows game built on Linux"
-        print("the shaders were not prepared now (%s): the game prepares them at its first start" % why, flush=True)
+        say("the shaders were not prepared now (%s): the game prepares them at its first start" % why, flush=True)
         return why
     cmd = [os.path.join(game, GAME), "--prepare-shaders", "--compile-shaders", folder_compile_level(game) or "most"]
-    print("+ " + " ".join([GAME] + cmd[1:]), flush=True)
+    say("+ " + " ".join([GAME] + cmd[1:]), flush=True)
     try:
-        code = subprocess.run(cmd, cwd=game, check=required, env=game_env()).returncode
+        code = subprocess.run(cmd, cwd=game, check=required, env=game_env(),
+                              stdout=sys.stderr if JSON else None).returncode
     except OSError as e:   # (the game could not start: a missing DLL, launch denied)
         if required:
             raise
@@ -350,7 +372,7 @@ def prepare(game, required=True):
     if code:
         why = PREPARE_FAILED.get(code, "the game stopped with exit status %d" % code)
     if code != 0:
-        print("the shaders were not prepared now (%s): the game prepares them at its first start" % why, flush=True)
+        say("the shaders were not prepared now (%s): the game prepares them at its first start" % why, flush=True)
         return why
     return None
 
@@ -359,8 +381,8 @@ def longshot_builder(program, tree, b, work, game):
     """longshot-builder's build of tree into game, in work, with the base's game and upscalers, the shaders left to prepare"""
     upscalers = b.get("upscalers") or []
     run([program, "build", "--game", b["game_source"], "--out", game, "--work", work, "--store", store(), "--root", tree,
-         "--language", b.get("language", "en-US"), "--upscaler", ",".join(upscalers) or "none", "--no-prepare-shaders"],
-        tree)
+         "--language", b.get("language", "en-US"), "--upscaler", ",".join(upscalers) or "none", "--no-prepare-shaders"]
+        + (["--json"] if JSON else []), tree, events=True)
 
 
 def read_base(d):
@@ -456,7 +478,7 @@ def cmd_base(a):
     b["outputs"] = build_outputs(game)
     if os.environ.get("LONGSHOT_NO_PREPARE", "0") != "0":   # (as longshot-builder reads it: set and not 0)
         b["not_prepared"] = "LONGSHOT_NO_PREPARE is set"
-        print("the shaders were not prepared now (LONGSHOT_NO_PREPARE is set): the game prepares them at its first start", flush=True)
+        say("the shaders were not prepared now (LONGSHOT_NO_PREPARE is set): the game prepares them at its first start", flush=True)
     else:   # (a failure keeps the compiled base, its reason in base.json)
         b["not_prepared"] = prepare(game, required=False)
     b["build_s"] = round(time.time() - t)
@@ -464,7 +486,7 @@ def cmd_base(a):
         if m[1] and os.path.isfile(os.path.join(work, "build", m[1])):
             shutil.copy2(os.path.join(work, "build", m[1]), os.path.join(game, m[1]))
     write_base(d, b)
-    print("base %s in %s: %d min" % (b["commit"][:8], d, b["build_s"] // 60))
+    say("base %s in %s: %d min" % (b["commit"][:8], d, b["build_s"] // 60))
 
 
 def cmd_pack(a):
@@ -486,7 +508,7 @@ def cmd_pack(a):
     if os.path.isdir(pack):   # (what an earlier build of this pack brought goes: this one says again what differs)
         shutil.rmtree(pack)
     os.makedirs(pack)
-    print("%d files changed since the base: %s" % (len(changed), "the game" if how else "nothing to build"), flush=True)
+    say("%d files changed since the base: %s" % (len(changed), "the game" if how else "nothing to build"), flush=True)
     t, w, files, extra, gone = time.time(), pack_folders(d), {}, [], []
     whole = link_inputs_changed(changed) or bool(switched)
     if how:
@@ -511,7 +533,7 @@ def cmd_pack(a):
         json.dump({"base": b["commit"], "tree": tree, "head": head(tree), "changed": sorted(changed),
                    "route": how, "files": files, "generated": extra, "deleted": gone, "prepare": prepare_again,
                    "build_s": round(time.time() - t)}, f, indent=1)
-    print("pack %s: %s%s%s%s, in %d s" % (a.name, ", ".join(files) or "no module differs from the base's",
+    say("pack %s: %s%s%s%s, in %d s" % (a.name, ", ".join(files) or "no module differs from the base's",
                                           "; %d generated files" % len(extra) if extra else "",
                                           "; %d generated files gone" % len(gone) if gone else "",
                                           "; prepares" if prepare_again else "", time.time() - t))
@@ -697,7 +719,7 @@ def cmd_rt(a):
     with open(os.path.join(rt, "dev_packs.json"), "w", encoding="utf-8") as f:
         json.dump({"base": b["commit"], "packs": a.packs, "modules": {m[0]: sha(os.path.join(rt, m[0])) for m in MODULES},
                    "layout": RT_LAYOUT, "files": sorted(want)}, f, indent=1)
-    print("%s: the base %s%s (%s)" % (rt, b["commit"][:8], "".join(", %s from %s" % (m, over[m][0]) for m in (GAME, RENDERER) if m in over),
+    say("%s: the base %s%s (%s)" % (rt, b["commit"][:8], "".join(", %s from %s" % (m, over[m][0]) for m in (GAME, RENDERER) if m in over),
                                       "made, %d files" % written if made is None else "refreshed in place, %d files replaced" % written))
 
 
@@ -726,13 +748,13 @@ def cmd_warm(a):
         if made.get("base") != b["commit"] or made.get("packs"):
             sys.exit("%s exists and is not this base's runtime with no pack (an earlier warm-up stopped?): look at it, delete "
                      "it and run again" % rt)
-        print("warming the runtime already made in %s" % rt, flush=True)
+        say("warming the runtime already made in %s" % rt, flush=True)
     else:
         cmd_rt(argparse.Namespace(dir=d, runtime=rt, packs=[]))
     for cmd in a.run:
         argv = [x.replace("{runtime}", rt) for x in shlex.split(cmd)]
-        print("+ " + " ".join(argv), flush=True)
-        subprocess.run(argv, check=True)
+        say("+ " + " ".join(argv), flush=True)
+        subprocess.run(argv, check=True, stdout=sys.stderr if JSON else None)
     copied = []
     rt_cache, base_cache = os.path.join(rt, CACHE_DIR), os.path.join(b["game"], CACHE_DIR)
     os.makedirs(base_cache, exist_ok=True)
@@ -753,7 +775,7 @@ def cmd_warm(a):
     b["warmed"] = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "runs": a.run, "files": copied}
     write_base(d, b)
     shutil.rmtree(rt)
-    print("the base's caches warmed by %d runs: %s" % (len(a.run), ", ".join(copied) or "nothing grew"))
+    say("the base's caches warmed by %d runs: %s" % (len(a.run), ", ".join(copied) or "nothing grew"))
 
 
 class Busy:
@@ -792,6 +814,9 @@ def add_commands(sub):
     """`dev.py packs`' subcommands"""
     ap = sub.add_parser("packs", help="a base folder you name and its packs, without the queue (the Test Farm's)",
                         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--json", action="store_true",
+                    help="longshot-builder's events as JSON lines on stdout (the Test Farm's), this script's own lines on "
+                         "stderr; also LONGSHOT_BUILD_JSON=1")
     ps = ap.add_subparsers(dest="what", required=True)
     s = ps.add_parser("base", help="build a checkout's commit as a base")
     s.add_argument("dir")
@@ -841,11 +866,15 @@ def cmd_run(a):
     if args[0] in RUNS_IN_TREE:
         from . import build
         env = build.environment(quiet=True)
-    print("+ " + " ".join([program] + args), flush=True)
+    if JSON and "--json" not in args:
+        args.append("--json")
+    say("+ " + " ".join([program] + args), flush=True)
     return subprocess.run([program] + args, cwd=tree, env=env).returncode
 
 
 def command(a):
+    global JSON
+    JSON = json_wanted(a)
     if a.what == "run":
         return cmd_run(a)
     with Busy(os.path.abspath(a.dir), a.what):

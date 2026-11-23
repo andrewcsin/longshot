@@ -8,8 +8,9 @@ library, and the zstd program (the one scripts/linux/deps.sh builds from its pin
 
     python -I scripts/tools.py check [--require [<name> ...]]
         reads tools.lock and refuses a bad line (name, SHA-256, size, a path that leaves the bundle, a link that is not
-        https or not a .tar.zst). --require alone: every tool each builder needs (REQUIRED), and each line's copy in
-        Longshot's store there with its size and SHA-256 (the release workflow); --require <name>...: those tools
+        https or not a .tar.zst, first URLs that are not Longshot's store's) and a lock without a tool a builder needs
+        (REQUIRED). --require: also each line's copy in Longshot's store there with its size and SHA-256 (the release
+        workflow, once tools-publish uploaded what was missing); --require <name>...: those tools
     python -I scripts/tools.py install <folder> [--system <s>] [--cache <folder>] [--only <name> ...]
         each tool of the system (or the ones named) unpacked at its dest under folder, its stamp in folder/.tools/<name>:
         the release's bundle (folder: the bundle's root), or a checkout (folder: the checkout: its tools/ is then the
@@ -113,7 +114,13 @@ def parse(text):
             fail("tools.lock line %d (%s): bad %s" % (n, name, ", ".join(problems)))
         if any(t.name == name and t.system == system for t in tools):
             fail("tools.lock line %d: %s for %s twice" % (n, name, system))
-        tools.append(Tool(name, version, system, sha, int(size), dest, prefix, urls))
+        t = Tool(name, version, system, sha, int(size), dest, prefix, urls)
+        # (every tool, the sysroot too, comes from Longshot's store first, its copy at the address its name, version and
+        # SHA-256 give: a line whose first URLs lead anywhere else would put another file in a release (its SHA-256 still
+        # checked, but what CI made and published is what a release must carry). Further URLs, after those, are mirrors)
+        if urls[:2] != store_urls(t):
+            fail("tools.lock line %d (%s): its first URLs are not Longshot's store's, %s" % (n, name, " ".join(store_urls(t))))
+        tools.append(t)
     return tools
 
 
@@ -397,7 +404,7 @@ def check(tools, require):
     """0, or 1 with what is wrong: the tools require names (all of REQUIRED when it is []), and with require given at
     all, each line's copy in the store there as tools.lock names it"""
     have = {(t.name, t.system) for t in tools}
-    if require == []:
+    if not require:   # (check, and check --require alone: every tool a builder needs)
         missing = ["%s (%s)" % (n, s) for s in SYSTEMS for n in REQUIRED[s] if (n, s) not in have]
     else:
         missing = [n for n in require or () if n not in {t.name for t in tools}]

@@ -290,9 +290,14 @@ A bump is a pull request that changes the tool's line (`build(windows): llvm-min
    `tools/add.sh` beside the archives: run the ones for the tools you changed.
 3. Check nothing made from the game is in it, and build the game with it (`tools.py install .`, then a build).
 
-The release then makes the archive again from the same pins (`tools-make`), checks it is the one the line names, and
-uploads it (`tools-publish`): no one's own token. A line whose archive cannot be made the same twice (the sysroot) is
-uploaded by its author (`tools.py add` without `--no-upload`, with `RELEASE_TOKEN` and, past 100 MB,
+CI remakes a tool only on a release run (a push to `main` or a `v*` tag, `release.yml`), and only when its line's copy
+is not in Longshot's store yet (`tools.py missing`, in the version job): then `tools-make` makes the archive again from
+the same pins, checks it is the one the line names, and `tools-publish` uploads it, no one's own token. A pull request
+makes and uploads nothing. A tool whose copy is in the store already is never made again: its archive is what was
+uploaded first, checked by the SHA-256 its line names. Every line's first two URLs must be the store's
+(`tools.py check` refuses any other, the sysroot's too), and before any build the release checks every copy is there
+with its size and SHA-256 (`tools.py check --require`: in the version job when nothing was missing, else after
+`tools-publish`). A line whose archive cannot be made the same twice (the sysroot) is uploaded by its author (`tools.py add` without `--no-upload`, with `RELEASE_TOKEN` and, past 100 MB,
 `FORGEJO_UPLOAD_API`). The tools that were zips before (`sysroot`, `ffmpeg`, `sdl2`, Linux `cpm`; the earlier Windows
 `cpm`) moved with `tools.py repack <zip> --prefix <folder>`. Finish with `tools.py check --require` once the store has
 them. Play profiles are not tools: they are committed in `assets/profiles/`.

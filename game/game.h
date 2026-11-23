@@ -47,6 +47,19 @@ int game_mod_tool(int argc, char **argv);
    standard output and error: the command's exit code */
 int game_mod_format(const char *dir, int check);
 
+/* ---- the picture (host/hos_main.c, at the start) */
+typedef struct GameWidePicture {
+    uint32_t out_w, out_h;       /* the picture the game draws (2560 x 1440 at 16:9) */
+    uint32_t scene_w, scene_h;   /* the scene its upscaler takes in: 3/4 of the picture, as shipped */
+    float ratio;                 /* the picture's ratio: what the 16:9 cameras take */
+    float squeeze;               /* the middle 16:9's share of the width (1 on a narrower screen) */
+    float margin;                /* what is left each side of it, a share of the width */
+} GameWidePicture;
+/* The picture for a screen of ratio want (0: none known) at the Output resolution output_w x output_h (an output of a
+   shape of its own asks for that shape): 1 with *out filled, and the widescreen system mod's sites given it; 0 for 16:9
+   (within 1%), the game's own picture. Once, before the game makes its render targets; the log line is the game side's */
+int game_wide_picture(double want, uint32_t output_w, uint32_t output_h, GameWidePicture *out);
+
 /* ---- the frame */
 /* game_phase_run (phases.h, host/nn_vi.c at the window acquire): a frame phase's callbacks (the mod runtime's at order 50) */
 /* (host/rx_backend.c, each present, after it set hos_wide_keep_mask) the HUD's layout for the picture's shape */
@@ -64,6 +77,11 @@ void hos_gameplay_hud_toggle(void);         /* the HUD shown or hidden (the wide
 /* Sprint (the sprint-walk system mod): the buttons the game gets, with Sprint's dash held, toggled or let go; blocked
    is SPRINT_BLOCKED 1, SPRINT_AWAY 2, SPRINT_PAUSE 4 */
 uint64_t hos_sprint_input(uint64_t buttons, int on, int down, int l3, int toggle, int reset, int blocked);
+/* Walk (the sprint-walk system mod): one read of the Walk key (down: the key now; readable 0 while the keys are not the
+   game's): whether Link walks now. And the movement keys' left stick for x and y (-1, 0 or 1), at the Walk speed row's
+   share of the way while he walks, else at its edge */
+int game_walk_read(int down, int readable);
+void game_walk_stick(int x, int y, int walking, int32_t out[2]);
 
 /* ---- the control bridge's game commands (host/control.c) and the input recordings' (host/input_movie.c). Any thread:
    asks are taken at Link's next update, samples made there.

@@ -137,6 +137,6 @@ Until the `game/` boundary pull request lands, a few pieces stand in for it, to 
   the same folders (their `longshot/files` sees no mod roots); the script host has no `HostHooks` yet (claims a filter
   takes are refused, watched events are not checked by the service).
 - `game_control_mods`'s `mod_reload` is refused (hot reload is not ported); its list is made every 15 frames.
-- `NATIVE_MODS` (`longshot-game/src/lib.rs`) is empty: each system mod's `ctor` joins it as its crate lands.
+- `NATIVE_MODS` (`longshot-game/src/lib.rs`) lists every native system mod's `ctor`; a new one joins it with its crate.
 - `host_sys::sites` binds the renderer's C site callbacks in `host/oot_sites.c` (`hos_site_*`: the scene format,
   dynamic resolution, the fixed scale); they move into the renderer's C when `oot_sites.c` goes.

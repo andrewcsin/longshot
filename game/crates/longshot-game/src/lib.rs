@@ -12,6 +12,7 @@
 //! - [`cheats`]: the Debug tab's actions, the live input's `!cheat`, the Mods tab's cheats;
 //! - [`input`]: the flight shortcut, the frame's numbers, the input movie's hooks;
 //! - [`perf`]: the performance summary's map line and pose;
+//! - [`sysmods`]: Sprint and Walk's reads, the widescreen picture, its present tick and the HUD's toggle and screens;
 //! - [`romfs`], [`tables`], [`layout`], [`modtool`]: the RomFS layers and the damaged files, the inline sites' tables,
 //!   the game folder's layout, `longshot mod`.
 #![allow(unsafe_code)]
@@ -33,6 +34,7 @@ pub mod reader;
 pub mod romfs;
 pub mod runtime;
 pub mod spirv;
+pub mod sysmods;
 pub mod tables;
 pub mod world;
 
@@ -55,8 +57,10 @@ pub const NATIVE_MODS: &[(&str, api::mods::ModCtor)] = &[
     ("heart-containers", sysmod_heart_containers::ctor),
     ("shadows", sysmod_shadows::ctor),
     ("skip-title", sysmod_skip_title::ctor),
+    ("sprint-walk", sysmod_sprint_walk::ctor),
     ("text", sysmod_text::ctor),
     ("voice-language", sysmod_voice_language::ctor),
+    ("widescreen", sysmod_widescreen::ctor),
 ];
 
 static STARTED: AtomicBool = AtomicBool::new(false);

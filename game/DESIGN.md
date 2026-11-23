@@ -399,11 +399,11 @@ audio and audio groups, saved flags, pause-menu slots, behaviour-tree calls) nev
 | `host/oot_state_tap.c` | `oot::state_tap` (core) |
 | `host/oot_teleport_check.h`, the teleports, map lock, destinations and pouch counts of `hos_main.c` | `oot::travel`, `oot::player` |
 | `host/oot_menu.c` | `oot::menus` (the menus' mouse; core) |
-| `host/oot_wide_sites.c`, `hos_wide_ui.c`, `hos_wide_size.h` | `mods/widescreen` |
+| `host/oot_wide_sites.c`, `hos_wide_ui.c`, `hos_wide_size.h`, `hos_main.c`'s picture at the start | `mods/widescreen`; the host's entries in `longshot-game::sysmods` (`hos_wide_ui_tick`, `hos_gameplay_hud_toggle`, `hos_gameplay_hud_screen`, `game_wide_picture`) |
 | `host/oot_text_step.c`, `oot_text_size.c` | `mods/text` |
 | `host/oot_fov.c` | `mods/fov` |
 | `host/oot_damage.c` | `mods/damage` |
-| `host/oot_sprint.c`, the walk rows | `mods/sprint-walk` |
+| `host/oot_sprint.c`, the walk rows, `nn_hid.c`'s Walk key (`walk_held`, `walk_percent`, `move_keys_stick`) | `mods/sprint-walk`; the host's entries in `longshot-game::sysmods` (`hos_sprint_input`, `game_walk_read`, `game_walk_stick`) |
 | `host/oot_autoload.c` | `mods/skip-title` |
 | `host/cheats.c`, the cheat rows | `mods/cheats` |
 | `host/oot_heart_containers.c/h` | `mods/heart-containers` |

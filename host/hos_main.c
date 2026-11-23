@@ -26,7 +26,7 @@ void hos_tracy_start(void) {
 #include "../gpu/vk/compat/longshot_env.h"
 #endif
 #include "hos_paths.h"
-#include "../game/game.h"   /* (the game's hooks: its start, its folder's layout, the mods) */
+#include "../game/game.h"   /* (the game's hooks: its start, its folder's layout, the mods, the widescreen picture) */
 #include "options_path.h"
 #include "save_dir.h"       /* (the profile's saves/: the run's save folder, refused at the start when unusable) */
 #include "longshot_exit.h"
@@ -1260,32 +1260,19 @@ static int game_main(int argc, char **argv) {
         extern volatile uint64_t hos_wide_out, hos_wide_scene;
         extern volatile float hos_wide_ratio, hos_wide_squeeze, hos_wide_margin;
         uint32_t hos_output_size(int height);
-        const uint32_t output_w = hos_output_size(0), output_h = hos_output_size(1);
-        /* An output of a shape of its own (the Insert menu's Aspect ratio: 21:9, 16:10, 4:3, a 32:9 surround...) asks for that
-           shape, over HOS_ASPECT and Ultrawide, even if the OS reports one monitor (host/hos_wide_size.h) */
-        if (hos_output_own_shape(output_w, output_h)) want = (float)output_w / (float)output_h;
-        const double game = 16.0 / 9.0;
-        /* (a screen narrower than 16:9 too, 16:10 to 5:4: the picture keeps the game's height and is narrower, the
-           cameras take its ratio, and the HUD fills its width instead of a middle 16:9 wider than the screen. A 4:3 CRT
-           at the 1440 output: picture 1920 x 1440, scene 1440 x 1080, HUD 100%) */
-        if (want > game * 1.01 || (want > 1.0f && want < game * 0.99)) {
-            const double r = hos_wide_clamp(want);
-            /* (the height kept, the width at the screen's ratio, at most hos_wide_max_px() pixels (5120 x 2160's, a 21:9 screen's
-               native at the 4K output) with the shape kept: host/hos_wide_size.h, which the Insert menu's Output and Render
-               resolution rows share) */
-            unsigned ow, oh;
-            hos_wide_size(output_h, r, hos_wide_max_px(), &ow, &oh);
-            const unsigned sh = oh * 3 / 4, sw = (unsigned)(ow * 0.75 / 8 + 0.5) * 8;   /* (the scene, 3/4 of the picture as shipped) */
-            hos_wide_out = (uint64_t)oh << 32 | ow;
-            hos_wide_scene = (uint64_t)sh << 32 | sw;
-            hos_wide_ratio = (float)ow / (float)oh;
-            hos_wide_squeeze = (float)fmin(1.0, game / ((double)ow / oh));   /* (a narrower screen: the whole width) */
-            hos_wide_margin = (1.0f - hos_wide_squeeze) / 2.0f;
+        /* The picture for that shape (game/game.h game_wide_picture, the widescreen system mod's: an output of a shape of its
+           own, the Insert menu's Aspect ratio of 21:9, 16:10, 4:3 or a 32:9 surround, asks for that shape over HOS_ASPECT and
+           Ultrawide; a screen narrower than 16:9 keeps the game's height and is narrower; at most HOS_WIDE_MAX_PX pixels, as
+           host/hos_wide_size.h's, which the Insert menu's Output and Render resolution rows share). The host keeps its words
+           for the swapchain's size and the renderer (nn_applet.c, rx_backend.c); the game side logs it */
+        GameWidePicture picture;
+        if (game_wide_picture(want, hos_output_size(0), hos_output_size(1), &picture)) {
+            hos_wide_out = (uint64_t)picture.out_h << 32 | picture.out_w;
+            hos_wide_scene = (uint64_t)picture.scene_h << 32 | picture.scene_w;
+            hos_wide_ratio = picture.ratio;
+            hos_wide_squeeze = picture.squeeze;
+            hos_wide_margin = picture.margin;
             hos_aspect_ratio = hos_wide_ratio;
-            hos_log("boot: widescreen: picture %ux%u, scene %ux%u, camera ratio %.4f, HUD and movies in the middle %.1f%%", ow, oh, sw, sh,
-                    (double)hos_wide_ratio, hos_wide_squeeze * 100.0);
-        } else if (want > 1.0f) {
-            hos_log("boot: widescreen: a %.4f screen is 16:9: the game's own picture", (double)want);
         }
     }
     hos_log("boot: image %zu MB at %#llx, %llu MB of memory for the game", n >> 20, IMAGE_BASE,

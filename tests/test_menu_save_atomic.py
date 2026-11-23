@@ -128,6 +128,10 @@ int binding(int set, int button, int slot) {
 Host host_v{binding};
 Host* host = &host_v;
 bool can_bind() { return true; }
+// (the game side's lines of the file, vk_menu.h's menu_game_options_*: none here, so every line not the menu's is kept)
+bool menu_game_options_has(const char*) { return false; }
+const char* menu_game_options_key(int) { return nullptr; }
+std::string menu_game_options_value(const char*) { return {}; }
 
 @TOGGLE_ON@
 @SAVE@

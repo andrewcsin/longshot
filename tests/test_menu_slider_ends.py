@@ -20,10 +20,8 @@ from menu_model_fixture import module_rows  # noqa: E402
 ROOT = Path(__file__).resolve().parents[1]
 STOPS = {"microphone_gain", "pad_speaker_volume", "pad_speaker_sync", "pad_speaker_headphone_volume",
          "ultrawide", "mouse_sensitivity", "rumble_strength", "motion_sensitivity_x",
-         "motion_sensitivity_y", "volume", "camera_speed", "field_of_view",
+         "motion_sensitivity_y", "volume", "camera_speed",
          "resolution", "frame_generation_multiplier",
-         "hud_health_x", "hud_health_y", "hud_health_scale", "hud_buttons_x", "hud_buttons_y", "hud_buttons_scale",
-         "hud_minimap_x", "hud_minimap_y", "hud_minimap_scale",
          "sim_turf_fade_start", "sim_turf_density", "sim_turf_minimum_blades", "sim_turf_far_power",
          "sim_turf_fade_start_multiplier", "sim_turf_density_multiplier", "sim_turf_minimum_blades_multiplier",
          "sim_turf_far_power_multiplier"}
@@ -35,7 +33,9 @@ def fail(why):
 
 
 def main():
-    rows = module_rows(ROOT)
+    # (the system mods' settings (Field of view, the HUD's placement ...) are Sliders in the model, held at their ends:
+    # gpu/vk/menu/game_rows.cpp. A row of game/menu/ from before them is not counted here)
+    rows = [r for r in module_rows(ROOT) if "game" not in r]
     slider = lambda r: r.get("kind") == "menu::Kind::Slider"
     stops = {r["key"].strip('"') for r in rows
              if (slider(r) and r.get("wraps") != "true") or r.get("stops_at_ends") == "true"}

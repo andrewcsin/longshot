@@ -5,7 +5,10 @@ The rows are the menu as built (gpu/vk/vk_menu.cpp's own and the modules', gpu/v
 out: tests/menu_model_fixture.py built_menu compiles and runs it, with no game) and the lines are the page's
 "| Tab | Option | Choices | Default |" table. Restart and Quit are actions with no choice to list; the
 Controls page's two rows have lines of their own among the Controls tab's; the Motion page's rows are on the Motion
-line, the Graphics tab's section titles have none, and the Debug tab's lines at the table's end are left out.
+line, the Graphics tab's section titles have none, and the Debug tab's lines at the table's end are left out. The system
+mods' settings (GAME_ROWS: the CRT filter, the HUD, Colour vision, Shadow resolution, Field of view, Text, Skip title,
+Discord, Walk, Sprint) are drawn from the game side (gpu/vk/menu/game_rows.cpp), which the menu built here has not: their
+lines are checked to be the system mods' (their labels in game/mods), and left out of the order check.
 
     python -I -B tests/test_settings_table.py [--cxx g++]
 """
@@ -23,6 +26,13 @@ RUN_ALL_ARGS = ["--cxx", "g++"]
 ROOT = Path(__file__).resolve().parents[1]
 PAGE = (ROOT / "docs" / "user" / "graphics-and-controls.md").read_text(encoding="utf-8")
 ACTIONS = {"Restart", "Quit"}
+# (the system mods' settings on the four tabs, by their labels: game/mods/game-settings LAYOUT places them)
+GAME_ROWS = {"CRT filter", "CRT lines", "Ultrawide menus", "HUD layout", "Hearts and magic horizontal",
+             "Hearts and magic vertical", "Hearts and magic size", "Action and item buttons horizontal",
+             "Action and item buttons vertical", "Action and item buttons size", "Minimap horizontal", "Minimap vertical",
+             "Minimap size", "Reset HUD placement", "Colour vision correction", "Shadow resolution", "Field of view",
+             "Text speed", "Text size", "Skip title screen", "Discord status", "Skip opening", "Walk mode", "Walk speed",
+             "Sprint"}
 
 PAGES = {"GRAPHICS": "graphics", "AUDIO": "audio", "GAMEPLAY": "gameplay", "CONTROLS": "controls", "PAGE": "controls_page",
          "NFC": "nfc", "DEBUG": "debug"}
@@ -46,10 +56,13 @@ def menu_rows(tabs="GRAPHICS|AUDIO|GAMEPLAY|CONTROLS|PAGE|NFC"):
     return [(tab, it.label) for tab in tabs.split("|") for it in built().get(PAGES[tab], []) if not it.heading]
 
 
-def table_lines(include_debug=False):
+def table_lines(include_debug=False, game=False):
+    """The table's lines (cells), the system mods' settings' (GAME_ROWS) only with game"""
     start = PAGE.index("| Tab | Option | Choices | Default |")
     lines = PAGE[start:PAGE.index("\n\n", start)].split("\n")[2:]
     rows = [[cell.strip() for cell in line.strip().strip("|").split("|")] for line in lines]
+    if not game:   # (no tab's first line, which names the tab, is one of them)
+        rows = [cells for cells in rows if cells[1] not in GAME_ROWS]
     debug = next((i for i, cells in enumerate(rows) if cells[0] == "Debug"), len(rows))
     return rows if include_debug else rows[:debug]   # (the Debug tab's lines end the table: its Developer rows, not checked here)
 
@@ -76,6 +89,12 @@ class SettingsTableTests(unittest.TestCase):
         order = [name for _, name in menu_rows("GRAPHICS|AUDIO|GAMEPLAY|CONTROLS|NFC") if name not in ACTIONS and name not in page]
         listed = [cells[1] for cells in table_lines() if cells[1] not in page]
         self.assertEqual(listed, order)
+
+    def test_the_system_mods_settings_have_their_lines(self):
+        listed = {cells[1] for cells in table_lines(game=True)}
+        self.assertEqual(sorted(GAME_ROWS - listed), [], "system mods' settings with no line in the settings page's table")
+        shown = {name for _, name in menu_rows()}
+        self.assertEqual(sorted(GAME_ROWS & shown), [], "rows the renderer describes itself, listed as the game's")
 
     def test_damage_taken_is_listed_in_debug_player(self):
         tab = ""

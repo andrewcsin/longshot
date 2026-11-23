@@ -7,8 +7,10 @@ a saved row has no entry (a row added, or renamed without its entry following), 
 rows share a key, when one of FROZEN's keys is gone or changed, when a key is new (add it to FROZEN on purpose), and when one of
 ini_key's own cases by value gives another key than the table. FROZEN holds each key with the value its row saves: a key
 that moves to another row (two rows' keys swapped) fails too, and so does an ini_key that stops giving a module row's own
-key first. A row a module describes (gpu/vk/menu/*.cpp, #1633) or the game does (game/menu/*.c) gives
-its key itself, .key: those count with the table's; a row moved to the game keeps its key and its value (MOVED). No game, no compiler.
+key first. A row a module describes (gpu/vk/menu/*.cpp, #1633) gives its key itself, .key: those count with the table's. A
+row that moved into a system mod is a setting the mod declares with the same key (game/DESIGN.md "Settings"), placed by the
+Game settings system mod's table (game/mods/game-settings/src/lib.rs LAYOUT): those count too, their value the owning
+mod's ("game:<owner>"), and a key moved there keeps its old value's place in FROZEN (MOVED). No game, no compiler.
 
     python -I -B tests/test_menu_ini_keys.py
 """
@@ -146,6 +148,7 @@ FROZEN = {   # (a key: the value its row saves, as players' files hold them)
     "rumble_strength": "&opts.rumble",
     "sampler_cache": "&opts.sampler_cache",
     "shadow_resolution": "&opts.shadow_res",
+    "shadow_steady_fit": "game:SHADOWS",   # (new with the shadows system mod: Shadow resolution's steady fit)
     "sharpness": "&opts.sharpness",
     "skip_opening": "&opts.skip_opening",
     "skip_title_screen": "&opts.skip_title",
@@ -169,17 +172,39 @@ FROZEN = {   # (a key: the value its row saves, as players' files hold them)
     "write-backs_line": "&opts.fps_dev_show[10]",
 }
 
-# (the rows that moved to the game, game/menu/: the value FROZEN names is kept now by the game row's option id, the same
-# int under the same key, gpu/vk/menu/game_rows.cpp menu_game_value)
+# (the rows that moved into system mods: the value FROZEN names is kept now by the owning mod's setting of the same key,
+# "game:<owner>" as game/mods/game-settings names its owner; Damage taken's row stays the renderer's Debug tab's
+# (gpu/vk/menu/debug_tools.cpp), showing the damage mod's value)
 MOVED = {
-    "&opts.discord": "menu_game_value(HOS_OPT_DISCORD)",
-    "&opts.fov": "menu_game_value(HOS_OPT_FOV)",
-    "&opts.skip_opening": "menu_game_value(HOS_OPT_SKIP_OPENING)",
-    "&opts.skip_title": "menu_game_value(HOS_OPT_SKIP_TITLE)",
-    "&opts.text_size": "menu_game_value(HOS_OPT_TEXT_SIZE)",
-    "&opts.text_speed": "menu_game_value(HOS_OPT_TEXT_SPEED)",
-    "&opts.wide_menus": "menu_game_value(HOS_OPT_WIDE_MENUS)",
+    "&opts.discord": "game:DISCORD",
+    "&opts.fov": "game:FOV",
+    "&opts.skip_opening": "game:SKIP_TITLE",
+    "&opts.skip_title": "game:SKIP_TITLE",
+    "&opts.text_size": "game:TEXT",
+    "&opts.text_speed": "game:TEXT",
+    "&opts.wide_menus": "game:WIDESCREEN",
+    "&opts.crt_filter": "game:CRT",
+    "&opts.crt_lines": "game:CRT",
+    "&opts.colour_vision": "game:COLOUR_VISION",
+    "&opts.shadow_res": "game:SHADOWS",
+    "&opts.sprint": "game:SPRINT_WALK",
+    "&opts.walk_mode": "game:SPRINT_WALK",
+    "&opts.walk_speed": "game:SPRINT_WALK",
+    "&opts.hud_layout": "game:WIDESCREEN",
+    "&opts.hud_health_x": "game:WIDESCREEN",
+    "&opts.hud_health_y": "game:WIDESCREEN",
+    "&opts.hud_health_scale": "game:WIDESCREEN",
+    "&opts.hud_buttons_x": "game:WIDESCREEN",
+    "&opts.hud_buttons_y": "game:WIDESCREEN",
+    "&opts.hud_buttons_scale": "game:WIDESCREEN",
+    "&opts.hud_minimap_x": "game:WIDESCREEN",
+    "&opts.hud_minimap_y": "game:WIDESCREEN",
+    "&opts.hud_minimap_scale": "game:WIDESCREEN",
+    "&opts.damage_taken": "&damage_taken",
 }
+# (the game's rows of LAYOUT that save no line: the cheats mod's rows, which hold for the run only (game/mods/cheats
+# settings.rs PER_RUN), and the HUD's Reset button)
+GAME_NOT_SAVED = {"heart_protection", "no-clip_flight", "free_camera", "movement_speed", "reset_hud_placement"}
 
 
 def fail(message):
@@ -188,10 +213,23 @@ def fail(message):
 
 
 def module_saved():
-    """[(key, value expression)] of the saved rows modules describe: each row with a .key and a .value"""
+    """[(key, value expression)] of the saved rows modules describe: each row with a .key and a .value (a game row of
+    game/menu/, from before the system mods, is left out: the Game settings mod's table has it)"""
     sys.path.insert(0, str(ROOT / "tests"))   # (python -I leaves the check's own folder off the path)
     from menu_model_fixture import module_rows
-    return [(r["key"].strip('"'), r["value"]) for r in module_rows(ROOT) if "key" in r and "value" in r]
+    return [(r["key"].strip('"'), r["value"]) for r in module_rows(ROOT) if "key" in r and "value" in r and "game" not in r]
+
+
+def game_saved(renderer_keys):
+    """[(key, "game:<owner>")] of the saved settings the system mods declare in the menu's place (the Game settings mod's
+    LAYOUT), but those the renderer still draws itself (renderer_keys) and those that save no line"""
+    src = (ROOT / "game" / "mods" / "game-settings" / "src" / "lib.rs").read_text(encoding="utf-8")
+    layout = src[src.index("pub const LAYOUT"):]
+    layout = layout[:layout.index("\n];")]
+    out = re.findall(r'\b(?:screen|gameplay|controls|debug|at)\(\s*"([^"]+)",\s*o::(\w+)', layout)
+    if not out:
+        fail("game/mods/game-settings: its LAYOUT was not found")
+    return [(key, "game:" + owner) for key, owner in out if key not in renderer_keys and key not in GAME_NOT_SAVED]
 
 
 def module_keys():
@@ -220,7 +258,8 @@ def main():
     stale = [label for label in table_labels if label not in labels]
     if stale:
         fail("ini_key's table names labels no row has: %s" % stale)
-    keys = [key for _, key in entries] + module_keys()
+    game = game_saved(set(module_keys()))
+    keys = [key for _, key in entries] + module_keys() + [key for key, _ in game]
     doubled = sorted({key for key in keys if keys.count(key) > 1})
     if doubled:
         fail("two rows share a key: %s" % doubled)
@@ -232,7 +271,7 @@ def main():
         fail("new keys: add them to FROZEN in this file, on purpose: %s" % new)
     # (#1774's review: a key stays with its row's value, so a swap of two rows' keys moves no player's setting; ini_key
     # gives a module row's own key before anything made from its label; its cases by value agree with the modules)
-    for key, value in module_saved():
+    for key, value in module_saved() + game:
         held = FROZEN.get(key, value)
         if MOVED.get(held, held) != value:
             fail("%s: its row saves %s, where players' files hold %s under it" % (key, value, FROZEN[key]))
@@ -246,7 +285,8 @@ def main():
     for label, value in saved:
         if value in by_value and label in table_of and table_of[label] != by_value[value]:
             fail("%s: ini_key gives %s by its value and %s by its table" % (label, by_value[value], table_of[label]))
-    print("PASS: %d saved rows, each with its key; %d keys as players' files hold them" % (len(saved) + len(module_keys()), len(FROZEN)))
+    print("PASS: %d saved rows, each with its key (%d of them system mods' settings); %d keys as players' files hold them"
+          % (len(saved) + len(module_keys()) + len(game), len(game), len(FROZEN)))
     return 0
 
 

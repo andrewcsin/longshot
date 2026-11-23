@@ -7,13 +7,13 @@ the same place. Here the run is started with a journal (gpu/vk/prepare_journal.h
 compile call). When it dies, is stopped for silence, or ends itself because one entry passed its time limit (exit status
 6), the journal says which entries were inside the driver:
 
-- one program open: that is the culprit. It is appended to cache/longshot_driver_faults.txt, the game's own list of the
-  programs a driver faulted on (gpu/vk/driver_faults.h), and the run is started again past it and without it;
-- several open (the preparation compiles on many threads): the run is started again with those built one at a time, so that
-  the next death has one of them open;
+- one program open: that is the culprit. If the run crashed, it is appended to cache/longshot_driver_faults.txt; a timeout
+  is left out only for this preparation. The run is started again past it and without it;
+- several open (the preparation compiles on many threads): the run is started again with all calls serialized, so that
+  the next death has only one open;
 - none open: the run is started once more as it was, and a second such death gives up, as before;
 - more than MAX_CULPRITS culprits, or MAX_STARTS starts: give up, as before (a driver that fails on everything must not
-  loop for hours). What was found stays in the game's list.
+loop for hours). Crashed programs found stay in the game's list.
 
 Giving up is what a failed preparation always was: "the shaders were not prepared now", and the game prepares them at its
 first start. docs/dev/reference/shader-preparation.md has the whole of it.
@@ -37,6 +37,7 @@ FAULTS = "longshot_driver_faults.txt"
 EXIT_NO_VULKAN = 3      # no usable Vulkan on this PC: nothing to retry
 EXIT_STALLED = 4        # nothing moved in the whole run for 300 s: the run left longshot_prepare_skipped and gave up
 EXIT_ENTRY_LIMIT = 6    # one journalled entry passed its limit: its "t" line names it
+EXIT_JOURNAL_ERROR = 7  # a journal write, flush or marker operation failed
 
 # (seconds one driver call gets. Below the run's own 300 s with nothing moving, so that a stuck shader is named before the
 # whole run is given up; LONGSHOT_PREPARE_ENTRY_S in the Builder's environment sets another, 0 none)
@@ -74,6 +75,7 @@ class Journal:
 
     def __init__(self):
         self.runs, self.entries, self.last_seq, self.driver = 0, [], 0, ""
+        self.incomplete = False
 
     def open_entries(self):
         """The entries of the last run that never returned: where that process was when it ended"""
@@ -89,7 +91,7 @@ def parse(text):
     end or a limit names an open entry of its own run, or is skipped"""
     j = Journal()
     lines = text.split("\n")
-    lines.pop()   # (what follows the last line end: nothing, or a line cut short)
+    j.incomplete = bool(lines.pop())   # (a line cut short cannot be trusted)
     live = {}     # (the current run's open entries, by number)
     for line in lines:
         line = line.rstrip("\r")
@@ -161,9 +163,9 @@ class Policy:
             opened = [timed]   # (the run said which: the others open beside it were only interrupted)
         keys = []
         for e in opened:
-            if e.key and e.key not in keys:
+            if e.key not in keys:
                 keys.append(e.key)
-        if not keys:
+        if not keys or keys == [0]:
             if opened:   # (only shaders of the renderer's own: no list can leave those out)
                 return Decision("stop", "own", "the GPU driver %s on one of the renderer's own shaders"
                                 % ("did not return" if hung else "failed"))
@@ -177,11 +179,10 @@ class Policy:
         if again:   # (left out and inside the driver all the same: the run does not follow the list, so no restart helps)
             return Decision("stop", "repeated", "the GPU driver %s again on a shader that was already left out"
                             % ("did not return" if hung else "failed"))
-        narrowed = [k for k in keys if k in self.suspects] or keys
-        if len(narrowed) > 1:   # (several threads were inside the driver: built one at a time, the next death names one)
-            self.suspects = narrowed
+        if len(keys) > 1:   # (all calls, including the renderer's own, must be isolated on the retry)
+            self.suspects = [k for k in keys if k]
             return self._restart()
-        entry = next(e for e in opened if e.key == narrowed[0])
+        entry = next(e for e in opened if e.key == keys[0])
         self.culprits.append((entry, how))
         self.suspects, self.blind = [], 0
         if len(self.culprits) > self.max_culprits:   # (named and left out as the others, but no further start)
@@ -251,7 +252,7 @@ def results_text(journal, culprits, ended, slowest=20):
            "ended %s" % ended,
            "entries %d" % len(journal.entries)]
     out += ["%s %d" % (s.replace(" ", "-"), counts[s]) for s in STATES]
-    out.append("# the programs left out on this driver (in %s): <state> <kind> <vendor> <driver> <program> <detail> <ms>" % FAULTS)
+    out.append("# programs left out during preparation (crashes also in %s): <state> <kind> <vendor> <driver> <program> <detail> <ms>" % FAULTS)
     out += [_row(e) for e in left_out]
     out.append("# every other entry that was not built (cold ones aside): <state> <kind> <vendor> <driver> <program> <detail> "
                "<ms> [<VkResult>]")
@@ -294,6 +295,16 @@ def _remove(path):
         pass
 
 
+def _pending(path):
+    try:
+        os.stat(path)
+        return True
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True   # (cannot establish that the journal is safe to attribute)
+
+
 def faults_append(cache, identity):
     """The program added to the game's own list, unless it is there. True when the list names it afterwards"""
     path = os.path.join(cache, FAULTS)
@@ -325,23 +336,33 @@ def supervise(start, cache, say=None, limit_s=None, policy=None):
     policy = policy or Policy()
     limit_s = entry_limit() if limit_s is None else limit_s
     journal_path, asked_path = os.path.join(cache, JOURNAL), os.path.join(cache, ASKED)
+    pending_path = journal_path + ".pending"
     _remove(journal_path)
+    _remove(pending_path)
     _remove(asked_path)
     extra = ["--prepare-journal", journal_path] + (["--prepare-entry-limit", str(limit_s)] if limit_s else [])
     more, runs = [], 0
     while True:
         code = start(extra + more)
         journal = parse(_read(journal_path))
+        if code == EXIT_JOURNAL_ERROR or _pending(pending_path) or journal.incomplete:
+            if code == 0:
+                code = EXIT_JOURNAL_ERROR
+            decision = Decision("stop", "journal", "the shader preparation journal is incomplete")
+            say("shader preparation: the journal is incomplete; no program can be attributed to this run")
+            break
         # (a run that never opened the journal (it ended before the renderer started, or the file could not be written) left
         # nothing open: what the file's last run left open is the run before's, and already dealt with)
         wrote = journal.runs > runs
         runs = journal.runs
         decision = policy.after(code, journal.open_entries() if wrote else (), journal.timed() if wrote else None)
         if decision.culprit is not None:
-            listed = faults_append(cache, decision.culprit.identity)
-            say("shader preparation: the GPU driver %s compiling %s: that program is left out on this driver%s"
-                % ("did not return from" if decision.how == "timed out" else "ended the game", describe(decision.culprit),
-                   "" if listed else " for this preparation (%s could not be written, so the game will meet it again)" % FAULTS))
+            timed_out = decision.how == "timed out"
+            listed = False if timed_out else faults_append(cache, decision.culprit.identity)
+            say("shader preparation: the GPU driver %s compiling %s: that program is left out%s"
+                % ("did not return from" if timed_out else "ended the game while", describe(decision.culprit),
+                   " for this preparation only" if timed_out else " on this driver" if listed else
+                   " for this preparation (%s could not be written, so the game will meet it again)" % FAULTS))
         if decision.action != "restart":
             break
         if decision.culprit is None:
@@ -359,9 +380,10 @@ def supervise(start, cache, say=None, limit_s=None, policy=None):
         ended = "prepared" if decision.action == "done" else "given up (%s)" % (decision.why or decision.reason)
         _write(os.path.join(cache, RESULTS), results_text(journal, policy.culprits, ended))
         if policy.culprits:
-            say("shader preparation: %d program%s left out on this GPU driver (%s; a driver update tries them again)"
+            say("shader preparation: %d program%s left out during this preparation (%s)"
                 % (len(policy.culprits), "" if len(policy.culprits) == 1 else "s", os.path.join(cache, RESULTS)))
     _remove(journal_path)
+    _remove(pending_path)
     _remove(asked_path)
     return code, decision
 

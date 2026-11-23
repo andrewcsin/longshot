@@ -91,8 +91,8 @@ class Game:
         while todo:
             batch = []
             while todo and len(batch) < self.threads:
-                if self.serial and todo[0] in alone and any(k in alone for k in batch):
-                    break   # (one suspect inside the driver at a time)
+                if self.serial and alone and batch:
+                    break   # (all calls are isolated during diagnosis)
                 batch.append(todo.pop(0))
             numbered = []
             for k in batch:
@@ -134,7 +134,7 @@ def check_one_culprit():
         code, d, said, faults, results, left = prepare(game)
         need(code == 0 and d.action == "done", "%s: the preparation does not finish (%r, %s)" % (how, code, d.action))
         need(len(game.starts) == 2, "%s: %d starts, not the one that died and the one that finished" % (how, len(game.starts)))
-        need(faults == [line(17)], "%s: the faults file is %r" % (how, faults))
+        need(faults == ([line(17)] if how == "crash" else []), "%s: the faults file is %r" % (how, faults))
         need(game.starts[0].get("--prepare-entry-limit") == "240" and "--prepare-journal" in game.starts[0] and
              "--prepare-from" not in game.starts[0] and "--prepare-skip" not in game.starts[0], "%s: the first start's arguments %r" % (how, game.starts[0]))
         need(game.starts[1].get("--prepare-from") == "17", "%s: started again past entry %r, not 17" % (how, game.starts[1].get("--prepare-from")))
@@ -146,7 +146,7 @@ def check_one_culprit():
         need("interrupted 0\n" in results and "interrupted graphics %s " % line(17) not in results,
              "%s: the result list has the culprit as interrupted too:\n%s" % (how, results))
         need(any(verb in s and "%016x" % 17 in s for s in said) and any("1 program left out" in s for s in said), "%s: said %r" % (how, said))
-        need(left == [sup.FAULTS, sup.RESULTS], "%s: the working files are left behind: %r" % (how, left))
+        need(left == ([sup.FAULTS, sup.RESULTS] if how == "crash" else [sup.RESULTS]), "%s: the working files are left behind: %r" % (how, left))
     print("PASS: a shader that kills the run, or never returns, costs that shader", flush=True)
 
 
@@ -162,7 +162,7 @@ def check_threads():
     # (two culprits in one batch, and a hang beside a crash)
     game = Game(list(range(1, 41)), {5: "crash", 6: "hang", 30: "crash"}, threads=8)
     code, d, said, faults, results, left = prepare(game)
-    need(code == 0 and d.action == "done" and sorted(faults) == [line(5), line(6), line(30)], "three culprits on eight threads: %r, %r" % (code, faults))
+    need(code == 0 and d.action == "done" and sorted(faults) == [line(5), line(30)], "three culprits on eight threads: %r, %r" % (code, faults))
     need("crashed 2\n" in results and "timed-out 1\n" in results, "three culprits: the result list's totals:\n" + results)
     print("PASS: several threads inside the driver: the culprit alone is left out", flush=True)
 
@@ -195,7 +195,7 @@ def check_bound():
     need(faults == [line(k) for k in range(1, sup.MAX_CULPRITS + 2)], "what was found does not stay listed: %r" % faults)
     game = Game(work, {k: "hang" for k in work}, threads=4)
     code, d, said, faults, results, left = prepare(game, max_culprits=3)
-    need(d.action == "stop" and d.reason == "culprits" and len(faults) == 4 and code == sup.EXIT_ENTRY_LIMIT,
+    need(d.action == "stop" and d.reason == "culprits" and not faults and code == sup.EXIT_ENTRY_LIMIT,
          "a driver that hangs on everything: %s, %r, %r" % (d.reason, code, faults))
     # (every start ends with several open and the game never builds them one at a time: the starts' bound)
     game = Game(work, {k: "crash" for k in work}, threads=4, serial=False)
@@ -243,7 +243,9 @@ def check_policy():
     d = p.after(-11, [entry(1), entry(2), entry(1, 3)])
     need(d.action == "restart" and d.culprit is None and p.suspects == [1, 2], "two programs open")
     d = p.after(-11, [entry(9), entry(2)])   # (the suspect, beside one that was not open before)
-    need(d.action == "restart" and d.culprit is not None and d.culprit.key == 2 and not p.suspects, "the suspect open again")
+    need(d.action == "restart" and d.culprit is None and p.suspects == [9, 2], "an unrelated call beside a suspect is not attributed")
+    d = p.after(-11, [entry(0), entry(2)])
+    need(d.action == "restart" and d.culprit is None and p.suspects == [2], "a renderer call beside a suspect is not attributed")
     p = sup.Policy()
     p.after(-11, [entry(1), entry(2)])
     d = p.after(-11, [entry(8), entry(9)])   # (another death altogether: these are the suspects now)
@@ -272,7 +274,7 @@ with open(journal, 'a') as f:
     if not start:
         f.write('b 1 compute 10de 0a0b0c0d 00000000000000aa 0000000000000000\n')
         f.flush()
-        os._exit(7)
+        os._exit(9)
     skipped = open(a[a.index('--prepare-skip') + 1]).read()
     f.write('b %x graphics 10de 0a0b0c0d 00000000000000bb 0000000000000000\ne %x 0 1\n' % (start + 1, start + 1))
 print('asked ' + skipped.strip())
@@ -300,6 +302,22 @@ def check_make_game():
     print("PASS: make_game.py's prepare_shaders, supervised", flush=True)
 
 
+def check_incomplete():
+    for mode in ("pending", "torn", "exit"):
+        with tempfile.TemporaryDirectory(prefix="prepare-supervisor-") as tmp:
+            def start(extra):
+                path = Path(extra[extra.index("--prepare-journal") + 1])
+                path.write_text("run %s 0\nb 1 graphics %s %016x %016x\n" % (DRIVER, DRIVER, 17, 8) +
+                                ("e 1 0" if mode == "torn" else ""), encoding="utf-8")
+                if mode == "pending":
+                    Path(str(path) + ".pending").touch()
+                return sup.EXIT_JOURNAL_ERROR if mode == "exit" else -11
+            code, decision = sup.supervise(start, tmp, say=lambda s: None)
+            need(decision.reason == "journal" and not (Path(tmp) / sup.FAULTS).exists(),
+                 "%s journal attributed a program" % mode)
+            need(not (Path(tmp) / (sup.JOURNAL + ".pending")).exists(), "%s marker left behind" % mode)
+
+
 def main():
     check_policy()
     check_one_culprit()
@@ -307,6 +325,7 @@ def main():
     check_blind()
     check_bound()
     check_final()
+    check_incomplete()
     check_make_game()
     if FAILS:
         raise SystemExit("test_prepare_supervisor: %d failed" % FAILS)

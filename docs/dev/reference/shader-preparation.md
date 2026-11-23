@@ -57,7 +57,9 @@ lock, before the driver is entered. `fflush` hands the line to the operating sys
 through the C runtime on Windows); from then on it is in the system's file cache and reaches the file however the
 process ends (a signal, `TerminateProcess`, an unhandled exception, `_Exit`). There is no `fsync` or
 `FlushFileBuffers`: a power loss is not covered, and would cost a disk write per shader. A reader skips a last line
-with no line end.
+with no line end and treats the journal as incomplete. A `.pending` marker is created before each write and removed only
+after a successful flush. A write, flush or marker error ends the run with status 7; a surviving marker or incomplete line
+also prevents the supervisor from attributing the run to a program, even if the process died for another reason.
 
 ## The run's arguments and exit statuses
 
@@ -68,7 +70,7 @@ The supervisor's arguments reach the renderer as switches (`host/prepare_args.h`
 | `--prepare-journal <file>` | `LONGSHOT_PREPARE_JOURNAL` | Keeps the journal |
 | `--prepare-entry-limit <s>` | `LONGSHOT_PREPARE_ENTRY_S` | An entry open for longer is named with a `t` line and the run ends with status 6 |
 | `--prepare-from <n>` | `LONGSHOT_PREPARE_FROM` | Started again past entry n: entries are numbered from n + 1, and the run before is taken off the steps' crash markers (below) |
-| `--prepare-skip <file>` | `LONGSHOT_PREPARE_SKIP` | `skip <program>`: never handed to the driver, its calls answer as a fault the guard caught. `alone <program>`: a suspect, at most one of them inside the driver at a time |
+| `--prepare-skip <file>` | `LONGSHOT_PREPARE_SKIP` | `skip <program>`: never handed to the driver, its calls answer as a preparation skip. `alone <program>`: a suspect; all calls are serialized during diagnosis |
 
 | Exit status | Meaning |
 |---|---|
@@ -76,6 +78,7 @@ The supervisor's arguments reach the renderer as switches (`host/prepare_args.h`
 | 3 | No usable Vulkan on this PC |
 | 4 | Nothing moved in the whole run for `RX_VK_PREPARE_STALL_S` (300 s): the run left `longshot_prepare_skipped` and gave up (`prepare_watchdog`). Unchanged |
 | 6 | One journalled entry passed its limit; the journal's `t` line names it (`prepare_entry_watch`) |
+| 7 | The journal or its marker could not be written or flushed; no program is attributed to this run |
 | anything else | The process died: a signal on Linux, an exception code on Windows |
 
 **Where a run started again goes on.** It does not skip work by number: what the run before finished is in the caches
@@ -95,31 +98,33 @@ start, so the run puts each marker back one start (`vk_draw.cpp` `prepare_restar
 |---|---|---|
 | 0 | | Done |
 | 3, or 4 | | Given up, as before |
+| 7, incomplete line, or pending marker | | Given up without attributing the run |
 | 6 | the entry its `t` line names | That program is the culprit, "timed out" |
 | died, or stopped for 15 minutes of silence | entries of one program | That program is the culprit ("crashed"; "timed out" after silence) |
-| | entries of several programs (several threads were compiling) | Started again with those as suspects, built one at a time; of the next death's open entries, the one that is a suspect is the culprit |
+| | entries of several programs (several threads were compiling) | Started again with those as suspects; all driver calls are serialized so a subsequent death has only one call open |
 | | only shaders of the renderer's own | Given up: no list can leave those out |
 | | a program that was already left out | Given up: the run does not follow the list |
 | died | nothing | Started once more as it was; a second such death gives up |
 | silence | nothing | Given up, as before |
 
-A culprit is appended to `cache/longshot_driver_faults.txt` at once, and the run is started again with
+A crashed culprit is appended to `cache/longshot_driver_faults.txt` at once. A timed-out program is skipped only for this
+preparation: a slow compile may complete if tried again in the game. The run is started again with
 `--prepare-from <the journal's last entry>` and `--prepare-skip`. **Bounds:** 8 culprits (the ninth is listed too, and
 the preparation is then given up) and 20 starts in all. Giving up is what a failed preparation always was; the
-culprits found until then stay listed.
+crashed culprits found until then stay listed. The 240 s limit still needs validation on slow hardware.
 
 The Builder's log gets a line for each culprit and each restart, starting with `shader preparation:`.
 
 ## What is left in cache/
 
-- `longshot_driver_faults.txt`: one `<vendor> <driver version> <program key>` line for each culprit, as the game's own
+- `longshot_driver_faults.txt`: one `<vendor> <driver version> <program key>` line for each crashed culprit, as the game's own
   guards write them.
 - `longshot_prepare_results.txt`: the result list of the last supervised preparation that kept a journal: the driver,
   the number of runs, how it ended, the totals (`built`, `cold`, `failed`, `faulted`, `crashed`, `timed-out`,
   `interrupted`), a row for each program left out, a row for every other entry that was not built, and the 20 slowest
   that were. `cold` is an ask that compiles nothing and found no cache; `interrupted` is an entry that was open when a
   run ended and was not named the culprit.
-- The journal (`longshot_prepare_journal.txt`) and the list for the next run (`longshot_prepare_skip.txt`) exist only
+- The journal (`longshot_prepare_journal.txt`), its `.pending` marker, and the list for the next run (`longshot_prepare_skip.txt`) exist only
   while a preparation runs.
 
 All of it is made from the game on the player's PC and stays there.

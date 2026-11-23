@@ -1539,6 +1539,7 @@ bool depth_aspect(VkFormat f) {
 // where a build behind a faulted one hangs; other drivers keep building a program's variants in parallel.
 // RX_VK_DRIVER_FAULTS=0: off; =1: the default; =2: one at a time on every driver
 constexpr VkResult kDriverFault = (VkResult)-77;   // (what the guards below answer for a fault in the driver)
+constexpr VkResult kPrepareSkip = (VkResult)-78;   // (the supervisor left this program out for this preparation)
 int driver_faults_mode() {
     static const int mode = getenv("RX_VK_DRIVER_FAULTS") ? std::clamp(atoi(getenv("RX_VK_DRIVER_FAULTS")), 0, 2) : 1;
     return mode;
@@ -1765,7 +1766,7 @@ struct PrepareJournal {
     prepare_journal::TestFault test;    // (RX_VK_TEST_PREPARE_FAULT)
     uint64_t from = 0;                  // (--prepare-from: the last entry of the runs before)
     int64_t limit_ms = 0;               // (--prepare-entry-limit: what one entry gets; 0: no limit)
-    std::mutex alone_mu;                // (one suspect inside the driver at a time)
+    std::mutex alone_mu;                // (one driver call at a time during diagnosis)
     // (which program a shader module is of: a pipeline's create info names its modules, not its program. Written where a
     // program's module is made, read where a pipeline is built. A handle the driver gives again is written again there)
     std::mutex modules_mu;
@@ -1842,7 +1843,7 @@ uint64_t journal_program(const VkGraphicsPipelineCreateInfo* ci) {
 }
 uint64_t journal_program(const VkComputePipelineCreateInfo* ci) { return journal_wanted() ? journal_module_of(ci->stage.module) : 0; }
 /// One driver call of the preparation, from before it to after it. skip: the supervisor named its program (--prepare-skip):
-/// the caller answers kDriverFault without entering the driver, as the guards answer a fault they caught
+/// the caller answers kPrepareSkip without entering the driver
 struct JournalEntry {
     uint64_t seq = 0;
     bool alone = false, skip = false;
@@ -1857,7 +1858,7 @@ struct JournalEntry {
                      "(--prepare-skip)", prepare_journal::kind_name(kind), (unsigned long long)program);
             return;
         }
-        if (program && j.asked.alone.count(program)) j.alone_mu.lock(), alone = true;
+        if (!j.asked.alone.empty()) j.alone_mu.lock(), alone = true;
         seq = j.writer.begin(kind, program, detail, journal_ms());
         if (seq && prepare_journal::test_fault_here(j.test, program)) journal_test_fault(j, seq, program);
     }
@@ -1879,13 +1880,13 @@ private:
 VkResult guarded_graphics_held(VkPipelineCache cache, const VkGraphicsPipelineCreateInfo* ci, VkPipeline* pl) {
     PcacheUse use(cache);   // (before the entry: a wait for a save's fetch is not time inside the driver's compiler)
     JournalEntry entry(prepare_journal::kGraphics, journal_program(ci), ci->flags);
-    if (entry.skip) return *pl = VK_NULL_HANDLE, kDriverFault;
+    if (entry.skip) return *pl = VK_NULL_HANDLE, kPrepareSkip;
     return entry.end(note_out_of_memory(guarded_graphics(cache, ci, pl)));
 }
 VkResult guarded_compute_held(VkPipelineCache cache, const VkComputePipelineCreateInfo* ci, VkPipeline* pl) {
     PcacheUse use(cache);
     JournalEntry entry(prepare_journal::kCompute, journal_program(ci), ci->flags);
-    if (entry.skip) return *pl = VK_NULL_HANDLE, kDriverFault;
+    if (entry.skip) return *pl = VK_NULL_HANDLE, kPrepareSkip;
     return entry.end(note_out_of_memory(guarded_compute(cache, ci, pl)));
 }
 bool compiles_nothing(VkPipelineCreateFlags flags) { return (flags & VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT) != 0; }
@@ -5361,7 +5362,7 @@ VkResult extern_guarded_shader_module(const VkShaderModuleCreateInfo* ci, VkShad
     // driver_faulted_program about on this thread; 0 for a shader of the renderer's own)
     const uint64_t program = std::exchange(journal_module_program, 0);
     JournalEntry entry(prepare_journal::kModule, program, ci->codeSize);
-    if (entry.skip) return *m = VK_NULL_HANDLE, kDriverFault;
+    if (entry.skip) return *m = VK_NULL_HANDLE, kPrepareSkip;
     const VkResult r = entry.end(guarded_shader_module(ci, m));
     if (r == VK_SUCCESS && *m) journal_module_note(*m, program);
     return r;

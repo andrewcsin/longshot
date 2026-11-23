@@ -159,13 +159,17 @@ def check_source(sup):
     need('env_on("LONGSHOT_PREPARE_ONLY")' in wanted, "a game run could keep a journal")
     entry = block(draw, "struct JournalEntry {")
     need("if (!journal_wanted()) return;" in entry, "a game run pays for the journal")
+    need("if (!j.asked.alone.empty()) j.alone_mu.lock()" in entry, "diagnosis does not isolate every driver call")
     need(entry.index("j.writer.begin(") < entry.index("journal_test_fault("), "the test fault comes before its entry is written")
     faulted = block(draw, "bool driver_faulted_program(uint64_t key) {")
     need("journal_module_program" in faulted, "a shader module's entry does not name its program")
     header = (ROOT / "gpu/vk/prepare_journal.h").read_text(encoding="utf-8")
     put = block(header, "void put(const char* line) {")
-    need("fwrite(" in put and "fflush(f_);" in put and put.index("fwrite(") < put.index("fflush(f_);"),
+    need("fwrite(" in put and "fflush(f_)" in put and put.index("fwrite(") < put.index("fflush(f_)"),
          "a journal line is not handed to the system before the driver call")
+    need("kPrepareSkip" in block(draw, "VkResult extern_guarded_shader_module(") and
+         "kPrepareSkip" in block(draw, "VkResult guarded_graphics_held(") and
+         "kPrepareSkip" in block(draw, "VkResult guarded_compute_held("), "a supervisor skip is reported as a driver fault")
     need('fopen(path.c_str(), "ab")' in header, "the journal is not appended to")
     need("constexpr int kExitEntryLimit = %d;" % sup.EXIT_ENTRY_LIMIT in header, "the run's exit status for an entry past its limit is not the supervisor's")
     main = (ROOT / "gpu/vk/vk_main.cpp").read_text(encoding="utf-8")
@@ -257,7 +261,7 @@ def check_journal(cxx, sup, tmp):
     # (lines cut short, and lines that are not the journal's)
     for torn in ("b d graphics 1002 0080", "e", "b d graphics 1002 00800161 000000000000eeee 0000000000000000"):
         t = sup.parse(whole + torn)
-        need(len(t.entries) == 12 and not t.open_entries(), "a last line with no end is read: %r" % torn)
+        need(len(t.entries) == 12 and not t.open_entries() and t.incomplete, "a last line with no end is read: %r" % torn)
     noisy = sup.parse("junk\nb 1 graphics 1002 00800161 0000000000000001 0000000000000000\n" + text.replace("\n", "\r\n", 3) +
                       "e 99 0 1\nt 99 3\nb zz\n\nb 9 graphics 1002 00800161 0000000000000009 0000000000000000 more\n")
     need(noisy.runs == 2 and len(noisy.entries) == 8 and [e.seq for e in noisy.open_entries()] == [6],

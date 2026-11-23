@@ -25,14 +25,15 @@
 // operating system (write() on Linux, WriteFile through the UCRT's _write on Windows): from then on the bytes are in the
 // system's file cache, which belongs to the system and not to the process, so they reach the file however the process ends
 // (a signal, TerminateProcess, an unhandled exception, _Exit). No fsync or FlushFileBuffers: those are for a system that
-// dies, and would cost a disk write per shader. A line is far shorter than a pipe buffer and is written by one call, so a
-// process that dies leaves whole lines; the readers skip a last line with no '\n' all the same (a full disk).
+// dies, and would cost a disk write per shader. A .pending marker surrounds each write, so a crash during a write or a write
+// failure leaves the supervisor an indication that it cannot attribute the run. A partial last line is also incomplete.
 //
 // Plain code with no Vulkan calls: tests/test_prepare_journal.py compiles it alone.
 #pragma once
 
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <string>
@@ -52,6 +53,7 @@ inline const char* kind_name(Kind k) {
 /// The exit status of a run that ended itself because one entry passed its time limit (the "t" line names it). 3 (no usable
 /// Vulkan) and 4 (nothing moved in the whole run: vk_main.cpp prepare_watchdog) are as they were
 constexpr int kExitEntryLimit = 6;
+constexpr int kExitJournalError = 7;
 
 /// An entry as longshot_driver_faults.txt names one: driver_faults::line() without its line end
 inline std::string identity(uint32_t vendor, uint32_t driver, uint64_t program) {
@@ -61,9 +63,8 @@ inline std::string identity(uint32_t vendor, uint32_t driver, uint64_t program) 
 }
 
 /// What the supervisor asks of a run that starts again (--prepare-skip <file>, LONGSHOT_PREPARE_SKIP), a line each:
-///   skip <program>    never handed to the driver: its calls answer as a fault the guard caught
-///   alone <program>   a suspect: at most one of these is inside the driver at a time, so that a run that dies again has one
-///                     of them open and not several
+///   skip <program>    never handed to the driver: its calls answer as a preparation skip
+///   alone <program>   a suspect: serialize all driver calls during diagnosis, including unrelated and renderer calls
 /// Other lines, comments (#) and malformed lines are skipped
 struct Asked {
     std::unordered_set<uint64_t> skip, alone;
@@ -97,6 +98,7 @@ public:
         if (f_) return true;
         f_ = fopen(path.c_str(), "ab");
         if (!f_) return false;
+        pending_ = path + ".pending";
         vendor_ = vendor, driver_ = driver, seq_ = from;
         char b[96];
         snprintf(b, sizeof b, "run %04x %08x %llx\n", vendor, driver, (unsigned long long)from);
@@ -158,13 +160,20 @@ private:
         int64_t began_ms;
         uint64_t program;
     };
-    /// One line, written and handed to the system (the header's durability note). Under mu_
+    /// A marker exists before a write starts and until it has been flushed. A crash or failed write leaves it in place.
+    /// If a marker cannot be made, no journal write is attempted. Stop immediately on any error, before another call can
+    /// go unjournalled; the supervisor also treats this exit status as an incomplete journal. Under mu_.
     void put(const char* line) {
-        fwrite(line, 1, strlen(line), f_);
-        fflush(f_);
+        FILE* marker = fopen(pending_.c_str(), "wb");
+        if (!marker) std::_Exit(kExitJournalError);
+        if (fclose(marker) != 0) std::_Exit(kExitJournalError);
+        const size_t n = strlen(line);
+        if (fwrite(line, 1, n, f_) != n || fflush(f_) != 0 || ferror(f_)) std::_Exit(kExitJournalError);
+        if (remove(pending_.c_str()) != 0) std::_Exit(kExitJournalError);
     }
     mutable std::mutex mu_;
     FILE* f_ = nullptr;   // (never closed: the run ends through _Exit or TerminateProcess, and every line is flushed already)
+    std::string pending_;
     uint32_t vendor_ = 0, driver_ = 0;
     uint64_t seq_ = 0;
     std::unordered_map<uint64_t, Open> open_;

@@ -73,6 +73,7 @@ SW(HOS_HOSTCALL_SLOW, kill, bool, "host calls without user data are called direc
 SW(HOS_HOSTCALL_STATS, diag, bool, "off", "Counts host calls and keeps the last 256; printed at exit (or at HOS_STATS_AFTER).")
 SW(HOS_HUD_FULL_RATIO, tune, float, "1.5 (3:2)", "Sets the aspect ratio below which the 16:9 HUD is drawn smaller.")
 SW(HOS_HUD_MAX_RATIO, tune, float, "2.4 (12:5)", "Sets the aspect ratio past which the HUD's side moves stop (0: the screen's edges at any width).")
+SW(HOS_IMAGE_MAP, kill, bool, "Linux: image.bin mapped into the guest window, copy-on-write (Windows reads it)", "=0 reads the whole file into the window at the start, as before.")
 SW(HOS_INPUT_BACKGROUND, player, bool, "the menu's Controller in background row (off)", "Controllers and motion count while another window has the focus (1), or never (0), over the menu.")
 SW(HOS_INPUT_EXCLUSIVE, diag, bool, "off: the player's devices count during a script", "During an input script, the player's devices are ignored until 5 s after its last press.")
 SW(HOS_INPUT_FRAME_CLOCK, diag, bool, "off: script time is the wall clock", "The input script's time runs at 60 game frames a second instead of the wall clock.")

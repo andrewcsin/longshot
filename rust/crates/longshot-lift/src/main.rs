@@ -18,10 +18,10 @@ mod words;
 const USAGE: &str = "usage: longshot-lift discover --image <dir> [--plan <file>] [--check] [--plan-inputs]
        longshot-lift sites --image <dir> --plan <file> --tables <host/game> [--check]
        longshot-lift lift (--work <dir> | --image <dir> --gen <dir>) [--repo <dir> | --host <dir> --tables <dir>]
-                          [--exefs <dir> | --npdm <file>] [--entries <file>] [--devirt <file>] [--patched <file>]
+                          [--exefs <dir> | --npdm <file>] [--entries <file>] [--devirt <file>]
                           [--profile-generate | --profile <file> [--hot-share F] [--hot-max N]]
                           [--no-polls] [--no-mark-bitmap] [--sync-all-at-calls] [--mark-each] [--no-simplify]
-                          [--unit-cost N] [--hot-unit-cost N] [--jobs N] [--store <dir>] [--force] [--allow-held]
+                          [--unit-cost N] [--hot-unit-cost N] [--jobs N] [--store <dir>] [--force]
                           [--json] [--check-plan <lift_plan.txt>]
        longshot-lift profile --map <profile_map.txt> --raw <counts> ... [--into <profile>] --out <profile>
        longshot-lift words --in <file> --pc <hex> --out <file.ll> --list <file>

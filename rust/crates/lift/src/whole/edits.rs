@@ -1,122 +1,48 @@
-//! The seam between the lift and the game's edits: the hook sites (host/game/sites.toml, placed by the `sites` crate),
-//! the host's entry hooks (`ENTRY_HOOK_SYM`) and the text patches' functions (nx2/oot_patches.py's addresses).
-//!
-//! The edits become mid IR edits in their own crate (`edits::apply(f, &FunctionEdits)`), written beside this one.
-//! Until it lands, a function an edit touches is *held*: [`Edits::apply`] says so, the lift leaves it out of the
-//! units and lists it (`gen/held.txt`), and the lift is incomplete (its outcome says how many are held). The
-//! integration replaces the body of [`Edits::apply`] with the call of the edits crate, and nothing else here.
+//! The lift's edits: every change Longshot makes to the game's functions (the hook sites of host/game's tables, placed
+//! by the `sites` crate; the supported build's patches; the host's entry hooks of the SDK's functions), planned by the
+//! `edits` crate per function. The function builder writes each function's edits in as it builds it
+//! ([`crate::Program::new`]), and each function's key holds its edits' key ([`Edits::key`]), so one site's or one
+//! patch's change lifts again only the units of the functions it lands in.
 
+use crate::whole::host::Host;
+use build_core::{Error, Result};
 use plan::Plan;
-use std::collections::{BTreeMap, BTreeSet};
-
-/// Why a function is held for the edits crate.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Held(pub String);
 
 /// The edits of a lift, by function.
 #[derive(Clone, Debug, Default)]
 pub struct Edits {
-    /// The functions an edit touches, and the first edit's kind (`site_after`, `entry_hook`, `text_patch` ...).
-    touched: BTreeMap<u64, String>,
-    /// What each touched function's edits are, written out (its key holds them).
-    prints: BTreeMap<u64, String>,
-    /// The placed sites (for the edits crate).
+    /// Each changed function's edits.
+    pub functions: edits::Edits,
+    /// The placed sites (their log lines among them).
     pub placement: Option<sites::Placement>,
-}
-
-/// The entries of the functions holding the instruction at `pc` (shared tails: several).
-fn holders(plan: &Plan, pcs: &BTreeSet<u64>) -> BTreeMap<u64, Vec<u64>> {
-    let mut out: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
-    if pcs.is_empty() {
-        return out;
-    }
-    for (&e, f) in &plan.functions {
-        for r in &f.runs {
-            for &pc in pcs.range(r.clone()) {
-                out.entry(pc).or_default().push(e);
-            }
-        }
-    }
-    out
+    /// What was left out, and why (an entry hook whose symbol is no lifted function, the patches of another build).
+    pub notes: Vec<String>,
 }
 
 impl Edits {
-    /// The edits of this lift: the placement's sites, the entry hooks' functions (`entry_hooks`: their entries) and the
-    /// functions holding an address the text patches name (`patched`).
-    pub fn new(
-        plan: &Plan,
-        placement: Option<sites::Placement>,
-        entry_hooks: &BTreeSet<u64>,
-        patched: &BTreeSet<u64>,
-    ) -> Edits {
-        let mut touched = BTreeMap::new();
-        let mut prints: BTreeMap<u64, String> = BTreeMap::new();
-        let mut inside: Vec<(u64, String, String)> = Vec::new();
-        let mut print = |e: u64, what: &str| prints.entry(e).or_default().push_str(&format!("{what}\n"));
-        if let Some(p) = &placement {
-            for s in &p.sites {
-                let r = s.record();
-                let what = format!("site {} {} {} {:x} {:?}", r.name, r.ident, r.form, r.pc, r.fields);
-                if r.form == "entry" || r.form == "return" {
-                    touched.entry(r.entry).or_insert_with(|| format!("site_{}", r.form));
-                    print(r.entry, &what);
-                } else {
-                    inside.push((r.pc, format!("site_{}", r.form), what));
-                }
-            }
-        }
-        for &e in entry_hooks {
-            touched.entry(e).or_insert_with(|| "entry_hook".to_string());
-            print(e, "entry_hook");
-        }
-        // (a patch's address: the function it starts, or the one whose instruction it is, else every holder)
-        for &a in patched {
-            match plan.functions.range(..=a).next_back() {
-                Some((&e, f)) if e == a || f.contains(a) => {
-                    touched.entry(e).or_insert_with(|| "text_patch".to_string());
-                    print(e, &format!("text_patch {a:x}"));
-                }
-                _ => inside.push((a, "text_patch".into(), format!("text_patch {a:x}"))),
-            }
-        }
-        let pcs: BTreeSet<u64> = inside.iter().map(|(pc, ..)| *pc).collect();
-        let held_by = holders(plan, &pcs);
-        for (pc, why, what) in inside {
-            for &e in held_by.get(&pc).into_iter().flatten() {
-                touched.entry(e).or_insert_with(|| why.clone());
-                print(e, &what);
-            }
-        }
-        // (the placement's labels and kept state for a function are its edits too)
-        if let Some(p) = &placement {
-            for (e, labels) in &p.labels {
-                print(*e, &format!("labels {labels:x?}"));
-            }
-            for e in p.keep_flags.iter().chain(&p.keep_context) {
-                print(*e, "keeps");
-            }
-        }
-        Edits { touched, prints, placement }
+    /// The edits of this lift: the placement's sites, the host's entry hooks, the patches for the image's build.
+    pub fn new(image: &image::Image, plan: &Plan, placement: Option<sites::Placement>, host: &Host) -> Result<Edits> {
+        let hooks: Vec<edits::entry_hooks::EntryHook> = host
+            .entry_hooks
+            .iter()
+            .map(|(symbol, &least)| edits::entry_hooks::EntryHook { symbol: symbol.clone(), least })
+            .collect();
+        let inputs = edits::Inputs { image, plan, placement: placement.as_ref(), entry_hooks: &hooks };
+        let planned = edits::plan_edits(&inputs).map_err(|e| Error::format("the game's edits", e.to_string()))?;
+        Ok(Edits { functions: planned.edits, placement, notes: planned.notes })
     }
 
-    /// The functions an edit touches, and why.
-    pub fn touched(&self) -> &BTreeMap<u64, String> {
-        &self.touched
+    /// The key of the function at `entry`'s edits, for its key (empty: none).
+    pub fn key(&self, entry: u64) -> String {
+        self.functions.get(&entry).map_or_else(String::new, |f| f.key().iter().map(|b| format!("{b:02x}")).collect())
     }
 
-    /// `f`'s edits made (the function at `entry`, as lifted): the one call the integration switches to the edits
-    /// crate. For now an edited function is [`Held`].
-    pub fn apply(&self, entry: u64, f: &mut mir::Function) -> Result<(), Held> {
-        let _ = f;
-        match self.touched.get(&entry) {
-            Some(why) => Err(Held(why.clone())),
-            None => Ok(()),
+    /// A line per changed function: its entry, its edits' key, and what changes it.
+    pub fn list_text(&self) -> String {
+        let mut out = String::new();
+        for (entry, f) in &self.functions {
+            out.push_str(&format!("{entry:08x} {} {}\n", self.key(*entry), f.why.join("; ")));
         }
-    }
-
-    /// What of the edits changes the function at `entry`'s code, for its key (empty: none). The integration makes it
-    /// the edits crate's `FunctionEdits` for the function, hashed.
-    pub fn fingerprint(&self, entry: u64) -> &str {
-        self.prints.get(&entry).map_or("", String::as_str)
+        out
     }
 }

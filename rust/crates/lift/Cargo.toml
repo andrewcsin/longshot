@@ -10,6 +10,7 @@ rust-version.workspace = true
 a64.workspace = true
 build-core.workspace = true
 cfg.workspace = true
+edits.workspace = true
 image.workspace = true
 llvm.workspace = true
 mir.workspace = true

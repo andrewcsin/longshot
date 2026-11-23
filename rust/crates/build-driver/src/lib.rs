@@ -22,11 +22,14 @@ pub mod layout;
 pub mod log;
 pub mod options;
 pub mod read;
+pub mod runtimes;
 pub mod shaders;
 pub mod stages;
 pub mod times;
 
 pub use build::{Built, Places};
+/// What a compile makes (`longshot-build compile`'s modes).
+pub use build_compile::Mode as CompileMode;
 pub use options::{BuildOptions, CompileShaders, GameSource, Upscaler};
 pub use stages::Stages;
 

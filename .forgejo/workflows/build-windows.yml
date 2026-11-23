@@ -84,12 +84,12 @@ jobs:
       - name: Version
         run: echo "TAG=$RELEASE_TAG" >> "$GITHUB_ENV"
 
-      # (tools.lock's windows-x64 bundle, at tools/<name>/ of the bundle (scripts/tools.py install), each archive checked by
-      # its size and SHA-256)
+      # (tools.lock's windows-x64 bundle, at tools/<name>/ of the checkout (scripts/tools.py install), where
+      # longshot-build --root <checkout> takes them (build-driver's tools.rs), each archive checked by its size and SHA-256)
       - name: The build tools (tools.lock, windows-x64)
         run: |
-          python -I scripts/tools.py install "$RUNNER_TEMP/bundle" --system windows-x64 --cache "$RUNNER_TEMP/tools-cache"
-          echo "BUNDLE=$RUNNER_TEMP/bundle" >> "$GITHUB_ENV"
+          python -I scripts/tools.py install "$PWD" --system windows-x64 --cache "$RUNNER_TEMP/tools-cache"
+          echo "BUNDLE=$PWD" >> "$GITHUB_ENV"
 
       # (the pinned Rust (scripts/renhdrum.py's RUST: rustc, cargo and each target's standard library) and rust/Cargo.lock's
       # crates, each checked by its SHA-256, into $RUNNER_TEMP/rust, which RenHDrum's build below takes too)
@@ -103,7 +103,7 @@ jobs:
       # with the bundle's llvm-mingw and CPM cache, what a player's build compiles them with)
       - name: The third-party objects
         run: |
-          RX_TARGET=windows LONGSHOT_MINGW="$BUNDLE/tools/llvm-mingw" RX_CPM="$BUNDLE/tools/cpm" \
+          RX_TARGET=windows LONGSHOT_MINGW="$LLVM_MINGW" \
             "$RUNNER_TEMP/host/longshot-build" compile --work "$RUNNER_TEMP/third-party-work" \
             --store "$RUNNER_TEMP/third-party-work/store" --root "$PWD" --jobs "$(nproc)" \
             --third-party-objects "$RUNNER_TEMP/third_party_objects"
@@ -134,7 +134,7 @@ jobs:
       - name: A player's Windows build from what it carries
         run: |
           python -I scripts/longshot_build.py unpack "$RUNNER_TEMP/sources.pack" "$RUNNER_TEMP/carried"
-          RX_TARGET=windows LONGSHOT_MINGW="$RUNNER_TEMP/carried/tools/llvm-mingw" RX_CPM="$RUNNER_TEMP/carried/tools/cpm" \
+          RX_TARGET=windows LONGSHOT_MINGW="$LLVM_MINGW" \
             python -I scripts/longshot_build.py dry-run "$RUNNER_TEMP/host/longshot-build" --root "$RUNNER_TEMP/carried" \
             --work "$RUNNER_TEMP/dry"
 

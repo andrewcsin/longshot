@@ -92,11 +92,12 @@ jobs:
       # is fetched afresh and checked by its SHA-256, and unpacked into this run's own $RUNNER_TEMP. A cache's key is
       # anyone's to save first, and what a release ships must come from nothing a cache holds)
       # (tools.lock's linux-x64 bundle: each tool from Longshot's packages, checked by its SHA-256, unpacked at
-      # tools/<name>/ of the bundle (scripts/tools.py install))
+      # tools/<name>/ of the checkout (scripts/tools.py install), where longshot-build --root <checkout> takes them
+      # (build-driver's tools.rs))
       - name: The build tools (tools.lock, linux-x64)
         run: |
-          python3 -I scripts/tools.py install "$RUNNER_TEMP/bundle" --system linux-x64 --cache "$RUNNER_TEMP/tools-cache"
-          echo "BUNDLE=$RUNNER_TEMP/bundle" >> "$GITHUB_ENV"
+          python3 -I scripts/tools.py install "$PWD" --system linux-x64 --cache "$RUNNER_TEMP/tools-cache"
+          echo "BUNDLE=$PWD" >> "$GITHUB_ENV"
 
       # (the pinned Rust (scripts/renhdrum.py's RUST) and rust/Cargo.lock's crates, each checked by its SHA-256, into
       # $RUNNER_TEMP/rust, which RenHDrum's build below takes too)

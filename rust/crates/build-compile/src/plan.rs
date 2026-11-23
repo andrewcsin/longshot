@@ -186,6 +186,8 @@ pub struct Inputs<'a> {
     pub version: String,
     /// The shader translator's stamp (when the renderer is built).
     pub shader_stamp: Option<String>,
+    /// The renderer's profile: `RX_VK_PGO`'s, else the committed one this compiler reads (vk_profile.rs).
+    pub vk_pgo: Pgo,
 }
 
 /// The plan of a compile.
@@ -663,7 +665,7 @@ fn plan_renderer(i: &Inputs, p: &mut Plan, tracy_flags: &[String], _dirs: &[Path
     ));
     let mut pgo_flags = Vec::new();
     let mut pgo_extra = Vec::new();
-    match &st.vk_pgo {
+    match &i.vk_pgo {
         Pgo::Off => {}
         Pgo::Generate => {
             pgo_flags = s(&["-fprofile-instr-generate", "-mllvm", "-disable-vp=true"]);
@@ -786,7 +788,7 @@ fn plan_renderer(i: &Inputs, p: &mut Plan, tracy_flags: &[String], _dirs: &[Path
             false,
         ));
     }
-    if st.vk_pgo == Pgo::Generate {
+    if i.vk_pgo == Pgo::Generate {
         // (the counters' writer, the module's own copy: the sections it reads are the module's)
         let mut f = tc.target.clone();
         if linux {

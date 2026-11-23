@@ -29,6 +29,7 @@ pub mod schedule;
 pub mod state;
 pub mod store;
 pub mod toolchain;
+pub mod vk_profile;
 
 pub use options::{Mode, Options, Settings};
 
@@ -244,7 +245,12 @@ fn prepare(o: &Options, r: &Reporter) -> Result<Prepared> {
         let id = state.compiler(cc, || key::compiler_identity(cc))?;
         compilers.insert(cc.clone(), id);
     }
-    let inputs = plan::Inputs { options: o, tc: &tc, layout: &l, version, shader_stamp };
+    let vk_pgo = if renderer {
+        vk_profile::choose(&o.settings.vk_pgo, &o.root, &o.work, &tc.cc, &tc.target, &log)?
+    } else {
+        o.settings.vk_pgo.clone()
+    };
+    let inputs = plan::Inputs { options: o, tc: &tc, layout: &l, version, shader_stamp, vk_pgo };
     let p = plan::plan(&inputs)?;
     for n in &p.notes {
         r.log(n.as_str());

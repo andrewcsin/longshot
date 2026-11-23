@@ -1112,6 +1112,12 @@ int64_t hos_input_movie_time(HosMovieTime *t, int64_t wall_ns) {
     return c >= 0 ? movie_time_step(t, 1, (int64_t)(c * (1e9 / 60.0))) : movie_time_step(t, 0, wall_ns);
 }
 
+/* (the game side's movie::clock, which keeps its own HosMovieTime) the game clock in 60ths while a recording is recorded or
+   played, else -1 */
+double hos_input_movie_clock(void) {
+    return movie_mode_now() > MOVIE_OFF ? movie_clock() : -1.0;
+}
+
 /* what is recorded or played now, for the menu's rows and the bridge's status */
 void hos_input_movie_status(HosInputMovieStatus *out) {
     memset(out, 0, sizeof *out);

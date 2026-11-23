@@ -1,11 +1,15 @@
 // longshot-mod test: runs a mod's tests against the fake game.
 //
-// A test file is test/*.test.ts or test/*.test.js (or .mts/.mjs, or under tests/), an ES module run by Node, not by
-// the game. Nothing is built first: the fake game runs the mod's src/ as the game does, each TypeScript module compiled
-// as it is loaded with oxc-transform and the game's options (lib/compile.js), and the TypeScript tests, with the mod's
-// sources they import, are compiled the same way (lib/ts-hooks.js). Types are not checked here: `longshot-mod check`.
+// It runs on either host (lib/host.js): the game's own `longshot mod test` (QuickJS-ng, the engine the game runs a mod
+// on: the mod in a realm of the game's runtime, lib/vm.js) or Node (`longshot-mod test` with no game, a checkout).
+//
+// A test file is test/*.test.ts or test/*.test.js (or .mts/.mjs, or under tests/), an ES module run by the host, not
+// by the game. Nothing is built first: the fake game runs the mod's src/ as the game does, each TypeScript module
+// compiled as it is loaded with the game's compiler and options (lib/compile.js: the game's own oxc under the game,
+// oxc-transform in Node), and the TypeScript tests, with the mod's sources they import, are compiled the same way (the
+// game's module loader; Node's hooks, lib/ts-hooks.js). Types are not checked here: `longshot-mod check`.
 // Its default export maps each test's name to a function that gets a fresh FakeGame for the mod (not started yet) and
-// node:assert/strict:
+// the assertions (lib/assert.js: node:assert/strict's, the same on both hosts):
 //
 //     export default {
 //       "logs the hearts": async (game, assert) => {
@@ -15,10 +19,11 @@
 //       },
 //     };
 
-import assert from "node:assert/strict";
+import assert from "./assert.js";
 import fs from "node:fs";
 import path from "node:path";
 import { register } from "node:module";
+import host from "./host.js";
 import { pathToFileURL } from "node:url";
 import { isTypeScript, isTypeScriptMod, loadCompiler, NoCompilerError, toolLine } from "./compile.js";
 import { FakeGame, readManifest, schema } from "./fake-game.js";
@@ -27,7 +32,8 @@ import { fakeEntry } from "./game-test.js";   // (the setup API on the fake game
 let hooked = false;   // lib/ts-hooks.js registered
 
 function tsHooks() {
-  if (!hooked) {
+  // (under the game its module loader compiles a TypeScript test, and the sources it imports, itself)
+  if (!hooked && !host.inGame) {
     register(new URL("./ts-hooks.js", import.meta.url));
     hooked = true;
   }

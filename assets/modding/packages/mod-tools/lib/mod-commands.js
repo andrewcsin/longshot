@@ -1,8 +1,9 @@
 // The commands of `longshot mod` that work on a mod's folder (docs/modding/tools.md): lint, pack, types, check, add,
-// publish --dry-run, anim, skeleton, dev and test --game. lib/game-cli.js registers them, so they run under the game exe
-// (QuickJS-ng, host/modtool/: no Node) and in Node alike (the npm package's longshot-mod runs them in Node in a checkout,
-// or with LONGSHOT_MOD_NODE=1, and forwards them to the game otherwise). Each is the same lib/ code as before; only what
-// needs node:vm stays in Node: test against the fake game, shaders (glslang) and sites port (a checkout's Python).
+// publish --dry-run, anim, skeleton, dev and test (against the fake game, --game, --live). lib/game-cli.js registers
+// them, so they run under the game exe (QuickJS-ng, the game binary's mod tool: no Node) and in Node alike (the npm
+// package's longshot-mod runs them in Node in a checkout, or with LONGSHOT_MOD_NODE=1, and forwards them to the game
+// otherwise). Each is the same lib/ code on both; only shaders (glslang) and sites port (a checkout's Python) stay in
+// Node.
 import fs from "node:fs";
 import path from "node:path";
 import host from "./host.js";
@@ -48,7 +49,7 @@ function thisGame(modDir) {
 export function needsNode(what) {
   return `${what} needs Node (22 or later; 26 is the one to use: https://nodejs.org, or mise: mise use node@26) and `
     + "the npm package @longshot/mod-tools, whose longshot-mod runs it (npx longshot-mod ... in the mod's folder). "
-    + "The game's own longshot mod has check, lint, pack, types, dev and test --game, which need no Node";
+    + "The game's own longshot mod has check, lint, pack, types, dev and test, which need no Node";
 }
 
 async function cmdLint(rest) {
@@ -230,12 +231,11 @@ async function cmdTest(rest) {
   const o = parse(args, ["--window", "--echo"], ["--save", "--filter"]);
   oneFolder(o, "test");
   if (game === undefined) {
-    if (host.inGame) {
-      warn(`longshot mod test: the tests against the fake game: ${needsNode("that")}. In the real game: longshot mod `
-        + "test --game");
-      return 2;
-    }
-    throw new UsageError("test: --game here (the fake game's run is longshot-mod test, bin/longshot-mod.js)");
+    // (the fake game: in the game's own QuickJS under the game exe, the mod in a realm of its runtime; in Node else)
+    if (o["--save"] !== undefined || o["--window"])
+      throw new UsageError("test: --save and --window go with --game <game folder>");
+    const { runTests } = await import("./test-runner.js");
+    return runTests({ modDir: o.modDir, filter: o["--filter"], echo: !!o["--echo"] });
   }
   if (o["--filter"] !== undefined || o["--echo"])
     throw new UsageError("test --game: --filter and --echo are the fake game's (the game runs every test)");
@@ -277,6 +277,10 @@ export const USAGE = `
                                     Watch the mod; at each change check it (compile, link, types), copy it into the
                                     game's mods/ when it lives elsewhere, and ask the running game to reload it (the
                                     control bridge's mod_reload); the mod's log lines as they come (mod_log).
+  test [folder] [--filter TEXT] [--echo]
+                                    The mod's tests (test/*.test.ts or .js) against the fake game, in the game's own
+                                    engine (QuickJS) under the game. --filter: only tests whose name holds TEXT. --echo:
+                                    also print the mod's log.
   test [folder] --game [DIR] [--save NAME] [--window]
                                     The mod's tests in the game (this one by default): the game in its test mode
                                     (--mod-tests), with no window unless --window.
@@ -290,4 +294,4 @@ export const USAGE = `
   skeleton --model <ModelProjectName>.<FmdbName> [--game DIR] [--out FILE]
                                     A model of your game's skeleton as a glTF (--game: default this game).
 
-  In Node only (the npm package's longshot-mod): test against the fake game (no --game), shaders, sites port.`;
+  In Node only (the npm package's longshot-mod): shaders, sites port.`;

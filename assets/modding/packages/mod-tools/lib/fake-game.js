@@ -3,10 +3,13 @@
 // files, against state a test scripts, and its events fire when the test steps frames. It follows lib/schema.json,
 // generated from modapi/schema, and refuses to start when its services do not match it.
 //
-// Needs node:vm's SourceTextModule: run under `node --experimental-vm-modules` (bin/longshot-mod.js does that).
+// Needs node:vm's SourceTextModule (lib/vm.js): in Node, run under `node --experimental-vm-modules` (bin/longshot-mod.js
+// does that); under the game (`longshot mod test`) each realm is a context of the game's own QuickJS runtime, so a mod
+// runs on the engine the game runs it on.
 //
-// node:vm is NOT a security boundary. The realm gives a mod the game's language and API, so a mod that passes here
-// behaves the same in the game, but a hostile mod can still reach Node from it. Run the tests of mods you trust only.
+// node:vm is NOT a security boundary, and neither is a realm of the game's tool. The realm gives a mod the game's
+// language and API, so a mod that passes here behaves the same in the game, but a hostile mod can still reach the host
+// (Node, or the tool's natives) from it. Run the tests of mods you trust only.
 //
 // Nothing here comes from the game. Map and flag names in tests are whatever the test says.
 //
@@ -22,7 +25,7 @@ import { checkComponents, readComponentTypes } from "./components.js";
 import { checkTreeAdds, readTreeSchema } from "./ainb.js";
 import fs from "node:fs";
 import path from "node:path";
-import vm from "node:vm";
+import vm from "./vm.js";   // (node:vm in Node, the game's realms under the game: lib/host.js)
 import { randomUUID } from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { checkValue, zeroOf } from "./values.js";
@@ -1488,7 +1491,7 @@ export class FakeGame {
     this._dispatchName = dispatchName;
     this._realm = realm;
     if (typeof vm.SourceTextModule !== "function")
-      throw new Error("the fake game needs node --experimental-vm-modules (longshot-mod test passes it)");
+      throw new Error("the fake game needs node --experimental-vm-modules (longshot-mod test passes it), or the game's longshot mod test");
     const modules = new Map();
     // The API's modules: one SyntheticModule per specifier, its exports the frozen object's members and `default`
     const apiModules = new Map();
@@ -1561,11 +1564,13 @@ export class FakeGame {
     const entry = load(inside(this.modDir, entryFile));
     try {
       await entry.link(linker);
-      this._realm.setExports(entry.namespace);   // (before it runs: a call to it waits for the next step anyway)
       // (an entry module that awaits at its top level, another mod's answer above all, finishes later: at a serial
       //  phase, as in the game. Its own code before the await has run; a later rejection is a fault)
       let finished = false;
       const evaluation = entry.evaluate({ timeout: RUN_LIMIT_MS }).then(() => { finished = true; });
+      // (its exports once its evaluation began, which both hosts' namespace needs: a call to it waits for the next step
+      //  anyway)
+      this._realm.setExports(entry.namespace);
       await Promise.race([evaluation, tick()]);
       if (!finished)
         evaluation.catch((err) => this._fault("the entry module", JSON.parse(this._realm.describe(err))));

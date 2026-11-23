@@ -66,6 +66,8 @@ function connect(path) {
 export default {
   inGame: false,
   linkModules: inNode && typeof vmOf().SourceTextModule === "function" ? linkModules : null,
+  /** node:vm itself (lib/vm.js): the fake game's realms, the link check's, the tests' */
+  vm: () => vmOf(),
   /** A script's completion value, run in a realm of its own */
   runScript: (text, filename) => new (vmOf().Script)(text, { filename }).runInContext(vmOf().createContext(Object.create(null))),
   compiler: () => null,     // (Node's is oxc-transform: lib/compile.js finds it)

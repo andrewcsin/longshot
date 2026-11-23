@@ -1,10 +1,11 @@
 // `longshot mod <command>`: the game's own commands for mod authors (docs/modding/tools.md). The game exe runs this file
-// in QuickJS-ng (host/modtool/: <game>/sdk/tools/lib/game-cli.js), and the npm package's longshot-mod forwards these
-// commands to it (bin/longshot-mod.js); in a checkout (or with LONGSHOT_MOD_NODE=1) Node runs it directly. Only node:*
-// modules of the game's listed subset (host/modtool/shim.js) and host.js are imported, here and by what it imports.
+// in QuickJS-ng (the game binary's mod tool, game/crates/script/src/modtool: <game>/sdk/tools/lib/game-cli.js), and
+// the npm package's longshot-mod forwards these commands to it (bin/longshot-mod.js); in a checkout (or with
+// LONGSHOT_MOD_NODE=1) Node runs it directly. Only node:* modules of the game's listed subset (the tool's shim.js),
+// host.js and vm.js are imported, here and by what it imports.
 //
-// Those that need the game, here; those that work on a mod's folder (check, lint, pack, types, dev, test --game, add,
-// publish, anim, skeleton), lib/mod-commands.js's.
+// Those that need the game, here; those that work on a mod's folder (check, lint, pack, types, dev, test, add, publish,
+// anim, skeleton), lib/mod-commands.js's.
 //
 //   where [--json]       the game folder, its version, mods, saves, logs, SDK, Dev profile and the running game
 //   doctor               the same as checks, each with what to do
@@ -189,7 +190,7 @@ function cmdDoctor(rest) {
   check(!!w.sdk && fs.existsSync(w.sdk.docs), "the modding docs", "build the game again");
   check(fs.existsSync(w.mods), `the mods folder (${w.mods})`, "longshot mod new makes it");
   check(!!w.running?.alive, "a running game with the control bridge", "longshot mod run");
-  say(`${w.tools.node ? "ok     " : "note   "} Node (for longshot-mod test, the fake game)${w.tools.node ? "" : ": not needed to run a mod"}`);
+  say(`${w.tools.node ? "ok     " : "note   "} Node (for shaders and sites port)${w.tools.node ? "" : ": not needed to run or test a mod"}`);
   say(`${w.tools.tsc ? "ok     " : "note   "} tsc (type checks)${w.tools.tsc ? "" : ": optional; LONGSHOT_TSC or the mod's own TypeScript"}`);
   say(`${w.tools.git ? "ok     " : "note   "} git (keep the mod under version control)`);
   return bad ? 1 : 0;

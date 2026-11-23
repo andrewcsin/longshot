@@ -1,5 +1,5 @@
-# The lifter: the game's AArch64 code to LLVM IR (rust/README.md). A workspace of its own, apart from the Python build
-# that calls it (nx2/make_game.py). Its dependencies are few and pinned by checksum in Cargo.lock.
+# The builder, longshot-build, and its lifter, the game's AArch64 code to LLVM IR (rust/README.md). Its dependencies are
+# few and pinned by checksum in Cargo.lock.
 [workspace]
 resolver = "3"
 members = [

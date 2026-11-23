@@ -29,7 +29,7 @@ def load(name, path):
 
 class ShippedList(unittest.TestCase):
     def setUp(self):
-        self.tool = load("pipeline_states", ROOT / "nx2" / "pipeline_states.py")
+        self.tool = load("pipeline_states", ROOT / "scripts" / "pipeline_states.py")
         self.src = ROOT.joinpath(*self.tool.SOURCES)
         self.tmp = Path(tempfile.mkdtemp(prefix="longshot-ship-states-"))
 

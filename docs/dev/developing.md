@@ -244,7 +244,7 @@ need your dump read your work folder, on your PC only:
 | `longshot-build lift --work <dir>` | The whole lift: it stops on any instruction the semantics do not cover, and on any hook site that does not resolve |
 | `longshot-lift discover --image <dir>/image` | Discovery alone: the functions, tables and stubs it finds, and its time |
 | `longshot-lift sites --image <dir>/image --tables host/game` | The hook sites placed over the image's discovery, without a lift |
-| `python -I nx2/lower_test.py <folder>` | Shader programs that failed to translate (from `RX_VK_DUMP_FAILED`): a renderer tool, not the build's |
+| `python -I scripts/lower_test.py <folder>` | Shader programs that failed to translate (from `RX_VK_DUMP_FAILED`): a renderer tool, not the build's |
 
 The parity gates 3 to 5 (behaviour, saves, nothing started), which a refactor of how Longshot changes the game's code
 must pass, need two games: `python -I scripts/parity_gates.py ab --a main=<game> --b branch=<game>`

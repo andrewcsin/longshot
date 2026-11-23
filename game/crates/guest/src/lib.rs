@@ -6,7 +6,9 @@
 //! - [`GuestPtr<T>`]: a guest address of a value of type `T`. Each read and write checks the address (not in the
 //!   null page, aligned for `T`, inside the guest window) and fails with a [`GuestError`] rather than fault. A
 //!   write marks the pages it touched, as the lifted code's own stores do, so the renderer's write watch and the
-//!   control bridge's watches see it.
+//!   control bridge's watches see it. A word other threads change at the same time (the game's atomics, the SDK's
+//!   sync words) is worked on in place with `GuestPtr`'s atomics (`load_atomic`, `compare_exchange`, `fetch_add`
+//!   ...), and a 32-bit one slept on until it changes (`wait`, `wake_one`, `wake_all`).
 //! - [`Pod`]: the types a guest address may hold: plain numbers, arrays of them, guest pointers, and `#[repr(C)]`
 //!   structs without padding made with [`pod!`].
 //! - [`GuestCtx`]: the registers of the guest thread a hook site runs on, borrowed for the length of one call.

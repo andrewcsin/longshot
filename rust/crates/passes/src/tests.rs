@@ -222,6 +222,7 @@ fn a_split_function_is_a_trampoline_and_pieces_that_go_to_each_other() {
         assert_eq!(p.name(), format!("f_80000000.p{i}"));
         assert!(!p.entries.is_empty(), "every piece is entered: {p}");
     }
+    mir::verify_pieces(&pieces).unwrap();
     // (every block is in one piece, and the loop's back edge, a poll, keeps its poll across a cut)
     let blocks: usize = pieces[1..].iter().map(Function::block_count).sum();
     assert_eq!(blocks, 12);

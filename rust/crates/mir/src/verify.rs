@@ -59,7 +59,7 @@ impl Checker<'_> {
                     return Err(format!("{v}: {value:#x} does not fit {ty}"));
                 }
             }
-            Get(_) | Fence | Clrex | Counter | Call { .. } | Svc { .. } => {}
+            Get(_) | Fence | Clrex | Counter | Call { .. } | SetjmpCall { .. } | Svc { .. } => {}
             Set(loc, x) => self.of(b, pos, *x, loc.ty(), &format!("the value set to {loc},"))?,
             Bin(_, x, y) | Cmp(_, x, y) => {
                 let t = self.same(b, pos, *x, *y)?;

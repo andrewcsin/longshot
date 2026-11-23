@@ -129,6 +129,11 @@ const RUNTIME: &[(&str, &str)] = &[
     ("recomp_stxp", "declare i32 @recomp_stxp(ptr nocapture, i64, i32, i64, i64)"),
     ("recomp_clrex", "declare void @recomp_clrex(ptr nocapture)"),
     ("recomp_cntpct", "declare i64 @recomp_cntpct(ptr nocapture)"),
+    ("recomp_sj_push", "declare ptr @recomp_sj_push(ptr nocapture, i64, i64, i64, i64)"),
+    ("recomp_sj_setjmp", "declare i32 @recomp_sj_setjmp(ptr) returns_twice"),
+    ("recomp_sj_target", "declare i64 @recomp_sj_target(ptr)"),
+    ("recomp_sj_pop", "declare void @recomp_sj_pop(ptr)"),
+    ("a64_icall", "declare void @a64_icall(ptr nocapture, i64)"),
 ];
 
 impl Module {
@@ -205,6 +210,12 @@ impl Module {
     /// Whether it holds none.
     pub fn is_empty(&self) -> bool {
         self.defined.is_empty()
+    }
+
+    /// The bytes of its functions' and globals' text so far (the declarations and metadata [`Module::finish`] adds
+    /// are left out): a unit's size, and by difference a function's.
+    pub fn size(&self) -> usize {
+        self.body.len() + self.globals.len()
     }
 
     /// The module's text.
@@ -980,6 +991,36 @@ impl<'m, 'f> FnWriter<'m, 'f> {
                 let (spill, reload) = self.around(v);
                 self.spill(&spill);
                 self.call_guest(target);
+                self.reload(&reload);
+            }
+            Op::SetjmpCall { target, rets } => {
+                // (host/hos_setjmp.c: the slot pushed, a host setjmp on it; a guest longjmp to one of the owner's
+                // setjmp return addresses comes back with 1, and the owner's code runs from there)
+                let (spill, reload) = self.around(v);
+                self.spill(&spill);
+                for name in ["recomp_sj_push", "recomp_sj_setjmp", "recomp_sj_target", "recomp_sj_pop", "a64_icall"] {
+                    self.m.runtime.insert(name);
+                }
+                let (slot, jumped, first) = (self.temp(), self.temp(), self.temp());
+                let (call, resume, join) = (self.temp(), self.temp(), self.temp());
+                let (call, resume, join) = (call[1..].to_string(), resume[1..].to_string(), join[1..].to_string());
+                self.line(format!(
+                    "{slot} = call ptr @recomp_sj_push(ptr %c, i64 {}, i64 {}, i64 {}, i64 {})",
+                    rets[0], rets[1], rets[2], rets[3]
+                ));
+                self.line(format!("{jumped} = call i32 @recomp_sj_setjmp(ptr {slot}) returns_twice"));
+                self.line(format!("{first} = icmp eq i32 {jumped}, 0"));
+                self.line(format!("br i1 {first}, label %{call}, label %{resume}"));
+                self.label(&call);
+                self.call_guest(target);
+                self.line(format!("br label %{join}"));
+                self.label(&resume);
+                let at = self.temp();
+                self.line(format!("{at} = call i64 @recomp_sj_target(ptr {slot})"));
+                self.line(format!("call void @a64_icall(ptr %c, i64 {at})"));
+                self.line(format!("br label %{join}"));
+                self.label(&join);
+                self.line(format!("call void @recomp_sj_pop(ptr {slot})"));
                 self.reload(&reload);
             }
             Op::CallIndirect { target, usual } => {

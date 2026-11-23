@@ -225,4 +225,13 @@ unsafe extern "C" {
     pub fn game_host_net_poll(out: *mut GameHostNetEvent) -> c_int;
     /// Frees an event's data.
     pub fn game_host_net_event_free(ev: *mut GameHostNetEvent);
+
+    // ---- the button prompts and images (the content layer's) ----
+
+    /// `hos_prompts_romfs`: the button prompts' file for a RomFS path by its key (lower case, '/'), written into `out`
+    /// (`cap` bytes, UTF-8, NUL-ended): 1 with one, 0 none. `mod_file`: a mod's file for the path (UTF-8), or null.
+    pub fn hos_prompts_romfs(key: *const c_char, mod_file: *const c_char, out: *mut c_char, cap: usize) -> c_int;
+    /// One 4x4 block of RGBA8 (`rgba`: 64 bytes, rows top first) as BC7 into `out` (16 bytes), by bc7enc with the
+    /// settings the C texture writer used (`srgb` 1: perceptual weights, 0: linear). Any thread.
+    pub fn game_host_bc7_block(rgba: *const u8, srgb: c_int, out: *mut u8);
 }

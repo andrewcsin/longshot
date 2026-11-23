@@ -70,6 +70,8 @@ implements, so `api` does not depend on the interpreter. A system mod depends on
 - `cc` (`script`'s build dependency): compiles the vendored QuickJS-ng C for each target with the right compiler and
   flags (`x86_64-pc-windows-gnullvm` included), which a hand-written `build.rs` would get wrong.
 
+- `miniz_oxide` (`content`): inflate for mods' zip packages and PNGs, the Rust port of the miniz the C used.
+
 Nothing else. The oxc crates come from crates.io, pinned by checksum in `Cargo.lock` as the builder's are, not from
 `third_party/oxc/vendor`: players no longer compile Rust (they link the prebuilt `liblongshot_rs.a`), so the offline
 vendor folder has no reader left.

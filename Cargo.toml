@@ -116,6 +116,8 @@ oxc_parser = { version = "=0.157.0", default-features = false, features = ["regu
 oxc_semantic = { version = "=0.157.0", default-features = false }
 oxc_span = { version = "=0.157.0", default-features = false }
 oxc_transformer = { version = "=0.157.0", default-features = false }
+# (content: inflate for mods' zip packages and PNGs, miniz's own Rust port: game/DESIGN.md "Libraries")
+miniz_oxide = "0.8"
 # (script's build dependency: QuickJS-ng's C compiled for each target, game/DESIGN.md "Libraries")
 cc = "=1.2.41"
 

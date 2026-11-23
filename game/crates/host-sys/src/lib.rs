@@ -923,3 +923,63 @@ fn host_str(p: *const c_char) -> Option<String> {
     // SAFETY: as the real one's.
     Some(unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned())
 }
+
+/// The button prompts' files, which the host builds.
+pub mod prompts {
+    use std::path::{Path, PathBuf};
+
+    /// The prompts' file for a RomFS path by its key (lower case, '/'), `None` when they replace none. `mod_file`: a
+    /// mod's file for the path: the prompts give way to it, but for the size table, which gets their entries merged in.
+    #[must_use]
+    pub fn romfs(key: &str, mod_file: Option<&Path>) -> Option<PathBuf> {
+        #[cfg(not(feature = "fake"))]
+        {
+            let k = crate::c_string(key);
+            let m = mod_file.map(|p| crate::c_string(&p.to_string_lossy()));
+            let mut out = [0 as core::ffi::c_char; 1024];
+            // SAFETY: NUL-terminated strings (or null) and a buffer of out.len() bytes, all outliving the call.
+            let found = unsafe {
+                crate::ffi::hos_prompts_romfs(
+                    k.as_ptr(),
+                    m.as_ref().map_or(core::ptr::null(), |m| m.as_ptr()),
+                    out.as_mut_ptr(),
+                    out.len(),
+                )
+            };
+            if found == 0 {
+                return None;
+            }
+            // SAFETY: the host wrote a NUL-terminated path into out (zeroed, so it ends anyway).
+            Some(PathBuf::from(unsafe { core::ffi::CStr::from_ptr(out.as_ptr()) }.to_string_lossy().into_owned()))
+        }
+        #[cfg(feature = "fake")]
+        {
+            let _ = (key, mod_file);
+            None
+        }
+    }
+}
+
+/// Images the game side makes: BC7 encoding by the host's bc7enc.
+pub mod image {
+    /// One 4x4 block of RGBA8 pixels (rows top first) as a BC7 block, encoded by bc7enc with the settings the C texture
+    /// writer used: perceptual weights for an sRGB texture, linear for data.
+    #[must_use]
+    pub fn bc7_block(rgba: &[u8; 64], srgb: bool) -> [u8; 16] {
+        #[cfg(not(feature = "fake"))]
+        {
+            let mut out = [0u8; 16];
+            // SAFETY: rgba is 64 readable bytes and out 16 writable ones, both outliving the call.
+            unsafe { crate::ffi::game_host_bc7_block(rgba.as_ptr(), i32::from(srgb), out.as_mut_ptr()) };
+            out
+        }
+        #[cfg(feature = "fake")]
+        {
+            // (a stand-in, not BC7, for layout tests only)
+            let mut out = [0u8; 16];
+            out[0] = 0x40 | u8::from(srgb);
+            out[1..].copy_from_slice(&rgba[..15]);
+            out
+        }
+    }
+}

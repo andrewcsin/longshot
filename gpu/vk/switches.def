@@ -792,6 +792,7 @@ SW(RX_VK_WB_MAX_KB, tune, int, "1024 KB", "Size in KB from which a GPU-written b
 SW(RX_VK_WB_OBSERVE, diag, bool, "off", "Measures and logs actual mirror/shadow differences in the write-back diff pass every 600 submissions.")
 SW(RX_VK_WB_PROBATION, tune, int, "8 submissions (wb_learn.h's table default)", "How many submissions write a large binding back whole before it may be left out of the write-back.")
 SW(RX_VK_WB_SHADOW_MB, hw, int, "1/8 of the allowed VRAM (512 MB if unknown); at most 512 MB on an integrated GPU", "The most VRAM the write-back diff's shadows may take, in MB.")
+SW(RX_VK_WB_SPANS, kill, bool, "on", "=0 has a CPU read of GPU results wait for every write-back over its 4 KB pages again, not only those over its own bytes.")
 SW(RX_VK_WORKERS, hw, int, "6 with 16 hardware threads or more, else a third of them clamped to 2-4", "Number of background workers for shader translation and pipeline builds (1 to 16).")
 SW(RX_VK_XESS, player, enum, "unset: the Insert menu's Upscaler row chooses", "0 keeps XeSS out for the run (library not loaded), 1 forces Intel XeSS over the row, 2 its Native AA.")
 SW(RX_VK_XESS_DIR, attempt, string, "libxess.dll is looked for beside the executable, then in the game folder", "Names a folder searched first for Intel's libxess.dll.")

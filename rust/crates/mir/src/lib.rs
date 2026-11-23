@@ -236,7 +236,7 @@ pub enum Loc {
     Tpidr,
     /// TPIDRRO_EL0, the OS's thread pointer (an `i64`).
     TpidrRo,
-    /// FPCR (an `i64`: its upper half holds the host's inhibit bit).
+    /// FPCR (an `i64`: the guest's register alone).
     Fpcr,
     /// FPSR (an `i64`).
     Fpsr,

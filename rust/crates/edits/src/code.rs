@@ -410,6 +410,8 @@ pub enum Wrap {
 impl Wrap {
     /// The symbol a wrapped function's body is lifted as: `f_1<entry>`, nine hex digits (no guest function's name).
     pub fn body_symbol(entry: u64) -> String {
+        // (eight digits after the 1: an entry of more would make a name another entry's f_ could have)
+        assert!(entry < 1 << 32, "a wrapped function's entry {entry:#x} is past 32 bits");
         format!("f_1{entry:08x}")
     }
 

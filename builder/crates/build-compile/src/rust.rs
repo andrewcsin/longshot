@@ -7,8 +7,10 @@
 //! does not grow and a developer's change is what the game links.
 //!
 //! The key ([`source_key`]) is the Rust's sources and nothing else: the workspace's `Cargo.toml` and `Cargo.lock`, and
-//! every file of `longshot-rs/` and `game/crates/` but the prebuilt libraries. `longshot-builder dev rust-key` prints
-//! it, for the release to write beside the library it built.
+//! every file of `longshot-rs/`, `game/crates/` and `game/mods/` (the native system mods are crates linked in, and
+//! `api`'s build reads the script ones) but the prebuilt libraries, with what the crates' builds and `include_str!`s read
+//! besides ([`READ_TOO`]: the site list and table, the mod API's schema, QuickJS-ng, oxc's helper). `longshot-builder
+//! dev rust-key` prints it, for the release to write beside the library it built.
 
 use build_core::key::Key;
 use build_core::report::Reporter;
@@ -81,15 +83,24 @@ pub fn has_rust(root: &Path) -> bool {
     root.join("longshot-rs").join("Cargo.toml").is_file()
 }
 
+/// The folders whose every file the key reads, past the workspace's own files.
+const FOLDERS: [&str; 3] = ["longshot-rs", "game/crates", "game/mods"];
+
+/// What the crates' builds and `include_str!`s read outside those folders (a file or a folder, from the tree's root):
+/// game-sites' `build.rs` the site list and table, api's the mod API's schema and its JavaScript, script's QuickJS-ng
+/// and oxc's `usingCtx` helper.
+pub const READ_TOO: [&str; 5] =
+    ["game/sites.def", "game/sites/sites.toml", "game/modapi", "third_party/quickjs-ng", "third_party/oxc-runtime/src/helpers"];
+
 /// The files the key reads, by their path from the tree's root (sorted).
 fn sources(root: &Path) -> Result<Vec<String>> {
     let mut out = Vec::new();
-    for f in ["Cargo.toml", "Cargo.lock"] {
+    for f in ["Cargo.toml", "Cargo.lock"].iter().chain(READ_TOO.iter().filter(|r| r.ends_with(".def") || r.ends_with(".toml"))) {
         if root.join(f).is_file() {
-            out.push(f.to_string());
+            out.push((*f).to_string());
         }
     }
-    let mut todo = vec![PathBuf::from("longshot-rs"), PathBuf::from("game").join("crates")];
+    let mut todo: Vec<PathBuf> = FOLDERS.iter().chain(READ_TOO.iter()).map(PathBuf::from).collect();
     while let Some(rel) = todo.pop() {
         let dir = root.join(&rel);
         if !dir.is_dir() {
@@ -100,8 +111,9 @@ fn sources(root: &Path) -> Result<Vec<String>> {
             let name = e.file_name().to_string_lossy().into_owned();
             let path = rel.join(&name);
             if e.file_type().at(e.path())?.is_dir() {
-                // (the prebuilt libraries are made from the key, never part of it; a target folder is cargo's)
-                if !(rel == Path::new("longshot-rs") && name == "prebuilt") && name != "target" {
+                // (the prebuilt libraries are made from the key, never part of it; a target folder is cargo's, a
+                // node_modules folder a script mod's developer's)
+                if !(rel == Path::new("longshot-rs") && name == "prebuilt") && name != "target" && name != "node_modules" {
                     todo.push(path);
                 }
             } else {
@@ -203,7 +215,7 @@ mod tests {
         std::fs::create_dir_all(d.join("game/crates/oot/src")).unwrap();
         std::fs::write(d.join("Cargo.toml"), "[workspace]\n").unwrap();
         std::fs::write(d.join("longshot-rs/Cargo.toml"), "[package]\n").unwrap();
-        std::fs::write(d.join("game/crates/oot/src/fov.rs"), "fn fov() {}\n").unwrap();
+        std::fs::write(d.join("game/crates/oot/src/lib.rs"), "fn lens() {}\n").unwrap();
         d
     }
 
@@ -216,8 +228,15 @@ mod tests {
         std::fs::create_dir_all(d.join("host")).unwrap();
         std::fs::write(d.join("host/x.c"), "int x;").unwrap();
         assert_eq!(source_key(&d).unwrap(), a, "a prebuilt library and the host's C are not the Rust's sources");
-        std::fs::write(d.join("game/crates/oot/src/fov.rs"), "fn fov() { }\n").unwrap();
+        std::fs::write(d.join("game/crates/oot/src/lib.rs"), "fn lens() { }\n").unwrap();
         assert_ne!(source_key(&d).unwrap(), a, "a source changed");
+        let b = source_key(&d).unwrap();
+        std::fs::create_dir_all(d.join("game/mods/fov/src")).unwrap();
+        std::fs::write(d.join("game/mods/fov/src/lib.rs"), "fn ctor() {}\n").unwrap();
+        let c = source_key(&d).unwrap();
+        assert_ne!(c, b, "a system mod's crate is linked in: its sources are the key's");
+        std::fs::write(d.join("game/sites.def"), "HOS_SITE(a, \"a\")\n").unwrap();
+        assert_ne!(source_key(&d).unwrap(), c, "game-sites' build reads the site list");
     }
 
     #[test]

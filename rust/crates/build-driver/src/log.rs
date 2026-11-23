@@ -6,6 +6,17 @@ use crate::redact::Who;
 use std::io::Write;
 use std::path::Path;
 
+/// `line` as a log keeps it: without the user's home folder and name ([`Who::redact`]), in a JSON line's escaped form
+/// too (a Windows home folder's backslashes doubled).
+pub fn for_log(who: &Who, line: &str) -> String {
+    let s = who.redact(line);
+    if who.windows && who.home.contains('\\') {
+        let json = Who { home: who.home.replace('\\', "\\\\"), ..who.clone() };
+        return json.redact(&s);
+    }
+    s
+}
+
 /// stdout, and the log files.
 pub struct Tee {
     out: Box<dyn Write + Send>,
@@ -15,6 +26,11 @@ pub struct Tee {
 }
 
 impl Tee {
+    /// `out` and the open `file`, written on (a panic's line added to a log).
+    pub fn append(out: Box<dyn Write + Send>, file: std::fs::File) -> Tee {
+        Tee { out, files: vec![file], line: Vec::new(), who: Who::here() }
+    }
+
     /// stdout and `files` (each made again; one that cannot be opened is left out, said on stderr).
     pub fn new(out: Box<dyn Write + Send>, files: &[&Path]) -> Tee {
         let mut opened = Vec::new();
@@ -31,13 +47,7 @@ impl Tee {
     }
 
     fn redact(&self, line: &str) -> String {
-        let s = self.who.redact(line);
-        if self.who.windows && self.who.home.contains('\\') {
-            // (JSON escapes a backslash: the home folder as a JSON string's text too)
-            let json = Who { home: self.who.home.replace('\\', "\\\\"), ..self.who.clone() };
-            return json.redact(&s);
-        }
-        s
+        for_log(&self.who, line)
     }
 
     fn write_line(&mut self, line: &[u8]) {

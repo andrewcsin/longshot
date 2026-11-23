@@ -1,5 +1,5 @@
 """Check that optional SSBO diagnostics never read an unbound guest address.
-Run: python nx2/test_dump_ssbo_read.py [--cxx clang++]
+Run: python tests/test_dump_ssbo_read.py [--cxx clang++]
 """
 import argparse
 from pathlib import Path

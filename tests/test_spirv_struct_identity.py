@@ -1,5 +1,5 @@
 """Check Sirit keeps independently decorated structures separate.
-python nx2/test_spirv_struct_identity.py --headers <SPIRV-Headers/include> --spirv-val spirv-val
+python tests/test_spirv_struct_identity.py --headers <SPIRV-Headers/include> --spirv-val spirv-val
 No GPU or game files needed. Requires a configured C++ compiler.
 """
 import argparse

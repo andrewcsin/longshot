@@ -9,7 +9,7 @@ written or added to atomically, texture buffers and textures fetched (plain, and
 Programs whose device indexes the arrays nonuniformly must carry NonUniform decorations (an atomic's texel pointer too)
 and that kind's capability.
 
-python -I -B nx2/test_image_arrays.py --headers <SPIRV-Headers/include> --spirv-val spirv-val [--cxx clang++]
+python -I -B tests/test_image_arrays.py --headers <SPIRV-Headers/include> --spirv-val spirv-val [--cxx clang++]
     [--tree <a checkout>] [--base-tree <a checkout>] [--keep <folder>]
 --tree takes the back end from another checkout (main's: the test fails there). --base-tree builds the fixture against
 that checkout's back end too, and requires every module of a program with single descriptors (the -1 cases) to be byte

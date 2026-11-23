@@ -2,7 +2,7 @@
 
 No Vulkan, background import thread, SDK or game data is used.
 
-python nx2/test_import_windows.py [--cxx clang++]
+python tests/test_import_windows.py [--cxx clang++]
 """
 import argparse,os
 from pathlib import Path

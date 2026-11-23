@@ -401,7 +401,7 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
     }
     let release = build_compile::generated::version::release(&p.root, env("LONGSHOT_VERSION").as_deref());
     let describe = build_compile::generated::version::describe(&p.root, env("LONGSHOT_VERSION").as_deref());
-    let addresses = folder::read_addresses(&p.root.join("nx2/addresses.ini"));
+    let addresses = folder::read_addresses(&p.root.join("assets/addresses.ini"));
     fsx::write_if_changed(
         &p.out.join("longshot_version.txt"),
         folder::version_text(&release, &describe, &addresses).as_bytes(),

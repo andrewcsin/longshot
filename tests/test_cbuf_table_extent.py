@@ -1,5 +1,5 @@
 """Check actual uniform binding ranges include generated global-buffer table reads.
-python nx2/test_cbuf_table_extent.py [--cxx clang++]
+python tests/test_cbuf_table_extent.py [--cxx clang++]
 No GPU or game files are needed.
 """
 import argparse

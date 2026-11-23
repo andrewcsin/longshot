@@ -4,7 +4,7 @@ the game left in the game folder's perf_pending/.
   - The launcher's "Send performance statistics" tick is send=1 in the game folder's longshot_perf.ini, off by default.
     The game reads it at its start: off, it measures nothing and writes nothing.
   - On, the game writes a summary (JSON, the relay's version 1) every 5 minutes and at exit into perf_pending/. The
-    launcher sends them at its next start, in a process of its own (start_sending), to perf_reports in nx2/addresses.ini (Longshot-api's telemetry),
+    launcher sends them at its next start, in a process of its own (start_sending), to perf_reports in assets/addresses.ini (Longshot-api's telemetry),
     oldest first, and deletes each one the relay took or refused; one it couldn't reach stays for next time.
   - The sender fills in version and release (the release flag as the crash report has it: a release's version, built
     from the release's own sources), which the game can't know.
@@ -102,7 +102,7 @@ def env_switch(name):
 
 def endpoint():
     """Where the summaries go: LONGSHOT_PERF_URL (https, or http to this PC only, for a local relay), else perf_reports in
-    nx2/addresses.ini"""
+    assets/addresses.ini"""
     raw = os.environ.get("LONGSHOT_PERF_URL", "").strip()
     if not raw:
         return ENDPOINT

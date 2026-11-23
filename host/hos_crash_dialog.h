@@ -695,7 +695,7 @@ static inline int hos_crash_show_at_start(const char *name, const char *shown, i
 
 /* ---- Report automatically: the report built and sent here (docs/dev/reference/crash-window.md) ---- */
 /* Where it goes: crash_reports= (Longshot-api's POST /telemetry/crash, which keeps the reports where only the team reads
-   them) in the folder's longshot_version.txt, which nx2/make_game.py writes from nx2/addresses.ini. A key's value, "" when the stamp has none; 0 then, or when it is not an https:// address on one line */
+   them) in the folder's longshot_version.txt, which longshot-build writes from assets/addresses.ini. A key's value, "" when the stamp has none; 0 then, or when it is not an https:// address on one line */
 static inline int hos_crash_stamp_address(const char *stamp, const char *key, char *out, size_t cap) {
     const size_t kn = strlen(key);
     if (cap) out[0] = 0;

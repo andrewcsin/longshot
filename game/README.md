@@ -31,9 +31,10 @@ A file of `host/` or `gpu/` names no `oot_` or `hos_oot_` symbol: the game's hoo
 - **The game's Insert menu rows** (`menu/rows.c`): rows of game features (Field of view, Text speed and size, Skip
   title screen, Skip opening, Discord status, Ultrawide menus), as data (`GameMenuRow`, `game.h`) the menu adds to its
   table ([the game's rows](../docs/dev/reference/architecture.md#the-games-rows)).
-- **The game's Rust** (`crates/`): `guest` (the guest as Rust sees it: the context, checked guest memory, the host's
-  services, the one crate with `unsafe`) and `oot` (the callbacks ported from C, safe code). They are linked into the
-  game through [`longshot-rs`](../longshot-rs), the one staticlib.
+- **The game's Rust** (`crates/`): `guest` (the guest as Rust sees it: a thread's registers, checked guest memory and
+  its atomics, calls into the game), `host-sys` (`host/game_host.h` bound by its own names, with thin safe wrappers),
+  `oot` (the game typed, its services and the core fixes, safe code) and the rest in the table below. They are linked
+  into the game through [`longshot-rs`](../longshot-rs), the one staticlib.
 
 ## What does not belong here
 
@@ -47,15 +48,16 @@ A file of `host/` or `gpu/` names no `oot_` or `hos_oot_` symbol: the game's hoo
 
 ## The Rust
 
-Ported code keeps the C's symbol, so the site and the lift do not change. The pattern is Field of view
-(`crates/oot/src/fov.rs`, which replaced `oot_fov.c`):
+Ported code keeps the C's symbol while a C caller is left, so the site and the lift do not change. The pattern is
+Field of view: `game/oot_sites.c`'s `camera.lens` still calls `hos_oot_fov` (`crates/oot/src/fov.rs`, which replaced
+`oot_fov.c`), which hands the site's registers to the Field of view system mod's logic (`oot::sysmods::fov::lens`):
 
 - the `extern "C"` callback takes `Option<&mut Ctx>` and the site's arguments, makes a `GuestCtx` and calls a safe
   function;
-- the guest's addresses and the fields' offsets are named constants, and its types are markers (`enum Camera {}`)
-  that `GuestPtr<T>` points at;
-- every read is checked (`GuestCtx::read`: not null, aligned, inside the guest window) and goes through the lift's
-  own readers, so page marks and watches see it;
+- the guest's addresses and the fields' offsets are named constants (`oot::layout`), never numbers in feature code;
+- every access is checked (`GuestPtr::read` and `write`: not in the null page, aligned, inside the guest window) and
+  copies the bytes in place through the host's range of the window; a write marks its pages, so the renderer's
+  captures and the watches see it;
 - `tests/test_oot_fov_rust.py` runs the C it replaced (kept under `tests/fixtures/`) and the Rust on the same
   made-up guest memory, case for case, and must fail on a change planted in the Rust.
 
@@ -103,22 +105,32 @@ outputs are written with `cargo run -p schema-gen` (`--check` compares).
 
 ## Stand-ins
 
-Until the `game/` boundary pull request lands, a few pieces stand in for it, to be swapped when the port rebases:
+What stands in for something not in this tree yet, or binds what will move:
 
-- `crates/host-sys/src/ffi.rs` mirrors what `host/game_host.h` will hold; names the host has under another name, or as
-  a `static inline`, get an out-of-line `game_host_*`. `hos_site_callee` stays the host's C thread-local (Rust cannot
-  export one): the chain reads and writes it through `game_host_site_callee`.
+- `crates/host-sys/src/ffi.rs` binds `host/game_host.h` by its own names (no stand-in names). What the header has no
+  function for answers as a host without it: the network engine (never available, every open refused), the mod
+  API's controller watch, presses, rumble and pointer capture (no read, nothing applied); BC7 blocks are encoded in
+  Rust (mode 6: the C's bc7enc is not in this tree). `ffi::game_host_free` is a deprecated Rust forward to `hos_free`
+  for `longshot-game/src/host.rs`, until that caller moves to `host_sys::mem::free_host`.
+- `hos_site_callee` is a C thread-local the lifted code writes, defined by `game/sites.c`; the chains read and set it
+  through `hos_site_callee_get` and `_set` (`host/game_call.c`). When `game-sites` replaces `sites.c`, the definition
+  moves into the host (or the lift's runtime).
+- `host_sys::sites` binds `game/oot_sites.c`'s renderer callbacks (`hos_site_*`: the scene format, dynamic
+  resolution, the fixed scale), not `game_host.h`'s; they move into the renderer's C when `oot_sites.c` goes.
 - `game.h` is one header for both: where a function is still the C's, its line says `(C)` (the Mods page's list in
   `mods.c`, the Insert menu's `GameMenuRow`s in `menu/rows.c`); every other function is `longshot-game`'s.
 - `sites.def` here is the union of `host/game/sites.def` and the mod API's sites; the builder still reads the host's
   copy until the boundary moves it.
 - The root `Cargo.toml` leaves `builder/` out (it keeps its own workspace) until the two are joined.
-- Host functions the Rust needs that the host's C did not have, written in C as small stand-ins until the boundary
-  owns them: `game_run` (`host/game/game.c`, a call on a hook's context with no registers put back), a weak
-  `hos_locations_resolved` returning NULL (the lift writes no table of named locations yet, so every `oot` location
-  is 0 and every feature that needs one stays off), `hos_input_movie_clock` (`host/input_movie.c`),
-  `hos_mouse_left_held` (`host/display.c`), and `hos_note_slept`, `hos_wait_bound`, `hos_wait_on`, `hos_wake_all`
-  (`host/hos_thread.c`), declared in `host/hos.h`.
+- Host functions the Rust needs that the host's C did not have, in `host/game_host.h` (or the host headers it
+  re-exports): `game_run` (`host/game_call.c`, a call on a hook's context with no registers put back); a weak
+  `hos_locations_resolved` returning NULL (`host/game_call.c`: the lift writes no table of named locations yet, so
+  every `oot` location is 0 and every feature that needs one stays off); `hos_input_movie_clock`
+  (`host/input_movie.c`), `hos_mouse_left_held` (`host/display.c`, Windows only), `hos_note_slept`, `hos_wait_bound`,
+  `hos_wait_on`, `hos_wake_all` (`host/hos_thread.c`, a wait on a word of host memory: the job barriers'), declared in
+  `host/hos.h`; `hos_guest_bytes`, `hos_free` (`host/game_guest.c`), `hos_site_callee_get`/`_set`,
+  `hos_thread_cpu_ns`, `hos_thread_major_faults` (`host/hos_thread.c`), and `hos_game_folder`, `hos_switch`,
+  `hos_write_whole`, `hos_options_save`, `hos_input_taken`, `hos_key_down` (`host/game_host.c`).
 - `longshot-game/src/host.rs` declares the host calls `host-sys` does not mirror yet (`hos_zs_read`,
   `hos_fs_save_root`, `hos_fs_save_end`, `hos_mem_region`, `hos_game_language`); `hos_game_language` is a new export of
   `host/nn_applet.c` (the language it already worked out). They move into `host-sys` with the boundary.
@@ -138,5 +150,3 @@ Until the `game/` boundary pull request lands, a few pieces stand in for it, to 
   takes are refused, watched events are not checked by the service).
 - `game_control_mods`'s `mod_reload` is refused (hot reload is not ported); its list is made every 15 frames.
 - `NATIVE_MODS` (`longshot-game/src/lib.rs`) lists every native system mod's `ctor`; a new one joins it with its crate.
-- `host_sys::sites` binds the renderer's C site callbacks in `host/oot_sites.c` (`hos_site_*`: the scene format,
-  dynamic resolution, the fixed scale); they move into the renderer's C when `oot_sites.c` goes.

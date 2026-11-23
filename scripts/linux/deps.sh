@@ -3,26 +3,22 @@
 # each part once, kept while its version stays the same. Run on the oldest system the AppImage is for (CI: Ubuntu 22.04,
 # glibc 2.35).
 #
-#   scripts/linux/deps.sh         what the AppImage carries and is packed with (python/, appimagetool, the runtime)
+#   scripts/linux/deps.sh         what the AppImage is packed with (appimagetool, the runtime)
 #   scripts/linux/deps.sh tools   also the build tools, each packed as a tools.lock archive into build-linux/deps/tools/
 #                                 (a maintainer's step when a tool changes: docs/dev/reference/releases.md, "Bumping a tool"; add.sh there
 #                                 holds the tools.py add lines). The builder downloads them by tools.lock, not the AppImage
 #
-# The AppImage:
-#   python/           CPython (python-build-standalone) with lz4, numpy, capstone, unicorn and zstandard: the tools
-#                     (and nx2/prompt_requirements.txt's, which draw the button prompts) and --cli's download of the
-#                     build tools (builder/linux/linux_tools.py). Without Tcl/Tk and tkinter: the builder has no window
+# The AppImage (longshot-build and the sources it builds from, scripts/linux/appimage.sh: no Python):
 #   appimagetool      the AppImage packer
 #   runtime-x86_64    the AppImage runtime it puts in front of the image (pinned: appimagetool's own download of the
 #                     'continuous' one, at packing time, fails whenever GitHub answers 504)
 # The build tools (tools.lock's linux-x64 lines, each <name>/ here packed as tools/<name>.zip):
-#   emsdk/upstream/   LLVM's clang and lld (the layout third_party/a64-kit/tools/toolchain.py finds through EMSDK):
-#                     the player's PC compiles the game with them. The play profile (work/longshot_pieces.prof) wants
-#                     LLVM 23 or newer.
+#   emsdk/upstream/   LLVM's clang and lld (the layout longshot-build finds through EMSDK, build-compile's
+#                     toolchain.rs): the player's PC compiles the game with them
 #   ffmpeg/           FFmpeg's libavcodec, libswscale, libswresample, libavutil, static and LGPL, with dav1d for OoT's
 #                     AV1 movies (VP8 / VP9 too) - linked into the game
 #   sdl2/             libSDL2-2.0.so.0: the window, sound and controllers, placed beside the game
-#   cpm/              Vulkan-Headers, SPIRV-Headers and VulkanMemoryAllocator, in the CPM cache layout nx2/build.py reads
+#   cpm/              Vulkan-Headers, SPIRV-Headers and VulkanMemoryAllocator, in the CPM cache layout longshot-build reads
 #                     (their include/ folders and licenses go in the archive)
 #   sysroot/          this system's C library (headers, start files, the libraries to link against) and GCC's runtime
 #                     pieces: the game is compiled and linked against it, so it runs on glibc 2.35 and newer
@@ -36,8 +32,6 @@ mkdir -p "$DEPS" "$DL"
 JOBS=$(nproc)
 
 LLVM_VER=23.1.5
-PY_TAG=20261026
-PY_VER=3.12.16
 SDL_VER=2.32.10
 FFMPEG_VER=9.0.2
 DAV1D_VER=1.5.4
@@ -49,7 +43,6 @@ APPIMAGE_RUNTIME=20251108
 APPIMAGE_RUNTIME_SHA256=2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d
 # (the SHA-256 of each release download: a part whose download differs stops the script. Change them with the versions)
 LLVM_SHA256=f72edb0b36580ece7f52e23858f00c18fad4e87395ea7ad05d7e55c39f8fc78a
-PY_SHA256=ce4f6d0a6cfdb3bed6e44c2f9affd85943c76a42e25ad3a259002f31d6fb8a20
 FFMPEG_SHA256=8c3850283eb25fa026482078a04051e0be17347b09ef81a0849bec15a96e002e
 SDL_SHA256=5f5993c530f084535c65a6879e9b26ad441169b3e25d789d83287040a9ca5165
 APPIMAGETOOL_SHA256=ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
@@ -124,23 +117,6 @@ if [ "$WHAT" = tools ] && ! done_for llvm "$LLVM_VER"; then
     mark llvm "$LLVM_VER"
   ) > "$DEPS/llvm.log" 2>&1 &
     LLVM_JOB=$!
-fi
-
-# ---- Python and the tools' modules ----
-PY_MARK="$PY_VER-$PY_TAG-notk-$(sha256sum requirements.txt nx2/prompt_requirements.txt | sha256sum | cut -c1-12)"   # (a new pin installs again)
-if ! done_for python "$PY_MARK"; then
-    fetch "https://github.com/astral-sh/python-build-standalone/releases/download/$PY_TAG/cpython-$PY_VER+$PY_TAG-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz" python.tar.gz "$PY_SHA256"
-    rm -rf "$DEPS/python"
-    tar -xzf "$DL/python.tar.gz" -C "$DEPS"
-    "$DEPS/python/bin/python3" -m pip install --no-cache-dir --only-binary :all: --disable-pip-version-check -q \
-        -r requirements.txt
-    rm -rf "$DEPS/python/lib/python3.12/test" "$DEPS/python/lib/python3.12/idlelib" "$DEPS/python/lib/python3.12/ensurepip"
-    # (Tcl/Tk and tkinter: nothing in the AppImage has a window)
-    rm -rf "$DEPS/python/lib/python3.12/tkinter" "$DEPS/python/lib/python3.12/turtle.py" "$DEPS/python/lib/python3.12/turtledemo" \
-        "$DEPS/python/lib/python3.12/lib-dynload/"_tkinter*.so "$DEPS/python/lib/"libtcl* "$DEPS/python/lib/"libtk* \
-        "$DEPS/python/lib/"tcl[0-9]* "$DEPS/python/lib/"tk[0-9]* "$DEPS/python/lib/"itcl* "$DEPS/python/lib/"thread[0-9]*
-    find "$DEPS/python" -name __pycache__ -prune -exec rm -rf {} +
-    mark python "$PY_MARK"
 fi
 
 # ---- dav1d and FFmpeg (static, position independent: linked into the game's executable) ----

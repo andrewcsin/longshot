@@ -1018,10 +1018,6 @@ def mem_need(src):
         with open(src, "rb") as f:
             text = f.read()
         return int(400 + 50 * len(text) / (1 << 20) + 250 * largest_function(text) / (1 << 20))
-    if name.startswith("lifted_") and name.endswith(".ll"):
-        # (the new lifter's units, LONGSHOT_LIFTER=mix: an estimate from the unit's size until it is measured, about four
-        # times the text of the same functions' C)
-        return int(400 + 16 * os.path.getsize(src) / (1 << 20))
     return 1000 if src.endswith(".cpp") else 400
 
 
@@ -1321,10 +1317,6 @@ def source_flags(src, gen, fl, split_fl, hot_fl, deps, bar_kb, a64_rt_fl=None):
     name = os.path.basename(src)
     if name.startswith("code_hot"):
         return hot_fl
-    if name.startswith("lifted_hot_") and name.endswith(".ll"):
-        # (the new lifter's hot units, LONGSHOT_GUEST_PROFILE=<file>: at RX_HOT_OPT like the hot pieces, their branch weights
-        # and entry counts in the IR itself, so without clang's profile, which is the C's)
-        return [("-" + os.environ.get("RX_HOT_OPT", "O2")) if f == "-" + OPT else f for f in fl]
     if name in ("a64_rt.c", "a64_suyu.c"):
         return a64_rt_fl if a64_rt_fl is not None else a64_rt_flags(fl)[0]
     if name.startswith("code_") and os.path.dirname(src) == gen:
@@ -1823,9 +1815,6 @@ def main():
     elif CHUNK_OPT_O2:
         print("build: LONGSHOT_CHUNK_OPT: %d lifted chunks at -%s: %s" % (len(CHUNK_OPT_O2), chunk_level(), " ".join(sorted(CHUNK_OPT_O2))), flush=True)
     srcs = [os.path.join(gen, c) for c in chunks]
-    # (LONGSHOT_LIFTER=mix: the new lifter's LLVM IR units, which define the functions the chunks leave out: nx2/lift_plan.py)
-    srcs += [os.path.join(gen, f) for f in sorted(os.listdir(gen)) if f.startswith("lifted_") and f.endswith(".ll")] \
-        if os.path.isdir(gen) else []
     host_srcs = []
     srcs += [os.path.join(gen, f) for f in ("a64_table.c", "a64_hooks.c", "a64_suyu.c")] + \
             [os.path.join(rt64, "a64_rt.c")]
@@ -1881,7 +1870,7 @@ def main():
     jobs, cut = [], False
     for s in srcs:
         name = os.path.basename(s)
-        obj = os.path.join(obj_dir, (name[:-3] if name.endswith(".ll") else name[:-2]) + ".o")
+        obj = os.path.join(obj_dir, name[:-2] + ".o")
         sfl = source_flags(s, gen, fl, split_fl, hot_fl, deps, bar_kb, a64_rt_fl)
         selected = part_mb and name.startswith("code_") and not name.startswith("code_hot") and os.path.dirname(s) == gen \
             and (CHUNK_OPT_O2 == "*" or name in CHUNK_OPT_O2)

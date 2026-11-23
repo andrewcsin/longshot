@@ -1,0 +1,1155 @@
+//! One QuickJS-ng runtime per script mod (Modding API spec 7.3), with the budgets and faults of 7.5: what the limits are
+//! is [`crate::limits`]. A mod's runtime lives on the game's main thread and is entered only at the acquire phase, one
+//! callback at a time (spec 7.4); a worker's lives on a pool thread, entered by one thread at a time. The stack check is
+//! anchored at each entry, so the thread a runtime was made on does not matter.
+//!
+//! [`ModState`] is a runtime's whole state, typed: there is no global table of mods. Its interior is cells, because the
+//! interpreter calls back into it (the interrupt, a native function) while a call of the host's is under way; a
+//! [`RefCell`] is never held across a call into the interpreter. Native functions reach it through a `Weak` they
+//! capture, so nothing the interpreter holds keeps a runtime alive.
+//!
+//! [`Shared`] is what every runtime of one thread shares: the services and the main thread's token lent for the length
+//! of one host call, the frame's number, the event rounds, the promises' serial.
+
+use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
+use std::rc::{Rc, Weak};
+use std::sync::Arc;
+
+use api::bindings::ApiServices;
+use api::call::Settlements;
+use api::{Context as Place, ModId};
+use game_sites::MainThread;
+use host_sys::time::{now_ns, thread_cpu_ns};
+
+use crate::budget::{Cost, Deadline, Deadlines, FaultWindow, History, Past, Slow, cost_line, cut, frame_average, gc_plan};
+use crate::engine::{HeapCounter, HeapStats, RuntimeHost};
+use crate::error::{EngineError, Fault, FaultKind};
+use crate::limits::{
+    DESCRIBE_NS, ENTRY_NS, HEAP_LIMIT, MOD_FRAME_FAULT_NS, MOD_FRAME_WARN_NS, OVERRUN_STOP_NS,
+    REJECTIONS_KEPT, STRAY_POLLS, WALL_FACTOR, WALL_MIN_NS, WARN_EVERY_NS,
+};
+use crate::qjs::lend::{LentMut, LentRef};
+use crate::qjs::{Context, Hooks, Job, JsResult, ModuleDef, PromiseState, Thrown, Val};
+use crate::watchdog::{self, InterruptHandle, Watch};
+
+/// A line of a mod's own log, a fault or a stop, as `longshot/mods` `inspect()`'s `logs()` keeps them: the hook the
+/// inspector's service sets (`modinspect_log`).
+pub type InspectLog = Box<dyn Fn(&ModId, host_sys::log::Level, &str)>;
+
+/// What the services lend the engine beyond the thunks: claims a filter takes, and a watched event's refusal. The
+/// host is made with one (`QuickJsHost::new`); every method has a default for a host with neither.
+pub trait HostHooks {
+    /// Takes `claim` for mod `id` (an exclusive filter's): `Err` with the holder's id (or why there is no room).
+    fn claim_take(&self, id: &ModId, claim: &str) -> Result<(), String> {
+        let _ = (id, claim);
+        Err("no mod: claims are not kept in this build".into())
+    }
+    /// Gives one take of `claim` back.
+    fn claim_release(&self, id: &ModId, claim: &str) {
+        let _ = (id, claim);
+    }
+    /// `on()` of a watched event (`filter_required`) with its filter: the service's own refusal, if any (game.flagChanged:
+    /// a name too long, one this build lacks, one flag more than the game watches).
+    fn watch_refused(&self, services: &mut dyn ApiServices, id: &ModId, event: usize, filter: &api::Value) -> api::ApiResult<()> {
+        let _ = (services, id, event, filter);
+        Ok(())
+    }
+}
+
+/// The hooks of a host that has none.
+pub struct NoHooks;
+impl HostHooks for NoHooks {}
+
+/// What every runtime of one thread shares.
+pub(crate) struct Shared {
+    /// The generated tables.
+    pub tables: &'static crate::bind::tables::Tables,
+    /// The native members the services give the host's JavaScript.
+    pub natives: &'static [crate::natives::NativeSpec],
+    /// The services' hooks.
+    pub hooks: Box<dyn HostHooks>,
+    /// The API's services, lent for the length of one host call (`fire`, `settle`, `start`...).
+    pub services: LentMut<dyn ApiServices>,
+    /// The main thread's token, lent with them (none on a worker's thread).
+    pub main: LentRef<MainThread>,
+    /// The game frame `frame_begin` was last given: what the per-frame caches and a record's `frame` say.
+    pub frame: Cell<u64>,
+    /// Each round of an event's or a filter's subscribers has a number; one made during a round waits for the next.
+    pub fire_round: Cell<u64>,
+    /// The ids the API's promises are given (never 0).
+    pub promise_serial: Cell<u64>,
+    /// Where the API's promises are settled, from any thread.
+    pub settlements: Arc<Settlements>,
+    /// The inspector's log of faults and stops.
+    pub inspect_log: RefCell<Option<InspectLog>>,
+}
+
+impl Shared {
+    /// A thread's shared state over these tables.
+    pub fn new(
+        tables: &'static crate::bind::tables::Tables,
+        natives: &'static [crate::natives::NativeSpec],
+        hooks: Box<dyn HostHooks>,
+        settlements: Arc<Settlements>,
+    ) -> Rc<Self> {
+        Rc::new(Self {
+            tables,
+            natives,
+            hooks,
+            services: LentMut::default(),
+            main: LentRef::default(),
+            frame: Cell::new(0),
+            fire_round: Cell::new(0),
+            promise_serial: Cell::new(0),
+            settlements,
+            inspect_log: RefCell::new(None),
+        })
+    }
+}
+
+/// How the interrupt stopped the running code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Interrupt {
+    /// Not stopped.
+    No,
+    /// Past its CPU budget (or cancelled, or code run with no deadline past its stray polls).
+    Cpu,
+    /// Past the wall clock's hard cap.
+    Wall,
+}
+
+/// What a call of the mod's code did.
+pub(crate) enum Called {
+    /// It returned this value, without a fault.
+    Returned(Val),
+    /// The function itself threw this value (handed back, not a fault: another mod's export's caller rejects).
+    Threw(Val),
+    /// It faulted (counted), or it did not run (the mod stopped, its frame's budget spent).
+    Faulted,
+}
+
+/// What the Mods tab and the mod inspector show of a running mod, made at each frame's end.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ModStats {
+    /// Its script's time in the last frame.
+    pub frame_ns: i64,
+    /// A running average of it.
+    pub frame_avg_ns: i64,
+    /// The most.
+    pub frame_max_ns: i64,
+    /// Bytes of its heap in use.
+    pub heap: usize,
+    /// Live subscriptions (callbacks included).
+    pub subs: usize,
+    /// Faults since it started.
+    pub faults: u32,
+    /// Its last fault, "" none.
+    pub last_error: String,
+}
+
+/// What `inspect()` reads of a mod's runtime beyond its stats.
+#[derive(Debug, Clone, Default)]
+pub struct InspectNumbers {
+    /// Its last frames' script time.
+    pub history: Vec<(i32, i64)>,
+    /// Frames over the 2 ms warning since it started.
+    pub warnings: u32,
+    /// Collector runs since it started.
+    pub gcs: u32,
+    /// The collector's time in the last frame.
+    pub gc_last_ns: i64,
+    /// Where the time of its last fault for time went.
+    pub last_cost: String,
+    /// Its last frame over the warning.
+    pub slow: Slow,
+    /// CPU time its TypeScript took to compile, which no budget counts.
+    pub ts_ns: i64,
+}
+
+/// The entry's or an eval's source, made by the host and compiled in place of a file of that name.
+pub(crate) struct MadeSource {
+    pub name: String,
+    pub src: String,
+}
+
+/// One runtime's whole state.
+pub(crate) struct ModState {
+    pub id: ModId,
+    pub label: String,
+    pub root: PathBuf,
+    pub place: Place,
+    pub system: bool,
+    pub shared: Rc<Shared>,
+    pub watch: Arc<Watch>,
+    me: RefCell<Weak<ModState>>,
+    // ---- the running call
+    deadlines: Cell<Deadlines>,
+    stray_polls: Cell<u32>,
+    pub budget_ns: Cell<i64>,
+    pub interrupted: Cell<Interrupt>,
+    pub depth: Cell<u32>,
+    pub ts_ns: Cell<i64>,
+    rejected: RefCell<Vec<(Val, Val)>>,
+    rejected_more: Cell<u32>,
+    // ---- faults and stops
+    faults: RefCell<FaultWindow>,
+    pub faults_total: Cell<u32>,
+    pub frame_faulted: Cell<bool>,
+    pub stopped: Cell<bool>,
+    pub stop_why: RefCell<String>,
+    pub last_error: RefCell<String>,
+    pub last_fault: RefCell<String>,
+    // ---- the frame's accounting
+    pub frame_ns: Cell<i64>,
+    warned_at: Cell<i64>,
+    pub cost: RefCell<Cost>,
+    gc_next: Cell<usize>,
+    frame_max_ns: Cell<i64>,
+    stats: RefCell<ModStats>,
+    history: RefCell<History>,
+    warnings_total: Cell<u32>,
+    gcs_total: Cell<u32>,
+    gc_last_ns: Cell<i64>,
+    pub last_cost: RefCell<String>,
+    slow: RefCell<Slow>,
+    // ---- modules
+    /// Sources the host made, compiled in place of a file of their name (the test runner's entry, an eval).
+    pub made: RefCell<Vec<MadeSource>>,
+    /// The entry module's namespace (what dependents call), once it ran.
+    pub exports: RefCell<Option<Val>>,
+    /// The prelude's `display()` (a value as `log` prints it) and `makeError()`.
+    pub display: RefCell<Option<Val>>,
+    pub make_error: RefCell<Option<Val>>,
+    /// The adapter's state: the API's objects, subscriptions, promises, caches.
+    pub bind: RefCell<crate::bind::BindState>,
+    /// A mod's test runner (`longshot/testing` is its module alone).
+    pub tests: Cell<bool>,
+    // (last: the context goes after every value above)
+    pub cx: Context,
+}
+
+fn say_ms(ns: i64) -> f64 {
+    ns as f64 / 1e6
+}
+
+impl ModState {
+    /// A runtime for `host`, its heap `limit` bytes (`heap` given: its mod's counter), sharing `shared`. Its API, its
+    /// prelude and its modules are set up by the adapter ([`crate::bind::setup`]).
+    pub fn create(host: RuntimeHost, limit: usize, stack: usize, shared: Rc<Shared>) -> Result<Rc<Self>, EngineError> {
+        let heap = host.heap.clone().unwrap_or_else(|| HeapCounter::new(if limit == 0 { HEAP_LIMIT } else { limit }));
+        let cx = Context::new(heap, stack).ok_or(EngineError::NoMemory)?;
+        let watch = watchdog::register(cx.poll_target());
+        let state = Rc::new(Self {
+            id: host.id,
+            label: host.label,
+            root: host.root,
+            place: host.context,
+            system: host.system,
+            shared,
+            watch,
+            me: RefCell::new(Weak::new()),
+            deadlines: Cell::new(Deadlines::NONE),
+            stray_polls: Cell::new(0),
+            budget_ns: Cell::new(0),
+            interrupted: Cell::new(Interrupt::No),
+            depth: Cell::new(0),
+            ts_ns: Cell::new(0),
+            rejected: RefCell::new(Vec::new()),
+            rejected_more: Cell::new(0),
+            faults: RefCell::new(FaultWindow::default()),
+            faults_total: Cell::new(0),
+            frame_faulted: Cell::new(false),
+            stopped: Cell::new(false),
+            stop_why: RefCell::new(String::new()),
+            last_error: RefCell::new(String::new()),
+            last_fault: RefCell::new(String::new()),
+            frame_ns: Cell::new(0),
+            warned_at: Cell::new(0),
+            cost: RefCell::new(Cost::default()),
+            gc_next: Cell::new(0),
+            frame_max_ns: Cell::new(0),
+            stats: RefCell::new(ModStats::default()),
+            history: RefCell::new(History::default()),
+            warnings_total: Cell::new(0),
+            gcs_total: Cell::new(0),
+            gc_last_ns: Cell::new(0),
+            last_cost: RefCell::new(String::new()),
+            slow: RefCell::new(Slow::default()),
+            made: RefCell::new(Vec::new()),
+            exports: RefCell::new(None),
+            display: RefCell::new(None),
+            make_error: RefCell::new(None),
+            bind: RefCell::new(crate::bind::BindState::default()),
+            tests: Cell::new(false),
+            cx,
+        });
+        *state.me.borrow_mut() = Rc::downgrade(&state);
+        let hooks: Weak<dyn Hooks> = Rc::downgrade(&state) as Weak<dyn Hooks>;
+        state.cx.set_hooks(hooks);
+        Ok(state)
+    }
+
+    /// Itself, weakly: what its native functions capture.
+    pub fn weak(&self) -> Weak<ModState> {
+        self.me.borrow().clone()
+    }
+
+    /// Whether it is a worker's.
+    pub fn is_worker(&self) -> bool {
+        self.place == Place::Worker
+    }
+
+    /// The handle another thread interrupts it with.
+    pub fn interrupt_handle(&self) -> InterruptHandle {
+        watchdog::handle(&self.watch)
+    }
+
+    /// Its heap's use.
+    pub fn heap_stats(&self) -> HeapStats {
+        HeapStats { used: self.cx.heap().used(), limit: self.cx.heap().limit() }
+    }
+
+    // ---- deadlines
+
+    /// The interrupt's deadline set `budget_ns` of CPU time from now, and the wall clock's hard cap with it; the old
+    /// pair given back, for [`ModState::deadline_restore`].
+    pub fn deadline_in(&self, budget_ns: i64) -> Deadlines {
+        self.stray_polls.set(0);
+        let now = now_ns();
+        let cpu = thread_cpu_ns();
+        let d = Deadline::cpu(budget_ns).from(cpu, now);
+        let saved = self.deadlines.replace(d);
+        self.watch.set_watch_at(d.watch_at(cpu, now));
+        saved
+    }
+
+    /// The deadlines put back as they were.
+    pub fn deadline_restore(&self, saved: Deadlines) {
+        self.deadlines.set(saved);
+        self.watch.set_watch_at(saved.watch_at(thread_cpu_ns(), now_ns()));
+    }
+
+    /// No call runs: no deadline, and nothing for the watchdog.
+    pub fn deadline_off(&self) {
+        self.deadlines.set(Deadlines::NONE);
+        self.watch.set_watch_at(0);
+    }
+
+    fn past(&self) -> Past {
+        self.deadlines.get().past(thread_cpu_ns(), now_ns())
+    }
+
+    /// The running call's deadlines moved on by a compile no budget counts: `cpu_ns` of CPU and `wall_ns` waited.
+    pub fn deadline_push(&self, cpu_ns: i64, wall_ns: i64) {
+        let d = self.deadlines.get();
+        if d.set() {
+            self.deadlines.set(Deadlines { cpu: d.cpu + cpu_ns, wall: d.wall + wall_ns });
+            self.watch.add_watch_at(wall_ns);
+        }
+    }
+
+    // ---- rejections
+
+    fn drop_rejections(&self) {
+        self.rejected.borrow_mut().clear();
+        self.rejected_more.set(0);
+    }
+
+    /// The fault of the rejections since the call began, if any.
+    fn rejection_fault(&self) -> Option<String> {
+        let first = self.rejected.borrow().first().map(|(_, r)| r.clone());
+        let more = self.rejected_more.get();
+        match first {
+            None if more > 0 => Some(format!("{more} promises were rejected and nothing handled them")),
+            None => None,
+            Some(reason) => Some(format!("a promise was rejected and nothing handled it: {}", cut(&self.describe(&reason), 239))),
+        }
+    }
+
+    // ---- what went wrong, in words
+
+    /// The exception as one line of text: its name, message and where (the stack's first frame, named by the
+    /// module's source map when it has one).
+    pub fn describe(&self, exc: &Val) -> String {
+        match self.interrupted.get() {
+            Interrupt::Wall => {
+                return format!(
+                    "interrupted: it ran past the hard cap on the wall clock ({:.0} ms of CPU it may; the wall clock's \
+                     cap is {WALL_FACTOR} times that, at least {} ms)",
+                    say_ms(self.budget_ns.get()),
+                    WALL_MIN_NS / 1_000_000
+                );
+            }
+            Interrupt::Cpu => {
+                return format!("interrupted: it ran past the {:.0} ms of CPU it may", say_ms(self.budget_ns.get()));
+            }
+            Interrupt::No => {}
+        }
+        if self.cx.heap_refused(false) {
+            return format!("out of memory: its heap is at the {} MB a mod may use", self.cx.heap().limit() >> 20);
+        }
+        // (reading the exception can run the mod's code, getters and toString: under a short deadline of its own)
+        let saved = self.deadline_in(DESCRIBE_NS);
+        let cx = &self.cx;
+        let mut out = String::new();
+        if cx.is_error(exc) {
+            let text = |name: &str| -> Option<String> {
+                let v = cx.get(exc, name).ok()?;
+                if !cx.is_string(&v) {
+                    return None;
+                }
+                cx.to_string_lossy(&v).ok()
+            };
+            let n = text("name");
+            let s = text("message");
+            let st = text("stack");
+            // the stack's first frame: "    at f (/main.js:3:9)"
+            let at = st
+                .as_deref()
+                .and_then(|st| st.find("at ").map(|i| &st[i..]))
+                .map(|a| a.split('\n').next().unwrap_or("").to_string());
+            out = format!(
+                "{}: {}{}",
+                n.as_deref().unwrap_or("Error"),
+                s.as_deref().unwrap_or(""),
+                at.map_or(String::new(), |a| format!(" ({a})"))
+            );
+        } else if let Some(display) = self.display.borrow().clone() {
+            let shown = cx
+                .call(&display, &cx.undefined(), std::slice::from_ref(exc))
+                .ok()
+                .filter(|t| cx.is_string(t))
+                .and_then(|t| cx.to_string_lossy(&t).ok());
+            out = format!("a thrown value: {}", shown.as_deref().unwrap_or("(it could not be shown)"));
+        }
+        cx.clear_exception();
+        if out.is_empty() {
+            out = "an exception that could not be shown".into();
+        }
+        self.deadline_restore(saved);
+        // (the description's own deadline: the call was not interrupted, or the line above said so)
+        self.interrupted.set(Interrupt::No);
+        out
+    }
+
+    /// The pending exception taken and described.
+    pub fn describe_pending(&self) -> String {
+        let exc = self.cx.take_exception();
+        self.describe(&exc)
+    }
+
+    // ---- jobs
+
+    /// The queued jobs (promise reactions, module evaluation) run until none is left or the call is out of time:
+    /// what went wrong when one threw.
+    pub fn run_jobs(&self) -> Result<(), String> {
+        loop {
+            // (a job can be native work the interrupt never sees: the deadline is looked at between jobs too; what is
+            // left stays queued for the mod's next callback)
+            if self.deadlines.get().set() && self.cx.job_pending() {
+                match self.past() {
+                    Past::Wall => {
+                        return Err("it ran past its hard cap on the wall clock with promise jobs still queued".into());
+                    }
+                    Past::Cpu => {
+                        return Err(format!(
+                            "it ran out of its {:.0} ms of CPU time with promise jobs still queued",
+                            say_ms(self.budget_ns.get())
+                        ));
+                    }
+                    Past::No => {}
+                }
+            }
+            match self.cx.run_job() {
+                Job::Ran => {}
+                Job::None => return Ok(()),
+                Job::Threw => return Err(self.describe_pending()),
+            }
+        }
+    }
+
+    // ---- calls
+
+    /// `f()` of the mod's under `budget_ns`, then its jobs: `true` when it returned without a fault.
+    pub fn call(&self, f: &Val, args: &[Val], at: &str, budget_ns: i64) -> bool {
+        matches!(self.call_ex(f, &self.cx.undefined(), args, at, budget_ns, false), Called::Returned(_))
+    }
+
+    /// `f.call(this, ...args)` of the mod's under `budget_ns`, then the jobs it queued. A throw, an interrupt, an
+    /// allocation refused, a promise rejected with nothing to handle it, or a run past the budget is a fault, counted
+    /// (at most one a call); with `keep_throw`, the function's own throw is handed back instead
+    /// ([`Called::Threw`]), but its jobs and budget are still looked at.
+    pub fn call_ex(&self, f: &Val, this: &Val, args: &[Val], at: &str, mut budget_ns: i64, keep_throw: bool) -> Called {
+        if self.stopped.get() {
+            return Called::Faulted;
+        }
+        // (the frame's budget, kept during the frame: a mod's outermost call gets no more than what is left of its
+        // 8 ms, so the interrupt cuts the call that crosses it; once it is spent, the mod's callbacks are not run until
+        // the next frame, with one fault for the frame. Not a worker's: its pool thread has budgets of its own)
+        let mut frame_cut = false;
+        if self.depth.get() == 0 && !self.is_worker() {
+            let left = MOD_FRAME_FAULT_NS - self.frame_ns.get();
+            if left <= 0 {
+                if !self.frame_faulted.get() {
+                    let what = format!(
+                        "its script ran {:.1} ms in one frame, over {} ms of CPU: its callbacks wait for the next frame",
+                        say_ms(self.frame_ns.get()),
+                        MOD_FRAME_FAULT_NS / 1_000_000
+                    );
+                    self.fault(FaultKind::Frame, at, &what);
+                }
+                return Called::Faulted;
+            }
+            if left < budget_ns {
+                budget_ns = left;
+                frame_cut = true;
+            }
+        }
+        self.cx.update_stack_top();
+        // (what the call costs is counted for the outermost call of the mod's only: a call inside one is in its time)
+        let outer = self.depth.get() == 0;
+        let before = outer.then(|| self.cost.borrow().clone());
+        let faults0 = if outer { host_sys::time::major_faults() } else { None };
+        let gc_auto0 = self.cx.gc_threshold();
+        let saved_budget = self.budget_ns.get();
+        let t0 = thread_cpu_ns();
+        let w0 = now_ns();
+        let saved = self.deadline_in(budget_ns);
+        let wall_cap = self.deadlines.get().wall - w0;
+        self.budget_ns.set(budget_ns);
+        self.interrupted.set(Interrupt::No);
+        self.depth.set(self.depth.get() + 1);
+        self.drop_rejections(); // (a rejection is the fault of the call it happened in)
+        let mut what = String::new();
+        let mut result = None;
+        let mut thrown = None;
+        let mut ok = match self.cx.call(f, this, args) {
+            Ok(v) => {
+                result = Some(v);
+                true
+            }
+            Err(Thrown) => {
+                let exc = self.cx.take_exception();
+                // (the function's own throw, handed back: not when it was the interrupt or out of memory)
+                if keep_throw && self.interrupted.get() == Interrupt::No && !self.cx.heap_refused(false) {
+                    thrown = Some(exc);
+                    true
+                } else {
+                    what = self.describe(&exc);
+                    false
+                }
+            }
+        };
+        if ok && self.interrupted.get() == Interrupt::No {
+            if let Err(w) = self.run_jobs() {
+                what = w;
+                ok = false;
+            }
+        }
+        if ok {
+            if let Some(w) = self.rejection_fault() {
+                what = w;
+                ok = false;
+            }
+        }
+        self.drop_rejections();
+        let took = thread_cpu_ns() - t0;
+        let wall = now_ns() - w0;
+        self.depth.set(self.depth.get() - 1);
+        let timed_out = self.interrupted.get() != Interrupt::No;
+        self.deadline_restore(saved);
+        self.budget_ns.set(saved_budget);
+        if outer {
+            self.frame_ns.set(self.frame_ns.get() + took);
+            let mut c = self.cost.borrow_mut();
+            c.cpu_ns += took;
+            c.wall_ns += wall;
+            match (faults0, host_sys::time::major_faults()) {
+                (Some(a), Some(b)) if c.major_faults >= 0 => c.major_faults += b - a,
+                _ => c.major_faults = -1,
+            }
+            if self.cx.gc_threshold() != gc_auto0 {
+                c.auto_gcs += 1; // (QuickJS-ng ran its own, inside an allocation)
+            }
+        }
+        let mut over = false;
+        if ok && took > budget_ns {
+            // (in native code, where the interrupt is not asked: counted when it returns)
+            what = format!("it ran {:.1} ms of CPU, over the {:.0} ms a callback may", say_ms(took), say_ms(budget_ns));
+            ok = false;
+            over = true;
+        } else if ok && wall > wall_cap {
+            // (a wait in native code past the hard cap: a hang, whatever the CPU did)
+            what = format!("it ran {:.1} ms on the wall clock, over its {:.0} ms hard cap", say_ms(wall), say_ms(wall_cap));
+            ok = false;
+            over = true;
+        }
+        if frame_cut && (over || timed_out) {
+            // (cut by what was left of the frame's budget, not by the callback's own)
+            what = format!(
+                "its script ran {:.1} ms in one frame, over {} ms of CPU",
+                say_ms(self.frame_ns.get() + if outer { 0 } else { took }),
+                MOD_FRAME_FAULT_NS / 1_000_000
+            );
+        }
+        if (over || timed_out) && outer {
+            // (where the time went: only now, as it is told; kept for inspect()'s breakdown)
+            let line = cut(&cost_line(&self.cost.borrow(), before.as_ref()), 399);
+            *self.last_cost.borrow_mut() = line.clone();
+            what = format!("{what} ({line})");
+        }
+        let refused = self.cx.heap_refused(true);
+        self.interrupted.set(Interrupt::No);
+        if !ok {
+            // (held far past its budget, in one builtin or the API's own code, where no interrupt reaches: stopped at
+            // once, as a freeze of seconds a callback would never make 3 faults in a minute)
+            let held = (over || timed_out) && took > budget_ns + OVERRUN_STOP_NS;
+            let kind = if timed_out {
+                FaultKind::Interrupted
+            } else if over {
+                FaultKind::OverBudget
+            } else if refused {
+                FaultKind::OutOfMemory
+            } else if what.starts_with("a promise") || what.contains("promises were rejected") {
+                FaultKind::Rejection
+            } else {
+                FaultKind::Threw
+            };
+            self.fault(kind, at, &cut(&what, 639));
+            if held {
+                self.stop(&format!(
+                    "stopped at once: one call ({at}) held the game for {:.0} ms of CPU, more than {} ms past its budget",
+                    say_ms(took),
+                    OVERRUN_STOP_NS / 1_000_000
+                ));
+            }
+            return Called::Faulted;
+        }
+        match (thrown, result) {
+            (Some(t), _) => Called::Threw(t),
+            (None, Some(r)) => Called::Returned(r),
+            (None, None) => Called::Returned(self.cx.undefined()),
+        }
+    }
+
+    // ---- the entry
+
+    /// The entry module (a path inside the mod's folder) run within the entry's budget (1 s), its imports with it:
+    /// why not when it did not.
+    pub fn run_entry(&self, entry: &str, budget_ns: i64) -> Result<(), String> {
+        self.cx.update_stack_top();
+        let t0 = thread_cpu_ns();
+        let w0 = now_ns();
+        let ts0 = self.ts_ns.get();
+        self.deadline_in(budget_ns);
+        self.budget_ns.set(budget_ns);
+        self.interrupted.set(Interrupt::No);
+        self.depth.set(self.depth.get() + 1);
+        let name = format!("/{entry}");
+        let mut why = String::new();
+        let mut ok = true;
+        let mut def = None;
+        let mut promise = None;
+        if name.len() >= 1024 {
+            why = "the entry's path is too long".into();
+            ok = false;
+        } else {
+            match crate::modules::compile_module(self, &name) {
+                Ok(m) => {
+                    def = self.cx.module_def(&m);
+                    match self.cx.eval_function(m) {
+                        Ok(p) => promise = Some(p),
+                        Err(Thrown) => {
+                            why = self.describe_pending();
+                            ok = false;
+                        }
+                    }
+                }
+                Err(Thrown) => {
+                    why = self.describe_pending();
+                    ok = false;
+                }
+            }
+        }
+        if ok {
+            if let Err(w) = self.run_jobs() {
+                why = w;
+                ok = false;
+            }
+        }
+        if ok {
+            if let Some(p) = promise.as_ref().filter(|p| self.cx.promise_state(p) == PromiseState::Rejected) {
+                let r = self.cx.promise_result(p);
+                why = self.describe(&r);
+                ok = false;
+            }
+        }
+        drop(promise);
+        // its namespace: what another mod calls (its exports), read by name at each call
+        if ok {
+            if let Some(d) = def {
+                match self.cx.module_namespace(d) {
+                    Ok(ns) => *self.exports.borrow_mut() = Some(ns),
+                    Err(Thrown) => self.cx.clear_exception(),
+                }
+            }
+        }
+        self.depth.set(self.depth.get() - 1);
+        // (compiling aside: the TypeScript compiler's time is no budget's)
+        let took = thread_cpu_ns() - t0 - (self.ts_ns.get() - ts0);
+        let wall = now_ns() - w0;
+        self.deadline_off();
+        if ok && took > budget_ns {
+            why = format!(
+                "its entry module ran {:.0} ms of CPU ({:.0} ms on the wall clock), over the {} ms it may",
+                say_ms(took),
+                say_ms(wall),
+                budget_ns / 1_000_000
+            );
+            ok = false;
+        }
+        if ok {
+            if let Some(w) = self.rejection_fault() {
+                why = w;
+                ok = false;
+            }
+        }
+        self.drop_rejections();
+        if self.cx.heap_refused(true) && !ok {
+            why = format!("out of memory: its heap is at the {} MB a mod may use", self.cx.heap().limit() >> 20);
+        }
+        if ok { Ok(()) } else { Err(why) }
+    }
+
+    // ---- faults and stops
+
+    /// A fault: logged and counted; the mod is stopped at 3 in a minute.
+    pub fn fault(&self, kind: FaultKind, at: &str, what: &str) {
+        let now = now_ns();
+        self.frame_faulted.set(true);
+        self.faults_total.set(self.faults_total.get() + 1);
+        let stop = self.faults.borrow_mut().push(now);
+        *self.last_error.borrow_mut() = cut(&format!("{at}: {what}"), 199);
+        let line = cut(&format!("fault in {at}: {what}"), 255);
+        *self.last_fault.borrow_mut() = line.clone();
+        self.inspect(host_sys::log::Level::Warn, &line);
+        if self.system {
+            // (a system mod ships with Longshot: its fault is Longshot's bug, said as one)
+            host_sys::log::error(&format!(
+                "script runtime: the built-in mod {} faulted, a bug in Longshot (please report it with this log): fault \
+                 in {at}: {what}",
+                self.label
+            ));
+        } else {
+            host_sys::log::warn(&format!("script runtime: {}: fault in {at}: {what}", self.label));
+        }
+        let _ = kind;
+        if stop {
+            self.stop(&format!("stopped after {} faults in a minute; the last, in {at}: {what}", crate::limits::FAULTS));
+        }
+    }
+
+    /// The fault as the engine-neutral error, for a caller that reports it.
+    pub fn last_fault_as(&self, kind: FaultKind, at: &str) -> Fault {
+        Fault::new(kind, at, self.last_error.borrow().clone())
+    }
+
+    /// Stopped for the session (once; logged): its subscriptions are no longer called; it is destroyed by the reap,
+    /// outside its own callbacks.
+    pub fn stop(&self, why: &str) {
+        if self.stopped.get() {
+            return;
+        }
+        *self.stop_why.borrow_mut() = cut(why, 255);
+        self.stopped.set(true);
+        self.inspect(host_sys::log::Level::Warn, &self.stop_why.borrow());
+        if self.system {
+            host_sys::log::error(&format!(
+                "script runtime: the built-in mod {} stopped, a bug in Longshot (please report it with this log): {why}",
+                self.label
+            ));
+        } else {
+            host_sys::log::warn(&format!("script runtime: {} {why}", self.label));
+        }
+    }
+
+    fn inspect(&self, level: host_sys::log::Level, line: &str) {
+        if let Some(f) = self.shared.inspect_log.borrow().as_ref() {
+            f(&self.id, level, line);
+        }
+    }
+
+    // ---- the frame
+
+    /// The frame begins: its budgets start again.
+    pub fn frame_begin(&self) {
+        self.frame_ns.set(0);
+        self.frame_faulted.set(false);
+        self.stray_polls.set(0);
+        *self.cost.borrow_mut() = Cost::default();
+    }
+
+    /// The collector, run when the heap grew by half since the last run (at least 256 KB): timed, and told apart in
+    /// the frame's cost. QuickJS-ng's own is moved up to a net. Its CPU time.
+    fn frame_gc(&self) -> i64 {
+        if self.is_worker() || self.depth.get() > 0 || self.stopped.get() {
+            return 0;
+        }
+        if self.cx.heap().used() < self.gc_next.get() {
+            return 0;
+        }
+        self.cx.update_stack_top();
+        let c0 = thread_cpu_ns();
+        let w0 = now_ns();
+        self.cx.run_gc();
+        let cpu = thread_cpu_ns() - c0;
+        let wall = now_ns() - w0;
+        {
+            let mut c = self.cost.borrow_mut();
+            c.gc_ns += wall;
+            c.gcs += 1;
+            c.cpu_ns += cpu;
+            c.wall_ns += wall;
+        }
+        self.gcs_total.set(self.gcs_total.get() + 1);
+        let (next, net) = gc_plan(self.cx.heap().used(), self.cx.heap().limit());
+        self.gc_next.set(next);
+        self.cx.set_gc_threshold(net);
+        cpu
+    }
+
+    /// The frame ends for this mod: the collector, its numbers, its frame's budget. Its time this frame (for the
+    /// all-mods warning).
+    pub fn frame_end(&self, now: i64, frame: u64) -> i64 {
+        let gc = self.frame_gc();
+        let spent = self.frame_ns.get() + gc;
+        if spent > self.frame_max_ns.get() {
+            self.frame_max_ns.set(spent);
+        }
+        {
+            let mut s = self.stats.borrow_mut();
+            s.frame_ns = spent;
+            s.frame_avg_ns = frame_average(s.frame_avg_ns, spent);
+            s.frame_max_ns = self.frame_max_ns.get();
+            s.heap = self.cx.heap().used();
+            s.subs = self.bind.borrow().live_subs();
+            s.faults = self.faults_total.get();
+            s.last_error.clone_from(&self.last_error.borrow());
+        }
+        self.history.borrow_mut().push(spent, now);
+        if spent > MOD_FRAME_WARN_NS {
+            // (a slow frame: where its time went, kept as numbers for inspect())
+            self.warnings_total.set(self.warnings_total.get() + 1);
+            let faulted = self.frame_faulted.get() || self.frame_ns.get() > MOD_FRAME_FAULT_NS;
+            *self.slow.borrow_mut() = Slow::keep(&self.cost.borrow(), frame, faulted);
+        }
+        self.gc_last_ns.set(self.cost.borrow().gc_ns);
+        if self.stopped.get() {
+            return spent;
+        }
+        // (one slow moment is one fault: a callback that faulted for it already is not counted again for the frame)
+        if self.frame_ns.get() > MOD_FRAME_FAULT_NS && !self.frame_faulted.get() {
+            let cost = cut(&cost_line(&self.cost.borrow(), None), 399);
+            self.last_cost.borrow_mut().clone_from(&cost);
+            let what = format!(
+                "its script ran {:.1} ms in one frame, over {} ms of CPU ({cost})",
+                say_ms(self.frame_ns.get()),
+                MOD_FRAME_FAULT_NS / 1_000_000
+            );
+            self.fault(FaultKind::Frame, "the frame", &what);
+        } else if spent > MOD_FRAME_WARN_NS && now - self.warned_at.get() > WARN_EVERY_NS {
+            self.warned_at.set(now);
+            let cost = cost_line(&self.cost.borrow(), None);
+            host_sys::log::warn(&format!(
+                "script runtime: {}: its script ran {:.1} ms of CPU in one frame (more than {} ms is warned about, more \
+                 than {} ms is a fault): {cost}",
+                self.label,
+                say_ms(spent),
+                MOD_FRAME_WARN_NS / 1_000_000,
+                MOD_FRAME_FAULT_NS / 1_000_000
+            ));
+        }
+        spent
+    }
+
+    /// Its numbers as the last frame's end made them.
+    pub fn stats(&self) -> ModStats {
+        self.stats.borrow().clone()
+    }
+
+    /// What `inspect()` reads beyond its stats.
+    pub fn inspect_numbers(&self) -> InspectNumbers {
+        InspectNumbers {
+            history: self.history.borrow().frames(),
+            warnings: self.warnings_total.get(),
+            gcs: self.gcs_total.get(),
+            gc_last_ns: self.gc_last_ns.get(),
+            last_cost: self.last_cost.borrow().clone(),
+            slow: self.slow.borrow().clone(),
+            ts_ns: self.ts_ns.get(),
+        }
+    }
+
+    /// Every value of the script's the runtime holds outside its heap's objects given back to its context, which
+    /// stays: the first half of its end.
+    pub fn free_values(&self) {
+        self.drop_rejections();
+        self.exports.borrow_mut().take();
+        self.display.borrow_mut().take();
+        self.make_error.borrow_mut().take();
+        let old = std::mem::take(&mut *self.bind.borrow_mut());
+        old.release(&self.shared);
+    }
+
+    /// Its end: its values given back, the watchdog told, its context freed with the last reference.
+    pub fn destroy(&self) {
+        watchdog::unregister(&self.watch);
+        self.free_values();
+    }
+}
+
+impl Hooks for ModState {
+    fn interrupt(&self) -> bool {
+        if self.watch.cancelled() {
+            // (a worker stopped by its mod, from the main thread)
+            self.interrupted.set(Interrupt::Cpu);
+            return true;
+        }
+        if !self.deadlines.get().set() {
+            // (a mod's code with no deadline set: a path that forgot one. Failed closed, by the work done: a few polls
+            // are a getter's, 100 (about 10^6 of its steps) a loop's)
+            let n = self.stray_polls.get() + 1;
+            self.stray_polls.set(n);
+            if n <= STRAY_POLLS {
+                return false;
+            }
+            self.interrupted.set(Interrupt::Cpu);
+            return true;
+        }
+        match self.past() {
+            Past::No => false,
+            Past::Cpu => {
+                self.interrupted.set(Interrupt::Cpu);
+                true
+            }
+            Past::Wall => {
+                self.interrupted.set(Interrupt::Wall);
+                true
+            }
+        }
+    }
+
+    fn rejection(&self, cx: &Context, promise: &Val, reason: &Val, handled: bool) {
+        let mut r = self.rejected.borrow_mut();
+        if handled {
+            // (a handler came after all: not a fault)
+            if let Some(i) = r.iter().position(|(p, _)| cx.strict_eq(p, promise)) {
+                r.remove(i);
+            }
+            return;
+        }
+        if r.len() >= REJECTIONS_KEPT {
+            self.rejected_more.set(self.rejected_more.get() + 1);
+            return;
+        }
+        r.push((promise.clone(), reason.clone()));
+    }
+
+    fn normalize(&self, _cx: &Context, base: &str, name: &str) -> JsResult<String> {
+        crate::modules::normalize(self, base, name)
+    }
+
+    fn load(&self, _cx: &Context, name: &str, attributes: &Val) -> JsResult<ModuleDef> {
+        crate::modules::load(self, name, attributes)
+    }
+}
+
+/// QuickJS-ng as the [`Engine`](crate::engine::Engine): its runtimes share one thread's [`Shared`] state.
+pub struct QuickJs {
+    pub(crate) shared: Rc<Shared>,
+}
+
+impl QuickJs {
+    /// The engine over the generated tables, with the services' native members and hooks.
+    #[must_use]
+    pub fn new(natives: &'static [crate::natives::NativeSpec], hooks: Box<dyn HostHooks>) -> Self {
+        let shared = Shared::new(crate::bind::tables::tables(), natives, hooks, Arc::new(Settlements::default()));
+        Self { shared }
+    }
+
+    pub(crate) fn with_shared(shared: Rc<Shared>) -> Self {
+        Self { shared }
+    }
+}
+
+/// Makes a runtime on `shared`: its context, the API's objects and the prelude (under the entry's budget).
+pub(crate) fn make(host: RuntimeHost, limits: &crate::engine::Limits, shared: &Rc<Shared>) -> Result<Rc<ModState>, EngineError> {
+    let m = ModState::create(host, limits.heap, limits.stack, Rc::clone(shared))?;
+    m.cx.update_stack_top();
+    m.deadline_in(ENTRY_NS);
+    let r = crate::bind::setup(&m);
+    m.deadline_off();
+    match r {
+        Ok(()) => Ok(m),
+        Err(e) => {
+            m.destroy();
+            Err(e)
+        }
+    }
+}
+
+impl crate::engine::Engine for QuickJs {
+    type Runtime = QjsRuntime;
+
+    fn create(&self, limits: &crate::engine::Limits, host: RuntimeHost) -> Result<QjsRuntime, EngineError> {
+        make(host, limits, &self.shared).map(|state| QjsRuntime { state })
+    }
+}
+
+/// One QuickJS-ng runtime, as the engine-neutral [`Runtime`](crate::engine::Runtime). Dropping it ends it.
+pub struct QjsRuntime {
+    pub(crate) state: Rc<ModState>,
+}
+
+impl Drop for QjsRuntime {
+    fn drop(&mut self) {
+        self.state.destroy();
+    }
+}
+
+impl QjsRuntime {
+    fn fault(&self, at: &str) -> Fault {
+        let s = &self.state;
+        if s.stopped.get() && s.last_error.borrow().is_empty() {
+            return Fault::new(FaultKind::Stopped, at, s.stop_why.borrow().clone());
+        }
+        Fault::new(FaultKind::Threw, at, s.last_error.borrow().clone())
+    }
+}
+
+impl crate::engine::Runtime for QjsRuntime {
+    fn run_entry(&mut self, path: &str, deadline: Deadline) -> Result<(), Fault> {
+        self.state.run_entry(path, deadline.budget_ns).map_err(|why| Fault::new(FaultKind::Entry, "its entry", why))
+    }
+
+    fn call(&mut self, callback: api::CallbackId, args: &[api::Value], deadline: Deadline) -> Result<api::Value, Fault> {
+        let s = &self.state;
+        let at = "a callback";
+        let Some(f) = crate::bind::callback_fn(s, callback.0) else {
+            return Err(Fault::new(FaultKind::Stopped, at, "the callback is gone"));
+        };
+        let mut js = Vec::with_capacity(args.len());
+        for a in args {
+            match crate::bind::values::to_js(s, a, false) {
+                Ok(v) => js.push(v),
+                Err(Thrown) => {
+                    s.cx.clear_exception();
+                    return Err(Fault::new(FaultKind::Host, at, "its arguments could not be made: out of memory"));
+                }
+            }
+        }
+        match s.call_ex(&f, &s.cx.undefined(), &js, at, deadline.budget_ns, false) {
+            Called::Returned(v) => match crate::bind::values::to_value(s, &v) {
+                Ok(crate::bind::values::Arg::Ok(v)) => Ok(v),
+                Ok(crate::bind::values::Arg::Refused(why)) => Err(Fault::new(FaultKind::Threw, at, why)),
+                Err(Thrown) => Err(Fault::new(FaultKind::Threw, at, s.describe_pending())),
+            },
+            Called::Threw(_) | Called::Faulted => Err(self.fault(at)),
+        }
+    }
+
+    fn heap(&self) -> HeapStats {
+        self.state.heap_stats()
+    }
+
+    fn collect(&mut self) {
+        self.state.cx.update_stack_top();
+        self.state.cx.run_gc();
+    }
+
+    fn interrupt_handle(&self) -> InterruptHandle {
+        self.state.interrupt_handle()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::Limits;
+
+    fn runtime(dir: &std::path::Path) -> Rc<ModState> {
+        let shared = Shared::new(
+            crate::bind::tables::fake::tables(Vec::new(), Vec::new()),
+            &[],
+            Box::new(NoHooks),
+            Arc::new(Settlements::default()),
+        );
+        let host = RuntimeHost::for_mod(ModId::new("me/test"), dir.to_path_buf(), false);
+        make(host, &Limits::default(), &shared).expect("a runtime")
+    }
+
+    fn with_entry(src: &str) -> (Rc<ModState>, Result<(), String>) {
+        let dir = std::env::temp_dir().join(format!("script-rt-{}-{}", std::process::id(), src.len()));
+        let m = runtime(&dir);
+        m.made.borrow_mut().push(MadeSource { name: "/main.js".into(), src: src.into() });
+        let r = m.run_entry("main.js", ENTRY_NS);
+        (m, r)
+    }
+
+    #[test]
+    fn the_prelude_cuts_eval_and_makes_the_error_classes() {
+        let (m, r) = with_entry(
+            "import * as l from 'longshot';\n\
+             if (typeof eval !== 'undefined') throw new Error('eval is there');\n\
+             if (!(new l.ArgumentError('x', {}) instanceof l.LongshotError)) throw new Error('no classes');\n\
+             let threw = false; try { Function('return 1'); } catch (e) { threw = true; }\n\
+             if (!threw) throw new Error('Function makes code');\n\
+             if (!Object.isFrozen(Array.prototype)) throw new Error('not frozen');\n",
+        );
+        assert_eq!(r, Ok(()), "{:?}", m.last_error.borrow());
+        m.destroy();
+    }
+
+    #[test]
+    fn an_entry_that_throws_says_so() {
+        let (m, r) = with_entry("throw new TypeError('no');");
+        assert!(r.unwrap_err().starts_with("TypeError: no"));
+        m.destroy();
+    }
+
+    #[test]
+    fn an_unknown_module_and_a_reserved_one_are_refused() {
+        let (m, r) = with_entry("import x from 'longshot/nope';");
+        assert!(r.unwrap_err().contains("has no such module"));
+        m.destroy();
+        let (m, r) = with_entry("import x from 'longshot/later';");
+        assert!(r.unwrap_err().contains("reserved for a later API version"));
+        m.destroy();
+        let (m, r) = with_entry("import x from 'lodash';");
+        assert!(r.unwrap_err().contains("Bundle npm packages"));
+        m.destroy();
+    }
+
+    #[test]
+    fn an_unhandled_rejection_fails_the_entry() {
+        let (m, r) = with_entry("Promise.reject(new Error('late'));");
+        assert!(r.unwrap_err().starts_with("a promise was rejected and nothing handled it: Error: late"));
+        m.destroy();
+    }
+
+    #[test]
+    fn a_fault_is_counted_and_three_in_a_minute_stop_the_mod() {
+        let (m, r) = with_entry("globalThis.boom = () => { throw new Error('x'); };");
+        assert_eq!(r, Ok(()));
+        let g = m.cx.global();
+        let f = m.cx.get(&g, "boom").unwrap();
+        for _ in 0..3 {
+            assert!(!m.call(&f, &[], "a test", crate::limits::CALLBACK_NS));
+        }
+        assert_eq!(m.faults_total.get(), 3);
+        assert!(m.stopped.get());
+        assert!(m.stop_why.borrow().starts_with("stopped after 3 faults in a minute"));
+        m.destroy();
+    }
+}

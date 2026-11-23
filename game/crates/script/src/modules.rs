@@ -1,0 +1,353 @@
+//! Modules: the API's by name, the JavaScript Longshot ships (`longshot/ui`, `longshot/behaviour`, the together
+//! source's `longshot/mods`, `/net`, `/ipc`, `/worker`), the mod's own files by relative path, compiled from source
+//! (never bytecode), and JSON files imported `with { type: "json" }` (spec 7.2). `import()` is refused (crate::qjs).
+
+use api::Context as Place;
+
+use crate::bind;
+use crate::files;
+use crate::limits::MODULE_MAX;
+use crate::qjs::sys::JS_PROP_ENUMERABLE;
+use crate::qjs::{JsResult, ModuleDef, ModuleKind, Thrown, Val};
+use crate::runtime::ModState;
+
+/// Longshot's JavaScript for the UI modules (`game/modapi/ui/runtime.js`).
+const UI_JS: &str = include_str!("../../../modapi/ui/runtime.js");
+/// The together source (`game/modapi/together/runtime.js`).
+const TOGETHER_JS: &str = include_str!("../../../modapi/together/runtime.js");
+/// `longshot/behaviour` (`game/modapi/behaviour/runtime.js`).
+const BEHAVIOUR_JS: &str = include_str!("../../../modapi/behaviour/runtime.js");
+
+/// What a worker may import of the API (spec 7.4): no game, only the version and errors, the log, its own files.
+fn worker_module(name: &str) -> bool {
+    matches!(name, "longshot" | "longshot/log" | "longshot/worker" | "longshot/files")
+}
+
+/// What the content module may (spec 6.2).
+fn content_module(name: &str) -> bool {
+    matches!(name, "longshot" | "longshot/log" | "longshot/content" | "longshot/settings" | "longshot/files")
+}
+
+/// Whether a module is one the game compiles from TypeScript: `.ts`, `.tsx` or `.mts`, not a `.d.ts`.
+#[must_use]
+pub fn is_ts(name: &str) -> bool {
+    (name.ends_with(".ts") && !name.ends_with(".d.ts"))
+        || name.ends_with(".tsx")
+        || (name.ends_with(".mts") && !name.ends_with(".d.mts"))
+}
+
+/// A relative import (`./x.js`, `../y.ts`) resolved against the importing module's name (`/src/main.js`): the
+/// module's name ("/src/x.js"), or why not.
+pub fn resolve_relative(base: &str, name: &str) -> Result<String, String> {
+    let dir = base.rfind('/').map_or("/", |i| &base[..=i]);
+    let mut parts: Vec<&str> = dir.split('/').filter(|p| !p.is_empty()).collect();
+    let segs: Vec<&str> = name.split('/').collect();
+    for (i, p) in segs.iter().enumerate() {
+        match *p {
+            ".." => {
+                if parts.pop().is_none() {
+                    return Err(format!("import \"{name}\" in {base}: outside the mod's folder"));
+                }
+            }
+            "." | "" if i + 1 < segs.len() || *p == "." => {}
+            "" => return Err(format!("import \"{name}\" in {base}: names a folder, not a file")),
+            p => parts.push(p),
+        }
+    }
+    let last = segs.last().copied().unwrap_or("");
+    if parts.is_empty() || last.is_empty() || last == "." || last == ".." {
+        return Err(format!("import \"{name}\" in {base}: names a folder, not a file"));
+    }
+    Ok(format!("/{}", parts.join("/")))
+}
+
+/// An import's specifier, from the module `base`, as the module's name.
+pub(crate) fn normalize(m: &ModState, base: &str, name: &str) -> JsResult<String> {
+    let cx = &m.cx;
+    let t = m.shared.tables;
+    if m.tests.get() && name == "longshot/testing" {
+        return Ok(name.into());
+    }
+    if name == "longshot" || name.starts_with("longshot/") {
+        if m.place == Place::Worker && !worker_module(name) {
+            return Err(cx.throw_reference(&format!(
+                "import \"{name}\" in a worker: a worker has no game API; it imports \"longshot\", \"longshot/log\", \
+                 \"longshot/worker\", \"longshot/files\" and its mod's own files (spec 7.4)"
+            )));
+        }
+        if m.place == Place::Content && !content_module(name) {
+            return Err(cx.throw_reference(&format!(
+                "import \"{name}\" in the content module: it runs before the game, with no game API; it imports \
+                 \"longshot\", \"longshot/log\", \"longshot/content\", \"longshot/settings\", \"longshot/files\" and \
+                 its mod's own files (spec 6.2)"
+            )));
+        }
+        return match t.module(name) {
+            Some(md) if md.reserved => Err(cx.throw_reference(&format!(
+                "import \"{name}\": reserved for a later API version; API {} does not have it",
+                t.version
+            ))),
+            Some(_) => Ok(name.into()),
+            None => {
+                let list: Vec<String> =
+                    t.modules.iter().filter(|m| !m.reserved).map(|m| format!("\"{}\"", m.name)).collect();
+                Err(cx.throw_reference(&format!(
+                    "import \"{name}\": API {} has no such module (it has {})",
+                    t.version,
+                    crate::budget::cut(&list.join(", "), 255)
+                )))
+            }
+        };
+    }
+    // a runtime helper a compiled TypeScript module imports (`using`'s)
+    if name.starts_with("@oxc-project/runtime/") && crate::ts::helper(name).is_some() {
+        return Ok(name.into());
+    }
+    if let Some(id) = name.strip_prefix("mod:") {
+        if m.place == Place::Content {
+            return Err(cx.throw_reference(&format!("import \"{name}\" in the content module: no other mod runs yet (spec 6.2)")));
+        }
+        return Err(cx.throw_reference(&format!(
+            "import \"{name}\": another mod's exports ({id}) are not available in this build of the script runtime"
+        )));
+    }
+    if !name.starts_with("./") && !name.starts_with("../") {
+        return Err(cx.throw_reference(&format!(
+            "import \"{name}\" in {base}: a mod imports the API's modules (\"longshot/game\"), its own files by \
+             relative path (\"./x.js\"), and nothing else (spec 7.2). Bundle npm packages into the mod first"
+        )));
+    }
+    let mut path = resolve_relative(base, name).map_err(|why| cx.throw_reference(&why))?;
+    // (spec 7.2) a TypeScript source imports a module by its JavaScript name, as tsc's resolution wants it: "./x.js" is
+    // ./x.js when the mod has it, else ./x.ts, else ./x.tsx (".mjs": ./x.mts)
+    let rel = |p: &str| p[1..].to_string();
+    if let Some(stem) = path.strip_suffix(".js").map(str::to_string) {
+        if !files::file_is(&m.root, &rel(&path)) {
+            for ext in [".ts", ".tsx"] {
+                if files::file_is(&m.root, &rel(&format!("{stem}{ext}"))) {
+                    path = format!("{stem}{ext}");
+                    break;
+                }
+            }
+        }
+    } else if let Some(stem) = path.strip_suffix(".mjs").map(str::to_string) {
+        if !files::file_is(&m.root, &rel(&path)) && files::file_is(&m.root, &rel(&format!("{stem}.mts"))) {
+            path = format!("{stem}.mts");
+        }
+    }
+    Ok(path)
+}
+
+/// A module of the mod's folder (`name`: "/<path>") compiled from its source: the compiled module's value.
+pub(crate) fn compile_module(m: &ModState, name: &str) -> JsResult<Val> {
+    let cx = &m.cx;
+    let rel = &name[1..];
+    let ts = is_ts(name);
+    if !ts && !name.ends_with(".js") && !name.ends_with(".mjs") {
+        return Err(cx.throw_reference(&format!(
+            "import \"{rel}\": a module is a .js, .mjs, .ts, .tsx or .mts file (or a .json one, imported with {{ type: \
+             \"json\" }})"
+        )));
+    }
+    // (a source the host made, the test runner's entry or an eval, is compiled in place of a file: no file stands in)
+    let made = m.made.borrow().iter().find(|s| s.name == name).map(|s| s.src.clone().into_bytes());
+    let bytes = match made {
+        Some(b) => b,
+        None => files::read_file(&m.root, rel, MODULE_MAX).map_err(|why| cx.throw_reference(&format!("{rel}: {why}")))?,
+    };
+    let src = match String::from_utf8(bytes) {
+        Ok(s) if !s.contains('\0') => s,
+        _ => {
+            return Err(cx.throw_syntax(&format!(
+                "{rel}: not UTF-8 text (a module is JavaScript or TypeScript source; compiled bytecode is never loaded)"
+            )));
+        }
+    };
+    if ts {
+        return crate::ts::compile_for(m, name, &src);
+    }
+    cx.compile_module(&src, name)
+}
+
+/// An import's `with { ... }`: `Ok(true)` for `{ type: "json" }`, `Ok(false)` for none; any other attribute a
+/// `SyntaxError`.
+fn import_type(m: &ModState, name: &str, attributes: &Val) -> JsResult<bool> {
+    let cx = &m.cx;
+    if !cx.is_object(attributes) {
+        return Ok(false);
+    }
+    let shown = name.strip_prefix('/').unwrap_or(name);
+    let mut json = false;
+    for k in cx.own_keys(attributes)? {
+        let key = k.name.clone().unwrap_or_else(|_| "?".into());
+        let v = if key == "type" { cx.get_atom(attributes, &k.atom)? } else { cx.undefined() };
+        let ty = if cx.is_string(&v) { cx.to_string_lossy(&v).ok() } else { None };
+        if ty.as_deref() == Some("json") {
+            json = true;
+        } else {
+            let t = ty.map_or(String::new(), |t| format!(": \"{t}\""));
+            return Err(cx.throw_syntax(&format!(
+                "import \"{shown}\" with {{ {key}{t} }}: the game's imports take only {{ type: \"json\" }}"
+            )));
+        }
+    }
+    Ok(json)
+}
+
+/// The JSON file of the mod's (`name`: "/<path>"), by `longshot/files`' rules: a module whose default export is its
+/// value, parsed now.
+fn json_module(m: &ModState, name: &str) -> JsResult<ModuleDef> {
+    let cx = &m.cx;
+    let path = &name[1..];
+    let rel = files::files_path(path, false).map_err(|why| cx.throw_reference(&format!("import \"{path}\": {why}")))?;
+    let bytes = files::read_file(&m.root, &rel, files::FILES_MAX)
+        .map_err(|why| cx.throw_reference(&format!("import \"{path}\": {why}")))?;
+    let Ok(text) = String::from_utf8(bytes) else { return Err(cx.throw_syntax(&format!("{path}: not UTF-8 text"))) };
+    let (at, n) = files::json_value_range(&text).map_err(|why| cx.throw_syntax(&format!("{path}: {why}")))?;
+    let v = cx.parse_json(&text[at..at + n], path)?;
+    cx.new_module(name, ModuleKind::Default, v, &[])
+}
+
+/// The module of that normalized name.
+pub(crate) fn load(m: &ModState, name: &str, attributes: &Val) -> JsResult<ModuleDef> {
+    let cx = &m.cx;
+    let json = import_type(m, name, attributes)?;
+    let dot_json = name.starts_with('/') && name.len() > 5 && name.ends_with(".json");
+    let shown = name.strip_prefix('/').unwrap_or(name);
+    if json && !dot_json {
+        return Err(cx.throw_syntax(&format!(
+            "import \"{shown}\" with {{ type: \"json\" }}: a JSON module is a .json file of the mod's"
+        )));
+    }
+    if dot_json && !json {
+        let file = name.rsplit('/').next().unwrap_or("");
+        return Err(cx.throw_syntax(&format!(
+            "import \"{shown}\": a JSON file is imported with {{ type: \"json\" }} (import t from \"./{file}\" with {{ \
+             type: \"json\" }})"
+        )));
+    }
+    if json {
+        return json_module(m, name);
+    }
+    if name == "longshot/testing" {
+        return crate::testing::module(m);
+    }
+    if let Some(src) = name.strip_prefix('@').and_then(|_| crate::ts::helper(name)) {
+        let v = cx.compile_module(src, name)?;
+        return cx.module_def(&v).ok_or_else(|| cx.throw_internal("a helper did not compile to a module"));
+    }
+    if !name.starts_with('/') {
+        return api_module(m, name);
+    }
+    let v = compile_module(m, name)?;
+    cx.module_def(&v).ok_or_else(|| cx.throw_internal("a module did not compile to a module"))
+}
+
+/// The host module of that specifier: its exports the frozen API object's own members, and the object as `default`.
+fn api_module(m: &ModState, name: &str) -> JsResult<ModuleDef> {
+    let cx = &m.cx;
+    let t = m.shared.tables;
+    let Some(md) = t.module(name).filter(|md| !md.reserved) else {
+        return Err(cx.throw_reference(&format!("import \"{name}\": no such module")));
+    };
+    let obj = if md.js {
+        js_module(m, name)?
+    } else {
+        match md.ns.and_then(|i| m.bind.borrow().ns.get(i).cloned()) {
+            Some(o) => o,
+            None => return Err(cx.throw_reference(&format!("import \"{name}\": no such module"))),
+        }
+    };
+    // the exports, named before the mod's modules link against them
+    let mut exports = Vec::new();
+    for k in cx.own_keys(&obj)? {
+        if let Ok(n) = k.name {
+            exports.push(n);
+        }
+    }
+    cx.new_module(name, ModuleKind::Members, obj, &exports)
+}
+
+/// Which of Longshot's sources makes a module the host ships as JavaScript.
+fn group_of(name: &str) -> (&'static str, &'static str) {
+    if name == "longshot/behaviour" {
+        ("behaviour", BEHAVIOUR_JS)
+    } else if name.starts_with("longshot/ui") {
+        ("ui", UI_JS)
+    } else {
+        ("together", TOGETHER_JS)
+    }
+}
+
+/// The object of a module the host ships as JavaScript: its source (one function expression) evaluated in the mod's
+/// context at the first import of its group, called with its native part and the mod's own frozen API objects; the
+/// modules' objects by specifier.
+pub(crate) fn js_module(m: &ModState, name: &str) -> JsResult<Val> {
+    let cx = &m.cx;
+    let (group, src) = group_of(name);
+    let have = m.bind.borrow().js_groups.iter().find(|(g, _)| *g == group).map(|(_, v)| v.clone());
+    let made = match have {
+        Some(v) => v,
+        None => {
+            let f = cx.eval_global(src, &format!("<longshot/{}>", if group == "together" { "mods" } else { group }), true)?;
+            // (native with no prototype: what the source asks of it is its own or nothing, never a name a mod put on
+            // Object.prototype before its first import)
+            let null = cx.null();
+            let native = cx.new_object_proto(&null)?;
+            crate::natives::define(m, group, &native)?;
+            let api = cx.new_object()?;
+            let wanted: &[(&str, &str)] = match group {
+                "ui" => &[("permissions", "longshot/permissions"), ("game", "longshot/game"), ("longshot", "longshot")],
+                "behaviour" => &[
+                    ("longshot", "longshot"),
+                    ("actors", "longshot/actors"),
+                    ("game", "longshot/game"),
+                    ("log", "longshot/log"),
+                ],
+                _ => &[("longshot", "longshot")],
+            };
+            for (key, spec) in wanted {
+                if let Some(o) = bind::module_object(m, spec) {
+                    cx.define(&api, key, o, JS_PROP_ENUMERABLE)?;
+                }
+            }
+            if !cx.is_function(&f) {
+                return Err(cx.throw_internal(&format!("longshot/{group} could not be made")));
+            }
+            let r = cx.call(&f, &cx.undefined(), &[native, api])?;
+            m.bind.borrow_mut().js_groups.push((group, r.clone()));
+            r
+        }
+    };
+    let obj = cx.get(&made, name)?;
+    if cx.is_object(&obj) {
+        return Ok(obj);
+    }
+    Err(cx.throw_reference(&format!("import \"{name}\": Longshot's JavaScript for it does not make it (a bug in Longshot)")))
+}
+
+/// A compiled module's value as a module, for the loader.
+pub(crate) fn def_of(m: &ModState, v: &Val) -> JsResult<ModuleDef> {
+    m.cx.module_def(v).ok_or(Thrown)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn relative_imports_stay_inside_the_mods_folder() {
+        assert_eq!(resolve_relative("/main.js", "./x.js"), Ok("/x.js".into()));
+        assert_eq!(resolve_relative("/src/main.ts", "../lib/a.js"), Ok("/lib/a.js".into()));
+        assert_eq!(resolve_relative("/src/main.ts", "./a/./b.js"), Ok("/src/a/b.js".into()));
+        assert!(resolve_relative("/main.js", "../x.js").is_err());
+        assert!(resolve_relative("/main.js", "./dir/").is_err());
+        assert!(resolve_relative("/main.js", "./").is_err());
+    }
+
+    #[test]
+    fn typescript_is_ts_tsx_and_mts_but_not_declarations() {
+        assert!(is_ts("/a.ts") && is_ts("/a.tsx") && is_ts("/a.mts"));
+        assert!(!is_ts("/a.d.ts") && !is_ts("/a.d.mts") && !is_ts("/a.js"));
+    }
+}

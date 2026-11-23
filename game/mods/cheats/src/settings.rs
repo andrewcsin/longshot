@@ -1,18 +1,26 @@
-//! The Debug tab's cheat rows as settings, for the mod's manifest: Heart protection, No-clip flight, Free camera and
-//! Movement speed (`gpu/vk/vk_menu.cpp`'s debug tools 0, 1, 7 and 11), shown while Debug tools is on. Their labels
-//! and help are the menu's. Their keys are the lines the menu's `ini_key` gives them today (made from the label: they
-//! have no `.key` of their own), and each keeps its old `HOS_OPT_CHEAT_*` number for input movies recorded before.
+//! The Debug tab's rows as settings, for the mod's manifest: the Debug tools switch (`gpu/vk/menu/debug_tools.cpp`)
+//! and the cheat rows under it, Heart protection, No-clip flight, Free camera and Movement speed
+//! (`gpu/vk/vk_menu.cpp`'s debug tools 0, 1, 7 and 11), shown while Debug tools is on. Their labels and help are the
+//! menu's.
 //!
-//! The fifth id, `HOS_OPT_CHEAT_ACTION` (34), is no row: it carries one action at a time (mark, return, set the
-//! clock, a pouch change, an age switch, a teleport, an inventory edit) from the Debug tab's buttons and from the
-//! control bridge's `!cheat <n>`. [`action_setting`] declares it apart, for the decision of whether it is a setting
-//! at all.
+//! **Debug tools** keeps its key (`debug_tools`, in `tests/test_menu_ini_keys.py`'s FROZEN): the menu saved it, so it
+//! is still kept in the options file. It had no option number.
+//!
+//! **The cheat rows** were never saved: the menu's table gave them no value to write (`Row::value` null), so each run
+//! began with them off. They keep that: their keys are the lines the menu's `ini_key` would give them (made from the
+//! label: they have no `.key` of their own, and none is in FROZEN), and the mod puts them back to their defaults at
+//! each start ([`per_run`]), so a value the settings service wrote is never read by the next run. Each keeps its old
+//! `HOS_OPT_CHEAT_*` number for input movies recorded before.
+//!
+//! The fifth number, `HOS_OPT_CHEAT_ACTION` (34), is no row and no setting: it carries one action at a time (mark,
+//! return, set the clock, a pouch change, an age switch, a teleport, an inventory edit). It is the command
+//! [`crate::command::CHEAT_ACTION`].
 
 use std::borrow::Cow;
 
 use api::settings::{Section, SettingDecl, SettingKind, SettingValue, Store};
 
-/// The Debug tools row's key: the cheat rows are shown while it is on.
+/// The Debug tools row's key: the cheat rows are shown, and work, while it is on.
 pub const DEBUG_TOOLS: &str = "debug_tools";
 
 /// Heart protection's key.
@@ -23,8 +31,9 @@ pub const NO_CLIP_FLIGHT: &str = "no-clip_flight";
 pub const FREE_CAMERA: &str = "free_camera";
 /// Movement speed's key.
 pub const MOVEMENT_SPEED: &str = "movement_speed";
-/// The cheat action's key (no row: [`action_setting`]).
-pub const CHEAT_ACTION: &str = "cheat_action";
+
+/// The cheat rows, which hold only for the run.
+pub const PER_RUN: [&str; 4] = [HEART_PROTECTION, NO_CLIP_FLIGHT, MOVEMENT_SPEED, FREE_CAMERA];
 
 /// The old option numbers (`gpu/vk/vk_api.h`'s `HOS_OPT_CHEAT_*`).
 pub mod legacy {
@@ -32,7 +41,7 @@ pub mod legacy {
     pub const HEARTS: u16 = 32;
     /// `HOS_OPT_CHEAT_FLIGHT`.
     pub const FLIGHT: u16 = 33;
-    /// `HOS_OPT_CHEAT_ACTION`.
+    /// `HOS_OPT_CHEAT_ACTION`: a command now ([`crate::command`]).
     pub const ACTION: u16 = 34;
     /// `HOS_OPT_CHEAT_CAMERA`.
     pub const CAMERA: u16 = 35;
@@ -51,6 +60,12 @@ pub const SPEED_PERCENT: [u16; 5] = [100, 125, 150, 200, 300];
 pub fn speed_percent(choice: i64) -> u16 {
     let last = SPEED_PERCENT.len() - 1;
     SPEED_PERCENT[usize::try_from(choice).map_or(0, |c| c.min(last))]
+}
+
+/// Whether `key` is one of the cheat rows that hold only for the run.
+#[must_use]
+pub fn per_run(key: &str) -> bool {
+    PER_RUN.contains(&key)
 }
 
 const fn section(heading: &'static str, order: i32) -> Section {
@@ -81,10 +96,40 @@ const fn row(
     }
 }
 
-/// The cheat rows' settings, in the Debug tab's order (its Player group, then Camera & world).
+/// The Debug tools row, as `gpu/vk/menu/debug_tools.cpp` had it (first on the Debug tab).
+#[must_use]
+pub fn debug_tools() -> SettingDecl {
+    SettingDecl {
+        key: Cow::Borrowed(DEBUG_TOOLS),
+        kind: SettingKind::Toggle,
+        default: SettingValue::Bool(false),
+        label: Cow::Borrowed("Debug tools"),
+        help: Cow::Borrowed(
+            "Testing tools: no-clip flight, a free camera, teleport, Link's age, the inventory, the clock, heart protection \
+             and movement speed. Off puts flight, the free camera and heart protection away and Link back to his own speed \
+             and damage.",
+        ),
+        section: Section {
+            tab: Cow::Borrowed("debug"),
+            heading: Cow::Borrowed(""),
+            order: i32::MIN,
+            after: None,
+            before: None,
+        },
+        restart: false,
+        preset_exempt: true,
+        store: Store::Options,
+        legacy_id: None,
+        shown_if: None,
+    }
+}
+
+/// The mod's settings: Debug tools, then the cheat rows in the Debug tab's order (its Player group, then Camera &
+/// world).
 #[must_use]
 pub fn settings() -> Vec<SettingDecl> {
     vec![
+        debug_tools(),
         row(
             HEART_PROTECTION,
             SettingKind::Toggle,
@@ -124,25 +169,6 @@ pub fn settings() -> Vec<SettingDecl> {
     ]
 }
 
-/// The cheat action (`HOS_OPT_CHEAT_ACTION`, 34) as a setting: a number, 0 for none, taken once by the game side.
-/// Not in [`settings`]: it has no row, and it should not be kept in the options file.
-#[must_use]
-pub fn action_setting() -> SettingDecl {
-    SettingDecl {
-        key: Cow::Borrowed(CHEAT_ACTION),
-        kind: SettingKind::Slider { lo: 0, hi: i64::from(i32::MAX), step: 1 },
-        default: SettingValue::Int(0),
-        label: Cow::Borrowed("Cheat action"),
-        help: Cow::Borrowed(""),
-        section: section("", 0),
-        restart: false,
-        preset_exempt: true,
-        store: Store::Options,
-        legacy_id: Some(legacy::ACTION),
-        shown_if: None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -154,23 +180,28 @@ mod tests {
         assert_eq!(
             keys,
             [
+                ("debug_tools".to_owned(), None),
                 ("heart_protection".to_owned(), Some(32)),
                 ("no-clip_flight".to_owned(), Some(33)),
                 ("movement_speed".to_owned(), Some(36)),
                 ("free_camera".to_owned(), Some(35)),
             ]
         );
-        assert_eq!(action_setting().legacy_id, Some(34));
+        assert!(
+            settings().iter().all(|s| s.legacy_id != Some(legacy::ACTION)),
+            "the cheat action is a command, not a setting"
+        );
     }
 
     #[test]
-    fn each_key_is_its_label_as_the_menu_made_it() {
-        for s in settings() {
+    fn each_cheat_rows_key_is_its_label_as_the_menu_made_it() {
+        for s in settings().into_iter().filter(|s| per_run(&s.key)) {
             let made: String = s.label.chars().map(|c| if c == ' ' { '_' } else { c.to_ascii_lowercase() }).collect();
             assert_eq!(made, s.key);
             assert_eq!(s.store, Store::Options);
             assert_eq!(s.shown_if.as_deref(), Some(DEBUG_TOOLS));
         }
+        assert!(!per_run(DEBUG_TOOLS), "Debug tools was saved by the menu: it is kept");
     }
 
     #[test]

@@ -1,5 +1,5 @@
 [package]
-name = "cheats"
+name = "sysmod-cheats"
 description = "Cheats, a system mod: the mods' Atmosphere cheat files run in a dmnt-style VM, and the Debug tab's cheat rows"
 version.workspace = true
 edition.workspace = true
@@ -7,9 +7,17 @@ license.workspace = true
 rust-version.workspace = true
 publish = false
 
+[lib]
+name = "sysmod_cheats"
+
 [dependencies]
 api.workspace = true
+oot.workspace = true
 thiserror.workspace = true
+
+[dev-dependencies]
+# (game-free tests: the stand-in host)
+oot = { workspace = true, features = ["fake"] }
 
 [lints]
 workspace = true

@@ -31,6 +31,7 @@
 //! > DEALINGS IN THE SOFTWARE.
 
 pub mod cheats;
+pub mod command;
 pub mod error;
 pub mod key;
 pub mod memory;

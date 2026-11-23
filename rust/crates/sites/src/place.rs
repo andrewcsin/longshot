@@ -107,6 +107,13 @@ pub struct Placed {
     pub holders: Vec<u64>,
 }
 
+impl Placed {
+    /// The functions its hook goes in: its holders, or for an entry or return site its own function.
+    pub fn functions(&self) -> Vec<u64> {
+        if self.holders.is_empty() { vec![self.entry] } else { self.holders.clone() }
+    }
+}
+
 /// Every placed site, and what placing them asks of the lift.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Placement {

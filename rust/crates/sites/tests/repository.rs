@@ -77,16 +77,7 @@ fn every_table_reads_and_has_its_host_lines() {
 #[test]
 fn the_host_list_names_each_site_once() {
     let text = host_text();
-    let lines: Vec<(String, String)> = text
-        .lines()
-        .filter_map(|l| l.strip_prefix("HOS_SITE_ENGINE(").or_else(|| l.strip_prefix("HOS_SITE(")))
-        .map(|rest| {
-            let mut a = rest.splitn(3, ',');
-            let i = a.next().unwrap().trim().to_string();
-            let n = a.next().unwrap_or_default().trim().trim_end_matches(')').trim_matches('"').to_string();
-            (i, n)
-        })
-        .collect();
+    let lines = HostList::site_lines(&text);
     assert!(!lines.is_empty());
     let idents: std::collections::BTreeSet<&String> = lines.iter().map(|(i, _)| i).collect();
     assert_eq!(idents.len(), lines.len(), "an identifier named twice in host/game/sites.def");
@@ -94,6 +85,7 @@ fn the_host_list_names_each_site_once() {
         assert!(is_name(n), "{n}: not a site name");
         assert_eq!(&ident(n), i, "{n}: its identifier is not {i}");
     }
-    // (the list's reader sees every one of them)
-    assert_eq!(HostList::parse(&text).sites.len(), lines.len());
+    // (and lines that start like a site's but are none would be left out: every HOS_SITE line is one)
+    let starts = text.lines().filter(|l| l.starts_with("HOS_SITE(") || l.starts_with("HOS_SITE_ENGINE(")).count();
+    assert_eq!(starts, lines.len(), "a HOS_SITE line the reader does not take");
 }

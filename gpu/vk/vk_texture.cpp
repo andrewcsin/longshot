@@ -3367,11 +3367,12 @@ bool ahead_on() {
 }
 /// (RX_VK_TEX_AHEAD=2) every block-compressed texture the game makes is prepared, not only those an earlier load drew. The
 /// textures an area change in play draws were mostly made seconds before it, at addresses no earlier load had them at, so
-/// the list of textures drawn finds few of them: walking the market, Kakariko and Hyrule Field by debug teleport, 9950X3D and
-/// RTX 4070 SUPER, the frames of 25 ms or more in the 3 s after an arrival came to 958, 1086, 584, 860 and 486 ms with =0
-/// against 601, 430, 402, 562, 248 and 200 ms with this, the worst 147-256 ms against 89-140, the loading screens no longer.
-/// It prepares many the game never draws (8000-9500 in those walks, 6.3-6.9 GB of images over a walk): texture_ahead::room
-/// keeps it under the cache's budget, so a card with less video memory prepares fewer. The list is not kept with it
+/// the list of textures drawn finds few of them. Its price: most of what it prepares the game never draws, and those fill the
+/// cache's budget, so the next area's arrival finds its own textures let go and uploads them again. Whether it gains depends
+/// on the card, and in November 2026 the measurements differed by card (#1813): walking the market, Kakariko and Hyrule Field by
+/// debug teleport on an RTX 4070 SUPER (12 GB), the arrival after the market was slower with this than with the list, which
+/// had the best tails; on the Test Farm's 8 GB card and Steam Deck the tails were lower with this. texture_ahead::room keeps
+/// it under the cache's budget, so a card with less video memory prepares fewer. The list is not kept with it
 bool ahead_all() {
     return ahead_mode() == 2;
 }
@@ -3411,16 +3412,71 @@ void ahead_load() {   // (ahead_mu held)
     logf("vk: textures ahead: %zu textures drawn before are known%s (RX_VK_TEX_AHEAD)", ahead_drawn.size(),
          ok ? "" : " (no list yet: this run starts it)");
 }
-/// The most bytes the texture's image takes once made (texture_ahead::cost_bound): what texture_ahead::room keeps the
-/// reserve after
+// ---- what create() will make of a texture, asked before it is made (texture_ahead.h, "what a texture's image takes") ----
+// The five below read what create() reads, as it reads it: tests/test_texture_ahead.py runs them beside create()'s own lines
+/// The image as create() first sizes it, every level still in
+texture_ahead::Shape ahead_shape(const nvn_texdesc& d) {
+    texture_ahead::Shape s;
+    s.width = std::max(1u, d.width);
+    s.height = std::max(1u, d.height);
+    switch (d.target) {
+    case NVN_TEXTURE_TARGET_1D: s.flat = false, s.height = 1; break;
+    case NVN_TEXTURE_TARGET_1D_ARRAY: s.flat = false, s.layers = std::max(1u, d.height), s.height = 1; break;
+    case NVN_TEXTURE_TARGET_2D_ARRAY: case NVN_TEXTURE_TARGET_2D_MULTISAMPLE_ARRAY: s.layers = std::max(1u, d.depth); break;
+    case NVN_TEXTURE_TARGET_CUBEMAP: s.layers = 6; break;
+    case NVN_TEXTURE_TARGET_CUBEMAP_ARRAY: s.layers = std::max(6u, d.depth); break;
+    case NVN_TEXTURE_TARGET_3D: s.flat = false, s.depth = std::max(1u, d.depth); break;
+    default: break;
+    }
+    const uint32_t max_dim = std::max({s.width, s.height, s.depth});
+    const uint32_t max_levels = 1 + (uint32_t)std::floor(std::log2((double)max_dim));
+    s.levels = nvn_tex_is_linear(&d) ? 1 : std::clamp<uint32_t>(d.levels, 1, max_levels);
+    s.samples = (uint32_t)std::max(1, d.samples);
+    return s;
+}
+/// What create() leaves a huge texture's top levels out by (the preset is asked each time: the menu may change it)
+texture_ahead::TrimLimits ahead_trim_limits() {
+    static const char* dim_env = getenv("RX_VK_TEX_MAX_DIM");
+    static const char* skip_env = getenv("RX_VK_TEX_SKIP_MB");
+    static const uint64_t max_bytes = (uint64_t)(getenv("RX_VK_TEX_MAX_MB") ? atoi(getenv("RX_VK_TEX_MAX_MB")) : 1536) << 20;
+    const bool small_mips = low_vram_texture_mips();
+    return {dim_env ? (uint32_t)atoi(dim_env) : small_mips ? 1024u : 2048u,
+            (uint64_t)(skip_env ? atoi(skip_env) : small_mips ? 8 : 64) << 20, max_bytes};
+}
+/// What create() keeps decoded ASTC as BC blocks by
+texture_ahead::BcRule ahead_bc_rule() {
+    static const uint64_t low = (uint64_t)(getenv("RX_VK_ASTC_BC_MB") ? atoi(getenv("RX_VK_ASTC_BC_MB")) : 1) << 20;
+    static const bool resized = [] {
+        const char* e = getenv("RX_VK_UNEVEN_BC");
+        return e && e[0] == '0';
+    }();
+    return {kBcDim, low, resized};
+}
+/// Whether create() keeps the texture whole as a sparse image: a 2D array too big to keep, in a format this device has
+/// sparse residency for (no block format is a depth format, create()'s other condition)
+bool ahead_sparse(const texture_ahead::Shape& s, VkFormat image, bool decoded, uint64_t whole_bytes, uint64_t max_bytes) {
+    if (decoded || !dev.sparse_images || !s.flat || s.layers <= 1 || s.samples > 1 || whole_bytes <= max_bytes) return false;
+    VkImageUsageFlags u = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    if (!is_bc(image)) u |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_STORAGE_BIT;
+    uint32_t np = 0;
+    vkGetPhysicalDeviceSparseImageFormatProperties(dev.physical, image, VK_IMAGE_TYPE_2D, VK_SAMPLE_COUNT_1_BIT, u,
+                                                   VK_IMAGE_TILING_OPTIMAL, &np, nullptr);
+    return np > 0;
+}
+/// The bytes of the image create() will make of the texture (texture_ahead::made_cost): what texture_ahead::room keeps the
+/// reserve after. Before, the texture counted as the game described it, and a huge one or a decoded ASTC array was let go
+/// for a cost several times its image's
 uint64_t ahead_cost(const nvn_tex& t) {
-    int bw = 1, bh = 1;
+    int bw = 1, bh = 1, from = 0;
     const int bpb = nvn_block_size(t.d.format, &bw, &bh);
-    const uint32_t depth = std::max(1u, t.d.depth);
-    const uint32_t layers = t.d.target == NVN_TEXTURE_TARGET_CUBEMAP         ? 6
-                          : t.d.target == NVN_TEXTURE_TARGET_CUBEMAP_ARRAY ? std::max(6u, depth)
-                                                                            : depth;
-    return texture_ahead::cost_bound(t.d.width, t.d.height, layers, t.d.levels, bw, bh, bpb, vk_format(t.d.format).astc);
+    const VkFormatInfo fi = vk_format(t.d.format);
+    const VkFormat image = image_format_of(widened(fi.format, &from), fi.astc);
+    // (every block format of NVN is ASTC or BC: its image is the game's own blocks or, ASTC this GPU does not sample, decoded)
+    const texture_ahead::Unit own{(uint32_t)std::max(1, bw), (uint32_t)std::max(1, bh), (uint32_t)std::max(1, bpb)};
+    const texture_ahead::Shape whole = ahead_shape(t.d);
+    const texture_ahead::TrimLimits lim = ahead_trim_limits();
+    const bool sparse = ahead_sparse(whole, image, fi.astc, texture_ahead::bytes_from(whole, 0, own), lim.max_bytes);
+    return texture_ahead::made_cost(whole, own, fi.astc, sparse, lim, ahead_bc_rule(), bc_ready);
 }
 /// A first upload a draw asked for: the texture is remembered, for the next time the game makes it
 void ahead_learn(const Texture& tex) {

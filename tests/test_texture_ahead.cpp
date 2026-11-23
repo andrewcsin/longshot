@@ -56,17 +56,90 @@ int main(int argc, char** argv) {
     CHECK(room(2144 * MB, 2400 * MB, 0) && !room(2144 * MB, 2400 * MB, 1));
     CHECK(!room(0, 0, 0));
 
-    // ---- what a texture's image can take, at most ----
-    // (BC1 256 x 256, 9 levels: 8-byte 4 x 4 blocks, the smallest levels a whole block)
-    CHECK(cost_bound(256, 256, 1, 9, 4, 4, 8, false) == 8 * (4096 + 1024 + 256 + 64 + 16 + 4 + 1 + 1 + 1));
-    // (BC3 2D array of 6 layers, one level)
-    CHECK(cost_bound(64, 64, 6, 1, 4, 4, 16, false) == 6 * 16 * 16 * 16);
-    // (ASTC 8 x 8 decoded: RGBA8 for 1024 x 1024, never below the BC re-encode's 16 bytes a 4 x 4 block at 1 x 1)
-    CHECK(cost_bound(1024, 1024, 1, 1, 8, 8, 16, true) == 4ull * MB);
-    CHECK(cost_bound(1, 1, 1, 1, 8, 8, 16, true) == 16);
-    // (and well above the ASTC's own 0.25 bytes a texel in the game's memory: what made the cache's check too low)
-    CHECK(cost_bound(2048, 2048, 1, 12, 8, 8, 16, true) > 4 * 2048ull * 2048);
-    CHECK(cost_bound(16, 16, 0, 0, 4, 4, 16, false) == 16 * 16);   // (no layers, no levels told: one of each)
+    // ---- what a texture's image takes: the bytes of a shape ----
+    // (every number below is worked out by hand from the sizes, none by the rules under test)
+    const Unit bc1{4, 4, 8}, bc3{4, 4, 16}, astc8{8, 8, 16}, astc4{4, 4, 16};
+    // (BC1 256 x 256, 9 levels: 8-byte 4 x 4 blocks, the smallest levels a whole block; and without its top level)
+    const Shape s256{256, 256, 1, 1, 9};
+    CHECK(bytes_from(s256, 0, bc1) == 8 * (4096 + 1024 + 256 + 64 + 16 + 4 + 1 + 1 + 1));
+    CHECK(bytes_from(s256, 1, bc1) == 8 * (1024 + 256 + 64 + 16 + 4 + 1 + 1 + 1));
+    CHECK(bytes_from(s256, 9, bc1) == 0);
+    CHECK(bytes_from(Shape{64, 64, 1, 6, 1}, 0, bc3) == 6 * 16 * 16 * 16);        // (BC3, a cube's 6 layers, one level)
+    CHECK(bytes_from(Shape{1024, 1024, 1, 1, 1}, 0, kRgba8Unit) == 4ull * MB);
+    CHECK(bytes_from(Shape{1, 1, 1, 1, 1}, 0, kBcUnit) == 16);                    // (a 1 x 1 level is a whole block)
+    // (a 3D image's depth halves with its levels: 16 x 16 x 8, 8 x 8 x 4, 4 x 4 x 2)
+    CHECK(bytes_from(Shape{16, 16, 8, 1, 3}, 0, Unit{1, 1, 1}) == 2048 + 256 + 32);
+    CHECK(bytes_from(Shape{0, 0, 0, 1, 1}, 0, Unit{0, 0, 1}) == 1);               // (nothing is ever under one texel)
+    Shape top = without_top(s256, 2);
+    CHECK(top.width == 64 && top.height == 64 && top.levels == 7 && top.layers == 1);
+    top = without_top(Shape{5, 3, 1, 1, 3}, 9);                                   // (the last level always stays)
+    CHECK(top.width == 1 && top.height == 1 && top.levels == 1);
+
+    // ---- the top levels a huge texture leaves out, and what is kept as BC: create()'s rules, its defaults ----
+    const TrimLimits lim{2048, 64 * MB, 1536 * MB};
+    const BcRule bc{2048, 1 * MB, false};
+    static int asked;
+    const auto ready = +[] { return asked++, true; };
+    const auto not_ready = +[] { return asked++, false; };
+    // (Ocarina's 6144-square ASTC map, 13 levels: 191 MB as RGBA8, so its top level is left out, and one layer with a
+    // level left out stays RGBA8: 3072 x 3072 and 11 levels under it, 47 MB. Counted as described it was four times that)
+    const Shape map{6144, 6144, 1, 1, 13};
+    CHECK(bytes_from(map, 0, kRgba8Unit) == 201326584);
+    CHECK(levels_left_out(map, kRgba8Unit, true, lim) == 1);
+    CHECK(made_cost(map, astc8, true, false, lim, bc, ready) == 50331640);
+    // (its terrain's 1365 x 1365 x 90 arrays, 11 levels: under every limit, kept as BC blocks. 342 x 342 blocks at the top,
+    // 171, 86, 43, 22, 11, 6, 3, 2, 1, 1: 214 MB where RGBA8 is 852)
+    const Shape terrain{1365, 1365, 1, 90, 11};
+    CHECK(levels_left_out(terrain, kRgba8Unit, true, lim) == 0);
+    CHECK(made_cost(terrain, astc8, true, false, lim, bc, ready) == 224792640);
+    asked = 0;
+    CHECK(made_cost(terrain, astc8, true, false, lim, bc, not_ready) == 893912400);   // (BC off: the ASTC as RGBA8 setting)
+    CHECK(asked == 1);
+    // (RX_VK_UNEVEN_BC=0 resizes one whose blocks do not halve evenly, or leaves it RGBA8: counted as RGBA8, never less)
+    CHECK(made_cost(terrain, astc8, true, false, lim, BcRule{2048, 1 * MB, true}, ready) == 893912400);
+    CHECK(made_cost(Shape{1024, 1024, 1, 90, 11}, astc8, true, false, lim, BcRule{2048, 1 * MB, true}, ready) ==
+          90ull * 16 * (65536 + 16384 + 4096 + 1024 + 256 + 64 + 16 + 4 + 1 + 1 + 1));
+    // (create()'s own example, an 8192 x 8192 x 68 ASTC array: 24 GB as described, its two top levels left out, the 2048
+    // x 2048 x 68 left kept as BC, 363 MB. A cache of 7000 MB with 1000 used has room for it, and had none as described)
+    const Shape huge{8192, 8192, 1, 68, 14};
+    CHECK(bytes_from(huge, 0, kRgba8Unit) == 24338147920ull);
+    CHECK(levels_left_out(huge, kRgba8Unit, true, lim) == 2);
+    CHECK(made_cost(huge, astc8, true, false, lim, bc, ready) == 380285376);
+    CHECK(room(1000 * MB, 7000 * MB, made_cost(huge, astc8, true, false, lim, bc, ready)));
+    CHECK(!room(1000 * MB, 7000 * MB, bytes_from(huge, 0, kRgba8Unit)));
+    // (ASTC of finer blocks is kept as BC from 64 MB as RGBA8 on every card; under that the card's allowance decides, which
+    // is not known here: counted as RGBA8)
+    CHECK(made_cost(Shape{1024, 1024, 1, 1, 11}, astc4, true, false, lim, bc, ready) == 4 * 1398101);
+    CHECK(made_cost(Shape{2048, 2048, 1, 4, 12}, astc4, true, false, lim, bc, ready) == 4ull * 16 * 349527);
+    CHECK(made_cost(Shape{1024, 1024, 1, 1, 11}, astc8, true, false, lim, bc, ready) == 16 * 87383);   // (6 x 6 or more: from 1 MB)
+    // (where the card decides, the larger of the two: a strip one texel high takes whole BC blocks, 512 for its 2047
+    // texels, 800 bytes more than its RGBA8 over 200 layers)
+    asked = 0;
+    CHECK(made_cost(Shape{2047, 1, 1, 200, 1}, astc4, true, false, lim, bc, ready) == 200ull * 512 * 16);
+    CHECK(200ull * 512 * 16 == 200ull * 2047 * 4 + 800);
+    CHECK(asked == 0);
+    // (under RX_VK_ASTC_BC_MB, a 3D image, one wider than the encoder's scratch that keeps its only level: RGBA8)
+    asked = 0;
+    CHECK(made_cost(Shape{256, 256, 1, 1, 1}, astc8, true, false, lim, bc, ready) == 4 * 65536);
+    Shape volume{64, 64, 64, 1, 1};
+    volume.flat = false;
+    CHECK(made_cost(volume, astc8, true, false, lim, bc, ready) == 4ull * 64 * 64 * 64);
+    CHECK(made_cost(Shape{4096, 4096, 1, 1, 1}, astc8, true, false, lim, bc, ready) == 64 * MB);
+    CHECK(asked == 0);   // (the device is asked only for an image create() would ask for)
+    // (a block format the GPU samples itself: its own blocks, and levels left out only over RX_VK_TEX_MAX_MB. BC3 4096 x
+    // 4096 x 200, 13 levels: 4267 MB, 1067 without its top level. Kept whole as a sparse image: not prepared ahead)
+    const Shape big_bc{4096, 4096, 1, 200, 13};
+    CHECK(made_cost(big_bc, bc3, false, false, lim, bc, ready) == 1118486400);
+    CHECK(made_cost(big_bc, bc3, false, true, lim, bc, ready) == kNotAhead);
+    CHECK(!room(0, 1ull << 50, kNotAhead));   // (no cache has room for it: made at its first draw)
+    CHECK(made_cost(s256, bc1, false, false, lim, bc, ready) == 8 * 5463);
+    CHECK(made_cost(Shape{8192, 8192, 1, 1, 1}, astc8, false, false, lim, bc, ready) == 16ull * 1024 * 1024);   // (ASTC as it is)
+    // (Minimum on a card of small video memory: wider than 1024 from 8 MB. tests/test_low_vram_texture_mips.py's two)
+    const TrimLimits small{1024, 8 * MB, 1536 * MB};
+    CHECK(levels_left_out(Shape{3072, 3072, 1, 1, 12}, kRgba8Unit, true, small) == 2);
+    CHECK(levels_left_out(terrain, kRgba8Unit, true, small) == 1);
+    CHECK(levels_left_out(Shape{3072, 3072, 1, 1, 1}, kRgba8Unit, true, small) == 0);   // (its only level stays)
+    CHECK(levels_left_out(Shape{4096, 4096, 1, 1, 13}, Unit{1, 1, 4}, false, small) == 0);   // (decoded ASTC only by size)
 
     // ---- the mode: 0 off, 2 every block-compressed texture the game makes, any other the list ----
     CHECK(mode(nullptr) == 0 && mode("0") == 0 && mode("1") == 1 && mode("2") == 2);

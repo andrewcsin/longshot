@@ -23,6 +23,8 @@
 #include <unordered_set>
 #include <vector>
 
+#include "bc_levels.h"
+
 namespace mkwvk::texture_ahead {
 
 /// How long after it was made a texture is looked at: the game has written its storage by then
@@ -77,28 +79,115 @@ inline int64_t allowance_ns(int64_t last_draws, int64_t budget_ns) { return last
 /// What stays free under the texture cache's budget
 constexpr uint64_t kReserveBytes = 256ull << 20;
 /// Whether the texture cache has room for one more: kReserveBytes under its budget stay free once it is made (cost: its
-/// image's bytes, cost_bound), so that a texture prepared never pushes another out (a budget of 0: not known yet, no room).
+/// image's bytes, made_cost), so that a texture prepared never pushes another out (a budget of 0: not known yet, no room).
 /// The cache's count is charged when the image is made: a check of the cache alone let the last one prepared go past the
 /// reserve by its own size
 inline bool room(uint64_t cache_bytes, uint64_t budget_bytes, uint64_t cost = 0) {
     return cache_bytes + cost + kReserveBytes <= budget_bytes;
 }
-/// The most bytes a texture's image can take, from what the game made it as (layers: its array layers, faces or depth;
-/// block_w x block_h texels a block of bytes_per_block). decoded: ASTC the GPU cannot sample, made as RGBA8 (4 bytes a
-/// texel) or re-encoded as BC (16 bytes a 4 x 4 block), whichever is more at each level. The renderer may make it smaller
-/// (top levels left out, a sparse array); the allocator's rounding of the one image is not in it
-inline uint64_t cost_bound(uint32_t width, uint32_t height, uint32_t layers, uint32_t levels, int block_w, int block_h,
-                           int bytes_per_block, bool decoded) {
-    const auto units = [](uint32_t n, uint32_t per) { return (uint64_t)((n + per - 1) / per); };
-    const uint32_t bw = (uint32_t)(block_w > 0 ? block_w : 1), bh = (uint32_t)(block_h > 0 ? block_h : 1);
-    uint64_t bytes = 0;
-    for (uint32_t l = 0; l < (levels ? levels : 1) && l < 32; l++) {
-        const uint32_t w = width >> l ? width >> l : 1, h = height >> l ? height >> l : 1;
-        const uint64_t level = decoded ? std::max<uint64_t>((uint64_t)w * h * 4, units(w, 4) * units(h, 4) * 16)
-                                       : units(w, bw) * units(h, bh) * (uint64_t)(bytes_per_block > 0 ? bytes_per_block : 16);
-        bytes += level;
-    }
-    return bytes * (layers ? layers : 1);
+
+// ---- what a texture's image takes, told before it is made ----
+// The renderer's create() (vk_texture.cpp) does not make every image as the game described it: a huge one leaves its top
+// levels out, and decoded ASTC is mostly kept as BC blocks, a quarter of RGBA8. Counted as described, a cache with room for
+// the image was told it had none: Ocarina's 6144-square ASTC map counts as 191 MB where the image made of it is 47, and
+// its terrain's 1365 x 1365 x 90 arrays as four times the BC image they become. These are create()'s rules again, with no
+// Vulkan in them. create() is not changed for this (every texture goes through it, prepared ahead or not), so the two could
+// drift: tests/test_texture_ahead.py runs create()'s own lines beside these on the same textures and fails when they differ.
+
+/// An image as create() sizes it: depth for a 3D one, layers for an array or a cube, the levels kept
+struct Shape {
+    uint32_t width = 1, height = 1, depth = 1, layers = 1, levels = 1, samples = 1;
+    bool flat = true;   // (a 2D image, array or cube: what may be kept as BC blocks, or whole as a sparse image)
+};
+/// What a size is counted in: a block of w x h texels, or one texel (1 x 1), of `bytes`
+struct Unit {
+    uint32_t w = 1, h = 1, bytes = 1;
+};
+/// Decoded ASTC as create() first makes it, and counts it to leave levels out: RGBA8
+constexpr Unit kRgba8Unit{1, 1, 4};
+/// An image kept as BC blocks: 16 bytes a 4 x 4 block, whatever the ASTC's own blocks were
+constexpr Unit kBcUnit{4, 4, 16};
+
+/// The bytes of a shape's levels from `skip` on. Each level is rounded up to whole units by itself (a 1 x 1 level of a
+/// block format is one block), and a 3D image's depth halves with its levels
+inline uint64_t bytes_from(const Shape& s, uint32_t skip, Unit u) {
+    const auto units = [](uint32_t n, uint32_t per) { return (uint64_t)((std::max(1u, n) + std::max(1u, per) - 1) / std::max(1u, per)); };
+    uint64_t count = 0;
+    for (uint32_t l = skip; l < s.levels && l < 32; l++)
+        count += units(s.width >> l, u.w) * units(s.height >> l, u.h) * std::max(1u, s.depth >> l);
+    return count * s.layers * u.bytes * std::max(1u, s.samples);
+}
+
+/// A cost no cache has room for: what is not prepared ahead is made at its first draw, as without this
+constexpr uint64_t kNotAhead = UINT64_MAX / 4;
+/// What create() leaves a huge texture's top levels out by
+struct TrimLimits {
+    uint32_t max_dim;     // (RX_VK_TEX_MAX_DIM: decoded ASTC wider than this loses levels, once it would take skip_from)
+    uint64_t skip_from;   // (RX_VK_TEX_SKIP_MB, in bytes)
+    uint64_t max_bytes;   // (RX_VK_TEX_MAX_MB, in bytes: no image over this, whatever it is)
+};
+/// How many top levels create() leaves out of an image it does not keep whole as a sparse one. `counted`: what create()
+/// counts it in for this (kRgba8Unit for decoded ASTC, a block format's own blocks). The last level always stays
+inline uint32_t levels_left_out(const Shape& s, Unit counted, bool decoded, const TrimLimits& lim) {
+    uint32_t skip = 0;
+    while (decoded && skip + 1 < s.levels && bytes_from(s, skip, counted) > lim.skip_from &&
+           (std::max(s.width, s.height) >> skip) > lim.max_dim)
+        skip++;
+    while (skip + 1 < s.levels && bytes_from(s, skip, counted) > lim.max_bytes) skip++;
+    return skip;
+}
+/// The shape without its `skip` top levels
+inline Shape without_top(Shape s, uint32_t skip) {
+    skip = std::min(skip, std::max(1u, s.levels) - 1);
+    s.width = std::max(1u, s.width >> skip), s.height = std::max(1u, s.height >> skip);
+    s.depth = std::max(1u, s.depth >> skip);
+    s.levels = std::max(1u, s.levels) - skip;
+    return s;
+}
+
+/// What create() keeps decoded ASTC as BC blocks by
+struct BcRule {
+    uint32_t max_dim;      // (the encoder's scratch: nothing wider or taller)
+    uint64_t low_bytes;    // (RX_VK_ASTC_BC_MB, in bytes: from this size as RGBA8, for blocks of 6 x 6 texels or more)
+    bool uneven_resized;   // (RX_VK_UNEVEN_BC=0: an image whose BC levels do not halve evenly is resized, or stays RGBA8)
+};
+/// From this size as RGBA8 an ASTC of finer blocks is kept as BC on every card (a card of small video memory starts lower)
+constexpr uint64_t kBcFineBytes = 64ull << 20;
+/// Whether create() asks for a decoded ASTC image as BC blocks, at the shape it has once its `skip` top levels are out (the
+/// device and the settings must then allow BC at all: create() asks that last, and so does made_cost)
+enum class AsBc {
+    no,      // (RGBA8)
+    yes,     // (BC blocks, where the device and the settings allow them)
+    either   // (the card's allowance decides, which is not known here: finer blocks between the two sizes they start at)
+};
+inline AsBc asked_as_bc(const Shape& made, uint32_t skip, uint32_t block_w, uint32_t block_h, const BcRule& r) {
+    if (!made.flat || made.samples > 1 || (skip && made.layers == 1)) return AsBc::no;
+    if (made.width > r.max_dim || made.height > r.max_dim) return AsBc::no;
+    // (resized to blocks that halve evenly where that grows it by a quarter at most, RGBA8 otherwise: counted as RGBA8,
+    // which the resized image is always under)
+    if (r.uneven_resized && bc_levels::first_uneven(made.width, made.height, made.levels) < made.levels) return AsBc::no;
+    const uint64_t rgba8 = bytes_from(made, 0, kRgba8Unit);
+    if (block_w * block_h >= 36) return rgba8 >= r.low_bytes ? AsBc::yes : AsBc::no;
+    if (rgba8 >= std::max(r.low_bytes, kBcFineBytes)) return AsBc::yes;
+    return rgba8 >= std::min(r.low_bytes, kBcFineBytes) ? AsBc::either : AsBc::no;
+}
+
+/// The bytes of the image create() makes of a block-format texture (the allocator's rounding of the one image aside).
+/// `own`: the game's own blocks; decoded: ASTC the GPU cannot sample (RGBA8, or BC blocks). sparse: create() keeps it whole
+/// as a sparse image: not prepared ahead (kNotAhead). Its memory comes as its layers are written, in 64 MB chunks of
+/// whole tiles, so its texels are no bound on it: a 1365-wide BC array's tiles round it to 1536, a quarter more.
+/// bc_ready(): whether this device and the settings keep ASTC as BC at all, asked only for an image create() asks it for.
+/// Where the card's allowance decides (AsBc::either) the larger of the two is counted: RGBA8, but for an image a texel or
+/// two high, whose BC blocks are whole
+inline uint64_t made_cost(const Shape& whole, Unit own, bool decoded, bool sparse, const TrimLimits& lim, const BcRule& bc,
+                          bool (*bc_ready)()) {
+    const Unit counted = decoded ? kRgba8Unit : own;
+    if (sparse) return kNotAhead;
+    const uint32_t skip = levels_left_out(whole, counted, decoded, lim);
+    const Shape made = without_top(whole, skip);
+    const AsBc as_bc = decoded ? asked_as_bc(made, skip, own.w, own.h, bc) : AsBc::no;
+    if (as_bc == AsBc::either) return std::max(bytes_from(made, 0, kRgba8Unit), bytes_from(made, 0, kBcUnit));
+    return bytes_from(made, 0, as_bc == AsBc::yes && bc_ready() ? kBcUnit : counted);
 }
 
 /// The textures the game has made and that wait to be looked at, oldest first, by where their storage starts

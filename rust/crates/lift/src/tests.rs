@@ -1141,3 +1141,47 @@ fn more_sites_behave_as_their_contracts_say() {
     let _ = std::fs::remove_dir_all(&dir);
     assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stdout));
 }
+
+// ---- the lifter's key covers every crate that shapes the lifted code ----
+
+mod key_crates {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/key_crates.rs"));
+
+    /// The workspace's path crates a crate's Cargo.toml depends on (its [dependencies], not dev or build).
+    fn deps(crates: &std::path::Path, name: &str) -> Vec<String> {
+        let text = std::fs::read_to_string(crates.join(name).join("Cargo.toml")).unwrap();
+        let mut out = Vec::new();
+        let mut in_deps = false;
+        for line in text.lines().map(str::trim) {
+            if line.starts_with('[') {
+                in_deps = line == "[dependencies]";
+                continue;
+            }
+            let Some(dep) = line.split(['.', '=', ' ']).next().filter(|d| in_deps && !d.is_empty()) else { continue };
+            if crates.join(dep).join("Cargo.toml").is_file() {
+                out.push(dep.to_string());
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn every_workspace_crate_lift_depends_on_is_in_the_lifter_s_key_or_says_why_not() {
+        let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let (mut seen, mut todo) = (std::collections::BTreeSet::new(), vec!["lift".to_string()]);
+        while let Some(c) = todo.pop() {
+            if seen.insert(c.clone()) {
+                todo.extend(deps(&crates, &c));
+            }
+        }
+        assert!(seen.contains("cfg") && seen.contains("a64"), "the closure is read: {seen:?}");
+        // (a crate under an exempt one is still checked: sites' and edits' own dependencies shape code too)
+        let missing: Vec<&String> =
+            seen.iter().filter(|c| !CRATES.contains(&c.as_str()) && !NOT_IN_KEY.iter().any(|(n, _)| n == c)).collect();
+        assert!(
+            missing.is_empty(),
+            "lift depends on {missing:?}: add them to key_crates.rs's CRATES (or NOT_IN_KEY, why)"
+        );
+        let _ = FILES;
+    }
+}

@@ -109,7 +109,8 @@ AMD's own `IsSupported` choose (FP8 on RDNA 4, full INT8 on RDNA 3 and Strix Hal
 on Strix Point and Van Gogh); Lite forces the INT8 Lite provider.
 
 The hook is for one file: FSR SDK 2.4's `amd_fidelityfx_upscaler_vk.dll` (4.1.2.4555), named by the SHA-256
-`scripts/fetch.py` pins for it (`fsr4_models.cpp`, `kKnown`). `fsr4_models::load_known` hashes the file beside AMD's
+the builder (`build-driver` `runtimes.rs`, checked against the table by its test) and `scripts/fetch.py` pin for it
+(`fsr4_models.cpp`, `kKnown`). `fsr4_models::load_known` hashes the file beside AMD's
 loader; only when it is that file does it load it from that path (before the loader asks for the name, so the loader's
 own load finds this module), pin it, check that the module's file is the one hashed, and scan it. Any other file is not
 loaded here and not scanned. `fsr4_models::install` then patches only each provider's `IsSupported` entry (`vtable[2]`),

@@ -1,0 +1,92 @@
+/* check.py's bench: the candidate kernel alone, ns a vertex. Data as the piece's own bench (bench_step12_skin.c): blocks in
+   play's mix of formats (4 influences 37.2 %, 3: 18.0 %, 2: 21.1 %, 1: 17.8 %), 32 bones rotation-like about one axis
+   with a translation and w (0, 0, 0, 1), weights summing to 255, positions 16-bit in +-10000 with the scale 2^-14,
+   stride 32, 16 vertices a block; the game's float state (flush-to-zero, FPSR 0x9f) or a clean one (FPCR 0, FPSR 0x10).
+   bench <game | clean> <blocks>: the best of ROUNDS rounds; prints a checksum of the outputs and hand-backs. */
+#include <windows.h>
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "cloth_skin.h"
+
+static uint32_t rng_s = 12345;
+static uint32_t rnd(void) { return rng_s = rng_s * 1664525u + 1013904223u; }
+static float frand(float lo, float hi) { return lo + (hi - lo) * (float)(rnd() >> 8) / 16777216.0f; }
+static void p16(uint8_t *a, uint16_t v) { memcpy(a, &v, 2); }
+static void pf(uint8_t *a, float f) { memcpy(a, &f, 4); }
+static double now_ns(void) {
+    LARGE_INTEGER f, t;
+    QueryPerformanceFrequency(&f), QueryPerformanceCounter(&t);
+    return (double)t.QuadPart * 1e9 / (double)f.QuadPart;
+}
+enum { ROUNDS = 15, NBONES = 32, STRIDE = 32, MAXB = 64 };
+static uint8_t streams[4][MAXB * 0xe0 + 0x100], posb[MAXB * 0x80], bones[NBONES * 64], outb[STRIDE * 16 * MAXB + 64];
+
+int main(int argc, char **argv) {
+    if (argc < 3) return 2;
+    SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS);
+    const int game = !strcmp(argv[1], "game"), n = atoi(argv[2]);
+    if (n < 1 || n > MAXB) return 2;
+    ClothSkinBlock blk[MAXB];
+    size_t sp[4] = {0, 0, 0, 0};
+    for (int b = 0; b < n; b++) {
+        const uint32_t r = rnd() % 1000;
+        const int t = r < 372 ? 0 : r < 552 ? 1 : r < 763 ? 2 : 3, nb = 4 - t;
+        uint8_t *s = streams[t] + sp[t];
+        for (int i = 0; i < 16; i++) p16(s + 2 * i, (uint16_t)(16 * b + i));
+        for (int i = 0; i < 16; i++) {
+            const int b0 = (int)(rnd() % NBONES);
+            for (int j = 0; j < nb; j++) p16(s + 0x20 + 2 * (nb * i + j), (uint16_t)((b0 + j) % NBONES));
+            int left = 255;
+            for (int j = 0; j < nb && nb > 1; j++) {
+                const int w = j == nb - 1 ? left : (int)(rnd() % (unsigned)(left + 1));
+                left -= w;
+                uint8_t *wa = nb == 4 ? s + 0xa0 + 4 * i + j : nb == 3 ? s + 0x80 + 3 * i + j : s + 0x60 + 2 * i + j;
+                wa[0] = (uint8_t)w;
+            }
+        }
+        for (int i = 0; i < 16; i++) {
+            uint8_t *a = posb + 0x80 * b + 8 * i;
+            p16(a, (uint16_t)(int16_t)(rnd() % 20000 - 10000)), p16(a + 2, (uint16_t)(int16_t)(rnd() % 20000 - 10000));
+            p16(a + 4, (uint16_t)(int16_t)(rnd() % 20000 - 10000)), p16(a + 6, 0x3880);
+        }
+        ClothSkinBlock *k = &blk[b];
+        k->influences = nb, k->positions = posb + 0x80 * b, k->record = s;
+        k->bones = bones, k->bone_base = 0, k->out = outb, k->out_base = 0, k->first = 0, k->stride = STRIDE;
+        sp[t] += CLOTH_SKIN_RECORD(nb);
+    }
+    for (int k = 0; k < NBONES; k++) {
+        uint8_t *m = bones + 64 * k;
+        const float a = frand(0, 6.2831853f), ca = cosf(a), sa = sinf(a);
+        pf(m, ca), pf(m + 4, 0), pf(m + 8, -sa), pf(m + 12, 0);
+        pf(m + 16, 0), pf(m + 20, 1), pf(m + 24, 0), pf(m + 28, 0);
+        pf(m + 32, sa), pf(m + 36, 0), pf(m + 40, ca), pf(m + 44, 0);
+        pf(m + 48, frand(-2000, 2000)), pf(m + 52, frand(0, 300)), pf(m + 56, frand(-2000, 2000)), pf(m + 60, 1.0f);
+    }
+    ClothSkinParams P;
+    memset(&P, 0, sizeof P);
+    for (int q = 0; q < 4; q++) P.weight_scale[q] = 0x3b808081u;
+    P.fourth_weight = 0x3f800000u, P.fz = game, P.fpsr_in = game ? 0x9fu : 0x10u;
+    static ClothSkinLast last[5];
+    const int reps = n >= 32 ? 300 : n >= 8 ? 1200 : 5000;
+    double best = 1e30;
+    uint32_t fl = 0;
+    for (int round = 0; round < ROUNDS; round++) {
+        const double t0 = now_ns();
+        for (int r = 0; r < reps; r++)
+            for (int b = 0; b < n; b++) fl |= cloth_skin_81db9a40(&P, &blk[b], &last[blk[b].influences]);
+        const double t = (now_ns() - t0) / ((double)reps * n * 16);
+        if (t < best) best = t;
+    }
+    uint64_t h = 14695981039346656037ull;
+    for (size_t i = 0; i < sizeof outb; i++) h = (h ^ outb[i]) * 1099511628211ull;
+    for (int k = 1; k <= 4; k++) {   /* (the hand-back fields every format fills: out, xy_sum, blend3) */
+        const uint8_t *L = (const uint8_t *)&last[k];
+        for (int i = 0; i < 32; i++) h = (h ^ L[i]) * 1099511628211ull;
+        for (int i = 0; i < 16; i++) h = (h ^ ((const uint8_t *)last[k].blend3)[i]) * 1099511628211ull;
+    }
+    printf("%s blocks=%d: %.2f ns a vertex (flags %#x, output %016llx)\n", argv[1], n, best, fl, (unsigned long long)h);
+    return 0;
+}

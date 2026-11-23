@@ -1,0 +1,595 @@
+"""Check a candidate cloth_bend_link.cpp (the bend link pass kernel, cloth_bend_link.h's cloth_bend_link_pass) against the
+game's own routine, offline, in a work folder of its own. It never edits longshot-dev\\cloth-rewrite-tools or a Longshot
+worktree.
+
+    venv\\Scripts\\python.exe -I longshot-dev\\cloth-spec\\bend_link\\check.py <candidate.cpp> [--seeds 11 12] [--cases 20000]
+        [--show 3] [--wp 0.4] [--bench] [--no-exact] [--work DIR] [--header H] [--vs OTHER.cpp [--alt 3]]
+
+Each run copies what it needs into the work folder (default build-native\\cloth-spec\\bend_link\\work, emptied first): the
+harness's case generator (cloth-rewrite-tools\\exact_81c7d2e0.py, its lane-3 garbler step5_wcases.py, bench_w.h,
+bench_mark.h), this kit's own hook and drivers (harness\\), the kit's header and helpers, the candidate (as
+cloth_bend_link.cpp) and the lifted routine cut from the translated game code, with a copy spliced at its loop's entry.
+It builds three drivers (-march=x86-64-v3, x86-64-v2, x86-64) and runs, per seed: the game's routine in Unicorn on the
+game image, the lifted routine alone, and the spliced routine (the hook with the candidate, the lifted loop for the
+links it leaves).
+
+Compared per case and build (the routine runs whole, from its entry to its return, in all three):
+  - the candidate did every link: every byte of every memory region of the case, FPSR, every register (x0-x30, SP, all
+    of q0-q31) and the condition flags against Unicorn; the values the candidate hands back (SPEC.md 5) reach the
+    routine's registers through the hook (harness\\bend_link_shim.c), so a wrong hand-back shows as a register mismatch,
+    reported by the hand-back field's name;
+  - it did some links and the lifted loop the rest: memory and FPSR against Unicorn, the registers and flags against the
+    lifted routine alone (the lifted loop leaves them);
+  - it did none (or the loop did not run): everything against the lifted routine alone.
+Exit code 0 and OVERALL: PASS only when every build of every seed is ALL EQUAL and, at the default size, the candidate
+did at least as many links natively as the reference kernel. --bench builds the speed bench and prints ns a link against
+the reference kernel's; --vs OTHER.cpp times OTHER.cpp and the candidate alternating (other, candidate, ...) --alt times
+in the same minutes and prints the ratio.
+"""
+import argparse
+import os
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.abspath(os.path.join(HERE, '..', '..', '..'))
+TOOLS = os.path.join(ROOT, 'longshot-dev', 'cloth-rewrite-tools')
+PY = os.path.join(ROOT, 'venv', 'Scripts', 'python.exe')
+BIN = os.path.join(ROOT, 'build-hookshot', 'builder', 'llvm-mingw', 'bin')
+GEN = os.path.join(ROOT, 'build-hookshot', 'work-stock', 'sa', 'gen')
+RT = r'C:\Repos\Longshot-wt\perf-pose\third_party\a64-kit\rt'
+IMAGE = os.path.join(ROOT, 'build-hookshot', 'work-stock', 'sa', 'image', 'image.bin')
+CUT_CACHE = os.path.join(ROOT, 'build-native', 'cloth-rewrite', 'k81c7d2e0', 'lifted_81c7d2e0_code_hot.c')
+WORK = os.path.join(ROOT, 'build-native', 'cloth-spec', 'bend_link', 'work')
+FUNC = '81c7d2e0'
+TABLE_PTR = 0x84ca4680
+LIFT = ['-O2', '-march=x86-64-v3', '-ffp-contract=off', '-fno-strict-aliasing', '-mcx16', '-g0', '-mllvm',
+        '-rotation-max-header-size=0', '-ffunction-sections', '-mllvm', '-capture-tracking-max-uses-to-explore=5000',
+        '-DA64_WRITE_TRACK', '-Wno-everything']
+SPLICE_AT = 'L_81c7d468:;\n'
+SPLICE = ('    { const int _h = hos_cloth_81c7d2e0(c); if (_h == 1) goto L_81c7d55c; if (_h == 2) goto L_81c7d480; }\n')
+CALLED = ['800430a0', '800431c8', '816e09e0', '816e1700', '816e23f0', '816e2558', '857ec268', '857ec2f0']
+BUILDS = (('v3', 'x86-64-v3'), ('v2', 'x86-64-v2'), ('base', 'x86-64'))
+DEFAULT_SEEDS, DEFAULT_CASES, DEFAULT_WP = [11, 12], 20000, 0.4
+# The reference kernel (the kernel we have, wrapped to this interface) at the default size: links done natively per
+# seed (identical in every build). A candidate must do at least as many.
+REF_NATIVE = {11: 443180, 12: 436337}
+# The reference kernel's bench (ns a link, the hook with the kernel, whole calls; Ryzen 9 5900X, x86-64-v3, best of 7):
+# {(w mode, links a call, fpcr): ns}
+REF_BENCH = {('clean', 16, '0'): 19.31, ('clean', 16, 'fz'): 19.16, ('clean', 224, '0'): 15.28, ('clean', 224, 'fz'): 15.29,
+             ('clean', 1024, '0'): 15.14, ('clean', 1024, 'fz'): 15.13, ('game', 16, '0'): 20.26, ('game', 16, 'fz'): 21.69,
+             ('game', 224, '0'): 17.00, ('game', 224, 'fz'): 18.23, ('game', 1024, '0'): 16.87, ('game', 1024, 'fz'): 18.07}
+BENCH_RUNS = [('8', '16'), ('16', '224'), ('34', '1024')]
+BENCH_W = [('clean', {'BENCH_W': 'clean', 'BENCH_FPSR': '10'}), ('game', {'BENCH_W': 'game', 'BENCH_FPSR': '9f'})]
+WHY = {0: 'done whole', 1: 'ENTRY', 2: 'CLASS', 3: 'STEP', 4: 'OTHER', -1: 'hook: FPCR/FPSR gate', -2: 'hook: memory',
+       -3: 'hook: count', -4: 'hook: done > n (a fault)', -5: 'hook: the kernel gave no CLOTH_BEND_LINK_* reason'}
+
+
+def cc(args, cwd=None):
+    r = subprocess.run(args, capture_output=True, text=True, cwd=cwd)
+    if r.returncode:
+        print(' '.join(args) + '\n' + r.stdout + r.stderr)
+        sys.exit('BUILD FAILED')
+    return r.stdout + r.stderr
+
+
+# ---- the work folder ------------------------------------------------------------------------------------------------
+def cut_lifted(dst):
+    if os.path.exists(CUT_CACHE):
+        shutil.copyfile(CUT_CACHE, dst)
+        return
+    head = 'void f_%s(' % FUNC
+    out, on = [], False
+    with open(os.path.join(GEN, 'code_hot.c'), encoding='utf-8', errors='replace') as f:
+        for line in f:
+            if not on and line.startswith(head) and not line.rstrip().endswith(';'):
+                on = True
+            if on:
+                out.append(line)
+                if line.rstrip() == '}':
+                    break
+    with open(dst, 'w', encoding='utf-8') as f:
+        f.writelines(out)
+
+
+def prepare(work, cand, header):
+    if os.path.isdir(work):
+        shutil.rmtree(work)
+    os.makedirs(os.path.join(work, 'build'))
+    for f in ('exact_81c7d2e0.py', 'step5_wcases.py', 'bench_w.h', 'bench_mark.h'):
+        shutil.copyfile(os.path.join(TOOLS, f), os.path.join(work, f))
+    for f in ('bend_link_shim.c', 'driver_bend_link.c', 'bench_bend_link.c'):
+        shutil.copyfile(os.path.join(HERE, 'harness', f), os.path.join(work, f))
+    for f in ('cloth_wlane.hpp', 'cloth_common.hpp'):
+        shutil.copyfile(os.path.join(HERE, f), os.path.join(work, f))
+    shutil.copyfile(header, os.path.join(work, 'cloth_bend_link.h'))
+    shutil.copyfile(cand, os.path.join(work, 'cloth_bend_link.cpp'))
+    cut_lifted(os.path.join(work, 'lifted_cut.c'))
+
+
+def tools():
+    return os.path.join(BIN, 'x86_64-w64-mingw32-clang.exe'), os.path.join(BIN, 'x86_64-w64-mingw32-clang++.exe')
+
+
+def build_common(work, bld):
+    """the stock lifted routine and a copy spliced at its loop's entry, in one object; the lift's runtime"""
+    clang, _ = tools()
+    body = open(os.path.join(work, 'lifted_cut.c'), encoding='utf-8').read()
+    assert body.count(SPLICE_AT) == 1 and 'L_81c7d55c:;' in body and 'L_81c7d480:;' in body, 'the lifted cut changed'
+    spliced = body.replace('void f_%s(' % FUNC, 'void f_%s_spliced(' % FUNC, 1).replace(SPLICE_AT, SPLICE_AT + SPLICE)
+    pre = '#include "a64.h"\n#define A64_POLL(c) ((void)0)\n' + ''.join(
+        'void f_%s(Ctx *A64_NOESC);\n' % a for a in CALLED) + 'int hos_cloth_81c7d2e0(Ctx *c);\n'
+    lifted_c = os.path.join(bld, 'lifted_81c7d2e0.c')
+    with open(lifted_c, 'w', encoding='utf-8') as f:
+        f.write(pre + body + '\n' + spliced)
+    inc = ['-I', GEN, '-I', RT, '-I', work]
+    lo, ro = os.path.join(bld, 'lifted.o'), os.path.join(bld, 'rt.o')
+    cc([clang, '-c'] + LIFT + inc + [lifted_c, '-o', lo])
+    cc([clang, '-c', '-O2', '-march=x86-64-v3', '-ffp-contract=off', '-fno-strict-aliasing', '-DA64_WRITE_TRACK',
+        '-Wno-everything'] + inc + [os.path.join(GEN, 'a64_suyu.c'), '-o', ro])
+    return lo, ro
+
+
+def build_kernel(work, bld, tag, march, src=None, name='cand'):
+    _, clangxx = tools()
+    ko = os.path.join(bld, '%s_%s.o' % (name, tag))
+    out = cc([clangxx, '-std=c++17', '-O2', '-ffp-contract=off', '-fno-strict-aliasing', '-march=' + march, '-Wall',
+              '-Wextra', '-I', work, '-c', src or os.path.join(work, 'cloth_bend_link.cpp'), '-o', ko])
+    if out.strip():
+        print('  (compiler, %s %s) %s' % (name, tag, out.strip().replace('\n', '\n  ')))
+    return ko
+
+
+def build_drivers(work):
+    clang, clangxx = tools()
+    bld = os.path.join(work, 'build')
+    lo, ro = build_common(work, bld)
+    inc = ['-I', GEN, '-I', RT, '-I', work]
+    exes = {}
+    for tag, march in BUILDS:
+        ko = build_kernel(work, bld, tag, march)
+        objs = [ko, lo, ro]
+        for src in ('bend_link_shim.c', 'driver_bend_link.c'):
+            o = os.path.join(bld, '%s_%s.o' % (src[:-2], tag))
+            cc([clang, '-std=gnu11', '-O2', '-ffp-contract=off', '-fno-strict-aliasing', '-march=' + march,
+                '-DA64_WRITE_TRACK', '-Wall', '-Wextra'] + inc + ['-c', os.path.join(work, src), '-o', o])
+            objs.append(o)
+        exe = os.path.join(bld, 'driver_%s.exe' % tag)
+        cc([clangxx] + objs + ['-o', exe])
+        exes[tag] = exe
+    return exes
+
+
+# ---- the exactness run (a child process in the work folder) ----------------------------------------------------------
+def at_(c, addr, n, fmt):
+    for a, b in c['writes']:
+        if a <= addr and addr + n <= a + len(b):
+            return struct.unpack_from(fmt, b, addr - a)[0]
+    return None
+
+
+def u32_at(c, addr):
+    return at_(c, addr, 4, '<I')
+
+
+def u64_at(c, addr):
+    return at_(c, addr, 8, '<Q')
+
+
+def f32(u):
+    return struct.unpack('<f', struct.pack('<I', u))[0] if u is not None else None
+
+
+def child(work, argv):
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--seed', type=int)
+    ap.add_argument('--cases', type=int)
+    ap.add_argument('--show', type=int)
+    ap.add_argument('--wp', type=float)
+    a = ap.parse_args(argv)
+    sys.path.insert(0, os.path.join(ROOT, 'longshot-dev', 'native-libs-tools'))   # (its `common`: the image reader)
+    sys.path.insert(0, work)
+    os.chdir(work)
+    import exact_81c7d2e0 as E   # (the work folder's copy; only its case generator, case writer and Unicorn runner)
+    import step5_wcases as W     # (likewise)
+    E.OUT = os.path.join(work, 'exact')
+    os.makedirs(E.OUT, exist_ok=True)
+    table_img = E.C.u64(TABLE_PTR)
+    exes = {tag: os.path.join(work, 'build', 'driver_%s.exe' % tag) for tag, _ in BUILDS}
+    keys = ['cases', 'records', 'native', 'all', 'part', 'none', 'n<1', 'noreturn', 'MISMATCHES']
+    tots = {tag: dict.fromkeys(keys, 0) for tag, _ in BUILDS}
+    whys = {tag: {} for tag, _ in BUILDS}
+    lift_by, kinds = {}, {}
+    shown = [0]
+
+    def read_out(path, cases):
+        res = []
+        with open(path, 'rb') as f:
+            for c in cases:
+                h = f.read(E.HDR)
+                x = list(struct.unpack_from('<32Q', h, 0))
+                qq = struct.unpack_from('<64Q', h, 256)
+                q = [qq[2 * i] | qq[2 * i + 1] << 64 for i in range(32)]
+                nzcv, fpsr, native, why = struct.unpack_from('<IIii', h, 768)
+                mem = f.read(sum(n for _, n in c['cmp']))
+                res.append(dict(x=x, q=q, nzcv=nzcv, fpsr=fpsr, native=native, why=why, mem=mem))
+        return res
+
+    def diff(h, ref, fields=('mem', 'fpsr', 'x', 'q', 'nzcv')):
+        out = []
+        for k in fields:
+            if h[k] == ref[k]:
+                continue
+            if k == 'mem':
+                out.append(('mem', next(i for i in range(min(len(h[k]), len(ref[k]))) if h[k][i] != ref[k][i])))
+            elif k in ('x', 'q'):
+                out.append((k, [i for i in range(32) if h[k][i] != ref[k][i]]))
+            else:
+                out.append((k, None))
+        return out
+
+    def layout(c):
+        x = c['x']
+        obj, sctx = x[0], x[1]
+        pos = u64_at(c, sctx + 0x20)
+        x8o = u64_at(c, sctx + 0x18)
+        pd = u64_at(c, x8o + 0x40) if x8o is not None else None
+        rec = u64_at(c, obj + 0x28)
+        tp = u64_at(c, TABLE_PTR)
+        tp = tp if tp is not None else table_img
+        return pos, pd, rec, obj, tp
+
+    def region_of(c, j):
+        at = 0
+        for addr, n in c['cmp']:
+            if j < at + n:
+                return addr, j - at
+            at += n
+        return None, None
+
+    def words(b, at, k=4):
+        at -= at % 16
+        return ' '.join('%08x' % int.from_bytes(b[at + i:at + i + 4], 'little') for i in range(0, 4 * k, 4) if at + i + 4 <= len(b))
+
+    def lanes(v, k):
+        return ' '.join('%08x' % ((v >> (32 * i)) & 0xffffffff) for i in range(k))
+
+    # the routine's registers at its return where the hand-back went (the hook's mapping), by the field's meaning
+    def handback(i, ref, h, pdata):
+        e, g = ref['q'][i], h['q'][i]
+        names = {1: ('end.p2_new (x y z w)', 4), 2: ('end.p2_step (x y z w)', 4), 3: ('end.m2 (lane 0; the rest +0)', 4),
+                 4: ('end.r (in all four lanes)', 4), 5: ('end.push (lanes 0, 1; the rest +0)', 4),
+                 6: ('end.k_hi (lane 0; the rest +0)', 4), 7: ('end.k_lo (lane 0; the rest +0)', 4),
+                 16: ('the clamp pair the hook carries (not the kernel\'s)', 4)}
+        if i in names:
+            nm, k = names[i]
+            return '%s: expected [%s] got [%s]' % (nm, lanes(e, k), lanes(g, k))
+        return 'other routine state (vector %d; never the kernel\'s): expected %032x got %032x' % (i, e, g)
+
+    def xback(i, ref, h, pdata):
+        e, g = ref['x'][i], h['x'][i]
+        if i in (12, 13):
+            return 'end.%s: expected %d got %d' % ('p2' if i == 12 else 'p1', e >> 4, g >> 4)
+        if i == 14 and pdata is not None:
+            return 'end.p2 (as the particle data address): expected %d got %d' % ((e - pdata) >> 4, (g - pdata) >> 4)
+        if i in (9, 10, 11):
+            return 'the loop\'s count / link pointer / tiny constant the hook derives (not the kernel\'s): expected %#x got %#x' % (e, g)
+        return 'other routine state (integer %d; never the kernel\'s): expected %#x got %#x' % (i, e, g)
+
+    def describe(c, h, ref, d, label, idx, against, n):
+        pos, pd, rec, obj, tp = layout(c)
+        lines = ['%s case %d (%s, n=%d, links native %d, stop: %s, fpcr %#x, fpsr in %#x): MISMATCH against %s' %
+                 (label, idx, c['kind'], n, h['native'], WHY.get(h['why'], h['why']), c['fpcr'], c['fpsr'], against)]
+        slot_hit = None
+        for k, v in d:
+            if k == 'mem':
+                addr, off = region_of(c, v)
+                extra = ''
+                if addr == pos:
+                    nm = 'particle slots'
+                    slot_hit = off // 16
+                    extra = ' slot %d lane %d' % (off // 16, (off % 16) // 4)
+                elif addr == pd:
+                    nm = 'particle data'
+                elif addr == rec:
+                    nm = 'links'
+                    extra = ' link %d byte %d' % (off // 20, off % 20)
+                elif addr in (obj, obj + 0x28):
+                    nm = 'the constraint set (links pointer, count)'
+                else:
+                    nm = 'the routine\'s stack frame'
+                lines.append('    memory: %s (%#x)%s: expected [%s] got [%s]' %
+                             (nm, addr, extra, words(ref['mem'], v), words(h['mem'], v)))
+            elif k == 'fpsr':
+                lines.append('    FPSR: expected %#x got %#x (bits IOC 1, DZC 2, OFC 4, UFC 8, IXC 10, IDC 80)' % (ref['fpsr'], h['fpsr']))
+            elif k == 'noloop':
+                lines.append('    links done natively although the loop does not run')
+            elif k == 'nzcv':
+                lines.append('    the condition flags at the return: expected %#x got %#x (the hook sets them, not the kernel)' %
+                             (ref['nzcv'], h['nzcv']))
+            elif k == 'x':
+                for i in v:
+                    lines.append('    hand-back ' + xback(i, ref, h, pd))
+            elif k == 'q':
+                for i in v:
+                    lines.append('    hand-back ' + handback(i, ref, h, pd))
+        cp = u32_at(c, tp + 0x50), u32_at(c, tp + 0x54)
+        if cp[0] is None:
+            cp = tuple(struct.unpack('<2I', bytes(E.C.read(tp + 0x50, 8)))) if tp >= 0x80000000 else (None, None)
+        s0 = c['q'][0] & 0xffffffff
+        lines.append('    inputs: slots at %#x, particle data at %#x, links at %#x; clamp pair %s, scale %08x (%g), fz %d' %
+                     (pos or 0, pd or 0, rec or 0, ' '.join('%08x' % v if v is not None else '?' for v in cp), s0, f32(s0),
+                      c['fpcr'] >> 24 & 1))
+        shown_recs = 0
+        want = h['native'] if h['native'] < n else n - 1
+        for i in range(min(n, 4096)):
+            w = [u32_at(c, rec + 20 * i + 4 * j) for j in range(5)] if rec is not None else [None]
+            if None in w:
+                break
+            p1, p2 = w[0] & 0xffff, w[0] >> 16
+            if (slot_hit is None and i == want) or (slot_hit is not None and slot_hit in (p1, p2)):
+                lines.append('    link %d: p1 %d, p2 %d; lo %08x hi %08x k_lo %08x k_hi %08x' % (i, p1, p2, w[1], w[2], w[3], w[4]))
+                for nm_, s in (('p1', p1), ('p2', p2)):
+                    sw = [u32_at(c, pos + 16 * s + 4 * j) for j in range(4)]
+                    pm = u32_at(c, pd + 16 * s + 4) if pd is not None else None
+                    lines.append('      slot %s = %d at the call: %s; inverse mass %s' %
+                                 (nm_, s, ' '.join('%08x' % u if u is not None else '?' for u in sw),
+                                  '%08x' % pm if pm is not None else '?'))
+                shown_recs += 1
+                if shown_recs >= 3:
+                    break
+        print('\n'.join(lines), flush=True)
+
+    t0 = time.time()
+    done = batch = 0
+    while done < a.cases:
+        nb = min(a.cases - done, 20000)
+        inner = E.Gen([a.seed, batch])
+        g = W.WGen(inner, FUNC, [a.seed, batch], a.wp, table_img)
+        cases = [g.case() for _ in range(nb)]
+        path = os.path.join(E.OUT, 'cases.bin')
+        E.write_cases(cases, path)
+        emu = E.emulate(cases)
+        outs = {}
+        for tag, mode in [('v3', 'lifted')] + [(t, 'hook') for t, _ in BUILDS]:
+            o = os.path.join(E.OUT, 'out_%s_%s.bin' % (tag, mode))
+            r = subprocess.run([exes[tag], IMAGE, path, o, mode], capture_output=True, text=True)
+            if r.returncode:
+                sys.exit('driver %s %s failed: exit %d %s%s' % (
+                    tag, mode, r.returncode, r.stderr[-2000:],
+                    '\n(a crash: an access outside the guest memory. Most likely the kernel wrote memory it may not write, '
+                    'or stored a link and then reported it not done, so the game\'s code read changed data)'
+                    if r.returncode > 255 else ''))
+            outs[(tag, mode)] = read_out(o, cases)
+        lif = outs[('v3', 'lifted')]
+        for c, e, l in zip(cases, emu, lif):
+            if e['ok']:
+                dd = tuple(k for k, _ in diff(l, e)) + (('loop',) if E.loop_count(c, e) else ('no loop',))
+                if len(dd) > 1:
+                    lift_by[dd] = lift_by.get(dd, 0) + 1
+        for tag, _ in BUILDS:
+            t, wy = tots[tag], whys[tag]
+            for i, (c, e, l, h) in enumerate(zip(cases, emu, lif, outs[(tag, 'hook')])):
+                if not e['ok']:
+                    t['noreturn'] += 1
+                    continue
+                n = E.loop_count(c, e)
+                t['cases'] += 1
+                t['records'] += n
+                t['native'] += max(h['native'], 0)
+                if not n:
+                    t['n<1'] += 1
+                    d, ref, against = diff(h, l), l, 'the lifted routine alone (the loop does not run)'
+                    if h['native'] > 0:
+                        d.append(('noloop', None))
+                elif h['native'] == n:
+                    t['all'] += 1
+                    d, ref, against = diff(h, e), e, 'Unicorn'
+                elif h['native'] > 0:
+                    t['part'] += 1
+                    d = diff(h, e, ('mem', 'fpsr')) + diff(h, l, ('x', 'q', 'nzcv'))
+                    ref, against = e, 'Unicorn (memory, FPSR) and the lifted routine (the loop\'s state after the stop)'
+                    if any(k in ('x', 'q', 'nzcv') for k, _ in d):
+                        ref = dict(e, x=l['x'], q=l['q'], nzcv=l['nzcv'])
+                else:
+                    t['none'] += 1
+                    d, ref, against = diff(h, l), l, 'the lifted routine alone (the kernel declined)'
+                if n and h['native'] < n:
+                    key = ('stopped part way' if h['native'] > 0 else 'declined whole', WHY.get(h['why'], str(h['why'])))
+                    wy[key] = wy.get(key, 0) + 1
+                if d:
+                    t['MISMATCHES'] += 1
+                    if shown[0] < a.show:
+                        shown[0] += 1
+                        describe(c, h, ref, d, tag + ' hook', done + i, against, n)
+        for c, e, h in zip(cases, emu, outs[('v3', 'hook')]):
+            k = kinds.setdefault(c['kind'].split('/')[0], [0, 0, 0])
+            k[0] += 1
+            k[1] += E.loop_count(c, e) if e['ok'] else 0
+            k[2] += max(0, h['native'])
+        done += nb
+        batch += 1
+        print('seed %d: %d cases, %.0fs' % (a.seed, done, time.time() - t0), flush=True)
+    print('lifted vs Unicorn: %d cases differ%s' % (sum(lift_by.values()), ''.join(
+        '\n   %s: %d' % (', '.join(k), v) for k, v in sorted(lift_by.items()))))
+    bad = 0
+    for tag, _ in BUILDS:
+        t = tots[tag]
+        bad += t['MISMATCHES']
+        print('%-5s hook %d cases: all links native %d, part %d, none %d, no loop %d, did not return %d; links native %d of '
+              '%d (%.1f%%): %d MISMATCHES' % (tag, t['cases'], t['all'], t['part'], t['none'], t['n<1'], t['noreturn'],
+                                              t['native'], t['records'], 100.0 * t['native'] / max(1, t['records']),
+                                              t['MISMATCHES']))
+        print('      calls not done whole, by reason: ' +
+              (', '.join('%s / %s %d' % (k[0], k[1], v) for k, v in sorted(whys[tag].items())) or 'none'))
+    print('by kind (v3): ' + ', '.join('%s %d cases %d/%d links native' % (k, v[0], v[2], v[1]) for k, v in sorted(kinds.items())))
+    nat = {tots[tag]['native'] for tag, _ in BUILDS}
+    print('NATIVE seed %d: %s' % (a.seed, ' '.join(str(v) for v in sorted(nat))))
+    print('RESULT seed %d: %s' % (a.seed, 'ALL EQUAL' if not bad else '%d MISMATCHES' % bad))
+    sys.exit(1 if bad else 0)
+
+
+# ---- the bench --------------------------------------------------------------------------------------------------------
+def build_bench(work, bld, src, name):
+    clang, clangxx = tools()
+    os.makedirs(bld, exist_ok=True)
+    lo, ro = build_common(work, bld)
+    inc = ['-I', GEN, '-I', RT, '-I', work]
+    ko = build_kernel(work, bld, 'v3', 'x86-64-v3', src, name)
+    so = os.path.join(bld, 'shim.o')
+    cc([clang, '-c', '-std=gnu11', '-O2', '-ffp-contract=off', '-fno-strict-aliasing', '-march=x86-64-v3', '-DA64_WRITE_TRACK',
+        '-DCLOTH_WRITTEN(p,n)=bench_mark((p),(n))', '-include', os.path.join(work, 'bench_mark.h')] + inc +
+       [os.path.join(work, 'bend_link_shim.c'), '-o', so])
+    bo = os.path.join(bld, 'bench.o')
+    cc([clang, '-c', '-std=gnu11', '-O2', '-march=x86-64-v3', '-DA64_WRITE_TRACK', '-Wno-everything'] + inc +
+       [os.path.join(work, 'bench_bend_link.c'), '-o', bo])
+    exe = os.path.join(bld, 'bench_bend_link_%s.exe' % name)
+    cc([clangxx, bo, so, ko, lo, ro, '-o', exe])
+    return exe
+
+
+def bench_one(exe, wenv, side, n, fz, extra=None):
+    calls = str(max(200, 2000000 // int(n)))
+    env = dict(os.environ, **wenv)
+    if extra:
+        env.update(extra)
+    r = subprocess.run([exe, IMAGE, side, n, calls, fz], capture_output=True, text=True, env=env)
+    m = re.search(r'lifted ([\d.]+) ns/link.*hook ([\d.]+) ns/link', r.stdout)
+    if r.returncode or not m:
+        return None, (r.stdout + r.stderr).strip()
+    return (float(m.group(1)), float(m.group(2))), None
+
+
+def bench(work):
+    exe = build_bench(work, os.path.join(work, 'bench'), None, 'cand')
+    ok, res = True, {}
+    for wname, env in BENCH_W:
+        for side, n in BENCH_RUNS:
+            for fz in ('0', 'fz'):
+                v, err = bench_one(exe, env, side, n, fz)
+                if v is None:
+                    print('  bench %s %s links fpcr %s FAILED: %s' % (wname, n, fz, err))
+                    ok = False
+                    continue
+                lif, hk = v
+                res[(wname, int(n), fz)] = hk
+                ref = REF_BENCH.get((wname, int(n), fz))
+                print('  w %-5s %4s links a call, FPCR %-2s: lifted %7.2f ns/link, candidate %6.2f ns/link%s' %
+                      (wname, n, fz, lif, hk, '  (reference kernel %.2f: %+.1f%%)' % (ref, 100.0 * (hk / ref - 1)) if ref else ''),
+                      flush=True)
+    if REF_BENCH and res:
+        common = [k for k in res if k in REF_BENCH]
+        if common:
+            ratio = sum(res[k] / REF_BENCH[k] for k in common) / len(common)
+            print('  => candidate / reference, mean over %d runs: %.3f: SPEED %s (the bar: at or under 1.05; the exit code '
+                  'does not depend on it)' % (len(common), ratio, 'MEETS THE BAR' if ratio <= 1.05 else 'SLOWER THAN THE BAR'))
+    return ok, res
+
+
+def bench_vs(work, other, alt):
+    """the other kernel and the candidate, alternating in the same minutes: best of each over `alt` alternations"""
+    o = os.path.join(work, 'other_cloth_bend_link.cpp')
+    shutil.copyfile(other, o)
+    exe_o = build_bench(work, os.path.join(work, 'bench_other'), o, 'other')
+    exe_c = build_bench(work, os.path.join(work, 'bench'), None, 'cand')
+    ok, ratios = True, []
+    for wname, env in BENCH_W:
+        for side, n in BENCH_RUNS:
+            for fz in ('0', 'fz'):
+                best = {'other': 1e9, 'cand': 1e9}
+                seq = []
+                for _ in range(alt):
+                    for nm, exe in (('other', exe_o), ('cand', exe_c)):
+                        v, err = bench_one(exe, env, side, n, fz, {'BENCH_LIFTED_ONCE': '1'})
+                        if v is None:
+                            print('  bench %s %s %s links fpcr %s FAILED: %s' % (nm, wname, n, fz, err))
+                            ok = False
+                            continue
+                        best[nm] = min(best[nm], v[1])
+                        seq.append('%.2f' % v[1])
+                if best['other'] < 1e9 and best['cand'] < 1e9:
+                    ratios.append(best['cand'] / best['other'])
+                    print('  w %-5s %4s links, FPCR %-2s: other %6.2f, candidate %6.2f ns/link: ratio %.3f  (runs o/c: %s)' %
+                          (wname, n, fz, best['other'], best['cand'], ratios[-1], ' '.join(seq)), flush=True)
+    if ratios:
+        print('  => candidate / other, mean over %d runs: %.3f (min %.3f, max %.3f)' %
+              (len(ratios), sum(ratios) / len(ratios), min(ratios), max(ratios)))
+    return ok
+
+
+# ---- main -------------------------------------------------------------------------------------------------------------
+def main():
+    os.environ['PATH'] = BIN + os.pathsep + os.environ.get('PATH', '')   # (the lifted drivers need the builder's runtime DLLs)
+    if len(sys.argv) > 2 and sys.argv[1] == '--_child':
+        return child(sys.argv[2], sys.argv[3:])
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('candidate')
+    ap.add_argument('--header', default=os.path.join(HERE, 'cloth_bend_link.h'))
+    ap.add_argument('--seeds', type=int, nargs='+', default=DEFAULT_SEEDS)
+    ap.add_argument('--cases', type=int, default=DEFAULT_CASES)
+    ap.add_argument('--show', type=int, default=3)
+    ap.add_argument('--wp', type=float, default=DEFAULT_WP, help='share of cases whose particles get other lane 3 (w) values')
+    ap.add_argument('--bench', action='store_true')
+    ap.add_argument('--no-exact', action='store_true')
+    ap.add_argument('--work', default=WORK)
+    ap.add_argument('--vs', help='(bench) another kernel file, timed alternating with the candidate')
+    ap.add_argument('--alt', type=int, default=3, help='(with --vs) alternations a run')
+    a = ap.parse_args()
+    cand, hdr, work = os.path.abspath(a.candidate), os.path.abspath(a.header), os.path.abspath(a.work)
+    for p in (cand, hdr) + ((os.path.abspath(a.vs),) if a.vs else ()):
+        if not os.path.isfile(p):
+            sys.exit('no such file: %s' % p)
+    print('== work folder %s' % work, flush=True)
+    prepare(work, cand, hdr)
+    all_ok = True
+    default = a.cases == DEFAULT_CASES and abs(a.wp - DEFAULT_WP) < 1e-9
+    if not a.no_exact:
+        print('== building the drivers (x86-64-v3, x86-64-v2, x86-64)', flush=True)
+        build_drivers(work)
+        keep = re.compile(r'^(RESULT|NATIVE|v3|v2|base|      calls|lifted vs|   |by kind|seed \d+:)| MISMATCH|^    |Error|error')
+        for seed in a.seeds:
+            print('== seed %d, %d cases, w garbled in %.0f%% of them' % (seed, a.cases, 100 * a.wp), flush=True)
+            r = subprocess.Popen([PY, '-I', os.path.abspath(__file__), '--_child', work, '--seed', str(seed), '--cases',
+                                  str(a.cases), '--show', str(a.show), '--wp', str(a.wp)], cwd=work, stdout=subprocess.PIPE,
+                                 stderr=subprocess.STDOUT, text=True)
+            native = None
+            text = []
+            for line in r.stdout:
+                text.append(line)
+                if keep.search(line):
+                    print('  ' + line.rstrip(), flush=True)
+                m = re.match(r'NATIVE seed \d+: (.*)', line)
+                if m:
+                    native = [int(v) for v in m.group(1).split()]
+            rc = r.wait()
+            ok = rc == 0 and any(s.startswith('RESULT seed %d: ALL EQUAL' % seed) for s in text)
+            if rc and not any(s.startswith('RESULT') for s in text):
+                print(''.join(text[-30:]))
+            if native and len(native) > 1:
+                print('  NOTE: the builds did different numbers of links natively: %s' % native)
+            if default and seed in REF_NATIVE and REF_NATIVE[seed] and native:
+                if min(native) < REF_NATIVE[seed]:
+                    print('  => links done natively %d, FEWER than the reference kernel\'s %d: it declines links it '
+                          'should do (SPEC.md 4)' % (min(native), REF_NATIVE[seed]))
+                    ok = False
+                else:
+                    print('  => links done natively %d (the reference kernel: %d)' % (min(native), REF_NATIVE[seed]))
+            print('  => seed %d: %s' % (seed, 'PASS' if ok else 'FAIL'), flush=True)
+            all_ok &= ok
+    if a.bench and not a.vs:
+        print('== bench (x86-64-v3; lifted = the stock lift\'s copy; best of 7)', flush=True)
+        ok, _ = bench(work)
+        all_ok &= ok
+    if a.vs:
+        print('== bench, %s and the candidate alternating (%d each a run; x86-64-v3; best of 7 a run)' % (a.vs, a.alt), flush=True)
+        all_ok &= bench_vs(work, os.path.abspath(a.vs), a.alt)
+    print('OVERALL: %s' % ('PASS' if all_ok else 'FAIL'))
+    sys.exit(0 if all_ok else 1)
+
+
+if __name__ == '__main__':
+    main()

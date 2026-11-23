@@ -1,0 +1,557 @@
+"""Check a candidate cloth_cull.cpp (the capsule cull, the loop inside the game's routine at 0x81b5a3c0) against the game's
+own code in Unicorn, offline, and optionally measure its speed.
+
+    venv\\Scripts\\python.exe -I longshot-dev\\cloth-spec\\cull\\check.py <candidate.cpp> [--seeds 11 12]
+        [--cases 20000] [--show 3] [--bench] [--no-exact] [--work DIR] [--keep]
+
+Nothing outside the work folder is written (default build-native\\cloth-spec\\cull\\work, --work to choose): the candidate
+and this kit's headers are copied there, the lifted routine is cut from the translated game code into it, and every
+build and data file goes there. The harness in longshot-dev\\cloth-rewrite-tools is only imported and read (its case
+generator for this loop, its Unicorn runner and its native driver), never changed; Python's bytecode cache is not written
+there. The builder's compiler folder is put on PATH by this script.
+
+Per case (one pass of the loop with random but valid state, edge values, aliasing lists, every float mode):
+  Unicorn   the game's instructions from the loop's entry to its exit (the rest of the routine is not run)
+  lifted    the lifted routine alone, entered at the loop's entry and left at its exit (the translated game code)
+  hook      the same lifted text with a hook at the loop's entry: the kit's shim (the hook's declines, then the candidate
+            kernel; its list written, its flags ORed into FPSR, its hand-back put where the rest of the routine reads it,
+            then on at the loop's exit), in three builds: -march=x86-64-v3, x86-64-v2, x86-64
+Compared: where the kernel did the pass, against Unicorn: every byte of every compared region (the list and 64 bytes past
+it, the positions, masses, masks, the stack area with the box, the instance and particle data), FPSR, NZCV and every x and
+q register at the loop's exit (the hand-back mapped through the shim). Where the shim declined: the same against the
+lifted loop alone. Exit code 0 and "OVERALL: PASS" only when every build of every seed is equal.
+
+--bench builds a bench of the candidate alone (-O2 -march=x86-64-v3) and prints ns a particle for the game's float state
+(flush-to-zero, w lanes mostly the default NaN) and a clean one (FPCR 0, w = 1.0), both forms, 64 / 256 / 1024 particles,
+the best of 3 runs x 15 rounds; the number to meet is in HARNESS.md.
+"""
+import argparse
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+
+sys.dont_write_bytecode = True   # (nothing written into the harness folder)
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.abspath(os.path.join(HERE, '..', '..', '..'))
+TOOLS = os.path.join(ROOT, 'longshot-dev', 'cloth-rewrite-tools')
+WORK = os.path.join(ROOT, 'build-native', 'cloth-spec', 'cull', 'work')
+ADDR = '81b5a3c0'
+ENTRY, EXIT = 'L_81b5a638', 'L_81b5a75c'
+KIT_HEADERS = ('cloth_cull.h', 'cloth_wlane.hpp', 'cloth_common.hpp')
+REGION_NAMES = ('positions (+32)', 'inverse masses (+16)', 'masks (+16)', 'stack area (the box at +0x90)', 'frame word',
+                'instance', 'particle data', 'list (+64 bytes past n entries)')
+
+sys.path.insert(0, TOOLS)
+import exact_81b5a3c0 as G  # noqa: E402  (the case generator)
+import exact_81c7bd00 as X  # noqa: E402  (Unicorn runner, driver output reader)
+
+E = X.E
+BIN, GEN, RT, IMAGE, LIFT = X.BIN, X.GEN, X.RT, X.IMAGE, X.LIFT
+os.environ['PATH'] = BIN + os.pathsep + os.environ.get('PATH', '')   # (the lifted driver needs the builder's runtime DLLs)
+CLANG = os.path.join(BIN, 'x86_64-w64-mingw32-clang.exe')
+CLANGXX = os.path.join(BIN, 'x86_64-w64-mingw32-clang++.exe')
+
+SHIM = r'''/* check.py's shim: the hook at the loop's entry. Declines as Longshot's hook does (float mode, memory, count, overlap),
+   else calls the candidate kernel, which writes the list; then puts the hand-back where the rest of the routine reads it
+   and sets the state the loop's exit always has. */
+#include "a64.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "cloth_cull.h"
+void *cloth_guest_range(uint64_t a, uint64_t n);
+long kit_records_native, kit_records_lifted, kit_calls_declined;
+int kit_last_answer;
+long kit_why[4];   /* declines: float mode, memory, count over 65535, overlap */
+long kit_calls_native, kit_calls_empty;
+void kit_use_scalar(int on) { (void)on; }
+static int overlaps(uint64_t a, uint64_t an, uint64_t b, uint64_t bn) { return an && bn && a < b + bn && b < a + an; }
+static int decline(int why, uint64_t n) { kit_why[why]++, kit_calls_declined++, kit_records_lifted += (long)n; return kit_last_answer = 0; }
+static uint64_t ld64(const void *p) { uint64_t v; memcpy(&v, p, 8); return v; }
+static void set_nzcv(Ctx *c, uint32_t f) { c->n = (f >> 3) & 1, c->z = (f >> 2) & 1, c->c = (f >> 1) & 1, c->v = f & 1; }
+static void setq4(Ctx *c, int r, const uint32_t *w) { memcpy(c->vreg[r], w, 16); }
+int hos_cloth_81b5a3c0(Ctx *A64_NOESC c) {
+    const uint32_t cnt = (uint32_t)c->x[22];
+    const uint8_t *fp = (const uint8_t *)cloth_guest_range(c->x[29] - 8, 8);
+    if (!fp) return decline(1, 0);
+    const uint64_t frame_word = ld64(fp);   /* (read before the loop: a list store may reach it) */
+    if ((int32_t)cnt < 1) {   /* no particles: the loop's exit as the empty count leaves it */
+        c->x[26] = frame_word, c->x[28] = 0;
+        const uint32_t a = cnt, b = 1, r = a - b;
+        set_nzcv(c, (r >> 31) << 3 | (uint32_t)(r == 0) << 2 | (uint32_t)(a >= b) << 1 | (((a ^ b) & (a ^ r)) >> 31));
+        kit_calls_empty++;
+        return kit_last_answer = 1;
+    }
+    const uint64_t n = cnt;
+    if (n > 0xffffu) return decline(2, n);
+    if ((uint64_t)c->fpcr & (UINT64_C(0x06C8FF07) | (UINT64_C(1) << 32))) return decline(0, n);
+    const int mass_form = (int)(c->x[24] & 1), box_test = (uint32_t)c->x[21] == 0;
+    const uint8_t *pp = (const uint8_t *)cloth_guest_range(c->x[19] + 0x20, 8);
+    const uint8_t *dp = (const uint8_t *)cloth_guest_range(c->x[20] + (mass_form ? 0x40 : 0xe8), 8);
+    if (!pp || !dp) return decline(1, n);
+    const uint64_t pos = ld64(pp), arr = ld64(dp) + (mass_form ? 4 : 0), arr_n = mass_form ? 16 * (n - 1) + 4 : 4 * n;
+    const uint64_t box = c->x[31] + 0x90, list = c->x[0];
+    ClothCullArgs a;
+    memset(&a, 0, sizeof a);
+    a.positions = (const uint8_t *)cloth_guest_range(pos, 16 * n);
+    const uint8_t *arr_p = (const uint8_t *)cloth_guest_range(arr, arr_n);
+    a.masses = mass_form ? arr_p : NULL;
+    a.masks = mass_form ? NULL : arr_p;
+    a.box = box_test ? (const uint8_t *)cloth_guest_range(box, 32) : NULL;
+    a.list = (uint8_t *)cloth_guest_range(list, 2 * n);
+    if (!a.positions || !arr_p || (box_test && !a.box) || !a.list) return decline(1, n);
+    if (overlaps(list, 2 * n, pos, 16 * n) || overlaps(list, 2 * n, arr, arr_n) || (box_test && overlaps(list, 2 * n, box, 32)))
+        return decline(3, n);
+    a.n = (uint32_t)n, a.group = (uint32_t)c->x[23], a.mass_form = mass_form, a.box_test = box_test;
+    a.fz = (int)((c->fpcr >> 24) & 1);
+    ClothCullResult r;
+    memset(&r, 0xa5, sizeof r);   /* (every field the kernel must set is set by it) */
+    cloth_cull_81b5a3c0(&a, &r);
+    if (r.count > n) { fprintf(stderr, "kit: the kernel's count %u is over n %u\n", r.count, (unsigned)n); abort(); }
+    /* the hand-back, where the rest of the routine finds it */
+    if (box_test) setq4(c, 1, r.inside_yz), setq4(c, 2, r.inside_z), setq4(c, 0, r.inside_all);
+    if (r.mass_examined) { const uint32_t m[4] = {r.last_mass, 0, 0, 0}; setq4(c, 0, m); }
+    if (r.word_set) c->x[11] = r.word;
+    c->x[28] = r.count;
+    c->fpsr |= r.status;
+    /* the loop's exit state that does not depend on the data: the index past the last particle, the walking pointers
+       past the arrays, the frame word, the flags of the last count compare (equal) */
+    c->x[8] = n;
+    if (mass_form) c->x[9] = pos + 16 * n, c->x[10] = arr + 16 * n;
+    else c->x[9] = arr + 4 * n, c->x[10] = pos + 16 * n;
+    c->x[26] = frame_word;
+    set_nzcv(c, 6u);
+    kit_calls_native++, kit_records_native += (long)n;
+    return kit_last_answer = 1;
+}
+void kit_report(void) {
+    printf("kit: calls native %ld (empty %ld), declined %ld (float mode %ld, memory %ld, count %ld, overlap %ld)\n",
+           kit_calls_native, kit_calls_empty, kit_calls_declined, kit_why[0], kit_why[1], kit_why[2], kit_why[3]);
+}
+'''
+
+DRIVER = r'''/* check.py's driver: the harness's driver_81c7bd00.c (read-only) for the loop region of f_81b5a3c0 */
+#define DRV_LIFTED f_81b5a3c0_region
+#define DRV_SPLICED f_81b5a3c0_spliced
+#define DRV_USE_SCALAR kit_use_scalar
+#define DRV_NATIVE kit_records_native
+#define DRV_LIFTED_N kit_records_lifted
+#define DRV_DECLINED kit_calls_declined
+#define DRV_ANSWER kit_last_answer
+void kit_report(void);
+#define main drv_main
+#include "driver_81c7bd00.c"
+#undef main
+int main(int argc, char **argv) { int r = drv_main(argc, argv); kit_report(); return r; }
+'''
+
+BENCH = r'''/* check.py's bench: the candidate alone, ns a particle (data as the piece's own bench: a cloth around a centre, a box of
+   half the particles' extent in each axis, about an eighth of them inside; a third without a collision mask, a sixth
+   with inverse mass 0; game: flush-to-zero, w 60 % the default NaN, 20 % normal, 20 % huge; clean: w = 1.0) */
+#include <windows.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "cloth_cull.h"
+static uint32_t rng_s = 12345;
+static uint32_t rnd(void) { return rng_s = rng_s * 1664525u + 1013904223u; }
+static float frand(float lo, float hi) { return lo + (hi - lo) * (float)(rnd() >> 8) / 16777216.0f; }
+static uint32_t b_bits(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
+static void pf(uint8_t *p, float f) { memcpy(p, &f, 4); }
+static void p32(uint8_t *p, uint32_t v) { memcpy(p, &v, 4); }
+static uint32_t wlane(int game) {
+    if (!game) return b_bits(1.0f);
+    const uint32_t r = rnd() % 10;
+    return r < 6 ? 0x7fc00000u : r < 8 ? b_bits(frand(-50, 50)) : 0x5e000000u + (rnd() & 0x1ffffff);
+}
+static double now_ns(void) {
+    LARGE_INTEGER f, t;
+    QueryPerformanceFrequency(&f), QueryPerformanceCounter(&t);
+    return (double)t.QuadPart * 1e9 / (double)f.QuadPart;
+}
+enum { ROUNDS = 15 };
+int main(int argc, char **argv) {
+    if (argc < 4) return 2;
+    SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS);
+    const int game = !strcmp(argv[1], "game"), n = atoi(argv[2]), form_a = argv[3][0] == 'a';
+    static uint8_t pos[16 * 4096], im[16 * 4096], mask[4 * 4096], box[32], list[2 * 4096];
+    const float cx = frand(-2000, 2000), cy = frand(0, 300), cz = frand(-2000, 2000);
+    for (int i = 0; i < n; i++) {
+        const float x = cx + frand(-40, 40), y = cy + frand(-40, 40), z = cz + frand(-40, 40);
+        pf(pos + 16 * i, x), pf(pos + 16 * i + 4, y), pf(pos + 16 * i + 8, z), p32(pos + 16 * i + 12, wlane(game));
+        (void)frand(-0.2f, 0.2f), (void)frand(-0.2f, 0.2f), (void)wlane(game);   /* (the piece's bench draws these too) */
+        const uint32_t m = i % 3 == 0 ? 0u : (rnd() & 0xffu) | 1u | (i % 4 == 1 ? 0x80000000u : 0u);
+        p32(mask + 4 * i, m);
+        pf(im + 16 * i + 4, (i % 6 == 0) ? 0.0f : 1.0f);
+    }
+    pf(box + 0, cx - 20), pf(box + 4, cy - 20), pf(box + 8, cz - 20), p32(box + 12, 0);
+    pf(box + 16, cx + 20), pf(box + 20, cy + 20), pf(box + 24, cz + 20), p32(box + 28, 0);
+    ClothCullArgs a;
+    memset(&a, 0, sizeof a);
+    a.positions = pos, a.masses = form_a ? im + 4 : NULL, a.masks = form_a ? NULL : mask, a.box = box, a.list = list;
+    a.n = (uint32_t)n, a.group = 1, a.mass_form = form_a, a.box_test = 1, a.fz = game;
+    const int reps = n >= 1024 ? 200 : n >= 256 ? 800 : 3000;
+    double best = 1e30;
+    ClothCullResult r;
+    uint32_t fl = 0, cnt = 0;
+    for (int round = 0; round < ROUNDS; round++) {
+        const double t0 = now_ns();
+        for (int k = 0; k < reps; k++) cloth_cull_81b5a3c0(&a, &r), fl |= r.status, cnt += r.count;
+        const double t = (now_ns() - t0) / ((double)reps * n);
+        if (t < best) best = t;
+    }
+    uint64_t h = 14695981039346656037ull;
+    for (uint32_t i = 0; i < 2 * r.count; i++) h = (h ^ list[i]) * 1099511628211ull;
+    printf("%s n=%d form %s: %.3f ns a particle (taken %u, flags %#x, list %016llx)\n", argv[1], n, form_a ? "mass" : "mask",
+           best, r.count, fl, (unsigned long long)h);
+    (void)cnt;
+    return 0;
+}
+'''
+
+
+def cc(args):
+    r = subprocess.run(args, capture_output=True, text=True)
+    if r.returncode:
+        sys.exit('COMPILE FAILED: ' + ' '.join(args) + '\n' + r.stdout + r.stderr)
+
+
+def lifted_cut(work):
+    """the lifted routine, cut from the translated game code (code_hot.c) into the work folder once"""
+    path = os.path.join(work, 'lifted_cut.c')
+    if os.path.exists(path):
+        return open(path, encoding='utf-8').read()
+    heads = ('void f_%s(' % ADDR, 'static void s_%s_' % ADDR, 'void s_%s_' % ADDR)
+    out, on = [], False
+    with open(os.path.join(GEN, 'code_hot.c'), encoding='utf-8', errors='replace') as f:
+        for line in f:
+            if not on and line.startswith(heads) and not line.rstrip().endswith(';'):
+                on = True
+            if on:
+                out.append(line)
+                if line.rstrip() == '}':
+                    on = False
+                    out.append('\n')
+    text = ''.join(out)
+    assert text.startswith('void f_%s(Ctx *__restrict A64_NOESC c) {\n' % ADDR), 'the lifted routine was not found'
+    open(path + '.tmp', 'w', encoding='utf-8').write(text)
+    os.replace(path + '.tmp', path)
+    return text
+
+
+def region(text, name, splice):
+    """the routine as a region: renamed, entered at the loop's entry label, left at its exit label; with `splice` the hook
+    first at the entry label (on 1 it goes on at the exit label)"""
+    head = 'void f_%s(Ctx *__restrict A64_NOESC c) {\n' % ADDR
+    assert text.count(head) == 1, 'head'
+    t = text.replace(head, head.replace('f_%s(' % ADDR, name + '(') + '    goto %s;\n' % ENTRY)
+    e = '\n%s:;\n' % EXIT
+    assert t.count(e) == 1, 'exit label'
+    t = t.replace(e, e + '    return;\n')
+    if splice:
+        s = '\n%s:;\n' % ENTRY
+        assert t.count(s) == 1, 'entry label'
+        t = t.replace(s, s + '    if (hos_cloth_%s(c)) goto %s;\n' % (ADDR, EXIT))
+    return t
+
+
+def build(cand, work):
+    src = os.path.join(work, 'src')
+    os.makedirs(src, exist_ok=True)
+    for h in KIT_HEADERS:
+        shutil.copyfile(os.path.join(HERE, h), os.path.join(src, h))
+    shutil.copyfile(cand, os.path.join(src, 'cloth_cull.cpp'))
+    cut = lifted_cut(work)
+    called = sorted(set(re.findall(X.CALLED, cut)))
+    decl = ''.join('void f_%s(Ctx *A64_NOESC);\n' % a for a in called)
+    lifted = X.PREFIX + decl + region(cut, 'f_%s_region' % ADDR, False)
+    spliced = (X.PREFIX + 'extern int hos_cloth_%s(Ctx *A64_NOESC c);\n' % ADDR + decl +
+               region(cut, 'f_%s_spliced' % ADDR, True))
+    inc = ['-I', GEN, '-I', RT]
+    objs = []
+    for tag, text in (('lifted', lifted), ('spliced', spliced)):   # (the routine is large: compiled again only when changed)
+        c_path, o_path = os.path.join(work, '%s.c' % tag), os.path.join(work, '%s.o' % tag)
+        old = open(c_path, encoding='utf-8').read() if os.path.exists(c_path) else None
+        if old != text or not os.path.exists(o_path):
+            print('  compiling the lifted routine (%s; takes a while the first time)' % tag, flush=True)
+            open(c_path, 'w', encoding='utf-8').write(text)
+            cc([CLANG, '-c'] + LIFT + inc + [c_path, '-o', o_path + '.tmp'])
+            os.replace(o_path + '.tmp', o_path)
+        objs.append(o_path)
+    stubs = X.stub_source(cut, NoSpec()) if called else ''   # (the other game functions it calls: never reached here)
+    if stubs:
+        s_c, s_o = os.path.join(work, 'stubs.c'), os.path.join(work, 'stubs.o')
+        open(s_c, 'w', encoding='utf-8').write(stubs)
+        cc([CLANG, '-c', '-O1', '-Wno-everything'] + inc + [s_c, '-o', s_o])
+        objs.append(s_o)
+    rt_o = os.path.join(work, 'rt.o')
+    if not os.path.exists(rt_o):
+        cc([CLANG, '-c', '-O2', '-march=x86-64-v3', '-ffp-contract=off', '-fno-strict-aliasing', '-DA64_WRITE_TRACK',
+            '-Wno-everything'] + inc + [os.path.join(GEN, 'a64_suyu.c'), '-o', rt_o])
+    objs.append(rt_o)
+    open(os.path.join(work, 'shim.c'), 'w', encoding='utf-8').write(SHIM)
+    open(os.path.join(work, 'driver.c'), 'w', encoding='utf-8').write(DRIVER)
+    exes = {}
+    for tag, march in (('v3', 'x86-64-v3'), ('v2', 'x86-64-v2'), ('base', 'x86-64')):
+        ko, so, do = (os.path.join(work, '%s_%s.o' % (k, tag)) for k in ('kernel', 'shim', 'driver'))
+        cc([CLANGXX, '-std=c++17', '-O2', '-ffp-contract=off', '-fno-strict-aliasing', '-fno-exceptions', '-fno-rtti',
+            '-march=' + march, '-Wall', '-Wextra', '-I', src, '-c', os.path.join(src, 'cloth_cull.cpp'), '-o', ko])
+        cc([CLANG, '-std=gnu11', '-O2', '-ffp-contract=off', '-fno-strict-aliasing', '-march=' + march, '-DA64_WRITE_TRACK',
+            '-Wno-everything'] + inc + ['-I', src, '-c', os.path.join(work, 'shim.c'), '-o', so])
+        cc([CLANG, '-std=gnu11', '-O2', '-ffp-contract=off', '-fno-strict-aliasing', '-march=' + march, '-DA64_WRITE_TRACK',
+            '-Wno-everything'] + inc + ['-I', TOOLS, '-c', os.path.join(work, 'driver.c'), '-o', do])
+        exe = os.path.join(work, 'driver_%s.exe' % tag)
+        cc([CLANGXX, do, so, ko] + objs + ['-o', exe])
+        exes[tag] = exe
+    return exes
+
+
+class NoSpec:
+    addr = None
+
+
+class Spec:
+    start, stop = 0x81b5a638, 0x81b5a75c
+
+
+def make_cases(seed, batch_no, nb):
+    g = G.Gen([seed, batch_no])
+    return [g.case() for _ in range(nb)]
+
+
+# the hand-back's meaning, for the messages (the shim's mapping: SHIM above)
+X_MEANING = {28: 'count (the particles taken)', 11: 'word (the last-decision word)',
+             8: 'shim: the index past the last particle', 9: 'shim: a walking pointer past its array',
+             10: 'shim: a walking pointer past its array', 26: 'shim: the frame word'}
+Q_MEANING = {0: 'inside_all, or (last_mass, 0, 0, 0) when mass_examined', 1: 'inside_yz', 2: 'inside_z'}
+
+
+def diff_all(h, r):
+    out = []
+    if h['mem'] != r['mem']:
+        j = next(i for i in range(min(len(h['mem']), len(r['mem']))) if h['mem'][i] != r['mem'][i])
+        out.append(('mem', j))
+    if h['fpsr'] != r['fpsr']:
+        out.append(('fpsr', None))
+    if h['nzcv'] != r['nzcv']:
+        out.append(('nzcv', None))
+    xs = [i for i in range(32) if h['x'][i] != r['x'][i]]
+    if xs:
+        out.append(('x', xs))
+    qs = [i for i in range(32) if h['q'][i] != r['q'][i]]
+    if qs:
+        out.append(('q', qs))
+    return out
+
+
+def where(c, j):
+    """byte j of the compared regions: (region name, offset in it)"""
+    for k, (a, n) in enumerate(c['cmp']):
+        if j < n:
+            return REGION_NAMES[k] if k < len(REGION_NAMES) else 'region %d' % k, j
+        j -= n
+    return '?', j
+
+
+def words(b, at, size=4, base=0):
+    at -= (at - base) % 16
+    return ' '.join(('%08x' if size == 4 else '%04x') % int.from_bytes(b[at + i:at + i + size], 'little')
+                    for i in range(0, 16, size))
+
+
+def lanes(v):
+    return ' '.join('%08x' % ((v >> (32 * q)) & 0xffffffff) for q in range(4))
+
+
+def show(c, h, ref, d, label, i, against):
+    parts = []
+    for k, v in d:
+        if k == 'mem':
+            name, off = where(c, v)
+            base = v - off   # (the 16 bytes shown: from a multiple of 16 in the region)
+            if name.startswith('list'):
+                parts.append('mem@%d (%s +%d = entry %d) expected [%s] got [%s] (entries %d..%d)' % (
+                    v, name, off, off // 2, words(ref['mem'], v, 2, base), words(h['mem'], v, 2, base),
+                    (off - off % 16) // 2, (off - off % 16) // 2 + 7))
+            else:
+                parts.append('mem@%d (%s +%d) expected [%s] got [%s]' % (v, name, off, words(ref['mem'], v, 4, base),
+                                                                       words(h['mem'], v, 4, base)))
+        elif k == 'fpsr':
+            parts.append('fpsr (status) expected %#x got %#x' % (ref['fpsr'], h['fpsr']))
+        elif k == 'nzcv':
+            parts.append('nzcv (shim) expected %#x got %#x' % (ref['nzcv'], h['nzcv']))
+        elif k == 'x':
+            parts.append('; '.join('%s expected %#x got %#x' % (X_MEANING.get(r, 'x%d' % r), ref['x'][r], h['x'][r]) for r in v))
+        else:
+            parts.append('; '.join('%s expected [%s] got [%s]' % (Q_MEANING.get(r, 'q%d' % r), lanes(ref['q'][r]), lanes(h['q'][r]))
+                                   for r in v))
+    x = c['x']
+    mass_form, box_test, cnt = x[24] & 1, (x[21] & 0xffffffff) == 0, x[22] & 0xffffffff
+    lines = ['%s case %d (%s, particles %d, answer %d (%s), fpcr %#x fpsr %#x): %s' % (
+        label, i, c['kind'], c['n'], h['answer'], against, c['fpcr'], c['fpsr'], '; '.join(parts))]
+    lines.append('    inputs: %s form, box test %s, n %d (count word %#x), group %#010x, fz %d' % (
+        'mass' if mass_form else 'mask', 'on' if box_test else 'off', c['n'], cnt, x[23] & 0xffffffff, (c['fpcr'] >> 24) & 1))
+    stack = dict(c['writes'])[x[31]]
+    lines.append('    box: low [%s] high [%s]' % (words(stack, 0x90), words(stack, 0xa0)))
+    pos, im, mk = c['writes'][0][1], c['writes'][1][1], c['writes'][2][1]
+    nn = min(c['n'], 8)
+    lines.append('    first %d positions: %s' % (nn, ' | '.join(words(pos, 16 * k) for k in range(nn))))
+    if mass_form:
+        lines.append('    first %d inverse masses: %s' % (nn, ' '.join('%08x' % int.from_bytes(im[16 * k + 4:16 * k + 8], 'little')
+                                                                     for k in range(nn))))
+    else:
+        lines.append('    first %d masks: %s' % (nn, ' '.join('%08x' % int.from_bytes(mk[4 * k:4 * k + 4], 'little')
+                                                          for k in range(nn))))
+    if c['n'] > 8:
+        lines.append('    last position: %s; last %s: %08x' % (
+            words(pos, 16 * (c['n'] - 1)), 'inverse mass' if mass_form else 'mask',
+            int.from_bytes(im[16 * (c['n'] - 1) + 4:16 * c['n']], 'little') if mass_form else
+            int.from_bytes(mk[4 * (c['n'] - 1):4 * c['n']], 'little')))
+    print('\n'.join(lines), flush=True)
+
+
+def run_seed(exes, work, seed, ncases, nshow, keep):
+    runs = (('v3', 'hook'), ('v2', 'hook'), ('base', 'hook'))
+    tot = {r: dict(cases=0, native=0, empty=0, declined=0, noreturn=0, recs=0, recs_native=0, MISMATCHES=0) for r in runs}
+    kit_lines = {r: [] for r in runs}
+    lift_diff = 0
+    t0 = time.time()
+    done = batch_no = 0
+    batch = 5000
+    shown = 0
+    while done < ncases:
+        nb = min(batch, ncases - done)
+        cases = make_cases(seed, batch_no, nb)
+        path = os.path.join(work, 'cases_%d.bin' % seed)
+        E.write_cases(cases, path)
+        emu = X.emulate(cases, Spec())
+        outs, files = {}, [path]
+        for tag, mode in (('v3', 'lifted'),) + runs:
+            o = os.path.join(work, 'out_%s_%s_%d.bin' % (tag, mode, seed))
+            files.append(o)
+            r = subprocess.run([exes[tag], IMAGE, path, o, mode], capture_output=True, text=True)
+            if r.returncode:
+                sys.exit('driver %s %s failed: exit %d\n%s%s' % (tag, mode, r.returncode, r.stdout, r.stderr))
+            outs[(tag, mode)] = X.read_driver(o, cases)
+            if mode == 'hook':
+                kit_lines[(tag, mode)] += [l for l in r.stdout.splitlines() if l.startswith('kit:')]
+        lif = outs[('v3', 'lifted')]
+        for c, e, l in zip(cases, emu, lif):   # (the lifted loop keeps only the flags a later instruction reads)
+            if e['ok'] and (l['mem'] != e['mem'] or l['fpsr'] != e['fpsr'] or l['x'] != e['x'] or l['q'] != e['q']):
+                lift_diff += 1
+        for key in runs:
+            t = tot[key]
+            for i, (c, e, l, h) in enumerate(zip(cases, emu, lif, outs[key])):
+                if not e['ok']:
+                    t['noreturn'] += 1
+                    continue
+                t['cases'] += 1
+                t['recs'] += c['n']
+                if h['answer'] == 1:
+                    t['native'] += 1
+                    t['empty'] += c['n'] == 0
+                    t['recs_native'] += c['n']
+                    d, ref, against = diff_all(h, e), e, 'compared with Unicorn'
+                else:
+                    t['declined'] += 1
+                    d, ref, against = diff_all(h, l), l, 'declined: compared with the lifted loop'
+                if d:
+                    t['MISMATCHES'] += 1
+                    if shown < nshow:
+                        shown += 1
+                        show(c, h, ref, d, '%s %s' % key, done + i, against)
+        done += nb
+        batch_no += 1
+        print('  seed %d: %d cases, %.0f s; mismatches %s' % (seed, done, time.time() - t0, [tot[r]['MISMATCHES'] for r in runs]),
+              flush=True)
+        if not keep:
+            for f in files:
+                os.remove(f)
+    bad = 0
+    for r in runs:
+        t = tot[r]
+        bad += t['MISMATCHES']
+        decl = [0, 0, 0, 0]
+        for line in kit_lines[r]:
+            m = re.search(r'float mode (\d+), memory (\d+), count (\d+), overlap (\d+)', line)
+            decl = [a + int(b) for a, b in zip(decl, m.groups())]
+        print('  %s %s %d cases: native %d (%d empty; %d of %d particles), declined %d (float mode %d, memory %d, count %d, '
+              'overlap %d), did not return %d: %d MISMATCHES' % (r[0], r[1], t['cases'], t['native'], t['empty'],
+                                                                 t['recs_native'], t['recs'], t['declined'], decl[0], decl[1],
+                                                                 decl[2], decl[3], t['noreturn'], t['MISMATCHES']))
+    print('  (lifted loop vs Unicorn, memory, FPSR and registers: %d cases differ; expected 0)' % lift_diff)
+    print('RESULT seed %d: %s' % (seed, 'ALL EQUAL' if not bad else '%d MISMATCHES' % bad), flush=True)
+    return bad == 0 and lift_diff == 0
+
+
+def bench(cand, work):
+    bdir = os.path.join(work, 'bench')
+    os.makedirs(bdir, exist_ok=True)
+    for h in KIT_HEADERS:
+        shutil.copyfile(os.path.join(HERE, h), os.path.join(bdir, h))
+    shutil.copyfile(cand, os.path.join(bdir, 'cloth_cull.cpp'))
+    open(os.path.join(bdir, 'bench.c'), 'w', encoding='utf-8').write(BENCH)
+    ko, bo, exe = (os.path.join(bdir, f) for f in ('kernel.o', 'bench.o', 'bench.exe'))
+    cc([CLANGXX, '-std=c++17', '-O2', '-ffp-contract=off', '-fno-strict-aliasing', '-fno-exceptions', '-fno-rtti',
+        '-march=x86-64-v3', '-I', bdir, '-c', os.path.join(bdir, 'cloth_cull.cpp'), '-o', ko])
+    cc([CLANG, '-std=gnu11', '-O2', '-march=x86-64-v3', '-Wno-everything', '-I', bdir, '-c', os.path.join(bdir, 'bench.c'),
+        '-o', bo])
+    cc([CLANGXX, bo, ko, '-o', exe])
+    res = {}
+    for mode in ('game', 'clean'):
+        for form in ('a', 'b'):
+            for n in ('64', '256', '1024'):
+                best = None
+                for _ in range(3):
+                    r = subprocess.run([exe, mode, n, form], capture_output=True, text=True)
+                    if r.returncode:
+                        sys.exit('bench failed: %s %s' % (r.stdout, r.stderr))
+                    ns = float(re.search(r': ([\d.]+) ns', r.stdout).group(1))
+                    if best is None or ns < best[0]:
+                        best = (ns, r.stdout.strip())
+                res[(mode, form, n)] = best[0]
+                print('  ' + best[1], flush=True)
+    for mode in ('game', 'clean'):
+        print('  => candidate, %s: mass form %s, mask form %s ns a particle (64 / 256 / 1024 particles)' % (
+            mode, ' / '.join('%.2f' % res[(mode, 'a', n)] for n in ('64', '256', '1024')),
+            ' / '.join('%.2f' % res[(mode, 'b', n)] for n in ('64', '256', '1024'))))
+    return res
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('candidate')
+    ap.add_argument('--seeds', type=int, nargs='+', default=[11, 12])
+    ap.add_argument('--cases', type=int, default=20000)
+    ap.add_argument('--show', type=int, default=3)
+    ap.add_argument('--bench', action='store_true')
+    ap.add_argument('--no-exact', action='store_true')
+    ap.add_argument('--work', default=WORK)
+    ap.add_argument('--keep', action='store_true', help='keep the case and output files')
+    a = ap.parse_args()
+    cand = os.path.abspath(a.candidate)
+    if not os.path.isfile(cand):
+        sys.exit('no such file: %s' % cand)
+    work = os.path.abspath(a.work)
+    os.makedirs(work, exist_ok=True)
+    ok = True
+    if not a.no_exact:
+        print('== building (x86-64-v3, x86-64-v2, x86-64) in %s' % work, flush=True)
+        exes = build(cand, work)
+        for seed in a.seeds:
+            print('== seed %d, %d cases, builds x86-64-v3, x86-64-v2, x86-64' % (seed, a.cases), flush=True)
+            ok &= run_seed(exes, work, seed, a.cases, a.show, a.keep)
+    if a.bench:
+        print('== bench (the candidate alone, -O2 -march=x86-64-v3; best of 3 runs x 15 rounds)', flush=True)
+        bench(cand, work)
+    print('OVERALL: %s' % ('PASS' if ok else 'FAIL'))
+    sys.exit(0 if ok else 1)
+
+
+if __name__ == '__main__':
+    main()

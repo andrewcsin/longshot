@@ -1,0 +1,124 @@
+/* check.py's shim for the sphere kit (the implementer does not read it): the two splices #2036's nx2/oot_patches.py puts
+   into the lifted f_81c1a240, answered by the candidate's cloth_sphere_records (cloth_sphere.h), for the harness's driver
+   (driver_81b8c000.c, a copy with one line added: kit_case_begin).
+
+     "L_81c1a59c:;" (the record loop's head) "if (c->x[9] == 0 && hos_cloth_81c1a240(c)) goto L_81c1f84c;"
+        on the first record: the inputs gathered from the frame, the collidable and the arrays; the declines of the hook
+        (memory, slots meeting what the routine reads); the candidate called. Every record done: the record pointer past
+        the last record into its register (the one value read after the loop: LIVE.md), on to the loop's way out. Part
+        way: the record pointer and the record offset at the first record not done; the lifted loop goes on there.
+     "L_81c1f854:;" (the tail's head) "if (hos_cloth_81c1a240_tail(c)) goto L_81c2acac;": never taken (the tail runs
+        lifted); the state there is written to the snapshot file (KIT_SNAP) for check.py's compare at the loop's end.
+
+   The driver's counters: step9_rec_native (particles in records done), step9_rec_any, step9_tail_answer. */
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "a64.h"
+#include "cloth_sphere.h"
+
+void *cloth_guest_range(uint64_t a, uint64_t n);
+long step9_rec_native, step9_tail_native;
+int step9_rec_any, step9_tail_answer;
+void step7_use_scalar(int on) { (void)on; }
+
+/* the image's bytes for the reference candidate (it reads the dispatch's mask and jump tables); the candidate does not */
+void *kit_image(uint64_t a, uint64_t n) { return a >= 0x80000000ull ? cloth_guest_range(a, n) : NULL; }
+
+#define SPH_FRAME 0x1e0
+#define SPH_MASK_CONST 0x83e40bc0ull
+#define SPH_TABLES 0x83eb9624ull
+enum { SHIM_NOT_CALLED = 100, SHIM_MEMORY = 101, SHIM_OVERLAP = 102, SHIM_BOUND = 103 };
+
+static FILE *snap;
+static long cur_case;
+static uint32_t cur_ncmp;
+static const uint32_t *cur_cmp;
+static int32_t st_called, st_n, st_done, st_why;
+
+void kit_case_begin(long i, uint32_t ncmp, const uint32_t *cmp) {
+    cur_case = i, cur_ncmp = ncmp, cur_cmp = cmp;
+    st_called = 0, st_n = 0, st_done = 0, st_why = SHIM_NOT_CALLED;
+    if (!snap) {
+        const char *p = getenv("KIT_SNAP");
+        if (p && *p) snap = fopen(p, "wb");
+    }
+}
+
+static inline uint64_t ld64(const uint8_t *p) { uint64_t v; memcpy(&v, p, 8); return v; }
+static inline uint32_t ld32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
+static inline int overlaps(uint64_t a, uint64_t an, uint64_t b, uint64_t bn) { return a < b + bn && b < a + an; }
+
+static int answer(Ctx *c) {
+    const uint64_t n = c->x[12] >> 6, x8 = c->x[8], sp = c->x[31];
+    st_called = 1, st_n = (int32_t)n;
+    if (!n || (c->x[12] & 63)) return st_why = SHIM_BOUND, 0;
+    const uint8_t *fh = (const uint8_t *)cloth_guest_range(sp, SPH_FRAME);
+    const uint8_t *col = (const uint8_t *)cloth_guest_range(c->x[20] + 0x50, 0x40);
+    if (!fh || !col) return st_why = SHIM_MEMORY, 0;
+    const uint64_t fcell = ld64(fh + 0x148), rcell = ld64(fh + 0x178);
+    const uint8_t *fc = (const uint8_t *)cloth_guest_range(fcell, 8), *rc = (const uint8_t *)cloth_guest_range(rcell, 8);
+    if (!fc || !rc) return st_why = SHIM_MEMORY, 0;
+    const uint64_t fric = ld64(fc), rad = ld64(rc), pos = c->x[11], prev = c->x[10];
+    const uint8_t *recs = (const uint8_t *)cloth_guest_range(x8, 32 * n);
+    const uint8_t *hr = (const uint8_t *)cloth_guest_range(rad, 64 * n), *hf = (const uint8_t *)cloth_guest_range(fric, 64 * n);
+    if (!recs || !hr || !hf) return st_why = SHIM_MEMORY, 0;
+    uint32_t top = 0;
+    for (uint64_t k = 0; k < 16 * n; k++) {
+        uint16_t i;
+        memcpy(&i, recs + 2 * k, 2);
+        if (i > top) top = i;
+    }
+    const uint64_t span = 16ull * (top + 1);
+    uint8_t *hp = (uint8_t *)cloth_guest_range(pos, span), *hq = (uint8_t *)cloth_guest_range(prev, span);
+    if (!hp || !hq) return st_why = SHIM_MEMORY, 0;
+    if (overlaps(pos, span, prev, span) || overlaps(pos, span, x8, 32 * n) || overlaps(prev, span, x8, 32 * n) ||
+        overlaps(pos, span, rad, 64 * n) || overlaps(prev, span, rad, 64 * n) || overlaps(pos, span, fric, 64 * n) ||
+        overlaps(prev, span, fric, 64 * n) || overlaps(pos, span, sp, SPH_FRAME) || overlaps(prev, span, sp, SPH_FRAME) ||
+        overlaps(pos, span, c->x[20] + 0x50, 0x40) || overlaps(prev, span, c->x[20] + 0x50, 0x40) ||
+        overlaps(pos, span, fcell, 8) || overlaps(prev, span, fcell, 8) || overlaps(pos, span, rcell, 8) ||
+        overlaps(prev, span, rcell, 8) || overlaps(pos, span, SPH_MASK_CONST, 16) || overlaps(prev, span, SPH_MASK_CONST, 16) ||
+        overlaps(pos, span, SPH_TABLES, 0x78) || overlaps(prev, span, SPH_TABLES, 0x78) ||
+        overlaps(sp, SPH_FRAME, x8, 32 * n) || overlaps(sp, SPH_FRAME, rad, 64 * n) || overlaps(sp, SPH_FRAME, fric, 64 * n) ||
+        overlaps(sp, SPH_FRAME, c->x[20] + 0x50, 0x40) || overlaps(sp, SPH_FRAME, fcell, 8) ||
+        overlaps(sp, SPH_FRAME, rcell, 8))
+        return st_why = SHIM_OVERLAP, 0;
+    ClothSphereArgs a;
+    memset(&a, 0, sizeof a);
+    a.indices = recs, a.radii = hr, a.frictions = hf, a.positions = hp, a.previous = hq, a.records = (uint32_t)n;
+    a.fpcr = (uint32_t)c->fpcr, a.fpsr = (uint32_t)c->fpsr;
+    memcpy(a.sphere, fh + 0x1c0, 16), memcpy(a.eps, fh + 0x90, 16), a.dt = ld32(fh + 0x190);
+    memcpy(a.body, col, 12), memcpy(a.velocity, col + 0x20, 16), memcpy(a.spin, col + 0x30, 12);
+    ClothSphereResult r = {0xffffffffu, 0xffffffffu};
+    cloth_sphere_records(&a, &r);
+    if (r.done > n) { fprintf(stderr, "kit shim: the candidate says %u records done of %u\n", r.done, (unsigned)n); exit(11); }
+    if ((r.done == n) != (r.why == CLOTH_SPHERE_ALL) || r.why > 3) {
+        fprintf(stderr, "kit shim: the candidate's done %u / why %u do not agree (%u records)\n", r.done, r.why, (unsigned)n);
+        exit(12);
+    }
+    st_done = (int32_t)r.done, st_why = (int32_t)r.why;
+    step9_rec_native += 16 * (long)r.done, step9_rec_any |= r.done > 0;
+    if (r.done == n) {   /* every record: the record pointer past the last one (the one value read after the loop) */
+        c->x[8] = x8 + 32ull * n;
+        return 1;
+    }
+    c->x[8] = x8 + 32ull * r.done, c->x[9] = 64ull * r.done;   /* (the lifted loop goes on at record `done`) */
+    return 0;
+}
+
+int hos_cloth_81c1a240(Ctx *c) { return answer(c); }
+
+/* the loop's end (the tail's head): the snapshot for check.py */
+int hos_cloth_81c1a240_tail(Ctx *c) {
+    step9_tail_answer = 0;
+    if (snap) {
+        int32_t h[6] = {(int32_t)cur_case, st_called, st_n, st_done, st_why, 0};
+        uint64_t x[6] = {c->x[8], c->x[9], c->x[15], c->x[20], c->x[29], c->x[31]};
+        uint32_t f[2] = {(uint32_t)c->fpsr, 0};
+        fwrite(h, 4, 6, snap), fwrite(x, 8, 6, snap), fwrite(f, 4, 2, snap);
+        for (uint32_t k = 0; k < cur_ncmp; k++) fwrite(A64_PTR(cur_cmp[2 * k]), 1, cur_cmp[2 * k + 1], snap);
+        fflush(snap);
+    }
+    return 0;
+}

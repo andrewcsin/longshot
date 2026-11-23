@@ -1,0 +1,389 @@
+"""Check a candidate cloth_tether.cpp (the tether pass, cloth_tether.h) against the game's own code in Unicorn, and
+optionally time it, without editing the harness or any Longshot worktree.
+
+    venv\\Scripts\\python.exe -I longshot-dev\\cloth-spec\\tether\\check.py <candidate.cpp> [--seeds 11 12]
+        [--cases 20000] [--show 3] [--builds v3 v2 base] [--bench] [--no-exact] [--work DIR]
+
+It copies what it needs from longshot-dev\\cloth-rewrite-tools (the case generator and Unicorn runner
+exact_81c88940.py with exact_81c7bd00.py and exact_81c7f880.py, the drivers, the bench) into a fresh work folder of its
+own (default build-native\\cloth-spec\\tether\\work), with the copies' fixed paths pointed there, and builds and runs only
+there. The builder's compiler folder is put on PATH here (the lifted driver needs its runtime DLL).
+
+A case is one pass of the routine's record loop: Unicorn runs the game's instructions from the loop's setup block to the
+loop's exit; the driver runs the lifted routine entered at that block and left at that exit, alone and with the splice
+that calls the candidate through shim_81c88940.c (this folder). Compared per case and build:
+  - the candidate did every record: every byte of the case's memory regions, FPSR, every register and the condition
+    flags at the loop's exit against Unicorn (the handed-back values mapped through the shim);
+  - it did the first records and stopped: the same, after the lifted loop did the rest;
+  - it did none: everything against the lifted code alone (the candidate must have written nothing).
+Exit code 0 and "OVERALL: PASS" only when every run passed (and, with --bench, the bench ran).
+"""
+import argparse
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+
+sys.dont_write_bytecode = True
+KIT = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.abspath(os.path.join(KIT, '..', '..', '..'))
+TOOLS = os.path.join(ROOT, 'longshot-dev', 'cloth-rewrite-tools')
+CUT_SRC = os.path.join(ROOT, 'build-native', 'cloth-rewrite', 'lifted_81c88940_code_hot.c')
+GEN = os.path.join(ROOT, 'build-hookshot', 'work-stock', 'sa', 'gen')
+BIN = os.path.join(ROOT, 'build-hookshot', 'builder', 'llvm-mingw', 'bin')
+DEFAULT_WORK = os.path.join(ROOT, 'build-native', 'cloth-spec', 'tether', 'work')
+COPIED = ('exact_81c88940.py', 'exact_81c7bd00.py', 'exact_81c7f880.py', 'driver_81c88940.c', 'driver_81c7bd00.c',
+          'bench_81c88940.c', 'bench_w.h', 'bench_mark.h')
+MARCH = {'v3': 'x86-64-v3', 'v2': 'x86-64-v2', 'base': 'x86-64'}
+REASONS = {0: "gate (FPCR/FPSR, the caller's)", 1: 'VALUE', 2: 'OTHER', 63: 'unknown why', 64: "count/memory (the caller's)"}
+WATCH_KINDS = ('real', 'stable')      # plain cloth: a gate-open call of these kinds should be done whole
+os.environ['PATH'] = BIN + os.pathsep + os.environ.get('PATH', '')
+
+# what the loop's exit registers hold, by meaning (the shim's mapping): named in mismatch reports
+XNAME = {9: 'the count left (shim: 0)', 10: 'the record pointer past the end (shim)', 11: 'the threshold bits (shim)',
+         12: 'last.j', 13: "the last record's stiffness address (shim)", 14: 'last.i'}
+QNAME = {1: 'last.moved', 2: 'last.delta', 3: 'last.pull (all four lanes)', 4: 'last.len (lanes 0, 1; 2, 3 zero)',
+         5: 'last.rlen (all four lanes)', 6: 'last.stiffness (lanes 0, 1; 2, 3 zero)', 7: 'zero (shim)'}
+
+
+def say(*a):
+    print(*a, flush=True)
+
+
+def run_cc(args):
+    r = subprocess.run(args, capture_output=True, text=True)
+    if r.returncode:
+        say('BUILD FAILED: ' + ' '.join(os.path.basename(x) if os.path.isabs(x) else x for x in args[:1]) + ' ...')
+        say((r.stdout + r.stderr).strip()[-6000:])
+        say('OVERALL: FAIL')
+        sys.exit(1)
+    return r
+
+
+# ---- the work folder: copies of the harness with their fixed paths pointed into it ----------------------------------
+def prepare(work):
+    src = os.path.join(work, 'src')
+    os.makedirs(src, exist_ok=True)
+    for f in COPIED:
+        shutil.copyfile(os.path.join(TOOLS, f), os.path.join(src, f))
+    root_line = "ROOT = os.path.abspath(os.path.join(HERE, '..', '..'))"
+    for f, subs in (
+            ('exact_81c7f880.py', [(root_line, 'ROOT = %r' % ROOT),
+                                   ("OUT = os.path.join(ROOT, 'build-native', 'cloth-rewrite', 'exact')",
+                                    'OUT = %r' % os.path.join(work, 'unused-exact')),
+                                   ("BLD = os.path.join(ROOT, 'build-native', 'cloth-rewrite', 'build')",
+                                    'BLD = %r' % os.path.join(work, 'unused-build'))]),
+            ('exact_81c7bd00.py', [("    runs = (('v3', 'hook'), ('v3', 'hook_scalar'), ('v2', 'hook'), ('base', 'hook'))",
+                                    "    runs = tuple(('%s' % t, 'hook') for t in BUILDS)"),
+                                   ("    return os.path.join(ROOT, 'build-native', 'cloth-rewrite', 'k' + spec.addr)",
+                                    '    return %r' % os.path.join(work, 'k'))]),
+            # (the bench's third variant is the old scalar switch, a no-op through the shim: not run)
+            ('bench_81c88940.c', [('        for (int v = 0; v < 3; v++) {', '        for (int v = 0; v < 2; v++) {')])):
+        p = os.path.join(src, f)
+        t = open(p, encoding='utf-8').read()
+        for old, new in subs:
+            assert t.count(old) == 1, (f, old)
+            t = t.replace(old, new)
+        if f == 'exact_81c7bd00.py':
+            t = t.replace('\nimport exact_81c7f880 as E', '\nBUILDS = ("v3", "v2", "base")\nimport exact_81c7f880 as E', 1)
+        open(p, 'w', encoding='utf-8').write(t)
+    cut = os.path.join(work, 'lifted_81c88940_code_hot.c')
+    if os.path.exists(CUT_SRC):
+        shutil.copyfile(CUT_SRC, cut)
+    else:   # (cut it out of the translated code ourselves, as cut_lifted.py does)
+        out, on = [], False
+        with open(os.path.join(GEN, 'code_hot.c'), encoding='utf-8', errors='replace') as fh:
+            for line in fh:
+                if not on and line.startswith(('void f_81c88940(', 'static void s_81c88940_', 'void s_81c88940_')) \
+                        and not line.rstrip().endswith(';'):
+                    on = True
+                if on:
+                    out.append(line)
+                    if line.rstrip() == '}':
+                        on = False
+                        out.append('\n')
+        open(cut, 'w', encoding='utf-8').writelines(out)
+    return src, cut
+
+
+def load_harness(src, builds):
+    sys.path.insert(0, src)
+    import importlib
+    X = importlib.import_module('exact_81c7bd00')
+    X.BUILDS = tuple(builds)
+    M = importlib.import_module('exact_81c88940')
+    return X, M
+
+
+def build(X, M, work, cut, cand, builds):
+    """the lifted loop region, the spliced one (the splice calls the shim), the runtime, the stubs, and per build the
+    candidate, the shim and the driver"""
+    bld = os.path.join(work, 'k', 'build')
+    os.makedirs(bld, exist_ok=True)
+    clang, clangxx = os.path.join(BIN, 'x86_64-w64-mingw32-clang.exe'), os.path.join(BIN, 'x86_64-w64-mingw32-clang++.exe')
+    text = open(cut, encoding='utf-8').read()
+    spec = M.Spec()
+    inc = ['-I', X.GEN, '-I', X.RT]
+    objs = []
+    for tag, body in (('lifted', spec.lifted_text(text)), ('spliced', spec.spliced_text(text))):
+        c_path, o_path = os.path.join(bld, '%s_81c88940.c' % tag), os.path.join(bld, '%s.o' % tag)
+        old = open(c_path, encoding='utf-8').read() if os.path.exists(c_path) else None
+        if old != body or not os.path.exists(o_path):
+            open(c_path, 'w', encoding='utf-8').write(body)
+            run_cc([clang, '-c'] + X.LIFT + inc + [c_path, '-o', o_path])
+        objs.append(o_path)
+    rt_o = os.path.join(bld, 'rt.o')
+    if not os.path.exists(rt_o):
+        run_cc([clang, '-c', '-O2', '-march=x86-64-v3', '-ffp-contract=off', '-fno-strict-aliasing', '-DA64_WRITE_TRACK',
+                '-Wno-everything'] + inc + [os.path.join(X.GEN, 'a64_suyu.c'), '-o', rt_o])
+    objs.append(rt_o)
+    stubs = X.stub_source(text, spec)
+    if stubs:
+        s_c, s_o = os.path.join(bld, 'stubs.c'), os.path.join(bld, 'stubs.o')
+        open(s_c, 'w', encoding='utf-8').write(stubs)
+        run_cc([clang, '-c', '-O1', '-Wno-everything'] + inc + [s_c, '-o', s_o])
+        objs.append(s_o)
+    shutil.copyfile(cand, os.path.join(bld, 'candidate.cpp'))
+    exes = {}
+    for tag in builds:
+        march = MARCH[tag]
+        ko, ho, do = (os.path.join(bld, '%s_%s.o' % (x, tag)) for x in ('kern', 'shim', 'drv'))
+        run_cc([clangxx, '-std=c++17', '-O2', '-ffp-contract=off', '-fno-strict-aliasing', '-march=' + march, '-Wall',
+                '-Wextra', '-I', os.path.dirname(cand), '-I', KIT, '-c', cand, '-o', ko])
+        for csrc, obj in ((os.path.join(KIT, 'shim_81c88940.c'), ho), (os.path.join(X.HERE, 'driver_81c88940.c'), do)):
+            run_cc([clang, '-std=gnu11', '-O2', '-ffp-contract=off', '-fno-strict-aliasing', '-march=' + march,
+                    '-DA64_WRITE_TRACK', '-Wno-everything'] + inc + ['-I', KIT, '-I', X.HERE, '-c', csrc, '-o', obj])
+        exe = os.path.join(bld, 'driver_%s.exe' % tag)
+        run_cc([clangxx, do, ho, ko] + objs + ['-o', exe])
+        exes[tag] = exe
+    return exes
+
+
+# ---- the comparison (replaces the harness's: the loop rule, values named by meaning) -----------------------------------
+STATS = {}
+SHOW = [3]
+
+
+def words(b, at, n=4):
+    at -= at % 16
+    chunk = b[at:at + 16 * ((n + 3) // 4)]
+    return ' '.join('%08x' % int.from_bytes(chunk[i:i + 4], 'little') for i in range(0, len(chunk), 4))
+
+
+def where(c, j):
+    for k, (addr, n) in enumerate(c['cmp']):
+        if j < n:
+            return 'region %d (%#x+%d), byte %d' % (k, addr, n, j)
+        j -= n
+    return '?'
+
+
+def lanes(q):
+    return ' '.join('%08x' % ((q >> (32 * i)) & 0xffffffff) for i in range(4))
+
+
+def named_diff(h, e, c, against):
+    """every difference between h (the run with the candidate) and e (Unicorn, or the lifted code alone), the
+    registers named by what they hold at the loop's exit"""
+    out = []
+    if h['mem'] != e['mem']:
+        j = next(i for i in range(min(len(h['mem']), len(e['mem']))) if h['mem'][i] != e['mem'][i])
+        out.append('mem@%d in %s: expected [%s] got [%s]' % (j, where(c, j), words(e['mem'], j), words(h['mem'], j)))
+    if h['fpsr'] != e['fpsr']:
+        out.append('fpsr expected %#x got %#x' % (e['fpsr'], h['fpsr']))
+    for i in range(32):
+        if h['x'][i] != e['x'][i]:
+            out.append('%s expected %#x got %#x' % (XNAME.get(i, 'integer register %d (not handed back)' % i),
+                                                    e['x'][i], h['x'][i]))
+    for i in range(32):
+        if h['q'][i] != e['q'][i]:
+            out.append('%s expected [%s] got [%s]' % (QNAME.get(i, 'vector register %d (not handed back)' % i),
+                                                      lanes(e['q'][i]), lanes(h['q'][i])))
+    if h['nzcv'] != e['nzcv']:
+        out.append('condition flags expected %x got %x' % (e['nzcv'], h['nzcv']))
+    return out
+
+
+def show_inputs(c):
+    x = c['x']
+    lines = ['    inputs: kind %s, records %d, fpcr %#x, fpsr %#x, scale s %#010x; the object %#x (its +0x28: the '
+             'record list address), slot 0 at %#x' % (c['kind'], c['n'], c['fpcr'], c['fpsr'], c['q'][0] & 0xffffffff,
+                                                      x[20], x[23])]
+    lines.append('    compared regions, in the order "mem@N" counts them: ' +
+                 ' '.join('%#x+%d' % (addr, n) for addr, n in c['cmp']))
+    for addr, data in c['writes']:
+        ws = ['%08x' % int.from_bytes(data[i:i + 4], 'little') for i in range(0, min(len(data) - len(data) % 4, 96), 4)]
+        lines.append('    mem %#x (%d bytes): %s%s' % (addr, len(data), ' '.join(ws), ' ...' if len(data) > 96 else ''))
+    return '\n'.join(lines)
+
+
+def compare(cases, emu, lif, hk, label, tot, show=12):
+    st = STATS.setdefault(label, dict(done=0, part={}, declined={}, watch={}, mism=0, records=0, native=0))
+    for i, (c, e, l, h) in enumerate(zip(cases, emu, lif, hk)):
+        if not e['ok']:
+            tot['noreturn'] += 1
+            continue
+        n = c['n']
+        tot['cases'] += 1
+        tot['records'] += n
+        st['records'] += n
+        a = h['answer']
+        nat = max(h['native'], 0)
+        tot['native'] += nat
+        st['native'] += nat
+        gate_open = (c['fpsr'] & 0x10) and not (c['fpcr'] & 0x06C8FF07)
+        watch = gate_open and c['kind'].split('/')[0] in WATCH_KINDS
+        if a == 1:
+            st['done'] += 1
+            tot['all native'] += 1
+            d = named_diff(h, e, c, 'Unicorn')
+            if nat != n:
+                d.append('all records reported done but %d of %d counted' % (nat, n))
+            what = 'every record done'
+        elif a >= 200:
+            why = a - 200
+            st['part'][why] = st['part'].get(why, 0) + 1
+            tot['part'] += 1
+            if watch:
+                st['watch'][why] = st['watch'].get(why, 0) + 1
+            d = named_diff(h, e, c, 'Unicorn')
+            what = 'stopped after %d of %d records (%s), the game\'s loop did the rest' % (nat, n, REASONS.get(why, why))
+        else:
+            why = -a - 100 if a <= -100 else 63
+            st['declined'][why] = st['declined'].get(why, 0) + 1
+            tot['none'] += 1
+            if watch:
+                st['watch'][why] = st['watch'].get(why, 0) + 1
+            d = named_diff(h, l, c, 'lifted')
+            what = 'none done (%s); compared with the game\'s loop alone' % REASONS.get(why, why)
+        if d:
+            tot['MISMATCHES'] += 1
+            st['mism'] += 1
+            if st['mism'] <= SHOW[0]:
+                say('MISMATCH %s case %d (%s): %s' % (label, i, what, '; '.join(d)))
+                say(show_inputs(c))
+
+
+def report(label):
+    st = STATS.get(label, dict(done=0, part={}, declined={}, watch={}, mism=0, records=0, native=0))
+    say('  %s: every record done %d calls; stopped part way %d (%s); none done %d (%s); records done %d of %d (%.1f%%)' % (
+        label, st['done'], sum(st['part'].values()),
+        ', '.join('%s %d' % (REASONS.get(k, k), v) for k, v in sorted(st['part'].items())) or '-',
+        sum(st['declined'].values()),
+        ', '.join('%s %d' % (REASONS.get(k, k), v) for k, v in sorted(st['declined'].items())) or '-',
+        st['native'], st['records'], 100.0 * st['native'] / max(1, st['records'])))
+    say('  %s: plain cloth calls (kinds %s) with the gate open not done whole: %s' % (
+        label, '/'.join(WATCH_KINDS), '{%s}' % ', '.join('%s: %d' % (REASONS.get(k, k), v) for k, v in sorted(st['watch'].items()))))
+
+
+# ---- the bench --------------------------------------------------------------------------------------------------------
+LINE = re.compile(r'(\d+) records a call, fpcr (\S+): lifted ([\d.]+) ns/record \((\d+) ns/call\), '
+                  r'hook\+SSE4\.1 ([\d.]+) ns/record \((\d+) ns/call\)')
+BENCH_SIZES = ('16', '64', '256', '1024')
+
+
+def bench(X, M, work, cut, cand):
+    out = os.path.join(work, 'bench')
+    os.makedirs(out, exist_ok=True)
+    clang, clangxx = os.path.join(BIN, 'x86_64-w64-mingw32-clang.exe'), os.path.join(BIN, 'x86_64-w64-mingw32-clang++.exe')
+    text = open(cut, encoding='utf-8').read()
+    spec = M.Spec()
+    inc = ['-I', X.GEN, '-I', X.RT, '-I', X.HERE, '-I', KIT]
+    srcs = []
+    for tag, body in (('lifted', spec.lifted_text(text)), ('spliced', spec.spliced_text(text))):
+        p = os.path.join(out, '%s.c' % tag)
+        open(p, 'w', encoding='utf-8').write(body)
+        srcs.append((p, [clang, '-c'] + X.LIFT))
+    stubs = X.stub_source(text, spec)
+    if stubs:
+        p = os.path.join(out, 'stubs.c')
+        open(p, 'w', encoding='utf-8').write(stubs)
+        srcs.append((p, [clang, '-c', '-O1', '-Wno-everything']))
+    host = ['-O2', '-ffp-contract=off', '-fno-strict-aliasing', '-march=x86-64-v3']
+    srcs += [(os.path.join(X.GEN, 'a64_suyu.c'), [clang, '-c', '-O2', '-march=x86-64-v3', '-ffp-contract=off',
+                                                  '-fno-strict-aliasing', '-DA64_WRITE_TRACK', '-Wno-everything']),
+             (cand, [clangxx, '-c', '-std=c++17', '-I', os.path.dirname(cand)] + host),
+             (os.path.join(KIT, 'shim_81c88940.c'), [clang, '-c', '-std=gnu11', '-DA64_WRITE_TRACK', '-Wno-everything',
+                                                     '-DCLOTH_WRITTEN(p,n)=bench_mark((p),(n))', '-include',
+                                                     os.path.join(X.HERE, 'bench_mark.h')] + host),
+             (os.path.join(X.HERE, 'bench_81c88940.c'), [clang, '-c', '-std=gnu11', '-O2', '-march=x86-64-v3',
+                                                         '-DA64_WRITE_TRACK', '-Wno-everything'])]
+    ofiles = []
+    for k, (src, args) in enumerate(srcs):
+        o = os.path.join(out, '%d_%s.o' % (k, os.path.basename(src)))
+        run_cc(args + inc + [src, '-o', o])
+        ofiles.append(o)
+    exe = os.path.join(out, 'bench_81c88940.exe')
+    run_cc([clangxx] + ofiles + ['-o', exe])
+    ok = True
+    for env_name, env_extra in (('clean w lanes, guest FPSR 0x10', {}), ('game mix of w lanes, guest FPSR 0x9f',
+                                                                           {'BENCH_W': 'game', 'BENCH_FPSR': '9f'})):
+        say('  -- %s (ns a call: the lifted loop / the candidate; best of 7 rounds)' % env_name)
+        env = dict(os.environ, **env_extra)
+        for n in BENCH_SIZES:
+            calls = []
+            for fz in ('0', 'fz'):
+                r = subprocess.run([exe, X.IMAGE, n, str(max(200, 2000000 // int(n))), fz], capture_output=True,
+                                   text=True, env=env)
+                m = LINE.search(r.stdout)
+                if r.returncode or not m:
+                    say('  bench %s %s FAILED: %s' % (n, fz, (r.stdout + r.stderr).strip()))
+                    ok = False
+                    continue
+                lif, hook = int(m.group(4)), int(m.group(6))
+                say('  %4s records, fpcr %-2s: lifted %7d ns, candidate %6d ns a call (%.2f ns a record, x%.1f)' % (
+                    n, m.group(2), lif, hook, float(m.group(5)), lif / max(hook, 1)))
+                calls.append(hook)
+            if calls:
+                say('  => mean at %s records: %.0f ns a call (%.2f ns a record)' % (
+                    n, sum(calls) / len(calls), sum(calls) / len(calls) / int(n)))
+    return ok
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('candidate')
+    ap.add_argument('--seeds', type=int, nargs='+', default=[11, 12])
+    ap.add_argument('--cases', type=int, default=20000)
+    ap.add_argument('--show', type=int, default=3)
+    ap.add_argument('--builds', nargs='+', default=['v3', 'v2', 'base'], choices=list(MARCH))
+    ap.add_argument('--bench', action='store_true', help='also run the speed bench')
+    ap.add_argument('--no-exact', action='store_true', help='skip the Unicorn runs')
+    ap.add_argument('--work', default=DEFAULT_WORK)
+    a = ap.parse_args()
+    cand = os.path.abspath(a.candidate)
+    if not os.path.isfile(cand):
+        sys.exit('no such file: %s' % cand)
+    work = os.path.abspath(a.work)
+    SHOW[0] = a.show
+    t0 = time.time()
+    src, cut = prepare(work)
+    X, M = load_harness(src, a.builds)
+    X.compare = compare
+    all_ok = True
+    if not a.no_exact:
+        build(X, M, work, cut, cand, a.builds)
+        say('built %s (%.0f s)' % (', '.join(a.builds), time.time() - t0))
+        for seed in a.seeds:
+            STATS.clear()
+            say('== seed %d, %d cases, builds %s' % (seed, a.cases, ' '.join(a.builds)))
+            ns = argparse.Namespace(cases=a.cases, batch=min(a.cases, 10000), seed=seed, mutate=0, no_build=True, keep=False)
+            rc = X.run(M.Spec(), ns)
+            for tag in a.builds:
+                report('%s hook' % tag)
+            bad = sum(st['mism'] for st in STATS.values())
+            ok = rc == 0 and bad == 0 and all(('%s hook' % t) in STATS for t in a.builds)
+            say('=> seed %d: %s' % (seed, 'PASS' if ok else 'FAIL (%d mismatching cases)' % bad))
+            all_ok &= ok
+    if a.bench:
+        say('== bench (x86-64-v3; one anchor tethering a grid, %s records a call, FPCR 0 and FZ)' % '/'.join(BENCH_SIZES))
+        all_ok &= bench(X, M, work, cut, cand)
+    say('(%.0f s)' % (time.time() - t0))
+    say('OVERALL: %s' % ('PASS' if all_ok else 'FAIL'))
+    sys.exit(0 if all_ok else 1)
+
+
+if __name__ == '__main__':
+    main()

@@ -1,0 +1,105 @@
+/* check.py's native side (after cloth-rewrite-tools\driver_81c7d2e0.c, same case and output format): runs each case
+   (one call of f_81c7d2e0 from its entry) through one of
+     lifted   the stock lift's f_81c7d2e0 (code_hot.c's copy, with the lift's runtime a64_suyu.c)
+     hook     the same function with the loop-entry splice (f_81c7d2e0_spliced): bend_link_shim.c's hos_cloth_81c7d2e0
+              with the candidate's cloth_bend_link_pass (the lifted loop for the rest)
+   driver <image.bin> <cases.bin> <out.bin> <mode>
+
+   cases.bin, per case: u32 n_write, n_cmp; u64 x[32]; u64 v[32][2]; u32 nzcv, fpcr, fpsr, pad;
+            n_write x (u32 addr, u32 len, bytes); n_cmp x (u32 addr, u32 len)
+   out.bin, per case:   u64 x[32]; u64 v[32][2]; u32 nzcv, fpsr; i32 native links (-1: lifted mode); i32 why;
+            the n_cmp regions' bytes after the call
+   TPIDR_EL0 is the constant TLS below (the case writes the thread's slot there). Writes into the image's range are
+   undone after each case. The routine's monitor-stream calls are stubs that stop the driver: the cases take the path
+   with no monitor stream on the thread, which makes no call. */
+#include <windows.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "a64.h"
+
+void f_81c7d2e0(Ctx *A64_NOESC c);
+void f_81c7d2e0_spliced(Ctx *A64_NOESC c);
+extern long cloth_hook_records_native, cloth_hook_records_lifted, cloth_hook_calls_declined;
+extern int cloth_shim_why;
+uint8_t a64_dirty[1u << 20];
+
+#define STUB(a) void f_##a(Ctx *A64_NOESC c) { (void)c; fprintf(stderr, "unexpected call of f_" #a "\n"); exit(9); }
+STUB(800430a0) STUB(800431c8) STUB(816e09e0) STUB(816e1700) STUB(816e23f0) STUB(816e2558) STUB(857ec268) STUB(857ec2f0)
+
+static const uint64_t DATA = 0x20000000, DATA_N = 0x4000000, IMG = 0x80000000, TLS = 0x23003000;
+static uint64_t img_n;
+
+void *cloth_guest_range(uint64_t a, uint64_t n) {
+    if (a >= DATA && n <= DATA_N && a - DATA <= DATA_N - n) return A64_PTR(a);
+    if (a >= IMG && n <= img_n && a - IMG <= img_n - n) return A64_PTR(a);
+    return NULL;
+}
+
+int main(int argc, char **argv) {
+    if (argc < 5) return 2;
+    const char *mode = argv[4];
+    FILE *f = fopen(argv[1], "rb");
+    if (!f) return 2;
+    fseek(f, 0, SEEK_END);
+    img_n = (uint64_t)ftell(f);
+    fseek(f, 0, SEEK_SET);
+    uint8_t *img = (uint8_t *)VirtualAlloc(A64_PTR(IMG), (img_n + 0xffff) & ~0xffffull, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    uint8_t *data = (uint8_t *)VirtualAlloc(A64_PTR(DATA), DATA_N, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    if (!img || !data || fread(img, 1, img_n, f) != img_n) return fprintf(stderr, "map failed\n"), 3;
+    fclose(f);
+    const int lifted_only = !strcmp(mode, "lifted");
+    FILE *in = fopen(argv[2], "rb"), *out = fopen(argv[3], "wb");
+    if (!in || !out) return 2;
+    static uint8_t buf[1 << 22];
+    enum { MAXU = 16 };
+    struct Undo { uint32_t a, n; uint8_t *b; } undo[MAXU];
+    static uint32_t cmp[2 * 64];
+    long cases = 0;
+    uint32_t hdr[2];
+    while (fread(hdr, 4, 2, in) == 2) {
+        Ctx c;
+        memset(&c, 0, sizeof c);
+        uint32_t fl[4];
+        if (fread(c.x, 8, 32, in) != 32 || fread(c.vreg, 16, 32, in) != 32 || fread(fl, 4, 4, in) != 4) return 4;
+        c.n = (fl[0] >> 3) & 1, c.z = (fl[0] >> 2) & 1, c.c = (fl[0] >> 1) & 1, c.v = fl[0] & 1;
+        c.fpcr = fl[1], c.fpsr = fl[2];
+        c.tpidr_el0 = TLS;
+        int nu = 0;
+        for (uint32_t k = 0; k < hdr[0]; k++) {
+            uint32_t al[2];
+            if (fread(al, 4, 2, in) != 2 || al[1] > sizeof buf) return 4;
+            if (fread(buf, 1, al[1], in) != al[1]) return 4;
+            if (!cloth_guest_range(al[0], al[1])) return fprintf(stderr, "case %ld: region %#x outside\n", cases, al[0]), 5;
+            if (al[0] >= IMG) {
+                if (nu == MAXU) return 4;
+                undo[nu].a = al[0], undo[nu].n = al[1], undo[nu].b = (uint8_t *)malloc(al[1]);
+                memcpy(undo[nu].b, A64_PTR(al[0]), al[1]);
+                nu++;
+            }
+            memcpy(A64_PTR(al[0]), buf, al[1]);
+        }
+        if (hdr[1] > 64 || (hdr[1] && fread(cmp, 4, 2 * hdr[1], in) != 2 * hdr[1])) return 4;
+        const long before = cloth_hook_records_native;
+        int32_t native = -1, why = 0;
+        if (lifted_only) {
+            f_81c7d2e0(&c);
+        } else {
+            cloth_shim_why = 0;
+            f_81c7d2e0_spliced(&c);
+            native = (int32_t)(cloth_hook_records_native - before);
+            why = cloth_shim_why;
+        }
+        uint32_t o[4] = {(uint32_t)c.n << 3 | (uint32_t)c.z << 2 | (uint32_t)c.c << 1 | c.v, (uint32_t)c.fpsr, (uint32_t)native,
+                         (uint32_t)why};
+        fwrite(c.x, 8, 32, out), fwrite(c.vreg, 16, 32, out), fwrite(o, 4, 4, out);
+        for (uint32_t k = 0; k < hdr[1]; k++) fwrite(A64_PTR(cmp[2 * k]), 1, cmp[2 * k + 1], out);
+        while (nu > 0) nu--, memcpy(A64_PTR(undo[nu].a), undo[nu].b, undo[nu].n), free(undo[nu].b);
+        cases++;
+    }
+    fclose(in), fclose(out);
+    printf("%s: %ld cases; links native %ld, lifted after a stop %ld; calls declined whole %ld\n", mode, cases,
+           cloth_hook_records_native, cloth_hook_records_lifted, cloth_hook_calls_declined);
+    return 0;
+}

@@ -1,0 +1,133 @@
+/* check.py's speed bench (after cloth-rewrite-tools\bench_81c86720.c): the stock lift's link loop (code_hot.c's
+   f_81c86720 cut at its labels L_81c868a8 .. L_81c86978, code_hot's flags, no PGO, the loop poll compiled out) against
+   the same cut with link_shim.c's hook spliced at its label calling the candidate, on the same cloth.
+
+   bench_link <image.bin> <grid side> <calls a round> <fpcr: 0 | fz>      (BENCH_W / BENCH_FPSR: bench_w.h)
+
+   The cloth: a side x side grid of particles (spacing 2 units, a gentle fold), particle data +4 an inverse mass (0 on
+   row 0: pinned, else 1), the links of a standard link set: the structural links row by row, then column by column
+   (consecutive links share a particle), then both shear diagonals; rest lengths 0.95 x the structural spacing and
+   1.05 x the diagonal (Gauss-Seidel never settles to zero corrections), stiffness 0.5, scale 1. One call = one pass
+   over all the links. Each round starts from the same particle state (copied in, not timed); the hook must end in the
+   same bytes and float status as the lifted loop, with every link done by the candidate. Best of 7 rounds. */
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <windows.h>
+#include "a64.h"
+#include "bench_w.h"
+
+void loop_lifted_81c86720(Ctx *A64_NOESC c);
+void loop_spliced_81c86720(Ctx *A64_NOESC c);
+extern long cloth_hook_records_native, cloth_hook_records_lifted, cloth_hook_calls_declined;
+uint8_t a64_dirty[1u << 20];
+
+static const uint64_t DATA = 0x20000000, DATA_N = 0x4000000, IMG = 0x80000000;
+static uint64_t img_n;
+void *cloth_guest_range(uint64_t a, uint64_t n) {
+    if (a >= DATA && n <= DATA_N && a - DATA <= DATA_N - n) return A64_PTR(a);
+    if (a >= IMG && n <= img_n && a - IMG <= img_n - n) return A64_PTR(a);
+    return NULL;
+}
+/* the marks the host's HOS_WRITTEN makes (every 4 KB page of the range), so the hook pays for them as the lifted stores
+   pay for theirs */
+void bench_mark(const void *p, size_t n) {
+    const uint64_t a = (uint64_t)((const uint8_t *)p - A64_MEM);
+    for (uint64_t pg = a >> 12; pg <= (a + n - 1) >> 12; pg++) a64_dirty[pg & ((1u << 20) - 1)] = 1;
+}
+
+static double now(void) {
+    LARGE_INTEGER f, t;
+    QueryPerformanceFrequency(&f), QueryPerformanceCounter(&t);
+    return (double)t.QuadPart / (double)f.QuadPart;
+}
+
+static int nrec;
+static void link(uint8_t *rec, int a, int b, float rl) {
+    const uint16_t ua = (uint16_t)a, ub = (uint16_t)b;
+    const float k = 0.5f;
+    memcpy(rec + 12 * nrec, &ua, 2), memcpy(rec + 12 * nrec + 2, &ub, 2);
+    memcpy(rec + 12 * nrec + 4, &rl, 4), memcpy(rec + 12 * nrec + 8, &k, 4);
+    nrec++;
+}
+
+int main(int argc, char **argv) {
+    if (argc < 5) return 2;
+    SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS);
+    const int side = atoi(argv[2]);
+    const long calls = atol(argv[3]);
+    const int fz = !strcmp(argv[4], "fz");
+    FILE *f = fopen(argv[1], "rb");
+    if (!f) return 2;
+    fseek(f, 0, SEEK_END);
+    img_n = (uint64_t)ftell(f);
+    fseek(f, 0, SEEK_SET);
+    uint8_t *img = VirtualAlloc(A64_PTR(IMG), (img_n + 0xffff) & ~0xffffull, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    uint8_t *data = VirtualAlloc(A64_PTR(DATA), DATA_N, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    if (!img || !data || fread(img, 1, img_n, f) != img_n) return 3;
+    fclose(f);
+    const uint64_t X23 = DATA, X24 = DATA + 0x1000000, R0 = DATA + 0x2000000, X20 = DATA + 0x3000000;
+    const int np = side * side;
+    float *pos = (float *)A64_PTR(X23), *pd = (float *)A64_PTR(X24);
+    for (int y = 0; y < side; y++)
+        for (int x = 0; x < side; x++) {
+            float *p = pos + 4 * (y * side + x);
+            p[0] = 100.0f + 2.0f * x, p[1] = 50.0f + 2.0f * y + 0.3f * sinf(0.4f * x), p[2] = -30.0f + 0.5f * cosf(0.3f * y), p[3] = 0;
+            float *q = pd + 4 * (y * side + x);
+            q[0] = 1, q[1] = y == 0 ? 0.0f : 1.0f, q[2] = 0, q[3] = 0;
+        }
+    uint8_t *rec = A64_PTR(R0);
+    const float s1 = 2.0f * 0.95f, s2 = 2.0f * 1.41421356f * 1.05f;
+    for (int y = 0; y < side; y++)
+        for (int x = 0; x + 1 < side; x++) link(rec, y * side + x, y * side + x + 1, s1);
+    for (int x = 0; x < side; x++)
+        for (int y = 0; y + 1 < side; y++) link(rec, y * side + x, (y + 1) * side + x, s1);
+    for (int y = 0; y + 1 < side; y++)
+        for (int x = 0; x + 1 < side; x++) link(rec, y * side + x, (y + 1) * side + x + 1, s2), link(rec, y * side + x + 1, (y + 1) * side + x, s2);
+    memcpy(A64_PTR(X20 + 0x28), &R0, 8);
+    bench_w_fill(pos, np);
+    const size_t pn = (size_t)np * 16;
+    uint8_t *s0 = malloc(pn), *ref = malloc(pn);
+    memcpy(s0, pos, pn);
+    Ctx c;
+    memset(&c, 0, sizeof c);
+    c.fpcr = fz ? 0x01000000u : 0, c.fpsr = bench_fpsr();
+    c.x[20] = X20, c.x[23] = X23, c.x[24] = X24;
+    const uint64_t fpsr0 = c.fpsr;   /* (each call starts from the same FPSR) */
+    const float one = 1.0f;
+    memcpy(&c.vreg[0][0], &one, 4);
+    double best[2] = {1e9, 1e9};
+    uint64_t fpsr_end[2] = {0, 0};
+    long nat_rec = 0, lif_rec = 0;
+    for (int round = 0; round < 7; round++) {
+        for (int v = 0; v < 2; v++) {
+            memcpy(pos, s0, pn);
+            const long n0 = cloth_hook_records_native, l0 = cloth_hook_records_lifted;
+            const double t0 = now();
+            if (v == 0) {
+                for (long i = 0; i < calls; i++) c.fpsr = fpsr0, c.x[9] = (uint64_t)nrec, loop_lifted_81c86720(&c);
+            } else {
+                for (long i = 0; i < calls; i++) c.fpsr = fpsr0, c.x[9] = (uint64_t)nrec, loop_spliced_81c86720(&c);
+            }
+            const double t = now() - t0;
+            fpsr_end[v] = c.fpsr;
+            if (t < best[v]) best[v] = t;
+            if (v == 0) memcpy(ref, pos, pn);
+            else if (memcmp(ref, pos, pn)) { fprintf(stderr, "the hook's slots DIFFER from the lifted loop's\n"); return 1; }
+            if (v) nat_rec += cloth_hook_records_native - n0, lif_rec += cloth_hook_records_lifted - l0;
+        }
+        if (fpsr_end[0] != fpsr_end[1]) { fprintf(stderr, "the hook's FPSR %#llx DIFFERS from the lifted loop's %#llx\n",
+                                                  (unsigned long long)fpsr_end[1], (unsigned long long)fpsr_end[0]); return 1; }
+    }
+    if (lif_rec || nat_rec != 7L * calls * nrec) {
+        fprintf(stderr, "not every link was done by the candidate: native %ld, lifted %ld, calls declined %ld\n", nat_rec, lif_rec,
+                cloth_hook_calls_declined);
+        return 1;
+    }
+    const double per = 1e9 / ((double)calls * nrec);
+    printf("grid %dx%d, %d links a call, fpcr %s: lifted %.2f ns/record (%.0f ns/call), hook %.2f ns/record (%.0f ns/call)\n",
+           side, side, nrec, fz ? "FZ" : "0", best[0] * per, best[0] * 1e9 / calls, best[1] * per, best[1] * 1e9 / calls);
+    return 0;
+}

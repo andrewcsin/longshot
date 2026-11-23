@@ -1,0 +1,14 @@
+/* check.py's driver: the harness's driver_81c7bd00.c (read-only) for the block loop region of 0x81db9a40 (entered at the
+   hook's label L_81dc0638, left at the loop's way out L_81dc1270), the lifted region alone or with the kit's hook */
+#define DRV_LIFTED f_81db9a40_region
+#define DRV_SPLICED f_81db9a40_spliced
+#define DRV_USE_SCALAR kit_use_scalar
+#define DRV_NATIVE kit_records_native
+#define DRV_LIFTED_N kit_records_lifted
+#define DRV_DECLINED kit_calls_declined
+#define DRV_ANSWER kit_last_answer
+void kit_report(void);
+#define main drv_main
+#include "driver_81c7bd00.c"
+#undef main
+int main(int argc, char **argv) { int r = drv_main(argc, argv); kit_report(); return r; }

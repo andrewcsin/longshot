@@ -1,0 +1,86 @@
+/* check.py's hook for the game's link pass over the kit interface (cloth_link.h): the thin glue between the harness's
+   driver (the lifted function's Ctx, at the pass loop's entry label) and cloth_link_pass. The implementer does not read
+   this file.
+
+   Loop form: the pass is a loop inside a larger function (a profiler scope around it), so the hook is spliced at the
+   loop's entry label:
+       L_81c868a8:;  switch (hos_cloth_81c86720(c)) { case 1: goto L_81c86978; case 2: goto L_81c868c0; default: break; }
+   0: nothing done, the lifted loop runs as before. 1: every link done; the registers the loop leaves are written from
+   the kernel's hand-back (ClothLinkEnd) and the call's own values (goto the loop's exit). 2: the first `done` links
+   done; the loop's head state for link `done` is set (count left, record pointer, the tiny constant) and the lifted loop
+   does the rest (goto the loop's head, which reads nothing else an earlier link left).
+
+   State at the label: x9 = the count (1 .. 2^31 - 1), x20 the constraint set (+0x28: the records), x23 the particle
+   slots, x24 the particle data, v0 lane 0 the scale. The loop leaves x9 = 0, x10 = records + 4 + 12 n, x11 = 0x7fffff,
+   x12 = b << 4, x13 = a << 4, x14 = the last record + 8, v1 = slot b as stored, v2 = slot b as read again, v3 = r in
+   all four lanes, v4 / v5 / v6 = the two inverse masses / the stiffness in lane 0 (the rest zero), v7 = slot a as read,
+   NZCV 0110 (the count reaching zero). */
+#include <string.h>
+#include "a64.h"
+#include "cloth_link.h"
+
+void *cloth_guest_range(uint64_t a, uint64_t n);
+#ifndef CLOTH_WRITTEN       /* Longshot: HOS_WRITTEN */
+#define CLOTH_WRITTEN(p, n) ((void)0)
+#endif
+
+long cloth_hook_records_native, cloth_hook_records_lifted, cloth_hook_calls_declined;
+/* the last call: 0 = done whole; > 0 = the kernel's why at its stop; < 0 = the hook's own decline */
+int cloth_shim_why;
+enum { SHIM_GATE = -1, SHIM_MEMORY = -2, SHIM_BAD_DONE = -4, SHIM_NO_WHY = -5 };
+
+static inline uint64_t lo64(uint32_t a, uint32_t b) { return (uint64_t)a | (uint64_t)b << 32; }
+
+#define CLOTH_SPAN (0x10000ull * 16)    /* any u16 slot of x23 / x24 */
+
+int hos_cloth_81c86720(Ctx *c) {
+    cloth_shim_why = 0;
+    const uint64_t n = c->x[9];
+    if (n - 1 >= 0x7fffffffull) return cloth_shim_why = SHIM_MEMORY, cloth_hook_calls_declined++, 0;   /* (not reachable) */
+    if (!RECOMP_FPX_OPEN(c)) return cloth_shim_why = SHIM_GATE, cloth_hook_calls_declined++, 0;
+    const uint8_t *op = (const uint8_t *)cloth_guest_range(c->x[20] + 0x28, 8);
+    if (!op) return cloth_shim_why = SHIM_MEMORY, cloth_hook_calls_declined++, 0;
+    uint64_t r0;
+    memcpy(&r0, op, 8);
+    const uint8_t *rec = (const uint8_t *)cloth_guest_range(r0, 12 * n);
+    uint8_t *pos = (uint8_t *)cloth_guest_range(c->x[23], CLOTH_SPAN);
+    const uint8_t *pd = (const uint8_t *)cloth_guest_range(c->x[24], CLOTH_SPAN);
+    if (!rec || !pos || !pd) return cloth_shim_why = SHIM_MEMORY, cloth_hook_calls_declined++, 0;
+    ClothLinkPass b;
+    memset(&b, 0, sizeof b);
+    b.slots = pos, b.particles = pd, b.links = rec, b.n = (uint32_t)n;
+    b.scale = (uint32_t)c->vreg[0][0];
+    b.fz = (int)((c->fpcr >> 24) & 1);
+    b.fpsr_in = (uint32_t)c->fpsr;
+    b.why = -99;
+    memset(&b.end, 0xa5, sizeof b.end);
+    cloth_link_pass(&b);
+    if (b.done > n) return cloth_shim_why = SHIM_BAD_DONE, cloth_hook_calls_declined++, 0;   /* (a fault: shows as a mismatch) */
+    if (b.done == 0) {
+        cloth_shim_why = b.why > 0 ? b.why : SHIM_NO_WHY;
+        return cloth_hook_calls_declined++, 0;
+    }
+    c->fpsr |= b.fpsr;
+    if (b.slot_lo <= b.slot_hi && b.slot_hi < 0x10000u)
+        CLOTH_WRITTEN(pos + 16 * (size_t)b.slot_lo, 16 * (size_t)(b.slot_hi - b.slot_lo + 1));
+    cloth_hook_records_native += b.done;
+    c->x[11] = 0x7fffff;
+    if (b.done == n) {
+        const ClothLinkEnd *z = &b.end;
+        c->x[9] = 0, c->x[10] = r0 + 4 + 12 * n;
+        c->x[12] = (uint64_t)z->b << 4, c->x[13] = (uint64_t)z->a << 4, c->x[14] = r0 + 12 * n - 4;
+        c->vreg[1][0] = lo64(z->pos_b_new[0], z->pos_b_new[1]), c->vreg[1][1] = lo64(z->pos_b_new[2], z->pos_b_new[3]);
+        c->vreg[2][0] = lo64(z->pos_b_again[0], z->pos_b_again[1]), c->vreg[2][1] = lo64(z->pos_b_again[2], z->pos_b_again[3]);
+        c->vreg[3][0] = c->vreg[3][1] = lo64(z->inv_len, z->inv_len);
+        c->vreg[4][0] = z->inv_mass_a, c->vreg[4][1] = 0;
+        c->vreg[5][0] = z->inv_mass_b, c->vreg[5][1] = 0;
+        c->vreg[6][0] = z->stiffness, c->vreg[6][1] = 0;
+        c->vreg[7][0] = lo64(z->pos_a[0], z->pos_a[1]), c->vreg[7][1] = lo64(z->pos_a[2], z->pos_a[3]);
+        c->n = 0, c->z = 1, c->c = 1, c->v = 0;   /* the count reaching zero */
+        return 1;
+    }
+    cloth_shim_why = b.why > 0 ? b.why : SHIM_NO_WHY;
+    cloth_hook_records_lifted += (long)(n - b.done);
+    c->x[9] = n - b.done, c->x[10] = r0 + 4 + 12ull * b.done;
+    return 2;
+}

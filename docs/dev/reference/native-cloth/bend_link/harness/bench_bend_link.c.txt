@@ -1,0 +1,143 @@
+/* check.py --bench (after cloth-rewrite-tools\bench_81c7d2e0.c, the same cloth and method): the stock lift's copy of the
+   bend link routine (code_hot.c's, built with code_hot's flags, no PGO, the loop poll compiled out: both favour the
+   lifted side) against the same routine with the loop-entry splice (bend_link_shim.c's hook with the candidate's
+   cloth_bend_link_pass), on the same cloth. Whole calls from the routine's entry (its prologue, the timer-scope checks on
+   the path without a monitor stream and its epilogue are lifted in both). Not a frame rate.
+
+   bench_bend_link <image.bin> <grid side> <links a call> <calls a round> <fpcr: 0 | fz>
+
+   The cloth: a side x side grid of particles (spacing 2 units, a gentle fold; w as BENCH_W says, bench_w.h), particle
+   data +4 an inverse mass (0 on one row: pinned), links = bend links two particles apart along rows and columns, cycled
+   to fill the count, lo 3.9, hi 4.02 (rest 4: the fold stretches some), k_lo 0.5, k_hi 0.8, scale 1. Each round starts
+   from the same particle state (copied in, not timed) and runs the given calls; the hook must end in the same bytes and
+   float status as the lifted routine and must have done every link itself. Best of 7 rounds.
+   BENCH_LIFTED_ONCE=1: the lifted routine runs in the first round only (its bytes are the reference; its time is then
+   from one round). */
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <windows.h>
+#include "a64.h"
+#include "bench_w.h"
+
+void f_81c7d2e0(Ctx *A64_NOESC c);
+void f_81c7d2e0_spliced(Ctx *A64_NOESC c);
+extern long cloth_hook_records_native, cloth_hook_records_lifted, cloth_hook_calls_declined;
+uint8_t a64_dirty[1u << 20];
+
+#define STUB(a) void f_##a(Ctx *A64_NOESC c) { (void)c; fprintf(stderr, "unexpected call of f_" #a "\n"); exit(9); }
+STUB(800430a0) STUB(800431c8) STUB(816e09e0) STUB(816e1700) STUB(816e23f0) STUB(816e2558) STUB(857ec268) STUB(857ec2f0)
+
+static const uint64_t DATA = 0x20000000, DATA_N = 0x4000000, IMG = 0x80000000;
+static uint64_t img_n;
+void *cloth_guest_range(uint64_t a, uint64_t n) {
+    if (a >= DATA && n <= DATA_N && a - DATA <= DATA_N - n) return A64_PTR(a);
+    if (a >= IMG && n <= img_n && a - IMG <= img_n - n) return A64_PTR(a);
+    return NULL;
+}
+/* the marks the host's HOS_WRITTEN makes (every 4 KB page of the range), so the hook pays for them as the lifted
+   stores pay for theirs */
+void bench_mark(const void *p, size_t n) {
+    const uint64_t a = (uint64_t)((const uint8_t *)p - A64_MEM);
+    for (uint64_t pg = a >> 12; pg <= (a + n - 1) >> 12; pg++) a64_dirty[pg & ((1u << 20) - 1)] = 1;
+}
+
+static double now(void) {
+    LARGE_INTEGER f, t;
+    QueryPerformanceFrequency(&f), QueryPerformanceCounter(&t);
+    return (double)t.QuadPart / (double)f.QuadPart;
+}
+
+int main(int argc, char **argv) {
+    if (argc < 6) return 2;
+    const int side = atoi(argv[2]), nrec = atoi(argv[3]);
+    const long calls = atol(argv[4]);
+    const int fz = !strcmp(argv[5], "fz");
+    const char *once = getenv("BENCH_LIFTED_ONCE");
+    const int lifted_once = once && *once == '1';
+    FILE *f = fopen(argv[1], "rb");
+    if (!f) return 2;
+    fseek(f, 0, SEEK_END);
+    img_n = (uint64_t)ftell(f);
+    fseek(f, 0, SEEK_SET);
+    uint8_t *img = VirtualAlloc(A64_PTR(IMG), (img_n + 0xffff) & ~0xffffull, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    uint8_t *data = VirtualAlloc(A64_PTR(DATA), DATA_N, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    if (!img || !data || fread(img, 1, img_n, f) != img_n) return 3;
+    fclose(f);
+    const uint64_t POS = DATA, PD = DATA + 0x1000000, REC = DATA + 0x2000000, OBJ = DATA + 0x3000000;
+    const uint64_t SCTX = DATA + 0x3001000, X8O = DATA + 0x3002000, TLS = DATA + 0x3003000, TLSO = DATA + 0x3004000;
+    const uint64_t SP = DATA + 0x3100000;
+    const int np = side * side;
+    float *pos = (float *)A64_PTR(POS), *pd = (float *)A64_PTR(PD);
+    for (int y = 0; y < side; y++)
+        for (int x = 0; x < side; x++) {
+            float *p = pos + 4 * (y * side + x);
+            p[0] = 100.0f + 2.0f * x, p[1] = 50.0f + 2.0f * y + 0.3f * sinf(0.4f * x), p[2] = -30.0f + 0.5f * cosf(0.3f * y), p[3] = 0;
+            float *q = pd + 4 * (y * side + x);
+            q[0] = 1, q[1] = y == 0 ? 0.0f : 1.0f, q[2] = 0, q[3] = 0;
+        }
+    uint8_t *rec = A64_PTR(REC);
+    const int links = 2 * side * (side - 2);
+    for (int i = 0; i < nrec; i++) {
+        const int l = i % links, h = l < side * (side - 2), m = h ? l : l - side * (side - 2);
+        int a, b;
+        if (h) { const int y = m / (side - 2), x = m % (side - 2); a = y * side + x, b = a + 2; }
+        else { const int y = m / side, x = m % side; a = y * side + x, b = a + 2 * side; }
+        const uint16_t p1 = (uint16_t)a, p2 = (uint16_t)b;
+        const float w[4] = {3.9f, 4.02f, 0.5f, 0.8f};
+        memcpy(rec + 20 * i, &p1, 2), memcpy(rec + 20 * i + 2, &p2, 2), memcpy(rec + 20 * i + 4, w, 16);
+    }
+    const uint32_t cnt = (uint32_t)nrec;
+    memcpy(A64_PTR(OBJ + 0x28), &REC, 8), memcpy(A64_PTR(OBJ + 0x30), &cnt, 4);
+    memcpy(A64_PTR(SCTX + 0x18), &X8O, 8), memcpy(A64_PTR(SCTX + 0x20), &POS, 8), memcpy(A64_PTR(X8O + 0x40), &PD, 8);
+    memcpy(A64_PTR(TLS + 0x20), &TLSO, 8);   /* [TLSO + 0x3e0] = 0: no monitor stream on this thread */
+    bench_w_fill(pos, np);
+    const size_t pn = (size_t)np * 16;
+    uint8_t *s0 = malloc(pn), *ref = malloc(pn);
+    memcpy(s0, pos, pn);
+    Ctx c;
+    memset(&c, 0, sizeof c);
+    c.fpcr = fz ? 0x01000000u : 0, c.fpsr = bench_fpsr(), c.tpidr_el0 = TLS;
+    const uint64_t fpsr0 = c.fpsr;   /* (each call starts from the same FPSR) */
+#define SETUP() (c.fpsr = fpsr0, c.x[0] = OBJ, c.x[1] = SCTX, c.x[31] = SP, c.vreg[0][0] = 0x3f800000u)
+    double best[2] = {1e9, 1e9};
+    long nat_rec = 0, lif_rec = 0;
+    uint64_t fpsr_l = 0;
+    for (int round = 0; round < 7; round++) {
+        for (int v = 0; v < 2; v++) {
+            if (v == 0 && lifted_once && round > 0) continue;
+            memcpy(pos, s0, pn);
+            const long n0 = cloth_hook_records_native, l0 = cloth_hook_records_lifted;
+            const double t0 = now();
+            if (v == 0) {
+                for (long i = 0; i < calls; i++) SETUP(), f_81c7d2e0(&c);
+            } else {
+                for (long i = 0; i < calls; i++) SETUP(), f_81c7d2e0_spliced(&c);
+            }
+            const double t = now() - t0;
+            if (t < best[v]) best[v] = t;
+            if (v == 0) memcpy(ref, pos, pn), fpsr_l = c.fpsr;
+            else {
+                if (memcmp(ref, pos, pn) || fpsr_l != c.fpsr) {
+                    fprintf(stderr, "the hook DIFFERS from the lifted routine (memory %s, fpsr %#llx / %#llx)\n",
+                            memcmp(ref, pos, pn) ? "differs" : "equal", (unsigned long long)c.fpsr, (unsigned long long)fpsr_l);
+                    return 1;
+                }
+                nat_rec += cloth_hook_records_native - n0, lif_rec += cloth_hook_records_lifted - l0;
+            }
+        }
+    }
+    const double per = 1e9 / ((double)calls * nrec);
+    printf("BENCH grid %dx%d links %d fpcr %s: lifted %.2f ns/link (%.0f ns/call), hook %.2f ns/link (%.0f ns/call), "
+           "x%.2f; links native %ld, lifted %ld, calls declined %ld\n",
+           side, side, nrec, fz ? "FZ" : "0", best[0] * per, best[0] * 1e9 / calls, best[1] * per, best[1] * 1e9 / calls,
+           best[0] / best[1], nat_rec, lif_rec, cloth_hook_calls_declined);
+    if (lif_rec || cloth_hook_calls_declined) {
+        fprintf(stderr, "the hook did not do every link itself (%ld lifted, %ld calls declined)\n", lif_rec,
+                cloth_hook_calls_declined);
+        return 1;
+    }
+    return 0;
+}

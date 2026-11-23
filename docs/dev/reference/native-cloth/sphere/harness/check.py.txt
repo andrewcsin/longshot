@@ -1,0 +1,540 @@
+"""Check a candidate cloth_sphere.cpp (the sphere contact pass, cloth_sphere.h) against the game's own routine in Unicorn,
+and optionally time it, without editing the harness or any Longshot worktree.
+
+    venv\\Scripts\\python.exe -I longshot-dev\\cloth-spec\\sphere\\check.py <candidate.cpp> [--seeds 11 12]
+        [--cases 20000] [--show 3] [--builds v3 v2 base] [--bench] [--no-exact] [--work DIR]
+
+It copies what it needs from longshot-dev\\cloth-rewrite-tools (the case generator exact_81c1a240.py with the modules it
+imports, the driver driver_81b8c000.c with one line added) into a work folder of its own (default
+build-native\\cloth-spec\\sphere\\work), with the copies' fixed paths pointed there, and builds and runs only there. The
+builder's compiler folder is put on PATH here. The lifted routine (2 MB of C) is compiled once and kept in the work folder
+(seeded from build-native\\cloth-rewrite\\k81c1a240\\build when the text there is the same).
+
+A case is one whole call of the routine (f_81c1a240, its constructor callee too). Unicorn runs the game's instructions from
+the entry to the return, and records the state at the record loop's end (the tail's head). The driver runs the lifted
+routine alone, and with the two splices answered by shim_81c1a240.c (this folder), which calls the candidate. Per case
+and build, by what the candidate did:
+  - every record, or the first records and then the lifted loop the rest: at the loop's end, every byte of the case's
+    memory (the 68 frame words the records spill are left out: LIVE.md), FPSR and the registers read after the loop or
+    kept by it (the record pointer, the reloaded count and instance, the collidable, the frame pointer, SP) against
+    Unicorn's; at the return, the memory (the same 68 words left out: below SP then), FPSR and the callee-saved
+    registers (x19-x30, SP, the low halves of v8-v15) against Unicorn's;
+  - none (the candidate declined, or the shim did before calling it): everything at the return against the lifted
+    routine alone (the candidate must have written nothing).
+Exit code 0 and "OVERALL: PASS" only when every run passed (and, with --bench, the bench ran).
+"""
+import argparse
+import os
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import time
+
+sys.dont_write_bytecode = True
+KIT = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.abspath(os.path.join(KIT, '..', '..', '..'))
+TOOLS = os.path.join(ROOT, 'longshot-dev', 'cloth-rewrite-tools')
+GEN = os.path.join(ROOT, 'build-hookshot', 'work-stock', 'sa', 'gen')
+BIN = os.path.join(ROOT, 'build-hookshot', 'builder', 'llvm-mingw', 'bin')
+CACHED = os.path.join(ROOT, 'build-native', 'cloth-rewrite', 'k81c1a240', 'build')
+DEFAULT_WORK = os.path.join(ROOT, 'build-native', 'cloth-spec', 'sphere', 'work')
+COPIED = ('exact_81c7f880.py', 'exact_81c7bd00.py', 'exact_81b8c000.py', 'exact_81c1a240.py', 'step9_exact.py',
+          'step7_exact.py', 'driver_81b8c000.c')
+MARCH = {'v3': 'x86-64-v3', 'v2': 'x86-64-v2', 'base': 'x86-64'}
+os.environ['PATH'] = BIN + os.pathsep + os.environ.get('PATH', '')
+
+ADDR, CALLEE = '81c1a240', '80bf039c'
+LOOP_END = 0x81c1f854          # the tail's head: the state there is compared (the shim's tail splice)
+FRAME_BELOW = 0x460            # the routine's frame: the body's SP = the caller's SP - 0x460
+# the frame words a record writes (spills, never read again: LIVE.md), as offsets from the body's SP
+DEAD = [o for o in range(0x50, 0x90, 4)] + [o for o in range(0xa0, 0x140, 4)] + [o for o in range(0x150, 0x170, 4)] + \
+       [o for o in range(0x180, 0x190, 4)]
+assert len(DEAD) == 68
+WHY = {0: 'all records', 1: 'float mode', 2: 'values', 3: 'repeated index', 100: 'not reached (no records)',
+       101: 'shim: memory', 102: 'shim: slots meet what the routine reads', 103: 'shim: loop bound'}
+SNAP_HDR = 6 * 4 + 6 * 8 + 2 * 4
+LOOP_REGS = ('the record pointer past the records done', 'the list count (reloaded)', 'the cloth instance (reloaded)',
+             'the collidable', 'the frame pointer', 'SP')
+
+
+def say(*a):
+    print(*a, flush=True)
+
+
+def run_cc(args):
+    r = subprocess.run(args, capture_output=True, text=True)
+    if r.returncode:
+        say('BUILD FAILED: ' + ' '.join(os.path.basename(x) if os.path.isabs(x) else x for x in args[:1]) + ' ...')
+        say((r.stdout + r.stderr).strip()[-6000:])
+        say('OVERALL: FAIL')
+        sys.exit(1)
+    return r
+
+
+# ---- the work folder ------------------------------------------------------------------------------------------------
+def prepare(work):
+    src = os.path.join(work, 'src')
+    os.makedirs(src, exist_ok=True)
+    for f in COPIED:
+        shutil.copyfile(os.path.join(TOOLS, f), os.path.join(src, f))
+    subs = {
+        'exact_81c7f880.py': [("ROOT = os.path.abspath(os.path.join(HERE, '..', '..'))", 'ROOT = %r' % ROOT),
+                              ("OUT = os.path.join(ROOT, 'build-native', 'cloth-rewrite', 'exact')",
+                               'OUT = %r' % os.path.join(work, 'unused-exact')),
+                              ("BLD = os.path.join(ROOT, 'build-native', 'cloth-rewrite', 'build')",
+                               'BLD = %r' % os.path.join(work, 'unused-build'))],
+        'exact_81c1a240.py': [("path = os.path.join(S9.ROOT, 'build-native', 'cloth-rewrite', 'k81c1a240', 'where.json')",
+                               'path = %r' % os.path.join(work, 'where.json'))],
+        'driver_81b8c000.c': [('        int32_t native = -1, answer = 0;\n',
+                               '        int32_t native = -1, answer = 0;\n        kit_case_begin(cases, hdr[1], cmp);\n'),
+                              ('void step7_use_scalar(int on);\n',
+                               'void step7_use_scalar(int on);\nvoid kit_case_begin(long i, uint32_t ncmp, const uint32_t *cmp);\n')],
+    }
+    for f, ss in subs.items():
+        p = os.path.join(src, f)
+        t = open(p, encoding='utf-8').read()
+        for old, new in ss:
+            assert t.count(old) == 1, (f, old)
+            t = t.replace(old, new)
+        open(p, 'w', encoding='utf-8').write(t)
+    wj = os.path.join(work, 'where.json')
+    if not os.path.exists(wj):   # (which translated file holds the routine and its callee: else found by a slow scan)
+        old = os.path.join(os.path.dirname(CACHED), 'where.json')
+        if os.path.exists(old):
+            shutil.copyfile(old, wj)
+    return src
+
+
+def cut(fn, addr):
+    out, on = [], False
+    with open(os.path.join(GEN, fn), encoding='utf-8', errors='replace') as fh:
+        for line in fh:
+            if not on and line.startswith(('void f_%s(' % addr, 'static void s_%s_' % addr, 'void s_%s_' % addr)) \
+                    and not line.rstrip().endswith(';'):
+                on = True
+            if on:
+                out.append(line)
+                if line.rstrip() == '}':
+                    on = False
+                    out.append('\n')
+    return ''.join(out)
+
+
+def texts(X, M):
+    """the lifted routine, its callee and the spliced routine (the text #2036's nx2/oot_patches.py makes)"""
+    spec = M.Spec()
+    main = cut(spec.cut_file, ADDR)
+    callee = cut(dict(spec.callees)[CALLEE], CALLEE)
+    decl = ''.join('void f_%s(Ctx *A64_NOESC);\n' % a for a in sorted(set(re.findall(X.CALLED, main + callee))))
+    lifted = X.PREFIX + decl + main
+    head = 'void f_%s(Ctx *__restrict A64_NOESC c) {\n' % ADDR
+    assert lifted.count(head) == 1
+    inc_line = '#include "a64.h"\n'
+    assert lifted.startswith(inc_line)
+    spl = lifted.replace(inc_line, inc_line + 'extern int hos_cloth_81c1a240(Ctx *A64_NOESC c);\n'
+                         'extern int hos_cloth_81c1a240_tail(Ctx *A64_NOESC c);\n', 1)
+    spl = spl.replace(head, head.replace('f_%s(' % ADDR, 'f_%s_spliced(' % ADDR))
+    tag = '   /* (nx2/oot_patches.py: HOS_NATIVE_CLOTH, host/oot_cloth.c) */'
+    for label, line in (('L_81c1a59c', '    if (c->x[9] == 0 && hos_cloth_81c1a240(c)) goto L_81c1f84c;'),
+                        ('L_81c1f854', '    if (hos_cloth_81c1a240_tail(c)) goto L_81c2acac;')):
+        lab = '%s:;\n' % label
+        assert spl.count(lab) == 1, label
+        spl = spl.replace(lab, lab + line + tag + '\n')
+    return lifted, X.PREFIX + decl + callee, spl, sorted(set(re.findall(X.CALLED, main + callee)) - {ADDR, CALLEE})
+
+
+def build(X, M, work, cand, builds):
+    bld = os.path.join(work, 'build')
+    os.makedirs(bld, exist_ok=True)
+    clang, clangxx = os.path.join(BIN, 'x86_64-w64-mingw32-clang.exe'), os.path.join(BIN, 'x86_64-w64-mingw32-clang++.exe')
+    lifted, callee, spliced, called = texts(X, M)
+    inc = ['-I', X.GEN, '-I', X.RT]
+    objs = []
+    for tag, body in (('lifted', lifted), ('callee', callee), ('spliced', spliced)):
+        c_path, o_path = os.path.join(bld, '%s_%s.c' % (tag, ADDR)), os.path.join(bld, '%s.o' % tag)
+        old = open(c_path, encoding='utf-8').read() if os.path.exists(c_path) else None
+        if old != body or not os.path.exists(o_path):
+            cached_c, cached_o = os.path.join(CACHED, '%s_%s.c' % (tag, ADDR)), os.path.join(CACHED, '%s.o' % tag)
+            if os.path.exists(cached_c) and os.path.exists(cached_o) and open(cached_c, encoding='utf-8').read() == body:
+                shutil.copyfile(cached_o, o_path)
+            else:
+                say('compiling the %s routine (once; a few minutes for the 2 MB ones)' % tag)
+                open(c_path, 'w', encoding='utf-8').write(body)
+                run_cc([clang, '-c'] + X.LIFT + inc + [c_path, '-o', o_path])
+            open(c_path, 'w', encoding='utf-8').write(body)
+        objs.append(o_path)
+    s_c, s_o = os.path.join(bld, 'stubs.c'), os.path.join(bld, 'stubs.o')
+    open(s_c, 'w', encoding='utf-8').write('#include <stdlib.h>\n#include "a64.h"\n' + ''.join(
+        'void f_%s(Ctx *A64_NOESC c) { (void)c; abort(); }\n' % a for a in called) +
+        'A64Fn a64_lookup(uint64_t a) { (void)a; abort(); }\n'
+        'void a64_ijump_site(Ctx *A64_NOESC c, uint64_t t, uint64_t *s) { (void)c, (void)t, (void)s; abort(); }\n')
+    run_cc([clang, '-c', '-O1', '-Wno-everything'] + inc + [s_c, '-o', s_o])
+    objs.append(s_o)
+    rt_o = os.path.join(bld, 'rt.o')
+    if not os.path.exists(rt_o):
+        run_cc([clang, '-c', '-O2', '-march=x86-64-v3', '-ffp-contract=off', '-fno-strict-aliasing', '-DA64_WRITE_TRACK',
+                '-Wno-everything'] + inc + [os.path.join(X.GEN, 'a64_suyu.c'), '-o', rt_o])
+    objs.append(rt_o)
+    exes = {}
+    for tag in builds:
+        march = MARCH[tag]
+        ko, ho, do = (os.path.join(bld, '%s_%s.o' % (x, tag)) for x in ('cand', 'shim', 'drv'))
+        run_cc([clangxx, '-std=c++17', '-O2', '-ffp-contract=off', '-fno-strict-aliasing', '-fno-exceptions', '-fno-rtti',
+                '-march=' + march, '-Wall', '-Wextra', '-I', os.path.dirname(cand), '-I', KIT, '-c', cand, '-o', ko])
+        run_cc([clang, '-std=gnu11', '-O2', '-ffp-contract=off', '-fno-strict-aliasing', '-march=' + march,
+                '-DA64_WRITE_TRACK', '-Wall', '-Wextra'] + inc + ['-I', KIT, '-c', os.path.join(KIT, 'shim_81c1a240.c'), '-o', ho])
+        run_cc([clang, '-std=gnu11', '-O2', '-ffp-contract=off', '-fno-strict-aliasing', '-march=' + march,
+                '-DA64_WRITE_TRACK', '-DDRV_LIFTED=f_%s' % ADDR, '-DDRV_SPLICED=f_%s_spliced' % ADDR, '-Wno-everything'] +
+               inc + ['-c', os.path.join(work, 'src', 'driver_81b8c000.c'), '-o', do])
+        exe = os.path.join(bld, 'driver_%s.exe' % tag)
+        run_cc([clangxx, do, ho, ko] + objs + ['-o', exe])
+        exes[tag] = exe
+    return exes
+
+
+# ---- Unicorn, with the state at the loop's end ------------------------------------------------------------------------
+def emulate(X, cases, spec):
+    from unicorn import Uc, UC_ARCH_ARM64, UC_MODE_ARM, UC_HOOK_CODE
+    from unicorn import arm64_const as K
+    C = X.C
+    uc = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
+    uc.ctl_set_cpu_model(K.UC_CPU_ARM64_MAX)
+    img = bytearray(C.image())
+    PACIBSP, RETAB, NOP, RET = 0xd503237f, 0xd65f0fff, 0xd503201f, 0xd65f03c0
+    for a in range(spec.start, spec.end, 4):
+        o = a - C.BASE
+        w = struct.unpack_from('<I', img, o)[0]
+        if w in (PACIBSP, RETAB):
+            struct.pack_into('<I', img, o, NOP if w == PACIBSP else RET)
+    uc.mem_map(C.BASE, (len(img) + 0xFFFF) & ~0xFFFF)
+    uc.mem_write(C.BASE, bytes(img))
+    uc.mem_map(X.STOP, 0x1000)
+    uc.mem_write(X.STOP, b'\x1f\x20\x03\xd5')
+    uc.mem_map(X.DATA, X.DATA_N)
+    XR = [getattr(K, 'UC_ARM64_REG_X%d' % i) for i in range(29)] + [K.UC_ARM64_REG_X29, K.UC_ARM64_REG_X30, K.UC_ARM64_REG_SP]
+    QR = [getattr(K, 'UC_ARM64_REG_Q%d' % i) for i in range(32)]
+    cur = {}
+
+    def at_end(u, addr, size, data):
+        c = cur['c']
+        cur['snap'] = dict(x=[u.reg_read(XR[i]) for i in (8, 9, 15, 20, 29, 31)], fpsr=u.reg_read(K.UC_ARM64_REG_FPSR),
+                           mem=b''.join(bytes(u.mem_read(a, n)) for a, n in c['cmp']))
+    uc.hook_add(UC_HOOK_CODE, at_end, begin=LOOP_END, end=LOOP_END)
+    res = []
+    for ci, c in enumerate(cases):
+        cur['c'], cur['snap'] = c, None
+        for a, b in c['writes']:
+            uc.mem_write(a, b)
+        for r, v in zip(XR, c['x']):
+            uc.reg_write(r, v & (2 ** 64 - 1))
+        for r, v in zip(QR, c['q']):
+            uc.reg_write(r, v)
+        uc.reg_write(K.UC_ARM64_REG_NZCV, c['nzcv'] << 28)
+        uc.reg_write(K.UC_ARM64_REG_FPCR, c['fpcr'])
+        uc.reg_write(K.UC_ARM64_REG_FPSR, c['fpsr'])
+        try:
+            uc.emu_start(spec.start, X.STOP, count=50_000_000)
+            ok = uc.reg_read(K.UC_ARM64_REG_PC) == X.STOP
+        except Exception as e:   # noqa: BLE001 (a fault is a result)
+            ok = False
+            say('case %d (%s): fault %s at %#x' % (ci, c['kind'], e, uc.reg_read(K.UC_ARM64_REG_PC)))
+        res.append(dict(ok=ok, x=[uc.reg_read(r) for r in XR], q=[uc.reg_read(r) for r in QR],
+                        nzcv=(uc.reg_read(K.UC_ARM64_REG_NZCV) >> 28) & 15, fpsr=uc.reg_read(K.UC_ARM64_REG_FPSR),
+                        mem=b''.join(bytes(uc.mem_read(a, n)) for a, n in c['cmp']), snap=cur['snap']))
+    return res
+
+
+def read_snaps(path, cases):
+    out = {}
+    if not os.path.exists(path):
+        return out
+    data = open(path, 'rb').read()
+    p = 0
+    while p < len(data):
+        ci, called, n, done, why, _ = struct.unpack_from('<6i', data, p)
+        x = list(struct.unpack_from('<6Q', data, p + 24))
+        fpsr = struct.unpack_from('<I', data, p + 72)[0]
+        m = sum(k for _, k in cases[ci]['cmp'])
+        mem = data[p + SNAP_HDR:p + SNAP_HDR + m]
+        p += SNAP_HDR + m
+        out[ci] = dict(called=called, n=n, done=done, why=why, x=x, fpsr=fpsr, mem=mem)
+    return out
+
+
+# ---- the comparison ----------------------------------------------------------------------------------------------------
+def dead_mask(c):
+    """the byte offsets, in the case's compared memory, of the 68 frame words the records spill"""
+    body = c['x'][31] - FRAME_BELOW
+    words = {body + o for o in DEAD}
+    offs, base = [], 0
+    for a, n in c['cmp']:
+        for w in words:
+            if a <= w < a + n:
+                offs.extend(range(base + w - a, base + min(w + 4, a + n) - a))
+        base += n
+    return offs
+
+
+def masked(mem, offs):
+    if not offs:
+        return mem
+    b = bytearray(mem)
+    for o in offs:
+        b[o] = 0
+    return bytes(b)
+
+
+NAMES = []   # (lo, hi, name) of the generator's blocks (exact_81b8c000.py's layout), set in main
+
+
+def block_name(a):
+    for lo, hi, nm in NAMES:
+        if lo <= a < hi:
+            return nm
+    return 'memory'
+
+
+def where(c, j):
+    for k, (addr, n) in enumerate(c['cmp']):
+        if j < n:
+            what = "the stack (the caller's SP - 0x5c0 ..)" if k == 0 else block_name(addr)
+            extra = ''
+            if what in ('the positions', 'the previous positions'):
+                extra = ", slot %d from the array's base %#x" % ((addr + j - NAMES_BASE[what]) // 16, NAMES_BASE[what])
+            return '%s (region %#x+%d), address %#x%s' % (what, addr, n, addr + j, extra)
+        j -= n
+    return '?'
+
+
+NAMES_BASE = {}
+
+
+def mem_diff(a, b, c):
+    if a == b:
+        return []
+    j = next(i for i in range(min(len(a), len(b))) if a[i] != b[i])
+    k = j - j % 4
+    return ['memory in %s: expected %s got %s' % (where(c, j), a[k:k + 16].hex(), b[k:k + 16].hex())]
+
+
+def lo64(q):
+    return q & ((1 << 64) - 1)
+
+
+def show_inputs(c):
+    lines = ['    inputs: kind %s, %d particles (%d records of 16), fpcr %#x, fpsr %#x' % (
+        c['kind'], c['n'], c['n'] // 16, c['fpcr'], c['fpsr'])]
+    for addr, data in c['writes'][1:]:
+        ws = ['%08x' % int.from_bytes(data[i:i + 4], 'little') for i in range(0, min(len(data) - len(data) % 4, 96), 4)]
+        lines.append('    mem %#x (%d bytes): %s%s' % (addr, len(data), ' '.join(ws), ' ...' if len(data) > 96 else ''))
+    return '\n'.join(lines)
+
+
+STATS = {}
+SHOW = [3]
+
+
+def set_bases(c):
+    for a, b in c['writes']:
+        if block_name(a) == 'the cloth instance':
+            NAMES_BASE['the positions'] = struct.unpack_from('<Q', b, 0x20)[0]
+            NAMES_BASE['the previous positions'] = struct.unpack_from('<Q', b, 0x30)[0]
+
+
+def compare(label, cases, emu, lif, hk, snaps):
+    st = STATS.setdefault(label, dict(cases=0, particles=0, native=0, all=0, part={}, none={}, mism=0, noreturn=0))
+    for i, (c, e, lf, h) in enumerate(zip(cases, emu, lif, hk)):
+        if not e['ok']:
+            st['noreturn'] += 1
+            continue
+        st['cases'] += 1
+        st['particles'] += c['n']
+        set_bases(c)
+        s = snaps.get(i)
+        done = s['done'] if s and s['called'] else 0
+        why = (s['why'] if s['called'] else 100) if s else 100
+        st['native'] += 16 * done
+        d = []
+        if s and s['called'] and done:
+            offs = dead_mask(c)
+            what = 'all %d records' % s['n'] if done == s['n'] else '%d of %d records (%s), the lifted loop the rest' % (
+                done, s['n'], WHY.get(why, why))
+            if done == s['n']:
+                st['all'] += 1
+            else:
+                st['part'][why] = st['part'].get(why, 0) + 1
+            es = e['snap']
+            if es is None:
+                d.append('Unicorn never reached the loop end')
+            else:
+                for k, nm in enumerate(LOOP_REGS):
+                    if s['x'][k] != es['x'][k]:
+                        d.append('at the loop end, %s: expected %#x got %#x' % (nm, es['x'][k], s['x'][k]))
+                if s['fpsr'] != es['fpsr']:
+                    d.append('at the loop end, FPSR: expected %#x got %#x' % (es['fpsr'], s['fpsr']))
+                d += ['at the loop end, ' + x for x in mem_diff(masked(es['mem'], offs), masked(s['mem'], offs), c)]
+            for r in range(19, 32):
+                if h['x'][r] != e['x'][r]:
+                    d.append('at the return, %s: expected %#x got %#x' % ('SP' if r == 31 else 'x%d' % r, e['x'][r], h['x'][r]))
+            for r in range(8, 16):
+                if lo64(h['q'][r]) != lo64(e['q'][r]):
+                    d.append('at the return, d%d: expected %#x got %#x' % (r, lo64(e['q'][r]), lo64(h['q'][r])))
+            if h['fpsr'] != e['fpsr']:
+                d.append('at the return, FPSR: expected %#x got %#x' % (e['fpsr'], h['fpsr']))
+            d += ['at the return, ' + x for x in mem_diff(masked(e['mem'], offs), masked(h['mem'], offs), c)]
+        else:
+            st['none'][why] = st['none'].get(why, 0) + 1
+            what = 'no record done (%s): compared with the lifted routine alone' % WHY.get(why, why)
+            d = ['%s' % x for x in X_DIFF(h, lf)]
+        if d:
+            st['mism'] += 1
+            if st['mism'] <= SHOW[0]:
+                say('MISMATCH %s case %d (%s): %s' % (label, i, what, '; '.join(d[:6])))
+                say(show_inputs(c))
+
+
+def X_DIFF(h, lf):
+    out = []
+    for k in ('x', 'q'):
+        regs = [i for i in range(32) if h[k][i] != lf[k][i]]
+        if regs:
+            out.append('%s registers %s differ from the lifted routine alone' % (k, regs))
+    for k in ('nzcv', 'fpsr'):
+        if h[k] != lf[k]:
+            out.append('%s %#x, the lifted routine alone %#x' % (k, h[k], lf[k]))
+    if h['mem'] != lf['mem']:
+        j = next(i for i in range(min(len(h['mem']), len(lf['mem']))) if h['mem'][i] != lf['mem'][i])
+        out.append('memory byte %d differs from the lifted routine alone' % j)
+    return out
+
+
+def report(label):
+    st = STATS.get(label)
+    if not st:
+        say('  %s: no cases' % label)
+        return
+    say('  %s: %d calls (%d did not return in Unicorn); every record done %d; part way %d (%s); none %d (%s); '
+        'particles in records done %d of %d (%.1f%%); MISMATCHES %d' % (
+            label, st['cases'], st['noreturn'], st['all'], sum(st['part'].values()),
+            ', '.join('%s %d' % (WHY.get(k, k), v) for k, v in sorted(st['part'].items())) or '-',
+            sum(st['none'].values()), ', '.join('%s %d' % (WHY.get(k, k), v) for k, v in sorted(st['none'].items())) or '-',
+            st['native'], st['particles'], 100.0 * st['native'] / max(1, st['particles']), st['mism']))
+
+
+def run_seed(X, M, work, exes, builds, seed, ncases, batch):
+    spec = M.Spec()
+    out = os.path.join(work, 'run')
+    os.makedirs(out, exist_ok=True)
+    done = bno = 0
+    t0 = time.time()
+    ok = True
+    while done < ncases:
+        nb = min(batch, ncases - done)
+        g = spec.gen([seed, bno])
+        cases = [g.case() for _ in range(nb)]
+        path = os.path.join(out, 'cases.bin')
+        X.E.write_cases(cases, path)
+        emu = emulate(X, cases, spec)
+        res = {}
+        for tag, mode in [('v3', 'lifted')] + [(b, 'hook') for b in builds]:
+            o = os.path.join(out, 'out_%s_%s.bin' % (tag, mode))
+            sp = os.path.join(out, 'snap_%s_%s.bin' % (tag, mode))
+            if os.path.exists(sp):
+                os.remove(sp)
+            env = dict(os.environ, KIT_SNAP=sp if mode == 'hook' else '')
+            r = subprocess.run([exes[tag], X.IMAGE, path, o, mode], capture_output=True, text=True, env=env)
+            if r.returncode:
+                say('the driver (%s, %s) stopped: exit %d %s %s' % (tag, mode, r.returncode, r.stdout.strip()[-800:],
+                                                                  r.stderr.strip()[-2000:]))
+                return False
+            res[(tag, mode)] = (X.read_driver(o, cases), read_snaps(sp, cases) if mode == 'hook' else {})
+        lif = res[('v3', 'lifted')][0]
+        for b in builds:
+            hk, sn = res[(b, 'hook')]
+            compare('%s' % b, cases, emu, lif, hk, sn)
+        done += nb
+        bno += 1
+        say('  seed %d: %d of %d cases; mismatching cases so far %s; %.0f s' % (
+            seed, done, ncases, [STATS.get(b, {}).get('mism', 0) for b in builds], time.time() - t0))
+    return ok
+
+
+# ---- the bench ---------------------------------------------------------------------------------------------------------
+def bench(work, cand, image):
+    out = os.path.join(work, 'bench')
+    os.makedirs(out, exist_ok=True)
+    clangxx = os.path.join(BIN, 'x86_64-w64-mingw32-clang++.exe')
+    exe = os.path.join(out, 'bench_sphere.exe')
+    flags = ['-std=c++17', '-O2', '-ffp-contract=off', '-fno-strict-aliasing', '-fno-exceptions', '-fno-rtti',
+             '-march=x86-64-v3']
+    run_cc([clangxx] + flags + ['-I', os.path.dirname(cand), '-I', KIT, '-c', cand, '-o', os.path.join(out, 'cand.o')])
+    run_cc([clangxx] + flags + ['-I', KIT, '-c', os.path.join(KIT, 'bench_sphere.cpp'), '-o', os.path.join(out, 'bench.o')])
+    run_cc([clangxx, os.path.join(out, 'bench.o'), os.path.join(out, 'cand.o'), '-o', exe])
+    ok = True
+    for w in ('rec1', 'rec3', 'rec8', 'mix'):
+        for fl in ('game', 'clean'):
+            r = subprocess.run([exe, w, fl, image], capture_output=True, text=True)
+            if r.returncode:
+                say('  bench %s %s FAILED: %s' % (w, fl, (r.stdout + r.stderr).strip()))
+                ok = False
+                continue
+            say('  ' + r.stdout.strip())
+    return ok
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('candidate')
+    ap.add_argument('--seeds', type=int, nargs='+', default=[11, 12])
+    ap.add_argument('--cases', type=int, default=20000)
+    ap.add_argument('--show', type=int, default=3)
+    ap.add_argument('--builds', nargs='+', default=['v3', 'v2', 'base'], choices=list(MARCH))
+    ap.add_argument('--bench', action='store_true', help='also run the speed bench')
+    ap.add_argument('--no-exact', action='store_true', help='skip the Unicorn runs')
+    ap.add_argument('--work', default=DEFAULT_WORK)
+    a = ap.parse_args()
+    cand = os.path.abspath(a.candidate)
+    if not os.path.isfile(cand):
+        sys.exit('no such file: %s' % cand)
+    work = os.path.abspath(a.work)
+    SHOW[0] = a.show
+    t0 = time.time()
+    src = prepare(work)
+    sys.path.insert(0, src)
+    import importlib
+    X = importlib.import_module('exact_81c7bd00')
+    M = importlib.import_module('exact_81c1a240')
+    EX = M.EX
+    NAMES.extend([(EX.COLL, EX.COLL + 0x1000, 'the collidable'), (EX.SHAPE, EX.SHAPE + 0x1000, 'the shape'),
+                  (EX.LIST, EX.LIST + 0x1000, 'the list header'), (EX.RCELL, EX.RCELL + 0x100, 'the radii cell'),
+                  (EX.FCELL, EX.FCELL + 0x100, 'the frictions cell'), (EX.INST, EX.INST + 0x1000, 'the cloth instance'),
+                  (EX.PDOBJ, EX.PDOBJ + 0x1000, 'the particle data object'), (EX.IDX0, EX.IDX0 + 0x10000, 'the record list'),
+                  (EX.RAD0, EX.RAD0 + 0x10000, 'the radii'), (EX.FRIC0, EX.FRIC0 + 0x10000, 'the frictions'),
+                  (EX.POS0, EX.POS0 + 0x100000, 'the positions'), (EX.PREV0, EX.PREV0 + 0x100000, 'the previous positions'),
+                  (EX.PD0, EX.PD0 + 0x100000, 'the particle data')])
+    all_ok = True
+    if not a.no_exact:
+        exes = build(X, M, work, cand, a.builds)
+        say('built %s (%.0f s)' % (', '.join(a.builds), time.time() - t0))
+        for seed in a.seeds:
+            STATS.clear()
+            say('== seed %d, %d cases, builds %s' % (seed, a.cases, ' '.join(a.builds)))
+            ok = run_seed(X, M, work, exes, a.builds, seed, a.cases, min(a.cases, 4000))
+            for b in a.builds:
+                report(b)
+            bad = sum(st['mism'] for st in STATS.values())
+            ok = ok and bad == 0 and all(b in STATS for b in a.builds)
+            say('=> seed %d: %s' % (seed, 'PASS' if ok else 'FAIL (%d mismatching cases)' % bad))
+            all_ok &= ok
+    if a.bench:
+        say('== bench (x86-64-v3: ns a call of cloth_sphere_records and ns a record; best of 15 rounds)')
+        all_ok &= bench(work, cand, X.IMAGE)
+    say('(%.0f s)' % (time.time() - t0))
+    say('OVERALL: %s' % ('PASS' if all_ok else 'FAIL'))
+    sys.exit(0 if all_ok else 1)
+
+
+if __name__ == '__main__':
+    main()

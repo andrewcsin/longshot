@@ -136,6 +136,8 @@ fn parse(args: &[String]) -> std::result::Result<Args, Usage> {
         "lift" | "compile" => need(&a.work, "--work"),
         "sources" => None,
         "stamps" => None,
+        #[cfg(debug_assertions)]
+        "panic-test" => None,
         "" => Some(Usage("a command is needed".into())),
         other => Some(Usage(format!("unknown command {other:?}"))),
     };
@@ -227,6 +229,7 @@ fn build_cmd(a: &Args) -> ExitCode {
         }
     };
     let log = p.work.log();
+    on_panic(format(a), Some(&log));
     let mut files: Vec<&Path> = vec![&log];
     if let Some(l) = &o.log {
         files.push(l);
@@ -325,10 +328,52 @@ fn run(a: &Args, r: &Reporter) -> Result<bool> {
             r.send(Event::Stamps { stamps: build_core::report::Stamps { compiler, translator } });
             return Ok(true);
         }
+        #[cfg(debug_assertions)]
+        "panic-test" => {
+            // (a test's: a panic on a worker, as a bug in a stage would be)
+            let _ = std::thread::spawn(|| panic!("a test's panic")).join();
+            unreachable!("the hook ends the process")
+        }
         _ => unreachable!("parse() takes only these"),
     }
     r.log(format!("{} took {:.1} s", a.command, t.elapsed().as_secs_f64()));
     Ok(true)
+}
+
+/// How a panic is said: the output's format and the run log's place, once a build knows them.
+static SAID: std::sync::Mutex<Option<(Format, Option<PathBuf>)>> = std::sync::Mutex::new(None);
+
+/// A bug's panic, anywhere in the program, said as an `error` event (`internal_error`, with where the log is) on
+/// stdout and in the log, and the process ended with status 1: a launcher reading the events sees the build stop
+/// with a reason, not a stream that ends.
+fn on_panic(format: Format, log: Option<&Path>) {
+    *SAID.lock().unwrap_or_else(|p| p.into_inner()) = Some((format, log.map(Path::to_path_buf)));
+    static HOOK: std::sync::Once = std::sync::Once::new();
+    HOOK.call_once(|| {
+        std::panic::set_hook(Box::new(|info| {
+            let (format, log) = SAID.lock().unwrap_or_else(|p| p.into_inner()).clone().unwrap_or((Format::Text, None));
+            let what = info
+                .payload()
+                .downcast_ref::<&str>()
+                .map(|s| s.to_string())
+                .or_else(|| info.payload().downcast_ref::<String>().cloned())
+                .unwrap_or_default();
+            let place = info.location().map(|l| format!(" at {}:{}", l.file(), l.line())).unwrap_or_default();
+            let text = format!(
+                "The builder stopped on an internal error ({what}{place}). Please send the build log{} to the \
+                 Longshot issues page.",
+                log.as_ref().map(|l| format!(" ({})", l.display())).unwrap_or_default()
+            );
+            let event = Event::Error { code: "internal_error", text };
+            Reporter::stdout(format).send(event.clone());
+            if let Some(l) = &log
+                && let Ok(f) = std::fs::OpenOptions::new().append(true).create(true).open(l)
+            {
+                Reporter::to(format, Box::new(f)).send(event);
+            }
+            std::process::exit(1);
+        }));
+    });
 }
 
 /// The sources this program carries (build.rs: `LONGSHOT_SOURCES`).
@@ -353,6 +398,7 @@ fn main() -> ExitCode {
     if matches!(a.command.as_str(), "build" | "update") {
         return build_cmd(&a);
     }
+    on_panic(format(&a), None);
     let r = Reporter::stdout(format(&a));
     match run(&a, &r) {
         Ok(true) => ExitCode::SUCCESS,

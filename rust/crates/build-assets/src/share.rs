@@ -63,8 +63,9 @@ pub fn read_list(path: &Path) -> Result<(Vec<u8>, Vec<Vec<u8>>)> {
             "No pipeline list yet: {LIST} is not in the game folder. The game writes it as you play: play a while, then save it again."
         ))
     })?;
-    let body =
-        pipelines::unpack(&data, LIST, None).map_err(|e| share_error(format!("{LIST} cannot be shared: {e}.")))?;
+    // (no more than a list someone sent may be: an xz the game folder holds could unpack to any size)
+    let body = pipelines::unpack(&data, LIST, Some(pipelines::SENT_MOST))
+        .map_err(|e| share_error(format!("{LIST} cannot be shared: {e}.")))?;
     let recs: Vec<Vec<u8>> = match pipelines::parse(&body, LIST, true) {
         Ok(r) => r.into_iter().map(<[u8]>::to_vec).collect(),
         Err(e) => {

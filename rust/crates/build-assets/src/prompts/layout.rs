@@ -16,15 +16,15 @@ use super::faces::sw;
 pub const LAYOUTS: &str = "UI/Layout2Archive/Common.Product.100.Nin_Ounce_NVN2.blarc.zs";
 
 fn f32_at(d: &[u8], at: usize) -> Option<f32> {
-    Some(f32::from_le_bytes(d.get(at..at + 4)?.try_into().ok()?))
+    Some(f32::from_le_bytes(d.get(at..at.checked_add(4)?)?.try_into().ok()?))
 }
 
 fn u32_at(d: &[u8], at: usize) -> Option<u32> {
-    Some(u32::from_le_bytes(d.get(at..at + 4)?.try_into().ok()?))
+    Some(u32::from_le_bytes(d.get(at..at.checked_add(4)?)?.try_into().ok()?))
 }
 
 fn u64_at(d: &[u8], at: usize) -> Option<usize> {
-    Some(u64::from_le_bytes(d.get(at..at + 8)?.try_into().ok()?) as usize)
+    Some(u64::from_le_bytes(d.get(at..at.checked_add(8)?)?.try_into().ok()?) as usize)
 }
 
 fn find(hay: &[u8], needle: &[u8], from: usize, to: usize) -> Option<usize> {
@@ -150,11 +150,13 @@ const HINT_SCALE: f64 = 0.1;
 /// (+0x120) and the count (+0x130).
 fn layout_panes(lay: &[u8]) -> Option<Vec<(String, usize)>> {
     let (names, recs, n) = (u64_at(lay, 0x118)?, u64_at(lay, 0x120)?, u32_at(lay, 0x130)? as usize);
+    // (each pane is 8 bytes of each table: no more of them than the layout holds)
+    let n = n.min(lay.len() / 8);
     let mut out = Vec::with_capacity(n);
     for k in 0..n {
-        let name = u64_at(lay, names + 8 * k)?;
+        let name = u64_at(lay, names.checked_add(8 * k)?)?;
         let end = lay.get(name..)?.iter().position(|&b| b == 0)? + name;
-        out.push((String::from_utf8_lossy(&lay[name..end]).into_owned(), u64_at(lay, recs + 8 * k)?));
+        out.push((String::from_utf8_lossy(&lay[name..end]).into_owned(), u64_at(lay, recs.checked_add(8 * k)?)?));
     }
     Some(out)
 }

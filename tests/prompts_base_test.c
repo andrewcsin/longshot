@@ -5,7 +5,7 @@
    makes the synthetic file, the runs and the base, decodes the frame and checks it, and checks a file that is not the
    base's (another game version) is refused.
 
-       prompts_base_test <base> <the game's file> <textures.bin> <out>     exit 0: written; 1: refused (not the base's file); 2: the base wrong */
+       prompts_base_test <base> <the game's file> <textures.bin> <out>     exit 0: written; 1: refused (not the base's file); 2: the base wrong; 3: the base refused */
 #include "../host/prompts_base.h"
 #include <stdlib.h>
 #include <string.h>
@@ -34,7 +34,8 @@ int main(int argc, char **argv) {
     size_t bn = 0, gn = 0, tn = 0;
     unsigned char *bytes = slurp(argv[1], &bn), *game = slurp(argv[2], &gn), *t = slurp(argv[3], &tn);
     HosPromptsBase base;
-    if (!game || !t || !hos_prompts_base_parse(&base, bytes, bn)) return 2;
+    if (!game || !t) return 2;
+    if (!hos_prompts_base_parse(&base, bytes, bn)) return 3;
     /* every run's range is in the base (the patch checks its bytes against the file's as it streams) */
     HosPatchRun *runs = (HosPatchRun *)malloc(4096 * sizeof *runs);
     size_t n = 0, at = 8;

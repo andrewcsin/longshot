@@ -24,9 +24,10 @@ int hos_prompts_base_parse(HosPromptsBase *b, uint8_t *bytes, size_t n) {
     at += 4;
     const size_t runs_at = at;
     uint64_t last = 0;
-    for (uint32_t r = 0; r < nr; r++) {   /* (whole, in order, apart: base_at's search relies on it) */
+    for (uint32_t r = 0; r < nr; r++) {   /* (whole, in order, apart, never touching: base_at finds a range in one run,
+                                              and the builder merges runs that touch) */
         const uint32_t off = at + 8 <= n ? rd32(bytes + at) : 0, len = at + 8 <= n ? rd32(bytes + at + 4) : 0;
-        if (at + 8 > n || len > n - at - 8 || (r && off < last) || (uint64_t)off + len > rd64(bytes + 8)) {
+        if (at + 8 > n || len > n - at - 8 || (r && off <= last) || (uint64_t)off + len > rd64(bytes + 8)) {
             free(bytes);
             return 0;
         }

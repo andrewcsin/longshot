@@ -423,7 +423,8 @@ void a64_svc(Ctx *c, uint32_t imm) {
     }
     case 0x0F: { /* SetThreadCoreMask(handle, ideal core, mask): -1 keeps the ideal core, -2/-3 defaults */
         HosThread *t = thread_handle((uint32_t)c->x[0]);
-        if (t) hos_thread_affinity(t, (int)c->x[1], c->x[2]);
+        /* the real kernel refuses an empty affinity; only nn::os::SetThreadCoreMask's 0 is the game's no-affinity */
+        if (t && c->x[2]) hos_thread_affinity(t, (int)c->x[1], c->x[2]);
         c->x[0] = t ? R_OK : 0xE401;
         return;
     }

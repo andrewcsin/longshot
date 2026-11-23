@@ -54,7 +54,7 @@ signature_offset = 0x74
 signature = "79409289 34000009/ff00001f 37100008/fff8001f"   # (ldrh w9, [x20, #0x48]; cbz w9, *; tbnz w8, #2, *)
 ```
 
-That is the shape of the supported build's first site, the Insert menu's Text speed and Text size (`game/oot_text_step.c`),
+That is the shape of the supported build's first site, the Insert menu's Text speed and Text size (the text system mod, `game/mods/text`),
 with a made-up signature in place of the table's. The order of
 the definitions is the order of several hooks at one instruction. The locations may come in any order, but are kept in
 the same one.

@@ -378,8 +378,11 @@ Ported, not fixed here: #2272's self-review fixes, which #2286's head has in C, 
 
 ## Where each C file went
 
-The C is replaced, not kept beside the Rust. "Ported from untested C" in a commit means its C (Phase 5 of the mod API:
-audio and audio groups, saved flags, pause-menu slots, behaviour-tree calls) never ran in the game.
+The C is replaced, not kept beside the Rust: every file on the left is deleted. What is left of the game side's C is
+the Insert menu's Mods page (`game/mods.c`, `mods_list.c`: the list, its order and switches, the ExeFS patches' state)
+and the game's static menu rows (`game/menu/rows.c`), each marked `(C)` in `game.h`. "Ported from untested C" in a
+commit means its C (Phase 5 of the mod API: audio and audio groups, saved flags, pause-menu slots, behaviour-tree
+calls) never ran in the game.
 
 ### The game's features (as #2411, `game-boundary` at `f79e6c57`, moved them)
 
@@ -391,9 +394,9 @@ hooks generic names (`hos_oot_state` is `game_state`). The Rust exports those na
 | `host/game_call.c`, `game_call.h` (the host's: they stay) | `guest::call`, `oot::call`, through `host-sys` |
 | `game/flags.c`, `flags.h` | `oot::flags` |
 | `game/phases.c`, `phases.h` | `game_sites::phase` |
-| `game/sites.c`, `sites.h`, `sites.def` (`game/sites/` the tables) | `game-sites` (`sites.def` stays the list) |
+| `game/sites.c`, `sites.h`, `sites.def` (`game/sites/` the tables) | `game-sites` (`sites.def` stays the list); `hos_site_callee`, the thread-local the lifted code writes, is the host's (`host/game_call.c`) |
 | the mod API's `host/game/{actors,attach,camera,items,locations,pad,pause,player,queries,rays,rewards,rules,skips,songs,spawn,state,texts,watch}.c` (never in #2411: Phase 5's tip) | `oot::{actors,attach,camera,items,locations,pad,pause,player,queries,rays,rewards,rules,skips,songs,spawn,state,texts,watch}` |
-| `game/oot_sites.c` | each callback beside its feature; the registrations in `oot::engine` |
+| `game/oot_sites.c` | each callback beside its feature; the registrations in `oot::engine`. The renderer's six (the scene format, dynamic resolution, the fixed scale) are the host's C, `host/render_sites.c`, installed by `oot::engine` through `host_sys::sites` |
 | `game/oot_heap_retry.c` | `oot::fixes::heap_retry` (core) |
 | `game/oot_barrier.c/h` | `oot::fixes::barrier` (core) |
 | `game/oot_high_fps.c/h` | `oot::fixes::high_fps` (core) |
@@ -405,7 +408,7 @@ hooks generic names (`hos_oot_state` is `game_state`). The Rust exports those na
 | `game/oot_menu.c` | `oot::menus` (the menus' mouse; core) |
 | `game/oot_wide_sites.c`, `game/hos_wide_ui.c` (`host/hos_wide_size.h` stays the host's) | `mods/widescreen` |
 | `game/oot_text_step.c`, `oot_text_size.c` | `mods/text` |
-| #2411's `oot::fov` (`game/crates/oot/src/fov.rs`, which replaced `oot_fov.c`) | `mods/fov` over `oot::sysmods::fov`; `hos_oot_fov` kept for the C site until `game-sites` takes the sites over |
+| #2411's `oot::fov` (`game/crates/oot/src/fov.rs`, which replaced `oot_fov.c`), `oot::options` | `mods/fov` over `oot::sysmods::fov` (the export `hos_oot_fov` went with `oot_sites.c`: oot exports nothing) |
 | `game/oot_damage.c` | `mods/damage` |
 | `game/oot_sprint.c`, the walk rows | `mods/sprint-walk` |
 | `game/oot_autoload.c` | `mods/skip-title` |
@@ -417,9 +420,9 @@ hooks generic names (`hos_oot_state` is `game_state`). The Rust exports those na
 | `game/discord_activity.c/h`, `discord_rpc.c` | the `discord` script system mod (`game/mods/discord`), which already did this over `longshot/ipc` |
 | `game/texts.c` | `content::texts` (the console's wording made the PC's) |
 | `game/game_layout.c/h` | `longshot-game::layout` |
-| `game/mods.c`, `mods_list.c/h` | `api::loader`, `longshot-game::romfs` (`hos_mods_romfs`, `hos_mods_file`, `hos_mods_dir_extras`) |
+| `game/mods.c`'s RomFS index, size table and cheats' part | `api::loader`, `content::layers` through `longshot-game::romfs` (`hos_mods_romfs`, `hos_mods_file`, `hos_mods_dir_extras`); the cheat files and their switches `mods/cheats`. The Mods page (`hos_mods_init`, `hos_mod_info`, `hos_mod_edit`, `hos_mods_changed`) and `mods_list.c/h` stay C |
 | `game/menu/rows.c` (the game's static rows) | each system mod's settings through `MenuHandle`, laid out by `mods/game-settings` |
-| the game parts of `host/nn_hid.c`, `nn_vi.c`, `control.c`, `input_movie.c` | `longshot-game::{input,runtime,control}` through `game.h` |
+| the game parts of `host/nn_hid.c`, `nn_vi.c`, `hos_thread.c`, `control.c`, `input_movie.c`: the walk (`walk_held`, `walk_percent`, `move_keys_stick`), the ocarina's note wait (`hos_oc_wait`, `hos_oc_last_kind`, `hos_oc_beat`), `realtime_step`'s game part, `hos_camera_scale`, `hos_text_scale`, `hos_movie_frames`, the whole-frame counters and the loops' step (`host/frame_whole.h`, `loop_step.h`), `hos_gfx_module`, `hos_input_movie_option` | `longshot-game::{input,sysmods,runtime,control}` through `game.h` (`game_walk_read`, `game_walk_stick`, `game_note_wait`, `game_note_wait_poll`, `game_note_kind`, `game_presented`, `game_camera_scale`, `game_clock_read`, `game_movie_seen_ns`, `game_movie_setting`, `game_movie_setting_value`), over `oot::video` and `mods/sprint-walk` |
 | `gpu/vk/menu/{sprint,walk,widescreen,discord}.cpp`, the cheat and debug rows of `debug_tools.cpp`, `camera.cpp`'s game rows | each system mod's settings; laid out by `mods/game-settings` |
 | `gpu/vk/menu/{crt,colour_vision}.cpp` | `mods/crt`, `mods/colour-vision` (settings and a post-process pass); the C++ passes stay |
 

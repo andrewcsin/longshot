@@ -44,6 +44,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "build-driver"
+version = "0.1.0"
+dependencies = [
+ "build-compile",
+ "build-core",
+ "game-files",
+ "image-build",
+ "lift",
+ "serde",
+ "serde_json",
+ "sha1_smol",
+ "sites",
+]
+
+[[package]]
 name = "cfg"
 version = "0.1.0"
 dependencies = [
@@ -202,6 +217,15 @@ version = "0.1.0"
 dependencies = [
  "mir",
  "profile",
+]
+
+[[package]]
+name = "longshot-build"
+version = "0.1.0"
+dependencies = [
+ "build-core",
+ "build-driver",
+ "serde_json",
 ]
 
 [[package]]

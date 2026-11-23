@@ -34,11 +34,66 @@ that need them in memory, flags are values, and the calling convention, tail cal
 | `crates/game-files` | The builder's read stage: the .nup (listed, verified, its exefs unpacked, its romfs indexed for the game to read in place: `longshot_romfs.idx`, format in `src/romfs.rs`, read by `host/romfs_index.c`), the code modules (LZ4 and ZBIC, `src/zstd.rs`), the dump's checks, the mods' ExeFS patches, the game's title, the disk |
 | `crates/image-build` | The image (`image.bin`, `image.json`): the modules laid out where Eden loads them, patched, relocated and bound |
 | `crates/longshot-lift` | The command: `lift`, `discover`, `sites`, `profile`, `words`, `decode` |
-| `crates/build-compile` | The new builder's compile: every unit and its flags, keys by content (the compiler, the flags, the source, the headers its depfile lists), the object store, the scheduler under the memory gate, the links (`cargo run -p build-compile --example plan -- --work <dir>` shows what it would compile) |
+| `crates/build-compile` | The new builder's compile: every unit and its flags, keys by content (the compiler, the flags, the source, the headers its depfile lists), the object store, the scheduler under the memory gate, the links; it builds gen/ as below, the host with `-I gen/rt` (`cargo run -p build-compile --example plan -- --work <dir>` shows what it would compile) |
+| `crates/build-driver` | The driver: the stages in order with their caches, the work folder and the stores, the game folder's files (below, "longshot-build") |
+| `crates/longshot-build` | The command players' builders run (below) |
 | `rt/` | The runtime the lifted code and the host share (`a64.h`, `a64_rt.c`, `a64_fp.c`), written into gen/rt/ by the lift |
 
 Still to come: guest registers passed between functions in machine registers. The new builder replaces the old one
 only when the [parity gates](../docs/dev/reference/parity-gates.md) pass.
+
+## longshot-build
+
+The command a player's builder runs (the launchers call it; no Python is needed). A clean break from
+`nx2/make_game.py`: none of its options, its `@@` lines or its folder layouts.
+
+```
+longshot-build build --game <file.nup | dump folder> --out <game folder> [--work <dir>] [--store <dir>] [--root <tools>]
+                     [--jobs N] [--json] [--language <code>] [--upscaler dlss,fsr4|none] [--compile-shaders most|all]
+                     [--no-prepare-shaders] [--user <folder>] [--log <file>]
+longshot-build update <game folder> [the same, but --game, --out, --language and --user]
+longshot-build check --game <file.nup | dump folder>         # exit 0: the supported build; 1: another
+longshot-build image --game <...> --work <dir> [--out <folder>]   # one stage at a time, for developers to run and time
+longshot-build index --game <file.nup> --out <folder>
+longshot-build lift --work <dir>
+longshot-build compile --work <dir> [--upscaler ..]
+```
+
+With `--json` it writes versioned JSON Lines events on stdout and nothing else there
+([the events](../docs/dev/reference/build-events.md)); without it, the same as text for a person. Every failure a
+player can act on is an `error` event with a stable `code`. Exit status 0 done, 1 stopped, 2 a command line it does
+not take.
+
+**A build** (`build_driver::build::build`):
+1. The work folder held (`longshot-build.lock`: one build at a time), the PC kept awake, the game folder apart from
+   the builder's folders and writable, warnings for a hard drive or little room.
+2. **Read**: the exefs from the .nup (game-files), the mods' ExeFS patches (mods.json's order, clashes with hook sites
+   refused), the image (image-build). The romfs's index (`longshot_romfs.idx`: the game reads the .nup in place) is
+   written on a thread of its own from then on, beside the lift and the compile.
+3. **Lift** (lift::whole): unchanged units kept by their keys, a whole lift taken from the lifts' store by its key.
+4. **Compile** (build_compile): every object by its key from the object store, the rest compiled. A failure leaves
+   the next build what it needs not to fail the same way (the renderer's objects, a unit lifted again, the game's
+   objects and the lift's key after a failed link).
+5. **Finish**: the new files staged as `.new` and swapped in together (unchanged ones not copied again:
+   `.longshot_installed.json`), the assets (texts, prompts, shader list, pipeline lists: optional in the game),
+   `language.txt`, `longshot_version.txt`, `exefs_patches.txt`, and `longshot_build.json`, what `update` builds the
+   folder again from (its game, its upscalers, its user folder). The times (`build_times.json`) and the `done` event.
+6. **Shaders**: the built game run with `--prepare-shaders` (`build_driver::shaders`); never a failed build. A Windows
+   game built on Linux, `--no-prepare-shaders` or `LONGSHOT_NO_PREPARE` leave it to the game's first start.
+
+**Where things are**: a work folder per game folder in the per-user cache, and stores every work folder shares:
+
+```
+<cache>/                       LONGSHOT_CACHE, else %LOCALAPPDATA%\Longshot\Build or ~/.cache/longshot-build
+  work/<folder name>-<hash>/   exefs/, image/, gen/, build/, build_times.json, build.log, longshot-build.lock
+  store/compile/               the object store (objects/, manifests/), by key; --store or LONGSHOT_STORE moves both
+  store/lifts/<key>/           whole lifts, hard-linked
+```
+
+The stores are outside the tools' folder, so a new builder release finds them: a unit's object key is its compiler,
+its flags and its bytes (a lifted unit's bytes are its functions' code and the parts of the lifter that wrote them),
+never a path, the builder's version or a build-wide option. So a mod, a hook site or an ExeFS patch that changes one
+function compiles one unit, and a release that lifts the same units compiles nothing of the game.
 
 ## The whole lift
 

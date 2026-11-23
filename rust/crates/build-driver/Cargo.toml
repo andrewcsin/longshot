@@ -1,0 +1,21 @@
+[package]
+name = "build-driver"
+description = "The builder's driver: a player's dump to a game folder, the stages in order with their caches, the work folder and the stores, the game folder's files"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+build-compile.workspace = true
+build-core.workspace = true
+game-files.workspace = true
+image-build.workspace = true
+lift.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha1_smol.workspace = true
+sites.workspace = true
+
+[lints]
+workspace = true

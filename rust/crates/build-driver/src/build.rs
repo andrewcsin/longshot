@@ -1,0 +1,535 @@
+//! A build: the stages in order, each with its cache, and the game folder put together.
+//!
+//! 1. **Before anything is read**: the work folder held (one build at a time), the game folder apart from the
+//!    builder's own folders and writable, the disks' warnings (a hard drive, little room).
+//! 2. **Read**: the exefs, the mods' ExeFS patches, the image. The romfs's index starts as soon as the exefs is read,
+//!    on a thread of its own, and is written while the lift and the compile run (it reads the .nup; they compute).
+//! 3. **Lift**: gen/, unchanged units kept by their keys (lift::whole).
+//! 4. **Compile**: every object by its key from the store, the rest compiled (build_compile).
+//! 5. **Finish**: the new files swapped in, the assets, the folder's own files, its record for `update`; the times.
+//! 6. **Shaders**: the built game prepares them (never a failed build).
+
+use crate::folder::{self, Record};
+use crate::layout::{self, Stores, Work};
+use crate::options::{BuildOptions, CompileShaders, GameSource, Upscaler};
+use crate::stages::{self, LiftAsk, Stages};
+use crate::times::{self, BuildTime};
+use crate::{env, shaders};
+use build_compile::{Failure, Outcome, Stopped};
+use build_core::report::{Event, Reporter, Stage};
+use build_core::{Error, IoContext, Result, fsx};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+/// Where a build reads and writes, worked out before it starts (the log goes into its work folder).
+#[derive(Clone, Debug)]
+pub struct Places {
+    /// The builder's tree.
+    pub root: PathBuf,
+    /// The game folder, absolute.
+    pub out: PathBuf,
+    /// The work folder.
+    pub work: Work,
+    /// The stores.
+    pub stores: Stores,
+    /// Workers.
+    pub jobs: usize,
+}
+
+impl Places {
+    /// The places of a build of `o`.
+    pub fn of(o: &BuildOptions) -> Result<Places> {
+        let root = layout::tree_root(o.root.as_deref(), env)?;
+        let out = std::path::absolute(&o.out).at(&o.out)?;
+        let cache = layout::cache_root(env);
+        let work = o.work.clone().unwrap_or_else(|| layout::default_work(&cache, &out));
+        let work = Work::at(std::path::absolute(&work).unwrap_or(work));
+        let stores = Stores { root: layout::store_root(o.store.as_deref(), &cache, env) };
+        let jobs = build_core::jobs::chosen(o.jobs, env("LONGSHOT_JOBS").as_deref())?;
+        Ok(Places { root, out, work, stores, jobs })
+    }
+}
+
+/// A finished build.
+#[derive(Clone, Debug)]
+pub struct Built {
+    /// The game folder.
+    pub folder: PathBuf,
+    /// The game's executable in it.
+    pub exe: PathBuf,
+    /// The build's seconds, the compile's, and the last build's in this work folder.
+    pub seconds: (f64, f64, Option<f64>),
+}
+
+const GB: u64 = 1 << 30;
+
+/// The disks' warnings: a hard drive (an SSD builds much faster), and less room than a build of this kind writes. A
+/// warning, not a stop: the player may have no other drive, and the estimate is only one.
+fn disk_warnings(st: &Stages, p: &Places, r: &Reporter) {
+    let (out, work) = (&p.out, &p.work.dir);
+    if let Some(f) = [out, work].into_iter().find(|f| st.game.disk(f).spinning == Some(true)) {
+        r.warn(
+            "slow_disk",
+            format!(
+                "{} is on a hard drive. An SSD builds the game much faster: build there if you can. The build goes \
+                 ahead on this drive.",
+                f.display()
+            ),
+        );
+    }
+    // (a first build writes the lift, ~6 GB, and the objects, ~2 GB; a rebuild writes what changed; the game folder
+    // takes the game, ~0.6 GB, and the romfs's unpacked files, ~0.2 GB)
+    let first = !p.work.gen_dir.join("units.txt").is_file();
+    for (dir, need) in [(work, if first { 9 * GB } else { 2 * GB }), (out, GB)] {
+        if let Some(free) = st.game.disk(dir).free.filter(|&f| f < need) {
+            r.warn(
+                "low_disk_space",
+                format!(
+                    "{} has {:.1} GB free, and this build may write about {} GB there. Free some space if the build \
+                     stops on a full drive.",
+                    dir.display(),
+                    free as f64 / GB as f64,
+                    need / GB
+                ),
+            );
+        }
+    }
+}
+
+/// The language this build writes: an update keeps the folder's (the player may have changed it there); else the one
+/// asked for; else the folder's; else the system's; else English (US).
+fn language(o: &BuildOptions, out: &Path) -> Result<&'static str> {
+    let kept = folder::folder_language(out);
+    if o.update
+        && let Some(k) = kept
+    {
+        return Ok(k);
+    }
+    match &o.language {
+        Some(l) => crate::options::language_code(l),
+        None => Ok(kept.or_else(|| crate::options::system_language(env)).unwrap_or("en-US")),
+    }
+}
+
+/// The compile's options for a player's build.
+pub fn compile_options(p: &Places, upscalers: &[Upscaler]) -> Result<build_compile::Options> {
+    let mut c = build_compile::Options::new(&p.root, &p.work.dir);
+    c.gen_dir = p.work.gen_dir.clone();
+    c.build_dir = p.work.build.clone();
+    c.mode = build_compile::Mode::Game;
+    c.jobs = Some(p.jobs);
+    c.store = Some(p.stores.compile());
+    // (a player's build: no console window, the shaders prepared before the title)
+    c.settings.release = true;
+    c.settings.fsr = upscalers.contains(&Upscaler::Fsr4);
+    if upscalers.contains(&Upscaler::Dlss) {
+        if c.settings.ngx_sdk.is_none() {
+            return Err(Error::player(
+                "dlss_sdk_missing",
+                "NVIDIA DLSS needs NVIDIA's DLSS SDK: download it under NVIDIA's license and name its folder in \
+                 LONGSHOT_NGX_SDK, or build without --upscaler dlss.",
+            ));
+        }
+    } else {
+        // (a DLSS SDK the PC has set is not taken for a build that did not ask for DLSS)
+        c.settings.ngx_sdk = None;
+    }
+    Ok(c)
+}
+
+/// What a failed compile leaves for the next build, so it does not fail the same way at every try: the renderer's
+/// objects go when its link failed (a cached one may be what failed); a unit of the lift that did not compile is lifted
+/// again; when the game did not link, the lift's key and the game's objects go (an object of another version, a
+/// lifted file another lift left). A tree source that did not compile keeps everything: a typo in host/ costs no lift.
+fn after_failure(f: &Failure, p: &Places, r: &Reporter) {
+    let store = build_compile::store::Store::open(&p.stores.compile());
+    let obj = p.work.build.join("obj");
+    let key = p.work.gen_dir.join(lift::whole::KEY_FILE);
+    match f.stopped {
+        Stopped::RendererLink => {
+            store.forget(&f.objects);
+            for e in std::fs::read_dir(&obj).into_iter().flatten().flatten() {
+                if e.file_name().to_string_lossy().starts_with("vk_") {
+                    let _ = std::fs::remove_file(e.path());
+                }
+            }
+            r.log("the renderer did not link: the next build keeps the lift and the game's objects, and compiles the renderer again");
+        }
+        Stopped::Compile => {
+            let lifted: Vec<&str> = f.units.iter().filter(|u| u.from_lift).map(|u| u.name.as_str()).collect();
+            if lifted.is_empty() {
+                r.log(
+                    "the build failed in the tree's sources: the next build keeps the lift and compiles what is left",
+                );
+                return;
+            }
+            let _ = std::fs::remove_file(&key);
+            for name in &lifted {
+                let _ = std::fs::remove_file(p.work.gen_dir.join(name));
+            }
+            r.log(format!("the lift's {} did not compile: the next build lifts them again", lifted.join(", ")));
+        }
+        Stopped::GameLink => {
+            store.forget(&f.objects);
+            let _ = fsx::remove_tree(&obj);
+            let _ = std::fs::remove_file(&key);
+            r.log("the game did not link: the next build lifts again and compiles the game's objects again");
+        }
+    }
+}
+
+/// The game folder's new files from the build: (source, destination), and the game's executable's place.
+fn finished_files(
+    p: &Places,
+    built: &build_compile::Built,
+    windows: bool,
+) -> Result<(Vec<(PathBuf, PathBuf)>, PathBuf)> {
+    let build = &p.work.build;
+    // (a packaged builder's launcher: in the folder as the game's exe, the game and its libraries in bin/, its files
+    // (image.bin, the romfs's index, saves, settings, caches) in the folder: host/hos_paths.h. Without it (a checkout's
+    // build) the game is the folder's own exe)
+    let launcher = if windows {
+        p.root.parent().map(|d| d.join("LongshotBuilder-Setup.exe")).filter(|l| l.is_file())
+    } else {
+        Some(p.root.join("builder/linux/longshot-folder")).filter(|l| env("LONGSHOT_TOOLS").is_some() && l.is_file())
+    };
+    let game_dir = if launcher.is_some() { p.out.join("bin") } else { p.out.clone() };
+    let exe_name = if windows { "longshot.exe" } else { "longshot" };
+    let mut files = Vec::new();
+    let exe = built.game.clone().ok_or_else(|| Error::format("the compile", "no game linked"))?;
+    files.push((exe, game_dir.join(exe_name)));
+    if let Some(vk) = &built.renderer {
+        files.push((vk.clone(), game_dir.join(vk.file_name().unwrap_or_default())));
+    }
+    // (SDL2.dll is sdl2-compat: it loads SDL3.dll from beside the exe, else no controller works)
+    let beside: &[&str] =
+        if windows { &["SDL2.dll", "SDL3.dll", "renhdrum.dll"] } else { &["libSDL2-2.0.so.0", "renhdrum.so"] };
+    let mut names: Vec<String> = beside.iter().map(|s| s.to_string()).collect();
+    if windows {
+        // (a shared FFmpeg's DLLs, which the compile put beside the game)
+        for e in std::fs::read_dir(build).at(build)?.flatten() {
+            let n = e.file_name().to_string_lossy().into_owned();
+            if n.ends_with(".dll") && (n.starts_with("av") || n.starts_with("sw")) {
+                names.push(n);
+            }
+        }
+    }
+    for n in names {
+        let src = build.join(&n);
+        if src.is_file() {
+            files.push((src, game_dir.join(&n)));
+        }
+    }
+    files.push((p.work.image.join("image.bin"), p.out.join("image.bin")));
+    for (vendor, licence) in [("reshade_fx", "LICENSE.md"), ("stb_image", "LICENSE")] {
+        for name in [licence, "PROVENANCE.md"] {
+            let src = p.root.join("third_party").join(vendor).join(name);
+            if src.is_file() {
+                files.push((src, p.out.join("licenses").join(vendor).join(name)));
+            }
+        }
+    }
+    if let Some(l) = launcher {
+        files.push((l, p.out.join(exe_name)));
+    }
+    Ok((files, game_dir.join(exe_name)))
+}
+
+/// A stage's seconds, noted.
+struct Clock {
+    t0: Instant,
+    at: Instant,
+    stages: BTreeMap<String, f64>,
+}
+
+impl Clock {
+    fn new() -> Clock {
+        Clock { t0: Instant::now(), at: Instant::now(), stages: BTreeMap::new() }
+    }
+    fn done(&mut self, stage: &str) {
+        self.stages.insert(stage.to_string(), self.at.elapsed().as_secs_f64());
+        self.at = Instant::now();
+    }
+}
+
+/// The build `o` asks for, in `p`, by `st`'s stages, said through `r`.
+pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<Built> {
+    let mut clock = Clock::new();
+    build_core::stay_awake(); // (a build is the best part of an hour, and sleep stopped it)
+    std::fs::create_dir_all(&p.work.dir).at(&p.work.dir)?;
+    let _lock = build_core::lock::WorkLock::take(&p.work.dir)?;
+    folder::check_apart(&p.out, &[("work folder", &p.work.dir), ("store", &p.stores.root), ("tools folder", &p.root)])?;
+    let language = language(o, &p.out)?;
+    disk_warnings(st, p, r);
+    st.game.check_writable(&p.out)?;
+    let gone = folder::old_builder_leftovers(&p.out)?;
+    if !gone.is_empty() {
+        r.log(format!("an older builder's files, not used now, removed from the game folder: {}", gone.join(", ")));
+    }
+    r.log(format!(
+        "building {} into {} (work {}, store {}, {} workers)",
+        match &o.game {
+            GameSource::Nup(n) => n.display().to_string(),
+            GameSource::Folder { exefs, .. } => exefs.parent().unwrap_or(exefs).display().to_string(),
+        },
+        p.out.display(),
+        p.work.dir.display(),
+        p.stores.root.display(),
+        p.jobs
+    ));
+
+    // ---- read
+    r.stage(Stage::Read, "Reading your game files");
+    // TODO(title): on Windows, the game's own name (GameRead::title) as the exe's name resource,
+    // `<work>/longshot_game.res`, which the compile links beside Longshot's icon (no writer for it yet).
+    let _read = st.game.read_exefs(&o.game, &p.work.exefs, &p.out, r)?;
+    r.progress(0.3);
+    let compile_opts = compile_options(p, &o.upscalers)?;
+    let windows = compile_opts.settings.windows;
+    let (lifted, compiled, romfs) = std::thread::scope(|s| -> Result<_> {
+        let romfs = s.spawn(|| {
+            let t = Instant::now();
+            let placed = st.game.romfs(&o.game, &p.out, r);
+            (placed, t.elapsed().as_secs_f64())
+        });
+        let rest = (|| -> Result<_> {
+            let tables = p.root.join("host").join("game");
+            let patches = st.game.patches(&p.work.exefs, &p.out, o.user.as_deref(), &tables, r)?;
+            if patches.applied > 0 {
+                r.log(format!("the mods' ExeFS patches: {} files applied", patches.applied));
+            }
+            r.progress(0.5);
+            st.game.image(
+                &p.work.exefs,
+                &patches,
+                &crate::hle::for_exefs(&p.root, &p.work.exefs, r)?,
+                &p.work.image,
+                r,
+            )?;
+            r.progress(1.0);
+            clock.done("read");
+
+            // ---- lift
+            let profile = Some(p.root.join(stages::GUEST_PROFILE)).filter(|f| f.is_file());
+            let ask = LiftAsk {
+                image: p.work.image.clone(),
+                gen_dir: p.work.gen_dir.clone(),
+                root: p.root.clone(),
+                npdm: p.work.exefs.join("main.npdm"),
+                profile,
+                jobs: p.jobs,
+                store: Some(p.stores.lifts()),
+            };
+            let lifted = st.lift.lift(&ask, r)?;
+            clock.done("lift");
+
+            // ---- compile
+            r.stage(Stage::Compile, "Compiling the game");
+            let compiled = match st.compile.compile(&compile_opts, r)? {
+                Outcome::Built(b) => b,
+                Outcome::Failed(f) => {
+                    after_failure(&f, p, r);
+                    return Err(f.error());
+                }
+                other => return Err(Error::format("the compile", format!("not a game build: {other:?}"))),
+            };
+            clock.done("compile");
+            Ok((patches, lifted, compiled))
+        })();
+        let (placed, romfs_seconds) =
+            romfs.join().map_err(|_| Error::format("the romfs's index", "its thread panicked"))?;
+        let (patches, lifted, compiled) = rest?;
+        let placed = placed?;
+        r.log(format!(
+            "romfs: {} files, {:.1} GB, placed for the game ({romfs_seconds:.0} s, beside the lift and compile){}",
+            placed.files,
+            placed.bytes as f64 / GB as f64,
+            if placed.stood_in.is_empty() {
+                String::new()
+            } else {
+                format!("; {} damaged files stood in for", placed.stood_in.len())
+            }
+        ));
+        Ok(((patches, lifted), compiled, placed))
+    })?;
+    let ((patches, lifted), compiled, _romfs) = (lifted, compiled, romfs);
+    r.log(format!(
+        "lift: {} units, {} lifted now, {} functions edited{}; compile: {} of {} units compiled now",
+        lifted.units.0,
+        lifted.units.1,
+        lifted.edited,
+        if lifted.reused { " (the lift was reused)" } else { "" },
+        compiled.compiled,
+        compiled.units
+    ));
+
+    // ---- finish
+    r.stage(Stage::Finish, "Putting the game folder together");
+    let (files, exe) = finished_files(p, &compiled, windows)?;
+    let n = folder::install(&p.out, &files)?;
+    r.log(format!("the game folder: {} files copied in, {} already there", n.copied, n.kept));
+    r.progress(0.3);
+    let list = p.out.join("exefs_patches.txt");
+    if patches.list.is_empty() {
+        fsx::remove_file(&list)?;
+    } else {
+        fsx::write_if_changed(&list, patches.list.as_bytes())?;
+    }
+    // (each made from the game's files and optional in the game: it shows its own without)
+    let optional = |i: usize, what: &str, made: Result<()>| {
+        if let Err(e) = made {
+            r.warn("asset_not_made", format!("Not made: {what} ({e}). The game does without."));
+        }
+        r.progress(0.3 + 0.15 * i as f64);
+    };
+    optional(1, "the texts reworded for a PC", st.assets.texts(&p.out, r));
+    optional(2, "the other controllers' button prompts", st.assets.prompts(&p.out, r));
+    optional(3, "the shader list", st.assets.shader_list(&p.out, &p.work.dir, r));
+    optional(4, "the shipped pipeline lists", st.assets.pipelines(&p.root, &p.out, r));
+    fsx::write_if_changed(&p.out.join("language.txt"), folder::language_text(language).as_bytes())?;
+    if let Some(level) = o.compile_shaders {
+        folder::write_compile_shaders(&p.out, level)?;
+    }
+    let release = build_compile::generated::version::release(&p.root, env("LONGSHOT_VERSION").as_deref());
+    let describe = build_compile::generated::version::describe(&p.root, env("LONGSHOT_VERSION").as_deref());
+    let addresses = folder::read_addresses(&p.root.join("nx2/addresses.ini"));
+    fsx::write_if_changed(
+        &p.out.join("longshot_version.txt"),
+        folder::version_text(&release, &describe, &addresses).as_bytes(),
+    )?;
+    Record::new(&release, &o.game, &o.upscalers, o.user.as_deref()).write(&p.out)?;
+    // (the store's own clean-up: objects no build used for two weeks, then the oldest past 8 GB)
+    let store = build_compile::store::Store::open(&p.stores.compile());
+    let (removed, freed) =
+        store.prune(std::time::Duration::from_secs(14 * 86_400), 8 * GB, std::time::Duration::from_secs(3600));
+    if removed > 0 {
+        r.log(format!("object store: {removed} objects no build used lately let go ({} MB)", freed >> 20));
+    }
+    r.progress(1.0);
+    clock.done("finish");
+    let total = clock.t0.elapsed().as_secs_f64();
+    let compile_seconds = clock.stages.get("compile").copied().unwrap_or(0.0);
+    let previous = times::record(
+        &p.work.times(),
+        BuildTime {
+            when: times::now(),
+            kind: if o.update { "update" } else { "build" }.into(),
+            compiled: (compiled.compiled, compiled.units),
+            compile_seconds,
+            total_seconds: total,
+            stages: clock.stages.clone(),
+        },
+    );
+    let stages_text: Vec<String> = clock.stages.iter().map(|(k, v)| format!("{k} {}", times::clock(*v))).collect();
+    r.log(format!(
+        "the build took {} ({}){}",
+        times::clock(total),
+        stages_text.join(", "),
+        previous.map_or(String::new(), |p| format!(", the last one {}", times::clock(p)))
+    ));
+
+    // ---- the shaders (after the times: they stay comparable, without a GPU's minutes that can be switched off)
+    let level = o.compile_shaders.or_else(|| folder::folder_compile_shaders(&p.out)).unwrap_or(CompileShaders::Most);
+    match shaders::skipped(o.prepare_shaders, windows, env) {
+        Some(why) => {
+            shaders::not_prepared(r, why);
+        }
+        None => {
+            shaders::prepare(&exe, exe.parent().unwrap_or(&p.out), level, p.jobs, r);
+        }
+    }
+    r.send(Event::Done {
+        folder: p.out.display().to_string(),
+        seconds: total,
+        compile_seconds,
+        previous_seconds: previous,
+    });
+    Ok(Built { folder: p.out.clone(), exe, seconds: (total, compile_seconds, previous) })
+}
+
+/// The options of an update of game folder `out`: its record's game, upscalers and user folder.
+pub fn update_options(out: &Path) -> Result<BuildOptions> {
+    let rec = Record::read(out)?;
+    let mut o = BuildOptions::new(rec.game, out);
+    o.upscalers = rec.upscalers;
+    o.user = rec.user;
+    o.update = true;
+    Ok(o)
+}
+
+/// `check`: whether the game is the supported build, said as a `check` event.
+pub fn check(game: &GameSource, st: &Stages, r: &Reporter) -> Result<bool> {
+    let c = st.game.check(game)?;
+    r.send(Event::Check { ok: c.ok, build: c.build, text: c.text });
+    Ok(c.ok)
+}
+
+// ---- one stage at a time (developers)
+
+/// The read stage alone: the exefs and the image into the work folder `work` (the mods read from `out`'s).
+pub fn read_only(
+    game: &GameSource,
+    root: &Path,
+    work: &Work,
+    out: &Path,
+    user: Option<&Path>,
+    st: &Stages,
+    r: &Reporter,
+) -> Result<()> {
+    let _lock = build_core::lock::WorkLock::take(&work.dir)?;
+    r.stage(Stage::Read, "Reading your game files");
+    std::fs::create_dir_all(out).at(out)?;
+    st.game.read_exefs(game, &work.exefs, out, r)?;
+    let patches = st.game.patches(&work.exefs, out, user, &root.join("host/game"), r)?;
+    st.game.image(&work.exefs, &patches, &crate::hle::for_exefs(root, &work.exefs, r)?, &work.image, r)?;
+    r.progress(1.0);
+    Ok(())
+}
+
+/// The romfs's index alone, into the game folder `out`.
+pub fn index_only(game: &GameSource, out: &Path, st: &Stages, r: &Reporter) -> Result<()> {
+    r.stage(Stage::Read, "Indexing the game's romfs");
+    std::fs::create_dir_all(out).at(out)?;
+    let placed = st.game.romfs(game, out, r)?;
+    r.log(format!("romfs: {} files, {:.1} GB", placed.files, placed.bytes as f64 / GB as f64));
+    Ok(())
+}
+
+/// The lift alone, in work folder `work` (its image read before).
+pub fn lift_only(
+    root: &Path,
+    work: &Work,
+    stores: &Stores,
+    jobs: usize,
+    st: &Stages,
+    r: &Reporter,
+) -> Result<stages::Lifted> {
+    let _lock = build_core::lock::WorkLock::take(&work.dir)?;
+    let ask = LiftAsk {
+        image: work.image.clone(),
+        gen_dir: work.gen_dir.clone(),
+        root: root.to_path_buf(),
+        npdm: work.exefs.join("main.npdm"),
+        profile: Some(root.join(stages::GUEST_PROFILE)).filter(|f| f.is_file()),
+        jobs,
+        store: Some(stores.lifts()),
+    };
+    st.lift.lift(&ask, r)
+}
+
+/// The compile alone, in work folder `work` (its lift done before), with the environment's switches.
+pub fn compile_only(p: &Places, upscalers: &[Upscaler], st: &Stages, r: &Reporter) -> Result<build_compile::Built> {
+    let _lock = build_core::lock::WorkLock::take(&p.work.dir)?;
+    r.stage(Stage::Compile, "Compiling the game");
+    let mut c = compile_options(p, upscalers)?;
+    c.settings.release = env("RX_RELEASE").as_deref() == Some("1");
+    match st.compile.compile(&c, r)? {
+        Outcome::Built(b) => Ok(b),
+        Outcome::Failed(f) => {
+            after_failure(&f, p, r);
+            Err(f.error())
+        }
+        other => Err(Error::format("the compile", format!("not a game build: {other:?}"))),
+    }
+}

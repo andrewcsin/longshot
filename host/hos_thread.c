@@ -1524,6 +1524,38 @@ void hos_note_slept(int64_t ns) {
     if (hos_fps_timing && ns > 0) hos_slept_ns[1] += ns;
 }
 
+/* (game_host.h, the game side's time::thread_cpu_ns and time::major_faults: the mods' time budgets and the slow calls'
+   notes) The calling thread's CPU time in ns: Windows' GetThreadTimes (its kernel and user time, counted in the
+   scheduler's ticks, ~15.6 ms), elsewhere the thread's CPU clock; the wall clock when neither answers. And its page faults
+   that waited for the disk so far, -1 where they are not counted (Windows, the web) */
+#if !defined(_WIN32) && defined(__linux__)
+#include <sys/resource.h>
+#include <time.h>
+#endif
+int64_t hos_thread_cpu_ns(void) {
+#ifdef _WIN32
+    FILETIME created, ended, kernel, user;
+    if (!GetThreadTimes(GetCurrentThread(), &created, &ended, &kernel, &user)) return hos_now_ns();
+    const uint64_t k = (uint64_t)kernel.dwHighDateTime << 32 | kernel.dwLowDateTime;
+    const uint64_t u = (uint64_t)user.dwHighDateTime << 32 | user.dwLowDateTime;
+    return (int64_t)((k + u) * 100);
+#elif defined(CLOCK_THREAD_CPUTIME_ID)
+    struct timespec ts;
+    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts)) return hos_now_ns();
+    return (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
+#else
+    return hos_now_ns();
+#endif
+}
+int64_t hos_thread_major_faults(void) {
+#if !defined(_WIN32) && defined(__linux__) && defined(RUSAGE_THREAD)
+    struct rusage u;
+    return getrusage(RUSAGE_THREAD, &u) == 0 ? (int64_t)u.ru_majflt : -1;
+#else
+    return -1;
+#endif
+}
+
 /* (the game side's sync: a wait on a 32-bit word until another thread changes it and wakes it, at most ms; what
    host/oot_barrier.c bound for itself) Windows: WaitOnAddress from kernelbase.dll, without linking Synchronization.lib, as
    gpu/vk/vk_replay.cpp's recorder waits; none there on an old system (hos_wait_bound 0: every wait returns at once).

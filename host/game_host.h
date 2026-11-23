@@ -142,6 +142,10 @@ const char *const *hos_locations_resolved(const uint64_t **at);
    set: a C thread-local the Rust cannot name. */
 uint64_t hos_site_callee_get(void);
 void hos_site_callee_set(uint64_t callee);
+/* (host/hos_thread.c) The calling thread's CPU time in ns (Windows: in the scheduler's ticks; the wall clock where the
+   system answers neither), and its page faults that waited for the disk so far, -1 where they are not counted */
+int64_t hos_thread_cpu_ns(void);
+int64_t hos_thread_major_faults(void);
 
 #ifdef __cplusplus
 }

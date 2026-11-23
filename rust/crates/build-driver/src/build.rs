@@ -80,7 +80,7 @@ fn disk_warnings(st: &Stages, p: &Places, r: &Reporter) {
         );
     }
     // (a first build writes the objects and the executable, ~2 GB, and with LONGSHOT_KEEP_IR=1 the lift's texts, ~6 GB;
-    // a rebuild writes what changed; the game folder takes the game, ~0.6 GB, and the romfs's unpacked files, ~0.2 GB)
+    // a rebuild writes what changed; the game folder takes the game, ~0.6 GB, and the romfs's index, 16 MB)
     let first = !p.work.gen_dir.join("units.txt").is_file();
     let texts = if env("LONGSHOT_KEEP_IR").as_deref() == Some("1") { 6 * GB } else { 0 };
     for (dir, need) in [(work, if first { 3 * GB + texts } else { 2 * GB }), (out, GB)] {
@@ -268,10 +268,6 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
     let language = language(o, &p.out)?;
     disk_warnings(st, p, r);
     st.game.check_writable(&p.out)?;
-    let gone = folder::old_builder_leftovers(&p.out)?;
-    if !gone.is_empty() {
-        r.log(format!("an older builder's files, not used now, removed from the game folder: {}", gone.join(", ")));
-    }
     r.log(format!(
         "building {} into {} (work {}, store {}, {} workers)",
         match &o.game {
@@ -439,7 +435,7 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
     let addresses =
         if packaged { folder::read_addresses(&p.root.join("assets/addresses.ini")) } else { Default::default() };
     // (and the stamps a launcher keys the game folder's shader caches by: `longshot-build stamps`)
-    let mut version = folder::version_text(&release, &describe, &addresses);
+    let mut version = folder::version_text(&release, &describe, env("LONGSHOT_BUILDER_EXE").as_deref(), &addresses);
     if let Ok((compiler, translator)) = crate::tools::stamps(&p.root) {
         version.push_str(&format!("compiler_stamp={compiler}\ntranslator_stamp={translator}\n"));
     }

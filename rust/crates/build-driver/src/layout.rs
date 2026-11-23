@@ -6,15 +6,18 @@
 //!   work/<game folder's id>/       a game folder's work folder (--work names another)
 //!     longshot-build.lock          one build at a time (build_core::lock)
 //!     exefs/                       the game's code modules as read (made again by every build)
-//!     image/                       image.bin, image.json, exefs_patches.json: the read stage's
+//!     image/                       image.bin, image.json: the read stage's
 //!     gen/                         the lift's (rust/README.md, "The gen/ folder")
 //!     build/                       the compile's: objects, the executable, the renderer, compile_state.json
 //!     build_times.json             the builds' times
 //!     build.log                    the last build's log
 //!     game_folder.txt              the game folder it builds: a work folder whose game folder is gone is let go
 //!   store/                         shared by every work folder (--store or LONGSHOT_STORE names another)
-//!     compile/objects, manifests   the object store (build_compile::store), by key
+//!     compile/v1/objects, manifests  the object store (build_compile::store, its layout's version), by key
 //!     lifts/<key>/                 whole lifts by key, hard-linked (the lift's own store)
+//!   sources/<hash>/                a release's carried tree, unpacked (crate::sources), its tools linked in
+//!   tools/<name>-<hash>/           each carried tool once, for every release that carries it
+//!   runtimes/                      the upscalers' vendor files, by their SHA-256 (crate::runtimes)
 //! ```
 //!
 //! The stores live outside the builder's install folder and every work folder, so a new builder release finds them
@@ -203,8 +206,7 @@ mod tests {
 
     #[test]
     fn a_work_folder_whose_game_folder_is_gone_goes_after_a_day() {
-        let d = std::env::temp_dir().join(format!("build-driver-layout-prune-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
+        let d = crate::scratch("layout-prune");
         let work = |name: &str, out: &Path, days: u64| {
             let w = d.join("work").join(name);
             std::fs::create_dir_all(&w).unwrap();

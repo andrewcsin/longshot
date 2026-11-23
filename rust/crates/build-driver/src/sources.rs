@@ -461,11 +461,7 @@ mod tests {
         ONE.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    fn scratch(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("build-driver-sources-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        d
-    }
+    use crate::scratch;
 
     #[test]
     fn unpacked_once_and_tools_kept_across_releases() {

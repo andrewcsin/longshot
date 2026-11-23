@@ -40,3 +40,12 @@ pub use stages::Stages;
 pub fn env(name: &str) -> Option<String> {
     std::env::var(name).ok()
 }
+
+/// A test's own empty folder (`<temp>/build-driver-<name>-<pid>`).
+#[cfg(test)]
+pub(crate) fn scratch(name: &str) -> std::path::PathBuf {
+    let d = std::env::temp_dir().join(format!("build-driver-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}

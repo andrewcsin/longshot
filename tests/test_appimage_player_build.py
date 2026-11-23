@@ -1,50 +1,54 @@
-"""Game-free: a player's build starts from the tools the Linux AppImage carries. Runs the real tools-copy block of
-scripts/linux/appimage.sh into a temporary folder, then nx2/build.py --standalone --dry-run from there, as the AppImage runs
-it (the Vulkan back end compiled from the image's sources: the AppImage carries no built one since 2026-11-14), with
-stand-ins for the build tools tools.lock gives it outside the image (the compiler, sysroot, FFmpeg and the Vulkan headers,
-at their tools.lock places, builder/linux/linux_tools.py).
-The dry run goes up to the compile, where the lifted game is first needed, and fails on any other file the compile would
-read that is not in the tree. 2026-11-10: nx2/build.py wrote the menu's fonts from third_party/fonts at every start, the
-AppImage does not carry that folder, and every Linux player's build stopped (#1567); CI had packaged the AppImage and never
-started a build from it. The AppImage workflow does the same with the real image: scripts/linux/check_player_build.sh.
+"""Game-free: a player's build starts from the tree the Linux AppImage carries. Runs the real tools-copy block of
+scripts/linux/appimage.sh into a temporary folder, longshot-build in its bin/ as the image has it, then runs
+`longshot-build compile --dry-run` from there, as AppRun --cli runs it: its whole start up to the compile, where the lifted
+game is first needed, failing on any other file the compile would read that is not in the tree (the Vulkan back end's
+sources among them: every player's build compiles it). 2026-11-10: the build wrote the menu's fonts from
+third_party/fonts at every start, the AppImage did not carry that folder, and every Linux player's build stopped (#1567);
+CI had packaged the AppImage and never started a build from it. The AppImage workflow does the same with the real image:
+scripts/linux/check_player_build.sh.
+
+The dry run needs longshot-build (LONGSHOT_BUILD_BIN, else rust/target/release/longshot-build) and tools.lock's linux-x64
+build tools (TOOLS, else build-linux/tools: scripts/tools.py install build-linux/tools --system linux-x64); without them
+those checks are skipped, and the workflow's check runs them.
 
     python -I -B tests/test_appimage_player_build.py
 """
 import os
 from pathlib import Path
-import re
 import subprocess
 import sys
 import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
+BUILDER = Path(os.environ.get("LONGSHOT_BUILD_BIN") or ROOT / "rust/target/release/longshot-build")
+TOOLS = Path(os.environ.get("TOOLS") or ROOT / "build-linux/tools")
 
 
-def package(tools):
-    """appimage.sh's own copy of the tools into <tools> (its T). Without -e: the native helpers it copies (zbic.so) are
-    built by appimage.sh first, and what the build needs of the tree is the dry run's to say"""
+def package(tools, builder):
+    """appimage.sh's own copy of the tools into <tools> (its T), with <builder> as its longshot-build"""
     script = (ROOT / "scripts/linux/appimage.sh").read_text(encoding="utf-8")
     start = script.index("# ---- the tools (the sources")
-    end = script.index("# ---- what it starts with", start)
-    subprocess.run(["bash", "-u", "-c", script[start:end]], cwd=ROOT, env=dict(os.environ, T=str(tools), VERSION="test"),
-                   capture_output=True, text=True)
+    end = script.index("# ---- end of the licences", start)
+    return subprocess.run(["bash", "-euo", "pipefail", "-c", script[start:end]], cwd=ROOT,
+                          env=dict(os.environ, T=str(tools), VERSION="test", BUILDER=str(builder)),
+                          capture_output=True, text=True)
 
 
-def dry_run(tools, work, **extra):
-    """nx2/build.py as nx2/make_game.py runs it in the AppImage (AppRun's variables, and linux_tools.py's for the build tools
-    in the builder's toolchains folder, work/toolchain), with nothing else of this PC's"""
-    t = work / "toolchain"
-    env = {**extra, "PATH": "/usr/bin:/bin", "HOME": str(work / "home"), "LANG": "C.UTF-8", "LONGSHOT_TOOLS": str(tools),
-           "EMSDK": str(t / "usr/lib/longshot/emsdk"), "LONGSHOT_SYSROOT": str(t / "usr/lib/longshot/sysroot"),
-           "LONGSHOT_FFMPEG": str(t / "usr/lib/longshot/ffmpeg"), "RX_CPM": str(t / "usr/share/longshot/cpm"),
-           "OOT_WORK": str(work / "work"), "RX_RELEASE": "1",
-           "A64_HOT_CHUNK": "1", "RX_MARCH": "x86-64-v3"}
-    return subprocess.run([sys.executable, "-I", "-B", "-u", "-X", "utf8", "nx2/build.py", "--standalone", "--jobs", "1",
-                           "--dry-run"], cwd=tools, env=env, capture_output=True, text=True, timeout=300)
+def dry_run(tools, work, *args):
+    """longshot-build compile --dry-run from the packaged tree, with AppRun's variables for the build tools
+    (builder/linux/tools.sh), and nothing else of this PC's"""
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(work / "home"), "LANG": "C.UTF-8", "LONGSHOT_TOOLS": str(tools),
+           "EMSDK": str(TOOLS / "usr/lib/longshot/emsdk"), "LONGSHOT_SYSROOT": str(TOOLS / "usr/lib/longshot/sysroot"),
+           "LONGSHOT_FFMPEG": str(TOOLS / "usr/lib/longshot/ffmpeg"), "RX_CPM": str(TOOLS / "usr/share/longshot/cpm"),
+           "RX_MARCH": "x86-64-v3"}
+    return subprocess.run([str(tools / "bin/longshot-build"), "compile", "--work", str(work / "work"), "--dry-run", *args],
+                          cwd=work, env=env, capture_output=True, text=True, timeout=300)
 
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "the AppImage is made on Linux")
+@unittest.skipUnless(BUILDER.is_file() and (TOOLS / ".tools").is_dir(),
+                     "no longshot-build (LONGSHOT_BUILD_BIN) or no build tools (TOOLS) here")
 class PlayerBuildFromTheAppImage(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory(prefix="longshot-appimage-build-")
@@ -52,22 +56,8 @@ class PlayerBuildFromTheAppImage(unittest.TestCase):
         self.root = Path(temp.name)
         self.tools = self.root / "AppDir/usr/share/longshot"
         self.tools.mkdir(parents=True)
-        package(self.tools)
-        # (stand-ins for tools.lock's tools: a compiler that is never run, the sysroot, FFmpeg, the Vulkan headers in their CPM
-        # layout)
-        t = self.root / "toolchain"
-        (t / "usr/lib/longshot/emsdk/upstream/bin").mkdir(parents=True)
-        for name in ("clang", "clang++"):
-            clang = t / "usr/lib/longshot/emsdk/upstream/bin" / name
-            clang.write_text("#!/bin/sh\nexit 1\n")
-            clang.chmod(0o755)
-        for d in ("sysroot", "ffmpeg/include", "ffmpeg/lib"):
-            (t / "usr/lib/longshot" / d).mkdir(parents=True)
-        for probe in ("vulkanheaders/v1/include/vulkan/vulkan.h", "spirv-headers/v1/include/spirv/unified1/spirv.h",
-                      "vulkanmemoryallocator/v1/include/vk_mem_alloc.h"):
-            (t / "usr/share/longshot/cpm" / probe).parent.mkdir(parents=True, exist_ok=True)
-            # (VMA's names VMA 3.1's vmaGetAllocationInfo2: nx2/build.py takes no older VMA)
-            (t / "usr/share/longshot/cpm" / probe).write_text("vmaGetAllocationInfo2\n" if probe.endswith("vk_mem_alloc.h") else "")
+        r = package(self.tools, BUILDER)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         (self.root / "home").mkdir()
 
     def test_starts_from_the_packaged_tree(self):
@@ -78,97 +68,78 @@ class PlayerBuildFromTheAppImage(unittest.TestCase):
         self.assertNotIn("with NVIDIA DLSS", r.stdout)
         self.assertNotIn("with AMD FSR 4", r.stdout)
         self.assertRegex(r.stdout, r"dry run: [1-9]\d* files to compile besides the lift's, 0 missing")
-        self.assertFalse(list(self.tools.rglob("__pycache__")))   # (the image is read-only on a player's PC)
-
-    def test_dlss_compiles_the_back_end_from_the_packaged_tree(self):
-        # (NVIDIA DLSS ticked in the builder: the build compiles gpu/vk from the image's tree with it. v2.2.0-rc.1 shipped
-        # third_party/zbic without zstd.h, and every such build stopped at FileNotFoundError)
-        # (its headers: tools.lock's cpm, RX_CPM)
-        sdk = self.root / "ngx"
-        (sdk / "include").mkdir(parents=True)
-        (sdk / "lib").mkdir()
-        (sdk / "lib/libnvsdk_ngx.a").write_bytes(b"")
-        r = dry_run(self.tools, self.root, LONGSHOT_NGX_SDK=str(sdk))
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn("with NVIDIA DLSS", r.stdout)
-        self.assertRegex(r.stdout, r"dry run: [1-9]\d* files to compile besides the lift's, 0 missing")
 
     def test_fsr_compiles_the_back_end_from_the_packaged_tree(self):
         # (AMD FSR 4 chosen: the build compiles gpu/vk from the image's tree with AMD's FSR API headers, which the image
         # carries in third_party/fidelityfx)
-        r = dry_run(self.tools, self.root, LONGSHOT_FSR="1")
+        r = dry_run(self.tools, self.root, "--upscaler", "fsr4")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("with AMD FSR 4", r.stdout)
         self.assertRegex(r.stdout, r"dry run: [1-9]\d* files to compile besides the lift's, 0 missing")
 
     def test_a_file_the_image_lacks_fails(self):
-        first = (self.tools / "third_party/opus/sources.txt").read_text().split()[0]
-        (self.tools / "third_party/opus" / first).unlink()
+        (self.tools / "third_party/zbic/zstd.c").unlink()
         r = dry_run(self.tools, self.root)
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-        self.assertIn("missing: " + str(self.tools / "nx2" / ".." / "third_party" / "opus" / first), r.stdout)
+        self.assertIn("missing: " + str(self.tools / "third_party/zbic/zstd.c"), r.stdout)
+        self.assertIn("Longshot's tools are incomplete", r.stdout + r.stderr)   # (the tools_incomplete error)
 
-    def test_the_image_carries_the_renderer_sources_and_assets(self):
-        # (every player's build compiles the back end: its sources and the committed play profile, assets/profiles/, are in
-        # the image)
-        self.assertTrue((self.tools / "gpu/vk/vk_main.cpp").is_file())
-        self.assertTrue((self.tools / "assets/profiles").is_dir())
-        # (and the hot list, whose functions every player's build compiles at -O2: nx2/make_game.py hot_list_for)
-        self.assertTrue((self.tools / "assets/profiles/hot_funcs.txt").is_file())
+
+@unittest.skipUnless(sys.platform.startswith("linux"), "the AppImage is made on Linux")
+class TheTree(unittest.TestCase):
+    def test_the_image_carries_the_sources_and_assets_and_no_python(self):
+        with tempfile.TemporaryDirectory(prefix="longshot-appimage-tree-") as temp:
+            tools = Path(temp) / "tools"
+            tools.mkdir()
+            fake = Path(temp) / "longshot-build"
+            fake.write_text("#!/bin/sh\n")
+            r = package(tools, fake)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            # (what longshot-build's layout.rs is_tree asks of a tree, and the program in its bin/)
+            for d in ("host", "gpu/vk", "third_party", "assets"):
+                self.assertTrue((tools / d).is_dir(), d)
+            self.assertTrue(os.access(tools / "bin/longshot-build", os.X_OK))
+            self.assertTrue((tools / "gpu/vk/vk_main.cpp").is_file())
+            self.assertTrue((tools / "assets/profiles").is_dir())
+            self.assertTrue((tools / "builder/linux/longshot-folder").is_file())   # (build-driver's finished_files)
+            self.assertTrue((tools / "builder/linux/tools.sh").is_file())
+            for gone in ("nx2", "scripts", "third_party/a64-kit"):
+                self.assertFalse((tools / gone).exists(), gone)
+            # (the vendored shader recompilers' own generator scripts under gpu/ aside: sources, never run)
+            self.assertEqual([p for p in tools.rglob("*.py") if not p.relative_to(tools).parts[0] == "gpu"], [])
 
 
 class TheChecksAreWired(unittest.TestCase):
     def test_the_workflow_checks_the_image_it_made(self):
         flow = (ROOT / ".forgejo/workflows/build-linux.yml").read_text(encoding="utf-8")
+        self.assertLess(flow.index("scripts/longshot_build.py build --target linux --profile dist"),
+                        flow.index("run: scripts/linux/appimage.sh"))
         self.assertLess(flow.index("run: scripts/linux/appimage.sh"), flow.index("run: scripts/linux/check_player_build.sh"))
+        self.assertNotIn("nx2/", flow)
 
-    def test_apprun_sets_up_before_python(self):
-        # (check_player_build.sh takes AppRun's environment from its lines before it chooses what to start, then runs its
-        # build_tools, with the tools given as the builder's toolchains folder: nothing downloaded)
-        apprun = (ROOT / "builder/linux/AppRun").read_text(encoding="utf-8")
-        head = apprun[:apprun.index('\nif [ "${1:-}" = "--cli" ]')]
-        self.assertRegex(head, r"\nbuild_tools\(\) \{")
-        self.assertNotRegex(head, r"\n\s*(exec|exit)\b")
+    def test_the_check_runs_the_image_s_own_builder(self):
         script = (ROOT / "scripts/linux/check_player_build.sh").read_text(encoding="utf-8")
-        self.assertIn("""sed '/^if \\[ "\\${1:-}" = "--cli" \\]/,$d'""", script)
-        self.assertIn("build_tools || exit 1", script)
+        self.assertIn('"$R/AppRun" --cli', script)
         self.assertIn("LONGSHOT_BUILDER_HOME=", script)
-        self.assertIn("--dry-run", script)
+        self.assertIn('compile --work "$TMP/work" --dry-run', script)
+        self.assertIn("--upscaler fsr4", script)
+        self.assertIn("dry run: the third-party objects: ([1-9][0-9]*) of \\1 in ", script)
+        # (the compile's own words, which the check greps for)
+        drive = (ROOT / "rust/crates/build-driver/src/build.rs").read_text(encoding="utf-8")
+        self.assertIn('"dry run: the third-party objects: {} of {} in the tools\' set"', drive)
 
     def test_no_prebuilt_renderer(self):
         # (2026-11-14: the AppImage's prebuilt Vulkan back end is gone, and every build compiles it, as with DLSS and FSR 4: one
-        # way to build it. Nothing sets or reads LONGSHOT_VK_PREBUILT, appimage.sh builds no renderer and copies none into the
-        # image, and the image still carries what a player's build compiles it from: gpu/vk, and assets/ with its profile)
-        for folder, suffixes in (("nx2", (".py",)), ("scripts", (".py", ".sh")), ("builder", (".py", ".sh", ".cs")),
-                                 (".forgejo/workflows", (".yml",))):
-            for f in (ROOT / folder).rglob("*"):
-                if f.is_file() and f.suffix in suffixes:
-                    self.assertNotIn("LONGSHOT_VK_PREBUILT", f.read_text(encoding="utf-8", errors="replace"), f)
+        # way to build it. appimage.sh builds no renderer and copies none into the image)
         apprun = (ROOT / "builder/linux/AppRun").read_text(encoding="utf-8")
-        self.assertNotIn("LONGSHOT_VK_PREBUILT", apprun)
         self.assertNotIn("longshot_vk.so", apprun)
         script = (ROOT / "scripts/linux/appimage.sh").read_text(encoding="utf-8")
         self.assertNotIn("RX_VK_ONLY", script)
         # (the image's: $TOOLS/usr/lib/longshot is the build tools' install, tools.lock's places, outside the image)
         self.assertNotIn("$APPDIR/usr/lib/longshot", script)
-        self.assertRegex(script, r'\ncp -a gpu/vk gpu/compat gpu/third_party "\$T/gpu/"\n')
-        # (host/, with host/game/sites/: the hook site tables the lift reads, nx2/hooks.py)
-        self.assertRegex(script, r'\ncp -a nx2 host scripts LICENSE README.md assets tools.lock "\$T/"\n')
-        build = (ROOT / "nx2/build.py").read_text(encoding="utf-8")
-        self.assertNotIn("prebuilt_renderer", build)
-        # (RX_GAME_ONLY, a dev build of the game alone, is the one other thing that leaves the renderer out)
-        self.assertIn("build_vk = a.standalone and not game_only and vk_headers and spirv_headers and vma_headers", build)
-
-    def test_the_test_sets_what_apprun_sets(self):
-        # (AppRun's own variables, and the build tools' that linux_tools.py prints for it)
-        apprun = (ROOT / "builder/linux/AppRun").read_text(encoding="utf-8")
-        exported = set(re.findall(r"^export (LONGSHOT_\w+|EMSDK)=", apprun, re.MULTILINE))
-        tools = (ROOT / "builder/linux/linux_tools.py").read_text(encoding="utf-8")
-        exported |= set(re.findall(r'\("(LONGSHOT_\w+|EMSDK|RX_CPM)", ', tools[tools.index("\nENV = "):tools.index("\nTAG = ")]))
-        self.assertTrue({"EMSDK", "LONGSHOT_SYSROOT", "LONGSHOT_FFMPEG", "RX_CPM"} <= exported, exported)
-        source = Path(__file__).read_text(encoding="utf-8")
-        used = set(re.findall(r'"(LONGSHOT_\w+|EMSDK|RX_CPM)":', source))
-        self.assertEqual(exported - used - {"LONGSHOT_SDL2", "LONGSHOT_BUILDER_EXE"}, set())   # (those two: the game's, after the build)
+        self.assertRegex(script, r'\ncp -a gpu/vk gpu/compat gpu/third_party gpu/render "\$T/gpu/"\n')
+        self.assertIn('--third-party-objects "$T/third_party_objects"', script)
+        self.assertNotRegex(script, r"\bpython3? [^\n]*nx2/")
 
 
 if __name__ == "__main__":

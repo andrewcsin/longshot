@@ -541,8 +541,8 @@ class Wiring(unittest.TestCase):
         # (the tables are in host/, which the AppImage and the Windows builder carry whole, and so does every nightly: a pull
         #  request built over a nightly's tools gets its own)
         self.assertEqual(Path(hooks.GAME).relative_to(ROOT).as_posix(), "host/game/sites")
-        self.assertIn('tracked("gpu", "host", ', (ROOT / "scripts" / "builder_package.py").read_text(encoding="utf-8"))
-        self.assertRegex((ROOT / "scripts" / "linux" / "appimage.sh").read_text(encoding="utf-8"), r"\ncp -a nx2 host ")
+        self.assertIn('TREE = ("gpu", "host", ', (ROOT / "scripts" / "builder_package.py").read_text(encoding="utf-8"))
+        self.assertRegex((ROOT / "scripts" / "linux" / "appimage.sh").read_text(encoding="utf-8"), r"\ncp -a host ")
         self.assertIn('os.path.join(HOST, "game")', (ROOT / "nx2" / "build.py").read_text(encoding="utf-8"))
 
 

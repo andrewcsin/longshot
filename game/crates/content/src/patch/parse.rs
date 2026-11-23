@@ -1,0 +1,731 @@
+//! Reading a patch file: its object's keys, its kind, and each op by its kind's rules (`host/mod_patch.c`'s
+//! `mod_patch_parse` and the `read_*_op` functions). Every message is the C's.
+
+use super::value::{self, Value};
+use super::{FLAG_TEXT, FLAG_VALUES, FlagKind, KEY_MAX, MAX, OPS, OpKind, PARTS, Patch, PatchError, PatchKind, PatchOp};
+use super::{flag_hash, name_ok};
+use crate::byml::kind;
+use crate::json::{self, JsonError};
+
+/// What an op's reader refuses with: the message, which the caller puts after "op N: ".
+type Why = String;
+
+/// The first `max` bytes of `s` (cut back to a character's start), as the C's `%.Ns` showed a name.
+fn cut(s: &str, max: usize) -> &str {
+    let mut end = s.len().min(max);
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+/// The types `"type"` may name.
+const TYPES: [(&str, u8); 9] = [
+    ("bool", kind::BOOL),
+    ("int", kind::INT),
+    ("uint", kind::UINT),
+    ("float", kind::FLOAT),
+    ("int64", kind::INT64),
+    ("uint64", kind::UINT64),
+    ("double", kind::DOUBLE),
+    ("string", kind::STRING),
+    ("null", kind::NULL),
+];
+const TYPE_LIST: &str = "bool, int, uint, float, int64, uint64, double, string, null";
+
+/// A key the file or an op may have beside its own: `"description"` and any starting with `$`.
+fn allowed(key: &str, known: &[&str]) -> bool {
+    key.starts_with('$') || key == "description" || known.contains(&key)
+}
+
+/// An object's members, or the C's refusal of an op that is not one.
+fn members<'v>(o: &'v Value) -> Result<&'v [(String, Value)], Why> {
+    match o {
+        Value::Obj(m) => Ok(m),
+        _ => Err("an op is not an object".to_owned()),
+    }
+}
+
+/// Every key of an op one of `known` (or allowed beside them).
+fn keys_only(o: &Value, known: &[&str], list: &str) -> Result<(), Why> {
+    for (k, _) in members(o)? {
+        if !allowed(k, known) {
+            return Err(format!("an op has the key \"{}\", which is not one of {list}", cut(k, 60)));
+        }
+    }
+    Ok(())
+}
+
+/// A path's parts, unescaped as a JSON pointer's.
+pub(super) fn split_path(path: &str) -> Result<Vec<String>, Why> {
+    let p = path.strip_prefix('/').unwrap_or(path);
+    if p.is_empty() {
+        return Err("an op's path is empty (the document's root cannot be set, added or removed)".to_owned());
+    }
+    let shown = cut(path, 80);
+    let pieces: Vec<&str> = p.split('/').collect();
+    let mut parts = Vec::with_capacity(pieces.len());
+    for (i, piece) in pieces.iter().enumerate() {
+        if piece.is_empty() {
+            // (the last piece empty: the path ends with '/')
+            return Err(if i + 1 == pieces.len() {
+                format!("the path \"{shown}\" ends with '/'")
+            } else {
+                format!("the path \"{shown}\" has an empty part")
+            });
+        }
+        if parts.len() == PARTS {
+            return Err(format!("the path \"{shown}\" has more than {PARTS} parts"));
+        }
+        let mut part = String::with_capacity(piece.len());
+        let mut chars = piece.chars();
+        while let Some(c) = chars.next() {
+            if c != '~' {
+                part.push(c);
+                continue;
+            }
+            match chars.next() {
+                Some('0') => part.push('~'),
+                Some('1') => part.push('/'),
+                _ => return Err(format!("the path \"{shown}\" has a '~' that is not ~0 or ~1")),
+            }
+        }
+        parts.push(part);
+    }
+    Ok(parts)
+}
+
+/// A keyed op's parts and path: the key (one part), then `sub`'s parts; the path's text the key escaped as a JSON
+/// pointer's part, then "/" and `sub` as written (without a leading '/').
+fn key_path(op: &mut PatchOp, key: &str, sub: Option<&str>) -> Result<(), Why> {
+    let inner = match sub {
+        Some(s) => split_path(s)?,
+        None => Vec::new(),
+    };
+    let mut path = key.replace('~', "~0").replace('/', "~1");
+    if let Some(s) = sub {
+        path.push('/');
+        path.push_str(s.strip_prefix('/').unwrap_or(s));
+    }
+    op.parts = std::iter::once(key.to_owned()).chain(inner).collect();
+    op.path = path;
+    op.key = Some(key.to_owned());
+    Ok(())
+}
+
+fn new_op(op: OpKind) -> PatchOp {
+    PatchOp {
+        op,
+        path: String::new(),
+        parts: Vec::new(),
+        value: None,
+        value_type: None,
+        flag: None,
+        key: None,
+        hash: 0,
+        from: None,
+        raw: None,
+    }
+}
+
+fn set_value(op: &mut PatchOp, v: &Value) {
+    op.value = Some(v.to_json());
+    op.raw = Some(v.clone());
+}
+
+/// The BYML type a `"type"` names.
+fn type_named(t: &Value) -> Result<u8, Why> {
+    let Value::Str(s) = t else { return Err("an op's type is not a string".to_owned()) };
+    TYPES
+        .iter()
+        .find(|(n, _)| n == s)
+        .map(|(_, k)| *k)
+        .ok_or_else(|| format!("the type \"{}\" is not one of {TYPE_LIST}", cut(s, 40)))
+}
+
+/// A keyed kind's `"type"`: only on a set.
+fn op_type(t: Option<&Value>, op: &mut PatchOp) -> Result<(), Why> {
+    let Some(t) = t else { return Ok(()) };
+    op.value_type = Some(type_named(t)?);
+    if op.op != OpKind::Set {
+        return Err("only a set op has a type".to_owned());
+    }
+    Ok(())
+}
+
+/// A keyed kind's `"op"`.
+fn op_name(name: Option<&Value>, with_add: bool) -> Result<OpKind, Why> {
+    let list = if with_add { "add, set or remove" } else { "set or remove" };
+    let Some(Value::Str(s)) = name else { return Err(format!("an op without \"op\" ({list})")) };
+    match s.as_str() {
+        "add" if with_add => Ok(OpKind::Add),
+        "set" => Ok(OpKind::Set),
+        "remove" => Ok(OpKind::Remove),
+        _ => Err(format!("the op \"{}\" is not {list}", cut(s, 40))),
+    }
+}
+
+/// A keys op.
+fn read_op(o: &Value) -> Result<PatchOp, Why> {
+    for (k, _) in members(o)? {
+        if !allowed(k, &["op", "path", "value", "type"]) {
+            return Err(format!("an op has the key \"{}\", which is not one of op, path, value, type", cut(k, 60)));
+        }
+    }
+    let Some(Value::Str(name)) = o.get("op") else { return Err("an op without \"op\" (set, add or remove)".to_owned()) };
+    let kind = match name.as_str() {
+        "set" => OpKind::Set,
+        "add" => OpKind::Add,
+        "remove" => OpKind::Remove,
+        _ => return Err(format!("the op \"{}\" is not set, add or remove", cut(name, 40))),
+    };
+    let Some(Value::Str(path)) = o.get("path") else { return Err("an op without \"path\" (a string)".to_owned()) };
+    let mut op = new_op(kind);
+    op.path.clone_from(path);
+    op.parts = split_path(path)?;
+    let val = o.get("value");
+    match (kind, val) {
+        (OpKind::Remove, Some(_)) => return Err("a remove op with a value".to_owned()),
+        (OpKind::Set | OpKind::Add, None) => return Err(format!("a {name} op without a value")),
+        (_, Some(v)) => set_value(&mut op, v),
+        (OpKind::Remove, None) => {}
+    }
+    if let Some(t) = o.get("type") {
+        op.value_type = Some(type_named(t)?);
+        if kind == OpKind::Remove {
+            return Err("a remove op with a type".to_owned());
+        }
+    }
+    Ok(op)
+}
+
+/// A rows op.
+fn read_row_op(o: &Value) -> Result<PatchOp, Why> {
+    keys_only(o, &["op", "key", "path", "value", "from", "set", "type"], "op, key, path, value, from, set, type")?;
+    let (path, val, from, set) = (o.get("path"), o.get("value"), o.get("from"), o.get("set"));
+    let mut op = new_op(op_name(o.get("op"), true)?);
+    let key = match o.get("key") {
+        Some(Value::Str(k)) if name_ok(k, KEY_MAX) => k.as_str(),
+        _ => return Err(format!("an op without \"key\" (the row's key: 1 to {} bytes of text)", KEY_MAX - 1)),
+    };
+    match op.op {
+        OpKind::Add => {
+            if path.is_some() {
+                return Err("an add op puts a whole row: no path".to_owned());
+            }
+            if val.is_some() == from.is_some() {
+                return Err(
+                    "an add op has \"value\" (the row) or \"from\" (the key of the row it copies), one of them".to_owned()
+                );
+            }
+            if val.is_some_and(|v| !matches!(v, Value::Obj(_))) {
+                return Err("an add op's value is the row, an object".to_owned());
+            }
+            if set.is_some() && from.is_none() {
+                return Err("\"set\" goes with \"from\"".to_owned());
+            }
+            if let Some(f) = from {
+                match f {
+                    Value::Str(f) if name_ok(f, KEY_MAX) => op.from = Some(f.clone()),
+                    _ => return Err("\"from\" is the key of a row (text)".to_owned()),
+                }
+            }
+            if let Some(s) = set {
+                let Value::Obj(m) = s else {
+                    return Err("\"set\" is an object of paths inside the row and their values".to_owned());
+                };
+                for (k, _) in m {
+                    split_path(k)?;
+                }
+            }
+            if let Some(v) = val.or(set) {
+                set_value(&mut op, v);
+            }
+            key_path(&mut op, key, None)?;
+        }
+        OpKind::Set => {
+            let (Some(Value::Str(path)), Some(v)) = (path, val) else {
+                return Err("a set op has \"path\" inside the row and \"value\"".to_owned());
+            };
+            if from.is_some() || set.is_some() {
+                return Err("only an add op copies a row".to_owned());
+            }
+            set_value(&mut op, v);
+            key_path(&mut op, key, Some(path))?;
+        }
+        OpKind::Remove => {
+            if path.is_some() || val.is_some() || from.is_some() || set.is_some() {
+                return Err("a remove op has only its key".to_owned());
+            }
+            key_path(&mut op, key, None)?;
+        }
+    }
+    op_type(o.get("type"), &mut op)?;
+    Ok(op)
+}
+
+/// A 64-bit hash as written: `"0x"` and 1 to 16 hex digits.
+pub(super) fn hash_text(s: &str) -> Option<u64> {
+    let digits = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X"))?;
+    if digits.is_empty() || digits.len() > 16 || !digits.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    u64::from_str_radix(digits, 16).ok()
+}
+
+/// A placements op.
+fn read_place_op(o: &Value) -> Result<PatchOp, Why> {
+    keys_only(o, &["op", "hash", "path", "value", "type"], "op, hash, path, value, type")?;
+    let (path, val) = (o.get("path"), o.get("value"));
+    let mut op = new_op(op_name(o.get("op"), true)?);
+    op.hash = o
+        .get("hash")
+        .and_then(Value::as_str)
+        .and_then(hash_text)
+        .ok_or("an op without \"hash\" (the placement's: \"0x\" and up to 16 hex digits)")?;
+    let key = format!("0x{:016x}", op.hash);
+    match op.op {
+        OpKind::Add => {
+            let (None, Some(v @ Value::Obj(_))) = (path, val) else {
+                return Err("an add op has \"value\", the placement (an object), and no path".to_owned());
+            };
+            set_value(&mut op, v);
+            key_path(&mut op, &key, None)?;
+        }
+        OpKind::Set => {
+            let (Some(Value::Str(path)), Some(v)) = (path, val) else {
+                return Err("a set op has \"path\" inside the placement and \"value\"".to_owned());
+            };
+            set_value(&mut op, v);
+            key_path(&mut op, &key, Some(path))?;
+        }
+        OpKind::Remove => {
+            if path.is_some() || val.is_some() {
+                return Err("a remove op has only its hash".to_owned());
+            }
+            key_path(&mut op, &key, None)?;
+        }
+    }
+    op_type(o.get("type"), &mut op)?;
+    Ok(op)
+}
+
+/// A texts op.
+fn read_text_op(o: &Value) -> Result<PatchOp, Why> {
+    keys_only(o, &["op", "label", "text"], "op, label, text")?;
+    let mut op = new_op(op_name(o.get("op"), false)?);
+    let label = match o.get("label") {
+        Some(Value::Str(l)) if name_ok(l, KEY_MAX) && l.len() <= 255 => l.as_str(),
+        _ => return Err("an op without \"label\" (1 to 255 bytes of text)".to_owned()),
+    };
+    let text = o.get("text");
+    if op.op == OpKind::Set {
+        let Some(t @ Value::Str(s)) = text else { return Err("a set op has \"text\", a string".to_owned()) };
+        if s.len() > 16384 {
+            return Err("a text is at most 16384 bytes".to_owned());
+        }
+        // (control characters but the line break: a tag is written {...}, crate::text)
+        if s.bytes().any(|c| (c < 0x20 && c != b'\n') || c == 0x7F) {
+            return Err("a text holds a control character (only line breaks)".to_owned());
+        }
+        set_value(&mut op, t);
+    } else if text.is_some() {
+        return Err("a remove op has only its label".to_owned());
+    }
+    key_path(&mut op, label, None)?;
+    Ok(op)
+}
+
+/// Whether `v` is a whole number from `lo` to `hi` (by its value: 2.0 is the whole number 2).
+fn whole(v: &Value, lo: f64, hi: f64) -> bool {
+    v.as_f64().is_some_and(|n| n >= lo && n <= hi && n.fract() == 0.0)
+}
+
+/// A flag's default of its kind.
+fn flag_value_ok(kind: FlagKind, v: &Value, values: Option<&Value>) -> Result<(), Why> {
+    let ok = match kind {
+        FlagKind::Bool => {
+            if matches!(v, Value::Bool(_)) {
+                return Ok(());
+            }
+            "a bool flag's default is true or false"
+        }
+        FlagKind::Int => {
+            if whole(v, -2_147_483_648.0, 2_147_483_647.0) {
+                return Ok(());
+            }
+            "an int flag's default is a whole number of 32 bits (-2147483648 to 2147483647)"
+        }
+        FlagKind::UInt => {
+            if whole(v, 0.0, 4_294_967_295.0) {
+                return Ok(());
+            }
+            "a uint flag's default is a whole number from 0 to 4294967295"
+        }
+        FlagKind::Float => {
+            if v.as_f64().is_some_and(|n| n.abs() <= f64::from(f32::MAX)) {
+                return Ok(());
+            }
+            "a float flag's default is a number a float holds"
+        }
+        FlagKind::String => {
+            let Value::Str(s) = v else {
+                return Err(format!("a string flag's default is text of at most {} bytes", FLAG_TEXT - 1));
+            };
+            if s.len() >= FLAG_TEXT {
+                return Err(format!("a string flag's default is text of at most {} bytes", FLAG_TEXT - 1));
+            }
+            if s.bytes().any(|c| c < 0x20 || c == 0x7F) {
+                return Err("a string flag's default holds a control character".to_owned());
+            }
+            return Ok(());
+        }
+        FlagKind::Enum | FlagKind::Bool64 => {
+            if let (Value::Str(s), Some(Value::Arr(vs))) = (v, values)
+                && vs.iter().any(|x| x.as_str() == Some(s))
+            {
+                return Ok(());
+            }
+            "an enum flag's default is one of its \"values\""
+        }
+    };
+    Err(ok.to_owned())
+}
+
+/// `"reset"`: the game's ResetTypeValue bits.
+fn reset_ok(reset: Option<&Value>) -> Result<(), Why> {
+    match reset {
+        Some(r) if !whole(r, 0.0, 2_147_483_647.0) => {
+            Err("\"reset\" is the game's ResetTypeValue bits, a whole number from 0 to 2147483647".to_owned())
+        }
+        _ => Ok(()),
+    }
+}
+
+/// A flags op.
+fn read_flag_op(o: &Value) -> Result<PatchOp, Why> {
+    keys_only(o, &["op", "name", "kind", "default", "values", "reset", "saved"], "op, name, kind, default, values, reset, saved")?;
+    let (dflt, values, reset, saved) = (o.get("default"), o.get("values"), o.get("reset"), o.get("saved"));
+    if o.get("op").and_then(Value::as_str) != Some("add") {
+        return Err("a flag is only added (\"op\": \"add\"; the game's own are not changed or removed)".to_owned());
+    }
+    let mut op = new_op(OpKind::Add);
+    let name = match o.get("name") {
+        Some(Value::Str(n)) if name_ok(n, KEY_MAX) => n.as_str(),
+        _ => return Err(format!("an op without \"name\" (the flag's name: 1 to {} bytes of text)", KEY_MAX - 1)),
+    };
+    let kind = o
+        .get("kind")
+        .and_then(Value::as_str)
+        .and_then(FlagKind::from_name)
+        .ok_or("an op without \"kind\" (bool, int, float, uint, enum, string or bool64)")?;
+    op.flag = Some(kind);
+    if saved.is_some_and(|s| *s != Value::Bool(true)) {
+        return Err("\"saved\" is true, or left out (a flag of the session)".to_owned());
+    }
+    if kind == FlagKind::Bool64 {
+        // (a placement's done flag: the one kind saved yet)
+        if saved.is_none() {
+            return Err("a bool64 flag is kept in the save, as the game's own are: it says \"saved\": true".to_owned());
+        }
+        if dflt.is_some() || values.is_some() {
+            return Err("a bool64 flag has no \"default\" or \"values\" (it starts not set)".to_owned());
+        }
+        op.hash = Some(name)
+            .filter(|n| n.len() == 18)
+            .and_then(hash_text)
+            .ok_or("a bool64 flag's \"name\" is its 64-bit key: \"0x\" and 16 hex digits (a placement's id)")?;
+        reset_ok(reset)?;
+        set_value(&mut op, o);
+        key_path(&mut op, name, None)?;
+        return Ok(op);
+    }
+    if saved.is_some() {
+        return Err("only a bool64 flag is saved yet: a saved flag of another kind would move the offsets of the save \
+                    (docs/dev/reference/content.md#new-flags-in-the-games-list)"
+            .to_owned());
+    }
+    if kind == FlagKind::Enum {
+        let vs = match values {
+            Some(Value::Arr(vs)) if !vs.is_empty() && vs.len() <= FLAG_VALUES => vs,
+            _ => return Err(format!("an enum flag has \"values\", a list of 1 to {FLAG_VALUES} names")),
+        };
+        let mut hashes = Vec::with_capacity(vs.len());
+        for v in vs {
+            let s = match v {
+                Value::Str(s) if name_ok(s, KEY_MAX) => s,
+                _ => return Err(format!("an enum flag's values are names of 1 to {} bytes of text", KEY_MAX - 1)),
+            };
+            let h = flag_hash(s.as_bytes());
+            if hashes.contains(&h) {
+                return Err(format!("an enum flag's values are named twice (\"{}\")", cut(s, 60)));
+            }
+            hashes.push(h);
+        }
+    } else if values.is_some() {
+        return Err("only an enum flag has \"values\"".to_owned());
+    }
+    if let Some(d) = dflt {
+        flag_value_ok(kind, d, values)?;
+    }
+    reset_ok(reset)?;
+    op.hash = u64::from(flag_hash(name.as_bytes()));
+    set_value(&mut op, o);
+    key_path(&mut op, name, None)?;
+    Ok(op)
+}
+
+/// A target stays inside the RomFS: parts between '/', none empty, "." or "..", no '\\', ':' or control character; no
+/// leading '/'.
+fn target_ok(t: &str) -> bool {
+    !t.is_empty()
+        && t.split('/').all(|p| {
+            !p.is_empty() && p != "." && p != ".." && !p.bytes().any(|c| c < 0x20 || c == 0x7F || c == b'\\' || c == b':')
+        })
+}
+
+/// Where the C's reader stood for a JSON error: the line and the message without serde_json's place.
+fn json_error(e: &JsonError) -> PatchError {
+    let (line, message) = match e {
+        JsonError::TooLarge { .. } => (1, e.to_string()),
+        JsonError::TooDeep { line, .. }
+        | JsonError::TooManyMembers { line, .. }
+        | JsonError::DuplicateKey { line, .. }
+        | JsonError::Nul { line, .. }
+        | JsonError::Syntax { line, .. } => {
+            let text = e.to_string();
+            (*line, text.rsplit_once(" at line ").map_or(text.as_str(), |(m, _)| m).to_owned())
+        }
+    };
+    PatchError::Json { line, message }
+}
+
+pub(super) fn parse(text: &[u8]) -> Result<Patch, PatchError> {
+    if text.len() >= MAX {
+        return Err(PatchError::TooLarge { max: MAX });
+    }
+    // (no cap of members: the C's reader had none; the ops' own is OPS, below)
+    json::parse_with_members(text, MAX).map_err(|e| json_error(&e))?;
+    let body = text.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(text);
+    let root = value::read(body).ok_or_else(|| PatchError::Json { line: 1, message: "not JSON".to_owned() })?;
+    // (the C's reader stood at the end of the text for the file's own checks)
+    let line = 1 + text.iter().filter(|&&c| c == b'\n').count();
+    let file = |why: String| PatchError::File { line, why };
+    let Value::Obj(m) = &root else { return Err(file("the file is not one JSON object".to_owned())) };
+    const KNOWN: [&str; 9] = ["target", "ops", "rows", "placements", "texts", "flags", "column", "file", "create"];
+    for (k, _) in m {
+        if !allowed(k, &KNOWN) {
+            return Err(file(format!(
+                "the key \"{}\" is not target, ops, rows, placements, texts, flags, column, file or create",
+                cut(k, 60)
+            )));
+        }
+    }
+    let kinds = [PatchKind::Keys, PatchKind::Rows, PatchKind::Placements, PatchKind::Texts, PatchKind::Flags];
+    let present: Vec<PatchKind> = kinds.into_iter().filter(|k| root.get(k.key()).is_some()).collect();
+    if present.len() > 1 {
+        return Err(file("one kind of ops a file: ops, rows, placements, texts or flags".to_owned()));
+    }
+    let kind = present.first().copied().unwrap_or(PatchKind::Keys);
+    let ops = root.get(kind.key());
+    let column = root.get("column");
+    if let Some(c) = column
+        && (kind != PatchKind::Rows || !c.as_str().is_some_and(|c| name_ok(c, KEY_MAX)))
+    {
+        return Err(file("\"column\" is the key column of \"rows\" (text)".to_owned()));
+    }
+    let file_member = root.get("file");
+    let file_bad = if kind == PatchKind::Texts {
+        !file_member.and_then(Value::as_str).is_some_and(target_ok)
+    } else {
+        file_member.is_some()
+    };
+    if file_bad {
+        return Err(file(
+            "\"file\" names the message file inside the text archive of \"texts\" (and only of texts)".to_owned(),
+        ));
+    }
+    let create = root.get("create");
+    if create.is_some_and(|c| kind != PatchKind::Texts || !matches!(c, Value::Bool(_))) {
+        return Err(file(
+            "\"create\" (true or false) goes with \"texts\": the message file made when the archive lacks it".to_owned(),
+        ));
+    }
+    let target = match root.get("target") {
+        Some(Value::Str(t)) if !t.is_empty() => t,
+        _ => return Err(file("no \"target\" (the file's path, a string)".to_owned())),
+    };
+    if !target_ok(target) {
+        return Err(file(format!(
+            "the target \"{}\" is not a path inside the RomFS (no leading '/', '\\', ':', empty, \".\" or \"..\" part)",
+            cut(target, 80)
+        )));
+    }
+    let ops = match ops {
+        Some(Value::Arr(v)) if !v.is_empty() => v,
+        _ => return Err(file(format!("no \"{}\" (an array of one op or more)", kind.key()))),
+    };
+    if ops.len() > OPS {
+        return Err(file(format!("more than {OPS} ops")));
+    }
+    let mut out = Vec::with_capacity(ops.len());
+    for (i, o) in ops.iter().enumerate() {
+        let op = match kind {
+            PatchKind::Keys => read_op(o),
+            PatchKind::Rows => read_row_op(o),
+            PatchKind::Placements => read_place_op(o),
+            PatchKind::Texts => read_text_op(o),
+            PatchKind::Flags => read_flag_op(o),
+        }
+        .map_err(|why| PatchError::Op { op: i + 1, why })?;
+        out.push(op);
+    }
+    let column = match column {
+        Some(c) => c.as_str().map(str::to_owned),
+        None => (kind == PatchKind::Rows).then(|| "__RowId".to_owned()),
+    };
+    Ok(Patch {
+        target: target.clone(),
+        ops: out,
+        kind,
+        column,
+        file: file_member.and_then(Value::as_str).map(str::to_owned),
+        create: create == Some(&Value::Bool(true)),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::json::Json;
+
+    fn err(text: &str) -> String {
+        parse(text.as_bytes()).unwrap_err().to_string()
+    }
+
+    #[test]
+    fn reads_keys_ops() {
+        let p = parse(
+            br#"{"target": "A/b.bgyml", "description": "x", "$note": 1, "ops": [
+              {"op": "set", "path": "/Life", "value": 12},
+              {"op": "add", "path": "a~1b/c~0d/-", "value": {"N": 1}},
+              {"op": "remove", "path": "Unused"},
+              {"op": "set", "path": "Speed", "value": 1, "type": "float"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(p.kind, PatchKind::Keys);
+        assert_eq!(p.target, "A/b.bgyml");
+        assert_eq!(p.ops.len(), 4);
+        assert_eq!(p.ops[0].path, "/Life");
+        assert_eq!(p.ops[0].parts, ["Life"]);
+        assert_eq!(p.ops[1].parts, ["a/b", "c~d", "-"]);
+        assert_eq!(p.ops[2].op, OpKind::Remove);
+        assert!(p.ops[2].value.is_none());
+        assert_eq!(p.ops[3].value_type, Some(kind::FLOAT));
+        assert_eq!(p.ops[0].value, Some(Json::Number(12.0)));
+    }
+
+    #[test]
+    fn refuses_with_the_cs_words() {
+        assert_eq!(err("[1]"), "line 1: the file is not one JSON object");
+        assert_eq!(err("{\"target\": \"a\",\n \"x\": 1}"), "line 2: the key \"x\" is not target, ops, rows, placements, texts, flags, column, file or create");
+        assert_eq!(err(r#"{"target": "a", "ops": [], "rows": []}"#), "line 1: one kind of ops a file: ops, rows, placements, texts or flags");
+        assert_eq!(err(r#"{"target": "/a", "ops": [1]}"#).split(':').next(), Some("line 1"));
+        assert_eq!(err(r#"{"target": "a/../b", "ops": [1]}"#), "line 1: the target \"a/../b\" is not a path inside the RomFS (no leading '/', '\\', ':', empty, \".\" or \"..\" part)");
+        assert_eq!(err(r#"{"target": "a", "ops": []}"#), "line 1: no \"ops\" (an array of one op or more)");
+        assert_eq!(err(r#"{"target": "a", "ops": [{"op": "set", "path": "x"}]}"#), "op 1: a set op without a value");
+        assert_eq!(err(r#"{"target": "a", "ops": [{"op": "remove", "path": "x", "type": "int"}]}"#), "op 1: a remove op with a type");
+        assert_eq!(err(r#"{"target": "a", "ops": [{"op": "set", "path": "x/", "value": 1}]}"#), "op 1: the path \"x/\" ends with '/'");
+        assert_eq!(err(r#"{"target": "a", "ops": [{"op": "set", "path": "x//y", "value": 1}]}"#), "op 1: the path \"x//y\" has an empty part");
+        assert_eq!(err(r#"{"target": "a", "ops": [{"op": "set", "path": "x~2", "value": 1}]}"#), "op 1: the path \"x~2\" has a '~' that is not ~0 or ~1");
+        assert_eq!(err(r#"{"target": "a", "ops": [{"op": "set", "path": "/", "value": 1}]}"#), "op 1: an op's path is empty (the document's root cannot be set, added or removed)");
+        assert_eq!(err(r#"{"target": "a", "ops": [{"op": "set", "path": "x", "value": 1, "type": "word"}]}"#), "op 1: the type \"word\" is not one of bool, int, uint, float, int64, uint64, double, string, null");
+        assert!(err(r#"{"target": "a", "ops": [{"op": "set", "path": "x", "value": 1, "value": 2}]}"#).starts_with("line 1: the key \"value\" twice"));
+        let too_many = "/a".repeat(PARTS + 1);
+        assert!(err(&format!(r#"{{"target": "a", "ops": [{{"op": "remove", "path": "{too_many}"}}]}}"#)).contains("more than 64 parts"));
+        assert_eq!(parse(&vec![b' '; MAX]).unwrap_err(), PatchError::TooLarge { max: MAX });
+    }
+
+    #[test]
+    fn reads_rows_ops() {
+        let p = parse(
+            br#"{"target": "RSDB/ActorInfo.Product.1.rstbl.byml.zs", "rows": [
+              {"op": "add", "key": "Obj_New", "from": "Obj_Old", "set": {"A/B": 3.0}},
+              {"op": "set", "key": "a/b", "path": "Life", "value": 1},
+              {"op": "remove", "key": "Obj_Gone"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(p.kind, PatchKind::Rows);
+        assert_eq!(p.column.as_deref(), Some("__RowId"));
+        assert_eq!(p.ops[0].from.as_deref(), Some("Obj_Old"));
+        assert_eq!(p.ops[0].path, "Obj_New");
+        assert_eq!(p.ops[1].path, "a~1b/Life");
+        assert_eq!(p.ops[1].parts, ["a/b", "Life"]);
+        assert_eq!(p.ops[2].key.as_deref(), Some("Obj_Gone"));
+        assert_eq!(
+            err(r#"{"target": "t", "rows": [{"op": "add", "key": "k", "value": {}, "from": "j"}]}"#),
+            "op 1: an add op has \"value\" (the row) or \"from\" (the key of the row it copies), one of them"
+        );
+        assert_eq!(
+            err(r#"{"target": "t", "rows": [{"op": "remove", "key": "k", "type": "int"}]}"#),
+            "op 1: only a set op has a type"
+        );
+    }
+
+    #[test]
+    fn reads_placements_and_texts_ops() {
+        let p = parse(
+            br#"{"target": "Banc/a.bcett.byml.zs", "placements": [
+              {"op": "set", "hash": "0xAB", "path": "Translate", "value": [1, 2, 3]}]}"#,
+        )
+        .unwrap();
+        assert_eq!(p.ops[0].hash, 0xAB);
+        assert_eq!(p.ops[0].path, "0x00000000000000ab/Translate");
+        assert_eq!(
+            err(r#"{"target": "t", "placements": [{"op": "remove", "hash": "0x12345678901234567"}]}"#),
+            "op 1: an op without \"hash\" (the placement's: \"0x\" and up to 16 hex digits)"
+        );
+        let t = parse(
+            br#"{"target": "Mals/USen.Product.1.sarc.zs", "file": "ActorMsg/X.msbt", "create": true, "texts": [
+              {"op": "set", "label": "Name", "text": "Seven\nRupee"}, {"op": "remove", "label": "Old"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(t.kind, PatchKind::Texts);
+        assert_eq!(t.file.as_deref(), Some("ActorMsg/X.msbt"));
+        assert!(t.create);
+        assert_eq!(t.ops[0].key.as_deref(), Some("Name"));
+        assert_eq!(t.ops[0].value, Some(Json::String("Seven\nRupee".to_owned())));
+        assert!(t.ops[1].value.is_none());
+        assert_eq!(
+            err(r#"{"target": "t", "file": "a.msbt", "texts": [{"op": "set", "label": "L", "text": "a\tb"}]}"#),
+            "op 1: a text holds a control character (only line breaks)"
+        );
+        assert_eq!(
+            err(r#"{"target": "t", "texts": [{"op": "remove", "label": "L"}]}"#),
+            "line 1: \"file\" names the message file inside the text archive of \"texts\" (and only of texts)"
+        );
+    }
+
+    #[test]
+    fn reads_flags_ops() {
+        let p = parse(
+            br#"{"target": "GameData/GameDataList.Product.1.byml.zs", "flags": [
+              {"op": "add", "name": "M1a2b3c4d.Count", "kind": "int", "default": 2.0, "reset": 1},
+              {"op": "add", "name": "M1a2b3c4d.Mode", "kind": "enum", "values": ["A", "B"], "default": "B"},
+              {"op": "add", "name": "0x1a2b3c4d5e6f7081", "kind": "bool64", "saved": true}]}"#,
+        )
+        .unwrap();
+        assert_eq!(p.ops[0].flag, Some(FlagKind::Int));
+        assert_eq!(p.ops[0].hash, u64::from(flag_hash(b"M1a2b3c4d.Count")));
+        assert_eq!(p.ops[2].hash, 0x1a2b_3c4d_5e6f_7081);
+        let bad = |op: &str| err(&format!(r#"{{"target": "t", "flags": [{op}]}}"#));
+        assert_eq!(bad(r#"{"op": "set", "name": "x", "kind": "bool"}"#), "op 1: a flag is only added (\"op\": \"add\"; the game's own are not changed or removed)");
+        assert_eq!(bad(r#"{"op": "add", "name": "x", "kind": "int", "default": 1.5}"#), "op 1: an int flag's default is a whole number of 32 bits (-2147483648 to 2147483647)");
+        assert_eq!(bad(r#"{"op": "add", "name": "x", "kind": "bool", "saved": true}"#).split(':').next(), Some("op 1"));
+        assert_eq!(bad(r#"{"op": "add", "name": "x", "kind": "enum", "values": ["A", "A"]}"#), "op 1: an enum flag's values are named twice (\"A\")");
+        assert_eq!(bad(r#"{"op": "add", "name": "x", "kind": "enum", "values": ["A"], "default": "C"}"#), "op 1: an enum flag's default is one of its \"values\"");
+        assert_eq!(bad(r#"{"op": "add", "name": "0x1", "kind": "bool64", "saved": true}"#), "op 1: a bool64 flag's \"name\" is its 64-bit key: \"0x\" and 16 hex digits (a placement's id)");
+        assert_eq!(bad(r#"{"op": "add", "name": "x", "kind": "string", "default": "0123456789012345678901234567890123456789012345678901234567890123"}"#), "op 1: a string flag's default is text of at most 63 bytes");
+        assert_eq!(bad(r#"{"op": "add", "name": "x", "kind": "bool", "reset": -1}"#), "op 1: \"reset\" is the game's ResetTypeValue bits, a whole number from 0 to 2147483647");
+    }
+}

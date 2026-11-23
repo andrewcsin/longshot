@@ -1,0 +1,17 @@
+[package]
+name = "longshot-build"
+description = "The builder's command: a player's own dump to a game folder (rust/README.md, \"longshot-build\")"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+build-core.workspace = true
+build-driver.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

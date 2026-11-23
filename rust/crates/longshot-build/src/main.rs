@@ -1,0 +1,290 @@
+//! `longshot-build`: a player's own dump to a game folder (rust/README.md, "longshot-build").
+//!
+//! ```text
+//! longshot-build build --game <file.nup | dump folder> --out <folder> [options]
+//! longshot-build update <folder> [options]
+//! longshot-build check --game <file.nup | dump folder>
+//! longshot-build image --game <...> --work <dir> [--out <folder>]     (developers: one stage at a time)
+//! longshot-build index --game <file.nup> --out <folder>
+//! longshot-build lift --work <dir>
+//! longshot-build compile --work <dir> [--upscaler ..]
+//! ```
+//!
+//! With `--json`, versioned JSON Lines events on stdout (build-core's report); without it, text for a person. Exit
+//! status: 0 done (`check`: the supported build), 1 stopped (the `error` event says why; `check`: another build), 2 a
+//! command line it does not take.
+
+use build_core::report::{Event, Format, Reporter};
+use build_core::{Error, Result};
+use build_driver::layout::{self, Stores, Work};
+use build_driver::{BuildOptions, CompileShaders, GameSource, Places, Stages, Upscaler, build, env};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+const USAGE: &str =
+    "usage: longshot-build build --game <file.nup | dump folder> --out <folder> [--work <dir>] [--store <dir>]
+                            [--root <tools>] [--jobs N] [--json] [--language <code>] [--upscaler dlss,fsr4|none]
+                            [--compile-shaders most|all] [--no-prepare-shaders] [--user <folder>] [--log <file>]
+       longshot-build update <folder> [--work <dir>] [--store <dir>] [--root <tools>] [--jobs N] [--json]
+                            [--upscaler ..] [--compile-shaders most|all] [--no-prepare-shaders] [--log <file>]
+       longshot-build check --game <file.nup | dump folder> [--json]
+       longshot-build image --game <...> --work <dir> [--out <folder>] [--user <folder>] [--root <tools>] [--json]
+       longshot-build index --game <file.nup | dump folder> --out <folder> [--json]
+       longshot-build lift --work <dir> [--root <tools>] [--store <dir>] [--jobs N] [--json]
+       longshot-build compile --work <dir> [--root <tools>] [--store <dir>] [--jobs N] [--upscaler ..] [--json]
+       longshot-build --version";
+
+/// The command line, read.
+#[derive(Debug, Default)]
+struct Args {
+    command: String,
+    folder: Option<PathBuf>,
+    game: Option<PathBuf>,
+    out: Option<PathBuf>,
+    work: Option<PathBuf>,
+    store: Option<PathBuf>,
+    root: Option<PathBuf>,
+    user: Option<PathBuf>,
+    log: Option<PathBuf>,
+    jobs: Option<usize>,
+    json: bool,
+    language: Option<String>,
+    upscalers: Option<Vec<Upscaler>>,
+    compile_shaders: Option<CompileShaders>,
+    no_prepare: bool,
+}
+
+/// A command line it does not take: said on stderr with the usage, exit status 2.
+struct Usage(String);
+
+fn parse(args: &[String]) -> std::result::Result<Args, Usage> {
+    let mut a = Args { command: args.first().cloned().unwrap_or_default(), ..Args::default() };
+    let mut it = args.iter().skip(1);
+    let player = |e: Error| Usage(e.to_string());
+    while let Some(arg) = it.next() {
+        let mut value = || it.next().cloned().ok_or_else(|| Usage(format!("{arg} needs a value")));
+        match arg.as_str() {
+            "--game" => a.game = Some(value()?.into()),
+            "--out" => a.out = Some(value()?.into()),
+            "--work" => a.work = Some(value()?.into()),
+            "--store" => a.store = Some(value()?.into()),
+            "--root" => a.root = Some(value()?.into()),
+            "--user" => a.user = Some(value()?.into()),
+            "--log" => a.log = Some(value()?.into()),
+            "--jobs" => {
+                a.jobs = build_core::jobs::requested(Some(&value()?))
+                    .map_err(|_| Usage("--jobs: 1 or more, or 0 for automatic".into()))?
+            }
+            "--json" => a.json = true,
+            "--language" => a.language = Some(value()?),
+            "--upscaler" => a.upscalers = Some(Upscaler::parse_list(&value()?).map_err(player)?),
+            "--compile-shaders" => a.compile_shaders = Some(CompileShaders::parse(&value()?).map_err(player)?),
+            "--no-prepare-shaders" => a.no_prepare = true,
+            other if !other.starts_with("--") && a.command == "update" && a.folder.is_none() => {
+                a.folder = Some(other.into())
+            }
+            other => return Err(Usage(format!("unknown argument {other:?}"))),
+        }
+    }
+    let need =
+        |what: &Option<PathBuf>, name: &str| what.is_none().then(|| Usage(format!("{} needs {name}", a.command)));
+    let missing = match a.command.as_str() {
+        "build" => need(&a.game, "--game").or_else(|| need(&a.out, "--out")),
+        "update" => need(&a.folder, "a game folder"),
+        "check" => need(&a.game, "--game"),
+        "image" => need(&a.game, "--game").or_else(|| need(&a.work, "--work")),
+        "index" => need(&a.game, "--game").or_else(|| need(&a.out, "--out")),
+        "lift" | "compile" => need(&a.work, "--work"),
+        "" => Some(Usage("a command is needed".into())),
+        other => Some(Usage(format!("unknown command {other:?}"))),
+    };
+    match missing {
+        Some(u) => Err(u),
+        None => Ok(a),
+    }
+}
+
+/// A drive that could not read its own files, said as that with what to do (nothing in the builder or the game files
+/// is wrong there, and a build meets it again until the drive is repaired); else the error as it is.
+fn drive_error(e: Error) -> Error {
+    let Error::Io { path, source } = &e else { return e };
+    let reason = match source.raw_os_error() {
+        // (Windows: ERROR_CRC, ERROR_IO_DEVICE, ERROR_FILE_CORRUPT, ERROR_DISK_CORRUPT)
+        Some(23) if cfg!(windows) => "a read failed its data check",
+        Some(1117) if cfg!(windows) => "the drive reported an I/O error",
+        Some(1392) if cfg!(windows) => "the file or folder is corrupted and unreadable",
+        Some(1393) if cfg!(windows) => "the disk structure is corrupted and unreadable",
+        Some(5) if cfg!(unix) => "the drive reported an I/O error", // (EIO)
+        _ => return e,
+    };
+    let drive: String = path.to_string_lossy().chars().take(2).collect();
+    let fix = if cfg!(windows) && drive.ends_with(':') {
+        format!("open a terminal as administrator and run \"chkdsk {drive} /f\"")
+    } else {
+        "check the drive for errors".to_string()
+    };
+    Error::player(
+        "drive_error",
+        format!(
+            "Your drive could not read {}: {reason}. This is a fault of the drive or its file system, not of Longshot or \
+             your game files. To repair it, {fix}, then build again. If it keeps happening the drive may be failing: \
+             build on another drive.",
+            path.display()
+        ),
+    )
+}
+
+/// The error said: a player's as it is, the builder's own with where the log is.
+fn say_error(r: &Reporter, e: Error, log: Option<&Path>) {
+    let e = drive_error(e);
+    let text = match (&e, log) {
+        (Error::Player { .. }, _) => e.to_string(),
+        (_, Some(log)) => format!(
+            "The builder stopped on an error: {e}. Please send the build log ({}) to the Longshot issues page.",
+            log.display()
+        ),
+        (_, None) => format!("The builder stopped on an error: {e}."),
+    };
+    r.send(Event::Error { code: e.code(), text });
+}
+
+fn format(a: &Args) -> Format {
+    if a.json { Format::Json } else { Format::Text }
+}
+
+/// The options of a build or an update.
+fn build_options(a: &Args) -> Result<BuildOptions> {
+    let mut o = if a.command == "update" {
+        build::update_options(a.folder.as_deref().unwrap_or(Path::new(".")))?
+    } else {
+        let game = GameSource::from_path(a.game.as_deref().unwrap_or(Path::new("")))?;
+        let mut o = BuildOptions::new(game, a.out.clone().unwrap_or_default());
+        o.language = a.language.clone();
+        o.user = a.user.clone();
+        o
+    };
+    if let Some(u) = &a.upscalers {
+        o.upscalers = u.clone(); // (an update given --upscaler changes the folder's)
+    }
+    (o.work, o.store, o.root, o.jobs, o.log) = (a.work.clone(), a.store.clone(), a.root.clone(), a.jobs, a.log.clone());
+    o.compile_shaders = a.compile_shaders;
+    o.prepare_shaders = !a.no_prepare;
+    Ok(o)
+}
+
+/// A build or an update.
+fn build_cmd(a: &Args) -> ExitCode {
+    let (o, p) = match build_options(a).and_then(|o| Places::of(&o).map(|p| (o, p))) {
+        Ok(x) => x,
+        Err(e) => {
+            say_error(&Reporter::stdout(format(a)), e, None);
+            return ExitCode::FAILURE;
+        }
+    };
+    let log = p.work.log();
+    let mut files: Vec<&Path> = vec![&log];
+    if let Some(l) = &o.log {
+        files.push(l);
+    }
+    let r = Reporter::to(format(a), Box::new(build_driver::log::Tee::new(Box::new(std::io::stdout()), &files)));
+    match build::build(&o, &p, &Stages::real(), &r) {
+        Ok(_) => ExitCode::SUCCESS,
+        Err(e) => {
+            say_error(&r, e, Some(&log));
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// The places of a developer's one-stage command in `--work`.
+fn dev_places(a: &Args) -> Result<Places> {
+    let root = layout::tree_root(a.root.as_deref(), env)?;
+    let cache = layout::cache_root(env);
+    let work = a.work.clone().unwrap_or_default();
+    let work = Work::at(std::path::absolute(&work).unwrap_or(work));
+    let stores = Stores { root: layout::store_root(a.store.as_deref(), &cache, env) };
+    let jobs = build_core::jobs::chosen(a.jobs, env("LONGSHOT_JOBS").as_deref())?;
+    Ok(Places { root, out: a.out.clone().unwrap_or_else(|| work.dir.join("folder")), work, stores, jobs })
+}
+
+/// A command other than a build: whether its answer is yes (`check`).
+fn run(a: &Args, r: &Reporter) -> Result<bool> {
+    let st = Stages::real();
+    let t = std::time::Instant::now();
+    let game = || GameSource::from_path(a.game.as_deref().unwrap_or(Path::new("")));
+    match a.command.as_str() {
+        "check" => return build::check(&game()?, &st, r),
+        "index" => build::index_only(&game()?, a.out.as_deref().unwrap_or(Path::new(".")), &st, r)?,
+        "image" => {
+            let p = dev_places(a)?;
+            build::read_only(&game()?, &p.root, &p.work, &p.out, a.user.as_deref(), &st, r)?;
+        }
+        "lift" => {
+            let p = dev_places(a)?;
+            let l = build::lift_only(&p.root, &p.work, &p.stores, p.jobs, &st, r)?;
+            r.log(format!(
+                "lift: {} units, {} lifted now, key {}",
+                l.units.0,
+                l.units.1,
+                &l.key[..l.key.len().min(12)]
+            ));
+        }
+        "compile" => {
+            let p = dev_places(a)?;
+            let b = build::compile_only(&p, a.upscalers.as_deref().unwrap_or_default(), &st, r)?;
+            r.log(format!("compile: {} of {} units compiled now", b.compiled, b.units));
+        }
+        _ => unreachable!("parse() takes only these"),
+    }
+    r.log(format!("{} took {:.1} s", a.command, t.elapsed().as_secs_f64()));
+    Ok(true)
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("--version") {
+        println!("longshot-build {}", env!("CARGO_PKG_VERSION"));
+        return ExitCode::SUCCESS;
+    }
+    let a = match parse(&args) {
+        Ok(a) => a,
+        Err(Usage(why)) => {
+            eprintln!("longshot-build: {why}\n{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    if matches!(a.command.as_str(), "build" | "update") {
+        return build_cmd(&a);
+    }
+    let r = Reporter::stdout(format(&a));
+    match run(&a, &r) {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::FAILURE,
+        Err(e) => {
+            say_error(&r, e, None);
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(s: &str) -> std::result::Result<Args, Usage> {
+        parse(&s.split_whitespace().map(String::from).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn the_command_lines_it_takes() {
+        let a = args("build --game g.nup --out o --jobs 4 --json --upscaler fsr4 --compile-shaders all").ok().unwrap();
+        assert_eq!((a.jobs, a.json, a.compile_shaders), (Some(4), true, Some(CompileShaders::All)));
+        assert_eq!(a.upscalers, Some(vec![Upscaler::Fsr4]));
+        assert_eq!(args("update /games/L").ok().unwrap().folder, Some(PathBuf::from("/games/L")));
+        assert!(args("build --game g.nup").is_err(), "--out is needed");
+        assert!(args("build --game g.nup --out o --frobnicate").is_err());
+        assert!(args("lift").is_err());
+        assert!(args("dance").is_err());
+        assert!(args("build --game g --out o --jobs -1").is_err());
+    }
+}

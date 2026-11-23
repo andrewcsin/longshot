@@ -1,0 +1,236 @@
+//! The stages the driver calls, each behind one seam, so a stage still being written is one change to bring in.
+//!
+//! - [`GameFiles`]: the read stage: the dump's checks, the exefs, the mods' ExeFS patches, the image, the romfs placed
+//!   for the game, the disk ([`crate::read::ReadStage`], over the game-files and image-build crates).
+//! - [`Assets`]: the finish's game-derived files (R4: the texts, the button prompts, the shader list, the pipeline
+//!   lists). Each is optional in the game (it shows its own without), so a failure is a warning. [`PendingAssets`]
+//!   stands in.
+//! - [`lift`] and [`compile`]: the lift (`lift::whole::run`) and the compile (`build_compile::run`), each called from
+//!   one function, as the [`Lift`] and [`Compile`] the driver is given ([`Stages::real`]; a test gives its own).
+
+use crate::options::GameSource;
+use build_core::report::Reporter;
+use build_core::{Error, Result};
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
+/// A game check's answer (`longshot-build check`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Check {
+    /// It is the build Longshot supports.
+    pub ok: bool,
+    /// main's build id, short.
+    pub build: String,
+    /// The sentence for the player.
+    pub text: String,
+}
+
+/// What the read stage found of the game's code.
+#[derive(Clone, Debug, Default)]
+pub struct GameRead {
+    /// main's build id.
+    pub build_id: String,
+    /// The game's own name, from its .nup (kept in the game folder for the window and the exe's name).
+    pub title: Option<String>,
+}
+
+/// The mods' ExeFS patches this build takes, in order.
+#[derive(Clone, Debug, Default)]
+pub struct Patches {
+    /// The patch files, as the image stage reads them back (game-files' `patches::to_json`).
+    pub files: Vec<u8>,
+    /// The list the game folder keeps (`exefs_patches.txt`: host/mods.c says which mods wait for a build).
+    pub list: String,
+    /// How many files apply (code or data); 0: the image is the game's own.
+    pub applied: usize,
+}
+
+/// How the romfs was placed for the game.
+#[derive(Clone, Debug, Default)]
+pub struct RomfsPlaced {
+    /// Its files.
+    pub files: usize,
+    /// Their bytes.
+    pub bytes: u64,
+    /// Damaged files replaced by stand-ins (an incomplete dump): their names.
+    pub stood_in: Vec<String>,
+}
+
+/// What the disk under a folder can tell.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Disk {
+    /// The bytes free for this user.
+    pub free: Option<u64>,
+    /// On a hard drive (`None`: cannot be told).
+    pub spinning: Option<bool>,
+}
+
+/// The read stage.
+pub trait GameFiles: Sync {
+    /// Whether the game is the supported build, from its main module's header alone (nothing unpacked).
+    fn check(&self, game: &GameSource) -> Result<Check>;
+    /// The disk under `folder` (or the nearest folder above it that exists).
+    fn disk(&self, folder: &Path) -> Disk;
+    /// The game folder `out` takes new files (made if missing), said in the player's words where it does not: a folder
+    /// under Program Files does only for administrators, and the build would otherwise stop minutes later.
+    fn check_writable(&self, out: &Path) -> Result<()>;
+    /// The game's code modules into `exefs` (made again from nothing), checked: every module one, the supported build.
+    /// The game's own name and icon kept in the game folder `out`.
+    fn read_exefs(&self, game: &GameSource, exefs: &Path, out: &Path, r: &Reporter) -> Result<GameRead>;
+    /// The mods' ExeFS patches for this build: mods.json's order (in `user`, else where the game last read its list,
+    /// else the game folder's), each file's kind, those that would stop a hook site (`tables`) refused.
+    fn patches(&self, exefs: &Path, out: &Path, user: Option<&Path>, tables: &Path, r: &Reporter) -> Result<Patches>;
+    /// The image written into `image` (`image.bin`, `image.json`, each only when it changed): the modules laid out,
+    /// patched, relocated and bound; `hle`, the symbols the host implements.
+    fn image(&self, exefs: &Path, patches: &Patches, hle: &BTreeSet<String>, image: &Path, r: &Reporter) -> Result<()>;
+    /// The romfs placed for the game in `out`: the .nup's index (its zstd-stored files unpacked beside it), or an
+    /// unpacked dump's folder linked. Runs beside the lift: it logs, and sends no progress.
+    fn romfs(&self, game: &GameSource, out: &Path, r: &Reporter) -> Result<RomfsPlaced>;
+}
+
+/// The finish's game-derived files. Each writes into the game folder `out`, reading the game's files through the romfs
+/// as the game reads them (`out`'s index, or its linked folder).
+pub trait Assets: Sync {
+    /// The texts that name the console, reworded for a PC in every language (`out/texts`, host/texts.c).
+    fn texts(&self, out: &Path, r: &Reporter) -> Result<()>;
+    /// The button prompts of other controllers, the game's icon font redrawn (`out/prompts`, host/prompts.c).
+    fn prompts(&self, out: &Path, r: &Reporter) -> Result<()>;
+    /// Every shader of the game, for the shader preparation (`out/longshot_shaders.bin`, gpu/vk/vk_shader.cpp).
+    fn shader_list(&self, out: &Path, work: &Path, r: &Reporter) -> Result<()>;
+    /// The pipeline lists shipped with the tools (`out/cache/longshot_pipelines.bin`,
+    /// `out/longshot_pipeline_states_shipped.bin`): hashes and states, no game code.
+    fn pipelines(&self, root: &Path, out: &Path, r: &Reporter) -> Result<()>;
+}
+
+fn pending(what: &str, missing: &str) -> Error {
+    Error::player("stage_not_ready", format!("This builder cannot {what} yet: {missing} is not in it."))
+}
+
+/// The finish's assets until the assets crate is in this workspace.
+///
+/// TODO(R4, the assets agent's crate): `texts` is text_assets.py's port, `prompts` prompt_assets.py's (with the
+/// stamp that keeps them when nothing they are made from changed), `shader_list` shader_census.py's (made again only
+/// when the game's shader files or the census changed), `pipelines` the seed list and pipeline_states.py's merged list.
+/// Each reads the romfs through `game_files::romfs::Index::open(out/longshot_romfs.idx)` (or the linked folder).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PendingAssets;
+
+impl Assets for PendingAssets {
+    fn texts(&self, _: &Path, _: &Reporter) -> Result<()> {
+        Err(pending("reword the game's texts", "the assets stage"))
+    }
+    fn prompts(&self, _: &Path, _: &Reporter) -> Result<()> {
+        Err(pending("draw the button prompts", "the assets stage"))
+    }
+    fn shader_list(&self, _: &Path, _: &Path, _: &Reporter) -> Result<()> {
+        Err(pending("list the game's shaders", "the assets stage"))
+    }
+    fn pipelines(&self, _: &Path, _: &Path, _: &Reporter) -> Result<()> {
+        Err(pending("ship the pipeline lists", "the assets stage"))
+    }
+}
+
+/// What a lift is asked: the driver's view of `lift::whole::LiftOptions`.
+#[derive(Clone, Debug)]
+pub struct LiftAsk {
+    /// The image's folder.
+    pub image: PathBuf,
+    /// gen/.
+    pub gen_dir: PathBuf,
+    /// The tree.
+    pub root: PathBuf,
+    /// `main.npdm` (the boot constants).
+    pub npdm: PathBuf,
+    /// The guest profile, when the tree ships one.
+    pub profile: Option<PathBuf>,
+    /// Workers.
+    pub jobs: usize,
+    /// The lifts' store.
+    pub store: Option<PathBuf>,
+}
+
+/// What a lift did, as the driver needs it.
+#[derive(Clone, Debug, Default)]
+pub struct Lifted {
+    /// Functions built with their edits (hook sites, entry hooks, text patches).
+    pub edited: usize,
+    /// The lift's key.
+    pub key: String,
+    /// Units in all, and lifted now.
+    pub units: (usize, usize),
+    /// The lift was skipped or taken from the store.
+    pub reused: bool,
+}
+
+/// The lift stage.
+pub trait Lift: Sync {
+    /// The lift of `ask`.
+    fn lift(&self, ask: &LiftAsk, r: &Reporter) -> Result<Lifted>;
+}
+
+/// The compile stage.
+pub trait Compile: Sync {
+    /// The compile of `o`.
+    fn compile(&self, o: &build_compile::Options, r: &Reporter) -> Result<build_compile::Outcome>;
+}
+
+/// The guest profile the tree ships, if it does (assets/profiles/; addresses and counts, no game code).
+pub const GUEST_PROFILE: &str = "assets/profiles/guest.profile";
+
+/// The lift (`lift::whole::run`): the one place the driver calls it.
+pub fn lift(ask: &LiftAsk, r: &Reporter) -> Result<Lifted> {
+    let mut o = lift::whole::LiftOptions::new(&ask.image, &ask.gen_dir);
+    o.host = Some(ask.root.join("host"));
+    o.tables = Some(ask.root.join("host").join("game"));
+    o.npdm = Some(ask.npdm.clone());
+    o.jobs = ask.jobs.max(1);
+    o.store = ask.store.clone();
+    if let Some(p) = &ask.profile {
+        o.profiling = lift::whole::Profiling::Use { path: p.clone(), share: 0.95, max: 4000 };
+    }
+    let out = lift::whole::run(&o, r)?;
+    let reused = !matches!(out.how, lift::whole::How::Lifted);
+    Ok(Lifted { units: (out.units.len(), out.units_lifted), key: out.key, reused, edited: out.edited })
+}
+
+/// The compile (`build_compile::run`): the one place the driver calls it.
+pub fn compile(o: &build_compile::Options, r: &Reporter) -> Result<build_compile::Outcome> {
+    build_compile::run(o, r)
+}
+
+/// The builder's lift ([`lift`]).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LiftStage;
+impl Lift for LiftStage {
+    fn lift(&self, ask: &LiftAsk, r: &Reporter) -> Result<Lifted> {
+        lift(ask, r)
+    }
+}
+
+/// The builder's compile ([`compile`]).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CompileStage;
+impl Compile for CompileStage {
+    fn compile(&self, o: &build_compile::Options, r: &Reporter) -> Result<build_compile::Outcome> {
+        compile(o, r)
+    }
+}
+
+/// The stages a build runs.
+pub struct Stages<'a> {
+    /// The read stage.
+    pub game: &'a dyn GameFiles,
+    /// The lift.
+    pub lift: &'a dyn Lift,
+    /// The compile.
+    pub compile: &'a dyn Compile,
+    /// The finish's assets.
+    pub assets: &'a dyn Assets,
+}
+
+impl Stages<'static> {
+    /// The builder's own stages (the assets' pending until they are in).
+    pub fn real() -> Stages<'static> {
+        Stages { game: &crate::read::ReadStage, lift: &LiftStage, compile: &CompileStage, assets: &PendingAssets }
+    }
+}

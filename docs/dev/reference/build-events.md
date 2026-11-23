@@ -1,0 +1,63 @@
+# longshot-build's events
+
+What `longshot-build` (the new builder, [rust/README.md](../../../rust/README.md#longshot-build)) tells a launcher.
+With `--json`, stdout carries these events and nothing else: one JSON object a line (JSON Lines), UTF-8, each line
+written whole and flushed at once. stderr is free text for a person and carries nothing a launcher must read. Without
+`--json`, the same events are written as text (progress at most once a percent); that form is for people and may
+change.
+
+Every event has `"v"` (the format's version, now `1`) and `"type"`. A reader takes the events of the versions it
+knows and ignores a field it does not know; a change an older reader would misread raises `v`.
+
+## The events
+
+| `type` | Fields | When |
+|---|---|---|
+| `stage` | `stage`, `text` | A step begins. `text` is the builder's sentence for it. |
+| `progress` | `stage`, `fraction` (0 to 1, the step's own), `overall` (0 to 1, the whole build's) | As a step goes. |
+| `compile_plan` | `changed`, `total` | Once the compile knows how many units it compiles of all of them (the others come from the store). |
+| `unit` | `name`, `seconds`, `result`: `compiled`, `cached`, `retried` (compiled again alone after failing among others) or `failed` | A unit of the compile done. |
+| `eta` | `seconds` | The compile's time left, from what earlier builds took on this PC. |
+| `log` | `text` | A line of the build's log ("details"). |
+| `warning` | `code`, `text` | Something the player may want to know or fix, that does not stop the build. |
+| `check` | `ok`, `build` (main's build id, short), `text` | `longshot-build check`'s answer. |
+| `error` | `code`, `text` | The build stopped. The last event of a failed run. |
+| `done` | `folder`, `seconds`, `compile_seconds`, `previous_seconds` (the last build's in this work folder, or `null`) | The build is done. The last event of a build that worked. |
+
+`stage` is one of `read`, `lift`, `compile`, `finish`, `shaders`. `overall` places a step's progress in the whole
+build by its usual share of the time (read 0 to 0.15, lift to 0.26, compile to 0.87, finish to 1), so one bar can show
+it; `shaders`, the built game preparing its shaders after the build's times, keeps `overall` at 1 and has its own
+`fraction`.
+
+```json
+{"v":1,"type":"stage","stage":"compile","text":"Compiling the game"}
+{"v":1,"type":"progress","stage":"compile","fraction":0.5,"overall":0.565}
+{"v":1,"type":"compile_plan","changed":12,"total":148}
+{"v":1,"type":"unit","name":"lifted_7101a2c0.ll","seconds":41.2,"result":"compiled"}
+{"v":1,"type":"warning","code":"slow_disk","text":"..."}
+{"v":1,"type":"error","code":"disk_full","text":"..."}
+{"v":1,"type":"done","folder":"/home/p/Games/Longshot","seconds":812.0,"compile_seconds":530.4,"previous_seconds":null}
+```
+
+## Codes
+
+A `code` is stable: a launcher may show its own words for it, and `text` is the builder's sentence for the player.
+The builder's own failures (not the player's to fix) have the codes `io`, `tool_failed` and `bad_data`, and their
+text asks for the build log (`build.log` in the work folder).
+
+Errors a player can act on, by where they come from:
+
+| Where | Codes |
+|---|---|
+| The command line, the tools | `bad_jobs`, `bad_language`, `bad_upscaler`, `bad_compile_shaders`, `tools_incomplete`, `stage_not_ready` |
+| The game files | `game_not_found`, `game_folder_incomplete`, `nup_missing`, `not_a_nup`, `nup_incomplete`, `nup_moved`, `not_a_module`, `unsupported_build`, `romfs_incomplete`, `dump_has_links`, `dump_unreadable`, and the game-files crate's others |
+| The folders | `work_folder_busy`, `game_folder_not_writable`, `game_folder_overlaps`, `game_folder_link`, `not_built_here` (`update` of a folder this builder did not build), `stage_failed`, `game_running`, `disk_full`, `drive_error` |
+| The lift and the compile | `image_missing`, `lift_missing`, `compile_failed`, `link_failed`, `renderer_link_failed`, `ffmpeg_missing`, `vulkan_headers_missing`, `dlss_sdk_missing` |
+
+Warnings: `slow_disk`, `low_disk_space`, `asset_not_made` (the game shows its own text, prompts or shaders without it),
+`shaders_not_prepared` (the game prepares them at its first start), `old_romfs`, `romfs_copied`, `no_npdm`.
+
+## Exit status
+
+0: done (`check`: the supported build). 1: stopped, said by the `error` event (`check`: another build, said by the
+`check` event). 2: a command line it does not take, said on stderr.

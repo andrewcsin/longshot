@@ -6,6 +6,7 @@ members = [
     "crates/a64",
     "crates/build-core",
     "crates/build-compile",
+    "crates/build-driver",
     "crates/game-files",
     "crates/image-build",
     "crates/cfg",
@@ -20,6 +21,7 @@ members = [
     "crates/passes",
     "crates/profile",
     "crates/longshot-lift",
+    "crates/longshot-build",
 ]
 
 [workspace.package]
@@ -32,6 +34,7 @@ rust-version = "1.99"
 a64 = { path = "crates/a64" }
 build-core = { path = "crates/build-core" }
 build-compile = { path = "crates/build-compile" }
+build-driver = { path = "crates/build-driver" }
 game-files = { path = "crates/game-files" }
 image-build = { path = "crates/image-build" }
 cfg = { path = "crates/cfg" }

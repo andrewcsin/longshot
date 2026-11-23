@@ -364,6 +364,37 @@ fn a_thread_local_global_is_asked_for_at_each_access() {
 }
 
 #[test]
+fn a_splat_wider_than_128_bits_is_written_lane_by_lane() {
+    // (SQRDMULH's form: the 4 x 32 products widened to 4 x i64, a <4 x i64> splat of its rounding 1 << 30 added and
+    // shifted by a splat of 31. Every lane is the splat's value, the lanes past 128 bits too)
+    use mir::{BinOp, Cast, Elem};
+    let mut f = Function::new(0x8000_1000);
+    let b0 = f.start;
+    let (i4, l4) = (Type::Vec(4, Elem::I32), Type::Vec(4, Elem::I64));
+    let v = f.push(b0, Op::Get(Loc::V(0)));
+    let v = f.push(b0, Op::Bitcast(i4, v));
+    let wide = f.push(b0, Op::Cast(Cast::Sext, l4, v));
+    let product = f.push(b0, Op::Bin(BinOp::Mul, wide, wide));
+    let round = f.push(b0, Op::Const { ty: Type::I64, value: 1 << 30 });
+    let round = f.push(b0, Op::Splat(l4, round));
+    let sum = f.push(b0, Op::Bin(BinOp::Add, product, round));
+    let by = f.push(b0, Op::Const { ty: Type::I64, value: 31 });
+    let by = f.push(b0, Op::Splat(l4, by));
+    let high = f.push(b0, Op::Bin(BinOp::AShr, sum, by));
+    let narrow = f.push(b0, Op::Cast(Cast::Trunc, i4, high));
+    let back = f.push(b0, Op::Bitcast(mir::V128, narrow));
+    f.push(b0, Op::Set(Loc::V(0), back));
+    f.terminate(b0, Term::Return);
+    f.verify().unwrap();
+    let mut m = Module::new(Options::default());
+    m.add(&f, Runs::default());
+    let text = m.finish();
+    assert!(text.contains("<i64 1073741824, i64 1073741824, i64 1073741824, i64 1073741824>"), "{text}");
+    assert!(text.contains("<i64 31, i64 31, i64 31, i64 31>"), "{text}");
+    compiles(&text);
+}
+
+#[test]
 fn a_nan_constant_is_defined_with_its_payload() {
     // (a float NaN with a payload, a bitcast of an integer constant, and a splat of it: each defined, the payload kept)
     let mut f = Function::new(0x8000_1000);

@@ -37,6 +37,12 @@ pub enum CheatError {
         /// What it is ("a heading", "a master cheat", "not supported").
         kind: &'static str,
     },
+    /// A cheat action while the Debug tools are off, or the Cheats mod is not running.
+    #[error("the cheat action {0} is refused: the Debug tools are off")]
+    ActionsOff(i64),
+    /// A cheat action's number that names no action.
+    #[error("{0} is no cheat action")]
+    UnknownAction(i64),
 }
 
 impl CheatError {
@@ -49,6 +55,8 @@ impl CheatError {
             Self::TooLarge { .. } => "cheats.too_large",
             Self::UnknownCheat(_) => "cheats.unknown_cheat",
             Self::NotSwitchable { .. } => "cheats.not_switchable",
+            Self::ActionsOff(_) => "cheats.actions_off",
+            Self::UnknownAction(_) => "cheats.unknown_action",
         }
     }
 }

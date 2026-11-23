@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! cargo run -p build-compile --example plan -- --work <work folder> [--root <tree>] [--store <dir>]
-//!     [--mode game|game-only|renderer|dry-run] [--kept-lift] [--commands]
+//!     [--mode game|game-only|renderer|dry-run] [--commands]
 //! ```
 
 use build_compile::{Fate, Mode, Options};
@@ -13,13 +13,12 @@ use std::path::PathBuf;
 fn main() {
     let mut args = std::env::args().skip(1);
     let mut root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
-    let (mut work, mut store, mut mode, mut kept, mut commands) = (None, None, Mode::Game, false, false);
+    let (mut work, mut store, mut mode, mut commands) = (None, None, Mode::Game, false);
     while let Some(a) = args.next() {
         match a.as_str() {
             "--root" => root = args.next().map(PathBuf::from).unwrap_or(root),
             "--work" => work = args.next().map(PathBuf::from),
             "--store" => store = args.next().map(PathBuf::from),
-            "--kept-lift" => kept = true,
             "--commands" => commands = true,
             "--mode" => {
                 mode = match args.next().as_deref() {
@@ -30,9 +29,7 @@ fn main() {
                 }
             }
             _ => {
-                eprintln!(
-                    "usage: plan --work <dir> [--root <dir>] [--store <dir>] [--mode ...] [--kept-lift] [--commands]"
-                );
+                eprintln!("usage: plan --work <dir> [--root <dir>] [--store <dir>] [--mode ...] [--commands]");
                 std::process::exit(2);
             }
         }
@@ -43,7 +40,6 @@ fn main() {
     };
     let mut o = Options::new(root.canonicalize().unwrap_or(root), work);
     o.mode = mode;
-    o.kept_lift = kept;
     o.store = store;
     let r = Reporter::to(Format::Text, Box::new(std::io::stderr()));
     match build_compile::preview(&o, &r) {

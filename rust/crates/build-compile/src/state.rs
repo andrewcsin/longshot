@@ -1,7 +1,6 @@
 //! What the last build learned, kept for the next one (`<build>/compile_state.json`): each file's content hash by its
 //! size, time and id, so an unchanged rebuild reads no source and no header again; each compiler's identity; each
-//! unit's measured compile time, which orders the next compile and its countdown; whether a compiler takes the light
-//! passes' flags.
+//! unit's measured compile time and peak memory, which order the next compile and its countdown.
 //!
 //! A file whose size, time and id are the recorded ones has the recorded content, unless it was written less than
 //! [`RACY_NS`] before the record was taken: a change within the clock's step keeps the time (git's "racily clean"
@@ -52,9 +51,6 @@ pub struct FileRecord {
     pub stat: Stat,
     /// Its content's SHA-1.
     pub sha1: String,
-    /// A lifted file's largest function, in bytes, once worked out.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub largest: Option<u64>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -69,8 +65,6 @@ struct Saved {
     seconds: HashMap<String, f64>,
     #[serde(default)]
     peak_mb: HashMap<String, u64>,
-    #[serde(default)]
-    light_ok: HashMap<String, bool>,
 }
 
 /// The state, shared by the compile's threads.
@@ -131,25 +125,9 @@ impl State {
         if let Some(stat) = Stat::of(path) {
             let mut s = self.lock();
             let key = path.to_string_lossy().into_owned();
-            let largest = s.files.get(&key).filter(|r| r.sha1 == sha1).and_then(|r| r.largest);
-            s.files.insert(key, FileRecord { stat, sha1: sha1.clone(), largest });
+            s.files.insert(key, FileRecord { stat, sha1: sha1.clone() });
         }
         sha1
-    }
-
-    /// A lifted file's largest function, from the record while it describes the file, else worked out by `f` from its
-    /// text (and kept).
-    pub fn largest(&self, path: &Path, f: impl FnOnce(&[u8]) -> u64) -> Result<u64> {
-        if let (Some(FileRecord { largest: Some(n), .. }), _) = self.known(path) {
-            return Ok(n);
-        }
-        let bytes = std::fs::read(path).at(path)?;
-        let n = f(&bytes);
-        self.remember(path, &bytes);
-        if let Some(r) = self.lock().files.get_mut(path.to_string_lossy().as_ref()) {
-            r.largest = Some(n);
-        }
-        Ok(n)
     }
 
     /// A compiler's identity, from the record while the compiler's file is as it was.
@@ -167,16 +145,6 @@ impl State {
             self.lock().compilers.insert(key, (stat, id.clone()));
         }
         Ok(id)
-    }
-
-    /// Whether the compiler of identity `id` takes the light passes' flags, if known.
-    pub fn light_ok(&self, id: &str) -> Option<bool> {
-        self.lock().light_ok.get(id).copied()
-    }
-
-    /// Notes whether it does.
-    pub fn set_light_ok(&self, id: &str, ok: bool) {
-        self.lock().light_ok.insert(id.to_string(), ok);
     }
 
     /// The seconds a unit took when it was last compiled here.
@@ -228,6 +196,5 @@ mod tests {
         let again = State::load(&d);
         assert!(again.known(&f).0.is_none());
         assert_eq!(again.sha1(&f).unwrap(), h);
-        assert_eq!(again.largest(&f, |t| t.len() as u64).unwrap(), 6);
     }
 }

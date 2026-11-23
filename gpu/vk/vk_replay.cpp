@@ -7928,9 +7928,12 @@ void replay_thread_main() {
     fps_render_thread();   // (the FPS counter's render lane is this thread's)
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
     // (on the core the host keeps free of the game's threads, hos_reserved_cpus: its last physical one)
-    if (host->reserved_cpus) {
-        if (const uint64_t m = host->reserved_cpus()) rt_place(m);
-    }
+    // (none kept, a cache core choice or too few cores: the thread is not placed, and RX_VK_RT_HOME set says so, as it does
+    // nothing then)
+    const uint64_t m = host->reserved_cpus ? host->reserved_cpus() : 0;
+    if (m) rt_place(m);
+    else if (const char* v = getenv("RX_VK_RT_HOME"); rt_pin::mode(v) != rt_pin::Mode::Free)
+        logf("vk: RX_VK_RT_HOME=%s: the host keeps no core free for the render thread on this PC, so it moves freely, as unset", v);
     // (longshot, the render thread) A present that comes while a queue is stopped at a wait for an event the CPU signals is
     // held until that signal's job, RX_VK_HOLD_MS at most. OoT submits its presentation queue's work before the frame's data
     // is all written, behind such a wait, and signals when it is; its presenting thread then polls the frame's event, which

@@ -1232,6 +1232,10 @@ def check_source():
     main = block(replay, "void replay_thread_main() {")
     head = main[:main.index("for (;;)")]
     need("rt_place(m)" in head and "host->reserved_cpus()" in head, "replay_thread_main must give the reserved core's mask to rt_place")
+    # (round 3, sol: with no core kept free, RX_VK_RT_HOME set does nothing, and the start says so)
+    need("    if (m) rt_place(m);\n    else if (const char* v = getenv(\"RX_VK_RT_HOME\"); rt_pin::mode(v) != rt_pin::Mode::Free)\n"
+         "        logf(\"vk: RX_VK_RT_HOME=%s: the host keeps no core free for the render thread on this PC" in head,
+         "replay_thread_main does not say that RX_VK_RT_HOME does nothing when the host keeps no core free")
     need("SetThreadAffinityMask" not in main and "SetThreadIdealProcessor" not in main,
          "replay_thread_main sets the render thread's processors itself again: rt_place and rt_home_frame are what this check covers")
     # (the render thread's affinity is changed by the render thread alone: rt_place from replay_thread_main, rt_home_frame from

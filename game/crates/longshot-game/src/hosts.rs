@@ -1,0 +1,180 @@
+//! The host's parts the services use (`api::services::host`), over `host-sys`, the host calls of [`crate::host`],
+//! the RomFS layers and the renderer's lists: given once at start (`Services::set_hosts`).
+//!
+//! - [`Memory`]: the game's memory as the host maps it (`hos_mem_region`, the main module's image);
+//! - [`Served`]: the files the game is served (a mod's layer's, else the dump's RomFS folder's);
+//! - [`crate::post::Sink`], [`crate::world::Sink`]: the post-process passes and the world layer, for the renderer;
+//! - [`Audio`]: the mods' mix goes out through `game_audio_mix`, which the host's mixer calls after its own frame;
+//! - [`crate::reader::RomfsReader`]: `content.read`.
+//!
+//! No sound decoder is given: the C decoded Ogg with stb_vorbis, which this tree does not have; WAV is decoded by the
+//! audio service itself, and an Ogg sound is refused with the decoder's absence as its reason.
+
+use std::path::PathBuf;
+use std::sync::{Arc, OnceLock};
+
+use api::services::audio_mix::Mixer;
+use api::services::host::{AudioOut, GameMemory, Hosts, MemPart, ServedFiles};
+use host_sys::paths::{self, Dir};
+
+use crate::host::region;
+
+/// The rate of the host's audio output (`nn_audio.c`: 240-sample frames at 48 kHz).
+pub const AUDIO_RATE: u32 = 48_000;
+
+/// The game's memory as the host maps it.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Memory;
+
+/// The part of the main module's image `[addr, end)` lies wholly in: its code, or what follows (taken as data: the
+/// host's map does not tell read-only data from data), `Unmapped` across the two.
+#[must_use]
+pub fn image_part(addr: u64, end: u64, image: host_sys::info::MainImage) -> MemPart {
+    if addr >= image.base && end <= image.code_end {
+        MemPart::Code
+    } else if addr >= image.code_end && end <= image.base + image.size {
+        MemPart::Data
+    } else {
+        MemPart::Unmapped
+    }
+}
+
+impl GameMemory for Memory {
+    fn part(&self, addr: u64, len: u64) -> MemPart {
+        let Some(end) = addr.checked_add(len.max(1)) else { return MemPart::Unmapped };
+        match crate::host::mem_region(addr, len.max(1)) {
+            region::IMAGE => image_part(addr, end, host_sys::info::main_image()),
+            region::SYSTEM => MemPart::System,
+            region::HEAP => MemPart::Heap,
+            region::REGION => MemPart::Region,
+            _ => MemPart::Unmapped,
+        }
+    }
+
+    fn parts(&self) -> Vec<(u64, u64, MemPart)> {
+        let i = host_sys::info::main_image();
+        if i.size == 0 {
+            return Vec::new();
+        }
+        // (the heap's and the regions' extents are the host's alone: only the image is listed)
+        vec![(i.base, i.code_end - i.base, MemPart::Code), (i.code_end, i.base + i.size - i.code_end, MemPart::Data)]
+    }
+
+    fn copy_out(&self, addr: u64, out: &mut [u8]) -> bool {
+        if out.is_empty() {
+            return true;
+        }
+        let Some(p) = host_sys::mem::range(addr, out.len() as u64) else { return false };
+        // SAFETY: the host checked [addr, addr + len) lies in its mapped window; the bytes are copied out at once.
+        // (`hos_mem_copy_out`'s no-fault read of an uncommitted page on Windows is not in this tree: see the report)
+        unsafe { core::ptr::copy_nonoverlapping(p.as_ptr(), out.as_mut_ptr(), out.len()) };
+        true
+    }
+
+    fn copy_in(&self, addr: u64, data: &[u8]) -> bool {
+        if data.is_empty() {
+            return true;
+        }
+        let Some(p) = host_sys::mem::range(addr, data.len() as u64) else { return false };
+        // SAFETY: as copy_out, written instead; marked for the renderer's copies right after.
+        unsafe { core::ptr::copy_nonoverlapping(data.as_ptr(), p.as_ptr(), data.len()) };
+        host_sys::mem::mark(addr, data.len() as u64);
+        true
+    }
+
+    fn main_base(&self) -> u64 {
+        host_sys::info::main_image().base
+    }
+
+    fn main_code_end(&self) -> u64 {
+        host_sys::info::main_image().code_end
+    }
+
+    fn heap_base(&self) -> u64 {
+        crate::host::HEAP_BASE
+    }
+}
+
+/// The files the game is served.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Served;
+
+impl ServedFiles for Served {
+    fn served(&self, rel: &str) -> Option<PathBuf> {
+        content::layers::LAYERS.file(rel).or_else(|| {
+            let p = paths::dir(Dir::Romfs)?.join(rel);
+            p.is_file().then_some(p)
+        })
+    }
+}
+
+/// The mods' audio output: the host's mixer pulls the mix (`game_audio_mix`).
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Audio;
+
+impl AudioOut for Audio {
+    fn rate(&self) -> u32 {
+        AUDIO_RATE
+    }
+
+    fn groups_known(&self) -> bool {
+        // (the game's sub mixes are not told apart by the host in this tree)
+        false
+    }
+
+    fn set_group_gain(&self, _group: u8, _gain: f32, _fade_s: f32) {}
+}
+
+/// Every host part, for `Services::set_hosts`.
+#[must_use]
+pub fn hosts() -> Hosts {
+    Hosts {
+        memory: Some(Arc::new(Memory)),
+        files: Some(Arc::new(Served)),
+        post: Some(Arc::new(crate::post::Sink)),
+        world: Some(Arc::new(crate::world::Sink)),
+        audio: Some(Arc::new(Audio)),
+        decode: None,
+        reader: Some(Arc::new(crate::reader::RomfsReader::default())),
+    }
+}
+
+static MIXER: OnceLock<Arc<Mixer>> = OnceLock::new();
+
+/// The services' mixer, given once the runtime is made.
+pub fn set_mixer(m: Arc<Mixer>) {
+    let _ = MIXER.set(m);
+}
+
+/// The mods' sounds mixed into the game's output: `frames` frames of `channels` interleaved 16-bit samples (the bus
+/// goes to the first two), after the game's own frame and before the player's volume. The host's audio thread; with no
+/// mod playing a sound, nothing is done.
+///
+/// # Safety
+///
+/// `pcm` null or writable for `frames * channels` samples.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn game_audio_mix(pcm: *mut i16, frames: usize, channels: core::ffi::c_int) {
+    let (Some(m), Ok(ch)) = (MIXER.get(), usize::try_from(channels)) else { return };
+    if pcm.is_null() || ch < 2 {
+        return;
+    }
+    let Some(n) = frames.checked_mul(ch) else { return };
+    // SAFETY: the caller's contract: n samples at pcm, the audio thread's own buffer for the call.
+    let buf = unsafe { core::slice::from_raw_parts_mut(pcm, n) };
+    m.mix(buf, ch);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use host_sys::info::MainImage;
+
+    #[test]
+    fn the_image_is_code_then_data() {
+        let i = MainImage { base: 0x1000, size: 0x3000, code_end: 0x2000 };
+        assert_eq!(image_part(0x1000, 0x1100, i), MemPart::Code);
+        assert_eq!(image_part(0x2000, 0x2100, i), MemPart::Data);
+        assert_eq!(image_part(0x1ff0, 0x2010, i), MemPart::Unmapped, "across the two");
+    }
+}

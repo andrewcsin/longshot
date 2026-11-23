@@ -343,6 +343,10 @@ def unpack_member(raw, folder):
         if hashlib.sha256(body).digest() != want:
             fail("%s is damaged" % rel)
         dst = os.path.join(folder, *parts)
+        if helpers.through_link(folder, rel):
+            fail("%s goes through the link %s" % (rel, helpers.through_link(folder, rel)))
+        if os.path.lexists(dst):
+            fail("%s is there twice" % rel)
         os.makedirs(os.path.dirname(dst), exist_ok=True)
         if mode == 2:
             if not link_inside(rel, body.decode("utf-8")):

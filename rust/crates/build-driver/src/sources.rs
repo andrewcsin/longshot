@@ -103,6 +103,21 @@ fn path_ok(p: &str) -> bool {
         && p.split('/').all(|c| !c.is_empty() && c != "." && c != "..")
 }
 
+/// The first folder of `rel` under `dir` that is a symbolic link already there: nothing is written through a link a
+/// member wrote (`a/b -> ..`, then `a/b/c -> ..`, would escape the folder).
+fn through_link(dir: &Path, rel: &str) -> Option<String> {
+    let mut at = dir.to_path_buf();
+    let mut so_far = Vec::new();
+    for part in rel.split('/') {
+        at.push(part);
+        so_far.push(part);
+        if std::fs::symlink_metadata(&at).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Some(so_far.join("/"));
+        }
+    }
+    None
+}
+
 /// A link at `rel` to `target` stays inside its folder: relative, its `..` never climbing above the folder.
 fn link_inside(rel: &str, target: &str) -> bool {
     if target.is_empty() || target.starts_with('/') || target.contains('\\') || target.contains(':') {
@@ -370,6 +385,12 @@ fn write_files(m: &Member<'_>, dir: &Path) -> Result<u64> {
         let size = le_u64(&read_exact(&mut z, 8)?);
         let want = hex(&read_exact(&mut z, 32)?);
         let path = dir.join(&rel);
+        if let Some(link) = through_link(dir, &rel) {
+            return Err(rel_err(format!("{rel} goes through the link {link}")));
+        }
+        if std::fs::symlink_metadata(&path).is_ok() {
+            return Err(rel_err(format!("{rel} is there twice")));
+        }
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).at(parent)?;
         }
@@ -427,6 +448,22 @@ mod tests {
             raw.extend((p.len() as u16).to_le_bytes());
             raw.extend(p.as_bytes());
             raw.push(0);
+            raw.extend((data.len() as u64).to_le_bytes());
+            raw.extend(Sha256::digest(data));
+            raw.extend(*data);
+        }
+        raw.extend(0u16.to_le_bytes());
+        raw.extend((files.len() as u64).to_le_bytes());
+        ruzstd::encoding::compress_to_vec(&raw[..], ruzstd::encoding::CompressionLevel::Fastest)
+    }
+
+    /// A member of `(path, mode, bytes)` entries (mode 2: a link, its bytes the target).
+    fn member_modes(files: &[(&str, u8, &[u8])]) -> Vec<u8> {
+        let mut raw = MAGIC.to_vec();
+        for (p, mode, data) in files {
+            raw.extend((p.len() as u16).to_le_bytes());
+            raw.extend(p.as_bytes());
+            raw.push(*mode);
             raw.extend((data.len() as u64).to_le_bytes());
             raw.extend(Sha256::digest(data));
             raw.extend(*data);
@@ -548,6 +585,25 @@ mod tests {
         assert!(!link_inside("a/b", "../../x"));
         assert!(!link_inside("a", "/etc/passwd"));
         assert!(!link_inside("a", ""));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn nested_links_do_not_escape() {
+        let _one = serial();
+        let cache = scratch("nested");
+        // (each link alone is inside: a/b -> .. is a/, a/b/c -> .. would be a/b/.. = a/ too, but written through the
+        // link a/b it lands at the folder's parent's parent)
+        let hostile = member_modes(&[("a/b", 2, b".."), ("a/b/c", 2, b".."), ("a/b/c/escaped", 0, b"x")]);
+        assert!(unpack(&pack(&[("tree/x", hostile)]), &cache).is_err());
+        assert!(!cache.join("escaped").exists() && !cache.parent().unwrap().join("escaped").exists());
+        // (nor a file written over a link a member made)
+        let over = member_modes(&[("a/l", 2, b"x"), ("a/l", 0, b"y")]);
+        assert!(unpack(&pack(&[("tree/x", over)]), &cache).is_err());
+        // (a link inside, then files beside it: fine)
+        let fine = member_modes(&[("usr/lib/a.so", 0, b"a"), ("lib", 2, b"usr/lib")]);
+        assert!(unpack(&pack(&[("tree/x", fine)]), &cache).is_ok());
+        let _ = std::fs::remove_dir_all(&cache);
     }
 
     #[test]

@@ -16,6 +16,13 @@
 //! With no mod of the player's and no system mod that loads without one (`always`), nothing here reads a file.
 //! `HOS_SYSTEM_MODS_OFF` names system mods not looked at this run (`*`: none).
 
+/// The build's table of its system mods' folders (`SYSTEM_MODS`, `SYSTEM_IPC`, `SYSTEM_SWITCHES`,
+/// `system_switch_of`), made by `build.rs` from `game/mods` with the schema crate.
+#[allow(missing_docs, clippy::all, clippy::pedantic)]
+pub mod built {
+    include!(concat!(env!("OUT_DIR"), "/system_mods.rs"));
+}
+
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 

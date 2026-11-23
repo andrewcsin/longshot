@@ -65,7 +65,7 @@ or another clang made them stale) and said only hot or not of a function.
 - **Recorded** with an instrumented build (`LONGSHOT_GUEST_PROFILE=gen`), played with `HOS_GUEST_PROFILE=<raw>`, then
   `longshot-lift profile --map gen/profile_map.txt --raw <raw> --out <profile>`.
 - **Used** (`LONGSHOT_GUEST_PROFILE=<profile>`): branch weights and entry counts in the IR, so any clang reads them;
-  the functions that never ran `cold` (laid out apart, built small); the hottest, those that hold 95 % of the counted
+  the functions that never ran `cold` (laid out apart from the code that runs); the hottest, those that hold 95 % of the counted
   runs, in `lifted_hot_*.ll` units built at `RX_HOT_OPT`, the hot list's functions among them.
 
 ## What it decodes

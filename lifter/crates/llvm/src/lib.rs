@@ -111,7 +111,7 @@ pub struct Runs<'p> {
     pub hash: u64,
     /// Its counts, when a profile has them for this code.
     pub counts: Option<&'p profile::Function>,
-    /// Whether the profile says it never ran (it is then `cold`: laid out apart, optimised for size).
+    /// Whether the profile says it never ran (it is then `cold`: laid out apart from the code that runs; not built small, as a profile of some scenes does not see everything that runs).
     pub cold: bool,
 }
 
@@ -254,7 +254,7 @@ impl Module {
         }
         out.push_str(&self.body);
         out.push_str("attributes #0 = { nounwind uwtable }\n");
-        out.push_str("attributes #1 = { nounwind uwtable cold minsize }\n");
+        out.push_str("attributes #1 = { nounwind uwtable cold }\n");
         out.push_str("attributes #2 = { nounwind willreturn noinline cold optsize memory(none) }\n");
         out.push_str("attributes #3 = { nounwind willreturn noinline cold optsize memory(read) }\n");
         out.push_str("!0 = !{!\"branch_weights\", i32 2000, i32 1}\n");

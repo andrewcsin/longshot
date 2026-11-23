@@ -1224,10 +1224,10 @@ static int pad_sprint_down(void) {
     return down;
 }
 
-/* Sprint itself is game/oot_sprint.c: it sets the game's dash input in Link's flags (the run after a roll) while Sprint
+/* Sprint itself is the sprint-walk system mod's (game/mods/sprint-walk): it sets the game's dash input in Link's flags (the run after a roll) while Sprint
    runs, and never touches A. npad_states hands it Sprint's input each read; it hands back the buttons, with LS while a
    press of the left stick that is not Sprint's (a conversation's, which hides the text box) is held. */
-enum { SPRINT_BLOCKED = 1, SPRINT_AWAY = 2, SPRINT_PAUSE = 4 };   /* (its blocked: game/oot_sprint.c's) */
+enum { SPRINT_BLOCKED = 1, SPRINT_AWAY = 2, SPRINT_PAUSE = 4 };   /* (its blocked: game/game.h hos_sprint_input's) */
 
 uint64_t hos_flight_input(void) {
     return __atomic_load_n(&flight_input, __ATOMIC_RELAXED);
@@ -1240,6 +1240,15 @@ int hos_move_stick_held(void) { return __atomic_load_n(&move_stick_held, __ATOMI
 uint64_t hos_free_camera_input(int *height) {
     *height = __atomic_load_n(&free_camera_height, __ATOMIC_RELAXED);
     return __atomic_load_n(&free_camera_axes, __ATOMIC_RELAXED);
+}
+
+/* (the cheats system mod's settings, game/game.h by key: No-clip flight 0 or 1, -1 while the Debug tools are off and its
+   row is not there; the Free camera) */
+static int flight_mode(void) {
+    return game_setting_get("debug_tools") ? game_setting_get("no-clip_flight") != 0 : -1;
+}
+static int free_camera_on(void) {
+    return game_setting_get("debug_tools") && game_setting_get("free_camera");
 }
 
 static int flight_jump_shortcut(uint64_t *buttons, int mode, int menu_open, int free_camera) {
@@ -1257,8 +1266,7 @@ static int flight_jump_shortcut(uint64_t *buttons, int mode, int menu_open, int 
         const int64_t now = hos_now_ns();
         if (first_press && now - first_press <= 300000000) {
             mode = !mode;
-            rx_option_set(HOS_OPT_CHEAT_FLIGHT, mode);
-            mode = rx_option(HOS_OPT_CHEAT_FLIGHT, -1);
+            game_setting_set("no-clip_flight", mode);   /* (made at the game's next frame, as the menu's change) */
             first_press = 0;
             consume_jump = mode == 0;
         } else {
@@ -1587,8 +1595,8 @@ static void npad_states(Ctx *c) {
         /* Pause/map must release shield/aim before the game's menu reads input. */
         const uint64_t pause = buttons & ~toggles.previous & ((1ULL << B_PLUS) | (1ULL << B_MINUS));
         buttons = hold_toggle_apply(&toggles, buttons, enabled, reset || pause) | taps;
-        const int free_camera = rx_option(HOS_OPT_CHEAT_CAMERA, 0);
-        const int flying = flight_jump_shortcut(&buttons, rx_option(HOS_OPT_CHEAT_FLIGHT, -1), menu_open, free_camera);
+        const int free_camera = free_camera_on();
+        const int flying = flight_jump_shortcut(&buttons, flight_mode(), menu_open, free_camera);
         if (free_camera && !menu_open) {
             for (int i = 0; i < 4; i++) axes |= (uint64_t)(uint16_t)stick[i] << (16 * i);
             height = (int)(buttons >> B_R & 1) - (int)(buttons >> B_L & 1);

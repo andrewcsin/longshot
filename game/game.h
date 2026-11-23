@@ -133,6 +133,22 @@ void game_input_line(const char *line);
 /* Whether the Debug tab's flight shortcut may act now (Link in play): hos_oot_flight_shortcut_ready's other name */
 int game_flight_shortcut_ready(void);
 
+/* ---- the Cheats system mod (host/cheats.c's hos_cheat_info and hos_cheat_set, the menu's cheat_action) ---- */
+
+/* A Debug tab action (the menu's code), taken at Link's next update: 1 taken, 0 refused (the mod off, or the Debug
+   tools) or nothing. The renderer's thread */
+int game_cheat_action(int code);
+typedef struct {
+    char name[128], mod_folder[128], note[128]; /* NUL-terminated, cut on a character */
+    int kind;                                   /* 0 heading, 1 data, 2 master, 3 not supported */
+    int on;
+} GameCheatRow;
+/* The Mods tab's cheats: how many, one by place (1, or 0 past the end), switched (made at the mod's next frame).
+   Any thread */
+int game_cheat_count(void);
+int game_cheat_info(int i, GameCheatRow *out);
+void game_cheat_set(int i, int on);
+
 /* ---- the control bridge (host/control.c's HosControlGame takes these) ----
    Each is also exported under the name of the C it replaced (host/hos_main.c's travel bridge, host/oot_state_tap.c),
    so control.c and input_movie.c call it unchanged until the boundary renames them: hos_oot_current_map,

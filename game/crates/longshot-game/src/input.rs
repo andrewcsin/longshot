@@ -29,7 +29,8 @@ pub fn cheat_line(line: &str) -> Option<i32> {
 pub unsafe extern "C" fn game_input_line(line: *const c_char) {
     // SAFETY: the caller's contract.
     if let Some(a) = unsafe { c_str(line) }.and_then(cheat_line) {
-        oot::debug::give_live_action(a);
+        // (through the Cheats mod's command: refused unless it runs with the Debug tools on)
+        crate::cheats::live(a);
     }
 }
 
@@ -89,6 +90,10 @@ fn legacy_keys() -> &'static BTreeMap<u16, String> {
 /// phase): 1 set, 0 no such setting.
 #[unsafe(no_mangle)]
 pub extern "C" fn game_movie_setting(legacy_id: c_int, value: c_int) -> c_int {
+    // (the old option 34 is the Cheats mod's command, not a setting)
+    if u16::try_from(legacy_id).ok().and_then(sysmod_cheats::command::by_legacy_id).is_some() {
+        return crate::cheats::game_cheat_action(value);
+    }
     let Some(key) = u16::try_from(legacy_id).ok().and_then(|n| legacy_keys().get(&n)) else { return 0 };
     c_int::from(crate::menu::set(key, value))
 }

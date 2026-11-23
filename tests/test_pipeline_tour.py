@@ -172,9 +172,11 @@ def source(tour, a):
         fail("the shipped list is not put aside, or two files are put aside under one name")
     # the renderer's counters (--vk-profile): RX_VK_PGO_FILE, <file>.reset and <file>.dump as host/pgo_rt.c reads them in the
     # renderer's copy, and its raw format's magic
-    pgo, build = text("host/pgo_rt.c"), text("nx2/build.py")
-    if '-DPGO_ENV="RX_VK_PGO_FILE"' not in build or vkprofile.PGO_ENV != "RX_VK_PGO_FILE" or vkprofile.PGO_MARK != b"RX_VK_PGO_FILE\x00":
-        fail("the renderer's copy of host/pgo_rt.c no longer reads RX_VK_PGO_FILE (nx2/build.py -DPGO_ENV)")
+    pgo, build = text("host/pgo_rt.c"), text("rust/crates/build-compile/src/plan.rs")
+    if '"-DPGO_ENV=\\"RX_VK_PGO_FILE\\""' not in build or vkprofile.PGO_ENV != "RX_VK_PGO_FILE" or \
+            vkprofile.PGO_MARK != b"RX_VK_PGO_FILE\x00":
+        fail("the renderer's copy of host/pgo_rt.c no longer reads RX_VK_PGO_FILE (rust/crates/build-compile/src/plan.rs "
+             "-DPGO_ENV)")
     for want in ('snprintf(dump, sizeof dump, "%s.dump", path);', 'snprintf(reset, sizeof reset, "%s.reset", path);',
                  "memset(PGO_CNT_BEGIN, 0,", "pgo_write(path);\n            DeleteFileA(dump);", "DeleteFileA(reset);",
                  "const char *e = getenv(PGO_ENV);"):

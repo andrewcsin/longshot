@@ -6,8 +6,8 @@ environment a job gets.
 - A timed run that uses no GPU lets shared game runs go beside it; timed runs of one group go one at a time.
 - Priorities and aging (another version's tickets may carry one): a low ticket that waited an hour is at normal's level,
   never above high.
-- A job's environment never gains an OOT_, RX_ or A64_ variable (make_game.py lift_key hashes them all: a variable naming
-  the job would give every build its own lift key, so no build took another's translation).
+- A job's environment never gains an OOT_, RX_ or A64_ variable (switches a build reads: a variable naming the job would
+  give every build its own keys, so no build took another's).
 - The RAM file system check takes the longest mount holding a path.
 - The queue's tickets are where every version of it looks (scripts/job_queue.py before dev.py): in
   $XDG_RUNTIME_DIR/longshot-queue as <pid>.json under .lock (Windows: %LOCALAPPDATA%\\Longshot\\queue\\tickets, which
@@ -21,7 +21,7 @@ environment a job gets.
   running.
 - Windows protects a player as Linux does: a longshot.exe with no LONGSHOT_JOB is someone playing (a timed job waits,
   status names it), one under a job or preparing shaders is not, one whose memory can't be read counts as nobody's;
-  a build outside the queue is a python running nx2/build.py or make_game.py, backslashes or not. Checked on a made-up
+  a build outside the queue is a longshot-build (LONGSHOT_QUEUE_HEAVY), any case, that is not a job's. Checked on a made-up
   process table on any OS (the Windows code, its process reads stood in for), and on Windows with real processes.
 - Windows: procs.proc_start sends no Ctrl+C, with common.WINDOWS patched off too, as Environment's test does (os.kill(pid,
   0) there is a Ctrl+C to the whole console: it ended run_all.py and the shell around it at once, without a word).
@@ -364,11 +364,10 @@ class WindowsPlayersReal(unittest.TestCase):
         self.assertIn(jobs, procs.tree(os.getpid()), "the test's own children are in its tree")
 
     def test_a_build_outside_the_queue(self):
-        script = os.path.join(self.d, "nx2", "build.py")
-        os.makedirs(os.path.dirname(script))
-        with open(script, "w") as f:
-            f.write("import time\ntime.sleep(60)\n")
-        p = subprocess.Popen([sys.executable, "-I", script])
+        # (a program named longshot-build.exe: Windows' own ping under that name, which runs for a minute)
+        exe = os.path.join(self.d, "longshot-build.exe")
+        shutil.copyfile(os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "PING.EXE"), exe)
+        p = subprocess.Popen([exe, "-n", "60", "127.0.0.1"], stdout=subprocess.DEVNULL)
         self.procs.append(p)
         time.sleep(0.5)
         self.assertIn(p.pid, q.heavy_procs(dict(q.DEFAULTS)))

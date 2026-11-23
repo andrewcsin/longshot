@@ -78,15 +78,9 @@ jobs:
       - name: llvm-mingw version
         id: llvm
         run: echo "name=$(python -I scripts/longshot_build.py llvm-mingw --name --host linux)" >> "$GITHUB_OUTPUT"
-      # (a release unpacks llvm-mingw from its checked download, not from an unpacked folder a cache holds: its archive is
-      # kept, and its size and SHA-256 checked before it is taken. Other runs keep the unpacked folder)
-      - if: env.RELEASE_TAG == ''
-        uses: https://github.com/actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/llvm
-          key: ${{ steps.llvm.outputs.name }}
-      - if: env.RELEASE_TAG != ''
-        uses: https://github.com/actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # (only llvm-mingw's archive is kept, checked by its size and SHA-256 each time it is taken, and unpacked on every
+      # run: never an unpacked folder from a cache, which nothing checks again)
+      - uses: https://github.com/actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/llvm/.cache
           key: ${{ steps.llvm.outputs.name }}-archive
@@ -277,8 +271,8 @@ jobs:
       - if: env.RELEASE_CHECKED == ''
         uses: https://github.com/actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/llvm
-          key: ${{ steps.llvm.outputs.name }}
+          path: ${{ runner.temp }}/llvm/.cache
+          key: ${{ steps.llvm.outputs.name }}-archive
       # (RX_TARGET=windows: longshot-build builds the Windows back end on Linux, README.md "The Windows game, built on Linux")
       - name: llvm-mingw
         if: env.RELEASE_CHECKED == ''

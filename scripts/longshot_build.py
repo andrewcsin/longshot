@@ -392,9 +392,21 @@ def cmd_llvm_mingw(a):
         print(t.prefix)
         return 0
     folder = os.path.join(a.folder, t.prefix)
-    clang = os.path.join(folder, "bin", "clang.exe" if a.host == "windows" else "clang")
-    if not os.path.isfile(clang):
-        helpers.extract(tools.fetch(t, os.path.join(a.folder, ".cache")), a.folder)   # (its size and SHA-256 checked)
+    # (the archive, kept in <folder>/.cache, is checked by its size and SHA-256 each time; the unpacked folder is taken
+    # only when its stamp names that SHA-256, written last: another pin, or an unpack cut short, unpacks it again. CI keeps
+    # only .cache, never the unpacked folder, which nothing checks again)
+    archive = tools.fetch(t, os.path.join(a.folder, ".cache"))
+    stamp = os.path.join(folder, ".archive-sha256")
+    try:
+        with open(stamp, encoding="utf-8") as f:
+            fresh = f.read().strip() != t.sha256
+    except OSError:
+        fresh = True
+    if fresh:
+        shutil.rmtree(folder, ignore_errors=True)
+        helpers.extract(archive, a.folder)
+        with open(stamp, "w", encoding="utf-8") as f:
+            f.write(t.sha256 + "\n")
     print(folder)
     return 0
 

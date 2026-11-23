@@ -3,7 +3,7 @@
 //!
 //! Every game setting is a system mod's [`SettingDecl`] now, with the key its menu row had (`longshot_options.ini`'s
 //! line, `tests/test_menu_ini_keys.py`'s FROZEN: keys never change). Its row reaches the renderer through `game.h`
-//! (`game_menu_rows`) as an [`api::settings::MenuRow`], and the renderer only draws it. Where it goes is decided here,
+//! (`GameSettingRow`, `game_setting_row`) as an [`api::settings::MenuRow`], and the renderer only draws it. Where it goes is decided here,
 //! in one table, [`LAYOUT`]: its tab, its section (a heading's id, or the tab's top), its weight, and the renderer row
 //! it sits after or before. This is what the `MENU_MODULE` files of `gpu/vk/menu/` said with `menu::tab(...)`,
 //! `heading(...)`, `menu::after/before(...)` and `.order(...)` for these rows, and what the hand-written table of

@@ -9,9 +9,11 @@
 //!   are given of the host and the renderer;
 //! - [`options`], [`menu`]: the options file's game lines and the Insert menu's game rows;
 //! - [`control`], [`control_mods`]: the control bridge's game commands and mod commands;
-//! - [`input`]: the input channel, the frame's numbers, the input movie's hooks, the damaged files;
-//! - [`romfs`], [`tables`], [`layout`], [`modtool`]: the RomFS layers, the inline sites' tables, the game folder's
-//!   layout, `longshot mod`.
+//! - [`cheats`]: the Debug tab's actions, the live input's `!cheat`, the Mods tab's cheats;
+//! - [`input`]: the flight shortcut, the frame's numbers, the input movie's hooks;
+//! - [`perf`]: the performance summary's map line and pose;
+//! - [`romfs`], [`tables`], [`layout`], [`modtool`]: the RomFS layers and the damaged files, the inline sites' tables,
+//!   the game folder's layout, `longshot mod`.
 #![allow(unsafe_code)]
 
 pub mod cheats;
@@ -25,6 +27,7 @@ pub mod menu;
 pub mod modtool;
 pub mod options;
 pub mod packages;
+pub mod perf;
 pub mod post;
 pub mod reader;
 pub mod romfs;
@@ -70,7 +73,15 @@ pub extern "C" fn game_init() -> c_int {
     oot::engine::install();
     let game_dir = host_sys::paths::dir(host_sys::paths::Dir::Game).unwrap_or_else(|| std::path::PathBuf::from("."));
     runtime::prepare(runtime::Start { hosts: hosts::hosts(), game_dir });
-    game_sites::phase::add(game_sites::Phase::Acquire, runtime::ORDER, Arc::new(|main, frame| runtime::frame(main, frame)));
+    game_sites::phase::add(
+        game_sites::Phase::Acquire,
+        runtime::ORDER,
+        Arc::new(|main, frame| {
+            // (the live input's !cheat first: the Cheats mod's command, whether the runtime is made or not)
+            cheats::take_live();
+            runtime::frame(main, frame);
+        }),
+    );
     host_sys::log::info(&format!("game: the game side is made ({} native system mods)", NATIVE_MODS.len()));
     1
 }

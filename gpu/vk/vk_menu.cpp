@@ -1035,12 +1035,9 @@ const char* const bind_names[HOS_KEY_N] = {"a", "b", "x", "y", "ls", "rs", "l", 
                                            "note_l", "note_r", "note_a", "note_y", "note_x", "walk", "toggle_hud",
                                            "sprint"};
 bool toggle_on(int button);   // (the Controls page's Toggle column: below, with the page)
-// (longshot) the game side's lines of the options file (game/game.h; game/crates/longshot-game/src/options.rs): every line
-// is handed over as it is read, and the lines the game side read or set are written back from it, not kept from the file
-extern "C" void game_options_load(const char* key, const char* value);
-extern "C" const char* game_options_key(int i);
-extern "C" void game_options_value(const char* key, char* out, size_t cap);
-extern "C" int game_options_has(const char* key);
+// (longshot) the game side's lines of the options file (game/game.h game_options_*; game/crates/longshot-game/src/options.rs):
+// every line is handed over as it is read, and the lines the game side read or set are written back from it, not kept
+// from the file
 void save() {
     // (one writer at a time: the present's thread, the game's (menu_option_set) and the control bridge's, menu_setting_set)
     std::lock_guard lk(options_save_mu);

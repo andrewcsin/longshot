@@ -1,38 +1,13 @@
-//! The game side's hooks of the host's input and frame that are not the control bridge's: the input channel's live
-//! action, the flight shortcut, the frame's numbers and the input movie's game hooks.
+//! The game side's hooks of the host's input and frame that are not the control bridge's: the flight shortcut, the
+//! frame's numbers and the input movie's game hooks. (The input channel's `!cheat <n>` is `game_live_action`,
+//! [`crate::cheats`].)
 
 use core::ffi::{c_char, c_int};
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
-use crate::options::c_str;
 
 // ---- input (host/nn_hid.c) ----
-
-/// The action a line of the input channel asks for: `"!cheat <n>"` (the Cheats page's live action), else `None`.
-#[must_use]
-pub fn cheat_line(line: &str) -> Option<i32> {
-    let rest = line.strip_prefix("!cheat ")?;
-    // (atoi's reading: leading blanks, a sign, the digits; the rest ignored)
-    let t = rest.trim_start();
-    let end = t.char_indices().find(|&(i, c)| !(c.is_ascii_digit() || (i == 0 && (c == '-' || c == '+')))).map_or(t.len(), |(i, _)| i);
-    t[..end].parse().ok()
-}
-
-/// A line of the input channel: `"!cheat <n>"` gives the Debug tab's live action, taken at Link's next update (it was
-/// `hos_oot_live_action`, written by `nn_hid.c`). Other lines are the host's own. Any thread.
-///
-/// # Safety
-///
-/// `line` null or NUL-terminated.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn game_input_line(line: *const c_char) {
-    // SAFETY: the caller's contract.
-    if let Some(a) = unsafe { c_str(line) }.and_then(cheat_line) {
-        // (through the Cheats mod's command: refused unless it runs with the Debug tools on)
-        crate::cheats::live(a);
-    }
-}
 
 /// Whether the Debug tab's flight shortcut may act now (Link in play).
 #[unsafe(no_mangle)]
@@ -96,18 +71,4 @@ pub extern "C" fn game_movie_setting(legacy_id: c_int, value: c_int) -> c_int {
     }
     let Some(key) = u16::try_from(legacy_id).ok().and_then(|n| legacy_keys().get(&n)) else { return 0 };
     c_int::from(crate::menu::set(key, value))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_cheat_line_reads_its_number_as_atoi_did() {
-        assert_eq!(cheat_line("!cheat 1003"), Some(1003));
-        assert_eq!(cheat_line("!cheat  42x"), Some(42));
-        assert_eq!(cheat_line("!cheat -1"), Some(-1));
-        assert_eq!(cheat_line("!cheat x"), None);
-        assert_eq!(cheat_line("!dump"), None);
-    }
 }

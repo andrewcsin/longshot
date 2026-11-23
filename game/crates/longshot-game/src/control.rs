@@ -1,10 +1,10 @@
 //! The game's access the host's C calls: the control bridge's game commands (`host/control.c`'s `HosControlGame`), the
-//! input movie's teleports and ages (`host/input_movie.c`), the Debug tab's live action, and the mod commands.
+//! input movie's teleports and ages (`host/input_movie.c`), and the mod commands.
 //!
-//! Each `hos_oot_*` export keeps the name and the answer of the C function in `host/hos_main.c` and
-//! `host/oot_state_tap.c` it replaces, so `control.c` and `input_movie.c` call it unchanged; `game.h` names the same
-//! functions `game_control_*`. Everything here is any thread: travel's asks are taken at Link's next update, the state
-//! tap's samples are made there, and nothing here reads guest memory.
+//! Each export has `game/game.h`'s name and answer (#2411's, which were `host/hos_main.c`'s and
+//! `host/oot_state_tap.c`'s `hos_oot_*`), so `control.c` and `input_movie.c` call it as they are. Everything here is any
+//! thread: travel's asks are taken at Link's next update, the state tap's samples are made there, and nothing here
+//! reads guest memory.
 
 use core::ffi::{c_char, c_int};
 use std::ffi::CString;
@@ -15,15 +15,15 @@ use oot::travel::{self, Outcome, Ticket, TicketState};
 
 use crate::options::{c_str, put_text};
 
-/// `HOS_CONTROL_OOT_FLAGS`: the flags one watch may name.
+/// `HOS_CONTROL_GAME_FLAGS`: the flags one watch may name.
 pub const WATCH_FLAGS: usize = 64;
 /// A watch's flag name's bytes, with its NUL.
 pub const WATCH_NAME: usize = 48;
 
-/// `HosControlOotWatch` of `host/control.h`.
+/// `HosControlGameWatch` of `host/control.h`.
 #[repr(C)]
 #[derive(Debug)]
-pub struct HosControlOotWatch {
+pub struct HosControlGameWatch {
     every: i64,
     nflags: c_int,
     changes: c_int,
@@ -59,7 +59,7 @@ pub fn ticket_result(t: i32) -> (i32, String, String) {
     (if st == 2 { 1 } else { st }, why, map)
 }
 
-// ---- travel (hos_main.c's bridge) ----
+// ---- travel (#2411's game/oot_tools.c bridge) ----
 
 /// The destination `index`'s maps for the child and the adult (NULL when it has none): 1, or 0 past the last.
 ///
@@ -67,7 +67,7 @@ pub fn ticket_result(t: i32) -> (i32, String, String) {
 ///
 /// `child` and `adult` null or writable.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn hos_oot_destination(index: c_int, child: *mut *const c_char, adult: *mut *const c_char) -> c_int {
+pub unsafe extern "C" fn game_destination(index: c_int, child: *mut *const c_char, adult: *mut *const c_char) -> c_int {
     let Some((c, a)) = usize::try_from(index).ok().and_then(|i| destinations().get(i)) else { return 0 };
     let ptr = |s: &Option<CString>| s.as_ref().map_or(core::ptr::null(), |s| s.as_ptr());
     // SAFETY: the caller's contract; the strings are static (made once, never freed).
@@ -84,13 +84,13 @@ pub unsafe extern "C" fn hos_oot_destination(index: c_int, child: *mut *const c_
 
 /// A teleport to destination `index` asked, taken at Link's next update in play: its ticket, 0 for no such destination.
 #[unsafe(no_mangle)]
-pub extern "C" fn hos_oot_teleport_ask(index: c_int) -> c_int {
+pub extern "C" fn game_teleport_ask(index: c_int) -> c_int {
     usize::try_from(index).ok().and_then(travel::ask_teleport).map_or(0, |t| t.0)
 }
 
 /// The age switch to the adult (1) or the child (0) asked, as a teleport is: its ticket.
 #[unsafe(no_mangle)]
-pub extern "C" fn hos_oot_age_ask(adult: c_int) -> c_int {
+pub extern "C" fn game_age_ask(adult: c_int) -> c_int {
     travel::ask_age(adult != 0).0
 }
 
@@ -101,7 +101,7 @@ pub extern "C" fn hos_oot_age_ask(adult: c_int) -> c_int {
 ///
 /// `why` writable for `why_cap` bytes, `map` for `map_cap`, `accepted` null or writable.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn hos_oot_teleport_result(
+pub unsafe extern "C" fn game_teleport_result(
     ticket: c_int,
     why: *mut c_char,
     why_cap: usize,
@@ -123,7 +123,7 @@ pub unsafe extern "C" fn hos_oot_teleport_result(
 
 /// An ask not taken yet dropped.
 #[unsafe(no_mangle)]
-pub extern "C" fn hos_oot_teleport_cancel(ticket: c_int) {
+pub extern "C" fn game_teleport_cancel(ticket: c_int) {
     travel::cancel(Ticket(ticket));
 }
 
@@ -133,7 +133,7 @@ pub extern "C" fn hos_oot_teleport_cancel(ticket: c_int) {
 ///
 /// Each pointer null or writable.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn hos_oot_state(event: *mut c_int, loading: *mut c_int, child: *mut c_int) -> c_int {
+pub unsafe extern "C" fn game_state(event: *mut c_int, loading: *mut c_int, child: *mut c_int) -> c_int {
     let Some(s) = bridge::state() else { return 0 };
     // SAFETY: the caller's contract.
     unsafe {
@@ -152,74 +152,24 @@ pub unsafe extern "C" fn hos_oot_state(event: *mut c_int, loading: *mut c_int, c
 ///
 /// `out` writable for `cap` bytes.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn hos_oot_current_map(out: *mut c_char, cap: usize) -> c_int {
+pub unsafe extern "C" fn game_current_map(out: *mut c_char, cap: usize) -> c_int {
     let Some(m) = bridge::map() else { return 0 };
     // SAFETY: the caller's contract.
     unsafe { put_text(&m, out, cap) };
     1
 }
 
-/// Link's numbers (life and most life in quarter hearts, rupees, tokens, pieces of heart; -1 each not known): 1, or 0
-/// before Link's first update.
-///
-/// # Safety
-///
-/// Each pointer null or writable.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn hos_oot_stats(
-    life: *mut c_int,
-    max_life: *mut c_int,
-    rupees: *mut c_int,
-    tokens: *mut c_int,
-    pieces: *mut c_int,
-) -> c_int {
-    let Some(s) = travel::stats() else { return 0 };
-    // SAFETY: the caller's contract.
-    unsafe {
-        for (p, v) in [(life, s.life), (max_life, s.max_life), (rupees, s.rupees), (tokens, s.tokens), (pieces, s.pieces)] {
-            if !p.is_null() {
-                *p = v.unwrap_or(-1);
-            }
-        }
-    }
-    1
-}
-
-/// When Link's update last ran (the host's clock), 0 never.
-#[unsafe(no_mangle)]
-pub extern "C" fn hos_oot_player_seen_ns() -> i64 {
-    oot::session::player_seen_ns().unwrap_or(0)
-}
-
-/// Whether Link's update ran within the last quarter second.
-#[unsafe(no_mangle)]
-pub extern "C" fn hos_oot_player_seen() -> c_int {
-    c_int::from(oot::session::player_seen())
-}
-
-/// Whether the game is loading a map.
-#[unsafe(no_mangle)]
-pub extern "C" fn hos_oot_loading() -> c_int {
-    c_int::from(oot::session::loading())
-}
-
-/// Whether the Debug tab's flight shortcut may act now (Link in play).
-#[unsafe(no_mangle)]
-pub extern "C" fn hos_oot_flight_shortcut_ready() -> c_int {
-    c_int::from(oot::debug::flight_shortcut_ready())
-}
-
-// ---- the state tap (oot_state_tap.c) ----
+// ---- the state tap (game/oot_state_tap.c) ----
 
 /// The next sample asked for: its ticket.
 #[unsafe(no_mangle)]
-pub extern "C" fn hos_oot_sample_ask() -> u64 {
+pub extern "C" fn game_sample_ask() -> u64 {
     bridge::sample_ask()
 }
 
 /// An ask not answered dropped.
 #[unsafe(no_mangle)]
-pub extern "C" fn hos_oot_sample_cancel(ticket: u64) {
+pub extern "C" fn game_sample_cancel(ticket: u64) {
     bridge::sample_cancel(ticket);
 }
 
@@ -229,7 +179,7 @@ pub extern "C" fn hos_oot_sample_cancel(ticket: u64) {
 ///
 /// `out` writable for `cap` bytes.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn hos_oot_sample(ticket: u64, out: *mut c_char, cap: usize) -> c_int {
+pub unsafe extern "C" fn game_sample(ticket: u64, out: *mut c_char, cap: usize) -> c_int {
     let Some(s) = bridge::sample(ticket) else { return 0 };
     if s.len() >= cap {
         return -1;
@@ -240,7 +190,7 @@ pub unsafe extern "C" fn hos_oot_sample(ticket: u64, out: *mut c_char, cap: usiz
 }
 
 /// The flags of a C watch, as their names.
-fn watch_names(w: &HosControlOotWatch) -> Vec<String> {
+fn watch_names(w: &HosControlGameWatch) -> Vec<String> {
     let n = usize::try_from(w.nflags).unwrap_or(0).min(WATCH_FLAGS);
     w.flags[..n]
         .iter()
@@ -255,9 +205,9 @@ fn watch_names(w: &HosControlOotWatch) -> Vec<String> {
 ///
 /// # Safety
 ///
-/// `watch` null or a `HosControlOotWatch` valid for the call.
+/// `watch` null or a `HosControlGameWatch` valid for the call.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn hos_oot_watch(slot: c_int, watch: *const HosControlOotWatch) {
+pub unsafe extern "C" fn game_watch(slot: c_int, watch: *const HosControlGameWatch) {
     let Some(slot) = usize::try_from(slot).ok().and_then(Slot::new) else { return };
     // SAFETY: the caller's contract.
     let Some(w) = (unsafe { watch.as_ref() }) else {
@@ -280,7 +230,7 @@ pub unsafe extern "C" fn hos_oot_watch(slot: c_int, watch: *const HosControlOotW
 ///
 /// `out` writable for `cap` bytes.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn hos_oot_poll(slot: c_int, out: *mut c_char, cap: usize) -> c_int {
+pub unsafe extern "C" fn game_poll(slot: c_int, out: *mut c_char, cap: usize) -> c_int {
     let Some(slot) = usize::try_from(slot).ok().and_then(Slot::new) else { return 0 };
     let Some(s) = bridge::poll(slot) else { return 0 };
     if s.len() >= cap {
@@ -289,122 +239,6 @@ pub unsafe extern "C" fn hos_oot_poll(slot: c_int, out: *mut c_char, cap: usize)
     // SAFETY: the caller's contract.
     unsafe { put_text(&s, out, cap) };
     1
-}
-
-// ---- game.h's names ----
-
-/// `game.h`: [`hos_oot_current_map`].
-///
-/// # Safety
-///
-/// As `hos_oot_current_map`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn game_control_map(out: *mut c_char, cap: usize) -> c_int {
-    // SAFETY: the same contract.
-    unsafe { hos_oot_current_map(out, cap) }
-}
-
-/// `game.h`: [`hos_oot_destination`].
-///
-/// # Safety
-///
-/// As `hos_oot_destination`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn game_control_destination(index: c_int, child: *mut *const c_char, adult: *mut *const c_char) -> c_int {
-    // SAFETY: the same contract.
-    unsafe { hos_oot_destination(index, child, adult) }
-}
-
-/// `game.h`: [`hos_oot_teleport_ask`].
-#[unsafe(no_mangle)]
-pub extern "C" fn game_control_teleport(index: c_int) -> c_int {
-    hos_oot_teleport_ask(index)
-}
-
-/// `game.h`: [`hos_oot_teleport_result`].
-///
-/// # Safety
-///
-/// As `hos_oot_teleport_result`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn game_control_teleport_result(
-    ticket: c_int,
-    why: *mut c_char,
-    why_cap: usize,
-    map: *mut c_char,
-    map_cap: usize,
-    accepted: *mut c_int,
-) -> c_int {
-    // SAFETY: the same contract.
-    unsafe { hos_oot_teleport_result(ticket, why, why_cap, map, map_cap, accepted) }
-}
-
-/// `game.h`: [`hos_oot_teleport_cancel`].
-#[unsafe(no_mangle)]
-pub extern "C" fn game_control_teleport_cancel(ticket: c_int) {
-    hos_oot_teleport_cancel(ticket);
-}
-
-/// `game.h`: [`hos_oot_age_ask`].
-#[unsafe(no_mangle)]
-pub extern "C" fn game_control_age(adult: c_int) -> c_int {
-    hos_oot_age_ask(adult)
-}
-
-/// `game.h`: [`hos_oot_state`].
-///
-/// # Safety
-///
-/// As `hos_oot_state`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn game_control_state(event: *mut c_int, loading: *mut c_int, child: *mut c_int) -> c_int {
-    // SAFETY: the same contract.
-    unsafe { hos_oot_state(event, loading, child) }
-}
-
-/// `game.h`: [`hos_oot_sample_ask`].
-#[unsafe(no_mangle)]
-pub extern "C" fn game_control_sample_ask() -> u64 {
-    hos_oot_sample_ask()
-}
-
-/// `game.h`: [`hos_oot_sample_cancel`].
-#[unsafe(no_mangle)]
-pub extern "C" fn game_control_sample_cancel(ticket: u64) {
-    hos_oot_sample_cancel(ticket);
-}
-
-/// `game.h`: [`hos_oot_sample`].
-///
-/// # Safety
-///
-/// As `hos_oot_sample`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn game_control_sample(ticket: u64, out: *mut c_char, cap: usize) -> c_int {
-    // SAFETY: the same contract.
-    unsafe { hos_oot_sample(ticket, out, cap) }
-}
-
-/// `game.h`: [`hos_oot_watch`].
-///
-/// # Safety
-///
-/// As `hos_oot_watch`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn game_control_watch(slot: c_int, watch: *const HosControlOotWatch) {
-    // SAFETY: the same contract.
-    unsafe { hos_oot_watch(slot, watch) }
-}
-
-/// `game.h`: [`hos_oot_poll`].
-///
-/// # Safety
-///
-/// As `hos_oot_poll`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn game_control_poll(slot: c_int, out: *mut c_char, cap: usize) -> c_int {
-    // SAFETY: the same contract.
-    unsafe { hos_oot_poll(slot, out, cap) }
 }
 
 /// The bridge's mod commands: one JSON request in, one JSON answer out (freed with `game_free`), NULL for a command
@@ -428,7 +262,7 @@ mod tests {
 
     #[test]
     fn a_c_watch_gives_its_flags_by_name() {
-        let mut w = HosControlOotWatch { every: 60, nflags: 2, changes: 1, flags: [[0; WATCH_NAME]; WATCH_FLAGS] };
+        let mut w = HosControlGameWatch { every: 60, nflags: 2, changes: 1, flags: [[0; WATCH_NAME]; WATCH_FLAGS] };
         for (i, name) in ["PlayerStatus.Life", "0x31ab5580"].iter().enumerate() {
             for (k, b) in name.bytes().enumerate() {
                 w.flags[i][k] = b as c_char;
@@ -444,11 +278,11 @@ mod tests {
         let mut child = core::ptr::null();
         let mut adult = core::ptr::null();
         // SAFETY: test: locals.
-        assert_eq!(unsafe { hos_oot_destination(16, &raw mut child, &raw mut adult) }, 1);
+        assert_eq!(unsafe { game_destination(16, &raw mut child, &raw mut adult) }, 1);
         assert!(child.is_null(), "the fortress has no child map");
         // SAFETY: as above.
         assert_eq!(unsafe { core::ffi::CStr::from_ptr(adult) }.to_str().unwrap(), "GerudoFortress_Adult");
         // SAFETY: as above.
-        assert_eq!(unsafe { hos_oot_destination(31, &raw mut child, &raw mut adult) }, 0);
+        assert_eq!(unsafe { game_destination(31, &raw mut child, &raw mut adult) }, 0);
     }
 }

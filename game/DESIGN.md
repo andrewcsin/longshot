@@ -206,7 +206,9 @@ pub struct SettingDecl {
   `legacy_id` is kept only so an input movie that recorded an option change by number still replays.
 - **The menu.** The "Game settings" system mod lays out the tabs, sections and order of every game row; each row's
   data (key, label, help, kind, range or choices, section, `after`/`before`) goes to the renderer through `game.h`
-  (`game_menu_rows`), with a getter, a setter and the value's text. The renderer only draws. A row that needs ImGui of
+  (`GameSettingRow`, `game_setting_row`), with a getter, a setter and the value's text. (#2411's `GameMenuRow`s,
+  `game/menu/rows.c`'s static rows that `game_menu_rows` hands the renderer, are another thing: data with an option
+  id, not a mod's setting.) The renderer only draws. A row that needs ImGui of
   its own (the Mods page's list) stays drawn by the renderer, its data through `game.h`.
 - **Published values.** Site handlers on other threads read a setting through a `Published<T>` (an atomic the settings
   service stores on each change), never through the service.
@@ -412,12 +414,15 @@ audio and audio groups, saved flags, pause-menu slots, behaviour-tree calls) nev
 | `host/texts.c` | `content::texts` (the console's wording made the PC's) |
 | `host/game_layout.c/h` | `longshot-game::layout` |
 | `host/hos_tracy_game.c` | not at `6d92e2f6`; its zones go through `host-sys::trace` when it lands |
-| the game parts of `hos_main.c` (the travel bridge: `hos_oot_destination`, `_teleport_ask`, `_teleport_result`, `_teleport_cancel`, `_age_ask`, `_state`, `_current_map`, `_stats`, `_player_seen_ns`, `_player_seen`, `_loading`, `_flight_shortcut_ready`, `hos_oot_live_action`), `oot_state_tap.c`'s bridge (`hos_oot_sample_ask`, `_sample_cancel`, `_sample`, `_watch`, `_poll`) | `longshot-game::control` (the same names exported, and `game.h`'s `game_control_*`) over `oot::{travel,bridge,session,debug}` |
-| the game parts of `nn_hid.c` (`!cheat`), `nn_vi.c` (`realtime_step`'s game part, `hos_camera_scale`), `input_movie.c` (the header's age, the recorded options) | `longshot-game::input` (`game_input_line`, `game_presented`, `game_camera_scale`, `game_movie_age`, `game_movie_setting`) |
+| the game parts of `hos_main.c` (the travel bridge: `hos_oot_destination`, `_teleport_ask`, `_teleport_result`, `_teleport_cancel`, `_age_ask`, `_state`, `_current_map`, `_stats`, `_player_seen_ns`, `_player_seen`, `_loading`, `_flight_shortcut_ready`, `hos_oot_live_action`), `oot_state_tap.c`'s bridge (`hos_oot_sample_ask`, `_sample_cancel`, `_sample`, `_watch`, `_poll`) | `longshot-game::control` (`game.h`'s names, #2411's: `game_destination`, `game_teleport_ask`, `_result`, `_cancel`, `game_age_ask`, `game_state`, `game_current_map`, `game_sample_ask`, `_cancel`, `game_sample`, `game_watch`, `game_poll`) over `oot::{travel,bridge,session,debug}`; `_stats`, `_player_seen*` and `_loading` had only C callers that went (the Discord status, Skip title), `_flight_shortcut_ready` is `game_flight_shortcut_ready` (`longshot-game::input`), `hos_oot_live_action` is `game_live_action` (`longshot-game::cheats`) |
+| the game parts of `nn_hid.c` (`!cheat`), `nn_vi.c` (`realtime_step`'s game part, `hos_camera_scale`), `input_movie.c` (the header's age, the recorded options) | `longshot-game::cheats` (`game_live_action`, taken at the acquire phase), `longshot-game::input` (`game_presented`, `game_camera_scale`, `game_movie_age`, `game_movie_setting`) |
 | `host/oot_damaged_files.c`'s `hos_stand_in_damaged` | `longshot-game::romfs` (same name) over `oot::fixes::damaged_files` |
+| #2411's `game/mods.c` RomFS part (`hos_mods_romfs`, `hos_mods_file`, `hos_mods_dir_extras`) | `longshot-game::romfs` (the same names) over `content::layers` |
+| #2411's `game/cheats.c` Mods tab part (`hos_cheat_info`, `hos_cheat_set`) | `longshot-game::cheats` (the same names) over `mods/cheats`' list |
+| #2411's `game/oot_tools.c` performance summary (`hos_perf_info`, `hos_perf_tracking`) | `longshot-game::perf` (the same names) over `oot::travel` |
 | the game's start in `hos_main.c` (`hos_mods_init`'s mod runtime) and the mods' frame phases (`loader.c` `on_frame`/`on_update`, `native.c`, `mods.c`'s `menu_phase`) | `longshot-game::runtime` (`game_init`, one acquire step at order 50: the loader's frame, the workers, `Services::frame`, the control jobs) |
 | `longshot_options.ini`'s lines not the renderer's (`vk_menu.cpp`'s `others`) | `longshot-game::options` (`game_options_load`, `_key`, `_value`, `_has`) |
-| the Mods tab's settings rows (`hos_mod_setting*`) for the game's own settings | `longshot-game::menu` (`game_menu_*` over `api::settings::MenuHandle`) |
+| the Mods tab's settings rows (`hos_mod_setting*`) for the game's own settings | `longshot-game::menu` (`game_setting_*` over `api::settings::MenuHandle`) |
 | `gpu/vk/menu/{sprint,walk,widescreen,gameplay,language,discord}.cpp`, the cheat and debug rows of `debug_tools.cpp`, `camera.cpp`'s game rows | each system mod's settings; laid out by `mods/game-settings` |
 | `gpu/vk/menu/{crt,colour_vision}.cpp` | `mods/crt`, `mods/colour-vision` (settings and a post-process pass); the C++ passes stay |
 

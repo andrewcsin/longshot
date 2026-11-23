@@ -5,7 +5,15 @@
 # docs/dev/reference/hooks.md. A site's place in this file is the order of several hooks at one instruction.
 format = 2
 
-# The Insert menu's Text speed and Text size (game/oot_text_step.c hos_text_letter_step).
+# The Insert menu's Text size and Text speed (game/oot_text_step.c).
+[[site]]
+name = "text.paneSize"
+doc = "A text pane's animation control is ready before the letters can be skipped"
+at = "before"
+shape = "data"
+thread = "worker"
+args = ["x19:ptr:anim"]
+
 [[site]]
 name = "text.letterStep"
 doc = "A text pane's letter animation is about to step: its letter count loaded, the letters' time in s0"

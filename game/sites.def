@@ -18,6 +18,7 @@
    game build's) costs a byte and a pointer. docs/dev/reference/hooks.md has the rest. */
 
 /* The Insert menu's Text speed and Text size: game/oot_text_step.c */
+HOS_SITE_ENGINE(text_paneSize, "text.paneSize", hos_text_pane_size)
 HOS_SITE_ENGINE(text_letterStep, "text.letterStep", hos_text_letter_step)
 
 /* Skip opening: game/oot_sites.c over host/hos_main.c's hos_oot_opening */

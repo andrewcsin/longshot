@@ -7,7 +7,7 @@
 format = 2
 build = "e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348"
 
-# The Insert menu's Text speed and Text size (game/oot_text_step.c hos_text_letter_step). f_80b1e140 steps a text pane's
+# The Insert menu's Text speed (game/oot_text_step.c hos_text_letter_step). f_80b1e140 steps a text pane's
 # letter animation (a LetterAnimControl, x19); after it loads the pane's letter count (ldrh w9, [x19, #0x6e]) it goes on to
 # the letters' block only when there are letters, with the step's time in s0.
 [[site]]
@@ -16,6 +16,14 @@ function = "f_80b1e140"
 offset = 0x74                      # (ldrh w9, [x19, #0x6e]; then cbz w9 to the return)
 signature_offset = 0x74
 signature = "7940de69 34000009/ff00001f 37200008/fff8001f"   # (ldrh w9, [x19, #0x6e]; cbz w9, *; tbnz w8, #4, *)
+
+# Text size uses the same control before the animation's early branch (tbnz w8, #3).
+[[site]]
+name = "text.paneSize"
+function = "f_80b1e140"
+in = "text.letterStep"
+offset = 0x38
+guards = [{ offset = 0x38, signature = "37180008/fff8001f" }]
 
 # Skip opening (host/hos_main.c hos_oot_opening, through game/oot_sites.c): the request of a sequence's one-shot event, the
 # start of an event's timeline and the skip query of the latest event.

@@ -465,27 +465,28 @@ def test_outputs_before_prepare(d):
                 write(Path(work) / "build" / m[1], b"map")
         write(Path(game) / "longshot_shaders.bin", b"seed")
 
-    def fake_run(argv, **kw):
-        calls.append(("prepare", list(argv[1:])))
-        game = Path(kw["cwd"])
+    def fake_run(argv, cwd):
+        calls.append(("prepare", list(argv)))
+        game = Path(cwd)
         write(game / "cache" / "longshot_vk_pipelines.stamp", b"stamp")
         write(game / "cache" / "longshot_pipelines.bin.predicted_keys", b"keys")
         write(game / "longshot_some_future_cache.dat", b"a file a later renderer writes")
-        return packs.subprocess.CompletedProcess(argv, 0)
-    saved = packs.longshot_builder, packs.changed_files, packs.head, packs.subprocess.run, packs.builder
+        return 0, []
+    saved = packs.longshot_builder, packs.changed_files, packs.head, packs.run_events, packs.builder
     packs.longshot_builder, packs.changed_files, packs.head = fake_build, (lambda tree, commit: set()), (lambda tree, *a: "c" * 40)
     packs.builder = lambda tree, keep: "longshot-builder"
-    packs.subprocess.run = fake_run
+    packs.run_events = fake_run
     try:
         packs_main(["base", str(d / "b"), "--game", "g.nup", "--tree", str(ROOT)])
     finally:
-        packs.longshot_builder, packs.changed_files, packs.head, packs.subprocess.run, packs.builder = saved
+        packs.longshot_builder, packs.changed_files, packs.head, packs.run_events, packs.builder = saved
     outputs = json.loads((d / "b" / "base.json").read_text())["outputs"]
     check("longshot-builder builds first, from the base's game (%s)" % calls, calls and calls[0][0] == "build")
     if not packs.CROSS:
         prep = [c for c in calls if c[0] == "prepare"]
-        check("the preparation runs once, after the build, with the Compile shaders level (%s)" % prep,
-              len(prep) == 1 and prep[0][1][:1] == ["--prepare-shaders"] and "--compile-shaders" in prep[0][1])
+        check("the preparation runs once, after the build, supervised by longshot-builder prepare with the Compile shaders "
+              "level (%s)" % prep, len(prep) == 1 and prep[0][1][:3] == ["longshot-builder", "prepare", str(d / "b" / "game")]
+              and "--compile-shaders" in prep[0][1])
         check("what the preparation wrote is not an output (%s)" % outputs,
               not {"cache/longshot_vk_pipelines.stamp", "cache/longshot_pipelines.bin.predicted_keys", "longshot_some_future_cache.dat"}
               & set(outputs))
@@ -503,23 +504,24 @@ def test_prepare_outcomes(d):
             write(Path(game) / m[0], b"built")
             if m[1]:
                 write(Path(work) / "build" / m[1], b"map")
-    for name, env, code, prepares, why in (("vulkan", None, 3, True, "no usable Vulkan here"),
+    vulkan = {"v": 1, "type": "warning", "code": "shaders_not_prepared",
+              "text": "The shaders were not prepared now (no usable Vulkan here): the game prepares them at its first start."}
+    for name, env, code, prepares, why in (("vulkan", None, (1, [vulkan]), True, "no usable Vulkan here"),
                                            ("oserror", None, OSError("cannot start"), True, "cannot start"),
-                                           ("skip", "1", 0, False, "LONGSHOT_NO_PREPARE is set"),
-                                           ("zero", "0", 0, True, None)):
+                                           ("silent", None, (1, []), True, "longshot-builder prepare stopped with exit status 1"),
+                                           ("skip", "1", (0, []), False, "LONGSHOT_NO_PREPARE is set"),
+                                           ("zero", "0", (0, []), True, None)):
         calls = []
 
-        def fake_run(argv, **kw):
+        def fake_run(argv, cwd):
             calls.append(argv)
-            if isinstance(code, OSError):   # (the game could not start)
+            if isinstance(code, OSError):   # (longshot-builder could not start)
                 raise code
-            if kw.get("check") and code:   # (as subprocess.run does)
-                raise packs.subprocess.CalledProcessError(code, argv)
-            return packs.subprocess.CompletedProcess(argv, code)
-        saved = packs.longshot_builder, packs.changed_files, packs.head, packs.subprocess.run, packs.builder, os.environ.get("LONGSHOT_NO_PREPARE")
+            return code
+        saved = packs.longshot_builder, packs.changed_files, packs.head, packs.run_events, packs.builder, os.environ.get("LONGSHOT_NO_PREPARE")
         packs.longshot_builder, packs.changed_files, packs.head = fake_build, (lambda tree, commit: set()), (lambda tree, *a: "c" * 40)
         packs.builder = lambda tree, keep: "longshot-builder"
-        packs.subprocess.run = fake_run
+        packs.run_events = fake_run
         if env is None:
             os.environ.pop("LONGSHOT_NO_PREPARE", None)
         else:
@@ -529,7 +531,7 @@ def test_prepare_outcomes(d):
         except (packs.subprocess.CalledProcessError, OSError):
             pass
         finally:
-            packs.longshot_builder, packs.changed_files, packs.head, packs.subprocess.run, packs.builder = saved[:5]
+            packs.longshot_builder, packs.changed_files, packs.head, packs.run_events, packs.builder = saved[:5]
             if saved[5] is None:
                 os.environ.pop("LONGSHOT_NO_PREPARE", None)
             else:
@@ -556,14 +558,14 @@ def test_seed(d):
             write(Path(game) / m[0], b"built")
             if m[1]:
                 write(Path(work) / "build" / m[1], b"map")
-    saved = packs.longshot_builder, packs.changed_files, packs.head, packs.subprocess.run, packs.builder
+    saved = packs.longshot_builder, packs.changed_files, packs.head, packs.run_events, packs.builder
     packs.longshot_builder, packs.changed_files, packs.head = fake_build, (lambda tree, commit: set()), (lambda tree, *a: "c" * 40)
     packs.builder = lambda tree, keep: "longshot-builder"
-    packs.subprocess.run = lambda argv, **kw: packs.subprocess.CompletedProcess(argv, 0)
+    packs.run_events = lambda argv, cwd: (0, [])
     try:
         packs_main(["base", str(d / "b"), "--game", "g.nup", "--tree", str(ROOT), "--seed", str(seed)])
     finally:
-        packs.longshot_builder, packs.changed_files, packs.head, packs.subprocess.run, packs.builder = saved
+        packs.longshot_builder, packs.changed_files, packs.head, packs.run_events, packs.builder = saved
     game = d / "b" / "game"
     for name in ("longshot_vk_pipelines.bin", "longshot_vk_pipelines_play_4.bin", "longshot_vk_pipelines.stamp"):
         check("the seed's cache/%s is copied into cache/" % name, (game / "cache" / name).exists())

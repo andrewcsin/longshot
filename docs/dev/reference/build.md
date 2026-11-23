@@ -18,6 +18,7 @@ is in. The tree it builds from (`host/`, `gpu/vk/`, `third_party/`, `assets/`) i
 longshot-builder build --game <file.nup> --out <game folder>     # a first build
 longshot-builder update <game folder>                            # the same folder again, from what it was built from
 longshot-builder check --game <file.nup>                         # the supported build? (exit 0: yes; 1: no)
+longshot-builder prepare <game folder>                           # its shaders prepared again, supervised (exit 1: not now)
 longshot-builder share <game folder> [--out <dir>]               # the pipeline list zipped for the "Submit your pipelines" issue
 longshot-builder sources                                         # unpack the pack it carries now, and print the folders
 longshot-builder stamps                                          # the compiler's and the shader translator's stamps

@@ -1,7 +1,8 @@
 //! The shaders prepared now, under the builder's progress bar, not at the game's first start behind a black window
 //! (minutes on some GPUs): `longshot --prepare-shaders` (host/hos_main.c, gpu/vk/vk_main.cpp), the same work as that
 //! first start, in the game's folder and environment. It never fails a build: a PC whose Vulkan can't, a run silent
-//! for 15 minutes (then stopped), or any other failure leaves the work to the first start, said as a warning.
+//! for 15 minutes (then stopped), or any other failure leaves the work to the first start, said as a warning. A run
+//! that dies or hangs inside the driver's compiler is started again without that shader ([`crate::supervisor`]).
 
 use crate::options::CompileShaders;
 use build_core::report::{Reporter, Stage};
@@ -56,18 +57,49 @@ fn said(r: &Reporter, line: &str) {
 }
 
 /// The preparation, run: the game at `exe` in `folder`, on at most `jobs` CPUs' worth of its pools (its own
-/// `LONGSHOT_JOBS`, the one build switch it is given). Whether the shaders were prepared.
+/// `LONGSHOT_JOBS`, the one build switch it is given), supervised ([`crate::supervisor`]): a run that dies or hangs
+/// inside the driver's compiler is started again without that shader, which a crash also puts in the game's list of
+/// programs that driver is not asked for (`cache/longshot_driver_faults.txt`). Whether the shaders were prepared.
 pub fn prepare(exe: &Path, folder: &Path, level: CompileShaders, jobs: usize, r: &Reporter) -> bool {
     r.stage(Stage::Shaders, "Preparing the shaders");
+    let cache = folder.join("cache");
+    let _ = std::fs::create_dir_all(&cache);
+    let limit = crate::supervisor::entry_limit(crate::env);
+    let start = |extra: &[String]| run_once(exe, folder, level, jobs, extra, r);
+    let say = |text: String| r.log(text);
+    match crate::supervisor::supervise(start, &cache, say, limit, crate::supervisor::Policy::default()) {
+        Err(e) => not_prepared(r, &e.to_string()),
+        Ok((_, d)) if d.action == crate::supervisor::Action::Done => {
+            r.progress(1.0);
+            true
+        }
+        // (the supervisor's own reasons: its bounds, a shader of the renderer's own)
+        Ok((_, d)) if d.why.is_some() => not_prepared(r, d.why.as_deref().unwrap_or_default()),
+        Ok((None, _)) => not_prepared(r, "the game printed nothing for 15 minutes and was stopped"),
+        Ok((Some(3), _)) => not_prepared(r, "no usable Vulkan here"),
+        // (gpu/vk/vk_main.cpp prepare_watchdog: nothing moved for minutes, the driver stuck after a fault in it)
+        Ok((Some(4), _)) => not_prepared(r, "the GPU driver stopped responding"),
+        Ok((Some(c), _)) if c < 0 && cfg!(unix) => not_prepared(r, &format!("the game was stopped by signal {}", -c)),
+        Ok((Some(c), _)) => not_prepared(r, &format!("the game stopped with exit status {c}")),
+    }
+}
+
+/// One run of the game's preparation with `extra` after its own arguments, its lines said as they come: its exit
+/// status (a signal's number negated), or `None` when it printed nothing for [`SILENCE`] and was stopped.
+fn run_once(
+    exe: &Path,
+    folder: &Path,
+    level: CompileShaders,
+    jobs: usize,
+    extra: &[String],
+    r: &Reporter,
+) -> std::io::Result<Option<i32>> {
     let mut cmd = Command::new(exe);
-    cmd.args(["--prepare-shaders", "--compile-shaders", level.name()]).current_dir(folder);
+    cmd.args(["--prepare-shaders", "--compile-shaders", level.name()]).args(extra).current_dir(folder);
     game_env(&mut cmd);
     cmd.env("LONGSHOT_JOBS", jobs.to_string());
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = match cmd.spawn() {
-        Ok(c) => c,
-        Err(e) => return not_prepared(r, &e.to_string()),
-    };
+    let mut child = cmd.spawn()?;
     let (tx, rx) = mpsc::channel::<String>();
     for pipe in [
         child.stdout.take().map(|p| Box::new(p) as Box<dyn std::io::Read + Send>),
@@ -93,22 +125,16 @@ pub fn prepare(exe: &Path, folder: &Path, level: CompileShaders, jobs: usize, r:
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return not_prepared(r, "the game printed nothing for 15 minutes and was stopped");
+                return Ok(None);
             }
         }
     }
-    match child.wait().map(|s| s.code()) {
-        Ok(Some(0)) => {
-            r.progress(1.0);
-            true
-        }
-        Ok(Some(3)) => not_prepared(r, "no usable Vulkan here"),
-        // (gpu/vk/vk_main.cpp prepare_watchdog: nothing moved for minutes, the driver stuck after a fault in it)
-        Ok(Some(4)) => not_prepared(r, "the GPU driver stopped responding"),
-        Ok(Some(c)) => not_prepared(r, &format!("the game stopped with exit status {c}")),
-        Ok(None) => not_prepared(r, "the game was stopped"),
-        Err(e) => not_prepared(r, &e.to_string()),
+    let status = child.wait()?;
+    #[cfg(unix)]
+    if let Some(sig) = std::os::unix::process::ExitStatusExt::signal(&status) {
+        return Ok(Some(-sig));
     }
+    Ok(Some(status.code().unwrap_or(-1)))
 }
 
 /// [`prepare`], unless the game folder's last preparation was made from the same renderer, shader list, pipeline
@@ -496,5 +522,71 @@ mod tests {
             let moved = driver_id(|k| (k == "__GL_SHADER_DISK_CACHE_PATH").then(|| "/elsewhere".into())).unwrap();
             assert_ne!(id, moved);
         }
+    }
+
+    /// A buffer a test's reporter writes to.
+    #[derive(Clone, Default)]
+    struct Said(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Said {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// The build's preparation, supervised, with a stand-in game: its first run dies inside the driver compiling one
+    /// program; the second, started past it and told to leave it out, finishes. The build says the culprit, lists it
+    /// in the game's faults file, and the shaders are prepared (main's make_game.py check, #2323).
+    #[cfg(unix)]
+    #[test]
+    fn a_shader_that_kills_the_preparation_costs_that_shader_and_the_build_prepares_the_rest() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = crate::scratch("shaders-supervised");
+        let exe = folder.join("longshot");
+        std::fs::write(
+            &exe,
+            r#"#!/bin/sh
+journal=; from=0; skip=
+while [ $# -gt 0 ]; do
+  case "$1" in --prepare-journal) journal=$2; shift ;; --prepare-from) from=$2; shift ;; --prepare-skip) skip=$2; shift ;; esac
+  shift
+done
+echo '@@stage shaders Preparing shaders'
+printf 'run 10de 0a0b0c0d %x\n' "$from" >> "$journal"
+if [ "$from" = 0 ]; then
+  printf 'b 1 compute 10de 0a0b0c0d 00000000000000aa 0000000000000000\n' >> "$journal"
+  kill -9 $$
+fi
+n=$((from + 1))
+printf 'b %x graphics 10de 0a0b0c0d 00000000000000bb 0000000000000000\ne %x 0 1\n' $n $n >> "$journal"
+echo "asked $(cat "$skip")"
+echo '@@done shaders'
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let said = Said::default();
+        let r = Reporter::to(build_core::report::Format::Text, Box::new(said.clone()));
+        assert!(
+            prepare(&exe, &folder, CompileShaders::Most, 1, &r),
+            "{}",
+            String::from_utf8_lossy(&said.0.lock().unwrap())
+        );
+        let text = String::from_utf8_lossy(&said.0.lock().unwrap()).into_owned();
+        assert!(text.contains("asked skip 00000000000000aa") && text.contains("done shaders"), "{text}");
+        assert!(text.contains("compute pipeline of program 00000000000000aa") && text.contains("left out"), "{text}");
+        assert!(!text.contains("shaders were not prepared"), "{text}");
+        let cache = folder.join("cache");
+        let faults = std::fs::read_to_string(cache.join(crate::supervisor::FAULTS)).unwrap();
+        assert!(faults.ends_with("10de 0a0b0c0d 00000000000000aa\n") && faults.lines().count() == 3, "{faults:?}");
+        let mut left: Vec<String> =
+            std::fs::read_dir(&cache).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        left.sort();
+        assert_eq!(left, [crate::supervisor::FAULTS, crate::supervisor::RESULTS]);
+        let _ = std::fs::remove_dir_all(&folder);
     }
 }

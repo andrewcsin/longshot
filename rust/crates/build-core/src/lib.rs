@@ -19,6 +19,7 @@ pub mod key;
 pub mod lock;
 pub mod memory;
 pub mod report;
+pub mod res;
 
 mod error;
 mod sys;

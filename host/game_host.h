@@ -154,6 +154,10 @@ extern const char *hos_romfs_dir, *hos_user_dir;
 /* Main's place in guest memory (the lift's gen/image.c): its address (0 when the build has none), its size, and the end of
    its code, where its read-only data starts; and main's NSO build id in hex (hos.h's hos_main_build_id) */
 extern const uint64_t hos_main_base, hos_main_size, hos_main_code_end;
+/* (host/game_host.c) An environment switch's value, NULL when it is not set (what env_on reads, out of line); and a file
+   written whole or not at all (hos_atomic_file.h's hos_atomic_write): 1 when path is the new file, 0 when it is as it was */
+const char *hos_switch(const char *name);
+int hos_write_whole(const char *path, const void *data, size_t size);
 
 #ifdef __cplusplus
 }

@@ -31,3 +31,13 @@ const char *hos_game_folder(void) {
     InterlockedExchange(&state, 2);
     return folder;
 }
+
+/* An environment switch's value (gpu/vk/switches.def, longshot_env.txt: the host has set them in the environment before
+   the game starts), NULL when it is not set: longshot_env.h's env_on reads it so, inline. The string is the C library's,
+   good until the environment changes */
+const char *hos_switch(const char *name) { return name ? getenv(name) : NULL; }
+
+/* A file written whole or not at all (hos_atomic_file.h's hos_atomic_write: "<path>.hosnew" written, flushed and moved over
+   path): 1 when path is the new file, 0 (and path as it was) when anything failed. path UTF-8 */
+#include "hos_atomic_file.h"
+int hos_write_whole(const char *path, const void *data, size_t size) { return path && hos_atomic_write(path, data, size); }

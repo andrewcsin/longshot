@@ -70,3 +70,6 @@ CppProperties.json
 
 # .NET build output
 **/obj/
+
+# (the workspace at the root: game/DESIGN.md)
+/target/

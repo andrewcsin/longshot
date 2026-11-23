@@ -1,0 +1,17 @@
+[package]
+name = "content"
+description = "What mods add to the game's files: the RomFS layers, the text layer and MSBT, content packs, archives, patches"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+host-sys.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

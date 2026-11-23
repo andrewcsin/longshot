@@ -19,7 +19,9 @@ test = false
 doctest = false
 
 [dependencies]
-oot = { path = "../game/crates/oot" }
+# (the game side: game/game.h's functions, and through it every game crate's exports)
+longshot-game.workspace = true
+oot.workspace = true
 
 [lints]
 workspace = true

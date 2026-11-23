@@ -1,0 +1,380 @@
+//! A stand-in host for game-free tests (the feature `fake`): what the host would give, kept in memory.
+//!
+//! Each test thread has its own stand-in, made empty when first used and emptied again by [`reset`]. A test sets up
+//! what it needs (guest memory with [`map`] and [`write`], functions of the game with [`add_function`], RomFS files
+//! with [`put_romfs`], switches, the clock) and reads back what the code under test did ([`log_lines`], [`taps`],
+//! [`marks`], [`written`]).
+
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+use std::ptr::NonNull;
+use std::rc::Rc;
+
+use crate::Ctx;
+use crate::call::CallResult;
+use crate::ffi::GameHostPad;
+use crate::log::Level;
+
+/// A function of the fake game: its arguments in, its x0 (and s0, s1) out.
+pub type FakeFn = Rc<dyn Fn(&[u64]) -> CallResult>;
+
+#[derive(Default)]
+struct Host {
+    /// Guest memory: each mapped range's start and bytes (never moved once made, so pointers into it stay valid
+    /// until the next reset).
+    regions: Vec<(u64, Box<[u8]>)>,
+    marks: Vec<(u64, u64)>,
+    log: Vec<(Level, String)>,
+    now: i64,
+    cpu: i64,
+    present: i64,
+    functions: HashMap<u64, FakeFn>,
+    callee: u64,
+    dirs: HashMap<i32, PathBuf>,
+    switches: HashMap<String, String>,
+    renderer_options: HashMap<i32, i32>,
+    options_changed: u32,
+    taps: Vec<String>,
+    pad: Option<GameHostPad>,
+    published: Option<(Option<GameHostPad>, u32)>,
+    keys: HashMap<String, bool>,
+    input_taken: bool,
+    romfs: BTreeMap<String, Vec<u8>>,
+    files: HashMap<PathBuf, Vec<u8>>,
+    version: String,
+    build_id: String,
+}
+
+thread_local! {
+    static HOST: RefCell<Host> = RefCell::new(Host::default());
+}
+
+fn with<R>(f: impl FnOnce(&mut Host) -> R) -> R {
+    HOST.with(|h| f(&mut h.borrow_mut()))
+}
+
+/// Empties this thread's stand-in: no memory, no log, the clock at 0.
+pub fn reset() {
+    with(|h| *h = Host::default());
+}
+
+/// Maps `len` bytes of guest memory at `addr`, zeroed.
+///
+/// # Panics
+///
+/// When the range overlaps one mapped before: a test's mistake.
+pub fn map(addr: u64, len: usize) {
+    with(|h| {
+        let end = addr + len as u64;
+        assert!(
+            h.regions.iter().all(|(a, b)| end <= *a || addr >= *a + b.len() as u64),
+            "fake guest memory: {addr:#x}+{len:#x} overlaps a mapped range"
+        );
+        h.regions.push((addr, vec![0u8; len].into_boxed_slice()));
+    });
+}
+
+/// Writes bytes into mapped guest memory (a test's setup: no marks).
+///
+/// # Panics
+///
+/// When the range is not mapped.
+pub fn write(addr: u64, bytes: &[u8]) {
+    let p = range(addr, bytes.len() as u64).expect("fake guest memory: write outside the mapped ranges");
+    // SAFETY: range checked that the bytes are inside one of this thread's regions, which nothing else borrows.
+    unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), p.as_ptr(), bytes.len()) };
+}
+
+/// Reads bytes of mapped guest memory (a test's check).
+///
+/// # Panics
+///
+/// When the range is not mapped.
+#[must_use]
+pub fn read(addr: u64, len: usize) -> Vec<u8> {
+    let p = range(addr, len as u64).expect("fake guest memory: read outside the mapped ranges");
+    // SAFETY: as in write.
+    unsafe { core::slice::from_raw_parts(p.as_ptr(), len) }.to_vec()
+}
+
+/// A u64 written into guest memory, little-endian.
+pub fn write_u64(addr: u64, v: u64) {
+    write(addr, &v.to_le_bytes());
+}
+
+/// A u32 written into guest memory, little-endian.
+pub fn write_u32(addr: u64, v: u32) {
+    write(addr, &v.to_le_bytes());
+}
+
+pub(crate) fn range(addr: u64, len: u64) -> Option<NonNull<u8>> {
+    with(|h| {
+        for (a, b) in &mut h.regions {
+            let n = b.len() as u64;
+            if addr >= *a && addr.checked_add(len)? <= *a + n {
+                let at = (addr - *a) as usize;
+                return NonNull::new(b.as_mut_ptr().wrapping_add(at));
+            }
+        }
+        None
+    })
+}
+
+pub(crate) fn mark(addr: u64, len: u64) {
+    with(|h| h.marks.push((addr, len)));
+}
+
+/// The ranges the code under test marked as written, in order.
+#[must_use]
+pub fn marks() -> Vec<(u64, u64)> {
+    with(|h| h.marks.clone())
+}
+
+/// A function of the game at `addr`, for `game_call`.
+pub fn add_function(addr: u64, f: impl Fn(&[u64]) -> CallResult + 'static) {
+    with(|h| {
+        h.functions.insert(addr, Rc::new(f));
+    });
+}
+
+pub(crate) fn has_function(addr: u64) -> bool {
+    with(|h| h.functions.contains_key(&addr))
+}
+
+pub(crate) fn call(_ctx: *mut Ctx, addr: u64, args: &[u64]) -> Option<CallResult> {
+    let f = with(|h| h.functions.get(&addr).cloned())?;
+    Some(f(args))
+}
+
+pub(crate) fn site_callee() -> u64 {
+    with(|h| h.callee)
+}
+
+pub(crate) fn set_site_callee(v: u64) {
+    with(|h| h.callee = v);
+}
+
+pub(crate) fn log(level: Level, text: &str) {
+    with(|h| h.log.push((level, text.to_owned())));
+}
+
+/// The lines logged so far, oldest first.
+#[must_use]
+pub fn log_lines() -> Vec<(Level, String)> {
+    with(|h| h.log.clone())
+}
+
+/// Sets the host's clock (and the thread's CPU time with it).
+pub fn set_now(ns: i64) {
+    with(|h| {
+        h.now = ns;
+        h.cpu = ns;
+    });
+}
+
+/// Moves the host's clock on.
+pub fn advance(ns: i64) {
+    with(|h| {
+        h.now += ns;
+        h.cpu += ns;
+    });
+}
+
+pub(crate) fn now_ns() -> i64 {
+    with(|h| h.now)
+}
+
+pub(crate) fn cpu_ns() -> i64 {
+    with(|h| h.cpu)
+}
+
+/// Sets the present count.
+pub fn set_present_count(n: i64) {
+    with(|h| h.present = n);
+}
+
+pub(crate) fn present_count() -> i64 {
+    with(|h| h.present)
+}
+
+/// Sets the version line and the build id.
+pub fn set_build(version: &str, build_id: &str) {
+    with(|h| {
+        h.version = version.to_owned();
+        h.build_id = build_id.to_owned();
+    });
+}
+
+pub(crate) fn version() -> String {
+    with(|h| h.version.clone())
+}
+
+pub(crate) fn build_id() -> String {
+    with(|h| h.build_id.clone())
+}
+
+/// Gives a folder of the game's (by [`crate::ffi::dir`]'s number).
+pub fn set_dir(which: i32, path: &Path) {
+    with(|h| {
+        h.dirs.insert(which, path.to_owned());
+    });
+}
+
+pub(crate) fn dir(which: i32) -> Option<PathBuf> {
+    with(|h| h.dirs.get(&which).cloned())
+}
+
+/// Sets an environment switch.
+pub fn set_switch(name: &str, value: &str) {
+    with(|h| {
+        h.switches.insert(name.to_owned(), value.to_owned());
+    });
+}
+
+pub(crate) fn switch(name: &str) -> Option<String> {
+    with(|h| h.switches.get(name).cloned())
+}
+
+/// Sets a renderer's option.
+pub fn set_renderer_option(id: i32, value: i32) {
+    with(|h| {
+        h.renderer_options.insert(id, value);
+    });
+}
+
+pub(crate) fn renderer_option(id: i32) -> Option<i32> {
+    with(|h| h.renderer_options.get(&id).copied())
+}
+
+pub(crate) fn options_changed() {
+    with(|h| h.options_changed += 1);
+}
+
+/// How many times the options file was asked to be written again.
+#[must_use]
+pub fn options_changed_count() -> u32 {
+    with(|h| h.options_changed)
+}
+
+pub(crate) fn tap(presses: &str) {
+    with(|h| h.taps.push(presses.to_owned()));
+}
+
+/// The presses tapped so far, oldest first.
+#[must_use]
+pub fn taps() -> Vec<String> {
+    with(|h| h.taps.clone())
+}
+
+/// Sets the controller as the game last read it.
+pub fn set_pad(pad: Option<GameHostPad>) {
+    with(|h| h.pad = pad);
+}
+
+pub(crate) fn pad() -> Option<GameHostPad> {
+    with(|h| h.pad)
+}
+
+pub(crate) fn pad_publish(pad: Option<GameHostPad>, consume: u32) {
+    with(|h| h.published = Some((pad, consume)));
+}
+
+/// What the code under test last published for the game to read.
+#[must_use]
+pub fn published_pad() -> Option<(Option<GameHostPad>, u32)> {
+    with(|h| h.published)
+}
+
+/// Sets a key down or up.
+pub fn set_key(name: &str, down: bool) {
+    with(|h| {
+        h.keys.insert(name.to_owned(), down);
+    });
+}
+
+pub(crate) fn key_down(name: &str) -> Option<bool> {
+    with(|h| h.keys.get(name).copied())
+}
+
+/// Sets whether the player's input is taken from the game.
+pub fn set_input_taken(taken: bool) {
+    with(|h| h.input_taken = taken);
+}
+
+pub(crate) fn input_taken() -> bool {
+    with(|h| h.input_taken)
+}
+
+/// A file of the game's RomFS.
+pub fn put_romfs(rel: &str, bytes: &[u8]) {
+    with(|h| {
+        h.romfs.insert(rel.to_owned(), bytes.to_vec());
+    });
+}
+
+pub(crate) fn romfs_get(rel: &str) -> Option<Vec<u8>> {
+    with(|h| h.romfs.get(rel).cloned())
+}
+
+pub(crate) fn romfs_list(rel: &str) -> Option<Vec<crate::romfs::Entry>> {
+    let prefix = if rel.is_empty() { String::new() } else { format!("{}/", rel.trim_end_matches('/')) };
+    with(|h| {
+        let mut out: Vec<crate::romfs::Entry> = Vec::new();
+        for (k, v) in &h.romfs {
+            let Some(rest) = k.strip_prefix(&prefix) else { continue };
+            let (name, is_dir) = match rest.split_once('/') {
+                Some((d, _)) => (d, true),
+                None => (rest, false),
+            };
+            if !out.iter().any(|e| e.name == name) {
+                out.push(crate::romfs::Entry {
+                    name: name.to_owned(),
+                    is_dir,
+                    size: if is_dir { 0 } else { v.len() as u64 },
+                });
+            }
+        }
+        (!out.is_empty()).then_some(out)
+    })
+}
+
+pub(crate) fn write_file(path: &Path, data: &[u8]) {
+    with(|h| {
+        h.files.insert(path.to_owned(), data.to_vec());
+    });
+}
+
+/// A file the code under test wrote with `files::atomic_write`.
+#[must_use]
+pub fn written(path: &Path) -> Option<Vec<u8>> {
+    with(|h| h.files.get(path).cloned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn memory_maps_and_refuses_outside() {
+        reset();
+        map(0x1000_0000, 64);
+        write_u64(0x1000_0008, 0x1122_3344_5566_7788);
+        assert_eq!(read(0x1000_0008, 8), 0x1122_3344_5566_7788u64.to_le_bytes());
+        assert!(range(0x1000_0000, 64).is_some());
+        assert!(range(0x1000_0000, 65).is_none(), "one byte past the end");
+        assert!(range(0x0fff_ffff, 2).is_none(), "one byte before the start");
+        assert!(range(u64::MAX, 2).is_none(), "a range that wraps");
+    }
+
+    #[test]
+    fn romfs_lists_a_folder() {
+        reset();
+        put_romfs("Message/a.msbt", b"aa");
+        put_romfs("Message/Sub/b.msbt", b"b");
+        let mut names: Vec<_> = romfs_list("Message").unwrap().into_iter().map(|e| (e.name, e.is_dir)).collect();
+        names.sort();
+        assert_eq!(names, [("Sub".to_owned(), true), ("a.msbt".to_owned(), false)]);
+        assert!(romfs_list("Nothing").is_none());
+    }
+}

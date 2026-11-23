@@ -50,10 +50,11 @@ named in its pull request.
    hook sites refused), the image (image-build). The romfs's index is written on a thread of its own from then on,
    beside the lift and the compile: it reads the .nup, they compute.
 3. **Lift** (`lift`, `lift::whole`): unchanged units kept by their keys, a whole lift taken from the lifts' store by
-   its key.
-4. **Compile** (`compile`, `build_compile`): every object by its key from the object store, the rest compiled, then
-   the two links. A failure leaves the next build what it needs not to fail the same way: the renderer's objects
-   dropped after its link failed, a lifted unit that did not compile lifted again, the game's objects and the lift's
+   its key. The units' texts are not written ([below](#the-units-texts)).
+4. **Compile** (`compile`, `build_compile`): every object by its key from the object store, the rest compiled (a lifted
+   unit's text made as its compile starts, given to clang on its standard input), then the two links. A failure leaves
+   the next build what it needs not to fail the same way: the renderer's objects dropped after its link failed, the
+   lift's key dropped after a lifted unit did not compile (its text is made again), the game's objects and the lift's
    key dropped after the game's link failed. A tree source that did not compile keeps everything: a typo in `host/`
    costs no lift.
 5. **Finish** (`finish`): the new files copied in as `<name>.new` and swapped in only once all are complete, so a
@@ -145,9 +146,27 @@ All of it is in gen/:
 - Each function has a key of exactly what lifting it reads (`lift::Program::inputs`: its instructions and words, its
   labels and tables, and of each address its code goes to whether that is an entry, where a PLT stub leads and the
   setjmp owner there; its edits' key, `FunctionEdits::key`; its profile counts), and each unit a key of the lifter, the
-  IR options and its functions' keys. A unit whose key is the one `units.txt` lists, with its file at its size, is not
-  lifted again. A unit lifted again to the same text is not written again (its time kept), so the compile, which keys
+  IR options and its functions' keys. A unit whose key is the one `units.txt` lists (with its file at its size, when
+  the texts are kept) is not lifted again. A unit lifted again to the same text is not written again (its time kept), so the compile, which keys
   objects by their bytes, sees only the units whose text changed.
+
+### The units' texts
+
+The builder keeps no unit's text. The lift (`lift::whole::run_with`) plans the units and their keys and lists each in
+`units.txt`: a unit whose key the last list has keeps its content key, a new one is listed with `-` for it (its size and
+cost estimated), and no unit file is written (any left in gen/ are deleted). The compile asks for a unit's text only
+when the object store has no object for it (`lift::whole::Texts`, behind `build_compile::IrText`): the text is made
+then, from the lift's session, or from one worked out again when the lift was unchanged, hashed, looked up in the
+store by that hash (a unit whose key changed but not its text compiles nothing) and else given to clang on its
+standard input (`-x ir -`), in the compile's worker under the memory gate. The text names its file inside
+(`source_filename`), so the object is byte for byte the one the file would give, by the same key. After the compile
+the units made are noted in `units.txt` with their content keys: the next build knows every object's key without
+making a text, and an `update` with nothing changed makes none.
+
+On the game: gen/ is 26 MB instead of 5.7 GB. A first build at 23 jobs on all 24 threads of this PC took 180 s
+without the texts and 173 s with them written (one build each, within the runs' noise: the texts are made in the
+compile's workers instead of before it). `LONGSHOT_KEEP_IR=1`, `longshot-lift lift` and an instrumented lift write
+the texts as before.
 
 On the game, a whole lift is 76 s on one core (about 5.7 GB of IR in 495 units; 6 s with every unit kept), and lifting
 it twice gives the same bytes. One instruction of one function changed (as an ExeFS patch does): one unit lifted and
@@ -171,8 +190,8 @@ and only when its bytes change.
 
 | File | What | Built |
 |---|---|---|
-| `lifted_<entry>.ll`, `lifted_hot_<entry>.ll` | The lifted functions, LLVM IR, `f_<entry>(ptr)` each | each one object; hot ones at the hot code's level |
-| `units.txt` | A line per unit, most costly first: `<file> <compile cost> <bytes> <key> <content sha1> <functions>` (the cost in bytes of IR, a function's size plus its square over 1.4 MB) | read by the compile: its order, and the start of each object's key |
+| `lifted_<entry>.ll`, `lifted_hot_<entry>.ll` | (`LONGSHOT_KEEP_IR=1`, `longshot-lift lift`, an instrumented lift) The lifted functions, LLVM IR, `f_<entry>(ptr)` each; else not written, [made as the compile needs them](#the-units-texts) | each one object; hot ones at the hot code's level |
+| `units.txt` | A line per unit, most costly first: `<file> <compile cost> <bytes> <key> <content sha1> <functions>` (the cost in bytes of IR, a function's size plus its square over 1.4 MB; `-` for the content key of a unit whose text is not made yet, its cost and size estimated) | read by the compile: its order, and the start of each object's key |
 | `table.c` | `a64_fn_count`, `a64_fn_addr[]`, `a64_fn_ptr[]`: every function and hooked address, ascending (what `a64_lookup` searches); each hooked address's `f_<address>`, a tail call of its host function | one object |
 | `imports.c` | A stub for each hooked symbol `host/` does not define (it logs its first call and returns 0), and each NVN function routed to `nvn2_dispatch` | one object |
 | `image.c` | The boot constants `host/hos_main.c` reads (`hos_image_base` ..., the modules' DT_INIT, the entry points, the main thread's stack, priority and core from `main.npdm`, the thread hooks) | one object |
@@ -201,7 +220,8 @@ recompiler, sirit, Dear ImGui, ReShade's FX compiler and zbic's zstd. `cargo run
   the bytes of its programs, not its path), the flags (folders that differ from PC to PC named by what they are), the
   source's content, and every header the compile read, as its depfile lists them, by content. The headers are known
   only after a compile, so the store keeps, per base key, what each compile read (ccache's direct mode). A lifted
-  unit's key starts from the content hash `units.txt` gives, so a cold build hashes none of the IR again.
+  unit's key starts from the content hash `units.txt` gives, so a cold build hashes none of the IR again (a unit listed
+  without one has its text made and hashed first).
 - **No build-wide input is in a key**: no path, no builder version, no option of the build as a whole. A mod, a site
   or a patch that changes one function compiles the one unit it is in; a new builder release that writes the same
   units and the same tree compiles nothing but `host/version.c` and `gpu/vk/vk_version.cpp`, which carry the version

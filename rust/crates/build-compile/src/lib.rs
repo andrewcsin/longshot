@@ -31,7 +31,7 @@ pub mod store;
 pub mod toolchain;
 pub mod vk_profile;
 
-pub use options::{Mode, Options, Settings};
+pub use options::{IrSource, IrText, Mode, Options, Settings};
 
 use build_core::report::{Event, Reporter, UnitResult};
 use build_core::{Error, IoContext, Result};
@@ -293,11 +293,13 @@ pub struct Preview {
 /// generated files are written; the prebuilt set's objects found are copied into the store).
 pub fn preview(o: &Options, r: &Reporter) -> Result<Vec<Preview>> {
     let pr = prepare(o, r)?;
-    let keys = Keys::new(pr.anchors.clone(), &pr.state, &pr.store, pr.set.as_ref(), pr.compilers.clone());
+    let mut keys = Keys::new(pr.anchors.clone(), &pr.state, &pr.store, pr.set.as_ref(), pr.compilers.clone());
+    keys.ir = o.ir_text.clone();
     let mut out = Vec::new();
     for u in &pr.p.units {
-        let base = keys.base(u)?;
-        let key = keys.find(&base, u.third_party);
+        // (a lifted unit whose text is not made yet: its key is not known, and it would be made and compiled)
+        let base = keys.base(u)?.unwrap_or_default();
+        let key = if base.is_empty() { None } else { keys.find(&base, u.third_party) };
         let fate = match &key {
             Some(k) if compile::up_to_date(&u.object, k) => Fate::UpToDate,
             Some(_) => Fate::Stored,
@@ -313,14 +315,18 @@ pub fn preview(o: &Options, r: &Reporter) -> Result<Vec<Preview>> {
 pub fn run(o: &Options, r: &Reporter) -> Result<Outcome> {
     let t0 = Instant::now();
     let Prepared { l, state, tc, p, store, set, compilers, anchors } = prepare(o, r)?;
-    let keys = Keys::new(anchors, &state, &store, set.as_ref(), compilers);
+    let mut keys = Keys::new(anchors, &state, &store, set.as_ref(), compilers);
+    keys.ir = o.ir_text.clone();
     let units = &p.units;
 
     if o.mode == Mode::DryRun {
         let missing: Vec<PathBuf> = units.iter().filter(|u| !u.source.is_file()).map(|u| u.source.clone()).collect();
         let tp: Vec<&Unit> = units.iter().filter(|u| u.third_party && u.source.is_file()).collect();
         let held = match &set {
-            Some(s) => tp.iter().filter(|u| keys.base(u).is_ok_and(|b| s.holds(&b, |h| keys.header(h)))).count(),
+            Some(s) => tp
+                .iter()
+                .filter(|u| keys.base(u).ok().flatten().is_some_and(|b| s.holds(&b, |h| keys.header(h))))
+                .count(),
             None => 0,
         };
         r.log(format!("dry run: {} files to compile besides the lift's, {} missing", units.len(), missing.len()));
@@ -355,7 +361,7 @@ pub fn run(o: &Options, r: &Reporter) -> Result<Outcome> {
 
     if let Mode::ThirdPartySet(out) = &o.mode {
         let made: Vec<(&Unit, String, String)> =
-            units.iter().enumerate().filter_map(|(i, u)| key[i].clone().map(|k| (u, base[i].clone(), k))).collect();
+            units.iter().enumerate().filter_map(|(i, u)| Some((u, base[i].clone()?, key[i].clone()?))).collect();
         let objects = prebuilt::write(out, &o.root, &store, &made)?;
         let bytes = objects.values().map(|h| h.size).sum();
         r.log(format!("the third-party objects: {} in {} ({} MB)", objects.len(), out.display(), bytes >> 20));
@@ -404,8 +410,8 @@ pub struct Session<'a> {
 /// What [`compile_all`] made of the units.
 #[derive(Debug, Default)]
 pub struct Compiled {
-    /// Each unit's base key.
-    pub bases: Vec<String>,
+    /// Each unit's base key (`None`: a lifted unit whose text was made, its object stored by its key).
+    pub bases: Vec<Option<String>>,
     /// Each unit's object key (`None`: compiled but not stored, or failed).
     pub keys: Vec<Option<String>>,
     /// Units compiled now (retried ones included).
@@ -430,7 +436,7 @@ pub fn compile_all(units: &[Unit], keys: &Keys, s: &Session) -> Result<Compiled>
     let mut key: Vec<Option<String>> = vec![None; units.len()];
     let mut work = Vec::new();
     for (i, u) in units.iter().enumerate() {
-        if let Some(k) = keys.find(&base[i], u.third_party) {
+        if let Some(k) = base[i].as_deref().and_then(|b| keys.find(b, u.third_party)) {
             if compile::up_to_date(&u.object, &k) {
                 store.used(&k);
                 key[i] = Some(k);
@@ -458,7 +464,9 @@ pub fn compile_all(units: &[Unit], keys: &Keys, s: &Session) -> Result<Compiled>
         link::write_compdb(dir, &compdb);
     }
 
-    let size = |u: &Unit| std::fs::metadata(&u.source).map_or(0, |m| m.len());
+    // (a lifted unit's text not in gen/: the size the lift listed, or estimated)
+    let size =
+        |u: &Unit| std::fs::metadata(&u.source).map_or_else(|_| u.listed.as_ref().map_or(0, |l| l.bytes), |m| m.len());
     let mut expect = vec![0.0; units.len()];
     let mut need = vec![0u64; units.len()];
     for &i in &work {
@@ -490,7 +498,7 @@ pub fn compile_all(units: &[Unit], keys: &Keys, s: &Session) -> Result<Compiled>
     let one = |i: usize, ticket: Option<&build_core::memory::Ticket<'_>>| {
         let t = Instant::now();
         let mut peak = 0;
-        let made = compile::compile(&units[i], &base[i], keys, ticket, &mut peak);
+        let made = compile::compile(&units[i], base[i].as_deref(), keys, ticket, &mut peak);
         (made, compile::since(t), peak)
     };
     let mut record = |i: usize, made: &Made, secs: f64, peak: u64, again: bool| {
@@ -510,6 +518,7 @@ pub fn compile_all(units: &[Unit], keys: &Keys, s: &Session) -> Result<Compiled>
         let mb = size(u) >> 20;
         let result = match (made, again) {
             (Made::Failed { .. }, _) => UnitResult::Failed,
+            (Made::Stored(_), _) => UnitResult::Cached,
             (_, true) => UnitResult::Retried,
             _ => UnitResult::Compiled,
         };
@@ -535,6 +544,7 @@ pub fn compile_all(units: &[Unit], keys: &Keys, s: &Session) -> Result<Compiled>
                     key[i] = Some(k);
                     compiled += 1;
                 }
+                Made::Stored(k) => key[i] = Some(k),
                 Made::Unstored => compiled += 1,
                 Made::Failed { text, killed } => {
                     r.log(format!(
@@ -581,6 +591,7 @@ pub fn compile_all(units: &[Unit], keys: &Keys, s: &Session) -> Result<Compiled>
                 key[i] = Some(k);
                 retried += 1;
             }
+            Made::Stored(k) => key[i] = Some(k),
             Made::Unstored => retried += 1,
             Made::Failed { text, .. } => {
                 r.log(format!("FAILED {} ({secs:.0}s, alone too):\n{text}", units[i].name));

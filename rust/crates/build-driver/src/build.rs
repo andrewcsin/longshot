@@ -79,10 +79,11 @@ fn disk_warnings(st: &Stages, p: &Places, r: &Reporter) {
             ),
         );
     }
-    // (a first build writes the lift, ~6 GB, and the objects, ~2 GB; a rebuild writes what changed; the game folder
-    // takes the game, ~0.6 GB, and the romfs's unpacked files, ~0.2 GB)
+    // (a first build writes the objects and the executable, ~2 GB, and with LONGSHOT_KEEP_IR=1 the lift's texts, ~6 GB;
+    // a rebuild writes what changed; the game folder takes the game, ~0.6 GB, and the romfs's unpacked files, ~0.2 GB)
     let first = !p.work.gen_dir.join("units.txt").is_file();
-    for (dir, need) in [(work, if first { 9 * GB } else { 2 * GB }), (out, GB)] {
+    let texts = if env("LONGSHOT_KEEP_IR").as_deref() == Some("1") { 6 * GB } else { 0 };
+    for (dir, need) in [(work, if first { 3 * GB + texts } else { 2 * GB }), (out, GB)] {
         if let Some(free) = st.game.disk(dir).free.filter(|&f| f < need) {
             r.warn(
                 "low_disk_space",
@@ -295,7 +296,7 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
     )?;
     let _read = st.game.read_exefs(&o.game, &p.work.exefs, &p.out, r)?;
     r.progress(0.3);
-    let compile_opts = compile_options(p, &o.upscalers, fetched.ngx_sdk.as_deref())?;
+    let mut compile_opts = compile_options(p, &o.upscalers, fetched.ngx_sdk.as_deref())?;
     let windows = compile_opts.settings.windows;
     if windows {
         // (the game's own name, as the read stage kept it, as the name Windows shows for the exe: the compile links
@@ -341,7 +342,10 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
 
             // ---- compile
             r.stage(Stage::Compile, "Compiling the game");
-            let compiled = match st.compile.compile(&compile_opts, r)? {
+            compile_opts.ir_text = lifted.ir_source();
+            let outcome = st.compile.compile(&compile_opts, r);
+            lifted.note_texts(r);
+            let compiled = match outcome? {
                 Outcome::Built(b) => b,
                 Outcome::Failed(f) => {
                     after_failure(&f, p, r);
@@ -539,7 +543,12 @@ pub fn lift_only(
     r: &Reporter,
 ) -> Result<stages::Lifted> {
     let _lock = build_core::lock::WorkLock::take(&work.dir)?;
-    let ask = LiftAsk {
+    st.lift.lift(&alone_ask(root, work, stores, jobs), r)
+}
+
+/// The lift a stage run alone asks for (the tree's guest profile).
+fn alone_ask(root: &Path, work: &Work, stores: &Stores, jobs: usize) -> LiftAsk {
+    LiftAsk {
         image: work.image.clone(),
         gen_dir: work.gen_dir.clone(),
         root: root.to_path_buf(),
@@ -547,8 +556,7 @@ pub fn lift_only(
         profiling: stages::profiling(root, &crate::GuestProfile::Shipped),
         jobs,
         store: Some(stores.lifts()),
-    };
-    st.lift.lift(&ask, r)
+    }
 }
 
 /// The compile alone, in work folder `work` (its lift done before, but for the renderer alone, a dry run and the
@@ -566,7 +574,14 @@ pub fn compile_only(
     let mut c = compile_options(p, upscalers, None)?;
     c.settings.release = env("RX_RELEASE").as_deref() == Some("1");
     c.mode = mode.unwrap_or(build_compile::Mode::Game);
-    match st.compile.compile(&c, r)? {
+    // (the units' texts the lift did not write, made again as the compile needs them)
+    let texts = stages::lift_texts(&alone_ask(&p.root, &p.work, &p.stores, p.jobs), None);
+    c.ir_text = texts.clone().map(|t| build_compile::IrSource(t as std::sync::Arc<dyn build_compile::IrText>));
+    let outcome = st.compile.compile(&c, r);
+    if let Some(t) = &texts {
+        let _ = t.0.finish();
+    }
+    match outcome? {
         Outcome::Built(b) => Ok(b),
         Outcome::DryRun { units, missing, prebuilt } => {
             // (a release's check of the tools it ships: every file the compile reads, and the third-party set)

@@ -27,7 +27,7 @@ pub fn cost(insns: u64) -> u64 {
 
 /// The IR bytes past which a function's compile cost is twice its size (`QUAD` instructions of about 340 bytes of IR
 /// each, as the game's measure).
-pub const QUAD_IR: u64 = QUAD * 340;
+pub const QUAD_IR: u64 = QUAD * IR_PER_COST;
 
 /// A unit's compile cost from its functions' IR sizes in bytes, for the compile's order (`units.txt`).
 pub fn compile_cost(sizes: &[u64]) -> u64 {
@@ -133,8 +133,35 @@ pub struct Listed {
     pub functions: usize,
 }
 
+/// What a pending unit's content key is listed as: not known yet (its text not made).
+pub const PENDING: &str = "-";
+
+/// IR bytes an instruction costs, about (the game's measure): a pending unit's estimated size.
+pub const IR_PER_COST: u64 = 340;
+
+impl Listed {
+    /// A unit planned whose text is not made yet: its key, its size and cost estimated, its content key [`PENDING`].
+    pub fn pending(u: &Unit) -> Listed {
+        // (a function of n instructions is about 340 n bytes of IR, whose compile cost is then 340 times its cost)
+        let estimate = u.cost * IR_PER_COST;
+        Listed {
+            name: u.name.clone(),
+            cost: estimate,
+            bytes: estimate,
+            key: u.key.clone(),
+            content: PENDING.into(),
+            functions: u.functions.len(),
+        }
+    }
+
+    /// Whether its text has not been made yet.
+    pub fn is_pending(&self) -> bool {
+        self.content == PENDING
+    }
+}
+
 /// `units.txt`: a line per unit, `<name>.ll <cost> <bytes> <key> <content sha1> <functions>`, most costly first (the
-/// compile's order).
+/// compile's order); a unit whose text is not made yet has `-` for its content key, its cost and size estimated.
 pub fn list_text(units: &[Listed]) -> String {
     let mut sorted: Vec<&Listed> = units.iter().collect();
     sorted.sort_by(|a, b| b.cost.cmp(&a.cost).then_with(|| a.name.cmp(&b.name)));

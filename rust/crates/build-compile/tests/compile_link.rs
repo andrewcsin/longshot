@@ -146,3 +146,68 @@ fn an_unchanged_rebuild_compiles_nothing_and_a_change_compiles_what_it_touches()
     assert_eq!(plan_of(&ev), (0, 2));
     assert_eq!(run(&exe), 43);
 }
+
+/// A lifted unit's text, made on demand (as the lift's texts are), counting what it made.
+struct Made(Mutex<Vec<String>>, String);
+
+impl build_compile::IrText for Made {
+    fn text(&self, name: &str) -> build_core::Result<String> {
+        self.0.lock().unwrap().push(name.to_string());
+        Ok(self.1.clone())
+    }
+}
+
+#[test]
+fn a_lifted_unit_s_text_made_on_demand_compiles_to_its_file_s_object_and_is_kept_by_its_key() {
+    let Some(cc) = clang() else { return };
+    let d = Path::new(env!("CARGO_TARGET_TMPDIR")).join("ir_text");
+    let _ = std::fs::remove_dir_all(&d);
+    let (gen_dir, obj) = (d.join("gen"), d.join("obj"));
+    std::fs::create_dir_all(&gen_dir).unwrap();
+    std::fs::create_dir_all(&obj).unwrap();
+    let text = "source_filename = \"lifted_80000000.ll\"\ndefine i32 @f_80000000(i32 %a) {\n  %b = add i32 %a, 1\n  ret i32 %b\n}\n";
+    let sha1 = build_core::key::sha1_hex(text.as_bytes());
+    let unit = |listed: &str, object: &str| Unit {
+        name: "lifted_80000000.ll".into(),
+        module: Module::Game,
+        kind: Kind::LiftedIr,
+        compiler: cc.clone(),
+        source: gen_dir.join("lifted_80000000.ll"),
+        object: obj.join(object),
+        flags: vec!["-O1".into(), "-g0".into(), "-Wno-override-module".into()],
+        extra: vec![],
+        depfile: false,
+        third_party: false,
+        listed: Some(build_compile::plan::Listed { sha1: listed.into(), bytes: text.len() as u64, cost: 1 }),
+    };
+    let state = State::load(&d);
+    let store = Store::open(&d.join("store"));
+    let mut compilers = HashMap::new();
+    compilers.insert(cc.clone(), state.compiler(&cc, || key::compiler_identity(&cc)).unwrap());
+    let made = Arc::new(Made(Mutex::new(Vec::new()), text.to_string()));
+    let mut keys = Keys::new(Anchors::new(), &state, &store, None, compilers);
+    keys.ir = Some(build_compile::IrSource(made.clone()));
+    let r = Reporter::to(Format::Json, Box::new(Buf::default()));
+    let session = Session { jobs: 1, gate: None, reporter: &r, compdb: None };
+
+    // (no file, its content key not known yet: its text made and compiled from standard input)
+    let c = compile_all(&[unit("-", "a.o")], &keys, &session).unwrap();
+    assert!(c.failed.is_empty() && c.compiled == 1, "{c:?}");
+    assert_eq!(made.0.lock().unwrap().len(), 1);
+    // (the same text from a file: the same object byte for byte, by the same key)
+    std::fs::write(gen_dir.join("lifted_80000000.ll"), text).unwrap();
+    let plain = Keys::new(Anchors::new(), &state, &store, None, keys.compilers.clone());
+    std::fs::remove_dir_all(d.join("store")).unwrap();
+    let f = compile_all(&[unit(&sha1, "b.o")], &plain, &session).unwrap();
+    assert_eq!(f.compiled, 1);
+    assert_eq!(std::fs::read(obj.join("a.o")).unwrap(), std::fs::read(obj.join("b.o")).unwrap());
+    assert_eq!(f.keys, c.keys);
+    std::fs::remove_file(gen_dir.join("lifted_80000000.ll")).unwrap();
+    // (its content key listed, no file: the object found by it, no text made; listed pending, the text made and its
+    // object found in the store, nothing compiled)
+    let again = compile_all(&[unit(&sha1, "c.o")], &keys, &session).unwrap();
+    assert_eq!((again.compiled, made.0.lock().unwrap().len()), (0, 1));
+    let pending = compile_all(&[unit("-", "d.o")], &keys, &session).unwrap();
+    assert_eq!((pending.compiled, made.0.lock().unwrap().len()), (0, 2));
+    assert_eq!(pending.keys, c.keys);
+}

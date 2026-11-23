@@ -53,12 +53,20 @@ impl Kind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Listed {
     /// Its text's SHA-1: its object's key starts from it, so a cold build hashes none of the IR again (while the file
-    /// is at this size; else it is read).
+    /// is at this size, or not there: its text is made when needed; else it is read).
     pub sha1: String,
     /// Its file's size.
     pub bytes: u64,
     /// Its estimated compile cost (bytes of IR, a function's size plus its square over 1.4 MB): the compile's order.
     pub cost: u64,
+}
+
+impl Listed {
+    /// Whether its text is not made yet (`-` for its content key: the lift keeps no texts, and this unit's is new), its
+    /// size and cost estimated.
+    pub fn pending(&self) -> bool {
+        self.sha1 == "-"
+    }
 }
 
 /// One compile.

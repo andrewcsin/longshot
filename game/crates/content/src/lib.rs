@@ -12,8 +12,13 @@
 //! - [`json`]: the strict JSON reader mods' files are read with, and a writer;
 //! - [`byml`]: BYML documents as a tree;
 //! - [`sarc`]: SARC archives, their members read, put and merged.
+//!
+//! The parts:
+//!
+//! - [`texts`]: the game's text archives with the console's wording made the PC's.
 
 mod bin;
 pub mod byml;
 pub mod json;
 pub mod sarc;
+pub mod texts;

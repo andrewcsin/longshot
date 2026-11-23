@@ -13,8 +13,8 @@ start. Without the menu's Mouse camera (option 6), or on an object that is not a
 the camera free control only in its states 3 (it follows Link, the right stick takes it over) and 4 (the player's), and
 while no button it takes the right stick for is held (ZR, the bow's aim; L, the item wheel; R: hos_mouse_native_free);
 150 ms without the camera (the pause menu, another camera) give the motion back to the stick as well.
-The camera's update hook, as the lift lowers it (tests/sitehooks.py), runs with its callback against a stub
-hos_mouse_camera: it is handed x0 and the update goes on.
+The camera's update site (camera.update) only looks: the core's engine callback (game/crates/oot's engine.rs) hands x0
+to the host's hos_mouse_camera, and the update goes on.
 python -I -B tests/test_mouse_native.py [--cc clang] [--cargo cargo]   (Linux: host/posix's windows.h)
 """
 import argparse
@@ -223,13 +223,19 @@ class MouseNativeTests(unittest.TestCase):
         """the camera's update hands the camera to hos_mouse_camera at its entry: the hook site camera.update (the text
         patch it replaced put the same call first in f_80644c80)"""
         sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves this folder off the path)
-        from sitecheck import engine_fn, hands, reg, site
+        from sitecheck import site
         x = site("camera.update", "f_80644c80")
         self.assertIn("x0:ptr:camera", x.args)
+        # (the core's engine callback, game/crates/oot's engine.rs: x0 to the host's hos_mouse_camera, through host-sys)
+        root = Path(__file__).resolve().parents[1]
+        engine = (root / "game" / "crates" / "oot" / "src" / "engine.rs").read_text(encoding="utf-8")
+        on_update = engine[engine.index("fn on_camera_update("):]
+        on_update = on_update[:on_update.index("\n}\n")]
+        self.assertIn('rust("camera.update", on_camera_update)', engine)
+        self.assertIn("host_sys::features::mouse_camera(cx.guest().x(layout::MOUSE_CAMERA_REG));\n    0", on_update)
+        self.assertIn("pub const MOUSE_CAMERA_REG: usize = 0;",
+                      (root / "game" / "crates" / "oot" / "src" / "layout" / "engine.rs").read_text(encoding="utf-8"))
         self.assertFalse(x.can_return)   # (the update runs on: the hook only looks)
-        self.assertEqual(engine_fn(x), "hos_site_mouse_camera")
-        hands(CC, [(x, "int hos_site_mouse_camera(", (reg(0),))],
-              "void hos_mouse_camera(uint64_t cam) { calls++, got[0] = cam; }\n")
 
     def test_turns_the_player_camera(self):
         if sys.platform == "win32":

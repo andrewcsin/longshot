@@ -702,12 +702,18 @@ def site_checks():
     host's x0 when it answers 1 (the text patches they replaced put `if (hos_zstd_...(c)) return;` first)"""
     import sys
     sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves this folder off the path)
-    from sitecheck import check, site, callback
+    from sitecheck import check, site
     for name, function, fn, call in (("zstd.stream", "f_80115c80", "hos_site_zstd_stream", "hos_zstd_stream(c)"),
                                      ("zstd.frames", "f_8010b380", "hos_site_zstd_frames", "hos_zstd_frames(c)")):
         x = site(name, function, can_return=True)
         check(x.at == "entry" and x.can_return, "%s does not return when the host did the call" % name)
-        check(callback("int %s(" % fn).endswith("{ return %s; }" % call), "%s's callback is not %s's answer" % (name, call))
+        # (the core installs the host's function itself as the site's C callback: game/crates/oot's engine.rs, through
+        # host-sys's sites, which binds game_host.h's hos_zstd_*)
+        engine = (ROOT / "game" / "crates" / "oot" / "src" / "engine.rs").read_text(encoding="utf-8")
+        host_sys = (ROOT / "game" / "crates" / "host-sys" / "src" / "lib.rs").read_text(encoding="utf-8")
+        short = name.split(".")[1]
+        check('EngineCallback { site: "%s", handler: Handler::C(host_sys::sites::zstd_%s()) }' % (name, short) in engine and
+              "zstd_%s => %s;" % (short, call[:-3]) in host_sys, "%s's callback is not %s's answer" % (name, call))
 
 
 def main():

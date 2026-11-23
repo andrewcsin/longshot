@@ -140,6 +140,17 @@ pub enum Event {
         /// The sentence.
         text: String,
     },
+    /// The pipeline list zipped to share (`longshot-build share`).
+    Shared {
+        /// The zip's path.
+        zip: String,
+        /// The pipelines in it.
+        pipelines: usize,
+        /// The issue to attach it to.
+        issue: String,
+        /// The filled template, to paste into the issue.
+        template: String,
+    },
     /// The build stopped.
     Error {
         /// Stable id (see [`crate::Error::code`]).
@@ -281,6 +292,9 @@ fn text_line(event: &Event, shown_percent: &mut i64, shown_eta: &mut u64) -> Opt
         Event::Check { ok, build, text } => {
             format!("{} (build {build}): {text}", if *ok { "supported" } else { "not supported" })
         }
+        Event::Shared { zip, pipelines, issue, template } => {
+            format!("{zip}: {pipelines} pipelines\nAttach it to {issue} and paste:\n\n{template}")
+        }
         Event::Error { text, .. } => format!("error: {text}"),
         Event::Done { folder, seconds, .. } => format!("done in {:.0} min: {folder}", seconds / 60.0),
     })
@@ -324,6 +338,10 @@ mod tests {
         assert_eq!(l[1], r#"{"v":1,"type":"progress","stage":"compile","fraction":0.5,"overall":0.565}"#);
         assert_eq!(l[2], r#"{"v":1,"type":"unit","name":"lifted_000.ll","seconds":1.25,"result":"cached"}"#);
         assert_eq!(l[3], r#"{"v":1,"type":"error","code":"disk_full","text":"No room."}"#);
+        let l = lines(Format::Json, |r| {
+            r.send(Event::Shared { zip: "a.zip".into(), pipelines: 3, issue: "i".into(), template: "t\nu".into() });
+        });
+        assert_eq!(l, [r#"{"v":1,"type":"shared","zip":"a.zip","pipelines":3,"issue":"i","template":"t\nu"}"#]);
     }
 
     #[test]

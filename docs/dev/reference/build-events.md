@@ -21,6 +21,7 @@ knows and ignores a field it does not know; a change an older reader would misre
 | `log` | `text` | A line of the build's log ("details"). |
 | `warning` | `code`, `text` | Something the player may want to know or fix, that does not stop the build. |
 | `check` | `ok`, `build` (main's build id, short), `text` | `longshot-build check`'s answer. |
+| `shared` | `zip` (its path), `pipelines` (how many it holds), `issue` (the issue's link to attach it to), `template` (the filled text to paste there) | `longshot-build share`'s answer: the pipeline list zipped. |
 | `error` | `code`, `text` | The build stopped. The last event of a failed run. |
 | `done` | `folder`, `seconds`, `compile_seconds`, `previous_seconds` (the last build's in this work folder, or `null`) | The build is done. The last event of a build that worked. |
 
@@ -35,6 +36,7 @@ it; `shaders`, the built game preparing its shaders after the build's times, kee
 {"v":1,"type":"compile_plan","changed":12,"total":148}
 {"v":1,"type":"unit","name":"lifted_7101a2c0.ll","seconds":41.2,"result":"compiled"}
 {"v":1,"type":"warning","code":"slow_disk","text":"..."}
+{"v":1,"type":"shared","zip":"/home/p/Downloads/longshot-pipelines-2026-11-23.zip","pipelines":555,"issue":"https://...","template":"..."}
 {"v":1,"type":"error","code":"disk_full","text":"..."}
 {"v":1,"type":"done","folder":"/home/p/Games/Longshot","seconds":812.0,"compile_seconds":530.4,"previous_seconds":null}
 ```

@@ -33,6 +33,11 @@ struct Host {
     callee: u64,
     own_sp: Option<u64>,
     locations: Vec<(String, u64)>,
+    sys_next: u64,
+    sys_fail: bool,
+    main_image: crate::info::MainImage,
+    romfs_dir: Option<String>,
+    resolved: HashMap<String, String>,
     dirs: HashMap<i32, PathBuf>,
     switches: HashMap<String, String>,
     renderer_options: HashMap<i32, i32>,
@@ -181,6 +186,59 @@ pub fn set_locations(pairs: &[(&str, u64)]) {
 
 pub(crate) fn locations() -> Vec<(String, u64)> {
     with(|h| h.locations.clone())
+}
+
+/// Where the stand-in's system region starts (`HOS_SYSTEM_BASE`): each `mem::sys_alloc` maps its block here, upwards.
+pub const SYS_BASE: u64 = 0x0100_0000;
+
+/// Makes every `mem::sys_alloc` fail (`true`), as a full system region does.
+pub fn set_sys_fail(fail: bool) {
+    with(|h| h.sys_fail = fail);
+}
+
+pub(crate) fn sys_alloc(size: u64, align: u64) -> Option<u64> {
+    let at = with(|h| {
+        if h.sys_fail || size == 0 {
+            return None;
+        }
+        let align = align.max(16).next_power_of_two();
+        let at = h.sys_next.max(SYS_BASE).checked_add(align - 1)? & !(align - 1);
+        h.sys_next = at.checked_add(size)?;
+        Some(at)
+    })?;
+    map(at, usize::try_from(size).ok()?);
+    Some(at)
+}
+
+/// Sets where main is (`info::main_image`).
+pub fn set_main_image(image: crate::info::MainImage) {
+    with(|h| h.main_image = image);
+}
+
+pub(crate) fn main_image() -> crate::info::MainImage {
+    with(|h| h.main_image)
+}
+
+/// Sets the host folder the RomFS is served from, for `files::romfs_rel` (`None`: no folder, a .nup).
+pub fn set_romfs_dir(dir: Option<&str>) {
+    with(|h| h.romfs_dir = dir.map(str::to_owned));
+}
+
+pub(crate) fn romfs_rel(path: &str) -> Option<String> {
+    let dir = with(|h| h.romfs_dir.clone())?;
+    let rest = path.strip_prefix(dir.as_str())?;
+    (rest.is_empty() || rest.starts_with(['/', '\\'])).then(|| rest.to_owned())
+}
+
+/// Sets the host path a game path is read from, for `files::resolve_read`.
+pub fn set_resolved(guest: &str, host: &str) {
+    with(|h| {
+        h.resolved.insert(guest.to_owned(), host.to_owned());
+    });
+}
+
+pub(crate) fn resolve_read(guest: &str) -> Option<String> {
+    with(|h| h.resolved.get(guest).cloned())
 }
 
 pub(crate) fn site_callee() -> u64 {
@@ -401,6 +459,27 @@ mod tests {
         assert!(range(0x1000_0000, 65).is_none(), "one byte past the end");
         assert!(range(0x0fff_ffff, 2).is_none(), "one byte before the start");
         assert!(range(u64::MAX, 2).is_none(), "a range that wraps");
+    }
+
+    #[test]
+    fn system_allocations_are_mapped_aligned_and_apart() {
+        reset();
+        let a = crate::mem::sys_alloc(0x18, 16).unwrap();
+        let b = crate::mem::sys_alloc(8, 0x100).unwrap();
+        assert_eq!(a, SYS_BASE);
+        assert!(b >= a + 0x18 && b % 0x100 == 0);
+        assert!(range(b, 8).is_some());
+        set_sys_fail(true);
+        assert_eq!(crate::mem::sys_alloc(8, 8), None);
+    }
+
+    #[test]
+    fn a_path_under_the_romfs_folder_is_relative() {
+        reset();
+        assert_eq!(romfs_rel("/g/romfs/Tex/a.zs"), None);
+        set_romfs_dir(Some("/g/romfs"));
+        assert_eq!(romfs_rel("/g/romfs/Tex/a.zs").as_deref(), Some("/Tex/a.zs"));
+        assert_eq!(romfs_rel("/g/romfsx/Tex/a.zs"), None);
     }
 
     #[test]

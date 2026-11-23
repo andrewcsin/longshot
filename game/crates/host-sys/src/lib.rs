@@ -56,6 +56,23 @@ pub mod mem {
         }
     }
 
+    /// `size` bytes of guest memory from the system region (`hos_sys_alloc`), aligned to `align`, zeroed and never
+    /// freed: its guest address, or `None` when the region is full. For what lives as long as the run and the game
+    /// reads (a table the lifted code follows, strings an event reads after its request returns).
+    #[must_use]
+    pub fn sys_alloc(size: u64, align: u64) -> Option<u64> {
+        #[cfg(not(feature = "fake"))]
+        {
+            // SAFETY: a value call; the host takes its own lock.
+            let a = unsafe { crate::ffi::hos_sys_alloc(size, align) };
+            (a != 0).then_some(a)
+        }
+        #[cfg(feature = "fake")]
+        {
+            crate::fake::sys_alloc(size, align)
+        }
+    }
+
     /// Frees memory the host's C allocated and handed to the game side (a data rule's table the C published).
     ///
     /// # Safety
@@ -427,6 +444,37 @@ pub mod info {
         #[cfg(feature = "fake")]
         {
             crate::fake::version()
+        }
+    }
+
+    /// Where the game's main module is in guest memory.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+    pub struct MainImage {
+        /// Its guest address; 0 when the build has no main.
+        pub base: u64,
+        /// Its size in bytes.
+        pub size: u64,
+        /// The end of its code (compiled by the lift, never read from guest memory); its read-only data starts there.
+        pub code_end: u64,
+    }
+
+    /// The game's main module.
+    #[must_use]
+    pub fn main_image() -> MainImage {
+        #[cfg(not(feature = "fake"))]
+        {
+            // SAFETY: constants of the generated image.c, never written.
+            unsafe {
+                MainImage {
+                    base: crate::ffi::hos_main_base,
+                    size: crate::ffi::hos_main_size,
+                    code_end: crate::ffi::hos_main_code_end,
+                }
+            }
+        }
+        #[cfg(feature = "fake")]
+        {
+            crate::fake::main_image()
         }
     }
 
@@ -880,7 +928,8 @@ pub mod romfs {
             let r = crate::c_string(rel);
             let mut size = 0u64;
             // SAFETY: a NUL-terminated path and a local.
-            (unsafe { crate::ffi::hos_romfs_stat(r.as_ptr(), &raw mut size) } != 0).then_some(size)
+            // (1 a file; 2 a folder, which has no size)
+            (unsafe { crate::ffi::hos_romfs_stat(r.as_ptr(), &raw mut size) } == 1).then_some(size)
         }
         #[cfg(feature = "fake")]
         {
@@ -897,6 +946,51 @@ pub mod romfs {
             let mut n = 0usize;
             // SAFETY: a NUL-terminated path and a local; the host returns null or a malloc'd buffer of n bytes.
             let p = unsafe { crate::ffi::hos_romfs_read(r.as_ptr(), &raw mut n, limit) };
+            if p.is_null() {
+                return None;
+            }
+            // SAFETY: p holds n bytes the host allocated for us; copied, then freed with the host's free.
+            let out = unsafe { core::slice::from_raw_parts(p, n) }.to_vec();
+            // SAFETY: p came from the host's allocator and is not used again.
+            unsafe { crate::ffi::game_host_free(p.cast()) };
+            Some(out)
+        }
+        #[cfg(feature = "fake")]
+        {
+            crate::fake::romfs_get(rel).filter(|b| b.len() <= limit)
+        }
+    }
+
+    /// The first `n` bytes of a file (fewer when it is shorter), `None` when there is none. A file the .nup keeps as a
+    /// zstd frame gives its decoded bytes from the frame's first blocks.
+    #[must_use]
+    pub fn head(rel: &str, n: usize) -> Option<Vec<u8>> {
+        #[cfg(not(feature = "fake"))]
+        {
+            let r = crate::c_string(rel);
+            let mut out = vec![0u8; n];
+            // SAFETY: a NUL-terminated path and a buffer of n bytes; size may be null.
+            let got = unsafe { crate::ffi::hos_romfs_head(r.as_ptr(), out.as_mut_ptr().cast(), n, core::ptr::null_mut()) };
+            let got = usize::try_from(got).ok()?;
+            out.truncate(got.min(n));
+            Some(out)
+        }
+        #[cfg(feature = "fake")]
+        {
+            crate::fake::romfs_get(rel).map(|b| b[..b.len().min(n)].to_vec())
+        }
+    }
+
+    /// A `.zs` file read and decoded whole (with the game's zstd dictionaries), `None` when there is none, it is not
+    /// zstd, or it decodes to more than `limit` bytes. The stand-in host's RomFS files are taken as decoded already.
+    #[must_use]
+    pub fn read_zs(rel: &str, limit: usize) -> Option<Vec<u8>> {
+        #[cfg(not(feature = "fake"))]
+        {
+            let r = crate::c_string(rel);
+            let mut n = 0usize;
+            // SAFETY: a NUL-terminated path and a local; the host returns null or a malloc'd buffer of n bytes.
+            let p = unsafe { crate::ffi::hos_zs_read_romfs(r.as_ptr(), &raw mut n, limit) };
             if p.is_null() {
                 return None;
             }
@@ -931,8 +1025,9 @@ pub mod romfs {
             let r = crate::c_string(rel);
             let mut out: Vec<Entry> = Vec::new();
             // SAFETY: visit only runs during the call, with our Vec.
+            // (the count of entries, -1 for no folder: an empty folder is one)
             let found = unsafe { crate::ffi::hos_romfs_list(r.as_ptr(), visit, (&raw mut out).cast()) };
-            (found != 0).then_some(out)
+            (found >= 0).then_some(out)
         }
         #[cfg(feature = "fake")]
         {
@@ -944,6 +1039,44 @@ pub mod romfs {
 /// The game folder's own files.
 pub mod files {
     use std::path::Path;
+
+    /// The part of a host path under the RomFS folder the game is served from (to read with [`crate::romfs`]),
+    /// `None` when it is not in it.
+    #[must_use]
+    pub fn romfs_rel(path: &str) -> Option<String> {
+        #[cfg(not(feature = "fake"))]
+        {
+            let p = crate::c_string(path);
+            // SAFETY: a NUL-terminated path; the host returns null or a pointer into it, copied before p is dropped.
+            crate::host_str(unsafe { crate::ffi::hos_fs_romfs_rel(p.as_ptr()) })
+        }
+        #[cfg(feature = "fake")]
+        {
+            crate::fake::romfs_rel(path)
+        }
+    }
+
+    /// The host path the game's path (`content:/Tex/...`) is read from, with the mods', the overlay's and the mounted
+    /// game files' precedence; `None` for a mount the host does not know.
+    #[must_use]
+    pub fn resolve_read(guest: &str) -> Option<String> {
+        #[cfg(not(feature = "fake"))]
+        {
+            let g = crate::c_string(guest);
+            // (nn_fs.c's HOS_FS_PATH)
+            let mut out = [0 as core::ffi::c_char; 1024];
+            // SAFETY: a NUL-terminated path and a buffer of out.len() bytes.
+            if unsafe { crate::ffi::hos_fs_resolve_read(g.as_ptr(), out.as_mut_ptr(), out.len()) } == 0 {
+                return None;
+            }
+            // SAFETY: the host wrote a NUL-terminated path into out (zeroed, so it ends anyway).
+            Some(unsafe { core::ffi::CStr::from_ptr(out.as_ptr()) }.to_string_lossy().into_owned())
+        }
+        #[cfg(feature = "fake")]
+        {
+            crate::fake::resolve_read(guest)
+        }
+    }
 
     /// The file written whole and moved over the old one, so a crash never leaves half of it: `true` when written.
     #[must_use]

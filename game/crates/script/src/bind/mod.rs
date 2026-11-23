@@ -14,6 +14,7 @@
 pub(crate) mod tables;
 pub(crate) mod values;
 
+use api::bindings::ApiServices;
 use api::call::{CallCx, CallHost, Promise};
 use api::error::{ApiError, ApiResult, ErrorClass};
 use api::value::{Handle, Json};
@@ -419,7 +420,7 @@ fn api_on(m: &ModState, ei: usize, args: &[Val]) -> JsResult<Val> {
             Arg::Refused(why) => return Err(refused(why)),
         };
         let parsed = match fl.parse {
-            Some(p) => p(&rec).map_err(|e| refused(e.message))?,
+            Some(p) => p(&rec, fl.name).map_err(|e| refused(e.message))?,
             None => rec,
         };
         matcher = Some(parsed);
@@ -673,7 +674,7 @@ pub(crate) fn run_filter(m: &ModState, fi: usize, f: &Val, draft: &mut Value, at
                         }
                     }
                 }
-                match (desc.check_draft)(&Value::Record(fields)) {
+                match (desc.check_draft)(&Value::Record(fields), "its draft") {
                     Ok(v) => *draft = v,
                     Err(e) => m.fault(FaultKind::Threw, at, &format!("its draft: {}", e.message)),
                 }
@@ -797,6 +798,11 @@ impl CallHost for CallHostImpl<'_> {
 /// A thunk run with the lent services and the main thread's token (none on a worker: its calls are made elsewhere):
 /// its result and the key its service gave it.
 fn run_thunk(m: &ModState, thunk: Thunk, vals: &[Value]) -> (ApiResult<Value>, u64) {
+    run_with(m, |svc, cx| thunk(svc, cx, vals))
+}
+
+/// A call of the services, as [`run_thunk`] makes one: with a `CallCx` of this mod and its place.
+fn run_with(m: &ModState, call: impl FnOnce(&dyn ApiServices, &mut CallCx<'_>) -> ApiResult<Value>) -> (ApiResult<Value>, u64) {
     m.shared.services.take(|svc| {
         let Some(svc) = svc else {
             // (a callback a service calls now, inside its call: the API is that call's until it returns)
@@ -808,7 +814,7 @@ fn run_thunk(m: &ModState, thunk: Thunk, vals: &[Value]) -> (ApiResult<Value>, u
                 (Some(main), Place::Mod) => CallCx::on_main(main, &m.id, &mut host),
                 (_, place) => CallCx::elsewhere(place, &m.id, &mut host),
             };
-            let r = thunk(svc, &mut cx, vals);
+            let r = call(svc, &mut cx);
             (r, cx.result_key)
         })
     })
@@ -1128,14 +1134,10 @@ fn bind(m: &ModState) -> Result<(), EngineError> {
         let v = match c.value {
             tables::ConstValue::Str(s) => js(m, cx.string(s), setup_err)?,
             tables::ConstValue::Get(get) => {
-                let r = m.shared.services.take(|s| s.map(|s| get(s)));
-                match r {
-                    Some(Ok(v)) => js(m, values::to_js(m, &v, true), setup_err)?,
-                    other => {
-                        let why = match other {
-                            Some(Err(e)) => e.class.name().to_string(),
-                            _ => "no services".to_string(),
-                        };
+                match run_with(m, get).0 {
+                    Ok(v) => js(m, values::to_js(m, &v, true), setup_err)?,
+                    Err(e) => {
+                        let why = format!("{}: {}", e.class.name(), e.message);
                         host_sys::log::error(&format!(
                             "script runtime: the constant {} could not be read ({why}: a bug in Longshot)",
                             c.name

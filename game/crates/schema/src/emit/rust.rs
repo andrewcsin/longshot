@@ -246,6 +246,8 @@ fn arg_records(s: &Schema) -> BTreeSet<String> {
         .flat_map(|(_, f)| f.params.iter().filter_map(|p| p.record.clone()))
         .chain(s.namespaces.iter().flat_map(|n| n.events.iter().filter_map(|e| e.filter.clone())))
         .chain(s.records.iter().filter(|r| r.options).map(|r| r.name.clone()))
+        // (a filter's draft, which the engine reads back from the script and checks)
+        .chain(s.filters_in_order().into_iter().map(|x| x.draft.clone()))
         .collect();
     let mut todo: Vec<String> = wanted.iter().cloned().collect();
     while let Some(name) = todo.pop() {
@@ -1263,21 +1265,36 @@ fn tables(o: &mut String, s: &Schema) {
         "/// One filter.\n#[derive(Debug, Clone, Copy)]\npub struct FilterSpec {{\n    pub id: FilterId,\n    pub path: &'static str,\n    \
          pub namespace: Namespace,\n    pub name: &'static str,\n    pub phase: Phase,\n    /// Its place among the phase's filters.\n    \
          pub order: u16,\n    pub thread: Thread,\n    pub permission: Permission,\n    pub feature: Feature,\n    \
-         /// The record it filters.\n    pub draft: &'static str,\n    /// Bit i: the draft's field i cannot be changed.\n    \
-         pub readonly: u32,\n    /// The exclusive claim `exclusive: true` takes; none: none may be exclusive.\n    \
-         pub claim: Option<&'static str>,\n    pub since: (u16, u16),\n}}\n"
+         /// The record it filters.\n    pub draft: &'static str,\n    /// The draft's fields a filter cannot change.\n    \
+         pub readonly: &'static [&'static str],\n    /// The exclusive claim `exclusive: true` takes; none: none may be exclusive.\n    \
+         pub claim: Option<&'static str>,\n    pub since: (u16, u16),\n    \
+         /// Reads and checks the draft a script's filter left (`what` names it in an `ArgumentError`), as an\n    \
+         /// argument of its record is: the draft's `Value`.\n    \
+         pub check_draft: fn(&crate::value::Value, &str) -> crate::error::ApiResult<crate::value::Value>,\n}}\n"
     );
+    let drafts: BTreeSet<&str> = fls.iter().map(|x| x.draft.as_str()).collect();
+    for rec in &drafts {
+        let _ = writeln!(
+            o,
+            "fn check_draft_{}(v: &crate::value::Value, what: &str) -> crate::error::ApiResult<crate::value::Value> {{\n    \
+             let d = <{rec} as crate::value::FromValue>::from_value(v, what)?;\n    Ok(crate::value::ToValue::to_value(&d))\n}}\n",
+            c_ident(rec)
+        );
+    }
     let _ = writeln!(o, "/// Every filter, by `FilterId`.\npub static FILTERS: [FilterSpec; {}] = [", fls.len());
     for x in &fls {
-        let rec = s.record(&x.draft);
-        let mask: u32 = rec
-            .map(|r| r.fields.iter().enumerate().filter(|(_, f)| x.readonly.contains(&f.name)).map(|(i, _)| 1u32 << i).sum())
-            .unwrap_or(0);
+        // (in the draft record's order)
+        let readonly: Vec<String> = s
+            .record(&x.draft)
+            .map(|r| r.fields.iter().filter(|f| x.readonly.contains(&f.name)).map(|f| lit(&f.name)).collect())
+            .unwrap_or_default();
+        let readonly = format!("&[{}]", readonly.join(", "));
         let ns = x.path.rsplit_once('.').map_or(ROOT_NS, |(n, _)| n);
         let _ = writeln!(
             o,
             "    FilterSpec {{ id: FilterId::{}, path: {}, namespace: Namespace::{}, name: {}, phase: Phase::{}, order: {}, thread: Thread::{}, \
-             permission: Permission::{}, feature: Feature::{}, draft: {}, readonly: {mask:#x}, claim: {}, since: {} }},",
+             permission: Permission::{}, feature: Feature::{}, draft: {}, readonly: {readonly}, claim: {}, since: {}, \
+             check_draft: check_draft_{} }},",
             camel(&x.path),
             lit(&x.path),
             camel(ns),
@@ -1289,7 +1306,8 @@ fn tables(o: &mut String, s: &Schema) {
             camel(&x.feature),
             lit(&x.draft),
             opt(x.claim.as_deref().map(lit)),
-            since(&x.since)
+            since(&x.since),
+            c_ident(&x.draft)
         );
     }
     let _ = writeln!(o, "];\n");

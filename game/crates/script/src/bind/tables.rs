@@ -10,16 +10,16 @@
 //!   method is also that handle's `[Symbol.dispose]`, and for a handle's own method the one that releases it),
 //!   `json_args: u32` and `record_args: u32` (bit i: the script's argument i is a structured value, a record), `call`;
 //! - `EVENTS: &[EventSpec]`, each `path`, `namespace: Option<Namespace>`, `name`, `permission`, `feature`, `handle`,
-//!   `to_mod`, `filter: Option<&str>` (the filter record's name), `parse_filter: Option<fn(&Value) -> ApiResult<Value>>`
-//!   (the filter checked and made the record the payload is matched against, field by field of the same name) and
-//!   `filter_required`;
-//! - `FILTERS: &[FilterSpec]`, each `path`, `namespace: Namespace`, `name`, `permission`, `feature`, `check_draft:
-//!   fn(&Value) -> ApiResult<Value>` (the draft a filter left, checked as an argument is), `readonly: &[&str]` and
-//!   `claim: Option<&str>`;
-//! - `MODULES: &[ModuleSpec]`, each `name`, `namespace: Option<Namespace>`, `reserved`, `js: bool`;
-//! - `CONSTANTS: &[ConstantSpec]`, each `namespace`, `name`, `value: ConstantValue` (`Str(&str)` or `Get(fn(&mut dyn
-//!   ApiServices) -> ApiResult<Value>)`);
-//! - `Namespace::ALL` and `Namespace::name()` ("game.flags": its parent is the name before the last dot);
+//!   `to_mod`, `filter: Option<EventFilter>` (its `record` name and `parse: fn(&Value, &str) -> ApiResult<Value>`,
+//!   which checks the filter and makes the record the payload is matched against, field by field of the same name)
+//!   and `filter_required`;
+//! - `FILTERS: &[FilterSpec]`, each `path`, `namespace: Namespace`, `name`, `permission: Permission`, `feature:
+//!   Feature`, `check_draft: fn(&Value, &str) -> ApiResult<Value>` (the draft a filter left, checked as an argument
+//!   is), `readonly: &[&str]` and `claim: Option<&str>`;
+//! - `MODULES: &[ModuleSpec]`, each `name`, `namespace: Option<Namespace>`, `reserved`, `js: Option<(source, path)>`;
+//! - `CONSTANTS: &[ConstantSpec]`, each `namespace`, `name`, `value: ConstValue` (`Text(&str)` or `Record(fn(&dyn
+//!   ApiServices, &mut CallCx) -> ApiResult<Value>)`);
+//! - `Namespace::ALL`, `name()` ("game.flags"), `member()`, `parent()` and `module()`;
 //!   `HandleType::ALL` and `HandleType::name()`; `ERROR_BASE` ("LongshotError") and `error_fields(ErrorClass)`;
 //!   `API_VERSION`.
 
@@ -32,7 +32,10 @@ use api::error::{ApiResult, ErrorClass};
 use api::value::Value;
 
 /// A generated thunk: the context, the permission, the feature and every argument checked, then the service called.
-pub(crate) type Thunk = fn(&mut dyn ApiServices, &mut CallCx<'_>, &[Value]) -> ApiResult<Value>;
+pub(crate) type Thunk = fn(&dyn ApiServices, &mut CallCx<'_>, &[Value]) -> ApiResult<Value>;
+
+/// A constant's getter: its record, from the services (the C asked the service once, at the runtime's start).
+pub(crate) type Thunk0 = fn(&dyn ApiServices, &mut CallCx<'_>) -> ApiResult<Value>;
 
 /// One API function.
 #[derive(Clone)]
@@ -78,7 +81,7 @@ pub(crate) struct ModDesc {
 #[derive(Clone)]
 pub(crate) struct EventFilter {
     pub name: &'static str,
-    pub parse: Option<fn(&Value) -> ApiResult<Value>>,
+    pub parse: Option<fn(&Value, &str) -> ApiResult<Value>>,
     pub required: bool,
 }
 
@@ -103,7 +106,7 @@ pub(crate) struct FiDesc {
     pub name: &'static str,
     pub permission: Option<Permission>,
     pub feature: Option<Feature>,
-    pub check_draft: fn(&Value) -> ApiResult<Value>,
+    pub check_draft: fn(&Value, &str) -> ApiResult<Value>,
     pub readonly: &'static [&'static str],
     pub claim: Option<&'static str>,
 }
@@ -118,7 +121,7 @@ pub(crate) struct HandleDesc {
 #[derive(Clone)]
 pub(crate) enum ConstValue {
     Str(&'static str),
-    Get(fn(&mut dyn ApiServices) -> ApiResult<Value>),
+    Get(Thunk0),
 }
 
 /// One constant.
@@ -192,12 +195,7 @@ fn from_bindings() -> Tables {
     let ns: Vec<NsDesc> = b::Namespace::ALL
         .iter()
         .map(|n| {
-            let name = n.name();
-            let (parent, member) = match name.rfind('.') {
-                Some(i) => (b::Namespace::ALL.iter().position(|p| p.name() == &name[..i]), &name[i + 1..]),
-                None => (None, name),
-            };
-            NsDesc { name, member, parent, module: n.module() }
+            NsDesc { name: n.name(), member: n.member(), parent: n.parent().map(ns_index), module: n.module() }
         })
         .collect();
     let fns = b::FUNCTIONS
@@ -223,7 +221,7 @@ fn from_bindings() -> Tables {
         .collect();
     let modules = b::MODULES
         .iter()
-        .map(|m| ModDesc { name: m.name, ns: m.namespace.map(ns_index), reserved: m.reserved, js: m.js })
+        .map(|m| ModDesc { name: m.name, ns: m.namespace.map(ns_index), reserved: m.reserved, js: m.js.is_some() })
         .collect();
     let events = b::EVENTS
         .iter()
@@ -235,7 +233,7 @@ fn from_bindings() -> Tables {
             feature: e.feature,
             handle: e.handle.map(handle_index),
             to_mod: e.to_mod,
-            filter: e.filter.map(|name| EventFilter { name, parse: e.parse_filter, required: e.filter_required }),
+            filter: e.filter.map(|f| EventFilter { name: f.record, parse: Some(f.parse), required: e.filter_required }),
         })
         .collect();
     let filters = b::FILTERS
@@ -244,8 +242,8 @@ fn from_bindings() -> Tables {
             path: f.path,
             ns: ns_index(f.namespace),
             name: f.name,
-            permission: f.permission,
-            feature: f.feature,
+            permission: Some(f.permission),
+            feature: Some(f.feature),
             check_draft: f.check_draft,
             readonly: f.readonly,
             claim: f.claim,
@@ -258,8 +256,8 @@ fn from_bindings() -> Tables {
             ns: ns_index(c.namespace),
             name: c.name,
             value: match c.value {
-                b::ConstantValue::Str(s) => ConstValue::Str(s),
-                b::ConstantValue::Get(g) => ConstValue::Get(g),
+                b::ConstValue::Text(s) => ConstValue::Str(s),
+                b::ConstValue::Record(g) => ConstValue::Get(g),
             },
         })
         .collect();

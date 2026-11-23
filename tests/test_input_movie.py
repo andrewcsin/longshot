@@ -325,18 +325,32 @@ volatile uint32_t hos_frame_seconds_bits;
 static unsigned char fake_step[0xd60];
 volatile uint64_t hos_step_probe;
 static void game_clock(double v) { memcpy(fake_step + 0xd58, &v, sizeof v); }
-/* (rx_option as host/rx_backend.c answers it: a replay's Debug tools rows first. FAKEOPT=<id>:<v>@<frame>: that row is v
-   from the game's frame on, 0 before; the game's frame is game_fr) */
+/* (the game's settings a recording holds, by their old numbers, as game/game.h's game_movie_setting_value reads them and
+   game_movie_setting sets them: the player's (FAKEOPT=<id>:<v>@<frame>: that setting is v from the game's frame on, 0
+   before; the game's frame is game_fr) until a replay sets one, which the setting keeps. Set at once here; the game makes
+   it at its next frame) */
 static int game_fr;
-int hos_input_movie_option(int id, int *v);
-int rx_option(int id, int otherwise) {
-    int v;
-    (void)otherwise;
-    if (hos_input_movie_option(id, &v)) return v;
-    if (id == 0) return atoi(getenv("FAKE_REALTIME") ? getenv("FAKE_REALTIME") : "0");
+static int setting_set[64], setting_has[64];
+static int setting_now(int id) {
+    if (id >= 0 && id < 64 && setting_has[id]) return setting_set[id];
     const char *o = getenv("FAKEOPT");
     int oid, ov, of;
     if (o && sscanf(o, "%d:%d@%d", &oid, &ov, &of) == 3 && oid == id) return game_fr >= of ? ov : 0;
+    return 0;
+}
+int game_movie_setting_value(int id, int *value) {
+    if (id != 32 && id != 33 && id != 35 && id != 36 && id != 55) return 0;
+    *value = setting_now(id);
+    return 1;
+}
+int game_movie_setting(int id, int value) {
+    if (id != 32 && id != 33 && id != 35 && id != 36 && id != 55) return 0;
+    setting_has[id] = 1, setting_set[id] = value;
+    return 1;
+}
+int rx_option(int id, int otherwise) {
+    (void)otherwise;
+    if (id == 0) return atoi(getenv("FAKE_REALTIME") ? getenv("FAKE_REALTIME") : "0");
     return 0;
 }
 const char *hos_version(void) { return "test-1"; }
@@ -481,7 +495,7 @@ int main(int argc, char **argv) {
         else hos_input_movie_end(&p);
         printf("READ %d %d %llx %d %d %llx %llx %d\n", fr, played, (unsigned long long)p.bits, (int)p.stick[0], (int)p.stick[1],
                (unsigned long long)p.flight, (unsigned long long)p.axes, (int)p.height);
-        printf("OPT %d %d\n", fr, rx_option(33, 0));   /* (the flight row, as the host reads it after the frame's first read) */
+        printf("OPT %d %d\n", fr, setting_now(33));   /* (the flight setting, as the game has it after the frame's first read) */
         /* motion */
         MovieMotion h[16];
         memset(h, 0, sizeof h);
@@ -576,9 +590,9 @@ def check(ok, message):
 
 def wiring():
     hid = (ROOT / "host" / "nn_hid.c").read_text(encoding="utf-8")
-    tools_c = (ROOT / "game" / "oot_tools.c").read_text(encoding="utf-8")
+    debug = (ROOT / "game" / "crates" / "oot" / "src" / "debug.rs").read_text(encoding="utf-8")
     mouse = (ROOT / "host" / "mouse_native.c").read_text(encoding="utf-8")
-    menu = (ROOT / "game" / "oot_menu.c").read_text(encoding="utf-8")
+    menus = (ROOT / "game" / "crates" / "oot" / "src" / "menus.rs").read_text(encoding="utf-8")
     table = (ROOT / "gpu" / "vk" / "switches.def").read_text(encoding="utf-8")
     npad = block(hid, "static void npad_states(Ctx *c) {")
     begin, merge = npad.find("const int played = connected && hos_input_movie_begin(&given);"), npad.find("read_input(&buttons, &taps, stick);")
@@ -615,7 +629,6 @@ def wiring():
                          "if (!__atomic_load_n(&S.rec, __ATOMIC_RELAXED)) return;"),
                         ("int hos_input_movie_action(int live, int *dropped) {", "*dropped = 0;"),
                         ("void hos_input_movie_action_taken(int a) {", "if (!a || !__atomic_load_n(&S.rec, __ATOMIC_RELAXED)) return;"),
-                        ("int hos_input_movie_option(int id, int *v) {", "if (!__atomic_load_n(&movie_opt_on, __ATOMIC_ACQUIRE)) return 0;"),
                         ("int hos_input_movie_link(const float pos[3], float to[3]) {", "if (movie_mode_now() == MOVIE_OFF) return 0;")):
         body = block(movie_c, head).split("\n")
         check(len(body) > 1 and body[1].strip().startswith(first), "%s does not return at once with neither switch set" % head)
@@ -634,41 +647,35 @@ def wiring():
     check(hook.count("hos_input_movie_cam_end(&mc);") == 4, "a way out of the camera's update is not recorded")
     check("hos_script_mouse_take(&sx, &sy)" in hook and "moved = mc.moved, dyaw = mc.dyaw, dpitch = mc.dpitch;" in hook,
           "the turn is not the recording's or the script's")
-    tick = block(menu, "void hos_oot_menu_tick(Ctx *c, uint64_t screen) {\n    if (!screen) return;")   # (Windows': Linux has a stub)
-    check("if (hos_input_movie_playing()) {" in tick and "hos_input_movie_menu_take(screen, &m)" in tick and
-          "} else if (mine) {" in tick, "the menu mouse plays the player's mouse during a replay")
-    check("hos_input_movie_menu(1, screen, button, NULL);" in block(menu, "static int set_focus(Ctx *c, uint64_t screen, uint64_t button) {") and
-          "hos_input_movie_menu(2, screen, 0, key);" in block(menu, "static int set_item_key(Ctx *c, uint64_t screen, const char *key) {"),
-          "the menu mouse's choices are not recorded")
-    lift = block(tools_c, "void hos_oot_lift_player(Ctx *c, uint64_t actor) {")
-    check(0 <= lift.find("if (hos_input_movie_active()) {") < lift.find("recomp_load32(c, actor + 0x31c"),
-          "Link's position is read for a recording with none")
-    check("if (hos_input_movie_link(pos, to) && !oot_put_link(c, components, to))" in lift and
-          "game_call_more(c, 0x806d2530ULL, arg, 2, (const uint64_t[]){controller, arg}, NULL, &lr);" in block(tools_c, "static int oot_put_link(") and
-          "a64_lookup" not in block(tools_c, "static int oot_put_link("),
-          "HOS_INPUT_SNAP does not put Link back through his controller")
-    took, call, gave = (lift.find("TryAcquireSRWLockExclusive(&cheats_lock)"), lift.find("hos_input_movie_link(pos, to)"),
-                        lift.rfind("ReleaseSRWLockExclusive(&cheats_lock)"))
-    check(0 <= took < call < gave, "Link's update does not give the recording his position under the cheats' lock")
-    check("actor + 0x31c" in lift and "#define STATE_LINK_POS 0x31c" in (ROOT / "game" / "oot_state_tap.c").read_text(encoding="utf-8"),
-          "the recording's position is not the state tap's")
+    # (the game side's: the menus' mouse (oot::menus) and Link's update (oot::debug), through host-sys's movie)
+    tick = menus[menus.index("if host_sys::movie::playing() {"):]
+    check(tick.index("host_sys::movie::menu_take(screen)") < tick.index("host_sys::movie::menu_done(met);") <
+          tick.index("} else if mine {"), "the menu mouse plays the player's mouse during a replay")
+    check("host_sys::movie::menu(screen, &MenuChoice::Focus(button));" in menus and
+          "host_sys::movie::menu(screen, &MenuChoice::ItemKey(key.to_owned()));" in menus, "the menu mouse's choices are not recorded")
+    lift = debug[debug.index("    if host_sys::movie::active() {"):]
+    check(lift.index("host_sys::movie::active()") < lift.index("read_vec3_f32(actor, layout::ACTOR_POS)") <
+          lift.index("host_sys::movie::link(pos)") < lift.index("!put_link(g, components, to)"),
+          "Link's position is read for a recording with none, or HOS_INPUT_SYNC does not put him back")
+    check(debug.index("let mut tools = match TOOLS.try_lock() {") < debug.index("if host_sys::movie::active() {"),
+          "Link's update does not give the recording his position under the tools' lock")
     close = block((ROOT / "host" / "hos_relaunch.c").read_text(encoding="utf-8"), "void hos_close_finish(void) {")
     check("hos_input_movie_close();" in close, "the game's close work does not end the recording (ExitProcess runs no atexit)")
     for name in ("HOS_INPUT_RECORD", "HOS_INPUT_PLAY", "HOS_INPUT_FROM", "HOS_INPUT_SYNC", "HOS_INPUT_SYNC_MAX", "HOS_INPUT_ROUTE",
                  "HOS_INPUT_SAVE"):
         check("SW(%s," % name in table, "no switch row for " + name)
-    # (the Debug tools: the action the game takes goes through the recording before it is taken, and is recorded after; a
-    # bridge's teleport a playback does not take is answered)
-    cheats = block(tools_c, "static void oot_update_player_cheats(Ctx *c, uint64_t actor, uint64_t components) {")
-    take, ask = cheats.find("action = hos_input_movie_action(live, &dropped);"), cheats.find("oot_bridge_teleport_take(&bridge_ticket)")
-    acted, taken = cheats.find("oot_teleport(c, actor, (unsigned)(action - OOT_TELEPORT_ACTION))"), cheats.find("hos_input_movie_action_taken(taken);")
-    check(0 <= ask < take < acted < taken, "the Debug tools' action does not go through the recording before it is taken, or "
-          "is not recorded after")
-    check("oot_bridge_teleport_done(bridge_ticket, 0);" in cheats[take:acted], "a bridge teleport a playback does not take is not answered")
+    # (the Debug tools: the action the game takes goes through the recording before it is taken, and is recorded after)
+    asked, taken = debug.find("let (given, dropped) = host_sys::movie::action(live);"), debug.find("host_sys::movie::action_taken(taken);")
+    check(0 <= asked < debug.find("self.travel.teleport(g, actor, i)") < taken,
+          "the Debug tools' action does not go through the recording before it is taken, or is not recorded after")
     backend = (ROOT / "host" / "rx_backend.c").read_text(encoding="utf-8")
-    option = block(backend, "int rx_option(int id, int otherwise) {")
-    check(0 <= option.find("if (hos_input_movie_option(id, &v)) return v;") < option.find("vk->option(id)"),
-          "rx_option asks the menu before a playback's rows")
+    check("hos_input_movie_option" not in block(backend, "int rx_option(int id, int otherwise) {"),
+          "rx_option still answers a playback's rows (a replay sets the game's settings now)")
+    play = block(movie_c, "static void movie_options_play(uint32_t fr) {")
+    check("game_movie_setting_value(ids[i], &now) && now != v[i]) game_movie_setting(ids[i], v[i]);" in play,
+          "a replay does not set the recording's settings where the game's differ")
+    check("if (!game_movie_setting_value(ids[i], &v)) continue;" in block(movie_c, "static void movie_options_record(uint32_t fr, int all) {"),
+          "a recording does not read the game's settings")
     print("PASS: wiring")
 
 
@@ -892,7 +899,7 @@ def glue(cc, tmp):
     print("PASS: Link past HOS_INPUT_SYNC_MAX: diverged, said once, nothing put back after it")
 
     # the Debug tools: a teleport taken at frame 50 recorded; the replay gives it at 50 and takes not the player's at 53. The
-    # flight row turned on at frame 60: the replay answers rx_option with it from 60, and the player's (none) after the end
+    # flight setting turned on at frame 60: the replay sets it from 60, and the setting keeps it after the end
     acts = tmp / "acts.jsonl"
     run(exe, {"HOS_INPUT_RECORD": str(acts), "ACTIONAT": "50", "FAKEOPT": "33:1@60"}, 150)
     lines = [json.loads(ln) for ln in acts.read_text(encoding="utf-8").splitlines() if ln.strip()]
@@ -903,14 +910,14 @@ def glue(cc, tmp):
     got, logs = run(exe, {"HOS_INPUT_PLAY": str(acts), "SCRAMBLE": "1", "ACTIONAT": "50"}, 170)
     check(got["ACTION"] == {50: ["1005", "0"], 53: ["0", "1"]}, "the replay's actions: %s" % got["ACTION"])
     check(any("1 of 1 actions given (0 not); 1 live actions not taken" in ln for ln in logs), "actions' end: %s" % logs[-3:])
-    check(got["OPT"][59] == ["0"] and all(got["OPT"][fr] == ["1"] for fr in range(60, 150)) and got["OPT"][160] == ["0"],
+    check(got["OPT"][59] == ["0"] and all(got["OPT"][fr] == ["1"] for fr in range(60, 150)) and got["OPT"][160] == ["1"],
           "the replay's flight row: %s" % [(fr, got["OPT"][fr]) for fr in (59, 60, 149, 150, 160)])
     again2 = tmp / "acts-again.jsonl"   # (a replay recorded too writes the recording's rows, not the player's)
     run(exe, {"HOS_INPUT_PLAY": str(acts), "HOS_INPUT_RECORD": str(again2), "SCRAMBLE": "1", "FAKEOPT": "33:7@0"}, 170)
     mine = [json.loads(ln) for ln in again2.read_text(encoding="utf-8").splitlines() if ln.strip()]
     check([(e["f"], e["id"], e["v"]) for e in mine if e.get("cmd") == "option"] == opts,
           "a recorded replay's rows: %s" % [(e["f"], e["id"], e["v"]) for e in mine if e.get("cmd") == "option"])
-    print("PASS: Debug tools actions given at their frame, the player's not taken; the rows the recording's while it plays")
+    print("PASS: Debug tools actions given at their frame, the player's not taken; the settings the recording's while it plays")
 
     # a load (a teleport): Link not updated on frames 60-79 of the recording. A replay whose load takes 30 frames waits at
     # the anchor and goes on from it; one whose load takes 12 jumps to it. Either way the pads after the load are the

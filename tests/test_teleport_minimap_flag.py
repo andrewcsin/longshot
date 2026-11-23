@@ -32,7 +32,7 @@ STAND_IN = r'''
 #include <stdarg.h>
 #include <sys/mman.h>
 
-typedef struct { uint64_t x[32]; uint32_t poll, pad; } Ctx;   /* (poll: the lifted Ctx's, which game_call never restores) */
+typedef struct { uint64_t x[32]; uint64_t vreg[32][2]; uint32_t poll, pad; } Ctx;   /* (vreg: rust/rt/a64.h's, for game_call_more's float results; poll: the lifted Ctx's, which game_call never restores) */
 typedef void (*A64Fn)(Ctx *);
 static uint8_t *guest;   /* (the guest's first 4 GB, untouched pages cost nothing) */
 #define A64_PTR(a) (guest + (uint64_t)(a))

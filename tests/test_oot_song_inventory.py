@@ -36,6 +36,7 @@ FIXTURE = r'''
 struct Ctx {};
 static std::map<std::string, int> pouch;
 static std::map<uint32_t, int> flags;
+static std::map<uint32_t, int> saved_flags, pending_flags;
 static int pouch_reads, pouch_writes, flag_writes;
 static bool reject_flag_write;
 static void hos_log(const char *, ...) {}
@@ -53,6 +54,17 @@ static int oot_gamedata_set_bool(Ctx *, uint32_t hash, int value) {
     i->second = value;
     ++flag_writes;
     return 1;
+}
+static const char *oot_gamedata_queue_bool(Ctx *, uint32_t hash, int value) {
+    if (flags.find(hash) == flags.end() || reject_flag_write) return "the game's Bool setter";
+    pending_flags[hash] = value;
+    ++flag_writes;
+    return nullptr;
+}
+static void update_and_reload() {
+    for (const auto& [hash, value] : pending_flags) flags[hash] = saved_flags[hash] = value;
+    pending_flags.clear();
+    flags = saved_flags;
 }
 static uint32_t rotate(uint32_t x, int n) { return x << n | x >> (32 - n); }
 static uint32_t flag_hash(const std::string& name) {
@@ -90,13 +102,16 @@ int main() {
         CHECK(oot_item_count(&c, name) == 1);   // Learned; the pouch still holds zero.
         CHECK(pouch_reads == 0);
         flags[own] = 0; pouch[name] = 7;       // A stale pouch entry cannot grant a song.
+        saved_flags = flags;
         CHECK(oot_item_count(&c, name) == 0);
         CHECK(pouch_reads == 0);
         const int toggle = OOT_CHEAT_ITEM_ACTION + int(i) * 256 + 200;
         oot_inventory_edit(&c, toggle);
+        update_and_reload();
         CHECK(flags[own] == 1 && flags[other] == 1 && flag_writes == 1);
         CHECK(oot_item_count(&c, name) == 1 && pouch_writes == 0);
         oot_inventory_edit(&c, toggle);
+        update_and_reload();
         CHECK(flags[own] == 0 && flags[other] == 1 && flag_writes == 2);
         reject_flag_write = true;
         oot_inventory_edit(&c, toggle);

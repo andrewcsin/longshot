@@ -6,87 +6,8 @@ use plan::Plan;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// An instruction's kind as the lifted code treats it, which is what the site forms check: the decoder's
-/// ([`a64::Insn::flow`]), so a PAuth branch (BRAA, BLRAA, RETAA ...) is the branch it is, and a word that does not
-/// decode traps, as it does in the lifted code.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum InsnKind {
-    /// B: to the target.
-    B(u64),
-    /// BL: a call of the target.
-    Bl(u64),
-    /// B.cond: to the target or on.
-    Bcond(u64),
-    /// CBZ, CBNZ: to the target or on.
-    Cbz(u64),
-    /// TBZ, TBNZ: to the target or on.
-    Tbz(u64),
-    /// BR (or BRAA ...) of the register.
-    Br(u8),
-    /// BLR (or BLRAA ...) of the register.
-    Blr(u8),
-    /// RET (or RETAA ...), ERET, DRPS.
-    Ret,
-    /// SVC.
-    Svc,
-    /// BRK, HLT, UDF, HVC, SMC, DCPS, or a word that does not decode.
-    Trap,
-    /// ISB.
-    Isb,
-    /// IC IVAU.
-    Ic,
-    /// Anything else.
-    Op,
-}
-
-impl InsnKind {
-    /// The kind of the word `w` at `pc`.
-    pub fn of(w: u32, pc: u64) -> InsnKind {
-        use a64::{Barrier, BranchRegOp, Insn};
-        let to = |offset: i64| pc.wrapping_add_signed(offset);
-        let Some(insn) = a64::decode(w) else { return InsnKind::Trap };
-        match insn {
-            Insn::B { link: true, offset } => InsnKind::Bl(to(offset)),
-            Insn::B { link: false, offset } => InsnKind::B(to(offset)),
-            Insn::BCond { offset, .. } => InsnKind::Bcond(to(offset)),
-            Insn::Cbz { offset, .. } => InsnKind::Cbz(to(offset)),
-            Insn::Tbz { offset, .. } => InsnKind::Tbz(to(offset)),
-            Insn::BranchReg { op: BranchRegOp::Br, rn, .. } => InsnKind::Br(rn.0),
-            Insn::BranchReg { op: BranchRegOp::Blr, rn, .. } => InsnKind::Blr(rn.0),
-            Insn::BranchReg { .. } => InsnKind::Ret,
-            Insn::Barrier { op: Barrier::Isb, .. } => InsnKind::Isb,
-            Insn::Sys { l: false, op1: 3, crn: 7, crm: 5, op2: 1, .. } => InsnKind::Ic,
-            i => match i.flow() {
-                a64::Flow::Svc => InsnKind::Svc,
-                a64::Flow::Trap => InsnKind::Trap,
-                _ => InsnKind::Op,
-            },
-        }
-    }
-
-    /// Its name (the forms' messages).
-    pub fn name(self) -> &'static str {
-        match self {
-            InsnKind::B(_) => "b",
-            InsnKind::Bl(_) => "bl",
-            InsnKind::Bcond(_) => "bcond",
-            InsnKind::Cbz(_) => "cbz",
-            InsnKind::Tbz(_) => "tbz",
-            InsnKind::Br(_) => "br",
-            InsnKind::Blr(_) => "blr",
-            InsnKind::Ret => "ret",
-            InsnKind::Svc => "svc",
-            InsnKind::Trap => "trap",
-            InsnKind::Isb => "isb",
-            InsnKind::Ic => "ic",
-            InsnKind::Op => "op",
-        }
-    }
-
-    /// Whether it is a conditional branch (B.cond, CBZ, TBZ and their opposites).
-    pub fn is_conditional(self) -> bool {
-        matches!(self, InsnKind::Bcond(_) | InsnKind::Cbz(_) | InsnKind::Tbz(_))
-    }
-}
+/// ([`a64::Kind`]), as discovery's.
+pub use a64::Kind as InsnKind;
 
 /// The lift's functions over the image: what locate() and place() read of the lifter.
 #[derive(Clone, Copy)]
@@ -225,27 +146,5 @@ impl<'a> Space<'a> {
     /// The word index of `addr` in the code.
     pub fn index(&self, addr: u64) -> Option<usize> {
         (addr & 3 == 0 && addr >= self.base).then(|| usize::try_from((addr - self.base) / 4).ok()).flatten()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::InsnKind;
-
-    #[test]
-    fn kinds_are_the_kits() {
-        let pc = 0x8000_1000;
-        assert_eq!(InsnKind::of(0x1400_0002, pc), InsnKind::B(pc + 8));
-        assert_eq!(InsnKind::of(0x97ff_ffff, pc), InsnKind::Bl(pc - 4));
-        assert_eq!(InsnKind::of(0x54ff_ffc1, pc), InsnKind::Bcond(pc - 8));
-        assert_eq!(InsnKind::of(0x3400_0083, pc), InsnKind::Cbz(pc + 16));
-        assert_eq!(InsnKind::of(0xb747_ff05, pc), InsnKind::Tbz(pc - 32));
-        assert_eq!(InsnKind::of(0xd63f_0100, pc), InsnKind::Blr(8));
-        assert_eq!(InsnKind::of(0xd65f_03c0, pc), InsnKind::Ret);
-        assert_eq!(InsnKind::of(0xd65f_0bff, pc), InsnKind::Ret, "retaa returns, as the lifted code's does");
-        assert_eq!(InsnKind::of(0xd71f_0a11, pc), InsnKind::Br(16), "braa x16, x17 jumps through x16");
-        assert_eq!(InsnKind::of(0x0000_0000, pc), InsnKind::Trap, "udf traps");
-        assert_eq!(InsnKind::of(0xd420_0020, pc), InsnKind::Trap);
-        assert_eq!(InsnKind::of(0xd400_1001, pc), InsnKind::Svc);
     }
 }

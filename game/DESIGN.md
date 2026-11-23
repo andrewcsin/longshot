@@ -46,7 +46,7 @@ runtime is `game-sites`, since the builder has a crate `sites` already: the tabl
 | `schema` | `game/crates/schema` | The API's schema (`game/modapi/schema/*.toml`) read and checked, and every output made from it: the Rust bindings (used by `api`'s `build.rs`), `longshot.d.ts`, `reference.md`, `permissions.md`, `schema.json`, the guide's generated blocks. | no |
 | `mod-format` | `game/crates/mod-format` | `longshot mod format`: a mod's JavaScript and TypeScript formatted with oxc's formatter, in the game binary. | no |
 | `schema-gen` | `game/tools/schema-gen` | The dev tool that writes the schema's outputs into the repository (`--check` compares). Replaces `modapi/generate.py`. | no |
-| `longshot-game` | `game/crates/longshot-game` | `game/game.h`'s functions, `extern "C"`: start-up, the frame, input hooks, the control bridge, the input movie's hooks, menu rows, post-process passes. Wires the crates together and registers the native system mods. | yes: exports |
+| `longshot-game` | `game/crates/longshot-game` | `game/game.h`'s functions, `extern "C"`: start-up, the frame, input hooks, the control bridge, the input movie's hooks, menu rows, the options file's game lines, post-process passes, the world layer, the mods' audio mix. Wires the crates together (the services' host parts, the loader's packages, `content.read`'s reader, the effects' SPIR-V check) and registers the native system mods. | yes: exports |
 | `longshot-rs` | `longshot-rs/` | The one staticlib linked into the game binary. Depends on `longshot-game`; later on the host's and renderer's crates. | no |
 | system mods | `game/mods/<name>` | One crate (or TypeScript folder) a mod. | no |
 
@@ -157,7 +157,7 @@ pub trait Mod: Send + 'static {
 `ModCx` holds the `MainThread` token, the mod's id and grants, and its journal. Every service is reached from it
 (`cx.settings()`, `cx.hooks()`, `cx.flags()`, `cx.gfx()` ...) and checks the mod's permissions exactly as the script
 bindings do: the bindings call the same typed methods. Native system mods are registered at compile time, in one list
-in `longshot-game` (`static SYSTEM_MODS: &[fn() -> Box<dyn Mod>]`); script system mods are found in the game folder's
+in `longshot-game` (`NATIVE_MODS: &[(&str, ModCtor)]`, each folder's name and its constructor); script system mods are found in the game folder's
 `system_mods/` as today, trusted only when their files hash to the build's table.
 
 **No back doors.** A system mod reaches the game only through `api` and the permissions it declares. When one needs
@@ -412,7 +412,12 @@ audio and audio groups, saved flags, pause-menu slots, behaviour-tree calls) nev
 | `host/texts.c` | `content::texts` (the console's wording made the PC's) |
 | `host/game_layout.c/h` | `longshot-game::layout` |
 | `host/hos_tracy_game.c` | not at `6d92e2f6`; its zones go through `host-sys::trace` when it lands |
-| the game parts of `hos_main.c`, `nn_hid.c`, `nn_vi.c`, `control.c`, `input_movie.c` | `longshot-game::{boot,input,frame,control,movie}` through `game.h` |
+| the game parts of `hos_main.c` (the travel bridge: `hos_oot_destination`, `_teleport_ask`, `_teleport_result`, `_teleport_cancel`, `_age_ask`, `_state`, `_current_map`, `_stats`, `_player_seen_ns`, `_player_seen`, `_loading`, `_flight_shortcut_ready`, `hos_oot_live_action`), `oot_state_tap.c`'s bridge (`hos_oot_sample_ask`, `_sample_cancel`, `_sample`, `_watch`, `_poll`) | `longshot-game::control` (the same names exported, and `game.h`'s `game_control_*`) over `oot::{travel,bridge,session,debug}` |
+| the game parts of `nn_hid.c` (`!cheat`), `nn_vi.c` (`realtime_step`'s game part, `hos_camera_scale`), `input_movie.c` (the header's age, the recorded options) | `longshot-game::input` (`game_input_line`, `game_presented`, `game_camera_scale`, `game_movie_age`, `game_movie_setting`) |
+| `host/oot_damaged_files.c`'s `hos_stand_in_damaged` | `longshot-game::romfs` (same name) over `oot::fixes::damaged_files` |
+| the game's start in `hos_main.c` (`hos_mods_init`'s mod runtime) and the mods' frame phases (`loader.c` `on_frame`/`on_update`, `native.c`, `mods.c`'s `menu_phase`) | `longshot-game::runtime` (`game_init`, one acquire step at order 50: the loader's frame, the workers, `Services::frame`, the control jobs) |
+| `longshot_options.ini`'s lines not the renderer's (`vk_menu.cpp`'s `others`) | `longshot-game::options` (`game_options_load`, `_key`, `_value`, `_has`) |
+| the Mods tab's settings rows (`hos_mod_setting*`) for the game's own settings | `longshot-game::menu` (`game_menu_*` over `api::settings::MenuHandle`) |
 | `gpu/vk/menu/{sprint,walk,widescreen,gameplay,language,discord}.cpp`, the cheat and debug rows of `debug_tools.cpp`, `camera.cpp`'s game rows | each system mod's settings; laid out by `mods/game-settings` |
 | `gpu/vk/menu/{crt,colour_vision}.cpp` | `mods/crt`, `mods/colour-vision` (settings and a post-process pass); the C++ passes stay |
 
@@ -437,11 +442,14 @@ audio and audio groups, saved flags, pause-menu slots, behaviour-tree calls) nev
 | `host/modapi/rules.c` | `api::services::rules` |
 | `host/modapi/game_events.c`, `text_shown.c`, `worldstate.c`, `world.c`, `travel.c`, `reload.c` | `api::services::{game,world}` |
 | `host/modapi/memory.c`, `hooks.c` | `api::services::{memory,hooks}` |
-| `host/modapi/gfx.c`, `gfx_world.c`, `recipes.c` | `api::services::gfx` (post-process passes, the world layer, recipes) |
+| `host/modapi/gfx.c`, `gfx_world.c`, `recipes.c` | `api::services::gfx` (post-process passes, the world layer, recipes); the renderer's lists in `longshot-game::{post,world}` (`game_post_passes`, `game_post_report`, `game_world_draws`) |
+| `gpu/vk/fx_spirv.h` (`fx_spirv_check`, `fx_spirv_source`), as the host's check | `longshot-game::spirv` (the renderer keeps its header for its own check) |
 | `host/modapi/audio.c`, `audio_mix.c/h`, `audio_groups.c/h` | `api::services::audio` (ported from untested C) |
 | `host/modapi/ui.c/h`, `ui_images.c/h` | `api::services::ui` |
-| `host/modapi/together.c/h`, `net.c`, `inspect.c`, `control_mods.c` | `api::services::{together,net,inspect}`, `longshot-game::control` |
-| `host/modapi/files.c`, `content.c`, `content_read.c` | `api::services::{files,content}` over `content` |
+| `host/modapi/together.c/h`, `net.c`, `inspect.c` | `api::services::{together,net,inspect}` |
+| `host/modapi/control_mods.c` | `longshot-game::control_mods` (`game_control_mods`, one JSON request and answer) |
+| `host/modapi/files.c`, `content.c`, `content_read.c` | `api::services::{files,content}` over `content`; `content_read.c`'s reader thread's reads in `longshot-game::reader` |
+| `host/modapi/audio_mix.c`'s `modaudio_mix` call in `nn_audio.c` | `game_audio_mix` (`longshot-game::hosts`) over `api::services::audio_mix::Mixer` |
 | `host/modapi/testing.c` | `script::testing` |
 | `host/romfs_layers.c/h`, `mod_read.c/h`, `mod_assets.c/h` | `content::{layers,read,assets}` |
 | `host/mod_text.c/h` (`336075ba`, the named tags) | `content::text` |

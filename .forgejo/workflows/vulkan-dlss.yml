@@ -50,8 +50,8 @@ jobs:
         run: echo "name=$(python -I scripts/longshot_build.py llvm-mingw --name --host linux)" >> "$GITHUB_OUTPUT"
       - uses: https://github.com/actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/llvm
-          key: ${{ steps.llvm.outputs.name }}
+          path: ${{ runner.temp }}/llvm/.cache
+          key: ${{ steps.llvm.outputs.name }}-archive
       - name: llvm-mingw
         run: |
           echo "LONGSHOT_MINGW=$(python -I scripts/longshot_build.py llvm-mingw "$RUNNER_TEMP/llvm" --host linux)" >> "$GITHUB_ENV"

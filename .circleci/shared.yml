@@ -165,24 +165,31 @@ commands:
         type: boolean
         default: true
     steps:
+      # (only the archive is kept (~/llvm/.cache), checked by its size and SHA-256 each time it is taken, and unpacked on
+      # every run: never an unpacked folder, which nothing checks again)
+      - run:
+          name: llvm-mingw's name
+          command: python3 -I scripts/longshot_build.py llvm-mingw --name --host linux | tee /tmp/llvm-mingw-name
+      - when:
+          condition: << parameters.cache >>
+          steps:
+            - restore_cache:
+                keys:
+                  - v2-llvm-mingw-archive-{{ checksum "/tmp/llvm-mingw-name" }}
       - run:
           name: llvm-mingw (tools.lock, linux host)
           command: |
             set -euo pipefail
             echo "export LLVM_MINGW=\"$(python3 -I scripts/longshot_build.py llvm-mingw "$HOME/llvm" --host linux)\"" >> "$BASH_ENV"
             echo 'export PATH="$LLVM_MINGW/bin:$PATH"' >> "$BASH_ENV"
-            python3 -I scripts/longshot_build.py llvm-mingw --name --host linux | tee /tmp/llvm-mingw-name
       - when:
           condition: << parameters.cache >>
           steps:
-            - restore_cache:
-                keys:
-                  - v1-llvm-mingw-{{ checksum "/tmp/llvm-mingw-name" }}
             - mb/save-cache-main:
                 fork-pr: << pipeline.parameters.fork_pr >>
                 git-branch: << pipeline.git.branch >>
-                key: v1-llvm-mingw-{{ checksum "/tmp/llvm-mingw-name" }}
-                paths: ~/llvm
+                key: v2-llvm-mingw-archive-{{ checksum "/tmp/llvm-mingw-name" }}
+                paths: ~/llvm/.cache
   longshot-build:
     # (rust/'s longshot-build with scripts/renhdrum.py's pinned Rust and rust/Cargo.lock's crates, each checked by its
     # SHA-256, as build-linux.yml and build-windows.yml build it; the downloads cached, never the build)

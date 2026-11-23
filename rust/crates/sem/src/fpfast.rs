@@ -1,9 +1,8 @@
 //! The float operations' fast paths: the host's IEEE operation inline, and the exact semantics (fp.rs) out of line.
 //!
 //! **Why it is exact.** The lifted code runs on x86-64 under the host's default MXCSR: round to nearest, DAZ and FTZ
-//! clear, every exception masked (the old lifter's FPX1 host contract, which nothing in the host changes outside the
-//! old fast-float regions, which put it back). There, an IEEE operation's result is the Arm ARM's for the same
-//! operands under this model (fp.rs) except
+//! clear, every exception masked (nothing in the host changes it; host/hos_setjmp.c saves and restores it as it is).
+//! There, an IEEE operation's result is the Arm ARM's for the same operands under this model (fp.rs) except
 //! - where it is a NaN: Arm's NaN is chosen from the operands (or is the default NaN, under DN or for an invalid
 //!   operation), the host's is not; every NaN operand makes a NaN result, so testing the result covers them;
 //! - under FPCR.FZ, where an operand or the result is subnormal (FZ flushes single and double precision only).

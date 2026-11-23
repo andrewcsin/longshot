@@ -237,18 +237,10 @@ commands:
     parameters:
       components: {type: string, default: ""}
     steps:
+      # (mise.toml's pinned Rust, through a checksum-pinned rustup: scripts/ci_rust.sh, as Forgejo's ci.yml)
       - run:
-          name: Rust 1.99.1 (rustup)
-          command: |
-            set -euo pipefail
-            command -v rustup > /dev/null || {
-              curl -fsSL --proto '=https' https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
-              echo 'export PATH="$HOME/.cargo/bin:$PATH"' >> "$BASH_ENV"
-              export PATH="$HOME/.cargo/bin:$PATH"
-            }
-            comps="<< parameters.components >>"
-            rustup toolchain install 1.99.1 --profile minimal ${comps:+--component "$comps"}
-            rustup default 1.99.1
+          name: Rust (mise.toml's)
+          command: scripts/ci_rust.sh "<< parameters.components >>"
   fetch-release-history:
     steps:
       - run:

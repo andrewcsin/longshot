@@ -173,15 +173,10 @@ jobs:
         uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Rust 1.99.1 (rustup; rustfmt and clippy)
-        run: |
-          command -v rustup > /dev/null || {
-            curl -fsSL --proto '=https' https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
-            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-            export PATH="$HOME/.cargo/bin:$PATH"
-          }
-          rustup toolchain install 1.99.1 --profile minimal --component rustfmt,clippy
-          rustup default 1.99.1
+      # (mise.toml's pinned Rust, through a checksum-pinned rustup: scripts/ci_rust.sh)
+      - name: Rust (mise.toml's; rustfmt and clippy)
+        working-directory: .
+        run: scripts/ci_rust.sh rustfmt,clippy
       - id: cache-restore
         uses: https://github.com/actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -227,15 +222,10 @@ jobs:
             sudo apt-get update && sudo apt-get install -y --no-install-recommends clang lld
           fi
           clang --version
-      - name: Rust 1.99.1 (rustup)
-        run: |
-          command -v rustup > /dev/null || {
-            curl -fsSL --proto '=https' https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
-            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-            export PATH="$HOME/.cargo/bin:$PATH"
-          }
-          rustup toolchain install 1.99.1 --profile minimal
-          rustup default 1.99.1
+      # (mise.toml's pinned Rust, through a checksum-pinned rustup: scripts/ci_rust.sh)
+      - name: Rust (mise.toml's)
+        working-directory: .
+        run: scripts/ci_rust.sh
       - id: cache-restore
         uses: https://github.com/actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -268,15 +258,10 @@ jobs:
         uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Rust 1.99.1 (rustup)
-        run: |
-          command -v rustup > /dev/null || {
-            curl -fsSL --proto '=https' https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
-            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-            export PATH="$HOME/.cargo/bin:$PATH"
-          }
-          rustup toolchain install 1.99.1 --profile minimal
-          rustup default 1.99.1
+      # (mise.toml's pinned Rust, through a checksum-pinned rustup: scripts/ci_rust.sh)
+      - name: Rust (mise.toml's)
+        working-directory: .
+        run: scripts/ci_rust.sh
       - name: llvm-mingw version
         id: llvm
         run: echo "name=$(python3 -I scripts/longshot_build.py llvm-mingw --name --host linux)" >> "$GITHUB_OUTPUT"

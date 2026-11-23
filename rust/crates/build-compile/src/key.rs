@@ -19,8 +19,8 @@
 //! What this does not see, as ccache does not: a header that would now be found before the one read (a new file of the
 //! same name earlier in the include path). The include path itself is in the flags.
 
-use build_core::key::Key;
 use build_core::Result;
+use build_core::key::Key;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 

@@ -160,10 +160,20 @@ pub fn up_to_date(obj: &Path, key: &str) -> bool {
 
 /// The object of `key` placed at the unit's object from the store, stamped.
 pub fn take(u: &Unit, key: &str, store: &Store) -> Result<bool> {
-    if !store.fetch(key, &u.object)? {
+    stamped(&u.object, Some(key), || store.fetch(key, &u.object))
+}
+
+/// An object put at `obj` by `place` (whether it did), then stamped with `key` (`None`: left unstamped). The old stamp
+/// goes before the object is replaced and the new one is written after it is in: a run stopped between the two leaves
+/// an object with no stamp (compiled or taken again next time), never one stamped with another object's key.
+fn stamped(obj: &Path, key: Option<&str>, place: impl FnOnce() -> Result<bool>) -> Result<bool> {
+    build_core::fsx::remove_file(&stamp_of(obj))?;
+    if !place()? {
         return Ok(false);
     }
-    build_core::fsx::write_atomic(&stamp_of(&u.object), key.as_bytes())?;
+    if let Some(k) = key {
+        build_core::fsx::write_atomic(&stamp_of(obj), k.as_bytes())?;
+    }
     Ok(true)
 }
 
@@ -256,6 +266,8 @@ pub fn compile(u: &Unit, base: Option<&str>, keys: &Keys, ticket: Option<&Ticket
     let tmp = u.object.with_extension(format!("o.{}.out", std::process::id()));
     let dep = u.object.with_extension("d");
     let _ = std::fs::remove_file(&dep);
+    // (what the compile read must not have changed while it ran, or the object is not stored under their keys)
+    let started = std::time::SystemTime::now();
     let mut cmd = Command::new(&u.compiler);
     cmd.args(&u.flags);
     if u.depfile {
@@ -316,7 +328,13 @@ pub fn compile(u: &Unit, base: Option<&str>, keys: &Keys, ticket: Option<&Ticket
         }
         return Ok(Made::Failed { text, killed: killed.is_some() });
     }
-    let headers = if u.depfile { depfile_headers(&dep, &u.source, keys) } else { Some(Vec::new()) };
+    let headers = if changed_since(&u.source, started) {
+        None
+    } else if u.depfile {
+        depfile_headers(&dep, &u.source, keys, started)
+    } else {
+        Some(Vec::new())
+    };
     let made = match headers {
         Some(headers) => {
             let k = key::object(base, &headers);
@@ -326,20 +344,33 @@ pub fn compile(u: &Unit, base: Option<&str>, keys: &Keys, ticket: Option<&Ticket
         }
         None => Made::Unstored,
     };
-    std::fs::rename(&tmp, &u.object).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        Error::io(&u.object, e)
+    let key = match &made {
+        Made::Compiled(k) => Some(k.as_str()),
+        _ => None,
+    };
+    stamped(&u.object, key, || {
+        build_core::fsx::rename(&tmp, &u.object).map(|()| true).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            Error::io(&u.object, e)
+        })
     })?;
-    match &made {
-        Made::Compiled(k) => build_core::fsx::write_atomic(&stamp_of(&u.object), k.as_bytes())?,
-        _ => build_core::fsx::remove_file(&stamp_of(&u.object))?,
-    }
     Ok(made)
 }
 
+/// Whether the file at `p` was written at or after `t` (its time; a file not there has not).
+fn changed_since(p: &Path, t: std::time::SystemTime) -> bool {
+    std::fs::metadata(p).and_then(|m| m.modified()).is_ok_and(|m| m >= t)
+}
+
 /// The headers a compile read, named and hashed, from its depfile (the source itself left out, each once); `None` when
-/// the depfile is missing or a header cannot be read now.
-fn depfile_headers(dep: &Path, source: &Path, keys: &Keys) -> Option<Vec<(String, String)>> {
+/// the depfile is missing, a header cannot be read now, or one was written since the compile `started` (its hash now
+/// is not what the compiler read).
+fn depfile_headers(
+    dep: &Path,
+    source: &Path,
+    keys: &Keys,
+    started: std::time::SystemTime,
+) -> Option<Vec<(String, String)>> {
     let text = std::fs::read_to_string(dep).ok()?;
     let src = key::path_text(&std::path::absolute(source).unwrap_or_else(|_| source.to_path_buf()));
     let mut seen = std::collections::HashSet::new();
@@ -350,6 +381,9 @@ fn depfile_headers(dep: &Path, source: &Path, keys: &Keys) -> Option<Vec<(String
             continue;
         }
         let named = keys.anchors.name(&abs.to_string_lossy());
+        if changed_since(&abs, started) {
+            return None;
+        }
         if seen.insert(named.clone()) {
             let h = keys.header(&named)?;
             out.push((named, h));
@@ -410,6 +444,39 @@ mod tests {
         assert_eq!(depfile_paths(d), ["src/a.c", "/usr/include/stdio.h", "my file.h", "cost$.h", "C:/x/y.h"]);
         assert_eq!(depfile_paths("C:/obj/a.o: C:/src/a.c\n"), ["C:/src/a.c"]);
         assert!(depfile_paths("no colon").is_empty());
+    }
+
+    #[test]
+    fn a_stop_between_an_object_and_its_stamp_leaves_no_stamp_of_another_key() {
+        let d = crate::testdir("stamp");
+        let obj = d.join("a.o");
+        std::fs::write(&obj, b"A").unwrap();
+        std::fs::write(stamp_of(&obj), b"key-a").unwrap();
+        // (the object B put in, then the run stopped before its stamp)
+        let stopped = stamped(&obj, Some("key-b"), || {
+            std::fs::write(&obj, b"B").unwrap();
+            Err(Error::format("test", "stopped"))
+        });
+        assert!(stopped.is_err());
+        assert!(!up_to_date(&obj, "key-a"), "object B taken for key A's");
+        assert!(stamped(&obj, Some("key-b"), || Ok(true)).unwrap());
+        assert!(up_to_date(&obj, "key-b"));
+    }
+
+    #[test]
+    fn a_header_written_during_the_compile_keeps_its_object_out_of_the_store() {
+        let d = crate::testdir("moved-header");
+        let (h, dep) = (d.join("a.h"), d.join("a.d"));
+        std::fs::write(&h, "#define A 1\n").unwrap();
+        std::fs::write(&dep, format!("a.o: {} {}\n", d.join("a.c").display(), h.display())).unwrap();
+        let (state, store) = (crate::state::State::load(&d), Store::open(&d.join("store")));
+        let keys = Keys::new(crate::key::Anchors::new(), &state, &store, None, HashMap::new());
+        std::thread::sleep(Duration::from_millis(20));
+        let started = std::time::SystemTime::now();
+        assert!(depfile_headers(&dep, &d.join("a.c"), &keys, started).is_some(), "unchanged: stored");
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::write(&h, "#define A 2\n").unwrap();
+        assert!(depfile_headers(&dep, &d.join("a.c"), &keys, started).is_none(), "written meanwhile: not stored");
     }
 
     #[test]

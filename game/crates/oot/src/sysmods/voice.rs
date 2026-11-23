@@ -31,13 +31,6 @@ use crate::call;
 use crate::flags::{FlagKind, GameData};
 use crate::layout::sysmods::voice as layout;
 
-/// The C's switch `HOS_VOICE_OPTION_FOLLOW` (on unless set off): whether the mod follows the saved option. The API
-/// reads it when the Voice language mod starts, and leaves [`knobs::VOICE_FOLLOW`] off when it is off.
-#[must_use]
-pub fn follow_switch() -> bool {
-    super::switch_on_or("HOS_VOICE_OPTION_FOLLOW", true)
-}
-
 /// What the callback keeps between the voice resource's updates (they run one at a time, on the game's module
 /// workers): the option's value at the update before.
 #[derive(Debug, Default)]

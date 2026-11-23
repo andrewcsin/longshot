@@ -69,9 +69,8 @@ impl Knob {
 /// written whenever its value changed since the update before, so the game applies a saved choice after a restart
 /// ([`super::voice`]).
 ///
-/// - **Set by** the Voice language mod through the API: on while the mod runs (its default), off when it stops. The
-///   C's switch `HOS_VOICE_OPTION_FOLLOW=0` (the game's answer alone) is the mod's to honour: the API reads it with
-///   [`super::voice::follow_switch`] when the mod starts.
+/// - **Set by** the Voice language mod through the API: on while the mod runs, off when it stops (turning the mod
+///   off is what the C's switch `HOS_VOICE_OPTION_FOLLOW=0` did; the switch is gone).
 /// - **Default**: off, the game's own answer, as shipped.
 /// - **Read by** `options.voiceWritten`'s engine callback, [`super::voice::on_options_voice_written`].
 pub static VOICE_FOLLOW: Knob = Knob::new("voice.followOption", "options.voiceWritten", false);

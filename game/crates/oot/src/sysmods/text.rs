@@ -64,33 +64,6 @@ impl TextSize {
     }
 }
 
-/// The C's switch `HOS_TEXT_SIZE=<0..4>`, which stands over the row: `None` when it is unset or empty. A value read
-/// as C's `atoi` reads it (a number at its start, else 0: Original).
-#[must_use]
-pub fn size_switch() -> Option<TextSize> {
-    let v = host_sys::paths::switch("HOS_TEXT_SIZE")?;
-    if v.is_empty() {
-        return None;
-    }
-    Some(TextSize::from_choice(atoi(&v)))
-}
-
-/// C's `atoi`: spaces, a sign, then digits; 0 when there are none.
-fn atoi(s: &str) -> i32 {
-    let t = s.trim_start_matches([' ', '\t', '\n', '\r', '\x0b', '\x0c']);
-    let (neg, digits) = match t.as_bytes().first() {
-        Some(b'-') => (true, &t[1..]),
-        Some(b'+') => (false, &t[1..]),
-        _ => (false, t),
-    };
-    let mut n: i64 = 0;
-    for b in digits.bytes().take_while(u8::is_ascii_digit) {
-        n = (n * 10 + i64::from(b - b'0')).min(i64::from(i32::MAX) + 1);
-    }
-    let n = if neg { -n } else { n };
-    i32::try_from(n).unwrap_or(if neg { i32::MIN } else { i32::MAX })
-}
-
 /// A field the size scales: its guest address, the game's own value, the value written last, and when it was last
 /// stepped.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -229,8 +202,6 @@ mod tests {
         assert_eq!(TextSize::from_choice(9), TextSize::Original);
         assert_eq!(TextSize::from_choice(-1).scale(), 1.0);
         assert_eq!(TextSize::from_choice(3).scale(), 1.5);
-        assert_eq!(atoi(" 3x"), 3);
-        assert_eq!(atoi("x"), 0);
     }
 
     #[test]

@@ -414,20 +414,14 @@ fn text_of(mgr: Option<GameData>, hash: u32) -> String {
     mgr.and_then(|m| m.text(hash)).unwrap_or_default()
 }
 
-/// A switch's value, read once: the teleport's event (`HOS_OOT_TELEPORT_EVENT`) and starter
-/// (`HOS_OOT_TELEPORT_STARTER`).
+/// The event a teleport plays (the C's `HOS_OOT_TELEPORT_EVENT`, a C-era experiment's switch, is gone).
 fn teleport_event() -> &'static str {
-    static EVENT: OnceLock<String> = OnceLock::new();
-    EVENT.get_or_init(|| {
-        host_sys::paths::switch("HOS_OOT_TELEPORT_EVENT")
-            .filter(|v| !v.is_empty())
-            .unwrap_or_else(|| "Dm_SY_BancChangeGo".to_owned())
-    })
+    "Dm_SY_BancChangeGo"
 }
 
+/// Whether a teleport sets the event's starter (the C's `HOS_OOT_TELEPORT_STARTER`, gone with the other).
 fn teleport_with_starter() -> bool {
-    static STARTER: OnceLock<bool> = OnceLock::new();
-    *STARTER.get_or_init(|| host_sys::paths::switch("HOS_OOT_TELEPORT_STARTER").as_deref() != Some("0"))
+    true
 }
 
 // ---- the teleport's state and what Link's update does with it ----
@@ -769,7 +763,10 @@ impl Traveller {
             self.tokens = pouch_count(g, "Item_Token_Gold");
             let containers = HEART_CONTAINERS_TAKEN.get().and_then(|f| f());
             self.pieces = heart_pieces_total(max_life, containers, pouch_count(g, "Obj_Heart_Piece"));
-            crate::player::progress(self.tokens.unwrap_or(-1), self.pieces.unwrap_or(-1));
+            crate::player::progress(
+                self.tokens.and_then(|n| u32::try_from(n).ok()),
+                self.pieces.and_then(|n| u32::try_from(n).ok()),
+            );
         }
         self.refreshes = self.refreshes.wrapping_add(1);
         let stats = Stats {

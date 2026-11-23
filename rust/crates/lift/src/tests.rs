@@ -984,3 +984,151 @@ fn calls_in_registers_leave_the_state_the_context_s_calls_do() {
         }
     }
 }
+
+// ---- more sites' contracts, run: the rules' gates and values, a replaced call while on, the entry hook's size
+// boundary, two sites at one instruction, a callback's flags ----
+
+/// The C harness of [`more_sites_behave_as_their_contracts_say`].
+const MORE_HARNESS: &str = r#"
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+typedef struct { uint64_t x[32], pc; uint8_t nzcv[4]; int halted; uint64_t v[32][2]; uint8_t rest[864 - 784]; } Ctx;
+uint8_t a64_dirty[4096];
+static int answer, calls, hook_calls;
+static char order[8];
+static uint64_t seen_callee, seen_lr;
+volatile uint32_t hos_scale;
+volatile uint64_t hos_note;
+_Thread_local uint64_t hos_site_callee;
+void f_80000000(Ctx *); void f_80000008(Ctx *); void f_80000010(Ctx *); void f_80000018(Ctx *);
+void f_80000020(Ctx *); void f_80000028(Ctx *); void f_80000034(Ctx *);
+/* the replaced bl's callback: what it is told, then the call itself, as a callback makes it */
+static int cb_call(Ctx *c) { calls++; seen_callee = hos_site_callee; seen_lr = c->x[30]; f_80000020(c); return 0; }
+static int cb_pre(Ctx *c) { (void)c; strcat(order, "p"); return 0; }
+static int cb_take(Ctx *c) { (void)c; strcat(order, "t"); return answer; }
+static int cb_flags(Ctx *c) { calls++; c->nzcv[1] = 1; return 0; }   /* (Z set: the b.eq after it is taken) */
+int entry_sym_memset(Ctx *c) { (void)c; hook_calls++; return 1; }
+#define SITE(id, fn) volatile uint8_t hos_site_on_##id; int (*volatile hos_site_fn_##id)(Ctx *) = fn;
+SITE(t_call, cb_call) SITE(t_pre, cb_pre) SITE(t_take, cb_take) SITE(t_flags, cb_flags)
+static int bad;
+#define CHECK(what, cond) do { if (!(cond)) { printf("FAIL %s\n", what); bad = 1; } } while (0)
+static Ctx run(void (*f)(Ctx *), uint64_t x0, uint64_t x2, int on, int yes) {
+    Ctx c; memset(&c, 0, sizeof c); c.x[0] = x0; c.x[2] = x2; calls = hook_calls = 0; answer = yes; order[0] = 0;
+    seen_callee = seen_lr = ~0ull;
+    hos_site_on_t_call = hos_site_on_t_pre = hos_site_on_t_take = hos_site_on_t_flags = on;
+    f(&c); return c;
+}
+int main(void) {
+    /* scale_f32 after the add: s0 *= value, unless the value is 0 or 1.0, when V0 keeps all of its 16 bytes */
+    {
+        Ctx c; memset(&c, 0, sizeof c); float three = 3.0f, two = 2.0f, one = 1.0f, out; uint32_t k;
+        memcpy(&c.v[0][0], &three, 4); c.v[0][1] = 7; memcpy(&k, &two, 4); hos_scale = k;
+        f_80000000(&c); memcpy(&out, &c.v[0][0], 4);
+        CHECK("scale on", out == 6.0f && c.v[0][1] == 0);
+        memset(&c, 0, sizeof c); memcpy(&c.v[0][0], &three, 4); c.v[0][1] = 7; memcpy(&k, &one, 4); hos_scale = k;
+        f_80000000(&c); memcpy(&out, &c.v[0][0], 4);
+        CHECK("scale 1.0 is off", out == 3.0f && c.v[0][1] == 7);
+        memset(&c, 0, sizeof c); memcpy(&c.v[0][0], &three, 4); c.v[0][1] = 7; hos_scale = 0;
+        f_80000000(&c);
+        CHECK("scale 0 is off", c.v[0][1] == 7);
+    }
+    /* note_u64 after the add: the value noted is x0 after it */
+    { Ctx c = run(f_80000008, 5, 0, 1, 0); CHECK("note", hos_note == 6 && c.x[0] == 6); }
+    /* a replaced bl, on: x30 its return address, hos_site_callee the function it calls, and the callback's call runs */
+    { Ctx c = run(f_80000010, 5, 0, 1, 0);
+      CHECK("replaced bl on", calls == 1 && seen_callee == 0x80000020 && seen_lr == 0x80000014 && c.x[0] == 15); }
+    { Ctx c = run(f_80000010, 5, 0, 0, 0); CHECK("replaced bl off", calls == 0 && c.x[0] == 15); }
+    /* memset's entry hook from 8 bytes: 7 runs the function, exactly 8 asks the host (which answers: done) */
+    { Ctx c = run(f_80000018, 5, 7, 1, 0); CHECK("entry hook under its size", hook_calls == 0 && c.x[0] == 6); }
+    { Ctx c = run(f_80000018, 5, 8, 1, 0); CHECK("entry hook at its size", hook_calls == 1 && c.x[0] == 5); }
+    /* a before site and a branch site at one cbz: the before's first, then the branch's */
+    { Ctx c = run(f_80000028, 5, 0, 1, 1); CHECK("before then branch, taken", !strcmp(order, "pt") && c.x[0] == 5); }
+    { Ctx c = run(f_80000028, 5, 0, 1, 0); CHECK("before then branch, not", !strcmp(order, "pt") && c.x[0] == 6); }
+    /* a callback that sets Z before a b.eq: the branch reads it */
+    { Ctx c = run(f_80000034, 5, 0, 1, 0); CHECK("callback's flags read", calls == 1 && c.x[0] == 5); }
+    { Ctx c = run(f_80000034, 5, 0, 0, 0); CHECK("callback off", calls == 0 && c.x[0] == 6); }
+    return bad;
+}
+"#;
+
+#[test]
+fn more_sites_behave_as_their_contracts_say() {
+    let Some(clang) = clang() else { return };
+    if !(cfg!(target_arch = "x86_64") && cfg!(target_os = "linux")) {
+        return;
+    }
+    const ADD_X0_10: u32 = 0x9100_2800; // add x0, x0, #10
+    const BL_FWD_16: u32 = 0x9400_0004; // bl #16
+    const BEQ_8: u32 = 0x5400_0040; // b.eq #8
+    let words = [
+        ADD_X0_1, RET, // 0x00: scale_f32 after the add
+        ADD_X0_1, RET, // 0x08: note_u64 after the add
+        BL_FWD_16, RET, // 0x10: a replaced bl of 0x20
+        ADD_X0_1, RET, // 0x18: memset's entry hook
+        ADD_X0_10, RET, // 0x20: what the bl calls
+        CBZ_X0_8, ADD_X0_1, RET, // 0x28: a before and a branch site at the cbz
+        BEQ_8, ADD_X0_1, RET, // 0x34: a callback setting Z before the b.eq
+    ];
+    let img = image(&words);
+    let fs = [(0x00, 2), (0x08, 2), (0x10, 2), (0x18, 2), (0x20, 2), (0x28, 3), (0x34, 3)];
+    let p = plan(&fs.map(|(o, n)| (BASE + o, n)));
+    let scale = Hook::Rule { rule: Rule::ScaleF32, value: "scale".into(), symbol: "hos_scale".into() };
+    let note = Hook::Rule { rule: Rule::NoteU64, value: "note".into(), symbol: "hos_note".into() };
+    let mut e = edits_of(
+        &img,
+        &p,
+        vec![
+            site("t.scale", BASE, Point::After { pc: BASE }, scale, vec![arg(RegClass::S, 0, ArgType::F32, "out")]),
+            site(
+                "t.note",
+                BASE + 8,
+                Point::After { pc: BASE + 8 },
+                note,
+                vec![arg(RegClass::X, 0, ArgType::U64, "what")],
+            ),
+            site(
+                "t.call",
+                BASE + 0x10,
+                Point::Replace { pc: BASE + 0x10, callee: Some(BASE + 0x20) },
+                Hook::Callback,
+                vec![],
+            ),
+            site("t.pre", BASE + 0x28, Point::Before { pc: BASE + 0x28 }, Hook::Callback, vec![]),
+            site("t.take", BASE + 0x28, Point::Branch { pc: BASE + 0x28 }, Hook::Callback, vec![]),
+            site("t.flags", BASE + 0x34, Point::Before { pc: BASE + 0x34 }, Hook::Callback, vec![]),
+        ],
+        &[],
+    );
+    let hook = edits::entry_hooks::EntryHook { symbol: "memset".into(), least: 8 };
+    e.entry(BASE + 0x18).or_default().entry = edits::entry_hooks::code(&hook);
+    let opts = llvm::Options { polls: false, mark_bitmap: false, dirty_pages: 4096, ..llvm::Options::default() };
+    let mut m = llvm::Module::new(opts);
+    for &(o, _) in &fs {
+        let mut l = Program::new(&img, &p, &e).lift(BASE + o).unwrap();
+        for g in l.functions_mut() {
+            passes::simplify(g);
+            g.verify().unwrap();
+        }
+        for g in l.functions() {
+            m.add(g, llvm::Runs::default());
+        }
+    }
+    let dir = std::env::temp_dir().join(format!("longshot-lift-more-sites-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("f.ll"), m.finish()).unwrap();
+    std::fs::write(dir.join("h.c"), MORE_HARNESS).unwrap();
+    let exe = dir.join("t");
+    let built = std::process::Command::new(clang)
+        .args(["-O1", "-Wno-override-module"])
+        .arg(dir.join("h.c"))
+        .arg(dir.join("f.ll"))
+        .arg("-o")
+        .arg(&exe)
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let ran = std::process::Command::new(&exe).output().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stdout));
+}

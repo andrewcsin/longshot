@@ -127,7 +127,7 @@ void hos_options_carry(void) {
     if (done) return;
     done = 1;
     const char *own = getenv("HOS_OPTIONS_FILE");
-    /* (where it is, for a report: nx2/pipeline_share.py reads it from this line) */
+    /* (where it is, for a report: longshot-build share reads it from this line) */
     hos_log("options: the settings file is %s", file[0] ? file : "none (every setting at its default, nothing saved)");
     if ((own && own[0]) || !file[0] || GetFileAttributesA(file) != INVALID_FILE_ATTRIBUTES) return;
     char from[MAX_PATH];

@@ -13,7 +13,7 @@
 #include <string.h>
 
 #define OCB_HOLD_DEFAULT_MS 2000
-#define OCB_BUILD "e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348"   /* (main's build id: nx2/oot_patches.py LIFE_BUILD_ID) */
+#define OCB_BUILD "e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348"   /* (main's build id: the supported build's) */
 
 static OotOcbHold hold = OOT_OCB_HOLD_INIT;
 static SRWLOCK hold_lock = SRWLOCK_INIT;   /* (one manager, updated once a frame; this does not rely on it) */

@@ -96,7 +96,7 @@
 extern char** environ;
 #endif
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
-const char* mkwvk_version();   // (vk_version.cpp: the one renderer file nx2/build.py gives the version to)
+const char* mkwvk_version();   // (vk_version.cpp: the one renderer file rust/crates/build-compile gives the version to)
 #ifndef LONGSHOT_VERSION   // (a test or a screenshot fixture that compiles this file may give its own)
 #define LONGSHOT_VERSION mkwvk_version()
 #endif
@@ -1227,7 +1227,7 @@ void prompts_at_once(const Row& r) {
 
 // ---- (longshot) Save my pipeline list (the Debug tab, under Developer): longshot_pipeline_states.bin and the "Submit your pipelines" issue's
 // template, filled in from this run, zipped into the Downloads folder (pipeline_share.h; the builders do the same with
-// nx2/pipeline_share.py). Then the report on the clipboard, the folder shown and the issue opened in the browser, where the platform
+// longshot-build share). Then the report on the clipboard, the folder shown and the issue opened in the browser, where the platform
 // has them; never with HOS_HEADLESS (no screen to show them on). Nothing is uploaded: the player attaches the zip ----
 // (longshot) Set up for a weak laptop (the Debug tab, integrated graphics: row_shown): Minimum's rows and mip trimming, then
 // lighter still. An i3-1115G4's UHD Graphics (2 cores, 4 threads, 16 GB shared) ran Kokiri Forest and the Deku Tree at 3-6 fps

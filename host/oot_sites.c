@@ -1,5 +1,5 @@
 /* (longshot) The engine's callbacks at the game's hook sites (host/game/sites.toml, host/game/sites.def), where the
-   feature itself lives in another file: each is what the text patch it replaced (nx2/oot_patches.py) put at that place,
+   feature itself lives in another file: each is what the old builder's text patch it replaced put at that place,
    with the answer the site's form reads (docs/dev/reference/hooks.md). */
 #include "hos.h"
 #include "game/sites.h"
@@ -49,7 +49,7 @@ int hos_site_menu_button_wait(Ctx *A64_NOESC c) {
    the callback's offset is of */
 int hos_oot_button_wait_sites(void) {
     /* (its table, host/game/sites.toml, has menu.buttonWait and menu.buttonWaitNoDecideAnim, and a lift
-       that cannot place a site of the table stops: nx2/hooks.py resolve. So a game of this build has both) */
+       that cannot place a site of the table stops: rust/crates/sites resolve. So a game of this build has both) */
     return !strcmp(hos_main_build_id, OOT_SITES_BUILD);
 }
 

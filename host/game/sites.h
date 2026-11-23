@@ -1,4 +1,4 @@
-/* (longshot) The hook sites' host side (nx2/hooks.py, docs/dev/reference/hooks.md).
+/* (longshot) The hook sites' host side (rust/crates/sites, docs/dev/reference/hooks.md).
 
    Callback sites: for each site of host/game/sites.def a flag byte and a callback slot, which the hook the lift emits at
    the site reads:
@@ -33,7 +33,7 @@ typedef int (*HosSiteFn)(Ctx *A64_NOESC c);
 
 /* A replace site on a bl: its hook stores the function the lift calls there (past any PLT stub) here, on the thread, before
    the callback, which calls the game's function with a64_lookup(hos_site_callee): by what this build's code calls, not by an
-   address written into the host (nx2/hooks.py call_replaced). Read it before anything that could replace another call. */
+   address written into the host (rust/crates/edits, a replaced call). Read it before anything that could replace another call. */
 extern _Thread_local uint64_t hos_site_callee;
 
 #define HOS_SITE(id, name) extern volatile uint8_t hos_site_on_##id; extern HosSiteFn volatile hos_site_fn_##id;

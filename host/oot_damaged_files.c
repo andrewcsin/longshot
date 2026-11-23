@@ -16,7 +16,7 @@ HANDLE hos_fs_open_read(const char *path);   /* nn_fs.c */
 const char *hos_fs_romfs_rel(const char *path);
 int hos_fs_resolve_read(const char *guest, char *path, size_t cap);
 
-/* Each damaged texture and the stand-in nx2/nup.py stand_in_for picks for it in the game's Tex folder (the same kind
+/* Each damaged texture and the stand-in rust/crates/game-files (romfs.rs stand_ins) picks for it in the game's Tex folder (the same kind
    of texture by the end of its name, then the longest common start): the builder's choice, so a game folder looks
    the same whichever fixed it. tests/test_damaged_rom_files.py holds the two to each other */
 static const struct { const char *damaged, *stand_in; } stand_ins[] = {

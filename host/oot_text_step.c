@@ -11,7 +11,7 @@
      per pause), as the game's own skip on A (+0x72 = 2, f_80794b00) without its flags.
    - Text size: hos_oot_text_pane (host/oot_text_size.c) with the control.
 
-   This is what nx2/oot_patches.py's text patch did at the head of the letters' block, the same C on the same registers: the
+   This is what the old builder's text patch did at the head of the letters' block, the same C on the same registers: the
    patch ran right after the letter count's test, the site runs right before it, and this tests the count itself (the test
    reads only w9, which nothing here writes). docs/dev/reference/hooks.md. */
 #include "hos.h"

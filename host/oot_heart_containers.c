@@ -11,7 +11,7 @@
    (romfs Banc/<dungeon>/<dungeon>_Static.bcett.byml.zs), and the game data keeps whether Link took it in a Bool64bitKey
    flag named by the actor's 64-bit placement id (host/oot_state_tap.c reads it). The ids are read from the player's own
    RomFS at the first use, not written here: the map files are zstd frames made with the dictionary bcett.byml.zsdic of
-   Pack/ZsDic.pack.zs (a SARC of dictionaries, itself a frame made without one, as nx2/text_assets.py reads it), a BYML
+   Pack/ZsDic.pack.zs (a SARC of dictionaries, itself a frame made without one, as rust/crates/build-assets/src/texts.rs reads it), a BYML
    inside. Checked on a save at the Water Temple: five containers taken (Deku Tree to Fire), 9 hearts and 1 piece held,
    so 5 found, the pieces its map marks plus one it does not. */
 #include "oot_heart_containers.h"
@@ -113,7 +113,7 @@ int heart_pieces_total(int max_life, int containers, int held) {
 }
 
 #ifndef HEART_CONTAINERS_NO_GAME   /* (tests/test_discord_activity.py compiles the readers above alone) */
-#include "zstd.h"   /* (third_party/zstd: nx2/build.py's ZSTD_HOST) */
+#include "zstd.h"   /* (third_party/zstd: rust/crates/build-compile's ZSTD_HOST) */
 #include "game/flags.h"   /* (game_flag_bool64: whether a container was taken) */
 
 void hos_log(const char *fmt, ...);

@@ -5,7 +5,8 @@
 //! written as plain text for a person, progress at most once a percent. Every line is written whole and flushed at once,
 //! from any thread: a [`Reporter`] is shared by every worker of the build.
 //!
-//! The events, as JSON (`stage` is one of `read`, `lift`, `compile`, `finish`):
+//! The events, as JSON (`stage` is one of `read`, `lift`, `compile`, `finish`, `shaders`; their fields and codes:
+//! docs/dev/reference/build-events.md):
 //!
 //! ```text
 //! {"v":1,"type":"stage","stage":"lift","text":"Translating the game to PC code"}
@@ -44,6 +45,9 @@ pub enum Stage {
     Compile,
     /// Assets, shaders, the folder's last files.
     Finish,
+    /// The shaders prepared by the built game (`longshot --prepare-shaders`), after the build's times: the build's own
+    /// bar is full, and the step's `fraction` is its own.
+    Shaders,
 }
 
 impl Stage {
@@ -55,6 +59,7 @@ impl Stage {
             Stage::Lift => (0.15, 0.26),
             Stage::Compile => (0.26, 0.87),
             Stage::Finish => (0.87, 1.0),
+            Stage::Shaders => (1.0, 1.0),
         }
     }
 }
@@ -168,6 +173,7 @@ struct State {
     out: Box<dyn Write + Send>,
     stage: Option<Stage>,
     shown_percent: i64,
+    shown_eta: u64,
 }
 
 /// The build's voice, shared by every thread.
@@ -191,7 +197,7 @@ impl Reporter {
 
     /// A reporter writing to `out` (a test's buffer, a log file).
     pub fn to(format: Format, out: Box<dyn Write + Send>) -> Reporter {
-        Reporter { format, state: Mutex::new(State { out, stage: None, shown_percent: -1 }) }
+        Reporter { format, state: Mutex::new(State { out, stage: None, shown_percent: -1, shown_eta: u64::MAX }) }
     }
 
     /// How it writes.
@@ -209,7 +215,10 @@ impl Reporter {
         }
         let line = match self.format {
             Format::Json => serde_json::to_string(&Line { v: VERSION, event: &event }).ok(),
-            Format::Text => text_line(&event, &mut st.shown_percent),
+            Format::Text => {
+                let st = &mut *st;
+                text_line(&event, &mut st.shown_percent, &mut st.shown_eta)
+            }
         };
         if let Some(line) = line {
             let _ = writeln!(st.out, "{line}");
@@ -246,7 +255,7 @@ impl Reporter {
     }
 }
 
-fn text_line(event: &Event, shown_percent: &mut i64) -> Option<String> {
+fn text_line(event: &Event, shown_percent: &mut i64, shown_eta: &mut u64) -> Option<String> {
     Some(match event {
         Event::Stage { text, .. } => format!("== {text}"),
         Event::Progress { fraction, .. } => {
@@ -259,7 +268,14 @@ fn text_line(event: &Event, shown_percent: &mut i64) -> Option<String> {
         }
         Event::CompilePlan { changed, total } => format!("compile: {changed} of {total} units to build"),
         Event::Unit { name, seconds, result } => format!("  {name:<28} {seconds:7.1} s  {result:?}"),
-        Event::Eta { seconds } => format!("compile: about {} min left", seconds.div_ceil(60)),
+        Event::Eta { seconds } => {
+            let min = seconds.div_ceil(60);
+            if min == *shown_eta {
+                return None;
+            }
+            *shown_eta = min;
+            format!("compile: about {min} min left")
+        }
         Event::Log { text } => text.clone(),
         Event::Warning { text, .. } => format!("warning: {text}"),
         Event::Check { ok, build, text } => {

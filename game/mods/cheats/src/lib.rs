@@ -36,6 +36,7 @@ pub mod key;
 pub mod memory;
 pub mod parse;
 pub mod program;
+pub mod settings;
 pub mod vm;
 
 pub use cheats::{BuildId, Cheat, CheatKind, CheatSource, Cheats, LoadReport, SwitchStore};

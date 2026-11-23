@@ -1426,6 +1426,7 @@ impl Loader {
             self.start_native(main, services, k, &id)
         } else {
             let root = self.rows[i].root.clone().unwrap_or_else(|| self.found[c].path.clone());
+            services.set_mod_root(&id, Some(root.clone()));
             let sm = ScriptMod { id: id.clone(), root, entry: m.entry.clone().unwrap_or_default(), system };
             scripts.start(main, services, &sm).map_err(|e| e.0)
         };

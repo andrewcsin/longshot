@@ -255,6 +255,12 @@ uint32_t movie_reader_codec(MovieReader *r);   /* the stream's FourCC: 'VP90', '
 /* ---- (longshot) for the game side (game/crates/host-sys) where the host had no function of its own */
 double hos_input_movie_clock(void);   /* (input_movie.c) the game clock in 60ths while a recording runs, else -1 */
 int hos_mouse_left_held(void);        /* (display.c) the left mouse button held now */
+void hos_note_slept(int64_t ns);      /* (hos_thread.c) a guest sleep the host did not make, for the FPS counter's Breakdown */
+/* (hos_thread.c) a wait on a 32-bit word: 1 when this system has one (WaitOnAddress); until the word is not expected, a
+   wake or ms; and every waiter on a word woken */
+int hos_wait_bound(void);
+void hos_wait_on(volatile uint32_t *word, uint32_t expected, uint32_t ms);
+void hos_wake_all(volatile uint32_t *word);
 
 /* ---- time */
 uint64_t hos_ticks(void);

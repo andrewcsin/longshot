@@ -43,6 +43,8 @@ struct Host {
     movie: MovieState,
     movie_menus: Vec<(u64, crate::movie::MenuChoice)>,
     mouse: MouseState,
+    control_on: bool,
+    ab: HashMap<String, i32>,
     dirs: HashMap<i32, PathBuf>,
     switches: HashMap<String, String>,
     renderer_options: HashMap<i32, i32>,
@@ -350,6 +352,32 @@ pub(crate) fn mouse_state() -> MouseState {
 
 pub(crate) fn mouse_wheel_take() -> i32 {
     with(|h| core::mem::take(&mut h.mouse.wheel))
+}
+
+/// Sets whether the control bridge runs.
+pub fn set_control_on(on: bool) {
+    with(|h| h.control_on = on);
+}
+
+pub(crate) fn control_on() -> bool {
+    with(|h| h.control_on)
+}
+
+/// Runs an A/B's side 1 for a switch: `paths::ab_value` of that name gives `value` (`None`: no A/B for it).
+pub fn set_ab(name: &str, value: Option<i32>) {
+    with(|h| match value {
+        Some(v) => {
+            h.ab.insert(name.to_owned(), v);
+        }
+        None => {
+            h.ab.remove(name);
+        }
+    });
+}
+
+pub(crate) fn ab_value(name: &core::ffi::CStr, normal: i32) -> i32 {
+    let name = name.to_string_lossy();
+    with(|h| h.ab.get(name.as_ref()).copied().unwrap_or(normal))
 }
 
 pub(crate) fn site_callee() -> u64 {

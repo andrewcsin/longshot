@@ -16,7 +16,7 @@ import subprocess
 import sys
 import tempfile
 
-RUN_ALL_ARGS = ["--cc", "gcc"]
+RUN_ALL_ARGS = ["--cc", "{cc}"]
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "nx2"))
 sys.path.insert(0, str(ROOT / "tests"))
@@ -260,7 +260,7 @@ def run(cc, source):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("--cc", default="gcc")
+    p.add_argument("--cc", default=os.environ.get("CC", "gcc"))
     args = p.parse_args()
     for key in ("HOS_WIDE_UI", "HOS_HUD_MAX_RATIO", "HOS_HUD_FULL_RATIO"):
         os.environ.pop(key, None)

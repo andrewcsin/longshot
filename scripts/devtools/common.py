@@ -47,8 +47,8 @@ def dev_home():
 LAYOUT = (
     ("bases", "the shared bases, one per commit of main (`dev.py base`)"),
     ("builder", "tools.lock's build tools, one folder per tools.lock, and their downloads"),
-    ("stores/objects", "the compiled objects every base and pack shares (LONGSHOT_OBJ_STORE)"),
-    ("stores/lifts", "the translations every base and pack shares (LONGSHOT_LIFT_STORE)"),
+    ("store", "longshot-build's stores every base and pack shares: compile/ (the objects), lifts/ (LONGSHOT_STORE)"),
+    ("cargo", "the cargo target folder longshot-build is compiled in, for every checkout (`dev.py packs run`)"),
     ("queue", "the job queue's history.jsonl, jobs' tmp/ and NVIDIA shader cache nvcache/ (LONGSHOT_QUEUE_STATE)"),
     ("config", "dev_build.json and job_queue.json: your settings for dev.py's builds and the queue"),
     ("work", "`mise run build`'s work folder (work-windows: the Windows game built on Linux)"),
@@ -66,14 +66,12 @@ def old_places():
     if WINDOWS:
         local = os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "Longshot")
         conf = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "Longshot")
-        old = {"": os.path.join(local, "dev"), "stores/objects": os.path.join(local, "objects"),
-               "stores/lifts": os.path.join(local, "lifts"), "queue": os.path.join(local, "queue")}
+        old = {"": os.path.join(local, "dev"), "queue": os.path.join(local, "queue")}
     else:
         cache = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
         conf = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config"),
                             "longshot")
-        old = {"": os.path.join(cache, "longshot-dev"), "stores/objects": os.path.join(cache, "longshot-objects"),
-               "stores/lifts": os.path.join(cache, "longshot-lifts"), "queue": os.path.join(cache, "longshot-queue")}
+        old = {"": os.path.join(cache, "longshot-dev"), "queue": os.path.join(cache, "longshot-queue")}
     # (these two files only: Tooling's sign-in and chat files share that folder and stay in it)
     for name in ("job_queue.json", "dev_build.json"):
         old["config/" + name] = os.path.join(conf, name)

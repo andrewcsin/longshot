@@ -267,10 +267,10 @@ class WindowsPlayers(unittest.TestCase):
         41: (4, "Longshot.exe", "longshot.exe --x", "LONGSHOT_JOB=fps\0PATH=C:\\x\0"),
         42: (4, "longshot.exe", "longshot.exe --prepare-shaders", "PATH=C:\\x\0"),
         43: (4, "longshot.exe", None, None),
-        50: (4, "python.exe", 'python.exe -I C:\\src\\nx2\\build.py --jobs 4', "PATH=C:\\x\0"),
-        51: (4, "python.exe", "python.exe -I nx2/make_game.py", "LONGSHOT_JOB=b1\0"),
+        50: (4, "longshot-build.exe", 'longshot-build.exe build --game g.nup --out C:\\g', "PATH=C:\\x\0"),
+        51: (4, "longshot-build.exe", "longshot-build.exe build", "LONGSHOT_JOB=b1\0"),
         52: (4, "python.exe", "python.exe -c pass", "PATH=C:\\x\0"),
-        53: (60, "python.exe", "python.exe nx2/build.py", "PATH=C:\\x\0"),
+        53: (60, "Longshot-Build.exe", "longshot-build.exe compile", "PATH=C:\\x\0"),
         60: (4, "cmd.exe", "cmd /c x", "PATH=C:\\x\0"),
         61: (60, "notepad.exe", "notepad", "PATH=C:\\x\0"),
         62: (61, "conhost.exe", "conhost", "PATH=C:\\x\0"),   # (61 is a pid used again: started before its "parent")
@@ -303,7 +303,7 @@ class WindowsPlayers(unittest.TestCase):
     def test_games(self):
         games = {g["pid"]: g["job"] for g in q.game_procs(self.s)}
         self.assertEqual(games, {40: "", 41: "fps", 42: "prepare", 43: None})
-        self.assertFalse({4, 50, 60, 61} & set(self.read), "only the games' and pythons' memory is read")
+        self.assertFalse({4, 52, 60, 61} & set(self.read), "only the games' and the builders' memory is read")
         self.assertEqual(procs.env_of(40), {"PATH": "C:\\x"}, "the block's =C: entries are no variables")
 
     def test_playing(self):

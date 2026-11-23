@@ -80,41 +80,6 @@ def check_make_game():
     check("make_game.py passes it to the compile", 'env["RX_VK_PGO"] = vk_profile' in text)
 
 
-def check_dev_packs():
-    sys.path.insert(0, str(ROOT / "scripts"))
-    from devtools import packs
-    with tempfile.TemporaryDirectory(prefix="longshot-vk-pgo-base-") as work:
-        prof = os.path.join(work, make_game.VK_PROFILE)
-        shipped = os.path.join(work, make_game.VK_PROFILE_UNPACKED)
-        check("a base with no profile: a renderer pack is built with none", packs.renderer_profile(work, {}) == {})
-        # (a base of main: make_game.py unpacked the committed profile and built with it)
-        with open(shipped, "wb") as f:
-            f.write(b"committed profile")
-        check("a base built with the committed profile: a renderer pack is built with it too, by the base's path",
-              packs.renderer_profile(work, {}) == {"RX_VK_PGO": shipped})
-        with open(prof, "wb") as f:
-            f.write(b"profile")
-        check("a base whose checkout had its own profile: that one, as make_game.py chose it",
-              packs.renderer_profile(work, {}) == {"RX_VK_PGO": prof})
-        check("a counting pack stays one", packs.renderer_profile(work, {"RX_VK_PGO": "gen"}) == {})
-    # (what a pack builds: a profile switch set for it builds, even with no file changed)
-    for how, env, want, why in ((None, {}, None, "no change, no switch: nothing to build"),
-                                (None, {"RX_VK_PGO": "gen"}, "renderer", "a counting renderer of an unchanged tree is built"),
-                                (None, {"RX_VK_PGO": "/other.profdata"}, "renderer", "another renderer profile is built"),
-                                ("game", {"RX_VK_PGO": "gen"}, "game", "a game change still builds both modules"),
-                                ("renderer", {}, "renderer", "a renderer change, as before"),
-                                (None, {"RX_PGO": "gen"}, "game", "the game's counting build of an unchanged tree is built"),
-                                ("renderer", {"RX_PGO": "/p.prof"}, "game", "a game profile builds the game"),
-                                (None, {"LONGSHOT_TRACY": "1"}, "game", "a Tracy pack of an unchanged tree builds the game"),
-                                ("renderer", {"LONGSHOT_TRACY": "1"}, "game", "Tracy's client is in the game's executable"),
-                                (None, {"LONGSHOT_TRACY": "0"}, None, "LONGSHOT_TRACY=0 is off")):
-        check("pack_route: " + why, packs.pack_route(how, env) == want)
-    text = (ROOT / "scripts" / "devtools" / "packs.py").read_text(encoding="utf-8")
-    check("the renderer's own build takes it", 'renderer_env(w["renderer_work"], b["work"], os.environ)' in text
-          and "**renderer_profile(base_work, environ)" in text)
-    check("cmd_pack routes through pack_route", "how = pack_route(route(changed, tree), os.environ)" in text)
-
-
 def check_writer():
     text = (ROOT / "host" / "pgo_rt.c").read_text(encoding="utf-8")
     check("the game module's counters are still driven by HOS_PGO", '#ifndef PGO_ENV\n#define PGO_ENV "HOS_PGO"\n#endif' in text)
@@ -158,16 +123,7 @@ def check_release():
     appimage = (ROOT / "scripts" / "linux" / "appimage.sh").read_text(encoding="utf-8")
     check("the AppImage builds no renderer of its own (every player's build compiles it, with the profile)",
           "RX_VK_ONLY" not in appimage and "RX_VK_PGO" not in appimage)
-    check("the AppImage carries assets/ (the committed profile, for every player's own renderer)",
-          "cp -a nx2 host scripts LICENSE README.md assets tools.lock" in appimage)
-    flow = (ROOT / ".forgejo" / "workflows" / "build-linux.yml").read_text(encoding="utf-8")
-    step = flow[flow.index("- name: longshot_vk.so (build check)"):flow.index("- name: longshot_vk.so with AMD FSR 4")]
-    check("CI's renderer build check takes the profile as a player's build does: the checkout's, else the committed one",
-          'RX_VK_PGO="$VK_PGO" ' in step and "\n          VK_PGO=\n" in step and
-          'if [ -f work/longshot_vk.profdata ]; then VK_PGO="$PWD/work/longshot_vk.profdata"' in step and
-          'xz -dc assets/profiles/longshot_vk.profdata.xz > "$VKW/longshot_vk.shipped.profdata"' in step)
-    check("and a developer's own profile when the checkout has one",
-          "for f in hot_funcs.txt hot_order.txt longshot_pieces.prof longshot_vk.profdata; do" in appimage)
+    check("the AppImage carries assets/profiles/ (the committed profiles)", "assets/profiles" in appimage)
     docs = (ROOT / "docs" / "dev" / "developing.md").read_text(encoding="utf-8")
     for switch in ("RX_VK_PGO=gen", "RX_VK_PGO_FILE=<file>"):
         check("%s is in docs/dev/developing.md (the renderer's play profile)" % switch, switch in docs)
@@ -175,7 +131,6 @@ def check_release():
 
 if __name__ == "__main__":
     check_make_game()
-    check_dev_packs()
     check_writer()
     check_unread_message()
     check_release()

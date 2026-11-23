@@ -465,7 +465,7 @@ class CommandPath(unittest.TestCase):
                     raise AssertionError("live log read")
                 return real_open(path, *args, **kwargs)
             with mock.patch.object(longshot_bridge, "start_session", return_value=session), mock.patch.object(drive, "Game", return_value=game), \
-                 mock.patch.object(ab.packs, "runtime_romfs", return_value=None), mock.patch.object(ab.time, "sleep"), \
+                 mock.patch.object(ab.time, "sleep"), \
                  mock.patch.object(ab, "read_trace", side_effect=[[rows[0]], [rows[0]], rows]), mock.patch.object(ab, "settled", return_value=True), \
                  mock.patch.object(ab.shutil, "copyfile") as copy, mock.patch("builtins.open", side_effect=guarded_open):
                 copy.side_effect = lambda src, dst: None if src.endswith(ab.TRACE) else real_copyfile(src, dst)

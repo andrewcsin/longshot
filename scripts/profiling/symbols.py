@@ -2,12 +2,12 @@
 
 A Windows build's symbols are its linker maps (longshot.map, longshot_vk.map; lld-link's format), a Linux build's are the
 binaries' own (longshot, longshot_vk.so; binutils' nm). A folder of either is the "maps" every subcommand of
-scripts/perf.py takes (--maps; by default RX_MAPS, else work/sa/build).
+scripts/perf.py takes (--maps; by default RX_MAPS, else build-linux/dev-work/build: `dev.py game`'s work folder).
 """
 import bisect, glob, os, re, shutil, subprocess
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-BUILD = os.path.join(ROOT, "work", "sa", "build")
+BUILD = os.path.join(ROOT, "build-windows" if os.name == "nt" else "build-linux", "dev-work", "build")   # (dev.py game's)
 
 # The modules whose frames are Longshot's own code (the game and the runtime, the renderer): Windows, then Linux
 GAME_MODS = ("longshot.exe", "longshot")

@@ -38,6 +38,11 @@ struct Host {
     main_image: crate::info::MainImage,
     romfs_dir: Option<String>,
     resolved: HashMap<String, String>,
+    input: InputState,
+    input_events: Vec<InputEvent>,
+    movie: MovieState,
+    movie_menus: Vec<(u64, crate::movie::MenuChoice)>,
+    mouse: MouseState,
     dirs: HashMap<i32, PathBuf>,
     switches: HashMap<String, String>,
     renderer_options: HashMap<i32, i32>,
@@ -239,6 +244,112 @@ pub fn set_resolved(guest: &str, host: &str) {
 
 pub(crate) fn resolve_read(guest: &str) -> Option<String> {
     with(|h| h.resolved.get(guest).cloned())
+}
+
+/// The host's input words the game side reads, as a test sets them.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct InputState {
+    /// `input::flight_axes`.
+    pub flight: u64,
+    /// `input::free_camera_axes`' axes.
+    pub free_camera: u64,
+    /// `input::free_camera_axes`' height.
+    pub free_camera_height: i32,
+    /// `input::move_stick_held`.
+    pub move_stick_held: bool,
+}
+
+/// What the code under test gave the host's input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputEvent {
+    /// `input::stick`: the four axes and the hold.
+    Stick([i32; 4], i32),
+    /// `input::drag`.
+    Drag(i32, i32, bool),
+    /// `input::clear_toggles`.
+    ClearToggles,
+}
+
+/// Sets the host's input words.
+pub fn set_input(state: InputState) {
+    with(|h| h.input = state);
+}
+
+pub(crate) fn input_state() -> InputState {
+    with(|h| h.input)
+}
+
+pub(crate) fn input_event(e: InputEvent) {
+    with(|h| h.input_events.push(e));
+}
+
+/// What the code under test gave the host's input, oldest first.
+#[must_use]
+pub fn input_events() -> Vec<InputEvent> {
+    with(|h| h.input_events.clone())
+}
+
+/// An input recording's state, as a test sets it (none by default).
+#[derive(Debug, Clone, Default)]
+pub struct MovieState {
+    /// `movie::active`.
+    pub active: bool,
+    /// `movie::playing`.
+    pub playing: bool,
+    /// `movie::clock`.
+    pub clock: Option<f64>,
+    /// The menu choices a playing recording gives, by screen, in order.
+    pub menus: Vec<(u64, crate::movie::MenuChoice)>,
+}
+
+/// Sets the input recording's state.
+pub fn set_movie(state: MovieState) {
+    with(|h| h.movie = state);
+}
+
+pub(crate) fn movie_state() -> MovieState {
+    with(|h| h.movie.clone())
+}
+
+pub(crate) fn movie_menu(screen: u64, choice: crate::movie::MenuChoice) {
+    with(|h| h.movie_menus.push((screen, choice)));
+}
+
+/// The menu choices the code under test recorded, oldest first.
+#[must_use]
+pub fn movie_menus() -> Vec<(u64, crate::movie::MenuChoice)> {
+    with(|h| h.movie_menus.clone())
+}
+
+pub(crate) fn movie_menu_take(screen: u64) -> Option<crate::movie::MenuChoice> {
+    with(|h| {
+        let i = h.movie.menus.iter().position(|(s, _)| *s == screen)?;
+        Some(h.movie.menus.remove(i).1)
+    })
+}
+
+/// The free mouse in the game's menus, as a test sets it.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct MouseState {
+    /// `mouse::game_pointer`.
+    pub pointer: Option<crate::mouse::Pointer>,
+    /// The notches `mouse::wheel_take` gives next (then 0).
+    pub wheel: i32,
+    /// `mouse::left_held`.
+    pub left_held: bool,
+}
+
+/// Sets the free mouse.
+pub fn set_mouse(state: MouseState) {
+    with(|h| h.mouse = state);
+}
+
+pub(crate) fn mouse_state() -> MouseState {
+    with(|h| h.mouse)
+}
+
+pub(crate) fn mouse_wheel_take() -> i32 {
+    with(|h| core::mem::take(&mut h.mouse.wheel))
 }
 
 pub(crate) fn site_callee() -> u64 {
@@ -480,6 +591,32 @@ mod tests {
         set_romfs_dir(Some("/g/romfs"));
         assert_eq!(romfs_rel("/g/romfs/Tex/a.zs").as_deref(), Some("/Tex/a.zs"));
         assert_eq!(romfs_rel("/g/romfsx/Tex/a.zs"), None);
+    }
+
+    #[test]
+    fn a_playing_recordings_menu_choices_are_taken_once_by_screen() {
+        use crate::movie::MenuChoice;
+        reset();
+        set_movie(MovieState {
+            playing: true,
+            menus: vec![(1, MenuChoice::Focus(0x10)), (2, MenuChoice::ItemKey("Bow".into()))],
+            ..MovieState::default()
+        });
+        assert_eq!(crate::movie::menu_take(2), Some(MenuChoice::ItemKey("Bow".into())));
+        assert_eq!(crate::movie::menu_take(2), None);
+        assert_eq!(crate::movie::menu_take(1), Some(MenuChoice::Focus(0x10)));
+        crate::movie::menu(3, &MenuChoice::Focus(4));
+        assert_eq!(movie_menus(), [(3, MenuChoice::Focus(4))]);
+    }
+
+    #[test]
+    fn the_wheel_is_taken_once() {
+        reset();
+        set_mouse(MouseState { wheel: 2, ..MouseState::default() });
+        assert_eq!(crate::mouse::wheel_take(), 2);
+        assert_eq!(crate::mouse::wheel_take(), 0);
+        crate::input::drag(1, -2, true);
+        assert_eq!(input_events(), [InputEvent::Drag(1, -2, true)]);
     }
 
     #[test]

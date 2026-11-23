@@ -41,6 +41,30 @@ pub struct GameHostPad {
     pub stick: [f32; 4],
 }
 
+/// One menu choice of an input recording's (`MovieMenu` of host/input_movie.h).
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct MovieMenu {
+    /// The frame it is at.
+    pub f: u32,
+    /// 1 a focus change, 2 an item choice.
+    pub kind: u8,
+    /// Whether a replay took it.
+    pub used: u8,
+    /// The menu screen.
+    pub screen: u64,
+    /// A focus change's button.
+    pub button: u64,
+    /// An item choice's key, NUL-ended.
+    pub key: [c_char; 64],
+}
+
+const _: () = {
+    assert!(core::mem::offset_of!(MovieMenu, screen) == 8);
+    assert!(core::mem::offset_of!(MovieMenu, key) == 24);
+    assert!(core::mem::size_of::<MovieMenu>() == 88);
+};
+
 /// A folder of the game's, for [`game_host_dir`].
 pub mod dir {
     /// The RomFS folder the game is served from (`hos_romfs_dir`), when it is a folder.
@@ -233,6 +257,61 @@ unsafe extern "C" {
     pub fn game_host_pointer_take(dx: *mut c_double, dy: *mut c_double) -> c_int;
     /// A mod's pointer capture holds the mouse (1), or gives it back to the mouse look (0).
     pub fn game_host_pointer_hold(on: c_int);
+
+    /// host/nn_hid.c: the Debug tools' flight input, the axes as 16-bit fields (right, forward, up from bit 0).
+    pub fn hos_flight_input() -> u64;
+    /// host/nn_hid.c: the free camera's input, its axes as 16-bit fields, and its height key in `*height`.
+    pub fn hos_free_camera_input(height: *mut c_int) -> u64;
+    /// host/nn_hid.c: 1 while the left stick as the game got it is pushed (the player steers Link).
+    pub fn hos_move_stick_held() -> c_int;
+    /// host/nn_hid.c: a stick from the host (left x, y, right x, y; +-32767) until `hold_ms` from now, the latest call's.
+    pub fn hos_hid_stick(lx: c_int, ly: c_int, rx: c_int, ry: c_int, hold_ms: c_int);
+    /// host/nn_hid.c: a drag in screen pixels, as the camera's mouse turns a stick (the right one when `right`).
+    pub fn hos_hid_drag(dx: c_int, dy: c_int, right: c_int);
+    /// host/nn_hid.c: every held toggle let go.
+    pub fn hos_input_clear_toggles();
+
+    // ---- input recordings (host/input_movie.c) ----
+
+    /// 1 while a recording is recorded or played.
+    pub fn hos_input_movie_active() -> c_int;
+    /// 1 while a recording is played (started, not over).
+    pub fn hos_input_movie_playing() -> c_int;
+    /// The Debug tools' action to take at Link's update, given the live one (0 none); `*dropped` 1 when a playback took
+    /// the live one away.
+    pub fn hos_input_movie_action(live: c_int, dropped: *mut c_int) -> c_int;
+    /// The action the game took, recorded (0 none).
+    pub fn hos_input_movie_action_taken(a: c_int);
+    /// Link's position after his update: 1 with `to` when he is to be put back there.
+    pub fn hos_input_movie_link(pos: *const f32, to: *mut f32) -> c_int;
+    /// A stand-in (hos.h): the game clock in 60ths while a recording runs, else -1.
+    pub fn hos_input_movie_clock() -> c_double;
+    /// Recording: a menu choice of the mouse's (kind 1 a focus change, `button`; 2 an item choice, `key`).
+    pub fn hos_input_movie_menu(kind: c_int, screen: u64, button: u64, key: *const c_char);
+    /// Playing: the next of the recording's menu choices for this screen at this frame (1, `*out`), else 0.
+    pub fn hos_input_movie_menu_take(screen: u64, out: *mut MovieMenu) -> c_int;
+    /// Whether the choice taken was given (1) or not met (0).
+    pub fn hos_input_movie_menu_done(met: c_int);
+
+    // ---- the mouse in the game's menus (host/display.c) ----
+
+    /// One of the game's menus is open this frame: the free mouse is its.
+    pub fn hos_mouse_game_menu();
+    /// Frames go on with none of the game's menus open.
+    pub fn hos_mouse_game_menu_gone();
+    /// The wheel's notches since the last call, for a screen that takes only the wheel.
+    pub fn hos_mouse_wheel_take() -> c_int;
+    /// The free mouse over the game's menus: 1 shown, 2 hidden (the wheel only), 0 not the game's (and nothing).
+    pub fn hos_mouse_game_pointer(
+        x: *mut c_int,
+        y: *mut c_int,
+        w: *mut c_int,
+        h: *mut c_int,
+        pressed: *mut u32,
+        wheel: *mut c_int,
+    ) -> c_int;
+    /// A stand-in (hos.h): 1 while the left mouse button is held.
+    pub fn hos_mouse_left_held() -> c_int;
 
     // ---- the RomFS the host indexes ----
 

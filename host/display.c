@@ -361,6 +361,8 @@ int hos_mouse_wheel_take(void) {
     if (wl % WHEEL_DELTA) InterlockedExchangeAdd(&play_wheel, wl % WHEEL_DELTA);
     return wl / WHEEL_DELTA;
 }
+/* (the game side's mouse::left_held, host/oot_menu.c's own test before) the left mouse button held now */
+int hos_mouse_left_held(void) { return (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0; }
 /* the free mouse over the game's menus: its position (client pixels) and the window's size, the buttons pressed
    (HOS_MOUSE_*) and the wheel's notches since the last call. 0 when the Insert menu has it or it is outside the window;
    2 while the cursor is hidden: the wheel only (no presses; the position is not one to point with) */

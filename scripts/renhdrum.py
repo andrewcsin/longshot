@@ -19,7 +19,7 @@ third_party/renhdrum/renhdrum.dll or .so, which .gitignore leaves out) is checke
 
 The Builder's release makes the DLL in CI (.forgejo/workflows/build-windows.yml, scripts/builder_package.py --renhdrum)
 and the AppImage the .so (.forgejo/workflows/build-linux.yml, scripts/linux/appimage.sh), so a player's build places it
-beside the game (nx2/build.py, nx2/make_game.py) with no Rust on their PC. A build without it plays every controller's
+beside the game (longshot-build: build-compile and build-driver's finished_files) with no Rust on their PC. A build without it plays every controller's
 motors or its own HD rumble.
 
 `check` reads the file's headers only (nothing in it is loaded or run): x86-64, the exports host/rumble_renhdrum.c binds,
@@ -62,6 +62,9 @@ RUST_STD = {
                 "8ddc26705e13c46530c898524b0d2657b7d416a25e8d9ffe369a97b23a619bf6"),
     "linux": ("rust-std-%s-x86_64-unknown-linux-gnu" % RUST_VERSION,
               "109b074225bf5b9ea3820890876bfdf4ed161adbfaf94b2b4b5984c85ee5d958"),
+    # (longshot-build's Linux binary, static: scripts/longshot_build.py)
+    "linux-musl": ("rust-std-%s-x86_64-unknown-linux-musl" % RUST_VERSION,
+                   "1dd241eaeb19ff3b5180461c77bdee93d6cafc669eda9de834e7c06b0ec3ca95"),
 }
 # (host/rumble_renhdrum.c's RH_FUNCS, each with the renhdrum_ prefix)
 EXPORTS = tuple("renhdrum_" + n for n in (
@@ -263,7 +266,8 @@ def unpack_component(archive, name, prefix):
 
 
 def toolchain(cache, target):
-    """The pinned Rust for target, unpacked once under cache (a folder named by the parts' hashes): its bin/ folder"""
+    """The pinned Rust for target (a RUST_STD key), unpacked once under cache (a folder named by the parts' hashes): its
+    bin/ folder"""
     parts = RUST[host()] + [RUST_STD[target]] + ([RUST_STD[host()]] if host() != target else [])
     key = hashlib.sha256("".join(h for _, h in parts).encode()).hexdigest()[:16]
     prefix = os.path.join(cache, "rust-%s-%s" % (RUST_VERSION, key))
@@ -292,16 +296,17 @@ def locked_crates(lock):
     return out
 
 
-def vendor_crates(cache, into):
-    """Cargo.lock's crates, each downloaded once into cache and checked by its SHA-256, unpacked into into/ as a cargo
-    directory source (the .cargo-checksum.json cargo asks for, with the package's checksum, which --locked compares)"""
-    with open(os.path.join(SRC, "Cargo.lock"), encoding="utf-8") as f:
+def vendor_crates(cache, into, lock=None):
+    """Cargo.lock's crates (third_party/renhdrum's, or lock), each downloaded once into cache and checked by its SHA-256,
+    unpacked into into/ as a cargo directory source (the .cargo-checksum.json cargo asks for, with the package's checksum,
+    which --locked compares)"""
+    with open(lock or os.path.join(SRC, "Cargo.lock"), encoding="utf-8") as f:
         crates = locked_crates(f.read())
     os.makedirs(into)
     for name, version, want in crates:
         archive = os.path.join(cache, "crates", "%s-%s.crate" % (name, version))
         if not (os.path.isfile(archive) and helpers.sha256_file(archive) == want):
-            print("renhdrum: downloading the %s %s crate" % (name, version), flush=True)
+            print("downloading the %s %s crate" % (name, version), flush=True)
             os.makedirs(os.path.dirname(archive), exist_ok=True)
             try:
                 helpers.download("%s%s/%s-%s.crate" % (CRATES, name, name, version), archive, want, timeout=300)

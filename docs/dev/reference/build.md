@@ -1,105 +1,232 @@
 # The build
 
-How `nx2/make_game.py` and `nx2/build.py` turn a dump into a game folder: the steps, what each part is compiled with,
-the switches the build reads, and how it schedules compilers. To set up a PC and run a build, see [setup](../setup.md);
-for quick builds, caches and what builds again, see [developing](../developing.md#build-quickly). The stages from dump to
-game folder are drawn in [architecture](architecture.md#from-dump-to-game-folder).
+How to run `longshot-build`: its commands and options, the switches it reads, the compiler memory gate, the guest
+profile, how long a build takes, and what each error means. How the builder works inside (the lift, the units, gen/,
+the caches' keys) is in [the builder](builder.md); what a launcher reads from it is in [its events](build-events.md). To
+set up a PC, see [setup](../setup.md); for quick builds against a base, see [developing](../developing.md#build-quickly).
 
-## The steps by hand
+## Build a game folder
 
-`make_game.py` runs all of these. Each also runs alone:
+`longshot-build` is in `rust/target/release/` once built (`cd rust && cargo build --release`), and in every player's
+builder beside the tree it builds from. It finds that tree (`host/`, `gpu/vk/`, `third_party/`, `assets/`) at or above
+its own folder; `--root` or `LONGSHOT_ROOT` names another.
+
+```sh
+longshot-build build --game <file.nup> --out <game folder>     # a first build
+longshot-build update <game folder>                            # the same folder again, from what it was built from
+longshot-build check --game <file.nup>                         # the supported build? (exit 0: yes; 1: no)
+longshot-build share <game folder> [--out <dir>]               # the pipeline list zipped for the "Submit your pipelines" issue
+longshot-build --version
+```
+
+`--game` is a .nup, or a folder with `romfs/` and `exefs/` in it (an unpacked dump: a developer's; its romfs is
+hard-linked into the game folder, a copy across drives). A game folder built from a .nup reads its romfs from the .nup
+in place: **keep the .nup where it was**, or the game stops with `nup_moved` and the folder must be built again
+([the romfs, read in place](builder.md#the-romfs-read-in-place)).
+
+| Option | What it does |
+|---|---|
+| `--work <dir>` | The work folder. Default: one per game folder in the per-user cache ([where things are](#where-things-are)) |
+| `--store <dir>` | The stores' folder (the object store and the lifts' store), shared by every work folder. Default: `LONGSHOT_STORE`, else the cache's `store/` |
+| `--root <tools>` | The tree to build from. Default: `LONGSHOT_ROOT`, else found beside the program |
+| `--jobs N` | Workers for every step that runs side by side: the lift's units, the compilers, the prompts' textures, the shader preparation. Default: `LONGSHOT_JOBS`, else one per CPU thread but one; `0` is the default. The [memory gate](#the-compiler-memory-gate) holds back the big compiles either way |
+| `--json` | [Events](build-events.md) as JSON Lines on stdout, and nothing else there. Without it, the same as text for a person |
+| `--language <code>` | The game's language (`en-US`, `en-GB`, `fr`, `fr-CA`, `de`, `it`, `es`, `es-419`, `pt-BR`, `nl`, `pl`, `ru`, `ja`, `ko`, `zh-Hans`, `zh-Hant`). Default: the folder's, else the system's (`LC_ALL`, `LC_MESSAGES`, `LANG`, `LANGUAGE`), else `en-US`. `update` keeps the folder's |
+| `--upscaler dlss,fsr4\|none` | Upscalers built in. `dlss` needs NVIDIA's SDK in `LONGSHOT_NGX_SDK` ([setup](../setup.md#upscaler-sdks-optional)). `update` keeps the folder's unless given |
+| `--compile-shaders most\|all` | What the shader preparation builds, written to `longshot_options.ini` (`compile_shaders=`): `most` (default), or `all`, the predicted pipelines too (about 40 % more time) |
+| `--no-prepare-shaders` | Leave the shader preparation to the game's first start |
+| `--user <folder>` | The user folder the game is started with: its `mods.json` says which mods' ExeFS patches go in |
+| `--log <file>` | A second copy of the log, beside the work folder's `build.log` |
+
+Exit status: 0 done, 1 stopped (the `error` event says why), 2 a command line it does not take (said on stderr with the
+usage).
+
+### One stage at a time
+
+For developers, to run and time a stage alone. Each takes `--json`.
 
 | Command | What it does |
 |---|---|
-| `python -I nx2/nup.py <file.nup> --extract work/dump` | Unpack a `.nup` to `exefs/` and `romfs/` (newest title) |
-| `python -I nx2/dump.py --dump <folder> --set` | Say what the dump is, and record it in `work/dump.txt` |
-| `python -I nx2/lift.py --standalone --write` | Lift the game to C in `work/sa/gen` |
-| `python -I nx2/build.py --standalone --jobs 4` (`mise run build-dev`: `LONGSHOT_JOBS`, else a compiler per CPU thread but one) | Compile the lifted tree into `work/sa/build/` |
-| `RX_VK_ONLY=1 python -I nx2/build.py --standalone --jobs 4` | The renderer alone, no lift |
+| `longshot-build image --game <...> --work <dir> [--out <folder>] [--user <folder>]` | The read stage: `<dir>/exefs/` and `<dir>/image/` (the mods read from `--out`'s, default `<dir>/folder`) |
+| `longshot-build index --game <file.nup> --out <folder>` | The romfs's index alone, into `<folder>` |
+| `longshot-build lift --work <dir> [--store <dir>] [--jobs N]` | The lift, from `<dir>/image/` to `<dir>/gen/`, with the tree's tables and guest profile |
+| `longshot-build compile --work <dir> [--store <dir>] [--jobs N] [--upscaler ..]` | The compile of `<dir>/gen/` and the tree into `<dir>/build/`, with the environment's switches (a release build only with `RX_RELEASE=1`) |
 
-`OOT_DUMP` (or `OOT_EXEFS` / `OOT_ROMFS`) and `OOT_WORK` override `work/dump.txt` and the work folder.
+The lifter has its own command for its parts, `longshot-lift` (`lift`, `discover`, `sites`, `profile`, `words`,
+`decode`; [the builder](builder.md#the-whole-lift)).
 
-Changing translator code changes the lift key: an update with a cached base translation must lift again. Unchanged
-generated objects can still be reused from the object cache.
+## What builds again
 
-## What the build compiles
+Everything is cached by exactly what makes it ([the builder](builder.md#the-lifts-cache)):
 
-- **Lifted chunks** compile at `-O1`. The **hot list** (`assets/profiles/hot_funcs.txt`, the functions the game spends
-  most of its time in) goes into eight hot pieces built at `-O2` (`RX_HOT_OPT`). A list named by `A64_HOT_FUNCS` (empty:
-  none), else a checkout's own `work/hot_funcs.txt`, goes first; `LONGSHOT_HOT_LIST=0` builds with none. A new list
-  comes from `scripts/perf.py hotlist` over all-thread samples of a build with no list ([profiling](profiling.md)).
-- **The shared A64 helpers** (`a64_rt.c`, `a64_suyu.c`) compile at `-O2`; `RX_A64_RT_O2=0` builds them at the lifted
-  chunks' level.
-- **Giant functions** (256 KB of C or more) compile as pieces (`LONGSHOT_SPLIT_GIANTS`, 8 KB).
-- **An all-`-O2` build**: `LONGSHOT_CHUNK_OPT=all` (or a file naming `code_*.c` chunks or `f_` functions), cut into parts of
-  `LONGSHOT_CHUNK_PART_MB` (6) to keep the compile time down.
-- **The renderer** is built with a play profile, `assets/profiles/longshot_vk.profdata.xz`; a checkout's own
-  `work/longshot_vk.profdata`, or `RX_VK_PGO` set by hand, goes first. A function changed since the recording compiles
-  without profile data ([recording one](../developing.md#record-the-renderers-play-profile)).
-- **CPU level**: `-march=native` on a CPU with `x86-64-v3`'s features, else `x86-64-v2`, else `x86-64` (`RX_MARCH`).
-
-Each build writes `work/sa/build/compile_commands.json` for clangd and clang-tidy (the lifted C left out).
+- **The read stage** runs every build (about a second): the exefs, the patches, the image, and the romfs's index
+  beside the lift and the compile.
+- **The lift** is skipped when its key is the same (0.2 s). Otherwise only the units whose functions' keys changed are
+  lifted again, and only units whose text changed are written: a mod, a hook site or an ExeFS patch that changes one
+  function lifts one unit.
+- **An object** is compiled again only when its compiler, flags, source or a header it read changed. A header edit
+  compiles the files that include it; a new builder version that lifts the same units compiles nothing of the game.
+  `host/version.c` and `gpu/vk/vk_version.cpp` carry the version line, so they compile again when the version or the
+  sources' fingerprint changes.
+- **A link** is skipped when nothing it reads changed.
+- **The assets** are each cached by their inputs: one changed text archive remakes that language, one face's picture
+  that face's prompts.
+- **The shader preparation** has real work only when the shader translator's stamp changed ([the
+  builder](builder.md#the-compile)): any code change to `gpu/vk/eden`, `gpu/vk/sirit`, `gpu/vk/compat`,
+  `vk_shader.cpp`, `vk_bank.cpp` or `vk_state.h` makes every player translate every program again
+  ([switches](switches.md#adding-or-removing-a-switch)).
 
 ## Build switches
 
-Read by the build, not the game, so they are not in `switches.def`.
+Read by the builder, not the game, so they are not in `switches.def`. An on/off switch follows the game's rule: unset,
+empty, `0`, `false`, `off` or `no` is off.
+
+**Where and how much**
 
 | Switch | What it does |
 |---|---|
-| `LONGSHOT_JOBS=<n>` (or `--jobs`) | Compilers at once. Default: one per CPU thread but one, each started when memory holds it ([below](#the-compiler-memory-gate); `LONGSHOT_MEM_GATE=0` turns that off). Given (not 0), it is also the most workers of every other step `make_game.py` runs side by side: the lift's processes and its discovery, the prompts' faces, and the shader preparation, started on that many CPUs (`nx2/build_jobs.py`). Not given: each step keeps its own count |
+| `LONGSHOT_CACHE=<dir>` | The per-user cache: the work folders and, by default, the stores. Default: `%LOCALAPPDATA%\Longshot\Build` on Windows, `$XDG_CACHE_HOME/longshot-build` (else `~/.cache/longshot-build`) elsewhere |
+| `LONGSHOT_STORE=<dir>` | The stores' folder (`--store` wins) |
+| `LONGSHOT_ROOT=<dir>` | The tree to build from (`--root` wins) |
+| `LONGSHOT_JOBS=<n>` | Workers (`--jobs` wins); `0` or empty: one per CPU thread but one. Not a whole number: `bad_jobs` |
+| `LONGSHOT_MEM_GATE=0` | Compilers start by the job count alone ([below](#the-compiler-memory-gate)) |
 | `LONGSHOT_MEM_LIMIT_GB=<n>` | Memory the compilers may reserve together, whatever is free now |
-| `LONGSHOT_LIFT_JOBS=<n>` | Processes that write the lifted C |
-| `LONGSHOT_KEEP_BUILD_FILES=1` | Keep the lifted C and objects after a build |
-| `LONGSHOT_OBJ_STORE=<dir>` | One store of compiled objects shared by every work folder (hard links: same drive) |
-| `LONGSHOT_LIFT_STORE=<dir>` | Translations shared by every work folder with the same lift key |
-| `LONGSHOT_NO_PREPARE=1` | Skip the shader preparation. A run that dies or hangs inside the GPU driver's compiler is started again without that shader: [shader preparation](shader-preparation.md) |
-| `LONGSHOT_ROMFS_IN_PLACE=1` (or `--romfs-in-place`) | With `--romfs` and `--exefs`: read the romfs where it is; the game folder has no `romfs`, so start the game with `--romfs <folder>`. Passed over by a `.nup` or `--update` build (the switch with them is refused). `dev.py packs` sets it for packs |
-| `LONGSHOT_HOT_LIST=0` | No hot list (lifts again) |
-| `A64_HOT_FUNCS=<file>` or empty | This hot list (a relative path from the checkout's root), or none; the lift key hashes the list's contents |
-| `RX_A64_RT_O2=0` | The shared A64 helpers at the lifted chunks' level instead of `-O2` (compile only: not in the lift key) |
-| `RX_HOT_OPT=<level>` | The hot pieces' level (`O2`; `O1` for a fast build) |
-| `LONGSHOT_CHUNK_OPT=all` or `<file>` | Lifted chunks at `-O2` (`LONGSHOT_CHUNK_LEVEL`, `LONGSHOT_CHUNK_PART_MB`) |
-| `LONGSHOT_SPLIT_GIANTS=<KB>` | Piece size for giant functions (8; `0` off) |
-| `LONGSHOT_SPLIT_DIRECT=0` | The pieces of a `LONGSHOT_SPLIT_GIANTS` function go through its dispatch loop only, as before this switch: each goto into another piece returns to the loop, which calls the piece that owns the label. On by default, the pieces jump to each other themselves (`musttail`, with clang's `preserve_none` calling convention, the function's guest registers and flags as arguments in registers), and come back to the loop only for a guest return or tail call; a compiler without those attributes builds the loop either way. A function with guest locals (`nx2/guest_locals.py`) is split in both modes: its locals cross a cut as the pieces' arguments, or through a struct of the loop's in this mode. Compile-time; the objects of each mode are kept apart (the flag names it) |
-| `LONGSHOT_LIGHT_PASSES=0` | Compile small chunks with every module pass (light passes need LLVM 22+) |
-| `RX_MARCH=<level>` | CPU level |
-| `RX_VK_ONLY=1` | The renderer alone |
-| `RX_GAME_ONLY=1` | The game alone, the renderer neither compiled nor linked (`dev.py pack` sets it when a change can't reach the renderer; compile only: not in the lift key) |
-| `RX_RELEASE=1` | A release build: no console window, shaders prepared before the title (`make_game.py` sets it) |
-| `RX_PGO=gen` or `<file>`, `RX_VK_PGO=gen` or `<file>` | Count branches for a profile, or build with one: the hot pieces, the renderer |
-| `LONGSHOT_THIRD_PARTY_OBJECTS=0` or `<dir>` | The prebuilt third-party objects a release ships (`0`: compile them) |
-| `LONGSHOT_TRACY=1` | A Tracy build ([profiling](profiling.md#tracy)) |
-| `LONGSHOT_NGX_SDK=<dir>`, `LONGSHOT_FSR=1` | Build with NVIDIA DLSS, AMD FSR 4 ([setup](../setup.md#upscaler-sdks-optional)) |
-| `A64_FASTFP`, `A64_LOCAL_REGS`, `A64_LOCAL_FLAGS`, `A64_LOCAL_FUNCS` | Lift-time switches (`nx2/fastfp.py`, `nx2/guest_locals.py`); they change the lift key |
-| `A64_CAMERA_DIAGNOSTICS=1` | Camera-clearance counters and trace, read when the game runs (`host/oot_wide_sites.c`, the hook sites `wide.clearance*`), not by the lift. In the game's working directory, create `camera-clearance.trace` to log up to 256 hits per site, then remove it and allow a hit before creating it again. Counters continue between traces. Diagnostic runs check for the marker on every hit. |
-| `A64_FASTFP_STORES=0`, `A64_FASTFP_VMOVES=0` | Fast float regions (`nx2/fastfp.py`) stop at a guest store, or at a vector move or shuffle (`nx2/fastvec.py`'s `a64_vld16`, `a64_vdup`, `A64_EXT16`, `A64_EXT8`, `a64_tbl1`), as before. Both on by default: a region may hold stores but no load after one, and its fast copy keeps their addresses and values and stores them, in order, once its MXCSR check passed (its exact copy is unchanged). Lift-time switches: they change the lift key |
-| `A64_VECFP=0` or a list of `elem`, `vec`, `minmax`, `fcvt` | The SSE fast paths for the float forms the translator otherwise does lane by lane (`nx2/vecfp.py`); each keeps a result only where it is provably Arm's, else the instruction's own C runs. All on by default; `0` lifts exactly as without them. A lift-time switch: it changes the lift key |
-| `A64_FPXKEEP=0` | Without `nx2/fpxkeep.py`: float ops with a NaN or infinite operand, and multiply-adds that cancel exactly, go to the software bodies as before. On by default: inside the float gate (round to nearest, DN = 0, IXC set) their exact results are kept from the operands' bits; invalid ones (inf - inf, inf * 0) still take the bodies, and a binary64 multiply-add that cancels is kept only with a host FMA. A lift-time switch: it changes the lift key |
-| `A64_SUB_V=0` | A flag-setting subtraction's V (SUBS, CMP, CCMP) written as the result's sign xor (a < b, signed), which is the same bit, so that the compiler folds the signed conditions (LT, GE, GT, LE: N against V) to one host compare (`nx2/cmpflags.py`). On by default; `0` lifts exactly as without it. A lift-time switch: it changes the lift key |
+| `LONGSHOT_MEM_RESERVE_GB=<n>` | Memory the gate keeps free (1.5) |
+| `LONGSHOT_NO_PREPARE=1` | Leave the shader preparation to the game's first start (as `--no-prepare-shaders`). A preparation that dies or hangs inside the GPU driver's compiler is started again without that shader: [shader preparation](shader-preparation.md) |
+
+**The compile**
+
+| Switch | What it does |
+|---|---|
+| `LONGSHOT_IR_LEVEL=<level>` | The lifted units' level (`O1`) |
+| `RX_HOT_OPT=<level>` | The guest profile's hot units' level (`O2`; `O1` for a fast build, never measured) |
+| `RX_A64_RT_O2=0` | The lift's runtime (`gen/rt`) at the lifted units' level instead of `-O2` |
+| `RX_MARCH=<level>` | The game's CPU level. Default: this PC's CPU (`-march=native`); `cpu_unknown` when clang cannot say what that is |
+| `RX_VK_PGO=gen\|<file>` | The renderer counts branches for a profile, or builds with this one. Default: `assets/profiles/longshot_vk.profdata.xz` ([recording one](../developing.md#record-the-renderers-play-profile)) |
+| `RX_RELEASE=1` | A release build: no console window, shaders prepared before the title. `build` and `update` always are; `compile` only with it |
+| `LONGSHOT_THIRD_PARTY_OBJECTS=<dir>\|0` | The prebuilt third-party objects. Default: the tools' `third_party_objects/`; `0`: compile them |
+| `LONGSHOT_TRACY=1`, `LONGSHOT_TRACY_FIBERS=1` | A Tracy build ([profiling](profiling.md#tracy)); the game's fibers told to Tracy |
+| `LONGSHOT_NGX_SDK=<dir>` | NVIDIA's NGX SDK, for `--upscaler dlss`; ignored by a build that did not ask for DLSS |
+| `LONGSHOT_VERSION=<name>` | The release's name. Default: a `VERSION` or `version.txt` file at the root, else `git describe` of the version tags |
+
+**The tools**
+
+| Switch | What it does |
+|---|---|
+| `EMSDK=<dir>` | Where clang and lld are looked for when not on the PATH (`~/emsdk`, `C:\emsdk`) |
+| `RX_TARGET=windows`, `LONGSHOT_MINGW=<dir>` | The Windows game, with llvm-mingw's clang, headers and libraries (on Linux: the Windows game built there; its shaders are prepared on the PC that plays it) |
+| `LONGSHOT_SYSROOT=<dir>` | The root a Linux build compiles and links against (the AppImage's) |
+| `RX_CPM=<dir>` | A CPM package cache, looked in first for the Vulkan, SPIR-V and VMA headers and FFmpeg |
+| `LONGSHOT_VULKAN_HEADERS`, `LONGSHOT_SPIRV_HEADERS`, `LONGSHOT_VMA_HEADERS` | Each a package root or its `include/` |
+| `LONGSHOT_FFMPEG=<prefix>` | FFmpeg's static libraries (Linux; else `pkg-config`'s) |
+| `LONGSHOT_SDL2=<file>` | `libSDL2-2.0.so.0` to put beside a Linux game |
+| `LONGSHOT_TOOLS`, `LONGSHOT_BUILDER_EXE` | Set by a packaged builder: the game folder gets the builder's launcher, and `longshot_version.txt` names the builder |
+
+**The read stage** takes `HOS_MODS` and `HOS_OPTIONS_FILE` as the game does, to find the same mods' ExeFS patches. The
+shader preparation runs the game without the builder's own environment (its `LONGSHOT_*` switches, the AppImage's
+libraries), but with `LONGSHOT_SHADER_STORE`, so it prepares in the store the game plays with.
+
+<!-- TODO(dev.py): build_compile reads RX_VK_ONLY and RX_GAME_ONLY (Mode::RendererOnly, Mode::GameOnly), but
+longshot-build's compile_options sets Mode::Game, so neither reaches a longshot-build command today; dev.py vk and
+dev.py pack's game-only packs need a way in (an option, or compile_options keeping the mode). -->
 
 ## The compiler memory gate
 
-`MemoryGate` in `nx2/build.py` starts each compiler by the memory there is, not only by `--jobs`:
+`build_core::memory::Gate` starts each compiler by the memory there is, not only by `--jobs`:
 
 - A compile starts when the free memory, less what the running compilers may still take on top of what they hold now,
-  keeps its own peak (`mem_need`, an estimate from the file's size and its largest function) and
-  `LONGSHOT_MEM_RESERVE_GB` (1.5) free. With `LONGSHOT_MEM_LIMIT_GB` the needs of those running and its own must fit in
-  that instead, whatever is free.
+  keeps its own peak (an estimate from the unit's size and its largest function) and `LONGSHOT_MEM_RESERVE_GB` (1.5)
+  free. With `LONGSHOT_MEM_LIMIT_GB` the needs of those running and its own must fit in that instead, whatever is free.
 - Some always run: up to 4 on Windows (half the threads on smaller CPUs), which pages rather than fails; one on Linux.
-- **What a running compiler holds** is `rss_mb`: the resident memory of the compiler driver and all its descendants, not
-  the small driver alone. A compiler whose `Popen.poll()` says it has ended counts 0, before any counter is read, so a
-  stale process-tree sample or a reused PID never adds memory. Counters that can't be read count 0 too.
+- **What a running compiler holds** is the resident memory of the compiler and all its descendants. A compiler that
+  has ended counts 0, and so does a counter that can't be read.
+- The free memory is read again every second, so a program opened during a build makes later compiles wait.
 
-`tests/test_rss_liveness.py` and `tests/test_mem_gate_children.py` check this without a compiler or the game.
+The scheduler starts the costliest units first; when the first waiting one does not fit, the next that does starts
+instead, so the CPUs stay busy while a big one waits for room.
+
+## Where things are
+
+The work folders and the stores are in the per-user cache, apart from the game folder and the tools:
+
+```
+<cache>/work/<game folder's name>-<hash>/    exefs/, image/, gen/, build/, build_times.json, build.log, longshot-build.lock
+<cache>/store/compile/                       the object store
+<cache>/store/lifts/<key>/                   whole lifts
+```
+
+The layout and what each holds: [the builder](builder.md#the-stores-and-the-work-folder). A first build writes about
+6 GB of lifted IR and 2 GB of objects there; the builder warns (`low_disk_space`) below 9 GB free for a first build
+and 1 GB in the game folder. Keep the work folder to keep updates quick; deleting it, or the whole cache, only makes the
+next build a first build. The game folder must not be inside the work folder, the stores or the tools, nor hold them
+(`game_folder_overlaps`).
+
+## The guest profile
+
+The lifter places and optimises the game's code by the guest profile, `assets/profiles/guest.profile` ([the
+builder](builder.md#the-guest-profile)). It replaces the hot list and the hot pieces' clang profile. It holds
+addresses, hashes and counts, nothing of the game's code, so it is committed.
+
+### Record the guest profile
+
+1. Build a game folder as usual: `longshot-build build --game <file.nup> --out <folder> --work <work>`.
+2. Lift it instrumented and compile it: `longshot-lift lift --work <work> --repo . --exefs <work>/exefs
+   --profile-generate`, then `longshot-build compile --work <work>`.
+3. Put `<work>/build/longshot` (`longshot.exe`) over the folder's game, and play the scenes the profile should cover
+   with `HOS_GUEST_PROFILE=<raw>` set: `host/guest_profile.c` writes the counts every 10 s and at exit. Create
+   `<raw>.reset` to clear the counters (after the loading), `<raw>.dump` to write them now.
+4. Make the profile, adding to the committed one: `longshot-lift profile --map <work>/gen/profile_map.txt --raw <raw>
+   --into assets/profiles/guest.profile --out assets/profiles/guest.profile`. Several `--raw` files add up.
+5. Build again: the profile is in the lift's key, so the next build lifts and compiles the game with it.
+
+A profile changes the game's code layout and levels: measure it like any perf change (the
+[measure skill](../../../.claude/skills/measure/SKILL.md)), on this PC and another GPU.
+
+<!-- TODO(main): steps 2-3 are read from the code (longshot-lift lift --profile-generate, longshot-build compile,
+host/guest_profile.c, host/hos_paths.h) and not run end to end; no guest.profile is committed yet. -->
 
 ## Build times
 
-A player's first build on Linux (Ryzen 9 7900X, 30 GB, RTX 3090, NVMe SSD, 24 jobs, Compile shaders Most) takes about
-**14 minutes**: about 1 minute to read the game, 1 to lift, 5 to compile and link, 1 to finish the folder and 5 to prepare
-the shaders. Peak memory is about 15 GB above what is in use.
+Measured on a Ryzen 9 7900X (12 cores, 30 GB), NVMe SSD, Linux, `--jobs 6`, from `build_times.json` in the work
+folder: a **first build** of the game's 1,011 units took 7 minutes (421 s, the compile 419 s of it; its lift came from
+the store, and a cold lift adds about 15 s at 6 jobs), and an **update with nothing changed** 2.2 s (read 0.8 s, lift
+0.1, compile 0.3, finish 0.9). A rebuild that compiled two changed units and linked took 10.3 s. The shader preparation comes after and is not in these times: about 5 minutes on an RTX 3090 with `most`.
 
-These numbers are quoted in the player docs (`docs/user/`): change them together. How to measure them
-again: [developing](../developing.md#measure-the-build-time).
+These numbers are quoted in the player docs (`docs/user/`): change them together. How to measure them again:
+[developing](../developing.md#measure-the-build-time).
+
+## When a build stops
+
+Every failure a player can act on is an `error` event with a stable `code` and a sentence for the player; the full
+list is in [the events](build-events.md#codes). The builder's own failures (`io`, `tool_failed`, `bad_data`) ask for
+the build log, `build.log` in the work folder.
+
+| Code | What happened | What to do |
+|---|---|---|
+| `game_not_found`, `game_folder_incomplete`, `not_a_nup` | `--game` is not a .nup, nor a folder with `romfs/` and `exefs/` | Choose the .nup the dumper wrote |
+| `nup_missing`, `nup_incomplete`, `nup_unreadable`, `nup_locked`, `nup_drive_error` | The .nup can't be opened, ends early, is locked by another program (Windows: a backup, sync or virus scan), or its drive failed a read | Close what holds it, copy it again, or build from a copy on another drive |
+| `nup_moved` | The game folder's index names a .nup that is gone or not the one it was built from (said by the game at its start) | Build again from the .nup where it is now |
+| `unsupported_build`, `not_a_module` | Not the supported version (program `0400486024DEC000`, v131072, build `e0f3ccfa`) | Dump the supported version; `check` says which build it is |
+| `romfs_incomplete`, `dump_damaged`, `dump_has_links`, `dump_unreadable` | Files missing or damaged (more than the stand-ins can cover), or links in an unpacked dump | Dump again; `longshot_damaged_files.txt` lists what was damaged |
+| `work_folder_busy` | Another build holds the work folder | Wait for it, or stop it |
+| `game_folder_not_writable`, `game_folder_link`, `game_folder_overlaps` | The game folder can't be written, has a link in it, or is inside the builder's own folders | Choose a folder of your own |
+| `game_running`, `stage_failed` | The new files could not replace the old (the game is running from there) or could not be written; the old game is untouched | Close the game, free room, build again |
+| `disk_full`, `drive_error` | No room, or the drive could not read its own files | Free room; repair the drive (`chkdsk <drive> /f` on Windows) |
+| `not_built_here` | `update` of a folder this builder did not build (no `longshot_build.json`) | `build` into it once |
+| `tools_incomplete`, `stage_not_ready` | The tree is not beside the program | Install the tools again, or `--root` |
+| `compiler_missing`, `cpu_unknown`, `vulkan_headers_missing`, `ffmpeg_missing` | A tool or a package is missing | [Setup](../setup.md#3-set-up-the-compiler); `RX_MARCH` for `cpu_unknown` |
+| `dlss_sdk_missing` | `--upscaler dlss` without `LONGSHOT_NGX_SDK` | Fetch the SDK, or build without DLSS |
+| `compile_failed`, `link_failed`, `renderer_link_failed` | A file did not compile, or a module did not link | Read `build.log`. The next build does not fail the same way at once: a lifted unit that failed is lifted again, a failed link's objects compiled again |
+| `image_missing`, `lift_missing` | `lift` or `compile` alone, before the stage before it | Run `image`, then `lift` |
+| `bad_jobs`, `bad_language`, `bad_upscaler`, `bad_compile_shaders` | An option's value | The text names what it takes |
+
+Warnings do not stop a build: `slow_disk`, `low_disk_space`, `asset_not_made` (the game shows its own text, prompts or
+shaders without it), `shaders_not_prepared` (the game prepares them at its first start), `old_romfs` (an older build's
+romfs folder in the game folder, removed), `romfs_copied` (an unpacked dump's romfs copied, not linked: another drive),
+`no_npdm`.
+
+A [hook site](hooks.md#why-a-build-stops-here) that does not resolve stops the lift with its own message, naming the
+site.
 
 ## Where dev data lives
 
@@ -108,39 +235,34 @@ Everything the development tools keep goes in one **development folder**, apart 
 `%LOCALAPPDATA%\longshot-dev` on Windows, or `LONGSHOT_DEV_HOME`. `python -I scripts/dev.py paths` prints it and each
 part; `dev.py paths <part>` prints one, for scripts.
 
-| Part | What | Before | Its own variable |
-|---|---|---|---|
-| `bases/` | Shared bases, one per commit of main (`dev.py base`) | `~/.cache/longshot-dev/bases` | |
-| `builder/` | `tools.lock`'s build tools, one folder per `tools.lock` | `~/.cache/longshot-dev/builder` | |
-| `stores/objects/` | Compiled objects every base and pack shares | `~/.cache/longshot-objects` | `LONGSHOT_OBJ_STORE` |
-| `stores/lifts/` | Translations every base and pack shares | `~/.cache/longshot-lifts` | `LONGSHOT_LIFT_STORE` |
-| `queue/` | The job queue's `history.jsonl`, jobs' `tmp/`, `nvcache/` | `~/.cache/longshot-queue` | `LONGSHOT_QUEUE_STATE` |
-| `config/` | `dev_build.json`, `job_queue.json` | `~/.config/longshot/` | |
-| `work/` | `mise run build`'s work folder (`work-windows/`: `RX_TARGET=windows`) | `~/.cache/longshot-builder`, the player builder's | `--work` |
-| `sdk/` | `scripts/fetch.py`'s SDKs: `ngx-linux/`, `ngx-windows/`, `ffx/`, `xess/` | `build-linux/ngx-sdk`, `work/*-sdk` | `LONGSHOT_NGX_SDK` |
-| `runs/` | Game runs: `control/` (`longshot_ctl.py`), `memtour-*`, `cover-*` | `work/control-runs`, `work/memtour-*` | `--root`, `--out` |
-| `update/` | `dev.py update`'s worktree `tree/`, `work/`, the game folder's `backups/`, `history.md` | | |
-| `tools/` | glslang (`mise run setup`) and Tracy's capture tools (`mise run tracy-tools`) | `~/glslang-16.6.0`, `_deps/tracy-0.15.0` | |
+| Part | What | Its own variable |
+|---|---|---|
+| `bases/` | Shared bases, one per commit of main (`dev.py base`) | |
+| `builder/` | `tools.lock`'s build tools, one folder per `tools.lock` | |
+| `stores/` | The builder's stores, which every base and pack shares (`compile/`, `lifts/`) | `LONGSHOT_STORE` |
+| `queue/` | The job queue's `history.jsonl`, jobs' `tmp/`, `nvcache/` | `LONGSHOT_QUEUE_STATE` |
+| `config/` | `dev_build.json`, `job_queue.json` | |
+| `work/` | `mise run build`'s work folder (`work-windows/`: `RX_TARGET=windows`) | `--work` |
+| `sdk/` | `scripts/fetch.py`'s SDKs: `ngx-linux/`, `ngx-windows/`, `ffx/`, `xess/` | `LONGSHOT_NGX_SDK` |
+| `runs/` | Game runs: `control/` (`longshot_ctl.py`), `memtour-*`, `cover-*` | `--root`, `--out` |
+| `update/` | `dev.py update`'s worktree `tree/`, `work/`, the game folder's `backups/`, `history.md` | |
+| `tools/` | glslang (`mise run setup`) and Tracy's capture tools (`mise run tracy-tools`) | |
 
-On Windows the old places were `%LOCALAPPDATA%\Longshot\{dev,objects,lifts,queue}` and `%APPDATA%\Longshot\` for the
-two settings files. The queue's tickets stay where every version of the queue looks: `$XDG_RUNTIME_DIR/longshot-queue`
-(Windows: `%LOCALAPPDATA%\Longshot\queue\tickets`). Tooling's sign-in and chat files stay in `~/.config/longshot`
-(`%APPDATA%\Longshot`). A checkout keeps its own `build-linux/` (`build-windows\`: runtimes, `dev.py game`'s
-folders, `deps/`) and `work/` (`nx2/build.py` and the steps by hand).
+<!-- TODO(dev.py): confirm dev.py gives longshot-build --store <dev folder>/stores (it had stores/objects and
+stores/lifts through LONGSHOT_OBJ_STORE and LONGSHOT_LIFT_STORE, which longshot-build does not read), and that
+`mise run build` runs longshot-build with work/ as its --work. -->
 
-**On a PC set up before the development folder**, run `python -I scripts/dev.py migrate` once, when `dev.py queue
-status` shows no job (`--dry-run` says what would move). It moves the old places of the first six parts in, by a rename
-on one drive (a checked copy across drives), holding every base while it does, and leaves a link at each old place, so a
-session still running older tools keeps working. Until then the tools read the old places. A part the development
-folder has already is merged; a name both have stays at the old place, and `migrate` names it. The other parts start
-empty: fetch an SDK and build the tools again (`mise run setup`, `mise run tracy-tools`); the first `mise run build`
-compiles everything. The Test Farm sets its stores and `HOME` itself and is not affected.
+The queue's tickets are in `$XDG_RUNTIME_DIR/longshot-queue` (Windows: `%LOCALAPPDATA%\Longshot\queue\tickets`).
+Tooling's sign-in and chat files stay in `~/.config/longshot` (`%APPDATA%\Longshot`). A checkout keeps its own
+`build-linux/` (`build-windows\`: runtimes, `dev.py game`'s folders, `deps/`). On a PC set up before the development
+folder, run `python -I scripts/dev.py migrate` once, with no job in the queue (`--dry-run` says what would move). The
+Test Farm sets its stores and `HOME` itself.
 
 ## Tools
 
 | Tool | Purpose |
 |---|---|
-| `nx2/make_game.py` (`mise run build`) | A game folder from your dump |
-| `nx2/build.py` (`mise run build-dev`) | Compile the lifted tree and the renderer |
-| `nx2/nup.py`, `nx2/dump.py`, `nx2/lift.py` | Unpack, identify and lift the dump |
-| `scripts/coverage/cover.py` | Which lifted functions a play session runs (Windows), the source of `nx2/ran_funcs.txt` |
+| `longshot-build` | A game folder from your dump, and each stage alone |
+| `longshot-lift` | The lifter's parts: discovery, the sites, the whole lift, the guest profile, single words |
+| `cargo run -p build-compile --example plan -- --work <dir>` | What the compile would build, and with which flags |
+| `cargo run --release -p build-assets --example assets -- <step> ...` | One asset step alone |

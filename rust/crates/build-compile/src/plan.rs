@@ -217,11 +217,7 @@ pub fn plan(i: &Inputs) -> Result<Plan> {
 
     // ---- the lift's output
     let base = [tc.target.clone(), tc.cpu.clone()].concat();
-    // (the units: IR includes nothing and defines nothing, so only what reaches code generation. LoopRotate's header
-    // copies capped and capture tracking past LLVM's 100 uses: the context parameter is noescape)
-    let mut ir_fl = base.clone();
-    ir_fl.extend(s(&["-Wno-everything", "-mcx16", st.ir_level.flag(), "-g0", "-ffunction-sections"]));
-    ir_fl.extend(s(&["-mllvm", "-rotation-max-header-size=0", "-mllvm", "-capture-tracking-max-uses-to-explore=5000"]));
+    let ir_fl = ir_unit_flags(&base, st.ir_level);
     let ir_hot_fl = relevel(&ir_fl, st.ir_level, st.hot_level);
     // (the lift's C: against gen/rt alone, the lift's choices in its a64_config.h, none on the command line)
     let mut lift_fl = base.clone();
@@ -834,9 +830,40 @@ pub fn lifted_units(gen_dir: &Path) -> Result<Vec<(String, Listed)>> {
     Ok(out)
 }
 
+/// The flags of a lifted IR unit: the target's and the CPU's, and the IR level. IR includes nothing and defines
+/// nothing, so only what reaches code generation; LoopRotate's header copies capped, and capture tracking past LLVM's
+/// 100 uses (the context parameter is noescape).
+///
+/// And two caps on LLVM's time over the lift's biggest functions, which set a build's critical path:
+/// - `-cgpp-huge-func=1000`: CodeGenPrepare restarts its walk over a function's blocks after each change to the
+///   dominator tree unless the function has 10,000 blocks or more. On an interpreter's dispatch of 4,000 blocks (a
+///   jump table of 1,953 cases) that was 145 s of a 150 s unit; with the walk going on, 1 s, and the same object.
+/// - `-grow-region-complexity-budget=1000`: greedy register allocation's region growth. On a player's CPU without
+///   AVX-512 (16 vector registers: most Intel desktops, AMD before Zen 4; `-march=x86-64-v3` too) one float-heavy
+///   function took 23 minutes in the register allocator, the whole build waiting on it; 14 s capped.
+pub(crate) fn ir_unit_flags(base: &[String], level: Level) -> Vec<String> {
+    let mut f = base.to_vec();
+    f.extend(s(&["-Wno-everything", "-mcx16", level.flag(), "-g0", "-ffunction-sections"]));
+    f.extend(s(&["-mllvm", "-rotation-max-header-size=0", "-mllvm", "-capture-tracking-max-uses-to-explore=5000"]));
+    f.extend(s(&["-mllvm", "-cgpp-huge-func=1000", "-mllvm", "-grow-region-complexity-budget=1000"]));
+    f
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_ir_units_cap_llvm_s_time_on_giant_functions() {
+        // (without them, one unit took 150 s (CodeGenPrepare) and another 23 minutes (register allocation, on a CPU
+        // without AVX-512): ir_unit_flags' docs)
+        let f = ir_unit_flags(&s(&["-march=x86-64-v3"]), Level::O1);
+        for cap in ["-cgpp-huge-func=1000", "-grow-region-complexity-budget=1000"] {
+            let at = f.iter().position(|x| x == cap).unwrap_or_else(|| panic!("{cap} in {f:?}"));
+            assert_eq!(f[at - 1], "-mllvm", "{f:?}");
+        }
+        assert!(f.starts_with(&s(&["-march=x86-64-v3"])) && f.contains(&"-O1".to_string()));
+    }
 
     #[test]
     fn the_units_are_those_units_txt_lists() {

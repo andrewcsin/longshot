@@ -1,6 +1,7 @@
-"""Game-free: the Linux AppImage carries the controller fonts the button prompts are drawn from (third_party/kenney_input,
-nx2/prompt_assets.py KENNEY), and the keyboard face's (third_party/kenney_input_keyboard, KENNEY_KEYBOARD). Without them make_game.py says the prompts "were not made" and the game keeps the Switch's icons,
-even with fontTools installed.
+"""Game-free: the Linux AppImage carries the controller fonts the button prompts are drawn from (third_party/kenney_input),
+the keyboard face's (third_party/kenney_input_keyboard) and the hand-made faces (assets/prompt_faces), as longshot-build's
+prompts read them (rust/crates/build-assets/src/prompts/mod.rs). Without them the prompts are "not made" and the game keeps
+the Switch's icons.
 
 python -I tests/test_appimage_prompt_fonts.py
 """
@@ -13,19 +14,21 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def main():
     script = (ROOT / "scripts/linux/appimage.sh").read_text(encoding="utf-8")
-    assets = (ROOT / "nx2/prompt_assets.py").read_text(encoding="utf-8")
-    folders = []
-    for name in ("KENNEY", "KENNEY_KEYBOARD"):   # (the controllers' fonts, and the keyboard face's: nx2/prompt_keys.py)
-        m = re.search(r'^%s = os\.path\.join\(os\.path\.dirname\(HERE\), "third_party", "([^"]+)"\)' % name, assets, re.M)
-        if not m:
-            raise SystemExit("FAIL: nx2/prompt_assets.py has no %s under third_party" % name)
-        folder = "third_party/" + m.group(1)
+    prompts = (ROOT / "rust/crates/build-assets/src/prompts/mod.rs").read_text(encoding="utf-8")
+    folders = re.findall(r'root\.join\("((?:third_party|assets)/[^"]+)"\)', prompts)
+    if not {"third_party/kenney_input", "third_party/kenney_input_keyboard"} <= set(folders):
+        raise SystemExit("FAIL: build-assets' prompts read no kenney_input folders under third_party: %s" % folders)
+    for folder in folders:
         if not (ROOT / folder).is_dir():
             raise SystemExit("FAIL: %s does not exist" % folder)
-        if not re.search(r'^cp -a %s "\$T/third_party/"$' % re.escape(folder), script, re.M):
+        top, name = folder.split("/", 1)
+        if top == "third_party":
+            ok = re.search(r'^cp -a %s "\$T/third_party/"$' % re.escape(folder), script, re.M)
+        else:
+            ok = re.search(r'^cp -a [^\n]*\b%s\b[^\n]* "\$T/assets/"$' % re.escape(folder), script, re.M)
+        if not ok:
             raise SystemExit("FAIL: scripts/linux/appimage.sh does not copy %s" % folder)
-        folders.append(folder)
-    print("ok: the AppImage copies %s" % " and ".join(folders))
+    print("ok: the AppImage copies %s" % ", ".join(folders))
 
 
 if __name__ == "__main__":

@@ -384,17 +384,17 @@ class Ships(unittest.TestCase):
                 dll, out = os.path.join(d, name), os.path.join(d, "out-" + name)
                 with open(dll, "wb") as f:
                     f.write(data)
-                a = mock.MagicMock(out=out, publish=publish, setup=setup, third_party_objects=None, renhdrum=dll)
+                a = mock.MagicMock(out=out, publish=publish, setup=setup, longshot_build=None, third_party_objects=None,
+                                   renhdrum=dll)
                 with mock.patch.object(bp, "tracked", lambda *p: []), mock.patch.object(bp, "state_list", lambda t: 0), \
                         contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                     self.assertEqual(bp.package(a), want, name)
                 shipped = os.path.join(out, "tools", "third_party", "renhdrum", "renhdrum.dll")
                 self.assertEqual(os.path.isfile(shipped), want == 0, name)
-        # (a player's build takes it from there: the tools' copy of the checkout's layout)
-        build = (ROOT / "nx2" / "build.py").read_text(encoding="utf-8")
-        self.assertIn('rh = os.path.join(kit.HERE, "..", "third_party", "renhdrum", name)', build)
-        self.assertIn('copy_renhdrum(out, "renhdrum.dll")', build)
-        self.assertIn('copy_renhdrum(out, "renhdrum.so")', build)
+        # (a player's build takes it from there: the tools' copy of the checkout's layout, longshot-build's compile)
+        build = (ROOT / "rust" / "crates" / "build-compile" / "src" / "lib.rs").read_text(encoding="utf-8")
+        self.assertIn('root.join("third_party/renhdrum/renhdrum.dll")', build)
+        self.assertIn('root.join("third_party/renhdrum/renhdrum.so")', build)
 
 
 if __name__ == "__main__":

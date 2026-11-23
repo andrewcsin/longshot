@@ -7,7 +7,9 @@
 //!   `main.npdm`, for the boot constants;
 //! - `--entries <file>` (more entries, hex a line), `--devirt <file>` (`<blr> <target>` a line);
 //! - the guest profile: `--profile-generate`, or `--profile <file>` [`--hot-share F`] [`--hot-max N`];
-//! - the IR: `--no-polls`, `--no-mark-bitmap`, `--sync-all-at-calls`, `--mark-each`, `--no-simplify`;
+//! - the IR: `--no-polls`, `--no-mark-bitmap`, `--sync-all-at-calls`, `--reg-calls` (direct calls pass guest registers in machine registers: llvm::regs), `--mark-each`, `--no-simplify`; `--split-over
+//!   N` (a function of more mid IR instructions is split into pieces for the compiler; 0: none) and `--split-piece N`
+//!   (about how many a piece holds);
 //! - `--unit-cost N` (a unit's budget, `--hot-unit-cost N` a hot one's), `--jobs N`, `--store <dir>`, `--force`;
 //! - `--json`: the events as JSON Lines;
 //! - `--check-plan <lift_plan.txt>`: compare the discovery with an old checkout's plan, and
@@ -59,8 +61,11 @@ fn parse(args: &[String]) -> Result<Args, String> {
             "--no-polls" => o.codegen.polls = false,
             "--no-mark-bitmap" => o.codegen.mark_bitmap = false,
             "--sync-all-at-calls" => o.codegen.callee_saved = false,
+            "--reg-calls" => o.codegen.reg_calls = true,
             "--mark-each" => o.mark_each = true,
             "--no-simplify" => o.no_simplify = true,
+            "--split-over" => o.split.over = number(value("a number")?)? as usize,
+            "--split-piece" => o.split.piece = number(value("a number")?)?.max(1) as usize,
             "--unit-cost" => o.sizing.budget = number(value("a number")?)?.max(1),
             "--hot-unit-cost" => o.sizing.hot_budget = number(value("a number")?)?.max(1),
             "--jobs" => o.jobs = number(value("a number")?)?.max(1) as usize,

@@ -32,12 +32,15 @@ typedef struct GuestContext {
     int excl_valid;
     void *thread;               /* the OS layer's thread object */
     uint32_t poll;              /* an interrupt request: a back edge clears it and calls a64_poll_cur when it is set */
+    uint32_t piece;             /* which entry block the next piece of a split function starts at (passes::split) */
 } GuestContext;
 typedef GuestContext Ctx;
 
 /* (the IR's offsets: rust/crates/llvm/src/lib.rs `ctx`) */
 _Static_assert(offsetof(GuestContext, vreg) == 272 && offsetof(GuestContext, fpcr) == 800 &&
-               offsetof(GuestContext, poll) == 856 && sizeof(GuestContext) == 864, "the lifted code's context layout");
+               offsetof(GuestContext, poll) == 856 && offsetof(GuestContext, piece) == 860 &&
+               sizeof(((GuestContext *)0)->poll) == 4 && sizeof(((GuestContext *)0)->piece) == 4 &&
+               sizeof(GuestContext) == 864, "the lifted code's context layout");
 
 /* Every context parameter the lifted code may call through: none keeps the pointer past the call, as the IR's
    `nocapture` says. */

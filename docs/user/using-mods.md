@@ -97,7 +97,8 @@ the game is built:
 
 1. Put the mod in `mods` as any other.
 2. **Build the game again** into the same folder with Longshot Builder. The build reads your mods and their order,
-   and builds the patches of the mods that are on into the game.
+   and builds the patches of the mods that are on into the game. Only the game code the patches change is rebuilt,
+   so this takes seconds to a minute or two.
 3. Start the game. The Mods tab says for each mod whether its patches are built into the game or still wait for a
    build.
 

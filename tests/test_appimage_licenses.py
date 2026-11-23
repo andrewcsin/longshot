@@ -1,6 +1,6 @@
 """The AppImage carries the licences of the third-party parts compiled into longshot_vk.so: Dear ImGui (MIT), zstd (BSD), the
 Libertinus fonts (OFL) and, in a build with AMD FSR 4, AMD's FSR API headers (MIT), each with its PROVENANCE.md. Runs the real copy block of scripts/linux/appimage.sh into a temporary
-folder; nothing is built.
+folder; nothing is built. The parts come from longshot-build's compile plan (rust/crates/build-compile).
 
     python -I -B tests/test_appimage_licenses.py
 """
@@ -55,11 +55,13 @@ class AppImageLicences(unittest.TestCase):
             self.assertNotIn(gone, deps)
 
     def test_vk_third_party_covered(self):
-        # (every third_party folder the Vulkan back end compiles in, from nx2/build.py, has its licence shipped)
-        build = (ROOT / "nx2/build.py").read_text(encoding="utf-8") + (ROOT / "nx2/ui_fonts.py").read_text(encoding="utf-8")
+        # (every third_party folder the Vulkan back end compiles in, by longshot-build's compile plan, has its licence shipped)
+        plan = (ROOT / "rust/crates/build-compile/src/plan.rs").read_text(encoding="utf-8")
+        plan += (ROOT / "rust/crates/build-compile/src/lib.rs").read_text(encoding="utf-8")
         for part, licence in (("imgui", "licenses/imgui/"), ("zstd", "licenses/zstd/"), ("fonts", "licenses/libertinus/"),
-                              ("fidelityfx", "licenses/fidelityfx/")):
-            if '"third_party", "%s"' % part in build:
+                              ("fidelityfx", "licenses/fidelityfx/"), ("reshade_fx", "licenses/reshade_fx/"),
+                              ("stb_image", "licenses/stb_image/")):
+            if '"third_party/%s' % part in plan:
                 self.assertTrue(any(k.startswith(licence) for k in WANT), part)
         # (and AMD's FidelityFX SDK: its shaders are compiled into the SPIR-V headers under gpu/vk/shaders, which the image
         # carries and every player's longshot_vk.so is built with (scripts/shaders.py fsr3: FSR 3.1 and its frame generation))
@@ -70,14 +72,12 @@ class AppImageLicences(unittest.TestCase):
 
     def test_fsr_headers_carried(self):
         # (AMD FSR 4 on Linux: the back end compiled in the player's build reads AMD's FSR API headers from the image, where
-        # nx2/build.py looks for them, and stops with a sentence when an older image has none)
+        # longshot-build's compile plan looks for them)
         script = (ROOT / "scripts/linux/appimage.sh").read_text(encoding="utf-8")
-        build = (ROOT / "nx2/build.py").read_text(encoding="utf-8")
+        plan = (ROOT / "rust/crates/build-compile/src/plan.rs").read_text(encoding="utf-8")
         self.assertIn('cp -a third_party/fidelityfx "$T/third_party/"', script)
-        self.assertIn('FSR_HEADERS = os.path.join(kit.HERE, "..", "third_party", "fidelityfx")', build)
-        self.assertNotIn("LONGSHOT_VK_PREBUILT", build)   # (every build compiles the back end: no prebuilt one to fall back on)
+        self.assertIn('"third_party/fidelityfx"', plan)
         self.assertTrue((ROOT / "third_party/fidelityfx/api/include/ffx_api.h").is_file())
-
 
 if __name__ == "__main__":
     unittest.main()

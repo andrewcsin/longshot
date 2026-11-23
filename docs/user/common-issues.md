@@ -24,6 +24,15 @@ Or: "Longshot supports build e0f3ccfa". Longshot builds from one version of the 
 
 [Search version reports](https://longshot.magicbean.dev/progress/#problem-search?q=version)
 
+### The game says it reads its files from your .nup, which is not there
+
+The game reads its files from the `.nup` you built it from, where it was then. Moved, renamed, deleted or replaced
+(another copy of the game), it can't start.
+
+1. **Put the `.nup` back** where it was, on the same drive (plug the drive in, if it is an external one).
+2. **Or build again** from the `.nup` where it is now, into the same game folder. Little is rebuilt: mostly the index
+   of your game files is written again. <!-- TODO(callers): how the launcher offers this (its error for nup_moved). -->
+
 ### "Your antivirus removed part of the build tools"
 
 A false alarm on unsigned programs: Longshot isn't code-signed yet.
@@ -43,10 +52,14 @@ download is genuine.
 
 ### The build is very slow, or runs out of space
 
-1. **Expect about 15 minutes on a 12-core desktop, and longer on a slower PC.** Most of the time is compiling and
-   preparing shaders, which use every CPU thread, so a 6-core PC can take twice as long or more (an estimate, not a
-   measurement). A hard drive works, but builds are much slower than on an SSD.
-2. **Free about 60 GB** before building. The build's own files (about 4 GB) are deleted once the game is ready.
+1. **Expect about 7 minutes on a 12-core desktop for the first build, then a few minutes preparing shaders, and
+   longer on a slower PC.** Most of the time is compiling, which uses every CPU thread but one, so a 6-core PC can take
+   twice as long or more (an estimate, not a measurement). An update that changes little takes seconds. A hard drive
+   works, but builds are much slower than on an SSD.
+2. **Free about 10 GB** before the first build. The builder keeps its work (about 8 GB: the translated code and the
+   compiled files) in its cache folder, so the next update only rebuilds what changed: `~/.cache/longshot-build` on
+   Linux, `%LOCALAPPDATA%\Longshot\Build` on Windows. Deleting it is safe; the next build then takes as long as the
+   first.
 
 [Search build reports](https://longshot.magicbean.dev/progress/#problem-search?q=build)
 
@@ -153,8 +166,8 @@ Without mesh shaders, Longshot draws through its compute fallback, which leaves 
 
 1. **Look for `longshot_damaged_files.txt`** in the game folder. The build writes it when your dump of the game is
    incomplete (about 23.3 GB instead of 23.8 GB), listing each damaged file and what was put in its place.
-2. **Look in `longshot_log.txt` for `is damaged in this copy of the game`.** Game files that Longshot Builder didn't
-   unpack (copied from another tool, or by hand) get no `longshot_damaged_files.txt`. The game then reads a similar
+2. **Look in `longshot_log.txt` for `is damaged in this copy of the game`.** A game built from `romfs` and `exefs`
+   folders (unpacked by another tool, or by hand) rather than from the `.nup` gets no `longshot_damaged_files.txt`. The game then reads a similar
    texture in place of each damaged one as it plays, writes nothing to your game files, and logs one line per file.
    Without it, the Great Fairy Fountain's damaged floor cost about a third of the frame rate in the starting forest
    and the castle town's market.

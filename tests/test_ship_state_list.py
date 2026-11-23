@@ -68,7 +68,8 @@ class ShippedList(unittest.TestCase):
     @unittest.skipUnless(sys.platform.startswith("linux"), "the AppImage is made on Linux")
     def test_appimage_carries_it(self):
         script = (ROOT / "scripts/linux/appimage.sh").read_text(encoding="utf-8")
-        self.assertRegex(script, r"\ncp -a [^\n]*\bassets\b[^\n]*\"\$T/\"\n", "the AppImage no longer carries assets/")
+        self.assertRegex(script, r"\ncp -a [^\n]*\bassets/pipeline_states\b[^\n]*\"\$T/assets/\"\n",
+                         "the AppImage no longer carries assets/pipeline_states/")
         start = script.index("# (the pipeline state list's sources, assets/pipeline_states/")
         end = script.index("\n", script.index("holds no pipeline state list", start)) + 1
         block = script[start:end]

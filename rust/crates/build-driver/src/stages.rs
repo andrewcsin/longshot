@@ -198,6 +198,9 @@ pub fn lift(ask: &LiftAsk, r: &Reporter) -> Result<Lifted> {
     o.npdm = Some(ask.npdm.clone());
     o.jobs = ask.jobs.max(1);
     o.store = ask.store.clone();
+    // (a developer's switch for an A/B, off until a game A/B proves it: direct calls pass guest registers in machine
+    // registers, llvm::regs; the lift's key holds it)
+    o.codegen.reg_calls = crate::env("LONGSHOT_LIFT_REG_CALLS").is_some_and(|v| v == "1");
     if let Some(p) = &ask.profile {
         o.profiling = lift::whole::Profiling::Use { path: p.clone(), share: 0.95, max: 4000 };
     }

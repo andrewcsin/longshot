@@ -20,7 +20,7 @@ One Forgejo release of MagicBeanDev/Longshot: a tag, a page with the notes, and 
 | File | What it is |
 |---|---|
 | `LongshotBuilder-<v>-windows-x64.zip` | the Windows builder: the setup as `LongshotBuilder.exe`, the builder and Longshot's sources in `LongshotBuilder\`, the prebuilt third-party objects, `tools.lock`, `VERSION`, `recomplauncher.json` |
-| `Longshot-<v>-x86_64.AppImage` | the Linux builder: the builder, its Python, Longshot's sources, the prebuilt third-party objects, `tools.lock`, `recomplauncher.json` |
+| `Longshot-<v>-x86_64.AppImage` | the Linux builder: `longshot-build`, Longshot's sources, the prebuilt third-party objects, `tools.lock`, `recomplauncher.json` <!-- TODO(callers): confirm the AppImage's contents once it carries longshot-build and no Python --> |
 | `tools.lock` | the build tools the builders download ([tools.lock](#toolslock)) |
 | `SHA256SUMS`, `SHA256SUMS.sig` | each file's SHA-256 (`sha256sum` format), and its signature by the release key |
 
@@ -35,7 +35,7 @@ not to download the files below.
 ## Versions
 
 Longshot follows [Semantic Versioning](https://semver.org/) from `v3.0.0` (earlier numbers are Hookshot's). One
-version covers the game, the Vulkan back end, the lift pipeline and the builders: they are built from one commit.
+version covers the game, the Vulkan back end, `longshot-build` and the builders: they are built from one commit.
 
 | Channel | Tag | Made by |
 |---|---|---|
@@ -62,21 +62,22 @@ candidate tag (`vX.Y.Z-rc.N`) is on no channel.
 
 ### What the version protects
 
-The public surface is the command line of `nx2/make_game.py` and the builders, the `RX_` and `HOS_` switches,
-`longshot_options.ini`, the files a build writes into a game folder (`longshot_env.txt`, `language.txt`,
-`longshot_version.txt`), saves, the release files' names, `SHA256SUMS`, `tools.lock`, `recomplauncher.json` and the
+The public surface is the command line of `longshot-build` and the builders, `longshot-build --json`'s events and
+error codes ([builder events](build-events.md)), the `RX_` and `HOS_` switches, `longshot_options.ini`, the files a
+build writes into a game folder (`longshot_env.txt`, `language.txt`, `longshot_version.txt`, `longshot_build.json`,
+`longshot_romfs.idx`), saves, the release files' names, `SHA256SUMS`, `tools.lock`, `recomplauncher.json` and the
 format of `longshot_log.txt`. C sources and internal headers are not an API.
 
 ### Where the version shows
 
 | Place | Comes from |
 |---|---|
-| `longshot_log.txt`'s first line and the Insert menu | `nx2/version.py`: `LONGSHOT_VERSION`, then a `VERSION` or `version.txt` file, then `git describe --tags --always --dirty --match "v[0-9]*"`, else `unknown` |
+| `longshot_log.txt`'s first line and the Insert menu | the compile (`rust/crates/build-compile/src/generated/version.rs`): `LONGSHOT_VERSION`, then a `VERSION` or `version.txt` file, then `git describe --tags --always --dirty --match "v[0-9]*"`, else `unknown` |
 | the builders and their files | the release workflow's version name (`VERSION` in the zip and the AppImage) |
-| `longshot_version.txt` in a game folder | the `VERSION` file, written by `nx2/make_game.py` |
+| `longshot_version.txt` in a game folder | the same release name, written by the build's finish |
 
-`nx2/version.py` also appends a fingerprint of the sources, `(source 1a2b3c4d)`, which tells two builds of one version
-apart.
+The compile also appends a fingerprint of the sources (`host/`, `gpu/`, `rust/crates/`), `(source 1a2b3c4d)`, which
+tells two builds of one version apart.
 
 ## The release workflow
 
@@ -235,6 +236,9 @@ The builders' build tools aren't in the release. [tools.lock](../../../tools.loc
 |---|---|
 | Windows | `llvm-mingw` (clang, lld, the LLVM tools), `python` (with the prompt packages), `cpm` (FFmpeg, Vulkan and SPIR-V headers, VMA, dav1d), `third-party` (prebuilt `third_party` files) |
 | Linux | `emsdk` (LLVM's clang and lld), `sysroot` (glibc 2.35), `ffmpeg` (with dav1d), `sdl2`, `cpm` (Vulkan, SPIR-V and VMA headers) |
+
+<!-- TODO(callers): no player's build runs Python now; drop the Windows `python` tool (and `tools.py assemble python
+--requirements nx2/prompt_requirements.txt` below) here when tools.lock drops it. -->
 
 The Windows setup, the AppImage's first start and the launcher download each tool from the first URL that answers,
 check its size and SHA-256, and unpack it; a tool another installed version has is reused. The first URLs are

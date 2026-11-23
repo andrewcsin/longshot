@@ -84,13 +84,6 @@ jobs:
       - name: Version
         run: echo "TAG=$RELEASE_TAG" >> "$GITHUB_ENV"
 
-      # (tools.lock's windows-x64 bundle, at tools/<name>/ of the checkout (scripts/tools.py install), where
-      # longshot-builder --root <checkout> takes them (build-driver's tools.rs), each archive checked by its size and SHA-256)
-      - name: The build tools (tools.lock, windows-x64)
-        run: |
-          python -I scripts/tools.py install "$PWD" --system windows-x64 --cache "$RUNNER_TEMP/tools-cache"
-          echo "BUNDLE=$PWD" >> "$GITHUB_ENV"
-
       # (the pinned Rust (scripts/renhdrum.py's RUST: rustc, cargo and each target's standard library) and Cargo.lock's
       # crates, each checked by its SHA-256, into $RUNNER_TEMP/rust, which RenHDrum's build below takes too)
       # (a Linux longshot-builder that carries nothing, this runner's: the third-party objects below and the dry run)
@@ -98,6 +91,14 @@ jobs:
         run: >-
           python -I scripts/longshot_builder.py build --target linux --profile release
           --cache "$RUNNER_TEMP/rust" --out "$RUNNER_TEMP/host/longshot-builder"
+
+      # (tools.lock's windows-x64 bundle, at tools/<name>/ of the checkout (`longshot-builder dev tools install`, by the
+      # runner's longshot-builder above: the builder needs none of these tools to be built), where longshot-builder --root
+      # <checkout> takes them (build-driver's tools), each archive checked by its size and SHA-256)
+      - name: The build tools (tools.lock, windows-x64)
+        run: |
+          "$RUNNER_TEMP/host/longshot-builder" dev tools install "$PWD" --system windows-x64 --cache "$RUNNER_TEMP/tools-cache"
+          echo "BUNDLE=$PWD" >> "$GITHUB_ENV"
 
       # (the third-party code's objects a player's build takes instead of compiling them (build-compile's prebuilt.rs): made
       # with the bundle's llvm-mingw and CPM cache, what a player's build compiles them with)

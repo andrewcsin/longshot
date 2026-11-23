@@ -6,8 +6,8 @@
 #                        and none when the commits since the nightly before put nothing on its page (ci:, chore:)
 #   a tag vX.Y.Z         a stable (the stable channel), on a tested nightly's commit. Longshot's first is v3.0.0
 #
-# 1. version: tools.lock is checked first (scripts/tools.py check: every tool the Windows and the Linux builder carry has
-#    its line; tools.py missing: the lines whose copy Longshot's store lacks yet), then the version's name; a tag is checked too (Tooling's scripts/release.py check-tag: its form, on main, above
+# 1. version: tools.lock is checked first (`longshot-builder dev tools check`: every tool the Windows and the Linux builder
+#    carry has its line; `dev tools missing`: the lines whose copy Longshot's store lacks yet), then the version's name; a tag is checked too (Tooling's scripts/release.py check-tag: its form, on main, above
 #    every release, and as high as the commits since the last stable call for). Either refused builds nothing.
 #    A tag whose commit CI has released already (for a stable, the nightly of its commit) names that release in
 #    `checked` (Tooling's scripts/release.py released-as: published, its SHA256SUMS signed by a key the launcher trusts and naming its
@@ -16,7 +16,9 @@
 #    carries), and a release never ships a file that names another version.
 # 1b. tools-make, tools-publish (only when a line's copy is missing): those tools made again from their pins, checked to be
 #    the archives their lines name, and uploaded as BeanTools (PACKAGES_TOKEN_SEALED, opened only on the deploy runner).
-#    The builds take every tool from the store (tools.py install) into what longshot-builder carries.
+#    The builds take every tool from the store (`longshot-builder dev tools install`) into what longshot-builder carries.
+#    Each of these jobs builds a longshot-builder of its own first (mise.toml's Rust, scripts/ci_rust.sh): the one place
+#    the lock is read is the builder, and it needs none of the tools to be built.
 # 2. linux, windows (build-linux.yml, build-windows.yml), per platform p (linux-x64, windows-x64):
 #    longshot-builder-<v>-<p> (.exe on Windows), the deltas to it from the channel's last 5 releases,
 #    longshot-builder-<from>-to-<v>-<p>.zst-patch, and its manifest, longshot-builder-<v>-<p>.json (scripts/longshot_builder.py).
@@ -52,7 +54,7 @@ jobs:
   version:
     name: The version
     runs-on: deploy  # (only the runner kept for deploys and releases: the version and commit it names are what is built and signed)
-    timeout-minutes: 10
+    timeout-minutes: 20   # (with the builder that reads tools.lock: a debug build, a few minutes)
     outputs:
       tag: ${{ steps.name.outputs.tag }}
       ref: ${{ steps.name.outputs.ref }}
@@ -69,23 +71,29 @@ jobs:
           git clone -q https://git.magicbean.dev/MagicBeanDev/Tooling.git "$RUNNER_TEMP/tooling"
           git -C "$RUNNER_TEMP/tooling" checkout -q --detach "$(cat .tooling-rev)"
           echo "RELEASE_PY=$RUNNER_TEMP/tooling/scripts/release.py" >> "$GITHUB_ENV"
+      # (the builder that reads tools.lock, mise.toml's Rust: scripts/ci_rust.sh)
+      - name: longshot-builder for the tools
+        run: |
+          scripts/ci_rust.sh
+          cargo build --locked -q -p longshot-builder
+          echo "TOOLS=$PWD/target/debug/longshot-builder dev tools" >> "$GITHUB_ENV"
       - name: The tools
         id: tools
         run: |
           # (every tool the Windows and the Linux builder carry is in tools.lock, every line's first URLs Longshot's store's
-          # (tools.py check refuses any other): before any build. A line whose copy
-          # Longshot's store lacks yet (a pull request's new tool, `tools.py add ... --no-upload`) is made and uploaded by
+          # (dev tools check refuses any other): before any build. A line whose copy
+          # Longshot's store lacks yet (a pull request's new tool, `dev tools add ... --no-upload`) is made and uploaded by
           # tools-make and tools-publish below, before the builders, which unpack every tool into the builder they ship)
-          if ! python3 -I scripts/tools.py check; then
+          if ! $TOOLS check; then
             echo "::error::tools.lock lacks a tool a builder needs; docs/dev/reference/releases.md, Bumping a tool"
             exit 1
           fi
-          missing=$(python3 -I scripts/tools.py missing | tr '\n' ' ')
+          missing=$($TOOLS missing | tr '\n' ' ')
           echo "missing=$missing" >> "$GITHUB_OUTPUT"
           if [[ -z $missing ]]; then
             # (nothing to make: every line's copy in the store now, its size and SHA-256 the line's. With some missing,
             # tools-publish runs the same check once it uploaded them, before any build)
-            python3 -I scripts/tools.py check --require
+            $TOOLS check --require
           else
             echo "::notice::not in Longshot's store yet, made and uploaded by this run: $missing"
           fi
@@ -148,7 +156,7 @@ jobs:
 
   # The build tools tools.lock names that Longshot's store lacks (the version job's `tools`), made again from their pins in
   # the system the Linux builder is built in: scripts/linux/deps.sh tools (ONLY=<the missing ones>) and scripts/windows/
-  # deps.sh. Each comes out the same as when its pull request made its line (deterministic: tools.py pack with deps.sh's
+  # deps.sh. Each comes out the same as when its pull request made its line (deterministic: `dev tools make` with deps.sh's
   # pinned zstd, nasm --reproducible, objects without time stamps); tools-publish refuses one that doesn't. The sysroot is
   # this system's files of the day, never made the same twice: a new one is uploaded by hand (Bumping a tool)
   tools-make:
@@ -213,12 +221,18 @@ jobs:
           persist-credentials: false
       - name: Trust the checkout
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      # (the builder whose `dev tools make` packs every archive and checks it, mise.toml's Rust: scripts/ci_rust.sh)
+      - name: longshot-builder for the tools
+        run: |
+          scripts/ci_rust.sh
+          cargo build --locked -q -p longshot-builder
+          echo "LONGSHOT_BUILD=$PWD/target/debug/longshot-builder" >> "$GITHUB_ENV"
       - name: Make them
         run: |
           scripts/linux/deps.sh   # (its pinned zstd, which packs every archive)
           export ZSTD=$PWD/build-linux/deps/zstd/zstd
           mkdir -p made
-          # (MISSING: "<name> <system> <name> <system> ...", the version job's `tools.py missing`)
+          # (MISSING: "<name> <system> <name> <system> ...", the version job's `dev tools missing`)
           read -ra m <<< "$MISSING"
           linux='' windows=''
           for ((i = 0; i < ${#m[@]}; i += 2)); do
@@ -242,7 +256,8 @@ jobs:
           ls -lR made
           # (checked here as tools-publish checks them again: each the archive its line names, by SHA-256 and size)
           for f in made/*/*.tar.zst; do
-            python3 -I scripts/tools.py publish "$(basename "$f" .tar.zst)" "$f" --system "$(basename "$(dirname "$f")")" --check-only
+            "$LONGSHOT_BUILD" dev tools publish "$(basename "$f" .tar.zst)" "$f" --system "$(basename "$(dirname "$f")")" \
+              --check-only
           done
       - uses: https://data.forgejo.org/forgejo/upload-artifact@16871d9e8cfcf27ff31822cac382bbb5450f1e1e   # v4 (4.3.1 with the GHES check off; Forgejo's: GitHub's v4 and later refuse a server that is not github.com)
         with:
@@ -250,7 +265,7 @@ jobs:
           path: made/
           if-no-files-found: error
 
-  # The made tools into Longshot's store (tools.py publish: only an archive its line names), as BeanTools, whose token
+  # The made tools into Longshot's store (`dev tools publish`: only an archive its line names), as BeanTools, whose token
   # (write:package alone) is the sealed secret PACKAGES_TOKEN_SEALED (docs/dev/reference/releases.md, One-time setup). On
   # the deploy runner: only it has the seal.key that opens it, so another runner that takes this job uploads nothing; and
   # it reaches RELEASE_UPLOAD_API (llvm is past Cloudflare's 100 MB upload limit's reach otherwise)
@@ -275,6 +290,11 @@ jobs:
         with:
           name: tools-made
           path: made
+      # (the builder that uploads them, mise.toml's Rust: scripts/ci_rust.sh)
+      - name: longshot-builder for the tools
+        run: |
+          scripts/ci_rust.sh
+          cargo build --locked -q -p longshot-builder
       - name: Upload them
         run: |
           # (BeanTools' write:package token, sealed: only the runner kept for deploys opens it, docs/dev/reference/ci.md)
@@ -283,9 +303,9 @@ jobs:
           export RELEASE_TOKEN
           for f in made/*/*.tar.zst; do
             system=$(basename "$(dirname "$f")") name=$(basename "$f" .tar.zst)
-            python3 -I scripts/tools.py publish "$name" "$f" --system "$system"
+            target/debug/longshot-builder dev tools publish "$name" "$f" --system "$system"
           done
-          python3 -I scripts/tools.py check --require   # (now every line's copy is there)
+          target/debug/longshot-builder dev tools check --require   # (now every line's copy is there)
 
   linux:
     name: longshot-builder (Linux)

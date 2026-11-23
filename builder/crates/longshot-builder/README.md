@@ -16,6 +16,7 @@ with. It parses the command line and hands the work to `build-driver`.
   longshot-builder share <folder> [--out <dir>]              (the pipeline list's zip)
   longshot-builder sources | perf-report | stamps
   longshot-builder dev discover | sites | lift | profile | words | decode ...   (the lifter's own, for developers)
+  longshot-builder dev tools check | install | add | missing | publish | make  (tools.lock: developers, CI, the release)
   ```
 
 - [`build.rs`](build.rs): embeds the pack the file `LONGSHOT_SOURCES` names (made by `scripts/longshot_builder.py
@@ -34,7 +35,10 @@ with. It parses the command line and hands the work to `build-driver`.
   - [`profile_cmd.rs`](src/dev/profile_cmd.rs): `profile --map <profile_map.txt> --raw <counts> ... [--into <profile>]
     --out <profile>`: a run's raw counts made a guest profile;
   - [`words.rs`](src/dev/words.rs): `words --in <file> --pc <hex> --out <file.ll> --list <file> [--count-checks]`:
-    each word as a function of its own, for `tests/test_lifter_semantics.py`.
+    each word as a function of its own, for `tests/test_lifter_semantics.py`;
+  - [`tools_cmd.rs`](src/dev/tools_cmd.rs): `tools`: `tools.lock`, the build tools the builder carries (over build-driver's
+    `tools::{lock, archive, store}`): `check [--require]`, `install <folder> --system <s>`, `add`, `missing`, `publish`,
+    `make <folder> --out <archive>` (docs/dev/reference/releases.md, "tools.lock").
 
 ## Used by / uses
 

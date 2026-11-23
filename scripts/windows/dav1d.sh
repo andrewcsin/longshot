@@ -9,7 +9,7 @@
 #
 # CI does not run it: the Windows builder gets dav1d from tools.lock's CPM cache (the cpm package), and build-windows.yml
 # checks that package's dav1d under Wine. This is how a maintainer makes the package's dav1d, then adds it with
-# scripts/tools.py assemble cpm --add <cpm folder> (docs/dev/reference/releases.md, "Bumping a tool").
+# `longshot-builder dev tools make <cpm folder>` and `dev tools add cpm` (scripts/windows/deps.sh) (docs/dev/reference/releases.md, "Bumping a tool").
 #
 # Needs meson, ninja and nasm 2.15 or newer (--reproducible: no time stamps in its objects). Prints the SHA-256 of the library
 # it made: the same pins, llvm-mingw and nasm give the same file.

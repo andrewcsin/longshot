@@ -32,10 +32,11 @@ class WindowsOnLinuxTests(unittest.TestCase):
 
     def test_linux_llvm_mingw_is_tools_lock_release(self):
         package = module("longshot_build_under_test", ROOT / "scripts" / "longshot_builder.py")
-        tools = module("tools_under_test", ROOT / "scripts" / "tools.py")
-        windows = tools.named(tools.load(), "llvm-mingw")
+        lock = (ROOT / "tools.lock").read_text(encoding="utf-8").splitlines()
+        windows = [l.split()[2] for l in lock if l.startswith("tool llvm-mingw ") and l.split()[3] == "windows-x64"]
         version, prefix, sha256, url = package.linux_llvm_mingw()
-        self.assertTrue(windows.version.startswith(version + "-"), (windows.version, version))
+        self.assertEqual(len(windows), 1)
+        self.assertTrue(windows[0].startswith(version + "-"), (windows, version))
         self.assertEqual(prefix, "llvm-mingw-%s-ucrt-ubuntu-22.04-x86_64" % version)
         self.assertRegex(sha256, r"^[0-9a-f]{64}$")
         self.assertEqual(url, "https://github.com/mstorsjo/llvm-mingw/releases/download/%s/%s.tar.xz" % (version, prefix))
@@ -60,7 +61,7 @@ class WindowsOnLinuxTests(unittest.TestCase):
         self.assertNotIn("run: scripts/windows/dav1d.sh", wf)
         self.assertNotIn("meson", wf)
         package = wf[wf.index("\n  package:"):wf.index("\n  vulkan:")]
-        self.assertIn('scripts/tools.py install "$PWD" --system windows-x64', package)
+        self.assertIn('dev tools install "$PWD" --system windows-x64', package)
         self.assertRegex(package, r"tests/test_dav1d_av1\.py --cross \"\$LLVM_MINGW/bin/x86_64-w64-mingw32-clang\" \\\n\s+--run ")
         self.assertLess(package.index("Wine, installed"), package.index("test_dav1d_av1.py"))
         self.assertTrue((ROOT / "scripts" / "windows" / "dav1d.sh").is_file())

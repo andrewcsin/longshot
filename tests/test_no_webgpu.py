@@ -12,7 +12,6 @@ platforms (the link). No game, no compiler.
 
 python -I -B tests/test_no_webgpu.py
 """
-import importlib.util
 import re
 from pathlib import Path
 
@@ -53,10 +52,7 @@ def main():
 
     lock = read("tools.lock")
     check("tools.lock still has wgpu-native", not re.search(r"^tool wgpu-native ", lock, re.M))
-    spec = importlib.util.spec_from_file_location("tools_under_test", ROOT / "scripts" / "tools.py")
-    tools = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(tools)
-    check("scripts/tools.py still requires wgpu-native", all("wgpu-native" not in need for need in tools.REQUIRED.values()))
+    # (no builder requires it: build-driver's tools/lock.rs, which names none, is in the builder's sources checked above)
 
     backend = read("host", "rx_backend.c")
     start = backend[backend.index("int rx_start(void *hwnd) {"):]

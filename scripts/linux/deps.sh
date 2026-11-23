@@ -7,10 +7,10 @@
 #                                                 assemble FFmpeg's and dav1d's x86 code (and scripts/windows/deps.sh's)
 #   scripts/linux/deps.sh tools                   also every Linux tool, packed (a maintainer's step when a tool changes:
 #                                                 docs/dev/reference/releases.md, "Bumping a tool"; add.sh there holds the
-#                                                 tools.py add lines)
+#                                                 `longshot-builder dev tools add` lines)
 #   ONLY="llvm cpm" scripts/linux/deps.sh tools   only those tools (the release's tools-make: those its store lacks)
 #
-#   zstd              the pinned zstd (scripts/tools.py pack, $ZSTD): the same files give the same bytes on every PC that
+#   zstd              the pinned zstd (`longshot-builder dev tools make`, $ZSTD): the same files give the same bytes on every PC that
 #                     runs this, whatever zstd its system has
 #   bin/nasm          the pinned nasm, first on the PATH here and in scripts/windows/deps.sh: FFmpeg's and dav1d's x86
 #                     code assembled the same everywhere, whatever nasm the system has
@@ -111,6 +111,12 @@ if ! done_for zstd "$ZSTD_VER"; then
     mark zstd "$ZSTD_VER"
 fi
 export ZSTD=$DEPS/zstd/zstd
+# (longshot-builder, whose `dev tools make` packs each archive and `dev tools install` takes a tool: LONGSHOT_BUILD's
+# program, else the checkout's own through cargo (mise.toml pins Rust))
+builder() {
+    if [ -n "${LONGSHOT_BUILD:-}" ]; then "$LONGSHOT_BUILD" "$@"
+    else cargo run --release --locked -q -p longshot-builder -- "$@"; fi
+}
 
 # ---- nasm, pinned: FFmpeg's and dav1d's x86 code ----
 if ! done_for nasm "$NASM_VER"; then
@@ -237,7 +243,7 @@ if [ "$WHAT" = tools ]; then
     for f in crt1.o crti.o crtn.o Scrt1.o rcrt1.o libc.so libc.so.6 libc_nonshared.a libm.so libm.so.6 libm.a libmvec.so libmvec.so.1 \
              libmvec.a libpthread.so.0 libpthread.a libdl.so.2 libdl.a librt.so.1 librt.a libutil.a libgcc_s.so.1 ld-linux-x86-64.so.2; do
         # System aliases can have absolute targets (e.g. libmvec.so). Carry their bytes: an archive holds relative
-        # links only (scripts/tools.py pack), and the game must not link against the player's own libraries.
+        # links only (`longshot-builder dev tools make`), and the game must not link against the player's own libraries.
         [ -e "$M/$f" ] && cp -aL "$M/$f" "$S/usr/lib/x86_64-linux-gnu/" || true
     done
     cp -aL /lib64/ld-linux-x86-64.so.2 "$S/lib64/"
@@ -275,14 +281,14 @@ if [ "$WHAT" = tools ]; then
     OUT=$DEPS/tools
     rm -rf "$OUT" && mkdir -p "$OUT"
     for t in "$DEPS/llvm" "$DEPS/ffmpeg" "$DEPS/sdl2" "$DEPS/sysroot" "$STAGE/cpm"; do
-        ! wanted "$(basename "$t")" || python3 -I scripts/tools.py pack "$t" --out "$OUT/$(basename "$t").tar.zst"
+        ! wanted "$(basename "$t")" || builder dev tools make "$t" --out "$OUT/$(basename "$t").tar.zst"
     done
     # (the lines that write their tools.lock lines; the release's tools-make and tools-publish upload them: docs/dev/
     # reference/releases.md, "Bumping a tool". The sysroot is this system's files of the day, never made the same twice:
-    # a new one is uploaded by hand, tools.py add without --no-upload)
+    # a new one is uploaded by hand, `dev tools add` without --no-upload)
     {
         echo "# scripts/linux/deps.sh tools: each archive's line into tools.lock (the release uploads what its store lacks)"
-        add() { ! wanted "$1" || echo "python3 -I scripts/tools.py add $1 $2 \"${OUT#"$PWD/"}/$1.tar.zst\" --system linux-x64 --no-upload"; }
+        add() { ! wanted "$1" || echo "cargo run --release --locked -q -p longshot-builder -- dev tools add $1 $2 \"${OUT#"$PWD/"}/$1.tar.zst\" --system linux-x64 --no-upload"; }
         add llvm "$LLVM_VER-x64-$LLVM_TRIM"
         add ffmpeg "$FFMPEG_VER-dav1d-$DAV1D_VER"
         add sdl2 "$SDL_VER"

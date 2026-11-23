@@ -22,7 +22,7 @@ The environment:
   - longshot-builder: the checkout's own, compiled with cargo (mise.toml pins Rust) into the development folder's cargo/
     target folder (`dev.py packs run`); LONGSHOT_BUILD names a program to use instead
   - the build tools a player's build uses: tools.lock's lines for this system, installed once per tools.lock into the
-    development folder's tools-store/ (scripts/tools.py install), shared by every checkout, and named to longshot-builder
+    development folder's tools-store/ (`longshot-builder dev tools install`), shared by every checkout, and named to longshot-builder
     by their variables (TOOL_ENV) with LONGSHOT_OWN_TOOLS=1 (a checkout carries no tools/ of its own: build-driver's
     tools.rs). A variable you set yourself wins (RX_CPM=<a CPM cache> ...)
   - DLSS: when LONGSHOT_NGX_SDK is unset, the development folder's sdk/ngx-<linux|windows> (scripts/fetch.py dlss); with
@@ -34,7 +34,6 @@ The environment:
 """
 import contextlib
 import hashlib
-import io
 import os
 import re
 import shlex
@@ -48,7 +47,7 @@ from . import common, jobqueue, packs, vcs
 ROOT = common.ROOT
 WHO = "dev.py"
 HOT_QUICK = {"RX_HOT_OPT": "O1"}   # (docs/dev/developing.md, Build quickly: the hot units' level, in their objects' keys)
-# (each tool's variable, build-driver's tools.rs TOOLS: the folder longshot-builder takes it from, with LONGSHOT_OWN_TOOLS=1)
+# (each tool's variable, build-driver's tools/mod.rs TOOLS: the folder longshot-builder takes it from, with LONGSHOT_OWN_TOOLS=1)
 TOOL_ENV = {"windows-x64": {"llvm-mingw": "LONGSHOT_MINGW", "cpm": "RX_CPM", "sdl": "LONGSHOT_SDL_DIR"},
             "linux-x64": {"llvm": "LONGSHOT_LLVM", "sysroot": "LONGSHOT_SYSROOT", "ffmpeg": "LONGSHOT_FFMPEG",
                           "sdl2": "LONGSHOT_SDL2", "cpm": "RX_CPM"}}
@@ -134,16 +133,6 @@ def distance(commit):
 
 # ---- the environment ----
 
-def tools_module():
-    """scripts/tools.py"""
-    sys.path.insert(0, common.SCRIPTS)
-    try:
-        import tools
-    finally:
-        sys.path.pop(0)
-    return tools
-
-
 def tools_lock_key():
     with open(os.path.join(ROOT, "tools.lock"), encoding="utf-8") as f:
         lines = [l for l in f if l.startswith("tool ") and " %s " % system() in l]
@@ -156,31 +145,27 @@ def builder_dir():
 
 
 def tool_dirs():
-    """{tool: its folder}: tools.lock's lines for this system at their dest under the builder folder, as the builders
-    unpack them"""
-    tools = tools_module()
+    """{tool: its folder}: this system's tools at their dest under the builder folder, tools/<name> (every line's, a rule
+    `longshot-builder dev tools check` and build-driver's tools/lock.rs test keep)"""
     b = builder_dir()
-    return {t.name: os.path.join(b, *t.dest.split("/"))
-            for t in tools.of_system(tools.load(os.path.join(ROOT, "tools.lock")), system())}
+    return {name: os.path.join(b, "tools", name) for name in TOOL_ENV[system()]}
 
 
 def toolchain():
-    """tools.lock's tools for this system, installed once (scripts/tools.py install: downloaded on first use, checked by size
-    and SHA-256), as {variable: path}"""
-    tools = tools_module()
+    """tools.lock's tools for this system, installed once (`longshot-builder dev tools install`, by the checkout's own
+    builder: downloaded on first use, checked by size and SHA-256), as {variable: path}"""
     b = builder_dir()
-    lock = tools.of_system(tools.load(os.path.join(ROOT, "tools.lock")), system())
-    said = io.StringIO()
+    with contextlib.redirect_stdout(sys.stderr):   # (on stderr: `env` prints the environment alone)
+        exe = packs.builder(ROOT, os.path.join(own_dir(), "longshot-builder-tools" + (".exe" if common.WINDOWS else "")))
     with common.Lock(b + ".lock"):   # (two checkouts at once: the second waits, then finds them there)
-        try:
-            with contextlib.redirect_stdout(said):
-                tools.install(b, lock, cache=os.path.join(common.dev_path("tools-store"), "downloads"))
-        except SystemExit as e:
-            die("the build tools could not be installed into %s (%s)" % (b, e))
-        finally:   # (on stderr: `env` prints the environment alone)
-            for line in said.getvalue().splitlines():
-                if not line.endswith("there already"):
-                    common.say(WHO, "build tools: " + line, err=True)
+        r = subprocess.run([exe, "dev", "tools", "--lock", os.path.join(ROOT, "tools.lock"), "install", b, "--system",
+                            system(), "--cache", os.path.join(common.dev_path("tools-store"), "downloads")],
+                           capture_output=True, text=True)
+        for line in (r.stdout + r.stderr).splitlines():
+            if not line.endswith("there already"):
+                common.say(WHO, "build tools: " + line, err=True)
+        if r.returncode:
+            die("the build tools could not be installed into %s" % b)
     dirs, env = tool_dirs(), {"LONGSHOT_OWN_TOOLS": "1"}
     for name, var in TOOL_ENV[system()].items():
         if not os.path.isdir(dirs.get(name, "")):

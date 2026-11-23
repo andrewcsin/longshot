@@ -133,7 +133,7 @@ empty, `0`, `false`, `off` or `no` is off.
 
 <a id="the-build-tools"></a>The build tools are the builder's own: `tools.lock`'s compiler, sysroot and libraries, in
 its tree at `tools/<name>` (a release's `longshot-builder` carries them in its pack and unpacks them at its first use; a
-checkout's come from `python -I scripts/tools.py install . --system <s>`; [releases.md](releases.md#toolslock)). Each is named to the compile by its variable below, over whatever the PC
+checkout's come from `mise run tools`, `longshot-builder dev tools install . --system <s>`; [releases.md](releases.md#toolslock)). Each is named to the compile by its variable below, over whatever the PC
 sets: a player's own `RX_CPM` or `LONGSHOT_MINGW` never stands in for them. The variables count only where the tree has
 no such tool (a checkout without `tools/`), or for a developer who sets `LONGSHOT_OWN_TOOLS=1` (dev.py does, with its
 `tools-store/`). The compile runs the builder's llvm without aliases: `bin/clang` (C++ with `--driver-mode=g++`) and

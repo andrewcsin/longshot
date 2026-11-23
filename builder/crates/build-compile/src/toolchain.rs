@@ -2,7 +2,7 @@
 //! clang++ (llvm-mingw's for a Windows game when `LONGSHOT_MINGW` names it; else `LONGSHOT_LLVM`'s, the builder's
 //! tools/llvm; else an emsdk checkout's, `EMSDK`; else the PATH's), the target and the link's flags, the Linux sysroot,
 //! and the CPU the game is built for. A player's build gets the compiler, the sysroot and the libraries from the
-//! builder's own tools (build-driver's tools.rs), never from the PC's variables.
+//! builder's own tools (build-driver's tools/mod.rs), never from the PC's variables.
 //!
 //! The builder's llvm has no aliases (no links in its bundle): `bin/clang` is the compiler, C++ is it with
 //! `--driver-mode=g++` ([`Toolchain::cxx_mode`]), and `bin/ld.lld` the linker clang's `-fuse-ld=lld` runs.

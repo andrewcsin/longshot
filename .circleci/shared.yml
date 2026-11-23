@@ -521,10 +521,12 @@ jobs:
           fork-sha: "<< pipeline.parameters.fork_sha >>"
           repo-url: "https://git.magicbean.dev/<< pipeline.git.repo_owner >>/<< pipeline.git.repo_name >>.git"
       - llvm-mingw
+      - rustup
       - run:
           name: tools.lock's cpm (the headers, FFmpeg and dav1d a player's Windows build compiles with)
-          command: python3 -I scripts/tools.py install /tmp/win-tools --system windows-x64 --only cpm --cache /tmp/tools-cache
-      - rustup
+          command: >-
+            cargo run --locked -q -p longshot-builder --
+            dev tools install /tmp/win-tools --system windows-x64 --only cpm --cache /tmp/tools-cache
       - run:
           name: The host's C, for Windows
           no_output_timeout: 20m
@@ -631,9 +633,16 @@ jobs:
             tag=${release_tag:-$(git describe --tags --long --match 'v[0-9]*' 2>/dev/null || echo "v0.0.0-0-g$(git rev-parse --short HEAD)")}
             echo "export TAG=$tag" >> "$BASH_ENV"
             echo "$tag"
-      # (tools.lock's linux-x64 bundle, at tools/<name>/ of the checkout (scripts/tools.py install), where
-      # longshot-builder --root <checkout> takes them (build-driver's tools.rs); the downloads kept for every run, a release's too:
-      # tools.py checks a kept archive's size and SHA-256 each time it takes one)
+      # (a longshot-builder that carries nothing, the release profile: it installs the build tools below (it needs none of
+      # them to be built), makes the third-party objects from the checkout (--root), and builds the back end's checks)
+      - longshot-builder:
+          target: linux
+          release: << parameters.release >>
+          profile: release
+          out: /tmp/host/longshot-builder
+      # (tools.lock's linux-x64 bundle, at tools/<name>/ of the checkout (`longshot-builder dev tools install`), where
+      # longshot-builder --root <checkout> takes them (build-driver's tools); the downloads kept for every run, a release's
+      # too: the builder checks a kept archive's size and SHA-256 each time it takes one)
       - unless:
           condition: << parameters.release >>
           steps:
@@ -645,7 +654,7 @@ jobs:
           no_output_timeout: 20m
           command: |
             set -euo pipefail
-            python3 -I scripts/tools.py install "$PWD" --system linux-x64 --cache "$HOME/tools-cache"
+            /tmp/host/longshot-builder dev tools install "$PWD" --system linux-x64 --cache "$HOME/tools-cache"
             echo "export BUNDLE=\"$PWD\"" >> "$BASH_ENV"
       - unless:
           condition: << parameters.release >>
@@ -655,13 +664,6 @@ jobs:
                 git-branch: << pipeline.git.branch >>
                 key: v1-linux-tools-downloads-{{ checksum "tools.lock" }}
                 paths: ~/tools-cache
-      # (a longshot-builder that carries nothing, the release profile: it makes the third-party objects from the checkout
-      # (--root), and builds the back end's checks)
-      - longshot-builder:
-          target: linux
-          release: << parameters.release >>
-          profile: release
-          out: /tmp/host/longshot-builder
       - run:
           name: The third-party objects (longshot-builder compile --third-party-objects)
           no_output_timeout: 30m
@@ -833,9 +835,16 @@ jobs:
             tag=${release_tag:-$(git describe --tags --long --match 'v[0-9]*' 2>/dev/null || echo "v0.0.0-0-g$(git rev-parse --short HEAD)")}
             echo "export TAG=$tag" >> "$BASH_ENV"
             echo "$tag"
-      # (tools.lock's windows-x64 bundle, at tools/<name>/ of the checkout (scripts/tools.py install), where
-      # longshot-builder --root <checkout> takes them (build-driver's tools.rs), each archive checked by its size and SHA-256; the
-      # downloads kept for every run)
+      # (a Linux longshot-builder that carries nothing, this machine's: the build tools below (it needs none of them to be
+      # built), the third-party objects and the dry run)
+      - longshot-builder:
+          target: linux
+          release: << parameters.release >>
+          profile: release
+          out: /tmp/host/longshot-builder
+      # (tools.lock's windows-x64 bundle, at tools/<name>/ of the checkout (`longshot-builder dev tools install`), where
+      # longshot-builder --root <checkout> takes them (build-driver's tools), each archive checked by its size and SHA-256;
+      # the downloads kept for every run)
       - unless:
           condition: << parameters.release >>
           steps:
@@ -847,7 +856,7 @@ jobs:
           no_output_timeout: 20m
           command: |
             set -euo pipefail
-            python3 -I scripts/tools.py install "$PWD" --system windows-x64 --cache "$HOME/tools-cache"
+            /tmp/host/longshot-builder dev tools install "$PWD" --system windows-x64 --cache "$HOME/tools-cache"
             echo "export BUNDLE=\"$PWD\"" >> "$BASH_ENV"
       - unless:
           condition: << parameters.release >>
@@ -857,12 +866,6 @@ jobs:
                 git-branch: << pipeline.git.branch >>
                 key: v1-windows-tools-downloads-{{ checksum "tools.lock" }}
                 paths: ~/tools-cache
-      # (a Linux longshot-builder that carries nothing, this machine's: the third-party objects below and the dry run)
-      - longshot-builder:
-          target: linux
-          release: << parameters.release >>
-          profile: release
-          out: /tmp/host/longshot-builder
       # (the third-party code's objects a player's build takes instead of compiling them: made with the bundle's
       # llvm-mingw and CPM cache, what a player's build compiles them with)
       - run:
@@ -1183,11 +1186,12 @@ jobs:
           method: full
       - fetch-release-history
       - main-release-py
+      - rustup
       - run:
           name: Version (release.yml)
           command: |
             set -euo pipefail
-            if ! python3 -I scripts/tools.py check --require; then
+            if ! cargo run --locked -q -p longshot-builder -- dev tools check --require; then
               echo "tools.lock lacks a required builder tool (RELEASING.md)"
               exit 1
             fi

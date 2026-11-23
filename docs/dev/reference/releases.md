@@ -87,10 +87,10 @@ tells two builds of one version apart.
 
 | Job | What it does | Run by |
 |---|---|---|
-| The version | checks `tools.lock` has every tool the packs carry and lists the lines whose copy Longshot's store lacks, then names the version: a tag is checked; a push gets the nightly name, after waiting for more merges and only when it brings something for the notes; a tag of a commit released already names that release | `tools.py check`, `tools.py missing`, `release.py check-tag`, `released-as`, `nightly-age`, `nightly-news`, `nightly-name` |
-| The missing build tools | only when a line's copy is missing: makes those tools again from their pins in Ubuntu 22.04 and checks each is the archive its line names | `scripts/linux/deps.sh tools` (`ONLY=`), `scripts/windows/deps.sh`, `tools.py publish --check-only` |
-| The missing build tools, uploaded | on the deploy runner: uploads them as BeanTools with the sealed `PACKAGES_TOKEN_SEALED`, then checks every line's copy is there. The `longshot-builder` jobs wait for both | `tools.py publish`, `tools.py check --require` |
-| longshot-builder (Linux) | installs `tools.lock`'s linux-x64 tools, builds the third-party objects and RenHDrum, packs the sources, objects and tools (`longshot_builder.py sources`), builds the static (musl) program with the pack inside, starts a player's build's dry run from it, makes the stamps, the deltas from the channel's last 5 releases and the manifest, and compiles the Vulkan back end to check it (with and without AMD FSR 4) | `build-linux.yml`: `scripts/tools.py install`, `scripts/longshot_builder.py sources`, `build`, `dry-run`, `release` (which runs `fetch-bases`, then `deltas`) |
+| The version | checks `tools.lock` has every tool the packs carry and lists the lines whose copy Longshot's store lacks, then names the version: a tag is checked; a push gets the nightly name, after waiting for more merges and only when it brings something for the notes; a tag of a commit released already names that release | `longshot-builder dev tools check`, `dev tools missing` (a builder built first), `release.py check-tag`, `released-as`, `nightly-age`, `nightly-news`, `nightly-name` |
+| The missing build tools | only when a line's copy is missing: makes those tools again from their pins in Ubuntu 22.04 and checks each is the archive its line names | `scripts/linux/deps.sh tools` (`ONLY=`), `scripts/windows/deps.sh`, `longshot-builder dev tools publish --check-only` |
+| The missing build tools, uploaded | on the deploy runner: uploads them as BeanTools with the sealed `PACKAGES_TOKEN_SEALED`, then checks every line's copy is there. The `longshot-builder` jobs wait for both | `longshot-builder dev tools publish`, `dev tools check --require` |
+| longshot-builder (Linux) | builds a longshot-builder for the runner, installs `tools.lock`'s linux-x64 tools with it, builds the third-party objects and RenHDrum, packs the sources, objects and tools (`longshot_builder.py sources`), builds the static (musl) program with the pack inside, starts a player's build's dry run from it, makes the stamps, the deltas from the channel's last 5 releases and the manifest, and compiles the Vulkan back end to check it (with and without AMD FSR 4) | `build-linux.yml`: `scripts/tools.py install`, `scripts/longshot_builder.py sources`, `build`, `dry-run`, `release` (which runs `fetch-bases`, then `deltas`) |
 | longshot-builder (Windows) | the same for windows-x64, cross-built on Linux with llvm-mingw's Linux build, checked under Wine | `build-windows.yml`: `scripts/longshot_builder.py llvm-mingw`, `sources`, `build`, `dry-run`, `release` |
 | Sign and publish | writes and signs `SHA256SUMS`, checks the signature with the key the launcher trusts, writes the notes, uploads everything to a draft and publishes it; a nightly also deletes the nightlies past the newest 20 that are 5 days old or more | `release.py sums`, `sign`, `verify`, `notes`, `publish`, `prune` |
 
@@ -259,7 +259,7 @@ never pruned.
 Each archive is made from pinned sources and releases, and comes out the same every time: `scripts/linux/deps.sh tools`
 (`llvm` trimmed from LLVM 23.1.5's release by its `trim_llvm`, FFmpeg, SDL2, the headers, the sysroot) and
 `scripts/windows/deps.sh` (`llvm-mingw` trimmed from its release by `trim_llvm_mingw`, the CPM cache, the SDL DLLs), packed by
-`tools.py pack`: sorted, every time and owner fixed, zstd 1.5.7 at `-19 --long=27`. `deps.sh` builds that zstd and the
+`longshot-builder dev tools make`: sorted, every time and owner fixed, zstd 1.5.7 at `-19 --long=27`. `deps.sh` builds that zstd and the
 nasm FFmpeg and dav1d are assembled with (2.16.03) from their pins, so a PC's own changes nothing.
 The sysroot is the build system's files of the day: it is never made the same twice, so a new one is uploaded by hand.
 
@@ -271,13 +271,14 @@ as a script, a `custom-llvm` mode of `scripts/linux/deps.sh` and `scripts/window
 every time, uploaded by the release's `tools-make` and `tools-publish` like the other tools, `tools.lock` then naming
 it. Its cost: an LLVM build of 1.5 to 3 hours in CI on each LLVM bump. Not done yet.
 
-The release puts every tool in its `longshot-builder` (`tools.py install <bundle> --system <s>` unpacks each at its dest,
+The release puts every tool in its `longshot-builder` (`longshot-builder dev tools install <bundle> --system <s>` unpacks each at its dest,
 `tools/<name>`; `scripts/longshot_builder.py sources --tools <bundle>/tools` packs them in), each a member of the pack of
 its own. At the first use each is unpacked once into `<cache>/tools/<name>-<hash>/` and linked into the unpacked tree as
 `tools/<name>` (build-driver's `sources.rs`), so a release with the same tool unpacks nothing of it, and its delta
-carries nothing of it. The compile takes them from there (build-driver's `tools.rs`; [build.md](build.md#the-build-tools)):
+carries nothing of it. The compile takes them from there (build-driver's `tools/`; [build.md](build.md#the-build-tools)):
 nothing of the player's PC stands in for them, not even its own `RX_CPM` or `LONGSHOT_MINGW`. A developer installs them
-into a checkout the same way (`tools.py install . --system linux-x64`: `tools/`, git-ignored), or lets `dev.py` install
+into a checkout the same way (`mise run tools`, or `cargo run --release -p longshot-builder -- dev tools install .
+--system linux-x64`: `tools/`, git-ignored), or lets `dev.py` install
 them into its `tools-store/`, shared by every checkout (named with `LONGSHOT_OWN_TOOLS=1`). `longshot-builder stamps
 [--json]` prints the compiler's stamp (of the compiler, sysroot and `cpm` lines) and the shader translator's, which a
 launcher keys shader caches by (the [`stamps` event](build-events.md#the-events)); a build writes both into the game
@@ -292,21 +293,21 @@ A bump is a pull request that changes the tool's line (`build(windows): llvm-min
    `LLVM_MINGW_LINUX_SHA256` there, the same release's Linux build CI cross-builds with (`scripts/longshot_builder.py
    llvm-mingw` reads both; `tests/test_windows_on_linux.py` checks tools.lock's line is that release).
 2. Make the archives: `ONLY="<tool>" scripts/linux/deps.sh tools` in Ubuntu 22.04 (`scripts/linux/docker.sh tools`), or
-   `scripts/windows/deps.sh` after `scripts/linux/deps.sh`. Each writes its `tools.py add ... --no-upload` lines to
+   `scripts/windows/deps.sh` after `scripts/linux/deps.sh`. Each writes its `longshot-builder dev tools add ... --no-upload` lines to
    `tools/add.sh` beside the archives: run the ones for the tools you changed.
-3. Check nothing made from the game is in it, and build the game with it (`tools.py install .`, then a build).
+3. Check nothing made from the game is in it, and build the game with it (`mise run tools`, then a build).
 
 CI remakes a tool only on a release run (a push to `main` or a `v*` tag, `release.yml`), and only when its line's copy
-is not in Longshot's store yet (`tools.py missing`, in the version job): then `tools-make` makes the archive again from
+is not in Longshot's store yet (`dev tools missing`, in the version job): then `tools-make` makes the archive again from
 the same pins, checks it is the one the line names, and `tools-publish` uploads it, no one's own token. A pull request
 makes and uploads nothing. A tool whose copy is in the store already is never made again: its archive is what was
 uploaded first, checked by the SHA-256 its line names. Every line's first two URLs must be the store's
-(`tools.py check` refuses any other, the sysroot's too), and before any build the release checks every copy is there
-with its size and SHA-256 (`tools.py check --require`: in the version job when nothing was missing, else after
-`tools-publish`). A line whose archive cannot be made the same twice (the sysroot) is uploaded by its author (`tools.py add` without `--no-upload`, with `RELEASE_TOKEN` and, past 100 MB,
-`FORGEJO_UPLOAD_API`). The tools that were zips before (`sysroot`, `ffmpeg`, `sdl2`, Linux `cpm`; the earlier Windows
-`cpm`) moved with `tools.py repack <zip> --prefix <folder>`. Finish with `tools.py check --require` once the store has
-them. Play profiles are not tools: they are committed in `assets/profiles/`.
+(`dev tools check` refuses any other, the sysroot's too), and before any build the release checks every copy is there
+with its size and SHA-256 (`dev tools check --require`: in the version job when nothing was missing, else after
+`tools-publish`). A line whose archive cannot be made the same twice (the sysroot) is uploaded by its author (`dev tools add` without `--no-upload`, with `RELEASE_TOKEN` and, past 100 MB,
+`FORGEJO_UPLOAD_API`). Finish with `dev tools check --require` once the store has them. Every one of these is the
+builder's (`longshot-builder dev tools`, the one reader of `tools.lock`: build-driver's `tools/`); each job of the release
+that runs one builds a `longshot-builder` first, which needs none of the tools to be built. Play profiles are not tools: they are committed in `assets/profiles/`.
 
 RenHDrum isn't a tool either. The release builds `renhdrum.dll` and `renhdrum.so` from `third_party/renhdrum`
 (`scripts/renhdrum.py build` in `build-windows.yml` and `build-linux.yml`, with a pinned Rust, its build crate by its
@@ -376,7 +377,8 @@ What a repository needs before its first release (the organization's secret is s
    sealed with the server's `seal.key` (`scripts/ci_secret.sh seal --key seal.key < release.pem`; [CI](ci.md#secrets-only-our-runners-can-open)).
    No token secret or bot account: `release.yml` makes the release with the job's own token, which Forgejo
    gives write access to its own repository on a push or a tag. Don't protect `nightly-*` tags, or the prune can't delete
-   them. `tools.py` and `release.py` run by hand (`add`, `publish`, `prune`) take your own token as `RELEASE_TOKEN`.
+   them. `longshot-builder dev tools` and `release.py` run by hand (`add`, `publish`, `prune`) take your own token as
+   `RELEASE_TOKEN`.
    `PACKAGES_TOKEN_SEALED`: the token of BeanTools (an account in a team with *Packages: Write* alone, `write:package`),
    sealed the same way; `tools-publish` opens it on the deploy runner only.
 3. **The upload address.** Uploads through Cloudflare are cut at 100 MB, and the Linux `longshot-builder` is larger. Set the
@@ -389,7 +391,7 @@ What a repository needs before its first release (the organization's secret is s
 5. **Actions and runners:** Actions enabled on the repository, and Linux runners registered (the Windows files are
    cross-built on Linux; the runners are in [CI](ci.md#runners)).
 6. **The tools' packages:** every line's archive in the store (`tools-publish` uploads what the pins make again; the
-   sysroot and the repacked archives by hand), so that `python -I scripts/tools.py check --require` passes.
+   sysroot by hand), so that `longshot-builder dev tools check --require` passes.
 7. **Try it** on a fork, or with a throwaway key: `LONGSHOT_LAUNCHER_TRUST=<test .pub.pem>` makes a launcher accept a
    release signed with it.
 
@@ -423,7 +425,7 @@ What a repository needs before its first release (the organization's secret is s
 | Tool | What it does |
 |---|---|
 | `python -I ../Tooling/scripts/release.py` | versions (`next`, `check-tag`, `nightly-name`), notes, sums and signatures (`sums`, `sign`, `verify`, `keygen`), publishing (`publish`, `prune`, `released-as`, `channels`); `--help` lists all |
-| `python -I scripts/tools.py` | `tools.lock`: `check`, `install`, `add`, `missing`, `publish`, `pack`, `repack` |
+| `longshot-builder dev tools` | `tools.lock`: `check`, `install`, `add`, `missing`, `publish`, `make` (`cargo run --release -p longshot-builder -- dev tools ...`; `mise run tools` installs this system's into the checkout) |
 | `python -I scripts/longshot_builder.py` | `longshot-builder` per platform with the pinned Rust (`build`), its pack (`sources`, `unpack`, `check`), the pinned llvm-mingw, the earlier releases' files (`fetch-bases`), the deltas and the manifest (`deltas`) |
 | `scripts/linux/deps.sh`, `docker.sh` | `deps.sh tools` makes the Linux tools from their pins, `docker.sh tools` in an Ubuntu 22.04 container |
 | `scripts/windows/deps.sh` | the Windows tools, made on Linux |

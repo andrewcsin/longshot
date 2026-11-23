@@ -15,9 +15,9 @@
 //! The lift is the builder's, with the tree's site tables (none for this build). The events are the ones `--json`
 //! writes, read back as JSON.
 //!
-//! It needs the pinned clang (the checkout's tools.lock tools at tools/, `python -I scripts/tools.py install .
+//! It needs the pinned clang (the checkout's tools.lock tools at tools/, `mise run tools`, `longshot-builder dev tools install .
 //! --system linux-x64`, which the synthetic tree takes as its own; else LONGSHOT_LLVM, EMSDK or the PATH, as
-//! build-driver's tools.rs), able to target AArch64, and lld:
+//! build-driver's tools/mod.rs), able to target AArch64, and lld:
 //! `cargo test -p synthetic-game -- --ignored`. Without them it says so and passes, unless `LONGSHOT_E2E=1` (CI) asks
 //! for it. Linux only (the host maps guest memory with mmap).
 #![cfg(target_os = "linux")]

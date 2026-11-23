@@ -13,6 +13,7 @@ import importlib.util
 import io
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -31,7 +32,21 @@ def load(name, path):
     return m
 
 
-tools = load("tools_under_test", os.path.join(ROOT, "scripts", "tools.py"))
+TOOLS_RS = os.path.join(ROOT, "builder", "crates", "build-driver", "src", "tools", "mod.rs")
+LOCK_RS = os.path.join(ROOT, "builder", "crates", "build-driver", "src", "tools", "lock.rs")
+
+
+def installed(test):
+    """db.toolchain() with its builder and `dev tools install` stood in for: (its env, the install's command line)"""
+    ran = []
+
+    def run(cmd, **kw):
+        ran.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+    with mock.patch.object(packs, "builder", return_value="/b/longshot-builder"), mock.patch.object(db.subprocess, "run", run):
+        env = db.toolchain()
+    test.assertEqual(len(ran), 1)
+    return env, ran[0]
 
 
 def lock_key(system):
@@ -95,16 +110,16 @@ class Linux(OnSystem):
 
     def test_toolchain_env(self):
         """tools.lock's linux-x64 tools as the variables longshot-builder reads with LONGSHOT_OWN_TOOLS=1 (build-driver's
-        tools.rs TOOLS)"""
+        tools/mod.rs TOOLS)"""
         dirs = db.tool_dirs()
         for d in dirs.values():
             os.makedirs(d)
-        with mock.patch.object(tools, "install") as inst, mock.patch.object(db, "tools_module", return_value=tools):
-            env = db.toolchain()
-        inst.assert_called_once()
+        env, cmd = installed(self)
+        self.assertEqual(cmd[:3] + cmd[5:9], ["/b/longshot-builder", "dev", "tools", "install", db.builder_dir(), "--system",
+                                              "linux-x64"])
         self.assertEqual(env, {"LONGSHOT_OWN_TOOLS": "1", "LONGSHOT_LLVM": dirs["llvm"], "LONGSHOT_SYSROOT": dirs["sysroot"],
                                "LONGSHOT_FFMPEG": dirs["ffmpeg"], "LONGSHOT_SDL2": dirs["sdl2"], "RX_CPM": dirs["cpm"]})
-        with open(os.path.join(ROOT, "builder", "crates", "build-driver", "src", "tools.rs"), encoding="utf-8") as f:
+        with open(TOOLS_RS, encoding="utf-8") as f:
             rs = f.read()
         for name, var in db.TOOL_ENV["linux-x64"].items():
             self.assertIn('("linux-x64", "%s", "%s")' % (name, var), rs)
@@ -197,12 +212,16 @@ class Windows(OnSystem):
         self.assertEqual(db.tools_lock_key(), lock_key("windows-x64"))
         self.assertNotEqual(db.tools_lock_key(), lock_key("linux-x64"))
         dirs = db.tool_dirs()
-        for t in tools.of_system(tools.load(), "windows-x64"):
-            self.assertEqual(dirs[t.name], os.path.join(db.builder_dir(), *t.dest.split("/")))
-        # (every tool the Windows builder carries has its variable, as build-driver's tools.rs names it)
-        self.assertEqual(sorted(db.TOOL_ENV["windows-x64"]), sorted(tools.REQUIRED["windows-x64"]))
-        self.assertNotIn("python", tools.REQUIRED["windows-x64"])
-        with open(os.path.join(ROOT, "builder", "crates", "build-driver", "src", "tools.rs"), encoding="utf-8") as f:
+        with open(os.path.join(ROOT, "tools.lock"), encoding="utf-8") as f:
+            names = [l.split()[1] for l in f if l.startswith("tool ") and l.split()[3] == "windows-x64"]
+        for name in names:   # (each line's dest is tools/<name>: build-driver's tools/lock.rs test)
+            self.assertEqual(dirs[name], os.path.join(db.builder_dir(), "tools", name))
+        # (every tool the Windows builder carries has its variable, as build-driver's tools/mod.rs names it, and is one
+        # tools/lock.rs's REQUIRED names)
+        self.assertEqual(sorted(db.TOOL_ENV["windows-x64"]), sorted(names))
+        with open(LOCK_RS, encoding="utf-8") as f:
+            self.assertIn('("windows-x64", &["llvm-mingw", "cpm", "sdl"])', f.read())
+        with open(TOOLS_RS, encoding="utf-8") as f:
             rs = f.read()
         for name, var in db.TOOL_ENV["windows-x64"].items():
             self.assertIn('("windows-x64", "%s", "%s")' % (name, var), rs)
@@ -211,9 +230,8 @@ class Windows(OnSystem):
         dirs = db.tool_dirs()
         for d in dirs.values():
             os.makedirs(d)
-        with mock.patch.object(tools, "install") as inst, mock.patch.object(db, "tools_module", return_value=tools):
-            env = db.toolchain()
-        inst.assert_called_once()
+        env, cmd = installed(self)
+        self.assertIn("windows-x64", cmd)
         self.assertEqual(env, {"LONGSHOT_OWN_TOOLS": "1", "LONGSHOT_MINGW": dirs["llvm-mingw"], "RX_CPM": dirs["cpm"],
                                "LONGSHOT_SDL_DIR": dirs["sdl"]})
 

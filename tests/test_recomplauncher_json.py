@@ -1,0 +1,183 @@
+"""Game-free checks of recomplauncher.json, RecompLauncher's profile of Longshot: it parses, every settings key is a row of
+the in-game menu, and its steps are longshot-builder's: the release's program builds the game folder (build --progress-lines,
+RecompLauncher's progress and error lines), the game reads the player's .nup where it is, and the saves are the save folders.
+That longshot-builder takes the step's command line, every tick at once, is builder/crates/longshot-builder's
+recomplauncher_s_build_step_is_a_command_line_it_takes.
+
+Run with: python -I tests/test_recomplauncher_json.py
+"""
+import json
+from pathlib import Path
+import re
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class RecompLauncherJsonTests(unittest.TestCase):
+    def test_settings_are_menu_rows(self):
+        manifest = json.loads((ROOT / "recomplauncher.json").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["format"], 1)
+        menu = (ROOT / "gpu" / "vk" / "vk_menu.cpp").read_text(encoding="utf-8")
+        rows = {re.sub(" ", "_", name.lower()) for name in re.findall(r'\{TAB_[A-Z]+, "([^"]+)"', menu)}
+        # (vk_menu.cpp ini_key: the rows whose key is not their name, renamed rows keeping the key an options file has:
+        # output_res, resolution, upscaling, frame_rate_cap, dlss)
+        ini_key = menu.split("const char* ini_key(const Row& r) {", 1)[1].split("\n}", 1)[0]
+        rows |= set(re.findall(r'return "([a-z_0-9]+)";', ini_key))
+        # (#1633: the rows the menu's modules describe, gpu/vk/menu/, by their keys)
+        for module in (ROOT / "gpu" / "vk" / "menu").glob("*.cpp"):
+            rows |= set(re.findall(r'\.key = "([a-z_0-9]+)"', module.read_text(encoding="utf-8")))
+        keys = {key for setting in manifest["settings"] for choice in setting["choices"] for key in choice["set"]}
+        self.assertTrue(keys)
+        # (keys the game reads that are no menu row: Compile shaders, which the preparation reads, vk_draw.cpp compile_all)
+        draw = (ROOT / "gpu" / "vk" / "vk_draw.cpp").read_text(encoding="utf-8")
+        read_elsewhere = {"compile_shaders"} if '"compile_shaders="' in draw else set()
+        self.assertEqual(keys - rows - read_elsewhere, set())
+
+    def test_builds_into_the_launchers_game_folder(self):
+        # (RecompLauncher issue 215: without --out the build went to ~/Games/Longshot, not the drive the player
+        # installed to. The folder it builds into is the one it plays, and the settings and saves live in it.)
+        manifest = json.loads((ROOT / "recomplauncher.json").read_text(encoding="utf-8"))
+        prepare = manifest["prepare"]["args"]
+        out = prepare[prepare.index("--out") + 1]
+        self.assertEqual(out, "{install}/Longshot")
+        # (Play starts the game the build made in that folder: longshot, longshot.exe on Windows, inside the install)
+        self.assertEqual(manifest["start"]["program"], ["Longshot/longshot", "Longshot/longshot.exe"])
+        self.assertNotIn("args", manifest["start"])
+        self.assertEqual(manifest["folders"]["game"][0]["path"], out)
+        self.assertEqual(manifest["config"][0]["file"][0]["path"], out + "/longshot_options.ini")
+        self.assertIn(out + "/user/save", manifest["saves"])
+        self.assertNotIn("{home}/Games", json.dumps(manifest))
+
+    def test_saves_are_the_save_folders_on_both_systems(self):
+        # (RecompLauncher's backups and cloud saves copy what "saves" names. Started by the launcher's Play, the game keeps
+        # its saves in <user>/save: <game folder>/user on Windows, $XDG_DATA_HOME/longshot ({local}/longshot) on Linux. That
+        # Linux folder, and %LOCALAPPDATA%\Longshot on Windows, also hold the builder, the launcher, NVIDIA's DLSS files, the
+        # NFC tags and the save backups, none of which a save copy may carry: so the save folder, never the whole data folder)
+        # (save-work beside it holds a save while it is being written: the game moves it into save at Commit, host/nn_fs.c)
+        manifest = json.loads((ROOT / "recomplauncher.json").read_text(encoding="utf-8"))
+        out = manifest["folders"]["game"][0]["path"]
+        windows, linux = out + "/user", "{local}/longshot"
+        self.assertEqual(manifest["saves"], [windows + "/save", windows + "/mouse_sens.txt",
+                                             linux + "/save", linux + "/mouse_sens.txt"])
+        self.assertIn('"%s\\\\save\\\\%016llx%016llx"', (ROOT / "host" / "nn_fs.c").read_text(encoding="utf-8"))
+        main = (ROOT / "host" / "hos_main.c").read_text(encoding="utf-8")
+        self.assertIn('snprintf(beside_user, MAX_PATH, "%s" SEP_S "user", dir);', main)
+        self.assertIn('"/longshot"', main)
+        self.assertIn('"%s/mouse_sens.txt", hos_user_dir', (ROOT / "host" / "nn_hid.c").read_text(encoding="utf-8"))
+
+    def test_old_save_copies_go_back_where_they_came_from(self):
+        # (RecompLauncher restores a copy made before a move into the new folder at the same place in the list, only when
+        # the list keeps its length. The copies made before this list name <user> itself, so a copy of <user>/save/<id>
+        # would land in <user>/save/save/<id>. A list of another length restores each copy into the folders it names)
+        manifest = json.loads((ROOT / "recomplauncher.json").read_text(encoding="utf-8"))
+        before = ["{local}/longshot", "{install}/Longshot/user"]
+        self.assertNotEqual(len(manifest["saves"]), len(before))
+
+    def test_the_saves_button_opens_the_save_folder_there_is(self):
+        manifest = json.loads((ROOT / "recomplauncher.json").read_text(encoding="utf-8"))
+        out = manifest["folders"]["game"][0]["path"]
+        places = manifest["folders"]["saves"]
+        self.assertEqual([p.get("if") for p in places[:2]], [p["path"] for p in places[:2]])
+        self.assertEqual([p["path"] for p in places], [out + "/user/save", "{local}/longshot/save", out])
+
+    def test_longshot_builder_builds_it(self):
+        # (the release's program, longshot-builder, as recomplauncher.json's zip holds it: its build, with RecompLauncher's
+        # progress and error lines on stdout. A build of a folder it built before keeps what did not change, as an update)
+        manifest = json.loads((ROOT / "recomplauncher.json").read_text(encoding="utf-8"))
+        prepare = manifest["prepare"]
+        self.assertEqual(prepare["program"], ["longshot-builder", "longshot-builder.exe"])
+        self.assertEqual(prepare["args"][0], "build")
+        self.assertIn("--progress-lines", prepare["args"])
+        self.assertEqual(prepare["args"][prepare["args"].index("--game") + 1], "{input:game}")
+        main = (ROOT / "builder" / "crates" / "longshot-builder" / "src" / "main.rs").read_text(encoding="utf-8")
+        self.assertIn('"--progress-lines" => a.progress_lines = true', main)
+        report = (ROOT / "builder" / "crates" / "build-core" / "src" / "report.rs").read_text(encoding="utf-8")
+        self.assertIn('format!("progress {:.3} {text}"', report)
+        self.assertIn('format!("error {}"', report)
+        # (nothing of the old builder: its --cli and --prepare, make_game.py's options, the AppImage, its tools)
+        text = json.dumps(manifest)
+        for old in ("--cli", "--prepare", "--fetch-", "--accept-nvidia", "AppImage", "LongshotBuilder", "make_game"):
+            self.assertNotIn(old, text)
+        # (each tick adds an upscaler and the license it is fetched under, longshot-builder's --upscaler and --accept-licenses)
+        for option in prepare["options"]:
+            args = option["args"]
+            self.assertEqual(args[0::2], ["--upscaler", "--accept-licenses"], option["id"])
+            self.assertIn(args[1], ("dlss", "fsr4", "xess"))
+            self.assertIn(args[3], ("nvidia", "amd", "intel"))
+
+    def test_the_game_reads_the_copy_where_it_is(self):
+        # (longshot-builder keeps no copy of the game files in the folder: the game reads the .nup in place, so the step
+        # needs the player's copy each time, and the copy must stay where it is. No keeps_copy)
+        manifest = json.loads((ROOT / "recomplauncher.json").read_text(encoding="utf-8"))
+        self.assertFalse(manifest["prepare"].get("keeps_copy", False))
+        self.assertIn("keep it there", manifest["inputs"][0]["label"])
+
+    def test_the_work_folder_is_the_builder_s_own(self):
+        # (no --work: longshot-builder's per-user cache, ~/.cache/longshot-builder or %LOCALAPPDATA%\Longshot\Builder
+        # (LONGSHOT_CACHE), with the stores every game folder on the PC shares, so a second build compiles only what changed)
+        manifest = json.loads((ROOT / "recomplauncher.json").read_text(encoding="utf-8"))
+        self.assertNotIn("--work", manifest["prepare"]["args"])
+        self.assertNotIn("--store", manifest["prepare"]["args"])
+
+    def test_a_finished_build_is_told_by_its_record(self):
+        # (prepare.done: longshot_builder.json, the record a build writes when it finishes, what update builds from)
+        manifest = json.loads((ROOT / "recomplauncher.json").read_text(encoding="utf-8"))
+        out = manifest["folders"]["game"][0]["path"]
+        self.assertEqual(manifest["prepare"]["done"], [out + "/longshot_builder.json"])
+        folder = (ROOT / "builder" / "crates" / "build-driver" / "src" / "folder.rs").read_text(encoding="utf-8")
+        self.assertIn('pub const RECORD_FILE: &str = "longshot_builder.json";', folder)
+
+    def test_the_release_zip_carries_it(self):
+        # (scripts/longshot_builder.py recomplauncher: the release's program as longshot-builder, and this file as it is,
+        # beside it, where RecompLauncher reads it; the release workflow makes one a platform, and SHA256SUMS names it)
+        import importlib.util, tempfile, zipfile
+        spec = importlib.util.spec_from_file_location("longshot_builder_rl", ROOT / "scripts" / "longshot_builder.py")
+        lb = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(lb)
+        with tempfile.TemporaryDirectory() as tmp:
+            for platform, exe in (("linux-x64", ""), ("windows-x64", ".exe")):
+                full = Path(tmp) / ("longshot-builder-v3.2.0-%s%s" % (platform, exe))
+                full.write_bytes(b"the program " + platform.encode())
+                import contextlib, io
+                with contextlib.redirect_stdout(io.StringIO()):
+                    lb.main(["recomplauncher", str(full)])
+                out = Path(tmp) / ("longshot-builder-v3.2.0-%s-recomplauncher.zip" % platform)
+                first = out.read_bytes()
+                with contextlib.redirect_stdout(io.StringIO()):
+                    lb.main(["recomplauncher", str(full)])
+                self.assertEqual(out.read_bytes(), first, "the same files make the same zip")
+                with zipfile.ZipFile(out) as z:
+                    self.assertEqual(sorted(z.namelist()), sorted(["longshot-builder" + exe, "recomplauncher.json"]))
+                    self.assertEqual(z.read("longshot-builder" + exe), full.read_bytes())
+                    self.assertEqual(z.read("recomplauncher.json"), (ROOT / "recomplauncher.json").read_bytes())
+                    self.assertEqual(z.getinfo("longshot-builder" + exe).external_attr >> 16 & 0o777, 0o755)
+        workflow = (ROOT / ".forgejo" / "workflows" / "release.yml").read_text(encoding="utf-8")
+        self.assertIn('longshot_builder.py recomplauncher "files/longshot-builder-$TAG-$p$exe" --out files', workflow)
+        self.assertLess(workflow.index("longshot_builder.py recomplauncher"), workflow.index("sums files/*"))
+
+    def test_the_copy_is_the_input_game(self):
+        # (RecompLauncher's named input game: the .nup or the extracted folder, refused when its build ID isn't the one
+        # Longshot is made from)
+        manifest = json.loads((ROOT / "recomplauncher.json").read_text(encoding="utf-8"))
+        self.assertNotIn("game", manifest)
+        copy = manifest["inputs"][0]
+        self.assertEqual((copy["id"], copy["role"]), ("game", "game"))
+        self.assertEqual([f["type"] for f in copy["formats"]], ["file", "folder"])
+        self.assertEqual(copy["check"], {"nup_build_id": "e0f3ccfa"})
+
+    def test_a_release_asks_for_a_new_build_by_itself(self):
+        # (RecompLauncher builds the game again whenever the release it installed changes: no prepare.version to stamp, and
+        # no timeout, which it no longer reads)
+        prepare = json.loads((ROOT / "recomplauncher.json").read_text(encoding="utf-8"))["prepare"]
+        self.assertNotIn("version", prepare)
+        self.assertNotIn("timeout", prepare)
+
+    def test_no_repository_it_cannot_read(self):
+        # (RecompLauncher's "repo" is a GitHub owner/name, and Longshot's releases are on git.magicbean.dev: none is named)
+        manifest = json.loads((ROOT / "recomplauncher.json").read_text(encoding="utf-8"))
+        self.assertNotIn("repo", manifest)
+
+
+if __name__ == "__main__":
+    unittest.main()

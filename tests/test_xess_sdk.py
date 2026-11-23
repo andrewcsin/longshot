@@ -1,16 +1,14 @@
 """scripts/fetch.py xess (Intel's XeSS library): its file table (the commit third_party/xess's headers come from), the
 SHA-256 checks, the retries, the copy into a game folder, a player's own libxess.dll left alone, Intel's license accepted
-first (here, in make_game.py and in recomplauncher.json's Intel XeSS tick), without the network.
+first (here and in make_game.py), without the network.
 
 Run with: python -I tests/test_xess_sdk.py
 """
 import hashlib
 import importlib.util
 import io
-import json
 import os
 from pathlib import Path
-import re
 from types import SimpleNamespace
 import tempfile
 import unittest
@@ -200,16 +198,6 @@ class LicenseTests(unittest.TestCase):
         with mock.patch.object(make_game, "xess_script", return_value=xess), mock.patch("sys.stdout", io.StringIO()):
             make_game.fetch_xess_runtime(SimpleNamespace(fetch_xess_runtime=True, accept_intel_license=True))
         xess.fetch.assert_called_once()
-
-    def test_recomplauncher_tick(self):
-        # (RecompLauncher's Intel XeSS tick: starts off, shows Intel's license at the pinned commit, adds both flags; Windows
-        # only, as Intel's library is)
-        manifest = json.loads((ROOT / "recomplauncher.json").read_text(encoding="utf-8"))
-        option = {o["id"]: o for o in manifest["prepare"]["options"]}["xess"]
-        self.assertEqual(option["args"], ["--fetch-xess-runtime", "--accept-intel-license"])
-        self.assertEqual(option["os"], ["windows"])
-        self.assertEqual(option["license"]["url"], xess.license_url)
-        self.assertTrue(re.match(r"^https://", option["license"]["url"]))
 
 
 if __name__ == "__main__":

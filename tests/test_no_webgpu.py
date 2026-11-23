@@ -57,7 +57,6 @@ def main():
     tools = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(tools)
     check("scripts/tools.py still requires wgpu-native", all("wgpu-native" not in need for need in tools.REQUIRED.values()))
-    check("the builder still points WGPU_NATIVE at a tools folder", "WGPU_NATIVE" not in read("builder", "LongshotBuilder", "Runner.cs"))
 
     backend = read("host", "rx_backend.c")
     start = backend[backend.index("int rx_start(void *hwnd) {"):]

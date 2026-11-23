@@ -94,7 +94,7 @@ class Linux(OnSystem):
         self.assertEqual(db.builder_dir(), os.path.join(common.dev_home(), "builder", lock_key("linux-x64")))
 
     def test_toolchain_env(self):
-        """tools.lock's linux-x64 tools as the variables builder/linux/tools.sh exports for longshot-build"""
+        """tools.lock's linux-x64 tools as the variables longshot-build reads"""
         dirs = db.tool_dirs()
         for d in dirs.values():
             os.makedirs(d)
@@ -103,10 +103,6 @@ class Linux(OnSystem):
         inst.assert_called_once()
         self.assertEqual(env, {"EMSDK": dirs["emsdk"], "LONGSHOT_SYSROOT": dirs["sysroot"], "LONGSHOT_FFMPEG": dirs["ffmpeg"],
                                "LONGSHOT_SDL2": os.path.join(dirs["sdl2"], "libSDL2-2.0.so.0"), "RX_CPM": dirs["cpm"]})
-        with open(os.path.join(ROOT, "builder", "linux", "tools.sh"), encoding="utf-8") as f:
-            sh = f.read()
-        for var in env:
-            self.assertIn(var, sh)
 
     def test_the_game(self):
         """The game: LONGSHOT_DEV_GAME, else dev_build.json's "game", else the newest .nup in ~/Games, two folders down"""
@@ -198,15 +194,11 @@ class Windows(OnSystem):
         dirs = db.tool_dirs()
         for t in tools.of_system(tools.load(), "windows-x64"):
             self.assertEqual(dirs[t.name], os.path.join(db.builder_dir(), *t.dest.split("/")))
-        # (every variable the Windows builder sets comes from a tool its setup requires)
+        # (every variable a Windows build reads comes from a tool tools.lock requires)
         names = list(db.TOOL_ENV["windows-x64"])
         self.assertEqual([v for v, _ in db.TOOL_ENV["windows-x64"].values()], ["LONGSHOT_MINGW", "RX_CPM"])
         self.assertTrue(set(names + ["third-party"]) <= set(tools.REQUIRED["windows-x64"]))
         self.assertNotIn("python", tools.REQUIRED["windows-x64"])
-        with open(os.path.join(ROOT, "builder", "LongshotBuilder", "Runner.cs"), encoding="utf-8") as f:
-            runner = f.read()
-        for var in ("LONGSHOT_MINGW", "RX_CPM"):
-            self.assertIn('"%s"' % var, runner)
 
     def test_windows_toolchain_env(self):
         dirs = db.tool_dirs()

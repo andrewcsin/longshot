@@ -58,8 +58,9 @@ pub enum TestPoll {
 }
 
 impl QuickJsHost {
-    /// The host over the generated tables, with the services' native members of Longshot's JavaScript, their hooks,
-    /// and what a worker's runtime calls the API with.
+    /// The host over the generated tables, with the services' native members of Longshot's JavaScript (the game's:
+    /// [`crate::NATIVES`]), the hooks (the game's: [`crate::ServiceHooks`]), and what a worker's runtime calls the API
+    /// with.
     #[must_use]
     pub fn new(natives: &'static [NativeSpec], hooks: Box<dyn HostHooks>, worker_services: WorkerServices) -> Self {
         let tables = bind::tables::tables();

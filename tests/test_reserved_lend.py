@@ -110,6 +110,15 @@ int main() {
         Run r3 = run({{0.57}, {0.57}, {0.10, 0, 300}});   // (lent: a load does not take it back)
         CHECK(r3.v.size() == 1 && r3.st.lent);
     }
+    {   // the 60 cap (Lost Woods on 4 cores, round 1's flapping): kept the game paces 5-6 %, lent 11-12 %. Never lent
+        Run r;
+        for (int i = 0; i < 12; i++) feed(r, {0.55, r.st.lent ? 0.115 : 0.055});
+        CHECK(r.v.empty() && !r.st.lent);
+        Run r2 = run({{0.57, 0.002}, {0.57, 0.002}});   // (a stray sleep under 0.5 %: still lent)
+        CHECK(r2.v.size() == 1 && r2.st.lent);
+        Run r3 = run({{0.57}, {0.57}, {0.50, 0.06}, {0.50, 0.06}});   // (lent, paced 6 %: kept lent, under the take-back's 10 %)
+        CHECK(r3.v.size() == 1 && r3.st.lent);
+    }
     std::puts("PASS decide");
 }
 '''
@@ -156,8 +165,10 @@ static DWORD_PTR SetThreadAffinityMask(void *h, DWORD_PTR m) {
     HosThread *t = (HosThread *)h;
     CHECK(!t->closed);
     if (in_walk) CHECK(threads_lock.shared > 0);   /* (the walk's calls under threads_lock: see the test's head) */
-    CHECK(!(m & ~g_proc));                          /* (never a processor outside the process's mask) */
-    t->mask = m, calls++;
+    if (in_walk) CHECK(!(m & ~g_proc));            /* (the walk never offers a processor outside the process's mask) */
+    calls++;
+    if (!m || (m & ~g_proc)) return 0;              /* (Windows refuses it: the thread stays where it was) */
+    t->mask = m;
     return 1;
 }
 static BOOL GetProcessAffinityMask(void *p, DWORD_PTR *proc, DWORD_PTR *sys) { (void)p; *proc = g_proc; *sys = g_proc; return 1; }
@@ -284,6 +295,31 @@ int main(int argc, char **argv) {
         add(3, 2, 0, 0);
         game_threads();
         CHECK(calls == 0 && lend(-1) == 0 && lend(1) == 0 && calls == 0);
+    } else if (!strcmp(mode, "narrow")) {   /* (the process's mask narrowed in play, between a lend and the take-back: 0xfc) */
+        add(4, 2, 0, 0);
+        game_threads();
+        CHECK(lend(1) == 1);
+        all(5, 0xFF);
+        g_proc = 0xFC;
+        CHECK(lend(0) == 1);
+        all(5, 0x3C);   /* (the kept mask of the process's mask now, not of the start's) */
+    } else if (!strcmp(mode, "pinrefused")) {   /* (HOS_PIN=Worker=100: outside the process's mask, refused; moved as any other) */
+        add(4, 2, 0, 0);
+        game_threads();
+        CHECK(lend(1) == 1);
+        HosThread *w = make("Worker");
+        CHECK(w->mask == 0xFF);   /* (the lent mask; HOS_PIN's 0x100 refused) */
+        CHECK(lend(0) == 1);
+        CHECK(w->mask == 0x3F);
+        all(5, 0x3F);
+    } else if (!strcmp(mode, "rule")) {   /* (the rule itself: a reserved core outside the cache cores is no core to lend) */
+        add(12, 2, 0, 0);
+        int cores;
+        const char *why;
+        CHECK(lend_rule_cpus(t_masks, t_classes, t_n, 0xFFFFFF, 0xFFF, 0xC00000, &cores, &why) == 0 && why &&
+              strstr(why, "outside"));
+        CHECK(lend_rule_cpus(t_masks, t_classes, t_n, 0xFFFFFF, 0xFFF, 0xC00, &cores, &why) == 0xFFF && cores == 6);
+        CHECK(lend_rule_cpus(t_masks, t_classes, t_n, 0xFFFFFF, 0, 0xC00000, &cores, &why) == 0 && cores == 12);
     } else if (!strcmp(mode, "declined")) {   /* (the environment says no: HOS_RESERVE_CORE_MASK, HOS_PIN_BY_CORE, unset, 0) */
         add(4, 2, 0, 0);
         declined(0x3F);
@@ -305,28 +341,42 @@ HOST_RUNS = [   # (mode, environment, the log lines HOS_RESERVE_LEND makes)
     ('hybrid', {'HOS_RESERVE_LEND': '1'}),
     ('unreserved', {'HOS_RESERVE_LEND': '1'}),
     ('declined', {}),
+    ('narrow', {'HOS_RESERVE_LEND': '1'}),
+    ('pinrefused', {'HOS_RESERVE_LEND': '1', 'HOS_PIN': 'Worker=100'}),
+    ('rule', {}),
     ('declined', {'HOS_RESERVE_LEND': '0'}),
     ('declined', {'HOS_RESERVE_LEND': '1', 'HOS_RESERVE_CORE_MASK': 'c0'}),
     ('declined', {'HOS_RESERVE_LEND': '1', 'HOS_PIN_BY_CORE': '1'}),
 ]
 
 DECIDE_BROKEN = [
+    ('one pacing mark for the lend and the take-back (round 1: flaps at the 60 cap)',
+     ' || (double)w.paced_ns > kLendPacedShare * (double)w.span_ns', ''),
     ('one mark for both directions', 'constexpr double kBackIdle = 0.30;', 'constexpr double kBackIdle = 0.40;'),
     ('pacing counted as idle', 'const int64_t idle = w.span_ns - w.job_ns - w.paced_ns;',
      'const int64_t idle = w.span_ns - w.job_ns;'),
     ('the take-back as slow as the lend', 'constexpr int kBackPresents = 120;', 'constexpr int kBackPresents = 300;'),
 ]
 HOST_BROKEN = [
-    ('a processor outside the process\'s mask', 'lend', '    uint64_t may = proc;\n    if (cache && (may & cache)) may &= cache;\n    int width',
-     '    uint64_t may = proc | 0xFF00;\n    if (cache && (may & cache)) may &= cache;\n    int width'),
-    ('the HOS_PIN\'d workers moved on a lend', 'lend', 'if (h && !lend_pinned(threads[i]->name))', 'if (h)'),
+    ('a processor outside the process\'s mask (the walk\'s masks)', 'lend',
+     '    uint64_t may = (uint64_t)proc;\n    if (cache && (may & cache)) may &= cache;\n    *proc_out',
+     '    uint64_t may = (uint64_t)proc | 0xFF00;\n    if (cache && (may & cache)) may &= cache;\n    *proc_out'),
+    ('the HOS_PIN\'d workers moved on a lend', 'lend', 'if (!h || lend_pinned(threads[i]->name, proc)) continue;',
+     'if (!h) continue;'),
     ('the walk outside threads_lock', 'lend', [
         ('        AcquireSRWLockShared(&threads_lock);\n        for (int i = 0; i < nthreads; i++) {',
          '        for (int i = 0; i < nthreads; i++) {'),
-        ('        }\n        ReleaseSRWLockShared(&threads_lock);\n    }\n    ReleaseSRWLockExclusive(&lend_lock);',
-         '        }\n    }\n    ReleaseSRWLockExclusive(&lend_lock);')]),
+        ('            else refused++;\n        }\n        ReleaseSRWLockShared(&threads_lock);\n',
+         '            else refused++;\n        }\n')]),
     ('the rule with 8 whole cores', 'lend', 'else if (*cores >= 8)', 'else if (*cores >= 9)'),
     ('the switch not read', 'lend', 'if (env_on("HOS_RESERVE_LEND")) {', 'if (1) {'),
+    ('a reserved core outside the cache cores taken as lendable', 'lend',
+     '    else if (!(may & reserved)) *why = "the reserved core is outside the cores the game may use";', ''),
+    ('the masks of the start kept for every walk', 'lend', '        const uint64_t may = lend_may_now(&proc);',
+     '        static uint64_t first_may;\n        const uint64_t now_may = lend_may_now(&proc);\n'
+     '        if (!first_may) first_may = now_may;\n        const uint64_t may = first_may;'),
+    ('a refused HOS_PIN taken as placed', 'lend', 'return p && p->value && !((uint64_t)p->value & ~proc);',
+     'return p && p->value && proc;'),
 ]
 
 
@@ -386,14 +436,141 @@ def build_decide(cxx, tmp, header, tag):
     return r.returncode, (r.stderr.strip().splitlines() or [r.stdout.strip()])[-1]
 
 
+RENDER = r'''
+#include <algorithm>
+#include <atomic>
+#include <cstdarg>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include "rt_lend.h"
+#define CHECK(ok) do { if (!(ok)) { std::fprintf(stderr, "failed line %d: %s\n", __LINE__, #ok); std::exit(1); } } while (0)
+namespace mkwvk {
+struct FakeHost { uint32_t version; int (*reserved_lend)(int op, int64_t* paced); int64_t (*now_ns)(); };
+static int asks, ops[16], nops;
+static bool says_yes = true;
+static int64_t clock_ns, paced_ns;
+static int fake_lend(int op, int64_t* paced) {
+    if (paced) *paced = paced_ns;
+    if (op < 0) asks++;
+    else ops[nops++] = op;
+    return says_yes;
+}
+static int64_t fake_now() { return clock_ns; }
+static FakeHost fake{49, fake_lend, fake_now};
+static FakeHost* host = &fake;
+static int64_t bh_now() { return clock_ns; }
+static void logf(const char* fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    std::vfprintf(stderr, fmt, ap);
+    va_end(ap);
+    std::fputc('\n', stderr);
+}
+@LEND@
+// (a present as the render thread makes one: its jobs, then the present; frame_ms apart, paced_ms of the game's pacing)
+static void frames(int n, double frame_ms, double job_ms, double paced_ms = 0) {
+    for (int i = 0; i < n; i++) {
+        clock_ns += (int64_t)(frame_ms * 1e6);
+        paced_ns += (int64_t)(paced_ms * 1e6);
+        lend_job((int64_t)(job_ms * 1e6));
+        lend_present();
+    }
+}
+}   // namespace mkwvk
+using namespace mkwvk;
+int main(int argc, char** argv) {
+    const char* mode = argc > 1 ? argv[1] : "";
+    if (!std::strcmp(mode, "lend")) {   // (57 % idle: the first present only asks; lent at the 600th present after it)
+        frames(1, 15, 6.5);
+        CHECK(asks == 1 && nops == 0 && lend_w.on == 1);
+        frames(599, 15, 6.5);
+        CHECK(nops == 0);
+        frames(1, 15, 6.5);
+        CHECK(nops == 1 && ops[0] == 1 && reserved_lent.load());
+        frames(119, 15, 13.5);   // (then busy: taken back at the end of one window of 120)
+        CHECK(nops == 1);
+        frames(1, 15, 13.5);
+        CHECK(nops == 2 && ops[1] == 0 && !reserved_lent.load());
+    } else if (!std::strcmp(mode, "hitch")) {   // (a 300 ms present in a window: no decision, the count starts again)
+        frames(1, 15, 6.5);
+        frames(300, 15, 6.5);
+        frames(1, 300, 0);
+        frames(299, 15, 6.5);
+        CHECK(nops == 0);
+        frames(300, 15, 6.5);
+        CHECK(nops == 0);
+        frames(300, 15, 6.5);
+        CHECK(nops == 1 && ops[0] == 1);
+    } else if (!std::strcmp(mode, "paced")) {   // (the 60 cap: the host's pacing between windows; never lent)
+        frames(1, 16.7, 6.5);
+        frames(3000, 16.7, 6.5, 0.95);
+        CHECK(nops == 0 && !reserved_lent.load());
+    } else if (!std::strcmp(mode, "no")) {   // (the host says the rule does not apply: asked once, never again)
+        says_yes = false;
+        frames(2000, 15, 1);
+        CHECK(asks == 1 && nops == 0 && lend_w.on == 0);
+    } else if (!std::strcmp(mode, "old")) {   // (a host of version 48: never called)
+        fake.version = 48;
+        frames(2000, 15, 1);
+        CHECK(asks == 0 && nops == 0 && lend_w.on == 0);
+    } else {
+        return 2;
+    }
+    std::printf("PASS render %s\n", mode);
+    return 0;
+}
+'''
+RENDER_MODES = ('lend', 'hitch', 'paced', 'no', 'old')
+RENDER_BROKEN = [   # (what is broken, the exact text in vk_replay.cpp's cut, what replaces it)
+    ('the version not checked', 'host->version >= 49 && ', ''),
+    ('the longest present not kept', 'L.w.longest_ns = std::max(L.w.longest_ns, now - L.last);', ''),
+    ('the pacing not taken as a delta', 'L.w.paced_ns = paced - L.paced0;', 'L.w.paced_ns = 0;'),
+]
+
+
+def cut_render(replay):
+    start = '// (longshot) HOS_RESERVE_LEND=1: the render thread lends'
+    if start not in replay:
+        raise SystemExit('FAIL: HOS_RESERVE_LEND\'s counting is not found in gpu/vk/vk_replay.cpp')
+    return replay[replay.index(start):replay.index('void bh_log() {')]
+
+
+def run_render(cxx, tmp, root, lend, tag):
+    d = Path(tmp) / ('render-%s' % tag)
+    d.mkdir()
+    (d / 'render.cpp').write_text(RENDER.replace('@LEND@', lend), encoding='utf-8')
+    exe = d / 'render.exe'
+    subprocess.run([cxx, '-std=c++20', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-include', 'cstring',
+                    '-I', str(root / 'gpu/vk'), str(d / 'render.cpp'), '-o', str(exe)], check=True)
+    failed = []
+    for mode in RENDER_MODES:
+        r = subprocess.run([str(exe), mode], capture_output=True, text=True, timeout=60)
+        if r.returncode:
+            failed.append('%s: %s' % (mode, (r.stderr.strip().splitlines() or ['exit %d' % r.returncode])[-1]))
+    return failed
+
+
+def call_sites(replay):
+    """The render thread's calls of the counting: at every job and every present that is not deferred, the held one's too"""
+    held = block(replay, 'auto held_present_run = [&](bool forced) {')
+    assert 'lend_job(bh_now() - t0);' in held and 'lend_present();' in held, \
+        'vk_replay.cpp: the held present no longer counts its job and its present for HOS_RESERVE_LEND'
+    loop = block(replay, 'void replay_thread_main() {')
+    assert 'lend_job(job);' in loop and 'if (j.kind == JOB_PRESENT && !deferred) lend_present();' in loop, \
+        'vk_replay.cpp: the render thread no longer counts its jobs and presents for HOS_RESERVE_LEND'
+
+
 def source_checks(root):
     hos = (root / 'host/hos_thread.c').read_text(encoding='utf-8')
     destroy = block(hos, 'void hos_thread_destroy(HosThread *t)')
     assert destroy.index('ReleaseSRWLockExclusive(&threads_lock)') < destroy.index('CloseHandle(t->handle)'), \
         'hos_thread_destroy must take a thread out of the table under threads_lock before it closes the handle'
     reader = block(hos, 'static int lend_cores(')
-    assert '/sys/devices/cpu_core/cpus' in reader and 'GetLogicalProcessorInformation(info, &len)' in reader and \
-        'e->Processor.GroupMask[0].Group != group' in reader, 'lend_cores no longer reads the cores as hos_reserved_cpus does'
+    assert 'group_cores(masks, classes, max, &others)' in reader and 'sys_cores(masks, classes, max, &fast)' in reader and \
+        'GetLogicalProcessorInformation' not in reader, "lend_cores no longer reads the cores with hos_reserved_cpus's reader"
+    assert 'group_cores(masks, classes, 256, &others)' in hos and 'sys_cores(masks, classes, 64, &fast)' in hos, \
+        'last_fastest_core no longer reads the cores with the shared reader'
     pin = block(hos, 'void hos_thread_pin(void *h, const char *name)')
     assert 'hos_lend_affinity(h, may, reserved)' in pin, 'hos_thread_pin no longer places a game thread through hos_lend_affinity'
     posix = (root / 'host/posix/win32_posix.c').read_text(encoding='utf-8')
@@ -403,9 +580,10 @@ def source_checks(root):
     vi = (root / 'host/nn_vi.c').read_text(encoding='utf-8')
     assert 'if (hos_lend_pacing) InterlockedAdd64(&hos_lend_paced_ns, until - now);' in vi, \
         "nn_vi.c's acquire no longer counts the frame pacing for HOS_RESERVE_LEND"
-    replay = (root / 'gpu/vk/vk_replay.cpp').read_text(encoding='utf-8')
-    for need in ('lend_job(job);', 'if (j.kind == JOB_PRESENT && !deferred) lend_present();', 'lend_job(bh_now() - t0);'):
-        assert need in replay, 'vk_replay.cpp: the render thread no longer counts %r for HOS_RESERVE_LEND' % need
+    call_sites((root / 'gpu/vk/vk_replay.cpp').read_text(encoding='utf-8'))
+    main = (root / 'gpu/vk/vk_main.cpp').read_text(encoding='utf-8')
+    assert 'if (h->version != MKWVK_API_VERSION) {' in main, \
+        'vk_main.cpp: a host of another version is no longer refused (an older host has no reserved_lend)'
     api = (root / 'gpu/vk/vk_api.h').read_text(encoding='utf-8')
     assert 'int (*reserved_lend)(int op, int64_t *paced);' in api and '#define MKWVK_API_VERSION 49' in api, \
         'vk_api.h: MkwVkHost reserved_lend at version 49'
@@ -459,8 +637,34 @@ def main():
                 print('FAIL: broken variant "%s" passes' % what)
                 return 1
             print('broken variant fails as it should: %s (%s)' % (what, failed[0]))
+        replay = (args.root / 'gpu/vk/vk_replay.cpp').read_text(encoding='utf-8')
+        lend = cut_render(replay)
+        failed = run_render(args.cxx, tmp, args.root, lend, 'real')
+        if failed:
+            print('FAIL: the render thread\'s counting:\n  ' + '\n  '.join(failed))
+            return 1
+        print('PASS render: %s' % ', '.join(RENDER_MODES))
+        for i, (what, old, new) in enumerate(RENDER_BROKEN):
+            if lend.count(old) != 1:
+                print('FAIL: broken variant "%s": its text is not once in the cut: %s' % (what, old))
+                return 1
+            failed = run_render(args.cxx, tmp, args.root, lend.replace(old, new), 'broken%d' % i)
+            if not failed:
+                print('FAIL: broken variant "%s" passes' % what)
+                return 1
+            print('broken variant fails as it should: %s (%s)' % (what, failed[0]))
+        held_call = '        lend_job(bh_now() - t0);\n        lend_present();\n'
+        if replay.count(held_call) != 1:
+            print('FAIL: the held present\'s calls are not once in vk_replay.cpp')
+            return 1
+        try:
+            call_sites(replay.replace(held_call, '        lend_job(bh_now() - t0);\n'))
+            print('FAIL: broken variant "the held present not counted" passes')
+            return 1
+        except AssertionError as e:
+            print('broken variant fails as it should: the held present not counted (%s)' % e)
     print('PASS: the reserved core lent while the render thread idles and taken back when not, in the masks the rule allows; '
-          '%d broken variants fail' % (len(DECIDE_BROKEN) + len(HOST_BROKEN)))
+          '%d broken variants fail' % (len(DECIDE_BROKEN) + len(HOST_BROKEN) + len(RENDER_BROKEN) + 1))
     return 0
 
 

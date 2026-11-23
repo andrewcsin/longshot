@@ -15,8 +15,11 @@
 //     below kBackIdle (30 %). Taking back is the urgent side: a scene that turns render-bound must not wait 8 s. Lent, the
 //     render thread's jobs grow (6.3-6.7 -> 7.0-7.2 ms in Lost Woods on 4 cores) and its idle share falls to about 50 %:
 //     inside the lent band;
-//   - a window the game paced (its pacing sleeps over kPacedShare of it) never lends, and takes a lent core back: at a
-//     frame cap the switch changes nothing;
+//   - a window the game's limiter held at all (its pacing sleeps over kLendPacedShare of it, 0.5 %) never lends, and one it
+//     held over kPacedShare (10 %) takes a lent core back: at a frame cap the switch changes nothing. (Round 1 had one 10 %
+//     mark for both, and at the 60 cap in Lost Woods on 4 cores it flapped: kept, the game paced 5-6 % of the frame and the
+//     core was lent; lent, the game was faster and paced 11-12 %, and it was taken back; 4 changes in every 20 s. Uncapped,
+//     every window that lent had 0.00 ms of pacing a frame.)
 //   - a window with a present over kLongestNs, or under kMinPresentsPerSecond (a load, a pause, a menu), decides nothing,
 //     and a lend's count of high windows starts again.
 #pragma once
@@ -30,7 +33,8 @@ constexpr int kBackPresents = 120;   // (a window while it is lent: about 1.6 s 
 constexpr int kLendWindows = 2;
 constexpr double kLendIdle = 0.40;   // (Lost Woods 57-59 % kept, about 50 % lent; Hyrule about 16 %)
 constexpr double kBackIdle = 0.30;
-constexpr double kPacedShare = 0.10;   // (the game slept for pacing over a tenth of the window: paced)
+constexpr double kLendPacedShare = 0.005;   // (the game's limiter held frames at all: no lend (60 cap, kept: 5-6 %))
+constexpr double kPacedShare = 0.10;   // (the game slept for pacing over a tenth of the window: paced, a lent core taken back)
 constexpr int64_t kLongestNs = 250000000;   // (a present over 250 ms in the window: a load or a hitch)
 constexpr double kMinPresentsPerSecond = 20;   // (fewer: a menu, a pause, a load)
 
@@ -84,7 +88,7 @@ constexpr Verdict decide(State& s, const Window& w) {
         s.lent = false;
         return kTakeBack;
     }
-    if (idle <= kLendIdle) {
+    if (idle <= kLendIdle || (double)w.paced_ns > kLendPacedShare * (double)w.span_ns) {
         s.high = 0;
         return kNone;
     }

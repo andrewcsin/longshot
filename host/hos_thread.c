@@ -973,43 +973,53 @@ static uint64_t last_fastest_core_legacy(int *cores) {
     return 0;
 }
 
-/* (pick_reserved_core over the calling thread's group's cores; *cores: how many, 0 when they could not be read) */
-static uint64_t last_fastest_core(int *cores) {
-    static uint64_t masks[256];
-    static unsigned char classes[256];
+/* (longshot) The calling thread's processor group's cores: their logical processor masks and EfficiencyClass, up to max. How
+   many (0 when the call gave none), or -1 when GetLogicalProcessorInformationEx could not be asked (logged). *others: the cores
+   listed in other groups. last_fastest_core's and HOS_RESERVE_LEND's (lend_cores) */
+static int group_cores(uint64_t *masks, unsigned char *classes, int max, int *others) {
     DWORD len = 0;
     int n = 0;
-    *cores = 0;
+    *others = 0;
     GROUP_AFFINITY ga;
     const WORD group = GetThreadGroupAffinity(GetCurrentThread(), &ga) ? ga.Group : 0;
     if (GetLogicalProcessorInformationEx(RelationProcessorCore, NULL, &len) || GetLastError() != ERROR_INSUFFICIENT_BUFFER) {
         hos_log("vk: GetLogicalProcessorInformationEx failed: %lu", GetLastError());
-        return last_fastest_core_legacy(cores);
+        return -1;
     }
     char *buf = (char *)malloc(len);
     if (!buf) {
         hos_log("vk: failed to allocate buffer for processor info");
-        return last_fastest_core_legacy(cores);
+        return -1;
     }
-
-    bool success = false;
     if (GetLogicalProcessorInformationEx(RelationProcessorCore, (SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX *)buf, &len)) {
-        for (DWORD at = 0; at < len && n < 256;) {
+        for (DWORD at = 0; at < len && n < max;) {
             const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX *e = (const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX *)(buf + at);
             if (!e->Size) break;
-            if (e->Relationship == RelationProcessorCore && e->Processor.GroupCount && e->Processor.GroupMask[0].Group == group) {
-                masks[n] = (uint64_t)e->Processor.GroupMask[0].Mask;
-                classes[n] = e->Processor.EfficiencyClass;
-                n++;
+            if (e->Relationship == RelationProcessorCore && e->Processor.GroupCount) {
+                if (e->Processor.GroupMask[0].Group == group) {
+                    masks[n] = (uint64_t)e->Processor.GroupMask[0].Mask;
+                    classes[n] = e->Processor.EfficiencyClass;
+                    n++;
+                } else {
+                    (*others)++;
+                }
             }
             at += e->Size;
         }
-        success = true;
     }
-
     free(buf);
+    return n;
+}
 
-    if (!success || n == 0) {
+/* (pick_reserved_core over the calling thread's group's cores; *cores: how many, 0 when they could not be read) */
+static uint64_t last_fastest_core(int *cores) {
+    static uint64_t masks[256];
+    static unsigned char classes[256];
+    int others = 0;
+    *cores = 0;
+    const int n = group_cores(masks, classes, 256, &others);
+    if (n < 0) return last_fastest_core_legacy(cores);
+    if (n == 0) {
         hos_log("vk: extended API failed or no cores found, trying legacy API with Intel hybrid detection");
         return last_fastest_core_legacy(cores);
     }
@@ -1043,28 +1053,35 @@ static uint64_t parse_cpu_list(const char *s) {
    performance cores' logical processors in /sys/devices/cpu_core/cpus (the hybrid PMU; the efficiency cores are in
    cpu_atom). Without it the last core was kept, and on those CPUs that is an efficiency core: a Core Ultra 7 265KF's
    logical processor 19 (P-cores 0-7, E-cores 8-19). Those cores are class 1, the others 0, and pick_reserved_core
-   chooses as on Windows. *cores: 0 when the file is not there (a CPU of one kind, AMD, an older kernel): as before. */
-static uint64_t last_fastest_core(int *cores) {
-    *cores = 0;
+   chooses as on Windows. *cores: 0 when the file is not there (a CPU of one kind, AMD, an older kernel): as before.
+   (sys_cores: the cores GetLogicalProcessorInformation makes from sysfs (win32_posix.c), up to max, with those classes; *fast the
+   file's list, 0 when it is not there. last_fastest_core's and HOS_RESERVE_LEND's (lend_cores)) */
+static int sys_cores(uint64_t *masks, unsigned char *classes, int max, uint64_t *fast) {
+    *fast = 0;
     char line[256] = {0};
     FILE *f = fopen("/sys/devices/cpu_core/cpus", "r");
-    if (!f) return 0;
-    const bool read = fgets(line, sizeof line, f) != NULL;
-    fclose(f);
-    const uint64_t fast = read ? parse_cpu_list(line) : 0;
-    if (!fast) return 0;
+    if (f) {
+        if (fgets(line, sizeof line, f)) *fast = parse_cpu_list(line);
+        fclose(f);
+    }
     SYSTEM_LOGICAL_PROCESSOR_INFORMATION info[64];
     DWORD len = sizeof info;
     if (!GetLogicalProcessorInformation(info, &len)) return 0;
-    uint64_t masks[64];
-    unsigned char classes[64];
     int n = 0;
-    for (DWORD i = 0; i < len / sizeof info[0] && n < 64; i++)
+    for (DWORD i = 0; i < len / sizeof info[0] && n < max; i++)
         if (info[i].Relationship == RelationProcessorCore) {
             masks[n] = (uint64_t)info[i].ProcessorMask;
-            classes[n] = (masks[n] & fast) != 0;
+            classes[n] = (masks[n] & *fast) != 0;
             n++;
         }
+    return n;
+}
+static uint64_t last_fastest_core(int *cores) {
+    *cores = 0;
+    uint64_t masks[64], fast;
+    unsigned char classes[64];
+    const int n = sys_cores(masks, classes, 64, &fast);
+    if (!fast) return 0;
     *cores = n;
     return pick_reserved_core(masks, classes, n, process_cpus());
 }
@@ -1213,40 +1230,23 @@ static uint64_t lend_rule_cpus(const uint64_t *masks, const unsigned char *class
         if (!(masks[i] & ~may)) (*cores)++;
     }
     if (!reserved) *why = "no core is reserved";
+    else if (!(may & reserved)) *why = "the reserved core is outside the cores the game may use";   /* (lent = kept) */
     else if (!(may & ~reserved)) *why = "no processor is left for the game's threads";
     else if (*cores >= 8) *why = "8 or more whole cores";
     return *why ? 0 : may;
 }
-/* (the cores' masks and classes, as hos_reserved_cpus reads them: Windows the calling thread's group's, EfficiencyClass; Linux
-   the cores win32_posix.c makes from sysfs, class 1 for those in /sys/devices/cpu_core/cpus; 0 and *why when they cannot be
-   read or the masks cannot hold them all) */
+/* (the cores' masks and classes, read as hos_reserved_cpus reads them (group_cores, sys_cores); 0 and *why when they cannot
+   be read or the masks cannot hold them all) */
 static int lend_cores(uint64_t *masks, unsigned char *classes, int max, const char **why) {
-    int n = 0;
     *why = "the cores could not be read";
 #if defined(_WIN32)
-    GROUP_AFFINITY ga;
-    const WORD group = GetThreadGroupAffinity(GetCurrentThread(), &ga) ? ga.Group : 0;
-    DWORD len = 0;
-    if (GetLogicalProcessorInformationEx(RelationProcessorCore, NULL, &len) || GetLastError() != ERROR_INSUFFICIENT_BUFFER)
+    int others = 0;
+    const int n = group_cores(masks, classes, max, &others);
+    if (others) {
+        *why = "more than one processor group";
         return 0;
-    char *buf = (char *)malloc(len);
-    if (buf && GetLogicalProcessorInformationEx(RelationProcessorCore, (SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX *)buf, &len))
-        for (DWORD at = 0; at < len && n < max;) {
-            const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX *e = (const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX *)(buf + at);
-            if (!e->Size) break;
-            if (e->Relationship == RelationProcessorCore && e->Processor.GroupCount) {
-                if (e->Processor.GroupCount > 1 || e->Processor.GroupMask[0].Group != group) {
-                    *why = "more than one processor group";
-                    n = 0;
-                    break;
-                }
-                masks[n] = (uint64_t)e->Processor.GroupMask[0].Mask;
-                classes[n] = e->Processor.EfficiencyClass;
-                n++;
-            }
-            at += e->Size;
-        }
-    free(buf);
+    }
+    return n > 0 ? n : 0;
 #elif !defined(__EMSCRIPTEN__)
     DWORD_PTR proc = 0, sys = 0;
     GetProcessAffinityMask(GetCurrentProcess(), &proc, &sys);
@@ -1254,40 +1254,43 @@ static int lend_cores(uint64_t *masks, unsigned char *classes, int max, const ch
         *why = "64 or more logical processors";
         return 0;
     }
-    SYSTEM_LOGICAL_PROCESSOR_INFORMATION info[64];
-    DWORD len = sizeof info;
-    if (!GetLogicalProcessorInformation(info, &len)) return 0;
-    char line[256] = {0};
-    uint64_t fast = 0;
-    FILE *f = fopen("/sys/devices/cpu_core/cpus", "r");
-    if (f) {
-        if (fgets(line, sizeof line, f)) fast = parse_cpu_list(line);
-        fclose(f);
-    }
-    for (DWORD i = 0; i < len / sizeof info[0] && n < max; i++)
-        if (info[i].Relationship == RelationProcessorCore) {
-            masks[n] = (uint64_t)info[i].ProcessorMask;
-            classes[n] = (masks[n] & fast) != 0;
-            n++;
-        }
+    uint64_t fast;
+    return sys_cores(masks, classes, max, &fast);
 #else
     (void)masks, (void)classes, (void)max;
+    return 0;
 #endif
-    return n;
 }
 static SRWLOCK lend_lock = SRWLOCK_INIT;   /* (the state, its masks, and every placement while the rule applies: one at a time) */
 static int lend_state = -1;                /* (-1 not worked out yet, 0 off or declined, 1 the rule applies) */
 static int lend_lent;                      /* (the reserved core is the game's threads' now; under lend_lock) */
-static uint64_t lend_may, lend_kept;       /* (a game thread's mask lent and kept) */
+static uint64_t lend_reserved;             /* (the reserved core; the masks are worked out at each walk, as hos_thread_pin does) */
 volatile int hos_lend_pacing;              /* (host/nn_vi.c counts its frame-pacing sleeps into hos_lend_paced_ns while set) */
 volatile int64_t hos_lend_paced_ns;
-/* (whether a thread of that name is HOS_PIN's: the walk leaves it where HOS_PIN put it; under lend_lock) */
-static int lend_pinned(const char *name) {
+/* (whether HOS_PIN placed a thread of that name: its mask is one the system takes (inside the process's, proc), so hos_thread_pin
+   set it and the walk leaves it there. A mask the system refused left the thread on the state's mask: that thread is moved as
+   any other. Under lend_lock) */
+static int lend_pinned(const char *name, uint64_t proc) {
     static NameSpec pins[24];
     static int npins = -1;
     if (npins < 0) npins = parse_name_specs(getenv("HOS_PIN"), pins, 24, 16);
     const NameSpec *p = match_name_spec(pins, npins, name);
-    return p && p->value;
+    return p && p->value && !((uint64_t)p->value & ~proc);
+}
+/* (the processors a game thread may use now, as hos_thread_pin works them out at each call: the process's mask, narrowed to the
+   cache cores when they meet it. Read at each walk: a launcher or Process Lasso may change the process's mask in play) */
+static uint64_t lend_may_now(uint64_t *proc_out) {
+    DWORD_PTR proc = 0, sys = 0;
+    GetProcessAffinityMask(GetCurrentProcess(), &proc, &sys);
+#if defined(_WIN32)
+    const uint64_t cache = hos_cache_cpus();
+#else
+    const uint64_t cache = 0;
+#endif
+    uint64_t may = (uint64_t)proc;
+    if (cache && (may & cache)) may &= cache;
+    *proc_out = (uint64_t)proc;
+    return may;
 }
 static int lend_applies(void) {
     const int s = __atomic_load_n(&lend_state, __ATOMIC_ACQUIRE);
@@ -1312,11 +1315,11 @@ static int lend_applies(void) {
             if (may && getenv("HOS_RESERVE_CORE_MASK")) may = 0, why = "HOS_RESERVE_CORE_MASK gives the reserved core";
             if (may && env_on("HOS_PIN_BY_CORE")) may = 0, why = "HOS_PIN_BY_CORE places every game thread";
             if (may) {
-                lend_may = may, lend_kept = may & ~reserved, on = 1;
+                lend_reserved = reserved, on = 1;
                 hos_lend_pacing = 1;
                 hos_log("threads: HOS_RESERVE_LEND=1: the reserved core %#llx is lent to the game's threads while the render thread "
                         "idles (%d whole cores the game may use; their threads on %#llx lent, %#llx kept)",
-                        (unsigned long long)reserved, cores, (unsigned long long)lend_may, (unsigned long long)lend_kept);
+                        (unsigned long long)reserved, cores, (unsigned long long)may, (unsigned long long)(may & ~reserved));
             } else {
                 hos_log("threads: HOS_RESERVE_LEND=1 does nothing here: %s (%d cores read, %d whole cores the game may use, the "
                         "reserved core %#llx)", why, n, cores, (unsigned long long)reserved);
@@ -1351,13 +1354,22 @@ int hos_reserved_lend(int op, int64_t *paced) {
     AcquireSRWLockExclusive(&lend_lock);
     if (lend_lent != (op != 0)) {
         lend_lent = op != 0;
-        const uint64_t m = lend_lent ? lend_may : lend_kept;
+        uint64_t proc = 0;
+        const uint64_t may = lend_may_now(&proc);
+        const uint64_t m = lend_lent ? may : may & ~lend_reserved;
+        int moved = 0, refused = 0;
         AcquireSRWLockShared(&threads_lock);
         for (int i = 0; i < nthreads; i++) {
             HANDLE h = __atomic_load_n(&threads[i]->handle, __ATOMIC_ACQUIRE);
-            if (h && !lend_pinned(threads[i]->name)) SetThreadAffinityMask(h, (DWORD_PTR)m);
+            if (!h || lend_pinned(threads[i]->name, proc)) continue;
+            if (m && SetThreadAffinityMask(h, (DWORD_PTR)m)) moved++;
+            else refused++;
         }
         ReleaseSRWLockShared(&threads_lock);
+        /* (said when a thread could not be moved: the mask is empty, or the system refused it; an ended thread is refused too) */
+        if (refused)
+            hos_log("threads: HOS_RESERVE_LEND: the reserved core %s: %d game threads on %#llx, %d not moved (the process's mask "
+                    "%#llx)", lend_lent ? "lent" : "taken back", moved, (unsigned long long)m, refused, (unsigned long long)proc);
     }
     ReleaseSRWLockExclusive(&lend_lock);
     return 1;

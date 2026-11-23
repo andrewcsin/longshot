@@ -7293,7 +7293,7 @@ void lend_present() {
     if (!L.on) return;
     const int64_t now = bh_now();
     if (L.on < 0) {
-        L.on = host->reserved_lend && host->reserved_lend(-1, &L.paced0) ? 1 : 0;
+        L.on = host->version >= 49 && host->reserved_lend && host->reserved_lend(-1, &L.paced0) ? 1 : 0;
         L.first = L.last = now;
         return;
     }
@@ -7310,10 +7310,11 @@ void lend_present() {
         reserved_lent.store(v == rt_lend::kLend, std::memory_order_release);
         (v == rt_lend::kLend ? L.lends : L.takebacks)++;
         logf("vk: HOS_RESERVE_LEND: the reserved core %s: the render thread idle %.0f %% of the last %d presents (its jobs %.2f "
-             "ms a frame of %.2f; the game paced %.2f ms a frame, the longest present %.1f ms)%s",
+             "ms a frame of %.2f; the game paced %.2f ms a frame, the longest present %.1f ms)%s now_ns=%lld",
              v == rt_lend::kLend ? "lent to the game's threads" : "taken back", 100.0 * rt_lend::idle_share(L.w), L.w.presents,
              L.w.job_ns / 1e6 / L.w.presents, L.w.span_ns / 1e6 / L.w.presents, L.w.paced_ns / 1e6 / L.w.presents,
-             L.w.longest_ns / 1e6, was_lent && L.w.paced_ns > rt_lend::kPacedShare * L.w.span_ns ? " (the frames are paced)" : "");
+             L.w.longest_ns / 1e6, was_lent && L.w.paced_ns > rt_lend::kPacedShare * L.w.span_ns ? " (the frames are paced)" : "",
+             (long long)(host->now_ns ? host->now_ns() : 0));
     }
     L.w = {};
     L.first = now, L.paced0 = paced;

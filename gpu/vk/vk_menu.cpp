@@ -923,10 +923,16 @@ bool menu_refresh = false;
 int marquee_pos = 0, marquee_max = 0;
 int64_t marquee_next = 0;
 constexpr int64_t kMarqueeStep = 150000000LL, kMarqueeRest = 1200000000LL;   // (ns)
-// (longshot) the mouse (menu_tick): the tab strip's part under the cursor (a tab 0 to TAB_COUNT - 1, TAB_COUNT the previous,
-// TAB_COUNT + 1 the next; -1 none); the slider held with the left button (its row in the tab, -1 none)
+// (longshot) the mouse (menu_tick): the tab strip's part under the cursor and the slider held with the left button.
+// The drag holds a global row identity; its tab and visible index also identify the hit map used when it began.
 int hover_tab = -1;
 menu_hit::DragState drag_state;
+int drag_tab = -1, drag_visible_row = -1;
+bool drag_row_valid() {
+    return drag_state.active() && cur_tab == drag_tab && drag_visible_row >= 0 &&
+           drag_visible_row < tab_row_count(cur_tab) &&
+           tab_row_to_global(cur_tab, drag_visible_row) == drag_state.row && row_shown(drag_state.row);
+}
 bool mouse_read = false;   // (the menu has read the mouse since it opened)
 bool is_slider(const Row& r) { return (r.setting && r.setting->kind == menu::Kind::Slider); }
 void row_sync(const Row& r) {
@@ -2445,8 +2451,7 @@ void row_value_cell(ui::Ctx& c, const Row& r, ImVec2 va, ImVec2 vb, bool selecte
         const std::string lo = r.text(r.lo), hi = r.text(r.hi);
         const float half = (vb.x - va.x) * 0.5f - 18 * s;
         if (is_slider(r)) {
-            const bool dragging = drag_state.active() && drag_state.row < tab_row_count(cur_tab) &&
-                                  &r == &rows[tab_row_to_global(cur_tab, drag_state.row)];
+            const bool dragging = drag_row_valid() && &r == &rows[drag_state.row];
             const int show_v = dragging ? drag_state.preview : slider_current_value(r);
             const std::string label = (r.setting && r.setting->slider_text) ? r.setting->slider_text(show_v) : std::string(r.text(show_v));
             slider_cell(c, va, vb, label.c_str(), slider_permille_for(r, show_v), selected, t0, t1, !fixed);
@@ -5540,6 +5545,15 @@ void menu_tick() {
             if (teleport_choice != was) teleport_follow = true, changed = true;
         }
     } else if (open_now.load()) {
+        if (drag_state.active() && (!drag_row_valid() || tab_left || tab_right || press[5] || (ptr.pressed & HOS_MOUSE_RIGHT))) {
+            if (!drag_state.deferred) save();
+            drag_state.cancel();
+            if (press[5] || (ptr.pressed & HOS_MOUSE_RIGHT)) {
+                press[5] = false;
+                ptr.pressed &= ~HOS_MOUSE_RIGHT;
+            }
+            changed = true;
+        }
         if (mouse) {   // (the mouse: see the top of this file)
             const menu_hit::Hit hit = hits.at((float)mx, (float)my);
             const int ht = hit.part == menu_hit::kTab ? hit.index : hit.part == menu_hit::kTabPrev ? TAB_COUNT
@@ -5548,28 +5562,24 @@ void menu_tick() {
             int& sel = cur_tab == TAB_MODS ? mods_sel : tab_selected[cur_tab];   // (the Mods tab: its line, draw_mods)
             const bool on_row = hit.part == menu_hit::kRow || hit.part == menu_hit::kSlider;
             if (drag_state.active()) {   // (a slider held: it follows the cursor's x until let go)
-                if (drag_state.row >= tab_row_count(cur_tab)) {
-                    drag_state.cancel();
-                } else {
-                    Row& d = rows[tab_row_to_global(cur_tab, drag_state.row)];
-                    if (!(ptr.held & HOS_MOUSE_LEFT) || !d.value) {
-                        const bool was_deferred = drag_state.deferred;
-                        int commit_v = 0;
-                        if (drag_state.release(&commit_v)) {
-                            set_row(d, commit_v, 0, true);
-                            changed = true;
-                        } else if (!was_deferred) {
-                            save();
-                        }
-                    } else {
-                        row_sync(d);
-                        const int permille = hits.drag((float)mx, drag_state.row);
-                        const int live_v = slider_current_value(d);
-                        const int v = permille < 0 ? live_v : slider_value_for(d, permille);
-                        const int prev_preview = drag_state.preview;
-                        if (drag_state.update(v, live_v)) set_row(d, v, v > live_v ? 1 : -1, false), changed = true;
-                        else if (drag_state.preview != prev_preview) changed = true;
+                Row& d = rows[drag_state.row];
+                if (!(ptr.held & HOS_MOUSE_LEFT) || !d.value) {
+                    const bool was_deferred = drag_state.deferred;
+                    int commit_v = 0;
+                    if (drag_state.release(&commit_v)) {
+                        set_row(d, commit_v, 0, true);
+                        changed = true;
+                    } else if (!was_deferred) {
+                        save();
                     }
+                } else {
+                    row_sync(d);
+                    const int permille = hits.drag((float)mx, drag_visible_row);
+                    const int live_v = slider_current_value(d);
+                    const int v = permille < 0 ? live_v : slider_value_for(d, permille);
+                    const int prev_preview = drag_state.preview;
+                    if (drag_state.update(v, live_v)) set_row(d, v, v > live_v ? 1 : -1, false), changed = true;
+                    else if (drag_state.preview != prev_preview) changed = true;
                 }
             } else if (on_row && (moved || ptr.pressed) && hit.index != sel) {
                 // (the row under the cursor is in view already: no scrolling to it. Brought into view as the keys' choice
@@ -5590,7 +5600,9 @@ void menu_tick() {
                         const int live_v = slider_current_value(d);
                         const int v = slider_value_for(d, hit.permille);
                         const bool defer = d.setting && d.setting->commit_on_release;
-                        if (drag_state.begin(hit.index, v, live_v, defer)) set_row(d, v, v > live_v ? 1 : -1, false);
+                        drag_tab = cur_tab, drag_visible_row = hit.index;
+                        if (drag_state.begin(tab_row_to_global(cur_tab, hit.index), v, live_v, defer))
+                            set_row(d, v, v > live_v ? 1 : -1, false);
                         changed = true;
                     }
                 } else if (hit.part == menu_hit::kRow) {

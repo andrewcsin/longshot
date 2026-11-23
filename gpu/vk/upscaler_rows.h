@@ -256,8 +256,15 @@ inline int toggle_dynamic_resolution(int upscaler, int res, bool enable, int* la
     const int e = engine(upscaler);
     if (out_up) *out_up = e;
     if (enable) {
-        if (!full_scale(upscaler) && percent(res) && last_fixed) *last_fixed = res;
+        if (last_fixed) {
+            if (full_scale(upscaler) && native_of(e) >= 0) *last_fixed = kNativeStop;
+            else if (percent(res)) *last_fixed = res;
+        }
         return 0;
+    }
+    if (last_fixed && *last_fixed == kNativeStop && native_of(e) >= 0) {
+        if (out_up) *out_up = native_of(e);
+        return res;
     }
     const int pick = (last_fixed && percent(*last_fixed)) ? *last_fixed : 3;
     const int snapped = snap_render(e, pick);

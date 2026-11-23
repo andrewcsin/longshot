@@ -110,6 +110,7 @@ export default {
     return any ? Buffer.from(bytes).toString("utf8").replace(/\r+$/, "") : null;
   },
   sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+  format: null,     // (the formatter is the game binary's: longshot mod format runs in its exe)
   gameData: null,   // (the game's data readers are the game's: longshot mod data runs in its exe)
   manifest(text) {
     try {

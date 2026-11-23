@@ -34,6 +34,8 @@ const USAGE = `usage: longshot-mod <command> [options]
       a terminal).
   data [--json] [--out FILE]
       Your own game's names (actors, maps, items, flags, sounds, texts...) as JSON, on your PC alone.
+  format [folder] [--check]
+      The mod's JavaScript and TypeScript formatted by the game's own formatter (oxc's, oxfmt's engine).
   check, lint, pack, types, dev, test --game, test --live, add, publish, anim, skeleton
       A mod's checks, its package, its types, the loop with the running game, its tests in the game, its dependencies,
       its release, animations. longshot mod help (or longshot-mod help-game) has their options.
@@ -85,7 +87,7 @@ class UsageError extends Error {}
 // publish, anim, skeleton) is forwarded to the game this mod belongs to, its exe's `mod <command>`, unless this runs in
 // a Longshot checkout or LONGSHOT_MOD_NODE=1 says Node: then, or when no game has them, game-cli.js runs here in Node.
 const GAME_COMMANDS = new Set(["where", "doctor", "new", "run", "attach", "status", "reload", "restart", "log", "eval",
-  "shot", "press", "stick", "sequence", "teleport", "wait", "raw", "allow", "stop", "data"]);
+  "shot", "press", "stick", "sequence", "teleport", "wait", "raw", "allow", "stop", "data", "format"]);
 const MOVED = new Set(["check", "lint", "pack", "types", "dev", "add", "publish", "anim", "skeleton"]);
 // (the commands whose --game is the game to run in; types' and skeleton's is a folder of the game's files to read)
 const GAME_IS_TARGET = new Set([...GAME_COMMANDS, "dev", "test"]);

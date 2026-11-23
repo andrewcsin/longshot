@@ -147,7 +147,10 @@ fn compiles(text: &str) {
     else {
         return;
     };
-    let dir = std::env::temp_dir().join(format!("longshot-lift-edits-{}-{}", std::process::id(), text.len()));
+    // (a folder of each call's own: tests run at once)
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("longshot-lift-edits-{}-{n}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let ll = dir.join("t.ll");
     std::fs::write(&ll, text).unwrap();

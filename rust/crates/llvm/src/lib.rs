@@ -331,6 +331,7 @@ impl Module {
         out.push_str("attributes #1 = { nounwind uwtable cold }\n");
         out.push_str("attributes #2 = { nounwind willreturn noinline cold optsize memory(none) }\n");
         out.push_str("attributes #3 = { nounwind willreturn noinline cold optsize memory(read) }\n");
+        out.push_str("attributes #4 = { noinline }\n");
         out.push_str("!0 = !{!\"branch_weights\", i32 2000, i32 1}\n");
         for (i, m) in self.meta.iter().enumerate() {
             let _ = writeln!(out, "!{} = {m}", i + 1);
@@ -775,7 +776,8 @@ impl<'m, 'f> FnWriter<'m, 'f> {
         self.label("entry");
         let args = self.args_from_ctx();
         let r = self.temp();
-        self.line(format!("{r} = call preserve_nonecc {} @{}(ptr %c{args})", regs::RET_TYPE, regs::body(name)));
+        // (never inlined: the body is the function's one copy, the thunk only its context's door)
+        self.line(format!("{r} = call preserve_nonecc {} @{}(ptr %c{args}) #4", regs::RET_TYPE, regs::body(name)));
         self.rets_to_ctx(&r);
         self.line("ret void");
         self.out.push_str("}\n\n");
@@ -797,7 +799,7 @@ impl<'m, 'f> FnWriter<'m, 'f> {
             let p = self.ctx_ptr(loc_offset(l));
             self.line(format!("store i64 %a.{l}, ptr {p}, align 8"));
         }
-        self.line(format!("call void @{name}(ptr %c)"));
+        self.line(format!("call void @{name}(ptr %c) #4"));
         self.ret_ctx();
         self.out.push_str("}\n\n");
     }

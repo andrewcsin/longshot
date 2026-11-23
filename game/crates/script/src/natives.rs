@@ -18,8 +18,7 @@
 //! Not given yet, as the API has no service side for them: the UI's `commit`, `onEvents` and `requestFlush` (the UI
 //! tree), the together source's `load`, `call`, `listen`, `emit`, `regAdd`, `regRemove`, `regList`, `regWatch` (exports,
 //! events and registries between mods), `inspect`, `logs`, `restart`, `setEnabled`, `reload` (the inspector and the
-//! loader's switches), `net*` and `ipc*`, and the behaviour source's `attached()` (the content stage's scripted
-//! components). The sources say so where they test for a member, or fail at the call.
+//! loader's switches) and `net*` and `ipc*`. The sources say so where they test for a member, or fail at the call.
 
 use api::call::{CallCx, ModId};
 use api::error::{ApiError, ApiResult};
@@ -77,7 +76,16 @@ pub static NATIVES: &[NativeSpec] = &[
     NativeSpec { group: NativeGroup::Ui, name: "project", length: 3, call: project, undo: None },
     NativeSpec { group: NativeGroup::Ui, name: "hideGameHud", length: 0, call: hide_game_hud, undo: Some("showGameHud") },
     NativeSpec { group: NativeGroup::Ui, name: "showGameHud", length: 1, call: show_game_hud, undo: None },
+    NativeSpec { group: NativeGroup::Behaviour, name: "attached", length: 0, call: attached, undo: None },
 ];
+
+/// `attached()`: the `[type, component]` pairs of the mod's content declarations (content.actor's `scripts`).
+fn attached(s: &Services, cx: &mut CallCx<'_>, _args: &[Value]) -> ApiResult<Value> {
+    let pairs = s.content_scripts(cx.mod_id);
+    Ok(Value::List(
+        pairs.into_iter().map(|(t, c)| Value::List(vec![Value::String(t), Value::String(c)])).collect(),
+    ))
+}
 
 // ---- the services' members
 

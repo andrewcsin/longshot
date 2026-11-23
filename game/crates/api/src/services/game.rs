@@ -1,0 +1,348 @@
+//! The services that read the game (services_game.c): `game.state`, `game.flags.get`/`has`, `player.state`; and the
+//! game's moments (game_events.c, text_shown.c): `game.mapLoading`, `mapLoaded`, `saveWriting`, `flagChanged`,
+//! `paused` and the filter `game.textShown`, polled once a frame while a mod listens.
+//!
+//! Every read is bounded (oot's), made on the main thread at the acquire phase, and carries the frame it was made in.
+//! With no listener every watch is off and nothing of the game is read.
+
+use std::collections::BTreeSet;
+
+use game_sites::MainThread;
+
+use crate::bindings::{
+    Age, EventId, FilterId, FlagChange, GameApi, GameFlagsApi, GameMode, GamePaused, GameState, MapLoaded, MapLoading,
+    PlayerApi, PlayerChanges, PlayerState, SaveWriting, TextShown, Vec3,
+};
+use crate::call::{CallCx, ModId, Promise};
+use crate::error::{ApiError, ApiResult, ErrorClass};
+use crate::script::ScriptHost;
+use crate::value::{CallbackId, FromValue, Handle, ToValue, Value};
+
+use super::Services;
+
+/// A watched flag's name, at most this many bytes (`FLAG_NAME`).
+pub const FLAG_NAME: usize = 256;
+
+/// The game's moments' state between frames.
+#[derive(Default)]
+pub(crate) struct GameEvents {
+    /// The flags watched, by name and hash, in the order the listeners named them.
+    names: Vec<(String, u32)>,
+    told_full: bool,
+    /// The pause as the last frame saw it: `None` with no baseline (nothing listened).
+    paused_seen: Option<(bool, bool)>,
+    /// The texts' sites are on.
+    texts_on: bool,
+}
+
+/// The game's hash of a flag's name.
+#[must_use]
+pub fn flag_hash(name: &str) -> u32 {
+    oot::flags::hash(name.as_bytes())
+}
+
+/// A number flag of that name: `Ok(Some)` its value, `Ok(None)` none, `Err` the game's flags are not made yet.
+fn flag_value(hash: u32) -> Result<Option<i64>, ()> {
+    oot::watch::flag_value(hash).map_err(|_| ())
+}
+
+fn vec3(v: [f32; 3]) -> Vec3 {
+    Vec3 { x: f64::from(v[0]), y: f64::from(v[1]), z: f64::from(v[2]) }
+}
+
+impl Services {
+    /// The game's mode as the API names it: a mod's pause makes play read paused.
+    #[must_use]
+    pub fn game_mode(&self) -> GameMode {
+        let Some(s) = oot::state::read() else { return GameMode::Title };
+        match s.mode {
+            oot::state::Mode::Loading => GameMode::Loading,
+            oot::state::Mode::Play if self.pause_held() => GameMode::Paused,
+            oot::state::Mode::Play => GameMode::Play,
+            oot::state::Mode::Paused => GameMode::Paused,
+            oot::state::Mode::Movie => GameMode::Movie,
+            oot::state::Mode::Title => GameMode::Title,
+        }
+    }
+
+    /// The frame being run (the acquire phase's number).
+    #[must_use]
+    pub fn frame_no(&self) -> i64 {
+        i64::try_from(self.frame_no.get()).unwrap_or(i64::MAX)
+    }
+
+    /// `on()` of `game.flagChanged` checked by the service (the script's host asks before it keeps the listener): a
+    /// name too long or empty, one this build lacks, or one flag more than the game watches, all mods together.
+    pub fn flag_watch_refused(&self, filter: &Value, watched: &[(ModId, Option<Value>)]) -> ApiResult<()> {
+        let Some(Value::String(name)) = filter.field("flag") else { return Ok(()) };
+        if name.is_empty() || name.len() > FLAG_NAME {
+            return Err(ApiError::argument(format!(
+                "longshot/game flagChanged.on(): a flag's name is 1 to {FLAG_NAME} bytes (this one is {})",
+                name.len()
+            )));
+        }
+        let h = flag_hash(name);
+        // (the game's flags not made yet: not known, taken)
+        if let Ok(None) = flag_value(h) {
+            return Err(ApiError::unknown_name("flags", name));
+        }
+        let mut distinct = BTreeSet::new();
+        let mut found = false;
+        for (_, f) in watched {
+            if let Some(Value::String(n)) = f.as_ref().and_then(|f| f.field("flag")) {
+                let g = flag_hash(n);
+                found |= g == h;
+                distinct.insert(g);
+            }
+        }
+        if !found && distinct.len() >= oot::watch::FLAGS_MAX {
+            return Err(ApiError::limit(format!(
+                "longshot/game flagChanged.on(): {} flags are watched already, all mods together",
+                oot::watch::FLAGS_MAX
+            )));
+        }
+        Ok(())
+    }
+
+    /// The game's moments of this frame (after `dev.reloading` and `lifecycle.stopping`): the watches set from the
+    /// running mods' listeners, then polled, and what they saw fired in order.
+    pub(crate) fn game_events_step(&mut self, main: &MainThread, scripts: &mut dyn ScriptHost) {
+        let listens = |s: &Services, ev: EventId| -> Vec<(ModId, Option<Value>)> {
+            scripts_subs(&*scripts, ev).into_iter().filter(|(id, _)| s.holds(id, "state.read")).collect()
+        };
+        let maps = !listens(self, EventId::GameMapLoading).is_empty() || !listens(self, EventId::GameMapLoaded).is_empty();
+        let maps = maps && self.feature_by_name("game.mapLoading");
+        let saves = !listens(self, EventId::GameSaveWriting).is_empty() && self.feature_by_name("game.saveWriting");
+        let pauses = !listens(self, EventId::GamePaused).is_empty();
+        let mut names: Vec<(String, u32)> = Vec::new();
+        let mut full = false;
+        for (_, f) in listens(self, EventId::GameFlagChanged) {
+            let Some(Value::String(n)) = f.as_ref().and_then(|f| f.field("flag")) else { continue };
+            if names.iter().any(|(m, _)| m == n) {
+                continue;
+            }
+            if names.len() == oot::watch::FLAGS_MAX || n.len() > FLAG_NAME {
+                full = true;
+                continue;
+            }
+            names.push((n.clone(), flag_hash(n)));
+        }
+        {
+            let mut ev = self.game_events.borrow_mut();
+            if full && !ev.told_full {
+                ev.told_full = true;
+                host_sys::log::warn(&format!(
+                    "script runtime: more than {} flags named by flagChanged listeners: the first {} are watched",
+                    oot::watch::FLAGS_MAX,
+                    oot::watch::FLAGS_MAX
+                ));
+            }
+            ev.names.clone_from(&names);
+        }
+        if maps != oot::watch::maps_on(main) {
+            oot::watch::maps(main, maps);
+        }
+        if saves != oot::watch::saves_on() {
+            oot::watch::saves(saves);
+        }
+        let hashes: Vec<u32> = {
+            let mut seen = BTreeSet::new();
+            names.iter().map(|(_, h)| *h).filter(|h| seen.insert(*h)).collect()
+        };
+        if !hashes.is_empty() || oot::watch::flags_count(main) > 0 {
+            oot::watch::flags_set(main, &hashes);
+        }
+        let frame = self.frame_no();
+        if maps {
+            for e in oot::watch::maps_poll(main) {
+                let (id, payload) = match e {
+                    oot::watch::MapEvent::Loading { from } => (
+                        EventId::GameMapLoading,
+                        MapLoading { frame, from: (!from.is_empty()).then_some(from) }.to_value(),
+                    ),
+                    oot::watch::MapEvent::Loaded { map, from } => (
+                        EventId::GameMapLoaded,
+                        MapLoaded { frame, map, from: (!from.is_empty()).then_some(from) }.to_value(),
+                    ),
+                };
+                scripts.fire(main, self, id as u16, &payload, None);
+            }
+        }
+        if saves {
+            // (each request its own event: two in a frame, two)
+            for _ in 0..oot::watch::saves_take() {
+                scripts.fire(main, self, EventId::GameSaveWriting as u16, &SaveWriting { frame }.to_value(), None);
+            }
+        }
+        if !hashes.is_empty() {
+            for c in oot::watch::flags_poll(main) {
+                // (a payload names the flag as its listener did: two names of one hash are each told)
+                for (name, _) in names.iter().filter(|(_, h)| *h == c.hash) {
+                    let p = FlagChange { frame, flag: name.clone(), value: c.value, previous: c.previous };
+                    scripts.fire(main, self, EventId::GameFlagChanged as u16, &p.to_value(), None);
+                }
+            }
+        }
+        if pauses {
+            let game = oot::pause::types().is_some_and(|held| held & oot::pause::MENU_TYPES != 0);
+            let by_mod = self.pause_held();
+            let was = self.game_events.borrow().paused_seen;
+            if let Some((g, m)) = was
+                && (g != game || m != by_mod)
+            {
+                let p = GamePaused { frame, paused: game || by_mod, game, r#mod: by_mod };
+                scripts.fire(main, self, EventId::GamePaused as u16, &p.to_value(), None);
+            }
+            self.game_events.borrow_mut().paused_seen = Some((game, by_mod));
+        } else {
+            // (no listener: nothing read; the next listener's first frame is a baseline)
+            self.game_events.borrow_mut().paused_seen = None;
+        }
+    }
+
+    /// `game.textShown`: while a running mod filters it, each text a message box opened since is made a draft (its
+    /// tags as content's text names them), run through the filters in load order, and a changed text handed back to
+    /// the game; a cancel shows an empty text.
+    pub(crate) fn text_shown_step(&mut self, main: &MainThread, scripts: &mut dyn ScriptHost) {
+        let want = !self.running.get_mut().is_empty()
+            && scripts.filter_subscribed(FilterId::GameTextShown as u16) > 0
+            && oot::texts::features() & oot::texts::ON != 0
+            && self.feature_by_name("game.textShown");
+        let on = self.game_events.get_mut().texts_on;
+        if want != on {
+            oot::texts::watch(main, want);
+            self.game_events.get_mut().texts_on = want;
+        }
+        if !want {
+            return;
+        }
+        let tags = content::text::Tags::game();
+        while let Some(seen) = oot::texts::take(main) {
+            let tagged = content::text::tags::tagged_text(&seen.text, content::text::Encoding::Utf8, tags);
+            let draft = TextShown { frame: self.frame_no(), file: seen.file.clone(), label: seen.label.clone(), text: tagged.clone() };
+            let len = u32::try_from(seen.text.len()).unwrap_or(u32::MAX);
+            let Some(out) = scripts.filter(main, self, FilterId::GameTextShown as u16, draft.to_value()) else {
+                oot::texts::replace(main, seen.hash, len, b"");
+                continue;
+            };
+            let Ok(d) = TextShown::from_value(&out, "the draft") else { continue };
+            if d.text == tagged {
+                continue;
+            }
+            match content::text::tags::encode(content::text::Encoding::Utf8, &d.text, tags) {
+                Err(e) => host_sys::log::warn(&format!(
+                    "game.textShown: the text of {}:{} is shown as the game has it: its tags do not read ({e})",
+                    seen.file, seen.label
+                )),
+                Ok(mut bytes) => {
+                    bytes.pop(); // (its terminator)
+                    if bytes.len() >= oot::texts::TEXT_MAX {
+                        host_sys::log::warn(&format!(
+                            "game.textShown: the text of {}:{} is shown as the game has it: the filters made it {} bytes, past {}",
+                            seen.file,
+                            seen.label,
+                            bytes.len(),
+                            oot::texts::TEXT_MAX - 1
+                        ));
+                    } else if !oot::texts::replace(main, seen.hash, len, &bytes) {
+                        host_sys::log::warn(&format!(
+                            "game.textShown: the text of {}:{} is shown as the game has it: {} changed texts wait already",
+                            seen.file,
+                            seen.label,
+                            oot::texts::POOL
+                        ));
+                    }
+                }
+            }
+        }
+        oot::texts::frame(main);
+    }
+
+    /// Whether the feature of that schema name is in this build.
+    pub(crate) fn feature_by_name(&self, name: &str) -> bool {
+        crate::bindings::Feature::by_name(name).is_some_and(|f| self.feature(f))
+    }
+}
+
+/// The live subscriptions of an event, from the script host.
+fn scripts_subs(scripts: &dyn ScriptHost, ev: EventId) -> Vec<(ModId, Option<Value>)> {
+    scripts.subscriptions(ev as u16)
+}
+
+impl GameApi for Services {
+    fn state(&self, _cx: &mut CallCx<'_>) -> ApiResult<GameState> {
+        let s = oot::state::read();
+        let mode = self.game_mode();
+        let s = s.unwrap_or_default();
+        Ok(GameState {
+            frame: self.frame_no(),
+            mode,
+            // (the game's names are ASCII; anything else: nothing)
+            map: s.map.filter(|m| !m.is_empty() && m.is_ascii()),
+            age: s.child.map(|c| if c { Age::Child } else { Age::Adult }),
+            time_of_day: s.hours.filter(|h| (0.0..24.0).contains(h)),
+        })
+    }
+
+    fn after(&self, cx: &mut CallCx<'_>, seconds: f64, r#fn: CallbackId) -> ApiResult<()> {
+        self.timer_add(cx, seconds, r#fn, true, false)
+    }
+
+    fn pause(&self, cx: &mut CallCx<'_>) -> ApiResult<Handle> {
+        self.game_pause(cx)
+    }
+}
+
+impl GameFlagsApi for Services {
+    fn get(&self, _cx: &mut CallCx<'_>, name: &str) -> ApiResult<i64> {
+        match flag_value(flag_hash(name)) {
+            Ok(Some(v)) => Ok(v),
+            Err(()) => Err(ApiError::new(
+                ErrorClass::UnknownName,
+                "the game's flags are not made yet (flags.has says false until they are)",
+            )),
+            Ok(None) => Err(ApiError::new(ErrorClass::UnknownName, format!("no flag named {name:?} in this game build"))),
+        }
+    }
+
+    fn has(&self, _cx: &mut CallCx<'_>, name: &str) -> ApiResult<bool> {
+        Ok(matches!(flag_value(flag_hash(name)), Ok(Some(_))))
+    }
+
+    fn set(&self, cx: &mut CallCx<'_>, name: &str, value: i64) -> ApiResult<bool> {
+        self.flag_set(cx, name, value)
+    }
+}
+
+impl PlayerApi for Services {
+    fn state(&self, _cx: &mut CallCx<'_>) -> ApiResult<Option<PlayerState>> {
+        let p = oot::player::read();
+        if !p.present {
+            return Ok(None);
+        }
+        Ok(Some(PlayerState {
+            frame: self.frame_no(),
+            position: vec3(p.pos.unwrap_or_default()),
+            velocity: vec3(p.vel.unwrap_or_default()),
+            life: p.life.unwrap_or(0),
+            max_life: p.max_life.unwrap_or(0),
+            rupees: p.rupees.unwrap_or(0),
+            max_rupees: p.wallet.unwrap_or(0),
+            skulltulas: p.tokens,
+            heart_pieces: p.pieces,
+        }))
+    }
+
+    fn set(&self, cx: &mut CallCx<'_>, changes: &PlayerChanges) -> ApiResult<bool> {
+        self.player_set(cx, changes)
+    }
+
+    fn set_position(&self, cx: &mut CallCx<'_>, position: &Vec3) -> ApiResult<bool> {
+        let Some(link) = oot::player::actor() else { return Ok(false) };
+        self.actor_write_position(cx, link, position)
+    }
+
+    fn set_age(&self, cx: &mut CallCx<'_>, age: &str, promise: Promise) -> ApiResult<()> {
+        self.travel_age(cx, age, promise)
+    }
+}

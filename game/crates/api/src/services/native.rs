@@ -1,0 +1,186 @@
+//! What a native system mod reaches past the script API (the cheats mod, the CRT filter, the colour vision): each
+//! call refuses any mod that is not a system mod.
+//!
+//! - memory written and read at once, in order (a cheat's writes land in the frame they run, never queued), every
+//!   write journaled as a script's is;
+//! - the main module's and the heap's bases and the main module's code end (a cheat's addresses are relative to them);
+//! - the player's buttons as raw `HidNpadButton` bits (the order Atmosphere's cheats test);
+//! - the game's build id, and whether mods were on at the start (Safe start: off);
+//! - the other mods' `cheats/` files, listed;
+//! - post-process passes of its own ([`Services::post_pass_add`]).
+
+use std::path::{Path, PathBuf};
+
+use crate::disk::EntryKind;
+use crate::error::{ApiError, ApiResult};
+
+use super::host::{PostKind, PostPoint};
+use super::{ModApi, Services};
+
+/// The `HidNpadButton` bit of each button, in the API's order (A, B, X, Y, L, R, ZL, ZR, Plus, Minus, the left
+/// stick's press, the right's, the d-pad's left, up, right, down).
+pub const HID_BITS: [u32; 16] = [0, 1, 2, 3, 6, 7, 8, 9, 10, 11, 4, 5, 12, 13, 14, 15];
+
+/// A pad's buttons in the API's order as `HidNpadButton` bits.
+#[must_use]
+pub fn hid_buttons(api: u32) -> u64 {
+    HID_BITS.iter().enumerate().filter(|(i, _)| api & (1 << i) != 0).fold(0, |acc, (_, b)| acc | 1 << b)
+}
+
+/// What the loader tells the services at its start, for the native mods.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct StartInfo {
+    pub(crate) mods_dir: PathBuf,
+    pub(crate) mods_on: bool,
+}
+
+/// One cheats file of another mod.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheatFile {
+    /// The mod's folder's name.
+    pub owner: String,
+    /// The file (`<mods>/<name>/cheats/<build id>.txt`).
+    pub path: PathBuf,
+}
+
+impl Services {
+    /// The loader's start: where the mods are and whether they are on (`false` in Safe start).
+    pub fn set_start(&self, mods_dir: &Path, mods_on: bool) {
+        *self.start.borrow_mut() = Some(StartInfo { mods_dir: mods_dir.to_path_buf(), mods_on });
+    }
+
+    /// Every `cheats/*.txt` of the mods' folders (`<mods>/<name>/cheats/`, and the emulators' layout
+    /// `<mods>/contents/<title id>/<name>/cheats/`), sorted, the folder `except` left out.
+    pub(crate) fn cheat_files(&self, except: &str) -> Vec<CheatFile> {
+        let Some(root) = self.start.borrow().as_ref().map(|s| s.mods_dir.clone()) else { return Vec::new() };
+        let mut out = Vec::new();
+        let mut folders: Vec<(String, PathBuf)> = Vec::new();
+        let dirs = |p: &Path| -> Vec<String> {
+            self.disk
+                .list(p)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|e| e.kind == EntryKind::Dir)
+                .filter_map(|e| e.name)
+                .filter(|n| !n.starts_with('.'))
+                .collect()
+        };
+        for name in dirs(&root) {
+            if name.eq_ignore_ascii_case("contents") {
+                for title in dirs(&root.join(&name)) {
+                    let t = root.join(&name).join(&title);
+                    for m in dirs(&t) {
+                        folders.push((m.clone(), t.join(m)));
+                    }
+                }
+            } else {
+                folders.push((name.clone(), root.join(name)));
+            }
+        }
+        for (name, dir) in folders {
+            // (a mod with mod.json never brings cheats: the C's rule)
+            if name == except || self.disk.kind(&dir.join("mod.json")).is_some() {
+                continue;
+            }
+            let cheats = dir.join("cheats");
+            for e in self.disk.list(&cheats).unwrap_or_default() {
+                if e.kind == EntryKind::File
+                    && let Some(n) = e.name.filter(|n| n.to_ascii_lowercase().ends_with(".txt"))
+                {
+                    out.push(CheatFile { owner: name.clone(), path: cheats.join(n) });
+                }
+            }
+        }
+        out.sort_by(|a, b| (&a.owner, &a.path).cmp(&(&b.owner, &b.path)));
+        out
+    }
+}
+
+impl ModApi<'_> {
+    fn system_only(&self, what: &str) -> ApiResult<()> {
+        if self.services.is_system(self.id) {
+            Ok(())
+        } else {
+            Err(ApiError::permission(&format!("{what} (a system mod's only)")))
+        }
+    }
+
+    /// Bytes written into the game's memory now, journaled (a system mod's only; the address checked as
+    /// `memory.write` checks it).
+    pub fn memory_write_now(&mut self, address: u64, data: &[u8]) -> ApiResult<()> {
+        self.system_only("memory written at once")?;
+        self.services.memory_write_now(self.main, self.id, address, data)
+    }
+
+    /// Bytes of the game's memory read now (a system mod's only).
+    pub fn memory_read_now(&mut self, address: u64, out: &mut [u8]) -> ApiResult<()> {
+        self.system_only("memory read at once")?;
+        self.services.memory_read_now(address, out)
+    }
+
+    /// The main module's base, its code's end and the heap's base, as the host maps them (a system mod's only).
+    pub fn memory_bases(&self) -> ApiResult<(u64, u64, u64)> {
+        self.system_only("the memory's bases")?;
+        let m = self.services.hosts().memory.ok_or_else(|| ApiError::not_available("the game's memory (no host mapping)"))?;
+        Ok((m.main_base(), m.main_code_end(), m.heap_base()))
+    }
+
+    /// The player's buttons this frame as `HidNpadButton` bits; `None` when none was read yet (a system mod's only;
+    /// the pad is read while some running mod holds `input.read`, as the cheats mod's manifest does).
+    pub fn pad_hid(&self) -> ApiResult<Option<u64>> {
+        self.system_only("the raw pad")?;
+        Ok(match oot::pad::last() {
+            oot::pad::PadRead::Read(p) => Some(hid_buttons(p.buttons & 0xffff)),
+            _ => None,
+        })
+    }
+
+    /// The game's build id (lowercase hex), as Atmosphere names a cheats file.
+    #[must_use]
+    pub fn build_id(&self) -> String {
+        host_sys::info::build_id().to_ascii_lowercase()
+    }
+
+    /// Whether mods were on at the start (`false` in Safe start).
+    #[must_use]
+    pub fn mods_on_at_start(&self) -> bool {
+        self.services.start.borrow().as_ref().is_some_and(|s| s.mods_on)
+    }
+
+    /// The other mods' cheats files (a system mod's only).
+    pub fn cheat_files(&self) -> ApiResult<Vec<CheatFile>> {
+        self.system_only("other mods' cheats")?;
+        Ok(self.services.cheat_files(self.id.as_str()))
+    }
+
+    /// A post-process pass of its own (the CRT filter, the colour vision): its id (a system mod's only). Taken off
+    /// at its stop, or by [`ModApi::post_pass_remove`].
+    pub fn post_pass_add(&mut self, kind: PostKind, point: PostPoint, order: i32, params: [i32; 4]) -> ApiResult<u64> {
+        self.system_only("a post-process pass")?;
+        Ok(self.services.post_pass_add(self.main, self.id, kind, point, order, params))
+    }
+
+    /// Its pass's parameters changed: `false` when it is not its.
+    pub fn post_pass_set(&mut self, pass: u64, params: [i32; 4]) -> bool {
+        self.services.post_pass_set(self.id, pass, params)
+    }
+
+    /// Its pass taken off.
+    pub fn post_pass_remove(&mut self, pass: u64) {
+        self.services.post_pass_remove(self.id, pass);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn api_buttons_become_hid_bits() {
+        assert_eq!(hid_buttons(1), 1);
+        // (the left stick's press: API 10, HID 4; the d-pad's down: API 15, HID 15)
+        assert_eq!(hid_buttons(1 << 10), 1 << 4);
+        assert_eq!(hid_buttons(1 << 15), 1 << 15);
+        assert_eq!(hid_buttons(1 << 4 | 1 << 5), 1 << 6 | 1 << 7);
+    }
+}

@@ -1571,6 +1571,10 @@ impl<'m, 'f> FnWriter<'m, 'f> {
             Dest::BadTarget(t) => self.trap(t, 0),
             Dest::Piece { piece, entry } => {
                 let base = self.f.pieces.as_ref().expect("a piece's edge, in a piece (verified)").base.clone();
+                // (a loop's back edge that a cut made a piece edge still polls)
+                if e.poll && self.m.opts.polls {
+                    self.poll();
+                }
                 self.spill_exit();
                 let p = self.ctx_ptr(ctx::PIECE);
                 self.line(format!("store i32 {entry}, ptr {p}, align 4"));

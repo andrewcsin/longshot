@@ -241,8 +241,8 @@ pub(super) fn row_of(l: &Loader, i: usize, services: &Services) -> TabRow {
             status,
             live: r.live,
             can_restart: r.chosen.is_some() && matches!(r.state, State::Stopped | State::Failed),
-            settings: services.settings.rows(&r.id, m, running, services.storage.save_open()),
-            debug_key: services.settings.debug_key_row(&r.id, m),
+            settings: services.settings.rows(&r.id, m, running, services.storage.save_open(), &services.storage),
+            debug_key: services.settings.debug_key_row(&r.id, m, &services.storage),
             permissions: services.perms.rows(&r.id, m, r.system || matches!(r.kind, RowKind::NativeSystem(_))),
         }
     });

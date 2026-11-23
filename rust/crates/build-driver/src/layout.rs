@@ -143,6 +143,11 @@ impl Work {
     pub fn log(&self) -> PathBuf {
         self.dir.join("build.log")
     }
+
+    /// The finish's assets as made, laid out as the game folder (the finish puts them in).
+    pub fn finish(&self) -> PathBuf {
+        self.dir.join("finish")
+    }
 }
 
 /// The stores' places.

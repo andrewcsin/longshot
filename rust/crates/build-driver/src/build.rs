@@ -337,8 +337,13 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
             let placed = st.game.romfs(&o.game, &p.out, r);
             let secs = t.elapsed().as_secs_f64();
             let made = placed.is_ok().then(|| {
-                let at =
-                    stages::AssetPlaces { out: &p.out, work: &p.work.dir, root: &p.root, jobs: (p.jobs / 4).max(1) };
+                let at = stages::AssetPlaces {
+                    out: &p.out,
+                    into: &p.work.finish(),
+                    work: &p.work.dir,
+                    root: &p.root,
+                    jobs: (p.jobs / 4).max(1),
+                };
                 make_assets(st, &at, windows, r)
             });
             (placed, secs, made)
@@ -389,8 +394,8 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
             clock.done("compile");
             Ok((patches, lifted, compiled))
         })();
-        let (placed, romfs_seconds, made) =
-            romfs.join().map_err(|_| Error::format("the romfs's index", "its thread panicked"))?;
+        // (a panic there ends the process (longshot-build's hook, an internal_error): join returns its result)
+        let (placed, romfs_seconds, made) = romfs.join().expect("the romfs's thread returns or the process ends");
         let (patches, lifted, compiled) = rest?;
         let placed = placed?;
         r.log(format!(
@@ -420,16 +425,40 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
     r.stage(Stage::Finish, "Putting the game folder together");
     let (mut files, exe) = finished_files(p, &compiled, windows)?;
     files.extend(fetched.files.iter().cloned());
+    // (the assets, made beside the compile into the work folder's finish/: in with the rest, and those made no more
+    // (a language no longer reworded) taken out)
+    let finish = p.work.finish();
+    let assets: Vec<PathBuf> = if finish.is_dir() { fsx::files_under(&finish)? } else { Vec::new() };
+    for rel in &assets {
+        files.push((finish.join(rel), p.out.join(rel)));
+    }
+    let mut remove: Vec<PathBuf> = folder::installed(&p.out)
+        .into_iter()
+        .filter(|rel| crate::assets::MADE.iter().any(|m| rel == m || rel.starts_with(&format!("{m}/"))))
+        .map(|rel| p.out.join(rel))
+        .filter(|dst| !files.iter().any(|f| &f.1 == dst))
+        .collect();
     // (an upscaler no longer asked for: the vendor's files the builder put there go, so the game does not offer what
     // was not built in; the player's own stay)
     for u in [Upscaler::Dlss, Upscaler::Fsr4, Upscaler::Xess].into_iter().filter(|u| !o.upscalers.contains(u)) {
-        let gone = folder::uninstall(&p.out, &runtimes::game_folder_files(u, windows, &p.out))?;
-        if !gone.is_empty() {
-            r.log(format!("{} not built in: {} removed", u.name(), gone.join(", ")));
-        }
+        remove.extend(runtimes::game_folder_files(u, windows, &p.out));
     }
-    let n = folder::install(&p.out, &files)?;
-    r.log(format!("the game folder: {} files copied in, {} already there", n.copied, n.kept));
+    let n = folder::install(&p.out, &files, &fetched.pins, &remove)?;
+    r.log(format!(
+        "the game folder: {} files copied in, {} already there{}",
+        n.copied,
+        n.kept,
+        if n.removed.is_empty() { String::new() } else { format!(", {} removed", n.removed.join(", ")) }
+    ));
+    if let Some(why) = &n.note_unwritten {
+        r.log(format!(
+            "the note of what the builder put in the game folder could not be written ({why}): the next build copies \
+             them all again"
+        ));
+    }
+    if let Err(e) = build_assets::seed_pipelines(&p.root, &p.out, r) {
+        r.warn("asset_not_made", format!("Not made: the seed pipeline list ({e}). The game does without."));
+    }
     r.progress(0.3);
     let list = p.out.join("exefs_patches.txt");
     if patches.list.is_empty() {

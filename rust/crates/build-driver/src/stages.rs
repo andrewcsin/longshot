@@ -92,8 +92,11 @@ pub trait GameFiles: Sync {
 /// Where the finish's assets go, and what they may use.
 #[derive(Clone, Copy, Debug)]
 pub struct AssetPlaces<'a> {
-    /// The game folder: its romfs (`longshot_romfs.idx`, or a linked `romfs/` folder) read, the assets written.
+    /// The game folder: its romfs (`longshot_romfs.idx`, or a linked `romfs/` folder) and its title read.
     pub out: &'a Path,
+    /// Where the assets are written (the work folder's `finish/`), laid out as the game folder: the finish puts them
+    /// in with the build's other files, all at once, so a build that fails before leaves the old build's whole.
+    pub into: &'a Path,
     /// The work folder: the assets' cache (`assets/`).
     pub work: &'a Path,
     /// The tools' root: Kenney's fonts, `assets/`, the seed pipeline list.

@@ -128,6 +128,19 @@ pub fn remove_file(path: &Path) -> Result<()> {
     }
 }
 
+/// `path` removed, or (Windows: a file a running program holds, an old exe) marked to be removed when the PC
+/// restarts; whether it is gone now. Nothing there: gone.
+pub fn remove_or_later(path: &Path) -> bool {
+    match fs::remove_file(path) {
+        Ok(()) => true,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+        Err(_) => {
+            crate::sys::delete_at_restart(path);
+            false
+        }
+    }
+}
+
 /// How a file got to its place.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Placed {

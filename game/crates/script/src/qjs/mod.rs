@@ -17,6 +17,7 @@
 #![allow(unsafe_code)]
 
 mod alloc;
+pub(crate) mod lend;
 pub mod sys;
 
 use std::cell::RefCell;

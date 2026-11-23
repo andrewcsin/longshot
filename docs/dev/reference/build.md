@@ -37,7 +37,7 @@ in place: **keep the .nup where it was**, or the game stops with `nup_moved` and
 | `--json` | [Events](build-events.md) as JSON Lines on stdout, and nothing else there. Without it, the same as text for a person |
 | `--language <code>` | The game's language (`en-US`, `en-GB`, `fr`, `fr-CA`, `de`, `it`, `es`, `es-419`, `pt-BR`, `nl`, `pl`, `ru`, `ja`, `ko`, `zh-Hans`, `zh-Hant`). Default: the folder's, else the system's (`LC_ALL`, `LC_MESSAGES`, `LANG`, `LANGUAGE`), else `en-US`. `update` keeps the folder's |
 | `--upscaler dlss,fsr4,xess\|none` | Upscalers built in and their vendors' runtimes put in the game folder ([below](#the-upscalers-runtimes)). `update` keeps the folder's unless given |
-| `--accept-licenses nvidia,amd,intel` | The vendors' licenses the player accepted: a runtime is downloaded only with its vendor's (`license_not_accepted` otherwise). Kept in `longshot_build.json` for `update` |
+| `--accept-licenses nvidia,amd,intel` | The vendors' licenses the player accepted: a runtime is downloaded only with its vendor's (`license_not_accepted` otherwise). Noted for `update` on this PC (`<cache>/licenses/`, by the game folder) and in `longshot_build.json`; an update takes a license only when both say so and its pin is the builder's, so a record copied or edited accepts nothing. The launcher passes it on `update` too |
 | `--compile-shaders most\|all` | What the shader preparation builds, written to `longshot_options.ini` (`compile_shaders=`): `most` (default), or `all`, the predicted pipelines too (about 40 % more time) |
 | `--no-prepare-shaders` | Leave the shader preparation to the game's first start |
 | `--user <folder>` | The user folder the game is started with: its `mods.json` says which mods' ExeFS patches go in |
@@ -46,6 +46,10 @@ in place: **keep the .nup where it was**, or the game stops with `nup_moved` and
 
 Exit status: 0 done, 1 stopped (the `error` event says why), 2 a command line it does not take (said on stderr with the
 usage).
+
+An update trusts the game folder's `longshot_build.json` for its game files, upscalers and user folder: they are
+checked as a build's are (the places apart: `game_folder_overlaps`, `game_files_overlap`; the game files read and
+checked again), and the licenses are this PC's note's, not the record's.
 
 ### One stage at a time
 

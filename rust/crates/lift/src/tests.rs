@@ -43,7 +43,7 @@ const RET: u32 = 0xd65f_03c0;
 const B_BACK_4: u32 = 0x17ff_ffff; // b #-4
 const B_FWD_8: u32 = 0x1400_0002; // b #8
 const BL_FWD_8: u32 = 0x9400_0002; // bl #8
-const FADD_H: u32 = 0x1ee2_2820; // fadd h0, h1, h2 (half-precision arithmetic: not covered)
+const FMADD_H: u32 = 0x1fc2_0c20; // fmadd h0, h1, h2, h3 (a half-precision fused multiply-add: not covered)
 
 fn terms(f: &Function) -> Vec<String> {
     f.blocks().map(|(_, b)| b.term.as_ref().unwrap().to_string()).collect()
@@ -83,10 +83,12 @@ fn another_entry_is_a_tail_call_and_a_call_needs_an_entry() {
 }
 
 #[test]
-fn an_uncovered_instruction_leaves_the_function_to_the_old_lifter() {
-    let img = image(&[FADD_H, RET]);
+fn an_uncovered_instruction_stops_the_guest_there() {
+    // (the build goes on: the word traps at its address when the guest reaches it)
+    let img = image(&[FMADD_H, RET]);
     let p = plan(&[(BASE, 2)]);
-    assert!(matches!(Program::new(&img, &p, &NONE).lift(BASE), Err(Skip::Unsupported { pc: BASE, .. })));
+    let f = Program::new(&img, &p, &NONE).lift(BASE).unwrap().body;
+    assert_eq!(terms(&f), vec![format!("trap {BASE:#x} {FMADD_H:08x}")], "{f}");
 }
 
 // ---- the edits: each form on synthetic functions, verified, through the passes, and compiled by clang where found ----

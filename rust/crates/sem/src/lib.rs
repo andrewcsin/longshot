@@ -26,10 +26,9 @@ mod vreg;
 /// Why an instruction has no semantics here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Fault {
-    /// The lifter does not cover it yet: its function stays with the old lifter. The text says which form.
+    /// The lifter does not cover it yet (the text says which form): the guest stops at it, as at an undefined one.
     Unsupported(&'static str),
-    /// The instruction is undefined here (the old lifter's traps: an unknown system register, an EL1 operation): the
-    /// guest stops at it.
+    /// The instruction is undefined here (an unknown system register, an EL1 operation): the guest stops at it.
     Undefined,
 }
 

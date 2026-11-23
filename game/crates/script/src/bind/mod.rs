@@ -330,10 +330,11 @@ pub(crate) fn callback_live(m: &ModState, cb: u32) -> bool {
     callback_fn(m, cb).is_some()
 }
 
-/// A kept callback called now with `args`, under the callback budget: `true` when it was called (whatever it did: a
-/// throw is a fault), `false` when it is gone.
-pub(crate) fn callback_fire(m: &ModState, cb: u32, args: &[Value], at: &str) -> bool {
-    let Some(f) = callback_fn(m, cb) else { return false };
+/// A kept callback called now with `args`, under the callback budget (`at` names it in a fault): what it returned
+/// (`undefined` as `null`, and a result that is no value as `null` too, said in the log), or `None` when it is gone,
+/// threw or ran out of time (a fault of the mod's, counted as any callback's).
+pub(crate) fn callback_call(m: &ModState, cb: u32, args: &[Value], at: &str) -> Option<Value> {
+    let f = callback_fn(m, cb)?;
     m.cx.update_stack_top();
     let mut js = Vec::with_capacity(args.len());
     for a in args {
@@ -342,12 +343,27 @@ pub(crate) fn callback_fire(m: &ModState, cb: u32, args: &[Value], at: &str) -> 
             Err(Thrown) => {
                 m.cx.clear_exception();
                 m.fault(FaultKind::Host, at, "its arguments could not be made: out of memory");
-                return true;
+                return None;
             }
         }
     }
-    m.call(&f, &js, at, CALLBACK_NS);
-    true
+    let crate::runtime::Called::Returned(r) = m.call_ex(&f, &m.cx.undefined(), &js, at, CALLBACK_NS, false) else {
+        return None;
+    };
+    if m.cx.is_undefined(&r) {
+        return Some(Value::Null);
+    }
+    match values::to_value(m, &r) {
+        Ok(Arg::Ok(v)) => Some(v),
+        Ok(Arg::Refused(why)) => {
+            host_sys::log::warn(&format!("script runtime: {}: {at}: its result {why}: taken as null", m.id));
+            Some(Value::Null)
+        }
+        Err(Thrown) => {
+            m.cx.clear_exception();
+            Some(Value::Null)
+        }
+    }
 }
 
 /// The Subscription of a slot: a frozen object whose `off()` and `[Symbol.dispose]` are one function.
@@ -1324,6 +1340,69 @@ pub(crate) fn define_value(m: &ModState, obj: &Val, name: &str, v: Val) -> JsRes
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A mod's runtime over hand-made tables (no services lent), its entry `src` run.
+    fn runtime(src: &str) -> std::rc::Rc<ModState> {
+        let shared = Shared::new(
+            tables::fake::tables(Vec::new(), Vec::new()),
+            &[],
+            Box::new(crate::runtime::ServiceHooks),
+            std::sync::Arc::new(api::call::Settlements::default()),
+        );
+        let dir = std::path::PathBuf::from("/nonexistent/longshot-script-test");
+        let host = crate::engine::RuntimeHost::for_mod(ModId::new("me/test"), dir, false);
+        let m = crate::runtime::make(host, &crate::engine::Limits::default(), &shared).expect("a runtime");
+        m.made.borrow_mut().push(crate::runtime::MadeSource { name: "/main.js".into(), src: src.into() });
+        assert_eq!(m.run_entry("main.js", crate::limits::ENTRY_NS), Ok(()));
+        m
+    }
+
+    fn kept(m: &ModState, name: &str) -> u32 {
+        let f = m.cx.get(&m.cx.global(), name).expect("the global");
+        sub_take(m, plain_sub(SubKind::Callback, &f), "a test").expect("a slot").0
+    }
+
+    #[test]
+    fn a_kept_callback_gives_back_what_it_returned() {
+        let m = runtime(
+            "globalThis.add = (a) => a + 1;\n\
+             globalThis.nothing = () => {};\n\
+             globalThis.fails = () => { throw new Error('no'); };\n",
+        );
+        let add = kept(&m, "add");
+        let got = callback_call(&m, add, &[Value::Int(1)], "a test");
+        assert!(matches!(got, Some(Value::Int(2))) || got == Some(Value::Number(2.0)), "{got:?}");
+        // (undefined is null: a timer's callback that returns nothing is still called next time)
+        let nothing = kept(&m, "nothing");
+        assert_eq!(callback_call(&m, nothing, &[], "a test"), Some(Value::Null));
+        let fails = kept(&m, "fails");
+        assert_eq!(callback_call(&m, fails, &[], "a test"), None);
+        assert_eq!(m.faults_total.get(), 1);
+        // (let go: gone)
+        slot_free(&m, add);
+        assert!(!callback_live(&m, add));
+        assert_eq!(callback_call(&m, add, &[Value::Int(1)], "a test"), None);
+        m.destroy();
+    }
+
+    #[test]
+    fn an_events_subscriptions_are_listed_with_their_filters() {
+        let m = runtime("globalThis.on = () => {};\n");
+        let f = m.cx.get(&m.cx.global(), "on").expect("the global");
+        let filter = Value::Record(vec![("flag".into(), Value::String("A".into()))]);
+        let mut with = plain_sub(SubKind::Event(0), &f);
+        with.matcher = Some(filter.clone());
+        let (a, _) = sub_take(&m, with, "a test").expect("a slot");
+        sub_take(&m, plain_sub(SubKind::Event(0), &f), "a test").expect("a slot");
+        sub_take(&m, plain_sub(SubKind::Event(1), &f), "a test").expect("a slot");
+        let id = ModId::new("me/test");
+        assert_eq!(subscriptions(&m, 0), vec![(id.clone(), Some(filter)), (id.clone(), None)]);
+        slot_free(&m, a);
+        assert_eq!(subscriptions(&m, 0), vec![(id, None)]);
+        // (the thread's mods: this one, which watched_now counts)
+        assert_eq!(watched_now(&m, 1).len(), 1);
+        m.destroy();
+    }
 
     #[test]
     fn a_filter_takes_payloads_whose_fields_it_names() {

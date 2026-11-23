@@ -375,18 +375,24 @@ pub fn mem_need(u: &Unit, size: u64, measured: Option<u64>) -> u64 {
     }
 }
 
-/// A unit's expected compile time, in seconds: what it took last time, else the rates a full build on the
-/// development PC showed: a lifted unit 1 s per MB of its compile cost (`units.txt`'s, which grows with its largest
-/// functions), plus 1 (a cold one at -O0 a fifth of that, plus 0.5); 1.3 s for the rest.
+/// A unit's expected compile time, in seconds: what it took last time, else the rates a first build on the
+/// development PC showed at 23 jobs (what orders a first build, longest first, so no long unit starts last): a lifted
+/// unit 0.45 s per MB of its compile cost (`units.txt`'s, which grows with its largest functions), a hot one 0.65 s,
+/// a cold one 0.1 s; C++ 12 s per MB of source, other C 2.5 s, the lift's tables 0.35 s.
 pub fn seconds(u: &Unit, size: u64, measured: Option<f64>) -> f64 {
     if let Some(s) = measured {
         return s.max(0.05);
     }
     let mb = |b: u64| b as f64 / (1u64 << 20) as f64;
+    let cost = mb(u.listed.as_ref().map_or(size, |l| l.cost.max(size)));
     match u.kind {
-        Kind::LiftedIr | Kind::LiftedHotIr => mb(u.listed.as_ref().map_or(size, |l| l.cost.max(size))) + 1.0,
-        Kind::LiftedColdIr => mb(u.listed.as_ref().map_or(size, |l| l.cost.max(size))) / 5.0 + 0.5,
-        _ => 1.3,
+        Kind::LiftedIr => 0.45 * cost + 0.5,
+        Kind::LiftedHotIr => 0.65 * cost + 0.5,
+        Kind::LiftedColdIr => 0.1 * cost + 0.3,
+        // (the function table and the import stubs: big arrays, quick)
+        Kind::LiftC => 0.35 * mb(size) + 0.2,
+        _ if u.source.extension().is_some_and(|e| e == "cpp") => 12.0 * mb(size) + 0.5,
+        _ => 2.5 * mb(size) + 0.2,
     }
 }
 

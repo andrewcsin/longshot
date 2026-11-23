@@ -31,48 +31,7 @@ impl GameFiles for ReadStage {
     }
 
     fn read_exefs(&self, game: &GameSource, exefs: &Path, out: &Path, r: &Reporter) -> Result<GameRead> {
-        // (made again from nothing: a module an earlier build or another dump left would be loaded with these)
-        fsx::remove_tree(exefs)?;
-        let mut read = GameRead::default();
-        match game {
-            GameSource::Nup(p) => {
-                let n = Nup::open(p)?;
-                let t = n.pick_title(None)?;
-                // (beside its place, then renamed: a read stopped half way leaves no exefs that looks whole)
-                let part = exefs.with_extension("part");
-                fsx::remove_tree(&part)?;
-                nup::extract(&n, t, &part, Some(Part::Exefs), &mut |_| {})?;
-                std::fs::rename(part.join(Part::Exefs.name()), exefs).at(exefs)?;
-                fsx::remove_tree(&part)?;
-                // (the game's own name and icon: nothing here stops a build)
-                match title::from_nup(&n) {
-                    Ok(Some((name, icon))) => {
-                        title::keep(out, &name, icon.as_deref())?;
-                        read.title = Some(name);
-                    }
-                    Ok(None) => {}
-                    Err(e) => r.log(format!("the game's name and icon could not be read from the .nup ({e})")),
-                }
-            }
-            GameSource::Folder { exefs: from, .. } => {
-                checks::refuse_dump_links(from)?;
-                fsx::copy_tree(from, exefs)?; // (unpacked in the copy: the player's dump stays as it is)
-                for rel in fsx::files_under(exefs)? {
-                    nso::unpack_in_place(&exefs.join(rel))?;
-                }
-            }
-        }
-        checks::check_modules(exefs)?;
-        checks::check_supported_build(exefs)?;
-        read.build_id = checks::main_build_id(exefs)?;
-        let (name, icon) = title::kept(out);
-        r.log(format!(
-            "the game: build {}, named {}, {}",
-            &read.build_id[..read.build_id.len().min(8)],
-            name.as_deref().unwrap_or("Longshot"),
-            if icon.is_some() { "with its icon" } else { "no icon" }
-        ));
-        Ok(read)
+        read_exefs_of(game, exefs, out, r, &[checks::SUPPORTED_BUILD])
     }
 
     fn patches(&self, exefs: &Path, out: &Path, user: Option<&Path>, tables: &Path, r: &Reporter) -> Result<Patches> {
@@ -145,4 +104,52 @@ impl GameFiles for ReadStage {
             }
         }
     }
+}
+
+/// The read stage's exefs ([`GameFiles::read_exefs`]) for a game of one of `builds` (each a build id's start): the
+/// builder's own asks for the supported build alone; a test's synthetic game is a build of its own
+/// (rust/crates/synthetic-game).
+pub fn read_exefs_of(game: &GameSource, exefs: &Path, out: &Path, r: &Reporter, builds: &[&str]) -> Result<GameRead> {
+    // (made again from nothing: a module an earlier build or another dump left would be loaded with these)
+    fsx::remove_tree(exefs)?;
+    let mut read = GameRead::default();
+    match game {
+        GameSource::Nup(p) => {
+            let n = Nup::open(p)?;
+            let t = n.pick_title(None)?;
+            // (beside its place, then renamed: a read stopped half way leaves no exefs that looks whole)
+            let part = exefs.with_extension("part");
+            fsx::remove_tree(&part)?;
+            nup::extract(&n, t, &part, Some(Part::Exefs), &mut |_| {})?;
+            std::fs::rename(part.join(Part::Exefs.name()), exefs).at(exefs)?;
+            fsx::remove_tree(&part)?;
+            // (the game's own name and icon: nothing here stops a build)
+            match title::from_nup(&n) {
+                Ok(Some((name, icon))) => {
+                    title::keep(out, &name, icon.as_deref())?;
+                    read.title = Some(name);
+                }
+                Ok(None) => {}
+                Err(e) => r.log(format!("the game's name and icon could not be read from the .nup ({e})")),
+            }
+        }
+        GameSource::Folder { exefs: from, .. } => {
+            checks::refuse_dump_links(from)?;
+            fsx::copy_tree(from, exefs)?; // (unpacked in the copy: the player's dump stays as it is)
+            for rel in fsx::files_under(exefs)? {
+                nso::unpack_in_place(&exefs.join(rel))?;
+            }
+        }
+    }
+    checks::check_modules(exefs)?;
+    checks::check_build_in(exefs, builds)?;
+    read.build_id = checks::main_build_id(exefs)?;
+    let (name, icon) = title::kept(out);
+    r.log(format!(
+        "the game: build {}, named {}, {}",
+        &read.build_id[..read.build_id.len().min(8)],
+        name.as_deref().unwrap_or("Longshot"),
+        if icon.is_some() { "with its icon" } else { "no icon" }
+    ));
+    Ok(read)
 }

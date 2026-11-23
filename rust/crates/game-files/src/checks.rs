@@ -50,8 +50,14 @@ pub fn main_build_id(exefs: &Path) -> Result<String> {
 
 /// main is the build Longshot supports.
 pub fn check_supported_build(exefs: &Path) -> Result<()> {
+    check_build_in(exefs, &[SUPPORTED_BUILD])
+}
+
+/// main is one of `builds` (each a build id's start). A player's build asks for [`SUPPORTED_BUILD`] alone
+/// ([`check_supported_build`]); a test builds its synthetic game, of a build of its own, through this.
+pub fn check_build_in(exefs: &Path, builds: &[&str]) -> Result<()> {
     let id = main_build_id(exefs)?;
-    if !id.starts_with(SUPPORTED_BUILD) {
+    if !builds.iter().any(|b| id.starts_with(b)) {
         return Err(Error::player("unsupported_build", other_build(&id)));
     }
     Ok(())
@@ -332,6 +338,8 @@ mod tests {
         assert_eq!(e.code(), "unsupported_build");
         assert_eq!(e.to_string(), "This is build e0000000. Longshot supports build e0f3ccfa.");
         assert_eq!(exefs_problem(&d).as_deref(), Some("another build of the game"));
+        check_build_in(&d, &["e000"]).unwrap();
+        assert_eq!(check_build_in(&d, &["e0f3", "e1"]).unwrap_err().code(), "unsupported_build");
         std::fs::write(d.join("sdk"), b"garbage!").unwrap();
         assert_eq!(check_modules(&d).unwrap_err().code(), "not_a_module");
         std::fs::remove_dir_all(&d).unwrap();

@@ -11,7 +11,7 @@ counts as a mod, which file wins, and what the loader does not do.
 | [`host/nn_fs.c`](../../../host/nn_fs.c) | Asks `hos_mods_romfs` for every RomFS open, and lists mod-only entries in a folder (`hos_mods_dir_extras`) |
 | [`host/prompts.c`](../../../host/prompts.c) | Merges the button prompts' entries into the last mod's own size table when no merged table is served |
 | [`host/cheats.c`](../../../host/cheats.c) | Runs the mods' Atmosphere cheats |
-| [`builder/crates/game-files/src/patches.rs`](../../../builder/crates/game-files/src/patches.rs) | Reads the mods' ExeFS patches at build time and refuses those that would stop a hook site; the image (`builder/crates/image-build`) writes them into `main` before it is relocated and lifted |
+| [`builder/crates/game-files/src/patches.rs`](../../../builder/crates/game-files/src/patches.rs) | Reads the mods' ExeFS patches at build time (build-driver's `clashes.rs` refuses those that would stop a hook site); the image (`builder/crates/image`'s `build`) writes them into `main` before it is relocated and lifted |
 | `gpu/vk/vk_menu.cpp` | The Insert menu's Mods tab (`draw_mods`, `mods_tick`), shown when there are mods |
 
 ## What a mod is

@@ -6,7 +6,7 @@
 
 use crate::whole::host::Host;
 use build_core::{Error, Result};
-use plan::Plan;
+use cfg::plan::Plan;
 
 /// The edits of a lift, by function.
 #[derive(Clone, Debug, Default)]

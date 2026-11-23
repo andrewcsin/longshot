@@ -1,8 +1,8 @@
 //! What the resolver reads of the game: a module's code and image (where signatures, strings and calls are searched),
-//! and the lift's functions (the discovery's [`plan::Plan`]) over the image's words.
+//! and the lift's functions (the discovery's [`cfg::plan::Plan`]) over the image's words.
 
+use cfg::plan::Plan;
 use image::Image;
-use plan::Plan;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// An instruction's kind as the lifted code treats it, which is what the site forms check: the decoder's
@@ -21,7 +21,7 @@ pub struct Lift<'a> {
 pub struct Function<'a> {
     /// Its entry.
     pub entry: u64,
-    func: &'a plan::Function,
+    func: &'a cfg::plan::Function,
     image: &'a Image,
 }
 

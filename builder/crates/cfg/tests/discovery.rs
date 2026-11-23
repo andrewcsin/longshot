@@ -106,7 +106,7 @@ fn finds_the_table_the_stub_and_the_setjmp_owner() {
     assert_eq!(f.labels, BTreeSet::from([0x1020, 0x1024, 0x1028, 0x1030]));
     assert_eq!(p.functions[&0x1040].runs, vec![0x1040..0x1044]);
 
-    assert_eq!(p.plt[&0x1050], plan::Plt { target: 0x1040, slot: 0x1108 });
+    assert_eq!(p.plt[&0x1050], cfg::plan::Plt { target: 0x1040, slot: 0x1108 });
 
     // the call of setjmp makes its return address an entry, walked as a function of its own
     assert_eq!(p.setjmp_owners[&0x1000], vec![0x102c]);

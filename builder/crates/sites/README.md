@@ -25,7 +25,7 @@ turns into mid IR. It is the port of `nx2/hooks.py`'s reader, resolver and place
 ## Used by / uses
 
 Used by `edits`, `lift`, `game-files` (the mods' ExeFS patches are refused where they would stop a site),
-`build-driver` and `longshot-builder` (`dev sites`). Uses `a64`, `image`, `plan`, thiserror and toml.
+`build-driver` and `longshot-builder` (`dev sites`). Uses `a64`, `cfg`, `image`, thiserror and toml.
 
 ## Rules it keeps
 

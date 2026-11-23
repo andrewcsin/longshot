@@ -10,10 +10,8 @@ members = [
     "builder/crates/build-compile",
     "builder/crates/build-driver",
     "builder/crates/game-files",
-    "builder/crates/image-build",
     "builder/crates/cfg",
     "builder/crates/image",
-    "builder/crates/plan",
     "builder/crates/sites",
     "builder/crates/edits",
     "builder/crates/mir",
@@ -42,10 +40,8 @@ build-core = { path = "builder/crates/build-core" }
 build-compile = { path = "builder/crates/build-compile" }
 build-driver = { path = "builder/crates/build-driver" }
 game-files = { path = "builder/crates/game-files" }
-image-build = { path = "builder/crates/image-build" }
 cfg = { path = "builder/crates/cfg" }
 image = { path = "builder/crates/image" }
-plan = { path = "builder/crates/plan" }
 sites = { path = "builder/crates/sites" }
 edits = { path = "builder/crates/edits" }
 mir = { path = "builder/crates/mir" }

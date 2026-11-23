@@ -4,8 +4,8 @@
 
 use super::*;
 use crate::table::tests::{SIG_F, SITE, VSLOT, one, read, rule, site, table};
+use cfg::plan::Function as PlanFunction;
 use image::{Module, Segment};
-use plan::Function as PlanFunction;
 use std::collections::{BTreeMap, BTreeSet};
 
 const F: u64 = 0x8000_1000;
@@ -89,7 +89,7 @@ impl Fx {
     }
 
     fn plt(mut self, stub: u64, target: u64) -> Fx {
-        self.plan.plt.insert(stub, plan::Plt { target, slot: 0 });
+        self.plan.plt.insert(stub, cfg::plan::Plt { target, slot: 0 });
         self.plan.entries.insert(stub);
         self
     }

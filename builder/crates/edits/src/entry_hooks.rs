@@ -8,9 +8,9 @@
 //! outside the SDK's code, an HLE'd one or one at no entry of the lift is left out, with a note.
 
 use crate::code::{Arg, Cond, Expr, Stmt};
+use cfg::plan::Plan;
 use image::Image;
 use mir::{Pred, Type};
-use plan::Plan;
 use std::path::Path;
 
 /// The module whose functions are hooked: the SDK's. A game module's function of the same name keeps its own code.

@@ -32,7 +32,7 @@ fn plan(functions: &[(u64, u64)]) -> Plan {
     let mut p = Plan::default();
     for &(entry, n) in functions {
         p.entries.insert(entry);
-        p.functions.insert(entry, plan::Function::from_pcs((0..n).map(|i| entry + 4 * i), BTreeSet::new()));
+        p.functions.insert(entry, cfg::plan::Function::from_pcs((0..n).map(|i| entry + 4 * i), BTreeSet::new()));
     }
     p
 }
@@ -450,7 +450,7 @@ fn hooks_in_code_two_functions_share_go_in_each() {
     let img = image(&[ADD_X0_1, ADD_X0_1, RET]);
     let mut p = plan(&[(BASE + 4, 2)]);
     p.entries.insert(BASE);
-    p.functions.insert(BASE, plan::Function::from_pcs([BASE, BASE + 4, BASE + 8], BTreeSet::new()));
+    p.functions.insert(BASE, cfg::plan::Function::from_pcs([BASE, BASE + 4, BASE + 8], BTreeSet::new()));
     let mut s = site("t.shared", BASE + 4, Point::After { pc: BASE + 4 }, Hook::Callback, vec![]);
     s.holders = vec![BASE, BASE + 4];
     let e = edits_of(&img, &p, vec![s], &[]);

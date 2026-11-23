@@ -30,7 +30,7 @@ pub struct Inputs {
 /// One walked function: its instructions (as runs), its labels, and its BLs in walk order.
 #[derive(Clone, Debug)]
 pub(crate) struct Walked {
-    pub(crate) function: plan::Function,
+    pub(crate) function: crate::plan::Function,
     /// (pc, target) of each BL, in the order the walk met them.
     pub(crate) calls: Vec<(u64, u64)>,
 }
@@ -65,7 +65,7 @@ pub struct Discovery<'a> {
     pub(crate) jt_missing: Vec<(u64, u32)>,
     pub(crate) jt_missing_at: HashMap<u64, usize>,
     pub(crate) preds: HashMap<u64, Rc<Preds>>,
-    plt: BTreeMap<u64, plan::Plt>,
+    plt: BTreeMap<u64, crate::plan::Plt>,
     setjmp_owners: BTreeMap<u64, Vec<u64>>,
     /// The counters.
     pub stats: Stats,
@@ -121,7 +121,8 @@ impl<'a> Discovery<'a> {
         let second = missing.len() as u64 - self.jt_missing.len() as u64;
         self.stats.counts.insert("jt_second_pass", second);
         self.stats.counts.insert("jt_no_table", self.jt_missing.len() as u64);
-        let stubs: Vec<(u64, plan::Plt)> = self.funcs.keys().filter_map(|&e| Some((e, self.plt_target(e)?))).collect();
+        let stubs: Vec<(u64, crate::plan::Plt)> =
+            self.funcs.keys().filter_map(|&e| Some((e, self.plt_target(e)?))).collect();
         self.plt.extend(stubs);
         self.find_setjmp_owners();
     }
@@ -165,7 +166,7 @@ impl<'a> Discovery<'a> {
                 pc += 4;
             }
         }
-        Walked { function: plan::Function::from_pcs(order, labels), calls }
+        Walked { function: crate::plan::Function::from_pcs(order, labels), calls }
     }
 
     /// A branch of the function at `entry` to `t`: a label to walk from, unless `t` is another entry or no code.
@@ -201,7 +202,7 @@ impl<'a> Discovery<'a> {
 
     /// A PLT stub at `e` (adrp x16 / ldr x17, [x16, #off] / add x16 / br x17): its target, read from the relocated
     /// GOT, when that target is an entry.
-    fn plt_target(&self, e: u64) -> Option<plan::Plt> {
+    fn plt_target(&self, e: u64) -> Option<crate::plan::Plt> {
         let w = |k: u64| self.image.word(e + 4 * k);
         let (w0, w1, w2, w3) = (w(0)?, w(1)?, w(2)?, w(3)?);
         if w0 & 0x9f00_001f != 0x9000_0010
@@ -213,7 +214,7 @@ impl<'a> Discovery<'a> {
         }
         let slot = adrp(w0, e)?.wrapping_add(u64::from((w1 >> 10) & 0xfff) * 8);
         let target = self.image.u64(slot)?;
-        self.entries.contains(&target).then_some(plan::Plt { target, slot })
+        self.entries.contains(&target).then_some(crate::plan::Plt { target, slot })
     }
 
     /// `t`, past up to four PLT stubs.
@@ -256,8 +257,8 @@ impl<'a> Discovery<'a> {
     }
 
     /// What the discovery found, as a plan (its image and code ranges from `image_path`, the image's).
-    pub fn plan(&self, image_path: &std::path::Path) -> plan::Plan {
-        plan::Plan {
+    pub fn plan(&self, image_path: &std::path::Path) -> crate::plan::Plan {
+        crate::plan::Plan {
             image: image_path.to_path_buf(),
             base: self.image.base(),
             code: self.image.code().to_vec(),
@@ -267,7 +268,7 @@ impl<'a> Discovery<'a> {
             jump_tables: self.jt.iter().map(|(k, v)| (*k, v.clone())).collect(),
             plt: self.plt.clone(),
             setjmp_owners: self.setjmp_owners.clone(),
-            ..plan::Plan::default()
+            ..crate::plan::Plan::default()
         }
     }
 }

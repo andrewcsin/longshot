@@ -1,8 +1,12 @@
 //! The game's image as the lift lays it out: every module at the address Eden loads it to, from the image's base up,
-//! written by crate `image-build` as `image.bin` (the memory) and `image.json` (its modules, segments, exports and HLE
-//! hooks).
+//! made from the exefs by [`build`] at build time and written as `image.bin` (the memory) and `image.json` (its
+//! modules, segments, exports and HLE hooks), then read here.
 //!
 //! Instructions are read from here. Code is a module's `.text`: an address is code when it is 4-aligned and inside one.
+//! This file is the lifter's key (lift/key_crates.rs); [`build`], which makes the files, is not: the lift reads what it
+//! writes, not its code.
+
+pub mod build;
 
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -20,7 +24,7 @@ pub enum Error {
         /// Why.
         source: std::io::Error,
     },
-    /// `image.json` is not what the Python side writes.
+    /// `image.json` is not what [`build`] writes.
     #[error("{path}: {source}")]
     Json {
         /// The file.

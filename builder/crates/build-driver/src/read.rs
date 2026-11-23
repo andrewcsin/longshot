@@ -1,4 +1,4 @@
-//! The read stage over the game-files and image-build crates: the [`GameFiles`] the builder runs with.
+//! The read stage over the game-files and image crates: the [`GameFiles`] the builder runs with.
 
 use crate::options::GameSource;
 use crate::stages::{Check, Disk, GameFiles, GameRead, Patches, RomfsPlaced};
@@ -37,7 +37,10 @@ impl GameFiles for ReadStage {
     fn patches(&self, exefs: &Path, out: &Path, user: Option<&Path>, tables: &Path, r: &Reporter) -> Result<Patches> {
         let main = nso::Nso::load(&exefs.join("main"))?;
         let cx = patches::Context::new(out, user, crate::env);
-        let files = patches::collect(&main, &cx, Some(&sites::Tables::new(tables)), &mut |l| r.log(l))?;
+        let mut files = patches::collect(&main, &cx, &mut |l| r.log(l))?;
+        if !files.is_empty() {
+            crate::clashes::refuse(&main, &sites::Tables::new(tables), &mut files)?;
+        }
         let applied = files.iter().filter(|f| f.kind.applies()).count();
         let list = if files.is_empty() { String::new() } else { patches::list_text(&files) };
         Ok(Patches { files: patches::to_json(&files), list, applied })
@@ -45,8 +48,8 @@ impl GameFiles for ReadStage {
 
     fn image(&self, exefs: &Path, p: &Patches, hle: &BTreeSet<String>, image: &Path, r: &Reporter) -> Result<()> {
         let files = if p.files.is_empty() { Vec::new() } else { patches::from_json(&p.files)? };
-        let opts = image_build::Options { hle: hle.clone(), ..Default::default() };
-        let built = image_build::build_from_exefs(exefs, &files, &opts)?;
+        let opts = image::build::Options { hle: hle.clone(), ..Default::default() };
+        let built = image::build::build_from_exefs(exefs, &files, &opts)?;
         built.write(image)?;
         r.log(format!(
             "image: {} modules, {} MB, {} hooks, {} unresolved imports",

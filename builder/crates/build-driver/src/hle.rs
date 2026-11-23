@@ -1,4 +1,4 @@
-//! The symbols the image binds to the host (image-build's `Options::hle`; nx2/standalone.py's `hle_set`): the host's
+//! The symbols the image binds to the host (image::build's `Options::hle`; nx2/standalone.py's `hle_set`): the host's
 //! HLE functions that some module has, every NVN function the sdk defines (all routed to host/nvn2.c, so the console's
 //! driver never runs, whether the game reaches a function through nvnDeviceGetProcAddress or imports it), and the
 //! OS-facing functions the game's own modules import and no module defines (each a stub that says its first call).

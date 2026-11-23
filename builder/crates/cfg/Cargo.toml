@@ -9,7 +9,6 @@ rust-version.workspace = true
 [dependencies]
 a64.workspace = true
 image.workspace = true
-plan.workspace = true
 thiserror.workspace = true
 
 [lints]

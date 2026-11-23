@@ -1,7 +1,7 @@
 //! The stages the driver calls, each behind one seam, so a stage still being written is one change to bring in.
 //!
 //! - [`GameFiles`]: the read stage: the dump's checks, the exefs, the mods' ExeFS patches, the image, the romfs placed
-//!   for the game, the disk ([`crate::read::ReadStage`], over the game-files and image-build crates).
+//!   for the game, the disk ([`crate::read::ReadStage`], over the game-files and image crates).
 //! - [`Assets`]: the finish's game-derived files (the texts, the button prompts, the shader list, the pipeline lists,
 //!   the window's icon: [`crate::assets::FinishAssets`], over the build-assets crate). Each is optional in the game
 //!   (it shows its own without), so a failure is a warning.

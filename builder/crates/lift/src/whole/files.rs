@@ -2,8 +2,8 @@
 //! made from the image and the discovery alone (builder/README.md, "The gen/ folder").
 
 use super::host::{Host, nvn_proc_name};
+use cfg::plan::Plan;
 use image::Image;
-use plan::Plan;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 

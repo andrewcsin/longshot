@@ -16,8 +16,8 @@ pub mod site;
 
 pub use code::{Arg, Cond, Emit, Expr, Stmt, Target, Wrap, emit, emit_cond};
 
+use cfg::plan::Plan;
 use image::Image;
-use plan::Plan;
 use site::SiteCode;
 use std::collections::{BTreeMap, BTreeSet};
 

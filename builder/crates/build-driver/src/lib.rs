@@ -1,7 +1,7 @@
 //! The builder's driver (`longshot-builder`): a player's own dump to a game folder.
 //!
 //! [`build::build`] runs the stages in order, each with its cache ([`build`]'s docs): the read stage
-//! ([`read::ReadStage`], over game-files and image-build), the lift (lift::whole), the compile (build_compile), the
+//! ([`read::ReadStage`], over game-files and image), the lift (lift::whole), the compile (build_compile), the
 //! finish (the game folder's files, [`folder`]; the assets, [`assets`], over build-assets) and the shader preparation
 //! ([`shaders`], supervised by [`supervisor`]). Each stage is called through one seam ([`stages`]), so a test runs the
 //! driver with its own and a stage still being written is one change to bring in.
@@ -16,6 +16,7 @@
 
 pub mod assets;
 pub mod build;
+pub mod clashes;
 pub mod folder;
 pub mod hle;
 pub mod layout;

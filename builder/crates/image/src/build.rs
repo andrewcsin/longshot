@@ -491,9 +491,9 @@ mod tests {
         let json = img.json();
         assert!(json.starts_with("{\n\"base\": 2147483648,\n\"end\": 2147491840,\n\"tramp_base\": 117440512,\n\"modules\": [\n{\n\"name\": \"rtld\""));
         // the lifter reads it back
-        let d = std::env::temp_dir().join(format!("image-build-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("image-build-test-{}", std::process::id()));
         img.write(&d).unwrap();
-        let back = image::Image::load(&d).unwrap();
+        let back = crate::Image::load(&d).unwrap();
         assert_eq!((back.base(), back.end()), (img.base, img.end));
         assert!(back.in_code(CODE_39BIT + 0x1000) && !back.in_code(CODE_39BIT + 0x1100));
         assert_eq!(back.hooks().len(), 2);

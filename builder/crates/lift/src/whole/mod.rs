@@ -301,7 +301,7 @@ pub fn read_pairs(path: &Path) -> Result<BTreeMap<u64, u64>> {
 }
 
 /// The discovery of `image`, with the extra entries and devirtualised calls of `o`.
-pub fn discover(o: &LiftOptions, image: &image::Image) -> Result<plan::Plan> {
+pub fn discover(o: &LiftOptions, image: &image::Image) -> Result<cfg::plan::Plan> {
     let mut inputs = cfg::entries::inputs(image).map_err(|e| Error::format("the image's modules", e.to_string()))?;
     inputs.entries.extend(o.entries.iter().copied().filter(|&e| image.in_code(e)));
     let mut d = cfg::Discovery::new(image, inputs);
@@ -312,7 +312,7 @@ pub fn discover(o: &LiftOptions, image: &image::Image) -> Result<plan::Plan> {
 }
 
 /// The edits of a lift: the sites placed (with `o.tables`), the host's entry hooks, the patches for the image's build.
-pub fn edits(o: &LiftOptions, image: &image::Image, host: &Host, plan: &plan::Plan) -> Result<Edits> {
+pub fn edits(o: &LiftOptions, image: &image::Image, host: &Host, plan: &cfg::plan::Plan) -> Result<Edits> {
     let placement = match &o.tables {
         Some(t) => match sites::apply(&sites::Tables::new(t), image, plan) {
             Ok(found) => found.map(|(_, p)| p),
@@ -358,7 +358,7 @@ impl Made {
 pub struct Session {
     o: LiftOptions,
     image: image::Image,
-    plan: plan::Plan,
+    plan: cfg::plan::Plan,
     edits: Edits,
     /// The game's main module's build (the profile's never-run functions are only said for it).
     build: String,
@@ -384,7 +384,7 @@ impl Session {
         r.log(format!(
             "lift: {} functions, {} instructions, {} jump tables ({:.1} s)",
             plan.functions.len(),
-            plan.functions.values().map(plan::Function::len).sum::<usize>(),
+            plan.functions.values().map(cfg::plan::Function::len).sum::<usize>(),
             plan.jump_tables.len(),
             t0.elapsed().as_secs_f64()
         ));
@@ -640,7 +640,7 @@ fn write_unit(s: &Session, previous: &BTreeMap<String, Listed>, unit: &Unit) -> 
 /// (at most `max`).
 fn hot_functions(
     profile: &profile::Profile,
-    plan: &plan::Plan,
+    plan: &cfg::plan::Plan,
     hash_of: &dyn Fn(u64) -> u64,
     share: f64,
     max: usize,

@@ -21,7 +21,7 @@ function builder (`lift`) writes in as it builds the function.
 
 ## Used by / uses
 
-Used by `lift` and `longshot-builder`. Uses `a64`, `image`, `mir`, `plan`, `sites`, sha1_smol and thiserror.
+Used by `lift` and `longshot-builder`. Uses `a64`, `cfg`, `image`, `mir`, `sites`, sha1_smol and thiserror.
 
 ## Rules it keeps
 

@@ -480,7 +480,6 @@ fn plan_host(
     let mut srcs = sorted_files(host, |f| {
         f.ends_with(".c")
             && f != "pgo_rt.c"
-            && (f != "hos_tracy_game.c" || st.tracy)
             && !(linux && matches!(f, "display.c" | "mf_av1.c" | "rx_nowgpu.c"))
             && (f != "dav1d_av1.c" || dav1d.is_some())
     });

@@ -41,7 +41,7 @@
 #define HT_COLOR_WAIT 0x8B3A3Au
 #define HT_COLOR_LOCK 0xD04040u
 
-/* (the client is started by the game's main alone, hos_tracy_start in host/hos_tracy_game.c: the crash window's helper,
+/* (the client is started by the game's main alone, hos_tracy_start in host/hos_main.c: the crash window's helper,
    which is the same executable, has none, so it takes no port and a capture never connects to it. Until then, and in the
    helper for good, a zone is off. The back end's module is loaded after the start) */
 #ifdef TRACY_IMPORTS

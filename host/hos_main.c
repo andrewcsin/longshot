@@ -14,6 +14,15 @@
 #ifdef TRACY_ENABLE
 #include "hos_tracy.h"
 #endif
+#ifdef TRACY_ENABLE
+/* (LONGSHOT_TRACY: the profiler's client, started by the game's main once it knows it is the game, not the crash window's
+   helper: host/hos_tracy.h) */
+int hos_tracy_started;
+void hos_tracy_start(void) {
+    ___tracy_startup_profiler();
+    hos_tracy_started = 1;
+}
+#endif
 #ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
 #include "../gpu/vk/compat/longshot_env.h"
 #endif

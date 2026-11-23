@@ -17,15 +17,17 @@ windows-x64). The Linux builder reads its lines with this file too (builder/linu
         deps.sh tools packs the Linux tools with it). Then `add` it
     python -I scripts/tools.py assemble python --requirements nx2/prompt_requirements.txt --out <zip>
     python -I scripts/tools.py assemble cpm --add <CPM folder> --out <zip>
-    python -I scripts/tools.py assemble third-party --from <archive with tools/third_party> --out <zip>
+    python -I scripts/tools.py assemble third-party --from <archive with tools/third_party> [--mesa <dll>] --out <zip>
         a new archive from the tool's current one with what Longshot adds: the pinned prompt packages (pip, for the
         archive's Python and win_amd64), packages for the CPM cache (dav1d: scripts/windows/dav1d.sh), or only the prebuilt
-        files of third_party (a64emit.dll, lld-link.exe, SDL2.dll, SDL3.dll, zbic.dll). Then `add` it
+        files of third_party (a64emit.dll, lld-link.exe, SDL2.dll, SDL3.dll, zbic.dll), with --mesa Mesa's spirv_to_dxil.dll
+        too, the one third_party/mesa-spirv-to-dxil/PROVENANCE.md names (MESA_PREBUILT). Then `add` it
 
 Store: RELEASE_TOKEN (your token) to upload; FORGEJO_UPLOAD_API (<server>/api/v1) uploads past Cloudflare's 100 MB limit.
 Every archive this makes is deterministic: the same files give the same bytes.
 """
 import argparse
+import hashlib
 import io
 import json
 import os
@@ -55,6 +57,10 @@ REQUIRED = {"windows-x64": ("llvm-mingw", "python", "cpm", "third-party"),
 NAME = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 VERSION = re.compile(r"^[0-9A-Za-z][0-9A-Za-z._+-]{0,63}$")
 PREBUILT_EXT = (".dll", ".exe", ".lib", ".sha1")
+# (Mesa's spirv_to_dxil.dll, which the Direct3D 12 back end (#2040) loads at run time: where the archive holds it, and the
+# note that pins its bytes)
+MESA_PREBUILT = "third_party/mesa-spirv-to-dxil/bin/spirv_to_dxil.dll"
+MESA_PROVENANCE = os.path.join(ROOT, "third_party", "mesa-spirv-to-dxil", "PROVENANCE.md")
 STAMPS = ".tools"
 
 
@@ -319,13 +325,36 @@ def assemble_cpm(tool, archive, add, out):
     return result
 
 
-def assemble_third_party(source, prefix, out, tracked):
+def mesa_pinned(text):
+    """(size, SHA-256) of x64/spirv_to_dxil.dll as PROVENANCE.md pins it, or None"""
+    m = re.search(r"`x64/spirv_to_dxil\.dll`\s*\(([\d,]+) bytes, SHA-256 `([0-9a-f]{64})`\)", text)
+    return (int(m.group(1).replace(",", "")), m.group(2)) if m else None
+
+
+def mesa_file(path, provenance=None):
+    """Mesa's DLL's bytes, when they are the ones PROVENANCE.md pins; else fail"""
+    with open(provenance or MESA_PROVENANCE, encoding="utf-8") as f:
+        pinned = mesa_pinned(f.read())
+    if not pinned:
+        fail("%s pins no x64/spirv_to_dxil.dll" % (provenance or MESA_PROVENANCE))
+    with open(path, "rb") as f:
+        data = f.read()
+    got = (len(data), hashlib.sha256(data).hexdigest())
+    if got != pinned:
+        fail("%s is %d bytes, SHA-256 %s: PROVENANCE.md pins %d bytes, %s" % ((path,) + got + pinned))
+    return data
+
+
+def assemble_third_party(source, prefix, out, tracked, mesa=None):
     """The prebuilt files of a tools/third_party (rebuilt on the player's PC when their sources' stamps differ), never a
-    source file: third_party/'s sources are the repository's"""
+    source file: third_party/'s sources are the repository's. mesa: Mesa's spirv_to_dxil.dll, put at MESA_PREBUILT when its
+    bytes are those PROVENANCE.md pins"""
     files = {"third_party/" + rel: data for rel, data in helpers.archive_files(source, prefix.rstrip("/") + "/").items()
              if rel.lower().endswith(PREBUILT_EXT) and ("third_party/" + rel) not in tracked}
     if not files:
         fail("%s: no prebuilt files under %s" % (source, prefix))
+    if mesa:
+        files[MESA_PREBUILT] = mesa_file(mesa)
     result = helpers.write_zip(out, files)
     print("third-party: %s (%s)" % (out, ", ".join(sorted(f[len("third_party/"):] for f in files))))
     return result
@@ -457,6 +486,7 @@ def main(argv=None):
     s.add_argument("--add")
     s.add_argument("--from", dest="source")
     s.add_argument("--from-prefix", default="HookshotBuilder/tools/third_party")
+    s.add_argument("--mesa", help="(third-party) Mesa's spirv_to_dxil.dll, as PROVENANCE.md pins it")
     s.add_argument("--out", required=True)
     for name in ("install", "mirror", "add"):
         sub.choices[name].add_argument("--system", choices=SYSTEMS, default="windows-x64")
@@ -492,7 +522,8 @@ def main(argv=None):
         t = named(tools, "cpm")
         assemble_cpm(t, fetch(t, a.cache), a.add or fail("--add <CPM folder>"), a.out)
     else:
-        assemble_third_party(a.source or fail("--from <archive>"), a.from_prefix, a.out, set(helpers.git_files("third_party")))
+        assemble_third_party(a.source or fail("--from <archive>"), a.from_prefix, a.out, set(helpers.git_files("third_party")),
+                             a.mesa)
     return 0
 
 

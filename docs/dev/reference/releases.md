@@ -253,7 +253,8 @@ token as `RELEASE_TOKEN`; one over 100 MB needs `FORGEJO_UPLOAD_API` set to the 
   (`tests/test_windows_on_linux.py` checks they match).
 - **An archive Longshot makes** (Windows `python`, `cpm`, `third-party`): `tools.py assemble python --requirements
   nx2/prompt_requirements.txt --out <zip>`, `assemble cpm --add <CPM folder> --out <zip>` or `assemble third-party --from
-  <archive with tools/third_party> --out <zip>`, then `tools.py add <name> <version> <zip> --dest <folder> --prefix <folder>`. Check nothing made from the game is in it.
+  <archive with tools/third_party> [--mesa <spirv_to_dxil.dll>] --out <zip>` (`--mesa`: Mesa's DLL, the bytes
+  `third_party/mesa-spirv-to-dxil/PROVENANCE.md` pins), then `tools.py add <name> <version> <zip> --dest <folder> --prefix <folder>`. Check nothing made from the game is in it.
 - **A Linux tool:** change its version and `sha256` pin in `scripts/linux/deps.sh`, run `scripts/linux/docker.sh tools`
   (it builds and packs each into `build-linux/docker-deps/tools/` and writes the `tools.py add` lines to
   `tools/add.sh`), run the lines for the tools you changed, then `scripts/linux/docker.sh` to build the AppImage with

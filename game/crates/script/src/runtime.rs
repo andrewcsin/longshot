@@ -85,6 +85,10 @@ pub(crate) struct Shared {
     pub settlements: Arc<Settlements>,
     /// The inspector's log of faults and stops.
     pub inspect_log: RefCell<Option<InspectLog>>,
+    /// The workers' pool (a mod's thread), or the one a worker's runtime belongs to.
+    pub pool: RefCell<Option<Arc<crate::worker::Pool>>>,
+    /// A worker's thread: which worker it is (its mod's runtime instance, its id).
+    pub worker: Cell<Option<(u64, i32)>>,
 }
 
 impl Shared {
@@ -107,6 +111,8 @@ impl Shared {
             promise_serial: Cell::new(0),
             settlements,
             inspect_log: RefCell::new(None),
+            pool: RefCell::new(None),
+            worker: Cell::new(None),
         })
     }
 }
@@ -178,6 +184,8 @@ pub(crate) struct MadeSource {
 
 /// One runtime's whole state.
 pub(crate) struct ModState {
+    /// A number no other runtime had (which mod a worker is of).
+    pub instance: u64,
     pub id: ModId,
     pub label: String,
     pub root: PathBuf,
@@ -246,6 +254,7 @@ impl ModState {
         let cx = Context::new(heap, stack).ok_or(EngineError::NoMemory)?;
         let watch = watchdog::register(cx.poll_target());
         let state = Rc::new(Self {
+            instance: crate::worker::next_instance(),
             id: host.id,
             label: host.label,
             root: host.root,
@@ -916,6 +925,13 @@ impl ModState {
 
     /// Its end: its values given back, the watchdog told, its context freed with the last reference.
     pub fn destroy(&self) {
+        if !self.is_worker() {
+            // (its workers first: one in a turn is left to end on its own thread, charging the mod's heap counter)
+            let pool = self.shared.pool.borrow().clone();
+            if let Some(p) = pool {
+                p.gone(self.instance);
+            }
+        }
         watchdog::unregister(&self.watch);
         self.free_values();
     }

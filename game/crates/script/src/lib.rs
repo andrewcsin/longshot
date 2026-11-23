@@ -34,7 +34,7 @@ pub mod sourcemap;
 pub(crate) mod testing;
 pub mod ts;
 pub mod watchdog;
-pub(crate) mod worker;
+pub mod worker;
 
 pub use engine::{Deadline, Engine, EngineError, Fault, FaultKind, HeapStats, InterruptHandle, Limits, Runtime, RuntimeHost};
 pub use natives::{NativeGroup, NativeSpec};

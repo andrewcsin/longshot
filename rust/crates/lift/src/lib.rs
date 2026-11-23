@@ -1,19 +1,18 @@
 //! The function builder: one function of a [`plan::Plan`] (the discovery's) and its instructions from the
 //! [`image::Image`], as a [`mir::Function`].
 //!
-//! It decides what the old lifter's emit_function decided (third_party/a64-kit/lift/a64_lift.py), as control flow
-//! instead of C text:
+//! What it decides:
 //! - a block starts at the entry, at every branch target inside the function, after every conditional branch, and
 //!   where code resumes after an instruction that does not fall through;
 //! - control reaching an address of the function that is no other function's entry (or is its own) goes to that
-//!   block, polling first when it goes back (to an address at or below the branch's: nx2/poll.py's back edges);
+//!   block, polling first when it goes back (to an address at or below the branch's: a back edge);
 //!   reaching another entry is a tail call of it (through any PLT stubs: the function they jump to); reaching
 //!   anything else stops the guest there;
 //! - BL and BLR write X30 first (BLR reads its target before), and call; RET returns; a BR with a recovered table is a
 //!   switch over it, any other BR an indirect jump; SVC calls the host and goes on;
 //! - an instruction that does not decode, that the semantics call undefined, or that they do not cover yet (the
-//!   few FP16 forms left: [`sem::Fault::Unsupported`]), stops the guest there: a trap at its address, as the old
-//!   lifter's untranslated words did, so a word discovery reaches by mistake never fails the build.
+//!   few FP16 forms left: [`sem::Fault::Unsupported`]), stops the guest there: a trap at its address, so a word
+//!   discovery reaches by mistake never fails the build.
 //!
 //! **Edits** ([`edits::FunctionEdits`]: the hook sites, the game's patches, the entry hooks) are written in as the
 //! function is built, where the builder knows each guest instruction's place: code before an instruction goes at the
@@ -71,15 +70,9 @@ impl<'a> Program<'a> {
         Program { image, plan, edits }
     }
 
-    /// The function PLT stubs lead to from `t` (a64_lift's callee: at most four stubs deep).
-    pub fn callee(&self, mut t: u64) -> u64 {
-        for _ in 0..4 {
-            match self.plan.plt.get(&t) {
-                Some(stub) => t = stub.target,
-                None => break,
-            }
-        }
-        t
+    /// The function PLT stubs lead to from `t` ([`plan::Plan::callee`]).
+    pub fn callee(&self, t: u64) -> u64 {
+        self.plan.callee(t)
     }
 
     /// The function at `entry` as mid IR, with its edits, or why it is not lifted.

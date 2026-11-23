@@ -17,8 +17,8 @@
 use build_core::key::Key;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// A function's size in instructions past which its cost is twice its size (an estimate: the old lifter's C was
-/// measured so, at about 4,100 instructions; IR is costed the same way in bytes in [`compile_cost`]).
+/// A function's size in instructions past which its cost is twice its size (an estimate, from compile times measured
+/// at about 4,100 instructions; IR is costed the same way in bytes in [`compile_cost`]).
 pub const QUAD: u64 = 4096;
 
 /// A function's estimated compile cost, from its instruction count.

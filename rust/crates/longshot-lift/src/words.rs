@@ -113,7 +113,7 @@ fn words(args: &[String]) -> Result<usize, String> {
         passes::share_marks(&mut f);
         passes::simplify(&mut f);
         f.verify().map_err(|e| format!("{word:08x}: {e}"))?;
-        module.add(&f);
+        module.add(&f, llvm::Runs::default());
         let literal = matches!(insn, Insn::LoadStore { addr: Addr::Literal { .. }, .. });
         let _ = match memory_operands(&insn) {
             Some((rn, rm, bytes)) => {

@@ -1,9 +1,9 @@
 //! The LLVM IR writer: mid IR functions as one textual LLVM module (a `.ll` file) the pinned clang compiles.
 //!
-//! **The ABI is the old lifter's**, so objects of the two link together function by function: every guest function is
-//! `void f_<entry>(Ctx *)`, the context's layout is a64-kit's ([`ctx`]), a call of another guest function is a C call
-//! of it, a tail call is `musttail`, a BLR or a BR that is no table goes through the same two-slot site cache as
-//! `A64_ICALL` / `A64_IJUMP` (rt/a64.h), and the runtime's functions are the same ones.
+//! **The ABI**: every guest function is `void f_<entry>(Ctx *)` over the context of rust/rt/a64.h ([`ctx`]); a call
+//! of another guest function is a C call of it, a tail call is `musttail`, a BLR or a BR that is no table goes
+//! through a two-slot site cache as `A64_ICALL` / `A64_IJUMP` do (rt/a64.h), and the runtime's functions are rt's.
+//! With [`Options::reg_calls`], direct calls go between register bodies ([`regs`]).
 //!
 //! **Guest state** lives in a local slot per location (an `alloca`, which LLVM turns into SSA values): loaded from the
 //! context at entry, stored back before anything outside the function can look (a call, an SVC, a trap, an exit), and
@@ -24,7 +24,7 @@ use std::fmt::Write;
 pub mod regs;
 mod sync;
 
-/// The context's layout (a64-kit's rt/a64.h with nx2/rtgen.py's `poll`): byte offsets of its fields.
+/// The context's layout (rust/rt/a64.h's `GuestContext`, which asserts it): byte offsets of its fields.
 pub mod ctx {
     /// `x[0]`; `x[n]` is at `8 * n`, and `x[31]` is SP.
     pub const X: u64 = 0;
@@ -50,7 +50,7 @@ pub mod ctx {
     pub const SIZE: u64 = 864;
 }
 
-/// What the build asks of the lifted code (the old lifter's compile-time switches, here decided when the IR is written).
+/// What the build asks of the lifted code, decided when the IR is written (gen/rt/a64_config.h tells the host).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Options {
     /// Back edges poll for an interrupt (A64_POLLING).
@@ -61,8 +61,8 @@ pub struct Options {
     pub dirty_pages: u64,
     /// Where guest address 0 is in the host (A64_HOST_BASE).
     pub memory_base: u64,
-    /// A guest call gives back X19 to X29 and SP as they were (the calling convention, as the old lifter takes it):
-    /// they are not reloaded after it (sync.rs).
+    /// A guest call gives back X19 to X29 and SP as they were (the calling convention): they are not reloaded after
+    /// it (sync.rs).
     pub callee_saved: bool,
     /// Each fast path ([`Op::Checked`]) counts its runs into the external `i64` `lifter_fast_checks`, and those that
     /// took the slow path into `lifter_slow_checks` (for tests/test_lifter_semantics.py: both paths run).
@@ -223,7 +223,7 @@ impl Module {
     }
 
     /// `f` added, with what a profile says of its runs. `f` must verify (Function::verify).
-    pub fn add_with(&mut self, f: &Function, runs: Runs<'_>) {
+    pub fn add(&mut self, f: &Function, runs: Runs<'_>) {
         if f.symbol().is_none() {
             self.defined.insert(f.entry);
         }
@@ -252,11 +252,6 @@ impl Module {
         let n = self.node("!{!\"branch_weights\", i32 1, i32 2000}".into());
         self.unlikely = Some(n.clone());
         n
-    }
-
-    /// Writes `f` into the module. `f` must verify (Function::verify).
-    pub fn add(&mut self, f: &Function) {
-        self.add_with(f, Runs::default());
     }
 
     /// How many functions it holds.
@@ -546,6 +541,12 @@ impl<'m, 'f> FnWriter<'m, 'f> {
         format!("%t{}", self.tmp)
     }
 
+    /// A new block label's name (without the `%`).
+    fn fresh_label(&mut self) -> String {
+        self.tmp += 1;
+        format!("t{}", self.tmp)
+    }
+
     fn line(&mut self, text: impl AsRef<str>) {
         self.out.push_str("  ");
         self.out.push_str(text.as_ref());
@@ -638,8 +639,11 @@ impl<'m, 'f> FnWriter<'m, 'f> {
                 self.line(format!("store i64 %a.{l}, ptr {}", loc_name(l)));
             }
         }
-        self.line("%x.lo = alloca i64");
-        self.line("%x.hi = alloca i64");
+        // (an LDXP's two halves, which the runtime writes)
+        if self.f.blocks().any(|(_, b)| b.insts.iter().any(|&v| matches!(self.f.inst(v).op, Op::Ldxp { .. }))) {
+            self.line("%x.lo = alloca i64");
+            self.line("%x.hi = alloca i64");
+        }
         // (guest memory's window, named once: LLVM folds it back to the constant)
         let base = self.m.opts.memory_base;
         self.line(format!("%mem = inttoptr i64 {base} to ptr"));
@@ -1282,8 +1286,7 @@ impl<'m, 'f> FnWriter<'m, 'f> {
                     self.m.runtime.insert(name);
                 }
                 let (slot, jumped, first) = (self.temp(), self.temp(), self.temp());
-                let (call, resume, join) = (self.temp(), self.temp(), self.temp());
-                let (call, resume, join) = (call[1..].to_string(), resume[1..].to_string(), join[1..].to_string());
+                let (call, resume, join) = (self.fresh_label(), self.fresh_label(), self.fresh_label());
                 self.line(format!(
                     "{slot} = call ptr @recomp_sj_push(ptr %c, i64 {}, i64 {}, i64 {}, i64 {})",
                     rets[0], rets[1], rets[2], rets[3]
@@ -1309,8 +1312,9 @@ impl<'m, 'f> FnWriter<'m, 'f> {
                 let t = self.val(target);
                 match usual {
                     Some(u) => {
-                        let (hit, direct, indirect, join) = (self.temp(), self.temp(), self.temp(), self.temp());
-                        let (direct, indirect, join) = (&direct[1..], &indirect[1..], &join[1..]);
+                        let hit = self.temp();
+                        let (direct, indirect, join) = (self.fresh_label(), self.fresh_label(), self.fresh_label());
+                        let (direct, indirect, join) = (direct.as_str(), indirect.as_str(), join.as_str());
                         self.line(format!("{hit} = icmp eq i64 {t}, {u}"));
                         self.line(format!("br i1 {hit}, label %{direct}, label %{indirect}, !prof !0"));
                         self.label(direct);
@@ -1466,8 +1470,7 @@ impl<'m, 'f> FnWriter<'m, 'f> {
         self.m.runtime.insert(slow);
         self.m.runtime.insert("a64_lookup");
         let (e, top, same, set, hit) = (self.temp(), self.temp(), self.temp(), self.temp(), self.temp());
-        let (fast, miss, join) = (self.temp(), self.temp(), self.temp());
-        let (fast, miss, join) = (fast[1..].to_string(), miss[1..].to_string(), join[1..].to_string());
+        let (fast, miss, join) = (self.fresh_label(), self.fresh_label(), self.fresh_label());
         self.line(format!("{e} = load atomic i64, ptr {site} monotonic, align 8"));
         self.line(format!("{top} = lshr i64 {e}, 32"));
         self.line(format!("{same} = icmp eq i64 {top}, {target}"));
@@ -1521,8 +1524,7 @@ impl<'m, 'f> FnWriter<'m, 'f> {
             }
             let either = self.temp();
             self.line(format!("{either} = or i1 {}, {}", on[0], on[1]));
-            let (yes, done) = (self.temp(), self.temp());
-            let (yes, done) = (yes[1..].to_string(), done[1..].to_string());
+            let (yes, done) = (self.fresh_label(), self.fresh_label());
             self.line(format!("br i1 {either}, label %{yes}, label %{done}"));
             self.label(&yes);
             Some(done)
@@ -1601,13 +1603,12 @@ impl<'m, 'f> FnWriter<'m, 'f> {
         }
     }
 
-    /// nx2/poll.py's A64_POLL: when the context's interrupt flag is set, clear it and hand the core on.
+    /// A64_POLL: when the context's interrupt flag is set, clear it and hand the core on.
     fn poll(&mut self) {
         self.m.runtime.insert("a64_poll_cur");
         let p = self.ctx_ptr(ctx::POLL);
         let (flag, set) = (self.temp(), self.temp());
-        let (yes, done) = (self.temp(), self.temp());
-        let (yes, done) = (yes[1..].to_string(), done[1..].to_string());
+        let (yes, done) = (self.fresh_label(), self.fresh_label());
         self.line(format!("{flag} = load atomic i32, ptr {p} monotonic, align 4"));
         self.line(format!("{set} = icmp ne i32 {flag}, 0"));
         self.line(format!("br i1 {set}, label %{yes}, label %{done}"));
@@ -1644,8 +1645,7 @@ impl<'m, 'f> FnWriter<'m, 'f> {
             }
             Term::Switch { value, cases } => {
                 let v = self.val(*value);
-                let default = self.temp();
-                let default = default[1..].to_string();
+                let default = self.fresh_label();
                 let mut arms = String::new();
                 for (addr, e) in cases {
                     let l = self.edge_label(*e);

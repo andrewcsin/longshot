@@ -22,7 +22,17 @@ default NaN for a quiet-NaN addend with inf * 0, FSUB negating a NaN, inf - inf 
 multiplicand not flushed beside an infinity under FZ, Z's binary64 edge one lower, Z's binary32 test in binary32; and
 in the lane routes: 2 lanes treated as 4, the NaN order, IOC, FSUB's infinite b, inf * a flushed subnormal.
 
-    python -I -B tests/test_fpxkeep.py [--cc clang] [--cxx clang++] [--random 2000000] [--lanes 1000000] [--no-faults]
+The lane routes' quick route (A64_FPXKEEP_QUICK=1) is a second a64_fpx.h, a second driver in each build: the lanes run
+and a quick run (1M random ops of each form weighted to quiet NaNs of any payload, in either operand or both, signalling
+NaNs, infinities, subnormals, zeros and the range edges, half under the cloth's state FZ + FPSR 0x9f; then 1M ops of each
+4-lane form in the cloth's shape, every one of which must take the quick route) against the bodies, and the digests of
+every result and FPSR equal to the build without it (the current route) on the same ops. The header with the switch
+unset or 0 is the one without it, to the byte; with A64_FPXKEEP=0 it is main's. Broken quick routes that must fail: the
+second operand's NaN first, a signalling NaN taken as quiet, a flushed subnormal beside a NaN taken (its IDC dropped), a
+failing non-NaN lane accepted, a tiny result kept, a product's zero without a zero operand kept, 2 lanes treated as 4.
+
+    python -I -B tests/test_fpxkeep.py [--cc clang] [--cxx clang++] [--random 2000000] [--lanes 1000000]
+                                       [--quick 1000000] [--no-faults]
 
 Skipped (exit 0) on a host that is not x86-64 or has no C/C++ compiler; a build this CPU cannot run is skipped.
 """
@@ -68,6 +78,34 @@ FAULTS = (
     ("lane route: inf * a flushed subnormal kept", "_mm_or_si128(_mm_or_si128(z0a, suba), _mm_or_si128(z0b, subb))",
      "_mm_or_si128(z0a, z0b)"),
 )
+# the same, in the header with the quick route (A64_FPXKEEP_QUICK=1)
+QUICK_FAULTS = (
+    ("quick route: the second operand's NaN first",
+     "    __m128 r = _mm_or_ps(_mm_and_ps(nanb, fb), _mm_andnot_ps(nanb, t));\n"
+     "    r = _mm_or_ps(_mm_and_ps(nana, fa), _mm_andnot_ps(nana, r));",
+     "    __m128 r = _mm_or_ps(_mm_and_ps(nana, fa), _mm_andnot_ps(nana, t));\n"
+     "    r = _mm_or_ps(_mm_and_ps(nanb, fb), _mm_andnot_ps(nanb, r));"),
+    ("quick route: a signalling NaN taken as quiet", "_mm_movemask_ps(_mm_castsi128_ps(_mm_or_si128(sig, sub)))",
+     "_mm_movemask_ps(_mm_castsi128_ps(sub))"),
+    ("quick route: a flushed subnormal beside a NaN taken (its IDC dropped)",
+     "_mm_movemask_ps(_mm_castsi128_ps(_mm_or_si128(sig, sub)))",
+     "_mm_movemask_ps(_mm_castsi128_ps(_mm_or_si128(sig, _mm_andnot_si128(_mm_castps_si128(_mm_cmpunord_ps(fa, fb)), sub))))"),
+    ("quick route: a failing non-NaN lane accepted", "if (~_mm_movemask_ps(keep) & kl) return 0;", "if (0) return 0;"),
+    ("quick route: an infinite result kept", "_mm_cmpeq_ps(_mm_sub_ps(r, r), z)", "_mm_cmpeq_ps(r, r)"),
+    ("quick route: a tiny result kept", "_mm_cmplt_ps(_mm_set1_ps(0x1p-126f),", "_mm_cmplt_ps(z,"),
+    ("quick route: a product's zero without a zero operand kept",
+     "op == 2 ? _mm_and_ps(zr, _mm_or_ps(_mm_cmpeq_ps(fa, z), _mm_cmpeq_ps(fb, z))) : zr", "zr"),
+    ("quick route: 2 lanes treated as 4", "const int four = k == 4,", "const int four = 1,"),
+)
+QUICK_HOOKS = ("if (a64_fpxq_lanes(c, d, n, m, k, #name[0] == 's')) return; \\\n", "if (a64_fpxq_lanes(c, d, n, m, 4, 2)) return;\n",
+               "a64_vfpx_##name##_lanes_rest(c, d, n, m, k); } \\\n", "a64_vfpx_mul32_lanes_rest(c, d, n, m); }\n")
+
+
+def env_set(name, value):
+    if value is None:
+        os.environ.pop(name, None)
+    else:
+        os.environ[name] = value
 
 
 def generate(cxx, tmp, flags):
@@ -90,22 +128,46 @@ def generate(cxx, tmp, flags):
     shape = ("mul32", "fma32", 2, 3)
     partial = a64_lift.fpx_header({shape})
     empty = a64_lift.fpx_header(set())
-    saved = os.environ.get("A64_FPXKEEP")
-    os.environ["A64_FPXKEEP"] = "0"
-    try:
-        fpxkeep.install()
-        off = a64_lift.fpx_header(SHAPES)
+    kit = (a64_lift.VFPX_HEADER, a64_lift.VFPX_MUL_HEADER, a64_lift.fpx_header)
+
+    def variant(keep, quick):
+        """a64_fpx.h with fpxkeep installed under A64_FPXKEEP=keep, A64_FPXKEEP_QUICK=quick (None: unset)"""
+        a64_lift.VFPX_HEADER, a64_lift.VFPX_MUL_HEADER, a64_lift.fpx_header = kit
         fpxkeep._installed = False
-        os.environ["A64_FPXKEEP"] = "1"
+        env_set("A64_FPXKEEP", keep)
+        env_set("A64_FPXKEEP_QUICK", quick)
         fpxkeep.install()
-        header = a64_lift.fpx_header(SHAPES)
-    finally:
-        if saved is None:
-            del os.environ["A64_FPXKEEP"]
+        return a64_lift.fpx_header(SHAPES)
+
+    saved = (os.environ.get("A64_FPXKEEP"), os.environ.get("A64_FPXKEEP_QUICK"))
+    try:
+        off = variant("0", None)
+        off_quick = variant("0", "1")
+        header = variant("1", None)
+        header_unset = variant(None, None)
+        header_zero = variant("1", "0")
+        quick = variant("1", "1")
+        try:
+            variant("1", "2")
+        except SystemExit:
+            pass
         else:
-            os.environ["A64_FPXKEEP"] = saved
-    if off != base:
-        raise SystemExit("fpxkeep: A64_FPXKEEP=0 changed a64_fpx.h")
+            raise SystemExit("fpxkeep: A64_FPXKEEP_QUICK=2 accepted")
+        header = variant("1", None)   # (as the rest of the test and the build use it, fpxkeep's module state included)
+    finally:
+        env_set("A64_FPXKEEP", saved[0])
+        env_set("A64_FPXKEEP_QUICK", saved[1])
+    if off != base or off_quick != base:
+        raise SystemExit("fpxkeep: A64_FPXKEEP=0 changed a64_fpx.h (A64_FPXKEEP_QUICK unset: %s, 1: %s)"
+                         % (off != base, off_quick != base))
+    if header_unset != header or header_zero != header:
+        raise SystemExit("fpxkeep: A64_FPXKEEP_QUICK unset or 0 is not a64_fpx.h without it (unset: %s, 0: %s)"
+                         % (header_unset != header, header_zero != header))
+    if quick == header:
+        raise SystemExit("fpxkeep: A64_FPXKEEP_QUICK=1 changed nothing (no quick route in nx2/fpxkeep.py)")
+    for hook in QUICK_HOOKS:
+        if quick.count(hook) != 1:
+            raise SystemExit("fpxkeep: the quick route's %r is in a64_fpx.h %d times" % (hook, quick.count(hook)))
     for (fast, exact), call in fpxkeep.WRAPPED.items():
         line = [x for x in header.split("\n") if x.startswith("A64_FPX_FN uint64_t a64_fpx_%s_%s(" % (fast, exact))]
         if len(line) != 1 or ("if (%s) return v; } return recomp_fpe_" % call) not in line[0]:
@@ -139,13 +201,17 @@ def generate(cxx, tmp, flags):
             a64emit._lib = None
     with open(os.path.join(tmp, "a64_fpx.h"), "w", newline="\n") as f:
         f.write(header)
-    return header
+    os.makedirs(os.path.join(tmp, "quick"))
+    with open(os.path.join(tmp, "quick", "a64_fpx.h"), "w", newline="\n") as f:
+        f.write(quick)
+    return header, quick
 
 
-def compile_driver(cc, tmp, march, fma, inc, name):
+def compile_driver(cc, tmp, march, fma, inc, name, quick=False):
     exe = os.path.join(tmp, "fpxkeep_test_%s.exe" % name)
     fs.build([cc] + fs.target_flags(cc, tmp) + ["-march=" + march] + fs.FLAGS +
-             ["-DEXPECT_FMA=%d" % fma, "-D_CRT_SECURE_NO_WARNINGS", "-I" + inc, "-I" + tmp, "-I" + os.path.join(fs.KIT, "rt"),
+             ["-DEXPECT_FMA=%d" % fma, "-DEXPECT_QUICK=%d" % quick, "-D_CRT_SECURE_NO_WARNINGS", "-I" + inc, "-I" + tmp,
+              "-I" + os.path.join(fs.KIT, "rt"),
               os.path.join(ROOT, "tests", "fpxkeep_test.c"), os.path.join(tmp, "a64_suyu.c"), "-o", exe],
              "the driver " + name)
     return exe
@@ -158,6 +224,7 @@ def main():
     p.add_argument("--random", type=int, default=2000000)
     p.add_argument("--lanes", type=int, default=1000000)
     p.add_argument("--zero", type=int, default=4000000)
+    p.add_argument("--quick", type=int, default=1000000)
     p.add_argument("--no-faults", action="store_true")
     a = p.parse_args()
     if platform.machine().lower() not in ("x86_64", "amd64"):
@@ -173,34 +240,50 @@ def main():
         fs.build([cc] + fs.target_flags(cc, tmp) + ["-march=x86-64", os.path.join(ROOT, "tests", "fpxkeep_cpu.c"), "-o", probe],
                  "the CPU feature probe")
         supported = {march: fs.run([probe, str(fma)]).returncode == 0 for march, fma in BUILDS}
-        header = generate(cxx, tmp, fs.target_flags(cxx, tmp))
+        header, quick = generate(cxx, tmp, fs.target_flags(cxx, tmp))
         runs = (["random", str(a.random), str(SEED)], ["sweep"], ["zero", str(a.zero), str(SEED)],
-                ["lanes", str(a.lanes), str(SEED)])
+                ["lanes", str(a.lanes), str(SEED)], ["quick", str(a.quick), str(SEED)])
+        quick_runs = (["lanes", str(a.lanes), str(SEED)], ["quick", str(a.quick), str(SEED)])
         for march, fma in BUILDS:
             if not supported[march]:
                 print("%-10s skipped (this CPU or OS does not support %s)" % (march, march))
                 continue
-            exe = compile_driver(cc, tmp, march, fma, tmp, march)
-            for args in runs:
-                r = fs.run([exe] + args, timeout=3600)
-                print("%-10s %s" % (march, r.stdout.rstrip()))
-                ran.append(march)
-                if r.returncode:
-                    failed.append("%s %s (exit %d)" % (march, args[0], r.returncode))
+            digests = {}
+            for name, exe, its_runs in ((march, compile_driver(cc, tmp, march, fma, tmp, march), runs),
+                                        (march + " quick", compile_driver(cc, tmp, march, fma, os.path.join(tmp, "quick"),
+                                                                          march + "-quick", True), quick_runs)):
+                for args in its_runs:
+                    r = fs.run([exe] + args, timeout=3600)
+                    print("%-16s %s" % (name, r.stdout.rstrip().replace("\n", "\n%-16s " % name)))
+                    ran.append(march)
+                    if r.returncode:
+                        failed.append("%s %s (exit %d)" % (name, args[0], r.returncode))
+                    found = [x.rsplit("digest ", 1)[1].strip() for x in r.stdout.splitlines() if "digest " in x]
+                    if args[0] in ("lanes", "quick"):
+                        digests.setdefault(args[0], []).append(found[0] if len(found) == 1 else None)
+            for mode, pair in sorted(digests.items()):
+                if len(pair) != 2 or None in pair or pair[0] != pair[1]:
+                    failed.append("%s %s: the quick route's results differ from the current route's (digests %s)"
+                                  % (march, mode, pair))
+                else:
+                    print("%-16s %s: the same digest with and without the quick route (%s)" % (march, mode, pair[0]))
         if not a.no_faults and "x86-64-v3" in ran:
-            for i, (what, old, new) in enumerate(FAULTS):
-                if header.count(old) != 1:
-                    raise SystemExit("fpxkeep: the fault %r: its text is in a64_fpx.h %d times" % (what, header.count(old)))
+            faults = [(what, old, new, header, False) for what, old, new in FAULTS] + \
+                     [(what, old, new, quick, True) for what, old, new in QUICK_FAULTS]
+            for i, (what, old, new, text, q) in enumerate(faults):
+                if text.count(old) != 1:
+                    raise SystemExit("fpxkeep: the fault %r: its text is in a64_fpx.h %d times" % (what, text.count(old)))
                 d = os.path.join(tmp, "fault%d" % i)
                 os.makedirs(d)
                 with open(os.path.join(d, "a64_fpx.h"), "w", newline="\n") as f:
-                    f.write(header.replace(old, new))
-                exe = compile_driver(cc, tmp, "x86-64-v3", 1, d, "fault%d" % i)
-                codes = [fs.run([exe] + args, timeout=3600).returncode
-                         for args in (["sweep"], ["random", "300000", str(SEED)], ["zero", "300000", str(SEED)],
-                                      ["lanes", "200000", str(SEED)])]
+                    f.write(text.replace(old, new))
+                exe = compile_driver(cc, tmp, "x86-64-v3", 1, d, "fault%d" % i, q)
+                sets = ((["quick", "200000", str(SEED)], ["lanes", "200000", str(SEED)]) if q else
+                        (["sweep"], ["random", "300000", str(SEED)], ["zero", "300000", str(SEED)],
+                         ["lanes", "200000", str(SEED)]))
+                codes = [fs.run([exe] + args, timeout=3600).returncode for args in sets]
                 caught = any(c in (1, 4) for c in codes)
-                print("fault %-55s %s (exits %s)" % (what, "caught" if caught else "NOT CAUGHT", codes))
+                print("fault %-60s %s (exits %s)" % (what, "caught" if caught else "NOT CAUGHT", codes))
                 if not caught:
                     failed.append("fault not caught: " + what)
     if not ran:

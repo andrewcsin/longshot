@@ -36,6 +36,26 @@ A64_FPXKEEP (lift time, an A64_ variable, so in the lift key): unset or 1 on; 0 
 byte. Game-free tests: tests/test_fpxkeep.py (every rule against the bodies, with deliberately broken rules that must
 fail). install() runs after nx2/fastvec.py's (it edits the lane function fastvec keeps) in nx2/lift.py; the lift's emit
 processes run that module level again.
+
+The quick route (A64_FPXKEEP_QUICK, lift time, an experiment: off unless 1; 0 or unset writes a64_fpx.h as without it,
+to the byte; A64_FPXKEEP=0 turns it off with the rest). The Havok cloth's vector FMUL / FADD / FSUB carry a quiet NaN in
+their unused w lane, so each such op fails the vector check and takes the lane route, whose head above (N's rescue) runs
+the op a second time through memory, in a cold function that saves ten vector registers on every call. With the switch
+each lane route a64_vfpx_<op>_lanes becomes a short front, and what was the lane route is a64_vfpx_<op>_lanes_rest,
+unchanged, which the front tail-calls for every case it does not take. The front's case (gate open; lanes 0 .. k-1):
+  - at least one lane has a NaN operand;
+  - no operand is a signalling NaN or a subnormal (those raise IOC / IDC: left to the rest);
+  - every lane without a NaN has a native result (one SSE op) that is exact with no new flag: a normal number above the
+    smallest (no overflow, no underflow; the gate has IXC set), or an exact zero (a sum of two non-subnormal finite
+    numbers; a product with a zero operand). That is a subset of what the inline op's vector check keeps, so those
+    lanes get exactly what it would give them.
+A NaN lane's result is FPProcessNaNs with DN = 0 and no signalling NaN: a if a is a NaN, else b, unchanged (FSUB does not
+negate it), taken from the operand bits, never from the host op (the compiler may swap a commutative op's operands).
+No flag is raised. 2 lanes: the top lanes are never looked at and are stored zero. The front is a leaf (its only call
+the tail call) written for few live vectors, so it saves one callee-saved vector register (Windows: xmm6-15) where the
+lane route saves ten on every call (clang, -O2 and the light -O1). The lifted functions' text and the inline ops do not
+change. Tests: tests/test_fpxkeep.py (the quick build against the bodies and against the build without it, and its
+broken variants).
 """
 import os
 
@@ -60,6 +80,78 @@ MUL_LANES_NEW = ("static inline __attribute__((always_inline)) void a64_vfpx_mul
                  "    { uint64_t _ka[2], _kb[2], _kt[2]; a64_fpxk_v128 _ks, _kr; uint32_t _kf;\n"
                  "      if (a64_fpxk_vspecial(c, n, m, 4, 2, _ka, _kb, &_ks, &_kr, &_kf)) {\n"
                  "          a64_vfpx_mul32(c, _kt, _ka, _kb, 4); a64_fpxk_vdone(c, d, _kt, _ks, _kr, _kf); return; } }\n")
+
+# A64_FPXKEEP_QUICK: each lane route renamed _lanes_rest, and before it a front of the old name (see the docstring)
+SUM_REST_DECL = ("static __attribute__((noinline, cold)) void a64_vfpx_##name##_lanes_rest(Ctx *c, uint64_t *d, const uint64_t *n, "
+                 "const uint64_t *m, int k); \\\n")
+SUM_FRONT = ("static __attribute__((noinline, cold)) void a64_vfpx_##name##_lanes(Ctx *c, uint64_t *d, const uint64_t *n, "
+             "const uint64_t *m, int k) { \\\n"
+             "    if (a64_fpxq_lanes(c, d, n, m, k, #name[0] == 's')) return; \\\n"
+             "    a64_vfpx_##name##_lanes_rest(c, d, n, m, k); } \\\n")
+SUM_LANES_QUICK = SUM_LANES_NEW.replace(SUM_LANES, SUM_REST_DECL + SUM_FRONT + SUM_LANES.replace("_lanes(", "_lanes_rest("))
+MUL_REST_DECL = ("static __attribute__((noinline, cold)) void a64_vfpx_mul32_lanes_rest(Ctx *c, uint64_t *d, const uint64_t *n, "
+                 "const uint64_t *m);\n")
+MUL_FRONT = ("static __attribute__((noinline, cold)) void a64_vfpx_mul32_lanes(Ctx *c, uint64_t *d, const uint64_t *n, "
+             "const uint64_t *m) {\n"
+             "    if (a64_fpxq_lanes(c, d, n, m, 4, 2)) return;\n"
+             "    a64_vfpx_mul32_lanes_rest(c, d, n, m); }\n")
+MUL_LANES_QUICK = MUL_LANES_NEW.replace(MUL_LANES, MUL_REST_DECL + MUL_FRONT + MUL_LANES.replace("_lanes(", "_lanes_rest("))
+QUICK_HEADER = r"""
+/* ---- (longshot) the lane routes' quick route (nx2/fpxkeep.py, A64_FPXKEEP_QUICK). a64_vfpx_<op>_lanes is a front:
+   a64_fpxq_lanes, else a tail call of a64_vfpx_<op>_lanes_rest (the lane route as without the switch). a64_fpxq_lanes
+   (op 0 FADD, 1 FSUB, 2 FMUL; lanes 0 .. k-1) is 1, with Arm's result in d and no flag, when the gate is open, a lane has
+   a NaN operand, no operand is a signalling NaN or a subnormal, and every lane without a NaN has a native result that
+   is exact with no new flag: a normal number above the smallest (no overflow, no underflow; IXC is set under the gate),
+   or a zero that is exact (a sum of two non-subnormal finite numbers; a product with a zero operand). A NaN lane's result
+   is FPProcessNaNs (DN = 0, no signalling NaN): a if a is a NaN, else b, unchanged, from the operand bits (never from
+   the host op: the compiler may swap a commutative op's operands). Else 0, nothing written. Written for few live
+   vectors (few constants, the masks recomputed after the operand checks, A64_FPXQ_SPLIT): the front's work fits the
+   caller-saved xmm0-5 of Windows' convention, where the lane route saves ten callee-saved ones on every call. ---- */
+#if RECOMP_FPX_HOST == 2
+#if defined(__x86_64__) || defined(_M_X64)
+#define A64_FPXQ_SPLIT(x, y) __asm__("" : "+x"(x), "+x"(y))   /* (x, y opaque from here: masks recomputed, not kept live) */
+#else
+#define A64_FPXQ_SPLIT(x, y) ((void)0)
+#endif
+A64_FPXK int a64_fpxq_lanes(Ctx *c, uint64_t *d, const uint64_t *n, const uint64_t *m, int k, int op) {
+    if (!RECOMP_FPX_OPEN(c)) return 0;
+    const int four = k == 4, kl = four ? 0xf : 0x3;
+    __m128 fa = _mm_loadu_ps((const float *)n), fb = _mm_loadu_ps((const float *)m);
+    if (!(_mm_movemask_ps(_mm_cmpunord_ps(fa, fb)) & kl)) return 0;   /* no NaN lane */
+    {   /* no signalling NaN (a NaN whose quiet bit, the sign of x << 9, is clear), no subnormal (exponent 0, not a zero) */
+        const __m128 z = _mm_setzero_ps();
+        const __m128i a = _mm_castps_si128(fa), b = _mm_castps_si128(fb), zi = _mm_setzero_si128();
+        const __m128i na = _mm_castps_si128(_mm_cmpunord_ps(fa, fa)), nb = _mm_castps_si128(_mm_cmpunord_ps(fb, fb));
+        const __m128i sig = _mm_or_si128(_mm_andnot_si128(_mm_srai_epi32(_mm_slli_epi32(a, 9), 31), na),
+                                         _mm_andnot_si128(_mm_srai_epi32(_mm_slli_epi32(b, 9), 31), nb));
+        const __m128i ea = _mm_cmpeq_epi32(_mm_srli_epi32(_mm_slli_epi32(a, 1), 24), zi);   /* (exponent 0) */
+        const __m128i eb = _mm_cmpeq_epi32(_mm_srli_epi32(_mm_slli_epi32(b, 1), 24), zi);
+        const __m128i sub = _mm_or_si128(_mm_andnot_si128(_mm_castps_si128(_mm_cmpeq_ps(fa, z)), ea),
+                                         _mm_andnot_si128(_mm_castps_si128(_mm_cmpeq_ps(fb, z)), eb));
+        if (_mm_movemask_ps(_mm_castsi128_ps(_mm_or_si128(sig, sub))) & kl) return 0;
+    }
+    A64_FPXQ_SPLIT(fa, fb);
+    const __m128 z = _mm_setzero_ps();
+    const __m128 nana = _mm_cmpunord_ps(fa, fa), nanb = _mm_cmpunord_ps(fb, fb);
+    const __m128 t = op == 0 ? _mm_add_ps(fa, fb) : op == 1 ? _mm_sub_ps(fa, fb) : _mm_mul_ps(fa, fb);
+    /* a NaN lane: a if a is a NaN, else b; the others t */
+    __m128 r = _mm_or_ps(_mm_and_ps(nanb, fb), _mm_andnot_ps(nanb, t));
+    r = _mm_or_ps(_mm_and_ps(nana, fa), _mm_andnot_ps(nana, r));
+    /* every other lane (r is t there): finite (r - r is 0) and above the smallest normal in size, or an exact zero */
+    const __m128 zr = _mm_cmpeq_ps(r, z);
+    const __m128 big = _mm_and_ps(_mm_cmpeq_ps(_mm_sub_ps(r, r), z),
+                                  _mm_cmplt_ps(_mm_set1_ps(0x1p-126f), _mm_max_ps(r, _mm_sub_ps(z, r))));
+    const __m128 zk = op == 2 ? _mm_and_ps(zr, _mm_or_ps(_mm_cmpeq_ps(fa, z), _mm_cmpeq_ps(fb, z))) : zr;
+    const __m128 keep = _mm_or_ps(_mm_or_ps(big, zk), _mm_or_ps(nana, nanb));
+    if (~_mm_movemask_ps(keep) & kl) return 0;
+    _mm_storeu_ps((float *)d, four ? r : _mm_castsi128_ps(_mm_move_epi64(_mm_castps_si128(r))));
+    A64_FPXK_PROBE(4);   /* (tests/test_fpxkeep.py: 4, the quick route) */
+    return 1;
+}
+#else
+#define a64_fpxq_lanes(c, d, n, m, k, op) 0
+#endif
+"""
 
 HEADER = r"""
 /* ---- (longshot) results kept off the software bodies: NaN operands (N), infinite operands (I), exact-zero
@@ -259,6 +351,16 @@ def on():
     raise SystemExit("A64_FPXKEEP=%s: 1 or 0" % os.environ.get("A64_FPXKEEP"))
 
 
+def quick():
+    """A64_FPXKEEP_QUICK: off unless 1 (also on, true, yes); unset, empty or 0 (off, false, no) off"""
+    v = os.environ.get("A64_FPXKEEP_QUICK", "").strip().lower()
+    if v in ("1", "on", "true", "yes"):
+        return True
+    if v in ("", "0", "off", "false", "no"):
+        return False
+    raise SystemExit("A64_FPXKEEP_QUICK=%s: 1 or 0" % os.environ.get("A64_FPXKEEP_QUICK"))
+
+
 def _once(text, old, new, what):
     if text.count(old) != 1:
         raise SystemExit("fpxkeep: %s found %d times (expected once): the kit or fastvec changed; update nx2/fpxkeep.py"
@@ -266,9 +368,11 @@ def _once(text, old, new, what):
     return text.replace(old, new)
 
 
-def keep_wrappers(text, used):
-    """a64_fpx.h's text with HEADER after the kit's FPX_FZ_HEADER and the rescues in the wrappers of WRAPPED"""
-    text = _once(text, a64_lift.FPX_FZ_HEADER, a64_lift.FPX_FZ_HEADER + HEADER, "the kit's FPX_FZ_HEADER")
+def keep_wrappers(text, used, quick_route=False):
+    """a64_fpx.h's text with HEADER (and QUICK_HEADER) after the kit's FPX_FZ_HEADER and the rescues in the wrappers of
+    WRAPPED"""
+    text = _once(text, a64_lift.FPX_FZ_HEADER, a64_lift.FPX_FZ_HEADER + HEADER + (QUICK_HEADER if quick_route else ""),
+                 "the kit's FPX_FZ_HEADER")
     expected = {shape[:2] for shape in used} & WRAPPED.keys()
     counts = {shape: 0 for shape in expected}
     out = []
@@ -293,18 +397,22 @@ _installed = False
 
 
 def install():
-    """the kit's lane routes and fpx_header edited (when A64_FPXKEEP is on); after nx2/fastvec.py's install. Once"""
+    """the kit's lane routes and fpx_header edited (when A64_FPXKEEP is on; the quick route's fronts too when
+    A64_FPXKEEP_QUICK is); after nx2/fastvec.py's install. Once"""
     global _installed
     if _installed:
         return
     _installed = True
     if not on():
         return
-    a64_lift.VFPX_HEADER = _once(a64_lift.VFPX_HEADER, SUM_LANES, SUM_LANES_NEW, "the kit's a64_vfpx_##name##_lanes")
-    a64_lift.VFPX_MUL_HEADER = _once(a64_lift.VFPX_MUL_HEADER, MUL_LANES, MUL_LANES_NEW, "the kit's a64_vfpx_mul32_lanes")
+    q = quick()
+    a64_lift.VFPX_HEADER = _once(a64_lift.VFPX_HEADER, SUM_LANES, SUM_LANES_QUICK if q else SUM_LANES_NEW,
+                                 "the kit's a64_vfpx_##name##_lanes")
+    a64_lift.VFPX_MUL_HEADER = _once(a64_lift.VFPX_MUL_HEADER, MUL_LANES, MUL_LANES_QUICK if q else MUL_LANES_NEW,
+                                     "the kit's a64_vfpx_mul32_lanes")
     base_header = a64_lift.fpx_header
 
     def fpx_header(used):
-        return keep_wrappers(base_header(used), used)
+        return keep_wrappers(base_header(used), used, q)
 
     a64_lift.fpx_header = fpx_header

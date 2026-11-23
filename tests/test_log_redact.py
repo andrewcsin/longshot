@@ -1,4 +1,4 @@
-"""The saved logs without the player's user name (host/log_redact.c, gpu/vk/compat/longshot_redact.h, nx2/log_redact.py).
+"""The saved logs without the player's user name (host/log_redact.c, gpu/vk/compat/longshot_redact.h).
 
 - the shared rule: the home folder as a whole is ~ (%USERPROFILE% on Windows), the user's name as a folder of any path <user>,
   and the rest of each path stays: names with spaces, an apostrophe, letters outside ASCII; another drive's Users folder;
@@ -8,24 +8,17 @@
   of the home folder itself when it is not USERNAME (and its short 8.3 name, where the drive makes them);
 - a log file once its run has ended (hos_log_redact_file): rewritten in place, only when it is the run named, left alone
   when already clean, longer and shorter lines both;
-- the builder's --log file (nx2/log_redact.py): the same output as the C rule for the same line, whole lines only, a line
-  cut across writes redacted whole, and make_game.py's build_log writing through it;
 - the Insert menu's Bug report: the same output, line for line;
 - the places that call it (source checks): hos_vlog and hos_fatal, the start's rotation, the crash watch, the crash window and
   the Bug report sharing the one implementation.
 """
 import argparse
-import importlib
-import io
 import os
 import subprocess
-import sys
 import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "nx2"))
-log_redact = importlib.import_module("log_redact")
 
 HARNESS = r"""
 #include "log_redact.h"
@@ -169,9 +162,6 @@ def core_checks(exe):
         got = run(exe, ["core", *hx, str(windows)], line)
         assert got == want, ("C", line, got, want)
         assert run(exe, ["core", *hx, str(windows)], got) == got, ("C again", got)
-        py = log_redact.redact_line(line, home, user, bool(windows))
-        assert py == want, ("Python", line, py, want)
-        assert log_redact.redact_line(py, home, user, bool(windows)) == py, ("Python again", py)
 
 
 def menu_checks(cxx, exe, tmp):
@@ -245,29 +235,6 @@ def file_checks(exe, tmp):
     assert run(exe, ["file", str(tmp / "none.txt")], "", env).strip() == "-1"
 
 
-def python_checks(tmp):
-    here = ("/home/al", "al", "", False)
-    out = io.StringIO()
-    lines = log_redact.RedactedLines(out, here)
-    lines.write("compiling /ho")
-    assert out.getvalue() == ""   # (whole lines only)
-    lines.write("me/al/work/x.c\nlinked /home/al/y and /run/media/al/z\nleft")
-    assert out.getvalue() == "compiling ~/work/x.c\nlinked ~/y and /run/media/<user>/z\n", out.getvalue()
-    lines.close()
-    assert out.getvalue().endswith("\nleft")
-    home, user, folder, windows = log_redact.who({"USERPROFILE": "C:\\Users\\john.PC", "USERNAME": "john"}, windows=True)
-    assert (home, user, folder, windows) == ("C:\\Users\\john.PC", "john", "john.PC", True)
-    assert log_redact.redact("D:\\Users\\john.PC\\x C:\\Users\\john.PC\\y", (home, user, folder, windows)) == \
-        "D:\\Users\\<user>\\x %USERPROFILE%\\y"
-    # make_game.py's --log goes through it, and closes it
-    make_game = (ROOT / "nx2/make_game.py").read_text(encoding="utf-8")
-    start = make_game.index("def build_log(path):")
-    body = make_game[start:make_game.index("\n\n\n", start)]
-    assert "saved = _log_redact.RedactedLines(log)" in body and "LogStream(sys.stdout, saved)" in body
-    assert "LogStream(sys.stderr, saved)" in body and "saved.close()" in body
-    assert "import log_redact as _log_redact" in make_game
-
-
 def source_checks():
     threads = (ROOT / "host/hos_thread.c").read_text(encoding="utf-8")
     vlog = threads[threads.index("static void hos_vlog("):threads.index("void hos_log(const char *fmt, ...) {")]
@@ -294,7 +261,6 @@ def main():
     ap.add_argument("--cxx", default=os.environ.get("CXX", "g++"))
     a = ap.parse_args()
     source_checks()
-    python_checks(None)
     with tempfile.TemporaryDirectory(prefix="log-redact-") as t:
         tmp = Path(t)
         exe = compile_harness(a.cc, tmp)
@@ -302,8 +268,8 @@ def main():
         menu_checks(a.cxx, exe, tmp)
         here_checks(exe, tmp)
         file_checks(exe, tmp)
-    print("PASS: the saved logs without the user name (the rule in C and Python, the game's line, the file after its run, "
-          "the builder's log, the callers)")
+    print("PASS: the saved logs without the user name (the rule in C, the game's line, the file after its run, "
+          "the callers)")
 
 
 if __name__ == "__main__":

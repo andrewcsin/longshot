@@ -27,7 +27,6 @@ REQUIRED = [
     ("gpu/vk/vk_replay.cpp", "// (the GPU's time as the game measures it", RULES),
     ("gpu/vk/vk_draw.cpp", "/// A clear after draws of the open pass", RULES),
     ("gpu/vk/vk_draw.cpp", "/// A draw that samples a target this pass already wrote", RULES),
-    ("nx2/build.py", "def rss_mb(proc):", "docs/dev/reference/build.md#the-compiler-memory-gate"),
     ("gpu/vk/vk_framegen.cpp", "/// (longshot) Whether display_main shows a fixed multiplier's set at its times", FG_RULES),
     ("gpu/vk/vk_framegen.cpp", "/// (longshot) The GPU's delay that a fixed multiplier's sets are shown at", FG_RULES),
     ("gpu/vk/vk_framegen.cpp", "/// Present ahead (display_main): a set's copies go to the GPU together", FG_RULES),

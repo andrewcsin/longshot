@@ -920,8 +920,8 @@ def main():
     if sys.platform not in ("linux", "win32"):
         print("SKIP: requires Windows or the Linux file layer")
         return
-    # (the build hooks the functions it finds as HLE(name) at the start of a line, nx2/standalone.py: one declared
-    #  through another macro is left to the game's own SDK code, which takes our handle for a pointer)
+    # (the build hooks the functions it finds as HLE(name) at the start of a line, rust/crates/lift whole/host.rs: one
+    #  declared through another macro is left to the game's own SDK code, which takes our handle for a pointer)
     hooked = set(re.findall(r"^HLE\((\w+)\)", args.source.read_text(encoding="utf-8"), re.M))
     for name in HOOKS:
         assert name in hooked, "not declared as HLE(%s) at the start of a line: the build would not hook it" % name

@@ -10,7 +10,6 @@ python -I -B tests/test_driver_cache_folder.py [--cxx c++]
 import argparse
 import os
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import tempfile
@@ -51,9 +50,10 @@ def main():
         raise SystemExit("FAIL: the Linux main does not call driver_cache_folder")
     if main_fn.index("driver_cache_folder();") > main_fn.index("hos_display_init()"):
         raise SystemExit("FAIL: driver_cache_folder runs after the window (SDL) may have loaded Vulkan")
-    exe_name = re.search(r'^EXE = "([^"]+)" if LINUX', (ROOT / "nx2" / "build.py").read_text(encoding="utf-8"), re.M)
-    if not exe_name or exe_name.group(1) != "longshot":
-        raise SystemExit("FAIL: the Linux game is no longer named longshot (nx2/build.py EXE): NVIDIA's cache is filed by that name")
+    link = (ROOT / "rust" / "crates" / "build-compile" / "src" / "lib.rs").read_text(encoding="utf-8")
+    if 'l.out.join(if linux { "longshot" } else { "longshot.exe" })' not in link:
+        raise SystemExit("FAIL: the Linux game is no longer named longshot (rust/crates/build-compile/src/lib.rs): NVIDIA's "
+                         "cache is filed by that name")
 
     cxx = shutil.which(args.cxx)
     if not cxx:

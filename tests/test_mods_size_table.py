@@ -445,7 +445,7 @@ def routing_checks(cc, tmp, zstandard, host):
         top = tmp / name
         game = top / "game"
         (game / "texts").mkdir(parents=True)
-        (game / "texts" / text[5:].lower()).write_bytes(b"ours")   # (nx2/text_assets.py names its files in lower case)
+        (game / "texts" / text[5:].lower()).write_bytes(b"ours")   # (the builder names its files in lower case: build-assets texts.rs)
         (top / "mods").mkdir()
         if mod:
             (top / "mods/seed/romfs" / text).parent.mkdir(parents=True)

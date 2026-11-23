@@ -362,3 +362,28 @@ fn a_thread_local_global_is_asked_for_at_each_access() {
     assert!(!body[..body.find("\n}").unwrap()].contains("llvm.threadlocal.address"), "{text}");
     compiles(&text);
 }
+
+#[test]
+fn a_nan_constant_is_defined_with_its_payload() {
+    // (a float NaN with a payload, a bitcast of an integer constant, and a splat of it: each defined, the payload kept)
+    let mut f = Function::new(0x8000_1000);
+    let b0 = f.start;
+    let int = f.push(b0, Op::Const { ty: Type::I32, value: 0x7fc0_1234 });
+    let nan = f.push(b0, Op::Bitcast(Type::F32, int));
+    let lanes = f.push(b0, Op::Splat(Type::Vec(4, mir::Elem::F32), nan));
+    let v = f.push(b0, Op::Bitcast(mir::V128, lanes));
+    f.push(b0, Op::Set(Loc::V(0), v));
+    let back = f.push(b0, Op::Bitcast(Type::I32, nan));
+    let wide = f.push(b0, Op::Cast(mir::Cast::Zext, Type::I64, back));
+    f.push(b0, Op::Set(Loc::X(0), wide));
+    f.terminate(b0, Term::Return);
+    f.verify().unwrap();
+    let mut m = Module::new(Options::default());
+    m.add(&f);
+    let text = m.finish();
+    for x in [nan, lanes] {
+        assert!(text.contains(&format!("%v{} = ", x.0)), "%v{} defined: {text}", x.0);
+    }
+    assert!(text.contains(&format!("bitcast i32 {} to float", 0x7fc0_1234)), "{text}");
+    compiles(&text);
+}

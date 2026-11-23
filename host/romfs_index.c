@@ -7,14 +7,10 @@
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
-typedef HANDLE RomfsFile;
-#define ROMFS_NO_FILE INVALID_HANDLE_VALUE
 #else
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/stat.h>
-typedef int RomfsFile;
-#define ROMFS_NO_FILE (-1)
 #endif
 
 #define HEADER 0x40
@@ -26,7 +22,8 @@ struct HosRomfsIndex {
     const uint8_t *table;
     const char *names;
     uint32_t count, names_n;
-    char nup[PATH_CAP], dir[PATH_CAP];
+    uint32_t *folded;   /* (the entries by their names in lower case: hos_romfs_index_case) */
+    char nup[PATH_CAP];
     RomfsFile file;
 };
 
@@ -39,16 +36,21 @@ static uint32_t rd32(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] 
 
 /* ---- files: opened read-only, read at an offset (no shared cursor: any thread may read) */
 #ifdef _WIN32
-static RomfsFile file_open(const char *path) {
-    wchar_t w[PATH_CAP + 8];
+/* path (UTF-8) as Windows takes it: wide, and when long, its extended form (\\?\, every / a \), as nn_fs.c's */
+int romfs_os_wide(const char *path, wchar_t *w, size_t cap) {
     size_t at = 0;
     const size_t n = strlen(path);
-    if (n >= 240 && path[1] == ':') wcscpy(w, L"\\\\?\\"), at = 4;   /* (a long path: its extended form, as nn_fs.c's) */
-    if (MultiByteToWideChar(CP_UTF8, 0, path, -1, w + at, PATH_CAP) <= 0) return ROMFS_NO_FILE;
+    if (n >= 240 && path[1] == ':') wcscpy(w, L"\\\\?\\"), at = 4;
+    if (MultiByteToWideChar(CP_UTF8, 0, path, -1, w + at, (int)(cap - at)) <= 0) return 0;
     if (at) for (wchar_t *p = w + at; *p; p++) if (*p == L'/') *p = L'\\';
+    return 1;
+}
+RomfsFile romfs_os_open(const char *path) {
+    wchar_t w[PATH_CAP + 8];
+    if (!romfs_os_wide(path, w, PATH_CAP + 8)) return ROMFS_NO_FILE;
     return CreateFileW(w, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
 }
-static int64_t file_read(RomfsFile f, uint64_t off, void *buf, uint64_t n) {
+int64_t romfs_os_read(RomfsFile f, uint64_t off, void *buf, uint64_t n) {
     uint64_t done = 0;
     while (done < n) {
         OVERLAPPED ov = {0};
@@ -61,14 +63,14 @@ static int64_t file_read(RomfsFile f, uint64_t off, void *buf, uint64_t n) {
     }
     return (int64_t)done;
 }
-static int64_t file_size(RomfsFile f) {
+int64_t romfs_os_size(RomfsFile f) {
     LARGE_INTEGER s;
     return GetFileSizeEx(f, &s) ? (int64_t)s.QuadPart : -1;
 }
-static void file_close(RomfsFile f) { CloseHandle(f); }
+void romfs_os_close(RomfsFile f) { CloseHandle(f); }
 #else
-static RomfsFile file_open(const char *path) { return open(path, O_RDONLY | O_CLOEXEC); }
-static int64_t file_read(RomfsFile f, uint64_t off, void *buf, uint64_t n) {
+RomfsFile romfs_os_open(const char *path) { return open(path, O_RDONLY | O_CLOEXEC); }
+int64_t romfs_os_read(RomfsFile f, uint64_t off, void *buf, uint64_t n) {
     uint64_t done = 0;
     while (done < n) {
         const ssize_t got = pread(f, (uint8_t *)buf + done, (size_t)(n - done > 0x40000000 ? 0x40000000 : n - done), (off_t)(off + done));
@@ -78,11 +80,11 @@ static int64_t file_read(RomfsFile f, uint64_t off, void *buf, uint64_t n) {
     }
     return (int64_t)done;
 }
-static int64_t file_size(RomfsFile f) {
+int64_t romfs_os_size(RomfsFile f) {
     struct stat st;
     return fstat(f, &st) ? -1 : (int64_t)st.st_size;
 }
-static void file_close(RomfsFile f) { close(f); }
+void romfs_os_close(RomfsFile f) { close(f); }
 #endif
 
 static int fail(char *why, size_t cap, const char *text, const char *path) {
@@ -90,15 +92,45 @@ static int fail(char *why, size_t cap, const char *text, const char *path) {
     return 0;
 }
 
+static const char *name_of(const HosRomfsIndex *ix, uint32_t k, size_t *len);
+
+/* a and b compared as the same letters in either case (ASCII: what Windows' file names fold) */
+static int compare_folded(const char *a, size_t an, const char *b, size_t bn) {
+    for (size_t i = 0; i < an && i < bn; i++) {
+        const int x = (unsigned char)(a[i] >= 'A' && a[i] <= 'Z' ? a[i] + 32 : a[i]), y = (unsigned char)(b[i] >= 'A' && b[i] <= 'Z' ? b[i] + 32 : b[i]);
+        if (x != y) return x - y;
+    }
+    return (an > bn) - (an < bn);
+}
+
+static const HosRomfsIndex *sorting;   /* (qsort has no context argument: the index being folded, at open only) */
+static int by_folded(const void *a, const void *b) {
+    size_t an, bn;
+    const char *x = name_of(sorting, *(const uint32_t *)a, &an), *y = name_of(sorting, *(const uint32_t *)b, &bn);
+    const int c = compare_folded(x, an, y, bn);
+    return c ? c : (*(const uint32_t *)a > *(const uint32_t *)b) - (*(const uint32_t *)a < *(const uint32_t *)b);
+}
+
+/* the entries in folded order (open is called once, by one thread: hos_main.c, a test) */
+static int fold(HosRomfsIndex *ix) {
+    ix->folded = (uint32_t *)malloc(sizeof *ix->folded * (ix->count ? ix->count : 1));
+    if (!ix->folded) return 0;
+    for (uint32_t k = 0; k < ix->count; k++) ix->folded[k] = k;
+    sorting = ix;
+    qsort(ix->folded, ix->count, sizeof *ix->folded, by_folded);
+    sorting = NULL;
+    return 1;
+}
+
 HosRomfsIndex *hos_romfs_index_open(const char *index_path, char *why, size_t cap) {
     HosRomfsIndex *ix = (HosRomfsIndex *)calloc(1, sizeof *ix);
     if (!ix) return NULL;
     ix->file = ROMFS_NO_FILE;
-    RomfsFile f = file_open(index_path);
-    const int64_t n = f == ROMFS_NO_FILE ? -1 : file_size(f);
+    RomfsFile f = romfs_os_open(index_path);
+    const int64_t n = f == ROMFS_NO_FILE ? -1 : romfs_os_size(f);
     ix->raw = n >= HEADER && n < (1ll << 31) ? (uint8_t *)malloc((size_t)n) : NULL;
-    const int whole = ix->raw && file_read(f, 0, ix->raw, (uint64_t)n) == n;
-    if (f != ROMFS_NO_FILE) file_close(f);
+    const int whole = ix->raw && romfs_os_read(f, 0, ix->raw, (uint64_t)n) == n;
+    if (f != ROMFS_NO_FILE) romfs_os_close(f);
     const uint8_t *r = ix->raw;
     if (!whole || memcmp(r, "LSRI", 4) || rd32(r + 4) != 1) {
         fail(why, cap, "romfs_index_bad: %s is not a game files index of this version: build the game again", index_path);
@@ -123,18 +155,18 @@ HosRomfsIndex *hos_romfs_index_open(const char *index_path, char *why, size_t ca
             goto bad;
         }
     }
-    snprintf(ix->dir, sizeof ix->dir, "%s", index_path);
-    char *slash = strrchr(ix->dir, '/'), *back = strrchr(ix->dir, '\\');
-    if (back > slash) slash = back;
-    if (slash) *slash = 0; else snprintf(ix->dir, sizeof ix->dir, ".");
+    if (!fold(ix)) {
+        fail(why, cap, "romfs_index_bad: %s: no memory for its table", index_path);
+        goto bad;
+    }
     /* (the .nup it was made from: its size and its TOC's SHA-256, which its header holds at +0x18) */
-    ix->file = file_open(ix->nup);
+    ix->file = romfs_os_open(ix->nup);
     if (ix->file == ROMFS_NO_FILE) {
         fail(why, cap, "nup_moved: the game reads its files from your .nup %s, which is not there: build the game again from the .nup where it is now", ix->nup);
         goto bad;
     }
     uint8_t head[0x80];
-    if (file_size(ix->file) != (int64_t)rd64(r + 0x10) || file_read(ix->file, 0, head, sizeof head) != (int64_t)sizeof head ||
+    if (romfs_os_size(ix->file) != (int64_t)rd64(r + 0x10) || romfs_os_read(ix->file, 0, head, sizeof head) != (int64_t)sizeof head ||
         memcmp(head, "NUP\x01", 4) || memcmp(head + 0x18, r + 0x18, 32)) {
         fail(why, cap, "nup_moved: the game reads its files from your .nup %s, which is not the one it was built from: build the game again from your .nup", ix->nup);
         goto bad;
@@ -147,7 +179,8 @@ bad:
 
 void hos_romfs_index_close(HosRomfsIndex *ix) {
     if (!ix) return;
-    if (ix->file != ROMFS_NO_FILE) file_close(ix->file);
+    if (ix->file != ROMFS_NO_FILE) romfs_os_close(ix->file);
+    free(ix->folded);
     free(ix->raw);
     free(ix);
 }
@@ -208,7 +241,7 @@ int hos_romfs_index_find(const HosRomfsIndex *ix, const char *rel, HosRomfsEntry
     const char *name = k < ix->count ? name_of(ix, k, &n) : NULL;   /* (n set before it is read) */
     if (name && compare(name, n, key, (size_t)kn) == 0) {
         const uint8_t *e = ix->table + (size_t)k * ENTRY;
-        if (out) out->offset = rd64(e), out->size = rd64(e + 8), out->unpacked = e[30] == 1;
+        if (out) out->offset = rd64(e), out->size = rd64(e + 8), out->stored = rd64(e + 16), out->zstd = e[30] == 1;
         return 1;
     }
     key[kn] = '/';
@@ -216,22 +249,14 @@ int hos_romfs_index_find(const HosRomfsIndex *ix, const char *rel, HosRomfsEntry
 }
 
 int64_t hos_romfs_index_read(const HosRomfsIndex *ix, const HosRomfsEntry *e, uint64_t off, void *buf, uint64_t n) {
-    if (e->unpacked) return -1;
+    if (e->zstd) return -1;
     if (off >= e->size) return 0;
     if (n > e->size - off) n = e->size - off;
-    return file_read(ix->file, e->offset + off, buf, n);
+    return romfs_os_read(ix->file, e->offset + off, buf, n);
 }
 
-int hos_romfs_index_unpacked_path(const HosRomfsIndex *ix, const char *rel, char *out, size_t cap) {
-    char key[PATH_CAP + 1];
-    if (normal(rel, key) < 0) return 0;
-#ifdef _WIN32
-    for (char *p = key; *p; p++) if (*p == '/') *p = '\\';
-    const int w = snprintf(out, cap, "%s\\longshot_romfs_unpacked\\%s", ix->dir, key);
-#else
-    const int w = snprintf(out, cap, "%s/longshot_romfs_unpacked/%s", ix->dir, key);
-#endif
-    return w > 0 && (size_t)w < cap;
+int hos_romfs_index_read_stored(const HosRomfsIndex *ix, const HosRomfsEntry *e, void *buf) {
+    return romfs_os_read(ix->file, e->offset, buf, e->stored) == (int64_t)e->stored;
 }
 
 int hos_romfs_index_list(const HosRomfsIndex *ix, const char *rel, void (*fn)(void *arg, const char *name, int is_dir, uint64_t size),
@@ -264,4 +289,23 @@ int hos_romfs_index_list(const HosRomfsIndex *ix, const char *rel, void (*fn)(vo
         count++;
     }
     return count;
+}
+
+int hos_romfs_index_case(const HosRomfsIndex *ix, const char *rel, char *out, size_t cap) {
+    char key[PATH_CAP + 1];
+    const int kn = normal(rel, key);
+    if (kn <= 0) return 0;
+    uint32_t lo = 0, hi = ix->count;
+    while (lo < hi) {
+        const uint32_t mid = lo + (hi - lo) / 2;
+        size_t n;
+        const char *name = name_of(ix, ix->folded[mid], &n);
+        if (compare_folded(name, n, key, (size_t)kn) < 0) lo = mid + 1; else hi = mid;
+    }
+    size_t n = 0;
+    const char *name = lo < ix->count ? name_of(ix, ix->folded[lo], &n) : NULL;
+    if (!name || compare_folded(name, n, key, (size_t)kn) || n >= cap) return 0;
+    memcpy(out, name, n);
+    out[n] = 0;
+    return 1;
 }

@@ -5,7 +5,6 @@
 use crate::nso;
 use crate::nup::{Nup, Part};
 use crate::romfs::{self, Index};
-use crate::zstd::starts_as_zstd;
 use build_core::{Error, IoContext, Result};
 use std::path::{Path, PathBuf};
 
@@ -272,80 +271,10 @@ pub fn check_writable(game: &Path) -> Result<()> {
     ))
 }
 
-// ---- an unpacked romfs folder's damaged files (a developer's dump; the .nup's are the index's: crate::romfs)
+// ---- a damaged dump (the .nup's damaged files and their stand-ins: crate::romfs)
 
-/// The damaged-files note in the game folder: what the last check replaced.
+/// The damaged-files note in the game folder: what the index reads in place of each damaged file.
 pub const DAMAGED_NOTE: &str = "longshot_damaged_files.txt";
-
-/// The `.zs` files of a romfs folder that do not start as zstd data, and those still in an old builder's .nup frame
-/// round a damaged file (a frame as large as the file whose content starts with zeros or does not decode). Paths
-/// under the folder, "/". `progress(done, total)`.
-pub fn damaged_in_folder(romfs: &Path, progress: &mut dyn FnMut(usize, usize)) -> Result<Vec<String>> {
-    let files: Vec<PathBuf> =
-        build_core::fsx::files_under(romfs)?.into_iter().filter(|p| p.extension().is_some_and(|e| e == "zs")).collect();
-    let mut out = Vec::new();
-    for (k, rel) in files.iter().enumerate() {
-        let p = romfs.join(rel);
-        let f = std::fs::File::open(&p).at(&p)?;
-        let mut head = [0u8; 18];
-        let n = crate::nup::read_at(&f, &mut head, 0).at(&p)?;
-        let len = f.metadata().at(&p)?.len();
-        let in_frame = crate::zstd::frame_content_size(&head[..n]) == Some(len) && {
-            let mut dec = ruzstd::decoding::StreamingDecoder::new(&f);
-            let mut first = [0u8; 16];
-            match dec.as_mut().map(|d| std::io::Read::read_exact(d, &mut first)) {
-                Ok(Ok(())) => first.iter().all(|&b| b == 0),
-                _ => true,
-            }
-        };
-        if !starts_as_zstd(&head[..n.min(4)]) || in_frame {
-            out.push(rel.to_string_lossy().replace('\\', "/"));
-        }
-        progress(k + 1, files.len());
-    }
-    Ok(out)
-}
-
-/// Each damaged file of a romfs folder this builder unpacked replaced by a copy of its stand-in
-/// ([`romfs::rank_stand_ins`]); the note written in the game folder; a file with none stops the build.
-pub fn stand_in_folder(game: &Path, romfs: &Path, damaged: &[String]) -> Result<Vec<romfs::StandIn>> {
-    let mut done = Vec::new();
-    let too_many = damaged.len() > romfs::MOST_STAND_INS;
-    for d in damaged {
-        let (folder, name) = d.rsplit_once('/').unwrap_or(("", d));
-        let dir = romfs.join(folder);
-        let mut listing = Vec::new();
-        for e in std::fs::read_dir(&dir).at(&dir)? {
-            let e = e.at(&dir)?;
-            if e.file_type().at(e.path())?.is_file() {
-                listing.push((e.file_name().to_string_lossy().into_owned(), e.metadata().at(e.path())?.len()));
-            }
-        }
-        let size = std::fs::metadata(romfs.join(d)).map_or(0, |m| m.len());
-        let full = |n: &str| if folder.is_empty() { n.to_string() } else { format!("{folder}/{n}") };
-        let mut with = None;
-        if !too_many {
-            for other in romfs::rank_stand_ins(name, size, &listing, &|n| damaged.contains(&full(n))) {
-                let p = dir.join(other);
-                let mut head = [0u8; 4];
-                let n = std::fs::File::open(&p).and_then(|f| crate::nup::read_at(&f, &mut head, 0)).at(&p)?;
-                if starts_as_zstd(&head[..n]) {
-                    build_core::fsx::write_atomic(&romfs.join(d), &std::fs::read(&p).at(&p)?)?;
-                    with = Some(full(other));
-                    break;
-                }
-            }
-        }
-        done.push(romfs::StandIn { damaged: d.clone(), with });
-    }
-    if done.is_empty() {
-        build_core::fsx::remove_file(&game.join(DAMAGED_NOTE))?;
-        return Ok(done);
-    }
-    build_core::fsx::write_atomic(&game.join(DAMAGED_NOTE), damaged_note(&done).as_bytes())?;
-    unresolved(&done)?;
-    Ok(done)
-}
 
 /// The damaged-files note's text: what an incomplete dump is, then each file and what is read in its place.
 pub fn damaged_note(done: &[romfs::StandIn]) -> String {
@@ -449,27 +378,6 @@ mod tests {
         std::os::unix::fs::symlink(&d, d.join("game/out")).unwrap();
         assert_eq!(check_cache_paths(&d.join("game"), &[d.join("game/out")]).unwrap_err().code(), "game_folder_link");
         assert!(check_cache_paths(&d.join("game"), &[d.join("elsewhere")]).is_err());
-        std::fs::remove_dir_all(&d).unwrap();
-    }
-
-    #[test]
-    fn a_damaged_folder_gets_stand_ins() {
-        let d = scratch("checks-damaged");
-        let romfs = d.join("romfs");
-        let nup = Nup::open(&{
-            let p = d.join("g.nup");
-            std::fs::write(&p, sample().build()).unwrap();
-            p
-        })
-        .unwrap();
-        let t = nup.pick_title(None).unwrap().clone();
-        crate::nup::extract(&nup, &t, &d, Some(Part::Romfs), &mut |_| {}).unwrap();
-        let bad = damaged_in_folder(&romfs, &mut |_, _| {}).unwrap();
-        assert_eq!(bad, ["Model/Wall_Alb.bntx.zs"]);
-        let done = stand_in_folder(&d, &romfs, &bad).unwrap();
-        assert_eq!(done[0].with.as_deref(), Some("Model/Wall2_Alb.bntx.zs"));
-        assert!(std::fs::read_to_string(d.join(DAMAGED_NOTE)).unwrap().contains("in its place Wall2_Alb.bntx.zs"));
-        assert!(damaged_in_folder(&romfs, &mut |_, _| {}).unwrap().is_empty());
         std::fs::remove_dir_all(&d).unwrap();
     }
 }

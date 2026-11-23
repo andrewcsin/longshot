@@ -1,7 +1,7 @@
 /* (longshot) The game's RomFS read in place from the player's .nup, through the index the builder wrote into the game
    folder (longshot_romfs.idx: rust/crates/game-files/src/romfs.rs has the format). The builder no longer unpacks the
-   26 GB: each file the .nup stores as it is, is read from the .nup at its offset; the few the .nup keeps as zstd frames
-   were unpacked by the builder into longshot_romfs_unpacked/ beside the index, and are read from there as files.
+   26 GB: each file is read from the .nup at its offset, as it is, or (a file the .nup keeps as a zstd frame) its frame
+   read whole and decoded by the caller (romfs.c, when the file is opened).
 
    The index is read whole at open and never changes after: every lookup is a binary search over it, and every read a
    positional read (pread, ReadFile with an offset) on the .nup's one handle, so any number of threads read at once
@@ -12,13 +12,17 @@
 #define HOS_ROMFS_INDEX_H
 #include <stddef.h>
 #include <stdint.h>
+#ifdef _WIN32
+#include <wchar.h>
+#endif
 
 typedef struct HosRomfsIndex HosRomfsIndex;
 
-/* A file found: its size, and where it is (in the .nup at offset, or unpacked beside the index) */
+/* A file found: where its data is in the .nup (offset, stored bytes), the file's size, and whether the data is a zstd
+   frame of it */
 typedef struct {
-    uint64_t offset, size;
-    int unpacked;
+    uint64_t offset, size, stored;
+    int zstd;
 } HosRomfsEntry;
 
 /* The index at index_path (UTF-8), its .nup opened and checked to be the one it was made from (its size and its TOC's
@@ -29,18 +33,36 @@ void hos_romfs_index_close(HosRomfsIndex *ix);
 /* rel: 1 a file (*out filled), 2 a folder, 0 neither */
 int hos_romfs_index_find(const HosRomfsIndex *ix, const char *rel, HosRomfsEntry *out);
 
-/* up to n bytes of a file found in the .nup, from off: the bytes read (fewer past its end), -1 on a read error */
+/* up to n bytes of a file stored as it is, from off: the bytes read (fewer past its end), -1 on a read error or for a
+   zstd-stored file */
 int64_t hos_romfs_index_read(const HosRomfsIndex *ix, const HosRomfsEntry *e, uint64_t off, void *buf, uint64_t n);
 
-/* the host path of an unpacked file (beside the index); 0 when cut short */
-int hos_romfs_index_unpacked_path(const HosRomfsIndex *ix, const char *rel, char *out, size_t cap);
+/* a file's data as the .nup stores it: e->stored bytes into buf; 1 when read whole */
+int hos_romfs_index_read_stored(const HosRomfsIndex *ix, const HosRomfsEntry *e, void *buf);
 
 /* the entries of folder rel ("" the root): fn(arg, name, is_dir, size) for each, files and folders, each once; the
    count, or -1 when rel is no folder */
 int hos_romfs_index_list(const HosRomfsIndex *ix, const char *rel, void (*fn)(void *arg, const char *name, int is_dir, uint64_t size),
                          void *arg);
 
+/* rel found in any case (ASCII letters folded, as Windows folds file names): its spelling in the index into out; 0 none */
+int hos_romfs_index_case(const HosRomfsIndex *ix, const char *rel, char *out, size_t cap);
+
 /* the .nup's path (UTF-8), the files */
 const char *hos_romfs_index_nup(const HosRomfsIndex *ix);
 uint32_t hos_romfs_index_count(const HosRomfsIndex *ix);
+
+/* ---- the files of the OS, opened read-only and read at an offset (romfs.c reads a romfs folder with them too) */
+#ifdef _WIN32
+typedef void *RomfsFile;   /* (a HANDLE) */
+#define ROMFS_NO_FILE ((RomfsFile)(intptr_t)-1)
+int romfs_os_wide(const char *path, wchar_t *w, size_t cap);
+#else
+typedef int RomfsFile;
+#define ROMFS_NO_FILE (-1)
+#endif
+RomfsFile romfs_os_open(const char *path);
+int64_t romfs_os_read(RomfsFile f, uint64_t off, void *buf, uint64_t n);
+int64_t romfs_os_size(RomfsFile f);
+void romfs_os_close(RomfsFile f);
 #endif

@@ -2,14 +2,14 @@
 //! the members of the `native` object each source is called with.
 //!
 //! Most are the services' (the UI's `commit`, the together source's `emit`, `netFetch`, `inspect`...): the host is given
-//! them as a table of [`NativeSpec`]s, each a function of the generated thunks' shape, its arguments converted as any
-//! API call's. The engine defines its own: `context` and `onDeliver` (the together source's, how the host delivers what
+//! them as a table of [`NativeSpec`]s, each a function over the game's set of services (`api::services::Services`,
+//! reached only on the main thread: a worker's runtime calls none of them), its arguments converted as any API call's. The engine defines its own: `context` and `onDeliver` (the together source's, how the host delivers what
 //! arrives), the workers' members (crate::worker), and the UI's `settings` (`longshot/settings`' `get`, `set` and
 //! `onChange` over its `changed` event).
 
-use api::bindings::ApiServices;
 use api::call::CallCx;
 use api::error::ApiResult;
+use api::services::Services;
 use api::{Context as Place, Value};
 
 use crate::bind::{self, values};
@@ -47,9 +47,9 @@ pub struct NativeSpec {
     pub name: &'static str,
     /// Its `length`.
     pub length: i32,
-    /// The call: as a generated thunk, its arguments converted as an API call's (plain values: no structured or
+    /// The call, over the game's services: its arguments converted as an API call's (plain values: no structured or
     /// record argument), its result made the script's.
-    pub call: fn(&mut dyn ApiServices, &mut CallCx<'_>, &[Value]) -> ApiResult<Value>,
+    pub call: fn(&Services, &mut CallCx<'_>, &[Value]) -> ApiResult<Value>,
     /// When set, the call's result is not given to the script: a function is, which calls that native member of
     /// the same group once with the result (`hideGameHud` gives the function that shows the HUD again).
     pub undo: Option<&'static str>,
@@ -67,8 +67,10 @@ fn call_native(m: &ModState, spec: &NativeSpec, args: &[Val]) -> JsResult<Val> {
             }
         }
     }
-    let r = m.shared.services.take(|svc| {
-        let Some(svc) = svc else { return Err(api::ApiError::context("the API is busy")) };
+    let r = m.shared.full.with(|svc| {
+        let Some(svc) = svc else {
+            return Err(api::ApiError::context("only a mod's own runtime on the game's thread reaches this, not a worker"));
+        };
         let mut host = NoHost { settlements: &m.shared.settlements };
         m.shared.main.with(|main| {
             let mut c = match (main, m.place) {

@@ -2,7 +2,8 @@
 //!
 //! It holds the running mods' runtimes in load order (events reach them in that order), the frame's budgets across
 //! them, the promises' settlements, and the workers' pool. Each of its calls lends the runtimes the API's services and
-//! the main thread's token for its length (crate::qjs::lend), so a script's call into the API reaches them.
+//! the main thread's token for its length (crate::qjs::lend), so a script's call into the API reaches them. The lend is
+//! shared: a callback a service calls now may call the API again.
 
 use std::collections::VecDeque;
 use std::rc::Rc;
@@ -85,8 +86,8 @@ impl QuickJsHost {
         *self.shared.inspect_log.borrow_mut() = Some(f);
     }
 
-    fn lend<R>(&self, main: &MainThread, services: &mut (dyn ApiServices + 'static), f: impl FnOnce() -> R) -> R {
-        self.shared.main.lend(main, || self.shared.services.lend(services, f))
+    fn lend<R>(&self, main: &MainThread, services: &Services, f: impl FnOnce() -> R) -> R {
+        lend_to(&self.shared, main, services, f)
     }
 
     fn find(&self, id: &ModId) -> Option<&Rc<ModState>> {
@@ -117,7 +118,7 @@ impl QuickJsHost {
         self.running.iter().map(|m| bind::filter_subscribed(m, filter)).sum()
     }
 
-    fn feature_on(&self, services: &mut (dyn ApiServices + 'static), f: Option<api::bindings::Feature>) -> bool {
+    fn feature_on(&self, services: &Services, f: Option<api::bindings::Feature>) -> bool {
         f.is_none_or(|f| services.has(f))
     }
 
@@ -129,7 +130,7 @@ impl QuickJsHost {
     fn fire_one(
         &mut self,
         main: &MainThread,
-        services: &mut (dyn ApiServices + 'static),
+        services: &Services,
         ei: usize,
         handle: Option<Handle>,
         payload: &Value,
@@ -171,7 +172,7 @@ impl QuickJsHost {
                     if m.stopped.get() {
                         continue;
                     }
-                    let granted = fd.permission.is_none_or(|p| m.shared.services.take(|s| s.is_some_and(|s| s.granted(&m.id, p))));
+                    let granted = fd.permission.is_none_or(|p| services.granted(&m.id, p));
                     if !granted {
                         continue;
                     }
@@ -370,6 +371,13 @@ impl QuickJsHost {
     }
 }
 
+/// The services and the main thread's token lent to the runtimes of `shared` while `f` runs: the thunks' view of them
+/// (`dyn ApiServices`), the set itself (the natives', the hooks'), and the token.
+fn lend_to<R>(shared: &Shared, main: &MainThread, services: &Services, f: impl FnOnce() -> R) -> R {
+    let thunks: &dyn ApiServices = services;
+    shared.main.lend(main, || shared.full.lend(services, || shared.services.lend(thunks, f)))
+}
+
 impl ScriptHost for QuickJsHost {
     fn start(&mut self, main: &MainThread, services: &mut Services, m: &ScriptMod) -> Result<(), StartError> {
         let host = RuntimeHost::for_mod(m.id.clone(), m.root.clone(), m.system);
@@ -422,20 +430,18 @@ impl ScriptHost for QuickJsHost {
         let t0 = now_ns();
         let backlog = &mut self.backlog;
         let shared = Rc::clone(&self.shared);
-        shared.main.lend(main, || {
-            shared.services.lend(services, || {
-                // (what the settlements of one frame may cost, all mods together; the rest wait, in order)
-                let mut done = 0;
-                while done < SETTLE_A_FRAME && now_ns() - t0 < SETTLE_NS {
-                    let Some((id, result)) = backlog.pop_front() else { break };
-                    for m in &mods {
-                        if bind::settle(m, id, &result) {
-                            break;
-                        }
+        lend_to(&shared, main, services, || {
+            // (what the settlements of one frame may cost, all mods together; the rest wait, in order)
+            let mut done = 0;
+            while done < SETTLE_A_FRAME && now_ns() - t0 < SETTLE_NS {
+                let Some((id, result)) = backlog.pop_front() else { break };
+                for m in &mods {
+                    if bind::settle(m, id, &result) {
+                        break;
                     }
-                    done += 1;
                 }
-            });
+                done += 1;
+            }
         });
     }
 

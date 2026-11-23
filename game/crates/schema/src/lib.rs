@@ -15,6 +15,7 @@ pub mod error;
 pub mod model;
 pub mod paths;
 pub mod sha256;
+pub mod system_mods;
 pub mod ty;
 
 mod json;

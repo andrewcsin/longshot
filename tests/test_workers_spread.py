@@ -40,14 +40,15 @@ def block(text, marker):
 
 def cut(source):
     """The pieces of host/hos_thread.c the fixture compiles, by name"""
-    spec = re.search(r'typedef struct \{ char pat\[40\]; long long value; \} NameSpec;', source)
+    pick = block(source, 'static uint64_t pick_worker_cpus(')
+    spec =re.search(r'typedef struct \{ char pat\[40\]; long long value; \} NameSpec;', source)
     if not spec:
         raise SystemExit('FAIL: the NameSpec typedef is not found in host/hos_thread.c')
     define = re.search(r'#define HOS_JOB_WORKERS \d+[^\n]*', source)
     if not define:
         raise SystemExit('FAIL: #define HOS_JOB_WORKERS is not found in host/hos_thread.c')
     return {
-        'pick': block(source, 'static uint64_t pick_worker_cpus('),
+        'pick': pick,
         'spread': define.group(0) + '\n' + block(source, 'static uint64_t workers_spread_cpus('),
         'specs': spec.group(0) + '\n' + block(source, 'static int parse_name_specs(') + '\n' +
                  block(source, 'static const NameSpec *match_name_spec('),
@@ -278,7 +279,7 @@ def main():
     workers = block(source, 'static int worker_cores(')
     assert '#elif !defined(__EMSCRIPTEN__)' in workers and 'GetLogicalProcessorInformation(info, &len)' in workers and \
         '/sys/devices/cpu_core/cpus' in workers, "worker_cores no longer reads Linux's cores and cpu_core's classes"
-    assert 'GetActiveProcessorGroupCount() > 1' in workers and 'dwNumberOfProcessors > 64' in workers, \
+    assert 'e->Processor.GroupMask[0].Group != group' in workers and 'if (!~(uint64_t)sys)' in workers, \
         'worker_cores no longer declines more than one processor group or 64 logical processors'
     with tempfile.TemporaryDirectory(prefix='workers-spread-') as tmp:
         exe = build(args.cc, tmp, pieces, 'real')

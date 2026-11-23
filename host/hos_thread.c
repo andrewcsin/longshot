@@ -1181,18 +1181,14 @@ uint64_t hos_reserved_cpus(void) {
 }
 
 /* (longshot) HOS_WORKERS_SPREAD's input: the cores' logical processor masks and classes, as hos_reserved_cpus reads them;
-   0 cores and *why when they cannot be read or the masks cannot say them all (more than one processor group, more than 64
-   logical processors). Windows: the calling thread's group's cores and their EfficiencyClass. Linux: the cores
+   0 cores and *why when they cannot be read or the masks cannot say them all (more than one processor group; on Linux 64 or
+   more logical processors). Windows: the calling thread's group's cores and their EfficiencyClass. Linux: the cores
    GetLogicalProcessorInformation makes from sysfs (win32_posix.c), class 1 for those in /sys/devices/cpu_core/cpus (Intel's
    hybrid CPUs, as last_fastest_core) */
 static int worker_cores(uint64_t *masks, unsigned char *classes, int max, const char **why) {
     int n = 0;
     *why = "the cores could not be read";
 #if defined(_WIN32)
-    if (GetActiveProcessorGroupCount() > 1) {
-        *why = "more than one processor group";
-        return 0;
-    }
     GROUP_AFFINITY ga;
     const WORD group = GetThreadGroupAffinity(GetCurrentThread(), &ga) ? ga.Group : 0;
     DWORD len = 0;
@@ -1203,7 +1199,12 @@ static int worker_cores(uint64_t *masks, unsigned char *classes, int max, const 
         for (DWORD at = 0; at < len && n < max;) {
             const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX *e = (const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX *)(buf + at);
             if (!e->Size) break;
-            if (e->Relationship == RelationProcessorCore && e->Processor.GroupCount && e->Processor.GroupMask[0].Group == group) {
+            if (e->Relationship == RelationProcessorCore && e->Processor.GroupCount) {
+                if (e->Processor.GroupCount > 1 || e->Processor.GroupMask[0].Group != group) {
+                    *why = "more than one processor group";
+                    n = 0;
+                    break;
+                }
                 masks[n] = (uint64_t)e->Processor.GroupMask[0].Mask;
                 classes[n] = e->Processor.EfficiencyClass;
                 n++;
@@ -1212,10 +1213,10 @@ static int worker_cores(uint64_t *masks, unsigned char *classes, int max, const 
         }
     free(buf);
 #elif !defined(__EMSCRIPTEN__)
-    SYSTEM_INFO si;
-    GetSystemInfo(&si);
-    if (si.dwNumberOfProcessors > 64) {
-        *why = "more than 64 logical processors";
+    DWORD_PTR proc = 0, sys = 0;
+    GetProcessAffinityMask(GetCurrentProcess(), &proc, &sys);
+    if (!~(uint64_t)sys) {   /* (64 or more: the masks hold the first 64 only) */
+        *why = "64 or more logical processors";
         return 0;
     }
     SYSTEM_LOGICAL_PROCESSOR_INFORMATION info[64];

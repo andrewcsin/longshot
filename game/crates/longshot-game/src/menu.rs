@@ -213,6 +213,12 @@ pub fn set(key: &str, v: i32) -> bool {
     true
 }
 
+/// The game's setting `key` as the C's int ([`int_of`]), `None` for no such row. Any thread.
+#[must_use]
+pub fn get(key: &str) -> Option<i32> {
+    row_of(&snapshot(), key).map(|r| int_of(&r.value))
+}
+
 /// The rows' generation: it moves on when the rows change (a value, a row shown or hidden). Any thread.
 #[unsafe(no_mangle)]
 pub extern "C" fn game_settings_generation() -> u64 {

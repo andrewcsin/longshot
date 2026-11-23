@@ -61,8 +61,9 @@
          pouch, 999 the age, 1000 + i a teleport, 3000 + an item's edit. A replay takes the live ones no more and gives
          these at their frame
      {"f":F,"cmd":"option","id":I,"v":V}
-         a Debug tools row the host reads (MOVIE_OPTION_IDS: heart protection, flight, the free camera, Link's speed,
-         damage taken) as it was from frame F: each at frame 0, then at each change. A replay answers rx_option with these
+         a game setting by its old number (MOVIE_OPTION_IDS: heart protection, flight, the free camera, Link's speed,
+         damage taken: the cheats and Damage taken system mods') as it was from frame F: each at frame 0, then at each
+         change. A replay sets these (game/game.h game_movie_setting) wherever the game's differs
      {"f":F,"cmd":"anchor","n":N,"gap":G}
          Link's first update after G frames without one (a load: a teleport, a door, the age), the N-th since the start,
          in frame F. A replay re-bases its frames at its own N-th anchor so that it is frame F, and waits at frame F when
@@ -86,8 +87,8 @@
 #define MOVIE_ANCHOR_GAP 10      /* (frames without one of Link's updates that make the next an anchor: a load) */
 #define MOVIE_ANCHOR_SHIFT 900   /* (frames a replay's anchor may be from the recording's and still be it: 15 s of load) */
 #define MOVIE_ANCHOR_WAIT 900    /* (frames a replay waits at an anchor's frame for its own load to end) */
-/* (the Debug tools rows the host reads that change what the game does: gpu/vk/vk_api.h HOS_OPT_CHEAT_HEARTS 32, _FLIGHT 33,
-   _CAMERA 35, _SPEED 36 and HOS_OPT_DAMAGE_TAKEN 55) */
+/* (the game's settings a recording holds, by the old numbers the file names them by (the menu's HOS_OPT_CHEAT_HEARTS 32,
+   _FLIGHT 33, _CAMERA 35, _SPEED 36 and HOS_OPT_DAMAGE_TAKEN 55): the game side knows each by its key, game_movie_setting) */
 #define MOVIE_OPTION_IDS {32, 33, 35, 36, 55}
 #define MOVIE_OPTIONS 5
 

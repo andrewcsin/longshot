@@ -902,12 +902,8 @@ int rx_guest_imported(uint64_t lo, uint64_t hi) {
     return r;
 }
 /* (nvn_native.c: the CPU set an event's value) in order with the submits, for the GPU's waits on it */
-/* (longshot, issue 1113) an input recording's playback answers the Debug tools rows it holds (host/input_movie.c): the
-   player's menu changes nothing in a replay, nor the replay the player's menu */
-int hos_input_movie_option(int id, int *v);
+/* (an input recording's playback sets the game's settings it holds through the game side: host/input_movie.c) */
 int rx_option(int id, int otherwise) {
-    int v;
-    if (hos_input_movie_option(id, &v)) return v;
     return vk && vk->option ? vk->option(id) : otherwise;
 }
 void rx_option_set(int id, int value) { if (vk && vk->option_set) vk->option_set(id, value); }

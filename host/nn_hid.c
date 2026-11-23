@@ -7,7 +7,7 @@
    (action), Shift B (run/cancel), Q L (abilities), R R, Z ZL, X or F ZR (bow), Ctrl left-stick click (crouch), C
    right-stick click (first person), Tab Plus (not Enter: controller software sends Enter for a pad's A, #1992), M Minus
    (map), 1 2 3 4 d-pad left, up, right, down, Caps Lock
-   walk (walk_held: the movement keys tilt the stick less). Only while the game's window is in front (the key state is
+   walk (game_walk_read: the movement keys tilt the stick less). Only while the game's window is in front (the key state is
    global).
    Mouse (after a click in the window, display.c; Esc releases): its motion is the right stick (mouse panning,
    mouse_stick), or with the Insert menu's "Mouse camera" set to Native (HOS_MOUSE_NATIVE=1 or 0 overrides it) turns
@@ -602,11 +602,8 @@ static _Thread_local int input_keys[HOS_KEY_N][2], input_pads[HOS_KEY_N][2];
 static int sampled_key(int i, int k) { return input_snapshot_active ? input_keys[i][k] : (int)key_bind[i][k]; }
 static int sampled_pad(int i, int k) { return input_snapshot_active ? input_pads[i][k] : pad_bind[i][k]; }
 
-/* ---- (longshot) the ocarina's five note controls, driven by the wait flag the hook sites ocarina.wait* set ---- */
+/* ---- (longshot) the ocarina's five note controls, driven by the wait the hook sites ocarina.wait* set (game/game.h game_note_wait) ---- */
 volatile uint64_t hos_oc_note_bits;
-volatile int hos_oc_wait;
-volatile int hos_oc_last_kind;
-volatile unsigned hos_oc_beat;   /* (stamped by the wait action's tick: a wait nobody ticks is not a wait) */
 static LONG oc_consumed_keys[256];
 static uint64_t oc_consumed_pads;
 
@@ -1301,22 +1298,9 @@ static void hud_shortcut(int readable, int mouse) {
 /* (the ocarina's note layer, rebuilt every read_input(): the note rows' held state, then their inputs marked consumed) */
 static void oc_notes(void) {
     binds_load();
-    int wait = hos_oc_wait;
-    /* (a wait nobody ticks is not a wait: an action a pause cancelled must not keep eating the shared keys) */
-    if (wait == 1) {
-        static uint64_t last_beat;
-        static int64_t beat_ns;
-        const uint64_t beat = hos_oc_beat;
-        const int64_t now = hos_now_ns();
-        if (beat != last_beat) last_beat = beat, beat_ns = now;
-        else if (now - beat_ns > 500000000LL) wait = hos_oc_wait = 0;
-    }
-    static int last_wait;
-    if (wait != last_wait) {
-        last_wait = wait;
-        hos_log("oc: the note wait turned %s (the action's kind %d)",
-                wait == 1 ? "on (buttons)" : wait == 2 ? "on (another way)" : "off", hos_oc_last_kind);
-    }
+    /* (the wait the game's ocarina sites left, game/game.h: a wait nobody ticks is not a wait, so an action a pause
+       cancelled does not keep eating the shared keys; the game side ends it and logs the change) */
+    const int wait = game_note_wait_poll();
     memset(oc_consumed_keys, 0, sizeof oc_consumed_keys);
     oc_consumed_pads = 0;
     uint64_t bits = 0;
@@ -1347,7 +1331,7 @@ static void oc_notes(void) {
 
 /* (npad_states writes the game's one merged word: during a button wait its five note buttons are the note controls) */
 static uint64_t oc_pad_word(uint64_t buttons) {
-    if (hos_oc_wait != 1) return buttons;
+    if (game_note_wait() != 1) return buttons;
     /* (no notes where read_input gives the game no player input either: menu open, background; the pads' inputs
        still held after the menu are left out in oc_notes) */
     if (rx_option(1, 0) || !game_in_front()) return buttons;
@@ -1360,47 +1344,18 @@ static uint64_t oc_pad_word(uint64_t buttons) {
         if (sampled_pad(row, 0) < 0 && sampled_pad(row, 1) < 0 && !sampled_key(row, 0) && !sampled_key(row, 1))
             continue;   /* (unset: that button plays on) */
         /* (kind 2, the song lesson, teaches the game's own note buttons: the remap adds to them, never replaces) */
-        if (hos_oc_last_kind != 2) w &= ~note_to[i];
+        if (game_note_kind() != 2) w &= ~note_to[i];
         if (hos_oc_note_bits & (1ULL << i)) w |= note_to[i];
     }
     ReleaseSRWLockShared(&pad_bind_lock);
     return w;
 }
 
-/* (longshot) Walking on the keyboard. The movement keys push the left stick to its edge, so on the keyboard Link always
-   ran. While the Walk control's key is held (Caps Lock unless the Controls page changes it), or with the Controls tab's
-   Walk mode on Toggle from one press of it to the next, they tilt it to the Walk speed row's share of the way instead,
-   where the game walks him (move_keys_stick). Only the movement keys: the camera keys, the mouse, the controllers and
-   scripted input keep their tilt. down: the key now; readable 0 while the keys are not the game's (the Insert menu
-   open, the window behind another one): a key held as they come back counts only after its release, so the press that
-   closed the menu or the one Alt+Tab ended with does not switch walking. Returns whether Link walks now */
-static int walk_held(int down, int readable, int toggle) {
-    static int was_down = 1, on;   /* (a key held at the first read counts only after its release) */
-    if (!toggle) on = 0;   /* (also Hold chosen in the Insert menu) */
-    if (!readable) {
-        was_down = 1;
-        return toggle && on;
-    }
-    if (toggle && down && !was_down) on = !on, hos_log("hid: walking %s (Walk mode Toggle)", on ? "on" : "off");
-    was_down = down;
-    return toggle ? on : down;
-}
-/* The Walk speed row (HOS_OPT_WALK_SPEED): 15 to 90 percent of the stick's way; anything else (no Vulkan renderer's menu to
-   ask) the row's default. Measured in Kokiri Forest: Link walks his slowest (1.03 m/s) at 15% and below, his walk's top
-   speed (1.47 m/s) from 45% to 50%; from 55% he speeds up into a jog, at full tilt he runs at 4.5 m/s */
-enum { WALK_SPEED_DEFAULT = 45 };
-static int walk_percent(int v) { return v >= 15 && v <= 90 ? v : WALK_SPEED_DEFAULT; }
-/* The movement keys' left stick, x and y -1, 0 or 1 (right, up): at its edge, or while Link walks (percent, 0: he does not)
-   that share of the way, a diagonal by its length (1/sqrt(2) a side, 7071/10000), so that he walks that way too. The
-   first tilt at each share is logged */
-static void move_keys_stick(int x, int y, int percent, int32_t out[2]) {
-    const int32_t tilt = percent ? (int32_t)(32767LL * percent * (x && y ? 7071 : 10000) / 1000000) : 32767;
-    out[0] = x * tilt, out[1] = y * tilt;
-    static int logged;
-    if (percent && (x || y) && percent != logged)
-        logged = percent, hos_log("hid: walking: the movement keys tilt the left stick to %d%% (%d, %d)", percent, out[0], out[1]);
-}
-
+/* (longshot) Walking on the keyboard: the sprint-walk system mod's (game/game.h game_walk_read, game_walk_stick). The
+   movement keys push the left stick to its edge, or, while Link walks (the Walk control's key held, or toggled with the
+   Controls tab's Walk mode on Toggle), to the Walk speed row's share of the way. Only the movement keys: the camera keys,
+   the mouse, the controllers and scripted input keep their tilt. The host reads the key (readable 0 while the keys are
+   not the game's: the menu open, the window behind another one) and hands it over; the mod decides */
 /* *taps: the host's own presses (hos_hid_tap), apart from the rest */
 static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4]) {
     *buttons = *taps = 0;
@@ -1460,7 +1415,7 @@ static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4]) {
         if (!looked) looked = 1, env = getenv("HOS_INPUT_BACKGROUND");
         if (pads_in_background(env, rx_option(4, 0))) pads_read(buttons, stick, NULL), sprint_now = pad_sprint_down();
         hud_shortcut(0, 0);
-        walk_held(0, 0, rx_option(HOS_OPT_WALK_MODE, 0) == 1);   /* (behind: a toggled walk is kept) */
+        game_walk_read(0, 0);   /* (behind: a toggled walk is kept) */
         goto done;
     }
     int deck_builtin_input = 0;   /* (longshot) the Deck's built-in controls give gameplay input: its mouse must not */
@@ -1541,12 +1496,11 @@ static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4]) {
             if (bound_down(i, 1)) *buttons |= 1ULL << i;
     if (bound_down(HOS_KEY_SPRINT, captured)) sprint_now |= SPRINT_KEY, player_used();
     /* (the left stick's and the camera's keys: WASD and the arrows or IJKL by default; the movement keys tilt the stick
-       less while Link walks: walk_held) */
-    const int walk = walk_held(bound_down(HOS_KEY_WALK, captured), !rx_option(1, 0), rx_option(HOS_OPT_WALK_MODE, 0) == 1);
+       less while Link walks: game_walk_read) */
+    const int walk = game_walk_read(bound_down(HOS_KEY_WALK, captured), !rx_option(1, 0));
     int32_t move[2];
-    move_keys_stick(bound_down(HOS_KEY_MOVE_RIGHT, captured) - bound_down(HOS_KEY_MOVE_LEFT, captured),
-                    bound_down(HOS_KEY_MOVE_UP, captured) - bound_down(HOS_KEY_MOVE_DOWN, captured),
-                    walk ? walk_percent(rx_option(HOS_OPT_WALK_SPEED, 0)) : 0, move);
+    game_walk_stick(bound_down(HOS_KEY_MOVE_RIGHT, captured) - bound_down(HOS_KEY_MOVE_LEFT, captured),
+                    bound_down(HOS_KEY_MOVE_UP, captured) - bound_down(HOS_KEY_MOVE_DOWN, captured), walk, move);
     const int cx = bound_down(HOS_KEY_CAM_RIGHT, captured) - bound_down(HOS_KEY_CAM_LEFT, captured),
               cy = bound_down(HOS_KEY_CAM_UP, captured) - bound_down(HOS_KEY_CAM_DOWN, captured);
     const int32_t keys[4] = {move[0], move[1], cx * 32767, cy * 32767};
@@ -1664,7 +1618,7 @@ static void npad_states(Ctx *c) {
         const int sprint_away = menu_open || (!sprint_excluded && !sprint_front && !pads_behind);
         const int sprint_down = (sprint_enabled ? sprint_now : 0) | (sprint_enabled && synthetic_sprint ? SPRINT_KEY : 0);
         /* (the ocarina's note wait, as oc_notes left it this read: Sprint holds nothing there) */
-        const int sprint_blocked = (menu_open || hos_oc_wait == 1 || (sprint_excluded && !synthetic_sprint) ? SPRINT_BLOCKED : 0) |
+        const int sprint_blocked = (menu_open || game_note_wait() == 1 || (sprint_excluded && !synthetic_sprint) ? SPRINT_BLOCKED : 0) |
                                    (sprint_toggle && sprint_away ? SPRINT_AWAY : 0) | (pause ? SPRINT_PAUSE : 0);
         buttons = hos_sprint_input(buttons, sprint_enabled, sprint_down & (SPRINT_KEY | SPRINT_PAD),
                                    (sprint_down & SPRINT_L3) && !(sprint_down & SPRINT_KEY), sprint_toggle, sprint_reset,

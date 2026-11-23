@@ -341,6 +341,9 @@ pub struct Fetched {
     pub files: Vec<(PathBuf, PathBuf)>,
     /// The game folder files of the vendors' that the player put there and are left alone.
     pub kept: Vec<String>,
+    /// The SHA-256 each of `files`' game folder copies must have (checked on the copy itself before it is swapped in:
+    /// [`crate::folder::install`]).
+    pub pins: Vec<(PathBuf, &'static str)>,
 }
 
 /// A file's SHA-256, streamed (the DLSS runtime is 60 MB), as hex.
@@ -351,30 +354,72 @@ fn sha256_of(path: &Path) -> Option<String> {
     Some(build_core::key::to_hex(&h.finalize()))
 }
 
-/// curl's options: a few retries, and a download that stalls (under 1 KB/s for a minute) given up, not waited on
-/// for ever.
-const CURL: [&str; 9] =
-    ["-fsSL", "--retry", "3", "--connect-timeout", "60", "--speed-limit", "1024", "--speed-time", "60"];
+/// curl's options: no .curlrc read (`-q`, first), the URL taken as it is (`--globoff`), HTTPS alone and on every
+/// redirect, a few retries, and a download that stalls (under 1 KB/s for a minute) given up, not waited on for ever.
+const CURL: [&str; 15] = [
+    "-q",
+    "--globoff",
+    "--proto",
+    "=https",
+    "--proto-redir",
+    "=https",
+    "-fsSL",
+    "--retry",
+    "3",
+    "--connect-timeout",
+    "60",
+    "--speed-limit",
+    "1024",
+    "--speed-time",
+    "60",
+];
 
-/// One download of `url` into `to`: curl (every Windows 10 and 11 has it, as most Linux systems), else wget.
-fn download(url: &str, to: &Path) -> std::result::Result<(), String> {
-    let curl =
-        Command::new(if cfg!(windows) { "curl.exe" } else { "curl" }).args(CURL).arg("-o").arg(to).arg(url).status();
-    match curl {
-        Ok(s) if s.success() => return Ok(()),
-        Ok(s) => return Err(format!("curl failed ({s})")),
-        Err(_) => {}
+/// wget's options: no .wgetrc read, HTTPS alone, a few tries, each read bounded (a stalled download ends).
+const WGET: [&str; 5] = ["--no-config", "--https-only", "-q", "--tries=3", "--timeout=60"];
+
+/// The downloader `name` the builder runs: Windows' own curl (`%SystemRoot%\System32\curl.exe`, by its full path:
+/// never one beside the program or in the folder it runs in); elsewhere the first on the PATH, its relative and empty
+/// entries skipped, and none in `avoid` (the program's folder, the game folder: a file there is not the system's).
+fn downloader(name: &str, path: Option<std::ffi::OsString>, avoid: &[&Path]) -> Option<PathBuf> {
+    if cfg!(windows) {
+        let root = std::env::var_os("SystemRoot").map(PathBuf::from)?;
+        return Some(root.join("System32").join(format!("{name}.exe"))).filter(|p| p.is_file());
     }
-    // (--timeout bounds each read too: a stalled download ends)
-    match Command::new("wget").args(["-q", "--tries=3", "--timeout=60", "-O"]).arg(to).arg(url).status() {
+    let same =
+        |a: &Path, b: &Path| std::fs::canonicalize(a).ok().is_some_and(|a| Some(a) == std::fs::canonicalize(b).ok());
+    std::env::split_paths(&path?)
+        .filter(|d| d.is_absolute())
+        .filter(|d| !avoid.iter().any(|a| same(d, a)))
+        .map(|d| d.join(name))
+        .find(|p| p.is_file())
+}
+
+/// One download of `url` into `to`: curl (every Windows 10 and 11 has it, as most Linux systems), else wget; neither
+/// from a folder of `avoid` ([`downloader`]).
+fn download(url: &str, to: &Path, avoid: &[&Path]) -> std::result::Result<(), String> {
+    let exe = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf));
+    let mut avoid: Vec<&Path> = avoid.to_vec();
+    if let Some(e) = &exe {
+        avoid.push(e);
+    }
+    let path = std::env::var_os("PATH");
+    if let Some(curl) = downloader("curl", path.clone(), &avoid) {
+        return match Command::new(curl).args(CURL).arg("-o").arg(to).arg(url).status() {
+            Ok(s) if s.success() => Ok(()),
+            Ok(s) => Err(format!("curl failed ({s})")),
+            Err(e) => Err(format!("curl did not start ({e})")),
+        };
+    }
+    let Some(wget) = downloader("wget", path, &avoid) else { return Err("neither curl nor wget is on this PC".into()) };
+    match Command::new(wget).args(WGET).arg("-O").arg(to).arg(url).status() {
         Ok(s) if s.success() => Ok(()),
         Ok(s) => Err(format!("wget failed ({s})")),
-        Err(_) => Err("neither curl nor wget is on this PC".into()),
+        Err(e) => Err(format!("wget did not start ({e})")),
     }
 }
 
 /// The file in the cache (`<dir>/<sha256>-<its name>`), downloaded and checked when it is not there.
-fn cached(dir: &Path, repo: (&str, &str), file: &File, r: &Reporter) -> Result<PathBuf> {
+fn cached(dir: &Path, repo: (&str, &str), file: &File, out: &Path, r: &Reporter) -> Result<PathBuf> {
     let name = file.path.rsplit('/').next().unwrap_or(file.path);
     let at = dir.join(format!("{}-{name}", file.sha256));
     if at.is_file() && sha256_of(&at).as_deref() == Some(file.sha256) {
@@ -396,7 +441,7 @@ fn cached(dir: &Path, repo: (&str, &str), file: &File, r: &Reporter) -> Result<P
             ),
         )
     };
-    download(&url, &part).map_err(failed)?;
+    download(&url, &part, &[out]).map_err(failed)?;
     match sha256_of(&part) {
         Some(s) if s == file.sha256 => {}
         got => {
@@ -412,18 +457,46 @@ fn dlss_dest(f: &File) -> PathBuf {
     Path::new("ngx").join(f.dest.trim_start_matches("runtime/"))
 }
 
-/// The files of `dsts` in the game folder that are the player's own: there, and not put there by the builder.
-fn players(out: &Path, dsts: impl Iterator<Item = PathBuf>) -> Vec<String> {
-    dsts.filter(|d| d.is_file() && !crate::folder::ours(out, d))
-        .map(|d| d.strip_prefix(out).unwrap_or(&d).to_string_lossy().replace('\\', "/"))
+/// The vendors' files of the pins before this builder's: (their name in the game folder, SHA-256). A file there with
+/// one of these, or with this pin's, is one a builder put there, even with no installed note to say so (the note
+/// unwritten, a crash before it): the next pin's replaces it. None yet: each vendor's pin is the first.
+const EARLIER_PINS: &[(&str, &str)] = &[];
+
+/// Every vendor file this builder puts in the game folder: (its name there, its SHA-256).
+fn pinned_files() -> impl Iterator<Item = (String, &'static str)> {
+    let dlss = DLSS_WINDOWS[1..].iter().chain(&DLSS_LINUX[1..]).map(|f| (dlss_dest(f), f.sha256));
+    let rest = FSR_FILES.iter().chain(XESS_FILES).map(|f| (PathBuf::from(f.dest), f.sha256));
+    dlss.chain(rest).map(|(p, h)| (p.to_string_lossy().replace('\\', "/"), h))
+}
+
+/// The files of `dsts` in the game folder that are the player's own: there, not put there by the builder (the
+/// installed note, read once), and not a pinned file of this builder's or an earlier one's (`earlier`).
+fn players_with(out: &Path, dsts: impl Iterator<Item = PathBuf>, earlier: &[(&str, &str)]) -> Vec<String> {
+    let rel = |d: &Path| d.strip_prefix(out).unwrap_or(d).to_string_lossy().replace('\\', "/");
+    crate::folder::ours_of(out, dsts)
+        .into_iter()
+        .filter(|(d, ours)| d.is_file() && !ours)
+        .filter(|(d, _)| {
+            let (name, Some(sha)) = (rel(d), sha256_of(d)) else { return true };
+            !pinned_files().any(|(n, h)| n == name && h == sha) && !earlier.iter().any(|&(n, h)| n == name && h == sha)
+        })
+        .map(|(d, _)| rel(&d))
         .collect()
 }
 
-/// A vendor's files for the game folder taken, unless one of them is the player's (then all are left as they are).
-fn take_or_keep(out: &Path, files: Vec<(PathBuf, PathBuf)>, got: &mut Fetched) {
+fn players(out: &Path, dsts: impl Iterator<Item = PathBuf>) -> Vec<String> {
+    players_with(out, dsts, EARLIER_PINS)
+}
+
+/// A vendor's files for the game folder taken (with the SHA-256 each must have there), unless one of them is the
+/// player's (then all are left as they are).
+fn take_or_keep(out: &Path, files: Vec<(PathBuf, PathBuf, &'static str)>, got: &mut Fetched) {
     let theirs = players(out, files.iter().map(|f| f.1.clone()));
     if theirs.is_empty() {
-        got.files.extend(files);
+        for (src, dst, sha) in files {
+            got.pins.push((dst.clone(), sha));
+            got.files.push((src, dst));
+        }
     } else {
         got.kept.extend(theirs);
     }
@@ -463,7 +536,7 @@ pub fn fetch(
                 // (the SDK folder the compile reads: the cached files, linked into the layout LONGSHOT_NGX_SDK has)
                 let sdk = dir.join(format!("ngx-{}-{}", if windows { "windows" } else { "linux" }, &DLSS_REPO.1[..12]));
                 for file in DLSS_COMMON.iter().chain(platform) {
-                    let from = cached(&dir, DLSS_REPO, file, r)?;
+                    let from = cached(&dir, DLSS_REPO, file, out, r)?;
                     let to = sdk.join(file.dest);
                     if sha256_of(&to).as_deref() != Some(file.sha256) {
                         fsx::link_or_copy(&from, &to)?;
@@ -474,10 +547,10 @@ pub fn fetch(
             }
         };
         // (DLSS's runtimes in the game folder's ngx/, where gpu/vk/vk_dlss.cpp looks first)
-        let placed: Vec<(PathBuf, PathBuf)> = platform[1..]
+        let placed: Vec<(PathBuf, PathBuf, &'static str)> = platform[1..]
             .iter()
-            .map(|f| (sdk.join(f.dest), out.join(dlss_dest(f))))
-            .filter(|(f, _)| f.is_file())
+            .map(|f| (sdk.join(f.dest), out.join(dlss_dest(f)), f.sha256))
+            .filter(|(f, _, _)| f.is_file())
             .collect();
         take_or_keep(out, placed, &mut got);
     }
@@ -485,13 +558,16 @@ pub fn fetch(
         if !windows || !upscalers.contains(&asked) {
             continue;
         }
+        // (the player's own files there: none downloaded)
         let theirs = players(out, files.iter().map(|f| out.join(f.dest)));
         if !theirs.is_empty() {
             got.kept.extend(theirs);
             continue;
         }
         for file in files {
-            got.files.push((cached(&dir, repo, file, r)?, out.join(file.dest)));
+            let dst = out.join(file.dest);
+            got.pins.push((dst.clone(), file.sha256));
+            got.files.push((cached(&dir, repo, file, out, r)?, dst));
         }
     }
     for k in &got.kept {
@@ -543,7 +619,7 @@ mod tests {
                 (f, dst.clone())
             })
             .collect();
-        crate::folder::install(&out, &files).unwrap();
+        crate::folder::install(&out, &files, &[], &[]).unwrap();
         // (cached already, so nothing is downloaded: the test sees which files the build would install)
         let cache = d.join("cache");
         for file in XESS_FILES {
@@ -558,6 +634,42 @@ mod tests {
         assert_eq!(players(&out, dsts.iter().cloned()).len(), 1);
         let got = fetch(&[Upscaler::Xess], true, None, &cache, &out, &r);
         assert!(got.is_ok_and(|g| g.files.is_empty() && g.kept.len() == 1));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_pinned_file_with_no_note_is_the_builder_s_and_any_other_the_player_s() {
+        let d = crate::scratch("runtimes-earlier");
+        let out = d.join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        let dst = out.join("libxess.dll");
+        std::fs::write(&dst, b"a builder's, of an earlier pin").unwrap();
+        let sha = sha256_of(&dst).unwrap();
+        let earlier = [("libxess.dll", sha.as_str())];
+        // (no installed note: the earlier pin's hash says it is the builder's; without the table it is the player's)
+        assert!(players_with(&out, [dst.clone()].into_iter(), &earlier).is_empty());
+        assert_eq!(players_with(&out, [dst.clone()].into_iter(), &[]), ["libxess.dll"]);
+        std::fs::write(&dst, b"the player's own").unwrap();
+        assert_eq!(players_with(&out, [dst].into_iter(), &earlier), ["libxess.dll"]);
+        assert!(pinned_files().any(|(n, h)| n == "libxess.dll" && h == XESS_FILES[0].sha256));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_downloader_beside_the_program_or_in_the_game_folder_is_not_run() {
+        if cfg!(windows) {
+            return;
+        }
+        let d = crate::scratch("runtimes-curl");
+        let (game, sys) = (d.join("game"), d.join("sys"));
+        for dir in [&game, &sys] {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join("curl"), b"").unwrap();
+        }
+        let path = std::env::join_paths([Path::new("relative"), &game, &sys]).unwrap();
+        assert_eq!(downloader("curl", Some(path.clone()), &[&game]), Some(sys.join("curl")));
+        assert_eq!(downloader("curl", Some(path), &[&game, &sys]), None);
+        assert!(CURL[0] == "-q" && CURL.contains(&"--globoff") && CURL.windows(2).any(|w| w == ["--proto", "=https"]));
         let _ = std::fs::remove_dir_all(&d);
     }
 

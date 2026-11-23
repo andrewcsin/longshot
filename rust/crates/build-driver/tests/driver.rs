@@ -286,3 +286,55 @@ fn a_second_build_into_the_same_game_folder_from_another_work_folder_is_refused(
     assert!(matches!(e, Error::Player { code: "game_folder_busy", .. }), "{e}");
     drop(held);
 }
+
+/// Assets standing in: the texts as `TEXT` says, written where the finish's assets go.
+struct TextAssets(Mutex<&'static str>);
+
+impl build_driver::stages::Assets for TextAssets {
+    fn texts(&self, at: &build_driver::stages::AssetPlaces<'_>, _: &Reporter) -> Result<()> {
+        let f = at.into.join("texts/msg.sarc");
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(&f, *self.0.lock().unwrap()).unwrap();
+        Ok(())
+    }
+    fn prompts(&self, at: &build_driver::stages::AssetPlaces<'_>, r: &Reporter) -> Result<()> {
+        PendingAssets.prompts(at, r)
+    }
+    fn shader_list(&self, at: &build_driver::stages::AssetPlaces<'_>, r: &Reporter) -> Result<()> {
+        PendingAssets.shader_list(at, r)
+    }
+    fn pipelines(&self, at: &build_driver::stages::AssetPlaces<'_>, r: &Reporter) -> Result<()> {
+        PendingAssets.pipelines(at, r)
+    }
+    fn window_icon(&self, at: &build_driver::stages::AssetPlaces<'_>, r: &Reporter) -> Result<()> {
+        PendingAssets.window_icon(at, r)
+    }
+}
+
+#[test]
+fn a_build_whose_compile_fails_leaves_the_old_build_s_assets_in_the_game_folder() {
+    let d = scratch("assets-staged");
+    let root = tree(&d);
+    let game = FakeGame { romfs_done: AtomicBool::new(false) };
+    let compile = FakeCompile { fail: AtomicBool::new(false) };
+    let assets = TextAssets(Mutex::new("the first build's"));
+    let lift = build_driver::stages::LiftStage;
+    let st = Stages { game: &game, lift: &lift, compile: &compile, assets: &assets };
+    let out = d.join("Longshot");
+    let mut o = BuildOptions::new(GameSource::Nup(d.join("game.nup")), &out);
+    (o.root, o.work, o.store, o.prepare_shaders) = (Some(root), Some(d.join("work")), Some(d.join("store")), false);
+    let p = Places::of(&o).unwrap();
+    let quiet = || Reporter::to(Format::Json, Box::new(Buf::default()));
+    build::build(&o, &p, &st, &quiet()).unwrap();
+    let text = out.join("texts/msg.sarc");
+    assert_eq!(std::fs::read_to_string(&text).unwrap(), "the first build's");
+    // (the next build's texts are made beside its compile, which fails: the game folder keeps the first build's)
+    *assets.0.lock().unwrap() = "the second build's";
+    compile.fail.store(true, Ordering::SeqCst);
+    assert!(build::build(&o, &p, &st, &quiet()).is_err());
+    assert_eq!(std::fs::read_to_string(&text).unwrap(), "the first build's");
+    // (the build after, whose compile works, puts them in)
+    compile.fail.store(false, Ordering::SeqCst);
+    build::build(&o, &p, &st, &quiet()).unwrap();
+    assert_eq!(std::fs::read_to_string(&text).unwrap(), "the second build's");
+}

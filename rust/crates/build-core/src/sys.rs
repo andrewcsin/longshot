@@ -1,4 +1,5 @@
-//! What only the system can tell: the memory free, what a process tree holds, keeping the PC awake.
+//! What only the system can tell or do: the memory free, what a process tree holds, keeping the PC awake, a file
+//! removed when the PC restarts.
 //!
 //! Linux reads `/proc`; Windows calls the Win32 functions through `windows-sys`, the builder's one place with `unsafe`
 //! (each call is a plain query on memory this module owns).
@@ -17,6 +18,12 @@ pub(crate) fn tree_resident(pid: u32) -> Option<u64> {
 /// window's build at 0 % CPU) while the build runs. Nothing to do elsewhere.
 pub fn stay_awake() {
     imp::stay_awake();
+}
+
+/// Windows: `path` (a file a running program holds) removed when the PC restarts. Nothing to do elsewhere (a held
+/// file can be removed there).
+pub(crate) fn delete_at_restart(path: &std::path::Path) {
+    imp::delete_at_restart(path);
 }
 
 #[cfg(not(windows))]
@@ -47,6 +54,8 @@ mod imp {
     }
 
     pub(super) fn stay_awake() {}
+
+    pub(super) fn delete_at_restart(_path: &std::path::Path) {}
 }
 
 #[cfg(windows)]
@@ -85,6 +94,19 @@ mod imp {
                 ProcessPowerThrottling,
                 (&state as *const PROCESS_POWER_THROTTLING_STATE).cast(),
                 std::mem::size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32,
+            );
+        }
+    }
+
+    pub(super) fn delete_at_restart(path: &std::path::Path) {
+        use std::os::windows::ffi::OsStrExt;
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+        // SAFETY: `wide` is a NUL-terminated path that outlives the call; a null target asks for a removal.
+        unsafe {
+            windows_sys::Win32::Storage::FileSystem::MoveFileExW(
+                wide.as_ptr(),
+                std::ptr::null(),
+                windows_sys::Win32::Storage::FileSystem::MOVEFILE_DELAY_UNTIL_REBOOT,
             );
         }
     }

@@ -44,11 +44,14 @@ named in its pull request.
 `build_driver::build::build`, in order:
 
 1. **Before anything is read**: the work folder held (`longshot-build.lock`: one build at a time, `work_folder_busy`
-   otherwise), the PC kept awake, the game folder apart from the work folder, the stores and the tools
+   otherwise) and the game folder too (`.longshot-build.lock` in it, `game_folder_busy`: two work folders building
+   into one game folder), the PC kept awake, the game folder apart from the work folder, the stores and the tools
    (`game_folder_overlaps`) and writable, warnings for a hard drive (`slow_disk`) or little room (`low_disk_space`).
 2. **Read** (`read`): the exefs from the .nup (game-files), the mods' ExeFS patches (`mods.json`'s order, clashes with
    hook sites refused), the image (image-build). The romfs's index is written on a thread of its own from then on,
-   beside the lift and the compile: it reads the .nup, they compute.
+   beside the lift and the compile: it reads the .nup, they compute. Then, on that thread, the assets (texts, prompts,
+   shader list, pipeline lists, icon), into the work folder's `finish/`: nothing of the game folder changes before the
+   finish.
 3. **Lift** (`lift`, `lift::whole`): unchanged units kept by their keys, a whole lift taken from the lifts' store by
    its key. The units' texts are not written ([below](#the-units-texts)).
 4. **Compile** (`compile`, `build_compile`): every object by its key from the object store, the rest compiled (a lifted
@@ -57,15 +60,24 @@ named in its pull request.
    lift's key dropped after a lifted unit did not compile (its text is made again), the game's objects and the lift's
    key dropped after the game's link failed. A tree source that did not compile keeps everything: a typo in `host/`
    costs no lift.
-5. **Finish** (`finish`): the new files copied in as `<name>.new` and swapped in only once all are complete, so a
-   stopped build or a full disk leaves the old game playable; a file still as the last finish put it, with the same
-   bytes, is not copied again (`.longshot_installed.json`). Then the assets (optional in the game: a failure is an
-   `asset_not_made` warning), `language.txt`, `longshot_version.txt`, `exefs_patches.txt` and `longshot_build.json`,
+5. **Finish** (`finish`): the new files (the game, the renderer, their libraries, the vendors' files, the assets from
+   `finish/`) copied in as `<name>.new`, then swapped in together: each old file moved aside as `<name>.old`, the new
+   one renamed in, and on the first that fails (a running game's file on Windows: `game_running`) every step undone, so
+   the folder holds the old build or the new one. The builder's own files it no longer makes (an upscaler not asked
+   for any more, a language not reworded) are taken out in the same swap. A file still as the last finish put it, with
+   the same bytes, is not copied again (`.longshot_installed.json`). An asset that could not be made is an
+   `asset_not_made` warning (the game does without). Then the seed pipeline list, `language.txt`, `longshot_version.txt`, `exefs_patches.txt` and `longshot_build.json`,
    what `update` builds the folder again from. The object store's clean-up, the times (`build_times.json`).
 6. **Shaders** (`shaders`): the built game run with `--prepare-shaders` (`build_driver::shaders`), in the game's own
    environment. It never fails a build: a PC whose Vulkan can't, a run silent for 15 minutes, `--no-prepare-shaders`,
    `LONGSHOT_NO_PREPARE`, or a Windows game built on Linux leave the work to the game's first start
    (`shaders_not_prepared`). The build's times are taken before this step, so they stay comparable.
+
+A build stopped in the swap itself (the PC lost power: the swap takes milliseconds) can leave some files of each
+build, a `<name>.old` whose `<name>` is missing, or a `<name>.new` never swapped in. The next build's finish first
+puts each such `.old` back where its file is missing, removes the other `.old` and `.new` files (on Windows one a
+running game holds is removed at the PC's restart) and copies in every file whose bytes are not the new build's, so it
+leaves the folder whole.
 
 `longshot-build update <game folder>` is the same build from the folder's `longshot_build.json`: its game, its
 upscalers and its user folder; its language is kept. A folder this builder did not build is refused (`not_built_here`).
@@ -84,7 +96,8 @@ upscalers and its user folder; its language is kept. A folder this builder did n
 | `language.txt`, `longshot_options.ini` | The game's language; the shader preparation's level (`compile_shaders=`) when `--compile-shaders` was given |
 | `longshot_version.txt` | The release (`version=`), the sources' fingerprint (`source=`), the report addresses |
 | `exefs_patches.txt` | The mods' ExeFS patches applied, and those refused (the Mods tab reads it) |
-| `longshot_build.json`, `.longshot_installed.json` | What `update` rebuilds from; what the last finish copied in |
+| `longshot_build.json`, `.longshot_installed.json` | What `update` rebuilds from; what the last finish copied in (each file's SHA-1 and stat: a file the builder put there and nobody changed is its own to replace or remove) |
+| `.longshot-build.lock`, `.longshot_romfs.json` | One build at a time into this folder; the rules and the .nup the romfs index was made by |
 | `licenses/` | The licences of the vendored code the game folder carries |
 
 There is no `romfs` folder: the game reads its romfs from the .nup. A game folder built from an unpacked dump (a
@@ -269,10 +282,14 @@ program is in (a developer's build, under `rust/target/`, carries no pack). A pr
 ```
 <cache>/                       LONGSHOT_CACHE, else %LOCALAPPDATA%\Longshot\Build, else $XDG_CACHE_HOME/longshot-build or ~/.cache/longshot-build
   sources/<hash>/              the tree a release's longshot-build carries, unpacked (above)
-  tools/<name>-<hash>/         its build tools, unpacked
+  tools/<name>-<hash>/         its build tools, unpacked; each folder here and in sources/ marked used (.used) by each
+                               build; one no release used for a week goes, the last two kept
   runtimes/                    the upscalers' downloaded runtimes
   work/<folder name>-<hash>/   a game folder's work folder (--work names another); <hash>: of the game folder's absolute path
     longshot-build.lock        one build at a time
+    game_folder.txt            the game folder it builds: a work folder whose game folder is gone (no longshot_build.json,
+                               its parent there) and that no build used for a day is removed after a build
+    finish/                    the assets as made, laid out as the game folder (the finish puts them in)
     exefs/                     the game's code modules as read (every build reads them again)
     image/                     image.bin, image.json, exefs_patches.json
     gen/                       the lift's (above)

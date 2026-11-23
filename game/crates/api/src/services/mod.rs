@@ -30,6 +30,8 @@ use crate::storage::{Scope, Storage, StorageConfig};
 use crate::value::Value;
 
 pub mod actors;
+pub mod audio;
+pub mod audio_mix;
 pub mod camera;
 pub mod content;
 mod dev;
@@ -120,6 +122,7 @@ pub struct Services {
     gfx: RefCell<gfx::GfxService>,
     files: RefCell<files::FilesService>,
     content: RefCell<content::ContentService>,
+    audio: RefCell<audio::AudioService>,
     disk: Arc<dyn Disk>,
 }
 
@@ -161,6 +164,7 @@ impl Services {
             gfx: RefCell::default(),
             files: RefCell::default(),
             content: RefCell::default(),
+            audio: RefCell::default(),
             disk: Arc::clone(&cfg.disk),
         }
     }
@@ -268,6 +272,7 @@ impl Services {
         self.world_gone(main, id);
         self.memory_gone(id);
         self.hooks_gone(id);
+        self.audio_gone(main, id);
     }
 
     /// At the acquire phase, before the mods' frame event: the save's moments (the journal follows them), and the

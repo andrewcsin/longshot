@@ -3,15 +3,17 @@ which order: the game (game/mods.c, game/mods_list.c) reads and writes it. The b
 manifest mods alone (docs/dev/reference/mods.md, "One mod format"). No game: made-up game folders with empty mods and
 authored texts.
 
-game/mods.c, game/mods_list.c and host/options_path.c are built as the game builds them (Windows with its own headers and
+game/mods.c (the Mods page's list: what the mods serve is the game side's Rust), game/mods_list.c and host/options_path.c are
+built as the game builds them (Windows with its own headers and
 the game's manifest, so its file names are UTF-8 as the game's are; Linux with the POSIX shim) into a program that stands in
 a made-up game folder, starts the mods as the game does, takes the Mods tab's changes from its command line and prints the
 list before and after. Checked:
 
 - where the file is: beside the settings file (the game folder when the game is started without a profile, the profile
   with LONGSHOT_PROFILE; --user moves nothing); no note for a build is written in the game folder;
-- the order and the switches written at a change and read at the next start, the cheats' switches with them; the file is
-  replaced whole (a new file moved over it);
+- the order and the switches written at a change and read at the next start; the cheats' switches the file holds ("cheats")
+  are kept as the file has them (the cheats system mod keeps its own: game/mods/cheats), and a start with no change writes
+  nothing; the file is replaced whole (a new file moved over it);
 - what the game does not know is kept when it writes the file: keys beside "mods" and "cheats", keys in a mod's entry (they
   go with their mod when it moves), values as they are written, a cheat that is not a switch, the entry of a mod that is not
   there (in its place); a mod the file does not name is on, after the named ones, and gets an entry;
@@ -63,7 +65,7 @@ def manifest_res(path):
 
 HOS_H = ("#pragma once\n#include <stddef.h>\n#include <stdint.h>\nvoid hos_log(const char *f, ...);\n"
          "int64_t hos_now_ns(void);\n")
-GAME_HOST_H = '#include "hos.h"\n#include "romfs.h"\n#include "hos_paths.h"\n#include "options_path.h"\n#include "restbl.h"\n'
+GAME_HOST_H = '#include "hos.h"\n#include "hos_paths.h"\n#include "options_path.h"\n'
 
 MAIN = r'''
 #include <stdarg.h>
@@ -78,25 +80,10 @@ MAIN = r'''
 #endif
 void hos_log(const char *fmt, ...) { va_list ap; va_start(ap, fmt); printf("log: "); vprintf(fmt, ap); printf("\n"); va_end(ap); }
 int64_t hos_now_ns(void) { return 0; }
-#include "romfs_index.h"
-const char *hos_romfs_dir;   /* (no game RomFS: no size table to merge; host/romfs.c's folder backend, with no folder) */
-HosRomfsIndex *hos_romfs_index;   /* (no .nup's index either) */
-size_t hos_zs_frame(void *dst, size_t cap, const void *src, size_t n) { (void)dst; (void)cap; (void)src; (void)n; return 0; }
-size_t hos_zs_frame_head(void *dst, size_t cap, const void *src, size_t n) { (void)dst; (void)cap; (void)src; (void)n; return 0; }
-uint8_t *hos_zs_read_romfs(const char *rel, size_t *n, size_t limit) { (void)rel; (void)n; (void)limit; return NULL; }
-uint64_t hos_zs_romfs_content_size(const char *rel) { (void)rel; return 0; }
-uint8_t *hos_zs_read(const char *path, size_t *n, size_t limit) { (void)path; (void)n; (void)limit; return NULL; }
-uint64_t hos_zs_content_size(const char *path) { (void)path; return 0; }
-int hos_zs_write(const char *path, const uint8_t *data, size_t n) { (void)path; (void)data; (void)n; return 0; }
-int hos_prompts_romfs(const char *key, const char *mod, char *out, size_t cap) { (void)key; (void)mod; (void)out; (void)cap; return 0; }
-uint32_t hos_prompts_font_entry(uint32_t entry) { (void)entry; return 0; }   /* (prompts.c: no prompts' font) */
-int hos_texts_romfs(const char *key, const char *mod, char *out, size_t cap) { (void)key; (void)mod; (void)out; (void)cap; return 0; }
 void hos_mods_init(const char *image_path);
 int hos_mod_info(int i, const char **name, const char **detail, const char **note, int *enabled);
 void hos_mod_edit(int i, int op);
 uint64_t hos_mods_changed(void);
-int hos_mods_cheat_switch(const char *key, int otherwise);
-void hos_mods_cheat_set(const char *key, int on);
 
 #ifdef _WIN32
 static HANDLE held = INVALID_HANDLE_VALUE;   /* (a file another program has open) */
@@ -175,12 +162,6 @@ int main(int argc, char **argv) {
         if (!strcmp(argv[i], "edit") && i + 2 < argc) {
             hos_mod_edit(atoi(argv[i + 1]), atoi(argv[i + 2]));
             i += 2;
-        } else if (!strcmp(argv[i], "cheat") && i + 2 < argc) {
-            hos_mods_cheat_set(argv[i + 1], atoi(argv[i + 2]));
-            i += 2;
-        } else if (!strcmp(argv[i], "switch") && i + 1 < argc) {
-            printf("switch %s %d\n", argv[i + 1], hos_mods_cheat_switch(argv[i + 1], -1));
-            i += 1;
         } else if (!strcmp(argv[i], "copy") && i + 2 < argc) {   /* (another program writes a file while the game runs) */
             static char buf[1 << 16];
             FILE *from = fopen(argv[i + 1], "rb"), *to = fopen(argv[i + 2], "wb");
@@ -193,6 +174,11 @@ int main(int argc, char **argv) {
             int on;
             hos_mod_info(atoi(argv[i + 1]), &name, &detail, &note, &on);
             printf("note %s\n", note);
+            i += 1;
+        } else if (!strcmp(argv[i], "detail") && i + 1 < argc) {   /* (the Mods tab's first line of a mod) */
+            const char *name, *detail = "", *note;
+            int on;
+            printf("detail %d %s\n", hos_mod_info(atoi(argv[i + 1]), &name, &detail, &note, &on), detail);
             i += 1;
 #ifdef _WIN32
         } else if (!strcmp(argv[i], "hold") && i + 3 < argc) {   /* (hold <path> <share> <ms>: another program has the file open,
@@ -221,8 +207,8 @@ def need(ok, what):
 
 
 def build(cc, tmp):
-    """The program: game/mods.c (beside a hos.h and a game_host.h of the test's), mods_list.c, options_path.c, restbl.c and romfs.c (its
-    folder backend, with no RomFS: romfs_index.c beside it, never opened) as they are. On
+    """The program: game/mods.c (beside a hos.h and a game_host.h of the test's), mods_list.c and options_path.c as they
+    are. On
     Windows (the program, the same without the game's manifest: its file names in the system's code page, as on a Windows
     from before the manifest's); elsewhere (the program, None)"""
     src = tmp / "src"
@@ -237,9 +223,7 @@ def build(cc, tmp):
            + ["-I", str(game)])
     objs = []
     for name, c, strict in (("mods_list", game / "mods_list.c", True), ("mods", src / "mods.c", False),
-                            ("options_path", host / "options_path.c", True), ("restbl", host / "restbl.c", False),
-                            ("romfs", host / "romfs.c", False), ("romfs_index", host / "romfs_index.c", False),
-                            ("main", tmp / "main.c", True)):
+                            ("options_path", host / "options_path.c", True), ("main", tmp / "main.c", True)):
         obj = tmp / (name + ".o")
         subprocess.run([cc, *inc, *(["-Wall", "-Wextra", "-Werror"] if strict else ["-w"]), "-c", str(c), "-o", str(obj)], check=True)
         objs.append(str(obj))
@@ -314,22 +298,26 @@ def no_mods(built, tmp):
 def where_and_round_trip(built, tmp):
     # started by itself: the list beside the game, written at a change, read at the next start
     g = Game(built, tmp / "beside", ["b", "a", "c"])
-    start, end, log = g.run(ops=["edit", 2, 2, "edit", 0, 0, "cheat", "cheat_0badf00d", 1, "switch", "cheat_0badf00d"])
+    start, end, log = g.run(ops=["edit", 2, 2, "edit", 0, 0])
     need(start == [("a", True), ("b", True), ("c", True)], "no list: the mods by name, on: %r" % start)
     need(end == [("a", False), ("c", True), ("b", True)] and "changed 1" in log, "the Mods tab's changes: %r" % end)
-    need("no list yet" in log and "switch cheat_0badf00d 1" in log, "the log of a first start:\n" + log)
+    need("no list yet" in log, "the log of a first start:\n" + log)
     path = g.dir / "mods.json"
-    need(read(path) == {"mods": [entry("a", False), entry("c", True), entry("b", True)], "cheats": {"cheat_0badf00d": True}},
+    need(read(path) == {"mods": [entry("a", False), entry("c", True), entry("b", True)]},
          "mods.json after the changes: %s" % path.read_text(encoding="utf-8"))
     need(not (g.dir / "longshot_mods.txt").exists() and not (g.dir / "modcache").exists() and not (g.dir / "mods.json.bad").exists()
          and not (g.dir / "mods.json.new").exists(), "more than mods.json was written: %r" % sorted(p.name for p in g.dir.iterdir()))
-    start, end, log = g.run(ops=["switch", "cheat_0badf00d", "switch", "cheat_other"])
+    # (the cheats' switches the file holds are kept as they are: the cheats system mod keeps its own, game/mods/cheats)
+    text = json.dumps(dict(read(path), cheats={"cheat_0badf00d": True, "cheat_other": "later"}))
+    path.write_text(text, encoding="utf-8")
+    start, end, log = g.run()
     need(start == end == [("a", False), ("c", True), ("b", True)] and "changed 0" in log, "the next start: %r" % start)
-    need("switch cheat_0badf00d 1" in log and "switch cheat_other -1" in log and "the list (the order and the switches) is" in log,
-         "the next start's cheats or log:\n" + log)
+    need("the list (the order and the switches) is" in log and path.read_text(encoding="utf-8") == text,
+         "the next start's log, or it wrote the list with no change:\n" + log)
     was = os.stat(path).st_ino   # (written whole: a new file moved over the old one, never the old one written into)
     g.run(ops=["edit", 0, 1])
-    need(read(path)["mods"][0] == entry("a", True) and os.stat(path).st_ino != was and not (g.dir / "mods.json.new").exists(),
+    need(read(path)["mods"][0] == entry("a", True) and read(path)["cheats"] == {"cheat_0badf00d": True, "cheat_other": "later"}
+         and os.stat(path).st_ino != was and not (g.dir / "mods.json.new").exists(),
          "mods.json was written in place, or its new file was left behind")
 
     # a profile: the list in it, beside its settings.ini, and no note for a build in the game folder. --user moves nothing
@@ -370,10 +358,8 @@ def unknown_kept(built, tmp):
     g = Game(built, tmp / "kept", ["a", "b", "new"])
     path = g.dir / "mods.json"
     path.write_text(LAUNCHER, encoding="utf-8")
-    start, end, log = g.run(ops=["switch", "cheat_00000001", "switch", "cheat_00000002", "edit", 0, 3, "edit", 2, 0,
-                                 "cheat", "cheat_00000001", 1])
+    start, end, log = g.run(ops=["edit", 0, 3, "edit", 2, 0])
     need(start == [("b", True), ("a", False), ("new", True)], "the named mods first, a new one after them, on: %r" % start)
-    need("switch cheat_00000001 0" in log and "switch cheat_00000002 -1" in log, "the cheats' switches:\n" + log)
     need(end == [("a", False), ("b", True), ("new", False)], "the changes: %r" % end)
     text = path.read_text(encoding="utf-8")
     need(read(path) == {
@@ -383,7 +369,7 @@ def unknown_kept(built, tmp):
                  {"id": "local/gone", "enabled": False, "note": "kept"},
                  entry("b", True, version="1.2.0", pin={"a": [1, 2.5, "x"]}),
                  entry("new", False)],
-        "cheats": {"cheat_00000001": True, "cheat_00000002": "later"}}, "what the game wrote:\n" + text)
+        "cheats": {"cheat_00000001": False, "cheat_00000002": "later"}}, "what the game wrote:\n" + text)
     need('{"a":[1,2.50,"x"]}' in text and '{ "sync": [true, null] }' in text, "a value is not kept as it was written:\n" + text)
     # (the launcher writes the file while the game runs: its keys, its order and its switches are in what the game writes after it)
     later = g.top / "later.json"
@@ -394,6 +380,40 @@ def unknown_kept(built, tmp):
     need(read(path) == {"profile": "vanilla", "mods": [entry("new", False, version="3.0.0"), entry("a", False), entry("b", False)]},
          "the launcher's write is not in what the game wrote after it:\n" + path.read_text(encoding="utf-8"))
     print("ok: unknown keys, values as written and a missing mod's entry are kept; a new mod is added")
+
+
+def mods_page(built, tmp):
+    """The Mods tab's lines and moves (from tests/test_mods_sizes.py, whose RomFS and size-table half is the game side's Rust
+    now): what a mod has, its ExeFS patch files against the build's exefs_patches.txt (built in, or waiting for the next
+    build), a move and its move back, and the end of the list"""
+    g = Game(built, tmp / "page", ["01-first", "02-second", "03-added"])
+    exefs = g.dir / "mods" / "01-first" / "exefs"
+    exefs.mkdir()
+    (exefs / "built.pchtxt").write_bytes(b"@nsobid-00\n")
+    (exefs / "new.ips").write_bytes(b"PATCHEOF")
+    (g.dir / "mods" / "04-cheats" / "cheats").mkdir(parents=True)
+    h = 0x811C9DC5
+    for b in b"@nsobid-00\n":
+        h = ((h ^ b) * 0x01000193) & 0xFFFFFFFF
+    (g.dir / "exefs_patches.txt").write_text("# list\n01-first\tbuilt.pchtxt\t%08x\tcode\t\n" % h, encoding="utf-8")
+    start, end, log = g.run(ops=["detail", 0, "note", 0, "detail", 1, "note", 1, "detail", 3, "detail", 4,
+                                 "edit", 1, 2, "edit", 0, 3])
+    lines = [line for line in log.splitlines() if line.startswith(("detail ", "note "))]
+    need(len(lines) == 6, "the Mods tab's lines:\n" + log)
+    need(lines[0].startswith("detail 1 ") and "RomFS files." in lines[0]
+         and "ExeFS: 2 patch files, some built into the game" in lines[0], "a mod's first line: " + lines[0])
+    need("1 ExeFS patch file is not in the game yet" in lines[1], "a mod's waiting patch: " + lines[1])
+    need(lines[2] == "detail 1 RomFS files." and lines[3] == "note ", "a mod with RomFS files alone: %r" % lines[2:4])
+    need(lines[4].startswith("detail 1 ") and "Cheats" in lines[4], "a mod with cheats: " + lines[4])
+    need(lines[5].startswith("detail 0"), "past the last mod: " + lines[5])
+    need(start == end and "changed 0" in log, "a move and its move back: still the start's list, no change: %r, %r" % (start, end))
+    start, end, log = g.run(ops=["edit", 2, 2, "edit", 0, 0])
+    need(end == [("01-first", False), ("03-added", True), ("02-second", True), ("04-cheats", True)] and "changed 1" in log,
+         "the tab's changes: %r" % end)
+    start, end, log = g.run()
+    need(start == [("01-first", False), ("03-added", True), ("02-second", True), ("04-cheats", True)] and "changed 0" in log,
+         "the next start's order and switches: %r" % start)
+    print("ok: the Mods tab's lines, its ExeFS patches' state, a move and back")
 
 
 def launcher_meanwhile(built, tmp):
@@ -410,8 +430,8 @@ def launcher_meanwhile(built, tmp):
         return read(path), log
 
     moved = {"profile": "p", "mods": [entry("c", True), entry("a", True), entry("b", False, version="2")]}
-    got, log = case(moved, ["cheat", "cheat_0badf00d", 1])   # (the player switches a cheat: no mod is the tab's to write)
-    need(got == dict(moved, cheats={"cheat_0badf00d": True}) and "changed 0" in log, "after a cheat's switch: %r" % got)
+    got, log = case(moved, [])   # (the player changes nothing: the launcher's list stays as it wrote it)
+    need(got == moved and "changed 0" in log, "with no change in the tab: %r" % got)
     start, end, log = g.run()
     need(start == [("c", True), ("a", True), ("b", False)], "the next start does not have the launcher's list: %r" % start)
     got, log = case(moved, ["edit", 0, 0])   # (the player switches another mod off: that switch, and nothing else)
@@ -530,10 +550,10 @@ def odd_lists(built, tmp):
     # and both stay)
     twice = [entry("a", False), entry("b", True), entry("a", True, note="second")]
     path.write_text('{"mods": %s, "cheats": {"cheat_1": false, "cheat_1": true}}' % json.dumps(twice), encoding="utf-8")
-    start, end, log = g.run(ops=["switch", "cheat_1", "edit", 1, 0])
+    start, end, log = g.run(ops=["edit", 1, 0])
     need(start == [("a", False), ("b", True)] and end == [("a", False), ("b", False)], "an id twice: %r, %r" % (start, end))
     need(read(path) == {"mods": [entry("a", False), entry("b", False), entry("a", True, note="second")], "cheats": {"cheat_1": True}}
-         and "switch cheat_1 1" in log and path.read_text(encoding="utf-8").count('"cheat_1"') == 2, "an id or a cheat's key twice, written")
+         and path.read_text(encoding="utf-8").count('"cheat_1"') == 2, "an id or a cheat's key twice, written")
     print("ok: the order of what no list names; ids byte for byte, the first of two")
 
 
@@ -548,11 +568,11 @@ def held_open(built, tmp):
     was = path.read_bytes()
     # (held for longer than the game tries: the change is kept, the tab says so, and the next change writes both)
     start, end, log = g.run(ops=["hold", path, 1, 0, "edit", 1, 0, "note", 0, "copy", path, g.top / "then.json", "release",
-                                 "cheat", "cheat_0badf00d", 1, "note", 0])
+                                 "edit", 0, 1, "edit", 0, 0, "note", 0])
     notes = [line for line in log.splitlines() if line.startswith("note ")]
     need((g.top / "then.json").read_bytes() == was and "cannot write" in log and "not saved yet" in notes[0],
          "a write while the file is held:\n" + log)
-    need(read(path) == {"mods": [entry("a", False), entry("b", False)], "cheats": {"cheat_0badf00d": True}}
+    need(read(path) == {"mods": [entry("a", False), entry("b", False)]}
          and "not saved" not in notes[1] and not (g.dir / "mods.json.new").exists() and not (g.dir / "mods.json.bad").exists(),
          "the change is not written with the next one:\n" + log)
     # (held for a moment: the game tries again and the change is written)
@@ -716,6 +736,7 @@ def main():
         unknown_kept(built, tmp)
         launcher_meanwhile(built, tmp)
         old_list_not_read(built, tmp)
+        mods_page(built, tmp)
         carried(built, tmp)
         not_a_list(built, tmp)
         odd_lists(built, tmp)

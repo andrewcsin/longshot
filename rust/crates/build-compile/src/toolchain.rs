@@ -1,6 +1,11 @@
 //! The tools the compile runs and what it builds for (`a64-kit/tools/toolchain.py`, `nx2/host_cpu.py`): clang and
-//! clang++ (llvm-mingw's for a Windows game when `LONGSHOT_MINGW` names it, else on the PATH or in `EMSDK`), the target
-//! and the link's flags, the Linux sysroot, and the CPU the game is built for.
+//! clang++ (llvm-mingw's for a Windows game when `LONGSHOT_MINGW` names it; else `LONGSHOT_LLVM`'s, the builder's
+//! tools/llvm; else an emsdk checkout's, `EMSDK`; else the PATH's), the target and the link's flags, the Linux sysroot,
+//! and the CPU the game is built for. A player's build gets the compiler, the sysroot and the libraries from the
+//! builder's own tools (build-driver's tools.rs), never from the PC's variables.
+//!
+//! The builder's llvm has no aliases (no links in its bundle): `bin/clang` is the compiler, C++ is it with
+//! `--driver-mode=g++` ([`Toolchain::cxx_mode`]), and `bin/ld.lld` the linker clang's `-fuse-ld=lld` runs.
 
 use crate::options::Settings;
 use build_core::{Error, Result};
@@ -18,6 +23,9 @@ pub struct Toolchain {
     pub cc: PathBuf,
     /// The C++ compiler.
     pub cxx: PathBuf,
+    /// What makes `cxx` the C++ driver when it is clang itself (`--driver-mode=g++`: no `clang++` beside it), else
+    /// nothing: every link run with `cxx` gives these first.
+    pub cxx_mode: Vec<String>,
     /// The target's flags for every compile and link (`native_target`, and the sysroot on Linux).
     pub target: Vec<String>,
     /// The bare target flags, without the sysroot (what a Windows link takes).
@@ -43,8 +51,8 @@ pub fn which(tool: &str) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-/// Where a tool is: llvm-mingw's for a Windows game, `EMSDK`'s `upstream/bin`, the PATH's; else where `EMSDK`'s
-/// would be (a path that is not there, for the message).
+/// Where a tool is: llvm-mingw's for a Windows game, `LONGSHOT_LLVM`'s `bin`, `EMSDK`'s `upstream/bin`, the PATH's;
+/// else where the first named of those would be (a path that is not there, for the message).
 pub fn find(tool: &str, s: &Settings) -> PathBuf {
     let exe = if cfg!(windows) { ".exe" } else { "" };
     if let Some(m) = &s.mingw {
@@ -53,15 +61,22 @@ pub fn find(tool: &str, s: &Settings) -> PathBuf {
             return p;
         }
     }
-    let folder = s.emsdk.join("upstream").join("bin");
     let exts: &[&str] = if cfg!(windows) { &[".exe", ".bat"] } else { &[""] };
-    for e in exts {
-        let p = folder.join(format!("{tool}{e}"));
-        if p.is_file() {
-            return p;
+    let folders: Vec<PathBuf> =
+        s.llvm.iter().map(|l| l.join("bin")).chain([s.emsdk.join("upstream").join("bin")]).collect();
+    // (the builder's llvm names lld ld.lld only)
+    let names: &[&str] = if tool == "lld" { &["lld", "ld.lld"] } else { &[tool] };
+    for folder in &folders {
+        for name in names {
+            for e in exts {
+                let p = folder.join(format!("{name}{e}"));
+                if p.is_file() {
+                    return p;
+                }
+            }
         }
     }
-    which(tool).unwrap_or_else(|| folder.join(format!("{tool}{}", exts[0])))
+    which(tool).unwrap_or_else(|| folders[0].join(format!("{tool}{}", exts[0])))
 }
 
 /// `path`, or the player told how to get it.
@@ -73,8 +88,10 @@ pub fn need(path: PathBuf, s: &Settings) -> Result<PathBuf> {
     Err(Error::player(
         "compiler_missing",
         format!(
-            "{} not found: set EMSDK to an emsdk checkout (now {}), or put {name} on PATH",
+            "{} not found: the builder's tools are incomplete (its tools/ folder), or a developer's LONGSHOT_LLVM names \
+             an LLVM release's folder (now {}), EMSDK an emsdk checkout (now {}), or {name} is on PATH",
             path.display(),
+            s.llvm.as_deref().map_or("unset".into(), |p| p.display().to_string()),
             s.emsdk.display()
         ),
     ))
@@ -130,7 +147,13 @@ impl Toolchain {
     /// The toolchain the settings choose, on this PC. `log` gets the lines the build log says of it.
     pub fn find(s: &Settings, work: &Path, log: &dyn Fn(&str)) -> Result<Toolchain> {
         let cc = need(find("clang", s), s)?;
-        let cxx = need(find("clang++", s), s)?;
+        // (no clang++ beside clang, as in the builder's llvm: clang itself, as the C++ driver)
+        let beside = cc.with_file_name(format!("clang++{}", if cfg!(windows) { ".exe" } else { "" }));
+        let (cxx, cxx_mode) = if s.mingw.is_none() && cc.parent().is_some() && !beside.exists() {
+            (cc.clone(), vec!["--driver-mode=g++".to_string()])
+        } else {
+            (need(find("clang++", s), s)?, Vec::new())
+        };
         let mingw = s.mingw.clone().filter(|_| s.windows);
         let native_target: Vec<String> = if mingw.is_some() {
             // (-fms-extensions: __try/__except and __declspec, which clang takes on this target too)
@@ -168,6 +191,7 @@ impl Toolchain {
             mingw,
             cc,
             cxx,
+            cxx_mode,
             target,
             native_target,
             native_link,
@@ -285,9 +309,25 @@ mod tests {
         let s = Settings::from_lookup(|n| (n == "EMSDK").then(|| "/nowhere".to_string()));
         let e = need(PathBuf::from("/nowhere/upstream/bin/clang"), &s).unwrap_err();
         assert_eq!(e.code(), "compiler_missing");
-        assert_eq!(
-            e.to_string(),
-            "/nowhere/upstream/bin/clang not found: set EMSDK to an emsdk checkout (now /nowhere), or put clang on PATH"
-        );
+        assert!(e.to_string().starts_with("/nowhere/upstream/bin/clang not found: the builder's tools are incomplete"));
+        assert!(e.to_string().contains("LONGSHOT_LLVM names an LLVM release's folder (now unset), EMSDK an emsdk"));
+    }
+
+    #[test]
+    fn the_builder_s_llvm_comes_before_emsdk_and_the_path() {
+        let d = crate::testdir("toolchain-llvm");
+        let bin = d.join("llvm/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        for f in ["clang", "ld.lld"] {
+            std::fs::write(bin.join(f), "").unwrap();
+        }
+        let llvm = d.join("llvm").display().to_string();
+        let s = Settings::from_lookup(|n| match n {
+            "LONGSHOT_LLVM" => Some(llvm.clone()),
+            "EMSDK" => Some("/nowhere".into()),
+            _ => None,
+        });
+        assert_eq!(find("clang", &s), bin.join("clang"));
+        assert_eq!(find("lld", &s), bin.join("ld.lld"));
     }
 }

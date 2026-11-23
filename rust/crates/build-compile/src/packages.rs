@@ -1,6 +1,7 @@
 //! The libraries and headers the build takes from outside the tree: the Vulkan, SPIR-V and VMA headers, FFmpeg, dav1d,
-//! NVIDIA's NGX SDK. Each from a CPM package cache (`RX_CPM`, the tools' `cpm/`, older checkouts' caches), its
-//! `LONGSHOT_*` variable, or the system (`/usr/local`, `/usr`, pkg-config).
+//! NVIDIA's NGX SDK. Each from a CPM package cache (`RX_CPM`: the builder's tools/cpm, build-driver's tools.rs; then
+//! the tree's `cpm/`, older checkouts' caches), a developer's `LONGSHOT_*` variable, or the system (`/usr/local`,
+//! `/usr`, pkg-config).
 
 use crate::options::Settings;
 use std::path::{Path, PathBuf};
@@ -90,6 +91,16 @@ pub fn header_package(p: &HeaderPackage, env: Option<&Path>, dirs: &[PathBuf]) -
 
 /// FFmpeg's libraries the game links.
 pub const FFMPEG_LIBS: [&str; 4] = ["avcodec", "swscale", "swresample", "avutil"];
+
+/// (Windows) FFmpeg's libraries in `ff`: llvm-mingw's build (`lib/lib<name>.a`, scripts/windows/deps.sh), else an MSVC
+/// build's (`lib/<name>.lib`, the CPM cache Hookshot's builder had).
+pub fn ffmpeg_windows_libs(ff: &Path) -> Vec<PathBuf> {
+    let mingw = ff.join("lib").join("libavcodec.a").is_file();
+    FFMPEG_LIBS
+        .iter()
+        .map(|l| ff.join("lib").join(if mingw { format!("lib{l}.a") } else { format!("{l}.lib") }))
+        .collect()
+}
 
 /// (Windows) FFmpeg in the CPM caches: a version with `lib/` that is not a Linux build (a cache may have both).
 pub fn ffmpeg_windows(dirs: &[PathBuf]) -> Option<PathBuf> {

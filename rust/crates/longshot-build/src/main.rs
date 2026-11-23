@@ -10,6 +10,7 @@
 //! longshot-build compile --work <dir> [--upscaler ..] [--only renderer|game | --dry-run | --third-party-objects <dir>]
 //! longshot-build share <folder> [--out <dir>]                       (the pipeline list's zip for issue 14)
 //! longshot-build sources                                            (the sources it carries, unpacked: their folder)
+//! longshot-build stamps [--root <tools>]                            (what a launcher keys shader caches by)
 //! ```
 //!
 //! A release's program carries the sources it builds the game from (build_driver::sources), unpacked into its cache at
@@ -42,6 +43,7 @@ const USAGE: &str =
                               [--only renderer|game | --dry-run | --third-party-objects <dir>]
        longshot-build share <folder> [--out <dir>] [--json]
        longshot-build sources [--json]
+       longshot-build stamps [--root <tools>] [--json]
        longshot-build --version";
 
 /// The command line, read.
@@ -130,6 +132,7 @@ fn parse(args: &[String]) -> std::result::Result<Args, Usage> {
         "index" => need(&a.game, "--game").or_else(|| need(&a.out, "--out")),
         "lift" | "compile" => need(&a.work, "--work"),
         "sources" => None,
+        "stamps" => None,
         "" => Some(Usage("a command is needed".into())),
         other => Some(Usage(format!("unknown command {other:?}"))),
     };
@@ -311,6 +314,11 @@ fn run(a: &Args, r: &Reporter) -> Result<bool> {
                 issue: build_assets::share::ISSUE_URL.into(),
                 template: s.template,
             });
+            return Ok(true);
+        }
+        "stamps" => {
+            let (compiler, translator) = build_driver::tools::stamps(&layout::tree_root(a.root.as_deref(), env)?)?;
+            r.send(Event::Stamps { stamps: build_core::report::Stamps { compiler, translator } });
             return Ok(true);
         }
         _ => unreachable!("parse() takes only these"),

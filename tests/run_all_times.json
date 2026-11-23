@@ -146,7 +146,6 @@
   "tests/test_lower_tld_ms.py": 5.7,
   "tests/test_native_suatom.py": 3.9,
   "tests/test_nvn_buffer_map.py": 5.9,
-  "tests/test_oot_menu_mouse.py": 4.7,
   "tests/test_output_resolution.py": 3.3,
   "tests/test_pipeline_cache_save.py": 2.9,
   "tests/test_pipeline_play_cache.py": 6.6,

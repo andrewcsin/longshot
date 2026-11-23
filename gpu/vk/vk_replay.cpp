@@ -7665,8 +7665,9 @@ void replay_thread_main() {
                    held_present.output_generation);
         bh_shown(held_present.queued);
         update_blocked();
-        bh_st.job_ns[1] += bh_now() - t0;
-        lend_job(bh_now() - t0);
+        const int64_t held_ns = bh_now() - t0;   // (one clock read, whatever HOS_RESERVE_LEND says)
+        bh_st.job_ns[1] += held_ns;
+        lend_job(held_ns);
         lend_present();
         if (presents % 3600 == 0) log_order_stats();
         if (presents % 600 == 0) bh_log();

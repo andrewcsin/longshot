@@ -17,13 +17,19 @@
 //     inside the lent band;
 //   - a window the game's limiter held at all (its pacing sleeps over kLendPacedShare of it, 0.5 %) never lends: at a frame
 //     cap where the game already paces, the switch changes nothing (Lost Woods on 4 cores at the 60 cap paces 5-6 % kept;
-//     uncapped, every window that lent had 0.00 ms of pacing a frame). Pacing never takes a lent core back: a game the lend
-//     brought up to the cap paces because of the lend, and taking the core back for that only puts it under the cap again,
-//     unpaced, and lends again (round 2's 10 % take-back flapped there: kept paced 0.4 % and lent, lent paced 11 % and taken
-//     back, 26 changes in 161 s at 60 fps). Lent, only the render thread's own idle under kBackIdle takes it back;
+//     uncapped, every window that lent had 0.00 ms of pacing a frame). Lent, the core is taken back when the idle share falls
+//     under kBackIdle; the pacing is not idle (it is subtracted, above), so a heavily paced window can take it back too. In
+//     the game that is how the title screen's lend is returned: the title is unpaced and lends, and the save's load is paced
+//     (2.5-3.7 ms a frame of 4.2: idle 18-28 %), before play;
 //   - a window with a present over kLongestNs, or under kMinPresentsPerSecond (a load, a pause, a menu), decides nothing
-//     for a lend (the count of high windows starts again) and takes a lent core back: the title screen is unpaced and lends,
-//     and the save's load takes it back before play, where the scene decides again from its own windows.
+//     for a lend (the count of high windows starts again) and takes a lent core back (a guard; in the runs measured the idle
+//     rule had taken it back first);
+//   - no lend within kQuietNs (20 s of the windows' time) after a take-back. That bounds the changes by construction: any
+//     20 s holds at most two (a lend, then a take-back, then nothing until 20 s later), whatever the scene does. Without it a
+//     scene whose idle the lend moves across both marks cycles (sol r3: at the 60 cap with 9.5 / 10 ms of render jobs and
+//     0.4 / 11 % pacing, 10 changes in 60 s; uncapped with 9 ms of jobs at 16 / 12 ms frames, 11; a 300 ms hitch every 10 s,
+//     3.7 per 20 s), and thresholds only move the cycle (rounds 1-3). The high windows still count meanwhile: the shortest
+//     take-back-to-lend gap measured in any run was about 21.7 s (the save's load to Lost Woods), so no measured run changes.
 #pragma once
 
 #include <cstdint>
@@ -38,6 +44,7 @@ constexpr double kBackIdle = 0.30;
 constexpr double kLendPacedShare = 0.005;   // (the game's limiter held frames at all: no lend (60 cap, kept: 5-6 %))
 constexpr int64_t kLongestNs = 250000000;   // (a present over 250 ms in the window: a load or a hitch)
 constexpr double kMinPresentsPerSecond = 20;   // (fewer: a menu, a pause, a load)
+constexpr int64_t kQuietNs = 20000000000;   // (no lend this long after a take-back: at most two changes in any 20 s)
 
 /// One window of presents, as the render thread counts it
 struct Window {
@@ -51,6 +58,7 @@ struct Window {
 struct State {
     bool lent = false;
     int high = 0;   // (windows in a row above kLendIdle, while kept)
+    int64_t since_back_ns = -1;   // (the windows' time since the last take-back; -1 before the first)
 };
 
 enum Verdict { kNone, kLend, kTakeBack };
@@ -73,16 +81,19 @@ constexpr bool decides(const Window& w) {
 
 /// A window's verdict, and s updated to it
 constexpr Verdict decide(State& s, const Window& w) {
+    if (s.since_back_ns >= 0 && w.span_ns > 0) s.since_back_ns += w.span_ns;
     if (!decides(w)) {   // (a load, a pause, a menu: no lend; a lent core taken back)
         s.high = 0;
         if (!s.lent) return kNone;
         s.lent = false;
+        s.since_back_ns = 0;
         return kTakeBack;
     }
     const double idle = idle_share(w);
     if (s.lent) {
         if (idle >= kBackIdle) return kNone;
         s.lent = false;
+        s.since_back_ns = 0;
         return kTakeBack;
     }
     if (idle <= kLendIdle || (double)w.paced_ns > kLendPacedShare * (double)w.span_ns) {
@@ -90,6 +101,7 @@ constexpr Verdict decide(State& s, const Window& w) {
         return kNone;
     }
     if (++s.high < kLendWindows) return kNone;
+    if (s.since_back_ns >= 0 && s.since_back_ns < kQuietNs) return kNone;   // (too soon after a take-back; the count goes on)
     s.high = 0;
     s.lent = true;
     return kLend;

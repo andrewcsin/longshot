@@ -132,6 +132,50 @@ int main() {
         Run r3 = run({{0.57}, {0.57}, {0.40, 0.12}, {0.40, 0.12}});   // (lent, paced 12 %: kept lent; only idle takes it back)
         CHECK(r3.v.size() == 1 && r3.st.lent);
     }
+    {   // the bound: no lend within kQuietNs of a take-back. Three steady cycles (sol r3, check3/steady.cpp, hitch.cpp), 120 s
+        // each: at most two changes in any 20 s
+        struct Cyc { double kept_ms, kept_jobs, kept_paced, lent_ms, lent_jobs, lent_paced, hitch_s; };
+        const Cyc cycles[] = {
+            {16.67, 9.5, 0.004, 16.67, 10.0, 0.11, 0},   // (the 60 cap: lent, the pacing takes idle under 30 %)
+            {16.0, 9.0, 0, 12.0, 9.0, 0, 0},             // (uncapped, a big gain: lent, 9 ms of jobs in 12 ms frames)
+            {1000.0 / 70, 0.45 * 1000 / 70, 0, 1000.0 / 70, 0.50 * 1000 / 70, 0, 10},   // (a 300 ms hitch every 10 s)
+        };
+        for (const Cyc& c : cycles) {
+            State st;
+            std::vector<double> at;
+            double t = 0, next = c.hitch_s;
+            while (t < 120) {
+                Window w;
+                w.presents = window_presents(st);
+                const double ms = st.lent ? c.lent_ms : c.kept_ms;
+                w.span_ns = (int64_t)(w.presents * ms * 1e6);
+                w.job_ns = (int64_t)(w.presents * (st.lent ? c.lent_jobs : c.kept_jobs) * 1e6);
+                w.paced_ns = (int64_t)((st.lent ? c.lent_paced : c.kept_paced) * w.span_ns);
+                w.longest_ns = 25000000;
+                t += w.span_ns / 1e9;
+                if (c.hitch_s > 0 && t >= next) w.longest_ns = 300000000, next += c.hitch_s;
+                if (decide(st, w) != kNone) at.push_back(t);
+            }
+            CHECK(at.size() >= 2);   // (it does change: the bound is what holds it, not a scene that never lends)
+            for (size_t i = 2; i < at.size(); i++) CHECK(at[i] - at[i - 2] >= 20.0);
+        }
+        // (the measured case: taken back at the save's load, then a scene that lends at once: lent at the first window
+        // closing 20 s or more after the take-back, not later (the shortest measured gap was about 21.7 s))
+        Run r = run({{0.57}, {0.57}, {0.10}});
+        CHECK(r.v.size() == 2 && r.v[1] == kTakeBack);
+        double since = 0;
+        for (int i = 0; i < 10 && r.v.size() == 2; i++) {
+            feed(r, {0.57});
+            since += kLendPresents / 75.0;
+        }
+        CHECK(r.v.size() == 3 && r.v[2] == kLend && since >= 20.0 && since < 20.0 + 2 * kLendPresents / 75.0);
+    }
+    {   // the pacing veto's level: 0.45 % paced still lends, 0.55 % does not
+        Run a = run({{0.57, 0.0045}, {0.57, 0.0045}});
+        CHECK(a.v.size() == 1 && a.st.lent);
+        Run b = run({{0.57, 0.0055}, {0.57, 0.0055}, {0.57, 0.0055}});
+        CHECK(b.v.empty());
+    }
     std::puts("PASS decide");
 }
 '''
@@ -363,13 +407,19 @@ HOST_RUNS = [   # (mode, environment, the log lines HOS_RESERVE_LEND makes)
 ]
 
 DECIDE_BROKEN = [
+    ('no quiet after a take-back (sol r3: the steady cycles)',
+     '    if (s.since_back_ns >= 0 && s.since_back_ns < kQuietNs) return kNone;   // (too soon after a take-back; the count goes on)\n',
+     ''),
+    ('the quiet counted from the start, not from the take-back', '        s.since_back_ns = 0;\n        return kTakeBack;\n    }\n    if',
+     '        return kTakeBack;\n    }\n    if'),
+    ('a 0.3 % pacing veto', 'constexpr double kLendPacedShare = 0.005;', 'constexpr double kLendPacedShare = 0.003;'),
     ('no pacing veto on the lend (round 1: flaps at the 60 cap)',
      ' || (double)w.paced_ns > kLendPacedShare * (double)w.span_ns', ''),
     ('pacing over 10 % takes a lent core back (round 2: flaps just under a cap)',
      '        if (idle >= kBackIdle) return kNone;',
      '        if (idle >= kBackIdle && (double)w.paced_ns <= 0.10 * (double)w.span_ns) return kNone;'),
     ('a load does not take a lent core back (the title\'s lend kept into play)',
-     '        if (!s.lent) return kNone;\n        s.lent = false;\n        return kTakeBack;\n    }\n    const double idle',
+     '        if (!s.lent) return kNone;\n        s.lent = false;\n        s.since_back_ns = 0;\n        return kTakeBack;\n    }\n    const double idle',
      '        return kNone;\n    }\n    const double idle'),
     ('one mark for both directions', 'constexpr double kBackIdle = 0.30;', 'constexpr double kBackIdle = 0.40;'),
     ('pacing counted as idle', 'const int64_t idle = w.span_ns - w.job_ns - w.paced_ns;',
@@ -492,25 +542,35 @@ static void logf(const char* fmt, ...) {
 struct { std::atomic<int64_t> job_ns[3]; } bh_st;
 enum { JOB_SUBMIT, JOB_PRESENT, JOB_EVENT_SIGNAL };
 struct Job { int kind; };
-static void loop_job(int kind, bool deferred, double job_ms) {
+static Job held_present;
+static bool present_held;
+static int64_t present_held_at;
+// (a job of the loop; hold: a present held for the CPU's signal, by the source's own hold statement, which sets deferred)
+static void loop_job(int kind, bool hold, double job_ms) {
     Job j{kind};
+    bool deferred = false;
+    if (hold) {
+        @HOLD@
+    }
     const auto t_start = std::chrono::steady_clock::now() - std::chrono::nanoseconds((int64_t)(job_ms * 1e6));
-    (void)deferred;   // (a broken variant may drop its one use)
+    (void)deferred, (void)present_held, (void)present_held_at;   // (a broken variant may drop a use)
     @LOOP@
 }
 static void held_job(double job_ms) {
     const int64_t t0 = bh_now() - (int64_t)(job_ms * 1e6);
-    bh_st.job_ns[1] += bh_now() - t0;
     @HELD@
 }
 // (a frame through the call sites: a submit, then its present (through the loop or held); frame_ms apart)
-static void site_frames(int n, double frame_ms, double job_ms, bool held, bool deferred_too = false) {
+static void site_frames(int n, double frame_ms, double job_ms, bool held) {
     for (int i = 0; i < n; i++) {
         clock_ns += (int64_t)(frame_ms * 1e6);
         loop_job(JOB_SUBMIT, false, job_ms * (held ? 0.2 : 0.8));
-        if (deferred_too) loop_job(JOB_PRESENT, true, 0);   // (a deferred present: no present counted)
-        if (held) held_job(job_ms * 0.8);   // (the held run carries most of the frame's work: its own count matters)
-        else loop_job(JOB_PRESENT, false, job_ms * 0.2);
+        if (held) {
+            loop_job(JOB_PRESENT, true, 0);   // (held: deferred, no present counted here)
+            held_job(job_ms * 0.8);           // (then run: the present counted there, with most of the frame's work)
+        } else {
+            loop_job(JOB_PRESENT, false, job_ms * 0.2);
+        }
     }
 }
 // (a present as the render thread makes one: its jobs, then the present; frame_ms apart, paced_ms of the game's pacing)
@@ -566,11 +626,12 @@ int main(int argc, char** argv) {
         CHECK(nops == 0);
         site_frames(1, 15, 6.5, true);
         CHECK(nops == 1 && ops[0] == 1);
-    } else if (!std::strcmp(mode, "sites-deferred")) {   // (a deferred present between: still 600 presents, not 1200)
-        site_frames(1, 15, 6.5, false, true);
-        site_frames(599, 15, 6.5, false, true);
+    } else if (!std::strcmp(mode, "sites-deferred")) {   // (held and loop presents mixed: still 600 presents, not more)
+        site_frames(1, 15, 6.5, true);
+        for (int i = 0; i < 299; i++) site_frames(1, 15, 6.5, i % 2), site_frames(1, 15, 6.5, !(i % 2));
+        site_frames(1, 15, 6.5, false);
         CHECK(nops == 0);
-        site_frames(1, 15, 6.5, false, true);
+        site_frames(1, 15, 6.5, true);
         CHECK(nops == 1);
     } else if (!std::strcmp(mode, "old")) {   // (a host of version 48: never called)
         fake.version = 48;
@@ -586,12 +647,15 @@ int main(int argc, char** argv) {
 RENDER_MODES = ('lend', 'hitch', 'paced', 'no', 'old', 'sites-busy', 'sites-held', 'sites-deferred')
 LOOP_SITE = ('            const int64_t job = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t_start).count();',
              '            if (j.kind == JOB_PRESENT && !deferred) lend_present();')
-HELD_SITE = ('        lend_job(bh_now() - t0);', '        lend_present();')
+HELD_SITE = ('        const int64_t held_ns = bh_now() - t0;', '        lend_present();')
+HOLD_SITE = 'held_present = std::move(j), present_held = deferred = true, present_held_at = bh_now();'
 RENDER_BROKEN = [   # (what is broken, the exact text in vk_replay.cpp's cut (or a call site's: SITE), what replaces it)
     ("the loop's job not counted (sol r2: if (false) lend_job(job);)", 'SITE', 'lend_job(job);', 'if (false) lend_job(job);'),
     ('a deferred present counted', 'SITE', 'if (j.kind == JOB_PRESENT && !deferred) lend_present();',
      'if (j.kind == JOB_PRESENT) lend_present();'),
-    ("the held present's job not counted", 'SITE', 'lend_job(bh_now() - t0);', '(void)0;'),
+    ("the held present's job not counted", 'SITE', 'lend_job(held_ns);', '(void)held_ns;'),
+    ("the hold without deferred = (sol r3: counted when held and again when run)", 'SITE',
+     'present_held = deferred = true', 'present_held = true'),
     ('the held present not counted', 'SITE', '        lend_present();', '        (void)0;'),
     ('the version not checked', 'LEND', 'host->version >= 49 && ', ''),
     ('the longest present not kept', 'LEND', 'L.w.longest_ns = std::max(L.w.longest_ns, now - L.last);', ''),
@@ -619,14 +683,16 @@ def cut_sites(replay):
     loop = cut_between(replay, LOOP_SITE[0], LOOP_SITE[1], "the loop's call site")
     held_fn = block(replay, 'auto held_present_run = [&](bool forced) {')
     held = cut_between(held_fn, HELD_SITE[0], HELD_SITE[1], "the held present's call site")
-    return loop, held
+    if replay.count(HOLD_SITE) != 1:
+        raise SystemExit("FAIL: the hold's statement is not once in gpu/vk/vk_replay.cpp: %s" % HOLD_SITE)
+    return loop, held, HOLD_SITE
 
 
 def run_render(cxx, tmp, root, lend, sites, tag):
     d = Path(tmp) / ('render-%s' % tag)
     d.mkdir()
-    (d / 'render.cpp').write_text(RENDER.replace('@LEND@', lend).replace('@LOOP@', sites[0]).replace('@HELD@', sites[1]),
-                                  encoding='utf-8')
+    (d / 'render.cpp').write_text(RENDER.replace('@LEND@', lend).replace('@LOOP@', sites[0]).replace('@HELD@', sites[1])
+                                  .replace('@HOLD@', sites[2]), encoding='utf-8')
     exe = d / 'render.exe'
     subprocess.run([cxx, '-std=c++20', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-include', 'cstring',
                     '-I', str(root / 'gpu/vk'), str(d / 'render.cpp'), '-o', str(exe)], check=True)
@@ -641,7 +707,7 @@ def run_render(cxx, tmp, root, lend, sites, tag):
 def call_sites(replay):
     """The render thread's calls of the counting: at every job and every present that is not deferred, the held one's too"""
     held = block(replay, 'auto held_present_run = [&](bool forced) {')
-    assert 'lend_job(bh_now() - t0);' in held and 'lend_present();' in held, \
+    assert 'lend_job(held_ns);' in held and 'lend_present();' in held, \
         'vk_replay.cpp: the held present no longer counts its job and its present for HOS_RESERVE_LEND'
     loop = block(replay, 'void replay_thread_main() {')
     assert 'lend_job(job);' in loop and 'if (j.kind == JOB_PRESENT && !deferred) lend_present();' in loop, \
@@ -743,7 +809,7 @@ def main():
                     return 1
                 b_lend = lend.replace(old, new)
             else:
-                k = [n for n in (0, 1) if sites[n].count(old) == 1]
+                k = [n for n in (0, 1, 2) if sites[n].count(old) == 1]
                 if len(k) != 1:
                     print('FAIL: broken variant "%s": its text is not once in one call site: %s' % (what, old))
                     return 1

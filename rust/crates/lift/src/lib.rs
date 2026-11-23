@@ -73,6 +73,55 @@ impl<'a> Program<'a> {
         Builder::new(self, entry, func).build()
     }
 
+    /// Everything [`Program::lift`] reads to build the function at `entry`, written out: its instructions' addresses
+    /// and words, its labels, its jump tables and devirtualised calls, and of each address its code may go to (a
+    /// branch's, a call's, a table's target, the next instruction) whether that is an entry, the function a call there
+    /// reaches through the PLT, and that function's setjmp return addresses; a PLT stub's record. Two functions with
+    /// the same text lift to the same IR, so a function's key is this text's hash, and a change elsewhere in the
+    /// program (another function's code, an entry far away) leaves it as it was.
+    pub fn inputs(&self, entry: u64) -> String {
+        use std::fmt::Write as _;
+        let mut s = String::new();
+        let Some(func) = self.plan.functions.get(&entry) else { return s };
+        let _ = write!(s, "{entry:x} old={:?} labels={:?} plt={:?}", self.plan.old_only.get(&entry), func.labels, {
+            self.plan.plt.get(&entry).map(|p| (p.target, p.slot, self.callee(p.target)))
+        });
+        let mut targets = BTreeSet::new();
+        for pc in func.pcs() {
+            let w = self.image.insn(pc).unwrap_or(0);
+            let _ = write!(s, " {pc:x}:{w:08x}");
+            targets.extend([pc, pc + 4]);
+            match a64::decode(w).map(|i| i.flow()) {
+                Some(Flow::Jump { offset } | Flow::CondJump { offset } | Flow::Call { offset }) => {
+                    targets.insert(pc.wrapping_add(offset as u64));
+                }
+                Some(Flow::JumpReg) => {
+                    if let Some(t) = self.plan.jump_tables.get(&pc) {
+                        let _ = write!(s, " jt={t:x?}");
+                        targets.extend(t.iter().copied());
+                    }
+                }
+                Some(Flow::CallReg) => {
+                    if let Some(&u) = self.plan.devirt.get(&pc) {
+                        let _ = write!(s, " devirt={u:x}");
+                        targets.insert(u);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for t in targets {
+            let entry = self.plan.entries.contains(&t);
+            let callee = self.callee(t);
+            if entry || callee != t {
+                let owned = self.plan.setjmp_owners.get(&callee);
+                let called = u8::from(self.plan.entries.contains(&callee));
+                let _ = write!(s, " ->{t:x}:{}:{callee:x}:{called}:{owned:x?}", u8::from(entry));
+            }
+        }
+        s
+    }
+
     /// A PLT stub reached indirectly: X16 its GOT slot, X17 its target, as the stub leaves them, then its target.
     fn plt_stub(&self, entry: u64, stub: &plan::Plt) -> Function {
         let mut f = Function::new(entry);
@@ -233,7 +282,16 @@ impl<'p, 'a> Builder<'p, 'a> {
                 let t = self.program.callee(pc.wrapping_add(offset as u64));
                 if entries.contains(&t) {
                     self.set_link(b, pc);
-                    self.f.push(b, Op::Call { target: t });
+                    match self.program.plan.setjmp_owners.get(&t) {
+                        Some(owned) => {
+                            let mut rets = [0u64; 4];
+                            for (r, &a) in rets.iter_mut().zip(owned) {
+                                *r = a;
+                            }
+                            self.f.push(b, Op::SetjmpCall { target: t, rets })
+                        }
+                        None => self.f.push(b, Op::Call { target: t }),
+                    };
                 } else {
                     self.f.terminate(b, Term::Trap { pc, word });
                 }
@@ -294,6 +352,8 @@ impl<'p, 'a> Builder<'p, 'a> {
         }
     }
 }
+
+pub mod whole;
 
 #[cfg(test)]
 mod tests;

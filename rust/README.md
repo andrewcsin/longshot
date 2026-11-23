@@ -21,21 +21,100 @@ that need them in memory, flags are values, and the calling convention, tail cal
 | Crate | What |
 |---|---|
 | `crates/a64` | Decoder: an instruction word to a typed `Insn`; `Insn::flow()` for discovery |
-| `crates/image`, `crates/plan` | The loaded image (`image.bin`, `image.json`) and the old lifter's lift plan (`nx2/lift_plan.py`) |
+| `crates/image`, `crates/plan` | The loaded image (`image.bin`, `image.json`) and a discovery's plan: the functions, tables, stubs (also an old checkout's `lift_plan.txt`, read for parity checks) |
 | `crates/cfg` | Discovery: the functions and their control flow, the same as the old lifter's on the game (`longshot-lift discover --check`) |
 | `crates/sites` | The [hook sites](../docs/dev/reference/hooks.md): tables read, signatures resolved, each placed (`longshot-lift sites --check`) |
 | `crates/mir` | The mid IR: a function's blocks of typed SSA values over the guest state's locations, a verifier, a text dump |
 | `crates/sem` | Each instruction's semantics, from the Arm ARM, as mid IR: every integer, memory, atomic, system, floating-point and Advanced SIMD form the game uses |
-| `crates/lift` | The function builder: one discovered function as mid IR (blocks, transfers, tail calls, jump tables, traps) |
+| `crates/lift` | The function builder: one discovered function as mid IR (blocks, transfers, tail calls, jump tables, setjmp calls, traps); and `whole`, the whole lift (below) |
 | `crates/passes` | Mid IR passes: page marks shared (`marks.rs`), the guest state's dead reads and writes removed and repeated pure ops shared (`simplify.rs`) |
 | `crates/llvm` | The LLVM IR writer, with the old lifter's ABI, the state synced with the context only where it must be (`sync.rs`) |
 | `crates/profile` | The guest profile (below) |
-| `crates/longshot-lift` | The command: `discover`, `sites`, `emit`, `profile`, `words`, `decode` |
+| `crates/longshot-lift` | The command: `lift`, `discover`, `sites`, `profile`, `words`, `decode` |
+| `rt/` | The runtime the lifted code and the host share (`a64.h`, `a64_rt.c`, `a64_fp.c`), written into gen/rt/ by the lift |
 
-Still to come: the hook
-sites as edits of the mid IR (the functions a site or a patch touches stay the old lifter's), guest registers passed
-between functions in machine registers, then the new lifter as the default and the old path deleted. That happens
-only when the [parity gates](../docs/dev/reference/parity-gates.md) pass against the current one.
+Still to come: the hook sites, entry hooks and text patches as edits of the mid IR (the `edits` crate: until it is in,
+the functions they touch are *held*, below), guest registers passed between functions in machine registers. The new
+builder replaces the old one only when the [parity gates](../docs/dev/reference/parity-gates.md) pass.
+
+## The whole lift
+
+`longshot-lift lift`, and the library call the driver makes, `lift::whole::run(&LiftOptions, &Reporter)`, take the
+game's image (`image.bin`, `image.json`) and the repository's tables and write gen/: nothing of the old lifter or of
+`nx2/` is read.
+
+```
+longshot-lift lift --work <dir> --repo <checkout> --exefs <dir>      # <dir>/image read, <dir>/gen written
+```
+
+1. **Discovery** (`cfg`): the entries from the image alone (the modules' symbols, relocations, unwind tables, BL and
+   ADR targets, the HLE hooks), the functions walked, the jump tables, PLT stubs and setjmp owners. `--entries` adds
+   entries, `--devirt` devirtualised calls. Two seconds on the game.
+2. **The edits** (`sites` places host/game's site tables; host/'s `ENTRY_HOOK_SYM` hooks; `--patched`, the text
+   patches' addresses): one seam, `whole::edits::Edits::apply(entry, &mut mir::Function)`, which the edits crate's
+   `apply` replaces. Until then an edited function is held: left out of the units, listed in `gen/held.txt`, and the
+   lift is not complete (`LiftOutcome::complete()`, the command's exit status without `--allow-held`).
+   `lift --check-plan <lift_plan.txt>` compares the discovery and the edited functions with an older checkout's plan.
+3. **The units**: every other function lifted, its marks shared and its state simplified, into units cut by
+   estimated compile cost (below), several units at once (`--jobs`).
+4. **The other files**: the function table, the boot constants, the import stubs, the runtime (below).
+
+The cache, all in gen/:
+- `lift.key`, written last: a key of everything the lift's files are made of (the lifter's sources, hashed into the
+  program by `crates/lift/build.rs`; the image's files; the options; the site tables' files for this build; what of
+  host/'s sources the lift reads; `main.npdm`; the profile). The same key, with every file there at its size: the lift
+  is skipped (0.2 s). `--store <dir>` keeps the newest three lifts by key, hard-linked, for other work folders.
+- Each function has a key of exactly what lifting it reads (`lift::Program::inputs`: its instructions and words, its
+  labels and tables, and of each address its code goes to whether that is an entry, where a PLT stub leads and the
+  setjmp owner there; its edits; its profile counts), and each unit a key of the lifter, the IR options and its
+  functions' keys. A unit whose key is the one `units.txt` lists, with its file at its size, is not lifted again; a
+  unit lifted again to the same text is not written again (its time kept), so the compile, which keys objects by
+  their bytes, sees only the units whose text changed.
+
+On the game: a whole lift is 76 s on one core (about 5.7 GB of IR in 495 units, 6 s with every unit kept), and
+lifting it twice gives the same bytes. An instruction of one function changed (as an ExeFS patch does): one unit lifted
+and written again, 11 MB. One site's table entry changed: the one unit of its function. A lowering detail changed in
+the IR writer (a line after each counter read): every unit lifted, one written.
+
+## Units
+
+Functions go into units in address order, the profile's hot ones into `lifted_hot_*` units of their own. A unit holds
+about `--unit-cost` (80,000) of estimated compile cost, a hot one `--hot-unit-cost` (20,000): a function costs its
+instructions plus their square over 4,096, as LLVM's passes over one big function grow faster than its size. Where a
+unit ends depends on the functions around it only: past half its budget, before a function whose entry's hash ends
+in four zero bits, and before one that would take it past its budget. So one function's change moves at most the
+boundaries beside it, and a unit's name is its first entry (`lifted_<entry>.ll`), the same from lift to lift. On the
+game the largest unit is 25 MB of IR (a single function of that size), against 400 MB for the 4,096-function units
+before.
+
+## The gen/ folder
+
+What the lift writes and the compile builds. Every file is written whole by a rename, and only when its bytes change.
+
+| File | What | Built |
+|---|---|---|
+| `lifted_<entry>.ll`, `lifted_hot_<entry>.ll` | The lifted functions, LLVM IR, `f_<entry>(ptr)` each | each one object; hot ones at the hot code's level |
+| `units.txt` | A line per unit, most costly first: `<file> <compile cost> <bytes> <key> <content sha1> <functions>` (the cost in bytes of IR, a function's size plus its square over 1.4 MB): the compile's order and its object keys start from it | read by the compile |
+| `table.c` | `a64_fn_count`, `a64_fn_addr[]`, `a64_fn_ptr[]`: every function and hooked address, ascending (what `a64_lookup` searches); each hooked address's `f_<address>`, a tail call of its host function | one object |
+| `imports.c` | A stub for each hooked symbol host/ does not define (logs its first call, returns 0), and each NVN function routed to `nvn2_dispatch` | one object |
+| `image.c` | The boot constants host/hos_main.c reads (`hos_image_base` ..., the modules' DT_INIT, the entry points, the main thread's stack, priority and core from `main.npdm`, the thread hooks) | one object |
+| `rt/a64.h`, `rt/a64_config.h` | The guest model: the context, guest memory, the page marks, the runtime's calls; the config is the lift's choices (the window's base, the marks' table, the GPU page bitmap, polls), which the host must be compiled with: `-I gen/rt`, and none of those defined on the command line | included by host/ and gpu/ |
+| `rt/a64_rt.c`, `rt/a64_fp.c` | The runtime (below) | an object each |
+| `functions.txt` | `<entry> <instructions> <unit>` a function (`held` for a held one) | (tools: profiles, Tracy) |
+| `held.txt` | `<entry> <unit> <why>` a held function | none: a lift with any is not the whole game |
+| `profile_map.txt` | (`--profile-generate`) what each unit's counters count | read by `longshot-lift profile` |
+| `lift.key` | The lift's key and counts | none |
+
+## The runtime
+
+`rt/` is the lifter's own runtime, made from a64-kit's `rt/` and nx2/rtgen.py's changes with everything only the old C
+lift used left out (suyu's helpers, the FPX headers, the inline-site macros): what the IR calls (`a64_svc`,
+`a64_trap`, `a64_icall_site`, `a64_ijump_site`, `a64_lookup`, the exclusive monitor `recomp_ldxr` ... `recomp_clrex`,
+`recomp_cntpct`, the setjmp calls `recomp_sj_*`, `a64_icall`; `a64_dirty` it defines, `a64_poll_cur`, `a64_gpu_pages`
+and `lsp_register` are the host's), and what the host uses of the old one (the context, `recomp_load*`/`store*`,
+`A64_MARK`, `A64_POLL`, `a64_vset64`, the weak hooks it overrides). `a64_fp.c` holds the two exact float helpers host
+code calls in place of guest instructions (`recomp_fpe_fma32`, `recomp_fpe_div32`), under the lifter's float model
+(below): FZ and DN read, Arm's NaNs, no cumulative flags.
 
 ## Two builders, side by side
 
@@ -92,7 +171,7 @@ Rust 1.99.1, as `scripts/renhdrum.py` pins it. The few dependencies (serde, serd
 by checksum in `Cargo.lock`.
 
 ```
-cd lifter && cargo build --release
+cd rust && cargo build --release
 python -I tests/test_lifter.py --cargo cargo --llvm-mc llvm-mc          # (tests/run_all.py runs both where their
 python -I tests/test_lifter_semantics.py --cargo cargo --cxx clang++    #  tools are found)
 ```

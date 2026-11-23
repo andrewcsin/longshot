@@ -86,11 +86,20 @@ pub struct Hook {
     pub sym: String,
 }
 
+/// A module's record in `image.json`: the module and its DT_INIT.
+#[derive(Deserialize)]
+struct ModuleMeta {
+    #[serde(flatten)]
+    module: Module,
+    #[serde(default)]
+    init: u64,
+}
+
 #[derive(Deserialize)]
 struct Meta {
     base: u64,
     end: u64,
-    modules: Vec<Module>,
+    modules: Vec<ModuleMeta>,
     #[serde(default)]
     hooks: Vec<Hook>,
     #[serde(default)]
@@ -106,6 +115,7 @@ pub struct Image {
     code: Vec<Range<u64>>,
     hooks: Vec<Hook>,
     exports: BTreeMap<String, u64>,
+    inits: Vec<u64>,
 }
 
 impl Image {
@@ -126,10 +136,9 @@ impl Image {
                 meta.end
             )));
         }
-        let mut image = Image::new(meta.base, mem, meta.modules)?;
-        image.hooks = meta.hooks;
-        image.exports = meta.exports;
-        Ok(image)
+        let inits = meta.modules.iter().map(|m| m.init).collect();
+        let modules = meta.modules.into_iter().map(|m| m.module).collect();
+        Ok(Image::new(meta.base, mem, modules)?.with_tables(meta.hooks, meta.exports, inits))
     }
 
     /// An image of `mem` from `base`, with these modules (each module's `.text` within the memory).
@@ -143,7 +152,23 @@ impl Image {
                 bad.start, bad.end
             )));
         }
-        Ok(Image { base, mem, modules, code, hooks: Vec::new(), exports: BTreeMap::new() })
+        let inits = vec![0; modules.len()];
+        Ok(Image { base, mem, modules, code, hooks: Vec::new(), exports: BTreeMap::new(), inits })
+    }
+
+    /// This image with the metadata's tables: the host's functions at guest addresses, the exported symbols, and each
+    /// module's DT_INIT (an absolute address, 0 for none), in module order.
+    pub fn with_tables(mut self, hooks: Vec<Hook>, exports: BTreeMap<String, u64>, mut inits: Vec<u64>) -> Image {
+        inits.resize(self.modules.len(), 0);
+        self.hooks = hooks;
+        self.exports = exports;
+        self.inits = inits;
+        self
+    }
+
+    /// Each module's DT_INIT, an absolute address (0 for none), in module order.
+    pub fn inits(&self) -> &[u64] {
+        &self.inits
     }
 
     /// The first address.

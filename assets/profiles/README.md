@@ -8,10 +8,9 @@ replaced by the guest profile, rust/README.md "The guest profile".)
 ## longshot_vk.profdata.xz: the renderer's
 
 The Vulkan back end's play profile (`RX_VK_PGO`; docs/dev/developing.md, "Record the renderer's play profile"),
-compressed with xz. The old builder unpacked it into the work folder and built the renderer with it; longshot-build
-uses a profile only where `RX_VK_PGO=<file>` names one (rust/crates/build-compile/src/options.rs), so this one is not
-used by a player's build until the new builder takes it again. A compiler that can't read it builds the renderer
-without it.
+compressed with xz. longshot-build unpacks it into the work folder (`longshot_vk.shipped.profdata`) and builds the
+renderer's own files with it, unless `RX_VK_PGO` says otherwise (rust/crates/build-compile/src/vk_profile.rs). A
+compiler that can't read it builds the renderer without it.
 
 One profile for every build for now. It ages rather than breaks: a function changed since the recording is compiled as
 if there were no profile, the rest keep theirs. Record it again before a release, and when the renderer has changed much.

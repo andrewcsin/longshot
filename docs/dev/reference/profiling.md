@@ -182,31 +182,16 @@ Plots: `frame ms (renderer)`, and with `RX_VK_FRAME_TRACE=1` six of the frame tr
 
 ### The game's own functions
 
-Linux builds only. Lifted functions get zones (blue) from a list: [`nx2/tracy_funcs.txt`](../../../nx2/tracy_funcs.txt) (the job loops and
-the main thread's frame phases), plus `LONGSHOT_TRACY_FUNCS=<file>` of your own at build time. Format, one a line:
-
-```
-<guest address> [calls] [zone name]
-```
-
-- A listed function is a zone each time it runs; its text is the object it ran on and the caller.
-- `calls` also makes each indirect call it makes a zone (`game call`), for dispatch points such as job loops. Its chunk
-  is recompiled.
-- Objects are named by RTTI class name where there is one, else a short string the object points at, else its vtable.
-
-A list of your own is made from the game: keep it outside the checkout. `HOS_TRACY_GAME=0` leaves the game zones out of
-a capture (`funcs` or `calls` keeps one kind). A zone left open by `longjmp`, or a function inlined into a caller in its
-own chunk, gets no clean zone. [`nx2/tracy_funcs.py`](../../../nx2/tracy_funcs.py) builds the wrappers.
-
-If a capture stops with "Invalid order of zone begin and end events", look in the log for `tracy: a game zone ... ended
-out of turn` or `tracy: a fiber switch ... with N game call zones open`; for the second, build with
-`LONGSHOT_TRACY_FIBERS=1` (fibers as Tracy fibers; much slower, so off by default).
+The lifted game code has no zones of its own: the old builder's lift wrapped listed functions in zones
+(`tracy_funcs.txt`, `HOS_TRACY_GAME`), and the Rust lifter writes none yet. A capture shows the host's and the
+renderer's zones, and the game's time between them. If a capture stops with "Invalid order of zone begin and end
+events" around a fiber switch, build with `LONGSHOT_TRACY_FIBERS=1` (fibers as Tracy fibers; much slower, so off by
+default).
 
 ### Adding a zone
 
 Include `host/hos_tracy.h` (C or C++); its top lists the macros. Put `HT_SCOPE("name");` at the start of a block, inside
-`#ifdef TRACY_ENABLE` ... `#endif`, so builds without Tracy and the source-cutting checks never see it
-([`tests/test_tracy_funcs.py`](../../../tests/test_tracy_funcs.py)). Use `HT_SCOPE_DRAW` for anything per draw, and keep
+`#ifdef TRACY_ENABLE` ... `#endif`, so builds without Tracy and the source-cutting checks never see it. Use `HT_SCOPE_DRAW` for anything per draw, and keep
 zones off loops that run more than a few thousand times a frame.
 
 ### Cost

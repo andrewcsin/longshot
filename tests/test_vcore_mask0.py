@@ -114,7 +114,9 @@ static void *hos_guest_range(uint64_t a, uint64_t n) { (void)a, (void)n; return 
 static HosThread *cur;
 @CORE@
 static void pin_by_core(HosThread *t) { (void)t; }
+static void vc_set_affinity(HosThread *t, int ideal, uint64_t mask);
 static void vc_note_mask_change(HosThread *t);
+static void vc_note_mask_change_locked(HosThread *t);
 static int vc_mask_changed(uint64_t old_mask, uint64_t new_mask);
 @AFFINITY@
 static int hos_thread_wrapper_mask(HosThread *t, uint32_t *out) {
@@ -124,6 +126,13 @@ static int hos_thread_wrapper_mask(HosThread *t, uint32_t *out) {
     return 1;
 }
 @VCORES@
+#ifdef HAVE_MASK_SET
+static void vc_note_mask_change(HosThread *t) {   /* (the fixture's direct calls; production calls the locked form) */
+    AcquireSRWLockExclusive(&vc_lock);
+    vc_note_mask_change_locked(t);
+    ReleaseSRWLockExclusive(&vc_lock);
+}
+#endif
 static int bad;
 static void check(int ok, const char *what) { if (!ok) { printf("FAIL: %s\n", what); bad = 1; } }
 static void thread(HosThread *t, const char *name, int prio, uint64_t mask) {

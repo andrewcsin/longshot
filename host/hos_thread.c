@@ -117,23 +117,20 @@ static void pin_by_core(HosThread *t) {
 #endif
 }
 #if !defined(__EMSCRIPTEN__)
-static void vc_note_mask_change(HosThread *t);
+static void vc_set_affinity(HosThread *t, int ideal, uint64_t mask);
+static void vc_note_mask_change_locked(HosThread *t);
 static int vc_mask_changed(uint64_t old_mask, uint64_t new_mask);
 #endif
 void hos_thread_affinity(HosThread *t, int ideal, uint64_t mask) {
+#if !defined(__EMSCRIPTEN__)
+    vc_set_affinity(t, ideal, mask);
+#else
     if (ideal >= 0) t->ideal_core = ideal;
-    const uint64_t old_mask = t->core_mask;
-    const int was_set = t->mask_set;
     /* (the real kernel refuses an empty affinity; 0 is this game's own no-affinity convention, and its
        trampoline caches the entry core for it) */
     t->core_mask = mask;
     t->mask_set = 1;
     pin_by_core(t);
-#if !defined(__EMSCRIPTEN__)
-    if (!was_set || vc_mask_changed(old_mask, mask)) vc_note_mask_change(t);
-#else
-    (void)old_mask;
-    (void)was_set;
 #endif
 }
 uint64_t hos_thread_mask(HosThread *t) { return t->core_mask; }
@@ -1914,9 +1911,9 @@ static void vc_wake_holder(HosThread *t) {
 }
 /* A post-start mask change can leave the holder on a core the new mask excludes. Ask it to yield at its next
    checkpoint; the reacquisition uses the new mask. A change that keeps the same core syncs the cell now. */
-static void vc_note_mask_change(HosThread *t) {
+/* (vc_set_affinity calls this with vc_lock held) */
+static void vc_note_mask_change_locked(HosThread *t) {
     if (!hos_vcores_on() || !t) return;
-    AcquireSRWLockExclusive(&vc_lock);
     const uint32_t mask = vc_mask(t);
     if (t->vc_held) {
         const int c = t->vc_held - 1;
@@ -1932,6 +1929,19 @@ static void vc_note_mask_change(HosThread *t) {
             vc_sync_tls(t, c);
         }
     }
+}
+/* the game's SetThreadCoreMask: publish the ideal core, mask and mask_set together for the scheduler */
+static void vc_set_affinity(HosThread *t, int ideal, uint64_t mask) {
+    AcquireSRWLockExclusive(&vc_lock);
+    if (ideal >= 0) t->ideal_core = ideal;
+    const uint64_t old_mask = t->core_mask;
+    const int was_set = t->mask_set;
+    /* (the real kernel refuses an empty affinity; 0 is this game's own no-affinity convention, and its
+       trampoline caches the entry core for it) */
+    t->core_mask = mask;
+    t->mask_set = 1;
+    pin_by_core(t);
+    if (!was_set || vc_mask_changed(old_mask, mask)) vc_note_mask_change_locked(t);
     ReleaseSRWLockExclusive(&vc_lock);
 }
 static void vc_take(HosThread *t, int c) {

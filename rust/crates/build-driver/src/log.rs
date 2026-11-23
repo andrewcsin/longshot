@@ -1,7 +1,8 @@
 //! The run log: the build's event stream as it goes to stdout, also written to the work folder's `build.log` (and a
-//! file the caller names), whole lines at a time, without the player's home folder (players attach the log to build
-//! problems; stdout, which a launcher reads, stays as it is).
+//! file the caller names), whole lines at a time, without the player's home folder and name (the game's rule:
+//! crate::redact; players attach the log to build problems; stdout, which a launcher reads, stays as it is).
 
+use crate::redact::Who;
 use std::io::Write;
 use std::path::Path;
 
@@ -10,7 +11,7 @@ pub struct Tee {
     out: Box<dyn Write + Send>,
     files: Vec<std::fs::File>,
     line: Vec<u8>,
-    home: Option<String>,
+    who: Who,
 }
 
 impl Tee {
@@ -26,21 +27,33 @@ impl Tee {
                 Err(e) => eprintln!("the build log {} was not opened: {e}", f.display()),
             }
         }
-        let home = std::env::var(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).ok().filter(|h| h.len() > 1);
-        Tee { out, files: opened, line: Vec::new(), home }
+        Tee { out, files: opened, line: Vec::new(), who: Who::here() }
     }
 
     fn redact(&self, line: &str) -> String {
-        match &self.home {
-            Some(h) => {
-                let mut s = line.replace(h.as_str(), "~");
-                if cfg!(windows) {
-                    // (JSON escapes a backslash: the home folder as a JSON string's text too)
-                    s = s.replace(&h.replace('\\', "\\\\"), "~");
-                }
-                s
-            }
-            None => line.to_string(),
+        let s = self.who.redact(line);
+        if self.who.windows && self.who.home.contains('\\') {
+            // (JSON escapes a backslash: the home folder as a JSON string's text too)
+            let json = Who { home: self.who.home.replace('\\', "\\\\"), ..self.who.clone() };
+            return json.redact(&s);
+        }
+        s
+    }
+
+    fn write_line(&mut self, line: &[u8]) {
+        let text = self.redact(&String::from_utf8_lossy(line));
+        for f in &mut self.files {
+            let _ = f.write_all(text.as_bytes());
+        }
+    }
+}
+
+impl Drop for Tee {
+    fn drop(&mut self) {
+        // (what was left without its line break: written at the end)
+        if !self.line.is_empty() {
+            let rest = std::mem::take(&mut self.line);
+            self.write_line(&rest);
         }
     }
 }
@@ -51,10 +64,7 @@ impl Write for Tee {
         self.line.extend_from_slice(b);
         while let Some(i) = self.line.iter().position(|&c| c == b'\n') {
             let line: Vec<u8> = self.line.drain(..=i).collect();
-            let text = self.redact(&String::from_utf8_lossy(&line));
-            for f in &mut self.files {
-                let _ = f.write_all(text.as_bytes());
-            }
+            self.write_line(&line);
         }
         Ok(b.len())
     }
@@ -76,12 +86,14 @@ mod tests {
         let d = std::env::temp_dir().join(format!("build-driver-log-{}", std::process::id()));
         let f = d.join("build.log");
         let mut t = Tee::new(Box::new(std::io::sink()), &[&f]);
-        t.home = Some("/home/player".into());
+        t.who = Who { home: "/home/player".into(), user: "player".into(), folder: String::new(), windows: false };
         write!(t, "reading /home/player/Games/x.nup").unwrap();
-        writeln!(t, " now").unwrap();
+        writeln!(t, " now, from /media/player/usb").unwrap();
         write!(t, "half").unwrap();
         t.flush().unwrap();
-        assert_eq!(std::fs::read_to_string(&f).unwrap(), "reading ~/Games/x.nup now\n");
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "reading ~/Games/x.nup now, from /media/<user>/usb\n");
+        drop(t);
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "reading ~/Games/x.nup now, from /media/<user>/usb\nhalf");
         let _ = std::fs::remove_dir_all(&d);
     }
 }

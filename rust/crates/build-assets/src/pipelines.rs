@@ -604,6 +604,44 @@ mod tests {
     }
 
     #[test]
+    fn the_tour_s_list_first_each_pipeline_once_and_a_damaged_source_left_out() {
+        let d = std::env::temp_dir().join(format!("build-assets-ship-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join(CONTRIB)).unwrap();
+        let xz = |keys: &[u64]| {
+            let (bytes, _) = pack(keys.iter().map(|&k| compute_record(k)).collect());
+            let mut out = Vec::new();
+            lzma_rs::xz_compress(&mut &bytes[..], &mut out).unwrap();
+            out
+        };
+        // (the contributed lists are merged by name, after the tour's whatever their names: "a" sorts before "tour")
+        std::fs::write(d.join(TOUR), xz(&[10, 20])).unwrap();
+        std::fs::write(d.join(CONTRIB).join("a.bin.xz"), xz(&[30, 10])).unwrap();
+        std::fs::write(d.join(CONTRIB).join("a.md"), "- GPU: made up\n").unwrap();
+        std::fs::write(d.join(CONTRIB).join("b.bin.xz"), b"\xfd7zXZ\x00 cut short").unwrap();
+        std::fs::write(d.join(CONTRIB).join("c.bin.xz"), xz(&[40, 20, 50])).unwrap();
+        let mut lines = Vec::new();
+        let recs = merged(&d, &mut |l| lines.push(l)).unwrap();
+        assert_eq!(compute_keys(&recs), [10, 20, 30, 40, 50], "the tour's first, then by name, each once");
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].starts_with("left out of the shipped pipeline state list: ") && lines[0].contains("b.bin.xz"));
+        let game = d.join("game");
+        std::fs::create_dir_all(&game).unwrap();
+        assert_eq!(ship(&d, &game, &mut |_| {}).unwrap(), 5);
+        let shipped = std::fs::read(game.join(SHIPPED)).unwrap();
+        assert_eq!(compute_keys(&parse(&shipped, "shipped", true).unwrap()), [10, 20, 30, 40, 50]);
+        // (no source reads: nothing shipped)
+        std::fs::remove_dir_all(&game).unwrap();
+        std::fs::create_dir_all(&game).unwrap();
+        let only_bad = d.join("bad");
+        std::fs::create_dir_all(only_bad.join(CONTRIB)).unwrap();
+        std::fs::write(only_bad.join(CONTRIB).join("b.bin.xz"), b"junk").unwrap();
+        assert_eq!(ship(&only_bad, &game, &mut |_| {}).unwrap(), 0);
+        assert!(!game.join(SHIPPED).exists());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
     fn names_the_order_can_rely_on() {
         assert!(good_name("ap1017-rtx-4090"));
         assert!(good_name("a.b_c"));

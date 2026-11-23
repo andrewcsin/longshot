@@ -1,4 +1,5 @@
-"""The saved logs without the player's user name (host/log_redact.c, gpu/vk/compat/longshot_redact.h).
+"""The saved logs without the player's user name (host/log_redact.c, gpu/vk/compat/longshot_redact.h, and the builder's
+log: rust/crates/build-driver/src/redact.rs).
 
 - the shared rule: the home folder as a whole is ~ (%USERPROFILE% on Windows), the user's name as a folder of any path <user>,
   and the rest of each path stays: names with spaces, an apostrophe, letters outside ASCII; another drive's Users folder;
@@ -9,11 +10,14 @@
 - a log file once its run has ended (hos_log_redact_file): rewritten in place, only when it is the run named, left alone
   when already clean, longer and shorter lines both;
 - the Insert menu's Bug report: the same output, line for line;
+- the builder's log (longshot-build's build.log and --log file): the same output, line for line, and this PC's home folder
+  and name from the environment (build-driver's redact example, run with cargo; skipped without it);
 - the places that call it (source checks): hos_vlog and hos_fatal, the start's rotation, the crash watch, the crash window and
   the Bug report sharing the one implementation.
 """
 import argparse
 import os
+import shutil
 import subprocess
 import tempfile
 from pathlib import Path
@@ -175,6 +179,27 @@ def menu_checks(cxx, exe, tmp):
         assert run(menu, [*hx, str(windows)], line) == want == run(exe, ["core", *hx, str(windows)], line), ("menu", line)
 
 
+def builder_checks(cargo, exe):
+    """the builder's log (build-driver's rule, through its redact example): the same output as the shared rule, line for line"""
+    subprocess.run([cargo, "build", "-q", "--release", "-p", "build-driver", "--example", "redact"], cwd=ROOT / "rust",
+                   check=True, timeout=1800)
+    example = ROOT / "rust" / "target" / "release" / "examples" / ("redact.exe" if os.name == "nt" else "redact")
+
+    def rust(args, text, env=None):   # (run directly: its environment is the case's, which cargo's own lookup may not take)
+        r = subprocess.run([str(example), *args], input=text.encode("utf-8"), capture_output=True, env=env, timeout=60)
+        assert r.returncode == 0, (args, r.stderr.decode("utf-8", "replace"))
+        return r.stdout.decode("utf-8")
+    lines = "".join(line for line, *_ in CASES)
+    for windows in (0, 1):
+        for _, home, user, _, _ in CASES:
+            hx = [home.encode("utf-8").hex(), user.encode("utf-8").hex()]
+            want = run(exe, ["core", *hx, str(windows)], lines)
+            assert rust(["core", *hx, str(windows)], lines) == want, ("builder", home, user, windows)
+    if os.name != "nt":
+        line = "[build] reading /home/al/Games/x.nup and /run/media/al/SD\n"
+        assert rust(["line"], line, env_for("/home/al", "al")) == run(exe, ["line"], line, env_for("/home/al", "al"))
+
+
 def env_for(home, user):
     env = dict(os.environ)
     if os.name == "nt":
@@ -259,6 +284,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--cc", default=os.environ.get("CC", "gcc"))
     ap.add_argument("--cxx", default=os.environ.get("CXX", "g++"))
+    ap.add_argument("--cargo", default=shutil.which("cargo"), help="the builder's half: skipped without cargo")
     a = ap.parse_args()
     source_checks()
     with tempfile.TemporaryDirectory(prefix="log-redact-") as t:
@@ -268,6 +294,10 @@ def main():
         menu_checks(a.cxx, exe, tmp)
         here_checks(exe, tmp)
         file_checks(exe, tmp)
+        if a.cargo:
+            builder_checks(a.cargo, exe)
+        else:
+            print("  (no cargo: the builder's log rule not compared)")
     print("PASS: the saved logs without the user name (the rule in C, the game's line, the file after its run, "
           "the callers)")
 

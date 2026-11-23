@@ -6,7 +6,7 @@
 //! translation, and its children follow, since theirs are made from it. The panes' memory is reached through
 //! [`PaneMem`]: [`GameMem`] is the game's (over `oot::sysmods::widescreen`), and the tests give their own.
 
-use oot::layout::sysmods::wide::DIRTY_RECT;
+use oot::layout::sysmods::wide::{DIRTY_RECT, DIRTY_TRANSFORM};
 use oot::sysmods::widescreen::{Layout, Pane, guest_is};
 
 use crate::hud::{HudTransform, IDENTITY};
@@ -41,6 +41,8 @@ pub trait PaneMem {
     fn scale_transform(&mut self, pane: u64, n: u64, k: f32);
     /// Marks it for its rectangle to be made again.
     fn mark_rect(&mut self, pane: u64);
+    /// Marks it for its transform to be made again.
+    fn mark_transform(&mut self, pane: u64);
     /// Whether it is still one of `layout`'s panes (a layout let go leaves its panes' addresses to others).
     fn alive(&self, pane: u64, layout: u64) -> bool;
     /// Its class by its layout's name and its own, and its layout's name's guest string.
@@ -107,6 +109,9 @@ impl PaneMem for GameMem {
     }
     fn mark_rect(&mut self, pane: u64) {
         Pane(pane).mark(DIRTY_RECT);
+    }
+    fn mark_transform(&mut self, pane: u64) {
+        Pane(pane).mark(DIRTY_TRANSFORM);
     }
     fn alive(&self, pane: u64, layout: u64) -> bool {
         layout != 0 && Layout(layout).holds(Pane(pane))
@@ -365,6 +370,23 @@ impl Ui {
     }
 }
 
+impl Ui {
+    /// The mod stops: every pane still noted is put back as the game makes it (a list's width as it was, its
+    /// transform made again by the game at its next calculate pass), and nothing is noted any more. From the main
+    /// thread, between the game's frames: the C never stopped, so this has no counterpart there.
+    pub fn release(&mut self, mem: &mut impl PaneMem) {
+        for i in 0..self.nodes.len() {
+            let n = self.nodes[i];
+            if n.key == 0 || n.dead || !mem.alive(n.key, n.layout) {
+                continue;
+            }
+            self.restore_width(mem, i, n.key);
+            mem.mark_transform(n.key);
+        }
+        *self = Ui::new();
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod fake {
     //! Panes in a map, for the tests.
@@ -469,6 +491,9 @@ pub(crate) mod fake {
             }
         }
         fn mark_rect(&mut self, pane: u64) {
+            self.at(pane).dirty = true;
+        }
+        fn mark_transform(&mut self, pane: u64) {
             self.at(pane).dirty = true;
         }
         fn alive(&self, pane: u64, layout: u64) -> bool {
@@ -636,5 +661,32 @@ mod tests {
         let wx = ui.shape().wx;
         assert_eq!(ui.size(HEARTS), (Some(wx), None), "a frame corner drawn the screen's width");
         assert_eq!(ui.size(0xdead), (None, None));
+    }
+
+    #[test]
+    fn a_release_puts_the_lists_back_and_forgets_everything() {
+        let mut ui = Ui::new();
+        let mut mem = FakeMem::default();
+        mem.add(ROOT, HUD, ("PaShortCutSlideList_00", "N_SlideList_00"), [0.0, 0.0, 1000.0, 100.0]);
+        mem.panes.get_mut(&ROOT).unwrap().flags = TYPE_HOST << 22;
+        let inp = TickIn {
+            ratio: 21.0 / 9.0,
+            hud_layout: 0,
+            menus_extended: true,
+            keep_mask: 0x1f,
+            keep_forced: false,
+            placements: [DEFAULT_PLACEMENT; 3],
+        };
+        ui.tick(&inp, &mem);
+        ui.built(&mut mem, HUD);
+        let mwx = ui.shape().mwx;
+        assert!(mwx > 1.0);
+        assert_eq!(mem.get(ROOT).w, 1000.0 * mwx, "the carousel widened as it is built");
+        mem.panes.get_mut(&ROOT).unwrap().dirty = false;
+        ui.release(&mut mem);
+        assert_eq!(mem.get(ROOT).w, 1000.0, "put back");
+        assert!(mem.get(ROOT).dirty);
+        assert!(ui.node(ROOT).is_none());
+        assert!(!ui.shape().on);
     }
 }

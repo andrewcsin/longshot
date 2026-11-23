@@ -1,11 +1,8 @@
 """(longshot) Builds gpu/vk/tests/lower_test.exe and runs it over a folder of dumped native programs
 (RX_VK_DUMP_FAILED=<folder> in a run): what the Ampere -> Maxwell lowering still rejects, by reason and opcode.
-    python -I nx2/lower_test.py <folder> [samples]
+    python -I nx2/lower_test.py <folder> [samples]   (CXX: the C++ compiler, else clang++)
 """
-import os, subprocess, sys
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import kit  # noqa: E402,F401  (puts the a64-kit tools on sys.path)
-import toolchain  # noqa: E402
+import os, shutil, subprocess, sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.path.join(ROOT, "gpu", "vk", "tests", "lower_test.cpp")
@@ -18,7 +15,8 @@ def main():
         print(__doc__)
         return 2
     if not os.path.exists(EXE) or max(os.path.getmtime(SRC), os.path.getmtime(HDR)) > os.path.getmtime(EXE):
-        cmd = [toolchain.find("clang++")] + toolchain.native_target() + [
+        cxx = os.environ.get("CXX") or shutil.which("clang++") or "clang++"
+        cmd = [cxx] + [
             "-std=c++20", "-O1", "-Wno-everything", "-I" + os.path.join(ROOT, "gpu", "vk", "eden"),
             "-I" + os.path.join(ROOT, "gpu", "vk", "compat"), SRC, "-o", EXE]
         subprocess.run(cmd, check=True)

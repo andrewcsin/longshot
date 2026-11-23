@@ -20,8 +20,8 @@ enum Val {
     Reg(u32),
     /// A register from before the window plus an immediate.
     RegOff(u32, u64),
-    /// A load from `base + (index << shift)` of `size` bytes (signed or not).
-    Load { base: Box<Val>, index: u32, size: u32, signed: bool },
+    /// A load from `base + (index << shift)` of `size` bytes (signed or not), at `at`.
+    Load { base: Box<Val>, index: u32, size: u32, signed: bool, at: u64 },
     /// `a + (b << k)`, either side unknown.
     Add(Option<Box<Val>>, Option<Box<Val>>, u32),
 }
@@ -89,6 +89,14 @@ fn auth_end(w: u32) -> bool {
 /// An integer load with a register offset (LDR*, not a store).
 fn is_ldr_reg(w: u32) -> bool {
     w & 0x3b20_0c00 == 0x3820_0800 && (w >> 26) & 1 == 0
+}
+
+/// A function's edges for [`Discovery::index_bound`]: its predecessors, its start, and its BRs whose targets are not known
+/// yet (the edges the predecessors lack)
+struct Flow<'a> {
+    preds: &'a Preds,
+    start: u64,
+    open: &'a [u64],
 }
 
 /// Where a search for a hoisted table register starts: at the table's load, when the window writes the register again
@@ -201,14 +209,9 @@ impl Discovery<'_> {
                 if let Some(b) = bounds.general.as_mut().filter(|b| b.count.is_none()) {
                     b.count = Some(count_of(b.imm));
                 }
-            } else if w & 0x7f80_0000 == 0x1200_0000 && (w >> 16) & 63 == 0 {
-                let (imms, nbit) = ((w >> 10) & 63, (w >> 22) & 1);
-                if (nbit != 0 || w >> 31 == 0) && imms < 31 {
-                    bounds.regs.insert(d, 1 << (imms + 1));
-                } else {
-                    bounds.regs.remove(&d);
-                }
             } else if w & 0x7fe0_ffe0 == 0x2a00_03e0 {
+                // (a mask's bound is not taken here: the window crosses conditional branches and their targets, and
+                // runs past the table's load. index_bound finds it from the load, on every way in)
                 match bounds.regs.get(&m).copied() {
                     Some(b) => bounds.regs.insert(d, b),
                     None => bounds.regs.remove(&d),
@@ -243,7 +246,7 @@ impl Discovery<'_> {
                 let base = r.or_reg(n);
                 let v = match base {
                     Some(base) if opc != 0 => {
-                        Some(Val::Load { base: Box::new(base), index: m, size: 1 << size, signed: opc >= 2 })
+                        Some(Val::Load { base: Box::new(base), index: m, size: 1 << size, signed: opc >= 2, at: pc })
                     }
                     _ => None,
                 };
@@ -278,14 +281,14 @@ impl Discovery<'_> {
             _ => return self.adr_targets(br_pc, reg),
         };
         let (a, b) = if matches!(a.as_deref(), Some(Val::Load { .. })) { (b, a) } else { (a, b) };
-        let (Some(Val::Const(base)), Some(Val::Load { base: table, index, size, signed })) =
+        let (Some(Val::Const(base)), Some(Val::Load { base: table, index, size, signed, at: load_pc })) =
             (a.as_deref(), b.as_deref())
         else {
             self.stats.bump("jt_unrecognized");
             self.miss(br_pc, reg);
             return None;
         };
-        let (base, size, signed) = (*base, *size, *signed);
+        let (base, size, signed, load_pc) = (*base, *size, *signed, *load_pc);
         // (a bound on the very register that indexes the table wins)
         let count = bounds.regs.get(index).copied().or(bounds.general.and_then(|b| b.count));
         let tables: BTreeSet<u64> = match **table {
@@ -313,8 +316,24 @@ impl Discovery<'_> {
             _ => return None,
         };
         // (no compare bounds the index in the window: what the index is made of may, as `and w12, w24, #1; orr w12,
-        // w12, w17` with w17 a one-bit field)
-        let count = count.or_else(|| self.index_bound(br_pc, *index, 0));
+        // w12, w17` with w17 a one-bit field, made in the load's own block)
+        let count = count.or_else(|| {
+            let (lo, hi) = self.function_extent(load_pc);
+            if hi - lo > MAX_EXTENT {
+                return None;
+            }
+            let preds = self.preds(lo, hi);
+            // (the BRs whose targets are not known yet, this one among them: the only edges `preds` lacks)
+            let open: Vec<u64> = (lo..hi)
+                .step_by(4)
+                .filter(|&pc| {
+                    self.image.in_code(pc)
+                        && matches!(Kind::of(self.word(pc), pc), Kind::Br(_))
+                        && !self.jt.contains_key(&pc)
+                })
+                .collect();
+            self.index_bound(&Flow { preds: &preds, start: lo, open: &open }, load_pc, *index, &mut Vec::new())
+        });
         let count = count.filter(|&c| 0 < c && c <= 4096);
         let read = |table: u64, limit: u64, strict: bool| -> Option<Vec<u64>> {
             let mut out = Vec::new();
@@ -468,46 +487,82 @@ impl Discovery<'_> {
         found
     }
 
-    /// A power of two the value in `reg` is below at `before`, from what last wrote it (scanning back in address order,
-    /// as [`Self::hoisted_constant`]): an AND with a low mask, an unsigned bitfield extract or insert, an ORR of two
-    /// such values, a move of one.
-    fn index_bound(&self, before: u64, reg: u32, depth: u32) -> Option<u64> {
-        use a64::{BitfieldOp, Insn, LogicOp, Shift};
-        if depth > 8 {
+    /// A power of two the value in `reg` is below at `before` (the table's load), from what wrote it on every path
+    /// that reaches `before` in the function (its predecessors: fall-through, branches, the jump tables found so far):
+    /// an AND with a low mask, an unsigned bitfield extract or insert, an ORR of two such values, a move of one. Any
+    /// path that reaches the function's start, crosses a call (a caller-saved register) or ends at another write
+    /// bounds nothing, as does an entry (its callers' values). Other code no known edge reaches is reached from the
+    /// function's open BRs (`flow.open`).
+    /// (`active`: the searches this one is inside; one of them again is a copy going round a loop, which adds no
+    /// value of its own: 0)
+    fn index_bound(&self, flow: &Flow, before: u64, reg: u32, active: &mut Vec<(u64, u32)>) -> Option<u64> {
+        if active.contains(&(before, reg)) {
+            return Some(0);
+        }
+        if active.len() >= 8 {
             return None;
         }
-        let mut pc = before.checked_sub(4)?;
-        for _ in 0..256 {
-            if !self.image.in_code(pc) {
+        active.push((before, reg));
+        let bound = self.index_bound_paths(flow, before, reg, active);
+        active.pop();
+        bound
+    }
+
+    fn index_bound_paths(&self, flow: &Flow, before: u64, reg: u32, active: &mut Vec<(u64, u32)>) -> Option<u64> {
+        let mut bound = 0;
+        let mut seen: HashSet<u64> = HashSet::new();
+        let mut todo = vec![before];
+        while let Some(at) = todo.pop() {
+            // (an entry is reached from its callers too, with any value)
+            if self.entries.contains(&at) {
                 return None;
             }
-            let w = self.word(pc);
-            if writes(w, reg) {
-                let bits = |n: u32| (n <= 12).then(|| 1u64 << n);
-                return match a64::decode(w)? {
-                    Insn::LogicalImm { op: LogicOp::And | LogicOp::Ands, imm, .. }
-                        if imm < 4096 && (imm + 1).is_power_of_two() =>
-                    {
-                        Some(imm + 1)
-                    }
-                    Insn::Bitfield { op: BitfieldOp::Ubfm, sf, immr, imms, .. } => {
-                        let (immr, imms, size) = (u32::from(immr), u32::from(imms), if sf { 64 } else { 32 });
-                        bits(if imms >= immr { imms - immr + 1 } else { size - immr + imms + 1 })
-                    }
-                    Insn::LogicalReg { op: LogicOp::Orr, rn, rm, shift: Shift::Lsl, amount: 0, .. } => {
-                        let rm = self.index_bound(pc, u32::from(rm.0), depth + 1)?;
-                        if rn.0 == 31 {
-                            Some(rm)
-                        } else {
-                            Some(rm.max(self.index_bound(pc, u32::from(rn.0), depth + 1)?))
-                        }
-                    }
-                    _ => None,
-                };
+            let ps = match flow.preds.get(&at).filter(|ps| !ps.is_empty()) {
+                Some(ps) => ps.as_slice(),
+                None if at != flow.start && !flow.open.is_empty() => flow.open,
+                None => return None,
+            };
+            for &pc in ps {
+                if !seen.insert(pc) {
+                    continue;
+                }
+                if seen.len() > 512 || !self.image.in_code(pc) {
+                    return None;
+                }
+                let w = self.word(pc);
+                if reg <= 18 && matches!(Kind::of(w, pc), Kind::Bl(_) | Kind::Blr(_)) {
+                    return None;
+                }
+                if writes(w, reg) {
+                    bound = bound.max(self.bound_of(flow, pc, w, active)?);
+                } else {
+                    todo.push(pc);
+                }
             }
-            pc = pc.checked_sub(4)?;
         }
-        None
+        Some(bound)
+    }
+
+    /// The power of two the value `w` (at `pc`) writes is below, if it says one ([`Self::index_bound`])
+    fn bound_of(&self, flow: &Flow, pc: u64, w: u32, active: &mut Vec<(u64, u32)>) -> Option<u64> {
+        use a64::{BitfieldOp, Insn, LogicOp, Shift};
+        let bits = |n: u32| (n <= 12).then(|| 1u64 << n);
+        match a64::decode(w)? {
+            Insn::LogicalImm { op: LogicOp::And | LogicOp::Ands, imm, .. }
+                if imm < 4096 && (imm + 1).is_power_of_two() =>
+            {
+                Some(imm + 1)
+            }
+            Insn::Bitfield { op: BitfieldOp::Ubfm, sf, immr, imms, .. } => {
+                let (immr, imms, size) = (u32::from(immr), u32::from(imms), if sf { 64 } else { 32 });
+                bits(if imms >= immr { imms - immr + 1 } else { size - immr + imms + 1 })
+            }
+            Insn::LogicalReg { op: LogicOp::Orr, rn, rm, shift: Shift::Lsl, amount: 0, .. } => {
+                let rm = self.index_bound(flow, pc, u32::from(rm.0), active)?;
+                if rn.0 == 31 { Some(rm) } else { Some(rm.max(self.index_bound(flow, pc, u32::from(rn.0), active)?)) }
+            }
+            _ => None,
+        }
     }
 
     /// The constant ADRP (+ ADD) last wrote to `reg` before `before`, scanning back in address order (which stands

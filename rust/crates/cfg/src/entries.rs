@@ -1,6 +1,7 @@
-//! Where discovery starts: the entry candidates of a64-kit's image builder (hos/nx_image.py `_entries`), the code
-//! addresses the code takes with ADR or ADRP+ADD outside the unwind-covered functions (nx2/adr_entries.py), the host's
-//! functions (the image's hooks), the `.eh_frame_hdr` starts and the symbol names.
+//! Where discovery starts: the entry candidates of every module (its code start, init and fini, unwind starts, exports,
+//! relocated code addresses, BL targets, init array), the code addresses the code takes with ADR or ADRP+ADD outside
+//! the unwind-covered functions, the host's functions (the image's hooks), the `.eh_frame_hdr` starts and the symbol
+//! names.
 
 use crate::classify::sx;
 use crate::module::{self, ModuleInfo, RelocKind};
@@ -87,8 +88,7 @@ pub fn names(modules: &[ModuleInfo]) -> HashMap<u64, String> {
 }
 
 /// The 4-aligned code addresses ADR or ADRP followed by an ADD on its register (within four instructions) form in the
-/// `.text` segments, without the ones strictly inside a function the unwind spans cover (nx2/adr_entries.py's
-/// `code_address_refs`): such functions are found from their unwind entries anyway, and a label inside one as an entry
+/// `.text` segments, without the ones strictly inside a function the unwind spans cover: such functions are found from their unwind entries anyway, and a label inside one as an entry
 /// would lift the rest of it again.
 pub fn code_address_refs(image: &Image, spans: &[Range<u64>]) -> BTreeSet<u64> {
     let texts = image.code();

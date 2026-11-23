@@ -90,6 +90,9 @@ unsafe extern "C" {
     /// `hos_guest_range` out of line: a host pointer to the `n` guest bytes at `a`, or null when any of them is
     /// outside the guest window (or the range wraps).
     pub fn game_host_guest_range(a: u64, n: u64) -> *mut c_void;
+    /// `hos_sys_alloc` (host/hos_mem.c): `size` bytes of guest memory from the system region, aligned to `align`,
+    /// zeroed, never freed; 0 when the region is full.
+    pub fn hos_sys_alloc(size: u64, align: u64) -> u64;
     /// What `recomp_store*` does after a store: the soft write watch's marks on the pages of the range's first and
     /// last byte (`A64_MARK`), so the renderer and the watches see a write the game side made.
     pub fn game_host_mark(a: u64, n: u64);
@@ -186,6 +189,12 @@ unsafe extern "C" {
     pub fn game_host_present_count() -> i64;
     /// `"<release> (source <fingerprint>)"`.
     pub fn hos_version() -> *const c_char;
+    /// Main's guest address (the generated image.c), 0 when the build has no main.
+    pub static hos_main_base: u64;
+    /// Main's size in bytes.
+    pub static hos_main_size: u64;
+    /// The end of main's code (its read-only data starts there).
+    pub static hos_main_code_end: u64;
     /// The game's main build id, in hex (`hos_main_build_id`).
     pub fn game_host_build_id() -> *const c_char;
     /// A folder of the game's ([`dir`]), UTF-8, or null when this run has none.
@@ -243,6 +252,12 @@ unsafe extern "C" {
     pub fn hos_romfs_file_read(f: *mut HosRomfsFile, off: u64, buf: *mut c_void, n: u64) -> i64;
     /// Closes it.
     pub fn hos_romfs_file_close(f: *mut HosRomfsFile);
+    /// The first `n` bytes of a file (fewer when it is shorter) into `buf`: how many, or -1 when there is no such
+    /// file; `*size` its size when `size` is not null.
+    pub fn hos_romfs_head(rel: *const c_char, buf: *mut c_void, n: usize, size: *mut u64) -> i64;
+    /// host/zs.c: a `.zs` file of the RomFS read and decoded whole (with the game's dictionaries), at most `limit` bytes
+    /// decoded (malloc'd, freed with `game_host_free`; `*n` its size); null when none, larger, or not zstd.
+    pub fn hos_zs_read_romfs(rel: *const c_char, n: *mut usize, limit: usize) -> *mut u8;
     /// Frees what the host allocated for the game side (`free`).
     pub fn game_host_free(p: *mut c_void);
 
@@ -250,6 +265,12 @@ unsafe extern "C" {
 
     /// `hos_atomic_write`: `<path>.hosnew` written, flushed and moved over `path`. 1, or 0.
     pub fn game_host_atomic_write(path: *const c_char, data: *const c_void, size: usize) -> c_int;
+
+    /// host/nn_fs.c: a host path's part under the RomFS folder (a pointer into `path`), null when it is not in it.
+    pub fn hos_fs_romfs_rel(path: *const c_char) -> *const c_char;
+    /// host/nn_fs.c: the host path a game path (`content:/...`) is read from, with the mods', the overlay's and the
+    /// mounted game files' precedence, into `out` (`cap` bytes): 1, or 0 for an unknown mount.
+    pub fn hos_fs_resolve_read(guest: *const c_char, out: *mut c_char, cap: usize) -> c_int;
 
     // ---- the network engine (the broker's, or a thread of the game's) ----
 

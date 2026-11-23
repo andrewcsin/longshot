@@ -13,12 +13,12 @@ third_party/renhdrum leaves out), with the same C compiler that links it:
 - windows (the default on Windows): x86_64-pc-windows-gnullvm, linked by llvm-mingw, the one the game is built with
   (--llvm-mingw, else LONGSHOT_MINGW), its unwinder linked in and the C runtime Windows' own UCRT, as the game's;
 - linux (the default elsewhere): x86_64-unknown-linux-gnu, linked by --linker (default cc) on the system it is for (the
-  AppImage's: Ubuntu 22.04's C library).
+  release's: Ubuntu 22.04's C library).
 No time stamp and no path of this machine go in: the same source gives the same bytes. Its output (--out, default
 third_party/renhdrum/renhdrum.dll or .so, which .gitignore leaves out) is checked as `check` checks it.
 
-The Builder's release makes the DLL in CI (.forgejo/workflows/build-windows.yml, scripts/builder_package.py --renhdrum)
-and the AppImage the .so (.forgejo/workflows/build-linux.yml, scripts/linux/appimage.sh), so a player's build places it
+The release makes the DLL and the .so in CI (.forgejo/workflows/build-windows.yml, build-linux.yml) and longshot-build
+carries them (scripts/longshot_build.py sources --add third_party/renhdrum/...), so a player's build places it
 beside the game (longshot-build: build-compile and build-driver's finished_files) with no Rust on their PC. A build without it plays every controller's
 motors or its own HD rumble.
 

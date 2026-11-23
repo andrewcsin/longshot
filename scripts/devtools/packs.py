@@ -92,7 +92,7 @@ STAMPED_SOURCES = ("host/version.c", "gpu/vk/vk_version.cpp")
 # folder's files from, the files it puts in it, the release's name and the hook sites' addresses. Anything else (docs,
 # checks, CI, the website, scripts/: the developer tools) no build reads)
 BUILT = ("rust/", "host/", "gpu/", "third_party/", "assets/profiles/", "assets/pipeline_states/", "assets/prompt_faces/",
-         "assets/longshot.png", "builder/setup/longshot.ico", "builder/linux/longshot-folder", "nx2/addresses.ini", "VERSION")
+         "assets/longshot.png", "assets/longshot.ico", "assets/addresses.ini", "nx2/addresses.ini", "VERSION")
 HEADERS = (".h", ".hpp", ".hh", ".inc", ".inl")
 SOURCES = (".c", ".cc", ".cpp") + HEADERS
 # (the shader translator's stamp, which the renderer carries and its caches are checked against: build-compile's

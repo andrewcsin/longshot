@@ -1,11 +1,9 @@
 #!/bin/bash
-# The Linux AppImage built in a container (scripts/linux/Dockerfile: Ubuntu 22.04, as CI), on any distribution:
+# Ubuntu 22.04's build environment in a container (scripts/linux/Dockerfile: the oldest system the game is for), on any
+# distribution:
 #
-#   scripts/linux/docker.sh            deps.sh, then appimage.sh -> build-linux/Longshot-<version>-x86_64.AppImage (with
-#                                      tools.lock's build tools, downloaded into build-linux/tools)
-#   scripts/linux/docker.sh deps       deps.sh only
-#   scripts/linux/docker.sh tools      deps.sh tools: the Linux build tools made and packed for tools.lock (docs/dev/reference/releases.md,
-#                                      "Bumping a tool")
+#   scripts/linux/docker.sh            deps.sh tools: the Linux build tools made and packed for tools.lock
+#   scripts/linux/docker.sh tools      the same (docs/dev/reference/releases.md, "Bumping a tool")
 #   scripts/linux/docker.sh shell      a shell in the build environment
 #   scripts/linux/docker.sh <command>  any other command, run in the checkout
 #
@@ -20,9 +18,7 @@ IMAGE=${LONGSHOT_IMAGE:-longshot-linux-build}
 "$DOCKER" build -t "$IMAGE" -f scripts/linux/Dockerfile scripts/linux
 
 case "${1:-}" in
-    "")    CMD=(bash -c 'scripts/linux/deps.sh && scripts/linux/appimage.sh') ;;
-    deps)  CMD=(scripts/linux/deps.sh) ;;
-    tools) CMD=(scripts/linux/deps.sh tools) ;;
+    ""|tools) CMD=(scripts/linux/deps.sh tools) ;;
     shell) CMD=(bash) ;;
     *)     CMD=("$@") ;;
 esac
@@ -45,7 +41,7 @@ if [ "$(cat /sys/fs/selinux/enforce 2>/dev/null)" = 1 ]; then
 fi
 [ -t 0 ] && RUN+=(-it)
 # (its own deps folder: deps.sh keeps any part already built, and parts built on the host link against the host's
-# newer glibc. build-linux/AppDir and the AppImage are made again on every run, so they are shared)
+# newer glibc)
 mkdir -p build-linux/docker-deps
 RUN+=(-e DEPS=/src/build-linux/docker-deps)
 for v in GH_TOKEN JOBS LONGSHOT_JOBS LONGSHOT_VERSION; do

@@ -49,13 +49,13 @@ def test_route():
     for f in ("gpu/vk/vk_replay.cpp", "gpu/vk/eden/shader_recompiler/ir_opt/x.cpp", "third_party/imgui/imgui.cpp",
               "host/hos_thread.c", "gpu/render/x.h", "rust/crates/lift/src/lib.rs", "rust/Cargo.lock", "rust/rt/a64.h",
               "assets/profiles/guest.profile", "assets/pipeline_states/tour.bin.xz", "assets/prompt_faces/x.png",
-              "builder/setup/longshot.ico", "builder/linux/longshot-folder", "VERSION"):
+              "assets/longshot.ico", "assets/addresses.ini", "VERSION"):
         check("%s (read by longshot-build) builds the game" % f, r([f]) == "game")
     check("docs and tests build nothing", r(["docs/dev/setup.md", "tests/test_a.py", "README.md", "rust/README.md"]) is None)
     check("the forge's workflows build nothing", r([".forgejo/workflows/ci.yml", ".forgejo/pull_request_template.md"]) is None)
-    check("developer tools, CI's settings and the builders' own files build nothing",
+    check("developer tools and CI's settings build nothing",
           r(["scripts/perf.py", "scripts/profiling/cpu.py", "scripts/dev.py", "scripts/devtools/packs.py", "mise.toml",
-             ".circleci/config.yml", "tools.lock", "builder/LongshotBuilder/Runner.cs", "builder/linux/AppRun",
+             ".circleci/config.yml", "tools.lock", "scripts/longshot_build.py",
              "assets/routes/a.route", "assets/saves/x/save.bin"]) is None)
     check("a renderer file and a host file build the game", r(["gpu/vk/vk_draw.cpp", "host/nvn_native.c"]) == "game")
 
@@ -69,7 +69,7 @@ def test_built_covers_what_rust_reads():
             continue
         text = f.read_text(encoding="utf-8", errors="replace")
         named |= set(re.findall(r'root\.join\("([^"]+)"\)', text))
-    named = {n for n in named if n.split("/")[0] in ("host", "gpu", "third_party", "assets", "builder", "nx2")}
+    named = {n for n in named if n.split("/")[0] in ("host", "gpu", "third_party", "assets", "nx2")}
     check("rust/ names tree paths (%s)" % sorted(named)[:3], named)
     missed = sorted(n for n in named if not n.startswith(packs.BUILT) and not packs.built_paths([n + "/x.c"]))
     check("every tree path rust/ reads is BUILT (%s)" % missed, not missed)

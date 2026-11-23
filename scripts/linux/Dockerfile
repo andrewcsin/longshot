@@ -1,14 +1,10 @@
-# The Linux AppImage's build environment, for building it on any distribution: the system CI builds it in
-# (.forgejo/workflows/build-linux.yml, Ubuntu 22.04) with the same packages. Ubuntu 22.04 is not a preference: the
-# sysroot tools.lock gives the builder (scripts/linux/deps.sh tools) is this system's C library, so the game it builds runs
-# on glibc 2.35 and newer.
-# Keep the package list in step with the workflow's "System packages" step.
+# Ubuntu 22.04's build environment, on any distribution: what the Linux build tools are made in (scripts/linux/deps.sh
+# tools) and what CI builds the Linux longshot-build in (.forgejo/workflows/build-linux.yml). Ubuntu 22.04 is not a
+# preference: the sysroot tools.lock gives a player's build is this system's C library, so the game it builds runs on
+# glibc 2.35 and newer.
 #
-# The image holds the system packages only (python3 runs the build's scripts, scripts/tools.py and
-# scripts/longshot_build.py, which downloads the pinned Rust: nothing of it goes into the AppImage). The checkout is
-# mounted at /src when it runs, so build-linux/deps (the packer, and with deps.sh tools LLVM, FFmpeg, SDL2, the headers
-# and the sysroot) and the pinned Rust are kept between runs and the AppImage lands in the checkout's build-linux/.
-# scripts/linux/docker.sh builds the image and runs it.
+# The image holds the system packages only. The checkout is mounted at /src when it runs, so build-linux/deps (LLVM,
+# FFmpeg, SDL2, the headers and the sysroot) is kept between runs. scripts/linux/docker.sh builds the image and runs it.
 FROM ubuntu:22.04
 
 ENV DEBIAN_FRONTEND=noninteractive
@@ -32,4 +28,4 @@ ENV HOME=/tmp
 # (the checkout belongs to the caller, not to the container's user under every runtime: git describe names the version)
 RUN git config --system --add safe.directory /src
 WORKDIR /src
-CMD ["bash", "-c", "scripts/linux/deps.sh && scripts/linux/appimage.sh"]
+CMD ["scripts/linux/deps.sh", "tools"]

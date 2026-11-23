@@ -59,10 +59,10 @@ def demangler():
     dirs = [os.environ.get("LONGSHOT_MINGW", "")]
     local = os.environ.get("LOCALAPPDATA")
     if local:
-        dirs += sorted(glob.glob(os.path.join(local, "Longshot", "dev", "builder", "*", "LongshotBuilder", "tools",
-                                              "llvm-mingw")), key=os.path.getmtime, reverse=True)
-        dirs += sorted(glob.glob(os.path.join(local, "LongshotLauncher", "toolchains", "*", "LongshotBuilder", "tools",
-                                              "llvm-mingw")), key=os.path.getmtime, reverse=True)
+        # (a release's longshot-build's tools, unpacked into its cache: build-driver's sources.rs)
+        cache = os.environ.get("LONGSHOT_CACHE") or os.path.join(local, "Longshot", "Build")
+        dirs += sorted(glob.glob(os.path.join(cache, "sources", "*", "tools", "llvm-mingw")),
+                       key=os.path.getmtime, reverse=True)
     for d in dirs:
         for exe in ("llvm-cxxfilt.exe", "llvm-cxxfilt"):
             p = os.path.join(d, "bin", exe) if d else ""

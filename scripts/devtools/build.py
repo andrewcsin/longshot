@@ -22,7 +22,7 @@ The environment:
   - longshot-build: the checkout's own, compiled with cargo (mise.toml pins Rust) into the development folder's cargo/
     target folder (`dev.py packs run`); LONGSHOT_BUILD names a program to use instead
   - the build tools a player's build uses: tools.lock's lines for this system, installed once per tools.lock into the
-    development folder's builder/ (scripts/tools.py install), with the variables the builders set (TOOL_ENV) and, on
+    development folder's builder/ (scripts/tools.py install), with the variables longshot-build reads (TOOL_ENV) and, on
     Windows, the prebuilt SDL DLLs. A variable you set yourself wins (RX_CPM=<a CPM cache> ...)
   - DLSS: when LONGSHOT_NGX_SDK is unset, the development folder's sdk/ngx-<linux|windows> (scripts/fetch.py dlss); with
     an SDK, the builds have DLSS (--upscaler dlss)
@@ -49,8 +49,8 @@ WHO = "dev.py"
 HOT_QUICK = {"RX_HOT_OPT": "O1"}   # (docs/dev/developing.md, Build quickly: the hot units' level, in their objects' keys)
 # (the Windows builder's prebuilt third_party files that nothing in the repository builds: tools.lock's third-party)
 WINDOWS_PREBUILT = ("sdl2/SDL2.dll", "sdl2/SDL3.dll")
-# (each tool's variable, as the builders set it for longshot-build: builder/LongshotBuilder's Runner.cs on Windows,
-# builder/linux/AppRun on Linux; a variable with a file names that file in the tool's folder)
+# (each tool's variable for longshot-build when it builds from a checkout (a release's finds its own tools in what it
+# carries); a variable with a file names that file in the tool's folder)
 TOOL_ENV = {"windows-x64": {"llvm-mingw": ("LONGSHOT_MINGW", ""), "cpm": ("RX_CPM", "")},
             "linux-x64": {"emsdk": ("EMSDK", ""), "sysroot": ("LONGSHOT_SYSROOT", ""), "ffmpeg": ("LONGSHOT_FFMPEG", ""),
                           "sdl2": ("LONGSHOT_SDL2", "libSDL2-2.0.so.0"), "cpm": ("RX_CPM", "")}}

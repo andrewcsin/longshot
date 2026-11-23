@@ -1,7 +1,7 @@
 # Longshot build / tools Python deps. From the clone:
 #   python -m pip install -r requirements.txt
 #
-# Pins match scripts/linux/deps.sh (AppImage Python).
+# The developer scripts' Python packages.
 lz4==4.4.5
 numpy==2.5.4
 capstone==5.0.9

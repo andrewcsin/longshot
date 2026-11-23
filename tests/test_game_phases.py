@@ -51,8 +51,9 @@ def source_checks():
     check(texture.index("hos_vcore_away()") < texture.index("hos_vi_native_acquire(") < texture.index("hos_vcore_back()"),
           "host/nvn_native.c: the acquire (and its phase) no longer runs with the virtual core given up")
 
-    build = (ROOT / "nx2" / "build.py").read_text(encoding="utf-8")
-    check('os.listdir(os.path.join(HOST, "game"))' in build, "nx2/build.py does not compile host/game/")
+    plan = (ROOT / "rust" / "crates" / "build-compile" / "src" / "plan.rs").read_text(encoding="utf-8")
+    check('sorted_files(&host.join("game"), |f| f.ends_with(".c"))' in plan,
+          "rust/crates/build-compile/src/plan.rs does not compile host/game/")
 
 
 def main():

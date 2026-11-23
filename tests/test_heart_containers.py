@@ -8,12 +8,13 @@ every length is refused or read without reading past its end (the harness is bui
 compiler has it). A SARC whose string table passes 256 KiB is read too: the name's offset in an SFAT node is 24 bits,
 and its bits 16 to 23 are the ones a 16-bit mask loses. The total adds up, and is -1 (not shown) when a part is not known
 or the parts do not add up.
-host/hos_main.c, host/discord_rpc.c, host/game/flags.c and nx2/build.py are checked in their source for using them.
+host/hos_main.c, host/discord_rpc.c, host/game/flags.c and the builder's compile plan (rust/crates/build-compile) are checked in their source for using them.
 
     python -I -B tests/test_heart_containers.py [--cc gcc]
 """
 import argparse
 import os
+import re
 import struct
 import subprocess
 import tempfile
@@ -207,9 +208,11 @@ def check_source():
     containers = (HOST / "oot_heart_containers.c").read_text(encoding="utf-8")
     if "game_flag_bool64(game_flags_mgr(), heart_ids[i], &at[i])" not in containers:
         raise SystemExit("host/oot_heart_containers.c: the containers taken are not read through the flags service")
-    build = (ROOT / "nx2" / "build.py").read_text(encoding="utf-8")
-    if '"oot_heart_containers.c")' not in build:
-        raise SystemExit("nx2/build.py: host/oot_heart_containers.c is not in ZSTD_HOST (it needs zstd.h)")
+    plan = (ROOT / "rust" / "crates" / "build-compile" / "src" / "plan.rs").read_text(encoding="utf-8")
+    zstd_host = re.search(r"^const ZSTD_HOST: \[&str; \d+\] = \[([^\]]*)\]", plan, re.M)
+    if not zstd_host or '"oot_heart_containers.c"' not in zstd_host.group(1):
+        raise SystemExit("rust/crates/build-compile/src/plan.rs: host/oot_heart_containers.c is not in ZSTD_HOST (it needs "
+                         "zstd.h)")
 
 
 def main():

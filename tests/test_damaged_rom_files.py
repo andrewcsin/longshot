@@ -1,8 +1,8 @@
 """An incomplete dump's damaged textures are read as a whole texture of their kind, whoever unpacked the romfs
 (host/nn_fs.c OpenFile, host/oot_damaged_files.c).
 
-The 23.3 GB dumps hold three .zs textures that start with zeros instead of a zstd frame. The builder copies a stand-in
-over each (nx2/nup.py stand_in_damaged), but only in a romfs it unpacked itself; a romfs another tool unpacked kept them,
+The 23.3 GB dumps hold three .zs textures that start with zeros instead of a zstd frame. The builder points each at a
+stand-in (rust/crates/game-files romfs.rs stand_ins), but only in a .nup's index; a romfs another tool unpacked kept them,
 and the game asked for the model that uses the Great Fairy Fountain's floor about 15 times a second for as long as Link
 stood in Kokiri or the Market. The actual OpenFile is compiled with host/oot_damaged_files.c and a made-up romfs in a
 temporary folder (no game bytes), and checked:
@@ -10,9 +10,7 @@ temporary folder (no game bytes), and checked:
 - a damaged texture (zeros where the frame starts) opens its stand-in's bytes, and one warning names both, once;
 - the same name whole (a dump that is complete) is read as it is, with no line;
 - another file is read as it is;
-- a damaged texture whose stand-in is missing (or damaged too) is read as it is, with a warning, once;
-- each pair in host/oot_damaged_files.c's table is what nx2/nup.py's stand_in_for picks for that damaged file, so the
-  host and the builder put the same texture in its place.
+- a damaged texture whose stand-in is missing (or damaged too) is read as it is, with a warning, once.
 
 python -I -B tests/test_damaged_rom_files.py [--cxx clang++]
 """
@@ -28,8 +26,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))   # (tests/srccut.py: p
 from srccut import block   # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "nx2"))
-import nup   # noqa: E402
 
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
@@ -254,17 +250,6 @@ def main():
     pairs = table()
     check("host/oot_damaged_files.c names the three damaged textures of the 23.3 GB dumps",
           sorted(d for d, _ in pairs) == sorted((FAIRY, GATE, GANON)))
-    with tempfile.TemporaryDirectory(prefix="damaged-tex-") as temporary:
-        # (nup.stand_in_for's choice among the six: the damaged files as in the dump, zeros first; their stand-ins whole)
-        tex = Path(temporary) / "Tex"
-        for damaged, stand_in in pairs:
-            write(Path(temporary) / damaged, bytes(12288) + b"rest")
-            write(Path(temporary) / stand_in, ZSTD + b"whole")
-        damaged_paths = {os.path.normpath(os.path.join(temporary, d)) for d, _ in pairs}
-        for damaged, stand_in in pairs:
-            picked = nup.stand_in_for(os.path.normpath(os.path.join(temporary, damaged)), damaged_paths)
-            check("%s: the host reads %s, nup.stand_in_for picks %s" % (damaged, stand_in, picked and os.path.relpath(picked, temporary)),
-                  picked and Path(picked) == tex / Path(stand_in).name)
 
     src = (ROOT / "host" / "nn_fs.c").read_text(encoding="utf-8")
     helpers = "\n".join(block(src, marker) for marker in (
@@ -350,7 +335,7 @@ def main():
         for failure in failures:
             print("FAIL: " + failure)
         raise SystemExit("an incomplete dump's damaged textures are not read as their stand-ins")
-    print("ok: damaged textures read as their stand-ins, whole ones as they are, the table as nup.stand_in_for picks")
+    print("ok: damaged textures read as their stand-ins, whole ones as they are, the table's three")
 
 
 if __name__ == "__main__":

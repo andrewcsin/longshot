@@ -29,15 +29,19 @@ use crate::settings::{Publish, Published, SettingValue, Settings};
 use crate::storage::{Scope, Storage, StorageConfig};
 use crate::value::Value;
 
+pub mod actors;
 pub mod camera;
 mod dev;
 mod features;
 pub mod game;
 pub mod input;
+pub mod items;
 pub mod longshot;
+pub mod rules;
 mod slots;
 mod store;
 pub mod time;
+pub mod world;
 pub mod writes;
 
 pub use longshot::LogLevel;
@@ -100,12 +104,18 @@ pub struct Services {
     dev: RefCell<dev::Dev>,
     camera: RefCell<camera::CameraService>,
     input: RefCell<input::InputService>,
+    items: RefCell<items::ItemsService>,
+    rules: RefCell<rules::RulesService>,
+    actors: RefCell<actors::ActorsService>,
+    world: RefCell<world::WorldService>,
+    disk: Arc<dyn Disk>,
 }
 
 impl Services {
     /// The services, over these places.
     #[must_use]
     pub fn new(cfg: ServicesConfig) -> Self {
+        let items_file = cfg.storage_root.parent().map(|user| user.join(items::JOURNAL_NAME));
         let storage = Storage::new(StorageConfig {
             disk: Arc::clone(&cfg.disk),
             root: cfg.storage_root,
@@ -129,6 +139,11 @@ impl Services {
             dev: RefCell::default(),
             camera: RefCell::default(),
             input: RefCell::default(),
+            items: RefCell::new(items::ItemsService::with_path(items_file)),
+            rules: RefCell::default(),
+            actors: RefCell::default(),
+            world: RefCell::default(),
+            disk: Arc::clone(&cfg.disk),
         }
     }
 
@@ -230,6 +245,9 @@ impl Services {
         self.writes.get_mut().gone(id);
         self.timers.get_mut().gone(id);
         self.input_gone(id);
+        self.items_gone(id);
+        self.actors_gone(id);
+        self.world_gone(main, id);
     }
 
     /// At the acquire phase, before the mods' frame event: the save's moments (the journal follows them), and the

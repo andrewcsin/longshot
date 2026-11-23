@@ -1,6 +1,7 @@
 /* (longshot) The RomFS index's reader: romfs_index.h says what it is, rust/crates/game-files/src/romfs.rs has the
    format and writes it. */
 #include "romfs_index.h"
+#include "romfs.h"   /* (HOS_ROMFS_PATH, hos_romfs_fold: declarations only) */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -15,7 +16,7 @@
 
 #define HEADER 0x40
 #define ENTRY 32
-#define PATH_CAP 1024
+#define PATH_CAP HOS_ROMFS_PATH
 
 struct HosRomfsIndex {
     uint8_t *raw;
@@ -125,7 +126,7 @@ static int compare(const char *a, size_t an, const char *b, size_t bn);
 /* a and b compared as the same letters in either case (ASCII: what Windows' file names fold) */
 static int compare_folded(const char *a, size_t an, const char *b, size_t bn) {
     for (size_t i = 0; i < an && i < bn; i++) {
-        const int x = (unsigned char)(a[i] >= 'A' && a[i] <= 'Z' ? a[i] + 32 : a[i]), y = (unsigned char)(b[i] >= 'A' && b[i] <= 'Z' ? b[i] + 32 : b[i]);
+        const int x = hos_romfs_fold((unsigned char)a[i]), y = hos_romfs_fold((unsigned char)b[i]);
         if (x != y) return x - y;
     }
     return (an > bn) - (an < bn);

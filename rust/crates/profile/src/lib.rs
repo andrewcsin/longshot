@@ -110,10 +110,11 @@ impl Profile {
     }
 
     /// Whether the function at `entry` (of this hash) never ran in this profile's play: only said for the build the
-    /// profile was recorded on (`build`), where a function with no record did not run.
+    /// profile was recorded on (`build`), where a function with no record did not run. A record with no entry but a
+    /// block that ran (code reached by a jump into its middle, as a tail call or a longjmp does) ran.
     pub fn never_ran(&self, build: &str, entry: u64, hash: u64) -> bool {
         match self.functions.get(&entry) {
-            Some(f) => f.hash == hash && f.entries == 0,
+            Some(f) => f.hash == hash && f.entries == 0 && f.weight() == 0,
             None => !self.build.is_empty() && self.build == build,
         }
     }

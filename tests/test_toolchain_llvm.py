@@ -1,10 +1,7 @@
 """Where the build finds its LLVM (third_party/a64-kit/tools/toolchain.py llvm_bin).
 
-tools.lock's Linux compiler is llvm, an LLVM release's layout (bin/), at usr/lib/longshot/llvm; it was emsdk, with
-upstream/bin, at usr/lib/longshot/emsdk. LONGSHOT_LLVM names it (scripts/tools_store.py sets it). An emsdk
-checkout still works through EMSDK, and a Longshot Launcher from before the rename sets EMSDK to the builder's
-usr/lib/longshot/emsdk, which a new version doesn't have: the llvm beside it is taken then, so that launcher still builds
-new versions.
+tools.lock's Linux compiler is llvm, an LLVM release's layout (bin/). LONGSHOT_LLVM names it: the build's tools stage
+sets it (scripts/tools_store.py), over an older Longshot Launcher's EMSDK. An emsdk checkout still works through EMSDK.
 python -I -B tests/test_toolchain_llvm.py
 """
 import os
@@ -40,14 +37,6 @@ class LlvmBin(unittest.TestCase):
         emsdk = self.dir / "my-emsdk"
         (emsdk / "upstream/bin").mkdir(parents=True)
         self.assertEqual(self.bin(EMSDK=str(emsdk)), emsdk / "upstream/bin")
-
-    def test_an_older_launcher_s_emsdk(self):
-        # (it sets EMSDK=<lib>/emsdk, which a version with tools.lock's llvm doesn't have)
-        self.assertEqual(self.bin(EMSDK=str(self.lib / "emsdk")), self.lib / "llvm/bin")
-
-    def test_an_emsdk_that_is_there_is_kept(self):
-        (self.lib / "emsdk/upstream/bin").mkdir(parents=True)
-        self.assertEqual(self.bin(EMSDK=str(self.lib / "emsdk")), self.lib / "emsdk/upstream/bin")
 
     def test_find_uses_it(self):
         clang = self.lib / "llvm/bin" / ("clang.exe" if os.name == "nt" else "clang")

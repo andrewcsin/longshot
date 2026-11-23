@@ -314,7 +314,8 @@ class NoAssembly(unittest.TestCase):
             tools.main(["--lock", str(lock), "missing"])
         self.assertEqual(out.getvalue(), "t windows-x64\n")
         release = (ROOT / ".forgejo" / "workflows" / "release.yml").read_text(encoding="utf-8")
-        for text in ("scripts/tools.py missing", "scripts/tools.py publish", "enable-openid-connect: true", "PACKAGES_AUDIENCE"):
+        for text in ("scripts/tools.py missing", "scripts/tools.py publish", "secrets.PACKAGES_TOKEN_SEALED", "scripts/ci_secret.sh unseal",
+                     "/magicbean-secrets:/run/magicbean-secrets:ro"):
             self.assertIn(text, release)
         for script in ("scripts/windows/deps.sh", "scripts/linux/deps.sh"):
             self.assertIn("--no-upload", (ROOT / script).read_text(encoding="utf-8"))

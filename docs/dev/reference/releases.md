@@ -293,9 +293,8 @@ SHA-256 and size (`tools.py publish`), and stops with both checksums when it isn
 installed versions keep theirs. Play profiles are not tools: they are committed in `assets/profiles/`.
 
 **The release's upload.** The version job lists the lines whose copy the store lacks (`tools.py missing`). `tools-make`
-makes those again in Ubuntu 22.04, as the Linux builder is built. `tools-publish`, on the deploy runner, asks Forgejo for
-an hour's token (`enable-openid-connect`) for the Authorized Integration that the variable `PACKAGES_AUDIENCE` names, and
-uploads them. The builders start only once both are done, or when nothing was missing.
+makes those again in Ubuntu 22.04, as the Linux builder is built. `tools-publish`, on the deploy runner, opens `PACKAGES_TOKEN_SEALED`
+(the BeanTools account's `write:package` token) and uploads them. The builders start only once both are done, or when nothing was missing.
 
 RenHDrum isn't a tool either. The release builds `renhdrum.dll` and `renhdrum.so` from `third_party/renhdrum`
 (`scripts/renhdrum.py build` in `build-windows.yml` and `build-linux.yml`, with a pinned Rust, its build crate by its
@@ -357,11 +356,13 @@ What a repository needs before its first release (the organization's secret is s
    `[repository.release] ALLOWED_TYPES` empty, so `.AppImage`, `.exe`, `.lock` and `SHA256SUMS` are accepted.
 5. **Actions and runners:** Actions enabled on the repository, and Linux runners registered (the Windows files are
    cross-built on Linux; the runners are in [CI](ci.md#runners)).
-6. **The tools' uploads.** An organization owner opens *Settings* > *Authorized Integrations* > *New*, type
-   **Forgejo Actions (Local)**: Source repository `MagicBeanDev/Longshot`, Workflow file `release.yml`, Git reference
-   empty (main and the tags), Event `push`, and the permission `write:package` alone. Save, then set the organization
-   variable `PACKAGES_AUDIENCE` to its Audience (not a secret). `tools-publish` uploads as that account, with a token that
-   lasts an hour and is stored nowhere. A pull request's run never gets it: its event is `pull_request`.
+6. **The tools' uploads.** A site admin makes the account **BeanTools** (limited visibility), in an organization team
+   **BeanTools** with *Packages: Write* alone and no repository, and as BeanTools a token with the scope `write:package`
+   alone. Seal it on the server and store it as the organization secret `PACKAGES_TOKEN_SEALED`:
+   `ssh root@10.0.0.100 'openssl enc -e -aes-256-cbc -pbkdf2 -iter 600000 -md sha256 -salt -a -A -pass
+   file:/mnt/cache/appdata/magicbean/runner/secrets/seal.key' < token` (what `scripts/ci_secret.sh seal` does). Only
+   the deploy runner opens it, so a runner that takes `tools-publish` without `seal.key` uploads nothing. A pull
+   request's run never gets the secret.
 7. **Try it** on a fork, or with a throwaway key: `LONGSHOT_LAUNCHER_TRUST=<test .pub.pem>` makes a launcher accept a
    release signed with it.
 

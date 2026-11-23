@@ -22,11 +22,9 @@ Changes made here after the copy (against Hookshot's first import of it, commit 
   `HOOKSHOT_MINGW` (marked `(longshot)`). The `(hookshot)` markers and comments stay as Hookshot wrote them.
 - Longshot: `lift/a64_lift.py`'s header helpers are all `always_inline` (marked `(longshot)`): without the module inliner
   (nx2/build.py `LONGSHOT_LIGHT_PASSES`) VFPX_HEADER's 7 `a64_v_*` fell out of line, as real calls.
-- Longshot: `tools/toolchain.py` finds its LLVM through `LONGSHOT_LLVM`, an LLVM release's folder (`llvm_bin`, marked
-  `(longshot)`): tools.lock's Linux compiler is `llvm` (bin/), no longer laid out as an emsdk (upstream/bin). `EMSDK`
-  still names an emsdk checkout, and an older Longshot Launcher's `EMSDK`, which names the builder's `emsdk` folder that a
-  new version doesn't have, takes the `llvm` beside it. Its `/nodefaultlib` note no longer says the CPM cache's FFmpeg is
-  Microsoft's (tools.lock's is built with llvm-mingw). `README.a64-kit.md` and `tests/insn_test.py` name the lookup.
+- Longshot: `tools/toolchain.py` finds clang and lld in `LONGSHOT_LLVM/bin` when it is set, an LLVM release's layout
+  (tools.lock's `llvm`), else in emsdk's `upstream/bin` as before (`llvm_bin`, marked `(longshot)`). Its `/nodefaultlib`
+  note no longer says the CPM cache's FFmpeg is Microsoft's (tools.lock's is built with llvm-mingw).
 
 So the copy can no longer be refreshed by copying the files again: a refresh keeps these changes, and the tree-sha256
 below is this folder's, not upstream's (python -I scripts/check_third_party.py).
@@ -34,4 +32,4 @@ below is this folder's, not upstream's (python -I scripts/check_third_party.py).
 Licensing: `lift/suyu/arm64_to_c.h` is suyu's (GPL-2.0-or-later, texts in `lift/suyu/`), so `a64emit.dll`, the
 generated runtime and all lifted C are GPL. See `NOTICE.TOTKPort.md`.
 
-tree-sha256: 10320d25907df234c7c7739fe2cd456ccb0961e07d831434b83920647c8dc4ca
+tree-sha256: 612a7381f00fa9fa3d2105fc8ebf5dc9129ae3809f9afbee7a7a40d66dd79e2e

@@ -105,6 +105,7 @@ A `deploy` job mounts it at `/run/magicbean-secrets` and opens its secret there.
 | `RELEASE_SIGNING_KEY_SEALED` | the release key's private PEM, `release.pem` | `release.yml` publish ([signing](releases.md#signing)) |
 | `CLOUDFLARE_API_TOKEN_SEALED` | the Cloudflare token | `website.yml`, deploy and preview |
 | `PREVIEW_COMMENT_TOKEN_SEALED` | optional, a Forgejo token with `write:issue` | `website.yml`, the preview's comment on a fork's PR |
+| `PACKAGES_TOKEN_SEALED` | the BeanTools account's Forgejo token, `write:package` alone | `release.yml` tools-publish, the build tools' uploads ([releases](releases.md#one-time-setup)) |
 
 `CLOUDFLARE_ACCOUNT_ID` is not sealed: it opens nothing. To seal a secret, on a PC you trust with a copy of `seal.key`:
 `scripts/ci_secret.sh seal --key seal.key < release.pem`, and paste the line into the Forgejo secret. A new

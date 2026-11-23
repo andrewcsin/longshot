@@ -17,8 +17,8 @@ windows-x64). A build finds or installs its tools with this file too (scripts/to
         each line whose copy in Longshot's store is not there, as "<name> <system>": what the release makes and publishes
     python -I scripts/tools.py publish <name> <archive> [--system <s>] [--check-only]
         an archive made again from the pins (scripts/linux/deps.sh tools, scripts/windows/deps.sh) put in Longshot's store,
-        only when its SHA-256 and size are the ones the tool's line names: the release workflow's, with a token from its
-        Authorized Integration
+        only when its SHA-256 and size are the ones the tool's line names: the release workflow's, as BeanTools
+        (PACKAGES_TOKEN_SEALED)
     python -I scripts/tools.py pack <folder> --out <zip>
         a folder as a tool's archive under its own name, with its files' modes and its relative links (scripts/linux/
         deps.sh tools and scripts/windows/deps.sh pack the tools with it, from pinned sources and releases). Then `add` it

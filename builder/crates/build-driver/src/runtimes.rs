@@ -592,6 +592,20 @@ mod tests {
     }
 
     #[test]
+    fn the_fsr_4_library_a_build_fetches_is_one_whose_models_the_renderer_selects() {
+        // (main's #2331: the renderer's FSR 4 model row is on only for an upscaler library whose SHA-256 is a row of
+        // gpu/vk/fsr4_models.cpp's kKnown, the one whose private layout was read; a pin moved without a row there gives
+        // players Auto only)
+        let known =
+            std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../gpu/vk/fsr4_models.cpp"))
+                .expect("gpu/vk/fsr4_models.cpp");
+        let table = &known[known.find("const KnownLibrary kKnown[] = {").expect("kKnown")..];
+        let table = &table[..table.find("};").unwrap()];
+        let upscaler = FSR_FILES.iter().find(|f| f.dest == "amd_fidelityfx_upscaler_vk.dll").unwrap();
+        assert!(table.contains(&format!("\"{}\"", upscaler.sha256)), "{} is not in kKnown:\n{table}", upscaler.sha256);
+    }
+
+    #[test]
     fn what_needs_which_license() {
         let all = [Upscaler::Dlss, Upscaler::Fsr4, Upscaler::Xess];
         assert_eq!(vendors(&all, true, false), [Vendor::Nvidia, Vendor::Amd, Vendor::Intel]);

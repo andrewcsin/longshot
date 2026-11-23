@@ -4,7 +4,8 @@
 //! Each mod that was on at the start may hold `cheats/<build id>.txt`, the build id the first 8 bytes of the game
 //! code's build id in hex, as Atmosphere and the emulators name it (`E0F3CCFAF50065AE.txt` for 1.1.1); the file name's
 //! case does not matter. [`parse`] reads a file into its cheats, [`key`] gives each its switch key, and the switches
-//! are kept with the mod's other switches.
+//! are kept in the mod's own storage. [`system_mod`] is the mod itself ([`ctor`]); [`tab`] is the Mods tab's list;
+//! [`settings`] the Debug tab's rows and [`command`] its cheat action.
 //!
 //! Data cheats run in a VM after Atmosphere's dmnt cheat VM (opcodes 0 to A and C0 to C3; C4 and the `F..`
 //! extensions are not supported) at every frame the game presents while their switch is on. Master cheats (`{name}`)
@@ -39,6 +40,7 @@ pub mod parse;
 pub mod program;
 pub mod settings;
 pub mod system_mod;
+pub mod tab;
 pub mod vm;
 
 pub use cheats::{BuildId, Cheat, CheatKind, CheatSource, Cheats, LoadReport, SwitchStore};
@@ -47,4 +49,5 @@ pub use key::{SwitchKey, fnv1a32};
 pub use memory::{Buttons, Memory, Region, Unmapped};
 pub use parse::{ParsedCheat, parse};
 pub use program::{Program, Unsupported};
+pub use system_mod::ctor;
 pub use vm::{OPS_PER_RUN, RunEnd, Vm};

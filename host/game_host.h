@@ -158,6 +158,9 @@ extern const uint64_t hos_main_base, hos_main_size, hos_main_code_end;
    written whole or not at all (hos_atomic_file.h's hos_atomic_write): 1 when path is the new file, 0 when it is as it was */
 const char *hos_switch(const char *name);
 int hos_write_whole(const char *path, const void *data, size_t size);
+/* (host/game_host.c) longshot_options.ini written again by the Insert menu's writer, the game side's lines with it: one of
+   them changed without the menu */
+void hos_options_save(void);
 
 #ifdef __cplusplus
 }

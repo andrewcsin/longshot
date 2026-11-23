@@ -41,3 +41,8 @@ const char *hos_switch(const char *name) { return name ? getenv(name) : NULL; }
    path): 1 when path is the new file, 0 (and path as it was) when anything failed. path UTF-8 */
 #include "hos_atomic_file.h"
 int hos_write_whole(const char *path, const void *data, size_t size) { return path && hos_atomic_write(path, data, size); }
+
+/* The options file written again (the Insert menu's writer, gpu/vk/vk_menu.cpp save, through rx_option_set's
+   HOS_OPT_OPTIONS_SAVE), with the game side's own lines as it has them now (game.h's game_options_value): a setting kept in
+   the file changed without the menu. On the calling thread, under the menu's lock */
+void hos_options_save(void) { rx_option_set(HOS_OPT_OPTIONS_SAVE, 1); }

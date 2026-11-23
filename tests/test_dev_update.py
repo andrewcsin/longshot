@@ -5,7 +5,7 @@ stopped and an interrupted build put the folder back; --rollback; the settings r
 pull requests onto the folder's commit, a pick that needs one left out refused and named, every one picked = the newest);
 the window's JSON list; --with (open pull requests' heads merged on top, with --pick too; one that conflicts refused and
 named; an update without it leaves them out); the window's search; the forge's API from the remote's URL; --logs (logs and
-crash records zipped, the minidumps and profiles left out); make_game.py's command for a
+crash records zipped, the minidumps and profiles left out); longshot-build's command for a
 folder that keeps its game files and for one that doesn't; the build handed to a newer tree's own dev.py; a dirty worktree
 refused; a running game refused.
 
@@ -230,9 +230,8 @@ class Update(unittest.TestCase):
         env = mock.patch.object(build, "environment", lambda: {})
         game = mock.patch.object(build, "game_source", lambda c: "G.nup")
         ups = mock.patch.object(build, "upscalers", lambda e: "none")
-        pre = mock.patch.object(build, "windows_prebuilt", lambda t: None)
         run = [sys.executable, "-I", os.path.join(tree, "scripts", "dev.py"), "packs", "run", "--tree", tree, "--"]
-        with env, game, ups, pre:
+        with env, game, ups:
             e, cmd = update.build_cmd(tree, self.game, "L")   # (not longshot-build's folder: dev.py's game)
             self.assertEqual(cmd[:len(run) + 5], run + ["build", "--game", "G.nup", "--out", self.game])
             open(os.path.join(self.game, "longshot_build.json"), "w").close()

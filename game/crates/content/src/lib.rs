@@ -19,9 +19,11 @@
 //! - [`layers`]: the RomFS layers over the host's index: what the game's opens are served.
 //! - [`archive`]: mods' zip packages checked whole, read and unpacked once into the cache; SHA-256.
 //! - [`patch`]: typed patches (keys, rows, placements, texts, flags) read and applied to BYML documents.
+//! - [`assets`]: a mod's skins, models and animations checked and made into the game's files (BFRES, BNTX, PNG).
 
 mod bin;
 pub mod archive;
+pub mod assets;
 pub mod byml;
 pub mod json;
 pub mod layers;

@@ -41,7 +41,18 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// ---- NATIVE SYSTEM MODS: add each `sysmod_<name>::ctor` here when its crate (`game/mods/<name>`) joins the
 /// workspace, as `("<name>", sysmod_<name>::ctor),`, and its crate to this crate's `[dependencies]`. ----
 pub const NATIVE_MODS: &[(&str, api::mods::ModCtor)] = &[
-    // ("fov", sysmod_fov::ctor),
+    ("area-names", sysmod_area_names::ctor),
+    ("cheats", sysmod_cheats::ctor),
+    ("colour-vision", sysmod_colour_vision::ctor),
+    ("crt", sysmod_crt::ctor),
+    ("damage", sysmod_damage::ctor),
+    ("fov", sysmod_fov::ctor),
+    ("game-settings", sysmod_game_settings::ctor),
+    ("heart-containers", sysmod_heart_containers::ctor),
+    ("shadows", sysmod_shadows::ctor),
+    ("skip-title", sysmod_skip_title::ctor),
+    ("text", sysmod_text::ctor),
+    ("voice-language", sysmod_voice_language::ctor),
 ];
 
 static STARTED: AtomicBool = AtomicBool::new(false);

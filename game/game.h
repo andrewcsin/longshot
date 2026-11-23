@@ -101,6 +101,137 @@ typedef struct GameMenuRow {
 /* The game's rows (game/menu/rows.c), *count of them */
 const GameMenuRow *game_menu_rows(int *count);
 
+/* ==== The Rust game side (game/crates/longshot-game, in liblongshot_rs.a): what takes over from the C above as it is
+   ported (game/DESIGN.md). Where a name below and one above are the same feature, the Rust one replaces the C at the
+   integration (game/README.md, "Stand-ins"). ==== */
+
+typedef struct GuestContext Ctx;   /* (builder/rt/a64.h's) */
+
+/* ---- start-up and the frame ---- */
+
+/* The game side made: the core's engine callbacks installed on their sites, the services made, the system mods and
+   the player's mods found (their start waits for the first frame). Once, on the host's main thread, after the RomFS
+   index is read and before the guest's first instruction. 1, or 0 when the game side cannot run (the log says why). */
+int game_init(void);
+/* The frame phase GAME_PHASE_ACQUIRE (0): the host calls it at the window's texture acquire on the game's main thread,
+   once per game frame, with the game frame's number (game/crates/game-sites phase). */
+void game_phase_run(int phase, uint64_t frame);
+/* The host is quitting: the mods stopped (each lifecycle.stopping told), their stores written. Main thread. */
+void game_shutdown(void);
+
+/* ---- input (host/nn_hid.c) ---- */
+
+/* At each read of the controller by the game, on the reading thread: the game side's presses (Skip title screen's) and
+   what the mods' filters publish, before the host hands the read to the game */
+void game_input_read(void);
+/* A line of the input channel ("!cheat <n>": the Cheats page's live action) */
+void game_input_line(const char *line);
+/* Whether the Debug tab's flight shortcut may act now (Link in play, not in an event) */
+int game_flight_shortcut_ready(void);
+/* Sprint as the Controls page reads it: 1 held (or toggled on) now. The host passes what it read (key | pad | L3 bits) */
+int game_sprint_input(int held_bits, int blocked_bits);
+
+/* ---- the control bridge (host/control.c's HosControlGame takes these) ---- */
+
+int game_control_map(char *out, size_t cap);
+int game_control_destination(int index, const char **child, const char **adult);
+int game_control_teleport(int index);
+int game_control_teleport_result(int ticket, char *why, size_t why_cap, char *map, size_t map_cap, int *accepted);
+void game_control_teleport_cancel(int ticket);
+int game_control_age(int adult);
+int game_control_state(int *event, int *loading, int *child);
+uint64_t game_control_sample_ask(void);
+void game_control_sample_cancel(uint64_t ticket);
+int game_control_sample(uint64_t ticket, char *out, size_t cap);
+/* (watch: host/control.h's HosControlOotWatch, NULL to stop) */
+void game_control_watch(int slot, const void *watch);
+int game_control_poll(int slot, char *out, size_t cap);
+/* The bridge's mod commands (docs/dev/reference/control-bridge.md#mods): one JSON request in, one JSON answer out
+   (malloc'd, freed with game_free), NULL for a command the game side does not know. Main thread, at the acquire phase */
+char *game_control_mods(const char *request_json);
+
+/* ---- the input movie's game hooks (host/input_movie.c) ---- */
+
+/* Link's age now, "child" or "adult" ("" when not known), for a movie's header */
+const char *game_movie_age(void);
+/* A setting a movie recorded by its old number (HOS_OPT_*), set by key as the menu sets it: 1 set, 0 no such setting */
+int game_movie_setting(int legacy_id, int value);
+
+/* ---- the frame's numbers the host's own C reads (host/nn_vi.c) ---- */
+
+/* The camera's turn speed scale for this frame (Controls' Camera speed): 1 the game's own */
+float game_camera_scale(void);
+
+/* ---- the RomFS as the game is served it: the mods' layers over the host's index (host/nn_fs.c) ---- */
+
+/* The host path of the top layer's copy of rel when a mod's layer has one: 1 (out filled), 0 the base's (the host's
+   own index serves it). Any thread; never blocks on a rebuild */
+int game_romfs_resolve(const char *rel, char *out, size_t cap);
+/* A file the game opened since its map began loading (for the reload of the map after a mod's files changed) */
+void game_romfs_opened(const char *rel);
+
+/* ---- audio: the mods' own sounds mixed into the game's output (host/nn_audio.c) ---- */
+
+/* frames stereo float samples at rate added into out, after the game's frame. The audio thread */
+void game_audio_mix(float *out, size_t frames, int rate);
+
+/* ---- the menu: the game's rows (gpu/vk/vk_menu.cpp adds them in place, as MENU_MODULE did) ---- */
+
+enum { GAME_ROW_TOGGLE = 0, GAME_ROW_SLIDER = 1, GAME_ROW_CHOICE = 2, GAME_ROW_BUTTON = 3, GAME_ROW_TEXT = 4,
+       GAME_ROW_KEYBIND = 5, GAME_ROW_HEADING = 6 };
+typedef struct {
+    const char *key;           /* its line in longshot_options.ini: never changed (tests/test_menu_ini_keys.py FROZEN) */
+    const char *label, *help;
+    const char *tab, *heading; /* where it goes: a tab ("gameplay"), a heading's key ("" the tab's top) */
+    const char *after, *before;/* placement beside another row by key (NULL: none) */
+    int order;
+    int kind;                  /* GAME_ROW_* */
+    int lo, hi, step;          /* a slider's range; a choice's 0 .. nchoices - 1 */
+    const char *const *choices;
+    int nchoices;
+    int restart, preset_exempt;
+    const char *shown_if;      /* shown only while that row (by key) is not 0, NULL always */
+} GameMenuRow;
+/* The rows, laid out by the Game settings system mod: valid until game_menu_generation changes. Any thread */
+uint64_t game_menu_generation(void);
+int game_menu_row_count(void);
+const GameMenuRow *game_menu_row(int i);
+/* A row's value, its text and its hint, and setting it as the player does (the menu's thread) */
+int game_menu_get(const char *key);
+void game_menu_set(const char *key, int value);
+/* (into out, cap bytes; "" none) */
+void game_menu_text(const char *key, int value, char *out, size_t cap);
+void game_menu_hint(const char *key, int value, char *out, size_t cap);
+/* The options file read at start: each game key and its text as the file holds it (the renderer's ini reader hands
+   over every key it does not own), and the game's keys to write back (index i, NULL past the last) */
+void game_options_load(const char *key, const char *value);
+const char *game_options_key(int i);
+void game_options_value(const char *key, char *out, size_t cap);
+
+/* ---- post-process passes: the renderer draws them, the game decides which (game/DESIGN.md) ---- */
+
+typedef enum { GAME_PASS_CRT = 1, GAME_PASS_COLOUR_VISION = 2, GAME_PASS_SHADER = 3 } GamePassKind;
+typedef enum { GAME_PASS_BEFORE_UPSCALE = 0, GAME_PASS_AFTER_UPSCALE = 1, GAME_PASS_OUTPUT = 2 } GamePassPoint;
+typedef struct {
+    uint64_t id;                 /* stable while the pass lives */
+    uint32_t kind, point;        /* GamePassKind, GamePassPoint */
+    int32_t order;               /* lower first at one point */
+    int32_t params[4];           /* CRT: filter (1..4), lines (0..2); colour vision: mode (1..3) */
+    const char *code;            /* GAME_PASS_SHADER: GLSL fragment source (UTF-8), else NULL */
+    uint32_t code_len;
+} GamePass;
+typedef struct {
+    uint64_t generation;
+    uint32_t count;
+    const GamePass *passes;
+} GamePassList;
+/* The passes to draw this frame. Any thread; the list stays valid until the generation changes twice */
+const GamePassList *game_post_passes(void);
+
+/* ---- memory the game side hands over ---- */
+
+void game_free(void *p);
+
 #ifdef __cplusplus
 }
 #endif

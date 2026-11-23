@@ -33,7 +33,7 @@ pub mod tools;
 pub use build::{Built, Places};
 /// What a compile makes (`longshot-build compile`'s modes).
 pub use build_compile::Mode as CompileMode;
-pub use options::{BuildOptions, CompileShaders, GameSource, Upscaler};
+pub use options::{BuildOptions, CompileShaders, GameSource, GuestProfile, Upscaler};
 pub use stages::Stages;
 
 /// An environment variable, `None` when unset or not Unicode (the one place the driver reads the environment).

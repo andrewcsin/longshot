@@ -327,13 +327,12 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
             clock.done("read");
 
             // ---- lift
-            let profile = Some(p.root.join(stages::GUEST_PROFILE)).filter(|f| f.is_file());
             let ask = LiftAsk {
                 image: p.work.image.clone(),
                 gen_dir: p.work.gen_dir.clone(),
                 root: p.root.clone(),
                 npdm: p.work.exefs.join("main.npdm"),
-                profile,
+                profiling: stages::profiling(&p.root, &o.guest_profile),
                 jobs: p.jobs,
                 store: Some(p.stores.lifts()),
             };
@@ -545,7 +544,7 @@ pub fn lift_only(
         gen_dir: work.gen_dir.clone(),
         root: root.to_path_buf(),
         npdm: work.exefs.join("main.npdm"),
-        profile: Some(root.join(stages::GUEST_PROFILE)).filter(|f| f.is_file()),
+        profiling: stages::profiling(root, &crate::GuestProfile::Shipped),
         jobs,
         store: Some(stores.lifts()),
     };

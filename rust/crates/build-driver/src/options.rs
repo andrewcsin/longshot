@@ -200,6 +200,26 @@ pub fn system_language(get: impl Fn(&str) -> Option<String>) -> Option<&'static 
     closest_language(&name)
 }
 
+/// Which guest profile the lift uses (rust/README.md, "The guest profile").
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum GuestProfile {
+    /// The one the tree ships (`assets/profiles/guest.profile`), if it ships one: what players build with.
+    #[default]
+    Shipped,
+    /// This file instead (a developer's).
+    File(PathBuf),
+    /// None: an instrumented build, whose units count their blocks and branches for a new profile
+    /// (`HOS_GUEST_PROFILE=<raw>` in a run, then `longshot-lift profile --map gen/profile_map.txt`).
+    Generate,
+}
+
+impl GuestProfile {
+    /// `--guest-profile`'s value: `generate`, or a profile's file.
+    pub fn parse(v: &str) -> GuestProfile {
+        if v == "generate" { GuestProfile::Generate } else { GuestProfile::File(PathBuf::from(v)) }
+    }
+}
+
 /// A build.
 #[derive(Clone, Debug)]
 pub struct BuildOptions {
@@ -233,6 +253,8 @@ pub struct BuildOptions {
     /// A rebuild of a folder built before (`longshot-build update`): its language is kept, its times recorded as an
     /// update.
     pub update: bool,
+    /// The guest profile (`--guest-profile`; a build's alone: an update lifts with the shipped one again).
+    pub guest_profile: GuestProfile,
 }
 
 impl BuildOptions {
@@ -253,6 +275,7 @@ impl BuildOptions {
             user: None,
             log: None,
             update: false,
+            guest_profile: GuestProfile::Shipped,
         }
     }
 }

@@ -264,6 +264,7 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
     std::fs::create_dir_all(&p.work.dir).at(&p.work.dir)?;
     let _lock = build_core::lock::WorkLock::take(&p.work.dir)?;
     let _game_lock = build_core::lock::GameLock::take(&p.out)?;
+    fsx::write_if_changed(&p.work.dir.join(layout::GAME_NOTE), p.out.display().to_string().as_bytes())?;
     let language = language(o, &p.out)?;
     disk_warnings(st, p, r);
     st.game.check_writable(&p.out)?;
@@ -468,6 +469,16 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
             stages: clock.stages.clone(),
         },
     );
+    // (a work folder of the cache's own: those beside it; one named with --work is the developer's to keep)
+    let works = layout::cache_root(env).join("work");
+    let gone = if p.work.dir.parent() == Some(works.as_path()) {
+        layout::prune_work(&works, &p.work.dir, folder::RECORD_FILE)
+    } else {
+        Vec::new()
+    };
+    if !gone.is_empty() {
+        r.log(format!("work folders of game folders that are gone, let go: {}", gone.join(", ")));
+    }
     let stages_text: Vec<String> = clock.stages.iter().map(|(k, v)| format!("{k} {}", times::clock(*v))).collect();
     r.log(format!(
         "the build took {} ({}){}",

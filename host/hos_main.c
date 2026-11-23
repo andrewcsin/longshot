@@ -26,7 +26,7 @@ void hos_tracy_start(void) {
 #include "../gpu/vk/compat/longshot_env.h"
 #endif
 #include "hos_paths.h"
-#include "../game/game.h"   /* (the game's hooks: its start, its folder's layout, the Discord status, the mods and cheats) */
+#include "../game/game.h"   /* (the game's hooks: its start, its folder's layout, the mods) */
 #include "options_path.h"
 #include "save_dir.h"       /* (the profile's saves/: the run's save folder, refused at the start when unusable) */
 #include "longshot_exit.h"
@@ -972,7 +972,6 @@ static int game_main(int argc, char **argv) {
 #ifdef _WIN32   /* (the Windows start; Linux's main below does its own) */
     {   /* (longshot) `longshot mod ...`, --version and --help: the game binary's mod tool (game/game.h game_mod_tool, in
            Rust): first, so it starts nothing of the game. -1: not the tools' command line, the game starts */
-        int game_mod_tool(int argc, char **argv);
         const int tool = game_mod_tool(argc, argv);
         if (tool >= 0) return tool;
     }
@@ -991,9 +990,9 @@ static int game_main(int argc, char **argv) {
     profile_start_slot();   /* (the profile's start_slot as HOS_START_SLOT, after the file, which may set it) */
     hos_profiling_env();   /* (HOS_PROFILE=1, host/profiling.c: after the file, which may set it) */
 #endif
-    /* (the settings file, the profile's: chosen before the Discord status and the renderer read it; Linux's main chose it already: host/options_path.c) */
+    /* (the settings file, the profile's: chosen before the renderer reads it; Linux's main chose it already:
+       host/options_path.c) */
     hos_options_choose();
-    game_init();   /* (the game's own start: its switches, game/game.h) */
 #ifdef _WIN32
     {   // (the whole process, not only the window's thread: the renderer asks the window's size from its own, and on a 4K screen at 150%
         // Windows answered such a thread 2560 x 1440: the picture was that size, in the corner of the window. Longshot issues 15, 18, 20)
@@ -1131,12 +1130,6 @@ static int game_main(int argc, char **argv) {
         }
         else if (!image) image = argv[i];
     }
-#ifdef _WIN32
-    {   /* (longshot) the Discord status (discord_rpc.c), a game run only (a --prepare-shaders run returned above). Linux starts
-           it in its own main, below; on Windows it was never started: no status and no "discord:" line in any log */
-        hos_discord_start();
-    }
-#endif
     static char beside_image[HOS_PATH_CAP], beside_romfs[HOS_PATH_CAP], beside_user[HOS_PATH_CAP];
     if (!image) {   /* (longshot) started with nothing, as a game is: everything beside the executable (the builder's folder) */
         char dir[HOS_PATH_CAP];
@@ -1301,14 +1294,10 @@ static int game_main(int argc, char **argv) {
     memory_notice();
 #endif
     hos_mods_init(image);   /* mods.c: <exe folder>\mods (RomFS files) */
-    hos_cheats_init();   /* (hookshot) cheats.c: the cheats of the mods that are on */
-    {   /* (longshot) the game side in Rust (game/game.h, liblongshot_rs.a): the core's engine sites installed, the mod
-           runtime's step added to the acquire phase (it finds the system mods and the player's at its first run). After
-           the RomFS index (hos_mods_init), before the guest's first instruction. The C game side it replaces goes at
-           the port's integration (game/DESIGN.md "Where each C file went") */
-        int game_init(void);
-        game_init();
-    }
+    /* (longshot) the game side (game/game.h, liblongshot_rs.a): the core's engine sites installed, the mod runtime's step
+       added to the acquire phase (it finds the system mods, the cheats among them, and the player's mods at its first
+       run). After the RomFS index (hos_mods_init), before the guest's first instruction */
+    game_init();
 
     Ctx *c = hos_boot_main_thread(hos_main_stack_size);
     uint64_t sp = c->x[31];
@@ -1444,7 +1433,6 @@ static void driver_env_choose(void) {
 int main(int argc, char **argv) {
     {   /* (longshot) `longshot mod ...`, --version and --help: the game binary's mod tool (game/game.h game_mod_tool, in
            Rust): first, so it starts nothing of the game. -1: not the tools' command line, the game starts */
-        int game_mod_tool(int argc, char **argv);
         const int tool = game_mod_tool(argc, argv);
         if (tool >= 0) return tool;
     }
@@ -1463,7 +1451,7 @@ int main(int argc, char **argv) {
     load_longshot_env();
     profile_start_slot();   /* (the profile's start_slot as HOS_START_SLOT, after the file, which may set it) */
     hos_profiling_env();   /* (HOS_PROFILE=1, host/profiling.c: after the file, which may set it) */
-    hos_options_choose();   /* (before the Discord status reads it, below: host/options_path.c) */
+    hos_options_choose();   /* (host/options_path.c) */
     driver_cache_room();
     driver_cache_folder();
     driver_env_choose();
@@ -1478,9 +1466,6 @@ int main(int argc, char **argv) {
     if (window < 0) {
         hos_log_flush();
         return 1;
-    }
-    if (!prepare_shaders) {   /* (longshot) the Discord status (discord_rpc.c): only a game run */
-        hos_discord_start();
     }
     HANDLE t = CreateThread(NULL, 64u << 20, game_thread, NULL, 0, NULL);
     if (!t) {

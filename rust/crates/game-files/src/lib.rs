@@ -14,6 +14,7 @@
 
 pub mod checks;
 pub mod disk;
+mod le;
 pub mod nso;
 pub mod nup;
 pub mod patches;

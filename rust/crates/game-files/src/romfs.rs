@@ -36,6 +36,7 @@
 //! Folders are not listed: a folder is the common start of the names under it (sorted, they are together). An
 //! incomplete dump's damaged files point at their stand-ins' data ([`stand_ins`]).
 
+use crate::le::{le32, le64};
 use crate::nup::{Nup, Part, Title, read_at};
 use crate::zstd::starts_as_zstd;
 use build_core::{Error, IoContext, Result};
@@ -347,6 +348,19 @@ impl Index {
         if n < 0x80 || len != le64(&raw, 0x10) || head[24..56] != raw[0x18..0x38] {
             return Err(gone("is not the one the game was built from".into()));
         }
+        // (every entry's data inside the .nup: an index cut or changed on the disk reads no further)
+        if entries.iter().any(|e| {
+            let extent = if e.codec == 1 {
+                e.stored
+            } else if e.offset == 0 {
+                0
+            } else {
+                e.size
+            };
+            e.offset.checked_add(extent).is_none_or(|end| end > len)
+        }) {
+            return Err(bad());
+        }
         Ok(Index { nup, file, entries })
     }
 
@@ -383,7 +397,7 @@ impl Index {
         if e.codec == 0 {
             return Ok(data);
         }
-        let mut out = Vec::with_capacity(e.size as usize);
+        let mut out = Vec::with_capacity(e.size.min(64 << 20) as usize);
         let mut dec =
             ruzstd::decoding::StreamingDecoder::new(&data[..]).map_err(|err| Error::format(rel, err.to_string()))?;
         std::io::Read::read_to_end(&mut dec, &mut out).map_err(|err| Error::format(rel, err.to_string()))?;
@@ -392,14 +406,6 @@ impl Index {
         }
         Ok(out)
     }
-}
-
-fn le32(b: &[u8], at: usize) -> u32 {
-    u32::from_le_bytes(b[at..at + 4].try_into().unwrap_or_default())
-}
-
-fn le64(b: &[u8], at: usize) -> u64 {
-    u64::from_le_bytes(b[at..at + 8].try_into().unwrap_or_default())
 }
 
 #[cfg(test)]

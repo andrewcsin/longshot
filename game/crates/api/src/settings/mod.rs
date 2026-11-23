@@ -3,5 +3,8 @@
 
 pub mod decl;
 pub mod options;
+pub mod service;
 
 pub use decl::{Section, SettingDecl, SettingKind, SettingValue, Store};
+pub use options::OptionsFile;
+pub use service::{MenuHandle, MenuRow, Publish, Published, SettingRow, Settings, Source};

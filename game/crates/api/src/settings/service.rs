@@ -1,0 +1,898 @@
+//! The settings service (`longshot/settings`, spec 11.5): every mod's declared settings, their values, and
+//! `settings.changed`; the game's own settings (native system mods' [`SettingDecl`]s) and the menu's rows of them.
+//!
+//! Where a value is kept:
+//!
+//! - a script mod's setting, and a native one with a mod scope ([`Store::Global`], [`Store::Profile`],
+//!   [`Store::Save`]): in the mod's settings store beside its data ([`Storage::setting_get`]), each in its scope's
+//!   file, so it persists across restarts and the launcher reads it with the game closed;
+//! - a native setting with [`Store::Options`]: in `longshot_options.ini` under its key ([`OptionsFile`]), so a
+//!   player's file reads as before.
+//!
+//! A value read back is checked against its setting again: one that is not one of its values any more reads as the
+//! default. Three places change a value: the mod (`settings.set`, main thread), the player in the Mods tab or the
+//! game's menu (queued from the menu's thread, made at the phase), and a save (a setting of scope `save` follows the
+//! slot). Each change is queued, and `settings.changed` fires for it after `update` (order 12), once a setting a frame,
+//! to the mod alone; a native mod hears it through [`Mod::setting_changed`](crate::mods::Mod::setting_changed).
+//!
+//! A mod that asks for `audio` has one row more on its page: the host's Sound volume (`$soundVolume`, 0 to 100 in
+//! steps of 5); one that asks for `ui.settings` has "Open debug page" (`$debugKey`, a keybind). Neither is declared by
+//! the mod, read by a script or told by `settings.changed`.
+//!
+//! Site handlers on game threads read a setting through a [`Published`] value the service stores on each change.
+
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use game_sites::MainThread;
+use serde_json::Value as J;
+
+use super::decl::{Section, SettingDecl, SettingKind, SettingValue, Store};
+use super::options::OptionsFile;
+use crate::error::{ApiError, ApiResult, ErrorClass};
+use crate::json;
+use crate::manifest::setting::{self, SettingScope, SettingSpec, SettingType};
+use crate::manifest::{ModManifest, Version};
+use crate::storage::Storage;
+use crate::value::Value;
+
+/// Changes waiting at once; more are dropped (logged): a mod hears of them as its next change.
+pub const CHANGES: usize = 256;
+/// The Sound volume row's key.
+pub const SOUND_VOLUME: &str = "$soundVolume";
+/// The Open debug page row's key.
+pub const DEBUG_KEY: &str = "$debugKey";
+
+/// Who changed a setting (`SettingSource`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    /// The player.
+    Player,
+    /// The mod itself.
+    Mod,
+    /// A save of the setting's scope.
+    Save,
+}
+
+impl Source {
+    /// Its name in the schema.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Source::Player => "player",
+            Source::Mod => "mod",
+            Source::Save => "save",
+        }
+    }
+}
+
+fn sound_volume() -> SettingSpec {
+    SettingSpec {
+        id: SOUND_VOLUME.into(),
+        label: "Sound volume".into(),
+        help: Some("How loud this mod's own sounds are, over the game's (after the Audio tab's Volume).".into()),
+        kind: SettingType::Slider { min: 0.0, max: 100.0, step: 5.0, unit: Some("%".into()) },
+        scope: SettingScope::Global,
+        restart: false,
+        default: J::from(100),
+        legacy_option: None,
+    }
+}
+
+fn debug_key() -> SettingSpec {
+    SettingSpec {
+        id: DEBUG_KEY.into(),
+        label: "Open debug page".into(),
+        help: Some("A key that opens this mod's debug page over the game, and closes it again. None until you set one.".into()),
+        kind: SettingType::Keybind,
+        scope: SettingScope::Global,
+        restart: false,
+        default: setting::keybind(None, None),
+        legacy_option: None,
+    }
+}
+
+/// A native setting as the checks and the JSON forms see it.
+#[must_use]
+pub fn spec_of(d: &SettingDecl) -> SettingSpec {
+    let kind = match &d.kind {
+        SettingKind::Toggle => SettingType::Toggle,
+        SettingKind::Choice { choices, .. } => SettingType::Choice { options: choices.iter().map(|c| (*c).to_owned()).collect() },
+        SettingKind::Slider { lo, hi, step } => {
+            SettingType::Slider { min: *lo as f64, max: *hi as f64, step: (*step).max(1) as f64, unit: None }
+        }
+        SettingKind::Number { lo, hi, step } => SettingType::Number { min: Some(*lo), max: Some(*hi), step: *step, unit: None },
+        SettingKind::Text { max } => SettingType::Text { max_length: *max, secret: false },
+        SettingKind::Color => SettingType::Color,
+        SettingKind::Keybind => SettingType::Keybind,
+        SettingKind::Button => SettingType::Button,
+    };
+    let scope = match d.store {
+        Store::Global | Store::Options => SettingScope::Global,
+        Store::Profile => SettingScope::Profile,
+        Store::Save => SettingScope::Save,
+    };
+    let mut s = SettingSpec {
+        id: d.key.to_string(),
+        label: d.label.to_string(),
+        help: (!d.help.is_empty()).then(|| d.help.to_string()),
+        kind,
+        scope,
+        restart: d.restart,
+        default: J::Null,
+        legacy_option: None,
+    };
+    s.default = to_json(&d.default);
+    s
+}
+
+/// A setting's value as JSON.
+#[must_use]
+pub fn to_json(v: &SettingValue) -> J {
+    match v {
+        SettingValue::Bool(b) => J::Bool(*b),
+        SettingValue::Int(i) => J::from(*i),
+        SettingValue::Number(n) => J::from(*n),
+        SettingValue::Text(t) => J::String(t.clone()),
+        SettingValue::Keybind { key, pad } => setting::keybind(key.as_deref(), pad.as_deref()),
+        SettingValue::None => J::Null,
+    }
+}
+
+/// A JSON value as a setting's (of `s`'s type).
+#[must_use]
+pub fn from_json(s: &SettingSpec, v: &J) -> SettingValue {
+    match &s.kind {
+        SettingType::Toggle => SettingValue::Bool(v.as_bool().unwrap_or(false)),
+        SettingType::Choice { .. } | SettingType::Slider { .. } => SettingValue::Int(v.as_f64().unwrap_or(0.0) as i64),
+        SettingType::Number { .. } => SettingValue::Number(v.as_f64().unwrap_or(0.0)),
+        SettingType::Text { .. } | SettingType::Color => SettingValue::Text(v.as_str().unwrap_or("").to_owned()),
+        SettingType::Keybind => SettingValue::Keybind {
+            key: v.get("key").and_then(J::as_str).map(str::to_owned),
+            pad: v.get("pad").and_then(J::as_str).map(str::to_owned),
+        },
+        SettingType::Button => SettingValue::None,
+    }
+}
+
+/// A value as the options file's text (the forms of [`super::options`]).
+#[must_use]
+pub fn options_text(s: &SettingSpec, v: &J) -> String {
+    match &s.kind {
+        SettingType::Toggle => if v.as_bool() == Some(true) { "1" } else { "0" }.into(),
+        SettingType::Choice { .. } | SettingType::Slider { .. } | SettingType::Number { .. } => json::number(v.as_f64().unwrap_or(0.0)),
+        SettingType::Text { .. } | SettingType::Color => v.as_str().unwrap_or("").to_owned(),
+        SettingType::Keybind => {
+            let k = v.get("key").and_then(J::as_str).unwrap_or("");
+            match v.get("pad").and_then(J::as_str) {
+                Some(p) => format!("{k}+{p}"),
+                None => k.to_owned(),
+            }
+        }
+        SettingType::Button => String::new(),
+    }
+}
+
+/// A line's text (the options file's, a switch's) as the setting's value, or `None` when it is not one of its values:
+/// a toggle's `0`/`1`/`false`/`true`, a number, a text (and, for the game's own settings, a choice's or slider's
+/// whole number, a colour, a keybind).
+#[must_use]
+pub fn line_value(s: &SettingSpec, text: &str) -> Option<J> {
+    let v = match &s.kind {
+        SettingType::Toggle => match text {
+            "0" | "false" => J::Bool(false),
+            "1" | "true" => J::Bool(true),
+            _ => return None,
+        },
+        SettingType::Number { .. } | SettingType::Choice { .. } | SettingType::Slider { .. } => J::from(text.trim().parse::<f64>().ok()?),
+        SettingType::Text { .. } | SettingType::Color => J::String(text.to_owned()),
+        SettingType::Keybind => {
+            let (k, p) = text.split_once('+').map_or((text, None), |(k, p)| (k, Some(p)));
+            setting::keybind((!k.is_empty()).then_some(k), p.filter(|p| !p.is_empty()))
+        }
+        SettingType::Button => return None,
+    };
+    setting::value_ok(s, &v).ok().map(|()| v)
+}
+
+/// A setting's value published for site handlers on game threads: an atomic copy the service stores on each change.
+#[derive(Debug, Default)]
+pub struct Published<T> {
+    bits: AtomicU64,
+    _t: std::marker::PhantomData<fn() -> T>,
+}
+
+/// A type a [`Published`] holds: whatever fits 64 bits.
+pub trait Publish: Copy {
+    /// It as bits.
+    fn to_bits(self) -> u64;
+    /// It of bits.
+    fn of_bits(b: u64) -> Self;
+    /// It of a setting's value.
+    fn of_value(v: &SettingValue) -> Self;
+}
+
+impl Publish for bool {
+    fn to_bits(self) -> u64 {
+        u64::from(self)
+    }
+    fn of_bits(b: u64) -> Self {
+        b != 0
+    }
+    fn of_value(v: &SettingValue) -> Self {
+        match v {
+            SettingValue::Bool(b) => *b,
+            SettingValue::Int(i) => *i != 0,
+            SettingValue::Number(n) => *n != 0.0,
+            _ => false,
+        }
+    }
+}
+
+impl Publish for i64 {
+    fn to_bits(self) -> u64 {
+        self as u64
+    }
+    fn of_bits(b: u64) -> Self {
+        b as i64
+    }
+    fn of_value(v: &SettingValue) -> Self {
+        match v {
+            SettingValue::Bool(b) => i64::from(*b),
+            SettingValue::Int(i) => *i,
+            SettingValue::Number(n) => *n as i64,
+            _ => 0,
+        }
+    }
+}
+
+impl Publish for f64 {
+    fn to_bits(self) -> u64 {
+        f64::to_bits(self)
+    }
+    fn of_bits(b: u64) -> Self {
+        f64::from_bits(b)
+    }
+    fn of_value(v: &SettingValue) -> Self {
+        match v {
+            SettingValue::Bool(b) => f64::from(u8::from(*b)),
+            SettingValue::Int(i) => *i as f64,
+            SettingValue::Number(n) => *n,
+            _ => 0.0,
+        }
+    }
+}
+
+impl<T: Publish> Published<T> {
+    /// The value now. Any thread: one relaxed load.
+    #[must_use]
+    pub fn get(&self) -> T {
+        T::of_bits(self.bits.load(Ordering::Relaxed))
+    }
+
+    fn store(&self, v: T) {
+        self.bits.store(v.to_bits(), Ordering::Relaxed);
+    }
+}
+
+type Publisher = Box<dyn Fn(&SettingValue) + Send + Sync>;
+
+/// One row of a mod's page in the Mods tab.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SettingRow {
+    /// The setting.
+    pub spec: SettingSpec,
+    /// Its value's JSON text now.
+    pub value: String,
+    /// Nothing valid is stored: its default.
+    pub is_default: bool,
+    /// The player may change it now (a save's only while a playthrough is open and its mod runs).
+    pub editable: bool,
+}
+
+/// One row of the game's own settings, as the menu draws it (`game.h`'s menu rows).
+#[derive(Debug, Clone, PartialEq)]
+pub struct MenuRow {
+    /// Its mod.
+    pub mod_id: String,
+    /// Its key (the options file's line).
+    pub key: String,
+    /// Its label.
+    pub label: String,
+    /// Its help.
+    pub help: String,
+    /// What it holds.
+    pub kind: SettingKind,
+    /// Where its row goes.
+    pub section: Section,
+    /// A change takes effect at the next start.
+    pub restart: bool,
+    /// Quality presets leave it alone.
+    pub preset_exempt: bool,
+    /// Its value now.
+    pub value: SettingValue,
+    /// Its value's text, as the row shows it.
+    pub text: String,
+    /// Shown now (its `shown_if` setting is on).
+    pub shown: bool,
+}
+
+#[derive(Default)]
+struct MenuShared {
+    rows: Mutex<Arc<Vec<MenuRow>>>,
+    edits: Mutex<Vec<(String, String, SettingValue)>>,
+}
+
+/// The game's settings as the menu's thread reaches them: the rows' snapshot, and a setter.
+#[derive(Clone, Default)]
+pub struct MenuHandle {
+    shared: Arc<MenuShared>,
+}
+
+impl MenuHandle {
+    /// Every row of the game's settings now. Any thread.
+    #[must_use]
+    pub fn rows(&self) -> Arc<Vec<MenuRow>> {
+        Arc::clone(&self.shared.rows.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+    }
+
+    /// A row's value set by the player; made at the next acquire phase (and told to its mod then). Any thread.
+    pub fn set(&self, mod_id: &str, key: &str, value: SettingValue) {
+        self.shared.edits.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((mod_id.to_owned(), key.to_owned(), value));
+    }
+}
+
+struct Native {
+    decls: Vec<SettingDecl>,
+    specs: Vec<SettingSpec>,
+    ver: Version,
+}
+
+/// The settings service.
+pub struct Settings {
+    options: Arc<dyn OptionsFile>,
+    /// A system mod's setting set by a switch this run (`settingSwitches`): (mod, setting) to its value.
+    setting_switch: Box<dyn Fn(&str, &str) -> Option<String> + Send>,
+    native: BTreeMap<String, Native>,
+    changes: Vec<(String, String, Source)>,
+    dropped: usize,
+    native_changes: BTreeMap<String, Vec<String>>,
+    save_seen: u32,
+    published: BTreeMap<(String, String), Vec<Publisher>>,
+    menu: MenuHandle,
+    menu_dirty: bool,
+}
+
+fn row_spec(m: &ModManifest, key: &str) -> Option<SettingSpec> {
+    match key {
+        SOUND_VOLUME if m.asks("audio") => Some(sound_volume()),
+        DEBUG_KEY if m.asks("ui.settings") => Some(debug_key()),
+        _ => m.setting(key).map(|(_, s)| s.clone()),
+    }
+}
+
+impl Settings {
+    /// A service over the options file. `setting_switch`: the build's table's switches of system mods' settings.
+    #[must_use]
+    pub fn new(options: Arc<dyn OptionsFile>, setting_switch: Box<dyn Fn(&str, &str) -> Option<String> + Send>) -> Self {
+        Settings {
+            options,
+            setting_switch,
+            native: BTreeMap::new(),
+            changes: Vec::new(),
+            dropped: 0,
+            native_changes: BTreeMap::new(),
+            save_seen: 0,
+            published: BTreeMap::new(),
+            menu: MenuHandle::default(),
+            menu_dirty: true,
+        }
+    }
+
+    /// The menu's handle (its thread's).
+    #[must_use]
+    pub fn menu(&self) -> MenuHandle {
+        self.menu.clone()
+    }
+
+    /// A native mod's settings declared (at its registration): their rows join the menu's.
+    pub fn declare_native(&mut self, id: &str, ver: Version, decls: &[SettingDecl]) {
+        let specs = decls.iter().map(spec_of).collect();
+        self.native.insert(id.to_owned(), Native { decls: decls.to_vec(), specs, ver });
+        self.menu_dirty = true;
+    }
+
+    fn queue(&mut self, id: &str, key: &str, by: Source) {
+        if let Some(c) = self.changes.iter_mut().find(|c| c.0 == id && c.1 == key) {
+            c.2 = by; // (once a frame: the last who changed it)
+        } else if self.changes.len() < CHANGES {
+            self.changes.push((id.to_owned(), key.to_owned(), by));
+        } else {
+            self.dropped += 1;
+        }
+    }
+
+    /// A setting's value now as JSON, and whether something valid is stored: what is kept when it is still one of its
+    /// values, else its default.
+    fn value_of(&self, storage: &Storage, id: &str, ver: Version, s: &SettingSpec, options: bool) -> (J, bool) {
+        let stored = if options {
+            self.options.line(&s.id).and_then(|t| line_value(s, &t))
+        } else {
+            match storage.setting_get(id, ver, s.scope, &s.id) {
+                Ok(Some(text)) => serde_json::from_str::<J>(&text).ok().filter(|v| setting::value_ok(s, v).is_ok()),
+                _ => None,
+            }
+        };
+        match stored {
+            Some(v) => (v, true),
+            None => (s.default.clone(), false),
+        }
+    }
+
+    /// The value this run: a system mod's setting switch when it is set to one of its values, else [`Self::value_of`].
+    fn run_value(&self, storage: &Storage, id: &str, ver: Version, s: &SettingSpec, options: bool) -> J {
+        if let Some(sw) = (self.setting_switch)(id, &s.id) {
+            if let Some(v) = line_value(s, &sw) {
+                return v;
+            }
+            host_sys::log::warn(&format!("mods: {id}: the switch for its setting {} is not one of its values: the setting's own", s.id));
+        }
+        self.value_of(storage, id, ver, s, options).0
+    }
+
+    /// A new value (`None` or `null`: the default again), checked and kept: whether it changed.
+    fn put(&mut self, storage: &mut Storage, id: &str, ver: Version, s: &SettingSpec, options: bool, json: Option<&J>, now: bool) -> ApiResult<bool> {
+        let before = setting::json_of(s, &self.value_of(storage, id, ver, s, options).0);
+        let v = match json.filter(|v| !v.is_null()) {
+            None => None,
+            Some(v) => {
+                setting::value_ok(s, v).map_err(|why| ApiError::argument(format!("setting \"{}\" (a {}): {why}", s.id, s.kind.name())))?;
+                Some(v.clone())
+            }
+        };
+        if options {
+            let v = v.unwrap_or_else(|| s.default.clone());
+            self.options.set_line(&s.id, &options_text(s, &v));
+            return Ok(setting::json_of(s, &v) != before);
+        }
+        let text = v.as_ref().map(|v| setting::json_of(s, v));
+        match storage.setting_put(id, ver, s.scope, &s.id, text.as_deref(), now) {
+            Err(()) => Err(ApiError::new(
+                ErrorClass::NewerData,
+                format!(
+                    "setting \"{}\" (a {}): the {} settings of this mod were written by a newer version (of the mod or of Longshot): they are kept as they are and not changed",
+                    s.id,
+                    s.kind.name(),
+                    s.scope.name()
+                ),
+            )
+            .with_field(0, s.scope.name())
+            .with_field(1, "unknown")),
+            Ok(false) => Err(ApiError::new(
+                ErrorClass::Quota,
+                format!("setting \"{}\" (a {}): it could not be kept (the scope holds too many keys)", s.id, s.kind.name()),
+            )
+            .with_field(0, s.scope.name())),
+            Ok(true) => Ok(text.unwrap_or_else(|| s.default_json()) != before),
+        }
+    }
+
+    // ---- script mods ----
+
+    /// A mod that starts with declared settings (or the host's rows): their store opened.
+    pub fn attach(&mut self, main: &MainThread, storage: &mut Storage, id: &str, m: &ModManifest) {
+        if !m.settings.is_empty() || m.asks("audio") || m.asks("ui.settings") {
+            storage.settings_attach(main, id, m.version);
+        }
+    }
+
+    /// A system mod's settings that were the engine's (`legacyOption`): the options file's line taken once as the
+    /// first value, while nothing is stored.
+    pub fn migrate(&mut self, storage: &mut Storage, id: &str, m: &ModManifest) {
+        for s in m.settings.iter().filter(|s| s.legacy_option.is_some()) {
+            let key = s.legacy_option.as_deref().expect("filtered");
+            // (a value is stored, or the file is a newer one's: the store wins, once and for all)
+            if !matches!(storage.setting_get(id, m.version, s.scope, &s.id), Ok(None)) {
+                continue;
+            }
+            let Some(text) = self.options.line(key) else { continue };
+            match line_value(s, &text) {
+                Some(v) if self.put(storage, id, m.version, s, false, Some(&v), true).is_ok() => host_sys::log::info(&format!(
+                    "mods: {id}: its setting {} takes the options file's {key}= once, as its first value",
+                    s.id
+                )),
+                _ => host_sys::log::warn(&format!(
+                    "mods: {id}: the options file's {key}= is not one of {}'s values: left as the default",
+                    s.id
+                )),
+            }
+        }
+    }
+
+    /// `settings.get`: a declared setting's value now, as JSON text.
+    pub fn get(&self, _main: &MainThread, storage: &Storage, id: &str, m: &ModManifest, key: &str) -> ApiResult<String> {
+        let (_, s) = m.setting(key).ok_or_else(|| unknown(key))?;
+        Ok(setting::json_of(s, &self.run_value(storage, id, m.version, s, false)))
+    }
+
+    /// `settings.set`: a declared setting changed by the mod (`null`: its default); `settings.changed` at the next
+    /// settings point.
+    pub fn set(&mut self, _main: &MainThread, storage: &mut Storage, id: &str, m: &ModManifest, key: &str, value: &J) -> ApiResult<()> {
+        let (_, s) = m.setting(key).ok_or_else(|| unknown(key))?;
+        let s = s.clone();
+        if self.put(storage, id, m.version, &s, false, Some(value), false)? {
+            self.queue(id, key, Source::Mod);
+        }
+        Ok(())
+    }
+
+    /// The player's value for a row of a mod's page (the Mods tab's edit, made on the main thread): `false` when it
+    /// is not one of its values, or not editable now.
+    pub fn player_set(&mut self, storage: &mut Storage, id: &str, m: &ModManifest, key: &str, json: Option<&str>, editable: bool) -> bool {
+        let Some(s) = row_spec(m, key) else { return false };
+        if !editable {
+            return false;
+        }
+        let v = match json.map(serde_json::from_str::<J>) {
+            None => None,
+            Some(Ok(v)) => Some(v),
+            Some(Err(_)) => return false,
+        };
+        match self.put(storage, id, m.version, &s, false, v.as_ref(), true) {
+            Err(e) => {
+                host_sys::log::warn(&format!("mods: {id}: the setting {key} was not changed: {}", e.message));
+                false
+            }
+            Ok(was_new) => {
+                if key == SOUND_VOLUME || key == DEBUG_KEY {
+                    // (the host's rows: no settings.changed)
+                    if was_new {
+                        host_sys::log::info(&format!("mods: {id}: the player set its {} to {}", s.label, json.unwrap_or("its default")));
+                    }
+                } else if was_new {
+                    // (a secret's value never reaches the log)
+                    if s.secret() {
+                        host_sys::log::info(&format!("mods: {id}: the player set {key}"));
+                    } else {
+                        host_sys::log::info(&format!("mods: {id}: the player set {key} to {}", json.unwrap_or("its default")));
+                    }
+                    self.queue(id, key, Source::Player);
+                }
+                true
+            }
+        }
+    }
+
+    /// A mod's page's rows: its declared settings, then the host's Sound volume (a mod that asks for `audio`).
+    #[must_use]
+    pub fn rows(&self, id: &str, m: &ModManifest, running: bool, save_open: bool, storage: &Storage) -> Vec<SettingRow> {
+        let mut specs: Vec<SettingSpec> = m.settings.clone();
+        if m.asks("audio") {
+            specs.push(sound_volume());
+        }
+        specs.into_iter().map(|s| self.row(storage, id, m.version, s, running, save_open)).collect()
+    }
+
+    /// A mod's "Open debug page" row (a mod that asks for `ui.settings`).
+    #[must_use]
+    pub fn debug_key_row(&self, id: &str, m: &ModManifest, storage: &Storage) -> Option<SettingRow> {
+        m.asks("ui.settings").then(|| self.row(storage, id, m.version, debug_key(), true, true))
+    }
+
+    fn row(&self, storage: &Storage, id: &str, ver: Version, s: SettingSpec, running: bool, save_open: bool) -> SettingRow {
+        let (v, stored) = self.value_of(storage, id, ver, &s, false);
+        SettingRow {
+            value: setting::json_of(&s, &v),
+            is_default: !stored,
+            editable: s.scope != SettingScope::Save || (running && save_open),
+            spec: s,
+        }
+    }
+
+    /// The host's Sound volume of a mod's sounds, as a gain (the Audio tab's curve: 50% is a quarter).
+    #[must_use]
+    pub fn sound_volume(&self, storage: &Storage, id: &str, ver: Version) -> f64 {
+        let percent = self.value_of(storage, id, ver, &sound_volume(), false).0.as_f64().unwrap_or(100.0).clamp(0.0, 100.0);
+        (percent / 100.0) * (percent / 100.0)
+    }
+
+    /// A keybind setting's key and button now: `None` when the mod declares no such setting; `Err(())` when it is not
+    /// a keybind.
+    pub fn keybind(&self, storage: &Storage, id: &str, m: &ModManifest, key: &str) -> Result<Option<(Option<String>, Option<String>)>, ()> {
+        let Some(s) = row_spec(m, key) else { return Ok(None) };
+        if s.kind != SettingType::Keybind {
+            return Err(());
+        }
+        let v = self.value_of(storage, id, m.version, &s, false).0;
+        let part = |k: &str| v.get(k).and_then(J::as_str).map(str::to_owned);
+        Ok(Some((part("key"), part("pad"))))
+    }
+
+    // ---- native mods ----
+
+    fn native_spec(&self, id: &str, key: &str) -> Option<(usize, &Native)> {
+        let n = self.native.get(id)?;
+        n.decls.iter().position(|d| d.key == key).map(|i| (i, n))
+    }
+
+    /// A native mod's setting's value now.
+    pub fn native_get(&self, _main: &MainThread, storage: &Storage, id: &str, key: &str) -> ApiResult<SettingValue> {
+        let (i, n) = self.native_spec(id, key).ok_or_else(|| unknown(key))?;
+        let s = &n.specs[i];
+        Ok(from_json(s, &self.run_value(storage, id, n.ver, s, n.decls[i].store == Store::Options)))
+    }
+
+    /// A native mod's setting set by the mod itself.
+    pub fn native_set(&mut self, _main: &MainThread, storage: &mut Storage, id: &str, key: &str, value: &SettingValue) -> ApiResult<()> {
+        let (i, n) = self.native_spec(id, key).ok_or_else(|| unknown(key))?;
+        let (s, ver, options) = (n.specs[i].clone(), n.ver, n.decls[i].store == Store::Options);
+        if self.put(storage, id, ver, &s, options, Some(&to_json(value)), false)? {
+            if options {
+                host_sys::options::changed();
+            }
+            self.queue(id, key, Source::Mod);
+            self.menu_dirty = true;
+        }
+        Ok(())
+    }
+
+    /// A setting published: an atomic copy kept current from now on (`T` of its value).
+    pub fn published<T: Publish + Send + Sync + 'static>(&mut self, storage: &Storage, id: &str, key: &str) -> ApiResult<Arc<Published<T>>> {
+        let now = self.native_get_any(storage, id, key)?;
+        let p = Arc::new(Published::<T>::default());
+        p.store(T::of_value(&now));
+        let q = Arc::clone(&p);
+        self.published.entry((id.to_owned(), key.to_owned())).or_default().push(Box::new(move |v| q.store(T::of_value(v))));
+        Ok(p)
+    }
+
+    fn native_get_any(&self, storage: &Storage, id: &str, key: &str) -> ApiResult<SettingValue> {
+        let (i, n) = self.native_spec(id, key).ok_or_else(|| unknown(key))?;
+        let s = &n.specs[i];
+        Ok(from_json(s, &self.run_value(storage, id, n.ver, s, n.decls[i].store == Store::Options)))
+    }
+
+    /// The native mod's settings that changed since its last frame (its `setting_changed` calls).
+    pub fn take_native_changes(&mut self, id: &crate::call::ModId) -> Vec<String> {
+        self.native_changes.remove(id.as_str()).unwrap_or_default()
+    }
+
+    /// The setting an old input movie names by its `HOS_OPT_*` number.
+    #[must_use]
+    pub fn by_legacy_id(&self, n: u16) -> Option<(&str, &str)> {
+        self.native
+            .iter()
+            .find_map(|(id, nat)| nat.decls.iter().find(|d| d.legacy_id == Some(n)).map(|d| (id.as_str(), d.key.as_ref())))
+    }
+
+    // ---- the phase ----
+
+    /// At the settings point (after `update`, order 12): the menu's sets made, a save's values (each setting of scope
+    /// `save` of a mod that runs took the slot's), the published values stored, and `settings.changed`'s payloads,
+    /// each mod's own (natives' kept for their next frame). `running`: the mods that run, with their manifests.
+    pub fn fire(&mut self, _main: &MainThread, storage: &mut Storage, running: &[(String, Arc<ModManifest>)]) -> Vec<(String, Value)> {
+        let edits = std::mem::take(&mut *self.menu.shared.edits.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+        for (id, key, v) in edits {
+            let Some((i, n)) = self.native_spec(&id, &key) else { continue };
+            let (s, ver, options) = (n.specs[i].clone(), n.ver, n.decls[i].store == Store::Options);
+            match self.put(storage, &id, ver, &s, options, Some(&to_json(&v)), true) {
+                Ok(true) => {
+                    self.queue(&id, &key, Source::Player);
+                    self.menu_dirty = true;
+                }
+                Ok(false) => {}
+                Err(e) => host_sys::log::warn(&format!("mods: {id}: the menu's value of {key} was not kept: {}", e.message)),
+            }
+        }
+        let serial = storage.save_serial();
+        if serial != self.save_seen {
+            self.save_seen = serial;
+            for (id, m) in running {
+                for s in m.settings.iter().filter(|s| s.scope == SettingScope::Save) {
+                    self.queue(id, &s.id, Source::Save);
+                }
+            }
+            let natives: Vec<(String, String)> = self
+                .native
+                .iter()
+                .flat_map(|(id, n)| n.decls.iter().filter(|d| d.store == Store::Save).map(move |d| (id.clone(), d.key.to_string())))
+                .collect();
+            for (id, key) in natives {
+                self.queue(&id, &key, Source::Save);
+            }
+        }
+        if self.dropped > 0 {
+            host_sys::log::warn(&format!("script runtime: {} settings changes were not told (more than {CHANGES} in a frame)", self.dropped));
+            self.dropped = 0;
+        }
+        let mut out = Vec::new();
+        for (id, key, by) in std::mem::take(&mut self.changes) {
+            if let Ok(v) = self.native_get_any(storage, &id, &key) {
+                if let Some(ps) = self.published.get(&(id.clone(), key.clone())) {
+                    for p in ps {
+                        p(&v);
+                    }
+                }
+                self.native_changes.entry(id).or_default().push(key);
+                self.menu_dirty = true;
+                continue;
+            }
+            if running.iter().any(|(r, m)| *r == id && m.setting(&key).is_some()) {
+                out.push((id, Value::Record(vec![("id".into(), Value::String(key)), ("by".into(), Value::String(by.name().into()))])));
+            }
+        }
+        if std::mem::take(&mut self.menu_dirty) {
+            self.publish_menu(storage);
+        }
+        out
+    }
+
+    /// The game's settings' rows published for the menu.
+    pub fn publish_menu(&self, storage: &Storage) {
+        let mut rows = Vec::new();
+        for (id, n) in &self.native {
+            for (d, s) in n.decls.iter().zip(&n.specs) {
+                let v = self.run_value(storage, id, n.ver, s, d.store == Store::Options);
+                let shown = d.shown_if.as_deref().is_none_or(|other| {
+                    self.native_get_any(storage, id, other).map(|v| bool::of_value(&v)).unwrap_or(true)
+                });
+                rows.push(MenuRow {
+                    mod_id: id.clone(),
+                    key: d.key.to_string(),
+                    label: d.label.to_string(),
+                    help: d.help.to_string(),
+                    kind: d.kind.clone(),
+                    section: d.section.clone(),
+                    restart: d.restart,
+                    preset_exempt: d.preset_exempt,
+                    value: from_json(s, &v),
+                    text: value_text(s, &v),
+                    shown,
+                });
+            }
+        }
+        *self.menu.shared.rows.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::new(rows);
+    }
+}
+
+/// A value as a row shows it: a toggle On or Off, a choice its label, a number with its unit.
+#[must_use]
+pub fn value_text(s: &SettingSpec, v: &J) -> String {
+    match &s.kind {
+        SettingType::Toggle => if v.as_bool() == Some(true) { "On" } else { "Off" }.into(),
+        SettingType::Choice { options } => options.get(v.as_f64().unwrap_or(0.0) as usize).cloned().unwrap_or_default(),
+        SettingType::Slider { unit, .. } | SettingType::Number { unit, .. } => {
+            format!("{}{}", json::printf_g(v.as_f64().unwrap_or(0.0), 6), unit.as_deref().unwrap_or(""))
+        }
+        SettingType::Text { secret: true, .. } => "•".repeat(v.as_str().map_or(0, |t| t.chars().count())),
+        SettingType::Text { .. } | SettingType::Color => v.as_str().unwrap_or("").to_owned(),
+        SettingType::Keybind => {
+            let k = v.get("key").and_then(J::as_str);
+            let p = v.get("pad").and_then(J::as_str);
+            match (k, p) {
+                (None, None) => "None".into(),
+                (Some(k), None) => k.into(),
+                (None, Some(p)) => p.into(),
+                (Some(k), Some(p)) => format!("{k} / {p}"),
+            }
+        }
+        SettingType::Button => String::new(),
+    }
+}
+
+fn unknown(key: &str) -> ApiError {
+    let k: String = key.chars().take(64).collect();
+    ApiError::new(ErrorClass::UnknownName, format!("mod.json declares no setting \"{k}\""))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::disk::{Disk, MemDisk};
+    use crate::manifest::{Reader, parse};
+    use crate::settings::options::MemOptions;
+    use crate::storage::StorageConfig;
+
+    fn storage() -> Storage {
+        Storage::new(StorageConfig {
+            disk: Arc::new(MemDisk::new()) as Arc<dyn Disk>,
+            root: "/u/modstore".into(),
+            mods_list: None,
+            save_user: Box::new(|| None),
+        })
+    }
+
+    fn man() -> Arc<ModManifest> {
+        Arc::new(
+            parse(
+                b"{\"id\":\"system/x\",\"name\":\"X\",\"version\":\"1.0.0\",\"permissions\":[\"audio\"],\"settings\":[\
+                  {\"id\":\"speed\",\"type\":\"slider\",\"label\":\"Speed\",\"min\":0,\"max\":10,\"default\":5},\
+                  {\"id\":\"on\",\"type\":\"toggle\",\"label\":\"On\",\"legacyOption\":\"x_on\"}]}",
+                Reader::System,
+            )
+            .unwrap(),
+        )
+    }
+
+    #[test]
+    fn script_settings_are_checked_kept_and_told_once() {
+        host_sys::fake::reset();
+        let main = MainThread::for_tests();
+        let mut st = storage();
+        let mut s = Settings::new(Arc::new(MemOptions::with(&[("x_on", "1")])), Box::new(|_, _| None));
+        let m = man();
+        s.attach(&main, &mut st, "system/x", &m);
+        s.migrate(&mut st, "system/x", &m);
+        assert_eq!(s.get(&main, &st, "system/x", &m, "on").unwrap(), "true", "the options line, once");
+        assert_eq!(s.get(&main, &st, "system/x", &m, "speed").unwrap(), "5");
+        assert_eq!(s.set(&main, &mut st, "system/x", &m, "speed", &J::from(11)).unwrap_err().class, ErrorClass::Argument);
+        s.set(&main, &mut st, "system/x", &m, "speed", &J::from(7)).unwrap();
+        s.set(&main, &mut st, "system/x", &m, "speed", &J::from(8)).unwrap();
+        assert_eq!(s.get(&main, &st, "system/x", &m, "nope").unwrap_err().class, ErrorClass::UnknownName);
+        let fired = s.fire(&main, &mut st, &[("system/x".into(), Arc::clone(&m))]);
+        assert_eq!(fired.len(), 1, "once a frame");
+        let rows = s.rows("system/x", &m, true, false, &st);
+        assert_eq!(rows.len(), 3, "and the Sound volume row");
+        assert_eq!(rows[0].value, "8");
+        assert!(s.player_set(&mut st, "system/x", &m, SOUND_VOLUME, Some("50"), true));
+        assert!((s.sound_volume(&st, "system/x", m.version) - 0.25).abs() < 1e-9);
+        assert!(s.fire(&main, &mut st, &[("system/x".into(), m)]).is_empty(), "the host's rows tell nothing");
+    }
+
+    fn decls() -> Vec<SettingDecl> {
+        let section = Section { tab: "gameplay".into(), heading: "".into(), order: 0, after: None, before: None };
+        vec![
+            SettingDecl {
+                key: "sprint".into(),
+                kind: SettingKind::Toggle,
+                default: SettingValue::Bool(false),
+                label: "Sprint".into(),
+                help: "".into(),
+                section: section.clone(),
+                restart: false,
+                preset_exempt: false,
+                store: Store::Options,
+                legacy_id: Some(41),
+                shown_if: None,
+            },
+            SettingDecl {
+                key: "sprint_speed".into(),
+                kind: SettingKind::Slider { lo: 1, hi: 3, step: 1 },
+                default: SettingValue::Int(2),
+                label: "Sprint speed".into(),
+                help: "".into(),
+                section,
+                restart: false,
+                preset_exempt: false,
+                store: Store::Options,
+                legacy_id: None,
+                shown_if: Some("sprint".into()),
+            },
+        ]
+    }
+
+    #[test]
+    fn the_games_settings_live_in_the_options_file_and_reach_the_menu_and_handlers() {
+        host_sys::fake::reset();
+        let main = MainThread::for_tests();
+        let mut st = storage();
+        let opts = Arc::new(MemOptions::default());
+        let mut s = Settings::new(Arc::clone(&opts) as Arc<dyn OptionsFile>, Box::new(|_, _| None));
+        s.declare_native("system/sprint", Version::new(1, 0, 0), &decls());
+        let on = s.published::<bool>(&st, "system/sprint", "sprint").unwrap();
+        assert!(!on.get());
+        s.fire(&main, &mut st, &[]);
+        let rows = s.menu().rows();
+        assert_eq!(rows.len(), 2);
+        assert!(!rows[1].shown, "shown only while sprint is on");
+        s.menu().set("system/sprint", "sprint", SettingValue::Bool(true));
+        s.fire(&main, &mut st, &[]);
+        assert_eq!(opts.line("sprint").as_deref(), Some("1"));
+        assert!(on.get(), "published at the change");
+        assert!(s.menu().rows()[1].shown);
+        assert_eq!(s.take_native_changes(&crate::call::ModId::new("system/sprint")), ["sprint"]);
+        assert_eq!(s.by_legacy_id(41), Some(("system/sprint", "sprint")));
+        assert_eq!(s.native_get(&main, &st, "system/sprint", "sprint_speed").unwrap(), SettingValue::Int(2));
+    }
+}

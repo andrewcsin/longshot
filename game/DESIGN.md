@@ -300,6 +300,31 @@ Each entry: what the C did, and why it was wrong. Behaviour players see is other
    settle) now counts that press as its own, logged so, and is pressed again only as a repeat of it: each screen gets
    exactly its own press.
 
+3. **The Mods tab's permission answer wrote mods.json on the menu's thread** (`modrt_prompt_answer`'s save hook), racing
+   the main thread's own writes of the same list. The answer is recorded under the lock, and the list is written on
+   the main thread at the next frame.
+4. **The dependency resolver could overflow the stack.** Its Tarjan was recursive, so a chain of thousands of mods ran
+   the game's thread out of stack. It is iterative.
+5. **The RomFS layers leaked tables.** Only 16 retired tables were kept; past that a replaced table was never freed.
+   Each is now freed when its last reader lets go.
+6. **The Mods tab's move rewrote the live layer table** while game threads read it (`romfs_swap`). It publishes a copy.
+7. **Long RomFS paths could match the wrong entry**: keys were cut to 259 bytes. Nothing is cut.
+8. **A placement patch set to an array turned every whole number in it into a float**, for any key. Only Translate,
+   Rotate and Scale are floats, as the C's own comment said.
+9. **A hash key past 64 bits read as 2^64-1** (with white space skipped before it). It is refused.
+10. **A text patch's op was dropped without a failure** for a message file past 16 MiB, an archive past 256 MiB, or a
+    created file's name the archive refused (that one even counted as applied). Each is a failure with its reason.
+11. **A failed text read left an empty slot in the reader's cache**, read as no text afterwards. A failure keeps nothing.
+12. **Behaviour-tree edits could write over the file's header**: a link's or a parameter table's offset outside the
+    file was read as 0. Such an entry is refused or counted missing. A vec3 with a non-number no longer writes half of
+    itself first, and an index sum that wrapped at 32 bits does not.
+13. **Long behaviour-tree schema lines ran into the next** (cut at 511 bytes), so long tags or shapes could compare
+    equal. Nothing is cut.
+14. **A skin's files were handed out one by one**, so a failure part way left some written. They come back together.
+15. **A changed actor's ActorParam that was not a dictionary** got Components written into its root array. It is refused.
+16. **A component named twice was missed** past the first 162 names of a kit of up to 192. Every name is checked.
+17. **Messages could be cut in the middle of a character.** Cuts stop at a character boundary.
+
 Further entries are added by the commit that fixes them.
 
 Ported, not fixed here: #2272's self-review fixes, which #2286's head has in C, keep their behaviour in the Rust:

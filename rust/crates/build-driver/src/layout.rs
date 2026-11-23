@@ -11,6 +11,7 @@
 //!     build/                       the compile's: objects, the executable, the renderer, compile_state.json
 //!     build_times.json             the builds' times
 //!     build.log                    the last build's log
+//!     game_folder.txt              the game folder it builds: a work folder whose game folder is gone is let go
 //!   store/                         shared by every work folder (--store or LONGSHOT_STORE names another)
 //!     compile/objects, manifests   the object store (build_compile::store), by key
 //!     lifts/<key>/                 whole lifts by key, hard-linked (the lift's own store)
@@ -54,6 +55,44 @@ pub fn default_work(cache: &Path, out: &Path) -> PathBuf {
         .map(|n| n.to_string_lossy().chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').take(24).collect())
         .unwrap_or_default();
     cache.join("work").join(if name.is_empty() { id } else { format!("{name}-{id}") })
+}
+
+/// The note in a work folder of the game folder it builds.
+pub const GAME_NOTE: &str = "game_folder.txt";
+
+/// How long a work folder whose game folder is gone is kept (it may be a build in progress into a new folder).
+pub const ORPHAN_AFTER: std::time::Duration = std::time::Duration::from_secs(86_400);
+
+/// The work folders of `works` (the cache's `work/`; bar `current`) whose game folder is gone (no build record in it), none used for
+/// a day and none held by a build: removed, their names said. A work folder holds the lift and the build of a game
+/// folder (gigabytes) and has no use without it. Nothing here stops a build.
+pub fn prune_work(works: &Path, current: &Path, record: &str) -> Vec<String> {
+    let mut gone = Vec::new();
+    let Ok(entries) = std::fs::read_dir(works) else { return gone };
+    let now = std::time::SystemTime::now();
+    for e in entries.flatten() {
+        let dir = e.path();
+        if dir == current || !dir.is_dir() {
+            continue;
+        }
+        let Ok(out) = std::fs::read_to_string(dir.join(GAME_NOTE)) else { continue };
+        let out = PathBuf::from(out.trim());
+        let used = ["build.log", GAME_NOTE]
+            .iter()
+            .filter_map(|f| std::fs::metadata(dir.join(f)).and_then(|m| m.modified()).ok())
+            .max();
+        let old = used.and_then(|t| now.duration_since(t).ok()).is_some_and(|a| a > ORPHAN_AFTER);
+        if out.as_os_str().is_empty() || out.join(record).is_file() || !old {
+            continue;
+        }
+        // (held while it is checked: a build starting in it now keeps it)
+        let Ok(lock) = build_core::lock::WorkLock::take(&dir) else { continue };
+        drop(lock);
+        if build_core::fsx::remove_tree(&dir).is_ok() {
+            gone.push(e.file_name().to_string_lossy().into_owned());
+        }
+    }
+    gone
 }
 
 /// The stores' folder: `given`, else `LONGSHOT_STORE`, else the cache's `store/`.
@@ -161,6 +200,28 @@ pub fn tree_root(given: Option<&Path>, get: impl Fn(&str) -> Option<String>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_work_folder_whose_game_folder_is_gone_goes_after_a_day() {
+        let d = std::env::temp_dir().join(format!("build-driver-layout-prune-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let work = |name: &str, out: &Path, days: u64| {
+            let w = d.join("work").join(name);
+            std::fs::create_dir_all(&w).unwrap();
+            std::fs::write(w.join(GAME_NOTE), out.display().to_string()).unwrap();
+            let when = std::time::SystemTime::now() - std::time::Duration::from_secs(days * 86_400);
+            std::fs::File::options().write(true).open(w.join(GAME_NOTE)).unwrap().set_modified(when).unwrap();
+            w
+        };
+        let kept_game = d.join("Longshot");
+        std::fs::create_dir_all(&kept_game).unwrap();
+        std::fs::write(kept_game.join("longshot_build.json"), "{}").unwrap();
+        let (a, b, c) = (work("a", &d.join("gone"), 3), work("b", &kept_game, 3), work("c", &d.join("gone2"), 0));
+        let current = work("current", &d.join("gone3"), 3);
+        assert_eq!(prune_work(&d.join("work"), &current, "longshot_build.json"), ["a"]);
+        assert!(!a.exists() && b.exists() && c.exists() && current.exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn a_work_folder_per_game_folder_and_the_stores_beside_them() {

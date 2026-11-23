@@ -146,6 +146,14 @@ void hos_site_callee_set(uint64_t callee);
    system answers neither), and its page faults that waited for the disk so far, -1 where they are not counted */
 int64_t hos_thread_cpu_ns(void);
 int64_t hos_thread_major_faults(void);
+/* The game's folders, UTF-8: the game folder with its separator at the end, "" when not known (host/game_host.c); the RomFS
+   folder the game is served from, NULL for a .nup, and the user folder (the saves' and the player's settings), both set
+   once at the start before any game thread (host/nn_fs.c, host/hos_main.c) */
+const char *hos_game_folder(void);
+extern const char *hos_romfs_dir, *hos_user_dir;
+/* Main's place in guest memory (the lift's gen/image.c): its address (0 when the build has none), its size, and the end of
+   its code, where its read-only data starts; and main's NSO build id in hex (hos.h's hos_main_build_id) */
+extern const uint64_t hos_main_base, hos_main_size, hos_main_code_end;
 
 #ifdef __cplusplus
 }

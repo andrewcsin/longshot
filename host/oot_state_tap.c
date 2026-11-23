@@ -31,6 +31,13 @@ extern volatile LONG64 hos_present_count;   /* (host/nvn_native.c: the game's pr
 #define STATE_CAMERAS_SLOT 0x84ca6bc0ULL    /* the camera manager's (host/hos_main.c oot_gameplay_view) */
 #define STATE_VIEW_VTABLE 0x84c18a88ULL     /* a camera's view (hos_oot_free_view) */
 #define STATE_LINK_POS 0x31c                /* Link's position in the actor hos_oot_lift_player is given */
+/* (longshot) Link's rotation matrix (actor +0x328, nine floats, rewritten by the game at each of his updates from an angle it keeps
+   elsewhere): its third and ninth entries (+0x330, +0x348) are sin and cos of his yaw, the forward (sin, cos) across the ground that
+   the flight (host/hos_main.c, yaw = atan2(+816, +840)) uses. Player_Rot_For_Map, read before, is a map-screen copy
+   that stayed at one value in play (a tester saw -180 through a whole run on 23 Nov), so it is only the fallback now. Read from the
+   code, not yet checked against a walk in the game. */
+#define STATE_LINK_SIN 0x330
+#define STATE_LINK_COS 0x348
 
 #define STATE_MAP 0x1d6189dau        /* Sequence_CurrentBanc (String64) */
 #define STATE_LOADING 0xef2b60c2u    /* Sequence_IsLoadingBanc (Bool) */
@@ -464,9 +471,129 @@ int hos_oot_poll(int slot, char *out, size_t cap) {
     return have;
 }
 
+/* ---- the game clock (longshot; docs/dev/reference/control-bridge.md "clock") ---- */
+#include "oot_clock.h"
+void hos_log(const char *fmt, ...);
+int hos_oot_current_map(char *out, size_t cap);
+#define CLOCK_WORLD_SLOT 0x84c9e898ULL   /* the GOT slot the AI node ExecuteWmSetTime (and host/hos_main.c oot_set_time) loads the world manager through */
+#define CLOCK_TIME_OBJ 0x510u            /* T = [WorldMgr + 0x510] */
+#define CLOCK_FRESH_NS 500000000LL
+static SRWLOCK clock_lock = SRWLOCK_INIT;
+static OotClock clock_state;
+static volatile int clock_log;           /* `clock log on`: a log line for each event and a heartbeat each real second */
+static volatile int clock_on;            /* the first `clock` request starts the reading (until the game exits): before it, one atomic load an update */
+static const char *const clock_flag_name[3] = {"HyruleField_ChangeENV", "HyruleField_ArriveEntrance", "HrlField_HasEnteredFirstTime_Adult"};
+static int clock_flag_val[3] = {-1, -1, -1};   /* -1 not found or not read yet */
+static int64_t clock_flags_ns, clock_beat_ns;
+
+static int clock_read_flag(uint64_t mgr, const char *name, int *v) {
+    int64_t n = 0;
+    const uint32_t h = state_murmur(name, strlen(name));
+    if (state_number(mgr, KIND_BOOL, h, &n) || state_number(mgr, KIND_INT, h, &n) || state_number(mgr, KIND_ENUM, h, &n)) return *v = (int)n, 1;
+    return 0;
+}
+
+/* At each of Link's updates (the place hos_oot_state_tap is called, under the same guest-read rules) once a client asked for the
+   clock: about nine guest reads, and the three flags at 4 Hz. Nothing is written. */
+static void clock_tick(void) {
+    if (!__atomic_load_n(&clock_on, __ATOMIC_RELAXED)) return;
+    const int64_t now = hos_now_ns(), frame = __atomic_load_n(&hos_present_count, __ATOMIC_RELAXED);
+    const uint64_t slot = state_u64(CLOCK_WORLD_SLOT), world = slot ? state_u64(slot) : 0, t = world ? state_u64(world + CLOCK_TIME_OBJ) : 0;
+    uint32_t flags = 0, secs = 0, days = 0, rec10 = 0, req[2] = {0, 0};
+    if (!t || !state_peek(t + 8, &flags, 4)) return;
+    const uint64_t rec = t + ((flags & OOT_CLOCK_ALT_RECORD) ? 0x50 : 0x20);
+    if (!state_peek(rec + 8, &secs, 4) || !state_peek(rec + 0xc, &days, 4)) return;
+    state_peek(rec + 0x10, &rec10, 4);
+    state_peek(t + 0x48, &req[0], 4);
+    state_peek(t + 0x4c, &req[1], 4);
+    int flag_val[3] = {-1, -1, -1}, read_flags = 0;
+    if (now - clock_flags_ns >= 250000000LL) {
+        const uint64_t mgr = state_u64(state_u64(STATE_GAMEDATA_SLOT));
+        for (int i = 0; i < 3 && mgr; i++) clock_read_flag(mgr, clock_flag_name[i], &flag_val[i]);
+        read_flags = mgr != 0;
+        clock_flags_ns = now;
+    }
+    AcquireSRWLockExclusive(&clock_lock);
+    const uint32_t was_flags = clock_state.flags, was_secs = clock_state.secs, was_days = clock_state.days;
+    const int kind = oot_clock_feed(&clock_state, frame, now, secs, days, flags, rec10, req[0], req[1]);
+    if (read_flags) memcpy(clock_flag_val, flag_val, sizeof flag_val);
+    const int logging = clock_log;
+    const int beat = logging && now - clock_beat_ns >= 1000000000LL;
+    if (beat) clock_beat_ns = now;
+    double per_frame = 0, per_sec = 0;
+    const int rate_ok = logging && (kind || beat) ? oot_clock_rate(&clock_state, &per_frame, &per_sec) : 0;
+    ReleaseSRWLockExclusive(&clock_lock);
+    if (!logging || !(kind || beat)) return;
+    char hms[16], was[16], extra[160] = "";
+    size_t n = 0;
+    oot_clock_hms(secs, hms), oot_clock_hms(was_secs, was);
+    if (kind & OOT_CLOCK_EV_FIRST) n += (size_t)snprintf(extra + n, sizeof extra - n, " first");
+    if (kind & OOT_CLOCK_EV_FLAGS) n += (size_t)snprintf(extra + n, sizeof extra - n, " flags 0x%x->0x%x", was_flags, flags);
+    if (kind & OOT_CLOCK_EV_JUMP) n += (size_t)snprintf(extra + n, sizeof extra - n, " JUMP from %s day %u", was, was_days);
+    if ((kind & OOT_CLOCK_EV_DAY) && n < sizeof extra) snprintf(extra + n, sizeof extra - n, " day %u->%u", was_days, days);
+    hos_log("clock: frame=%lld %s secs=%u days=%u flags=0x%x%s rate=%s%.2f/s", (long long)frame, hms, secs, days, flags, extra,
+            rate_ok > 0 ? "" : "?", rate_ok > 0 ? per_sec : 0.0);
+}
+
+/* The clock command's reply body (host/control_clock.inc), from what clock_tick kept: no guest reads, no waiting. log: -1 leave,
+   0 off, 1 on. since: the events after this game frame (-1: the last 8). 0 when no clock has been read yet (the body then says why). */
+int hos_oot_clock(int log, long long since, char *out, size_t cap) {
+    __atomic_store_n(&clock_on, 1, __ATOMIC_RELAXED);
+    if (log >= 0) {
+        clock_log = log;
+        hos_log("clock: log %s", log ? "on" : "off");
+    }
+    char map[96] = "";
+    hos_oot_current_map(map, sizeof map);
+    const int64_t now = hos_now_ns(), frame = __atomic_load_n(&hos_present_count, __ATOMIC_RELAXED);
+    size_t n = 0;
+    AcquireSRWLockShared(&clock_lock);
+    const OotClock *c = &clock_state;
+    if (!c->have) {
+        ReleaseSRWLockShared(&clock_lock);
+        snprintf(out, cap, "\"have\":false,\"why\":\"no clock read yet: this request started the reading at Link's updates (in play, with a save loaded): ask again\",\"game_frame\":%lld,\"map\":\"%s\",\"log\":%s",
+                 (long long)frame, map, clock_log ? "true" : "false");
+        return 0;
+    }
+    char hms[16], ftext[96];
+    oot_clock_hms(c->secs, hms);
+    oot_clock_flag_text(c->flags, ftext, sizeof ftext);
+    double per_frame = 0, per_sec = 0;
+    const int rate = oot_clock_rate(c, &per_frame, &per_sec);
+    n += (size_t)snprintf(out + n, cap - n,
+        "\"have\":true,\"fresh\":%s,\"age_ms\":%.0f,\"frame\":%lld,\"game_frame\":%lld,\"seconds\":%u,\"hms\":\"%s\",\"days\":%u,\"flags\":\"0x%x\",\"flags_text\":\"%s\","
+        "\"record\":\"T+0x%x\",\"alt_record\":%s,\"record_0x10\":\"0x%x\",\"request\":{\"seconds\":%u,\"days\":%u},"
+        "\"rate\":{\"valid\":%d,\"per_frame\":%.4f,\"per_sec\":%.3f},\"gate\":{",
+        now - c->ns < CLOCK_FRESH_NS ? "true" : "false", (double)(now - c->ns) / 1e6, (long long)c->frame, (long long)frame, c->secs, hms, c->days,
+        c->flags, ftext, c->alt ? 0x50 : 0x20, c->alt ? "true" : "false", c->rec10, c->req_secs, c->req_days, rate, per_frame, per_sec);
+    for (int i = 0; i < 3 && n < cap; i++) {
+        n += (size_t)snprintf(out + n, cap - n, "%s\"%s\":", i ? "," : "", clock_flag_name[i]);
+        if (n >= cap) break;
+        if (clock_flag_val[i] < 0) n += (size_t)snprintf(out + n, cap - n, "null");
+        else n += (size_t)snprintf(out + n, cap - n, "%d", clock_flag_val[i]);
+    }
+    if (n < cap) n += (size_t)snprintf(out + n, cap - n, "},\"map\":\"%s\",\"log\":%s,\"events_total\":%llu,\"events\":[", map, clock_log ? "true" : "false",
+                                       (unsigned long long)c->ev_total);
+    unsigned first = c->ev_n > 8 && since < 0 ? c->ev_n - 8 : 0, put = 0;
+    for (unsigned i = first; i < c->ev_n && n < cap; i++) {
+        const OotClockEvent *e = oot_clock_event(c, i);
+        if (since >= 0 && e->frame <= since) continue;
+        char eh[16];
+        oot_clock_hms(e->secs, eh);
+        n += (size_t)snprintf(out + n, cap - n, "%s{\"frame\":%lld,\"seconds\":%u,\"hms\":\"%s\",\"days\":%u,\"flags\":\"0x%x\",\"was_flags\":\"0x%x\",\"kind\":\"%s%s%s%s\"}",
+                              put++ ? "," : "", (long long)e->frame, e->secs, eh, e->days, e->flags, e->was_flags,
+                              e->kind & OOT_CLOCK_EV_FIRST ? "first " : "", e->kind & OOT_CLOCK_EV_FLAGS ? "flags " : "", e->kind & OOT_CLOCK_EV_JUMP ? "jump " : "",
+                              e->kind & OOT_CLOCK_EV_DAY ? "day" : "");
+    }
+    if (n < cap) n += (size_t)snprintf(out + n, cap - n, "]");
+    ReleaseSRWLockShared(&clock_lock);
+    return n < cap;
+}
+
 /* Each update of Link (actor: the one whose +0x31c is his position). Only this function reads guest memory. */
 void hos_oot_state_tap(uint64_t actor) {
     if (!hos_control_on) return;
+    clock_tick();
     const int64_t due = __atomic_load_n(&state_due, __ATOMIC_ACQUIRE);
     if (due == INT64_MAX) return;
     const int64_t frame = __atomic_load_n(&hos_present_count, __ATOMIC_RELAXED);
@@ -524,7 +651,11 @@ void hos_oot_state_tap(uint64_t actor) {
     if (state_peek(actor + STATE_LINK_POS, p, sizeof p) && isfinite(p[0]) && isfinite(p[1]) && isfinite(p[2]))
         state_put(l, ",\"pos\":[%.2f,%.2f,%.2f]", p[0], p[1], p[2]);
     else state_put(l, ",\"pos\":null");
-    if (state_float(mgr, STATE_ROT, &rot)) state_put(l, ",\"facing\":%.1f", state_wrap(rot + 180.0));
+    float sn, cs;
+    if (state_peek(actor + STATE_LINK_SIN, &sn, sizeof sn) && state_peek(actor + STATE_LINK_COS, &cs, sizeof cs) && isfinite(sn) &&
+        isfinite(cs) && sn * sn + cs * cs > 0.25f)
+        state_put(l, ",\"facing\":%.1f", state_wrap(atan2(sn, cs) * 180.0 / 3.14159265358979323846));
+    else if (state_float(mgr, STATE_ROT, &rot)) state_put(l, ",\"facing\":%.1f", state_wrap(rot + 180.0));
     else state_put(l, ",\"facing\":null");
     double yaw;
     if (state_camera(&yaw)) state_put(l, ",\"camera\":%.1f", yaw);

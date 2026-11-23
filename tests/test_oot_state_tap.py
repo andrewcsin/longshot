@@ -107,6 +107,7 @@ static void *hos_guest_range(uint64_t a, uint64_t n) {
     if (allow_large_range) return heap;   /* range-validation-only boundary fixture; never copied */
     return NULL;
 }
+int hos_oot_current_map(char *out, size_t cap) { (void)cap; out[0] = 0; return 0; }   /* (hos_main.c: the clock's map) */
 static void scan_probe(void);
 static unsigned scan_log_count;
 static char scan_log[256];
@@ -566,8 +567,9 @@ def wiring(root, tap, mutation):
           "GameDataMgr's slot differs from hos_main.c's")
     check(re.search(r"#define OOT_EVENTMGR_SLOT %sULL\b" % defs["STATE_EVENTMGR_SLOT"], main_c) is not None,
           "EventMgr's slot differs from hos_main.c's")
-    check("recomp_load64(c, %sULL)" % defs["STATE_CAMERAS_SLOT"] in block(main_c, "static uint64_t oot_gameplay_view("),
-          "the camera manager's slot differs from oot_gameplay_view's")
+    check("recomp_load64(c, %sULL)" % defs["STATE_CAMERAS_SLOT"] in block(main_c, "static uint64_t oot_gameplay_camera(") and
+          "oot_gameplay_camera(c)" in block(main_c, "static uint64_t oot_gameplay_view("),
+          "the camera manager's slot differs from oot_gameplay_camera's (oot_gameplay_view's camera)")
     check("recomp_load64(c, view) != %sULL" % defs["STATE_VIEW_VTABLE"] in main_c,
           "the view's vtable differs from hos_oot_free_view's")
     check(int(defs["STATE_LINK_POS"], 16) == 796 and "actor + 796" in main_c, "Link's position differs from the mark's")

@@ -1612,6 +1612,7 @@ static void npad_states(Ctx *c) {
     }
     if (connected && !played) {
         read_input(&buttons, &taps, stick);
+        hos_control_aim_pad(&buttons, stick);   /* (longshot: every source summed, a bridge press too, then the aim's buttons: host/control_aim.inc) */
         const int sprint_enabled = sprint_frame;
         const int synthetic_sprint = buttons >> B_SPRINT & 1;
         buttons &= ~(1ULL << B_SPRINT);

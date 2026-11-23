@@ -41,6 +41,9 @@ def cli_module():
 FAKE = r'''
 import json, os, socket, struct, sys, threading, time, zlib
 path = os.environ["HOS_CONTROL"]
+FAKE_LABEL_NAMES = {}
+FAKE_LABEL_FORMAT = ["hex"]
+FAKE_LABEL_OPTS = {"colors": "kind", "named_only": False}
 log = open(os.environ["FAKE_LOG"], "a", buffering=1)
 console = None
 if os.name == "nt":   # (whether this stand-in has a console, and whether that console is a window on the desktop)
@@ -71,6 +74,7 @@ if os.environ.get("FAKE_NO_BRIDGE"):
     time.sleep(120)
     sys.exit(0)
 frame = [100]
+clock_polls = [0]
 game_state = [{"t": 6.567, "frame": 94, "map": "KokiriForest_Child", "pos": [-20.1, 0.0, 6.8],
                "facing": 108.6, "camera": 45.0, "event": False, "loading": False, "age": "child",
                "life": 12, "max_life": 16, "rupees": 7, "prompt": "Open", "music": "Test_\u001b[2J\"\\\u0080"}]
@@ -144,7 +148,11 @@ def serve(f):
         r = {"id": rid, "ok": True, "frame": frame[0]}
         if cmd == "status":
             r.update(protocol=1, fps=59.9, state="play", draws=2400.0, window={"width": 1280, "height": 720}, version="fake",
-                     map="KokiriForest_Child", game=game_state[0], uptime=round(time.monotonic() - started, 3))
+                     map="KokiriForest_Child", game=game_state[0], uptime=round(time.monotonic() - started, 3), state_s=12.5, loading_s=0.0, loads=3)
+            if os.path.exists(os.environ.get("FAKE_LOG", "") + ".loading"):   # (a test's file: a load that has lasted this long, status's loading_s)
+                with open(os.environ["FAKE_LOG"] + ".loading") as lf:
+                    secs = float(lf.read())
+                r.update(state="loading", draws=5.0, state_s=secs, loading_s=secs)
             if os.environ.get("FAKE_SESSION"):
                 age = time.monotonic() - started
                 present = age >= float(os.environ.get("FAKE_PRESENT_AFTER", "0"))
@@ -236,8 +244,90 @@ def serve(f):
             if os.environ.get("FAKE_RELAUNCH_EXIT"):   # (a restart that fails: the game only exits, as hos_relaunch.c logs)
                 f.flush_and_exit()
             f.flush_and_relaunch()
+        elif cmd == "edit":   # (the test tools' verbs: the done line says what was asked)
+            r.update(done="%s %s" % (req.get("verb"), req.get("arg") or "(state)"))
+        elif cmd == "time":   # (the game stores a request; the done line says so)
+            r.update(done="time requested")
         elif cmd == "release":
             r.update(released=2)
+        elif cmd == "actors":   # (rows as hos_main.c oot_actors_run writes them, nearest first, one made at run time)
+            rows = [{"name": "Obj_TimeTemple_WarpPoint_A_01", "id": "0x3a0001000", "x": 84.75, "y": 103.79, "z": -34.0, "dist": 2.5,
+                     "state": 4, "hash": "0xd58e09336f178d5f", "hash_id": "15388247093283360095", "anim": None},
+                    {"name": "Enemy_Stalfos", "id": "0x3a0002000", "x": 90.0, "y": 104.0, "z": -34.0, "dist": 5.0, "state": 4,
+                     "hash": "0xffffffffffffffff", "hash_id": None, "anim": "Wait"}]
+            want = [p.lower() for p in req.get("prefixes") or []]
+            rows = [x for x in rows if not want or any(x["name"].lower().startswith(p) for p in want)]
+            r.update(game_frame=1234, link=[82.3, 103.8, -34.1], prefixes=",".join(want), actors=rows, count=len(rows), found=len(rows),
+                     walked=310, closed=True, walk_us=85.5)
+        elif cmd == "aim":   # (rows as control_aim.inc writes them: a wall straight ahead, two events after the first)
+            op = req.get("op", "cast")
+            marker = {"on": op == "marker" and req.get("on", False), "fresh": False, "hit": False, "cast_us": 0, "layers": "Object,GroundObject",
+                      "range": 100, "ray_layer": 0, "step": req.get("step", 0.25), "events_next": 3}
+            if op == "cast" and "start" in req:
+                r.update(aim={"game_frame": 50, "map": "Market_Child", "from": "line", "start": req["start"], "dir": [0, -1, 0], "range": 10.0,
+                              "layers": "Object,GroundObject", "layer_mask": "0x5", "ray_layer": 0, "hit": True, "pos": [99.5, 103.788, -34.0],
+                              "normal": [0, 1, 0], "dist": 2.212, "surface": "floor", "yaw_out": None, "material": 2, "sub_material": 0,
+                              "game_float": 0.2212, "actor": None, "cast_us": 9.5, "walk_us": 0}, done="hit floor at 2.21 m")
+            elif op == "cast":
+                r.update(aim={"game_frame": 50, "map": "Market_Child", "from": "view", "start": [99.5, 106.9, -30.0], "dir": [0, 0, -1],
+                              "range": req.get("range", 100), "layers": "Object,GroundObject", "layer_mask": "0x5", "ray_layer": 0, "hit": True,
+                              "pos": [99.5, 105.2, -42.5], "normal": [0, 0, 1], "dist": 12.5, "surface": "wall", "yaw_out": 0.0, "material": 3,
+                              "sub_material": 1, "game_float": 0.125, "actor": {"name": "Enemy_Stalfos", "id": "0x3a0002000", "dist": 1.2},
+                              "cast_us": 11.2, "walk_us": 40.1}, done="hit wall at 12.50 m")
+            elif op in ("place", "remove"):
+                r.update(asked=True)
+            elif op == "nudge":
+                r.update(d=req.get("d", [0.25, 0, 0]))
+            elif op == "events":
+                ev = [{"n": 1, "kind": "place", "via": "pad", "ms": 1, "map": "Market_Child", "pos": [99.5, 105.2, -42.5], "normal": [0, 0, 1],
+                       "surface": "wall", "dist": 12.5, "yaw_out": 0.0, "yaw_face": 0.0, "face": "out", "link": [99.5, 105.2, -34.0]},
+                      {"n": 2, "kind": "nudge", "via": "pad", "ms": 2, "d": [0.25, 0, 0]},
+                      {"n": 3, "kind": "place", "via": "pad", "ms": 3, "map": "Market_Child", "pos": [99.5, 105.2, -40.0], "normal": [0, 1, 0],
+                       "surface": "floor", "dist": 8.0, "yaw_out": None, "yaw_face": 3.1416, "face": "link", "link": [99.5, 105.2, -34.0]},
+                      {"n": 4, "kind": "remove", "via": "pad", "ms": 4, "map": "Market_Child", "pos": [99.5, 105.2, -40.0], "normal": [0, 1, 0],
+                       "surface": "floor", "dist": 8.0, "yaw_out": None, "yaw_face": 3.1416, "face": "link", "link": [99.5, 105.2, -34.0]}]
+                ev = [e for e in ev if e["n"] > req.get("since", 0)]
+                r.update(events=ev, next=5, lost=0)
+            r.update(marker=marker)
+        elif cmd == "clock":   # (the body as host/oot_state_tap.c hos_oot_clock writes it; 120 game s per real s, 2 per frame)
+            clock_polls[0] += 1
+            n = clock_polls[0]
+            ev = [{"frame": 1000, "seconds": 36000, "hms": "10:00:00", "days": 3, "flags": "0x5c", "was_flags": "0x6", "kind": "flags jump day"}]
+            r.update(clock={"have": True, "fresh": True, "age_ms": 3, "frame": 1000 + n * 6, "game_frame": 1000 + n * 6, "seconds": 36000 + n * 12,
+                            "hms": "10:00:%02d" % (n * 12 % 60), "days": 3, "flags": "0x0", "flags_text": "0", "record": "T+0x20", "alt_record": False,
+                            "record_0x10": "0x0", "request": {"seconds": 21600, "days": 4294967295},
+                            "rate": {"valid": 1, "per_frame": 2.0, "per_sec": 120.0},
+                            "gate": {"HyruleField_ChangeENV": 0, "HyruleField_ArriveEntrance": 1, "HrlField_HasEnteredFirstTime_Adult": None},
+                            "map": "Market_Child", "log": req.get("log") == "on", "events_total": 1,
+                            "events": [e for e in ev if e["frame"] > req.get("since", -1)]})
+        elif cmd == "labels":
+            if "names" in req:
+                if not req["names"]:
+                    FAKE_LABEL_NAMES.clear()
+                else:
+                    FAKE_LABEL_NAMES.clear()
+                    with open(req["names"], encoding="utf-8-sig") as nf:
+                        txt = nf.read()
+                    pairs = json.loads(txt).items() if txt.lstrip().startswith("{") else [l.split("	", 1) for l in txt.splitlines() if l.strip() and l[0] != "#"]
+                    FAKE_LABEL_NAMES.update({"_path": req["names"]})
+                    FAKE_LABEL_NAMES.update({"#" + str(int(k, 16) if k.lower().startswith("0x") else int(k)): v for k, v in pairs})
+            if req.get("format"):
+                FAKE_LABEL_FORMAT[0] = req["format"]
+            for opt in ("colors", "named_only"):
+                if opt in req:
+                    FAKE_LABEL_OPTS[opt] = req[opt]
+            on = {"on": True, "off": False}.get(req.get("op"), False)
+            pf = req.get("prefixes", ["Obj_"])
+            r.update(labels={"on": on, "prefixes": ",".join(p.lower() for p in pf), "placed": req.get("placed", True),
+                             "spawned": ",".join(p.lower() for p in req.get("spawned", [])), "aspect": 1.7778, "fov_used": 50.0,
+                             "range": req.get("range", 25), "max": req.get("max", 40),
+                             "hash": req.get("hash", True), "format": FAKE_LABEL_FORMAT[0], "colors": FAKE_LABEL_OPTS["colors"],
+                             "named_only": FAKE_LABEL_OPTS["named_only"], "names": FAKE_LABEL_NAMES.get("_path"),
+                             "names_count": len([k for k in FAKE_LABEL_NAMES if k[0] == "#"]), "fresh": on, "view": on, "shown": 1 if on else 0, "found": 3 if on else 0,
+                             "walked": 310 if on else 0, "walk_us": 60.2 if on else 0, "game_frame": 1240 if on else 0,
+                             "rows": [{"name": "Obj_TimeTemple_WarpPoint_A_01", "hash": "0xd58e09336f178d5f", "hash_id": "15388247093283360095",
+                                       "label": "Obj_TimeTemple_WarpPoint_A_01  0xd58e09336f178d5f", "dist": 2.5, "x": 84.75, "y": 103.79, "z": -34.0, "screen": "in", "u": 0.5123, "v": 0.4,
+                                       "lift": 0.5, "kind": "object", "color": "#cfd8dc" if FAKE_LABEL_OPTS["colors"] == "kind" else None}] if on else []})
         elif cmd == "saves":
             root = os.environ.get("FAKE_SAVES", "")
             r.update(path=root, account=True, option=True, slots=[
@@ -268,6 +358,25 @@ def ctl(*args, env=None, check=None):
 
 
 WINDOWS = os.name == "nt"
+
+
+class RadarMarksText(unittest.TestCase):
+    """radar set's marks text (API 46: a wire box and a yaw per mark), no game"""
+    def test_marks_with_yaw_and_box(self):
+        text = cli_module().radar_marks_text([
+            {"x": 1, "y": 2, "z": 3, "kind": "placed", "label": "Stalfos", "yaw": 90, "box": [-1.14, -0.01, -0.66, 0.6, 2.63, 1.36]},
+            {"x": 1, "y": 2, "z": 3, "kind": "vanilla", "label": "Keese", "box": [-0.2, 0, -0.28, 0.2, 0.22, 0.28]},
+            {"x": 4, "y": 5, "z": 6, "kind": "placed", "label": "Dot"},
+            {"x": 4, "y": 5, "z": 6, "kind": "vanilla", "yaw": 12.5}])
+        self.assertEqual(text.split("\n"), [
+            "P 1.000 2.000 3.000 90.00 [-1.140 -0.010 -0.660 0.600 2.630 1.360] Stalfos",
+            "v 1.000 2.000 3.000 [-0.200 0.000 -0.280 0.200 0.220 0.280] Keese",
+            "p 4.000 5.000 6.000 Dot",
+            "V 4.000 5.000 6.000 12.50"])
+
+    def test_box_needs_six_numbers(self):
+        with self.assertRaises(SystemExit):
+            cli_module().radar_marks_text([{"x": 0, "y": 0, "z": 0, "box": [1, 2, 3]}])
 
 
 class GamePaths(unittest.TestCase):
@@ -1326,6 +1435,277 @@ class LongshotCtl(unittest.TestCase):
         self.assertIn("no game listens", r.stderr)
         env = {k: v for k, v in os.environ.items() if k != "HOS_CONTROL"}
         self.assertIn("HOS_CONTROL", ctl("status", env=env, check=2).stderr)
+
+    def test_json_out_after_the_command(self):   # (--json-out and --json may follow the command too)
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "act.json")
+            ctl("actors", "--json-out", path, env=self.env, check=0)
+            with open(path, encoding="utf-8") as f:
+                self.assertIn("actors", json.load(f))
+            path2 = os.path.join(tmp, "st.json")
+            ctl("status", "--json-out=" + path2, env=self.env, check=0)
+            with open(path2, encoding="utf-8") as f:
+                self.assertEqual(json.load(f)["loading_s"], 0.0)
+            self.assertIn("actors", json.loads(ctl("actors", "--json", env=self.env, check=0).stdout))
+
+    def test_status_loading_s(self):   # (how long the current load has lasted: slow against hung)
+        flag = self.log + ".loading"
+        with open(flag, "w") as f:
+            f.write("42.5")
+        try:
+            self.assertIn("state loading (42.5 s in this load)", ctl("status", env=self.env, check=0).stdout)
+        finally:
+            os.remove(flag)
+        self.assertNotIn("in this load", ctl("status", env=self.env, check=0).stdout)
+
+    def test_json_out_is_plain_utf8_without_bom(self):   # (Windows PowerShell 5 adds a BOM to a pipe or a redirect: --json-out writes the file itself)
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "act.json")
+            ctl("--json-out", path, "actors", env=self.env, check=0)
+            with open(path, "rb") as f:
+                raw = f.read()
+            self.assertFalse(raw.startswith(b"\xef\xbb\xbf"))
+            self.assertIn("actors", json.loads(raw.decode("utf-8")))
+
+    def test_actorkill_guard(self):
+        ctl("actorkill", "0x3a0003000", env=self.env, check=0)
+        self.assertEqual((self.last("edit")["verb"], self.last("edit")["arg"]), ("actorkill", "0x3a0003000"))
+        ctl("actorkill", "0x3a0003000", "--name", "Enemy_Moblin_Dictionary", "--at", "1", "2", "3", env=self.env, check=0)
+        self.assertEqual(self.last("edit")["arg"], "0x3a0003000 Enemy_Moblin_Dictionary 1.000 2.000 3.000")
+        ctl("actorkill", "12", env=self.env, check=1)   # (an id as 0x... only: a list number would be another actor tomorrow)
+        ctl("actorkill", "0x3a0003000", "--name", "Enemy_X", env=self.env, check=1)
+
+    def test_actors_prefixes_and_hash_ids(self):
+        r = ctl("actors", "--prefix", "Obj_", "--prefix", "Npc_,Item_", "--limit", "5", env=self.env, check=0)
+        req = self.last("actors")
+        self.assertEqual(req["prefixes"], ["Obj_", "Npc_", "Item_"])
+        self.assertEqual(req["limit"], 5)
+        lines = r.stdout.splitlines()
+        self.assertIn("1 actors (1 listed, 310 walked, 85.5 us)  prefixes obj_,npc_,item_", lines[0])
+        self.assertRegex(lines[1], r"^Obj_TimeTemple_WarpPoint_A_01\s+0xd58e09336f178d5f\s+15388247093283360095\s+84\.75 .* 2\.5 m  state 4 ")
+        r = ctl("actors", env=self.env, check=0)
+        self.assertNotIn("prefixes", self.last("actors"))
+        lines = r.stdout.splitlines()
+        self.assertEqual(len(lines), 3)
+        self.assertRegex(lines[2], r"^Enemy_Stalfos\s+-\s+-\s+90\.00 ")   # (made at run time: no placement, no Hash_ID)
+        j = json.loads(ctl("--json", "actors", "--name", "warp", env=self.env, check=0).stdout)
+        self.assertEqual(j["actors"][0]["hash_id"], "15388247093283360095")
+        self.assertEqual(int(j["actors"][0]["hash"], 16), int(j["actors"][0]["hash_id"]))   # (the same number, hex and decimal)
+        self.assertEqual([x["dist"] for x in j["actors"]], sorted(x["dist"] for x in j["actors"]))
+
+    def test_actors_rows_of_an_older_bridge_get_a_distance(self):
+        m = cli_module()
+        r = m.actors_sorted({"link": [0, 0, 0], "actors": [{"name": "b", "x": 3, "y": 4, "z": 0}, {"name": "a", "x": 1, "y": 0, "z": 0}]})
+        self.assertEqual([(x["name"], x["dist"]) for x in r["actors"]], [("a", 1.0), ("b", 5.0)])
+
+    def test_aim(self):
+        r = ctl("aim", env=self.env, check=0)
+        req = self.last("aim")
+        self.assertEqual({k: v for k, v in req.items() if k not in ("id", "timeout")}, {"cmd": "aim", "op": "cast"})
+        self.assertIn("hit wall at 99.500 105.200 -42.500  normal 0.000 0.000 1.000  dist 12.50 m  yaw_out 0.000  material 3/1", r.stdout)
+        self.assertIn("actor Enemy_Stalfos 1.20 m", r.stdout)
+        ctl("aim", "--uv", "0.25", "0.75", "--layers", "all", "--range", "40", "--no-actor", env=self.env, check=0)
+        req = self.last("aim")
+        self.assertEqual((req["u"], req["v"], req["layers"], req["range"], req["actor"]), (0.25, 0.75, "all", 40.0, False))
+        r = ctl("aim", "--line", "99.5", "106", "-34", "99.5", "96", "-34", env=self.env, check=0)
+        req = self.last("aim")
+        self.assertEqual((req["start"], req["end"]), ([99.5, 106.0, -34.0], [99.5, 96.0, -34.0]))
+        self.assertIn("hit floor at 99.500 103.788 -34.000", r.stdout)
+        self.assertIn("yaw_out -", r.stdout)
+        j = json.loads(ctl("--json", "aim", env=self.env, check=0).stdout)
+        self.assertEqual((j["aim"]["surface"], j["aim"]["normal"]), ("wall", [0, 0, 1]))
+        r = ctl("aim", "marker", "on", "--step", "0.5", env=self.env, check=0)
+        req = self.last("aim")
+        self.assertEqual((req["op"], req["on"], req["step"]), ("marker", True, 0.5))
+        self.assertIn("marker on, next event 3", r.stdout)
+        self.assertIs(self.last("aim")["on"], True)
+        ctl("aim", "marker", "off", env=self.env, check=0)
+        self.assertIs(self.last("aim")["on"], False)
+        r = ctl("aim", "place", env=self.env, check=0)
+        self.assertEqual(self.last("aim")["op"], "place")
+        self.assertIn("place asked", r.stdout)
+        r = ctl("aim", "remove", env=self.env, check=0)
+        self.assertEqual(self.last("aim")["op"], "remove")
+        self.assertIn("remove asked", r.stdout)
+        r = ctl("aim", "nudge", "forward", "--step", "0.5", env=self.env, check=0)
+        req = self.last("aim")
+        self.assertEqual((req["op"], req["dir"], req["step"]), ("nudge", "forward", 0.5))
+        self.assertNotIn("d", req)
+        r = ctl("aim", "nudge", "0", "1.5", "-0.25", env=self.env, check=0)
+        self.assertEqual(self.last("aim")["d"], [0.0, 1.5, -0.25])
+        self.assertIn("nudge +0.000 +1.500 -0.250 sent", r.stdout)
+        self.assertNotEqual(ctl("aim", "nudge", "sideways", env=self.env, check=None).returncode, 0)
+        ctl("aim", "undo", env=self.env, check=0)
+        self.assertEqual(self.last("aim")["op"], "undo")
+        r = ctl("aim", "events", env=self.env, check=0)
+        self.assertEqual({k: v for k, v in self.last("aim").items() if k not in ("id", "timeout")}, {"cmd": "aim", "op": "events", "since": 0})
+        lines = r.stdout.splitlines()
+        self.assertTrue(lines[0].startswith("4 events (next 5)"))
+        self.assertEqual(lines[1], "#1 place (pad) wall at 99.500 105.200 -42.500  normal 0.00 0.00 1.00  yaw_out 0.000  face 0.000 (out)  Market_Child")
+        self.assertEqual(lines[2], "#2 nudge (pad) +0.25 +0.00 +0.00")
+        self.assertEqual(lines[3], "#3 place (pad) floor at 99.500 105.200 -40.000  normal 0.00 1.00 0.00  yaw_out -  face 3.142 (link)  Market_Child")
+        self.assertTrue(lines[4].startswith("#4 remove (pad) floor at 99.500 105.200 -40.000"))
+        r = ctl("aim", "events", "--since", "4", "--wait", "0.3", env=self.env, check=0)
+        self.assertEqual(self.last("aim")["since"], 4)
+        self.assertTrue(r.stdout.startswith("0 events (next 5)"))
+        r = ctl("aim", "marker", env=self.env, check=None)
+        self.assertNotEqual(r.returncode, 0)
+
+    def test_clock_reads_and_formats(self):
+        r = ctl("clock", env=self.env, check=0)
+        lines = r.stdout.splitlines()
+        self.assertTrue(lines[0].startswith("clock 10:00:"), lines[0])
+        self.assertIn("flags 0x0 [0]", lines[0])
+        self.assertIn("120.00 game s per real s (2.000 per frame)", lines[0])
+        self.assertIn("HyruleField_ArriveEntrance=1", lines[0])
+        self.assertIn("HrlField_HasEnteredFirstTime_Adult=?", lines[0])
+        self.assertIn("map Market_Child", lines[0])
+        self.assertIn("request 21600 s", lines[0])
+        self.assertEqual(lines[1], "  event frame 1000: 10:00:00 day 3 flags 0x5c (was 0x6) flags jump day")
+        ctl("clock", "log", "on", env=self.env, check=0)
+        self.assertEqual(self.last("clock")["log"], "on")
+        ctl("clock", "log", "off", env=self.env, check=0)
+        self.assertEqual(self.last("clock")["log"], "off")
+        self.assertNotEqual(ctl("clock", "log", env=self.env).returncode, 0)
+
+    def test_clock_watch_series(self):
+        r = ctl("clock", "watch", "--secs", "0.5", "--hz", "10", env=self.env, check=0)
+        frames = [int(l.split()[1]) for l in r.stdout.splitlines() if l.startswith("frame ")]
+        self.assertGreaterEqual(len(frames), 3)
+        self.assertEqual(frames, sorted(set(frames)))
+        self.assertEqual(sum(1 for l in r.stdout.splitlines() if l.startswith("event frame 1000:")), 1)   # (an event is listed once)
+        j = json.loads(ctl("--json", "clock", "watch", "--secs", "0.3", "--hz", "10", env=self.env, check=0).stdout)
+        self.assertEqual(set(j["rows"][0]), {"frame", "seconds", "days", "flags", "fresh"})
+        self.assertEqual(len(j["events"]), 1)
+        self.assertNotEqual(ctl("clock", "watch", "--hz", "100", env=self.env).returncode, 0)
+
+    def test_time_to_the_second(self):
+        ctl("time", "6", env=self.env, check=0)
+        self.assertEqual(self.last("time")["n"], 6)
+        self.assertNotIn("secs", self.last("time"))
+        ctl("time", "6:30:15", env=self.env, check=0)
+        self.assertEqual(self.last("time")["secs"], 6 * 3600 + 30 * 60 + 15)
+        ctl("time", "21:05", env=self.env, check=0)
+        self.assertEqual(self.last("time")["secs"], 21 * 3600 + 5 * 60)
+        ctl("time", "7:00", env=self.env, check=0)   # (a whole hour is sent as the hour, as before)
+        self.assertEqual(self.last("time")["n"], 7)
+        ctl("time", "dusk", env=self.env, check=0)
+        self.assertEqual(self.last("time")["n"], 18)
+        self.assertNotEqual(ctl("time", "24:00", env=self.env).returncode, 0)
+        self.assertNotEqual(ctl("time", "6:61", env=self.env).returncode, 0)
+
+    def test_labels(self):
+        r = ctl("labels", "on", "--prefix", "Obj_", "--prefix", "Enemy_", "--range", "30", "--max", "20", "--verbose", env=self.env, check=0)
+        req = self.last("labels")
+        self.assertNotIn("verbose", req)
+        self.assertEqual((req["op"], req["prefixes"], req["range"], req["max"]), ("on", ["Obj_", "Enemy_"], 30.0, 20))
+        self.assertNotIn("hash", req)
+        lines = r.stdout.splitlines()
+        self.assertEqual(lines[0], "labels on: prefixes obj_,enemy_, placed only, range 30 m, max 20, hash on (hex), 0 names; 1 shown of 3 found (310 walked, 60.2 us)")
+        self.assertRegex(lines[1], r"^Obj_TimeTemple_WarpPoint_A_01\s+0xd58e09336f178d5f\s+2\.5 m  in u 0\.512 v 0\.400  object #cfd8dc$")
+        short = ctl("labels", "on", env=self.env, check=0).stdout.splitlines()   # (no --verbose: the summary line and a row count, not the rows)
+        self.assertTrue(short[0].startswith("labels on:"), short)
+        self.assertRegex(short[1], r"^\(\d+ rows; --verbose lists them")
+        self.assertEqual(len(short), 2)
+        with tempfile.TemporaryDirectory() as tmp:   # (--json-out after the command, for labels too)
+            out = os.path.join(tmp, "l.json")
+            ctl("labels", "on", "--json-out", out, env=self.env, check=0)
+            with open(out, encoding="utf-8") as f:
+                jr = json.load(f)
+            self.assertIn("rows", jr["labels"])
+            self.assertEqual(len(jr["labels"]["rows"]), 1)
+            self.assertIn("Obj_TimeTemple_WarpPoint_A_01", jr["labels"]["rows"][0]["label"])
+        r = ctl("labels", "on", "--spawned", "Enemy_", "--placed", "on", env=self.env, check=0)
+        req = self.last("labels")
+        self.assertEqual((req["spawned"], req["placed"]), (["Enemy_"], True))
+        self.assertIn("placed only + run-time enemy_", r.stdout)
+        r = ctl("labels", "on", "--placed", "off", env=self.env, check=0)
+        self.assertIs(self.last("labels")["placed"], False)
+        self.assertIn("every actor", r.stdout)
+        ctl("labels", "--prefix", "all", "--hash", "off", env=self.env, check=0)
+        req = self.last("labels")
+        self.assertEqual((req["op"], req["prefixes"], req["hash"]), ("get", [], False))
+        r = ctl("labels", "off", env=self.env, check=0)
+        req = self.last("labels")
+        self.assertEqual(req["op"], "off")
+        self.assertFalse({"prefixes", "range", "max", "hash"} & set(req))
+        self.assertIn("labels off:", r.stdout)
+        self.assertIn("nothing drawn", r.stdout)
+        j = json.loads(ctl("--json", "labels", "on", env=self.env, check=0).stdout)
+        self.assertTrue(j["labels"]["on"])
+        self.assertEqual(j["labels"]["rows"][0]["hash_id"], "15388247093283360095")
+
+    def test_labels_colors_and_named_only(self):
+        r = ctl("labels", "on", "--colors", "off", "--named-only", env=self.env, check=0)
+        req = self.last("labels")
+        self.assertEqual((req["colors"], req["named_only"]), ("off", True))
+        self.assertIn("colours off, named only", r.stdout.splitlines()[0])
+        j = json.loads(ctl("--json", "labels", "on", env=self.env, check=0).stdout)["labels"]
+        self.assertEqual((j["colors"], j["named_only"], j["rows"][0]["color"]), ("off", True, None))
+        j = json.loads(ctl("--json", "labels", "get", env=self.env, check=0).stdout)["labels"]
+        self.assertEqual((j["colors"], j["named_only"]), ("off", True))
+        r = ctl("labels", "on", "--colors", "kind", "--named-only", "off", "--verbose", env=self.env, check=0)
+        req = self.last("labels")
+        self.assertEqual((req["colors"], req["named_only"]), ("kind", False))
+        self.assertIn("object #cfd8dc", r.stdout)
+        ctl("labels", "on", "--colors", "rainbow", env=self.env, check=2)
+        with tempfile.TemporaryDirectory() as tmp:
+            T, N = chr(9), chr(10)
+            for fname, content in (("ok.tsv", "5" + T + "Chest A" + T + "#f5c542" + N + "6" + T + "Pot" + T + "pot" + N + "7" + T + "no colour" + N + "8" + T + "empty colour" + T + N),
+                                   ("ok.json", json.dumps({"5": {"text": "Chest A", "color": "#F5C542"}, "6": {"text": "Pot", "color": "pot"}, "7": "plain", "8": {"text": "x"}}))):
+                path = os.path.join(tmp, fname)
+                with open(path, "w", encoding="utf-8", newline="") as f:
+                    f.write(content)
+                self.assertIn("names", ctl("labels", "names", "--file", path, env=self.env, check=0).stdout)
+            for fname, content, what in (("bad.tsv", "5" + T + "x" + T + "red" + N, "colour"), ("bad2.tsv", "5" + T + "x" + T + "#12345" + N, "colour"),
+                                         ("bad.json", json.dumps({"5": {"text": "x", "color": "#xyzxyz"}}), "colour"),
+                                         ("bad2.json", json.dumps({"5": {"text": "x", "colour": "#ffffff"}}), "only the strings")):
+                path = os.path.join(tmp, fname)
+                with open(path, "w", encoding="utf-8", newline="") as f:
+                    f.write(content)
+                self.assertIn(what, ctl("labels", "names", "--file", path, env=self.env, check=1).stderr, content)
+        ctl("labels", "names", "--clear", env=self.env, check=0)
+        ctl("labels", "get", "--colors", "kind", "--named-only", "off", env=self.env, check=0)
+
+    def test_labels_format_and_names(self):
+        r = ctl("labels", "on", "--format", "dec", env=self.env, check=0)
+        req = self.last("labels")
+        self.assertEqual((req["op"], req["format"]), ("on", "dec"))
+        self.assertIn("hash on (dec), 0 names", r.stdout.splitlines()[0])
+        j = json.loads(ctl("--json", "labels", "get", env=self.env, check=0).stdout)["labels"]
+        self.assertEqual((j["format"], j["names"], j["names_count"]), ("dec", None, 0))
+        self.assertIn("(both)", ctl("labels", "--format", "both", env=self.env, check=0).stdout)
+        ctl("labels", "on", "--format", "octal", env=self.env, check=2)
+        with tempfile.TemporaryDirectory() as tmp:
+            good = os.path.join(tmp, "names.json")
+            with open(good, "w", encoding="utf-8") as f:
+                json.dump({"2527478394367885385": "Kokiri Forest chest", "0xDD6C787C57DF2A6B": "Spirit stone"}, f)
+            r = ctl("labels", "names", "--file", good, env=self.env, check=0)
+            req = self.last("labels")
+            self.assertEqual((req["op"], os.path.samefile(req["names"], good), os.path.isabs(req["names"])), ("names", True, True))
+            self.assertIn("2 names", r.stdout)
+            j = json.loads(ctl("--json", "labels", "get", env=self.env, check=0).stdout)["labels"]
+            self.assertEqual((j["names_count"], os.path.samefile(j["names"], good)), (2, True))
+            tsv = os.path.join(tmp, "names.tsv")
+            with open(tsv, "w", encoding="utf-8", newline="") as f:
+                f.write("# comment\r\n2527478394367885385\t2527478394367885385 Kokiri Forest chest\r\n\r\n15955260055312345707\t15955260055312345707 Spirit stone\r\n7\tx\r\n")
+            self.assertIn("3 names", ctl("labels", "names", "--file", tsv, env=self.env, check=0).stdout)
+            ctl("labels", "names", "--clear", env=self.env, check=0)
+            self.assertEqual(self.last("labels")["names"], "")
+            j = json.loads(ctl("--json", "labels", "get", env=self.env, check=0).stdout)["labels"]
+            self.assertEqual((j["names_count"], j["names"]), (0, None))
+            for fname, content, what in (("a.json", "[1, 2]", "TAB"), ("b.json", "{\"abc\": \"x\"}", "must be a hash"), ("c.json", "{\"5\": 3}", "must be a string"),
+                                         ("d.json", "{\"0\": \"x\"}", "must be a hash"), ("e.json", "{\"18446744073709551616\": \"x\"}", "must be a hash"),
+                                         ("f.json", "{not json", "cannot read"), ("g.tsv", "12 no tab here", "no TAB"), ("h.tsv", "zz	x", "must be a hash")):
+                badf = os.path.join(tmp, fname)
+                with open(badf, "w", encoding="utf-8") as f:
+                    f.write(content)
+                r = ctl("labels", "names", "--file", badf, env=self.env, check=1)
+                self.assertIn(what, r.stderr, content)
+            self.assertIn("cannot read", ctl("labels", "names", "--file", os.path.join(tmp, "missing.json"), env=self.env, check=1).stderr)
+        self.assertIn("--file", ctl("labels", "names", env=self.env, check=1).stderr)
 
     def test_options(self):
         r = ctl("option", "get", env=self.env, check=0)

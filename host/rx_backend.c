@@ -68,6 +68,11 @@ const char *hos_mic_name(int index);
 void hos_mic_select(int mode, const char *name, int index);
 int hos_mic_test(int enabled, int gain, int *levels);
 void hos_sdl_rumble_test(void);   /* pad_sdl.c */
+int hos_control_caption(char out[3][MKWVK_CAPTION_LEN]);   /* control.c */
+int hos_control_debug_text(char out[MKWVK_DEBUG_LEN]);   /* control.c */
+int hos_control_radar(MkwVkRadar *out);   /* control.c (control_radar.inc) */
+int hos_control_labels(MkwVkLabels *out);   /* control.c (control_radar.inc: the actor labels) */
+int hos_control_aim_marker(MkwVkAim *out);   /* control.c (control_aim.inc: the aim marker) */
 int hos_nfc_count(void);            /* nn_nfp.c: the player's NFC tags, for the Insert menu's NFC tab */
 const char *hos_nfc_name(int index);
 int hos_nfc_tap(int index);
@@ -527,6 +532,10 @@ static const MkwVkHost vk_host = {
 #else
     NULL,
 #endif
+    hos_control_caption, hos_control_debug_text,   /* (version 46, longshot: the bridge's caption and debug text) */
+    hos_control_radar,   /* (version 47, longshot: the debug radar) */
+    hos_control_labels,   /* (version 47, longshot: the actor labels) */
+    hos_control_aim_marker,   /* (version 48, longshot: the aim marker) */
 };
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */

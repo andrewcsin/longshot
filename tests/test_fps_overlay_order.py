@@ -58,6 +58,9 @@ bool prebake_needed(uint32_t, uint32_t) { return resized; }
 void draw_startup(ui::Ctx&) { calls += "s"; }
 void draw_menu(ui::Ctx&) { calls += "m"; }
 void draw_fps(ui::Ctx&, bool under_banner) { calls += under_banner ? "F" : "f"; }
+struct BridgeOverlays {};   // (the control bridge's overlays: none here)
+bool bridge_overlays_fetch(BridgeOverlays&) { return false; }
+void draw_bridge_overlays(ui::Ctx&, const BridgeOverlays&, bool) {}
 ''' + fn + r'''
 int main() {
     for (bool startup : {false, true}) for (bool fps : {false, true}) for (bool menu : {false, true}) for (bool can : {true, false}) {

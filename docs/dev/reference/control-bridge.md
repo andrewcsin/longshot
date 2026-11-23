@@ -18,6 +18,7 @@ the `busy` sent to a client over the limit).
 | `tests/test_longshot_ctl.py` | The command line and the client library against a fake bridge, including run folders, readiness and stopping |
 | `tests/test_oot_state_tap.py` | Snapshots, flag watches and changes against fake guest memory |
 | `tests/test_control_pipe_security.py` | The Windows pipe's DACL in the source, and a Windows compile of the bridge when a compiler is present |
+| `host/control_radar.inc`, `host/control_aim.inc`, `host/control_clock.inc` | The [dev tools](#dev-tools)' bridge side; their pure rules in `host/oot_actor_labels.h`, `host/oot_aim.h`, `host/oot_clock.h`, `host/placeholders.h`, `gpu/vk/radar_box.h`, each with a game-free test (`tests/test_oot_actor_labels.py`, `tests/test_oot_aim.py`, `tests/test_oot_clock.py`, `tests/test_radar_box.py`); `tests/test_oot_bridge_fixes.py` and `tests/test_oot_flag_tools.py` for the edits |
 
 ## Turning it on
 
@@ -140,6 +141,8 @@ on the baseline. A bridge input does not replace the physical-device comparison.
 
 Every command the bridge accepts. Common optional arguments: `timeout` (seconds) and `wait` (default `true`) where
 listed.
+The [dev tools](#dev-tools) (`warp`, `caption`, `give`, `edit`, `flags`, `spawn`, `actors`, `labels`, `aim` and the
+others) have their own table below.
 
 | `cmd` | Arguments | Reply fields |
 |---|---|---|
@@ -369,6 +372,209 @@ mounted in place. Other programs reading the save folder can observe intermediat
 
 For Link's position, life, rupees and flags, use `status` and `subscribe` instead.
 
+## Dev tools
+
+Commands for testing mods by hand or by script: move Link, hand out items, read and write saved flags, spawn and list
+actors, label them in the picture, aim at the world, and draw a caption, a debug text, a radar over the
+game. They are bridge commands like the others: off until a client sends one, nothing drawn until a client turns
+it on, and every guest read and write is bounds-checked (`hos_guest_range`); a bad name or address is refused, never
+written. Those marked **(OoT)** are game-specific and live in `host/hos_main.c` (game side) and `host/control.c` with
+`host/control_radar.inc`, `host/control_aim.inc`, `host/control_clock.inc` (bridge
+side); the pure rules are in headers with their own game-free tests (`host/oot_actor_labels.h`, `host/oot_aim.h`,
+`host/oot_clock.h`, `host/placeholders.h`, `gpu/vk/radar_box.h`).
+
+Most of them are **done at Link's next update**: the bridge thread hands the request to the game's thread and waits up
+to 3 s for its answer. So they need the game in play with a save loaded, and reply `refused` with the reason on the
+title, a pause menu or a load, instead of hanging. One edit runs at a time: a second waits up to 4 s for the first, then
+is refused with `another edit is waiting`. The reply's `done` is the game side's own words.
+
+How much has been seen working: **seen** means used in a game by a tester or a person (Windows, this build of the game);
+**read from the code, not run** means written from the disassembly and unit-tested, not yet run in a game. Offsets and
+functions are named where they are used in `host/hos_main.c`, with how they were found.
+
+| `cmd` | Arguments | Reply fields | Status |
+|---|---|---|---|
+| `warp` | `x`, `y`, `z` (metres, as `status`'s `pos`), `timeout` (10) | `warp` [x,y,z], `sent` | seen |
+| `caption` | `test`, `expect`, `result` (strings), `clear` | `caption` (shown) | seen |
+| `debug` | `state` (`on`, `off`; none: the state) | `debug` | seen |
+| `items` | none | `items` [{`item`, `name`, `quantity`, `have`}], `extras`, `other` | seen |
+| `give` | `item` (a label or content name; none: as `items`), `count` (1 to 63) | `item`, `had`, `count`, `sent`, `now`, `prepared`; or `done` | seen |
+| `rupees`, `health`, `hearts`, `time` | `n` (`time`: an hour or a word: day, noon, night, midnight, dawn, dusk), or `secs` for `time` | `done` | seen; `hearts` is refused (the player actor puts the maximum back); `time`: see [clock](#clock) |
+| `pouch` | `name` (a pouch content), `n` (the change) | `done` | seen |
+| `edit` | `verb`, `arg`, `n` (see [edit](#edit)) | `done` | see [edit](#edit) |
+| `flags` | `kind` (`bool`, `int`, `bool64`, `all`) | `bools`, `ints`, `bool64`: each `count`, `hashes` (or `keys`), `values` | seen |
+| `spawn` | `name` (an actor pack name), `dist` (0.1 to 40, 4), or `x` `y` `z` and `yaw` (radians); `again`, `quick` | `spawned`, `appeared`, `detail`, `actor_id` | seen |
+| `enemies` | `scan` (default true) | `link`, `life`, `max_life`, `count`, `enemies` [{`name`, `id`, `x`, `y`, `z`, `hp`, `max_hp`, `anim`, `brain`, `state`, `hash` ...}], `via` | seen |
+| `props` | `name` (a part of the pack name) | `link`, `props` [{`name`, `id`, `x`, `y`, `z`}], `count`, `found`, `via` | seen |
+| `actors` | `name`, `prefixes`, `x` `y` `z` `r`, `limit` (800), `all` | `game_frame`, `link`, `prefixes`, `actors` [{`name`, `id`, `x`, `y`, `z`, `dist`, `state`, `hash`, `hash_id`, `anim`, `drawn`, `going` ...}], `count`, `found`, `walked`, `closed`, `walk_us` | seen |
+| `labels` | `op` (`on`, `off`, `get`), `prefixes`, `range`, `max`, `hash`, `placed`, `spawned`, `format`, `colors`, `named_only`, `names` | `labels` {`on`, `fresh`, `shown`, `found`, `walk_us`, `rows` ...} | seen; colours and the names table's colours: read from the code, not run |
+| `radar` | `op` (`get`, `set`, `clear`, `options`, `fit`) and its fields | `radar` {...} | seen; wire boxes: read from the code, not run |
+| `aim` | `op` (`cast`, `marker`, `place`, `remove`, `nudge`, `undo`, `events`) and its fields | `aim`, `marker`, `events` | seen |
+| `clock` | `log` (`on`, `off`), `since` (a game frame) | `clock` {...} | the reading seen; `time`'s effect not yet seen |
+
+### warp
+
+Link is moved to `x` `y` `z` in the current map at his next update, with the call the Cheats page's "return to the
+mark" makes (the game's own position change through his character controller), so the game takes the new place as its
+own. Nothing checks the ground: a spot over nothing drops him. A position in another map's coordinates does nothing
+useful: change maps with `teleport` first. Refused while an event plays or a map loads; `timeout` when the game did not
+take it (not in play). It shares the teleport's tickets: a later teleport, age switch or warp replaces one not taken
+yet. Read `status` for where Link ended up.
+
+```
+> {"id":14,"cmd":"warp","x":99.5,"y":105.2,"z":-34}
+< {"id":14,"ok":true,"frame":7001,"warp":[99.500,105.200,-34.000],"sent":true}
+```
+
+### caption
+
+A panel at the bottom left of the game window, drawn by the renderer over everything else (and into `shot`'s pictures),
+so a person watching a scripted test sees what it does: `test`, `expect`, `result` (white, soft white, and green from
+`PASS`, red from `FAIL`, yellow otherwise). Any of them given replaces it; a new `test` without a `result` clears the
+old result; none, or `"clear": true`, takes it down. Each text is cut at 319 bytes and wraps. The aim's place and remove
+show a short note in the result line for 1.5 s. `LONGSHOT_OVERLAY_TEXT_PX` sets the 720p text size of the caption, the
+debug text and the labels (6 to 40, default 12).
+
+### debug
+
+`debug on`: a text panel above the caption with Link's map, position, life, magic and rupees and the enemies within
+25 m with their life in the game's units (read from each actor's life component as the AI node
+`QueryLifeGetLifeByActor` reads it; `hp ?` when it does not read as plausible). Filled four times a second at Link's
+update. The radar is drawn only while it is on.
+
+### give and the other item edits
+
+The Inventory page's own edits, taken at Link's next update. `items` (or `give` with no `item`) lists them: the label,
+the content name, whether it is a quantity and the count last read (`-1`: no save loaded). `give` matches `item` by its
+label or content name (case and punctuation ignored), or the one label that contains it; a quantity whose capacity is
+0 first gets its small bag (`prepared`) and `now` is the count read 0.9 s later. `item` also takes `Magic` (a meter and
+fill it), `Magic double`, `Magic full`, `Magic N`, the stick and nut bags (`Stick Bag`, `Big Stick Bag`, `Biggest Stick
+Bag`, likewise `Nut Bag`) and `Bottle: <content>` (Red Potion, Green Potion, Blue Potion, Blue Fire, Fish, Bug, Fairy,
+Poe, Big Poe, Milk, Half Milk; the first empty bottle is filled, else a new filled one is given; `Bottle: Empty` gives
+an empty one). Values are written the way the game's own setter writes them (below), so they are saved.
+
+### edit
+
+`{"cmd":"edit","verb":"...","arg":"...","n":0}`, at Link's next update:
+
+| verb | `arg`, `n` | what it does | status |
+|---|---|---|---|
+| `flagget`, `flagset` | a flag name (`HavePlayedEvent.*`, `IsGet.*`, `PlayerStatus.*`) or `0x` hash; `n` the value; an Enum by `NAME=Value` or `NAME=#hash` | reads or writes a saved Bool, Int or Enum | seen; writes reach `progress.sav` |
+| `flag64get`, `flag64set` | a 64-bit key in `0x` hex | the same for a 64-bit-key Bool (pots, Gold Skulltulas, placed objects) | seen |
+| `take`, `pouchset` | a pouch content; `n` how many (0 all) / the count | removes an item / sets a count through the pouch's own add and remove | seen |
+| `equipget`, `equipset` | `child` or `adult`, then for set `:Name` (an Enum value of `PlayerStatus.AssignableItem`) | the X-slot item of an age | seen (the HUD shows it after a pause) |
+| `savehere`, `saveinfo` | none, `transition`, `#K` or `REASON MODE` | makes the game's own save request again now / lists the ones noted | seen |
+| `foehurt`, `foehp` | an actor id (from `enemies`); `n` subtracted / set | an actor's life, the game's units | seen |
+| `actorkill` | an id, optionally `ID NAME x y z` (refused unless the actor is still listed with that name within 3 m: a recycled slot is another actor) | life set to 0, which **skips the game's death path** (no hit, no drop); an actor with no life component (a display model) gets the game's own delete request and its model hidden | life: seen; delete request: read from the code, not run |
+| `camera` | `off`, `aim YAW PITCH`, `look X Y Z`, `at EX EY EZ TX TY TZ`, `follow ID` (radians) | points the picture's view; the game's camera and Link untouched | seen |
+| `eventinfo` | none | JSON in `done`: an event playing, the last event request and timeline names | seen |
+
+A write to a saved value goes the way the game's own setter goes (`hos_main.c` `oot_gd_commit`, read from the setter
+f_83765a40 and its write-command apply f_80bc26c0): the live value, the saved copy the save reads (+0x16/+0x17 for a
+bool, +0x1c/+0x20 for an int or Enum), the changed mark and a place in the change ring; a write to the live value alone
+read back in play but never reached the save. Flag writes are spaced at least 4 ms apart (`rate-limited`: try again):
+a burst of them once ended the game with error 2162-0001.
+
+The command line wraps them: `flag get|set NAME [VALUE] [--names FILE]` (an Enum's value names from a flag-names file,
+`$LONGSHOT_FLAG_NAMES`), `flag64`, `flags dump|diff|set`, `take`, `setcount`, `equip`, `save here|info`, `kill`,
+`damage`, `enemyhp` (TARGET an `enemies` number, a name or a `0x` id), `actorkill`, `camera`, `event`.
+
+### flags
+
+Every saved Bool, Int and 64-bit Bool with its value, read at Link's next update: each kind's `count`, the names' MurMur3
+hashes (8 hex digits a flag; 16 for a 64-bit key) and `values`. Names are not in the game (it keeps the hashes): give a
+names file to the command line (`flags dump --names FILE`). For changes as they happen use `subscribe` with `changes`.
+
+### spawn
+
+An actor created by the game's own create-actor request (the one the AI node `ExecuteGenericRequestCreateActor` makes;
+`hos_main.c` `oot_spawn_run` names the function and the request's fields), by its pack name (the file names in
+`Pack/Actor` of the game's romfs without `.pack.zs`: `Enemy_Stalfos`, `Obj_*`, `Item_*`), `dist` in front of Link facing
+him, or at `x` `y` `z` facing `yaw` (radians, forward (sin, cos)). Taken at Link's next update; then the actor is looked
+for for up to 6 s: `appeared` false means the game took the request but the actor did not show, usually because its
+pack is not loaded in this map; a refusal by the game is `refused` with its error code. `actor_id` is the new actor's
+address (as `enemies`' `id`); an actor with no life component (a `<Kind>_Dictionary` display model) is found in the
+actor list. `quick` (with a place) returns once the request is taken, without looking. `again` spawns the last name.
+
+### enemies, props and actors
+
+`actors` walks the game's own list of every actor from Link's node at his next update (a circular doubly linked list,
+each node `{next +0, prev +8, owner +0x10}`, an actor's own node at actor +0x538): a few thousand reads, no heap scan,
+`walk_us` its cost (0.3 to 0.6 ms seen). Filters: `name` (a part, case ignored), `prefixes` (names starting with one of
+these, at most 8), `x` `y` `z` `r`; rows nearest Link first, at most `limit`. `hash` is the actor's placement hash, the
+u64 at `[actor +0x3d8] +0x88`, which is the placement's `Hash` in the map files (`Banc/.../*.bcett.byml.zs`,
+`Actors[].Hash`); `"0xffffffffffffffff"` for an actor made at run time (Link, a spawn), `null` when not readable.
+`hash_id` is the same number in decimal, the form mod tools often write; `null` for no placement. In the Temple of Time
+(221 rows) and Kokiri Forest (155 rows) every placed row matched its map's placements by hash and name (seen). The list
+changes on other threads: call an actor gone only after two walks without it. `drawn`, `hidden`, `going` (state 7 to 11:
+the game is destroying it), `flags` (the word at +0x30) and `delete_asked` (its bit 0x10000) say what the game does
+with it.
+
+`enemies` lists the actors of that list with a life component whose name starts with `Enemy_` (`via:"list"`; when the
+walk fails, a heap search, `via:"scan"`, which stalls the game a moment): `hp` and `max_hp` in the game's units, and per
+row the animation and AI state (`anim`, `anim_frame`, `anim_rate`, `brain`, `state`, `serial`, `hash`, `yaw`, `yaw_c`,
+`dist`, `dist_xz`, `atk`, `atk_b`: `hos_main.c` `oot_en_ai` and `oot_en_attack_ids` say where each is read; the facing
+`yaw_c` was checked against a `spawn --yaw` by a tester). `scan:false` reads the last list again, fine at 10 to 20 Hz.
+`props` is the same for any name.
+
+### labels
+
+A floating label over each actor in view, drawn by the renderer at the place in the picture the host works out
+(`host/oot_actor_labels.h` `oot_al_anchor`, the numbers the reply gives as `u` `v`), four times a second from Link's
+update. Off by default; needs no `debug on`. Options, kept until changed: `prefixes`, `placed` (default true: only
+actors with a placement hash), `spawned` (run-time actors starting with these too), `range` (1 to 200 m, 25), `max` (1 to
+64, 40), `hash` (the id in the text), `format` (`hex`, `dec`, `both`), `colors` (`kind`: by the actor's kind from its
+name, chest, pot, grass, Gold Skulltula, heart, item, enemy, NPC, object, scenery; `off`), `named_only` (only actors
+whose hash is in the names table). `names` is a path to a names table, JSON `{"<decimal or 0xhex hash>": "text"}` (or
+`{"text": ..., "color": "#rrggbb" or a kind}`) or TSV lines `<id>TAB<text>[TAB<colour>]`, at most 4096: a labelled actor
+in it shows `<id> <text>`; `""` clears it. Each reply's `rows` (nearest first) carry `label` (the text drawn), `screen`
+(`in`, `edge`, `off`), `u` `v` and `color`.
+
+### radar
+
+While `debug on`, markers a client sets for a map drawn over the game: as dots on a round radar in a corner (vanilla
+grey, placed green, live enemies within 80 m red; hollow when more than 3 m above or below Link), and as floating labels
+in the picture through the gameplay view (`labels3d`). `set`: `map` (as `status`'s `game.map`) and `marks`, one text,
+a line a marker: `v|p x y z label`, or `V|P x y z yawdeg label` with a facing (drawn as an arrow on the ground), and any
+line may carry a wire box `[x0 y0 z0 x1 y1 z1]` before its label (the corners in the actor's own space, feet near
+y = 0, forward +z; drawn turned by the yaw: `gpu/vk/radar_box.h`). `options`: `radius`, `size`, `corner`, `up`, `labels`,
+`live`, `show`, `labels3d`, `fov`, `label_range`, `mode` (`auto`, `disc`, `map`). `fit`: a map's fit of world (x, z) to
+the game's own minimap (`a b c d` or a whole affine, optional height band and clip), so the markers sit over it. The
+reply's `radar` says what is drawn (`shown`) and why not.
+
+### aim
+
+Where the camera aims, in the game's own collision: a ray from the gameplay camera through `u` `v` of the picture
+(its centre by default), or from `start` to `end`, cast at Link's next update with the game's own synchronous ray
+query (f_80e86730, the call the AI nodes `QueryPhysicsRayCastEntity` and `QueryPhysicsCastRayEntity` make; the bridge
+builds the same query in guest-stack scratch: `hos_main.c` `oot_aim_cast`). `layers` (`solid` by default: the ground and
+objects; `all`; or the game's layer names or bits), `range` (0.5 to 2000 m, 100), `ray_layer` (0; the CastRay node's
+14 never hit in a game), `actor` (name the nearest actor within 2 m of the hit). Reply `aim`: `hit`, `pos`, `normal`,
+`dist`, `surface` (`floor`, `wall`, `ceiling`, `slope`), `yaw_out` (a thing standing on that surface facing away from
+it), `material`, `sub_material`, `actor`, `cast_us`. Seen: floors within 0.01 m, walls with sane normals, a ceiling.
+
+`marker on`: a crosshair in the game where the ray from the picture's centre hits, cast every 50 ms. While it is on and
+the game is in play, **B** (the game's "put away") is the aim's: a tap places at the crosshair, a hold of 0.6 s removes
+the marker nearest the hit (`HOS_AIM_PLACE_BTN`, `HOS_AIM_REMOVE_BTN` rebind them; the pause menu keeps its B; with a
+dialog up, turn the marker off to close it with B). Holding ZL and ZR, A places, B undoes, the d-pad and R/L nudge;
+F2 (Windows, the game window in front) places. The bridge's own `press` and `sequence` drive these too. Each becomes an
+event a client polls with `events` and `since` (the newest 64 kept): `{n, kind (place, remove, nudge, undo), via, map,
+pos, normal, surface, yaw_out, yaw_face, face, link}` (`yaw_face`: toward Link on a floor, out of a wall). `place`,
+`remove`, `nudge DIR|d`, `undo` make the same events from the bridge. The client does the placing.
+
+### clock
+
+The game's world clock, read at each of Link's updates once a client has asked for it (the first `clock` starts the
+reading and replies `have: false`; about nine guest reads an update, three flags at 4 Hz) and kept, so the command never
+waits: `seconds`, `hms`, `days`, the time object's flag word, the rate over the last second (`per_sec`:
+120 game seconds per real second seen), the flags that stop the clock in Hyrule Field, the map and the latest events (a
+change of the flag word, a jump, a new day). `log on` writes a log line for each event and one a second. The time
+object is `T = [WorldMgr + 0x510]`, its current record at `T+0x20` (or `T+0x50` while bit 0x200 of `T+8` is set), seconds
+and days at record +8 and +0xc (read from the getter main+0x3452280: `host/oot_clock.h`). `time` calls the game's own
+setter (main+0x34522d0), which only stores a request (seconds at `T+0x48`, days at `T+0x4c`, bits 0x6 in `T+8`); the
+clock changes when the time object's own step takes it, so read `clock` after a `time` (read from the code; the effect
+of `time` not yet seen).
+
 ## The client
 
 `longshot_ctl.py` maps each command to a subcommand. `--sock` names the socket (default `$HOS_CONTROL`; with `launch`,
@@ -487,5 +693,6 @@ connection (keep subscriptions on their own connection). Errors raise `Failed` w
   Windows.
 - `state` is a draw-count guess and can misread unusual scenes; `game.event`, `game.loading` and `map` are the game's
   own.
-- Samples stop whenever Link is not updated, and contain no actor list.
+- Samples stop whenever Link is not updated, and contain no actor list (`actors` reads it).
+- The dev tools' game edits run only in play with a save loaded; the aim's `F2` key is Windows only (its pad buttons are not).
 - `HOS_CONTROL_MEM=rw` writes are checked against guest memory, not against what the GPU then draws.

@@ -14,9 +14,77 @@
 extern "C" {
 #endif
 
-#define MKWVK_API_VERSION 45   /* (44: binding_is_default; 45: Windows Vulkan loader resolver) */
+#define MKWVK_API_VERSION 48   /* (44: binding_is_default; 45: Windows Vulkan loader resolver; 46: the bridge's caption and debug text;
+                                  47: the bridge's radar and actor labels; 48: the bridge's aim marker) */
 
 enum { OUTPUT_TRIAL_EXPIRED, OUTPUT_TRIAL_PREPARING, OUTPUT_TRIAL_READY, OUTPUT_TRIAL_ACTIVE, OUTPUT_TRIAL_SHOWN };
+#define MKWVK_CAPTION_LEN 320   /* (version 46: a caption text's size, with its end) */
+#define MKWVK_DEBUG_LEN 1280    /* (version 46: the debug overlay text's size, with its end) */
+#define MKWVK_RADAR_MAX 320     /* (version 47: the debug radar's markers, the set ones and the live enemies together) */
+enum { MKWVK_RADAR_VANILLA, MKWVK_RADAR_PLACED, MKWVK_RADAR_LIVE };
+/* (version 47, longshot) the debug radar (host/control.c `radar`, drawn by gpu/vk/vk_menu.cpp draw_radar while `debug on`):
+   Link's place and heading, the markers of his map (world space) and how to draw them. corner: 0 bottom right, 1 bottom left,
+   2 top right, 3 top left; up: 0 world -z up (north-up, seen from above), 1 world +z up, 2 Link's heading up */
+typedef struct MkwVkRadarMark {
+    float x, y, z;
+    int kind;        /* MKWVK_RADAR_* */
+    char label[16];
+    int has_yaw;     /* the marker's facing: yaw in radians, forward (sin, cos) across the ground */
+    float yaw;
+    /* a wire box drawn at the marker (gpu/vk/radar_box.h): its corners in the actor's own space (feet near y = 0, forward +z),
+       turned by yaw (0 when has_yaw is 0). has_box 0: none */
+    int has_box;
+    float bmin[3], bmax[3];
+} MkwVkRadarMark;
+typedef struct MkwVkRadar {
+    float link[3], fx, fz;   /* (Link's position and his heading vector across the ground) */
+    float radius;            /* (world units from the centre to the rim) */
+    float size;              /* (the rim's radius on screen, as a share of the window's height) */
+    float above;             /* (a marker further above or below Link than this is drawn hollow) */
+    int corner, up, labels, n;
+    /* the floating labels: each marker's label drawn where it stands in the picture, through the gameplay view.
+       show: the radar itself (0: only the labels); view: the view's 3x4 matrix as the game keeps it (rows right, up and back,
+       each with its translation; world to camera, the camera looking down -z), view_ok 0 when it is not known (a cutscene's
+       camera, not updated for a while); fov: the vertical field of view (radians); aspect: the picture's width over its height
+       (fitted in the middle of the window); range: the furthest marker labelled (world units from the eye) */
+    int show, labels3d, view_ok;
+    float view[12], fov, aspect, range;
+    /* map mode: the markers drawn over the game's own minimap, through a fit of world (x, z) to the picture,
+       u = fit[0] x + fit[1] z + fit[2], v = fit[3] x + fit[4] z + fit[5], u and v as shares of the picture's width and height
+       (the picture of `aspect` fitted in the middle of the window, as the floating labels'); clip: u0 v0 u1 v1, the minimap's
+       square in the same units, a marker beyond it drawn as a small dot on its edge (u1 <= u0: none). map_mode 0: the disc */
+    int map_mode;
+    float fit[6], clip[4];
+    MkwVkRadarMark m[MKWVK_RADAR_MAX];
+} MkwVkRadar;
+/* (version 47, longshot) the actor labels (host/control_radar.inc `labels`, drawn by
+   gpu/vk/vk_menu.cpp draw_actor_labels, without the debug overlay): the labels to draw, nearest Link first (l[0] the nearest), at
+   most MKWVK_LABELS_MAX, each already placed in the picture by the host (host/oot_actor_labels.h oot_al_anchor, the same numbers
+   the bridge's reply gives): u across and v down as shares of the picture (aspect: its width over its height, fitted in the middle
+   of the window); edge 1: clamped to the picture's edge (the actor is near it but its label's point is off it). text: "Name
+   0x<placement hash>" or the name alone; dist: from Link */
+#define MKWVK_LABELS_MAX 64
+#define MKWVK_LABEL_LEN 96
+typedef struct MkwVkActorLabel {
+    float u, v, dist;
+    int edge;
+    unsigned color;   /* 0: the default light blue; else 0x1000000 | 0xRRGGBB, the text and dot colour */
+    char text[MKWVK_LABEL_LEN];
+} MkwVkActorLabel;
+typedef struct MkwVkLabels {
+    int n;
+    float aspect;
+    MkwVkActorLabel l[MKWVK_LABELS_MAX];
+} MkwVkLabels;
+/* (version 48, longshot) the aim marker (host/control_aim.inc `aim`, drawn by gpu/vk/vk_menu.cpp draw_aim, without the debug overlay):
+   state 1: the ray from the picture's centre hit at u across and v down (shares of the picture of `aspect` fitted in the middle of
+   the window, as the labels'), has_tip 1 with tu tv the point a little out along the surface's normal, kind 0 floor 1 wall 2
+   ceiling 3 slope, dist from the eye; state 2: no hit (u v the centre). text: "wall 6.4 m", "no hit" */
+typedef struct MkwVkAim {
+    int state, has_tip, kind;
+    float u, v, tu, tv, aspect, dist;
+    char text[48];
+} MkwVkAim;
 enum { HOS_MONITOR_CURRENT = 1, HOS_MONITOR_PRIMARY = 2 };
 /* (version 42) what an input recording does now (MkwVkHost.input_status; host/input_movie.h's HosInputMovieStatus) */
 typedef struct MkwVkInputStatus {
@@ -413,6 +481,20 @@ typedef struct MkwVkHost {
     int (*binding_is_default)(int button);
     /* (version 45) Resolve vkGetInstanceProcAddr through the executable on Windows. */
     uintptr_t (*vulkan_loader_proc)(void);
+    /* (version 46, longshot) the control bridge's caption (host/control.c): the test, what it expects and the result, as three
+       texts of at most MKWVK_CAPTION_LEN each; returns 0 when all are empty (nothing to draw). Copied under the host's lock */
+    int (*caption)(char out[3][MKWVK_CAPTION_LEN]);
+    /* (version 46, longshot) the control bridge's debug overlay (host/control.c, `debug on`): lines of text separated by newlines; returns 0 when off */
+    int (*debug_text)(char out[MKWVK_DEBUG_LEN]);
+    /* (version 47, longshot) the debug radar (host/control.c `radar`): 0 when the debug overlay is off or Link is not known (nothing
+       to draw), else 1 with *out filled: the markers of the current map only. Copied under the host's lock */
+    int (*radar)(MkwVkRadar *out);
+    /* (version 47, longshot) the actor labels (host/control.c `labels`): 0 when they are
+       off, not fresh, the view is not known or none is in the picture (nothing to draw), else 1 with *out filled. Copied under the
+       host's lock */
+    int (*actor_labels)(MkwVkLabels *out);
+    /* (version 48, longshot) the aim marker (host/control.c `aim`): 0 when it is off or the view is not known, else 1 with *out */
+    int (*aim_marker)(MkwVkAim *out);
 } MkwVkHost;
 /* (version 35) a cheat's kind: a heading (no opcodes), a data cheat (switched), a master cheat (always on), not supported (note) */
 enum { MKWVK_CHEAT_HEADING, MKWVK_CHEAT_DATA, MKWVK_CHEAT_MASTER, MKWVK_CHEAT_UNSUPPORTED };

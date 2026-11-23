@@ -14,6 +14,8 @@ void hos_control_start(const char *version);
 /* nn_hid.c, each read of the controller: the bridge's presses added to buttons and stick. 1 while one of them asked for
    the player's own devices to be left out (exclusive) */
 int hos_control_input(uint64_t *buttons, int32_t stick[4]);
+/* nn_hid.c: the same for the aim (host/control_aim.inc): while its marker is on and ZL and ZR are held, A places, B undoes, the d-pad, L and R nudge (cleared here); with the marker on and the game in play the single place/remove button too (default B, the game's "put away": HOS_AIM_PLACE_BTN, HOS_AIM_REMOVE_BTN); 1 while they do */
+int hos_control_aim_pad(uint64_t *buttons, int32_t stick[4]);
 /* hos_thread.c, each log line: for the clients that subscribed to log lines */
 void hos_control_log(const char *line);
 extern volatile int hos_control_on;
@@ -94,6 +96,20 @@ typedef struct HosControlGame {
        numbering (> 0), read with teleport_result (map: the map it reloads) and dropped with teleport_cancel; a later
        teleport or age ask replaces one not taken yet. 0: not asked */
     int (*age)(int adult);
+    /* (OoT, longshot) a teleport to a destination's map of the given age (1 adult): Link's age is flipped first when it differs, undone if refused. Ticket as teleport's */
+    int (*teleport_age)(int index, int adult);
+    /* (OoT) a warp of Link to x y z asked for: a ticket as the teleport's (> 0), taken at the player's next update and refused
+       (teleport_result -1, with the reason) while an event plays or a map loads; 0: not asked */
+    int (*warp)(float x, float y, float z);
+    /* (OoT, longshot) the Inventory page's items: the index-th one's label, content name, kind (1 a quantity) and the count last
+       read (-1 not known); 0 past the last. give: 1 asked for, 2 Link has it already, 0 refused (why) */
+    int (*item)(int index, const char **label, const char **name, int *kind, int *have);
+    int (*give)(int index, int count, char *why, size_t cap);
+    /* (OoT, longshot) an edit done at Link's next update, the answer waited for (3 s): verb "pouch" (arg a content name, n the
+       change), "prepare" (arg a counted content: its bag when the capacity is 0), "magic" (arg "", "double", "full", "set" with
+       n), "rupees", "health", "hearts" (n quarter hearts), "time" (n the hour), "spawn" (arg an actor pack name, n the distance in front of Link in tenths: the game's create request),
+       "spawncheck" (1 when the actor of the last spawn is in the map). 1 done, 0 refused; msg says what */
+    int (*extra)(const char *verb, const char *arg, int n, char *msg, size_t cap);
     /* (OoT) with the map: an event playing (a cutscene, a map change's), a map loading, Link the child. 0 before any */
     int (*oot_state)(int *event, int *loading, int *child);
     /* (OoT) coalesced request for the next safe Link-update snapshot; cancel drops an unanswered request. */
@@ -107,6 +123,10 @@ typedef struct HosControlGame {
     void (*oot_watch)(int slot, const HosControlOotWatch *watch);
     /* Consume the latest pending sample for that connection, 0 when none. No guest reads or socket I/O. */
     int (*oot_poll)(int slot, char *out, size_t cap);
+    /* (OoT, longshot) the game clock's reply body (JSON members without the braces) from what Link's updates kept; log -1 leave,
+       0 off, 1 on; since the events after that game frame (-1: the last 8). 1 when a clock was read, 0 when not (the body says
+       why). No guest reads */
+    int (*oot_clock)(int log, long long since, char *out, size_t cap);
     /* the game started again as the Insert menu's Restart now does it (host/hos_relaunch.c: the same command and the
        environment it started with, so the bridge comes back on the same socket); does not return. NULL: no restart here */
     void (*relaunch)(void);

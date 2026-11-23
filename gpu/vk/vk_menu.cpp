@@ -41,6 +41,7 @@
 #include "vk_draw.h"   // (pipeline_cache_save: Restart now keeps what was built)
 #include "vk_texture.h"   // (the FPS counter's Dev level: texture_count, texture_bytes, texture_stats)
 #include "oot_cheat_items.h"
+#include "radar_box.h"   // (version 46: the radar marks' wire boxes: corners, near-plane clip)
 #include "vk_progress.h"   // (StartupView, version_text: the start-up screen)
 #include "vk_imgui.h"   // (the renderer's side of the overlay: begin, fonts, logo, record)
 #include "vk_ui.h"
@@ -5677,11 +5678,396 @@ void menu_rumble_tick() {
     if (was >= 0 && opts.rumble != was && menu_is_open() && host && host->version >= 32 && host->rumble_test) host->rumble_test();
     was = opts.rumble;
 }
+/// (longshot) The control bridge's caption (host/control.c), at the bottom left, drawn over everything else and kept until it is
+/// changed or cleared: the test running (white), what it looks for (soft), and the result (green from PASS, red from FAIL,
+/// yellow otherwise). The texts are copied from the host under its lock each time it is drawn
+struct Caption {
+    char text[3][MKWVK_CAPTION_LEN];
+};
+bool caption_fetch(Caption& cp) {
+    std::memset(&cp, 0, sizeof cp);
+    return host && host->version >= 46 && host->caption && host->caption(cp.text) != 0;
+}
+/// (longshot) The control bridge's debug overlay (`debug on`): its lines in a panel at the bottom left, above the caption's
+bool debug_fetch(char (&out)[MKWVK_DEBUG_LEN]) {
+    std::memset(out, 0, sizeof out);
+    return host && host->version >= 46 && host->debug_text && host->debug_text(out) != 0;
+}
+/// (longshot) The text size of the bottom-left debug panel and caption: the actor label billboards' near size (12 px at 720p, scaled
+/// by s like them), so all the overlay text reads the same. LONGSHOT_OVERLAY_TEXT_PX sets the 720p size (6 to 40)
+float overlay_text_px(float s) {
+    static const float base = [] {
+        const char* e = getenv("LONGSHOT_OVERLAY_TEXT_PX");
+        return e && *e ? std::clamp((float)atof(e), 6.0f, 40.0f) : 12.0f;
+    }();
+    return base * s;
+}
+float caption_height(ui::Ctx& c, const Caption& cp) {
+    const float s = std::max(0.8f, c.h / 720.0f), px = overlay_text_px(s), pad = 6 * s;
+    const float wrap = std::min(c.w * 0.45f, 640 * s) - 2 * pad;
+    static const char* const label[3] = {"TEST: ", "EXPECT: ", "RESULT: "};
+    float height = 0;
+    for (int i = 0; i < 3; i++) {
+        if (!cp.text[i][0]) continue;
+        const std::string line = std::string(label[i]) + cp.text[i];
+        height += ui::para(c, c.f.strong, px, ImVec2(), 0, line.c_str(), wrap, false) + 3 * s;
+    }
+    return height > 0 ? height + 2 * pad + 4 * s : 0;
+}
+void draw_debug(ui::Ctx& c, const char* text, float above) {
+    const float s = std::max(0.8f, c.h / 720.0f), px = overlay_text_px(s), pad = 6 * s;
+    const float wrap = std::min(c.w * 0.45f, 640 * s) - 2 * pad;
+    const float height = ui::para(c, c.f.strong, px, ImVec2(), 0, text, wrap, false);
+    const float x = c.safe + 4 * s, bottom = c.h - c.safe - 4 * s - above, top = bottom - height - 2 * pad;
+    c.d->AddRectFilled(ImVec2(x, top), ImVec2(x + wrap + 2 * pad, bottom), ui::rgba(0, 0, 0, 190), 4 * s);
+    ui::para(c, c.f.strong, px, ImVec2(x + pad, top + pad), ui::rgba(150, 220, 255), text, wrap);
+}
+void draw_caption(ui::Ctx& c, const Caption& cp) {
+    const float s = std::max(0.8f, c.h / 720.0f), px = overlay_text_px(s), pad = 6 * s;
+    const float wrap = std::min(c.w * 0.45f, 640 * s) - 2 * pad;
+    static const char* const label[3] = {"TEST: ", "EXPECT: ", "RESULT: "};
+    const bool pass = !std::strncmp(cp.text[2], "PASS", 4) || !std::strncmp(cp.text[2], "Screenshot", 10), fail = !std::strncmp(cp.text[2], "FAIL", 4);
+    const ImU32 ink[3] = {ui::kInkBright, ui::kSoft, pass ? ui::rgba(72, 255, 110) : fail ? ui::rgba(255, 90, 80) : ui::rgba(255, 214, 64)};
+    std::string line[3];
+    float height = 0;
+    for (int i = 0; i < 3; i++) {
+        if (!cp.text[i][0]) continue;
+        line[i] = std::string(label[i]) + cp.text[i];
+        height += ui::para(c, c.f.strong, px, ImVec2(), 0, line[i].c_str(), wrap, false) + 3 * s;
+    }
+    if (height <= 0) return;
+    const float x = c.safe + 4 * s, bottom = c.h - c.safe - 4 * s, top = bottom - height - 2 * pad;
+    c.d->AddRectFilled(ImVec2(x, top), ImVec2(x + wrap + 2 * pad, bottom), ui::rgba(0, 0, 0, 190), 4 * s);
+    float y = top + pad;
+    for (int i = 0; i < 3; i++)
+        if (!line[i].empty()) y += ui::para(c, c.f.strong, px, ImVec2(x + pad, y), ink[i], line[i].c_str(), wrap) + 3 * s;
+}
+
+/// (longshot) The debug radar (host/control_radar.inc, `radar` with `debug on`): Link as a yellow arrow, the markers of his map as
+/// dots (vanilla grey, placed green, live enemies red) with a thin dark outline, hollow when further above or below him than
+/// `above`. Map mode (r.map_mode): over the game's own minimap, each point at the fit of its world (x, z) to the picture, one beyond
+/// the minimap's square a small dot on its edge. Else a disc in a corner centred on Link (nothing drawn but the dots), north-up
+/// (world -z up, seen from above), +z up, or Link's heading up, one beyond the rim a small dot on it
+bool radar_fetch(MkwVkRadar& r) {
+    return host && host->version >= 47 && host->radar && host->radar(&r) != 0;
+}
+/// (longshot) The radar's floating labels (`radar options --labels3d`): each marker's label where it stands in the picture, through
+/// the gameplay view (r.view, world to camera, looking down -z) and a perspective of r.fov vertically over a picture of r.aspect
+/// fitted in the middle of the window. A dot at the marker, its label centred above it with a dark outline, smaller and fainter
+/// further away; none behind the eye or beyond r.range. A marker with a facing (has_yaw) is an arrow lying on the ground from it,
+/// projected corner by corner, with a dark outline. No occlusion: labels show through walls
+void draw_labels3d(ui::Ctx& c, const MkwVkRadar& r) {
+    if (!r.view_ok || !(r.fov > 0.01f && r.fov < 3.0f) || !(r.aspect > 0.1f)) return;
+    const float s = std::max(0.8f, c.h / 720.0f);
+    float pw = c.w, ph = c.w / r.aspect;
+    if (ph > c.h) ph = c.h, pw = c.h * r.aspect;
+    const float cx = c.w * 0.5f, cy = c.h * 0.5f, ty = std::tan(r.fov * 0.5f), tx = ty * r.aspect;
+    const float* v = r.view;
+    for (int pass = 0; pass < 3; pass++) {   // (vanilla under placed under live)
+        const int want = pass == 0 ? MKWVK_RADAR_VANILLA : pass == 1 ? MKWVK_RADAR_PLACED : MKWVK_RADAR_LIVE;
+        for (int i = 0; i < r.n && i < MKWVK_RADAR_MAX; i++) {
+            const MkwVkRadarMark& m = r.m[i];
+            if (m.kind != want) continue;
+            const float x = v[0] * m.x + v[1] * m.y + v[2] * m.z + v[3];
+            const float y = v[4] * m.x + v[5] * m.y + v[6] * m.z + v[7];
+            const float z = v[8] * m.x + v[9] * m.y + v[10] * m.z + v[11];
+            const float depth = -z, dist = std::sqrt(x * x + y * y + z * z);
+            if (m.has_box && dist <= r.range && want != MKWVK_RADAR_LIVE) {   // (version 46: the wire box, edge by edge against the near plane,
+                // so one stood beside, with corners behind the eye, still shows; before the early outs, since the marker itself may be behind)
+                const float at[3] = {m.x, m.y, m.z};
+                float wc[8][3], cc[8][3];
+                mkwvk_box_corners(m.bmin, m.bmax, m.has_yaw ? m.yaw : 0.0f, at, wc);
+                for (int k = 0; k < 8; k++) {
+                    cc[k][0] = v[0] * wc[k][0] + v[1] * wc[k][1] + v[2] * wc[k][2] + v[3];
+                    cc[k][1] = v[4] * wc[k][0] + v[5] * wc[k][1] + v[6] * wc[k][2] + v[7];
+                    cc[k][2] = v[8] * wc[k][0] + v[9] * wc[k][1] + v[10] * wc[k][2] + v[11];
+                }
+                const float bn = std::clamp(1.0f - dist / std::max(1.0f, r.range), 0.0f, 1.0f);
+                const int ba = (int)(120 + 135 * bn);
+                const ImU32 bcol = want == MKWVK_RADAR_VANILLA ? ui::rgba(215, 215, 215, ba) : ui::rgba(72, 255, 110, ba), bink = ui::rgba(0, 0, 0, ba * 3 / 4);
+                ImVec2 ea[12], eb[12];
+                int ne = 0;
+                for (int k = 0; k < 12; k++) {
+                    float a3[3] = {cc[mkwvk_box_edges[k][0]][0], cc[mkwvk_box_edges[k][0]][1], cc[mkwvk_box_edges[k][0]][2]};
+                    float b3[3] = {cc[mkwvk_box_edges[k][1]][0], cc[mkwvk_box_edges[k][1]][1], cc[mkwvk_box_edges[k][1]][2]};
+                    if (!mkwvk_box_clip_near(a3, b3, 0.1f)) continue;
+                    ea[ne] = ImVec2(cx + a3[0] / (-a3[2] * tx) * pw * 0.5f, cy - a3[1] / (-a3[2] * ty) * ph * 0.5f);
+                    eb[ne] = ImVec2(cx + b3[0] / (-b3[2] * tx) * pw * 0.5f, cy - b3[1] / (-b3[2] * ty) * ph * 0.5f);
+                    if (std::fabs(ea[ne].x) < 1e5f && std::fabs(ea[ne].y) < 1e5f && std::fabs(eb[ne].x) < 1e5f && std::fabs(eb[ne].y) < 1e5f) ne++;
+                }
+                for (int k = 0; k < ne; k++) c.d->AddLine(ea[k], eb[k], bink, 3.0f * s);   // (dark outline pass, then the coloured one)
+                for (int k = 0; k < ne; k++) c.d->AddLine(ea[k], eb[k], bcol, 1.4f * s);
+            }
+            if (!(depth > 0.1f) || !(dist <= r.range)) continue;
+            const float nx = x / (depth * tx), ny = y / (depth * ty);
+            if (std::fabs(nx) > 1.2f || std::fabs(ny) > 1.2f) continue;
+            const ImVec2 q(cx + nx * pw * 0.5f, cy - ny * ph * 0.5f);
+            const float nearness = std::clamp(1.0f - dist / std::max(1.0f, r.range), 0.0f, 1.0f);   // (1 at the eye, 0 at the range)
+            const int a = (int)(110 + 145 * nearness);
+            const ImU32 col = want == MKWVK_RADAR_VANILLA ? ui::rgba(215, 215, 215, a) : want == MKWVK_RADAR_PLACED ? ui::rgba(72, 255, 110, a) : ui::rgba(255, 70, 60, a);
+            const ImU32 ink = ui::rgba(0, 0, 0, a * 4 / 5);
+            const float dot = (2.0f + 1.5f * nearness) * s;
+            bool arrow = false;
+            if (m.has_yaw) {   // (the facing: an arrow lying on the ground, forward (sin yaw, cos yaw), its tail at the marker, projected
+                // corner by corner so the perspective shows which way it points; 0.8 m long near, up to 1.4 m far off)
+                const float fx = std::sin(m.yaw), fz = std::cos(m.yaw), rx = fz, rz = -fx;
+                const float len = std::clamp(0.8f + 0.02f * dist, 0.8f, 1.4f), gy = m.y + 0.05f;
+                static const float shape[7][2] = {{0.0f, -0.07f}, {0.6f, -0.07f}, {0.6f, -0.22f}, {1.0f, 0.0f}, {0.6f, 0.22f}, {0.6f, 0.07f}, {0.0f, 0.07f}};
+                ImVec2 sp[7];
+                bool ok = true;
+                float lo_x = FLT_MAX, hi_x = -FLT_MAX, lo_y = FLT_MAX, hi_y = -FLT_MAX;
+                for (int k = 0; k < 7 && ok; k++) {
+                    const float wx = m.x + (fx * shape[k][0] + rx * shape[k][1]) * len, wz = m.z + (fz * shape[k][0] + rz * shape[k][1]) * len;
+                    const float x2 = v[0] * wx + v[1] * gy + v[2] * wz + v[3];
+                    const float y2 = v[4] * wx + v[5] * gy + v[6] * wz + v[7];
+                    const float z2 = v[8] * wx + v[9] * gy + v[10] * wz + v[11];
+                    if (!(-z2 > 0.1f)) ok = false;
+                    else {
+                        sp[k] = ImVec2(cx + x2 / (-z2 * tx) * pw * 0.5f, cy - y2 / (-z2 * ty) * ph * 0.5f);
+                        lo_x = std::min(lo_x, sp[k].x), hi_x = std::max(hi_x, sp[k].x), lo_y = std::min(lo_y, sp[k].y), hi_y = std::max(hi_y, sp[k].y);
+                    }
+                }
+                if (ok && std::max(hi_x - lo_x, hi_y - lo_y) >= 4.0f * s) {
+                    const ImU32 fill = want == MKWVK_RADAR_VANILLA ? ui::rgba(215, 215, 215, 230) : want == MKWVK_RADAR_PLACED ? ui::rgba(72, 255, 110, 235) : ui::rgba(255, 70, 60, 235);
+                    c.d->AddPolyline(sp, 7, ui::rgba(0, 0, 0, 220), ImDrawFlags_Closed, 3.2f * s);
+                    const ImVec2 shaft[4] = {sp[0], sp[1], sp[5], sp[6]}, head[3] = {sp[2], sp[3], sp[4]};
+                    c.d->AddConvexPolyFilled(shaft, 4, fill);
+                    c.d->AddConvexPolyFilled(head, 3, fill);
+                    c.d->AddCircleFilled(q, 2.6f * s, ink, 10);
+                    c.d->AddCircleFilled(q, 1.6f * s, col, 10);
+                    arrow = true;
+                }
+            }
+            if (!arrow) {
+                c.d->AddCircleFilled(q, dot + 1.2f * s, ink, 12);
+                c.d->AddCircleFilled(q, dot, col, 12);
+            }
+            if (want == MKWVK_RADAR_LIVE) continue;   // (the overlay's live enemies: no name)
+            char kind[2] = {want == MKWVK_RADAR_PLACED ? 'p' : 'v', 0};
+            const char* text = m.label[0] ? m.label : kind;
+            const float px = (nearness > 0.66f ? 12.0f : nearness > 0.33f ? 10.5f : 9.0f) * s;   // (sizes on steps: few for the atlas to bake)
+            const ImVec2 ts = c.f.strong->CalcTextSizeA(px, FLT_MAX, 0, text);
+            const ImVec2 at(std::round(q.x - ts.x * 0.5f), std::round(q.y - dot - 3 * s - ts.y));
+            const float o = std::max(1.0f, std::round(s));
+            for (int k = 0; k < 8; k++) {
+                static const float ox[8] = {-1, 0, 1, -1, 1, -1, 0, 1}, oy[8] = {-1, -1, -1, 0, 0, 1, 1, 1};
+                c.d->AddText(c.f.strong, px, ImVec2(at.x + ox[k] * o, at.y + oy[k] * o), ink, text);
+            }
+            c.d->AddText(c.f.strong, px, at, col, text);
+        }
+    }
+}
+/// (longshot) The actor labels (`labels on`, host/control_radar.inc): "Name  0x<hash>" over each actor the
+/// filter keeps, at the place in the picture the host worked out (host/oot_actor_labels.h oot_al_anchor: u, v shares of the picture
+/// of r.aspect fitted in the middle of the window, the numbers the bridge's reply gives), a light blue dot at the point and the text
+/// above it with a dark outline (kept inside the window), smaller and fainter further from Link; one clamped to the picture's edge
+/// is a hollow dot. Drawn furthest first, so the nearest is on top. No occlusion: labels show through walls
+bool labels_fetch(MkwVkLabels& r) {
+    return host && host->version >= 47 && host->actor_labels && host->actor_labels(&r) != 0;
+}
+void draw_actor_labels(ui::Ctx& c, const MkwVkLabels& r) {
+    if (!(r.aspect > 0.1f)) return;
+    const float s = std::max(0.8f, c.h / 720.0f);
+    float pw = c.w, ph = c.w / r.aspect;
+    if (ph > c.h) ph = c.h, pw = c.h * r.aspect;
+    const float px0 = (c.w - pw) * 0.5f, py0 = (c.h - ph) * 0.5f;
+    const float furthest = std::max(1.0f, r.l[std::clamp(r.n, 1, MKWVK_LABELS_MAX) - 1].dist);
+    for (int i = std::min(r.n, MKWVK_LABELS_MAX) - 1; i >= 0; i--) {
+        const MkwVkActorLabel& m = r.l[i];
+        if (!(m.u >= 0.0f && m.u <= 1.0f && m.v >= 0.0f && m.v <= 1.0f)) continue;
+        const ImVec2 q(px0 + m.u * pw, py0 + m.v * ph);
+        const float nearness = std::clamp(1.0f - m.dist / (furthest * 1.25f), 0.0f, 1.0f);
+        const int a = (int)(150 + 105 * nearness);
+        const unsigned lc = m.color;
+        const ImU32 col = (lc & 0x1000000u) ? ui::rgba((lc >> 16) & 255, (lc >> 8) & 255, lc & 255, a) : ui::rgba(120, 210, 255, a), ink = ui::rgba(0, 0, 0, a * 4 / 5);
+        const float dot = (1.8f + 1.2f * nearness) * s;
+        if (m.edge) {
+            c.d->AddCircle(q, dot + 0.5f * s, ink, 12, 2.8f * s);
+            c.d->AddCircle(q, dot + 0.5f * s, col, 12, 1.3f * s);
+        } else {
+            c.d->AddCircleFilled(q, dot + 1.2f * s, ink, 12);
+            c.d->AddCircleFilled(q, dot, col, 12);
+        }
+        const float px = (nearness > 0.66f ? 12.0f : nearness > 0.33f ? 10.5f : 9.0f) * s;   // (sizes on steps: few for the atlas to bake)
+        const ImVec2 ts = c.f.strong->CalcTextSizeA(px, FLT_MAX, 0, m.text);
+        ImVec2 at(std::round(q.x - ts.x * 0.5f), std::round(q.y - dot - 3 * s - ts.y));
+        at.x = std::clamp(at.x, 2.0f * s, std::max(2.0f * s, c.w - ts.x - 2.0f * s));
+        if (at.y < 2.0f * s) at.y = std::round(q.y + dot + 3 * s);   // (no room above at the top edge: below the dot)
+        const float o = std::max(1.0f, std::round(s));
+        for (int k = 0; k < 8; k++) {
+            static const float ox[8] = {-1, 0, 1, -1, 1, -1, 0, 1}, oy[8] = {-1, -1, -1, 0, 0, 1, 1, 1};
+            c.d->AddText(c.f.strong, px, ImVec2(at.x + ox[k] * o, at.y + oy[k] * o), ink, m.text);
+        }
+        c.d->AddText(c.f.strong, px, at, col, m.text);
+    }
+}
+/// (longshot) The aim marker (`aim marker on`, host/control_aim.inc): where the ray from the picture's centre meets the game's
+/// collision. A hit: a yellow ring and cross at the point (the host placed it: u, v shares of the picture of r.aspect fitted in the
+/// middle of the window), a cyan tick from it along the surface's normal, and "wall 6.4 m" below it with a dark outline. No hit: a
+/// small grey cross at the centre with its text. No occlusion test of its own: the ray already stopped at the first surface
+bool aim_fetch(MkwVkAim& r) {
+    return host && host->version >= 48 && host->aim_marker && host->aim_marker(&r) != 0;
+}
+void draw_aim(ui::Ctx& c, const MkwVkAim& r) {
+    if (!(r.aspect > 0.1f) || (r.state != 1 && r.state != 2)) return;
+    const float s = std::max(0.8f, c.h / 720.0f);
+    float pw = c.w, ph = c.w / r.aspect;
+    if (ph > c.h) ph = c.h, pw = c.h * r.aspect;
+    const float px0 = (c.w - pw) * 0.5f, py0 = (c.h - ph) * 0.5f;
+    const ImVec2 q(px0 + std::clamp(r.u, 0.0f, 1.0f) * pw, py0 + std::clamp(r.v, 0.0f, 1.0f) * ph);
+    const ImU32 ink = ui::rgba(0, 0, 0, 200);
+    const bool hit = r.state == 1;
+    const ImU32 col = hit ? ui::rgba(255, 214, 64, 245) : ui::rgba(190, 190, 190, 200);
+    const float rad = (hit ? 7.0f : 4.0f) * s, arm = (hit ? 11.0f : 6.0f) * s;
+    if (hit && r.has_tip) {
+        const ImVec2 t(px0 + r.tu * pw, py0 + r.tv * ph);
+        c.d->AddLine(q, t, ink, 4.0f * s);
+        c.d->AddLine(q, t, ui::rgba(90, 230, 255, 245), 2.0f * s);
+    }
+    for (int pass = 0; pass < 2; pass++) {
+        const ImU32 k = pass ? col : ink;
+        const float th = (pass ? 1.6f : 3.6f) * s;
+        if (hit) c.d->AddCircle(q, rad, k, 20, th);
+        c.d->AddLine(ImVec2(q.x - arm, q.y), ImVec2(q.x - rad * 0.4f, q.y), k, th);
+        c.d->AddLine(ImVec2(q.x + rad * 0.4f, q.y), ImVec2(q.x + arm, q.y), k, th);
+        c.d->AddLine(ImVec2(q.x, q.y - arm), ImVec2(q.x, q.y - rad * 0.4f), k, th);
+        c.d->AddLine(ImVec2(q.x, q.y + rad * 0.4f), ImVec2(q.x, q.y + arm), k, th);
+    }
+    if (!r.text[0]) return;
+    const float px = 12.0f * s;
+    const ImVec2 ts = c.f.strong->CalcTextSizeA(px, FLT_MAX, 0, r.text);
+    ImVec2 at(std::round(q.x - ts.x * 0.5f), std::round(q.y + arm + 3 * s));
+    at.x = std::clamp(at.x, 2.0f * s, std::max(2.0f * s, c.w - ts.x - 2.0f * s));
+    if (at.y + ts.y > c.h - 2.0f * s) at.y = std::round(q.y - arm - 3 * s - ts.y);
+    const float o = std::max(1.0f, std::round(s));
+    for (int k = 0; k < 8; k++) {
+        static const float ox[8] = {-1, 0, 1, -1, 1, -1, 0, 1}, oy[8] = {-1, -1, -1, 0, 0, 1, 1, 1};
+        c.d->AddText(c.f.strong, px, ImVec2(at.x + ox[k] * o, at.y + oy[k] * o), ink, r.text);
+    }
+    c.d->AddText(c.f.strong, px, at, col, r.text);
+}
+void draw_radar(ui::Ctx& c, const MkwVkRadar& r) {
+    const float s = std::max(0.8f, c.h / 720.0f), dot = 2.6f * s;
+    const ImU32 ink = ui::rgba(0, 0, 0, 210);
+    float hl = std::sqrt(r.fx * r.fx + r.fz * r.fz);
+    const float fx = hl > 1e-4f ? r.fx / hl : 0.0f, fz = hl > 1e-4f ? r.fz / hl : 1.0f;
+    ImVec2 o, head;
+    float pw = c.w, ph = c.h, px0 = 0, py0 = 0, R = 0, k = 1;
+    bool clip = false;
+    ImVec2 c0, c1;
+    const bool map = r.map_mode != 0 && r.aspect > 0.1f;
+    // (disc: world offset (dx, dz) to the screen's (x right, y down): north-up is the view from above, x right and +z down)
+    auto place = [&](float dx, float dz) {
+        if (r.up == 1) return ImVec2(-dx, -dz);
+        if (r.up == 2) return ImVec2(-dx * fz + dz * fx, -(dx * fx + dz * fz));
+        return ImVec2(dx, dz);
+    };
+    if (map) {
+        pw = c.w, ph = c.w / r.aspect;
+        if (ph > c.h) ph = c.h, pw = c.h * r.aspect;
+        px0 = (c.w - pw) * 0.5f, py0 = (c.h - ph) * 0.5f;
+        o = ImVec2(px0 + (r.fit[0] * r.link[0] + r.fit[1] * r.link[2] + r.fit[2]) * pw, py0 + (r.fit[3] * r.link[0] + r.fit[4] * r.link[2] + r.fit[5]) * ph);
+        head = ImVec2((r.fit[0] * fx + r.fit[1] * fz) * pw, (r.fit[3] * fx + r.fit[4] * fz) * ph);
+        clip = r.clip[2] > r.clip[0] && r.clip[3] > r.clip[1];
+        c0 = ImVec2(px0 + r.clip[0] * pw, py0 + r.clip[1] * ph), c1 = ImVec2(px0 + r.clip[2] * pw, py0 + r.clip[3] * ph);
+    } else {
+        const float margin = c.safe + 10 * s;
+        R = std::max(40.0f, r.size * c.h);
+        const bool right = r.corner == 0 || r.corner == 2, bottom = r.corner < 2;
+        o = ImVec2(right ? c.w - margin - R : margin + R, bottom ? c.h - margin - R : margin + R);
+        k = R / std::max(1.0f, r.radius);
+        head = place(fx, fz);
+    }
+    // (a world point to the screen; false: beyond the minimap's square or the rim, q then the small dot's place on its edge)
+    auto project = [&](float x, float z, ImVec2& q) {
+        if (map) {
+            q = ImVec2(px0 + (r.fit[0] * x + r.fit[1] * z + r.fit[2]) * pw, py0 + (r.fit[3] * x + r.fit[4] * z + r.fit[5]) * ph);
+            if (!clip || (q.x >= c0.x && q.x <= c1.x && q.y >= c0.y && q.y <= c1.y)) return true;
+            q.x = std::clamp(q.x, c0.x + 2 * s, c1.x - 2 * s), q.y = std::clamp(q.y, c0.y + 2 * s, c1.y - 2 * s);
+            return false;
+        }
+        ImVec2 p = place(x - r.link[0], z - r.link[2]);
+        p.x *= k, p.y *= k;
+        const float len = std::sqrt(p.x * p.x + p.y * p.y);
+        if (len > R - dot) {
+            q = ImVec2(o.x + p.x / len * (R - 2 * s), o.y + p.y / len * (R - 2 * s));
+            return false;
+        }
+        q = ImVec2(o.x + p.x, o.y + p.y);
+        return true;
+    };
+    for (int pass = 0; pass < 3; pass++) {   // (vanilla under placed under live)
+        const int want = pass == 0 ? MKWVK_RADAR_VANILLA : pass == 1 ? MKWVK_RADAR_PLACED : MKWVK_RADAR_LIVE;
+        for (int i = 0; i < r.n && i < MKWVK_RADAR_MAX; i++) {
+            const MkwVkRadarMark& m = r.m[i];
+            if (m.kind != want) continue;
+            const ImU32 col = want == MKWVK_RADAR_VANILLA ? ui::rgba(215, 215, 215, 245) : want == MKWVK_RADAR_PLACED ? ui::rgba(72, 255, 110, 255) : ui::rgba(255, 60, 50, 255);
+            ImVec2 q;
+            if (!project(m.x, m.z, q)) {
+                c.d->AddCircleFilled(q, 1.6f * s + 0.8f * s, ink, 8);
+                c.d->AddCircleFilled(q, 1.6f * s, col, 8);
+                continue;
+            }
+            const float rad = want == MKWVK_RADAR_LIVE ? dot * 0.85f : dot;
+            if (std::fabs(m.y - r.link[1]) > r.above) {
+                c.d->AddCircle(q, rad, ink, 12, 2.8f * s);
+                c.d->AddCircle(q, rad, col, 12, 1.3f * s);
+            } else {
+                c.d->AddCircleFilled(q, rad + 0.9f * s, ink, 12);
+                c.d->AddCircleFilled(q, rad, col, 12);
+            }
+            if (r.labels && want == MKWVK_RADAR_PLACED && m.label[0]) {
+                const ImVec2 at(std::round(q.x + rad + 2 * s), std::round(q.y - 6 * s));
+                const float ol = std::max(1.0f, std::round(s));
+                for (int t = 0; t < 4; t++) c.d->AddText(c.f.strong, 10 * s, ImVec2(at.x + (t == 0 ? -ol : t == 1 ? ol : 0), at.y + (t == 2 ? -ol : t == 3 ? ol : 0)), ink, m.label);
+                c.d->AddText(c.f.strong, 10 * s, at, ui::rgba(72, 255, 110, 240), m.label);
+            }
+        }
+    }
+    const float hn = std::sqrt(head.x * head.x + head.y * head.y);
+    const ImVec2 f = hn > 1e-6f ? ImVec2(head.x / hn, head.y / hn) : ImVec2(0.0f, -1.0f), side(-f.y, f.x), L = ImVec2(5.5f * s, 3.5f * s);
+    const ImVec2 tip(o.x + f.x * L.x * 1.3f, o.y + f.y * L.x * 1.3f);
+    const ImVec2 a(o.x - f.x * L.x * 0.7f + side.x * L.y, o.y - f.y * L.x * 0.7f + side.y * L.y);
+    const ImVec2 b(o.x - f.x * L.x * 0.7f - side.x * L.y, o.y - f.y * L.x * 0.7f - side.y * L.y);
+    c.d->AddTriangleFilled(tip, a, b, ui::rgba(255, 214, 64, 255));
+    c.d->AddTriangle(tip, a, b, ink, 1.2f * s);
+}
+
+/// (longshot) The control bridge's overlays (host/control.c and its .inc files): the caption, the debug text, the radar and its
+/// floating labels, the actor labels and the aim marker, each fetched from the host under its lock; none drawn while the menu is open
+/// but the debug text and the caption
+struct BridgeOverlays {
+    Caption cap;
+    char dbg[MKWVK_DEBUG_LEN];
+    MkwVkRadar rdr;     // (13 KB: kept off the stack, one per thread that draws)
+    MkwVkLabels lab;    // (7 KB)
+    MkwVkAim aim_m;
+    bool caption, debug, radar, labels, aim;
+};
+bool bridge_overlays_fetch(BridgeOverlays& o) {
+    o.caption = caption_fetch(o.cap);
+    o.debug = debug_fetch(o.dbg);
+    o.radar = o.debug && radar_fetch(o.rdr);
+    o.labels = labels_fetch(o.lab);
+    o.aim = aim_fetch(o.aim_m);
+    return o.caption || o.debug || o.labels || o.aim;
+}
+void draw_bridge_overlays(ui::Ctx& c, const BridgeOverlays& o, bool open) {
+    if (o.labels && !open) draw_actor_labels(c, o.lab);
+    if (o.aim && !open) draw_aim(c, o.aim_m);
+    if (o.radar && !open && o.rdr.labels3d) draw_labels3d(c, o.rdr);
+    if (o.radar && !open && o.rdr.show) draw_radar(c, o.rdr);
+    if (o.debug) draw_debug(c, o.dbg, o.caption ? caption_height(c, o.cap) : 0);
+    if (o.caption) draw_caption(c, o.cap);
+}
+
 void menu_record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h, int colour_vision) {
+    static thread_local BridgeOverlays bridge_o;
+    const bool bridge = bridge_overlays_fetch(bridge_o);
     const bool start = startup_on.load(std::memory_order_acquire);
     const bool fps = opts.show_fps && !start;   // (no game frames yet: not "0 FPS" over the start-up screen)
     const bool open = open_now.load(std::memory_order_relaxed);
-    if (!start && !fps && !open) {   // (nothing shows: no ImGui frame, no render pass)
+    if (!start && !fps && !open && !bridge) {   // (nothing shows: no ImGui frame, no render pass)
         // (but a new window size or Menu size since the last bake: one frame with nothing drawn that bakes the menu's glyphs
         // and measures its page for the new size, so the next open has no hitch whatever was resized while nothing showed)
         if (prebake_needed(w, h) && ui::begin(w, h)) {
@@ -5706,6 +6092,7 @@ void menu_record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h, in
     if (start) draw_startup(c);   // (under the menu)
     if (open) draw_menu(c);
     if (fps) draw_fps(c, open);
+    if (bridge) draw_bridge_overlays(c, bridge_o, open);
     ::mkwvk::rec::boundary(::mkwvk::rec::B_DIRECT);   // (Dear ImGui records into cmd directly, its backend through its own pointers: what this thread recorded through vk_work.h reaches cmd first)
     ui::record(cmd, index, w, h, colour_vision);
 }
@@ -5713,11 +6100,14 @@ void menu_record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h, in
 void menu_record_image(VkCommandBuffer cmd, VkImage image, VkImageView view, uint32_t w, uint32_t h) {
     const bool open = open_now.load(std::memory_order_relaxed);
     const bool fps = opts.show_fps && !startup_on.load(std::memory_order_acquire);
-    if (!open && !fps) return;
+    static thread_local BridgeOverlays bridge_o;
+    const bool bridge = bridge_overlays_fetch(bridge_o);
+    if (!open && !fps && !bridge) return;
     if (!ui::begin(w, h)) return;
     ui::Ctx c = ui_ctx(w, h);
     if (open) draw_menu(c);
     if (fps) draw_fps(c, open);
+    if (bridge) draw_bridge_overlays(c, bridge_o, open);
     ::mkwvk::rec::boundary(::mkwvk::rec::B_DIRECT);   // (Dear ImGui records into cmd directly, its backend through its own pointers: what this thread recorded through vk_work.h reaches cmd first)
     ui::record_to(cmd, image, view, w, h);
 }

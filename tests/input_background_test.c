@@ -78,6 +78,7 @@ int hos_control_input(uint64_t *buttons, int32_t stick[4]) {
         if (bridge_stick[i]) stick[i] = bridge_stick[i];
     return bridge_active;
 }
+int hos_control_aim_pad(uint64_t *buttons, int32_t stick[4]) { (void)buttons; (void)stick; return 0; }   /* (host/control.c: the aim's buttons, off) */
 /* (no recording and no playback here: every read is the player's, and each one is offered to the recording once) */
 static int movie_begins, movie_ends;
 int hos_input_movie_begin(MoviePad *given) { (void)given; movie_begins++; return 0; }

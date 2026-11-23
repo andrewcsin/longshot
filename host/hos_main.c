@@ -21,6 +21,9 @@
 #include "options_path.h"
 #include "hos_wide_size.h"   /* (the widescreen picture's size, shared with the Insert menu) */
 #include "ws_floor.h"        /* (the game's memory kept in RAM: HOS_WS_FLOOR_MB) */
+#include "placeholders.h"   /* (the pure map guard of spawnat, ph_arg_map) */
+#include "oot_actor_labels.h"   /* (the bridge's actors and labels: the prefix filter, the hash's text, nearest first) */
+#include "oot_aim.h"   /* (the bridge's aim: the ray from the picture, the layers, the surface, the place events) */
 #include "../gpu/vk/vk_api.h"
 #include "../gpu/vk/oot_cheat_items.h"
 #include "oot_teleport_check.h"   /* (the teleport's follow-up: a dropped request sent again) */
@@ -640,11 +643,30 @@ static void removed_switch_notes(void) {
 }
 
 int hos_oot_protect_hearts;
+/* (the bridge's save here) the last save requests the game made, as f_80bc72d0 took them: x0 to x7 and what asked, so a
+   later request can be made again with the same arguments, at Link's place of the moment (oot_save_run) */
+#define OOT_SAVE_RING 8
+static struct {
+    uint64_t x[8], caller;
+    int transition;
+    int64_t at_ns;
+} oot_save_ring[OOT_SAVE_RING];
+static unsigned oot_save_total;
+static int oot_save_replaying;
 /* Trace the request before the save manager queues it. */
 int hos_oot_trace_save(Ctx *c) {
     int rx_option(int id, int otherwise);
     const uint64_t caller = c->x[30];
     const uint64_t parent = caller == 0x80bc7764ULL ? recomp_load64(c, c->x[31] + 24) : 0;
+    if (!oot_save_replaying) {
+        const unsigned slot = oot_save_total % OOT_SAVE_RING;
+        for (unsigned i = 0; i < 8; i++) oot_save_ring[slot].x[i] = c->x[i];
+        oot_save_ring[slot].caller = parent ? parent : caller;
+        oot_save_ring[slot].transition = (parent == 0x80bc7710ULL && (uint32_t)c->x[1] == 6) || (parent == 0x80bc7864ULL && (uint32_t)c->x[1] == 2) ||
+                                         (parent == 0x832a9764ULL && (uint32_t)c->x[1] == 1);
+        oot_save_ring[slot].at_ns = hos_now_ns();
+        __atomic_store_n(&oot_save_total, oot_save_total + 1, __ATOMIC_RELEASE);
+    }
     if (env_on("HOS_OOT_TRACE_SAVES")) hos_log("save trace: reason=%u mode=%u caller=%#llx request_site=%#llx", (unsigned)c->x[1], (unsigned)c->x[2],
             (unsigned long long)caller, (unsigned long long)(parent ? parent : caller));
     const unsigned reason = (uint32_t)c->x[1];
@@ -767,6 +789,9 @@ static void oot_edit_pouch(Ctx *c, int action) {
 #define OOT_NO_SECTION(name)
 static const char *const oot_item_names[] = {OOT_CHEAT_ITEMS(OOT_NO_SECTION, OOT_ITEM_NAME)};
 static const unsigned char oot_item_kinds[] = {OOT_CHEAT_ITEMS(OOT_NO_SECTION, OOT_ITEM_KIND)};
+#define OOT_ITEM_LABEL(label, name, kind) label,
+static const char *const oot_item_labels[] = {OOT_CHEAT_ITEMS(OOT_NO_SECTION, OOT_ITEM_LABEL)};
+static volatile int oot_item_seen[sizeof oot_item_names / sizeof oot_item_names[0]];   /* (longshot) the last counts read + 1, for the bridge; 0 unknown */
 #define OOT_ITEM_COUNT (sizeof oot_item_names / sizeof oot_item_names[0])
 
 static int oot_item_count(Ctx *c, const char *name);
@@ -785,6 +810,7 @@ static void oot_inventory_refresh(Ctx *c, int64_t now) {
         const int count = oot_item_count(c, oot_item_names[i]);
         if (!i) loaded = count >= 0;
         rx_option_set(OOT_CHEAT_ITEM_BASE + (int)i, count);
+        oot_item_seen[i] = count + 1;
     }
     {   /* Link's age for the Debug tab's Switch age row: 0 child, 1 adult, -1 no save loaded (Sequence_IsChildhood) */
         int child = 1;
@@ -917,21 +943,426 @@ static void oot_inventory_edit(Ctx *c, int action) {
     hos_log("cheats: inventory %s %+d (had %d, now %d, event status %d)", name, delta, have, oot_item_count(c, name), result);
 }
 
-static void oot_set_time(Ctx *c, unsigned hour) {
-    // ExecuteWmSetTime passes seconds since midnight to the world manager.
-    const uint64_t singleton = recomp_load64(c, 0x84c9e898ULL);
-    const uint64_t world = singleton ? recomp_load64(c, singleton) : 0;
-    A64Fn set_time = a64_lookup(0x834722d0ULL);
-    if (!set_time || !world || !recomp_load64(c, world + 0x510)) {
-        hos_log("cheats: world clock unavailable");
-        return;
+/* (longshot) The bridge's extra edits (give Magic, bottles, bags, rupees, health, hearts): GameDataMgr's Int values by name, and
+   the pouch call the Inventory page uses, run on the player's update. GameDataMgr's Int container: count +0xd0, entries
+   +0xd8 (40 bytes, the value at +0x1c), the {hash, entry} table +0xe0 with its size at +0xec (host/oot_state_tap.c) */
+#define OOT_GAMEDATA_SLOT 0x84c9e180ULL
+static uint64_t oot_singleton(Ctx *c, uint64_t slot);
+static uint32_t oot_murmur(const char *s) {
+    const size_t n = strlen(s);
+    uint32_t h = 0, k;
+    size_t i = 0;
+    for (; i + 4 <= n; i += 4) {
+        k = (uint32_t)(unsigned char)s[i] | (uint32_t)(unsigned char)s[i + 1] << 8 | (uint32_t)(unsigned char)s[i + 2] << 16 | (uint32_t)(unsigned char)s[i + 3] << 24;
+        k *= 0xcc9e2d51u, k = k << 15 | k >> 17, k *= 0x1b873593u;
+        h ^= k, h = h << 13 | h >> 19, h = h * 5 + 0xe6546b64u;
     }
+    k = 0;
+    switch (n & 3) {
+    case 3: k ^= (uint32_t)(unsigned char)s[i + 2] << 16; /* fall through */
+    case 2: k ^= (uint32_t)(unsigned char)s[i + 1] << 8; /* fall through */
+    case 1: k ^= (uint32_t)(unsigned char)s[i]; k *= 0xcc9e2d51u, k = k << 15 | k >> 17, k *= 0x1b873593u, h ^= k;
+    }
+    h ^= (uint32_t)n;
+    h ^= h >> 16, h *= 0x85ebca6bu, h ^= h >> 13, h *= 0xc2b2ae35u, h ^= h >> 16;
+    return h;
+}
+/* A GameData container (one a kind, 0x60 bytes apart from GameDataMgr+8: the bools' at +8, the ints' at +0xc8, the Enums' at
+   +0x248): count +8, entries +0x10, the {hash, index} table +0x18 with its size at +0x24, the change ring +0x40. The entry of a
+   hash, 0 when there is none. */
+#define OOT_GD_BOOLS 0x8
+#define OOT_GD_INTS 0xc8
+#define OOT_GD_ENUMS 0x248
+static uint64_t oot_gd_entry(Ctx *c, uint64_t box, uint32_t hash, uint64_t stride) {
+    const uint64_t entries = recomp_load64(c, box + 16), table = recomp_load64(c, box + 24);
+    const uint32_t count = recomp_load32(c, box + 8), size = recomp_load32(c, box + 36);
+    if (!entries || !table || !size || size > (1u << 22)) return 0;
+    for (uint32_t probe = 0, slot = hash % size; probe < size; probe++, slot = (slot + 1) % size) {
+        const uint32_t key = recomp_load32(c, table + slot * 8ULL);
+        if (!key) return 0;
+        if (key != hash) continue;
+        const uint32_t index = recomp_load32(c, table + slot * 8ULL + 4);
+        return index < count ? entries + index * stride : 0;
+    }
+    return 0;
+}
+/* A write as the game's own setter makes it (f_83765a40 for a bool; the apply of its write commands, f_80bc26c0, the same for
+   an int, f_80bc2bb0, and an Enum, f_80bc307c): the value (a bool's byte at +0x16, else +0x1c); unless bit 31 of the entry's
+   +0x10 is set, the saved copy beside it (+0x17, +0x20) too and +0x14 cleared; +0xc set; the hash queued in the container's
+   change ring (+0x40 the ring, +0x48 its size, +0x4c its start, +0x50 its count; skipped when full, as the game does). The save
+   writes the saved copy: the bridge's writes before 22 Nov set the value alone, which a tester saw in memory but never on disk. */
+static int oot_gd_commit(Ctx *c, uint64_t box_at, uint64_t stride, uint32_t hash, uint32_t value, int is_byte) {
+    const uint64_t mgr = oot_singleton(c, OOT_GAMEDATA_SLOT);
+    if (!mgr) return 0;
+    const uint64_t box = mgr + box_at, e = oot_gd_entry(c, box, hash, stride);
+    if (!e) return 0;
+    if (is_byte) recomp_store8(c, e + 0x16, (uint8_t)value);
+    else recomp_store32(c, e + 0x1c, value);
+    if (!(recomp_load32(c, e + 0x10) & 0x80000000u)) {
+        if (is_byte) recomp_store8(c, e + 0x17, (uint8_t)value);
+        else recomp_store32(c, e + 0x20, value);
+        recomp_store8(c, e + 0x14, 0);
+    }
+    recomp_store8(c, e + 0xc, 1);
+    const uint64_t ring = recomp_load64(c, box + 0x40);
+    const int cap = (int)recomp_load32(c, box + 0x48), n = (int)recomp_load32(c, box + 0x50);
+    if (ring >= HOS_HEAP_BASE && n >= 0 && n < cap) {
+        recomp_store32(c, box + 0x50, (uint32_t)(n + 1));
+        int at = (int)recomp_load32(c, box + 0x4c) + n;
+        if (at >= cap) at -= cap;
+        if (at >= 0 && hos_guest_range(ring + (uint64_t)at * 4, 4)) recomp_store32(c, ring + (uint64_t)at * 4, hash);
+    }
+    return 1;
+}
+/* 1 when an entry's saved copy differs from its value (a write the save will not see, as the bridge's before 22 Nov) */
+static int oot_gd_unsaved(Ctx *c, uint64_t box_at, uint64_t stride, uint32_t hash, int is_byte) {
+    const uint64_t mgr = oot_singleton(c, OOT_GAMEDATA_SLOT);
+    const uint64_t e = mgr ? oot_gd_entry(c, mgr + box_at, hash, stride) : 0;
+    if (!e || (recomp_load32(c, e + 0x10) & 0x80000000u)) return 0;
+    return is_byte ? recomp_load8(c, e + 0x16) != recomp_load8(c, e + 0x17) : recomp_load32(c, e + 0x1c) != recomp_load32(c, e + 0x20);
+}
+static uint64_t oot_gamedata_kind_addr(Ctx *c, uint32_t hash, uint64_t at, uint64_t stride) {
+    const uint64_t mgr = oot_singleton(c, OOT_GAMEDATA_SLOT);
+    if (!mgr) return 0;
+    const uint64_t e = oot_gd_entry(c, mgr + at, hash, stride);
+    return e ? e + 0x1c : 0;
+}
+static uint64_t oot_gamedata_int_addr(Ctx *c, uint32_t hash) { return oot_gamedata_kind_addr(c, hash, OOT_GD_INTS, 40); }
+/* (an Enum flag: its container at +0x248, 56-byte entries, the value at +0x1c the MurMur3 of the value's name: oot_state_tap.c) */
+static uint64_t oot_gamedata_enum_addr(Ctx *c, uint32_t hash) { return oot_gamedata_kind_addr(c, hash, OOT_GD_ENUMS, 56); }
+/* whether an Enum takes a value: its entry lists them (+0x28 the count, +0x30 the hashes), as the game's apply checks; -1 unknown */
+static int oot_enum_takes(Ctx *c, uint32_t hash, uint32_t value) {
+    const uint64_t mgr = oot_singleton(c, OOT_GAMEDATA_SLOT);
+    const uint64_t e = mgr ? oot_gd_entry(c, mgr + OOT_GD_ENUMS, hash, 56) : 0;
+    if (!e) return -1;
+    const int n = (int)recomp_load32(c, e + 0x28);
+    const uint64_t list = recomp_load64(c, e + 0x30);
+    if (n < 1 || n > 4096 || list < HOS_HEAP_BASE || !hos_guest_range(list, (uint64_t)n * 4)) return -1;
+    for (int i = 0; i < n; i++)
+        if (recomp_load32(c, list + (uint64_t)i * 4) == value) return 1;
+    return 0;
+}
+static int oot_enum_set(Ctx *c, uint32_t hash, uint32_t value) { return oot_gd_commit(c, OOT_GD_ENUMS, 56, hash, value, 0); }
+static int oot_int_get(Ctx *c, uint32_t hash, int *value) {
+    const uint64_t a = oot_gamedata_int_addr(c, hash);
+    if (!a) return 0;
+    *value = (int32_t)recomp_load32(c, a);
+    return 1;
+}
+static int oot_int_set(Ctx *c, uint32_t hash, int value) { return oot_gd_commit(c, OOT_GD_INTS, 40, hash, (uint32_t)value, 0); }
+/* The value names of two Enums of the game's data list (GameData/GameDataList.Product.110, RawValues, each value the MurMur3 of its
+   name, checked against the romfs): PlayerStatus.AssignableItem.Child/.Adult (the X slot) and ...BottleInfo.BottleA..E.BottleItem */
+static const char *const oot_assign_names[] = {
+    "Empty", "DekuStick", "DekuNut", "Bomb", "Boomerang", "SlingShot", "Hookshot", "Longshot", "Hammer", "GlassTruth", "Bombchu", "DinFire",
+    "FaroreWind", "NayruLove", "MagicBean", "BottleA", "BottleB", "BottleC", "BottleD", "FishingRod", "Lure", "KeatonMask", "SkullMask",
+    "SpookyMask", "BunnyMask", "TruthMask", "GoronMask", "ZoraMask", "GerudoMask", "HeavyBoot", "HoverBoot", "Bow", "WeirdEgg", "AlarmCucco",
+    "ZeldaLetter", "PocketEgg", "PocketCucco", "CojiroCucco", "OddMushroom", "OddPowder", "PoacherSaw", "BrokenSword", "Prescription",
+    "EyeballFrog", "EyeDrop", "ClaimCheck", "SheikahWarp", "FireArrow", "IceArrow", "LightArrow", "ScrubBusinessSeed", "BottleE", "Amiibo",
+    "SinkLure", "NormalLure"};
+static const char *const oot_bottle_names[] = {"Empty", "RedPotion", "GreenPotion", "BluePotion", "BlueFire", "Fish", "Letter", "BigPoe", "Poe", "Bug", "Fairy", "MaxMilk", "HalfMilk"};
+static int oot_ieq(const char *a, const char *b) {
+    for (; *a && *b; a++, b++)
+        if (tolower((unsigned char)*a) != tolower((unsigned char)*b)) return 0;
+    return !*a && !*b;
+}
+/* a value by its name (any case) or #hash (8 hex digits, taken as it is) */
+static int oot_enum_value(const char *s, const char *const *names, size_t n, uint32_t *out) {
+    if (s[0] == '#') {
+        char *end = NULL;
+        const unsigned long v = strtoul(s + 1, &end, 16);
+        if (strlen(s) != 9 || !end || *end) return 0;
+        return *out = (uint32_t)v, 1;
+    }
+    for (size_t i = 0; i < n; i++)
+        if (oot_ieq(s, names[i])) return *out = oot_murmur(names[i]), 1;
+    return 0;
+}
+static const char *oot_enum_name(uint32_t h, const char *const *names, size_t n) {
+    for (size_t i = 0; i < n; i++)
+        if (oot_murmur(names[i]) == h) return names[i];
+    return NULL;
+}
+/* the BottleItem value of a filled bottle's pouch name (Item_Bottle_Milk is MaxMilk); NULL for anything else */
+static const char *oot_bottle_content(const char *pouch) {
+    if (strncmp(pouch, "Item_Bottle_", 12)) return NULL;
+    const char *rest = pouch + 12;
+    if (!strcmp(rest, "Milk")) return "MaxMilk";
+    for (size_t i = 1; i < sizeof oot_bottle_names / sizeof *oot_bottle_names; i++)
+        if (!strcmp(rest, oot_bottle_names[i])) return oot_bottle_names[i];
+    return NULL;
+}
+/* the bottles held (BottleInfo.BottleX.IsValid) and the first of them holding Empty: its slot (0 = A) and its BottleItem's address */
+static void oot_bottle_scan(Ctx *c, int *slot, uint64_t *at, int *held, int *empties) {
+    const uint32_t empty = oot_murmur("Empty");
+    *slot = -1, *at = 0, *held = 0, *empties = 0;
+    for (int i = 0; i < 5; i++) {
+        char nm[96];
+        int valid = 0;
+        snprintf(nm, sizeof nm, "PlayerStatus.AssignableItem.BottleInfo.Bottle%c.IsValid", 'A' + i);
+        if (!oot_gamedata_bool(c, oot_murmur(nm), &valid) || !valid) continue;
+        (*held)++;
+        snprintf(nm, sizeof nm, "PlayerStatus.AssignableItem.BottleInfo.Bottle%c.BottleItem", 'A' + i);
+        const uint64_t a = oot_gamedata_enum_addr(c, oot_murmur(nm));
+        if (!a || recomp_load32(c, a) != empty) continue;
+        (*empties)++;
+        if (*slot < 0) *slot = i, *at = a;
+    }
+}
+static int oot_int_named_get(Ctx *c, const char *name, int *value) { return oot_int_get(c, oot_murmur(name), value); }
+static int oot_int_named_set(Ctx *c, const char *name, int value) { return oot_int_set(c, oot_murmur(name), value); }
+
+static void oot_set_time(Ctx *c, unsigned hour);
+static int oot_set_time_secs(Ctx *c, unsigned secs, char *msg, size_t cap);
+#define OOT_EXTRA_ACTION 1048576
+static struct {
+    char verb[16], arg[1400], msg[200];
+    int n, ok;
+    volatile int phase;   /* 0 idle, 1 asked, 2 done, 3 being filled */
+} oot_extra;
+
+/* Counted items: the capacity Int (the game's own, as the randomizer's starting items set it), the bag that raises it, the
+   first bag's size */
+static const struct { const char *ammo, *bag; uint32_t max; int cap; } oot_ammo[] = {
+    {"Item_DekuStick", "Item_StickBag_Small", 0x457616b0u, 10},
+    {"Item_DekuNut", "Item_NutBag_Small", 0x735b00f7u, 20},
+    {"Item_Bomb", "Item_BombBag_Small", 0xe753508bu, 20},
+    {"Item_Arrow_Normal", "Item_Quiver_Small", 0x418db791u, 30},
+    {"Item_DekuSeed", "Item_BulletBag_Small", 0xae8cc742u, 30},
+};
+
+static void oot_extra_say(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void oot_extra_say(const char *fmt, ...) {
+    va_list a;
+    va_start(a, fmt);
+    vsnprintf(oot_extra.msg, sizeof oot_extra.msg, fmt, a);
+    va_end(a);
+}
+static void oot_spawn_run(Ctx *c, uint64_t actor, uint64_t player, const char *verb, const char *name, int n);
+static void oot_enemies_run(Ctx *c, uint64_t link_actor, uint64_t player, int rescan);
+static void oot_actors_run(Ctx *c, uint64_t link_actor, const char *arg, int limit);
+static void oot_props_run(Ctx *c, uint64_t link_actor, uint64_t player, const char *filter);
+static void oot_actor_edit_run(Ctx *c, uint64_t link_actor, uint64_t player, const char *verb, const char *arg);
+static void oot_flag_run(Ctx *c, const char *verb, const char *arg, int n);
+static void oot_flags_run(Ctx *c, const char *arg, int n);
+static void oot_flag64_run(Ctx *c, const char *verb, const char *arg, int n);
+static void oot_save_run(Ctx *c, const char *verb, const char *arg);
+static void oot_take_run(Ctx *c, const char *verb, const char *arg, int n);
+static void oot_foe_run(Ctx *c, uint64_t link_actor, uint64_t player, const char *verb, const char *arg, int n);
+static void oot_cam_run(Ctx *c, uint64_t link_actor, const char *arg);
+static void oot_aim_run(Ctx *c, uint64_t link_actor, const char *arg);
+static void oot_event_run(Ctx *c);
+static void oot_extra_run(Ctx *c, uint64_t player, uint64_t link_actor) {
+    const char *v = oot_extra.verb, *arg = oot_extra.arg;
+    const int n = oot_extra.n;
+    oot_extra.ok = 0;
+    if (!strcmp(v, "pouch")) {   /* a pouch content by name (n > 0 adds, n < 0 removes) */
+        const int before = oot_pouch_count(c, arg);
+        const int r = oot_pouch_change(c, arg, n);
+        oot_extra_say("%s %+d (had %d, now %d, event status %d)", arg, n, before, oot_pouch_count(c, arg), r);
+        oot_extra.ok = r >= 0;
+    } else if (!strcmp(v, "bottlefill")) {   /* arg: the filled bottle's pouch name: the first held empty bottle is filled with it (else a new filled bottle is given) */
+        const char *content = oot_bottle_content(arg);
+        if (!content) return oot_extra_say("%s: not a bottle content (Item_Bottle_RedPotion, ..._Fairy, ..._Milk ...)", arg);
+        int slot = -1, held = 0, empties = 0;
+        uint64_t at = 0;
+        oot_bottle_scan(c, &slot, &at, &held, &empties);
+        if (slot >= 0) {
+            const uint32_t before = recomp_load32(c, at);
+            char nm[96];
+            snprintf(nm, sizeof nm, "PlayerStatus.AssignableItem.BottleInfo.Bottle%c.BottleItem", 'A' + slot);
+            oot_enum_set(c, oot_murmur(nm), oot_murmur(content));
+            const uint32_t after = recomp_load32(c, at);
+            oot_extra.ok = after == oot_murmur(content);
+            return oot_extra_say("filled Bottle%c: #%08x (Empty) -> #%08x (%s); %d bottle(s) held, %d empty before; the Items screen shows it after a pause open/close", 'A' + slot,
+                                 before, after, content, held, empties);
+        }
+        const int r = oot_pouch_change(c, arg, 1);
+        int held2 = 0, empties2 = 0;
+        oot_bottle_scan(c, &slot, &at, &held2, &empties2);
+        oot_extra_say("no empty bottle among %d held: a new %s bottle was given (event status %d); bottles now %d", held, content, r, held2);
+        oot_extra.ok = r >= 0;
+    } else if (!strcmp(v, "equipset") || !strcmp(v, "equipget")) {   /* the assigned item of an age: arg "child"/"adult" (else the current age), then for equipset ":Name" (an Enum value of PlayerStatus.AssignableItem: SlingShot, DekuNut ...; or #hash) */
+        char age[16] = "", item[96] = "";
+        const char *colon = strchr(arg, ':');
+        snprintf(age, sizeof age, "%.*s", colon ? (int)(colon - arg) : (int)strlen(arg), arg);
+        if (colon) snprintf(item, sizeof item, "%s", colon + 1);
+        int child = 0;
+        if (!strcmp(age, "child")) child = 1;
+        else if (strcmp(age, "adult")) oot_gamedata_bool(c, 0xcea220d3u, &child);
+        const char *slot_name = child ? "PlayerStatus.AssignableItem.Child" : "PlayerStatus.AssignableItem.Adult";
+        const uint64_t a = oot_gamedata_enum_addr(c, oot_murmur(slot_name));
+        if (!a) return oot_extra_say("%s: not found as an Enum of the game's data", slot_name);
+        const uint32_t before = recomp_load32(c, a);
+        if (!strcmp(v, "equipset")) {
+            uint32_t want = 0;
+            if (!item[0]) return oot_extra_say("equipset: age:Name, for example adult:DekuNut (names: SlingShot DekuNut DekuStick Bomb Boomerang Bow ...)");
+            if (!oot_enum_value(item, oot_assign_names, sizeof oot_assign_names / sizeof *oot_assign_names, &want))
+                return oot_extra_say("equipset: %s is not a value of %s (SlingShot DekuNut DekuStick Bomb Bombchu Boomerang Bow Hookshot Longshot Hammer DinFire FaroreWind NayruLove MagicBean BottleA..BottleE ...; or #hash)", item, slot_name);
+            if (oot_enum_takes(c, oot_murmur(slot_name), want) == 0) return oot_extra_say("equipset: the game's list of %s does not hold #%08x", slot_name, want);
+            oot_enum_set(c, oot_murmur(slot_name), want);
+        }
+        const uint32_t after = recomp_load32(c, a);
+        const char *b4 = oot_enum_name(before, oot_assign_names, sizeof oot_assign_names / sizeof *oot_assign_names);
+        const char *now = oot_enum_name(after, oot_assign_names, sizeof oot_assign_names / sizeof *oot_assign_names);
+        oot_extra.ok = 1;
+        oot_extra_say("%s #%08x (%s) -> #%08x (%s)%s", slot_name, before, b4 ? b4 : "?", after, now ? now : "not a value of the Enum",
+                      strcmp(v, "equipset") ? "" : "; the HUD's X icon shows it after a pause open/close");
+    } else if (!strcmp(v, "prepare")) {   /* the capacity of a counted item: its bag, when it is 0 */
+        for (unsigned i = 0; i < sizeof oot_ammo / sizeof *oot_ammo; i++) {
+            if (strcmp(oot_ammo[i].ammo, arg)) continue;
+            int cap = -1;
+            if (!oot_int_get(c, oot_ammo[i].max, &cap)) return oot_extra_say("capacity of %s not found", arg);
+            oot_extra.ok = 1;
+            if (cap > 0) return oot_extra_say("capacity %d already", cap);
+            const int r = oot_pouch_change(c, oot_ammo[i].bag, 1);
+            int after = -1;
+            oot_int_get(c, oot_ammo[i].max, &after);
+            if (after <= 0) oot_int_set(c, oot_ammo[i].max, oot_ammo[i].cap);
+            oot_extra_say("bag %s added (status %d), capacity was %d after the bag", oot_ammo[i].bag, r, after);
+            return;
+        }
+        oot_extra_say("%s has no bag", arg);
+    } else if (!strcmp(v, "magic")) {
+        int mx = 0, mp = 0;
+        oot_int_named_get(c, "PlayerStatus.MPMax", &mx);
+        oot_int_named_get(c, "PlayerStatus.MP", &mp);
+        if (!strcmp(arg, "full") && mx > 0) {   /* (no meter yet: the plain case below makes one, as the panel's refill button needs) */
+            oot_int_named_set(c, "PlayerStatus.MP", mx);
+            oot_extra_say("magic %d -> %d", mp, mx);
+        } else if (!strcmp(arg, "set")) {
+            if (mx <= 0) return oot_extra_say("no magic meter yet: give Magic first");
+            const int to = n < 0 ? 0 : n > mx ? mx : n;
+            oot_int_named_set(c, "PlayerStatus.MP", to);
+            oot_extra_say("magic %d -> %d (of %d)", mp, to, mx);
+        } else {
+            const int dbl = !strcmp(arg, "double");
+            if (oot_pouch_count(c, "Item_FairyBless_MP") <= 0) oot_pouch_change(c, "Item_FairyBless_MP", 1);
+            if (dbl && oot_pouch_count(c, "Item_FairyBless_MPDouble") <= 0) oot_pouch_change(c, "Item_FairyBless_MPDouble", 1);
+            const int want = dbl ? 480 : 240;
+            if (mx < want) oot_int_named_set(c, "PlayerStatus.MPMax", want), mx = want;
+            oot_int_named_set(c, "PlayerStatus.MP", mx);
+            oot_extra_say("magic meter %d, magic filled", mx);
+        }
+        oot_extra.ok = 1;
+    } else if (!strcmp(v, "rupees")) {
+        int had = 0;
+        if (!oot_int_named_get(c, "PlayerStatus.CurrentRupee", &had)) return oot_extra_say("rupees not found");
+        oot_int_named_set(c, "PlayerStatus.CurrentRupee", n);
+        oot_extra_say("rupees %d -> %d", had, n);
+        oot_extra.ok = 1;
+    } else if (!strcmp(v, "health") || !strcmp(v, "hearts")) {   /* n in quarter hearts */
+        const int max_set = !strcmp(v, "hearts");
+        if (max_set) return oot_extra_say("not possible: the player actor owns the maximum and puts it back (a write was seen reverted)");
+        int life = 0, mx = 0;
+        oot_int_named_get(c, "PlayerStatus.Life", &life);
+        oot_int_named_get(c, "PlayerStatus.MaxLife", &mx);
+        const int was_max = mx;
+        if (max_set) oot_int_named_set(c, "PlayerStatus.MaxLife", n), mx = n;
+        const int to = max_set ? n : n > mx ? mx : n;
+        oot_int_named_set(c, "PlayerStatus.Life", to);
+        const uint64_t holder = player ? recomp_load64(c, player + 7184) : 0;
+        if (holder) recomp_store32(c, holder + 8, (uint32_t)to);
+        oot_extra_say("life %d/%d -> %d/%d (quarter hearts)", life, was_max, to, mx);
+        oot_extra.ok = 1;
+    } else if (!strcmp(v, "time")) {
+        if (n < 0 || n > 23) return oot_extra_say("hour: 0 to 23");
+        oot_extra.ok = oot_set_time_secs(c, (unsigned)n * 3600, oot_extra.msg, sizeof oot_extra.msg);
+    } else if (!strcmp(v, "timesecs")) {   /* n: seconds since midnight, 0 to 86399 */
+        if (n < 0 || n > 86399) return oot_extra_say("seconds: 0 to 86399");
+        oot_extra.ok = oot_set_time_secs(c, (unsigned)n, oot_extra.msg, sizeof oot_extra.msg);
+    } else if (!strcmp(v, "spawn") || !strcmp(v, "spawnat") || !strcmp(v, "spawncheck")) oot_spawn_run(c, link_actor, player, v, arg, n);
+    else if (!strcmp(v, "enemies")) oot_enemies_run(c, link_actor, player, n);
+    else if (!strcmp(v, "actors")) oot_actors_run(c, link_actor, arg, n);
+    else if (!strcmp(v, "props")) oot_props_run(c, link_actor, player, arg);
+    else if (!strcmp(v, "linkpose") || !strcmp(v, "actorkill")) oot_actor_edit_run(c, link_actor, player, v, arg);
+    else if (!strcmp(v, "flagget") || !strcmp(v, "flagset")) oot_flag_run(c, v, arg, n);
+    else if (!strcmp(v, "flaglist")) oot_flags_run(c, arg, n);
+    else if (!strcmp(v, "flag64get") || !strcmp(v, "flag64set")) oot_flag64_run(c, v, arg, n);
+    else if (!strcmp(v, "savehere") || !strcmp(v, "saveinfo")) oot_save_run(c, v, arg);
+    else if (!strcmp(v, "take") || !strcmp(v, "pouchset")) oot_take_run(c, v, arg, n);
+    else if (!strcmp(v, "foehurt") || !strcmp(v, "foehp")) oot_foe_run(c, link_actor, player, v, arg, n);
+    else if (!strcmp(v, "camera")) oot_cam_run(c, link_actor, arg);
+    else if (!strcmp(v, "aim")) oot_aim_run(c, link_actor, arg);
+    else if (!strcmp(v, "eventinfo")) oot_event_run(c);
+    else oot_extra_say("unknown edit %s", v);
+}
+/* (one edit at a time: a caller waits up to OOT_EXTRA_QUEUE_MS for the one before it, as the marks worker's polls and a client's
+   edits otherwise refused each other) */
+#define OOT_EXTRA_QUEUE_MS 4000
+int hos_oot_extra(const char *verb, const char *arg, int n, char *msg, size_t cap) {
+    const int64_t t0 = hos_now_ns();
+    int waited = 0;
+    while (!__sync_bool_compare_and_swap(&oot_extra.phase, 0, 3)) {
+        waited = (int)((hos_now_ns() - t0) / 1000000);
+        if (waited >= OOT_EXTRA_QUEUE_MS) return snprintf(msg, cap, "another edit is waiting (for %d ms)", waited), 0;
+        Sleep(1);
+    }
+    snprintf(oot_extra.verb, sizeof oot_extra.verb, "%s", verb);
+    snprintf(oot_extra.arg, sizeof oot_extra.arg, "%s", arg ? arg : "");
+    oot_extra.n = n, oot_extra.msg[0] = 0;
+    __atomic_store_n(&oot_extra.phase, 1, __ATOMIC_RELEASE);
+    for (int expected = 0; !__atomic_compare_exchange_n(&hos_oot_live_action, &expected, OOT_EXTRA_ACTION, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED); expected = 0) {
+        waited = (int)((hos_now_ns() - t0) / 1000000);
+        if (waited >= OOT_EXTRA_QUEUE_MS) {
+            __atomic_store_n(&oot_extra.phase, 0, __ATOMIC_RELEASE);
+            return snprintf(msg, cap, "another edit is waiting to be taken (for %d ms)", waited), 0;
+        }
+        Sleep(1);
+    }
+    for (int i = 0; i < 150; i++) {
+        if (__atomic_load_n(&oot_extra.phase, __ATOMIC_ACQUIRE) == 2) {
+            const int ok = oot_extra.ok;
+            snprintf(msg, cap, "%s", oot_extra.msg);
+            __atomic_store_n(&oot_extra.phase, 0, __ATOMIC_RELEASE);
+            return ok;
+        }
+        Sleep(20);
+    }
+    int ours = OOT_EXTRA_ACTION;
+    if (__atomic_compare_exchange_n(&hos_oot_live_action, &ours, 0, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+        __atomic_store_n(&oot_extra.phase, 0, __ATOMIC_RELEASE);
+        return snprintf(msg, cap, "not taken: it is done at Link's next update, in play"), 0;
+    }
+    for (int i = 0; i < 100 && __atomic_load_n(&oot_extra.phase, __ATOMIC_ACQUIRE) != 2; i++) Sleep(20);
+    snprintf(msg, cap, "%s", oot_extra.msg);
+    const int ok = oot_extra.ok;
+    __atomic_store_n(&oot_extra.phase, 0, __ATOMIC_RELEASE);
+    return ok;
+}
+
+/* The world clock's set (the game's own, as the AI node ExecuteWmSetTime makes it). The setter f_834722d0 (main+0x34522d0) is three
+   instructions: it loads the time object T = [WorldMgr + 0x510] and tail-calls the game's time change f_80f0e640 (main+0xeee640)
+   with (T, seconds, mode 1, days -1). That function only STORES the request: the asked seconds and days at T+0x48 / T+0x4c and
+   request bits 0x6 in the flag word at T+8 (read from the code, 23 Nov). The clock itself changes when the time object's own calc
+   (main+0x345c020) takes the request, which is why a `time N` reply cannot show the new clock: the reply here says what was stored,
+   and `clock` shows what became of it. That calc is the one that also stops the clock (speed 0, pinned) behind the gate in
+   docs/dev/reference/control-bridge.md "clock", so with the gate shut a stored request may never be taken (not run: to be calibrated). A set also
+   makes the area again and adds a day (seen in a game, 9 Nov). Bounds-checked; nothing is written by us but the call. */
+static int oot_set_time_secs(Ctx *c, unsigned secs, char *msg, size_t cap) {
+    if (secs >= 86400) return snprintf(msg, cap, "seconds: 0 to 86399"), 0;
+    const uint64_t singleton = recomp_load64(c, 0x84c9e898ULL);
+    const uint64_t world = singleton >= 0x100000 && hos_guest_range(singleton, 8) ? recomp_load64(c, singleton) : 0;
+    const uint64_t t = world >= 0x100000 && hos_guest_range(world + 0x510, 8) ? recomp_load64(c, world + 0x510) : 0;
+    A64Fn set_time = a64_lookup(0x834722d0ULL);
+    if (!set_time || !t || !hos_guest_range(t, 0x60)) {
+        hos_log("cheats: world clock unavailable");
+        return snprintf(msg, cap, "the world clock is not there (no save loaded, or a load)"), 0;
+    }
+    const uint32_t flags0 = recomp_load32(c, t + 8), alt = (flags0 & 0x200) ? 0x50 : 0x20, was = recomp_load32(c, t + alt + 8);
     const Ctx saved = *c;
     c->x[0] = world;
-    c->x[1] = hour * 3600;
+    c->x[1] = secs;
     set_time(c);
     *c = saved;
-    hos_log("cheats: requested %02u:00", hour);
+    const uint32_t flags1 = recomp_load32(c, t + 8), req = recomp_load32(c, t + 0x48), req_days = recomp_load32(c, t + 0x4c);
+    hos_log("cheats: requested %02u:%02u:%02u (clock was %02u:%02u:%02u; T+8 0x%x -> 0x%x, request stored %u days %d)", secs / 3600, secs / 60 % 60, secs % 60,
+            was / 3600 % 100, was / 60 % 60, was % 60, flags0, flags1, req, (int)req_days);
+    return snprintf(msg, cap, "time %02u:%02u:%02u requested (clock was %02u:%02u:%02u; request stored %u, flags 0x%x -> 0x%x): the game applies it at its next clock step, read `clock`",
+                    secs / 3600, secs / 60 % 60, secs % 60, was / 3600 % 100, was / 60 % 60, was % 60, req, flags0, flags1), 1;
+}
+static void oot_set_time(Ctx *c, unsigned hour) {
+    char msg[256];
+    oot_set_time_secs(c, hour * 3600, msg, sizeof msg);
 }
 
 /* Cross-map teleport (build e0f3ccfa). Map changes in this game only run through an event: an entrance actor
@@ -1217,24 +1648,11 @@ static int oot_teleport(Ctx *c, uint64_t actor, unsigned index) {
     return ok;   /* (sent; the request's own result is only logged) */
 }
 
-/* Writes a GameData bool directly: GameDataMgr+32 is the (hash, index) table (+44 its size), the bools are 24-byte
-   entries at GameDataMgr+24 (+16 their count) with the value at +22, as f_8022d9c0 reads them. 1 when found. */
+/* Writes a GameData bool as the game's setter does (oot_gd_commit): GameDataMgr+32 is the (hash, index) table (+44 its size), the
+   bools are 24-byte entries at GameDataMgr+24 (+16 their count) with the value at +22 (the saved copy at +23), as f_8022d9c0 reads
+   them. 1 when found. */
 static int oot_gamedata_set_bool(Ctx *c, uint32_t hash, int value) {
-    const uint64_t mgr = oot_singleton(c, OOT_GAMEDATA_SLOT);
-    if (!mgr) return 0;
-    const uint64_t table = recomp_load64(c, mgr + 32);
-    const uint32_t size = recomp_load32(c, mgr + 44);
-    if (!table || !size) return 0;
-    for (uint32_t probe = 0, slot = hash % size; probe < size; probe++, slot = (slot + 1) % size) {
-        const uint32_t key = recomp_load32(c, table + slot * 8ULL);
-        if (!key) return 0;
-        if (key != hash) continue;
-        const uint32_t index = recomp_load32(c, table + slot * 8ULL + 4), count = recomp_load32(c, mgr + 16);
-        if (index >= count) return 0;
-        recomp_store8(c, recomp_load64(c, mgr + 24) + index * 24ULL + 22, value ? 1 : 0);
-        return 1;
-    }
-    return 0;
+    return oot_gd_commit(c, OOT_GD_BOOLS, 24, hash, value ? 1 : 0, 1);
 }
 
 /* Age toggle: flips Sequence_IsChildhood (what the Temple of Time event sets) and reloads the current map, or the
@@ -1374,7 +1792,9 @@ int hos_oot_destination(int index, const char **child, const char **adult) {
 /* The bridge's teleport: asked on its thread, taken at the player's next update (oot_bridge_teleport_take), and what came
    of it kept for the bridge, by ticket. A later ask replaces one not taken yet. (oot_map_lock) */
 #define OOT_BRIDGE_AGE 0x10000   /* (oot_bridge_tp.asked: the age switch to the child, | 1 to the adult; not a destination) */
+#define OOT_BRIDGE_WARP 0x20000   /* (oot_bridge_tp.asked: a warp to oot_bridge_tp.warp) */
 static struct {
+    float warp[3];   /* the warp asked for, in metres */
     int asked;    /* the destination + 1 waiting to be taken, OOT_BRIDGE_AGE | adult the age switch; 0 none */
     int ticket;   /* the last ask's */
     int taking;   /* the ticket taken by the player's update and not done yet (it is not replaced meanwhile) */
@@ -1390,6 +1810,15 @@ int hos_oot_teleport_ask(int index) {
     ReleaseSRWLockExclusive(&oot_map_lock);
     return ticket;
 }
+#define OOT_BRIDGE_TPAGE 0x40000   /* (| index + 1 | 0x80000 for the adult: a teleport to a destination's map of that age, the age flipped first) */
+int hos_oot_teleport_age_ask(int index, int adult) {
+    if (index < 0 || index >= (int)(sizeof oot_destinations / sizeof oot_destinations[0])) return 0;
+    AcquireSRWLockExclusive(&oot_map_lock);
+    const int ticket = ++oot_bridge_tp.ticket;
+    __atomic_store_n(&oot_bridge_tp.asked, (index + 1) | OOT_BRIDGE_TPAGE | (adult ? 0x80000 : 0), __ATOMIC_RELAXED);
+    ReleaseSRWLockExclusive(&oot_map_lock);
+    return ticket;
+}
 /* The bridge's age switch to the adult (1) or the child (0): the Debug tab's Switch age (oot_toggle_age), asked and taken as
    a teleport is, with the same tickets, result and cancel. The age wanted goes with it and is checked when it is taken (the
    bridge's sample of Link's age can be old): already that age, nothing is done (result 2) */
@@ -1399,6 +1828,40 @@ int hos_oot_age_ask(int adult) {
     __atomic_store_n(&oot_bridge_tp.asked, OOT_BRIDGE_AGE | (adult ? 1 : 0), __ATOMIC_RELAXED);
     ReleaseSRWLockExclusive(&oot_map_lock);
     return ticket;
+}
+/* The bridge's warp to x y z: asked and taken as a teleport is (same tickets, result and cancel); done with the same call as
+   the cheat's return to the mark, at the player's next update, unless an event plays or a map loads */
+int hos_oot_warp_ask(float x, float y, float z) {
+    AcquireSRWLockExclusive(&oot_map_lock);
+    const int ticket = ++oot_bridge_tp.ticket;
+    oot_bridge_tp.warp[0] = x, oot_bridge_tp.warp[1] = y, oot_bridge_tp.warp[2] = z;
+    __atomic_store_n(&oot_bridge_tp.asked, OOT_BRIDGE_WARP, __ATOMIC_RELAXED);
+    ReleaseSRWLockExclusive(&oot_map_lock);
+    return ticket;
+}
+/* (longshot) The bridge's items and give: the Inventory page's own edit actions (oot_inventory_edit) put in the live action
+   slot, taken at the player's next update. List: label, content name, kind (1 a quantity), and the count last read (-1 not
+   known: no save loaded). Give: 1 sent, 2 a thing Link has already (nothing done), 0 refused (why) */
+int hos_oot_item_list(int index, const char **label, const char **name, int *kind, int *have) {
+    if (index < 0 || (unsigned)index >= OOT_ITEM_COUNT) return 0;
+    *label = oot_item_labels[index], *name = oot_item_names[index], *kind = oot_item_kinds[index];
+    *have = oot_item_seen[index] - 1;
+    return 1;
+}
+int hos_oot_give(int index, int count, char *why, size_t cap) {
+    if (index < 0 || (unsigned)index >= OOT_ITEM_COUNT) return snprintf(why, cap, "no such item"), 0;
+    const int have = oot_item_seen[index] - 1;
+    if (have < 0) return snprintf(why, cap, "the inventory is not read: no save is loaded (not in play)"), 0;
+    int op = 200;
+    if (oot_item_kinds[index]) {
+        if (count < 1 || count > 63) return snprintf(why, cap, "count: 1 to 63"), 0;
+        op = 64 + count;
+    } else if (have > 0) return 2;
+    int expected = 0;
+    if (!__atomic_compare_exchange_n(&hos_oot_live_action, &expected, OOT_CHEAT_ITEM_ACTION + index * 256 + op, 0,
+                                     __ATOMIC_RELAXED, __ATOMIC_RELAXED))
+        return snprintf(why, cap, "another edit is waiting to be taken"), 0;
+    return 1;
 }
 /* 1 sent (map: the map it goes to; accepted: whether the game's event manager took the request), -1 refused (why: the
    reason), 2 (the age switch) Link was that age already, nothing done, 0 not taken yet (or being taken), -2 replaced by a
@@ -1419,10 +1882,11 @@ void hos_oot_teleport_cancel(int ticket) {   /* (the bridge gave up waiting: not
     if (oot_bridge_tp.ticket == ticket) __atomic_store_n(&oot_bridge_tp.asked, 0, __ATOMIC_RELAXED);
     ReleaseSRWLockExclusive(&oot_map_lock);
 }
-static int oot_bridge_teleport_take(int *ticket) {   /* (the player's update) the destination + 1 asked for, or 0 */
+static int oot_bridge_teleport_take(int *ticket, float warp[3]) {   /* (the player's update) the destination + 1 asked for, or 0 */
     if (!__atomic_load_n(&oot_bridge_tp.asked, __ATOMIC_RELAXED)) return 0;
     AcquireSRWLockExclusive(&oot_map_lock);
     const int asked = oot_bridge_tp.asked;
+    memcpy(warp, oot_bridge_tp.warp, sizeof oot_bridge_tp.warp);
     *ticket = oot_bridge_tp.ticket;
     if (asked) oot_bridge_tp.taking = *ticket;   /* (still "not taken yet" to the bridge until done) */
     __atomic_store_n(&oot_bridge_tp.asked, 0, __ATOMIC_RELAXED);
@@ -1444,11 +1908,15 @@ static void oot_bridge_teleport_done(int ticket, int sent) {   /* sent: 1, 0 ref
     ReleaseSRWLockExclusive(&oot_map_lock);
 }
 
-static uint64_t oot_gameplay_view(Ctx *c) {
+static uint64_t oot_gameplay_camera(Ctx *c) {
     const uint64_t singleton = recomp_load64(c, 0x84ca6bc0ULL);
     const uint64_t manager = singleton ? recomp_load64(c, singleton) : 0;
     const uint64_t cameras = manager && recomp_load32(c, manager + 32) ? recomp_load64(c, manager + 40) : 0;
-    const uint64_t camera = cameras ? recomp_load64(c, cameras) : 0;
+    return cameras ? recomp_load64(c, cameras) : 0;
+}
+
+static uint64_t oot_gameplay_view(Ctx *c) {
+    const uint64_t camera = oot_gameplay_camera(c);
     return camera ? recomp_load64(c, camera + 120) : 0;
 }
 
@@ -1564,6 +2032,1720 @@ static int oot_flight_moved_away(Ctx *c, uint64_t actor, const float held[3]) {
     return apart > 2.0f * 2.0f;
 }
 
+/* (longshot) The debug overlay (bridge command `debug on`, host/control.c): Link's map, position and life, magic and rupees, and
+   the enemies within 25 metres, nearest first, with their distance. Read-only. An actor's logic object (vtable 0x84b6c460, its
+   resource record's name at +88, as hos_oot_is_player reads it) points at the actor with the position (+0x18, vtable 0x84b45e18,
+   the position at +0x31c). The logic objects are found by looking for that vtable in the heap round Link's own (rescanned every
+   two seconds, each one looked at again four times a second). That object is the actor's life component: the AI node
+   QueryLifeGetLifeByActor (name string 0x83e2ec66, its update f_82a687a0) takes the actor's component table (+0x270), its life
+   component (+0x2b8, f_82c4f660), casts it to the class of vtable 0x84b6c460 (f_82d2c210; the vtable's first function f_82e680d0
+   accepts its own type as it is) and reads the life through the pointer at +0x1c10 and the maximum through the one at +0x1c18,
+   each at +8 (f_82d2bcc0, f_82d2bcf0), as the player's own life write does (nx2/oot_patches.py patch_life). */
+extern volatile int hos_control_debug_enabled;
+void hos_control_debug_set(const char *text);
+/* (the debug radar, host/control_radar.inc: Link's map, place and heading (actor +816, +840, as linkpose reads them) on each of his
+   updates while the overlay is on, and the live enemies within OOT_RADAR_REACH of him (not those whose life reads 0) at each refresh) */
+void hos_control_radar_live(const char *map, const float link[3], float fx, float fz, const float (*foe)[3], int nfoe);
+#define OOT_RADAR_LIVE 64
+#define OOT_RADAR_REACH 80.0f
+
+#define OOT_DBG_VTABLE 0x84b6c460ULL
+#define OOT_DBG_MAX 64
+static int oot_dbg_name(Ctx *c, uint64_t obj, char *out, size_t cap) {
+    const uint64_t res = recomp_load64(c, obj + 16);
+    if (res < HOS_HEAP_BASE) return 0;
+    const void *p = hos_guest_range(res + 88, 40);
+    if (!p) return 0;
+    size_t n = 0;
+    for (; n + 1 < cap && n < 40; n++) {
+        const char ch = ((const char *)p)[n];
+        if (!ch) break;
+        if ((unsigned char)ch < 32 || (unsigned char)ch > 126) return 0;
+        out[n] = ch;
+    }
+    out[n] = 0;
+    return n > 0;
+}
+static int oot_dbg_life_field(Ctx *c, uint64_t obj, unsigned at, int *out) {
+    const uint64_t rec = recomp_load64(c, obj + at);
+    if (rec < HOS_HEAP_BASE || !hos_guest_range(rec, 16)) return 0;
+    *out = (int)recomp_load32(c, rec + 8);
+    return 1;
+}
+static int oot_dbg_life(Ctx *c, uint64_t obj, int *cur, int *max) {
+    if (!hos_guest_range(obj, 0x1c20) || recomp_load64(c, obj) != OOT_DBG_VTABLE) return 0;
+    if (!oot_dbg_life_field(c, obj, 0x1c10, cur) || !oot_dbg_life_field(c, obj, 0x1c18, max)) return 0;
+    return *max > 0 && *max < 1000000 && *cur >= 0 && *cur <= *max;
+}
+static void oot_debug_overlay(Ctx *c, uint64_t link_actor, uint64_t player, int64_t now) {
+    static int64_t next, next_scan;
+    static uint64_t found[OOT_DBG_MAX * 4];
+    static int nfound;
+    static int was_on;
+    const int on = __atomic_load_n(&hos_control_debug_enabled, __ATOMIC_RELAXED);
+    if (!on) {
+        if (was_on) hos_control_debug_set("");
+        was_on = 0;
+        return;
+    }
+    was_on = 1;
+    float lp[3];
+    for (unsigned i = 0; i < 3; i++) lp[i] = oot_load_float(c, link_actor + 796 + i * 4);
+    static char radar_map[80];   /* (the debug radar, host/control_radar.inc: Link each update, the map and the enemies at each refresh) */
+    if (now < next) return hos_control_radar_live(radar_map, lp, oot_load_float(c, link_actor + 816), oot_load_float(c, link_actor + 840), NULL, -1);
+    next = now + 250000000LL;
+    float radar_foe[OOT_RADAR_LIVE][3];
+    int radar_n = 0;
+    int rescanned = 0;
+    {   /* (the heap round Link's: 64 MB below to 192 MB above, in slices of 32 MB, one a refresh; the enemies of a map lie far above him) */
+        static uint64_t cursor, lo, stage[OOT_DBG_MAX * 4];
+        static int nstage;
+        if (player >= HOS_HEAP_BASE) {
+            if (!cursor) lo = player > HOS_HEAP_BASE + 0x4000000 ? player - 0x4000000 : HOS_HEAP_BASE, nstage = 0;
+            const uint64_t from = lo + cursor, len = 0x2000000;
+            for (uint64_t off = 0; off < len; off += 0x100000) {
+                const uint64_t *p = (const uint64_t *)hos_guest_range(from + off, 0x100000);
+                if (!p) continue;
+                for (size_t k = 0; k < 0x100000 / 8 && nstage < OOT_DBG_MAX * 4; k++)
+                    if (p[k] == OOT_DBG_VTABLE) stage[nstage++] = from + off + k * 8;
+            }
+            cursor += len;
+            if (cursor >= 0x10000000) {
+                cursor = 0;
+                memcpy(found, stage, sizeof(uint64_t) * (size_t)nstage);
+                nfound = nstage;
+                rescanned = 1;
+            }
+        }
+    }
+    (void)next_scan;
+    struct { float d; int cur, max, ok; char name[48]; } foe[OOT_DBG_MAX * 4];
+    int nn = 0, nenemy = 0;
+    const int log_all = rescanned;
+    for (int i = 0; i < nfound; i++) {
+        const uint64_t obj = found[i];
+        char name[48];
+        if (recomp_load64(c, obj) != OOT_DBG_VTABLE || !oot_dbg_name(c, obj, name, sizeof name)) continue;
+        if (log_all) {
+            const uint64_t la = recomp_load64(c, obj + 24);
+            if (la >= HOS_HEAP_BASE && recomp_load64(c, la) == 0x84b45e18ULL) {
+                float q2 = 0;
+                for (unsigned k = 0; k < 3; k++) {
+                    const float v = oot_load_float(c, la + 796 + k * 4);
+                    q2 += (v - lp[k]) * (v - lp[k]);
+                }
+                if (q2 <= 1600.0f) {
+                    int cur = -1, max = -1;
+                    const int ok = oot_dbg_life(c, obj, &cur, &max);
+                    const uint64_t table = recomp_load64(c, la + 0x270);
+                    const int linked = table >= HOS_HEAP_BASE && recomp_load64(c, table + 0x2b8) == obj;
+                    hos_log("debug: actor %s at %.1f m (obj %#llx) life %d/%d%s%s", name, sqrtf(q2), (unsigned long long)obj, cur, max,
+                            ok ? "" : " (not read)", linked ? "" : " (not the actor's life component)");
+                }
+            }
+        }
+        if (strncmp(name, "Enemy_", 6)) continue;
+        nenemy++;
+        const uint64_t actor = recomp_load64(c, obj + 24);
+        if (actor < HOS_HEAP_BASE || recomp_load64(c, actor) != 0x84b45e18ULL) continue;
+        float d2 = 0;
+        int ok = 1;
+        for (unsigned k = 0; k < 3; k++) {
+            const float v = oot_load_float(c, actor + 796 + k * 4);
+            if (!isfinite(v)) ok = 0;
+            d2 += (v - lp[k]) * (v - lp[k]);
+        }
+        if (!ok || d2 > OOT_RADAR_REACH * OOT_RADAR_REACH) continue;
+        int rcur = -1, rmax = -1;
+        const int rok = oot_dbg_life(c, obj, &rcur, &rmax);
+        if (radar_n < OOT_RADAR_LIVE && (!rok || rcur > 0)) {
+            for (unsigned k = 0; k < 3; k++) radar_foe[radar_n][k] = oot_load_float(c, actor + 796 + k * 4);
+            radar_n++;
+        }
+        if (d2 > 625.0f) continue;
+        foe[nn].d = sqrtf(d2);
+        foe[nn].ok = rok, foe[nn].cur = rcur, foe[nn].max = rmax;
+        snprintf(foe[nn].name, sizeof foe[nn].name, "%s", name + 6);
+        nn++;
+    }
+    for (int i = 1; i < nn; i++)
+        for (int j = i; j > 0 && foe[j].d < foe[j - 1].d; j--) {
+            const typeof(foe[0]) t = foe[j];
+            foe[j] = foe[j - 1];
+            foe[j - 1] = t;
+        }
+    char map[80] = "?", text[640];
+    oot_gamedata_string(c, 0x1d6189dau, map, sizeof map);
+    snprintf(radar_map, sizeof radar_map, "%s", strcmp(map, "?") ? map : "");
+    hos_control_radar_live(radar_map, lp, oot_load_float(c, link_actor + 816), oot_load_float(c, link_actor + 840), (const float (*)[3])radar_foe, radar_n);
+    int life = -1, mlife = -1, mp = -1, mmp = -1, rup = -1;
+    oot_int_named_get(c, "PlayerStatus.Life", &life);
+    oot_int_named_get(c, "PlayerStatus.MaxLife", &mlife);
+    oot_int_named_get(c, "PlayerStatus.MP", &mp);
+    oot_int_named_get(c, "PlayerStatus.MPMax", &mmp);
+    oot_int_named_get(c, "PlayerStatus.CurrentRupee", &rup);
+    size_t used = (size_t)snprintf(text, sizeof text, "DEBUG  %s  pos %.1f %.1f %.1f\nLink  life %d/%d  magic %d/%d  rupees %d", map, lp[0], lp[1], lp[2],
+                                   life, mlife, mp, mmp, rup);
+    if (!nn) used += (size_t)snprintf(text + used, sizeof text - used, "\nno enemies within 25 units (%d actors seen, %d enemies in the map)", nfound, nenemy);
+    for (int i = 0; i < nn && i < 5 && used < sizeof text - 80; i++) {
+        if (foe[i].ok) used += (size_t)snprintf(text + used, sizeof text - used, "\n%s  %.1f  hp %d / %d", foe[i].name, foe[i].d, foe[i].cur, foe[i].max);
+        else used += (size_t)snprintf(text + used, sizeof text - used, "\n%s  %.1f  hp ?", foe[i].name, foe[i].d);
+    }
+    hos_control_debug_set(text);
+}
+
+/* (longshot) The bridge's spawn (`spawn NAME`, the F4 and F3 keys, host/control.c): the game's own create-actor request, as
+   the AI node ExecuteGenericRequestCreateActor makes it (its enter function, f_827062b0, found from its name string at 0x83cd1eb1 and
+   its vtable at 0x849c08b0): f_80392a70(ActorMgr, &name pointer, request, handle, 1, 0, 0, 0, stack: 0, error out, 0), the
+   manager being the object the GOT slot 0x84c9f3e0 points at. The request, as the node and the generic caller at f_80c36a80 build
+   it: +0 the position (3 floats), +12 the rotation (3 x 3 floats), +48 the scale (copied from the object GOT 0x84c9e0b8 points at,
+   1 1 1), +64 the "none" pointer GOT 0x84c9dad0 holds, the rest zero (no parent, no handle), +152 a byte 3 (the node's). The name is
+   the actor pack's ("Pack/Actor/<name>.pack", built inside f_80392a70). The request is queued by the actor manager, so the actor
+   appears a frame or more later, if its pack can be had; spawncheck looks for it by name and place (the heap round Link's, as the
+   debug overlay does), seen as new when the object is not among those found when the request was sent. */
+#define OOT_SPAWN_MGR_SLOT 0x84c9f3e0ULL
+#define OOT_SPAWN_SCALE_SLOT 0x84c9e0b8ULL
+#define OOT_SPAWN_NONE_SLOT 0x84c9dad0ULL
+#define OOT_SPAWN_SEEN 64
+static struct {
+    char name[48];
+    float at[3];
+    uint64_t seen[OOT_SPAWN_SEEN];
+    int nseen;
+    uint64_t pseen[OOT_SPAWN_SEEN];
+    int npseen;
+    uint64_t wseen[OOT_SPAWN_SEEN];   /* (the actors of the game's list within 3 m of the place when the request was sent: an actor with no life component is found in the list, not the heap scan) */
+    int nwseen;
+} oot_spawned;
+static int oot_spawn_walk_find(Ctx *c, uint64_t link_actor, uint64_t *id, char *how, size_t cap);
+static int oot_walk_near(Ctx *c, uint64_t link_actor, const float at[3], float radius, uint64_t *out, int cap);
+static int oot_ph_going(Ctx *c, uint64_t a);
+static int oot_ph_hidden(Ctx *c, uint64_t actor);
+static int oot_ph_request_kill(Ctx *c, uint64_t actor);
+static void oot_ph_hide(Ctx *c, uint64_t actor);
+static int oot_actor_listed(Ctx *c, uint64_t link_actor, uint64_t a);
+static int oot_prop_scan(Ctx *c, uint64_t player, uint64_t skip, const float at[3], float radius, uint64_t *out, int cap);
+
+static int oot_spawn_scan(Ctx *c, uint64_t player, const char *name, const float at[3], float radius, uint64_t *out, int cap) {
+    int n = 0;
+    if (player < HOS_HEAP_BASE) return 0;
+    const uint64_t lo = HOS_HEAP_BASE;
+    for (uint64_t off = 0; off < 0x80000000ULL && n < cap; off += 0x100000) {
+        const uint64_t *p = (const uint64_t *)hos_guest_range(lo + off, 0x100000);
+        if (!p) continue;
+        for (size_t k = 0; k < 0x100000 / 8 && n < cap; k++) {
+            if (p[k] != OOT_DBG_VTABLE) continue;
+            const uint64_t obj = lo + off + k * 8;
+            char found[48];
+            if (!oot_dbg_name(c, obj, found, sizeof found) || strcmp(found, name)) continue;
+            const uint64_t la = recomp_load64(c, obj + 24);
+            if (la < HOS_HEAP_BASE || recomp_load64(c, la) != 0x84b45e18ULL) continue;
+            float d2 = 0;
+            for (unsigned i = 0; i < 3; i++) {
+                const float v = oot_load_float(c, la + 796 + i * 4), dv = v - at[i];
+                d2 += dv * dv;
+            }
+            if (!(d2 <= radius * radius)) continue;
+            out[n++] = obj;
+        }
+    }
+    return n;
+}
+
+/* (longshot) The bridge's enemies (host/control.c cmd_enemies): every live enemy actor the debug overlay finds (the life
+   components with vtable OOT_DBG_VTABLE whose pack name starts with Enemy_), read now, at Link's update: name, id (the
+   actor's address, stable while it lives), position (actor +796), the life component's hp and max (as the overlay reads
+   them; -1 when unreadable), Link's position and life, and the host clock in ms. The heap round Link's is scanned when
+   rescan is not 0 or no scan has been made; otherwise the objects of the last scan are read again (fast; an enemy that
+   appeared since is missed, one that went is dropped). Written as the inside of a JSON object to oot_en_json. */
+#define OOT_EN_MAX 512
+static uint64_t oot_en_objs[OOT_EN_MAX];
+static int oot_en_n, oot_en_via_list;
+static char oot_en_json[OOT_EN_MAX * 620 + 512];
+
+static int oot_actor_walk(Ctx *c, uint64_t link_actor, uint64_t *out, int cap, int *closed);
+#define OOT_WALK_MAX 4096
+static uint64_t oot_walk_buf[OOT_WALK_MAX];
+
+/* (longshot) An enemy's attack ids, for counting its attacks (`enemies` atk/atk_b, `watch-enemy` in scripts/longshot_ctl.py).
+   Read from the code, not yet seen in play. The AI node ExecuteAttackIdIncrement (name string 0x83db5699, its getter f_8264ab80
+   at slot 19 of the vtable at 0x8499d188, its update at slot 30, f_8264aa40) takes the node's actor (node +8, +8, +0x1f0:
+   f_80994b10), the actor's SensorHit component (the component table at actor +0x270, its +0x3b8: f_808f6320) and calls
+   f_82ec6650(sensor, slot): the attack slot is the pointer at sensor +0x80 + slot * 8 (slot 0..2, else 0), and f_82ec6680 on
+   slot +0x30 gives it a new attack id from the game's one counter (the word GOT 0x84ca2838 points at, an atomic add that skips
+   0) at slot +0x198 (+0x19c set to 2), and a second new one at +0x190 when +0x190 and +0x194 are set. The same counter's ids are
+   written to +0x190 and +0x198 by f_82ec53d0, the setup of an attack slot (from f_808f29c8, which ExecuteSensorHitSetupAttack's
+   enter, f_808f2480, reaches with the same SensorHit component). Only these five functions call f_82ec6650 or take the counter's
+   ids into a slot, and ExecuteSensorHitAttackIdIncrementEachFrame (f_8285d420) renews it every frame while it runs. So the id
+   in a slot changes when the enemy's AI arms a new attack (a hit by the same swing does not), and ids are unique across actors.
+   -1 when the actor has no SensorHit component or the slot is empty. */
+static void oot_en_attack_ids(Ctx *c, uint64_t actor, long long a[3], long long b[3]) {
+    for (unsigned i = 0; i < 3; i++) a[i] = b[i] = -1;
+    const uint64_t table = recomp_load64(c, actor + 0x270);
+    if (table < HOS_HEAP_BASE || !hos_guest_range(table, 0x3c0)) return;
+    const uint64_t sensor = recomp_load64(c, table + 0x3b8);
+    if (sensor < HOS_HEAP_BASE || !hos_guest_range(sensor, 0x98)) return;
+    for (unsigned i = 0; i < 3; i++) {
+        const uint64_t slot = recomp_load64(c, sensor + 0x80 + i * 8);
+        if (slot < HOS_HEAP_BASE || !hos_guest_range(slot + 0x190, 16)) continue;
+        b[i] = (long long)recomp_load32(c, slot + 0x190);
+        a[i] = (long long)recomp_load32(c, slot + 0x198);
+    }
+}
+
+/* (longshot) The game frame for the bridge's AI readings: the game's presents (host/display.c), the `frame` of every reply */
+extern volatile int64_t hos_present_count;
+static long long oot_game_frame(void) { return (long long)__atomic_load_n(&hos_present_count, __ATOMIC_RELAXED); }
+
+/* (longshot) A guest C string into out as JSON-safe text (printable, no quote or backslash, 1..cap-1 bytes); 0 when it is not one */
+static int oot_guest_name(Ctx *c, uint64_t at, char *out, size_t cap) {
+    (void)c;
+    if (at < 0x80000000ULL) return 0;
+    const unsigned char *p = (const unsigned char *)hos_guest_range(at, 1);
+    if (!p) return 0;
+    size_t n = 0;
+    for (; n + 1 < cap; n++) {
+        if (!hos_guest_range(at + n, 1)) return 0;
+        const unsigned char ch = ((const unsigned char *)hos_guest_range(at + n, 1))[0];
+        if (!ch) break;
+        if (ch < 32 || ch > 126 || ch == '"' || ch == '\\') return 0;
+        out[n] = (char)ch;
+    }
+    if (n + 1 >= cap) return 0;
+    out[n] = 0;
+    return 1;
+}
+
+/* (longshot) An enemy's animation and AI state for `enemies` (offsets read in the lifted code of this build; the AS walk: f_83adebc0
+   goes actor +0x270, +0x40, +0x18, +0x18 to the AS controller, refuses a slot index that is negative or not below the s32 at
+   controller +0x18, and takes the slot from the array pointer at controller +0x20, entries 0x48 apart, as f_837d5d70 does).
+   anim: slot 0's AS command name, the char* at slot +0x10 (empty: nothing plays); anim_frame: f32 at slot +0x10c (seen in a
+   game: +0xe8, which f_83adebc0 returns, is not the playing frame); anim_rate: f32 at slot +0xd4. brain: s32 at
+   BSA +0x28, the BSA component at table +0x188. state: s32 at actor +0x2c (4 alive, 7 to 11 going). hash: the u64 at
+   [actor +0x3d8] +0x88 (all ones for actors made at run time). Each piece is -1, NaN or empty when its pointer is not readable. */
+typedef struct { char anim[72]; float frame, rate; int brain, state, have_anim; unsigned long long hash; int have_hash; } OotEnAi;
+static void oot_en_ai(Ctx *c, uint64_t actor, OotEnAi *o) {
+    memset(o, 0, sizeof *o);
+    o->frame = o->rate = NAN;
+    o->brain = o->state = -1;
+    if (hos_guest_range(actor + 0x2c, 4)) o->state = (int)recomp_load32(c, actor + 0x2c);
+    if (hos_guest_range(actor + 0x3d8, 8)) {
+        const uint64_t place = recomp_load64(c, actor + 0x3d8);
+        if (place >= HOS_HEAP_BASE && hos_guest_range(place + 0x88, 8)) o->hash = recomp_load64(c, place + 0x88), o->have_hash = 1;
+    }
+    const uint64_t table = recomp_load64(c, actor + 0x270);
+    if (table < HOS_HEAP_BASE || !hos_guest_range(table, 0x3c0)) return;
+    const uint64_t bsa = recomp_load64(c, table + 0x188);
+    if (bsa >= HOS_HEAP_BASE && hos_guest_range(bsa + 0x28, 4)) o->brain = (int)recomp_load32(c, bsa + 0x28);
+    uint64_t ctl = recomp_load64(c, table + 0x40);
+    for (unsigned hop = 0; hop < 2; hop++) {
+        if (ctl < HOS_HEAP_BASE || !hos_guest_range(ctl + 0x18, 8)) return;
+        ctl = recomp_load64(c, ctl + 0x18);
+    }
+    if (ctl < HOS_HEAP_BASE || !hos_guest_range(ctl + 0x18, 16)) return;
+    const int count = (int)recomp_load32(c, ctl + 0x18);
+    const uint64_t arr = recomp_load64(c, ctl + 0x20);
+    if (count <= 0 || count > 64 || arr < HOS_HEAP_BASE || !hos_guest_range(arr, 8)) return;
+    const uint64_t slot = recomp_load64(c, arr);
+    if (slot < HOS_HEAP_BASE || !hos_guest_range(slot, 0x110)) return;
+    o->rate = oot_load_float(c, slot + 0xd4);
+    o->frame = oot_load_float(c, slot + 0x10c);
+    o->have_anim = oot_guest_name(c, recomp_load64(c, slot + 0x10), o->anim, sizeof o->anim);
+}
+
+/* (longshot) `serial`: the game frame at which `enemies` first listed an actor (address and life component together), so a later
+   actor at a reused address is told apart. An actor missing from one listing counts as new when it comes back. */
+static struct { uint64_t actor, obj; long long serial; unsigned gen; } oot_en_ser[OOT_EN_MAX];
+static unsigned oot_en_gen;
+static long long oot_en_serial(uint64_t actor, uint64_t obj, long long frame) {
+    int free_at = -1;
+    for (int i = 0; i < OOT_EN_MAX; i++) {
+        if (oot_en_ser[i].actor == actor && oot_en_ser[i].obj == obj && oot_en_ser[i].gen + 1 >= oot_en_gen) {
+            oot_en_ser[i].gen = oot_en_gen;
+            return oot_en_ser[i].serial;
+        }
+        if (free_at < 0 && (!oot_en_ser[i].actor || oot_en_ser[i].gen + 1 < oot_en_gen)) free_at = i;
+    }
+    if (free_at < 0) return frame;
+    oot_en_ser[free_at].actor = actor, oot_en_ser[free_at].obj = obj, oot_en_ser[free_at].serial = frame, oot_en_ser[free_at].gen = oot_en_gen;
+    return frame;
+}
+
+static int oot_actor_name(Ctx *c, uint64_t actor, char *out, size_t cap);
+size_t hos_oot_enemies_json(char *out, size_t cap) {
+    return (size_t)snprintf(out, cap, "%s", oot_en_json);
+}
+static void oot_enemies_run(Ctx *c, uint64_t link_actor, uint64_t player, int rescan) {
+    if (!link_actor || recomp_load64(c, link_actor) != 0x84b45e18ULL) return oot_extra_say("Link is not there");
+    if (rescan || !oot_en_n) {
+        int n = 0, closed = 0;
+        const int walked = oot_actor_walk(c, link_actor, oot_walk_buf, OOT_WALK_MAX, &closed);
+        if (closed && walked > 1) {   /* (the actor list: each actor's life component, table +0x2b8, the logic object the scan finds) */
+            for (int i = 0; i < walked && n < OOT_EN_MAX; i++) {
+                const uint64_t table = recomp_load64(c, oot_walk_buf[i] + 0x270);
+                if (table < HOS_HEAP_BASE || !hos_guest_range(table, 0x2c0)) continue;
+                const uint64_t obj = recomp_load64(c, table + 0x2b8);
+                char name[48];
+                if (obj < HOS_HEAP_BASE || !hos_guest_range(obj, 32) || recomp_load64(c, obj) != OOT_DBG_VTABLE || recomp_load64(c, obj + 24) != oot_walk_buf[i] ||
+                    !oot_dbg_name(c, obj, name, sizeof name) || strncmp(name, "Enemy_", 6)) continue;
+                oot_en_objs[n++] = obj;
+            }
+            oot_en_via_list = 1;
+        } else if (player >= HOS_HEAP_BASE) {
+            oot_en_via_list = 0;
+            const uint64_t lo = HOS_HEAP_BASE;
+            for (uint64_t off = 0; off < 0x80000000ULL && n < OOT_EN_MAX; off += 0x100000) {
+                const uint64_t *p = (const uint64_t *)hos_guest_range(lo + off, 0x100000);
+                if (!p) continue;
+                for (size_t k = 0; k < 0x100000 / 8 && n < OOT_EN_MAX; k++) {
+                    if (p[k] != OOT_DBG_VTABLE) continue;
+                    const uint64_t obj = lo + off + k * 8;
+                    char name[48];
+                    if (!oot_dbg_name(c, obj, name, sizeof name) || strncmp(name, "Enemy_", 6)) continue;
+                    oot_en_objs[n++] = obj;
+                }
+            }
+        }
+        oot_en_n = n;
+    }
+    float lp[3];
+    for (unsigned i = 0; i < 3; i++) lp[i] = oot_load_float(c, link_actor + 796 + i * 4);
+    int life = -1, mlife = -1;
+    oot_int_named_get(c, "PlayerStatus.Life", &life);
+    oot_int_named_get(c, "PlayerStatus.MaxLife", &mlife);
+    const long long frame = oot_game_frame();
+    oot_en_gen++;
+    size_t used = (size_t)snprintf(oot_en_json, sizeof oot_en_json, "\"t_ms\":%.3f,\"game_frame\":%lld,\"link\":[%.3f,%.3f,%.3f],\"life\":%d,\"max_life\":%d,\"enemies\":[",
+                                   hos_now_ns() / 1e6, frame, lp[0], lp[1], lp[2], life, mlife);
+    int kept = 0, listed = 0;
+    for (int i = 0; i < oot_en_n; i++) {
+        const uint64_t obj = oot_en_objs[i];
+        char name[48];
+        if (!hos_guest_range(obj, 32) || recomp_load64(c, obj) != OOT_DBG_VTABLE || !oot_dbg_name(c, obj, name, sizeof name) || strncmp(name, "Enemy_", 6)) continue;
+        oot_en_objs[kept++] = obj;
+        const uint64_t actor = recomp_load64(c, obj + 24);
+        if (actor < HOS_HEAP_BASE || recomp_load64(c, actor) != 0x84b45e18ULL) continue;
+        float pos[3];
+        int ok = 1;
+        for (unsigned k = 0; k < 3; k++) {
+            pos[k] = oot_load_float(c, actor + 796 + k * 4);
+            if (!isfinite(pos[k])) ok = 0;
+        }
+        if (!ok || used + 620 >= sizeof oot_en_json) continue;
+        int cur = -1, max = -1;
+        if (!oot_dbg_life(c, obj, &cur, &max)) cur = max = -1;
+        long long atk[3], atkb[3];
+        oot_en_attack_ids(c, actor, atk, atkb);
+        OotEnAi ai;
+        oot_en_ai(c, actor, &ai);
+        char anim[96], fnum[24], rnum[24], hash[24], yawtext[24], yawctext[24];
+        /* (the facing and the distance to Link: yaw is atan2(row 2 x, row 2 z) of the actor's 3x3 at +0x328 (rows of 3, as the
+           create request's rotation is written), yaw_c the same from column 2, in radians, 0 toward +z and + toward +x (a guess,
+           like which of the two is the facing: the plan's calibration spawns an enemy with a --yaw and compares) */
+        snprintf(yawtext, sizeof yawtext, "null"), snprintf(yawctext, sizeof yawctext, "null");
+        if (hos_guest_range(actor + 0x328, 36)) {
+            float rot[9];
+            for (unsigned k = 0; k < 9; k++) rot[k] = oot_load_float(c, actor + 0x328 + k * 4);
+            if (isfinite(rot[6]) && isfinite(rot[8])) snprintf(yawtext, sizeof yawtext, "%.3f", atan2(rot[6], rot[8]));
+            if (isfinite(rot[2]) && isfinite(rot[8])) snprintf(yawctext, sizeof yawctext, "%.3f", atan2(rot[2], rot[8]));
+        }
+        const double ddx = pos[0] - lp[0], ddy = pos[1] - lp[1], ddz = pos[2] - lp[2];
+        if (ai.have_anim) snprintf(anim, sizeof anim, "\"%s\"", ai.anim); else snprintf(anim, sizeof anim, "null");
+        if (isfinite(ai.frame)) snprintf(fnum, sizeof fnum, "%.3f", ai.frame); else snprintf(fnum, sizeof fnum, "null");
+        if (isfinite(ai.rate)) snprintf(rnum, sizeof rnum, "%.3f", ai.rate); else snprintf(rnum, sizeof rnum, "null");
+        if (ai.have_hash) snprintf(hash, sizeof hash, "\"%#llx\"", ai.hash); else snprintf(hash, sizeof hash, "null");
+        used += (size_t)snprintf(oot_en_json + used, sizeof oot_en_json - used,
+                                 "%s{\"name\":\"%s\",\"id\":\"%#llx\",\"x\":%.3f,\"y\":%.3f,\"z\":%.3f,\"hp\":%d,\"max_hp\":%d,"
+                                 "\"atk\":[%lld,%lld,%lld],\"atk_b\":[%lld,%lld,%lld],\"anim\":%s,\"anim_frame\":%s,\"anim_rate\":%s,"
+                                 "\"brain\":%d,\"state\":%d,\"serial\":%lld,\"hash\":%s,\"yaw\":%s,\"yaw_c\":%s,\"dist\":%.3f,\"dist_xz\":%.3f}", listed ? "," : "", name,
+                                 (unsigned long long)actor, pos[0], pos[1], pos[2], cur, max, atk[0], atk[1], atk[2], atkb[0], atkb[1], atkb[2],
+                                 anim, fnum, rnum, ai.brain, ai.state, oot_en_serial(actor, obj, frame), hash, yawtext, yawctext,
+                                 sqrt(ddx * ddx + ddy * ddy + ddz * ddz), sqrt(ddx * ddx + ddz * ddz));
+        listed++;
+    }
+    oot_en_n = kept;
+    snprintf(oot_en_json + used, sizeof oot_en_json - used, "],\"count\":%d,\"via\":\"%s\"", listed, oot_en_via_list ? "list" : "scan");
+    oot_extra.ok = 1;
+    oot_extra_say("%d enemies", listed);
+}
+
+/* (longshot) The bridge's props: every actor the debug overlay's logic objects find (any pack name, not only Enemy_) whose name holds
+   the filter (case ignored; none: all), up to OOT_PROPS_MAX, with its id and position, as the inside of a JSON object in oot_props_json */
+#define OOT_PROPS_MAX 400
+static char oot_props_json[OOT_PROPS_MAX * 110 + 512];
+size_t hos_oot_props_json(char *out, size_t cap) {
+    return (size_t)snprintf(out, cap, "%s", oot_props_json);
+}
+/* (longshot) The game's own list of every actor (read in the lifted code and walked in a game, this build: one
+   circular doubly linked list, each node {next +0, prev +8, owner +0x10}, an actor's own node at actor +0x538; a few other
+   objects share the list with their node elsewhere: a node whose owner's +0x538 is not the node is skipped). Walked from Link's
+   own node at his update, so it costs a few thousand reads instead of a heap scan (the heap scans of props and enemies stalled
+   the game: 37 to 48 fps with 195 ms spikes while a tester polled). The list changes on other threads, so the walk stops at
+   OOT_WALK_STEPS nodes or at a node it cannot read; *closed says it came back to Link. Not yet run. */
+#define OOT_WALK_STEPS 8192
+static int oot_actor_walk(Ctx *c, uint64_t link_actor, uint64_t *out, int cap, int *closed) {
+    *closed = 0;
+    const uint64_t start = link_actor + 0x538;
+    if (!hos_guest_range(start, 0x18) || recomp_load64(c, start + 0x10) != link_actor) return 0;
+    int n = 0;
+    out[n++] = link_actor;
+    uint64_t node = recomp_load64(c, start);
+    for (int steps = 0; steps < OOT_WALK_STEPS && node != start; steps++) {
+        if (node < HOS_HEAP_BASE || !hos_guest_range(node, 0x18)) return n;
+        const uint64_t owner = recomp_load64(c, node + 0x10);
+        if (owner >= HOS_HEAP_BASE && owner + 0x538 == node && hos_guest_range(owner, 0x540) && n < cap) out[n++] = owner;
+        node = recomp_load64(c, node);
+    }
+    *closed = node == start;
+    return n;
+}
+static int oot_actor_name(Ctx *c, uint64_t actor, char *out, size_t cap) {
+    return oot_guest_name(c, recomp_load64(c, actor + 0x260), out, cap) && out[0];
+}
+/* (longshot, display placeholders) How the game removes an actor, read from the code with nx2/disasm.py and nx2/xref.py (24 Nov; not
+   yet run in a game). The game's own kill paths (main+0xa65c8 and main+0xae294) do two things, and the first try (23 Nov) did only the
+   first: (1) an atomic `ldset` of bit 0x10000 into the actor's flags word at +0x30, and (2) when the bit was not set before, a call to
+   main+0xb3db0 (f_800d3db0) with the actor system and the actor: it takes the system's mutex at +0x3c8 and puts the actor on the
+   system's request list (the two lists of 0x18 bytes at +0x3e8, the one +0x430 picks; actor +0x34 bits 2/4 say which list it is on,
+   and the function moves it from the others itself, so a second call is harmless). They then call the actor's virtual +0xe0 (a defeat,
+   kept in a placement record): not wanted for a display model, not done here. The actor system is the object whose holder is at
+   0x84c9dc40 (both kill paths and main+0x1a5524 load it `adrp 0x84c9d000; ldr [#0xc40]; ldr [x]`).
+   The request list is worked by main+0x1a6020 (f_801c6020): for each actor on it, main+0x1a6450 (f_801c6450, its only caller), which
+   tests the bit at its start (`tbnz w22, #0x10` -> main+0x1a67c4): state not 0, nothing pending at [+0x1b0]+0x50 & 0x1ff, the
+   reference word at +0x1b8 claimed from 0 to -1; then main+0x1a54f0: the actor's virtual +0xd8, out of the active lists, state 7, onto
+   the destroy list, and the bits above 0xffff cleared. When it cannot yet (a reference held), main+0x1a726c keeps the bit and
+   main+0x1a611c puts the actor on the retry list (+0x418): the game tries again itself. So a set bit with no list entry is never seen
+   by anything: that is why the 23 Nov models stayed in state 4 for minutes, and very likely why a map change with them in the scene
+   hung (the unload finds actors marked for a destroy that never runs).
+   A request is also hidden at once (the model's hidden bit, as libfpv's Kokiri guide hides one: seen working in a game). */
+#define OOT_ACTOR_SYS_SLOT 0x84c9dc40ULL
+#define OOT_ACTOR_QUEUE_FN 0x800d3db0ULL
+static int oot_ph_valid(Ctx *c, uint64_t a) {
+    return a >= HOS_HEAP_BASE && hos_guest_range(a, 0x540) && recomp_load64(c, a) == 0x84b45e18ULL;
+}
+static uint64_t oot_ph_model(Ctx *c, uint64_t actor) {
+    const uint64_t table = recomp_load64(c, actor + 0x270);
+    const uint64_t model = table >= HOS_HEAP_BASE && hos_guest_range(table + 0x260, 8) ? recomp_load64(c, table + 0x260) : 0;
+    return model >= HOS_HEAP_BASE && hos_guest_range(model, 0x130) ? model : 0;
+}
+/* 1 the model's hidden bit is set, 0 it is not, -1 the actor has no model */
+static int oot_ph_hidden(Ctx *c, uint64_t actor) {
+    const uint64_t model = oot_ph_model(c, actor);
+    return model ? (recomp_load8(c, model + 0xe4) & 4) != 0 : -1;
+}
+static void oot_ph_hide(Ctx *c, uint64_t actor) {
+    const uint64_t model = oot_ph_model(c, actor);
+    if (!model) return;
+    recomp_store8(c, model + 0xe4, (uint8_t)(recomp_load8(c, model + 0xe4) | 4));
+    recomp_store32(c, model + 0x120, recomp_load32(c, model + 0x120) | 1);
+}
+/* 1 when the game is destroying the actor: state 7 to 11 (the destroy bit alone is a request, oot_ph_asked) */
+static int oot_ph_going(Ctx *c, uint64_t a) {
+    const int state = (int)recomp_load32(c, a + 0x2c);
+    return state >= 7 && state <= 11;
+}
+static int oot_ph_asked(Ctx *c, uint64_t a) {
+    return (recomp_load32(c, a + 0x30) & 0x10000u) != 0;
+}
+/* the game's delete request, as its kill paths make it (above): the bit, then the request list. 1 sent (the bit is set and the actor is on
+   the list), 0 not (no actor system yet, or the actor is already being destroyed). Run on the game thread at Link's update only. */
+static int oot_ph_request_kill(Ctx *c, uint64_t actor) {
+    uint32_t *flags = (uint32_t *)hos_guest_range(actor + 0x30, 4);
+    const uint64_t sys = oot_singleton(c, OOT_ACTOR_SYS_SLOT);
+    A64Fn queue = a64_lookup(OOT_ACTOR_QUEUE_FN);
+    if (!flags || !queue || sys < HOS_HEAP_BASE || !hos_guest_range(sys, 0x440) || oot_ph_going(c, actor)) return 0;
+    __atomic_fetch_or(flags, 0x10000u, __ATOMIC_ACQ_REL);
+    const Ctx saved = *c;
+    c->x[31] = (c->x[31] - 0x100) & ~0xfULL;
+    c->x[0] = sys, c->x[1] = actor;
+    queue(c);
+    *c = saved;
+    return 1;
+}
+/* the request taken back (the fallback when a model did not go in time): the bit cleared, so nothing in the game is left waiting on a
+   destroy; on the request or retry list with no bit it is passed over (main+0x1a611c re-lists only an actor with bits above 0xffff) */
+/* (longshot, display placeholders) The actors of the list (not Link) within radius of a point, up to cap, by the position at actor
+   +796 (read from the list's own walk: a few thousand reads, no heap scan). Read from the code, to be seen in a game. */
+static int oot_walk_near(Ctx *c, uint64_t link_actor, const float at[3], float radius, uint64_t *out, int cap) {
+    int closed = 0, k = 0;
+    const int n = oot_actor_walk(c, link_actor, oot_walk_buf, OOT_WALK_MAX, &closed);
+    for (int i = 0; i < n && k < cap; i++) {
+        const uint64_t a = oot_walk_buf[i];
+        if (a == link_actor || !hos_guest_range(a, 0x340)) continue;
+        float d2 = 0;
+        for (unsigned j = 0; j < 3; j++) {
+            const float dv = oot_load_float(c, a + 796 + j * 4) - at[j];
+            d2 += dv * dv;
+        }
+        if (d2 <= radius * radius) out[k++] = a;
+    }
+    return k;
+}
+/* 1 when a is an actor of the game's list now (one walk: the list changes on other threads, so this is one look, not a promise) */
+static int oot_actor_listed(Ctx *c, uint64_t link_actor, uint64_t a) {
+    int closed = 0;
+    const int n = oot_actor_walk(c, link_actor, oot_walk_buf, OOT_WALK_MAX, &closed);
+    for (int i = 0; i < n; i++)
+        if (oot_walk_buf[i] == a) return 1;
+    return 0;
+}
+/* spawncheck's second look, for an actor with no life component (a display model: the heap scan only finds actors with one): a
+   new actor in the list within 1.5 m of the spawn place with the spawned name; else one within 0.5 m whatever its name (how says
+   which). 1 found (its address in *id) */
+static int oot_spawn_walk_find(Ctx *c, uint64_t link_actor, uint64_t *id, char *how, size_t cap) {
+    uint64_t cand[16];
+    int n = oot_walk_near(c, link_actor, oot_spawned.at, 1.5f, cand, 16);
+    char name[72];
+    for (int i = 0; i < n; i++) {
+        int old = 0;
+        for (int j = 0; j < oot_spawned.nwseen; j++) old |= oot_spawned.wseen[j] == cand[i];
+        if (old || !oot_actor_name(c, cand[i], name, sizeof name) || strcmp(name, oot_spawned.name)) continue;
+        *id = cand[i];
+        snprintf(how, cap, "found in the actor list (no life component needed)");
+        return 1;
+    }
+    n = oot_walk_near(c, link_actor, oot_spawned.at, 0.5f, cand, 16);
+    for (int i = 0; i < n; i++) {
+        int old = 0;
+        for (int j = 0; j < oot_spawned.nwseen; j++) old |= oot_spawned.wseen[j] == cand[i];
+        if (old) continue;
+        *id = cand[i];
+        snprintf(how, cap, "found in the actor list by its place, named %s", oot_actor_name(c, cand[i], name, sizeof name) ? name : "?");
+        return 1;
+    }
+    return 0;
+}
+
+/* (longshot) The bridge's actors: the actor list's actors (oot_actor_walk) whose name (actor +0x260) holds the filter (case ignored)
+   and starts with one of the prefixes (none: any), within R of X Y Z when given, nearest Link first, up to the limit: id, name,
+   x y z, dist (to Link), state, hash and hash_id (the placement hash, host/oot_actor_labels.h), anim (as enemies reads them). arg
+   "NAME|X Y Z R|ALL|PREFIXES": ALL 1 keeps actors in state 7 to 11 (going); PREFIXES comma separated. The rows are sorted before
+   the limit, so a limit keeps the nearest. Written as the inside of a JSON object to oot_actors_json */
+#define OOT_ACTORS_MAX 800
+#define OOT_ACTORS_ROW 540   /* (a row's most: two 71-character names, the numbers and both hashes) */
+static char oot_actors_json[OOT_ACTORS_MAX * OOT_ACTORS_ROW + 512];
+static OotAlNear oot_actors_near[OOT_WALK_MAX];
+size_t hos_oot_actors_json(char *out, size_t cap) {
+    return (size_t)snprintf(out, cap, "%s", oot_actors_json);
+}
+static void oot_actors_run(Ctx *c, uint64_t link_actor, const char *arg, int limit) {
+    if (!link_actor || recomp_load64(c, link_actor) != 0x84b45e18ULL) return oot_extra_say("Link is not there");
+    char want[64] = "", within[160] = "", pfx[OOT_AL_PREFIXES * OOT_AL_PREFIX_LEN + 16] = "";
+    int all = 0;
+    {
+        const char *bar = strchr(arg, '|');
+        size_t wl = bar ? (size_t)(bar - arg) : strlen(arg);
+        if (wl >= sizeof want) wl = sizeof want - 1;
+        for (size_t i = 0; i < wl; i++) want[i] = (char)tolower((unsigned char)arg[i]);
+        want[wl] = 0;
+        if (bar) {
+            const char *bar2 = strchr(bar + 1, '|');
+            snprintf(within, sizeof within, "%.*s", (int)(bar2 ? bar2 - bar - 1 : (long)strlen(bar + 1)), bar + 1);
+            if (bar2) {
+                all = atoi(bar2 + 1);
+                const char *bar3 = strchr(bar2 + 1, '|');
+                if (bar3) snprintf(pfx, sizeof pfx, "%s", bar3 + 1);
+            }
+        }
+    }
+    OotAlPrefixes prefixes;
+    if (!oot_al_prefixes_parse(pfx, &prefixes)) return oot_extra_say("actors: prefixes: at most %d, letters digits and _", OOT_AL_PREFIXES);
+    float at[3] = {0}, radius = -1;
+    if (within[0] && sscanf(within, "%f %f %f %f", &at[0], &at[1], &at[2], &radius) != 4) return oot_extra_say("actors: near is X Y Z R");
+    if (limit <= 0 || limit > OOT_ACTORS_MAX) limit = OOT_ACTORS_MAX;
+    int closed = 0;
+    const int64_t t0 = hos_now_ns();
+    const int n = oot_actor_walk(c, link_actor, oot_walk_buf, OOT_WALK_MAX, &closed);
+    float lp[3];
+    for (unsigned i = 0; i < 3; i++) lp[i] = oot_load_float(c, link_actor + 796 + i * 4);
+    char ptext[OOT_AL_PREFIXES * OOT_AL_PREFIX_LEN + 16];
+    oot_al_prefixes_text(&prefixes, ptext, sizeof ptext);
+    size_t used = (size_t)snprintf(oot_actors_json, sizeof oot_actors_json, "\"game_frame\":%lld,\"link\":[%.3f,%.3f,%.3f],\"prefixes\":\"%s\",\"actors\":[",
+                                   oot_game_frame(), lp[0], lp[1], lp[2], ptext);
+    int listed = 0, found = 0;
+    for (int i = 0; i < n; i++) {   /* (first the matches, with their distance to Link; the rows below, nearest first) */
+        const uint64_t a = oot_walk_buf[i];
+        char name[72], low[72];
+        if (!oot_actor_name(c, a, name, sizeof name)) snprintf(name, sizeof name, "?");
+        if (!oot_al_prefix_match(&prefixes, name)) continue;
+        size_t k = 0;
+        for (; name[k]; k++) low[k] = (char)tolower((unsigned char)name[k]);
+        low[k] = 0;
+        if (want[0] && !strstr(low, want)) continue;
+        float pos[3];
+        int ok = 1;
+        for (unsigned q = 0; q < 3; q++) {
+            pos[q] = oot_load_float(c, a + 796 + q * 4);
+            if (!isfinite(pos[q])) ok = 0;
+        }
+        if (!ok) continue;
+        if (radius >= 0) {
+            float d2 = 0;
+            for (unsigned q = 0; q < 3; q++) d2 += (pos[q] - at[q]) * (pos[q] - at[q]);
+            if (d2 > radius * radius) continue;
+        }
+        const int state = hos_guest_range(a + 0x2c, 4) ? (int)recomp_load32(c, a + 0x2c) : -1;
+        if (!all && state >= 7 && state <= 11) continue;
+        float d2 = 0;
+        for (unsigned q = 0; q < 3; q++) d2 += (pos[q] - lp[q]) * (pos[q] - lp[q]);
+        oot_actors_near[found].d2 = isfinite(d2) ? d2 : 1e30f, oot_actors_near[found].i = i;
+        found++;
+    }
+    oot_al_sort(oot_actors_near, found);
+    for (int j = 0; j < found && listed < limit && used + OOT_ACTORS_ROW < sizeof oot_actors_json; j++) {
+        const uint64_t a = oot_walk_buf[oot_actors_near[j].i];
+        char name[72];
+        if (!oot_actor_name(c, a, name, sizeof name)) snprintf(name, sizeof name, "?");
+        float pos[3];
+        for (unsigned q = 0; q < 3; q++) pos[q] = oot_load_float(c, a + 796 + q * 4);
+        OotEnAi ai;
+        oot_en_ai(c, a, &ai);
+        char anim[96], hash[24], hash_id[24];
+        if (ai.have_anim) snprintf(anim, sizeof anim, "\"%s\"", ai.anim); else snprintf(anim, sizeof anim, "null");
+        oot_al_hash_json(ai.have_hash, ai.hash, hash, hash_id);
+        const int going = oot_ph_going(c, a), hidden = oot_ph_hidden(c, a);
+        const int drawn = !going && hidden != 1 && pos[1] > -1000.0f;   /* (alive, its model not hidden, not banished below the world) */
+        const uint32_t flags = recomp_load32(c, a + 0x30);   /* (the raw flags word: 0x10000 the destroy request, see oot_ph_request_kill) */
+        used += (size_t)snprintf(oot_actors_json + used, sizeof oot_actors_json - used,
+                                 "%s{\"name\":\"%s\",\"id\":\"%#llx\",\"x\":%.3f,\"y\":%.3f,\"z\":%.3f,\"dist\":%.2f,\"state\":%d,\"hash\":%s,"
+                                 "\"hash_id\":%s,\"anim\":%s,\"drawn\":%s,\"hidden\":%d,\"going\":%s,\"flags\":\"%#x\",\"delete_asked\":%s,\"raw_state\":%u}",
+                                 listed ? "," : "", name, (unsigned long long)a, pos[0], pos[1], pos[2], sqrtf(oot_actors_near[j].d2), ai.state, hash,
+                                 hash_id, anim, drawn ? "true" : "false", hidden, going ? "true" : "false", flags, (flags & 0x10000u) ? "true" : "false",
+                                 recomp_load32(c, a + 0x2c));
+        listed++;
+    }
+    snprintf(oot_actors_json + used, sizeof oot_actors_json - used, "],\"count\":%d,\"found\":%d,\"walked\":%d,\"closed\":%s,\"walk_us\":%.1f",
+             listed, found, n, closed ? "true" : "false", (hos_now_ns() - t0) / 1e3);
+    oot_extra.ok = n > 0;
+    if (!n) return oot_extra_say("actors: Link's list node (actor +0x538) did not point back at him");
+    oot_extra_say("%d actors (%d walked%s)", listed, n, closed ? "" : ", the walk did not come back to Link");
+}
+
+/* (longshot) The bridge's actor labels (host/control_radar.inc `labels`): four times a second while they are on,
+   the actor list (oot_actor_walk: a few thousand reads, no heap scan) filtered by the labels' prefixes, Link and the actors going
+   away (state 7 to 11) left out, with placed (the default) only actors with a placement hash and the run-time ones whose name
+   starts with a `spawned` prefix, those within range of Link kept, nearest first, up to their most, each with its name (actor
+   +0x260), place (+0x31c) and placement hash ([actor +0x3d8] +0x88, host/oot_actor_labels.h); handed to the bridge with the walk's
+   cost (hos_control_labels_live). Off: one atomic load a Link update. Read from the code, not yet run */
+/* whether an actor has a placement hash ([actor +0x3d8] +0x88, not all ones, not 0) */
+static int oot_al_placed_actor(Ctx *c, uint64_t a) {
+    if (!hos_guest_range(a + 0x3d8, 8)) return 0;
+    const uint64_t place = recomp_load64(c, a + 0x3d8);
+    return place >= HOS_HEAP_BASE && hos_guest_range(place + 0x88, 8) && oot_al_placed(1, recomp_load64(c, place + 0x88));
+}
+int hos_control_labels_want(OotAlPrefixes *pf, float *range, int *max, int *placed, OotAlPrefixes *spawned, int *named_only);
+int hos_control_labels_named(unsigned long long hash);
+void hos_control_labels_live(const OotAlRow *row, int n, int found, int walked, float walk_us, long long game_frame);
+extern volatile int hos_control_labels_enabled;
+static void oot_labels_tick(Ctx *c, uint64_t link_actor, int64_t now) {
+    static int64_t next;
+    if (!__atomic_load_n(&hos_control_labels_enabled, __ATOMIC_RELAXED) || now < next) return;
+    next = now + 250000000LL;
+    OotAlPrefixes pf, spawned;
+    float range = 0;
+    int most = 0, placed = 1, named_only = 0;
+    if (!hos_control_labels_want(&pf, &range, &most, &placed, &spawned, &named_only)) return;
+    if (most > MKWVK_LABELS_MAX) most = MKWVK_LABELS_MAX;
+    const int64_t t0 = hos_now_ns();
+    int closed = 0;
+    const int n = oot_actor_walk(c, link_actor, oot_walk_buf, OOT_WALK_MAX, &closed);
+    float lp[3];
+    for (unsigned i = 0; i < 3; i++) lp[i] = oot_load_float(c, link_actor + 796 + i * 4);
+    static OotAlNear cand[OOT_WALK_MAX];
+    int found = 0;
+    for (int i = 0; i < n; i++) {
+        const uint64_t a = oot_walk_buf[i];
+        char name[64];
+        if (a == link_actor || !oot_actor_name(c, a, name, sizeof name) || !oot_al_prefix_match(&pf, name)) continue;
+        const int state = hos_guest_range(a + 0x2c, 4) ? (int)recomp_load32(c, a + 0x2c) : -1;
+        if (state >= 7 && state <= 11) continue;
+        if (named_only) {   /* (only placed actors whose hash is in the names table; before the nearest-first cut, so unnamed ones do not crowd the named out) */
+            const uint64_t place = hos_guest_range(a + 0x3d8, 8) ? recomp_load64(c, a + 0x3d8) : 0;
+            if (place < HOS_HEAP_BASE || !hos_guest_range(place + 0x88, 8) || !hos_control_labels_named(recomp_load64(c, place + 0x88))) continue;
+        } else if (placed && !oot_al_placed_actor(c, a) && !(spawned.n && oot_al_prefix_match(&spawned, name))) continue;
+        float d2 = 0;
+        int ok = 1;
+        for (unsigned q = 0; q < 3; q++) {
+            const float p = oot_load_float(c, a + 796 + q * 4);
+            if (!isfinite(p)) ok = 0;
+            d2 += (p - lp[q]) * (p - lp[q]);
+        }
+        if (!ok || !(d2 <= range * range)) continue;
+        cand[found].d2 = d2, cand[found].i = i;
+        found++;
+    }
+    oot_al_sort(cand, found);
+    OotAlRow rows[MKWVK_LABELS_MAX];
+    int m = 0;
+    for (int j = 0; j < found && m < most; j++) {
+        const uint64_t a = oot_walk_buf[cand[j].i];
+        OotAlRow *r = &rows[m];
+        memset(r, 0, sizeof *r);
+        if (!oot_actor_name(c, a, r->name, sizeof r->name)) continue;
+        r->x = oot_load_float(c, a + 796), r->y = oot_load_float(c, a + 800), r->z = oot_load_float(c, a + 804);
+        r->dist = sqrtf(cand[j].d2);
+        if (hos_guest_range(a + 0x3d8, 8)) {
+            const uint64_t place = recomp_load64(c, a + 0x3d8);
+            if (place >= HOS_HEAP_BASE && hos_guest_range(place + 0x88, 8)) r->hash = recomp_load64(c, place + 0x88), r->have = 1;
+        }
+        m++;
+    }
+    hos_control_labels_live(rows, m, found, n, (float)((hos_now_ns() - t0) / 1e3), oot_game_frame());
+}
+
+/* (longshot) The bridge's aim (host/control_aim.inc `aim`): a ray cast into the game's own collision with the game's own query.
+   How it was found (nx2/disasm.py on the image, 23 Nov): the AI node QueryPhysicsRayCastEntity (its name's string 0x83d920e3, loaded
+   by its getName f_82adf770; its run f_82adf790) and the generic CastRay node (QueryPhysicsCastRayEntity, getName f_82ac58c0, ports
+   f_82ac5630: IsHit HitPos HitNormal HitMaterial HitSubMaterial, run f_82ac5240) both build a 0x1c0-byte ray query on their stack and
+   cast it with f_80e86730 (535 callers): the query's vtable's +0x68 (prepare), the physics system ([[0x84c9df00]] +0xc0) gives the
+   world (its +0x30 by the query's +0x20), the world's +0x18 (lock), the query's +0x70 (cast) and +0x78 (finish), the world's +0x20
+   (unlock); it returns the hit bit (query +0x20). The query, as both nodes fill it: +0 vtable 0x8499fb90+0x10 (the GOT slot
+   0x84c9e370 holds it), +8 start and +0x14 end (3 floats each), +0x20 hit, +0x24 the hit's place, +0x30 its normal, +0x3c -1.0f,
+   +0x40 a float the RayCastEntity node hands out (as its distance, by its port's type; not run), +0x48 and +0x4c the material numbers
+   (CastRay's HitMaterial, HitSubMaterial), +0x60 a pointer to the filter at +0x128, +0x90 1, +0x114 1, +0x118 flags 0 (bit 3 set:
+   f_80e86730 casts nothing). The filter: +0 vtable 0x84c51460+0x10 (GOT 0x84cd7580), +8 the ray's own layer (low 6 bits; CastRay casts
+   in 14) and sublayer (<< 6), +0x10 the layers it hits (a bit a layer, host/oot_aim.h; the nodes start at 0x3fffff), +0x18 the
+   sublayers (0x07ffffffeeffffff), +0x20 and +0x28 the same two again, +0x30 1. Everything else 0. The query and its filter are built
+   in guest-stack scratch below the caller's sp, the context saved and put back, as the GameData getters' calls are. Refused when the
+   game's build differs (the two GOT slots do not hold those vtables) or the cast function is not lifted. Read from the code, not run */
+#define OOT_AIM_CAST_FN 0x80e86730ULL
+#define OOT_AIM_QUERY_VT 0x8499fb90ULL
+#define OOT_AIM_FILTER_VT 0x84c51460ULL
+#define OOT_AIM_SUBLAYERS 0x07ffffffeeffffffULL
+static int oot_aim_cast(Ctx *c, const float start[3], const float end[3], uint64_t layers, int ray_layer, OotAimHit *h, const char **why) {
+    A64Fn cast = a64_lookup(OOT_AIM_CAST_FN);
+    *why = NULL;
+    if (!cast) return *why = "the game's ray cast (f_80e86730) is not in this build's lifted code", 0;
+    if (recomp_load64(c, 0x84c9e370ULL) != OOT_AIM_QUERY_VT || recomp_load64(c, 0x84cd7580ULL) != OOT_AIM_FILTER_VT)
+        return *why = "this game build's ray query differs (GOT 0x84c9e370 / 0x84cd7580 do not hold the known vtables)", 0;
+    const uint64_t phys = recomp_load64(c, 0x84c9df00ULL);
+    const uint64_t sys = phys && hos_guest_range(phys, 8) ? recomp_load64(c, phys) : 0;
+    if (!sys || !hos_guest_range(sys + 0xc0, 8) || !recomp_load64(c, sys + 0xc0)) return *why = "the physics system is not up", 0;
+    for (int i = 0; i < 3; i++)
+        if (!isfinite(start[i]) || !isfinite(end[i]) || fabsf(start[i]) > 1e6f || fabsf(end[i]) > 1e6f) return *why = "a ray end is not a place", 0;
+    const uint64_t q = (c->x[31] - 0x240) & ~0xfULL, f = q + 0x128;
+    if (!hos_guest_range(q, 0x240)) return *why = "no guest stack below the caller", 0;
+    const Ctx saved = *c;
+    for (uint64_t o = 0; o < 0x1c0; o += 8) recomp_store64_sp(c, q + o, 0);
+    recomp_store64_sp(c, q, OOT_AIM_QUERY_VT + 0x10);
+    for (int i = 0; i < 3; i++) {
+        uint32_t a, b;
+        memcpy(&a, &start[i], 4), memcpy(&b, &end[i], 4);
+        recomp_store32_sp(c, q + 8 + (uint64_t)i * 4, a), recomp_store32_sp(c, q + 0x14 + (uint64_t)i * 4, b);
+    }
+    recomp_store32_sp(c, q + 0x3c, 0xbf800000u);
+    recomp_store64_sp(c, q + 0x60, f);
+    recomp_store32_sp(c, q + 0x90, 1);
+    recomp_store32_sp(c, q + 0x114, 1);
+    recomp_store64_sp(c, f, OOT_AIM_FILTER_VT + 0x10);
+    recomp_store32_sp(c, f + 8, (uint32_t)(ray_layer & 0x3f));
+    recomp_store64_sp(c, f + 0x10, layers & 0x3fffffULL);
+    recomp_store64_sp(c, f + 0x18, OOT_AIM_SUBLAYERS);
+    recomp_store64_sp(c, f + 0x20, 0x3fffffULL);
+    recomp_store64_sp(c, f + 0x28, OOT_AIM_SUBLAYERS);
+    recomp_store64_sp(c, f + 0x30, 1);
+    const int64_t t0 = hos_now_ns();
+    c->x[31] = q;
+    c->x[0] = q, c->x[1] = 0, c->x[30] = 0;
+    cast(c);
+    h->cast_us = (float)((hos_now_ns() - t0) / 1e3);
+    h->hit = (int)(recomp_load8(c, q + 0x20) & 1);
+    for (int i = 0; i < 3; i++) h->pos[i] = oot_load_float(c, q + 0x24 + (uint64_t)i * 4), h->normal[i] = oot_load_float(c, q + 0x30 + (uint64_t)i * 4);
+    h->game_float = oot_load_float(c, q + 0x40);
+    h->material = (unsigned)recomp_load32(c, q + 0x48), h->sub_material = (unsigned)recomp_load32(c, q + 0x4c);
+    *c = saved;
+    h->ok = 1;
+    h->layers = layers & 0x3fffffULL, h->ray_layer = ray_layer;
+    memcpy(h->start, start, sizeof h->start);
+    float d2 = 0;
+    for (int i = 0; i < 3; i++) d2 += (end[i] - start[i]) * (end[i] - start[i]);
+    h->range = sqrtf(d2);
+    for (int i = 0; i < 3; i++) h->dir[i] = h->range > 0 ? (end[i] - start[i]) / h->range : 0;
+    if (h->hit) {
+        float e2 = 0;
+        for (int i = 0; i < 3; i++) e2 += (h->pos[i] - start[i]) * (h->pos[i] - start[i]);
+        h->dist = sqrtf(e2);
+        if (!isfinite(h->dist) || !isfinite(h->normal[0]) || !isfinite(h->normal[1]) || !isfinite(h->normal[2])) h->hit = 0;
+    }
+    h->game_frame = oot_game_frame();
+    AcquireSRWLockShared(&oot_map_lock);
+    snprintf(h->map, sizeof h->map, "%s", oot_map);
+    ReleaseSRWLockShared(&oot_map_lock);
+    return 1;
+}
+/* the gameplay view's matrix (at +8 of camera zero's view, as the picture was last drawn: the game's, or the free or the bridge's
+   camera's) and the vertical angle the labels take (camera +0x13c, the Insert menu's Field of view applied outside events; 50
+   degrees when it does not read as one), and the picture's aspect. 0 when there is no gameplay view */
+static int oot_aim_view(Ctx *c, float m[12], float *fov, float *aspect) {
+    extern volatile float hos_wide_ratio;
+    int rx_option(int id, int otherwise);
+    const uint64_t view = oot_gameplay_view(c);
+    if (!view || !hos_guest_range(view, 0x40) || recomp_load64(c, view) != 0x84c18a88ULL) return 0;
+    for (unsigned i = 0; i < 12; i++) {
+        m[i] = oot_load_float(c, view + 8 + i * 4);
+        if (!isfinite(m[i]) || fabsf(m[i]) > 1e7f) return 0;
+    }
+    const uint64_t camera = oot_gameplay_camera(c);
+    float a = camera ? oot_load_float(c, camera + 0x13c) : 0.0f;
+    if (!isfinite(a) || a < 0.087f || a > 2.5f) a = 50.0f * 0.017453293f;
+    else {
+        const int percent = rx_option(HOS_OPT_FOV, 100);
+        if (percent != 100 && percent >= 50 && percent <= 150 && !oot_event_playing(c)) a = fminf(2.443460953f, fmaxf(0.087266463f, a * ((float)percent / 100.0f)));
+    }
+    *fov = a, *aspect = hos_wide_ratio > 0.0f ? hos_wide_ratio : 16.0f / 9.0f;
+    return 1;
+}
+/* the cast from the picture: through (u, w) of it, from the eye, range metres */
+static int oot_aim_from_view(Ctx *c, float u, float w, float range, uint64_t layers, int ray_layer, OotAimHit *h, const char **why) {
+    float m[12], fov = 0, aspect = 0, eye[3], dir[3];
+    if (!oot_aim_view(c, m, &fov, &aspect)) return *why = "no gameplay view (a cutscene's camera, or not in play)", 0;
+    if (!oot_aim_view_ray(m, fov, aspect, u, w, eye, dir)) return *why = "the view gives no ray", 0;
+    float end[3];
+    for (int i = 0; i < 3; i++) end[i] = eye[i] + dir[i] * range;
+    return oot_aim_cast(c, eye, end, layers, ray_layer, h, why);
+}
+static int oot_aim_refused(Ctx *c, const char **why) {
+    int loading = 0;
+    if (oot_gamedata_bool(c, 0xef2b60c2u, &loading) && loading) return *why = "a map is loading", 1;   /* Sequence_IsLoadingBanc */
+    return 0;
+}
+/* (edit aim, the bridge's `aim`): arg "MODE|U W|SX SY SZ EX EY EZ|RANGE|LAYERS|RAYLAYER|ACTOR", MODE view (through U W of the
+   picture, RANGE metres) or line (from S to E); ACTOR 1: the nearest actor to the hit within 2 m (the actor list, oot_actor_walk; Link
+   left out) is named, as the query gives no body. The reply's JSON (the inside of an object) to oot_aim_json */
+static char oot_aim_json[2048];
+size_t hos_oot_aim_json(char *out, size_t cap) {
+    return (size_t)snprintf(out, cap, "%s", oot_aim_json);
+}
+void hos_control_aim_live(const OotAimHit *h, const char *place_via, const char *remove_via);
+int hos_control_aim_want(uint64_t *layers, float *range, int *ray_layer, char *place_via, char *remove_via, size_t cap);
+static void oot_aim_run(Ctx *c, uint64_t link_actor, const char *arg) {
+    oot_aim_json[0] = 0;
+    if (!link_actor || recomp_load64(c, link_actor) != 0x84b45e18ULL) return oot_extra_say("Link is not there");
+    const char *why = NULL;
+    if (oot_aim_refused(c, &why)) return oot_extra_say("aim refused: %s", why);
+    char part[7][96];
+    memset(part, 0, sizeof part);
+    {
+        const char *p = arg;
+        for (int k = 0; k < 7 && p; k++) {
+            const char *bar = strchr(p, '|');
+            const size_t n = bar ? (size_t)(bar - p) : strlen(p);
+            snprintf(part[k], sizeof part[k], "%.*s", (int)(n < sizeof part[k] ? n : sizeof part[k] - 1), p);
+            p = bar ? bar + 1 : NULL;
+        }
+    }
+    const int line = !strcmp(part[0], "line");
+    uint64_t layers = 0;
+    if (!oot_aim_layers_parse(part[4], &layers)) return oot_extra_say("aim: layers: solid, all, or names (GroundObject, Character ...) or bits 0 to 21");
+    const int ray_layer = part[5][0] ? atoi(part[5]) : OOT_AIM_RAY_LAYER;
+    if (ray_layer < 0 || ray_layer > 21) return oot_extra_say("aim: ray_layer 0 to 21");
+    const float range = part[3][0] ? (float)atof(part[3]) : 100.0f;
+    if (!(range >= 0.5f && range <= 2000.0f)) return oot_extra_say("aim: range 0.5 to 2000 metres");
+    OotAimHit h;
+    memset(&h, 0, sizeof h);
+    int done = 0;
+    if (line) {
+        float v[6];
+        if (sscanf(part[2], "%f %f %f %f %f %f", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5]) != 6) return oot_extra_say("aim: line needs start and end");
+        done = oot_aim_cast(c, v, v + 3, layers, ray_layer, &h, &why);
+    } else {
+        float u = 0.5f, w = 0.5f;
+        if (part[1][0] && sscanf(part[1], "%f %f", &u, &w) != 2) return oot_extra_say("aim: u v: shares of the picture");
+        done = oot_aim_from_view(c, u, w, range, layers, ray_layer, &h, &why);
+    }
+    if (!done) return oot_extra_say("aim refused: %s", why ? why : "?");
+    char lt[400], actor[200] = "null", yaw_text[24] = "null";
+    oot_aim_layers_text(h.layers, lt, sizeof lt);
+    float walk_us = 0;
+    if (h.hit && atoi(part[6])) {
+        const int64_t t0 = hos_now_ns();
+        int closed = 0;
+        const int n = oot_actor_walk(c, link_actor, oot_walk_buf, OOT_WALK_MAX, &closed);
+        float best = 4.0f;   /* (2 m, squared) */
+        uint64_t at = 0;
+        for (int i = 0; i < n; i++) {
+            const uint64_t a = oot_walk_buf[i];
+            if (a == link_actor || !hos_guest_range(a + 796, 12)) continue;
+            const int state = hos_guest_range(a + 0x2c, 4) ? (int)recomp_load32(c, a + 0x2c) : -1;
+            if (state >= 7 && state <= 11) continue;
+            float d2 = 0;
+            for (unsigned q = 0; q < 3; q++) {
+                const float p = oot_load_float(c, a + 796 + q * 4);
+                d2 += (p - h.pos[q]) * (p - h.pos[q]);
+            }
+            if (isfinite(d2) && d2 < best) best = d2, at = a;
+        }
+        char name[72];
+        if (at && oot_actor_name(c, at, name, sizeof name))
+            snprintf(actor, sizeof actor, "{\"name\":\"%s\",\"id\":\"%#llx\",\"dist\":%.2f}", name, (unsigned long long)at, sqrtf(best));
+        walk_us = (float)((hos_now_ns() - t0) / 1e3);
+    }
+    int yaw_ok = 0;
+    const float yaw = h.hit ? oot_aim_yaw_out(h.normal, &yaw_ok) : 0.0f;
+    if (yaw_ok) snprintf(yaw_text, sizeof yaw_text, "%.4f", yaw);
+    size_t used = (size_t)snprintf(oot_aim_json, sizeof oot_aim_json,
+        "\"game_frame\":%lld,\"map\":\"%s\",\"from\":\"%s\",\"start\":[%.3f,%.3f,%.3f],\"dir\":[%.4f,%.4f,%.4f],\"range\":%.2f,\"layers\":\"%s\","
+        "\"layer_mask\":\"%#llx\",\"ray_layer\":%d,\"hit\":%s",
+        h.game_frame, h.map, line ? "line" : "view", h.start[0], h.start[1], h.start[2], h.dir[0], h.dir[1], h.dir[2], h.range, lt,
+        h.layers, h.ray_layer, h.hit ? "true" : "false");
+    if (used < sizeof oot_aim_json && h.hit)
+        used += (size_t)snprintf(oot_aim_json + used, sizeof oot_aim_json - used,
+            ",\"pos\":[%.3f,%.3f,%.3f],\"normal\":[%.4f,%.4f,%.4f],\"dist\":%.3f,\"surface\":\"%s\",\"yaw_out\":%s,\"material\":%u,"
+            "\"sub_material\":%u,\"game_float\":%.4f,\"actor\":%s",
+            h.pos[0], h.pos[1], h.pos[2], h.normal[0], h.normal[1], h.normal[2], h.dist, oot_aim_surface(h.normal), yaw_text,
+            h.material, h.sub_material, h.game_float, actor);
+    if (used < sizeof oot_aim_json) snprintf(oot_aim_json + used, sizeof oot_aim_json - used, ",\"cast_us\":%.1f,\"walk_us\":%.1f", h.cast_us, walk_us);
+    oot_extra.ok = 1;
+    hos_log("aim: cast hit=%d pos=%.3f %.3f %.3f normal=%.3f %.3f %.3f dist=%.2f surface=%s layers=%#llx cast_us=%.1f", h.hit, h.pos[0], h.pos[1],
+            h.pos[2], h.normal[0], h.normal[1], h.normal[2], h.dist, h.hit ? oot_aim_surface(h.normal) : "none", h.layers, h.cast_us);
+    if (h.hit) oot_extra_say("hit %s at %.2f m", oot_aim_surface(h.normal), h.dist);
+    else oot_extra_say("no hit within %.0f m", h.range);
+}
+/* (the aim marker and the pad's place requests, host/control_aim.inc) while the marker is on: a cast from the picture's centre each
+   50 ms on Link's update, handed to the bridge (hos_control_aim_live) for the overlay's crosshair; a place request (the pad's
+   ZL+ZR+A, F2, or the bridge's aim place) takes a cast at once, recorded as an event. Off and none asked: one call a Link update */
+extern volatile int hos_control_aim_enabled;
+static void oot_aim_tick(Ctx *c, uint64_t link_actor, int64_t now) {
+    static int64_t next;
+    uint64_t layers = 0;
+    float range = 0;
+    int ray_layer = OOT_AIM_RAY_LAYER;
+    char via[8] = "", rvia[8] = "";
+    if (!hos_control_aim_want(&layers, &range, &ray_layer, via, rvia, sizeof via) || (!via[0] && !rvia[0] && now < next)) return;
+    next = now + 50000000LL;
+    if (!link_actor || recomp_load64(c, link_actor) != 0x84b45e18ULL) return;
+    OotAimHit h;
+    memset(&h, 0, sizeof h);
+    const char *why = NULL;
+    if (oot_aim_refused(c, &why) || !oot_aim_from_view(c, 0.5f, 0.5f, range, layers, ray_layer, &h, &why)) {
+        if (via[0] || rvia[0]) hos_log("aim: %s via %s refused: %s", via[0] ? "place" : "remove", via[0] ? via : rvia, why ? why : "?");
+        memset(&h, 0, sizeof h);
+        hos_control_aim_live(&h, NULL, NULL);
+        return;
+    }
+    h.link_ok = hos_guest_range(link_actor + 796, 12);
+    for (unsigned q = 0; h.link_ok && q < 3; q++) h.link[q] = oot_load_float(c, link_actor + 796 + q * 4);
+    hos_control_aim_live(&h, via[0] ? via : NULL, !via[0] && rvia[0] ? rvia : NULL);
+}
+
+static void oot_props_run(Ctx *c, uint64_t link_actor, uint64_t player, const char *filter) {
+    if (!link_actor || recomp_load64(c, link_actor) != 0x84b45e18ULL) return oot_extra_say("Link is not there");
+    char want[48];
+    size_t wl = 0;
+    for (; filter && filter[wl] && wl + 1 < sizeof want; wl++) want[wl] = (char)tolower((unsigned char)filter[wl]);
+    want[wl] = 0;
+    float lp[3];
+    for (unsigned i = 0; i < 3; i++) lp[i] = oot_load_float(c, link_actor + 796 + i * 4);
+    size_t used = (size_t)snprintf(oot_props_json, sizeof oot_props_json, "\"link\":[%.3f,%.3f,%.3f],\"props\":[", lp[0], lp[1], lp[2]);
+    int listed = 0, found = 0;
+    {   /* (the actor list first: no heap scan, when its walk comes back to Link; else the scan below, as before) */
+        int closed = 0;
+        const int n = oot_actor_walk(c, link_actor, oot_walk_buf, OOT_WALK_MAX, &closed);
+        if (closed && n > 1) {
+            for (int i = 0; i < n; i++) {
+                const uint64_t actor = oot_walk_buf[i];
+                char name[48], low[48];
+                if (actor == link_actor || !oot_actor_name(c, actor, name, sizeof name)) continue;
+                size_t k = 0;
+                for (; name[k]; k++) low[k] = (char)tolower((unsigned char)name[k]);
+                low[k] = 0;
+                if (wl && !strstr(low, want)) continue;
+                float pos[3];
+                int ok = 1;
+                for (unsigned q = 0; q < 3; q++) {
+                    pos[q] = oot_load_float(c, actor + 796 + q * 4);
+                    if (!isfinite(pos[q])) ok = 0;
+                }
+                if (!ok) continue;
+                found++;
+                if (listed >= OOT_PROPS_MAX || used + 160 >= sizeof oot_props_json) continue;
+                used += (size_t)snprintf(oot_props_json + used, sizeof oot_props_json - used,
+                                         "%s{\"name\":\"%s\",\"id\":\"%#llx\",\"x\":%.3f,\"y\":%.3f,\"z\":%.3f}", listed ? "," : "", name,
+                                         (unsigned long long)actor, pos[0], pos[1], pos[2]);
+                listed++;
+            }
+            snprintf(oot_props_json + used, sizeof oot_props_json - used, "],\"count\":%d,\"found\":%d,\"via\":\"list\"", listed, found);
+            oot_extra.ok = 1;
+            return oot_extra_say("%d actors", listed);
+        }
+    }
+    if (player >= HOS_HEAP_BASE) {
+        for (uint64_t off = 0; off < 0x80000000ULL; off += 0x100000) {
+            const uint64_t *p = (const uint64_t *)hos_guest_range(HOS_HEAP_BASE + off, 0x100000);
+            if (!p) continue;
+            for (size_t k = 0; k < 0x100000 / 8; k++) {
+                if (p[k] != OOT_DBG_VTABLE) continue;
+                const uint64_t obj = HOS_HEAP_BASE + off + k * 8;
+                char name[48], low[48];
+                if (!oot_dbg_name(c, obj, name, sizeof name)) continue;
+                size_t i = 0;
+                for (; name[i]; i++) low[i] = (char)tolower((unsigned char)name[i]);
+                low[i] = 0;
+                if (wl && !strstr(low, want)) continue;
+                const uint64_t actor = recomp_load64(c, obj + 24);
+                if (actor < HOS_HEAP_BASE || !hos_guest_range(actor, 0x340) || recomp_load64(c, actor) != 0x84b45e18ULL) continue;
+                float pos[3];
+                int ok = 1;
+                for (unsigned q = 0; q < 3; q++) {
+                    pos[q] = oot_load_float(c, actor + 796 + q * 4);
+                    if (!isfinite(pos[q])) ok = 0;
+                }
+                if (!ok) continue;
+                found++;
+                if (listed >= OOT_PROPS_MAX || used + 160 >= sizeof oot_props_json) continue;
+                used += (size_t)snprintf(oot_props_json + used, sizeof oot_props_json - used,
+                                         "%s{\"name\":\"%s\",\"id\":\"%#llx\",\"x\":%.3f,\"y\":%.3f,\"z\":%.3f}", listed ? "," : "", name,
+                                         (unsigned long long)actor, pos[0], pos[1], pos[2]);
+                listed++;
+            }
+        }
+    }
+    snprintf(oot_props_json + used, sizeof oot_props_json - used, "],\"count\":%d,\"found\":%d,\"via\":\"scan\"", listed, found);
+    oot_extra.ok = 1;
+    oot_extra_say("%d actors", listed);
+}
+
+static void oot_spawn_run(Ctx *c, uint64_t link_actor, uint64_t player, const char *verb, const char *name, int n) {
+    if (!strcmp(verb, "spawncheck")) {
+        if (!oot_spawned.name[0]) return oot_extra_say("nothing was spawned");
+        uint64_t now[16];
+        const int total = oot_spawn_scan(c, player, oot_spawned.name, oot_spawned.at, 8.0f, now, 16);
+        if (!total && !strncmp(oot_spawned.name, "Obj_", 4)) {
+            uint64_t props[16];
+            const int np = oot_prop_scan(c, player, link_actor, oot_spawned.at, 0.5f, props, 16);
+            for (int i = 0; i < np; i++) {
+                int old = 0;
+                for (int j = 0; j < oot_spawned.npseen; j++) old |= oot_spawned.pseen[j] == props[i];
+                if (old) continue;
+                oot_extra.ok = 1;
+                return oot_extra_say("%s is in the map id=%#llx (a prop, found by its place)", oot_spawned.name, (unsigned long long)props[i]);
+            }
+            uint64_t wid = 0;
+            char how[120];
+            if (oot_spawn_walk_find(c, link_actor, &wid, how, sizeof how)) {
+                oot_extra.ok = 1;
+                return oot_extra_say("%s is in the map id=%#llx (%s)", oot_spawned.name, (unsigned long long)wid, how);
+            }
+            return oot_extra_say("%s not seen yet", oot_spawned.name);
+        }
+        int fresh = 0;
+        for (int i = 0; i < total; i++) {
+            int old = 0;
+            for (int j = 0; j < oot_spawned.nseen; j++) old |= oot_spawned.seen[j] == now[i];
+            fresh += !old;
+        }
+        oot_extra.ok = fresh > 0;
+        uint64_t first = 0;
+        for (int i = 0; i < total && !first; i++) {
+            int old = 0;
+            for (int j = 0; j < oot_spawned.nseen; j++) old |= oot_spawned.seen[j] == now[i];
+            if (!old) first = recomp_load64(c, now[i] + 24);
+        }
+        if (fresh) return oot_extra_say("%s is in the map id=%#llx", oot_spawned.name, (unsigned long long)first);
+        uint64_t wid = 0;
+        char how[120];
+        if (oot_spawn_walk_find(c, link_actor, &wid, how, sizeof how)) {
+            oot_extra.ok = 1;
+            return oot_extra_say("%s is in the map id=%#llx (%s)", oot_spawned.name, (unsigned long long)wid, how);
+        }
+        return oot_extra_say("%s not seen yet", oot_spawned.name);
+    }
+    char at_name[48] = "";
+    float at_xyz[3] = {0}, at_yaw = 0;
+    int req98 = 3;
+    const int explicit_at = !strcmp(verb, "spawnat");
+    char want_map[PH_MAP] = "", name_buf[160];
+    if (explicit_at) {   /* (a trailing " map=NAME": refused below when the game is in another map) */
+        snprintf(name_buf, sizeof name_buf, "%s", name);
+        if (ph_arg_map(name_buf, want_map, sizeof want_map) < 0) return oot_extra_say("spawnat: map=NAME is too long");
+        name = name_buf;
+    }
+    if (explicit_at) {   /* (longshot) arg: NAME x y z yaw, the yaw in radians, forward = (sin, cos) */
+        const int got_at = sscanf(name, "%47s %f %f %f %f %d", at_name, &at_xyz[0], &at_xyz[1], &at_xyz[2], &at_yaw, &req98);
+        if (got_at != 5 && got_at != 6) return oot_extra_say("spawnat: NAME x y z yaw [REQ98]");
+        name = at_name;
+    }
+    const size_t len = strlen(name);
+    if (!len || len > 46) return oot_extra_say("name: an actor name, 1 to 46 characters");
+    for (size_t i = 0; i < len; i++) {
+        const char ch = name[i];
+        if (!((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_'))
+            return oot_extra_say("name: letters, digits and _ only");
+    }
+    if (!link_actor || recomp_load64(c, link_actor) != 0x84b45e18ULL) return oot_extra_say("Link is not there");
+    const uint64_t mgr = oot_singleton(c, OOT_SPAWN_MGR_SLOT);
+    A64Fn create = a64_lookup(0x80392a70ULL);
+    if (!mgr || !create) return oot_extra_say("the game's actor manager is not there yet");
+    int loading = 0;
+    if (oot_gamedata_bool(c, 0xef2b60c2u, &loading) && loading) return oot_extra_say("a map is loading");
+    if (want_map[0]) {   /* (read here, on the game's thread, in the call that spawns: no map change can come between) */
+        char cur[80] = "?", why[120];
+        oot_gamedata_string(c, 0x1d6189dau, cur, sizeof cur);   /* Sequence_CurrentBanc */
+        if (!ph_spawn_guard(want_map, cur, 0, why, sizeof why)) {
+            hos_log("placeholders: spawn refused: %s", why);
+            return oot_extra_say("%s", why);
+        }
+    }
+    const float dist = n > 0 && n <= 400 ? n / 10.0f : 4.0f;
+    float lp[3];
+    for (unsigned i = 0; i < 3; i++) lp[i] = oot_load_float(c, link_actor + 796 + i * 4);
+    float fx = oot_load_float(c, link_actor + 816), fz = oot_load_float(c, link_actor + 840);
+    const float fl = sqrtf(fx * fx + fz * fz);
+    if (!isfinite(fl) || fl < 0.0001f) fx = 0.0f, fz = 1.0f;
+    else fx /= fl, fz /= fl;
+    float at[3] = {lp[0] + fx * dist, lp[1] + 0.1f, lp[2] + fz * dist};
+    float s = -fx, co = -fz;   /* (turned to face Link: his heading + 180 degrees) */
+    if (explicit_at) memcpy(at, at_xyz, sizeof at), s = sinf(at_yaw), co = cosf(at_yaw);
+    const float rot[9] = {co, 0, s, 0, 1, 0, -s, 0, co};
+    if (explicit_at && len > 11 && !strcmp(name + len - 11, "_Dictionary")) {   /* (display placeholders: never a second model at a spot that has one, a banished one is far below it) */
+        uint64_t have[4];
+        const int nh = oot_walk_near(c, link_actor, at, 0.5f, have, 4);
+        char hn[72];
+        for (int i = 0; i < nh; i++)
+            if (oot_actor_name(c, have[i], hn, sizeof hn) && !strcmp(hn, name) && !oot_ph_going(c, have[i]) && !oot_ph_asked(c, have[i])) {   /* (one being deleted is not "there") */
+                oot_extra.ok = 1;
+                oot_spawned.name[0] = 0;
+                return oot_extra_say("%s is already there id=%#llx (no second one made)", name, (unsigned long long)have[i]);
+            }
+    }
+
+    oot_spawned.name[0] = 0;
+    oot_spawned.nseen = oot_spawn_scan(c, player, name, at, 8.0f, oot_spawned.seen, OOT_SPAWN_SEEN);
+    oot_spawned.npseen = !strncmp(name, "Obj_", 4) ? oot_prop_scan(c, player, link_actor, at, 0.5f, oot_spawned.pseen, OOT_SPAWN_SEEN) : 0;
+    oot_spawned.nwseen = oot_walk_near(c, link_actor, at, 3.0f, oot_spawned.wseen, OOT_SPAWN_SEEN);
+    snprintf(oot_spawned.name, sizeof oot_spawned.name, "%s", name);
+    memcpy(oot_spawned.at, at, sizeof at);
+
+    static uint64_t ring;
+    static unsigned slot;
+    if (!ring) ring = hos_sys_alloc(8 * 128, 16);
+    if (!ring) return oot_extra_say("out of memory");
+    const uint64_t cell = ring + (slot++ % 8) * 128;
+    hos_guest_fill(cell, 0, 128);
+    hos_guest_copy(cell + 16, name, len + 1);
+    recomp_store64(c, cell, cell + 16);
+
+    unsigned char req[0xa0] = {0};
+    memcpy(req, at, sizeof at);
+    memcpy(req + 12, rot, sizeof rot);
+    const uint64_t scale = recomp_load64(c, OOT_SPAWN_SCALE_SLOT);
+    if (scale) {
+        const uint64_t lo = recomp_load64(c, scale);
+        const uint32_t hi = recomp_load32(c, scale + 8);
+        memcpy(req + 0x30, &lo, 8);
+        memcpy(req + 0x38, &hi, 4);
+    }
+    const uint64_t none = recomp_load64(c, OOT_SPAWN_NONE_SLOT);
+    memcpy(req + 0x40, &none, 8);
+    req[0x98] = (unsigned char)req98;
+
+    const Ctx saved = *c;
+    const uint64_t frame = (c->x[31] - 0x200) & ~0xfULL;
+    hos_guest_fill(frame, 0, 0x200);
+    hos_guest_copy(frame + 0x40, req, sizeof req);
+    recomp_store64_sp(c, frame + 8, frame + 0x170);
+    c->x[31] = frame;
+    c->x[0] = mgr, c->x[1] = cell, c->x[2] = frame + 0x40, c->x[3] = 0, c->x[4] = 1;
+    c->x[5] = 0, c->x[6] = 0, c->x[7] = 0;
+    create(c);
+    const int accepted = (int)(c->x[0] & 1);
+    const uint32_t error = recomp_load32(c, frame + 0x170);
+    *c = saved;
+    hos_log("spawn: %s at %.2f %.2f %.2f (Link %.2f %.2f %.2f, %.1f in front): %s, error code %u", name, at[0], at[1], at[2], lp[0], lp[1], lp[2],
+            dist, accepted ? "accepted" : "refused", error);
+    if (!accepted) {
+        oot_spawned.name[0] = 0;
+        return oot_extra_say("refused by the game (error code %u; 3 and 4: no such actor, or its pack could not be had)", error);
+    }
+    oot_extra.ok = 1;
+    oot_extra_say("%s requested at %.1f %.1f %.1f, %.1f in front of Link: accepted", name, at[0], at[1], at[2], dist);
+}
+
+/* (longshot) linkpose: "MAP x y z fx fz" (Link's position and heading vector, actor +796 and +816/+840). actorkill ADDR: the life of
+   the actor at ADDR (an id spawncheck or enemies gave) set to 0, which skips the game's own death path (no hit, no drop): it is
+   refused for an address that is not the actor of a logic object (vtable OOT_DBG_VTABLE) found in the heap round Link's; the objects
+   found are remembered (64). */
+static uint64_t oot_find_life_of(Ctx *c, uint64_t player, uint64_t actor) {
+    static struct { uint64_t actor, obj; } cache[64];
+    static unsigned next;
+    for (unsigned i = 0; i < 64; i++)
+        if (cache[i].actor == actor && cache[i].obj && hos_guest_range(cache[i].obj, 32) && recomp_load64(c, cache[i].obj) == OOT_DBG_VTABLE &&
+            recomp_load64(c, cache[i].obj + 24) == actor)
+            return cache[i].obj;
+    for (int i = 0; i < oot_en_n; i++) {
+        const uint64_t obj = oot_en_objs[i];
+        if (hos_guest_range(obj, 32) && recomp_load64(c, obj) == OOT_DBG_VTABLE && recomp_load64(c, obj + 24) == actor) {
+            cache[next % 64].actor = actor, cache[next % 64].obj = obj, next++;
+            return obj;
+        }
+    }
+    if (player < HOS_HEAP_BASE) return 0;
+    const uint64_t lo = HOS_HEAP_BASE;
+    for (uint64_t off = 0; off < 0x80000000ULL; off += 0x100000) {
+        const uint64_t *p = (const uint64_t *)hos_guest_range(lo + off, 0x100000);
+        if (!p) continue;
+        for (size_t k = 0; k < 0x100000 / 8; k++) {
+            if (p[k] != OOT_DBG_VTABLE) continue;
+            const uint64_t obj = lo + off + k * 8;
+            if (hos_guest_range(obj, 32) && recomp_load64(c, obj + 24) == actor) {
+                cache[next % 64].actor = actor, cache[next % 64].obj = obj, next++;
+                return obj;
+            }
+        }
+    }
+    return 0;
+}
+static void oot_actor_edit_run(Ctx *c, uint64_t link_actor, uint64_t player, const char *verb, const char *arg) {
+    if (!link_actor || recomp_load64(c, link_actor) != 0x84b45e18ULL) return oot_extra_say("Link is not there");
+    if (!strcmp(verb, "linkpose")) {
+        char map[80] = "?";
+        oot_gamedata_string(c, 0x1d6189dau, map, sizeof map);
+        for (char *q = map; *q; q++)
+            if (*q == ' ') *q = '_';
+        float lp[3];
+        for (unsigned i = 0; i < 3; i++) lp[i] = oot_load_float(c, link_actor + 796 + i * 4);
+        oot_extra.ok = 1;
+        return oot_extra_say("%s %.3f %.3f %.3f %.5f %.5f", map, lp[0], lp[1], lp[2], oot_load_float(c, link_actor + 816), oot_load_float(c, link_actor + 840));
+    }
+    unsigned long long addr = 0;
+    if (sscanf(arg, "%llx", &addr) != 1 || addr < HOS_HEAP_BASE) return oot_extra_say("%s: bad arguments", verb);
+    const int is_actor = hos_guest_range(addr, 0x340) && recomp_load64(c, addr) == 0x84b45e18ULL && addr != link_actor;
+    if (!strcmp(verb, "actorkill")) {
+        /* (longshot, display placeholders) actorkill ADDR [NAME x y z]: with a guard the actor must still be that one (listed, that name,
+           within 3 m), else it is refused ("no longer": a recycled slot is another actor). An actor with no life component (the table at
+           actor +0x270, its +0x2b8, is empty: a display model) cannot die: the game's own delete request is sent for it instead and its
+           model hidden (oot_ph_request_kill, oot_ph_hide). Read from the code; to be seen. */
+        char want_name[72] = "";
+        float want_at[3] = {0};
+        const int guarded = sscanf(arg, "%*s %71s %f %f %f", want_name, &want_at[0], &want_at[1], &want_at[2]) == 4;
+        if (!is_actor || !oot_actor_listed(c, link_actor, addr)) return oot_extra_say("no longer an actor of the list (not loaded now?): %#llx", addr);
+        if (guarded) {
+            char have[72] = "";
+            const int same = oot_actor_name(c, addr, have, sizeof have) && !strcmp(have, want_name);
+            float d2 = 0;
+            for (unsigned i = 0; i < 3; i += 2) {   /* (the height is not compared: a held model may be below the world) */
+                const float dv = oot_load_float(c, addr + 796 + i * 4) - want_at[i];
+                d2 += dv * dv;
+            }
+            if (!same || !(d2 <= 9.0f)) return oot_extra_say("no longer the same actor: %#llx is %s now", addr, have[0] ? have : "?");
+        }
+        const uint64_t table = recomp_load64(c, addr + 0x270);
+        const uint64_t comp = table >= HOS_HEAP_BASE && hos_guest_range(table, 0x3c0) ? recomp_load64(c, table + 0x2b8) : 0;
+        if (comp < HOS_HEAP_BASE) {
+            const int asked = oot_ph_request_kill(c, addr);
+            oot_ph_hide(c, addr);
+            hos_log("placeholders: delete %s %#llx (state %u, flags %#x)", asked ? "requested" : "not requested (no actor system, or already going) for", addr,
+                    recomp_load32(c, addr + 0x2c), recomp_load32(c, addr + 0x30));
+            oot_extra.ok = 1;
+            return oot_extra_say("%#llx has no life component: the game's own delete request %s (flag 0x10000 at +0x30 and the actor system's request list), model hidden; "
+                                 "it goes through state 7 to 11 and leaves the list", addr, asked ? "sent" : "not sent (already going, or no actor system)");
+        }
+    }
+    const uint64_t obj = oot_find_life_of(c, player, addr);
+    if (!obj) return oot_extra_say("no life component belongs to %#llx", addr);
+    const uint64_t rec = recomp_load64(c, obj + 0x1c10);
+    if (rec < HOS_HEAP_BASE || !hos_guest_range(rec, 16)) return oot_extra_say("the life of %#llx is not readable", addr);
+    recomp_store32(c, rec + 8, 0);
+    oot_extra.ok = 1;
+    oot_extra_say("life of %#llx set to 0", addr);
+}
+
+/* (longshot, the bridge's edit verbs: flagget flagset take pouchset foehurt foehp camera eventinfo yawscan linkpeek linkpoke) Every one is run by the game at
+   Link's next update (oot_extra_run), every pointer is checked with hos_guest_range before it is read or written. */
+static int oot_flag_hash(const char *s, uint32_t *h) {
+    if (!strncmp(s, "0x", 2)) {
+        char *end = NULL;
+        const unsigned long v = strtoul(s + 2, &end, 16);
+        if (end == s + 2 || *end || strlen(s) != 10) return 0;
+        return *h = (uint32_t)v, 1;
+    }
+    if (!*s || strlen(s) > 120) return 0;
+    for (const char *q = s; *q; q++)
+        if (!isalnum((unsigned char)*q) && *q != '_' && *q != '.' && *q != '-') return 0;
+    return *h = oot_murmur(s), 1;
+}
+#define OOT_FLAG_GAP_MS 4
+static int64_t oot_flag_last_write_ns;
+/* 1 when a flag write may be made now: none was made in the last OOT_FLAG_GAP_MS (the game's own queue of flag writes
+   overflowed, error 2162-0001, under a burst of them from another tool); it also stamps the write */
+static int oot_flag_write_gate(void) {
+    const int64_t now = hos_now_ns();
+    if (oot_flag_last_write_ns && now >= oot_flag_last_write_ns && now - oot_flag_last_write_ns < (int64_t)OOT_FLAG_GAP_MS * 1000000LL) return 0;
+    oot_flag_last_write_ns = now;
+    return 1;
+}
+static void oot_flag_run(Ctx *c, const char *verb, const char *full, int n) {
+    uint32_t h = 0;
+    char arg[128] = "";
+    const char *eq = strchr(full, '=');   /* (flagset NAME=VALUE: an Enum's value by its name or #hash) */
+    snprintf(arg, sizeof arg, "%.*s", eq ? (int)(eq - full) : (int)strlen(full), full);
+    if (!oot_flag_hash(arg, &h)) return oot_extra_say("flag: a name (letters, digits, _ . -) or 0x and 8 hex digits");
+    const int set = !strcmp(verb, "flagset");
+    int b = 0, iv = 0;
+    const int is_bool = oot_gamedata_bool(c, h, &b);
+    const int is_int = !is_bool && oot_int_get(c, h, &iv);
+    const uint64_t en = !is_bool && !is_int ? oot_gamedata_enum_addr(c, h) : 0;
+    if (en) {   /* (an Enum's value is the MurMur3 of its value's name, read as #hash) */
+        const uint32_t before = recomp_load32(c, en);
+        if (!set) {
+            oot_extra.ok = 1;
+            return oot_extra_say("%s (enum) = #%08x", arg, before);
+        }
+        if (!eq || !eq[1]) return oot_extra_say("flag %s is an Enum: set it as NAME=VALUE (the value's name, or #hash)", arg);
+        uint32_t want = 0;
+        if (eq[1] == '#') {
+            if (!oot_enum_value(eq + 1, NULL, 0, &want)) return oot_extra_say("flag %s: #hash is # and 8 hex digits", arg);
+        } else {
+            for (const char *q = eq + 1; *q; q++)
+                if (!isalnum((unsigned char)*q) && *q != '_') return oot_extra_say("flag %s: a value name is letters, digits and _", arg);
+            want = oot_murmur(eq + 1);
+        }
+        if (want == before && !oot_gd_unsaved(c, OOT_GD_ENUMS, 56, h, 0)) {
+            oot_extra.ok = 1;
+            return oot_extra_say("%s (enum) #%08x -> #%08x (already that: not written)", arg, before, before);
+        }
+        if (!oot_flag_write_gate()) return oot_extra_say("flag %s: rate-limited (a write was made less than %d ms ago): try again", arg, OOT_FLAG_GAP_MS);
+        if (oot_enum_takes(c, h, want) == 0) return oot_extra_say("flag %s: #%08x is not one of this Enum's values (the game's list)", arg, want);
+        oot_enum_set(c, h, want);
+        oot_extra.ok = 1;
+        return oot_extra_say("%s (enum) #%08x -> #%08x", arg, before, recomp_load32(c, en));
+    }
+    if (eq) return oot_extra_say("flag %s: NAME=VALUE is for an Enum; this one is %s", arg, is_bool ? "a bool" : is_int ? "an int" : "not found");
+    if (!is_bool && !is_int) return oot_extra_say("flag %s: not found (neither a bool nor an int in the game's data)", arg);
+    if (set) {
+        const int before = is_bool ? b : iv;
+        if (before == (is_bool ? (n != 0) : n) && !oot_gd_unsaved(c, is_bool ? OOT_GD_BOOLS : OOT_GD_INTS, is_bool ? 24 : 40, h, is_bool)) {
+            oot_extra.ok = 1;
+            return oot_extra_say("%s (%s) %d -> %d (already that: not written)", arg, is_bool ? "bool" : "int", before, before);
+        }
+        if (!oot_flag_write_gate()) return oot_extra_say("flag %s: rate-limited (a write was made less than %d ms ago): try again", arg, OOT_FLAG_GAP_MS);
+        if (is_bool ? !oot_gamedata_set_bool(c, h, n != 0) : !oot_int_set(c, h, n)) return oot_extra_say("flag %s: could not be written", arg);
+        int after = -1;
+        if (is_bool) oot_gamedata_bool(c, h, &after);
+        else oot_int_get(c, h, &after);
+        oot_extra.ok = 1;
+        return oot_extra_say("%s (%s) %d -> %d", arg, is_bool ? "bool" : "int", before, after);
+    }
+    oot_extra.ok = 1;
+    oot_extra_say("%s (%s) = %d%s", arg, is_bool ? "bool" : "int", is_bool ? b : iv,
+                  oot_gd_unsaved(c, is_bool ? OOT_GD_BOOLS : OOT_GD_INTS, is_bool ? 24 : 40, h, is_bool) ? " (its saved copy differs: the save will not write this value)" : "");
+}
+/* Bool64bitKey flags (pots, Gold Skulltulas, placed objects: the key is the placement's 64-bit hash). GameDataMgr+0xc58: the
+   count (u32) at +0, the entries' pointer at +8, 16 bytes each: the key (u64) at +0, the value (a byte) at +12 (as
+   host/oot_state_tap.c hos_oot_gamedata_bool64 reads it). A key not in the table is not added: only a record the game made
+   (or a seed appended) can be set. arg: the key as decimal or 0x and hex. */
+#define OOT_BOOL64 0xc58ULL
+static int oot_flag64_parse(const char *s, uint64_t *key) {
+    if (!*s || strlen(s) > 20) return 0;
+    char *end = NULL;
+    const int hex = !strncmp(s, "0x", 2) || !strncmp(s, "0X", 2);
+    for (const char *q = hex ? s + 2 : s; *q; q++)
+        if (!(hex ? isxdigit((unsigned char)*q) : isdigit((unsigned char)*q))) return 0;
+    if (hex && !s[2]) return 0;
+    const unsigned long long v = strtoull(s, &end, hex ? 16 : 10);
+    if (!end || *end || !v) return 0;
+    return *key = v, 1;
+}
+static uint64_t oot_bool64_find(Ctx *c, uint64_t mgr, uint64_t key, uint32_t *index, uint32_t *count) {
+    *count = recomp_load32(c, mgr + OOT_BOOL64);
+    const uint64_t entries = recomp_load64(c, mgr + OOT_BOOL64 + 8);
+    if (!*count || *count > (1u << 20) || entries < HOS_HEAP_BASE || !hos_guest_range(entries, (uint64_t)*count * 16)) return 0;
+    for (uint32_t i = 0; i < *count; i++)
+        if (recomp_load64(c, entries + (uint64_t)i * 16) == key) return *index = i, entries + (uint64_t)i * 16;
+    return 0;
+}
+static void oot_flag64_run(Ctx *c, const char *verb, const char *arg, int n) {
+    uint64_t key = 0;
+    if (!oot_flag64_parse(arg, &key)) return oot_extra_say("flag64: the 64-bit key, decimal or 0x and hex");
+    const uint64_t mgr = oot_singleton(c, OOT_GAMEDATA_SLOT);
+    if (!mgr) return oot_extra_say("the game's data is not there yet (no save loaded)");
+    uint32_t index = 0, count = 0;
+    const uint64_t rec = oot_bool64_find(c, mgr, key, &index, &count);
+    if (!rec) return oot_extra_say("flag64 %#llx: not found (%u keys in the table)", (unsigned long long)key, count);
+    const int before = recomp_load8(c, rec + 12) != 0;
+    if (!strcmp(verb, "flag64set")) {
+        const int want = n != 0;
+        if (before == want && ((int8_t)recomp_load8(c, rec + 13) < 0 || ((recomp_load8(c, rec + 14) & 2) != 0) == want)) {
+            oot_extra.ok = 1;
+            return oot_extra_say("%#llx (bool64) %d -> %d (already that: not written)", (unsigned long long)key, before, before);
+        }
+        if (!oot_flag_write_gate()) return oot_extra_say("flag64 %#llx: rate-limited (a write was made less than %d ms ago): try again", (unsigned long long)key, OOT_FLAG_GAP_MS);
+        recomp_store8(c, rec + 12, (uint8_t)want);   /* (as the game's apply of a 64-bit flag, f_80bc5a70: the value at +12; when the save */
+        if ((int8_t)recomp_load8(c, rec + 13) >= 0)    /* index at +13 is not -1, bits 0-1 of +14 (2 for a set flag), which the save reads; */
+            recomp_store8(c, rec + 14, (uint8_t)((recomp_load8(c, rec + 14) & 0xfc) | (want ? 2 : 0)));
+        recomp_store32(c, mgr + OOT_BOOL64 + 0x50, recomp_load32(c, mgr + OOT_BOOL64 + 0x50) | recomp_load32(c, rec + 8));   /* the container's mask) */
+        oot_extra.ok = 1;
+        return oot_extra_say("%#llx (bool64) %d -> %d", (unsigned long long)key, before, recomp_load8(c, rec + 12) != 0);
+    }
+    oot_extra.ok = 1;
+    oot_extra_say("%#llx (bool64) = %d", (unsigned long long)key, before);
+}
+/* savehere / saveinfo: the game's save request f_80bc72d0 (the one the transitions, the System menu's Save and the
+   start-up make) made again with the arguments of one it made before (oot_save_ring, noted by hos_oot_trace_save), on the
+   game's own thread at Link's update: the save manager queues it and writes progress.sav as it does for any of them, from the
+   state of this moment (Link's place and the flags). It takes the newest request that was not a map transition, else the
+   newest. arg "REASON MODE" changes the two numbers (x1, x2) of the request it copies, "transition" copies the newest transition
+   request, "#K" the K-th newest one saveinfo lists. Nothing is made up: with no request noted yet (no save since the start) there
+   is nothing to copy and it says so. A tester run (22 Nov) saw the start-up's request (reason 4 mode 1) taken (result 1) but
+   progress.sav not rewritten in 20 s: that request is not a progress save, so the client tries the others in turn. */
+static void oot_save_run(Ctx *c, const char *verb, const char *arg) {
+    const unsigned total = __atomic_load_n(&oot_save_total, __ATOMIC_ACQUIRE);
+    if (!strcmp(verb, "saveinfo")) {
+        char line[190] = "";
+        for (unsigned k = 0; k < OOT_SAVE_RING && k < total && strlen(line) < 120; k++) {
+            const unsigned i = (total - 1 - k) % OOT_SAVE_RING;
+            const size_t len = strlen(line);
+            snprintf(line + len, sizeof line - len, "%s[#%u reason %u mode %u %s %llx]", k ? " " : "", k + 1, (unsigned)oot_save_ring[i].x[1], (unsigned)oot_save_ring[i].x[2],
+                     oot_save_ring[i].transition ? "transition" : "other", (unsigned long long)oot_save_ring[i].caller);
+        }
+        oot_extra.ok = 1;
+        return oot_extra_say("%u save requests noted since the start, newest first: %s", total, total ? line : "none");
+    }
+    if (!total) return oot_extra_say("no save request of the game's own has been noted since the start, so there is nothing to copy (a transition or the System menu's Save makes one)");
+    A64Fn request = a64_lookup(0x80bc72d0ULL);
+    if (!request) return oot_extra_say("the game's save request (f_80bc72d0) is not in this build");
+    unsigned pick = (total - 1) % OOT_SAVE_RING, nth = 0;
+    const int want_transition = !strcmp(arg, "transition");
+    for (unsigned k = 0; k < OOT_SAVE_RING && k < total; k++) {
+        const unsigned i = (total - 1 - k) % OOT_SAVE_RING;
+        if (oot_save_ring[i].transition == want_transition) {
+            pick = i;
+            break;
+        }
+    }
+    unsigned reason = 0, mode = 0;
+    if (arg[0] == '#') {   /* (#K: the K-th newest request saveinfo lists) */
+        if (sscanf(arg + 1, "%u", &nth) != 1 || !nth || nth > OOT_SAVE_RING || nth > total) return oot_extra_say("savehere #K: K from 1 to %u (saveinfo lists them)", total < OOT_SAVE_RING ? total : OOT_SAVE_RING);
+        pick = (total - nth) % OOT_SAVE_RING;
+    }
+    uint64_t x[8];
+    memcpy(x, oot_save_ring[pick].x, sizeof x);
+    if (arg[0] && arg[0] != '#' && !want_transition) {
+        if (sscanf(arg, "%u %u", &reason, &mode) != 2 || reason > 64 || mode > 64) return oot_extra_say("savehere: none, transition, #K, or REASON MODE (whole numbers, as saveinfo lists them)");
+        x[1] = reason, x[2] = mode;
+    }
+    const Ctx saved = *c;
+    c->x[31] = (c->x[31] - 0x200) & ~0xfULL;
+    for (unsigned i = 0; i < 8; i++) c->x[i] = x[i];
+    c->x[30] = 0;
+    oot_save_replaying = 1;
+    request(c);
+    oot_save_replaying = 0;
+    const uint64_t result = c->x[0];
+    *c = saved;
+    hos_log("bridge: save here: request reason %u mode %u made again (copied from one noted %.1f s ago), result %#llx", (unsigned)x[1], (unsigned)x[2],
+            (double)(hos_now_ns() - oot_save_ring[pick].at_ns) / 1e9, (unsigned long long)result);
+    oot_extra.ok = 1;
+    oot_extra_say("save requested: reason %u mode %u (a %s request copied), result %#llx; whether it reaches the disk is seen in the save folder (the client's save here watches it)", (unsigned)x[1],
+                  (unsigned)x[2], oot_save_ring[pick].transition ? "transition" : "non-transition", (unsigned long long)result);
+}
+/* flaglist: every bool and every int of GameDataMgr, by walking its (hash, index) tables as oot_gamedata_set_bool and
+   oot_gamedata_int_addr look one up: the bools' at +32 (size +44, entries +24, count +16, 24 bytes, value at +22), the ints'
+   in the box at +0xc8 (table +24, size +36, entries +16, count +8, 40 bytes, value at +0x1c). Written to oot_fl_json as the
+   inside of a JSON object: for each kind its count, the hashes as one string of 8 hex digits each, and the values in the
+   same order (bools a string of 0 and 1, ints an array). arg "bool" or "int" lists one kind only. Names are not in the
+   game's data, only their MurMur3 hashes: a client matches names it knows by hashing them (scripts/longshot_bridge.py). */
+#define OOT_FL_MAX 65536
+static char oot_fl_json[OOT_FL_MAX * 21 + 256];
+const char *hos_oot_flags_json(void) { return oot_fl_json; }
+static size_t oot_fl_kind(Ctx *c, size_t used, const char *kind, uint64_t table, uint32_t size, uint64_t entries, uint32_t count, unsigned stride, unsigned at, int is_bool) {
+    const size_t cap = sizeof oot_fl_json;
+    if (!table || !entries || !size || size > (1u << 22)) return used + (size_t)snprintf(oot_fl_json + used, cap - used, "%s\"%s\":null", used ? "," : "", kind);
+    used += (size_t)snprintf(oot_fl_json + used, cap - used, "%s\"%s\":{\"hashes\":\"", used ? "," : "", kind);
+    unsigned listed = 0;
+    for (uint32_t slot = 0; slot < size && listed < OOT_FL_MAX && used + 40 < cap; slot++) {
+        const uint32_t key = recomp_load32(c, table + slot * 8ULL), index = recomp_load32(c, table + slot * 8ULL + 4);
+        if (!key || index >= count) continue;
+        used += (size_t)snprintf(oot_fl_json + used, cap - used, "%08x", key);
+        listed++;
+    }
+    used += (size_t)snprintf(oot_fl_json + used, cap - used, "\",\"values\":%s", is_bool ? "\"" : "[");
+    unsigned k = 0;
+    for (uint32_t slot = 0; slot < size && k < listed && used + 16 < cap; slot++) {
+        const uint32_t key = recomp_load32(c, table + slot * 8ULL), index = recomp_load32(c, table + slot * 8ULL + 4);
+        if (!key || index >= count) continue;
+        const uint64_t a = entries + index * (uint64_t)stride + at;
+        if (is_bool) oot_fl_json[used++] = (recomp_load8(c, a) & 1) ? '1' : '0';
+        else used += (size_t)snprintf(oot_fl_json + used, cap - used, "%s%d", k ? "," : "", (int32_t)recomp_load32(c, a));
+        k++;
+    }
+    return used + (size_t)snprintf(oot_fl_json + used, cap - used, "%s,\"count\":%u}", is_bool ? "\"" : "]", listed);
+}
+/* the Bool64bitKey records as "bool64":{"keys":16 hex digits each,"values":"0" and "1","count":N} in the same order */
+static size_t oot_fl_keys(Ctx *c, uint64_t mgr, size_t used) {
+    const size_t cap = sizeof oot_fl_json;
+    const uint32_t count = recomp_load32(c, mgr + OOT_BOOL64);
+    const uint64_t entries = recomp_load64(c, mgr + OOT_BOOL64 + 8);
+    if (!count || count > (1u << 20) || entries < HOS_HEAP_BASE || !hos_guest_range(entries, (uint64_t)count * 16))
+        return used + (size_t)snprintf(oot_fl_json + used, cap - used, "%s\"bool64\":null", used ? "," : "");
+    used += (size_t)snprintf(oot_fl_json + used, cap - used, "%s\"bool64\":{\"keys\":\"", used ? "," : "");
+    uint32_t listed = 0;
+    for (uint32_t i = 0; i < count && used + 40 < cap; i++, listed++)
+        used += (size_t)snprintf(oot_fl_json + used, cap - used, "%016llx", (unsigned long long)recomp_load64(c, entries + (uint64_t)i * 16));
+    used += (size_t)snprintf(oot_fl_json + used, cap - used, "\",\"values\":\"");
+    for (uint32_t i = 0; i < listed && used + 16 < cap; i++) oot_fl_json[used++] = recomp_load8(c, entries + (uint64_t)i * 16 + 12) ? '1' : '0';
+    return used + (size_t)snprintf(oot_fl_json + used, cap - used, "\",\"count\":%u}", listed);
+}
+static void oot_flags_run(Ctx *c, const char *arg, int n) {
+    (void)n;
+    const uint64_t mgr = oot_singleton(c, OOT_GAMEDATA_SLOT);
+    oot_fl_json[0] = 0;
+    if (!mgr) return oot_extra_say("the game's data is not there yet (no save loaded)");
+    const int only = !strcmp(arg, "bool") || !strcmp(arg, "int") || !strcmp(arg, "bool64");
+    const int bools = !only || !strcmp(arg, "bool"), ints = !only || !strcmp(arg, "int"), keys = !only || !strcmp(arg, "bool64");
+    size_t used = 0;
+    if (bools)
+        used = oot_fl_kind(c, used, "bools", recomp_load64(c, mgr + 32), recomp_load32(c, mgr + 44), recomp_load64(c, mgr + 24),
+                           recomp_load32(c, mgr + 16), 24, 22, 1);
+    if (ints) {
+        const uint64_t box = mgr + 0xc8;
+        used = oot_fl_kind(c, used, "ints", recomp_load64(c, box + 24), recomp_load32(c, box + 36), recomp_load64(c, box + 16),
+                           recomp_load32(c, box + 8), 40, 0x1c, 0);
+    }
+    if (keys) used = oot_fl_keys(c, mgr, used);
+    oot_extra.ok = 1;
+    oot_extra_say("%zu bytes", used);
+}
+static void oot_take_run(Ctx *c, const char *verb, const char *arg, int n) {
+    const uint32_t song = oot_song_flag(arg);
+    if (!strcmp(verb, "take") && song) {
+        if (!oot_gamedata_set_bool(c, song, 0)) return oot_extra_say("song %s: flag unavailable", arg);
+        oot_extra.ok = 1;
+        return oot_extra_say("%s unlearned", arg);
+    }
+    char alias[64] = "";
+    const char *spellings[2] = {arg, oot_mask_alias(arg, alias, sizeof alias) ? alias : NULL};
+    int total = 0, status = 0;
+    for (unsigned k = 0; k < 2; k++) {
+        if (!spellings[k]) continue;
+        const int have = oot_pouch_count(c, spellings[k]);
+        if (have < 0) return oot_extra_say("the pouch is not ready (no save loaded)");
+        if (have == 0) continue;
+        total += have;
+        int delta = -have;
+        if (!strcmp(verb, "pouchset")) delta = n - have;
+        else if (n > 0 && n < have) delta = -n;
+        if (delta) status = oot_pouch_change(c, spellings[k], delta);
+        if (!strcmp(verb, "pouchset")) break;
+    }
+    if (!strcmp(verb, "pouchset") && total == 0 && n > 0) status = oot_pouch_change(c, arg, n);
+    int now = 0;
+    for (unsigned k = 0; k < 2; k++) {
+        const int held = spellings[k] ? oot_pouch_count(c, spellings[k]) : 0;
+        if (held > 0) now += held;
+    }
+    oot_extra.ok = 1;
+    oot_extra_say("%s: had %d, now %d (event status %d)", arg, total, now, status);
+}
+static int oot_foe_life(Ctx *c, uint64_t player, uint64_t actor, uint64_t *rec, uint64_t *max_rec) {
+    const uint64_t obj = oot_find_life_of(c, player, actor);
+    if (!obj) return 0;
+    *rec = recomp_load64(c, obj + 0x1c10), *max_rec = recomp_load64(c, obj + 0x1c18);
+    return *rec >= HOS_HEAP_BASE && hos_guest_range(*rec, 16) && *max_rec >= HOS_HEAP_BASE && hos_guest_range(*max_rec, 16);
+}
+static void oot_foe_run(Ctx *c, uint64_t link_actor, uint64_t player, const char *verb, const char *arg, int n) {
+    unsigned long long addr = 0;
+    if (sscanf(arg, "%llx", &addr) != 1 || addr < HOS_HEAP_BASE || addr == link_actor) return oot_extra_say("%s: an actor address (the id of enemies)", verb);
+    uint64_t rec, max_rec;
+    if (!oot_foe_life(c, player, addr, &rec, &max_rec)) return oot_extra_say("no readable life component belongs to %#llx", addr);
+    const int cur = (int32_t)recomp_load32(c, rec + 8), max = (int32_t)recomp_load32(c, max_rec + 8);
+    if (cur < 0 || cur > 100000 || max < 0 || max > 100000) return oot_extra_say("the life of %#llx reads %d/%d: not plausible, left alone", addr, cur, max);
+    int to = cur - n;
+    if (!strcmp(verb, "foehp")) to = n;
+    if (to < 0) to = 0;
+    recomp_store32(c, rec + 8, (uint32_t)to);
+    oot_extra.ok = 1;
+    oot_extra_say("%#llx life %d/%d -> %d/%d", addr, cur, max, to, max);
+}
+
+static struct {
+    int mode;   /* 0 off, 1 keep the game's eye and turn (yaw, pitch), 2 keep the eye and look at a point, 3 eye and target given,
+                   4 keep the eye and follow an actor */
+    double eye[3], target[3], yaw, pitch;
+    uint64_t actor;
+} oot_cam;
+static SRWLOCK oot_view_lock = SRWLOCK_INIT;
+static int oot_actor_ok(Ctx *c, uint64_t a);
+static void oot_cam_run(Ctx *c, uint64_t link_actor, const char *arg) {
+    char word[16] = "";
+    double v[6] = {0};
+    unsigned long long addr = 0;
+    if (sscanf(arg, "%15s", word) != 1) return oot_extra_say("camera: off | aim YAW PITCH | look X Y Z | at EX EY EZ TX TY TZ | follow ADDR (radians; yaw 0 toward +z, pi/2 toward +x, pitch up positive)");
+    const char *rest = arg + strlen(word);
+    AcquireSRWLockExclusive(&oot_view_lock);
+    int ok = 1;
+    if (!strcmp(word, "off")) oot_cam.mode = 0;
+    else if (!strcmp(word, "aim") && sscanf(rest, "%lf %lf", &v[0], &v[1]) == 2 && isfinite(v[0]) && isfinite(v[1])) {
+        oot_cam.mode = 1, oot_cam.yaw = v[0] + 3.14159265358979323846, oot_cam.pitch = -fmax(-1.55, fmin(1.55, v[1]));
+    } else if (!strcmp(word, "look") && sscanf(rest, "%lf %lf %lf", &v[0], &v[1], &v[2]) == 3 && isfinite(v[0] + v[1] + v[2])) {
+        oot_cam.mode = 2, memcpy(oot_cam.target, v, 3 * sizeof v[0]);
+    } else if (!strcmp(word, "at") && sscanf(rest, "%lf %lf %lf %lf %lf %lf", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5]) == 6 && isfinite(v[0] + v[1] + v[2] + v[3] + v[4] + v[5])) {
+        oot_cam.mode = 3, memcpy(oot_cam.eye, v, 3 * sizeof v[0]), memcpy(oot_cam.target, v + 3, 3 * sizeof v[0]);
+    } else if (!strcmp(word, "follow") && sscanf(rest, "%llx", &addr) == 1 && oot_actor_ok(c, addr) && addr != link_actor) {
+        oot_cam.mode = 4, oot_cam.actor = addr;
+    } else ok = 0;
+    ReleaseSRWLockExclusive(&oot_view_lock);
+    if (!ok) return oot_extra_say("camera: bad arguments (or not an actor): off | aim YAW PITCH | look X Y Z | at EX EY EZ TX TY TZ | follow ADDR");
+    oot_extra.ok = 1;
+    oot_extra_say("camera %s (the picture only: the game's own camera and Link are not touched)", word);
+}
+
+static char oot_ev_request[64], oot_ev_timeline[64];
+static volatile int64_t oot_ev_request_at, oot_ev_timeline_at;
+static volatile unsigned oot_ev_count;
+static void oot_ev_note(Ctx *c, uint64_t p, int timeline) {
+    char *to = timeline ? oot_ev_timeline : oot_ev_request;
+    if (p < HOS_HEAP_BASE || !hos_guest_range(p, 2)) return;
+    size_t i = 0;
+    for (; i + 1 < sizeof oot_ev_request; i++) {
+        if (!hos_guest_range(p + i, 1)) break;
+        to[i] = (char)recomp_load8(c, p + i);
+        if ((unsigned char)to[i] < 32 || to[i] == '"' || to[i] == '\\') break;
+    }
+    to[i] = 0;
+    if (timeline) oot_ev_timeline_at = hos_now_ns();
+    else oot_ev_request_at = hos_now_ns(), oot_ev_count++;
+}
+static void oot_event_run(Ctx *c) {
+    const int64_t now = hos_now_ns();
+    const int playing = oot_event_playing(c) ? 1 : 0;
+    oot_extra.ok = 1;
+    oot_extra_say("{\"playing\":%d,\"request\":\"%s\",\"request_ms_ago\":%lld,\"timeline\":\"%s\",\"timeline_ms_ago\":%lld,\"requests\":%u}", playing,
+                  oot_ev_request, oot_ev_request_at ? (long long)((now - oot_ev_request_at) / 1000000) : -1, oot_ev_timeline,
+                  oot_ev_timeline_at ? (long long)((now - oot_ev_timeline_at) / 1000000) : -1, oot_ev_count);
+}
+
+static int oot_actor_pos(Ctx *c, uint64_t a, float p[3]) {
+    if (!oot_actor_ok(c, a)) return 0;
+    for (unsigned i = 0; i < 3; i++)
+        if (!isfinite(p[i] = oot_load_float(c, a + 796 + i * 4))) return 0;
+    return 1;
+}
+#define OOT_ACTOR_VT 0x84b45e18ULL   /* (an actor's vtable: Link's, any actor's of the list) */
+static int oot_actor_ok(Ctx *c, uint64_t a);
+static int oot_prop_scan(Ctx *c, uint64_t player, uint64_t skip, const float at[3], float radius, uint64_t *out, int cap) {
+    int n = 0;
+    if (player < HOS_HEAP_BASE) return 0;
+    const uint64_t lo = HOS_HEAP_BASE;
+    for (uint64_t off = 0; off < 0x80000000ULL && n < cap; off += 0x100000) {
+        const uint64_t *p = (const uint64_t *)hos_guest_range(lo + off, 0x100000);
+        if (!p) continue;
+        for (size_t k = 0; k < 0x100000 / 8 && n < cap; k++) {
+            if (p[k] != OOT_ACTOR_VT) continue;
+            const uint64_t a = lo + off + k * 8;
+            if (a == skip || !hos_guest_range(a, 0x340)) continue;
+            float d2 = 0;
+            for (unsigned i = 0; i < 3; i++) {
+                const float v = oot_load_float(c, a + 796 + i * 4), dv = v - at[i];
+                d2 += dv * dv;
+            }
+            if (!(d2 <= radius * radius)) continue;
+            out[n++] = a;
+        }
+    }
+    return n;
+}
+static int oot_actor_ok(Ctx *c, uint64_t a) { return a >= HOS_HEAP_BASE && hos_guest_range(a, 0x340) && recomp_load64(c, a) == OOT_ACTOR_VT; }
 static void oot_update_player_cheats(Ctx *c, uint64_t actor, uint64_t components) {
     int rx_option(int id, int otherwise);
     static uint64_t flying_actor, marked_actor, marked_controller;
@@ -1585,9 +3767,21 @@ static void oot_update_player_cheats(Ctx *c, uint64_t actor, uint64_t components
     if (!action) action = __atomic_exchange_n(&hos_oot_live_action, 0, __ATOMIC_RELAXED);
     int bridge_ticket = 0;   /* (the control bridge's teleport or age switch, host/control.c: what came of it is kept for its reply) */
     int bridge_adult = -1;   /* (the bridge's age switch: the age wanted, 1 the adult) */
+    int bridge_warp = 0;   /* (the bridge's warp: the return to the mark, to bridge_pos) */
+    float bridge_pos[3] = {0};
     if (!action) {
-        const int asked = oot_bridge_teleport_take(&bridge_ticket);
-        if (asked & OOT_BRIDGE_AGE) action = OOT_AGE_ACTION, bridge_adult = asked & 1;
+        const int asked = oot_bridge_teleport_take(&bridge_ticket, bridge_pos);
+        if (asked & OOT_BRIDGE_WARP) {
+            int loading = 0;
+            teleport.why = NULL;
+            if (oot_event_playing(c)) teleport.why = "an event is playing (a cutscene, a map change's)";
+            else if (oot_gamedata_bool(c, 0xef2b60c2u, &loading) && loading) teleport.why = "a map is loading";
+            if (teleport.why) {
+                hos_log("cheats: warp refused: %s", teleport.why);
+                oot_bridge_teleport_done(bridge_ticket, 0);
+            } else action = 3, bridge_warp = 1;
+        } else if (asked & OOT_BRIDGE_AGE) action = OOT_AGE_ACTION, bridge_adult = asked & 1;
+        else if (asked & OOT_BRIDGE_TPAGE) action = OOT_TELEPORT_ACTION + (asked & 0xffff) - 1, bridge_adult = (asked >> 19) & 1;
         else if (asked) action = OOT_TELEPORT_ACTION + asked - 1;
     }
     {   /* (longshot, issue 1113) an input recording's playback gives the recording's actions at their frame and takes none
@@ -1606,9 +3800,19 @@ static void oot_update_player_cheats(Ctx *c, uint64_t actor, uint64_t components
     int taken = action;   /* (what the game took, for an input recording: not an age switch to the age Link has) */
     oot_teleport_followup(c, actor);
     oot_inventory_refresh(c, now);
+    {
+        const uint64_t movement = components ? recomp_load64(c, components + 800) : 0;
+        oot_debug_overlay(c, actor, movement >= HOS_HEAP_BASE + 0x1d50 ? movement - 0x1d50 : 0, now);
+    }
+    oot_labels_tick(c, actor, now);   /* (the bridge's actor labels) */
+    oot_aim_tick(c, actor, now);   /* (the bridge's aim marker and the pad's place requests) */
     oot_player_speed(c, components);
     oot_map_refresh(c, now);
-    if (action >= OOT_CHEAT_ITEM_ACTION && action < OOT_CHEAT_ITEM_ACTION + 256 * (int)OOT_ITEM_COUNT) {
+    if (action == OOT_EXTRA_ACTION) {
+        const uint64_t movement = components ? recomp_load64(c, components + 800) : 0;
+        oot_extra_run(c, movement >= HOS_HEAP_BASE + 0x1d50 ? movement - 0x1d50 : 0, actor);
+        __atomic_store_n(&oot_extra.phase, 2, __ATOMIC_RELEASE);
+    } else if (action >= OOT_CHEAT_ITEM_ACTION && action < OOT_CHEAT_ITEM_ACTION + 256 * (int)OOT_ITEM_COUNT) {
         oot_inventory_edit(c, action);
     } else if (action == OOT_AGE_ACTION) {
         int child = 1;   /* (the bridge's: Link's age now, not its sample's; already the age wanted, nothing to flip) */
@@ -1621,7 +3825,11 @@ static void oot_update_player_cheats(Ctx *c, uint64_t actor, uint64_t components
             if (bridge_ticket) oot_bridge_teleport_done(bridge_ticket, sent);
         }
     } else if (action >= OOT_TELEPORT_ACTION) {
+        int was_child = 1;
+        const int flip = bridge_adult >= 0 && oot_gamedata_bool(c, 0xcea220d3u, &was_child) && !was_child != bridge_adult;
+        if (flip) oot_gamedata_set_bool(c, 0xcea220d3u, !was_child);
         const int sent = oot_teleport(c, actor, (unsigned)(action - OOT_TELEPORT_ACTION));
+        if (flip && !sent) oot_gamedata_set_bool(c, 0xcea220d3u, was_child);
         if (bridge_ticket) oot_bridge_teleport_done(bridge_ticket, sent);
     } else if (action >= 200) {
         oot_edit_pouch(c, action);
@@ -1634,9 +3842,19 @@ static void oot_update_player_cheats(Ctx *c, uint64_t actor, uint64_t components
 
     // Follow OneShotPhysicsCctChangePosition to Link's controller.
     const uint64_t controller = oot_player_controller(c, components);
-    if (!controller || recomp_load64(c, 0x84c54f10ULL + 0xe8) != 0x806d2530ULL) return;
-    A64Fn change_position = a64_lookup(0x806d2530ULL);
-    if (!change_position) return;
+    A64Fn change_position = controller && recomp_load64(c, 0x84c54f10ULL + 0xe8) == 0x806d2530ULL ? a64_lookup(0x806d2530ULL) : NULL;
+    if (!change_position) {
+        if (bridge_warp) {
+            teleport.why = "Link's controller was not found";
+            oot_bridge_teleport_done(bridge_ticket, 0);
+        }
+        return;
+    }
+    if (bridge_warp) {
+        memcpy(mark, bridge_pos, sizeof mark);
+        marked_actor = actor;
+        marked_controller = controller;
+    }
 
     if (action == 2) {
         for (unsigned i = 0; i < 3; i++) {
@@ -1720,7 +3938,12 @@ static void oot_update_player_cheats(Ctx *c, uint64_t actor, uint64_t components
     flight_transform_controller = 0;
     *c = saved;
     if (returning) hos_log("cheats: returned to %.2f %.2f %.2f", mark[0], mark[1], mark[2]);
+    if (bridge_warp) {
+        teleport.banc = NULL;
+        oot_bridge_teleport_done(bridge_ticket, 1);
+    }
 }
+#else
 #endif
 
 /* (host/discord_rpc.c) when Link's update last ran (hos_now_ns), 0 never: the place in the Discord status is his map's while
@@ -1806,6 +4029,8 @@ int hos_oot_opening(Ctx *c, int mode) {
     static char logged[64];
     char name[80];
     uint64_t p = 0;
+    if (c && mode == 0 && c->x[1]) oot_ev_note(c, recomp_load64(c, c->x[1] + 6800), 0);
+    if (c && mode == 1 && c->x[1]) oot_ev_note(c, recomp_load64(c, c->x[1]), 1);
     if (mode == 3) {
         armed = 0;
         logged[0] = 0;
@@ -1929,6 +4154,18 @@ void hos_oot_lift_player(Ctx *c, uint64_t actor) {
 }
 
 #if defined(_WIN32) || defined(__linux__)   /* (the debug tools: host/posix has what they call) */
+static void oot_store_axes(Ctx *c, uint64_t out, const double axes[3][3], const double eye[3]) {
+    for (int row = 0; row < 3; row++) {
+        const double *axis = axes[row];
+        const float values[4] = {(float)axis[0], (float)axis[1], (float)axis[2],
+            (float)-(axis[0] * eye[0] + axis[1] * eye[1] + axis[2] * eye[2])};
+        for (int col = 0; col < 4; col++) {
+            uint32_t bits;
+            memcpy(&bits, &values[col], sizeof bits);
+            recomp_store32(c, out + (row * 4 + col) * 4, bits);
+        }
+    }
+}
 static void oot_build_free_view(Ctx *c, uint64_t view, uint64_t out) {
     int rx_option(int id, int otherwise);
     static uint64_t active_view;
@@ -1975,16 +4212,53 @@ static void oot_build_free_view(Ctx *c, uint64_t view, uint64_t out) {
         for (int i = 0; i < 3; i++)
             eye[i] += step * (right * axes[0][i] - forward * axes[2][i]);
     }
-    for (int row = 0; row < 3; row++) {
-        const double *axis = axes[row];
-        const float values[4] = {(float)axis[0], (float)axis[1], (float)axis[2],
-            (float)-(axis[0] * eye[0] + axis[1] * eye[1] + axis[2] * eye[2])};
-        for (int col = 0; col < 4; col++) {
-            uint32_t bits;
-            memcpy(&bits, &values[col], sizeof bits);
-            recomp_store32(c, out + (row * 4 + col) * 4, bits);
-        }
+    oot_store_axes(c, out, axes, eye);
+}
+
+/* (longshot) The debug radar's floating labels (host/control_radar.inc): the gameplay view's matrix as it now stands (the game's,
+   or the free or the bridge's camera's, written just before), 3x4 at +8, rows right, up and back with their translations, and
+   the camera's vertical angle: camera zero's +0x13c, the float nx2/oot_fov.py's hook loads (as the Insert menu's Field of view
+   scales it, outside an event); 0 when it does not read as an angle */
+static void oot_radar_view(Ctx *c, uint64_t view) {
+    void hos_control_radar_view(const float m[12], float fov);
+    int rx_option(int id, int otherwise);
+    float m[12];
+    int ok = 1;
+    for (unsigned i = 0; i < 12; i++) {
+        m[i] = oot_load_float(c, view + 8 + i * 4);
+        if (!isfinite(m[i]) || fabsf(m[i]) > 1e7f) ok = 0;
     }
+    for (unsigned row = 0; ok && row < 3; row++) {
+        const float n = m[row * 4] * m[row * 4] + m[row * 4 + 1] * m[row * 4 + 1] + m[row * 4 + 2] * m[row * 4 + 2];
+        if (!(n > 0.9f && n < 1.1f)) ok = 0;
+    }
+    const uint64_t camera = oot_gameplay_camera(c);
+    float fov = camera ? oot_load_float(c, camera + 0x13c) : 0.0f;
+    if (!isfinite(fov) || fov < 0.087f || fov > 2.5f) fov = 0.0f;
+    const int percent = rx_option(HOS_OPT_FOV, 100);
+    if (fov > 0.0f && percent != 100 && percent >= 50 && percent <= 150 && !oot_event_playing(c))
+        fov = fminf(2.443460953f, fmaxf(0.087266463f, fov * ((float)percent / 100.0f)));
+    hos_control_radar_view(ok ? m : NULL, fov);
+}
+
+/* (longshot) The bridge's camera: the picture's view looks where the verb says, the game's own camera untouched */
+static void oot_override_view(Ctx *c, uint64_t view, uint64_t out) {
+    double eye[3], target[3], yaw = oot_cam.yaw, pitch = oot_cam.pitch;
+    for (int i = 0; i < 3; i++) eye[i] = oot_cam.mode == 3 ? oot_cam.eye[i] : oot_load_double(c, view + 96 + (uint64_t)i * 8);
+    if (oot_cam.mode != 1) {
+        if (oot_cam.mode == 4) {
+            float p[3];
+            if (!oot_actor_pos(c, oot_cam.actor, p)) return (void)(oot_cam.mode = 0);
+            target[0] = p[0], target[1] = p[1] + 0.9, target[2] = p[2];
+        } else memcpy(target, oot_cam.target, sizeof target);
+        const double x = target[0] - eye[0], y = target[1] - eye[1], z = target[2] - eye[2], h = hypot(x, z);
+        if (!isfinite(x + y + z) || h < 1e-6) return;
+        yaw = atan2(-x, -z), pitch = atan2(-y, h);
+    }
+    if (!isfinite(eye[0] + eye[1] + eye[2])) return;
+    const double sy = sin(yaw), cy = cos(yaw), sp = sin(pitch), cp = cos(pitch);
+    const double axes[3][3] = {{cy, 0, -sy}, {-sp * sy, cp, -sp * cy}, {cp * sy, sp, cp * cy}};
+    oot_store_axes(c, out, axes, eye);
 }
 #endif
 
@@ -1996,11 +4270,16 @@ void hos_oot_free_view(Ctx *c, uint64_t view) {
     // Camera zero supplies the gameplay view. The same matrix routine also serves other cameras.
     if (oot_gameplay_view(c) != view) return;
 
-    static SRWLOCK lock = SRWLOCK_INIT;
-    AcquireSRWLockExclusive(&lock);
+    AcquireSRWLockExclusive(&oot_view_lock);
     const int enabled = rx_option(HOS_OPT_CHEAT_CAMERA, 0);
-    oot_build_free_view(c, enabled ? view : 0, view + 8);
-    ReleaseSRWLockExclusive(&lock);
+    if (oot_cam.mode) {
+        oot_build_free_view(c, 0, view + 8);
+        oot_override_view(c, view, view + 8);
+    } else oot_build_free_view(c, enabled ? view : 0, view + 8);
+    ReleaseSRWLockExclusive(&oot_view_lock);
+    if (__atomic_load_n(&hos_control_debug_enabled, __ATOMIC_RELAXED) || __atomic_load_n(&hos_control_labels_enabled, __ATOMIC_RELAXED) ||
+        __atomic_load_n(&hos_control_aim_enabled, __ATOMIC_RELAXED))
+        oot_radar_view(c, view);   /* (the radar's floating labels, the actor labels and the aim marker) */
 #else
     (void)c;
     (void)view;

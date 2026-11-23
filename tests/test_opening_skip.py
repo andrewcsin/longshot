@@ -57,6 +57,7 @@ static uint64_t recomp_load64(Ctx *c, uint64_t a) {
 }
 static void recomp_store8(Ctx *c, uint64_t a, uint64_t v) { (void)c; mem[a] = (uint8_t)v; }
 static void put64(uint64_t a, uint64_t v) { memcpy(mem + a, &v, 8); }
+static void oot_ev_note(Ctx *c, uint64_t p, int timeline) { (void)c; (void)p; (void)timeline; }   /* (the bridge's eventinfo: what the opening asked) */
 int rx_option(int id, int otherwise) { return id == HOS_OPT_SKIP_OPENING ? opt : otherwise; }
 void hos_log(const char *fmt, ...) {
     va_list ap; va_start(ap, fmt);

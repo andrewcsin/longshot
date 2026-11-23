@@ -24,6 +24,7 @@
 
    tests/control_test.c builds this file with a fake game (HOS_CONTROL_NO_GAME) and drives it over a real socket. */
 #include "control.h"
+#include "oot_actor_labels.h"   /* (actors and labels take name prefixes) */
 
 #include <ctype.h>
 #include <errno.h>
@@ -32,6 +33,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>   /* (time(): control_aim.inc; the Windows branch got it through windows.h in the game build only) */
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -88,7 +90,15 @@ static int64_t ctl_now_ns(void) {
     return (int64_t)t.tv_sec * 1000000000 + t.tv_nsec;
 }
 #endif
-
+/* (longshot) a wait of ms on the calling thread */
+static void ctl_sleep_ms(int ms) {
+#ifdef _WIN32
+    Sleep((DWORD)ms);
+#else
+    struct timespec t = {ms / 1000, (long)(ms % 1000) * 1000000L};
+    while (nanosleep(&t, &t) != 0 && errno == EINTR) {}
+#endif
+}
 /* ---- a growing text buffer, and JSON written into it ---- */
 typedef struct { char *p; size_t n, cap; int failed; } Buf;
 
@@ -106,6 +116,7 @@ static void buf_put(Buf *b, const char *s, size_t n) {
     b->p[b->n] = 0;
 }
 static void buf_puts(Buf *b, const char *s) { buf_put(b, s, strlen(s)); }
+static void buf_printf(Buf *b, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 static void buf_printf(Buf *b, const char *fmt, ...) {
     char tmp[512];
     va_list ap;
@@ -322,6 +333,7 @@ typedef struct {
     int mem_slot;   /* P_MEM */
     int dest;       /* P_TELEPORT: the destination (token: the game's ticket); -1 the age switch's */
     int adult_to;   /* P_TELEPORT for the age switch: 1 to the adult, 0 to the child */
+    float warp[3];  /* P_TELEPORT for a warp (dest -2): where to */
     uint64_t sample_ticket;   /* P_STATUS: coalesced next-Link-update snapshot */
 } Pending;
 
@@ -362,6 +374,7 @@ static struct {
     int64_t next_sample;
     double fps, draws;
     int have_draws, state, candidate, candidate_n, seen_menu, state_changes, loading_ends, loading_starts;
+    int64_t state_since_ns;   /* when the state last changed (status's state_s and loading_s) */
     int width, height;
     int64_t replayed;   /* the renderer's presents (shots count in these) */
     char map[80];       /* the map the game is in, the last one known ("" before any); map_changes: how often it changed */
@@ -373,6 +386,7 @@ static struct {
     volatile int log_wanted;
 } G = {.mu = CTL_MUTEX_INIT, .log_mu = CTL_MUTEX_INIT};
 
+static void ctl_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 static void ctl_log(const char *fmt, ...) {
     char line[600];
     va_list ap;
@@ -527,6 +541,7 @@ static void stats_tick(int64_t now) {
         if (next == S_LOADING) G.loading_starts++;
         if (from == S_LOADING) G.loading_ends++;
         G.state = next;
+        G.state_since_ns = now;
         G.state_changes++;
         /* subscribers: the change */
         for (int i = 0; i < CTL_CONNS; i++) {
@@ -554,6 +569,7 @@ static void reply_end(Conn *c, Buf *b) {
     if (c && !b->failed) buf_put(&c->out, b->p, b->n);
     buf_free(b);
 }
+static void reply_error(Conn *c, const char *id, const char *code, const char *fmt, ...) __attribute__((format(printf, 4, 5)));
 static void reply_error(Conn *c, const char *id, const char *code, const char *fmt, ...) {
     char msg[400];
     va_list ap;
@@ -921,6 +937,10 @@ static void status_reply(int ci, const char *id, const char *sample, int64_t now
     reply_start(&b, id, 1);
     buf_printf(&b, ",\"protocol\":1,\"fps\":%.1f,\"state\":\"%s\",\"stalled\":%s", G.fps, STATES[G.state],
                G.frame && now - G.last_frame_ns > 1000000000 ? "true" : "false");
+    /* (seconds in the current state, and in the current load: 0 when not loading. A normal map change loads in a few seconds; a test can
+       tell a slow load from a hung one by this growing) */
+    const double state_s = G.state_since_ns ? (now - G.state_since_ns) / 1e9 : 0;
+    buf_printf(&b, ",\"state_s\":%.1f,\"loading_s\":%.1f,\"loads\":%d", state_s, G.state == S_LOADING ? state_s : 0.0, G.loading_starts);
     if (G.have_draws)
         buf_printf(&b, ",\"draws\":%.1f,\"replayed\":%lld,\"window\":{\"width\":%d,\"height\":%d}", G.draws,
                    (long long)G.replayed, G.width, G.height);
@@ -1380,7 +1400,7 @@ static void cmd_teleport(int ci, const JDoc *d, int req, const char *id) {
         buf_puts(&b, "]");
         return reply_end(c, &b);
     }
-    int index = -1;
+    int index = -1, want_age = -1;   /* (want_age: the age whose map was named, when the destination's two maps differ) */
     if (to->type == J_NUM && to->num == floor(to->num) && to->num >= 0 && to->num < 256) index = (int)to->num;
     else if (to->type == J_STR) {   /* (a map's name, the child's or the adult's, in any case) */
         char want[80], name[80];
@@ -1388,7 +1408,13 @@ static void cmd_teleport(int ci, const JDoc *d, int req, const char *id) {
         for (int i = 0; i < 256 && index < 0 && G.game->destination(i, &child, &adult); i++)
             for (int age = 0; age < 2 && index < 0; age++) {
                 const char *m = age ? adult : child;
-                if (m && (name_norm(name, sizeof name, m), !strcmp(name, want))) index = i;
+                if (m && (name_norm(name, sizeof name, m), !strcmp(name, want))) {
+                    index = i;
+                    const char *other = age ? child : adult;
+                    char on[80] = "";
+                    if (other) name_norm(on, sizeof on, other);
+                    want_age = other && !strcmp(on, want) ? -1 : age;
+                }
             }
     }
     if (index < 0 || !G.game->destination(index, &child, &adult))
@@ -1399,7 +1425,7 @@ static void cmd_teleport(int ci, const JDoc *d, int req, const char *id) {
     if (bad) return reply_error(c, id, "bad_request", "timeout: seconds");
     Pending *p = wait ? pending_new(ci, id, P_TELEPORT) : NULL;
     if (wait && !p) return reply_error(c, id, "busy", "too many requests waiting");
-    const int ticket = G.game->teleport(index);
+    const int ticket = want_age >= 0 && G.game->teleport_age ? G.game->teleport_age(index, want_age) : G.game->teleport(index);
     if (ticket <= 0) {
         if (p) p->used = 0;
         return reply_error(c, id, "not_found", "no destination %d", index);
@@ -1455,20 +1481,541 @@ static void cmd_age(int ci, const JDoc *d, int req, const char *id) {
     reply_end(c, &b);
 }
 
-/* (pending_tick) what came of a teleport or an age switch: sent, refused, replaced, or not taken in time (then cancelled) */
+/* ---- (OoT) warp x y z: Link moved to a position of this map at the player's next update, as the cheat's return to the
+   mark does it. Refused while an event plays or a map loads. The reply gives the position asked for ---- */
+static void cmd_warp(int ci, const JDoc *d, int req, const char *id) {
+    Conn *c = &G.conns[ci];
+    if (!G.game->warp || !G.game->teleport_result) return reply_error(c, id, "unavailable", "this game has no warp");
+    int bad = 0;
+    const double pos[3] = {num_arg(d, req, "x", NAN, &bad), num_arg(d, req, "y", NAN, &bad), num_arg(d, req, "z", NAN, &bad)};
+    if (bad || pos[0] != pos[0] || pos[1] != pos[1] || pos[2] != pos[2] || fabs(pos[0]) > 1e6 || fabs(pos[1]) > 1e6 || fabs(pos[2]) > 1e6)
+        return reply_error(c, id, "bad_request", "x, y, z: numbers (metres, as status's pos)");
+    const int64_t deadline = deadline_arg(d, req, 10, &bad);
+    if (bad) return reply_error(c, id, "bad_request", "timeout: seconds");
+    Pending *p = pending_new(ci, id, P_TELEPORT);
+    if (!p) return reply_error(c, id, "busy", "too many requests waiting");
+    const int ticket = G.game->warp((float)pos[0], (float)pos[1], (float)pos[2]);
+    if (ticket <= 0) {
+        p->used = 0;
+        return reply_error(c, id, "unavailable", "the game did not take the warp");
+    }
+    ctl_log("control: warp to %.2f %.2f %.2f asked for", pos[0], pos[1], pos[2]);
+    p->token = ticket, p->dest = -2, p->deadline = deadline;
+    for (int i = 0; i < 3; i++) p->warp[i] = (float)pos[i];
+}
+
+/* ---- caption: a panel the renderer draws at the bottom left of the screen (gpu/vk/vk_menu.cpp draw_caption) until it is
+   changed or cleared: test, expect, result. Any of them given replaces it (a new test without a result clears the result);
+   none given, or "clear": true, clears all. Each is cut at CTL_CAPTION_LEN - 1 bytes (not in the middle of a UTF-8 character);
+   the renderer reads them from its thread through hos_control_caption, under cap_mu ---- */
+#define CTL_CAPTION_LEN 320
+static struct {
+    ctl_mutex mu;
+    char text[3][CTL_CAPTION_LEN];
+    char flash[96];   /* (longshot) a note shown as the result line for a while (the aim's place and remove), over the result */
+    int64_t flash_until;
+} cap = {.mu = CTL_MUTEX_INIT};
+int hos_control_caption(char out[3][CTL_CAPTION_LEN]) {
+    ctl_lock(&cap.mu);
+    memcpy(out, cap.text, sizeof cap.text);
+    if (cap.flash[0] && ctl_now_ns() < cap.flash_until) snprintf(out[2], CTL_CAPTION_LEN, "%s", cap.flash);
+    ctl_unlock(&cap.mu);
+    return out[0][0] || out[1][0] || out[2][0];
+}
+static void caption_flash_for(const char *text, int ms) {
+    ctl_lock(&cap.mu);
+    snprintf(cap.flash, sizeof cap.flash, "%s", text);
+    cap.flash_until = ctl_now_ns() + (int64_t)ms * 1000000LL;
+    ctl_unlock(&cap.mu);
+}
+static void caption_copy(char *dst, const char *src) {
+    size_t n = strlen(src);
+    if (n > CTL_CAPTION_LEN - 1) {
+        n = CTL_CAPTION_LEN - 1;
+        while (n > 0 && ((unsigned char)src[n] & 0xC0) == 0x80) n--;
+    }
+    memcpy(dst, src, n);
+    dst[n] = 0;
+    for (size_t i = 0; i < n; i++)
+        if ((unsigned char)dst[i] < 32 && dst[i] != '\n') dst[i] = ' ';
+}
+static void cmd_caption(int ci, const JDoc *d, int req, const char *id) {
+    Conn *c = &G.conns[ci];
+    static const char *const keys[3] = {"test", "expect", "result"};
+    const JNode *n[3];
+    int any = 0;
+    for (int i = 0; i < 3; i++) {
+        n[i] = j_get(d, req, keys[i]);
+        if (n[i] && n[i]->type != J_STR && n[i]->type != J_NULL) return reply_error(c, id, "bad_request", "%s: a string", keys[i]);
+        any |= n[i] && n[i]->type == J_STR;
+    }
+    ctl_lock(&cap.mu);
+    if (!any || bool_arg(d, req, "clear", 0)) memset(cap.text, 0, sizeof cap.text);
+    else {
+        if (n[0] && n[0]->type == J_STR && !(n[2] && n[2]->type == J_STR)) cap.text[2][0] = 0;
+        for (int i = 0; i < 3; i++)
+            if (n[i] && n[i]->type == J_STR) caption_copy(cap.text[i], n[i]->s);
+    }
+    ctl_unlock(&cap.mu);
+    Buf b = {0};
+    reply_start(&b, id, 1);
+    buf_printf(&b, ",\"caption\":%s", any && !bool_arg(d, req, "clear", 0) ? "true" : "false");
+    reply_end(c, &b);
+}
+
+/* ---- debug on|off (longshot): the overlay panel (gpu/vk/vk_menu.cpp draw_debug) above the caption; the game side
+   (hos_main.c oot_debug_overlay) fills the text four times a second while it is on ---- */
+#define CTL_DEBUG_LEN 1280
+#define OOT_EN_JSON_CAP (512 * 520 + 512)
+volatile int hos_control_debug_enabled;
+static struct {
+    ctl_mutex mu;
+    char text[CTL_DEBUG_LEN];
+} dbg = {.mu = CTL_MUTEX_INIT};
+void hos_control_debug_set(const char *text) {
+    ctl_lock(&dbg.mu);
+    snprintf(dbg.text, sizeof dbg.text, "%s", text);
+    ctl_unlock(&dbg.mu);
+}
+int hos_control_debug_text(char out[CTL_DEBUG_LEN]) {
+    if (!hos_control_debug_enabled) return 0;
+    ctl_lock(&dbg.mu);
+    snprintf(out, CTL_DEBUG_LEN, "%s", dbg.text[0] ? dbg.text : "DEBUG  waiting for Link (in play)");
+    ctl_unlock(&dbg.mu);
+    return 1;
+}
+static void cmd_debug(int ci, const JDoc *d, int req, const char *id) {
+    Conn *c = &G.conns[ci];
+    const char *v = str_arg(d, req, "state");
+    if (v && *v) {
+        if (!strcmp(v, "on")) hos_control_debug_enabled = 1;
+        else if (!strcmp(v, "off")) hos_control_debug_enabled = 0, hos_control_debug_set("");
+        else return reply_error(c, id, "bad_request", "state: on or off");
+    }
+    Buf b = {0};
+    reply_start(&b, id, 1);
+    buf_printf(&b, ",\"debug\":%s", hos_control_debug_enabled ? "true" : "false");
+    reply_end(c, &b);
+}
+
+/* ---- items, give (OoT, longshot): the Inventory page's names and edits (hos_main.c hos_oot_give). The item is matched by its
+   label or content name with case and punctuation ignored, else by the one label that holds it ---- */
+static void item_key(const char *s, char *out, size_t cap) {
+    size_t n = 0;
+    for (; *s && n + 1 < cap; s++)
+        if (isalnum((unsigned char)*s)) out[n++] = (char)tolower((unsigned char)*s);
+    out[n] = 0;
+}
+static const struct { const char *label, *help; } give_extras[] = {
+    {"Magic", "magic meter (240) and fill it; Magic double: double meter; Magic full: refill; Magic N: set the amount"},
+    {"Stick Bag", "Deku stick capacity 10 (Big Stick Bag 20, Biggest Stick Bag 30)"},
+    {"Nut Bag", "Deku nut capacity 20 (Big Nut Bag 30, Biggest Nut Bag 40)"},
+    {"Bottle: Red Potion", "fills the first empty bottle with it, or gives a new filled one when none is empty (Bottle: Empty gives an empty one; Green Potion, Blue Potion, Blue Fire, Fish, Bug, Fairy, Poe, Big Poe, Milk, Half Milk)"},
+};
+static const struct { const char *key, *pouch; } give_bags[] = {
+    {"stickbag", "Item_StickBag_Small"}, {"bigstickbag", "Item_StickBag_Medium"}, {"biggeststickbag", "Item_StickBag_Large"},
+    {"nutbag", "Item_NutBag_Small"}, {"bignutbag", "Item_NutBag_Medium"}, {"biggestnutbag", "Item_NutBag_Large"},
+};
+static const struct { const char *key, *pouch; } give_bottles[] = {
+    {"redpotion", "Item_Bottle_RedPotion"}, {"greenpotion", "Item_Bottle_GreenPotion"}, {"bluepotion", "Item_Bottle_BluePotion"},
+    {"bluefire", "Item_Bottle_BlueFire"}, {"fish", "Item_Bottle_Fish"}, {"bug", "Item_Bottle_Bug"}, {"fairy", "Item_Bottle_Fairy"},
+    {"empty", "Item_Bottle"}, {"poe", "Item_Bottle_Poe"}, {"bigpoe", "Item_Bottle_BigPoe"}, {"milk", "Item_Bottle_Milk"}, {"halfmilk", "Item_Bottle_HalfMilk"},
+};
+static const char *const give_other[] = {
+    "rupees N            set the rupee count (rupees command)",
+    "health N            hearts now, e.g. 3 or 2.5 (health command)",
+    "hearts N            maximum hearts (hearts command)",
+    "time HOUR           the world clock, 0 to 23 (time command)",
+};
+static void cmd_items(int ci, const char *id) {
+    Conn *c = &G.conns[ci];
+    if (!G.game->item) return reply_error(c, id, "unavailable", "this game has no inventory");
+    Buf b = {0};
+    reply_start(&b, id, 1);
+    buf_puts(&b, ",\"items\":[");
+    const char *label, *name;
+    int kind, have;
+    for (int i = 0; G.game->item(i, &label, &name, &kind, &have); i++) {
+        buf_printf(&b, "%s{\"item\":", i ? "," : "");
+        buf_str(&b, label);
+        buf_puts(&b, ",\"name\":");
+        buf_str(&b, name);
+        buf_printf(&b, ",\"quantity\":%s,\"have\":%d}", kind ? "true" : "false", have);
+    }
+    buf_puts(&b, "],\"extras\":[");
+    for (unsigned i = 0; i < sizeof give_extras / sizeof *give_extras; i++) {
+        buf_printf(&b, "%s{\"item\":", i ? "," : "");
+        buf_str(&b, give_extras[i].label);
+        buf_puts(&b, ",\"help\":");
+        buf_str(&b, give_extras[i].help);
+        buf_puts(&b, "}");
+    }
+    buf_puts(&b, "],\"other\":[");
+    for (unsigned i = 0; i < sizeof give_other / sizeof *give_other; i++) {
+        buf_printf(&b, "%s", i ? "," : "");
+        buf_str(&b, give_other[i]);
+    }
+    buf_puts(&b, "]");
+    reply_end(c, &b);
+}
+/* an edit done by the game at Link's next update (hos_main.c hos_oot_extra), the reply made from what it says */
+static void extra_reply(int ci, const char *id, const char *verb, const char *arg, int n) {
+    Conn *c = &G.conns[ci];
+    if (!G.game->extra) return reply_error(c, id, "unavailable", "this game has no such edit");
+    if (G.state != S_PLAY) return reply_error(c, id, "refused", "not in play: it is done at Link's next update, with a save loaded");
+    char msg[200] = "";
+    const int ok = G.game->extra(verb, arg, n, msg, sizeof msg);
+    if (!ok) return reply_error(c, id, "refused", "%s", msg[0] ? msg : "the game did not take it");
+    ctl_log("control: %s %s: %s", verb, arg, msg);
+    Buf b = {0};
+    reply_start(&b, id, 1);
+    buf_puts(&b, ",\"done\":");
+    buf_str(&b, msg);
+    reply_end(c, &b);
+}
+static void cmd_simple_extra(int ci, const JDoc *d, int req, const char *id, const char *verb) {
+    Conn *c = &G.conns[ci];
+    int bad = 0;
+    if (!strcmp(verb, "time") && j_get(d, req, "secs")) {   /* (a time of day to the second) */
+        const double s = num_arg(d, req, "secs", NAN, &bad);
+        if (bad || s != s || s < 0 || s > 86399 || s != floor(s)) return reply_error(c, id, "bad_request", "secs: seconds since midnight, 0 to 86399");
+        return extra_reply(ci, id, "timesecs", "", (int)s);
+    }
+    double v = num_arg(d, req, "n", NAN, &bad);
+    const char *word = !strcmp(verb, "time") ? str_arg(d, req, "n") : NULL;
+    if (word) {   /* (the clock's words as the client has them, and a number sent as text) */
+        static const struct { const char *w; int h; } hours[] = {{"day", 12}, {"noon", 12}, {"night", 0}, {"midnight", 0}, {"dawn", 6}, {"dusk", 18}};
+        char low[16];
+        size_t li = 0;
+        for (; word[li] && li + 1 < sizeof low; li++) low[li] = (char)tolower((unsigned char)word[li]);
+        low[li] = 0;
+        char *end = NULL;
+        const double t = strtod(low, &end);
+        bad = 0, v = NAN;
+        for (unsigned i = 0; i < sizeof hours / sizeof *hours; i++)
+            if (!strcmp(low, hours[i].w)) v = hours[i].h;
+        if (v != v && end != low && !*end) v = t;
+    }
+    if (bad || v != v || fabs(v) > 1e6) return reply_error(c, id, "bad_request", "n: a number (time: also day, noon, night, midnight, dawn, dusk)");
+    if (!strcmp(verb, "rupees")) {
+        if (v < 0 || v > 9999 || v != floor(v)) return reply_error(c, id, "bad_request", "n: a whole number, 0 to 9999");
+        return extra_reply(ci, id, verb, "", (int)v);
+    }
+    if (!strcmp(verb, "time")) {
+        if (v < 0 || v > 23 || v != floor(v)) return reply_error(c, id, "bad_request", "n: the hour, 0 to 23");
+        return extra_reply(ci, id, verb, "", (int)v);
+    }
+    if (v < 0 || v > 80) return reply_error(c, id, "bad_request", "n: hearts, 0 to 80 (quarters count: 2.5)");
+    extra_reply(ci, id, verb, "", (int)lround(v * 4));
+}
+/* edit VERB [arg] [n]: the test tools' edits the game does at Link's next update (hos_main.c oot_extra_run), by a list of verbs
+   (docs/dev/reference/control-bridge.md "edit"). The reply's done is the game's own words */
+static void cmd_edit(int ci, const JDoc *d, int req, const char *id) {
+    static const char *const verbs[] = {"flagget", "flagset", "take", "pouchset", "foehurt", "foehp", "camera", "eventinfo", "actorkill", "equipset", "equipget", "flag64get", "flag64set", "savehere", "saveinfo"};
+    Conn *c = &G.conns[ci];
+    const char *verb = str_arg(d, req, "verb"), *arg = str_arg(d, req, "arg");
+    int bad = 0;
+    const double n = num_arg(d, req, "n", 0, &bad);
+    int known = 0;
+    for (unsigned i = 0; verb && i < sizeof verbs / sizeof *verbs; i++) known |= !strcmp(verb, verbs[i]);
+    if (!known || bad || fabs(n) > 1e9 || (arg && strlen(arg) > 400))
+        return reply_error(c, id, "bad_request", "verb: flagget flagset take pouchset foehurt foehp camera eventinfo actorkill equipset equipget flag64get flag64set savehere saveinfo; arg: text (at most 400 characters); n: a whole number");
+    extra_reply(ci, id, verb, arg ? arg : "", (int)n);
+}
+static void cmd_give(int ci, const JDoc *d, int req, const char *id) {
+    Conn *c = &G.conns[ci];
+    if (!G.game->item || !G.game->give) return reply_error(c, id, "unavailable", "this game has no inventory");
+    const char *want = str_arg(d, req, "item");
+    if (!want || !*want) return cmd_items(ci, id);
+    int bad = 0;
+    const double count = num_arg(d, req, "count", 1, &bad);
+    if (bad || count != floor(count) || count < 1 || count > 63) return reply_error(c, id, "bad_request", "count: a whole number, 1 to 63");
+    if (G.state != S_PLAY) return reply_error(c, id, "refused", "not in play: it is taken at Link's next update, with a save loaded");
+    char key[96], k2[96];
+    item_key(want, key, sizeof key);
+    if (!key[0]) return reply_error(c, id, "bad_request", "item: a name (give with none lists them)");
+    if (!strncmp(key, "magic", 5)) {
+        const char *rest = key + 5;
+        if (!*rest) return extra_reply(ci, id, "magic", "", 0);
+        if (!strcmp(rest, "full") || !strcmp(rest, "double")) return extra_reply(ci, id, "magic", rest, 0);
+        if (rest[0] >= '0' && rest[0] <= '9') return extra_reply(ci, id, "magic", "set", atoi(rest));
+        return reply_error(c, id, "bad_request", "magic: none, double, full, or an amount");
+    }
+    for (unsigned i = 0; i < sizeof give_bags / sizeof *give_bags; i++)
+        if (!strcmp(key, give_bags[i].key)) return extra_reply(ci, id, "pouch", give_bags[i].pouch, 1);
+    if (!strncmp(key, "bottle", 6) && key[6])
+        for (unsigned i = 0; i < sizeof give_bottles / sizeof *give_bottles; i++)
+            if (!strcmp(key + 6, give_bottles[i].key)) {   /* (a content item hands over a new bottle already filled: an empty one first only left a stray one; the count by name does not show bottles, so the game's words are not used) */
+                char m[200] = "";
+                if (!G.game->extra) return reply_error(c, id, "unavailable", "this game has no such edit");
+                const int empty = !strcmp(give_bottles[i].key, "empty");
+                if (!G.game->extra(empty ? "pouch" : "bottlefill", give_bottles[i].pouch, 1, m, sizeof m)) return reply_error(c, id, "refused", "%s", m[0] ? m : "the game did not take it");
+                ctl_log("control: bottle %s: %s", give_bottles[i].pouch, m);
+                char done[240];
+                snprintf(done, sizeof done, "bottle %s: %s", give_bottles[i].key, m);
+                Buf b = {0};
+                reply_start(&b, id, 1);
+                buf_puts(&b, ",\"done\":");
+                buf_str(&b, done);
+                reply_end(c, &b);
+                return;
+            }
+    const char *label, *name;
+    int kind, have, found = -1, near_item = -1, nears = 0;
+    for (int i = 0; G.game->item(i, &label, &name, &kind, &have) && found < 0; i++) {
+        item_key(label, k2, sizeof k2);
+        if (!strcmp(k2, key)) found = i;
+        else if (strstr(k2, key)) near_item = i, nears++;
+        item_key(name, k2, sizeof k2);
+        if (!strcmp(k2, key)) found = i;
+    }
+    if (found < 0 && nears > 1) return reply_error(c, id, "bad_request", "item: %d items match \"%s\" (give with none lists them)", nears, want);
+    if (found < 0) found = near_item;
+    if (found < 0) return reply_error(c, id, "bad_request", "item: no item named \"%s\" (give with none lists them)", want);
+    G.game->item(found, &label, &name, &kind, &have);
+    char why[160] = "", prep[200] = "";
+    if (kind && G.game->extra && have <= 0) {
+        G.game->extra("prepare", name, 0, prep, sizeof prep);
+        if (strstr(prep, "bag")) ctl_sleep_ms(900);
+    }
+    const int r = G.game->give(found, (int)count, why, sizeof why);
+    if (r == 0) return reply_error(c, id, "refused", "%s", why[0] ? why : "the game did not take it");
+    ctl_log("control: give %s%s", label, r == 2 ? " (has it already)" : "");
+    int now = -1;
+    if (kind) {
+        ctl_sleep_ms(900);
+        const char *l2, *n2;
+        int k3;
+        G.game->item(found, &l2, &n2, &k3, &now);
+    }
+    Buf b = {0};
+    reply_start(&b, id, 1);
+    buf_puts(&b, ",\"item\":");
+    buf_str(&b, label);
+    buf_printf(&b, ",\"had\":%d,\"count\":%d,\"sent\":%s", have, kind ? (int)count : 1, r == 1 ? "true" : "false");
+    if (kind) buf_printf(&b, ",\"now\":%d", now);
+    if (prep[0]) {
+        buf_puts(&b, ",\"prepared\":");
+        buf_str(&b, prep);
+    }
+    reply_end(c, &b);
+}
+
+/* ---- spawn (OoT, longshot): an actor created next to Link by the game's own create request (hos_main.c oot_spawn_run), by its
+   pack's name (Pack/Actor/<name>.pack). The request is taken at Link's next update; whether the actor appears is looked for for
+   6 s (its pack may not be loaded in this map, or may not load: that is "not available here") ---- */
+static char spawn_last[48];
+static volatile int spawn_busy;
+/* 1 the actor appeared, 0 the request was taken but it did not appear in 3 s, -1 refused (text: why) */
+static int spawn_do(const char *name, double dist, char *text, size_t cap, int quick) {
+    if (!G.game->extra) return snprintf(text, cap, "this game has no spawn"), -1;
+    if (G.state != S_PLAY) return snprintf(text, cap, "not in play"), -1;
+    char msg[200] = "";
+    if (!G.game->extra("spawn", name, (int)lround(dist * 10), msg, sizeof msg)) return snprintf(text, cap, "%s", msg[0] ? msg : "not taken"), -1;
+    snprintf(spawn_last, sizeof spawn_last, "%s", name);
+    ctl_log("control: spawn %s: %s", name, msg);
+    if (quick) {   /* (more presses wait: no 3 s look, the next request goes once this one is taken) */
+        ctl_sleep_ms(150);
+        return snprintf(text, cap, "%s", name), 2;
+    }
+    const int64_t until = ctl_now_ns() + 6000000000LL;
+    for (;;) {
+        ctl_sleep_ms(300);
+        char seen[200] = "";
+        if (G.game->extra("spawncheck", "", 0, seen, sizeof seen)) return snprintf(text, cap, "%s", seen), 1;
+        if (ctl_now_ns() > until) break;
+    }
+    ctl_log("control: spawn %s: not seen within 6 s (not available here?)", name);
+    return snprintf(text, cap, "%s: not available here", name), 0;
+}
+static int spawn_do_at(const char *name, const double at[3], double yaw, char *text, size_t cap, int quick) {
+    if (!G.game->extra) return snprintf(text, cap, "this game has no spawn"), -1;
+    if (G.state != S_PLAY) return snprintf(text, cap, "not in play"), -1;
+    char arg[130], msg[200] = "";
+    snprintf(arg, sizeof arg, "%s %.4f %.4f %.4f %.5f", name, at[0], at[1], at[2], yaw);
+    if (!G.game->extra("spawnat", arg, 0, msg, sizeof msg)) return snprintf(text, cap, "%s", msg[0] ? msg : "not taken"), -1;
+    snprintf(spawn_last, sizeof spawn_last, "%s", name);
+    ctl_log("control: spawn %s at %.2f %.2f %.2f: %s", name, at[0], at[1], at[2], msg);
+    if (quick) {   /* (requested, not looked for: the caller checks once for a batch) */
+        ctl_sleep_ms(30);
+        return snprintf(text, cap, "%s requested (not checked)", name), 2;
+    }
+    const int64_t until = ctl_now_ns() + 6000000000LL;
+    for (;;) {
+        ctl_sleep_ms(300);
+        char seen[200] = "";
+        if (G.game->extra("spawncheck", "", 0, seen, sizeof seen)) return snprintf(text, cap, "%s", seen), 1;
+        if (ctl_now_ns() > until) break;
+    }
+    return snprintf(text, cap, "%s: not available here", name), 0;
+}
+size_t hos_oot_enemies_json(char *out, size_t cap);
+/* ---- enemies (OoT, longshot): every live enemy actor, read at Link's next update (hos_main.c oot_enemies_run): the reply
+   carries t_ms (host clock), link [x,y,z], life, max_life, count and enemies [{name,id,x,y,z,hp,max_hp,atk,atk_b}]; `scan` 0 reads the
+   objects of the last scan again (fast), default 1 scans the heap round Link's first ---- */
+static void cmd_enemies(int ci, const JDoc *d, int req, const char *id) {
+    Conn *c = &G.conns[ci];
+    if (!G.game->extra) return reply_error(c, id, "unavailable", "this game has no enemies");
+    static char text[OOT_EN_JSON_CAP];
+    char msg[200];
+    if (!G.game->extra("enemies", "", bool_arg(d, req, "scan", 1), msg, sizeof msg)) return reply_error(c, id, "refused", "%s", msg[0] ? msg : "not taken");
+    hos_oot_enemies_json(text, sizeof text);
+    Buf b = {0};
+    reply_start(&b, id, 1);
+    buf_puts(&b, ",");
+    buf_puts(&b, text);
+    reply_end(c, &b);
+}
+
+/* ---- props (OoT, longshot): the actors of the map whose pack name holds `name` (any actor, not only enemies), read at Link's next
+   update (hos_main.c oot_props_run): link [x,y,z], props [{name,id,x,y,z}], count, found ---- */
+size_t hos_oot_props_json(char *out, size_t cap);
+static void cmd_props(int ci, const JDoc *d, int req, const char *id) {
+    Conn *c = &G.conns[ci];
+    if (!G.game->extra) return reply_error(c, id, "unavailable", "this game has no props");
+    const char *want = str_arg(d, req, "name");
+    static char text[400 * 110 + 512];
+    char msg[200];
+    if (!G.game->extra("props", want ? want : "", 0, msg, sizeof msg)) return reply_error(c, id, "refused", "%s", msg[0] ? msg : "not taken");
+    hos_oot_props_json(text, sizeof text);
+    Buf b = {0};
+    reply_start(&b, id, 1);
+    buf_puts(&b, ",");
+    buf_puts(&b, text);
+    reply_end(c, &b);
+}
+
+/* ---- actors (OoT, longshot): the game's actor list walked from Link at his next update (hos_main.c oot_actors_run, no heap scan):
+   `name` a part of the name (case ignored), `prefixes` names starting with one of these (a list of strings, or one text separated
+   by commas; at most 8, letters digits and _), `x` `y` `z` `r` only those within r, `limit` rows (default and most 800; the nearest
+   Link are kept), `all` also the going ones (state 7 to 11). Reply: game_frame, link, prefixes, actors
+   [{name,id,x,y,z,dist,state,hash,hash_id,anim}] nearest first, count, found, walked, closed, walk_us ---- */
+size_t hos_oot_actors_json(char *out, size_t cap);
+/* (actors and labels) a prefix list (`prefixes`, labels' `spawned`): a list of strings or one text, into out as one comma-separated
+   text checked as host/oot_actor_labels.h parses it ("" when absent); 0 refused */
+static int prefixes_arg(const JDoc *d, int req, const char *key, char *out, size_t cap) {
+    out[0] = 0;
+    const JNode *n = j_get(d, req, key);
+    if (!n || n->type == J_NULL) return 1;
+    size_t used = 0;
+    if (n->type == J_STR) used = (size_t)snprintf(out, cap, "%s", n->s);
+    else if (n->type == J_ARR) {
+        for (int k = n->first; k >= 0; k = d->n[k].next) {
+            if (d->n[k].type != J_STR || used + strlen(d->n[k].s) + 2 >= cap) return 0;
+            used += (size_t)snprintf(out + used, cap - used, "%s%s", used ? "," : "", d->n[k].s);
+        }
+    } else return 0;
+    if (used >= cap) return 0;
+    OotAlPrefixes f;
+    return oot_al_prefixes_parse(out, &f);
+}
+static void cmd_actors(int ci, const JDoc *d, int req, const char *id) {
+    Conn *c = &G.conns[ci];
+    if (!G.game->extra) return reply_error(c, id, "unavailable", "this game has no actors");
+    const char *want = str_arg(d, req, "name");
+    int bad = 0;
+    const double x = num_arg(d, req, "x", NAN, &bad), y = num_arg(d, req, "y", NAN, &bad), z = num_arg(d, req, "z", NAN, &bad),
+                 r = num_arg(d, req, "r", NAN, &bad), limit = num_arg(d, req, "limit", 800, &bad);
+    const int have_near = x == x || y == y || z == z || r == r;
+    if (bad || (have_near && (x != x || y != y || z != z || r != r || !(r >= 0)))) return reply_error(c, id, "bad_request", "x, y, z, r: all four, in metres; limit a number");
+    if (want && (strlen(want) > 60 || strchr(want, '|'))) return reply_error(c, id, "bad_request", "name: at most 60 characters, no |");
+    char pfx[300];
+    if (!prefixes_arg(d, req, "prefixes", pfx, sizeof pfx)) return reply_error(c, id, "bad_request", "prefixes: a list of name prefixes (at most 8, each under 32 characters: letters, digits, _)");
+    char arg[520];
+    if (have_near) snprintf(arg, sizeof arg, "%s|%.3f %.3f %.3f %.3f|%d|%s", want ? want : "", x, y, z, r, bool_arg(d, req, "all", 0), pfx);
+    else snprintf(arg, sizeof arg, "%s||%d|%s", want ? want : "", bool_arg(d, req, "all", 0), pfx);
+    static char text[800 * 470 + 512];   /* (hos_main.c: OOT_ACTORS_MAX * OOT_ACTORS_ROW + 512) */
+    char msg[200];
+    if (!G.game->extra("actors", arg, limit >= 1 && limit <= 800 ? (int)limit : 800, msg, sizeof msg)) return reply_error(c, id, "refused", "%s", msg[0] ? msg : "not taken");
+    hos_oot_actors_json(text, sizeof text);
+    Buf b = {0};
+    reply_start(&b, id, 1);
+    buf_puts(&b, ",");
+    buf_puts(&b, text);
+    reply_end(c, &b);
+}
+
+/* ---- flags (OoT, longshot): every saved bool and int, read at Link's next update (hos_main.c oot_flags_run): bools and
+   ints, each {count, hashes: 8 hex digits a flag, values}; kind "bool" or "int" lists one (as the Longshot playtest panel PR) ---- */
+const char *hos_oot_flags_json(void);
+static void cmd_flags(int ci, const JDoc *d, int req, const char *id) {
+    Conn *c = &G.conns[ci];
+    if (!G.game->extra) return reply_error(c, id, "unavailable", "this game has no saved flags");
+    const char *kind = str_arg(d, req, "kind");
+    if (kind && strcmp(kind, "bool") && strcmp(kind, "int") && strcmp(kind, "bool64") && strcmp(kind, "all")) return reply_error(c, id, "bad_request", "kind: bool, int, bool64 or all");
+    char msg[200];
+    if (!G.game->extra("flaglist", kind ? kind : "all", 0, msg, sizeof msg)) return reply_error(c, id, "refused", "%s", msg[0] ? msg : "not taken");
+    Buf b = {0};
+    reply_start(&b, id, 1);
+    buf_puts(&b, ",");
+    buf_puts(&b, hos_oot_flags_json());
+    reply_end(c, &b);
+}
+
+static void cmd_spawn(int ci, const JDoc *d, int req, const char *id) {
+    Conn *c = &G.conns[ci];
+    if (!G.game->extra) return reply_error(c, id, "unavailable", "this game has no spawn");
+    const char *want = str_arg(d, req, "name");
+    const int again = bool_arg(d, req, "again", 0);
+    if ((!want || !*want) && !again) return reply_error(c, id, "bad_request", "name: an actor pack name in Pack/Actor of the game's romfs (Enemy_*, Obj_*, Item_*), or again: true");
+    if (again && (!want || !*want)) want = spawn_last;
+    if (!want[0]) return reply_error(c, id, "refused", "nothing was spawned yet");
+    int bad = 0;
+    const double dist = num_arg(d, req, "dist", 4, &bad);
+    if (bad || !(dist >= 0.1 && dist <= 40)) return reply_error(c, id, "bad_request", "dist: 0.1 to 40");
+    if (G.state != S_PLAY) return reply_error(c, id, "refused", "not in play: it is done at Link's next update, with a save loaded");
+    int bad_at = 0;
+    const double ax = num_arg(d, req, "x", NAN, &bad_at), ay = num_arg(d, req, "y", NAN, &bad_at), az = num_arg(d, req, "z", NAN, &bad_at);
+    const int have_at = ax == ax || ay == ay || az == az;
+    if (have_at && (bad_at || ax != ax || ay != ay || az != az || fabs(ax) > 1e6 || fabs(ay) > 1e6 || fabs(az) > 1e6))
+        return reply_error(c, id, "bad_request", "x, y, z: all three, in metres (as status's pos)");
+    const double at_xyz[3] = {ax, ay, az};
+    if (!__sync_bool_compare_and_swap(&spawn_busy, 0, 1)) return reply_error(c, id, "refused", "another spawn is still being checked");
+    char name[48], text[260] = "";
+    snprintf(name, sizeof name, "%s", want);
+    int r;
+    if (have_at) {
+        const double yaw = num_arg(d, req, "yaw", 0, &bad);
+        r = spawn_do_at(name, at_xyz, bad ? 0 : yaw, text, sizeof text, bool_arg(d, req, "quick", 0));
+    } else r = spawn_do(name, dist, text, sizeof text, 0);
+    __atomic_store_n(&spawn_busy, 0, __ATOMIC_RELEASE);
+    if (r < 0) return reply_error(c, id, "refused", "%s", text);
+    Buf b = {0};
+    reply_start(&b, id, 1);
+    buf_puts(&b, ",\"spawned\":");
+    buf_str(&b, name);
+    buf_printf(&b, ",\"appeared\":%s,\"detail\":", r ? "true" : "false");
+    buf_str(&b, text);
+    const char *at = r == 1 ? strstr(text, "id=0x") : NULL;   /* (spawncheck's words: the new actor's address, as enemies' id) */
+    unsigned long long actor = at ? strtoull(at + 3, NULL, 16) : 0;
+    if (actor) buf_printf(&b, ",\"actor_id\":\"%#llx\"", actor);
+    else buf_puts(&b, ",\"actor_id\":null");
+    reply_end(c, &b);
+}
+
+#include "control_radar.inc"   /* (the debug radar and the actor labels) */
+#include "control_aim.inc"   /* (the aim: a ray into the game's collision, its marker, the pad's place requests) */
+#include "control_clock.inc"   /* (the game clock) */
+
+/* (pending_tick) what came of a teleport, an age switch or a warp: sent, refused, replaced, or not taken in time (then cancelled) */
 static int teleport_done(Pending *p, Conn *c, int64_t now) {
     char why[128] = "", map[80] = "";
     int accepted = 0;
     const int r = G.game->teleport_result(p->token, why, sizeof why, map, sizeof map, &accepted);
     if (r == 0 && now < p->deadline) return 0;
-    const char *what = p->dest < 0 ? "age switch" : "teleport";
+    const char *what = p->dest == -2 ? "warp" : p->dest < 0 ? "age switch" : "teleport";
     if (r == 0) {
         if (G.game->teleport_cancel) G.game->teleport_cancel(p->token);
         reply_error(c, p->id, "timeout", "the game did not take the %s: it is taken at Link's next update, in play "
                     "(not on the title, the file select, a pause menu or a load)", what);
     } else if (r == -1) reply_error(c, p->id, "refused", "the game refused the %s: %s", what, why[0] ? why : "no reason given");
     else if (r == -2) reply_error(c, p->id, "cancelled", "a later teleport or age switch replaced it before the game took it");
-    else if (r == 2) {   /* (the age switch: Link was that age when the game took it, nothing done) */
+    else if (p->dest == -2) {
+        Buf b = {0};
+        reply_start(&b, p->id, 1);
+        buf_printf(&b, ",\"warp\":[%.3f,%.3f,%.3f],\"sent\":true", p->warp[0], p->warp[1], p->warp[2]);
+        reply_end(c, &b);
+    } else if (r == 2) {   /* (the age switch: Link was that age when the game took it, nothing done) */
         Buf b = {0};
         reply_start(&b, p->id, 1);
         buf_printf(&b, ",\"age\":\"%s\",\"sent\":false", p->adult_to ? "adult" : "child");
@@ -1974,6 +2521,29 @@ static void request(int ci, const char *line, size_t len) {
     else if (!strcmp(cmd, "saves")) cmd_saves(ci, id);
     else if (!strcmp(cmd, "teleport")) cmd_teleport(ci, &d, req, id);
     else if (!strcmp(cmd, "age")) cmd_age(ci, &d, req, id);
+    else if (!strcmp(cmd, "warp")) cmd_warp(ci, &d, req, id);
+    else if (!strcmp(cmd, "caption")) cmd_caption(ci, &d, req, id);
+    else if (!strcmp(cmd, "debug")) cmd_debug(ci, &d, req, id);
+    else if (!strcmp(cmd, "radar")) cmd_radar(ci, &d, req, id);
+    else if (!strcmp(cmd, "labels")) cmd_labels(ci, &d, req, id);
+    else if (!strcmp(cmd, "aim")) cmd_aim(ci, &d, req, id);
+    else if (!strcmp(cmd, "clock")) cmd_clock(ci, &d, req, id);
+    else if (!strcmp(cmd, "items")) cmd_items(ci, id);
+    else if (!strcmp(cmd, "give")) cmd_give(ci, &d, req, id);
+    else if (!strcmp(cmd, "edit")) cmd_edit(ci, &d, req, id);
+    else if (!strcmp(cmd, "spawn")) cmd_spawn(ci, &d, req, id);
+    else if (!strcmp(cmd, "enemies")) cmd_enemies(ci, &d, req, id);
+    else if (!strcmp(cmd, "props")) cmd_props(ci, &d, req, id);
+    else if (!strcmp(cmd, "actors")) cmd_actors(ci, &d, req, id);
+    else if (!strcmp(cmd, "flags")) cmd_flags(ci, &d, req, id);
+    else if (!strcmp(cmd, "rupees") || !strcmp(cmd, "health") || !strcmp(cmd, "hearts") || !strcmp(cmd, "time")) cmd_simple_extra(ci, &d, req, id, cmd);
+    else if (!strcmp(cmd, "pouch")) {
+        const char *nm = str_arg(&d, req, "name");
+        int bad = 0;
+        const double n = num_arg(&d, req, "n", 1, &bad);
+        if (!nm || !*nm || bad) reply_error(&G.conns[ci], id, "bad_request", "name: a pouch content name; n: the change");
+        else extra_reply(ci, id, "pouch", nm, (int)n);
+    }
     else if (!strcmp(cmd, "shot")) cmd_shot(ci, &d, req, id);
     else if (!strcmp(cmd, "wait")) cmd_wait(ci, &d, req, id);
     else if (!strcmp(cmd, "option_get")) cmd_option_get(ci, &d, req, id);
@@ -2487,6 +3057,7 @@ static void *serve_main(void *unused) {
         const int64_t now = ctl_now_ns();
         stats_tick(now);
         pending_tick(now);
+        am_keys_tick();
         inputs_tick();
         subs_tick();
         transport_flush();
@@ -2607,6 +3178,11 @@ int hos_oot_teleport_ask(int index);
 int hos_oot_teleport_result(int ticket, char *why, size_t why_cap, char *map, size_t map_cap, int *accepted);
 void hos_oot_teleport_cancel(int ticket);
 int hos_oot_age_ask(int adult);
+int hos_oot_teleport_age_ask(int index, int adult);
+int hos_oot_warp_ask(float x, float y, float z);
+int hos_oot_item_list(int index, const char **label, const char **name, int *kind, int *have);
+int hos_oot_give(int index, int count, char *why, size_t cap);
+int hos_oot_extra(const char *verb, const char *arg, int n, char *msg, size_t cap);
 int hos_oot_state(int *event, int *loading, int *child);
 uint64_t hos_oot_sample_ask(void);
 void hos_oot_sample_cancel(uint64_t ticket);
@@ -2628,15 +3204,16 @@ static void game_recorder(HosControlRecorder *out) {
     out->syncs = s.syncs, out->anchors = s.anchors, out->anchors_wanted = s.anchors_wanted, out->largest = s.largest;
     snprintf(out->path, sizeof out->path, "%s", s.path);
 }
+int hos_oot_clock(int log, long long since, char *out, size_t cap);   /* (oot_state_tap.c) */
 static HosControlGame game = {
     .frame = game_frame, .frame_info = rx_control_frame_info, .shot = rx_control_shot, .setting = rx_control_setting,
     .setting_set = rx_control_setting_set, .mem_region = game_mem_region, .mem_read = game_mem_read,
     .mem_write = game_mem_write, .save_root = game_save_root, .save_end = hos_fs_save_end, .log = game_log, .quit = game_quit,
     .renderer = game_renderer, .map = hos_oot_current_map, .destination = hos_oot_destination,
     .teleport = hos_oot_teleport_ask, .teleport_result = hos_oot_teleport_result,
-    .teleport_cancel = hos_oot_teleport_cancel, .age = hos_oot_age_ask, .oot_state = hos_oot_state,
+    .teleport_cancel = hos_oot_teleport_cancel, .age = hos_oot_age_ask, .teleport_age = hos_oot_teleport_age_ask, .warp = hos_oot_warp_ask, .item = hos_oot_item_list, .give = hos_oot_give, .extra = hos_oot_extra, .oot_state = hos_oot_state,
     .oot_sample_ask = hos_oot_sample_ask, .oot_sample_cancel = hos_oot_sample_cancel,
-    .oot_sample = hos_oot_sample, .oot_watch = hos_oot_watch, .oot_poll = hos_oot_poll,
+    .oot_sample = hos_oot_sample, .oot_watch = hos_oot_watch, .oot_poll = hos_oot_poll, .oot_clock = hos_oot_clock,
     .relaunch = game_relaunch, .picture = rx_control_picture,
     .record_start = hos_input_record_start, .record_stop = hos_input_record_stop, .play_start = hos_input_play_start,
     .play_stop = hos_input_play_stop, .recorder = game_recorder};
@@ -2650,4 +3227,13 @@ void hos_control_start(const char *version) {
                 G.mem_level == 2 ? "read and write" : G.mem_level == 1 ? "read only" : "off");
     else hos_log("control: off (HOS_CONTROL=%s could not be served)", path);
 }
+#else
+/* (tests/control_test.c: the game's side the dev tools' commands read, with no game: nothing to read, so their replies are empty) */
+size_t hos_oot_enemies_json(char *out, size_t cap) { return (size_t)snprintf(out, cap, "\"enemies\":[]"); }
+size_t hos_oot_props_json(char *out, size_t cap) { return (size_t)snprintf(out, cap, "\"props\":[]"); }
+size_t hos_oot_actors_json(char *out, size_t cap) { return (size_t)snprintf(out, cap, "\"actors\":[]"); }
+const char *hos_oot_flags_json(void) { return "\"bools\":{\"count\":0}"; }
+size_t hos_oot_aim_json(char *out, size_t cap) { return (size_t)snprintf(out, cap, "\"aim\":null"); }
+int rx_option(int id, int otherwise) { (void)id; return otherwise; }
+volatile float hos_wide_ratio;
 #endif

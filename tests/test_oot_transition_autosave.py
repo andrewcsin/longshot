@@ -23,6 +23,8 @@ static uint64_t recomp_load64(Ctx *c, uint64_t address) {
 
 static int env_on(const char *name) { (void)name; return 0; }
 #define hos_log(...) ((void)0)
+static int64_t hos_now_ns(void) { return 1; }
+// RING
 
 int rx_option(int option, int fallback) {
     assert(option == HOS_OPT_TRANSITION_AUTOSAVE && fallback == 1);
@@ -65,12 +67,13 @@ def main():
     args = parser.parse_args()
     host = (ROOT / "host/hos_main.c").read_text(encoding="utf-8")
     api = (ROOT / "gpu/vk/vk_api.h").read_text(encoding="utf-8")
+    ring = re.search(r"^#define OOT_SAVE_RING .*?^static int oot_save_replaying;", host, re.M | re.S).group()
     hook = re.search(r"^int hos_oot_trace_save\(Ctx \*c\) \{.*?^\}", host, re.M | re.S).group()
     option = re.search(r"enum \{ HOS_OPT_TRANSITION_AUTOSAVE = \d+ \};", api).group()
     with tempfile.TemporaryDirectory(prefix="oot-save-") as tmp:
         source = Path(tmp) / "test.c"
         binary = Path(tmp) / "test.exe"
-        source.write_text(option + "\n" + FIXTURE.replace("// HOOK", hook), encoding="utf-8")
+        source.write_text(option + "\n" + FIXTURE.replace("// RING", ring).replace("// HOOK", hook), encoding="utf-8")
         subprocess.run([args.cc, "-std=c11", "-Wall", "-Wextra", "-Werror", str(source), "-o", str(binary)], check=True)
         subprocess.run([str(binary)], check=True)
     print("PASS: all known transition requests respect the toggle and unrelated requests pass through")

@@ -19,6 +19,23 @@ how the renderer accounts for memory and decides per PC, and the rules the code 
 | The renderer | [`gpu/vk/`](../../../gpu/vk) | The Vulkan back end: replays NVN2 command streams, translates shaders, presents, runs upscalers and frame generation |
 | Vendored code | [`third_party/`](../../../third_party), `gpu/vk/eden`, `gpu/vk/sirit` | Eden's SM86 shader recompiler, SDL, ImGui, zstd, libopus, Tracy, the upscaler SDKs' headers. Each part of `third_party/` is checked against its `PROVENANCE.md`; `gpu/vk/eden` and `gpu/vk/sirit` are adapted copies kept in the tree |
 
+At run time the game is one program and one library. The lifted code and the host are linked into `longshot(.exe)`;
+the renderer is `longshot_vk.so` / `longshot_vk.dll`, which the host loads:
+
+```mermaid
+flowchart TD
+    subgraph exe["longshot(.exe)"]
+        lifted["the lifted game (gen/'s units):<br/>the game's code, libc, nn::util, NVN2's front end"]
+        rt["the runtime (gen/rt): the context, guest memory,<br/>page marks, a64_lookup for indirect calls"]
+        host["the host (host/): Horizon OS's SVCs and the HLE<br/>nn:: functions, files, input, audio, NVN2 (nvn_native.c)"]
+    end
+    vk["the renderer (gpu/vk, longshot_vk.so / .dll):<br/>replays the op stream on Vulkan, translates shaders, presents"]
+    lifted <--> rt
+    lifted -->|SVCs, HLE calls, NVN2 calls| host
+    host -->|game_call, the guest's callbacks| lifted
+    host -->|"the op streams at each queue submit (MkwVkHost / MkwVkRenderer)"| vk
+```
+
 The lineage: mkw-recomp (Mario Kart World) supplied the first lifter, runtime, NVN2 layer and Vulkan back end, and
 Longshot continues [Hookshot](https://git.magicbean.dev/MagicBeanDev/Hookshot). `host/` and `gpu/` stay close to
 mkw-recomp so its fixes still apply as a patch, which is why game-specific code goes in new files where possible.
@@ -38,8 +55,9 @@ image/image.bin + image.json
   │  lift (cfg, sites, edits, lift, passes, llvm): discovery; the hook sites and patches placed as mid IR edits;
   │  each function as mid IR, simplified, written as LLVM IR; units cut by compile cost
   ▼
-gen/: lifted_*.ll units, table.c, imports.c, image.c, rt/
-  │  compile (build-compile): clang -O1 (hot units -O2), the host against gen/rt, the renderer; objects by key; lld
+gen/: units.txt (each lifted_*.ll unit's text made as the compile needs it), table.c, imports.c, image.c, rt/
+  │  compile (build-compile): clang -O1 (hot units -O2, never-run units -O0), the host against gen/rt, the renderer;
+  │  objects by key; lld
   ▼
 longshot(.exe) = lifted game + host/      longshot_vk.so / longshot_vk.dll = gpu/vk, loaded by host/rx_backend.c
   │  finish: the files swapped in; assets from the romfs (texts, prompts, shader list, pipeline lists, icon)
@@ -83,6 +101,29 @@ setjmp calls, the float helpers ([the runtime](builder.md#the-runtime)).
 
 The host reads the game's romfs through one API, [`host/romfs.h`](../../../host/romfs.h), over the builder's index of
 the player's .nup (`host/romfs_index.c`) or a romfs folder ([the romfs, read in place](builder.md#the-romfs-read-in-place)).
+At its start the game opens the index beside `image.bin` and checks that the .nup it names is there and is the one it
+was built from (its size and its TOC's SHA-256), or stops with `nup_moved`. Then a game's file call
+(`host/nn_fs.c`) finds its file in this order:
+
+```mermaid
+flowchart TD
+    call["the game opens a file of its RomFS (nn_fs.c)"] --> overlay{"HOS_FS_OVERLAY has the file?<br/>(developers)"}
+    overlay -->|yes| ovfile["the overlay's file"]
+    overlay -->|no| mods{"a mod has the file?<br/>(mods.c)"}
+    mods -->|yes| modfile["the mod's file"]
+    mods -->|no| damaged{"a texture damaged in this dump,<br/>with a whole stand-in? (oot_damaged_files.c)"}
+    damaged -->|yes: the stand-in| api
+    damaged -->|no| api["host/romfs.h"]
+    api --> where{"an index open?"}
+    where -->|no| folder["the romfs folder<br/>(--romfs, or romfs beside the game)"]
+    where -->|yes| entry["the file's entry in longshot_romfs.idx:<br/>its offset and size in the .nup"]
+    entry -->|stored as it is| inplace["read in place from the .nup, at its offset"]
+    entry -->|stored as one zstd frame| copy{"a decoded copy open or kept?"}
+    copy -->|yes| reuse["that copy"]
+    copy -->|no| decode["decoded whole from the .nup at its open,<br/>kept after its close (256 MB of closed copies,<br/>the least recently used let go first)"]
+```
+
+A folder of the RomFS is listed from `romfs.h` with the mods' own entries added.
 
 ### The game folder
 

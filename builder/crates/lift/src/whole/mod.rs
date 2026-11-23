@@ -4,11 +4,12 @@
 //! passes, the LLVM IR writer) into units cut by compile cost ([`units`]), writes the function table, the boot
 //! constants, the import stubs and the runtime ([`files`]), and keeps a key of everything that made them, so an
 //! unchanged lift is skipped and a changed one rewrites only the units it changed. The gen/ folder's contract is in
-//! builder/README.md ("The gen/ folder").
+//! docs/dev/reference/builder.md ("The gen/ folder").
 //!
 //! The game's edits (the hook sites, the supported build's patches, the entry hooks: the `edits` crate) are written into
-//! each function as it is built ([`edits::Edits`]), and each function's key holds its edits' key. A function with an
-//! instruction the semantics do not cover stops the lift: nothing else would write it.
+//! each function as it is built ([`edits::Edits`]), and each function's key holds its edits' key. An instruction the
+//! semantics do not cover is a trap at its address ([`crate::Lifted::unsupported`]): the guest stops there if it
+//! reaches it, the lift goes on, and its log counts those forms. An edit that cannot be written stops the lift.
 
 pub mod edits;
 pub mod files;

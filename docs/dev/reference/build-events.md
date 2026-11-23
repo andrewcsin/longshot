@@ -9,6 +9,42 @@ change.
 Every event has `"v"` (the format's version, now `1`) and `"type"`. A reader takes the events of the versions it
 knows and ignores a field it does not know; a change an older reader would misread raises `v`.
 
+## How a launcher runs it
+
+The Longshot Launcher installs a release's `longshot-builder` from the release's files ([releases](releases.md)), checks
+the player's game with `check`, then runs `build` (or `update`) and reads the events until the last one:
+
+```mermaid
+sequenceDiagram
+    participant L as Launcher
+    participant R as The release's files
+    participant B as longshot-builder
+    L->>R: SHA256SUMS and SHA256SUMS.sig
+    Note over L: the signature checked against the release keys it trusts
+    L->>R: the manifest (longshot-builder-v-platform.json)
+    alt the manifest lists a delta from the builder it has
+        L->>R: the delta (.zst-patch)
+        Note over L: zstd --patch-from, the result checked against the manifest's SHA-256
+    else
+        L->>R: the full file
+    end
+    Note over L: each file checked against SHA256SUMS
+    L->>B: check --game file.nup --json
+    B-->>L: check (ok, build), exit 0 or 1
+    L->>B: build --game file.nup --out folder --json (or update folder --json)
+    B-->>L: stage tools (a release's first run only)
+    loop read, lift, compile, finish, shaders
+        B-->>L: stage, then progress, log, compile_plan, unit, eta, warning
+    end
+    alt the build worked
+        B-->>L: done, exit 0
+    else it stopped
+        B-->>L: error (code, text), exit 1
+    end
+```
+
+A command line it does not take is exit status 2, said on stderr with no event.
+
 ## The events
 
 | `type` | Fields | When |

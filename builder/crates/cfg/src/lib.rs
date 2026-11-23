@@ -2,7 +2,7 @@
 //! instruction reachable from it without crossing another entry; a BR's jump table is recovered from the code before
 //! it; PLT stubs are seen through; a setjmp's return addresses are entries of their own.
 //!
-//! The result is a [`plan::Plan`]; two plans compare part by part ([`plan::compare`]).
+//! The result is a [`plan::Plan`]: the functions, the jump tables, the PLT stubs and the setjmp owners the lift reads.
 //!
 //! ```no_run
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {

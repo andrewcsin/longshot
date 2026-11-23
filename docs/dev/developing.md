@@ -216,7 +216,7 @@ mise run test --container                       # Linux: the same in a container
 mise run ci                                     # what CI checks: the pinned test tools, every check and the website
 ```
 
-A check whose tool this PC lacks (clang, spirv-val, glslang, .NET, a sanitizer) fails in `mise run test`. Install the tool,
+A check whose tool this PC lacks (clang, spirv-val, glslang, a sanitizer) fails in `mise run test`. Install the tool,
 or use `--container`: `scripts/linux/checks.sh` builds an image with the tools and versions of CI's job (Ubuntu 24.04,
 ~3 GB, once) and runs the checks in it as your user, with no network and only the checkout to write.
 With `--container`, a `--junit` report must be inside the checkout; relative paths are resolved from the directory

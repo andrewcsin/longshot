@@ -44,17 +44,6 @@ pub fn spinning(path: &Path) -> Option<bool> {
     }
 }
 
-/// The warning for the first of `folders` on a hard drive, if one is.
-pub fn slow_disk_warning(folders: &[&Path]) -> Option<String> {
-    folders.iter().find(|f| spinning(f) == Some(true)).map(|f| {
-        format!(
-            "{} is on a hard drive. An SSD builds the game much faster: build there if you can. The build goes ahead on \
-             this drive.",
-            f.display()
-        )
-    })
-}
-
 #[cfg(target_os = "linux")]
 mod linux {
     use std::os::unix::fs::{FileTypeExt, MetadataExt};

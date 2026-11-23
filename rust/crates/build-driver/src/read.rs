@@ -36,7 +36,7 @@ impl GameFiles for ReadStage {
 
     fn patches(&self, exefs: &Path, out: &Path, user: Option<&Path>, tables: &Path, r: &Reporter) -> Result<Patches> {
         let main = nso::Nso::load(&exefs.join("main"))?;
-        let cx = patches::Context::from_env(out, user);
+        let cx = patches::Context::new(out, user, crate::env);
         let files = patches::collect(&main, &cx, Some(&sites::Tables::new(tables)), &mut |l| r.log(l))?;
         let applied = files.iter().filter(|f| f.kind.applies()).count();
         let list = if files.is_empty() { String::new() } else { patches::list_text(&files) };
@@ -73,12 +73,9 @@ impl GameFiles for ReadStage {
                     fsx::write_atomic(&note, checks::damaged_note(&done.stand_ins).as_bytes())?;
                     checks::unresolved(&done.stand_ins)?;
                 }
-                // (a romfs folder in the game folder would be read instead of the index: an older build's goes)
+                // (a romfs folder in the game folder is read before the index: the links of a build from a dump goes)
                 if out.join("romfs").is_dir() {
-                    r.warn(
-                        "old_romfs",
-                        "The game folder had a romfs folder of its own: it is not used, and was removed.",
-                    );
+                    r.log("the game folder's romfs folder, a dump's linked by a build before, removed: the .nup's is read");
                     fsx::remove_tree(&out.join("romfs"))?;
                 }
                 Ok(RomfsPlaced {

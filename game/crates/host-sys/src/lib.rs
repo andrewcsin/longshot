@@ -7,8 +7,9 @@
 //! With the feature `fake`, the same functions talk to [`fake`], an in-process stand-in host (guest memory in
 //! buffers, a log kept in memory, a clock the test sets), for game-free tests. The game never builds with it.
 //!
-//! **A stand-in.** `game_host.h` is written by the `game/` boundary pull request. Until it lands, [`ffi`] is a
-//! hand-written mirror of what it will hold; game/README.md lists each such stand-in.
+//! [`ffi`] binds `host/game_host.h` by its own names: every declaration is a function or global the host defines.
+//! What the header has no function for (the mod API's network engine, its controller watch, rumble and pointer
+//! capture) has no declaration: the wrappers below answer as a host without it would, and say so.
 #![allow(unsafe_code)]
 
 pub mod ctx;
@@ -48,7 +49,7 @@ pub mod mem {
         #[cfg(not(feature = "fake"))]
         {
             // SAFETY: the host checks the range and returns null or a pointer into its mapped window.
-            NonNull::new(unsafe { crate::ffi::game_host_guest_range(addr, len) }.cast::<u8>())
+            NonNull::new(unsafe { crate::ffi::hos_guest_bytes(addr, len) }.cast::<u8>())
         }
         #[cfg(feature = "fake")]
         {
@@ -82,7 +83,7 @@ pub mod mem {
         #[cfg(not(feature = "fake"))]
         // SAFETY: the caller's contract.
         unsafe {
-            crate::ffi::game_host_free(p);
+            crate::ffi::hos_free(p);
         }
         #[cfg(feature = "fake")]
         let _ = p;
@@ -92,12 +93,47 @@ pub mod mem {
     /// watch and the control bridge's watches see it.
     pub fn mark(addr: u64, len: u64) {
         #[cfg(not(feature = "fake"))]
-        // SAFETY: a store of two bytes into the host's mark table, for any address.
-        unsafe {
-            crate::ffi::game_host_mark(addr, len);
+        {
+            // (the host's size is 32 bits: a longer range in parts, each page marked once)
+            const PART: u64 = 1 << 30;
+            let mut at = addr;
+            let mut left = len;
+            while left > 0 {
+                let n = left.min(PART);
+                // SAFETY: stores into the host's mark table, one a page, for any address.
+                unsafe { crate::ffi::hos_guest_mark(at, n as core::ffi::c_uint) };
+                at = at.wrapping_add(n);
+                left -= n;
+            }
         }
         #[cfg(feature = "fake")]
         crate::fake::mark(addr, len);
+    }
+
+    /// Sleeps while the aligned 32-bit guest word at `addr` holds `expected`, at most `ms` milliseconds (`None`: no
+    /// limit): `true` when woken or the word changed, `false` when the time ran out (or the system has no such wait, or
+    /// `addr` is no aligned word of the window). A wake may be spurious: read the word again.
+    pub fn wait32(addr: u64, expected: u32, ms: Option<u32>) -> bool {
+        #[cfg(not(feature = "fake"))]
+        {
+            // SAFETY: a value call; the host checks the address and only reads the word.
+            unsafe { crate::ffi::hos_guest_wait32(addr, expected, ms.unwrap_or(u32::MAX)) != 0 }
+        }
+        #[cfg(feature = "fake")]
+        {
+            crate::fake::wait32(addr, expected, ms)
+        }
+    }
+
+    /// Wakes one thread sleeping in [`wait32`] on the guest word at `addr`, or every one (`all`).
+    pub fn wake32(addr: u64, all: bool) {
+        #[cfg(not(feature = "fake"))]
+        // SAFETY: a value call; the host checks the address and does not write the word.
+        unsafe {
+            crate::ffi::hos_guest_wake32(addr, i32::from(all));
+        }
+        #[cfg(feature = "fake")]
+        crate::fake::wake32(addr, all);
     }
 }
 
@@ -135,9 +171,9 @@ pub mod call {
     ///
     /// # Safety
     ///
-    /// `ctx` must be null (the calling thread's own context) or the calling guest thread's own context, as the lifted
-    /// code handed it to the hook making the call, and not borrowed elsewhere for the call's length: the host
-    /// writes it and puts every register back afterwards.
+    /// `ctx` must be the calling guest thread's own context (as the lifted code handed it to the hook making the call,
+    /// or [`current_ctx`]'s), and not borrowed elsewhere for the call's length: the host writes it and puts every
+    /// register back afterwards. A null `ctx`, or another thread's, is refused (`None`).
     pub unsafe fn game_call(ctx: *mut Ctx, fn_addr: u64, sp: u64, args: &[u64]) -> Option<u64> {
         if args.len() > 8 {
             return None;
@@ -239,17 +275,18 @@ pub mod call {
         }
     }
 
-    /// The calling guest thread's own context, null on a thread that is no guest thread.
+    /// The calling guest thread's own context (`hos_ctx`: the thread's, or the fiber's it runs), null on a thread that
+    /// is no guest thread.
     #[must_use]
     pub fn current_ctx() -> *mut Ctx {
         #[cfg(not(feature = "fake"))]
         {
             // SAFETY: reads the host's thread-local pointer.
-            unsafe { crate::ffi::game_host_ctx() }
+            unsafe { crate::ffi::hos_ctx() }
         }
         #[cfg(feature = "fake")]
         {
-            core::ptr::null_mut()
+            crate::fake::own_ctx()
         }
     }
 
@@ -259,7 +296,7 @@ pub mod call {
         #[cfg(not(feature = "fake"))]
         {
             // SAFETY: reads the host's thread-local.
-            unsafe { crate::ffi::game_host_site_callee() }
+            unsafe { crate::ffi::hos_site_callee_get() }
         }
         #[cfg(feature = "fake")]
         {
@@ -272,7 +309,7 @@ pub mod call {
         #[cfg(not(feature = "fake"))]
         // SAFETY: writes the host's thread-local.
         unsafe {
-            crate::ffi::game_host_set_site_callee(callee);
+            crate::ffi::hos_site_callee_set(callee);
         }
         #[cfg(feature = "fake")]
         crate::fake::set_site_callee(callee);
@@ -393,7 +430,7 @@ pub mod time {
         #[cfg(not(feature = "fake"))]
         {
             // SAFETY: reads a clock.
-            unsafe { crate::ffi::game_host_thread_cpu_ns() }
+            unsafe { crate::ffi::hos_thread_cpu_ns() }
         }
         #[cfg(feature = "fake")]
         {
@@ -407,7 +444,7 @@ pub mod time {
         #[cfg(not(feature = "fake"))]
         {
             // SAFETY: reads a counter.
-            let n = unsafe { crate::ffi::game_host_major_faults() };
+            let n = unsafe { crate::ffi::hos_thread_major_faults() };
             (n >= 0).then_some(n)
         }
         #[cfg(feature = "fake")]
@@ -421,8 +458,8 @@ pub mod time {
     pub fn present_count() -> i64 {
         #[cfg(not(feature = "fake"))]
         {
-            // SAFETY: reads a counter.
-            unsafe { crate::ffi::game_host_present_count() }
+            // SAFETY: an atomic read of the host's counter (a volatile int64_t it writes).
+            unsafe { crate::ffi::hos_present_count.load(core::sync::atomic::Ordering::Relaxed) }
         }
         #[cfg(feature = "fake")]
         {
@@ -483,8 +520,9 @@ pub mod info {
     pub fn build_id() -> String {
         #[cfg(not(feature = "fake"))]
         {
-            // SAFETY: the host's static string.
-            crate::host_str(unsafe { crate::ffi::game_host_build_id() }).unwrap_or_default()
+            // (the generated image's NUL-terminated array of hex digits, never written; its first character's address is
+            // the array's: a raw pointer to a static is made safely)
+            crate::host_str(&raw const crate::ffi::hos_main_build_id).unwrap_or_default()
         }
         #[cfg(feature = "fake")]
         {
@@ -653,30 +691,16 @@ pub mod paths {
     pub enum Dir {
         /// The RomFS folder the game is served from, when it is a folder (a developer's unpacked dump).
         Romfs,
-        /// The saves' folder.
+        /// The saves' folder (the user folder: `--user`, the player's settings beside the saves).
         User,
         /// The game folder.
         Game,
-        /// The player's mods folder.
+        /// The player's mods folder: `HOS_MODS`, else `mods/` in the game folder (as game/mods.c finds it).
         Mods,
         /// The game folder's `cache/`.
         Cache,
-        /// The installed system mods (`system_mods/`).
+        /// The installed system mods (`system_mods/` in the game folder).
         SystemMods,
-    }
-
-    impl Dir {
-        fn id(self) -> i32 {
-            use crate::ffi::dir;
-            match self {
-                Dir::Romfs => dir::ROMFS,
-                Dir::User => dir::USER,
-                Dir::Game => dir::GAME,
-                Dir::Mods => dir::MODS,
-                Dir::Cache => dir::CACHE,
-                Dir::SystemMods => dir::SYSTEM_MODS,
-            }
-        }
     }
 
     /// The folder, or `None` when this run has none.
@@ -684,12 +708,26 @@ pub mod paths {
     pub fn dir(which: Dir) -> Option<PathBuf> {
         #[cfg(not(feature = "fake"))]
         {
-            // SAFETY: the host's string for the run.
-            crate::host_str(unsafe { crate::ffi::game_host_dir(which.id()) }).map(PathBuf::from)
+            match which {
+                // SAFETY: the host's strings, set once before any game thread and never freed.
+                Dir::Romfs => crate::host_str(unsafe { crate::ffi::hos_romfs_dir }).map(PathBuf::from),
+                // SAFETY: as for Romfs.
+                Dir::User => crate::host_str(unsafe { crate::ffi::hos_user_dir }).map(PathBuf::from),
+                // SAFETY: the host's string for the run, worked out once.
+                Dir::Game => crate::host_str(unsafe { crate::ffi::hos_game_folder() })
+                    .filter(|g| !g.is_empty())
+                    .map(PathBuf::from),
+                Dir::Mods => switch("HOS_MODS")
+                    .filter(|m| !m.is_empty())
+                    .map(PathBuf::from)
+                    .or_else(|| dir(Dir::Game).map(|g| g.join("mods"))),
+                Dir::Cache => dir(Dir::Game).map(|g| g.join("cache")),
+                Dir::SystemMods => dir(Dir::Game).map(|g| g.join("system_mods")),
+            }
         }
         #[cfg(feature = "fake")]
         {
-            crate::fake::dir(which.id())
+            crate::fake::dir(which)
         }
     }
 
@@ -720,8 +758,8 @@ pub mod paths {
         #[cfg(not(feature = "fake"))]
         {
             let name = crate::c_string(name);
-            // SAFETY: a NUL-terminated name; the host returns null or its own string.
-            crate::host_str(unsafe { crate::ffi::game_host_switch(name.as_ptr()) })
+            // SAFETY: a NUL-terminated name; the host returns null or the C library's string, copied at once.
+            crate::host_str(unsafe { crate::ffi::hos_switch(name.as_ptr()) })
         }
         #[cfg(feature = "fake")]
         {
@@ -868,12 +906,13 @@ pub mod options {
         }
     }
 
-    /// Asks for the options file to be written again: a setting kept in it changed without the menu.
+    /// Asks for the options file to be written again: a setting kept in it changed without the menu. The menu's
+    /// writer runs on the calling thread (under the menu's lock), the game side's lines with it.
     pub fn changed() {
         #[cfg(not(feature = "fake"))]
-        // SAFETY: sets a flag of the renderer's.
+        // SAFETY: a call into the renderer's option table; it takes its own lock.
         unsafe {
-            crate::ffi::game_host_options_changed();
+            crate::ffi::hos_options_save();
         }
         #[cfg(feature = "fake")]
         crate::fake::options_changed();
@@ -881,8 +920,23 @@ pub mod options {
 }
 
 /// The controller, the keyboard and the mouse, as the game sees them.
+///
+/// The mod API's controller watch (the pad as the game read it, a mod's replacement and presses), its rumble and its
+/// pointer capture are not in `host/game_host.h`: the host has none of them yet. Until it does, [`pad_read`] never has
+/// a read, [`pad_publish`] and [`pad_press`] change nothing the game reads, [`rumble`] is felt nowhere and
+/// [`pointer_take`] has no movement; the stand-in host (`fake`) keeps what they were given, for tests.
 pub mod input {
-    pub use crate::ffi::GameHostPad as Pad;
+    /// The controller as the game reads it, as the mod API gives it.
+    #[repr(C)]
+    #[derive(Debug, Clone, Copy, Default, PartialEq)]
+    pub struct Pad {
+        /// 1 when a controller is connected.
+        pub connected: i32,
+        /// The buttons held, one bit each by the API's button order (`a` = bit 0 ... `dpadDown` = bit 15).
+        pub buttons: u32,
+        /// Left x, left y, right x, right y, each -1 to 1.
+        pub stick: [f32; 4],
+    }
 
     /// What [`pad_read`] found.
     #[derive(Debug, Clone, Copy, PartialEq)]
@@ -907,29 +961,19 @@ pub mod input {
         crate::fake::tap(presses);
     }
 
-    /// Starts or stops recording what the player holds each time the game reads the controller.
+    /// Starts or stops recording what the player holds each time the game reads the controller. (The host has no
+    /// such watch yet: nothing is recorded.)
     pub fn pad_watch(on: bool) {
-        #[cfg(not(feature = "fake"))]
-        // SAFETY: sets the host's flag.
-        unsafe {
-            crate::ffi::game_host_pad_watch(i32::from(on));
-        }
-        #[cfg(feature = "fake")]
         let _ = on;
     }
 
-    /// The player's controller as the game last read it, before any mod.
+    /// The player's controller as the game last read it, before any mod. (The host has no such watch yet: never
+    /// read, [`PadRead::NotYet`].)
     #[must_use]
     pub fn pad_read() -> PadRead {
         #[cfg(not(feature = "fake"))]
         {
-            let mut pad = Pad::default();
-            // SAFETY: out points at a Pad of ours.
-            match unsafe { crate::ffi::game_host_pad_read(&raw mut pad) } {
-                1 => PadRead::Read(pad),
-                0 => PadRead::NotYet,
-                _ => PadRead::Torn,
-            }
+            PadRead::NotYet
         }
         #[cfg(feature = "fake")]
         {
@@ -938,43 +982,94 @@ pub mod input {
     }
 
     /// What the game reads until the next call: `pad` in place of the player's when given, and the buttons in
-    /// `consume` taken away either way. `None` and 0 give the game its own read back.
+    /// `consume` taken away either way. `None` and 0 give the game its own read back. (The host takes no
+    /// replacement yet: the game reads the player's.)
     pub fn pad_publish(pad: Option<&Pad>, consume: u32) {
         #[cfg(not(feature = "fake"))]
-        {
-            let p = pad.map_or(core::ptr::null(), core::ptr::from_ref);
-            // SAFETY: p is null or points at a Pad that outlives the call; the host copies it.
-            unsafe { crate::ffi::game_host_pad_publish(i32::from(pad.is_some()), p, consume) }
-        }
+        let _ = (pad, consume);
         #[cfg(feature = "fake")]
         crate::fake::pad_publish(pad.copied(), consume);
     }
 
     /// A button held for the game until `until_ns` (the host's clock): added to what it had, or set to exactly
-    /// that when `exact` (0: let go).
+    /// that when `exact` (0: let go). (The host takes no such press yet.)
     pub fn pad_press(button: u32, until_ns: i64, exact: bool) {
-        #[cfg(not(feature = "fake"))]
-        // SAFETY: a value call.
-        unsafe {
-            crate::ffi::game_host_pad_press(button as i32, until_ns, i32::from(exact));
-        }
-        #[cfg(feature = "fake")]
         let _ = (button, until_ns, exact);
     }
 
-    /// Whether a key, by a keybind's name, is down for the game's window now; `None` for a name the host does not
-    /// know. Every key reads up while the Insert menu has the keyboard.
+    /// The Windows virtual key of a key's name as a keybind gives it (`"F6"`, `"A"`, `"Num1"`, `"Space"`, `"PageUp"`),
+    /// `None` for a name that is none. The names are the keybind rows' (`api::manifest::setting::key_ok`).
+    #[must_use]
+    pub fn key_vk(name: &str) -> Option<u32> {
+        const NAMED: [(&str, u32); 38] = [
+            ("Backspace", 0x08),
+            ("Tab", 0x09),
+            ("Enter", 0x0D),
+            ("Shift", 0x10),
+            ("Ctrl", 0x11),
+            ("Alt", 0x12),
+            ("Space", 0x20),
+            ("PageUp", 0x21),
+            ("PageDown", 0x22),
+            ("End", 0x23),
+            ("Home", 0x24),
+            ("Left", 0x25),
+            ("Up", 0x26),
+            ("Right", 0x27),
+            ("Down", 0x28),
+            ("Delete", 0x2E),
+            ("Num*", 0x6A),
+            ("Num+", 0x6B),
+            ("Num-", 0x6D),
+            ("Num.", 0x6E),
+            ("Num/", 0x6F),
+            ("LShift", 0xA0),
+            ("RShift", 0xA1),
+            ("LCtrl", 0xA2),
+            ("RCtrl", 0xA3),
+            ("LAlt", 0xA4),
+            ("RAlt", 0xA5),
+            (";", 0xBA),
+            ("=", 0xBB),
+            (",", 0xBC),
+            ("-", 0xBD),
+            (".", 0xBE),
+            ("/", 0xBF),
+            ("`", 0xC0),
+            ("[", 0xDB),
+            ("\\", 0xDC),
+            ("]", 0xDD),
+            ("'", 0xDE),
+        ];
+        let b = name.as_bytes();
+        match b {
+            [] => None,
+            // (a letter or a digit: its own code)
+            [c] if c.is_ascii_uppercase() || c.is_ascii_digit() => Some(u32::from(*c)),
+            // (F1 to F24)
+            [b'F', d @ b'1'..=b'9', rest @ ..] => {
+                let n = match rest {
+                    [] => u32::from(d - b'0'),
+                    [e @ b'0'..=b'9'] => u32::from(d - b'0') * 10 + u32::from(e - b'0'),
+                    _ => return None,
+                };
+                (1..=24).contains(&n).then_some(0x6F + n)
+            }
+            // (Num0 to Num9)
+            [b'N', b'u', b'm', d @ b'0'..=b'9'] => Some(0x60 + u32::from(d - b'0')),
+            _ => NAMED.iter().find(|(n, _)| *n == name).map(|&(_, vk)| vk),
+        }
+    }
+
+    /// Whether a key, by a keybind's name ([`key_vk`]), is down for the game's window now; `None` for a name that is
+    /// none. Every key reads up while the player's input is not the game's ([`input_taken`]).
     #[must_use]
     pub fn key_down(name: &str) -> Option<bool> {
         #[cfg(not(feature = "fake"))]
         {
-            let n = crate::c_string(name);
-            // SAFETY: a NUL-terminated name.
-            match unsafe { crate::ffi::game_host_key_down(n.as_ptr()) } {
-                1 => Some(true),
-                0 => Some(false),
-                _ => None,
-            }
+            let vk = key_vk(name)?;
+            // SAFETY: a value call; the host reads its keyboard's state.
+            Some(unsafe { crate::ffi::hos_key_down(vk as i32) } != 0)
         }
         #[cfg(feature = "fake")]
         {
@@ -982,14 +1077,13 @@ pub mod input {
         }
     }
 
-    /// Whether the player's input is not the game's now (the Insert menu or a mod's window has it, or the window
-    /// is not in front).
+    /// Whether the player's input is not the game's now (the Insert menu has it, or another window is in front).
     #[must_use]
     pub fn input_taken() -> bool {
         #[cfg(not(feature = "fake"))]
         {
             // SAFETY: reads the host's flags.
-            unsafe { crate::ffi::game_host_input_taken() != 0 }
+            unsafe { crate::ffi::hos_input_taken() != 0 }
         }
         #[cfg(feature = "fake")]
         {
@@ -997,31 +1091,17 @@ pub mod input {
         }
     }
 
-    /// A rumble on the player's controller, strength 0 to 1, for `ms` (0 ends one).
+    /// A rumble on the player's controller, strength 0 to 1, for `ms` (0 ends one). (The host takes none from the game
+    /// side yet: nothing is felt.)
     pub fn rumble(strength: f64, ms: i32) {
-        #[cfg(not(feature = "fake"))]
-        // SAFETY: a value call.
-        unsafe {
-            crate::ffi::game_host_rumble(strength, ms);
-        }
-        #[cfg(feature = "fake")]
         let _ = (strength, ms);
     }
 
-    /// The mouse's movement since the last call, when it is captured.
+    /// The mouse's movement since the last call, when a mod's capture holds it. (The host has no capture for the game
+    /// side yet: `None`.)
     #[must_use]
     pub fn pointer_take() -> Option<(f64, f64)> {
-        #[cfg(not(feature = "fake"))]
-        {
-            let (mut dx, mut dy) = (0.0, 0.0);
-            // SAFETY: both point at locals.
-            let captured = unsafe { crate::ffi::game_host_pointer_take(&raw mut dx, &raw mut dy) };
-            (captured != 0).then_some((dx, dy))
-        }
-        #[cfg(feature = "fake")]
-        {
-            None
-        }
+        None
     }
 
     /// The Debug tools' flight input: its axes as signed 16-bit fields, right from bit 0, forward from 16, up from 32.
@@ -1105,14 +1185,9 @@ pub mod input {
         crate::fake::input_event(crate::fake::InputEvent::ClearToggles);
     }
 
-    /// A mod's pointer capture holds the mouse (`true`), or gives it back to the game's mouse look.
+    /// A mod's pointer capture holds the mouse (`true`), or gives it back to the game's mouse look. (The host has no
+    /// capture for the game side yet: the mouse look keeps it.)
     pub fn pointer_hold(on: bool) {
-        #[cfg(not(feature = "fake"))]
-        // SAFETY: a value call.
-        unsafe {
-            crate::ffi::game_host_pointer_hold(i32::from(on));
-        }
-        #[cfg(feature = "fake")]
         let _ = on;
     }
 }
@@ -1273,7 +1348,8 @@ pub mod movie {
     }
 }
 
-/// The free mouse in the game's own menus (host/display.c).
+/// The free mouse in the game's own menus (host/display.c). Windows only, as the game's menus' mouse is: elsewhere the
+/// host has none of it, no pointer is had and nothing is held.
 pub mod mouse {
     /// The free mouse over the game's menus, as [`game_pointer`] reads it.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -1296,7 +1372,7 @@ pub mod mouse {
 
     /// One of the game's menus is open this frame: the free mouse is its.
     pub fn game_menu() {
-        #[cfg(not(feature = "fake"))]
+        #[cfg(all(windows, not(feature = "fake")))]
         // SAFETY: a value call.
         unsafe {
             crate::ffi::hos_mouse_game_menu();
@@ -1305,7 +1381,7 @@ pub mod mouse {
 
     /// The frames go on with none of the game's menus open: the mouse goes back.
     pub fn game_menu_gone() {
-        #[cfg(not(feature = "fake"))]
+        #[cfg(all(windows, not(feature = "fake")))]
         // SAFETY: a value call.
         unsafe {
             crate::ffi::hos_mouse_game_menu_gone();
@@ -1315,7 +1391,11 @@ pub mod mouse {
     /// The free mouse over the game's menus; `None` while the Insert menu has it or it is outside the window.
     #[must_use]
     pub fn game_pointer() -> Option<Pointer> {
-        #[cfg(not(feature = "fake"))]
+        #[cfg(all(not(windows), not(feature = "fake")))]
+        {
+            None
+        }
+        #[cfg(all(windows, not(feature = "fake")))]
         {
             let (mut x, mut y, mut width, mut height, mut pressed, mut wheel) = (0, 0, 0, 0, 0u32, 0);
             // SAFETY: every pointer is to a local.
@@ -1340,7 +1420,11 @@ pub mod mouse {
     /// The wheel's notches since the last call (positive away from the player), for a screen that takes only the wheel.
     #[must_use]
     pub fn wheel_take() -> i32 {
-        #[cfg(not(feature = "fake"))]
+        #[cfg(all(not(windows), not(feature = "fake")))]
+        {
+            0
+        }
+        #[cfg(all(windows, not(feature = "fake")))]
         {
             // SAFETY: a value call.
             unsafe { crate::ffi::hos_mouse_wheel_take() }
@@ -1354,7 +1438,11 @@ pub mod mouse {
     /// Whether the left button is held now.
     #[must_use]
     pub fn left_held() -> bool {
-        #[cfg(not(feature = "fake"))]
+        #[cfg(all(not(windows), not(feature = "fake")))]
+        {
+            false
+        }
+        #[cfg(all(windows, not(feature = "fake")))]
         {
             // SAFETY: a value call.
             unsafe { crate::ffi::hos_mouse_left_held() != 0 }
@@ -1425,7 +1513,7 @@ pub mod romfs {
             // SAFETY: p holds n bytes the host allocated for us; copied, then freed with the host's free.
             let out = unsafe { core::slice::from_raw_parts(p, n) }.to_vec();
             // SAFETY: p came from the host's allocator and is not used again.
-            unsafe { crate::ffi::game_host_free(p.cast()) };
+            unsafe { crate::ffi::hos_free(p.cast()) };
             Some(out)
         }
         #[cfg(feature = "fake")]
@@ -1470,7 +1558,7 @@ pub mod romfs {
             // SAFETY: p holds n bytes the host allocated for us; copied, then freed with the host's free.
             let out = unsafe { core::slice::from_raw_parts(p, n) }.to_vec();
             // SAFETY: p came from the host's allocator and is not used again.
-            unsafe { crate::ffi::game_host_free(p.cast()) };
+            unsafe { crate::ffi::hos_free(p.cast()) };
             Some(out)
         }
         #[cfg(feature = "fake")]
@@ -1558,7 +1646,7 @@ pub mod files {
         {
             let p = crate::c_string(&path.to_string_lossy());
             // SAFETY: a NUL-terminated path and a slice that outlives the call.
-            unsafe { crate::ffi::game_host_atomic_write(p.as_ptr(), data.as_ptr().cast(), data.len()) != 0 }
+            unsafe { crate::ffi::hos_write_whole(p.as_ptr(), data.as_ptr().cast(), data.len()) != 0 }
         }
         #[cfg(feature = "fake")]
         {
@@ -1569,7 +1657,13 @@ pub mod files {
 }
 
 /// The network engine: mods' WebSockets and HTTPS, and the system mods' local IPC.
+///
+/// `host/game_host.h` has no network engine yet (the mod API's broker is not in this host): [`available`] is `false`,
+/// every open is refused with [`NO_ENGINE`], and no event comes. The API's `net` and `ipc` features read as missing.
 pub mod net {
+    /// Why every open is refused while the host has no network engine.
+    pub const NO_ENGINE: &str = "this build's host has no network engine";
+
     /// What a connection is.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum Kind {
@@ -1619,138 +1713,40 @@ pub mod net {
         },
     }
 
-    /// Whether the network engine runs.
+    /// Whether the network engine runs: never, in this host.
     #[must_use]
     pub fn available() -> bool {
-        #[cfg(not(feature = "fake"))]
-        {
-            // SAFETY: reads a flag.
-            unsafe { crate::ffi::game_host_net_available() != 0 }
-        }
-        #[cfg(feature = "fake")]
-        {
-            false
-        }
+        false
     }
 
-    /// Opens a connection for `owner` (a mod's id): its handle, or why it was refused.
+    /// Opens a connection for `owner` (a mod's id): its handle, or why it was refused ([`NO_ENGINE`]).
     pub fn open(owner: &str, kind: Kind, url: &str, headers_json: &str, body: &[u8]) -> Result<u64, String> {
-        #[cfg(not(feature = "fake"))]
-        {
-            let (o, u, h) = (crate::c_string(owner), crate::c_string(url), crate::c_string(headers_json));
-            let mut why = [0 as core::ffi::c_char; 256];
-            // SAFETY: NUL-terminated strings, a slice and a buffer of why.len() bytes, all outliving the call.
-            let link = unsafe {
-                crate::ffi::game_host_net_open(
-                    o.as_ptr(),
-                    kind as i32,
-                    u.as_ptr(),
-                    h.as_ptr(),
-                    body.as_ptr(),
-                    body.len(),
-                    why.as_mut_ptr(),
-                    why.len(),
-                )
-            };
-            if link != 0 {
-                return Ok(link);
-            }
-            // SAFETY: the host wrote a NUL-terminated message into why (zeroed, so it ends anyway).
-            Err(unsafe { core::ffi::CStr::from_ptr(why.as_ptr()) }.to_string_lossy().into_owned())
-        }
-        #[cfg(feature = "fake")]
-        {
-            let _ = (owner, kind, url, headers_json, body);
-            Err("the network engine is not running".to_owned())
-        }
+        let _ = (owner, kind, url, headers_json, body);
+        Err(NO_ENGINE.to_owned())
     }
 
-    /// Opens a local endpoint the system mods declare: its handle, or why not.
+    /// Opens a local endpoint the system mods declare: its handle, or why not ([`NO_ENGINE`]).
     pub fn ipc_open(owner: &str, endpoint: &str) -> Result<u64, String> {
-        #[cfg(not(feature = "fake"))]
-        {
-            let (o, e) = (crate::c_string(owner), crate::c_string(endpoint));
-            let mut why = [0 as core::ffi::c_char; 256];
-            // SAFETY: NUL-terminated strings and a buffer of why.len() bytes.
-            let link = unsafe { crate::ffi::game_host_ipc_open(o.as_ptr(), e.as_ptr(), why.as_mut_ptr(), why.len()) };
-            if link != 0 {
-                return Ok(link);
-            }
-            // SAFETY: as in open.
-            Err(unsafe { core::ffi::CStr::from_ptr(why.as_ptr()) }.to_string_lossy().into_owned())
-        }
-        #[cfg(feature = "fake")]
-        {
-            let _ = (owner, endpoint);
-            Err("the network engine is not running".to_owned())
-        }
+        let _ = (owner, endpoint);
+        Err(NO_ENGINE.to_owned())
     }
 
-    /// Sends on a connection: `false` when it is gone or its queue is full.
+    /// Sends on a connection: `false` when it is gone or its queue is full (there is none).
     #[must_use]
     pub fn send(link: u64, data: &[u8], text: bool) -> bool {
-        #[cfg(not(feature = "fake"))]
-        {
-            // SAFETY: a slice that outlives the call; the engine copies it.
-            unsafe { crate::ffi::game_host_net_send(link, data.as_ptr(), data.len(), i32::from(text)) != 0 }
-        }
-        #[cfg(feature = "fake")]
-        {
-            let _ = (link, data, text);
-            false
-        }
+        let _ = (link, data, text);
+        false
     }
 
     /// Closes a connection; its close event still comes.
     pub fn close(link: u64) {
-        #[cfg(not(feature = "fake"))]
-        // SAFETY: a value call.
-        unsafe {
-            crate::ffi::game_host_net_close(link);
-        }
-        #[cfg(feature = "fake")]
         let _ = link;
     }
 
-    /// The next event of any connection.
+    /// The next event of any connection (none comes).
     #[must_use]
     pub fn poll() -> Option<Event> {
-        #[cfg(not(feature = "fake"))]
-        {
-            let mut ev = crate::ffi::GameHostNetEvent {
-                link: 0,
-                kind: 0,
-                status: 0,
-                data: core::ptr::null(),
-                len: 0,
-                text: 0,
-            };
-            // SAFETY: ev is ours; the engine fills it.
-            if unsafe { crate::ffi::game_host_net_poll(&raw mut ev) } == 0 {
-                return None;
-            }
-            let data = if ev.data.is_null() {
-                Vec::new()
-            } else {
-                // SAFETY: the engine's buffer of ev.len bytes, valid until the event is freed below.
-                unsafe { core::slice::from_raw_parts(ev.data, ev.len) }.to_vec()
-            };
-            let link = ev.link;
-            let out = match ev.kind {
-                1 => Event::Opened { link },
-                2 => Event::Message { link, data, text: ev.text != 0 },
-                3 => Event::Closed { link, code: ev.status },
-                5 => Event::Answer { link, status: ev.status, body: data },
-                _ => Event::Failed { link },
-            };
-            // SAFETY: the event the engine filled, freed once.
-            unsafe { crate::ffi::game_host_net_event_free(&raw mut ev) };
-            Some(out)
-        }
-        #[cfg(feature = "fake")]
-        {
-            None
-        }
+        None
     }
 }
 
@@ -1801,26 +1797,185 @@ pub mod prompts {
     }
 }
 
-/// Images the game side makes: BC7 encoding by the host's bc7enc.
+/// Images the game side makes: BC7 blocks.
+///
+/// `host/game_host.h` has no BC7 encoder (the C texture writer's bc7enc is not in this tree), so the block is encoded
+/// here, in BC7's mode 6 (one subset, colour and alpha together, 7 bits a channel and a shared low bit an endpoint, 16
+/// steps between): a valid block every decoder reads, close to the source for the flat and smooth pictures mods add
+/// (icons, prompts), coarser than bc7enc on busy ones. Pure arithmetic: it belongs with the texture writer
+/// (`content::assets`), and moves there when that crate takes it.
 pub mod image {
-    /// One 4x4 block of RGBA8 pixels (rows top first) as a BC7 block, encoded by bc7enc with the settings the C texture
-    /// writer used: perceptual weights for an sRGB texture, linear for data.
+    /// BC7's 4-bit interpolation weights, out of 64.
+    const WEIGHTS: [u32; 16] = [0, 4, 9, 13, 17, 21, 26, 30, 34, 38, 43, 47, 51, 55, 60, 64];
+
+    /// One 4x4 block of RGBA8 pixels (rows top first) as a BC7 block (mode 6). `srgb` says the block is of an sRGB
+    /// texture: the error the endpoints are fitted by weighs green, then red, then blue, as the eye does; otherwise
+    /// every channel alike, for data.
     #[must_use]
     pub fn bc7_block(rgba: &[u8; 64], srgb: bool) -> [u8; 16] {
-        #[cfg(not(feature = "fake"))]
-        {
-            let mut out = [0u8; 16];
-            // SAFETY: rgba is 64 readable bytes and out 16 writable ones, both outliving the call.
-            unsafe { crate::ffi::game_host_bc7_block(rgba.as_ptr(), i32::from(srgb), out.as_mut_ptr()) };
-            out
+        let weight: [u32; 4] = if srgb { [3, 4, 2, 1] } else { [1, 1, 1, 1] };
+        let px: [[u8; 4]; 16] = core::array::from_fn(|i| [rgba[i * 4], rgba[i * 4 + 1], rgba[i * 4 + 2], rgba[i * 4 + 3]]);
+        // (the endpoints: the box around the block's colours, each channel's least and most, along the diagonal the
+        // colours lie on: a channel that falls while the widest one rises has its ends the other way round)
+        let mut lo = [255u8; 4];
+        let mut hi = [0u8; 4];
+        let mut sum = [0i32; 4];
+        for p in &px {
+            for c in 0..4 {
+                lo[c] = lo[c].min(p[c]);
+                hi[c] = hi[c].max(p[c]);
+                sum[c] += i32::from(p[c]);
+            }
         }
-        #[cfg(feature = "fake")]
-        {
-            // (a stand-in, not BC7, for layout tests only)
-            let mut out = [0u8; 16];
-            out[0] = 0x40 | u8::from(srgb);
-            out[1..].copy_from_slice(&rgba[..15]);
-            out
+        let widest = (0..4).max_by_key(|&c| hi[c] - lo[c]).unwrap_or(0);
+        for c in 0..4 {
+            // (16 times the covariance with the widest channel: its sign is all that counts)
+            let cov: i32 = px
+                .iter()
+                .map(|p| (16 * i32::from(p[c]) - sum[c]) * (16 * i32::from(p[widest]) - sum[widest]))
+                .sum();
+            if cov < 0 {
+                core::mem::swap(&mut lo[c], &mut hi[c]);
+            }
+        }
+        let (mut e0, mut p0) = quantize(lo, &weight);
+        let (mut e1, mut p1) = quantize(hi, &weight);
+        let palette = |a: [u8; 4], pa: u8, b: [u8; 4], pb: u8| -> [[u32; 4]; 16] {
+            let (a, b) = (expand(a, pa), expand(b, pb));
+            core::array::from_fn(|k| {
+                core::array::from_fn(|c| ((64 - WEIGHTS[k]) * a[c] + WEIGHTS[k] * b[c] + 32) >> 6)
+            })
+        };
+        let colours = palette(e0, p0, e1, p1);
+        let mut index = [0u8; 16];
+        for (i, p) in px.iter().enumerate() {
+            let err = |k: usize| -> u32 {
+                (0..4).map(|c| weight[c] * colours[k][c].abs_diff(u32::from(p[c])).pow(2)).sum()
+            };
+            index[i] = (0..16).min_by_key(|&k| err(k)).unwrap_or(0) as u8;
+        }
+        // (the first pixel's index has no top bit in the block: when it would, the endpoints swap and every index turns
+        // around, which reads the same colours)
+        if index[0] >= 8 {
+            core::mem::swap(&mut e0, &mut e1);
+            core::mem::swap(&mut p0, &mut p1);
+            for k in &mut index {
+                *k = 15 - *k;
+            }
+        }
+        let mut bits = Bits::default();
+        bits.put(1 << 6, 7);
+        for c in 0..4 {
+            bits.put(u32::from(e0[c]), 7);
+            bits.put(u32::from(e1[c]), 7);
+        }
+        bits.put(u32::from(p0), 1);
+        bits.put(u32::from(p1), 1);
+        bits.put(u32::from(index[0]), 3);
+        for &k in &index[1..] {
+            bits.put(u32::from(k), 4);
+        }
+        bits.0.to_le_bytes()
+    }
+
+    /// An endpoint of 8-bit channels as BC7 keeps it: 7 bits a channel and one low bit shared by all four, the low bit
+    /// that comes nearest.
+    fn quantize(v: [u8; 4], weight: &[u32; 4]) -> ([u8; 4], u8) {
+        let fit = |p: u8| -> ([u8; 4], u32) {
+            let q: [u8; 4] = core::array::from_fn(|c| {
+                // (the nearest of the values with low bit p: (v - p) / 2 rounded, within 0 to 127)
+                let half = (i32::from(v[c]) - i32::from(p) + 1).div_euclid(2);
+                half.clamp(0, 127) as u8
+            });
+            let err = (0..4).map(|c| weight[c] * u32::from((q[c] << 1 | p).abs_diff(v[c])).pow(2)).sum();
+            (q, err)
+        };
+        let ((q0, err0), (q1, err1)) = (fit(0), fit(1));
+        if err1 < err0 { (q1, 1) } else { (q0, 0) }
+    }
+
+    /// An endpoint's 8-bit channels from its 7 bits and its low bit.
+    fn expand(q: [u8; 4], p: u8) -> [u32; 4] {
+        core::array::from_fn(|c| u32::from(q[c] << 1 | p))
+    }
+
+    /// A block's 128 bits, filled from the lowest.
+    #[derive(Default)]
+    struct Bits(u128, u32);
+
+    impl Bits {
+        fn put(&mut self, v: u32, n: u32) {
+            self.0 |= u128::from(v & ((1 << n) - 1)) << self.1;
+            self.1 += n;
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// A mode 6 block read back: the 16 pixels.
+        fn decode(block: [u8; 16]) -> [[u8; 4]; 16] {
+            let bits = u128::from_le_bytes(block);
+            let take = |at: &mut u32, n: u32| -> u32 {
+                let v = ((bits >> *at) & ((1u128 << n) - 1)) as u32;
+                *at += n;
+                v
+            };
+            let mut at = 0;
+            assert_eq!(take(&mut at, 7), 1 << 6, "mode 6");
+            let mut e = [[0u32; 4]; 2];
+            for c in 0..4 {
+                e[0][c] = take(&mut at, 7) << 1;
+                e[1][c] = take(&mut at, 7) << 1;
+            }
+            let (p0, p1) = (take(&mut at, 1), take(&mut at, 1));
+            for c in 0..4 {
+                e[0][c] |= p0;
+                e[1][c] |= p1;
+            }
+            core::array::from_fn(|i| {
+                let k = take(&mut at, if i == 0 { 3 } else { 4 }) as usize;
+                core::array::from_fn(|c| (((64 - WEIGHTS[k]) * e[0][c] + WEIGHTS[k] * e[1][c] + 32) >> 6) as u8)
+            })
+        }
+
+        fn block(f: impl Fn(usize) -> [u8; 4]) -> [u8; 64] {
+            let mut b = [0u8; 64];
+            for i in 0..16 {
+                b[i * 4..i * 4 + 4].copy_from_slice(&f(i));
+            }
+            b
+        }
+
+        fn worst(src: &[u8; 64], out: [[u8; 4]; 16]) -> u8 {
+            (0..64).map(|j| src[j].abs_diff(out[j / 4][j % 4])).max().unwrap_or(0)
+        }
+
+        #[test]
+        fn a_flat_block_comes_back_within_one() {
+            for rgba in [[0, 0, 0, 0], [255, 255, 255, 255], [200, 31, 77, 128], [1, 2, 3, 4]] {
+                let src = block(|_| rgba);
+                assert!(worst(&src, decode(bc7_block(&src, false))) <= 1, "{rgba:?}");
+            }
+        }
+
+        #[test]
+        fn a_ramp_comes_back_close() {
+            let src = block(|i| {
+                let v = (i * 17) as u8;
+                [v, 255 - v, v / 2, 255]
+            });
+            for srgb in [false, true] {
+                assert!(worst(&src, decode(bc7_block(&src, srgb))) <= 4, "srgb {srgb}");
+            }
+        }
+
+        #[test]
+        fn the_first_index_never_needs_its_top_bit() {
+            // (the first pixel at the bright end: the endpoints swap, and the block still reads back)
+            let src = block(|i| if i == 0 { [255; 4] } else { [0, 0, 0, 255] });
+            assert!(worst(&src, decode(bc7_block(&src, false))) <= 1);
         }
     }
 }

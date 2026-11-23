@@ -13,9 +13,9 @@ callbacks, the player features, the game's settings, mods and the whole mod API.
 - `game/game.h`: what the game gives the host and the renderer (start-up, frame and input hooks, the control bridge's
   game commands, the sites' slots, the menu rows, the post-process passes).
 
-Both headers are #2411's (`game-boundary`). The crate `host-sys` binds `host/game_host.h` and the host headers it
-re-exports, under their real names, so every host call goes through one place; what the Rust needs that the header
-lacked was added to `game_host.h` with its C in the host, one small commit each.
+Both headers are #2411's (`game-boundary`). The crate `host-sys` binds `game_host.h` by its own names: every host call
+goes through that one place, and every declaration in it is a function or a global the host defines. What the Rust
+needed that the header lacked was added to `game_host.h` with its C in the host, one small commit each.
 
 ## Core and system mods
 
@@ -38,7 +38,7 @@ runtime is `game-sites`, since the builder has a crate `sites` already: the tabl
 | Crate | Path | Owns | `unsafe` |
 |---|---|---|---|
 | `guest` | `game/crates/guest` | `GuestCtx` (a guest thread's registers, borrowed for one call), `GuestPtr<T>` (a checked guest address of a `Pod` type), `GuestAddr`, vector registers. The only crate that touches guest memory. | yes, each block with `// SAFETY:` |
-| `host-sys` | `game/crates/host-sys` | The FFI to `host/game_host.h`: raw `extern "C"` declarations, the `Ctx` layout, and thin safe wrappers (log, options by key, clock, input and input movies, the menus' mouse, RomFS and `.zs` reads, named locations, the host's features and C site callbacks on game sites, system-region allocations, word waits and virtual cores, net, audio), each with a `fake` branch for tests. Swapped for the real header when the base lands. | yes, FFI only |
+| `host-sys` | `game/crates/host-sys` | The FFI to `host/game_host.h`: raw `extern "C"` declarations by the header's names, the `Ctx` layout, and thin safe wrappers (log, options, clocks, input, keys and input movies, the menus' mouse, RomFS and `.zs` reads, named locations, the host's features and C site callbacks on game sites, guest ranges, words and marks, system-region allocations, word waits and virtual cores, folders and switches), each with a `fake` branch for tests. What the header has no function for (the network engine, the controller watch, rumble, the pointer capture) answers as a host without it. | yes, FFI only |
 | `oot` | `game/crates/oot` | The game itself, typed: named addresses and field offsets, `#[repr(C)]` mirrors of the game's structs, `game_call` bindings, and the game services the API reads through (flags, actors, items, camera, pad, player, state, texts, pause, spawn, attach, rays, rewards, watch). Also the core fixes. No raw offset outside `oot::layout`. | no |
 | `game-sites` | `game/crates/game-sites` | The hook-site runtime: each site's flag and slot (exported to the lifted code), handler chains, data-rule values and tables, outcome sites, retiring and reclaiming, the frame phases and the `MainThread` token. | yes: exports read by the lifted code |
 | `api` | `game/crates/api` | The mod API: the `Mod` trait, the value model, the bindings generated from the schema, every service, permissions, the undo journal, storage, settings, events, claims, the mod registry and loader. | no |

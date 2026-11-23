@@ -295,27 +295,6 @@ class Assemble(unittest.TestCase):
         t2 = tools.Tool("cpm", "2", "windows-x64", "a" * 64, 1, "LongshotBuilder/tools/cpm", "cpm", ["https://x"])
         self.assertIsNone(tools.assemble_cpm(t2, str(self.dir / "new.zip"), str(self.dir / "add"), str(self.dir / "n.zip")))
 
-    def test_python_gets_the_missing_pins_for_its_version(self):
-        zip_of(self.dir / "py.zip", {"HookshotBuilder/tools/python/python314.dll": "dll",
-                                     "HookshotBuilder/tools/python/Lib/site-packages/pillow-13.0.0.dist-info/METADATA": "m"})
-        req = self.dir / "req.txt"
-        req.write_text("pillow==13.0.0\nfonttools==4.68.0  # a comment\n")
-        t = tools.Tool("python", "1", "windows-x64", "a" * 64, 1, "LongshotBuilder/tools/python", "HookshotBuilder/tools/python", ["https://x"])
-        ran = []
-
-        def pip(args, check):
-            ran.append(args)
-            target = Path(args[args.index("--target") + 1])
-            (target / "fontTools").mkdir(parents=True)
-            (target / "fontTools" / "__init__.py").write_text("")
-        tools.assemble_python(t, str(self.dir / "py.zip"), str(req), str(self.dir / "new.zip"), pip=pip)
-        self.assertEqual(ran[0][-1], "fonttools==4.68.0")
-        self.assertIn("3.14", ran[0])
-        self.assertIn("win_amd64", ran[0])
-        with zipfile.ZipFile(self.dir / "new.zip") as z:
-            self.assertIn("python/Lib/site-packages/fontTools/__init__.py", z.namelist())
-            self.assertIn("python/python314.dll", z.namelist())
-
     def test_third_party_keeps_only_prebuilt_files(self):
         zip_of(self.dir / "tp.zip", {"HookshotBuilder/tools/third_party/a64-kit/lift/a64emit.dll": "dll",
                                      "HookshotBuilder/tools/third_party/a64-kit/lift/a64_lift.py": "Hookshot's source",

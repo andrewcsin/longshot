@@ -1,5 +1,6 @@
 //! Makes the API's bindings from the schema (`game/modapi/schema/*.toml`): `$OUT_DIR/bindings.rs`, included by
-//! `src/bindings.rs`. The schema crate reads and checks the schema and writes the Rust.
+//! `src/bindings.rs`, and the table of the system mods' folders (`game/mods`): `$OUT_DIR/system_mods.rs`, included by
+//! `src/system.rs`. The schema crate reads and checks both and writes the Rust.
 
 use std::path::PathBuf;
 
@@ -8,10 +9,17 @@ fn main() {
     let root = manifest.join("../../..");
     let dir = root.join("game/modapi");
     println!("cargo::rerun-if-changed={}", dir.display());
+    // (a system mod's files are in its tree hash: any change makes the table again)
+    println!("cargo::rerun-if-changed={}", root.join("game/mods").display());
     let schema = match schema::Schema::load(&root) {
         Ok(s) => s,
         Err(e) => panic!("the mod API's schema: {e}"),
     };
-    let out = PathBuf::from(std::env::var("OUT_DIR").expect("cargo sets OUT_DIR")).join("bindings.rs");
-    std::fs::write(out, schema::emit::rust(&schema)).expect("bindings.rs is written");
+    let out = PathBuf::from(std::env::var("OUT_DIR").expect("cargo sets OUT_DIR"));
+    std::fs::write(out.join("bindings.rs"), schema::emit::rust(&schema)).expect("bindings.rs is written");
+    let table = match schema::emit::system_mods_rust(&schema) {
+        Ok(t) => t,
+        Err(e) => panic!("the system mods' table: {e}"),
+    };
+    std::fs::write(out.join("system_mods.rs"), table).expect("system_mods.rs is written");
 }

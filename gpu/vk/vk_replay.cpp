@@ -7313,7 +7313,7 @@ void lend_present() {
              "ms a frame of %.2f; the game paced %.2f ms a frame, the longest present %.1f ms)%s now_ns=%lld",
              v == rt_lend::kLend ? "lent to the game's threads" : "taken back", 100.0 * rt_lend::idle_share(L.w), L.w.presents,
              L.w.job_ns / 1e6 / L.w.presents, L.w.span_ns / 1e6 / L.w.presents, L.w.paced_ns / 1e6 / L.w.presents,
-             L.w.longest_ns / 1e6, was_lent && L.w.paced_ns > rt_lend::kPacedShare * L.w.span_ns ? " (the frames are paced)" : "",
+             L.w.longest_ns / 1e6, was_lent && !rt_lend::decides(L.w) ? " (a load, a pause or a menu)" : "",
              (long long)(host->now_ns ? host->now_ns() : 0));
     }
     L.w = {};

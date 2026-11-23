@@ -57,8 +57,9 @@ def main():
     assert 'const uint64_t proc = process_cpus();' in reserved and \
         '!((uint64_t)info[i].ProcessorMask & ~proc)' in reserved, \
         "hos_reserved_cpus' fallback no longer keeps to the cores the process may run on"
-    sys_cores = block(source, 'static int sys_cores(')   # (longshot: the cores and their classes, for it and HOS_RESERVE_LEND)
-    assert 'sys_cores(' in linux and '/sys/devices/cpu_core/cpus' in sys_cores and 'parse_cpu_list(' in sys_cores and \
+    core_list = block(source, 'static uint64_t cpu_core_list(void)')   # (longshot: the file, for it and HOS_RESERVE_LEND)
+    assert 'cpu_core_list()' in linux and 'sys_cores(' in linux and '/sys/devices/cpu_core/cpus' in core_list and \
+        'parse_cpu_list(' in core_list and \
         'pick_reserved_core(' in linux, \
         "Linux's last_fastest_core no longer reads the performance cores from /sys/devices/cpu_core/cpus"
     vk_replay = (ROOT / 'gpu/vk/vk_replay.cpp').read_text(encoding='utf-8')

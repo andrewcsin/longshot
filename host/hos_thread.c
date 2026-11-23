@@ -1054,16 +1054,18 @@ static uint64_t parse_cpu_list(const char *s) {
    cpu_atom). Without it the last core was kept, and on those CPUs that is an efficiency core: a Core Ultra 7 265KF's
    logical processor 19 (P-cores 0-7, E-cores 8-19). Those cores are class 1, the others 0, and pick_reserved_core
    chooses as on Windows. *cores: 0 when the file is not there (a CPU of one kind, AMD, an older kernel): as before.
-   (sys_cores: the cores GetLogicalProcessorInformation makes from sysfs (win32_posix.c), up to max, with those classes; *fast the
-   file's list, 0 when it is not there. last_fastest_core's and HOS_RESERVE_LEND's (lend_cores)) */
-static int sys_cores(uint64_t *masks, unsigned char *classes, int max, uint64_t *fast) {
-    *fast = 0;
+   (cpu_core_list: the file's list, 0 when it is not there. sys_cores: the cores GetLogicalProcessorInformation makes from sysfs
+   (win32_posix.c), up to max, class 1 for those in fast. last_fastest_core's and HOS_RESERVE_LEND's (lend_cores)) */
+static uint64_t cpu_core_list(void) {
     char line[256] = {0};
+    uint64_t fast = 0;
     FILE *f = fopen("/sys/devices/cpu_core/cpus", "r");
-    if (f) {
-        if (fgets(line, sizeof line, f)) *fast = parse_cpu_list(line);
-        fclose(f);
-    }
+    if (!f) return 0;
+    if (fgets(line, sizeof line, f)) fast = parse_cpu_list(line);
+    fclose(f);
+    return fast;
+}
+static int sys_cores(uint64_t *masks, unsigned char *classes, int max, uint64_t fast) {
     SYSTEM_LOGICAL_PROCESSOR_INFORMATION info[64];
     DWORD len = sizeof info;
     if (!GetLogicalProcessorInformation(info, &len)) return 0;
@@ -1071,17 +1073,18 @@ static int sys_cores(uint64_t *masks, unsigned char *classes, int max, uint64_t 
     for (DWORD i = 0; i < len / sizeof info[0] && n < max; i++)
         if (info[i].Relationship == RelationProcessorCore) {
             masks[n] = (uint64_t)info[i].ProcessorMask;
-            classes[n] = (masks[n] & *fast) != 0;
+            classes[n] = (masks[n] & fast) != 0;
             n++;
         }
     return n;
 }
 static uint64_t last_fastest_core(int *cores) {
     *cores = 0;
-    uint64_t masks[64], fast;
+    const uint64_t fast = cpu_core_list();
+    if (!fast) return 0;   /* (no file: nothing more read, as before) */
+    uint64_t masks[64];
     unsigned char classes[64];
-    const int n = sys_cores(masks, classes, 64, &fast);
-    if (!fast) return 0;
+    const int n = sys_cores(masks, classes, 64, fast);
     *cores = n;
     return pick_reserved_core(masks, classes, n, process_cpus());
 }
@@ -1254,8 +1257,7 @@ static int lend_cores(uint64_t *masks, unsigned char *classes, int max, const ch
         *why = "64 or more logical processors";
         return 0;
     }
-    uint64_t fast;
-    return sys_cores(masks, classes, max, &fast);
+    return sys_cores(masks, classes, max, cpu_core_list());
 #else
     (void)masks, (void)classes, (void)max;
     return 0;

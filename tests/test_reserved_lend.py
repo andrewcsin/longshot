@@ -107,8 +107,21 @@ int main() {
         CHECK(r.v.empty());
         Run r2 = run({{0.57}, {0.57, 0, 15, 12}, {0.57}});
         CHECK(r2.v.empty());
-        Run r3 = run({{0.57}, {0.57}, {0.10, 0, 300}});   // (lent: a load does not take it back)
-        CHECK(r3.v.size() == 1 && r3.st.lent);
+        Run r3 = run({{0.57}, {0.57}, {0.50, 0, 300}});   // (lent: a load takes it back, idle or not)
+        CHECK(r3.v.size() == 2 && r3.v[1] == kTakeBack && !r3.st.lent);
+    }
+    {   // the title screen (unpaced, idle about 50 % at 5.4 ms frames) lends; the save's load takes it back before play;
+        // Hyrule then decides from its own windows: render-bound uncapped (16 %), paced at the 60 cap: kept
+        Run r = run({{0.50, 0, 6, 185}, {0.50, 0, 6, 185}, {0.40, 0.03, 500, 25}, {0.16, 0, 15, 77}, {0.16, 0, 15, 77}});
+        CHECK(r.v.size() == 2 && r.v[0] == kLend && r.v[1] == kTakeBack && !r.st.lent);
+        Run c = run({{0.50, 0, 6, 185}, {0.50, 0, 6, 185}, {0.40, 0.03, 500, 25}, {0.33, 0.05, 20, 60}, {0.33, 0.05, 20, 60}});
+        CHECK(c.v.size() == 2 && !c.st.lent);
+    }
+    {   // just under a cap (round 2's flap, sol r2): kept the game paces 0.4 %, lent it reaches the cap and paces 11 %.
+        // At most one change: lent, it stays lent (its idle is 47 %); pacing never takes it back
+        Run r;
+        for (int i = 0; i < 40; i++) feed(r, {r.st.lent ? 0.47 : 0.606, r.st.lent ? 0.11 : 0.004, 20, 60});
+        CHECK(r.v.size() <= 1);
     }
     {   // the 60 cap (Lost Woods on 4 cores, round 1's flapping): kept the game paces 5-6 %, lent 11-12 %. Never lent
         Run r;
@@ -116,7 +129,7 @@ int main() {
         CHECK(r.v.empty() && !r.st.lent);
         Run r2 = run({{0.57, 0.002}, {0.57, 0.002}});   // (a stray sleep under 0.5 %: still lent)
         CHECK(r2.v.size() == 1 && r2.st.lent);
-        Run r3 = run({{0.57}, {0.57}, {0.50, 0.06}, {0.50, 0.06}});   // (lent, paced 6 %: kept lent, under the take-back's 10 %)
+        Run r3 = run({{0.57}, {0.57}, {0.40, 0.12}, {0.40, 0.12}});   // (lent, paced 12 %: kept lent; only idle takes it back)
         CHECK(r3.v.size() == 1 && r3.st.lent);
     }
     std::puts("PASS decide");
@@ -350,8 +363,14 @@ HOST_RUNS = [   # (mode, environment, the log lines HOS_RESERVE_LEND makes)
 ]
 
 DECIDE_BROKEN = [
-    ('one pacing mark for the lend and the take-back (round 1: flaps at the 60 cap)',
+    ('no pacing veto on the lend (round 1: flaps at the 60 cap)',
      ' || (double)w.paced_ns > kLendPacedShare * (double)w.span_ns', ''),
+    ('pacing over 10 % takes a lent core back (round 2: flaps just under a cap)',
+     '        if (idle >= kBackIdle) return kNone;',
+     '        if (idle >= kBackIdle && (double)w.paced_ns <= 0.10 * (double)w.span_ns) return kNone;'),
+    ('a load does not take a lent core back (the title\'s lend kept into play)',
+     '        if (!s.lent) return kNone;\n        s.lent = false;\n        return kTakeBack;\n    }\n    const double idle',
+     '        return kNone;\n    }\n    const double idle'),
     ('one mark for both directions', 'constexpr double kBackIdle = 0.30;', 'constexpr double kBackIdle = 0.40;'),
     ('pacing counted as idle', 'const int64_t idle = w.span_ns - w.job_ns - w.paced_ns;',
      'const int64_t idle = w.span_ns - w.job_ns;'),
@@ -439,6 +458,7 @@ def build_decide(cxx, tmp, header, tag):
 RENDER = r'''
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
@@ -468,6 +488,31 @@ static void logf(const char* fmt, ...) {
     std::fputc('\n', stderr);
 }
 @LEND@
+// (the render thread's call sites, cut from replay_thread_main: a job of the loop, and the held present's run)
+struct { std::atomic<int64_t> job_ns[3]; } bh_st;
+enum { JOB_SUBMIT, JOB_PRESENT, JOB_EVENT_SIGNAL };
+struct Job { int kind; };
+static void loop_job(int kind, bool deferred, double job_ms) {
+    Job j{kind};
+    const auto t_start = std::chrono::steady_clock::now() - std::chrono::nanoseconds((int64_t)(job_ms * 1e6));
+    (void)deferred;   // (a broken variant may drop its one use)
+    @LOOP@
+}
+static void held_job(double job_ms) {
+    const int64_t t0 = bh_now() - (int64_t)(job_ms * 1e6);
+    bh_st.job_ns[1] += bh_now() - t0;
+    @HELD@
+}
+// (a frame through the call sites: a submit, then its present (through the loop or held); frame_ms apart)
+static void site_frames(int n, double frame_ms, double job_ms, bool held, bool deferred_too = false) {
+    for (int i = 0; i < n; i++) {
+        clock_ns += (int64_t)(frame_ms * 1e6);
+        loop_job(JOB_SUBMIT, false, job_ms * (held ? 0.2 : 0.8));
+        if (deferred_too) loop_job(JOB_PRESENT, true, 0);   // (a deferred present: no present counted)
+        if (held) held_job(job_ms * 0.8);   // (the held run carries most of the frame's work: its own count matters)
+        else loop_job(JOB_PRESENT, false, job_ms * 0.2);
+    }
+}
 // (a present as the render thread makes one: its jobs, then the present; frame_ms apart, paced_ms of the game's pacing)
 static void frames(int n, double frame_ms, double job_ms, double paced_ms = 0) {
     for (int i = 0; i < n; i++) {
@@ -510,6 +555,23 @@ int main(int argc, char** argv) {
         says_yes = false;
         frames(2000, 15, 1);
         CHECK(asks == 1 && nops == 0 && lend_w.on == 0);
+    } else if (!std::strcmp(mode, "sites-busy")) {   // (busy jobs through both call sites: idle 10 %, never lent)
+        site_frames(1, 15, 13.5, false);
+        site_frames(700, 15, 13.5, false);
+        site_frames(700, 15, 13.5, true);
+        CHECK(nops == 0);
+    } else if (!std::strcmp(mode, "sites-held")) {   // (idle frames presented by the held run only: lent at the 600th)
+        site_frames(1, 15, 6.5, true);
+        site_frames(599, 15, 6.5, true);
+        CHECK(nops == 0);
+        site_frames(1, 15, 6.5, true);
+        CHECK(nops == 1 && ops[0] == 1);
+    } else if (!std::strcmp(mode, "sites-deferred")) {   // (a deferred present between: still 600 presents, not 1200)
+        site_frames(1, 15, 6.5, false, true);
+        site_frames(599, 15, 6.5, false, true);
+        CHECK(nops == 0);
+        site_frames(1, 15, 6.5, false, true);
+        CHECK(nops == 1);
     } else if (!std::strcmp(mode, "old")) {   // (a host of version 48: never called)
         fake.version = 48;
         frames(2000, 15, 1);
@@ -521,11 +583,19 @@ int main(int argc, char** argv) {
     return 0;
 }
 '''
-RENDER_MODES = ('lend', 'hitch', 'paced', 'no', 'old')
-RENDER_BROKEN = [   # (what is broken, the exact text in vk_replay.cpp's cut, what replaces it)
-    ('the version not checked', 'host->version >= 49 && ', ''),
-    ('the longest present not kept', 'L.w.longest_ns = std::max(L.w.longest_ns, now - L.last);', ''),
-    ('the pacing not taken as a delta', 'L.w.paced_ns = paced - L.paced0;', 'L.w.paced_ns = 0;'),
+RENDER_MODES = ('lend', 'hitch', 'paced', 'no', 'old', 'sites-busy', 'sites-held', 'sites-deferred')
+LOOP_SITE = ('            const int64_t job = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t_start).count();',
+             '            if (j.kind == JOB_PRESENT && !deferred) lend_present();')
+HELD_SITE = ('        lend_job(bh_now() - t0);', '        lend_present();')
+RENDER_BROKEN = [   # (what is broken, the exact text in vk_replay.cpp's cut (or a call site's: SITE), what replaces it)
+    ("the loop's job not counted (sol r2: if (false) lend_job(job);)", 'SITE', 'lend_job(job);', 'if (false) lend_job(job);'),
+    ('a deferred present counted', 'SITE', 'if (j.kind == JOB_PRESENT && !deferred) lend_present();',
+     'if (j.kind == JOB_PRESENT) lend_present();'),
+    ("the held present's job not counted", 'SITE', 'lend_job(bh_now() - t0);', '(void)0;'),
+    ('the held present not counted', 'SITE', '        lend_present();', '        (void)0;'),
+    ('the version not checked', 'LEND', 'host->version >= 49 && ', ''),
+    ('the longest present not kept', 'LEND', 'L.w.longest_ns = std::max(L.w.longest_ns, now - L.last);', ''),
+    ('the pacing not taken as a delta', 'LEND', 'L.w.paced_ns = paced - L.paced0;', 'L.w.paced_ns = 0;'),
 ]
 
 
@@ -536,10 +606,27 @@ def cut_render(replay):
     return replay[replay.index(start):replay.index('void bh_log() {')]
 
 
-def run_render(cxx, tmp, root, lend, tag):
+def cut_between(text, first, last, what):
+    if text.count(first) != 1:
+        raise SystemExit('FAIL: %s: %r is not once in gpu/vk/vk_replay.cpp' % (what, first))
+    i = text.index(first)
+    j = text.index(last, i) + len(last)
+    return text[i:j]
+
+
+def cut_sites(replay):
+    """The two call sites, cut as the render thread runs them: the loop's job block and the held present's lines"""
+    loop = cut_between(replay, LOOP_SITE[0], LOOP_SITE[1], "the loop's call site")
+    held_fn = block(replay, 'auto held_present_run = [&](bool forced) {')
+    held = cut_between(held_fn, HELD_SITE[0], HELD_SITE[1], "the held present's call site")
+    return loop, held
+
+
+def run_render(cxx, tmp, root, lend, sites, tag):
     d = Path(tmp) / ('render-%s' % tag)
     d.mkdir()
-    (d / 'render.cpp').write_text(RENDER.replace('@LEND@', lend), encoding='utf-8')
+    (d / 'render.cpp').write_text(RENDER.replace('@LEND@', lend).replace('@LOOP@', sites[0]).replace('@HELD@', sites[1]),
+                                  encoding='utf-8')
     exe = d / 'render.exe'
     subprocess.run([cxx, '-std=c++20', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-include', 'cstring',
                     '-I', str(root / 'gpu/vk'), str(d / 'render.cpp'), '-o', str(exe)], check=True)
@@ -567,11 +654,14 @@ def source_checks(root):
     assert destroy.index('ReleaseSRWLockExclusive(&threads_lock)') < destroy.index('CloseHandle(t->handle)'), \
         'hos_thread_destroy must take a thread out of the table under threads_lock before it closes the handle'
     reader = block(hos, 'static int lend_cores(')
-    assert 'group_cores(masks, classes, max, &others)' in reader and 'sys_cores(masks, classes, max, &fast)' in reader and \
+    assert 'group_cores(masks, classes, max, &others)' in reader and 'sys_cores(masks, classes, max, cpu_core_list())' in reader and \
         'GetLogicalProcessorInformation' not in reader, "lend_cores no longer reads the cores with hos_reserved_cpus's reader"
-    assert 'group_cores(masks, classes, 256, &others)' in hos and 'sys_cores(masks, classes, 64, &fast)' in hos, \
+    assert 'group_cores(masks, classes, 256, &others)' in hos and 'sys_cores(masks, classes, 64, fast)' in hos, \
         'last_fastest_core no longer reads the cores with the shared reader'
-    pin = block(hos, 'void hos_thread_pin(void *h, const char *name)')
+    linux = block(hos, 'static uint64_t last_fastest_core(int *cores) {\n    *cores = 0;')
+    assert linux.index('if (!fast) return 0;') < linux.index('sys_cores('), \
+        "Linux's last_fastest_core reads the cores before it knows the cpu_core file is there (main read nothing more)"
+    pin =block(hos, 'void hos_thread_pin(void *h, const char *name)')
     assert 'hos_lend_affinity(h, may, reserved)' in pin, 'hos_thread_pin no longer places a game thread through hos_lend_affinity'
     posix = (root / 'host/posix/win32_posix.c').read_text(encoding='utf-8')
     aff = block(posix, 'DWORD_PTR SetThreadAffinityMask(HANDLE h, DWORD_PTR mask)')
@@ -639,32 +729,32 @@ def main():
             print('broken variant fails as it should: %s (%s)' % (what, failed[0]))
         replay = (args.root / 'gpu/vk/vk_replay.cpp').read_text(encoding='utf-8')
         lend = cut_render(replay)
-        failed = run_render(args.cxx, tmp, args.root, lend, 'real')
+        sites = cut_sites(replay)
+        failed = run_render(args.cxx, tmp, args.root, lend, sites, 'real')
         if failed:
             print('FAIL: the render thread\'s counting:\n  ' + '\n  '.join(failed))
             return 1
         print('PASS render: %s' % ', '.join(RENDER_MODES))
-        for i, (what, old, new) in enumerate(RENDER_BROKEN):
-            if lend.count(old) != 1:
-                print('FAIL: broken variant "%s": its text is not once in the cut: %s' % (what, old))
-                return 1
-            failed = run_render(args.cxx, tmp, args.root, lend.replace(old, new), 'broken%d' % i)
+        for i, (what, where, old, new) in enumerate(RENDER_BROKEN):
+            b_lend, b_sites = lend, list(sites)
+            if where == 'LEND':
+                if lend.count(old) != 1:
+                    print('FAIL: broken variant "%s": its text is not once in the cut: %s' % (what, old))
+                    return 1
+                b_lend = lend.replace(old, new)
+            else:
+                k = [n for n in (0, 1) if sites[n].count(old) == 1]
+                if len(k) != 1:
+                    print('FAIL: broken variant "%s": its text is not once in one call site: %s' % (what, old))
+                    return 1
+                b_sites[k[0]] = sites[k[0]].replace(old, new)
+            failed = run_render(args.cxx, tmp, args.root, b_lend, b_sites, 'broken%d' % i)
             if not failed:
                 print('FAIL: broken variant "%s" passes' % what)
                 return 1
             print('broken variant fails as it should: %s (%s)' % (what, failed[0]))
-        held_call = '        lend_job(bh_now() - t0);\n        lend_present();\n'
-        if replay.count(held_call) != 1:
-            print('FAIL: the held present\'s calls are not once in vk_replay.cpp')
-            return 1
-        try:
-            call_sites(replay.replace(held_call, '        lend_job(bh_now() - t0);\n'))
-            print('FAIL: broken variant "the held present not counted" passes')
-            return 1
-        except AssertionError as e:
-            print('broken variant fails as it should: the held present not counted (%s)' % e)
     print('PASS: the reserved core lent while the render thread idles and taken back when not, in the masks the rule allows; '
-          '%d broken variants fail' % (len(DECIDE_BROKEN) + len(HOST_BROKEN) + len(RENDER_BROKEN) + 1))
+          '%d broken variants fail' % (len(DECIDE_BROKEN) + len(HOST_BROKEN) + len(RENDER_BROKEN)))
     return 0
 
 

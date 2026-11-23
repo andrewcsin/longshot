@@ -263,7 +263,7 @@ pub fn scan(
             }
         }
     }
-    for e in table.mods.iter().filter(|e| looked(e)) {
+    for e in table.mods.iter().filter(|&e| looked(e)) {
         let folder = base.join(e.name.as_ref());
         if disk.kind(&folder) != Some(EntryKind::Dir) {
             out.missing.push(e.name.to_string());

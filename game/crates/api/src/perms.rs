@@ -424,14 +424,14 @@ impl Perms {
             promise.resolve(Value::Bool(false));
             return Ok(());
         }
-        match inner.queue(PromptKind::Request, id, BTreeSet::from([key.clone()]), Some(promise)) {
+        let queued = inner.queue(PromptKind::Request, id, BTreeSet::from([key.clone()]), Some(promise));
+        drop(inner);
+        match queued {
             Ok(()) => {
-                drop(inner);
                 host_sys::log::info(&format!("script runtime: {id} asks the player for {key}"));
                 Ok(())
             }
             Err(promise) => {
-                drop(inner);
                 // (the promise is not the API's to keep: the call throws)
                 drop(promise);
                 Err(ApiError::limit(format!(

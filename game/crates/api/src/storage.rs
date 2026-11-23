@@ -445,6 +445,7 @@ fn parse_file(text: &str, root: &Node) -> Result<Parsed, String> {
 
 // ---- the writer ----
 
+#[derive(Clone)]
 enum Job {
     Write { path: PathBuf, id: String, ver: Version, sc: Scope, slot: i32, profile: String, d: Data },
     DeleteDir(PathBuf),
@@ -505,7 +506,9 @@ impl WriterShared {
                     q = self.work.wait(q).unwrap_or_else(std::sync::PoisonError::into_inner);
                 }
                 q.busy = true;
-                q.jobs.pop_front().expect("a job")
+                let job = q.jobs.pop_front().expect("a job");
+                q.current = Some(job.clone());
+                job
             };
             run_job(self.disk.as_ref(), &job);
             let mut q = self.lock();

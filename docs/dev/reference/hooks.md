@@ -501,5 +501,5 @@ in `builder/crates/edits` rather than as a site of the table:
 - **Boot and a thread's entry** (`host/hos_main.c` `call_guest_args`, `host/hos_thread.c`): they start the game's code on
   a fresh stack, before anything a `game_call` needs exists. Every other call the host makes into the game's functions
   goes through `game_call` (`host/game_call.h`), or `game_call_more` where it needs x8, its own LR or s0 and s1 back.
-- **The SDK's functions** are hooked by symbol (`edits::entry_hooks`, from `host/`'s `ENTRY_HOOK_SYM` lines), not by
+- **The SDK's functions** are hooked by symbol (`edits::entry_hooks`, from `host/`'s and `game/`'s `ENTRY_HOOK_SYM` lines), not by
   the table: they are found by name in every build.

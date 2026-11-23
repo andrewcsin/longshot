@@ -15,7 +15,8 @@ how the renderer accounts for memory and decides per PC, and the rules the code 
 |---|---|---|
 | The builder | [`builder/`](../../../builder) | `longshot-builder`: reads the dump, lays out the image, lifts each guest function to LLVM IR through its mid IR, compiles and links the game and the renderer, writes the game folder ([the builder](builder.md)) |
 | The host | [`host/`](../../../host) | Horizon OS: threads, SVCs, memory, file system, HID, audio, display, and NVN2 (`nvn_native.c`) |
-| The hook sites | [`game/`](../../../game) | Where Longshot changes the game's functions, as data the lift reads, and the host's callbacks ([hook sites](hooks.md)) |
+| The game | [`game/`](../../../game) | Everything about Ocarina of Time: the hook sites (as data the lift reads) and their callbacks ([hook sites](hooks.md)), the game's features, the mods' loader, its Insert menu rows and its Rust; behind [`game/game.h`](../../../game/game.h) and [`host/game_host.h`](../../../host/game_host.h) ([the game side](#the-game-side)) |
+| The game's Rust | [`longshot-rs/`](../../../longshot-rs), [`game/crates/`](../../../game/crates) | The one staticlib the game links (`liblongshot_rs.a`): the game's crates, ported from its C one part at a time |
 | The renderer | [`gpu/vk/`](../../../gpu/vk) | The Vulkan back end: replays NVN2 command streams, translates shaders, presents, runs upscalers and frame generation |
 | Vendored code | [`third_party/`](../../../third_party), `gpu/vk/eden`, `gpu/vk/sirit` | Eden's SM86 shader recompiler, SDL, ImGui, zstd, libopus, Tracy, the upscaler SDKs' headers. Each part of `third_party/` is checked against its `PROVENANCE.md`; `gpu/vk/eden` and `gpu/vk/sirit` are adapted copies kept in the tree |
 
@@ -39,6 +40,27 @@ flowchart TD
 The lineage: mkw-recomp (Mario Kart World) supplied the first lifter, runtime, NVN2 layer and Vulkan back end, and
 Longshot continues [Hookshot](https://git.magicbean.dev/MagicBeanDev/Hookshot). `host/` and `gpu/` stay close to
 mkw-recomp so its fixes still apply as a patch, which is why game-specific code goes in new files where possible.
+
+### The game side
+
+`host/` and `gpu/` are the generic Switch: Horizon OS and the NVN2 replay, which know nothing of the game. Everything
+about Ocarina of Time is in `game/` ([its README](../../../game/README.md)). The line between them is two headers:
+
+- [`host/game_host.h`](../../../host/game_host.h): what the host gives the game. Guest memory and `Ctx`, calling the
+  game's functions (`game_call`), the RomFS and the file readers, logging, the options (`rx_option`), input, the
+  frame's clock, the input recordings and the button prompts. `game/` includes it and nothing else of `host/` or
+  `gpu/` (bar the lift's runtime, `a64.h`).
+- [`game/game.h`](../../../game/game.h): what the game gives the host and the renderer. Its start (`game_init`), the
+  frame's hooks, the input hooks, the control bridge's game commands, the Mods and Cheats pages, the performance
+  summary and the files mods replace. With [`game/options.h`](../../../game/options.h), the game's option ids, it is
+  all `host/` and `gpu/` include of `game/`. Its names are generic (`game_*`): no file of `host/` or `gpu/` names an
+  `oot_` symbol.
+
+`tests/test_game_boundary.py` checks both sides. Each hook is a plain C function; a table of function pointers is used
+only where the host keeps one already (the control bridge's `HosControlGame`). The game's C is compiled with the
+host's flags into the same game binary, and the game's Rust is linked into it through `longshot-rs`, the one
+staticlib: two would each carry Rust's standard library. A player's build compiles no Rust: the release carries a
+`liblongshot_rs.a` of the tree's Rust sources for each platform (`builder/crates/build-compile/src/rust.rs`).
 
 ### From dump to game folder
 

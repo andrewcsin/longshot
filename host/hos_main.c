@@ -1302,6 +1302,13 @@ static int game_main(int argc, char **argv) {
 #endif
     hos_mods_init(image);   /* mods.c: <exe folder>\mods (RomFS files) */
     hos_cheats_init();   /* (hookshot) cheats.c: the cheats of the mods that are on */
+    {   /* (longshot) the game side in Rust (game/game.h, liblongshot_rs.a): the core's engine sites installed, the mod
+           runtime's step added to the acquire phase (it finds the system mods and the player's at its first run). After
+           the RomFS index (hos_mods_init), before the guest's first instruction. The C game side it replaces goes at
+           the port's integration (game/DESIGN.md "Where each C file went") */
+        int game_init(void);
+        game_init();
+    }
 
     Ctx *c = hos_boot_main_thread(hos_main_stack_size);
     uint64_t sp = c->x[31];

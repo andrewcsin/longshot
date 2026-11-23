@@ -1,6 +1,6 @@
 [package]
 name = "longshot-game"
-description = "game/game.h's functions: start-up, the frame, input, the control bridge, menu rows and post-process passes"
+description = "game/game.h's functions: start-up, the frame, input, the control bridge, menu rows, post-process passes and the world layer"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -18,6 +18,12 @@ content.workspace = true
 script.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+# (the native system mods: each sysmod_<name> crate goes here as it joins NATIVE_MODS, src/lib.rs)
+
+[dev-dependencies]
+host-sys = { workspace = true, features = ["fake"] }
+guest = { workspace = true, features = ["fake"] }
+game-sites = { workspace = true, features = ["fake"] }
 
 [lints]
 workspace = true

@@ -2,14 +2,72 @@
 //!
 //! This crate wires the others together: it starts the game side (`game_init`), runs its frame, and exports each
 //! function the host's and the renderer's C call, each a thin layer over the crate that owns the work. It also
-//! holds the compile-time list of the native system mods.
+//! holds the compile-time list of the native system mods ([`NATIVE_MODS`]).
+//!
+//! - [`runtime`]: the services, the loader and the script engine, made at the first acquire phase and stepped there;
+//! - [`hosts`], [`host`], [`post`], [`world`], [`reader`], [`packages`], [`spirv`]: what the services and the loader
+//!   are given of the host and the renderer;
+//! - [`options`], [`menu`]: the options file's game lines and the Insert menu's game rows;
+//! - [`control`], [`control_mods`]: the control bridge's game commands and mod commands;
+//! - [`input`]: the input channel, the frame's numbers, the input movie's hooks, the damaged files;
+//! - [`romfs`], [`tables`], [`layout`], [`modtool`]: the RomFS layers, the inline sites' tables, the game folder's
+//!   layout, `longshot mod`.
 #![allow(unsafe_code)]
 
+pub mod control;
+pub mod control_mods;
+pub mod host;
+pub mod hosts;
+pub mod input;
 pub mod layout;
+pub mod menu;
 pub mod modtool;
+pub mod options;
+pub mod packages;
 pub mod post;
+pub mod reader;
 pub mod romfs;
+pub mod runtime;
+pub mod spirv;
 pub mod tables;
+pub mod world;
+
+use core::ffi::c_int;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// The native system mods, compiled in: each its folder's name and its constructor, in the order they load.
+///
+/// ---- NATIVE SYSTEM MODS: add each `sysmod_<name>::ctor` here when its crate (`game/mods/<name>`) joins the
+/// workspace, as `("<name>", sysmod_<name>::ctor),`, and its crate to this crate's `[dependencies]`. ----
+pub const NATIVE_MODS: &[(&str, api::mods::ModCtor)] = &[
+    // ("fov", sysmod_fov::ctor),
+];
+
+static STARTED: AtomicBool = AtomicBool::new(false);
+
+/// The game side made: the core's engine callbacks installed on their sites, the host's parts worked out, and the mod
+/// runtime's step added to the acquire phase (the runtime itself, the system mods and the player's mods are made and
+/// found at its first run, on the game's main thread). Once, on the host's main thread, after the RomFS index is read
+/// and before the guest's first instruction. 1, or 0 when it was made before.
+#[unsafe(no_mangle)]
+pub extern "C" fn game_init() -> c_int {
+    if STARTED.swap(true, Ordering::AcqRel) {
+        return 0;
+    }
+    oot::engine::install();
+    let game_dir = host_sys::paths::dir(host_sys::paths::Dir::Game).unwrap_or_else(|| std::path::PathBuf::from("."));
+    runtime::prepare(runtime::Start { hosts: hosts::hosts(), game_dir });
+    game_sites::phase::add(game_sites::Phase::Acquire, runtime::ORDER, Arc::new(|main, frame| runtime::frame(main, frame)));
+    host_sys::log::info(&format!("game: the game side is made ({} native system mods)", NATIVE_MODS.len()));
+    1
+}
+
+/// The host is quitting: the mods' stores written. Any thread.
+#[unsafe(no_mangle)]
+pub extern "C" fn game_shutdown() {
+    runtime::shutdown();
+}
 
 /// Frees memory the game side handed to the host or the renderer (a JSON answer of the control bridge's).
 ///

@@ -192,6 +192,8 @@ void hos_close_finish(void) {
     hos_fs_wait_writes();
     void hos_sdl_vibration_shutdown(void);
     hos_sdl_vibration_shutdown();
+    void game_shutdown(void);   /* (longshot) game/game.h: the mods' stores written */
+    game_shutdown();
     hos_log("stop: close work done (a file the game was writing waited for, at most 3 s)");
     hos_ab_end();   /* (longshot) HOS_AB: the sides' sums in the log (host/hos_ab.c) */
     hos_log_flush();

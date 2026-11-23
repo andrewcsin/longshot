@@ -1,4 +1,5 @@
-# Release tag v* workflow: the core checks and the Windows checks (Wine/PE files, Vulkan back end) pass before anything is built, signed or published. Docs: docs/dev/reference/ci.md.
+# Release tag v* workflow: the core checks and the Windows Vulkan back end pass before anything is built; each platform's
+# longshot-build is checked (its dry run, Wine) in the job that builds it, before anything is signed or published. Docs: docs/dev/reference/ci.md.
 workflows:
   release:
     jobs:
@@ -7,9 +8,6 @@ workflows:
       - third-party:
           filters: (pipeline.git.tag or "") starts-with "v"
       - test-linux:
-          requires: [lint]
-          filters: (pipeline.git.tag or "") starts-with "v"
-      - builder-cli:
           requires: [lint]
           filters: (pipeline.git.tag or "") starts-with "v"
       - rust:
@@ -21,23 +19,24 @@ workflows:
       - spirv-fixtures:
           requires: [lint]
           filters: (pipeline.git.tag or "") starts-with "v"
-      - windows-builder:
-          requires: [lint, builder-cli]
-          filters: (pipeline.git.tag or "") starts-with "v"
       - windows-vulkan:
           requires: [lint, spirv-fixtures]
           filters: (pipeline.git.tag or "") starts-with "v"
       - release-version:
-          requires: [lint, third-party, test-linux, builder-cli, rust, host-windows, spirv-fixtures, windows-builder, windows-vulkan]
+          requires: [lint, third-party, test-linux, rust, host-windows, spirv-fixtures, windows-vulkan]
           filters: (pipeline.git.tag or "") starts-with "v"
-      - release-linux:
+      - linux-longshot-build:
+          name: release-linux-longshot-build
+          release: true
           requires: [release-version]
           filters: (pipeline.git.tag or "") starts-with "v"
-      - release-windows:
+      - windows-longshot-build:
+          name: release-windows-longshot-build
+          release: true
           requires: [release-version]
           filters: (pipeline.git.tag or "") starts-with "v"
       - release-stage:
-          requires: [release-linux, release-windows]
+          requires: [release-linux-longshot-build, release-windows-longshot-build]
           filters: (pipeline.git.tag or "") starts-with "v"
       - mb/release-sign:
           name: release-sign

@@ -109,6 +109,10 @@ int hos_mem_mapped(uint64_t addr, uint64_t n);
 uint64_t hos_guest_end(void);                                       /* the guest window's end: an address below it is in it */
 uint64_t hos_guest_load(Ctx *c, uint64_t a, unsigned size);         /* 1, 2, 4 or 8 bytes, as recomp_load* */
 void hos_guest_store(Ctx *c, uint64_t a, unsigned size, uint64_t v);   /* as recomp_store*: its pages marked */
+void *hos_guest_word(uint64_t a, unsigned size);                   /* an aligned 4- or 8-byte word's host address, or NULL */
+void hos_guest_mark(uint64_t a, unsigned size);                     /* its pages marked after an atomic write */
+int hos_guest_wait32(uint64_t a, uint32_t expected, uint32_t ms);   /* sleep while the word is expected (WaitOnAddress) */
+void hos_guest_wake32(uint64_t a, int all);                         /* wake one sleeper on it, or all */
 #ifdef __cplusplus
 }
 #endif

@@ -108,7 +108,8 @@ Until the `game/` boundary pull request lands, a few pieces stand in for it, to 
 - `crates/host-sys/src/ffi.rs` mirrors what `host/game_host.h` will hold; names the host has under another name, or as
   a `static inline`, get an out-of-line `game_host_*`. `hos_site_callee` stays the host's C thread-local (Rust cannot
   export one): the chain reads and writes it through `game_host_site_callee`.
-- `game.h` is the Rust side's proposal for the header the boundary writes.
+- `game.h` is one header for both: where a function is still the C's, its line says `(C)` (the Mods page's list in
+  `mods.c`, the Insert menu's `GameMenuRow`s in `menu/rows.c`); every other function is `longshot-game`'s.
 - `sites.def` here is the union of `host/game/sites.def` and the mod API's sites; the builder still reads the host's
   copy until the boundary moves it.
 - The root `Cargo.toml` leaves `builder/` out (it keeps its own workspace) until the two are joined.

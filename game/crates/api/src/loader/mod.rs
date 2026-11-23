@@ -573,7 +573,7 @@ impl Loader {
         }
         if f.why.is_empty() {
             match manifest::parse(&f.text, Reader::Player) {
-                Err(e) => f.why = format!("mod.json, {e}"),
+                Err(e) => f.why = manifest_why(&e),
                 Ok(m) if !package && !folder_matches(rel, &m.id) => {
                     f.why = format!(
                         "its folder mods/{} is not where its id {} goes: a mod in an owner's folder is at mods/<owner>/<name>/ of its id",
@@ -704,7 +704,7 @@ impl Loader {
                     Ok(text) => {
                         // (Reader::System: the one reading that takes a system/ id; the trust is the table's, checked before)
                         match manifest::parse(&text, Reader::System) {
-                            Err(e) => f.why = format!("mod.json, {e}"),
+                            Err(e) => f.why = manifest_why(&e),
                             Ok(m) if m.id != s.id => f.why = format!("its mod.json's id {} is not {}", m.id, s.id),
                             Ok(m) => f.manifest = Some(Arc::new(m)),
                         }
@@ -1979,6 +1979,11 @@ impl Loader {
         let f = r.chosen.map(|c| &self.found[c]).or_else(|| self.found.iter().find(|f| f.ok() && f.id == r.id))?;
         Some((f.manifest.as_deref()?, f.package))
     }
+}
+
+/// Why a `mod.json` is refused, as its row says: `mod.json, <field>: <why>` (`mod.json: <why>` for the file).
+fn manifest_why(e: &manifest::ManifestError) -> String {
+    if e.field.is_empty() { format!("mod.json: {}", e.message) } else { format!("mod.json, {e}") }
 }
 
 /// Why a mod does not load, as its row says: the reason's words and its code.

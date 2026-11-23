@@ -4,7 +4,8 @@
 
 use sha2::{Digest, Sha256};
 
-/// A file of a synthetic package: its path, its bytes and its codec (0 stored as it is, 1 one zstd frame).
+/// A file of a synthetic package: its path, its bytes and its codec (0 stored as it is, 1 one zstd frame; 2 codec 1
+/// too, its frame [`wide_window_frame`]'s).
 pub type NupFile = (String, Vec<u8>, u8);
 
 /// A package built in memory: titles of (id, version, exefs files, romfs files).
@@ -18,6 +19,30 @@ pub fn zstd_frame(data: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
     ruzstd::encoding::compress(data, &mut out, ruzstd::encoding::CompressionLevel::Fastest);
     out
+}
+
+/// `data` as one zstd frame of raw blocks whose header asks for a window of 256 MB: what zstd's streaming decoder
+/// refuses by default (over 128 MB), though the content is small.
+pub fn wide_window_frame(data: &[u8]) -> Vec<u8> {
+    raw_frame(data, 28)
+}
+
+/// `data` as one zstd frame of raw blocks (128 KB each) whose header asks for a window of 2^`window_log` bytes.
+pub fn raw_frame(data: &[u8], window_log: u8) -> Vec<u8> {
+    let mut out = vec![0x28, 0xB5, 0x2F, 0xFD, 0x80, (window_log - 10) << 3]; // (4-byte content size, the window)
+    out.extend((data.len() as u32).to_le_bytes());
+    let mut at = 0;
+    loop {
+        let k = (data.len() - at).min(1 << 17);
+        let last = at + k == data.len();
+        let bh = ((k as u32) << 3) | u32::from(last);
+        out.extend(&bh.to_le_bytes()[..3]);
+        out.extend(&data[at..at + k]);
+        at += k;
+        if last {
+            return out;
+        }
+    }
 }
 
 impl NupBuilder {
@@ -90,7 +115,11 @@ impl NupBuilder {
         let mut data = Vec::new();
         let mut recs = Vec::new();
         for (_, bytes, codec) in &files {
-            let stored = if *codec == 1 { zstd_frame(bytes) } else { bytes.clone() };
+            let stored = match codec {
+                1 => zstd_frame(bytes),
+                2 => wide_window_frame(bytes),
+                _ => bytes.clone(),
+            };
             let off = if bytes.is_empty() { 0 } else { (data_at + data.len()) as u64 };
             if !bytes.is_empty() {
                 data.extend_from_slice(&stored);
@@ -102,7 +131,7 @@ impl NupBuilder {
                 off,
                 if bytes.is_empty() { 0 } else { stored.len() as u64 },
                 hash,
-                if bytes.is_empty() { 0 } else { *codec },
+                if bytes.is_empty() { 0 } else { (*codec).min(1) },
             ));
         }
         let mut toc = vec![0u8; 0x30];

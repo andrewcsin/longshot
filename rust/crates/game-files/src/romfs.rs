@@ -667,10 +667,16 @@ mod tests {
             &repo,
             &d,
             &exe,
-            &["tests/zs_test.c", "host/zs.c", "host/romfs.c", "host/romfs_index.c", "host/prompts_base.c"],
+            &["tests/zs_test.c", "host/romfs.c", "host/romfs_index.c", "host/prompts_base.c"],
             &["-DHOS_ZS_ALONE"]
         ));
-        let run = std::process::Command::new(&exe).arg(d.join(INDEX_FILE)).output().unwrap();
+        let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata");
+        let run = std::process::Command::new(&exe)
+            .arg(d.join(INDEX_FILE))
+            .arg(data.join("text.dict"))
+            .arg(data.join("text.dict.zst"))
+            .output()
+            .unwrap();
         assert!(
             run.status.success(),
             "{}{}",
@@ -709,7 +715,14 @@ mod tests {
         std::fs::write(d.join("list.txt"), names.join("\n") + "\n").unwrap();
         let exe = d.join("romfs_test");
         assert!(
-            build_c(&cc, &repo, &d, &exe, &["tests/romfs_test.c", "host/romfs.c", "host/romfs_index.c"], &[]),
+            build_c(
+                &cc,
+                &repo,
+                &d,
+                &exe,
+                &["tests/romfs_test.c", "host/zs.c", "host/romfs.c", "host/romfs_index.c", "host/prompts_base.c"],
+                &["-DHOS_ZS_ALONE"]
+            ),
             "the C reader builds"
         );
         let run = std::process::Command::new(&exe)

@@ -2,7 +2,8 @@
    zstd-stored files decoded at open with third_party/zstd) and a romfs folder. Against a romfs unpacked from the same
    .nup: every file found, of its size, read whole and in pieces from four threads at once, equal to the unpacked one;
    the two backends' folder listings the same; paths spelled as the game spells them; any case where it is asked for.
-   Built and run by rust/crates/game-files (romfs.rs, the_host_s_reader), which makes the synthetic .nup, its index and
+   Built with host/zs.c as it is (HOS_ZS_ALONE: its decoders, as the game's) and run by rust/crates/game-files
+   (romfs.rs, the_host_s_reader), which makes the synthetic .nup, its index and
    the unpacked romfs, and checks that a .nup that is not the index's is refused.
 
        romfs_test <index> <unpacked romfs folder> <list of the files, one a line> */
@@ -16,23 +17,8 @@
 
 const char *hos_romfs_dir;        /* (the host's: nn_fs.c) */
 HosRomfsIndex *hos_romfs_index;
-static int whole_decodes;   /* (how often a zstd-stored file was decoded whole: once per file kept, never for a head) */
-size_t hos_zs_frame(void *dst, size_t cap, const void *src, size_t n);
-size_t hos_zs_frame(void *dst, size_t cap, const void *src, size_t n) {   /* (the host's: zs.c) */
-    __atomic_add_fetch(&whole_decodes, 1, __ATOMIC_RELAXED);
-    const size_t got = ZSTD_decompress(dst, cap, src, n);
-    return ZSTD_isError(got) ? (size_t)-1 : got;
-}
-size_t hos_zs_frame_head(void *dst, size_t cap, const void *src, size_t n);
-size_t hos_zs_frame_head(void *dst, size_t cap, const void *src, size_t n) {   /* (the host's: zs.c) */
-    ZSTD_DCtx *ctx = ZSTD_createDCtx();
-    ZSTD_inBuffer ib = {src, n, 0};
-    ZSTD_outBuffer ob = {dst, cap, 0};
-    size_t r = 1;
-    while (ob.pos < cap && r && ib.pos < ib.size && !ZSTD_isError(r = ZSTD_decompressStream(ctx, &ob, &ib))) {}
-    ZSTD_freeDCtx(ctx);
-    return ZSTD_isError(r) || (ob.pos < cap && r) ? (size_t)-1 : ob.pos;
-}
+int MoveFileExA(const char *from, const char *to, unsigned flags);
+int MoveFileExA(const char *from, const char *to, unsigned flags) { (void)from, (void)to, (void)flags; return 0; }   /* (hos_zs_write's: not called) */
 void hos_log(const char *fmt, ...);
 void hos_log(const char *fmt, ...) { (void)fmt; }
 
@@ -159,9 +145,13 @@ int main(int argc, char **argv) {
     /* a zstd-stored file's first bytes, from its frame's start; then opened twice: decoded once, kept between */
     unsigned char head[8];
     uint64_t big = 0;
-    if (hos_romfs_head("big.bin", head, sizeof head, &big) != 8 || whole_decodes) failed("a head without a whole decode", "big.bin");
-    for (int i = 0; i < 2; i++) hos_romfs_file_close(hos_romfs_open("big.bin"));
-    if (whole_decodes != 1) failed("a closed copy kept", "big.bin");
+    if (hos_romfs_head("big.bin", head, sizeof head, &big) != 8 || hos_romfs_decoded_bytes()) failed("a head without a whole decode", "big.bin");
+    hos_romfs_file_close(hos_romfs_open("big.bin"));
+    if (hos_romfs_decoded_bytes() != big) failed("a closed copy kept", "big.bin");
+    /* a frame whose window passes 128 MB (zstd's streaming default): its head still read */
+    uint64_t wide = 0;
+    const uint64_t kept = hos_romfs_decoded_bytes();
+    if (hos_romfs_head("Pack/Wide.bin", head, sizeof head, &wide) != 8 || hos_romfs_decoded_bytes() != kept) failed("a head of a frame with a wide window", "Pack/Wide.bin");
     pass("index");
     const char *folders[] = {"", "Pack", "Model", "System/Resource"};
     char *from_index[4];

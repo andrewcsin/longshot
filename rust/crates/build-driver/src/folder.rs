@@ -12,21 +12,57 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-/// The game folder is not one of the builder's own folders, nor holds them: a clean-up of one would take the other.
-pub fn check_apart(out: &Path, others: &[(&str, &Path)]) -> Result<()> {
-    let abs = |p: &Path| std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
-    let o = abs(out);
-    for (what, dir) in others {
-        let d = abs(dir);
-        if o.starts_with(&d) || d.starts_with(&o) {
+/// A path as compared: its real place where it exists (links and `..` resolved), else absolute; on Windows without
+/// regard to case, as its file systems take it.
+fn compared(p: &Path) -> PathBuf {
+    let p = std::fs::canonicalize(p).unwrap_or_else(|_| std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf()));
+    if cfg!(windows) { PathBuf::from(p.to_string_lossy().to_lowercase()) } else { p }
+}
+
+fn overlap(a: &Path, b: &Path) -> bool {
+    let (a, b) = (compared(a), compared(b));
+    a.starts_with(&b) || b.starts_with(&a)
+}
+
+/// Where a build writes is apart from what it must not touch: the game folder `out` from the builder's own folders
+/// (`builder`: the work folder, the store, the tools: a clean-up of one would take the other), and both `out` and
+/// the work folder from the player's game files (a dump's folders, either way round: linking its romfs into a game
+/// folder inside it, or making the work folder's exefs again in it, would delete the dump's own files; the .nup
+/// inside either).
+pub fn check_places(out: &Path, work: &Path, builder: &[(&str, &Path)], game: &GameSource) -> Result<()> {
+    for (what, dir) in builder {
+        if overlap(out, dir) {
             return Err(Error::player(
                 "game_folder_overlaps",
                 format!(
                     "The game folder {} and the builder's {what} {} are one inside the other. Choose another game folder.",
-                    o.display(),
-                    d.display()
+                    out.display(),
+                    dir.display()
                 ),
             ));
+        }
+    }
+    let theirs: Vec<&Path> = match game {
+        GameSource::Nup(n) => vec![n.as_path()],
+        GameSource::Folder { romfs, exefs } => vec![romfs.as_path(), exefs.as_path()],
+    };
+    for (what, ours) in [("game folder", out), ("work folder", work)] {
+        for t in &theirs {
+            let clash = match game {
+                GameSource::Nup(_) => compared(t).starts_with(compared(ours)),
+                GameSource::Folder { .. } => overlap(ours, t),
+            };
+            if clash {
+                return Err(Error::player(
+                    "game_files_overlap",
+                    format!(
+                        "Your game files {} and the {what} {} are one inside the other: the build would write over \
+                         them. Choose a {what} apart from your game files.",
+                        t.display(),
+                        ours.display()
+                    ),
+                ));
+            }
         }
     }
     Ok(())
@@ -362,11 +398,29 @@ mod tests {
     }
 
     #[test]
-    fn apart_and_leftovers() {
+    fn the_places_are_apart_from_the_builder_s_and_the_game_s() {
         let d = scratch("apart");
-        assert!(check_apart(&d.join("game"), &[("work folder", &d.join("work"))]).is_ok());
-        assert!(check_apart(&d.join("work/game"), &[("work folder", &d.join("work"))]).is_err());
-        assert!(check_apart(&d, &[("store", &d.join("store"))]).is_err());
+        let nup = GameSource::Nup(d.join("dl/g.nup"));
+        let (game, work) = (d.join("game"), d.join("work"));
+        assert!(check_places(&game, &work, &[("work folder", &work)], &nup).is_ok());
+        assert!(check_places(&work.join("game"), &work, &[("work folder", &work)], &nup).is_err());
+        assert!(check_places(&d, &work, &[("store", &d.join("store"))], &nup).is_err());
+        // (a .nup beside the game folder is fine; inside the game folder or the work folder it is not)
+        assert!(check_places(&d.join("dl/Longshot"), &work, &[], &nup).is_ok());
+        assert!(check_places(&d.join("dl"), &work, &[], &nup).is_err());
+        assert!(check_places(&game, &d.join("dl"), &[], &nup).is_err());
+        // (a dump: either way round, the game folder or the work folder)
+        let dump = d.join("dump");
+        let folder = GameSource::Folder { romfs: dump.join("romfs"), exefs: dump.join("exefs") };
+        assert!(check_places(&game, &work, &[], &folder).is_ok());
+        for (out, w) in [(&dump, &work), (&dump.join("romfs/x"), &work), (&game, &dump.join("exefs")), (&d, &work)] {
+            assert!(
+                matches!(check_places(out, w, &[], &folder), Err(Error::Player { code: "game_files_overlap", .. })),
+                "{} {}",
+                out.display(),
+                w.display()
+            );
+        }
         std::fs::write(d.join(".longshot_romfs"), b"unpacked by this builder: x.nup 1\n").unwrap();
         std::fs::create_dir_all(d.join(".longshot_exefs")).unwrap();
         assert_eq!(old_builder_leftovers(&d).unwrap(), [".longshot_romfs", ".longshot_exefs"]);

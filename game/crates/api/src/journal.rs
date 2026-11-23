@@ -142,7 +142,7 @@ struct WriteEntry {
 }
 
 /// A live effect's undo: given the services (to take its part down) on the main thread.
-pub type LiveUndo = Box<dyn FnOnce(&mut crate::services::Services, &MainThread) + Send>;
+pub type LiveUndo = Box<dyn FnOnce(&crate::services::Services, &MainThread) + Send>;
 
 /// A live effect, by its key: a service ends it with [`Journal::live_done`] when the mod takes it down itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]

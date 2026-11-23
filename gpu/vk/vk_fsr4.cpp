@@ -19,6 +19,7 @@
 #include "vk_temporal.h"
 
 #include "fsr4_models.h"
+#include "compat/longshot_env.h"
 
 #ifdef LONGSHOT_FSR
 #include <chrono>
@@ -1151,7 +1152,7 @@ bool load() {
     pick_newest();
     // (no FSR 4 for this GPU in AMD's own list: a GPU of another maker, or a Radeon AMD names for no model. Where the Lite
     // provider is hooked it stands in, and the list is asked again with it answering. RX_VK_FSR4_STANDIN=0 leaves this out)
-    static const bool standin_allowed = env_switch("RX_VK_FSR4_STANDIN") != 0;
+    static const bool standin_allowed = env_on_or("RX_VK_FSR4_STANDIN", 1);
     if (!l.version_id && standin_allowed && fsr4_models::hook_installed() && fsr4_models::has_model(fsr4_models::MODEL_LITE)) {
         const std::string amds = listed;
         fsr4_models::set_model(fsr4_models::SELECT_LITE);

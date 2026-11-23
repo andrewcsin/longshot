@@ -16,6 +16,10 @@
 #include <windows.h>
 #endif
 
+#ifdef FSR4_MODELS_TEST
+bool fsr4_test_protect(void* slot, bool writable, uintptr_t* protection);
+#endif
+
 namespace mkwvk {
 namespace fsr4_models {
 
@@ -627,21 +631,45 @@ bool install(uintptr_t module_base, const ScanResult& result, const KnownLibrary
         if (!p.vtable || !p.is_supported || p.model == MODEL_UNKNOWN ||
             reinterpret_cast<bool (*)(void*, void*)>(p.vtable[2]) != p.is_supported)
             return false;   // (a vtable that changed under the scan: nothing written)
-    int n = 0;
-    for (const Provider& p : result.providers) {
-#ifdef _WIN32
-        DWORD before = 0;
-        if (!VirtualProtect(&p.vtable[2], sizeof(void*), PAGE_READWRITE, &before)) continue;
+    // Slots may share a page: restore in reverse order to recover its original protection.
+    uintptr_t before[kMaxHooked] = {};
+    auto protect = [](void* slot, bool writable, uintptr_t* saved) {
+#ifdef FSR4_MODELS_TEST
+        return fsr4_test_protect(slot, writable, saved);
+#elif defined(_WIN32)
+        DWORD old = 0;
+        const bool ok = VirtualProtect(slot, sizeof(void*), writable ? PAGE_READWRITE : (DWORD)*saved, &old) != 0;
+        if (writable && ok) *saved = old;
+        return ok;
+#else
+        (void)slot; (void)writable; (void)saved;
+        return true;
 #endif
-        g_hooked[n].vtable = p.vtable, g_hooked[n].original = p.is_supported, g_hooked[n].model = p.model;
-        g_hooked_count.store(n + 1, std::memory_order_release);   // (the answer knows this vtable before its slot points at it)
-        p.vtable[2] = reinterpret_cast<void*>(&delegating_is_supported);
-        n++;
-#ifdef _WIN32
-        VirtualProtect(&p.vtable[2], sizeof(void*), before, &before);
-#endif
+    };
+    size_t acquired = 0;
+    for (; acquired < result.providers.size(); acquired++)
+        if (!protect(&result.providers[acquired].vtable[2], true, &before[acquired])) break;
+    if (acquired != result.providers.size()) {
+        while (acquired > 0) {
+            --acquired;
+            protect(&result.providers[acquired].vtable[2], false, &before[acquired]);
+        }
+        return false;
     }
-    return n > 0;
+    for (size_t i = 0; i < result.providers.size(); i++) {
+        const Provider& p = result.providers[i];
+        g_hooked[i].vtable = p.vtable, g_hooked[i].original = p.is_supported, g_hooked[i].model = p.model;
+    }
+    g_hooked_count.store((int)result.providers.size(), std::memory_order_release);
+    for (const Provider& p : result.providers)
+        p.vtable[2] = reinterpret_cast<void*>(&delegating_is_supported);
+    bool restored = true;
+    while (acquired > 0) {
+        --acquired;
+        if (!protect(&result.providers[acquired].vtable[2], false, &before[acquired])) restored = false;
+    }
+    if (!restored) release();   // (the hooks remain valid, but only delegate to AMD)
+    return restored;
 }
 
 void release() {

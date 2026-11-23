@@ -13,6 +13,22 @@
 
 using namespace mkwvk::fsr4_models;
 
+#ifdef FSR4_MODELS_TEST
+static int fail_protect = -1, protect_calls = 0;
+static std::vector<void*> protected_slots;
+bool fsr4_test_protect(void* slot, bool writable, uintptr_t* protection) {
+    if (writable) {
+        if (protect_calls++ == fail_protect) return false;
+        protected_slots.push_back(slot);
+        *protection = 1;
+    } else {
+        if (protected_slots.empty() || protected_slots.back() != slot || *protection != 1) std::abort();
+        protected_slots.pop_back();
+    }
+    return true;
+}
+#endif
+
 namespace {
 
 constexpr uint32_t kPe = 0x80;
@@ -348,6 +364,19 @@ void test_patch() {
     for (int i = 0; i < 4; i++)
         check(r.providers[i].vtable[2] == reinterpret_cast<void*>(i == 2 ? yes : no), "every refusal leaves every slot unchanged");
 
+#ifdef FSR4_MODELS_TEST
+    for (int failure = 0; failure < 4; failure++) {
+        fail_protect = failure;
+        protect_calls = 0;
+        check(!install(b.image.base(), r, known), "a protection failure refuses the whole install");
+        check(protected_slots.empty(), "all acquired protections restored in reverse order");
+        check(!hook_installed() && !has_model(MODEL_LITE), "no model exposed after a protection failure");
+        for (int i = 0; i < 4; i++)
+            check(r.providers[i].vtable[2] == reinterpret_cast<void*>(i == 2 ? yes : no), "protection failure leaves every slot unchanged");
+    }
+    fail_protect = -1;
+    protect_calls = 0;
+#endif
     check(install(b.image.base(), r, known), "the known library's providers are hooked");
     check(hook_installed() && has_model(MODEL_LITE) && has_model(MODEL_FP8), "the hooked models are known");
     for (int i = 0; i < 4; i++) {

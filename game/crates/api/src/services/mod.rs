@@ -134,6 +134,8 @@ pub struct Services {
     content: RefCell<content::ContentService>,
     audio: RefCell<audio::AudioService>,
     pub(crate) start: RefCell<Option<native::StartInfo>>,
+    /// Each native mod's manifest's sites (the only ones its handlers may use), set at its start.
+    pub(crate) native_sites: RefCell<BTreeMap<ModId, Vec<&'static str>>>,
     disk: Arc<dyn Disk>,
 }
 
@@ -177,6 +179,7 @@ impl Services {
             content: RefCell::default(),
             audio: RefCell::default(),
             start: RefCell::default(),
+            native_sites: RefCell::default(),
             disk: Arc::clone(&cfg.disk),
         }
     }
@@ -448,6 +451,27 @@ impl ModSettings<'_> {
     pub fn published<T: Publish + Send + Sync + 'static>(&mut self, key: &str) -> ApiResult<Arc<Published<T>>> {
         let s = &mut *self.services;
         s.settings.get_mut().published(s.storage.get_mut(), self.id.as_str(), key)
+    }
+    /// Another system mod's setting, for a system mod (`"system/cheats"`, `"debug_tools"`): a row that only works
+    /// while another mod's switch is on reads it here.
+    pub fn get_of(&self, mod_id: &str, key: &str) -> ApiResult<SettingValue> {
+        self.check_other(mod_id)?;
+        self.services.settings.borrow().native_get(self.main, &self.services.storage.borrow(), mod_id, key)
+    }
+
+    /// Another system mod's setting published, as [`Self::published`] (a system mod's only).
+    pub fn published_of<T: Publish + Send + Sync + 'static>(&mut self, mod_id: &str, key: &str) -> ApiResult<Arc<Published<T>>> {
+        self.check_other(mod_id)?;
+        let s = &mut *self.services;
+        s.settings.get_mut().published(s.storage.get_mut(), mod_id, key)
+    }
+
+    fn check_other(&self, mod_id: &str) -> ApiResult<()> {
+        if self.services.is_system(self.id) && mod_id.starts_with("system/") {
+            Ok(())
+        } else {
+            Err(ApiError::permission("another mod's settings (a system mod's, of a system mod)"))
+        }
     }
 }
 

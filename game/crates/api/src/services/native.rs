@@ -7,7 +7,8 @@
 //! - the player's buttons as raw `HidNpadButton` bits (the order Atmosphere's cheats test);
 //! - the game's build id, and whether mods were on at the start (Safe start: off);
 //! - the other mods' `cheats/` files, listed;
-//! - post-process passes of its own ([`Services::post_pass_add`]).
+//! - post-process passes of its own ([`Services::post_pass_add`]);
+//! - handlers on the game's hook sites its manifest lists ([`ModApi::site_handler`]), and the log.
 
 use std::path::{Path, PathBuf};
 
@@ -15,7 +16,8 @@ use crate::disk::EntryKind;
 use crate::error::{ApiError, ApiResult};
 
 use super::host::{PostKind, PostPoint};
-use super::{ModApi, Services};
+use crate::journal::Live;
+use super::{LogLevel, ModApi, Services};
 
 /// The `HidNpadButton` bit of each button, in the API's order (A, B, X, Y, L, R, ZL, ZR, Plus, Minus, the left
 /// stick's press, the right's, the d-pad's left, up, right, down).
@@ -34,6 +36,14 @@ pub(crate) struct StartInfo {
     pub(crate) mods_on: bool,
 }
 
+/// A handler on a game site a system mod put on ([`ModApi::site_handler`]).
+#[derive(Debug)]
+#[must_use = "dropping it leaves the handler on until the mod stops; keep it to take it off sooner"]
+pub struct SiteHandler {
+    handle: game_sites::HandlerHandle,
+    key: crate::journal::LiveKey,
+}
+
 /// One cheats file of another mod.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheatFile {
@@ -44,6 +54,11 @@ pub struct CheatFile {
 }
 
 impl Services {
+    /// A native mod's manifest's sites, at its start (the loader's): the only ones [`ModApi::site_handler`] takes.
+    pub fn set_native_sites(&self, id: &crate::call::ModId, sites: &[&'static str]) {
+        self.native_sites.borrow_mut().insert(id.clone(), sites.to_vec());
+    }
+
     /// The loader's start: where the mods are and whether they are on (`false` in Safe start).
     pub fn set_start(&self, mods_dir: &Path, mods_on: bool) {
         *self.start.borrow_mut() = Some(StartInfo { mods_dir: mods_dir.to_path_buf(), mods_on });
@@ -97,6 +112,49 @@ impl Services {
 }
 
 impl ModApi<'_> {
+    /// `handler` put on the game's hook site `site` at `priority` (lower runs first), for a system mod with
+    /// `hooks.unsafe` whose manifest lists the site; taken off by the undo journal when the mod stops. An outcome
+    /// site refuses it (game/DESIGN.md, Site chains).
+    pub fn site_handler(&mut self, site: &str, priority: i32, handler: game_sites::SharedSiteFn) -> ApiResult<SiteHandler> {
+        self.system_only("a handler on the game's sites")?;
+        self.require("hooks.unsafe")?;
+        let listed = self.services.native_sites.borrow().get(self.id).is_some_and(|v| v.iter().any(|s| *s == site));
+        if !listed {
+            return Err(ApiError::argument(format!("the site {site} is not one of the mod's manifest's sites")));
+        }
+        let id = game_sites::SiteId::by_name(site).ok_or_else(|| ApiError::not_available(&format!("the hook site {site}")))?;
+        let handle = game_sites::chain::add(id, priority, game_sites::Handler::Shared(handler))
+            .map_err(|e| ApiError::new(crate::error::ErrorClass::Host, format!("the site {site} refused the handler: {e}")))?;
+        let key = self.services.journal.borrow_mut().live(
+            self.main,
+            self.id,
+            Live {
+                what: format!("handler on {site}"),
+                // (a hook already in the chain may still run it: the chain lets the closure go after the grace period)
+                undo: Box::new(move |_, _| {
+                    game_sites::chain::remove(handle);
+                }),
+            },
+        );
+        Ok(SiteHandler { handle, key })
+    }
+
+    /// A handler [`Self::site_handler`] put on, taken off before the mod stops (its journal entry ended).
+    pub fn site_handler_remove(&mut self, handler: SiteHandler) {
+        game_sites::chain::remove(handler.handle);
+        self.services.live_end(handler.key);
+    }
+
+    /// A line in the game's log, under the mod's id.
+    pub fn log(&self, level: LogLevel, text: &str) {
+        let line = format!("{}: {text}", self.id);
+        match level {
+            LogLevel::Debug | LogLevel::Info => host_sys::log::info(&line),
+            LogLevel::Warn => host_sys::log::warn(&line),
+            LogLevel::Error => host_sys::log::error(&line),
+        }
+    }
+
     fn system_only(&self, what: &str) -> ApiResult<()> {
         if self.services.is_system(self.id) {
             Ok(())

@@ -123,6 +123,7 @@ pub struct SettingDecl {
     pub store: Store,
     /// The old `HOS_OPT_*` number, kept only so an input movie that recorded a change of it by number replays.
     pub legacy_id: Option<u16>,
-    /// The row is shown only while this other setting (by key) is not 0 / off.
+    /// The row is shown only while this other setting is not 0 / off: one of the mod's own by its key, or another
+    /// system mod's as `system/<name>:<key>`.
     pub shown_if: Option<Cow<'static, str>>,
 }

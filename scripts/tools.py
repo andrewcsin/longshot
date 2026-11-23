@@ -212,6 +212,8 @@ def _unpack_into(archive, lead, tmp):
                 if not path_ok(rel):
                     fail("%s: %s leaves the folder" % (archive, m.name))
                 out = os.path.join(tmp, *rel.split("/"))
+                if helpers.through_link(tmp, rel):
+                    fail("%s: %s goes through the link %s" % (archive, m.name, helpers.through_link(tmp, rel)))
                 if os.path.lexists(out):
                     fail("%s: %s is there twice" % (archive, m.name))
                 os.makedirs(os.path.dirname(out), exist_ok=True)

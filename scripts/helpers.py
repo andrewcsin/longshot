@@ -153,3 +153,15 @@ def run(cmd, what=None, cwd=None):
 def git_files(*paths, root=ROOT):
     """The files git tracks under paths, relative to root with /"""
     return [f for f in run(["git", "ls-files", "-z", "--", *paths], "git ls-files", cwd=root).split("\0") if f]
+
+
+def through_link(folder, rel):
+    """The first folder of rel (a relative path with /, under folder) that is a symbolic link already there, or None.
+    An unpacker writes nothing whose path goes through a link it wrote (a/b -> .., then a/b/c -> .. escapes), nor over
+    a path that is there already (a link there would be written through)"""
+    parts = rel.split("/")
+    for i in range(1, len(parts) + 1):
+        p = os.path.join(folder, *parts[:i])
+        if os.path.islink(p):
+            return "/".join(parts[:i])
+    return None

@@ -153,7 +153,7 @@ impl Sem<'_> {
                 let b = match op {
                     CselOp::Csel => b,
                     CselOp::Csinc => {
-                        let one = self.like(b, 1);
+                        let one = self.k_like(b, 1);
                         self.bin(BinOp::Add, b, one)
                     }
                     CselOp::Csinv => self.un(UnOp::Not, b),
@@ -169,7 +169,7 @@ impl Sem<'_> {
             }
             Insn::DataProc2 { sf, op, rd, rn, rm } => {
                 let r = if op == DataProc2Op::Pacga {
-                    self.k64(0) // (the old lifter's model: no PAC, so its code is 0)
+                    self.k64(0) // (the host's model: no PAC, so its code is 0)
                 } else {
                     let a = self.read(rn, sf, false);
                     let b = self.read(rm, sf, false);
@@ -183,7 +183,7 @@ impl Sem<'_> {
                 let r = self.crc32(crc, data, size.bytes() * 8, castagnoli);
                 self.write(rd, r, false);
             }
-            // (pointer authentication is the identity, as in the old lifter: sign, authenticate and strip change nothing)
+            // (pointer authentication is the identity: sign, authenticate and strip change nothing)
             Insn::Pac { .. } | Insn::Xpac { .. } => {}
             Insn::DataProc3 { sf, op, rd, rn, rm, ra } => {
                 let r = self.data3(sf, op, rn, rm, ra);
@@ -347,7 +347,7 @@ impl Sem<'_> {
                 let half = self.ashr_k(x, 1);
                 let diff = self.bin(BinOp::Xor, x, half);
                 let lz = self.un(UnOp::Ctlz, diff);
-                let one = self.like(x, 1);
+                let one = self.k_like(x, 1);
                 self.bin(BinOp::Sub, lz, one)
             }
         }
@@ -360,26 +360,26 @@ impl Sem<'_> {
             DataProc2Op::Udiv => {
                 // (a division by zero is 0)
                 let zero = self.is_zero(b);
-                let one = self.like(b, 1);
+                let one = self.k_like(b, 1);
                 let safe = self.select(zero, one, b);
                 let q = self.bin(BinOp::UDiv, a, safe);
-                let z = self.like(a, 0);
+                let z = self.k_like(a, 0);
                 self.select(zero, z, q)
             }
             DataProc2Op::Sdiv => {
                 // (by zero: 0; MIN / -1: MIN, the wrapped quotient)
                 let zero = self.is_zero(b);
-                let min = self.like(a, 1u128 << (bits - 1));
-                let minus_one = self.like(b, ty.mask());
+                let min = self.k_like(a, 1u128 << (bits - 1));
+                let minus_one = self.k_like(b, ty.mask());
                 let a_min = self.cmp(Pred::Eq, a, min);
                 let b_m1 = self.cmp(Pred::Eq, b, minus_one);
                 let wraps = self.bin(BinOp::And, a_min, b_m1);
                 let unsafe_ = self.bin(BinOp::Or, zero, wraps);
-                let one = self.like(b, 1);
+                let one = self.k_like(b, 1);
                 let safe = self.select(unsafe_, one, b);
                 let q = self.bin(BinOp::SDiv, a, safe);
                 let q = self.select(wraps, min, q);
-                let z = self.like(a, 0);
+                let z = self.k_like(a, 0);
                 self.select(zero, z, q)
             }
             DataProc2Op::Lslv | DataProc2Op::Lsrv | DataProc2Op::Asrv => {
@@ -394,7 +394,7 @@ impl Sem<'_> {
             DataProc2Op::Rorv => {
                 let n = self.and_k(b, u128::from(bits - 1));
                 let lo = self.bin(BinOp::LShr, a, n);
-                let w = self.like(b, u128::from(bits));
+                let w = self.k_like(b, u128::from(bits));
                 let back = self.bin(BinOp::Sub, w, n);
                 let back = self.and_k(back, u128::from(bits - 1));
                 let hi = self.bin(BinOp::Shl, a, back);

@@ -33,6 +33,23 @@ fn wide_type(shape: Shape) -> Type {
     n.with_elem(int_type(Size(shape.size().0 + 1)))
 }
 
+/// The bytes SDOT and UDOT of `shape` (2S or 4S) take their products of: 8B or 16B.
+fn dot_bytes(shape: Shape) -> Type {
+    vector_of(Arr::new(Size(0), upper(shape)), Type::I8)
+}
+
+/// What a widening multiply does with its product: nothing, add it to the destination or take it away, and the
+/// same of twice the product, saturated (SQDMULL ...).
+#[derive(Clone, Copy)]
+enum WideMul {
+    Mul,
+    Acc,
+    Sub,
+    QMul,
+    QAcc,
+    QSub,
+}
+
 /// The signed minimum and maximum of `bits`-bit elements, as bit patterns of `bits` bits.
 fn smin(bits: u32) -> u128 {
     1u128 << (bits - 1)
@@ -330,15 +347,7 @@ impl Sem<'_> {
             let nonzero = self.cmp(Pred::Ne, x, zero);
             let over = self.select(in_l, lost_in, nonzero);
             let over = self.bin(BinOp::And, over, left);
-            let limit = if signed {
-                let neg = self.cmp(Pred::Slt, x, zero);
-                let (mn, mx) = (self.k_like(x, smin(e)), self.k_like(x, smax(e)));
-                self.select(neg, mn, mx)
-            } else {
-                self.k_like(x, umax(e))
-            };
-            self.saturated(over);
-            self.select(over, limit, l)
+            self.saturate_left(x, l, over, signed)
         } else {
             l
         };
@@ -365,6 +374,22 @@ impl Sem<'_> {
             r
         };
         self.select(left, l, r)
+    }
+
+    /// `l`, `x` shifted left, where `over` (a lane mask) does not say it saturated; else the limit of `x`'s sign
+    /// (`signed`) or the unsigned maximum, with QC set.
+    fn saturate_left(&mut self, x: Value, l: Value, over: Value, signed: bool) -> Value {
+        let e = self.ty(x).elem().bits();
+        let limit = if signed {
+            let zero = self.k_like(x, 0);
+            let neg = self.cmp(Pred::Slt, x, zero);
+            let (mn, mx) = (self.k_like(x, smin(e)), self.k_like(x, smax(e)));
+            self.select(neg, mn, mx)
+        } else {
+            self.k_like(x, umax(e))
+        };
+        self.saturated(over);
+        self.select(over, limit, l)
     }
 
     /// SQDMULH and SQRDMULH (`round`): the high half of twice the product, saturated (only MIN × MIN does).
@@ -422,13 +447,8 @@ impl Sem<'_> {
             return self.simd3_fp(op, shape, rd, rn, rm);
         }
         if matches!(op, Sdot | Udot) {
-            let acc_ty = shape_int(shape);
-            let q = upper(shape);
-            let bytes = vector_of(Arr::new(Size(0), q), Type::I8);
-            let (n, m) = (self.vread(rn, bytes), self.vread(rm, bytes));
-            let d = self.vread(rd, acc_ty);
-            let r = self.dot(d, n, m, op == Sdot);
-            self.vwrite(rd, r);
+            let m = self.vread(rm, dot_bytes(shape));
+            self.dot(shape, rd, rn, m, op == Sdot);
             return Ok(());
         }
         let ty = shape_int(shape);
@@ -540,8 +560,11 @@ impl Sem<'_> {
         Ok(())
     }
 
-    /// SDOT and UDOT: each word of `d` plus the four products of its bytes of `n` and `m`.
-    fn dot(&mut self, d: Value, n: Value, m: Value, signed: bool) -> Value {
+    /// SDOT and UDOT: each word of `rd` (of `shape`, 2S or 4S) plus the four products of its bytes of `rn` and of `m`
+    /// (the bytes of `dot_bytes(shape)`), written back.
+    fn dot(&mut self, shape: Shape, rd: VReg, rn: VReg, m: Value, signed: bool) {
+        let n = self.vread(rn, dot_bytes(shape));
+        let d = self.vread(rd, shape_int(shape));
         let bytes = self.ty(n).lanes() as u8;
         let wide = Type::Vec(bytes, Elem::I32);
         let (a, b) = (self.widen(n, wide, signed), self.widen(m, wide, signed));
@@ -551,7 +574,23 @@ impl Sem<'_> {
             let part = self.op(Op::Shuffle(p, p, (0..bytes / 4).map(|k| 4 * k + j).collect()));
             acc = self.bin(BinOp::Add, acc, part);
         }
-        acc
+        self.vwrite(rd, acc);
+    }
+
+    /// SMULL ... SQDMLSL (three different, or by element): `n` × `m` (widened to `wide`), alone or added to or taken
+    /// from `rd`, saturating for the doubling forms.
+    fn widening_mul(&mut self, kind: WideMul, rd: VReg, wide: Type, n: Value, m: Value) -> Value {
+        let doubled = matches!(kind, WideMul::QMul | WideMul::QAcc | WideMul::QSub);
+        let p = if doubled { self.qdmull(n, m) } else { self.bin(BinOp::Mul, n, m) };
+        let acc = match kind {
+            WideMul::Mul | WideMul::QMul => return p,
+            WideMul::Acc => BinOp::Add,
+            WideMul::Sub => BinOp::Sub,
+            WideMul::QAcc => BinOp::SAddSat,
+            WideMul::QSub => BinOp::SSubSat,
+        };
+        let d = self.vread(rd, wide);
+        if doubled { self.qop(acc, d, p) } else { self.bin(acc, d, p) }
     }
 
     fn simd3_fp(&mut self, op: Simd3Op, shape: Shape, rd: VReg, rn: VReg, rm: VReg) -> Result<(), Fault> {
@@ -614,11 +653,7 @@ impl Sem<'_> {
         let f = self.fmt(a);
         let r = self.step_core(a, b, rsqrt);
         let r = self.nan_fix(env, r, &[a, b]);
-        let (ia, ib) = (self.is_inf(a), self.is_inf(b));
-        let (za, zb) = (self.is_fzero(a), self.is_fzero(b));
-        let x = self.bin(BinOp::And, ia, zb);
-        let y = self.bin(BinOp::And, za, ib);
-        let special = self.bin(BinOp::Or, x, y);
+        let special = self.inf_times_zero(a, b);
         let k = if rsqrt { f.pow2(0) | (1 << (f.frac - 1)) } else { f.pow2(1) };
         let k = self.k_like(a, k);
         let r = self.select(special, k, r);
@@ -698,18 +733,12 @@ impl Sem<'_> {
                 let a = self.abd(n, m, signed);
                 self.bin(BinOp::Add, d, a)
             }
-            Smull | Umull => self.bin(BinOp::Mul, n, m),
-            Smlal | Umlal | Smlsl | Umlsl => {
-                let d = self.vread(rd, wt);
-                let p = self.bin(BinOp::Mul, n, m);
-                self.bin(if matches!(op, Smlal | Umlal) { BinOp::Add } else { BinOp::Sub }, d, p)
-            }
-            Sqdmull => self.qdmull(n, m),
-            Sqdmlal | Sqdmlsl => {
-                let d = self.vread(rd, wt);
-                let p = self.qdmull(n, m);
-                self.qop(if op == Sqdmlal { BinOp::SAddSat } else { BinOp::SSubSat }, d, p)
-            }
+            Smull | Umull => self.widening_mul(WideMul::Mul, rd, wt, n, m),
+            Smlal | Umlal => self.widening_mul(WideMul::Acc, rd, wt, n, m),
+            Smlsl | Umlsl => self.widening_mul(WideMul::Sub, rd, wt, n, m),
+            Sqdmull => self.widening_mul(WideMul::QMul, rd, wt, n, m),
+            Sqdmlal => self.widening_mul(WideMul::QAcc, rd, wt, n, m),
+            Sqdmlsl => self.widening_mul(WideMul::QSub, rd, wt, n, m),
             Pmull => {
                 let n = self.vread_part(rn, nt, up);
                 let n = self.widen(n, wt, false);
@@ -1067,7 +1096,7 @@ impl Sem<'_> {
         let r = self.select(tiny, signed_inf, r);
         let big_k = self.k_like(abs, f.pow2(f.bias() as i32 - 1));
         let big = self.cmp(Pred::Uge, abs, big_k);
-        let never = self.konst_like_mask(big);
+        let never = self.k_like(big, 0);
         let big = self.select(env.fz, big, never);
         let r = self.select(big, sign, r);
         let is_inf = self.cmp(Pred::Eq, abs, inf);
@@ -1076,12 +1105,6 @@ impl Sem<'_> {
         let nan = self.is_nan(x);
         let fixed = self.nan_fix(env, x, &[x]);
         self.select(nan, fixed, r)
-    }
-
-    /// A mask of `like`'s type with every lane clear.
-    fn konst_like_mask(&mut self, like: Value) -> Value {
-        let ty = self.ty(like);
-        self.splat_k(ty, 0)
     }
 
     /// FPRSqrtEstimate (FRSQRTE).
@@ -1276,27 +1299,13 @@ impl Sem<'_> {
             }
             Sqshl | Uqshl | Sqshlu => {
                 let l = self.shl_k(x, s);
-                let zero = self.k_like(x, 0);
+                // (saturated where shifting back loses what went out)
+                let back = self.shr_k(l, s, op == Sqshl);
+                let over = self.cmp(Pred::Ne, back, x);
                 match op {
-                    Sqshl => {
-                        let back = self.ashr_k(l, s);
-                        let over = self.cmp(Pred::Ne, back, x);
-                        self.saturated(over);
-                        let neg = self.cmp(Pred::Slt, x, zero);
-                        let (mn, mx) = (self.k_like(x, smin(e)), self.k_like(x, smax(e)));
-                        let limit = self.select(neg, mn, mx);
-                        self.select(over, limit, l)
-                    }
-                    Uqshl => {
-                        let back = self.lshr_k(l, s);
-                        let over = self.cmp(Pred::Ne, back, x);
-                        self.saturated(over);
-                        let mx = self.k_like(x, umax(e));
-                        self.select(over, mx, l)
-                    }
+                    Sqshl | Uqshl => self.saturate_left(x, l, over, op == Sqshl),
                     _ => {
-                        let back = self.lshr_k(l, s);
-                        let over = self.cmp(Pred::Ne, back, x);
+                        let zero = self.k_like(x, 0);
                         let neg = self.cmp(Pred::Slt, x, zero);
                         let bad = self.bin(BinOp::Or, over, neg);
                         self.saturated(bad);
@@ -1317,16 +1326,10 @@ impl Sem<'_> {
     fn by_element(&mut self, op: ElemOp, shape: Shape, rd: VReg, rn: VReg, rm: VReg, index: u8) -> Result<(), Fault> {
         use ElemOp::*;
         if matches!(op, Sdot | Udot) {
-            let acc = shape_int(shape);
-            let q = upper(shape);
             let word = self.vlane(rm, Type::I32, index);
-            let words = self.op(Op::Splat(acc, word));
-            let bytes = vector_of(Arr::new(Size(0), q), Type::I8);
-            let m = self.op(Op::Bitcast(bytes, words));
-            let n = self.vread(rn, bytes);
-            let d = self.vread(rd, acc);
-            let r = self.dot(d, n, m, op == Sdot);
-            self.vwrite(rd, r);
+            let words = self.op(Op::Splat(shape_int(shape), word));
+            let m = self.op(Op::Bitcast(dot_bytes(shape), words));
+            self.dot(shape, rd, rn, m, op == Sdot);
             return Ok(());
         }
         let fp = matches!(op, Fmla | Fmls | Fmul | Fmulx);
@@ -1355,20 +1358,15 @@ impl Sem<'_> {
             let m = if nt.is_vector() { self.op(Op::Splat(nt, x)) } else { x };
             let n = self.vread_part(rn, nt, upper(shape));
             let (n, m) = (self.widen(n, wt, signed), self.widen(m, wt, signed));
-            let r = match op {
-                Smull | Umull => self.bin(BinOp::Mul, n, m),
-                Smlal | Umlal | Smlsl | Umlsl => {
-                    let d = self.vread(rd, wt);
-                    let p = self.bin(BinOp::Mul, n, m);
-                    self.bin(if matches!(op, Smlal | Umlal) { BinOp::Add } else { BinOp::Sub }, d, p)
-                }
-                Sqdmull => self.qdmull(n, m),
-                _ => {
-                    let d = self.vread(rd, wt);
-                    let p = self.qdmull(n, m);
-                    self.qop(if op == Sqdmlal { BinOp::SAddSat } else { BinOp::SSubSat }, d, p)
-                }
+            let kind = match op {
+                Smull | Umull => WideMul::Mul,
+                Smlal | Umlal => WideMul::Acc,
+                Smlsl | Umlsl => WideMul::Sub,
+                Sqdmull => WideMul::QMul,
+                Sqdmlal => WideMul::QAcc,
+                _ => WideMul::QSub,
             };
+            let r = self.widening_mul(kind, rd, wt, n, m);
             self.vwrite(rd, r);
             return Ok(());
         }

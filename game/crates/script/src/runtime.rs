@@ -236,8 +236,11 @@ pub(crate) struct ModState {
     pub bind: RefCell<crate::bind::BindState>,
     /// Its modules' source maps.
     pub srcmaps: RefCell<crate::sourcemap::SourceMaps>,
-    /// A mod's test runner (`longshot/testing` is its module alone).
+    /// A mod's test runner (`longshot/testing` is its module alone), and its state.
     pub tests: Cell<bool>,
+    pub testing: RefCell<crate::testing::TestState>,
+    /// The control bridge's last eval.
+    pub eval: RefCell<crate::eval::EvalState>,
     // (last: the context goes after every value above)
     pub cx: Context,
 }
@@ -297,6 +300,8 @@ impl ModState {
             bind: RefCell::new(crate::bind::BindState::default()),
             srcmaps: RefCell::new(crate::sourcemap::SourceMaps::default()),
             tests: Cell::new(false),
+            testing: RefCell::new(crate::testing::TestState::default()),
+            eval: RefCell::new(crate::eval::EvalState::default()),
             cx,
         });
         *state.me.borrow_mut() = Rc::downgrade(&state);
@@ -919,6 +924,7 @@ impl ModState {
         self.exports.borrow_mut().take();
         self.display.borrow_mut().take();
         self.make_error.borrow_mut().take();
+        self.eval.borrow_mut().clear();
         let old = std::mem::take(&mut *self.bind.borrow_mut());
         old.release(&self.shared);
     }

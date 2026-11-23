@@ -33,6 +33,27 @@ pub struct QuickJsHost {
     backlog: VecDeque<(u64, ApiResult<Value>)>,
     all_warned: i64,
     limits: Limits,
+    live: Option<LiveRun>,
+}
+
+/// A live run of one mod's tests (the control bridge's `mod_test`).
+struct LiveRun {
+    runner: Option<Rc<ModState>>,
+    filter: Option<String>,
+    done: Option<Result<String, String>>,
+}
+
+/// Where a live test run is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TestPoll {
+    /// No live run.
+    None,
+    /// Its tests still run.
+    Running,
+    /// Done: its results in `results.json`'s shape.
+    Done(String),
+    /// It ended without results, and why.
+    Failed(String),
 }
 
 impl QuickJsHost {
@@ -44,7 +65,7 @@ impl QuickJsHost {
         let shared = Shared::new(tables, natives, hooks, Arc::new(Settlements::default()));
         let pool = Pool::new(tables, natives, worker_services);
         *shared.pool.borrow_mut() = Some(Arc::clone(&pool));
-        Self { shared, pool, running: Vec::new(), backlog: VecDeque::new(), all_warned: 0, limits: Limits::default() }
+        Self { shared, pool, running: Vec::new(), backlog: VecDeque::new(), all_warned: 0, limits: Limits::default(), live: None }
     }
 
     /// Where the API's promises are settled, from any thread: the services make their promises' answers there.
@@ -233,6 +254,116 @@ impl QuickJsHost {
         });
     }
 
+    /// The control bridge's `mod_eval` started in mod `id`: its serial, or why not.
+    pub fn eval_start(&mut self, main: &MainThread, services: &mut Services, id: &ModId, code: &str) -> Result<i32, String> {
+        let Some(m) = self.find(id).cloned() else { return Err("the mod is not running".into()) };
+        self.lend(main, services, || crate::eval::start(&m, code))
+    }
+
+    /// Where eval `serial` of mod `id` is (its default export's JSON at most `max` bytes).
+    pub fn eval_poll(&mut self, main: &MainThread, services: &mut Services, id: &ModId, serial: i32, max: usize) -> crate::eval::EvalPoll {
+        let Some(m) = self.find(id).cloned() else {
+            return crate::eval::EvalPoll::Failed { error: "the eval was let go".into(), stack: String::new() };
+        };
+        self.lend(main, services, || crate::eval::poll(&m, serial, max))
+    }
+
+    /// A live run of mod `id`'s tests started (its folder `root`; `filter`: the text a test's name holds to run): its
+    /// runner made and its entry run now. The services must grant the runner, `tests:<id>`,
+    /// [`crate::testing::RUNNER_GRANTS`].
+    pub fn start_tests(
+        &mut self,
+        main: &MainThread,
+        services: &mut Services,
+        id: &ModId,
+        root: &std::path::Path,
+        filter: Option<&str>,
+        hooks: Rc<dyn crate::testing::TestHooks>,
+    ) -> Result<(), String> {
+        if self.live.as_ref().is_some_and(|l| l.runner.is_some()) {
+            return Err(format!("the tests of {id} run now: one live run at a time"));
+        }
+        let files = crate::testing::find_tests(root);
+        if files.is_empty() {
+            return Err("no test files: test/*.test.ts (or .js), run as they are: the game compiles TypeScript itself".into());
+        }
+        let n = files.len();
+        let src = crate::testing::entry_source(&files);
+        let host = RuntimeHost::for_mod(ModId::new(format!("tests:{id}")), root.to_path_buf(), false);
+        let limits = self.limits;
+        let shared = Rc::clone(&self.shared);
+        let filter = filter.filter(|f| !f.is_empty()).map(str::to_string);
+        let made = self.lend(main, services, || -> Result<Rc<ModState>, String> {
+            let m = crate::runtime::make(host, &limits, &shared).map_err(|e| e.to_string())?;
+            m.tests.set(true);
+            {
+                let mut t = m.testing.borrow_mut();
+                t.filter.clone_from(&filter);
+                t.hooks = Some(hooks);
+            }
+            let entry = format!("/{}", crate::testing::ENTRY_NAME);
+            m.made.borrow_mut().push(crate::runtime::MadeSource { name: entry, src });
+            if let Err(why) = m.run_entry(crate::testing::ENTRY_NAME, ENTRY_NS) {
+                Self::destroy(&m);
+                return Err(why);
+            }
+            if m.stopped.get() {
+                let why = m.stop_why.borrow().clone();
+                Self::destroy(&m);
+                return Err(why);
+            }
+            Ok(m)
+        })?;
+        host_sys::log::info(&format!(
+            "mod tests: {id}: {n} test file{} of test/ run live (the control bridge's mod_test){}",
+            if n == 1 { "" } else { "s" },
+            filter.as_ref().map_or(String::new(), |f| format!(", the tests named with {f}"))
+        ));
+        self.running.push(Rc::clone(&made));
+        self.live = Some(LiveRun { runner: Some(made), filter, done: None });
+        Ok(())
+    }
+
+    /// The live run looked at, before the mods' frame: a runner that reported is stopped (the reap takes it), one that
+    /// stopped before it reported ended without results.
+    pub fn tests_frame(&mut self) {
+        let Some(l) = &mut self.live else { return };
+        let Some(r) = l.runner.clone() else { return };
+        let report = r.testing.borrow().report.clone();
+        if let Some(report) = report {
+            r.stop("its tests are done");
+            l.done = Some(Ok(crate::testing::live_results(&report, l.filter.as_deref())));
+            l.runner = None;
+        } else if r.stopped.get() {
+            l.done = Some(Err(format!("the test runner stopped before its tests ended: {}", r.stop_why.borrow())));
+            l.runner = None;
+        }
+    }
+
+    /// Where the live run is; a finished one is handed over once.
+    pub fn poll_tests(&mut self) -> TestPoll {
+        let Some(l) = &mut self.live else { return TestPoll::None };
+        match l.done.take() {
+            Some(Ok(json)) => {
+                self.live = None;
+                TestPoll::Done(json)
+            }
+            Some(Err(why)) => {
+                self.live = None;
+                TestPoll::Failed(why)
+            }
+            None if l.runner.is_some() => TestPoll::Running,
+            None => TestPoll::None,
+        }
+    }
+
+    /// The live run let go: its runner stopped, its results not wanted.
+    pub fn cancel_tests(&mut self) {
+        if let Some(r) = self.live.take().and_then(|l| l.runner) {
+            r.stop("its live run was let go");
+        }
+    }
+
     fn destroy(m: &Rc<ModState>) {
         m.cx.update_stack_top();
         m.destroy();
@@ -337,6 +468,7 @@ impl ScriptHost for QuickJsHost {
     }
 
     fn reap(&mut self, _main: &MainThread) -> Vec<(ModId, String)> {
+        self.tests_frame();
         let mut gone = Vec::new();
         let mut keep = Vec::with_capacity(self.running.len());
         for m in self.running.drain(..) {

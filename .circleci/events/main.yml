@@ -7,6 +7,10 @@ workflows:
       - guide-screenshots
       - test-linux:
           requires: [lint]
+      - rust:
+          requires: [lint]
+      - host-windows:
+          requires: [lint]
       - spirv-fixtures:
           requires: [lint]
       - linux-appimage:
@@ -30,6 +34,8 @@ workflows:
             - lint
             - third-party
             - test-linux
+            - rust
+            - host-windows
             - spirv-fixtures
             - linux-appimage
             - windows-builder
@@ -60,6 +66,8 @@ workflows:
             - third-party
             - guide-screenshots
             - test-linux
+            - rust
+            - host-windows
             - spirv-fixtures
             - linux-appimage
             - windows-builder

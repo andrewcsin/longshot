@@ -1,8 +1,8 @@
-//! Shared page marks: the old lifter's mark_groups (third_party/a64-kit/lift/a64_lift.py), on the IR.
+//! Shared page marks: stores near each other through one base share one mark.
 //!
 //! Every plain store to guest memory is followed by its [`Op::Mark`]: the pages of its first and its last byte are
-//! marked written, for the GPU's copies of guest memory. Stores through one base register, at constant offsets from
-//! it, in one straight run (no call, SVC, fence or atomic between them, and the register not written), mark at most
+//! marked written, for the GPU's copies of guest memory. Stores through one value of a base register, at constant
+//! offsets from it, in one straight run (no call, SVC, fence or atomic between them), mark at most
 //! two pages between them when they span 4 KB or less: one mark over the whole span, where the run ends, does what
 //! theirs did. Most of a function's stores are such runs (a structure filled in, registers saved to a frame).
 //!
@@ -54,9 +54,9 @@ struct Origin {
     offset: i64,
 }
 
-/// The marks of one register's stores in the current run.
+/// The marks of the stores through one value of a register (a register between two of its writes) in the current
+/// run.
 struct Group {
-    epoch: u32,
     base: Value,
     /// (the mark's place in the block, its first byte's offset, its bytes)
     marks: Vec<(usize, i64, u32)>,
@@ -70,16 +70,18 @@ struct Shared {
 }
 
 struct Run {
-    groups: BTreeMap<u8, Group>,
+    /// By register and its value's epoch: a value of a register still used after the register's next write (the
+    /// old value, forwarded) is a group of its own, from its own base.
+    groups: BTreeMap<(u8, u32), Group>,
     dropped: Vec<bool>,
     before: BTreeMap<usize, Vec<Shared>>,
     stats: MarkStats,
 }
 
 impl Run {
-    /// Register `reg`'s group done, its shared mark (if it has one) placed before instruction `at`.
-    fn flush(&mut self, reg: u8, at: usize) {
-        let Some(g) = self.groups.remove(&reg) else { return };
+    /// The group of `key` done, its shared mark (if it has one) placed before instruction `at`.
+    fn flush(&mut self, key: (u8, u32), at: usize) {
+        let Some(g) = self.groups.remove(&key) else { return };
         self.stats.stores += g.marks.len();
         let lo = g.marks.iter().map(|&(_, o, _)| o).min().expect("a group has a mark");
         let hi = g.marks.iter().map(|&(_, o, n)| o + i64::from(n)).max().expect("a group has a mark");
@@ -96,9 +98,9 @@ impl Run {
     }
 
     fn flush_all(&mut self, at: usize) {
-        let regs: Vec<u8> = self.groups.keys().copied().collect();
-        for r in regs {
-            self.flush(r, at);
+        let keys: Vec<(u8, u32)> = self.groups.keys().copied().collect();
+        for k in keys {
+            self.flush(k, at);
         }
     }
 }
@@ -129,7 +131,8 @@ fn share_in(f: &mut Function, b: BlockId) -> MarkStats {
                 }
             }
             Op::Set(Loc::X(reg), _) => {
-                run.flush(reg, i); // (the base's next value: its group's mark goes before it)
+                // (the register's next value: its reads from here are another group's; the old value's group goes on,
+                // its base still the value it was)
                 epoch[usize::from(reg)] += 1;
             }
             Op::Mark { addr, bytes } => {
@@ -138,12 +141,7 @@ fn share_in(f: &mut Function, b: BlockId) -> MarkStats {
                         Op::Store { addr: a, space: Space::Guest, order: None, .. } if a == addr);
                 match origin.get(&addr).copied() {
                     Some(o) if plain_store => {
-                        let g = run.groups.entry(o.reg).or_insert(Group {
-                            epoch: o.epoch,
-                            base: o.base,
-                            marks: Vec::new(),
-                        });
-                        debug_assert_eq!(g.epoch, o.epoch, "a register's write ends its group");
+                        let g = run.groups.entry((o.reg, o.epoch)).or_insert(Group { base: o.base, marks: Vec::new() });
                         g.marks.push((i, o.offset, bytes));
                     }
                     _ => {} // (an address the pass does not follow, or an atomic's mark: it keeps its own)

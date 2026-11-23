@@ -215,6 +215,71 @@ def check(reply):
     return reply
 
 
+def murmur3(text):
+    """The 32-bit MurMur3 (seed 0) of a name's UTF-8 bytes: the hash the game keys its saved flags by (hos_main.c oot_murmur)"""
+    data = text.encode("utf-8")
+    h, n = 0, len(data)
+    for i in range(0, n - n % 4, 4):
+        k = int.from_bytes(data[i:i + 4], "little")
+        k = (k * 0xcc9e2d51) & 0xffffffff
+        k = ((k << 15) | (k >> 17)) & 0xffffffff
+        k = (k * 0x1b873593) & 0xffffffff
+        h ^= k
+        h = ((h << 13) | (h >> 19)) & 0xffffffff
+        h = (h * 5 + 0xe6546b64) & 0xffffffff
+    tail = data[n - n % 4:]
+    if tail:
+        k = int.from_bytes(tail, "little")
+        k = (k * 0xcc9e2d51) & 0xffffffff
+        k = ((k << 15) | (k >> 17)) & 0xffffffff
+        k = (k * 0x1b873593) & 0xffffffff
+        h ^= k
+    h ^= n
+    h ^= h >> 16
+    h = (h * 0x85ebca6b) & 0xffffffff
+    h ^= h >> 13
+    h = (h * 0xc2b2ae35) & 0xffffffff
+    return h ^ (h >> 16)
+
+
+def read_flags(b, kind="all", timeout=15):
+    """Every saved bool and int the game holds (the bridge's flags command): {"bools": {hash: 0|1}, "ints": {hash: n}}"""
+    r = check(b.request("flags", kind=None if kind == "all" else kind, timeout=timeout))
+    out = {"bools": {}, "ints": {}}
+    for key in ("bools", "ints"):
+        part = r.get(key) or {}
+        hashes, values = part.get("hashes", ""), part.get("values", [])
+        if key == "bools":
+            values = [int(ch) for ch in values]
+        for i, v in enumerate(values):
+            out[key][int(hashes[i * 8:i * 8 + 8], 16)] = v
+    return out
+
+
+def load_flag_names(path):
+    """{hash: name} from a names file: one name a line (# starts a comment), a JSON list of names, or a JSON object whose
+    "flags" is a list of {"name": ..., "hash": ...} (the hash is computed when it is missing). The game keeps no flag names,
+    so they come from the person's own sources: a mod's code, notes, or a list made from their own game files"""
+    with open(path, encoding="utf-8-sig") as f:
+        text = f.read()
+    names = []
+    if text.lstrip()[:1] in ("[", "{"):
+        doc = json.loads(text)
+        rows = doc.get("flags", []) if isinstance(doc, dict) else doc
+        for row in rows:
+            if isinstance(row, str):
+                names.append((row, None))
+            elif isinstance(row, dict) and row.get("name"):
+                h = row.get("hash")
+                names.append((row["name"], int(h, 16) if isinstance(h, str) else h))
+    else:
+        for line in text.splitlines():
+            line = line.split("#", 1)[0].strip()
+            if line:
+                names.append((line, None))
+    return {h if h is not None else murmur3(name): name for name, h in names}
+
+
 def game_exe(game, exe=None):
     """A builder folder's root executable is the launcher, not the game; a source build has no bin folder"""
     if exe:

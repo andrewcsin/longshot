@@ -97,6 +97,18 @@ What is being worked on now: the [open issues](https://git.magicbean.dev/MagicBe
 - [Report slow performance](docs/user/performance-report.md): have the game measure itself.
 - [Discord](https://discord.gg/magicbean): ask the team and other players.
 
+## Playtesting a mod
+
+The [playtest panel](docs/dev/reference/playtest-panel.md) is a browser page beside the game for a person testing a mod
+or a change by hand: your list of steps with pass and fail buttons, places to go to, items to hand out, notes with
+Link's position and a screenshot, short clips, a live view of the saved flags you can tick to change, and cards of your
+own. It drives the game through the [control bridge](docs/dev/reference/control-bridge.md):
+
+```
+python -I scripts/longshot_ctl.py launch <game folder> --root <runs folder>
+python -I scripts/playtest_panel/server.py --runs <runs folder> --steps my-steps.json --flag-names my-flags.txt
+```
+
 ## Contributing
 
 Testing on other graphics cards, playing further into the game than anyone has, and

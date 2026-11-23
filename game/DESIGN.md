@@ -355,6 +355,15 @@ Each entry: what the C did, and why it was wrong. Behaviour players see is other
 36. **`romfs::stat` took a folder for a file of size 0** (the host answers 2 for a folder; the test was `!= 0`).
 37. **`romfs::list` took an empty folder for none and a missing one for an empty one** (the host answers a count, or
     -1 for no folder).
+38. **#2411's `hos_guest_mark` marked only the first and last page of a write**, so a write longer than a page left the
+    pages between unmarked for the renderer's captures. It marks every page.
+39. **#2411's guest-word wait and wake called `WaitOnAddress` directly**, which needs a library the game does not link
+    on Windows. They use the functions `hos_thread.c` already loads from `kernelbase.dll`.
+40. **The free camera's and flight's Page Up and Page Down** asked for keybind names that do not exist ("Page Up"), so
+    the keyboard could not climb or sink. They use "PageUp" and "PageDown".
+41. **The prebuilt `liblongshot_rs.a`'s key read only `longshot-rs/` and `game/crates/`**: a change to a system mod's
+    crate, `sites.def`, the site tables, `game/modapi` or the vendored engine linked a stale library. The key covers
+    them.
 
 Further entries are added by the commit that fixes them.
 

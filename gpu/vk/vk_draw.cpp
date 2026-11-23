@@ -474,7 +474,7 @@ constexpr size_t kSimTurfPrivateMax = 8, kSimTurfSamplesPerRecording = 256;
 std::mutex sim_turf_mu;
 std::vector<SimTurfPrivate> sim_turf_private[2];   // [0] the blade lists, [1] the pools
 std::vector<SimTurfRetired> sim_turf_retired;
-thread_local std::vector<SimTurfBound> sim_turf_bound;   // private creators bound for the dispatch being recorded
+TLS_OBJECT(sim_turf_bound, std::vector<SimTurfBound>)   // private creators bound for the dispatch being recorded
 thread_local bool sim_turf_monitor_ready = false;   // this recording can observe demand; otherwise private lists fail closed
 bool sim_turf_adaptive() {
     static const bool on = env_on_or("RX_VK_SIM_TURF_ADAPTIVE", 1);
@@ -491,7 +491,11 @@ uint32_t sim_turf_max_records(bool pool, uint64_t salign) {
     const uint64_t stride = pool ? 48 : 8, group = pool ? 32 : 64;
     const uint64_t room = dev.props.limits.maxStorageBufferRange > salign + Shader::Optimization::kSimTurfListHeader
                               ? dev.props.limits.maxStorageBufferRange - salign - Shader::Optimization::kSimTurfListHeader : 0;
-    return (uint32_t)std::min<uint64_t>(UINT32_MAX, room / stride / group * group);
+    // (a list's reader runs a workgroup for every `group` records, in one indirect command the game's program writes from the
+    // list's length: a pool's mesh draw (its compute fallback's dispatch), a blade list's dispatch. Past what the device takes in
+    // one the command is invalid: AMD's 65535 groups are 2,097,120 pool records, and a longer pool's turf flickered all over)
+    const uint64_t groups = pool && !dev.uses_mesh_fallback(false) ? dev.max_mesh_groups : dev.props.limits.maxComputeWorkGroupCount[0];
+    return (uint32_t)std::min<uint64_t>({UINT32_MAX, room / stride / group * group, groups * group});
 }
 void sim_turf_reap() {
     const uint64_t completed = vk_timeline_completed();
@@ -551,7 +555,7 @@ void sim_turf_tally_log(uint64_t frame) {
 }
 VkDescriptorBufferInfo sim_turf_bound_result(SimTurfPrivate& g, uint64_t addr, uint32_t enc, bool pool, bool creator) {
     if (creator && g.buf)
-        sim_turf_bound.push_back({addr, enc & 0xffffu, g.policy.capacity(), pool, g.buf});
+        sim_turf_bound().push_back({addr, enc & 0xffffu, g.policy.capacity(), pool, g.buf});
     return {g.buf, 0, g.size};
 }
 VkDescriptorBufferInfo sim_turf_private_binding(uint64_t addr, uint32_t enc, uint64_t salign) {
@@ -5991,7 +5995,7 @@ void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, Vk
         // 701ae221d88b2908) where the depth is exactly its own, and LESS_OR_EQUAL drew the whole sheet over the mountain behind:
         // a flat khaki veil on Intel (Arc 155H). The prepass's colour passes the margin was made for do not blend: some have blending
         // on with ONE, ZERO (the same as off), and those keep the margin (without it, Death Mountain Trail's ground had holes).
-        static const float eq_bias = dev.policy.equal_depth_bias;   // (device_policy.h: 64 on Intel's Windows driver but on Battlemage, then the switch)
+        static const float eq_bias = dev.policy.equal_depth_bias;   // (device_policy.h: 64 on Intel's Windows driver but on Battlemage and Lunar Lake, then the switch)
         bool blends = false;
         for (int i = 0; i < at.n && !blends; i++) {
             const nvn_blend_st& b = s.blend[i];
@@ -6913,10 +6917,11 @@ void sim_turf_sample_demand(VkCommandBuffer cmd, const NvnState& s, const Progra
                 const BufferRef source = gpu_buffer_bind(base, prefix + 16, false);
                 if (source) demand.push_back({source, addr, pool});
             }
-            const auto bound = std::find_if(sim_turf_bound.begin(), sim_turf_bound.end(), [&](const SimTurfBound& b) {
+            const std::vector<SimTurfBound>& bound_now = sim_turf_bound();
+            const auto bound = std::find_if(bound_now.begin(), bound_now.end(), [&](const SimTurfBound& b) {
                 return b.addr == addr && b.orig == off && b.pool == pool;
             });
-            if (bound == sim_turf_bound.end()) continue;
+            if (bound == bound_now.end()) continue;
             const uint32_t stock = pool ? Shader::Optimization::kSimTurfPoolCap : Shader::Optimization::kSimTurfBladeCap;
             const uint32_t stride = pool ? 48u : 8u;
             const bool reverse = !pool || off == 0x70;
@@ -12507,7 +12512,7 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
     dclock.t_pipe = slow_dispatch_timing() ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     end_pass(cmd);
     grid_patch_want = indirect, grid_patch_at = UINT64_MAX;
-    sim_turf_bound.clear();
+    sim_turf_bound().clear();
     ub_prog_key = p.key;   // (the Grass distance row: uniform_range)
     build_descriptors(s, p);
     ub_prog_key = 0;

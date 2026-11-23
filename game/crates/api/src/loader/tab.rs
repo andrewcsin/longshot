@@ -1,0 +1,260 @@
+//! The Mods tab's view: one snapshot of every row, built on the main thread and published whole for the menu's
+//! thread ([`TabHandle::snapshot`]), and the menu's edits queued back ([`TabHandle::edit`]), made at the next acquire
+//! phase in the order they were sent. The renderer never reads the live rows, which the main thread rewrites.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use super::{Loader, RowKind, State};
+use crate::perms::{Grants, PermissionRow, PromptView};
+use crate::services::Services;
+use crate::settings::SettingRow;
+
+/// A row's status, as the mod's page shows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PageStatus {
+    /// Off.
+    Off,
+    /// Starts at a next frame.
+    Starting,
+    /// Running.
+    Running,
+    /// Waits for a grant.
+    Waiting,
+    /// Stopped for this session.
+    Stopped,
+    /// Its start failed.
+    Failed,
+    /// Not loaded (or broken).
+    NotLoaded,
+    /// Cannot start.
+    Cannot,
+    /// Loaded, its files alone.
+    Files,
+}
+
+/// A manifest mod's page.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Page {
+    /// Its id.
+    pub id: String,
+    /// Its name.
+    pub name: String,
+    /// Its version.
+    pub version: String,
+    /// Who made it (`""` none).
+    pub author: String,
+    /// What its state says.
+    pub state: String,
+    /// Its status.
+    pub status: PageStatus,
+    /// Its switch takes effect while the game runs.
+    pub live: bool,
+    /// Its page offers Start again.
+    pub can_restart: bool,
+    /// Its settings' rows (its declared ones, then the host's Sound volume).
+    pub settings: Vec<SettingRow>,
+    /// Its "Open debug page" row, when it asks for `ui.settings`.
+    pub debug_key: Option<SettingRow>,
+    /// Its permissions' rows (required, then optional).
+    pub permissions: Vec<PermissionRow>,
+}
+
+/// One row of the Mods tab.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TabRow {
+    /// Its id (what an edit names).
+    pub id: String,
+    /// What it is.
+    pub detail: String,
+    /// What keeps it off or what it does.
+    pub note: String,
+    /// Its switch.
+    pub enabled: bool,
+    /// Its switch takes effect while the game runs.
+    pub live: bool,
+    /// A system mod (first, never moved).
+    pub system: bool,
+    /// The player cannot switch it off.
+    pub required: bool,
+    /// The running mods that need it, by name (the confirmation before it is turned off).
+    pub dependents: Vec<String>,
+    /// Its page, for a manifest mod.
+    pub page: Option<Page>,
+}
+
+/// The Mods tab, whole.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct TabSnapshot {
+    /// Every row, in the list's order.
+    pub rows: Vec<TabRow>,
+    /// How many of the menu's edits were made (the menu's own count tells when its last one is in).
+    pub edits: u64,
+    /// The permission prompt waiting, the first.
+    pub prompt: Option<PromptView>,
+}
+
+/// One edit from the menu, by its row's id (and a setting by its id, a permission by its name).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Edit {
+    /// A row switched.
+    Switch {
+        /// The row.
+        id: String,
+        /// On.
+        on: bool,
+    },
+    /// A row moved a place.
+    Move {
+        /// The row.
+        id: String,
+        /// Up (else down).
+        up: bool,
+    },
+    /// A setting's value set (`None`: its default again).
+    Setting {
+        /// The mod.
+        id: String,
+        /// The setting's id.
+        key: String,
+        /// Its value's JSON text.
+        json: Option<String>,
+    },
+    /// An optional permission switched on the mod's page.
+    Permission {
+        /// The mod.
+        id: String,
+        /// The permission's name.
+        name: String,
+        /// Granted.
+        on: bool,
+    },
+    /// Start again (a mod that failed or stopped).
+    Restart {
+        /// The mod.
+        id: String,
+    },
+}
+
+#[derive(Default)]
+struct Shared {
+    latest: Mutex<Arc<TabSnapshot>>,
+    edits: Mutex<Vec<Edit>>,
+    reading: AtomicBool,
+}
+
+/// The Mods tab's side of the loader, shared with the menu's thread.
+#[derive(Clone, Default)]
+pub struct TabHandle {
+    shared: Arc<Shared>,
+}
+
+impl TabHandle {
+    /// The newest snapshot. Any thread. `reading`: the tab is open (its rows are built again each frame while it is,
+    /// for a script mod's state).
+    #[must_use]
+    pub fn snapshot(&self, reading: bool) -> Arc<TabSnapshot> {
+        if reading {
+            self.shared.reading.store(true, Ordering::Relaxed);
+        }
+        Arc::clone(&self.shared.latest.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+    }
+
+    /// An edit queued for the main thread. Any thread.
+    pub fn edit(&self, e: Edit) {
+        self.shared.edits.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(e);
+    }
+
+    pub(crate) fn take_edits(&self) -> Vec<Edit> {
+        std::mem::take(&mut *self.shared.edits.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+    }
+
+    pub(crate) fn wants_refresh(&self) -> bool {
+        self.shared.reading.swap(false, Ordering::Relaxed)
+    }
+
+    pub(crate) fn publish(&self, s: TabSnapshot) {
+        *self.shared.latest.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::new(s);
+    }
+}
+
+/// A row as `longshot/mods` (`mods.control`, the control bridge) sees it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ControlRow {
+    /// Its id.
+    pub id: String,
+    /// The folder its code is read from.
+    pub root: std::path::PathBuf,
+    /// The resolver chose a version of it.
+    pub chosen: bool,
+    /// It is a folder (dev mode reloads it).
+    pub folder: bool,
+    /// A system mod.
+    pub system: bool,
+    /// Its switch takes effect at once.
+    pub live: bool,
+    /// Running.
+    pub running: bool,
+    /// Stopped or failed.
+    pub stopped: bool,
+    /// Waits for a grant.
+    pub waiting: bool,
+    /// Off, not loaded, broken or cannot start.
+    pub off: bool,
+    /// Its live switch.
+    pub switch_on: bool,
+    /// What it was granted at its start.
+    pub granted: Grants,
+}
+
+pub(super) fn row_of(l: &Loader, i: usize, services: &Services) -> TabRow {
+    let r = &l.rows[i];
+    let (detail, note) = l.texts(i, services);
+    let page = l.found_of(i).filter(|_| r.is_manifest()).map(|(m, _package)| {
+        let on = if r.live { r.switch_on } else { r.enabled };
+        let state = if !note.is_empty() {
+            note.clone()
+        } else if on {
+            if r.live { l.on_soon(r).to_owned() } else { "On: applies at the next start.".to_owned() }
+        } else {
+            "Off.".to_owned()
+        };
+        let status = match r.state {
+            State::Pending => PageStatus::Starting,
+            State::Running => PageStatus::Running,
+            State::Waits => PageStatus::Waiting,
+            State::Stopped => PageStatus::Stopped,
+            State::Failed => PageStatus::Failed,
+            State::NotLoaded | State::Broken | State::Held => PageStatus::NotLoaded,
+            State::Cannot => PageStatus::Cannot,
+            State::Content => PageStatus::Files,
+            State::Off if on && r.live => PageStatus::Starting,
+            State::Off => PageStatus::Off,
+        };
+        let running = r.state == State::Running;
+        Page {
+            id: m.id.clone(),
+            name: m.name.clone(),
+            version: m.version.to_string(),
+            author: m.author.clone().unwrap_or_default(),
+            state,
+            status,
+            live: r.live,
+            can_restart: r.chosen.is_some() && matches!(r.state, State::Stopped | State::Failed),
+            settings: services.settings.rows(&r.id, m, running, services.storage.save_open()),
+            debug_key: services.settings.debug_key_row(&r.id, m),
+            permissions: services.perms.rows(&r.id, m, r.system || matches!(r.kind, RowKind::NativeSystem(_))),
+        }
+    });
+    TabRow {
+        id: r.id.clone(),
+        detail,
+        note,
+        enabled: r.enabled,
+        live: r.live,
+        system: r.system,
+        required: r.required,
+        dependents: l.dependents(&r.id),
+        page,
+    }
+}

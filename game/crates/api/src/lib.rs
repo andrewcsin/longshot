@@ -7,19 +7,24 @@
 //! - [`bindings`]: generated from the schema: the types, the per-namespace traits, the function and event tables;
 //! - [`services`]: each namespace's service, and the set of them;
 //! - [`settings`]: declared settings, the game's own included;
+//! - [`loader`] and [`system`]: the mods found, listed, resolved, started and stopped; Longshot's system mods;
+//! - [`disk`]: the files, behind a trait (in memory for tests);
 //! - [`mods`]: the [`mods::Mod`] trait of native system mods;
 //! - [`script`]: the loader's view of the script engine.
 
 pub mod bindings;
 pub mod call;
+pub mod disk;
 pub mod error;
 pub mod journal;
 pub mod json;
+pub mod loader;
 pub mod manifest;
 pub mod mods;
 pub mod script;
 pub mod services;
 pub mod settings;
+pub mod system;
 pub mod value;
 
 pub use call::{CallCx, Context, ModId, Promise};

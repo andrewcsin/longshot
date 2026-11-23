@@ -1,0 +1,229 @@
+use std::borrow::Cow;
+use std::sync::Arc;
+
+use super::*;
+use crate::disk::MemDisk;
+use crate::mods::{Manifest, ModCx, ModError};
+use crate::script::StartError;
+use crate::settings::options::MemOptions;
+use crate::value::Value;
+
+#[derive(Default)]
+struct Scripts {
+    started: Vec<String>,
+    stopped: Vec<String>,
+    fired: Vec<(u16, Option<String>)>,
+    reap: Vec<(ModId, String)>,
+    fail: Option<String>,
+}
+
+impl ScriptHost for Scripts {
+    fn start(&mut self, _: &MainThread, _: &mut Services, m: &ScriptMod) -> Result<(), StartError> {
+        if self.fail.as_deref() == Some(m.id.as_str()) {
+            return Err(StartError("its entry threw".into()));
+        }
+        self.started.push(m.id.to_string());
+        Ok(())
+    }
+    fn frame_begin(&mut self, _: &MainThread, _: u64) {}
+    fn fire(&mut self, _: &MainThread, _: &mut Services, event: u16, _: &Value, to: Option<&ModId>) {
+        self.fired.push((event, to.map(ToString::to_string)));
+    }
+    fn settle(&mut self, _: &MainThread, _: &mut Services) {}
+    fn frame_end(&mut self, _: &MainThread) {}
+    fn stop(&mut self, _: &MainThread, id: &ModId, why: &str) {
+        self.stopped.push(id.to_string());
+        self.reap.push((id.clone(), why.to_owned()));
+    }
+    fn reap(&mut self, _: &MainThread) -> Vec<(ModId, String)> {
+        std::mem::take(&mut self.reap)
+    }
+}
+
+fn no_switch(_: &str) -> Option<String> {
+    None
+}
+
+fn confined() -> bool {
+    true
+}
+
+fn config(disk: &Arc<MemDisk>, native: Vec<ModCtor>) -> LoaderConfig {
+    LoaderConfig {
+        disk: Arc::clone(disk) as Arc<dyn Disk>,
+        packages: Arc::new(NoPackages),
+        options: Arc::new(MemOptions::default()),
+        game_dir: "/g".into(),
+        mods_dir: "/g/mods".into(),
+        list_path: "/u/mods.json".into(),
+        cache_dir: "/g/modcache".into(),
+        longshot: Some(Version::new(0, 9, 0)),
+        api: (0, 3),
+        game_build: None,
+        features: Vec::new(),
+        system_table: SystemTable::default(),
+        native,
+        safe_start: false,
+        switch: no_switch,
+        confined,
+    }
+}
+
+fn script_mod(id: &str, perms: &str) -> String {
+    format!(
+        "{{\"id\":\"{id}\",\"name\":\"{id}\",\"version\":\"1.0.0\",\"api\":\"0.3\",\"runtime\":\"js\",\"entry\":\"main.js\",\
+         \"permissions\":[{perms}]}}"
+    )
+}
+
+#[test]
+fn rows_follow_the_list_and_scripts_start_one_a_frame() {
+    let disk = Arc::new(MemDisk::new());
+    disk.put("/g/mods/a/hud/mod.json", script_mod("a/hud", "\"storage\""));
+    disk.put("/g/mods/a/lib/mod.json", script_mod("a/lib", ""));
+    disk.put("/g/mods/grass/romfs/x.bin", "x");
+    disk.put("/g/mods/elsewhere/mod.json", script_mod("b/other", "")); // (directly in mods/: any id)
+    disk.put("/g/mods/c/wrong/mod.json", script_mod("c/right", "")); // (misplaced)
+    disk.put(
+        "/u/mods.json",
+        "{\"mods\":[{\"id\":\"a/hud\",\"enabled\":true,\"granted\":[\"storage\"]},{\"id\":\"a/lib\",\"enabled\":true}],\"later\":1}",
+    );
+    let main = MainThread::for_tests();
+    let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+    let mut l = Loader::new(config(&disk, Vec::new()));
+    l.start(&main, &mut services);
+    let ids: Vec<&str> = l.rows().iter().map(|r| r.id.as_str()).collect();
+    assert_eq!(ids, ["a/hud", "a/lib", "b/other", "local/c/wrong", "local/grass"]);
+    let state = |l: &Loader, id: &str| l.rows()[l.row(id).unwrap()].state;
+    assert_eq!(state(&l, "a/hud"), State::Pending);
+    assert_eq!(state(&l, "b/other"), State::Off, "a manifest mod the list does not name is off");
+    assert_eq!(state(&l, "local/c/wrong"), State::Broken);
+    assert!(l.loads("local/grass"));
+    let mut s = Scripts::default();
+    l.frame(&main, &mut services, &mut s);
+    l.frame(&main, &mut services, &mut s);
+    assert_eq!(s.started, ["a/hud", "a/lib"], "in load order, one a frame");
+    assert_eq!(state(&l, "a/hud"), State::Running);
+    let snap = l.tab().snapshot(false);
+    assert_eq!(snap.rows.len(), 5);
+    assert_eq!(snap.rows[0].note, "Running.");
+}
+
+#[test]
+fn a_mod_without_its_grant_waits_and_the_prompt_asks() {
+    let disk = Arc::new(MemDisk::new());
+    disk.put("/g/mods/a/hud/mod.json", script_mod("a/hud", "\"storage\""));
+    disk.put("/u/mods.json", "{\"mods\":[{\"id\":\"a/hud\",\"enabled\":true}]}");
+    let main = MainThread::for_tests();
+    let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+    let mut l = Loader::new(config(&disk, Vec::new()));
+    l.start(&main, &mut services);
+    let r = &l.rows()[0];
+    assert_eq!(r.state, State::Waits);
+    assert!(r.why.starts_with("it waits for the player to grant: storage."), "{}", r.why);
+    let prompt = l.tab().snapshot(false).prompt.clone().expect("the game asks");
+    assert_eq!(prompt.mod_id, "a/hud");
+    services.perms.answer(prompt.serial, true);
+    let mut s = Scripts::default();
+    l.frame(&main, &mut services, &mut s);
+    l.frame(&main, &mut services, &mut s);
+    assert_eq!(s.started, ["a/hud"]);
+    let written = disk.text("/u/mods.json").unwrap();
+    assert!(written.contains("\"granted\": [\"storage\"]"), "{written}");
+}
+
+#[test]
+fn a_switch_in_the_tab_keeps_what_the_file_holds() {
+    let disk = Arc::new(MemDisk::new());
+    disk.put("/g/mods/grass/romfs/x.bin", "x");
+    disk.put("/g/mods/trees/romfs/y.bin", "y");
+    disk.put("/u/mods.json", "{\"mods\":[{\"id\":\"gone/away\",\"x\":[1]},{\"id\":\"local/trees\",\"enabled\":true}],\"keep\":true}");
+    let main = MainThread::for_tests();
+    let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+    let mut l = Loader::new(config(&disk, Vec::new()));
+    l.start(&main, &mut services);
+    l.tab().edit(Edit::Switch { id: "local/trees".into(), on: false });
+    let mut s = Scripts::default();
+    l.frame(&main, &mut services, &mut s);
+    let text = disk.text("/u/mods.json").unwrap();
+    assert_eq!(
+        text,
+        "{\n  \"mods\": [\n    { \"id\": \"gone/away\", \"enabled\": true, \"x\": [1] },\n    { \"id\": \"local/trees\", \
+         \"enabled\": false },\n    { \"id\": \"local/grass\", \"enabled\": true }\n  ],\n  \"keep\": true\n}\n"
+    );
+    assert_eq!(l.tab().snapshot(false).edits, 1);
+}
+
+struct Clock {
+    manifest: Manifest,
+}
+
+impl Mod for Clock {
+    fn manifest(&self) -> &Manifest {
+        &self.manifest
+    }
+    fn start(&mut self, _cx: &mut ModCx<'_>) -> Result<(), ModError> {
+        Ok(())
+    }
+}
+
+fn clock() -> Box<dyn Mod> {
+    Box::new(Clock {
+        manifest: Manifest {
+            id: Cow::Borrowed("system/clock"),
+            name: Cow::Borrowed("Clock"),
+            version: Cow::Borrowed("1.0.0"),
+            permissions: Cow::Borrowed(&["state.read"]),
+            sites: Cow::Borrowed(&[]),
+            settings: Cow::Borrowed(&[]),
+            enabled: Enabled::Always,
+            required: false,
+            legacy_switch: Some(Cow::Borrowed("clock_on")),
+        },
+    })
+}
+
+#[test]
+fn native_system_mods_come_first_and_their_legacy_switch_carries_over_once() {
+    let disk = Arc::new(MemDisk::new());
+    let main = MainThread::for_tests();
+    let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+    disk.make_dirs(Path::new("/u"));
+    let mut cfg = config(&disk, vec![clock as ModCtor]);
+    cfg.options = Arc::new(MemOptions::with(&[("clock_on", "0")]));
+    let mut l = Loader::new(cfg);
+    l.start(&main, &mut services);
+    assert_eq!(l.rows()[0].id, "system/clock");
+    assert!(!l.rows()[0].enabled, "the options line said off");
+    let text = disk.text("/u/mods.json").unwrap();
+    assert!(text.contains("{ \"id\": \"system/clock\", \"enabled\": false }"), "{text}");
+}
+
+#[test]
+fn a_native_system_mod_starts_at_the_first_frame() {
+    let disk = Arc::new(MemDisk::new());
+    disk.make_dirs(Path::new("/u"));
+    let main = MainThread::for_tests();
+    let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+    let mut l = Loader::new(config(&disk, vec![clock as ModCtor]));
+    l.start(&main, &mut services);
+    let mut s = Scripts::default();
+    l.frame(&main, &mut services, &mut s);
+    assert_eq!(l.rows()[0].state, State::Running);
+    assert!(s.started.is_empty(), "never through the script host");
+    l.tab().edit(Edit::Switch { id: "system/clock".into(), on: false });
+    l.frame(&main, &mut services, &mut s);
+    l.frame(&main, &mut services, &mut s);
+    assert_eq!(l.rows()[0].state, State::Off, "a system mod's switch takes effect at once");
+}
+
+#[test]
+fn folders_and_their_ids() {
+    assert!(folder_matches("hd-grass", "mooki/hd-grass"));
+    assert!(folder_matches("mooki/hd-grass", "mooki/hd-grass"));
+    assert!(folder_matches("contents/x/mooki/hd-grass", "mooki/hd-grass"));
+    assert!(!folder_matches("other/hd-grass", "mooki/hd-grass"));
+    assert!(!folder_matches("xmooki/hd-grass", "mooki/hd-grass"));
+    assert_eq!(list_path(Path::new("/g"), Some(Path::new("/u/longshot_options.ini")), None), Path::new("/u/mods.json"));
+    assert_eq!(list_path(Path::new("/g"), None, Some("/l/inst.json")), Path::new("/l/inst.json"));
+}

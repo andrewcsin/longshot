@@ -113,6 +113,14 @@ uint64_t hos_zs_romfs_content_size(const char *rel);
 int hos_zs_write(const char *path, const uint8_t *data, size_t n);
 int hos_zstd_stream(Ctx *c);
 int hos_zstd_frames(Ctx *c);
+/* The renderer's callbacks on the game's sites (host/render_sites.c): the scene's format for Native HDR, the dynamic
+   resolution's fixed path, its frames counted and its scale, the fixed scale's recompute and the resolution object */
+int hos_site_scene_format(Ctx *c);
+int hos_site_dynres_fixed_path(Ctx *c);
+int hos_site_dynres_dynamic_frame(Ctx *c);
+int hos_site_dynres_fixed_scale(Ctx *c);
+int hos_site_fixed_scale_apply(Ctx *c);
+int hos_site_fixed_scale_flags(Ctx *c);
 uint32_t hos_prompts_font_entry(uint32_t entry);
 int hos_prompts_romfs(const char *key, const char *mod, char *out, size_t cap);
 void hos_prompts_text_draw(uint64_t box);

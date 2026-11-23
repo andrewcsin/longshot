@@ -16,7 +16,7 @@ mod ffi {
 
     unsafe extern "C" {
         /// host/zs.c: a host file read and decoded whole (with the game's zstd dictionaries), at most `limit` bytes
-        /// decoded (malloc'd, freed with `game_host_free`; `*n` its size); null when none, larger, or not zstd.
+        /// decoded (malloc'd, freed with `host_sys::mem::free_host`; `*n` its size); null when none, larger, or not zstd.
         pub fn hos_zs_read(path: *const c_char, n: *mut usize, limit: usize) -> *mut u8;
         /// host/nn_fs.c: the save folder's host path, held until `hos_fs_save_end`: 1, or 0 before the game mounted it.
         pub fn hos_fs_save_root(out: *mut c_char, cap: usize) -> c_int;
@@ -80,7 +80,7 @@ pub fn zs_read_file(path: &Path, limit: usize) -> Option<Vec<u8>> {
         // SAFETY: data holds n bytes the host allocated; copied, then freed with the host's free.
         let out = unsafe { core::slice::from_raw_parts(data, n) }.to_vec();
         // SAFETY: data came from the host's allocator and is not used again.
-        unsafe { host_sys::ffi::game_host_free(data.cast()) };
+        unsafe { host_sys::mem::free_host(data.cast()) };
         Some(out)
     }
     #[cfg(test)]

@@ -110,8 +110,7 @@ What stands in for something not in this tree yet, or binds what will move:
 - `crates/host-sys/src/ffi.rs` binds `host/game_host.h` by its own names (no stand-in names). What the header has no
   function for answers as a host without it: the network engine (never available, every open refused), the mod
   API's controller watch, presses, rumble and pointer capture (no read, nothing applied); BC7 blocks are encoded in
-  Rust (mode 6: the C's bc7enc is not in this tree). `ffi::game_host_free` is a deprecated Rust forward to `hos_free`
-  for `longshot-game/src/host.rs`, until that caller moves to `host_sys::mem::free_host`.
+  Rust (mode 6: the C's bc7enc is not in this tree).
 - `hos_site_callee` is a C thread-local the lifted code writes, defined by `game/sites.c`; the chains read and set it
   through `hos_site_callee_get` and `_set` (`host/game_call.c`). When `game-sites` replaces `sites.c`, the definition
   moves into the host (or the lift's runtime).

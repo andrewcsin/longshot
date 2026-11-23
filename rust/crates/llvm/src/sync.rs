@@ -20,7 +20,8 @@
 //! A guest call (BL, BLR) keeps the calling convention's callee-saved registers, X19 to X29 and SP, as the old lifter
 //! does (its sync after a call reloads X0 to X18 and X30 alone): their slots still hold their values after the call,
 //! so they are not reloaded; one that is read after the call must hold its value before it instead. An SVC keeps
-//! nothing (the host may write any register). `Options::callee_saved` off syncs every location at a call.
+//! nothing (the host may write any register), nor does a host call with the context (a hook's callback, an entry
+//! hook). `Options::callee_saved` off syncs every location at a call.
 
 use mir::{BlockId, Dest, Function, Loc, Op, Value};
 use std::collections::HashMap;
@@ -151,7 +152,7 @@ pub(crate) fn sync(f: &Function, callee_saved: bool) -> Sync {
                 Op::Set(loc, _) => r &= !bits.bit(loc),
                 ref op if op.exposes_state() => {
                     let spill = dirty_at[b][i];
-                    let keeps = if matches!(op, Op::Call { .. } | Op::CallIndirect { .. }) { kept } else { 0 };
+                    let keeps = if op.keeps_callee_saved() { kept } else { 0 };
                     if let Some(a) = around.as_deref_mut() {
                         a.insert(v, (bits.locs(spill), bits.locs(r & !keeps)));
                     }

@@ -15,10 +15,10 @@
 //! `cold`, reading no memory: LLVM keeps the slow path out of the hot code and lays it apart.
 
 use mir::{
-    BinOp, BlockId, Dest, Edge, FBinOp, FCast, FClass, FPred, FUnOp, Flag, Function, Loc, Op, Order, Pred, Reduce, Rmw,
-    Space, Table, Term, Type, UnOp, Value,
+    BinOp, BlockId, Callee, Dest, Edge, FBinOp, FCast, FClass, FPred, FUnOp, Flag, Function, Global, HostArg, Loc, Op,
+    Order, Pred, Reduce, Rmw, Space, Table, Term, Type, UnOp, Value,
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
 mod sync;
@@ -101,6 +101,12 @@ pub struct Module {
     helpers: BTreeSet<String>,
     /// The node of an unlikely branch's weights (`!{1, 2000}`), once one is needed.
     unlikely: Option<String>,
+    /// Every symbol a function of the module is defined as (`f_<entry>`, or a body's own).
+    symbols: BTreeSet<String>,
+    /// The host's functions the IR calls or takes the address of, by name: their declarations.
+    host_functions: BTreeMap<String, String>,
+    /// The host's globals the IR reads or writes, by name: their declarations.
+    host_globals: BTreeMap<String, String>,
 }
 
 /// What the writer knows of a function's runs: its code's hash (the profile's key), its counts from a profile, and
@@ -154,6 +160,9 @@ impl Module {
             meta: Vec::new(),
             helpers: BTreeSet::new(),
             unlikely: None,
+            symbols: BTreeSet::new(),
+            host_functions: BTreeMap::new(),
+            host_globals: BTreeMap::new(),
         }
     }
 
@@ -170,7 +179,10 @@ impl Module {
 
     /// `f` added, with what a profile says of its runs. `f` must verify (Function::verify).
     pub fn add_with(&mut self, f: &Function, runs: Runs<'_>) {
-        self.defined.insert(f.entry);
+        if f.symbol().is_none() {
+            self.defined.insert(f.entry);
+        }
+        self.symbols.insert(f.name());
         for (_, h) in f.helpers() {
             if self.helpers.insert(h.name.clone()) {
                 let text = FnWriter::new(self, &h.body, Runs::default()).write_helper(h);
@@ -204,12 +216,25 @@ impl Module {
 
     /// How many functions it holds.
     pub fn len(&self) -> usize {
-        self.defined.len()
+        self.symbols.len()
     }
 
     /// Whether it holds none.
     pub fn is_empty(&self) -> bool {
-        self.defined.is_empty()
+        self.symbols.is_empty()
+    }
+
+    /// The host function `name` declared as `decl` (its first declaration stays: one name, one signature).
+    fn host_function(&mut self, name: &str, decl: String) {
+        self.host_functions.entry(name.to_string()).or_insert(decl);
+    }
+
+    /// The host global `g` declared, of type `ty` (an LLVM type).
+    fn host_global(&mut self, g: &Global, ty: &str) {
+        let tls = if g.thread_local { "thread_local " } else { "" };
+        self.host_globals
+            .entry(g.symbol.clone())
+            .or_insert_with(|| format!("@{} = external {tls}global {ty}", g.symbol));
     }
 
     /// The bytes of its functions' and globals' text so far (the declarations and metadata [`Module::finish`] adds
@@ -249,6 +274,14 @@ impl Module {
         }
         for t in self.called.difference(&self.defined) {
             let _ = writeln!(out, "declare void @f_{t:08x}(ptr nocapture)");
+        }
+        for decl in self.host_globals.values() {
+            let _ = writeln!(out, "{decl}");
+        }
+        for (name, decl) in &self.host_functions {
+            if !self.symbols.contains(name) {
+                let _ = writeln!(out, "{decl}");
+            }
         }
         if let Some(unit) = &self.unit {
             // (the counters, registered with host/guest_profile.c when the game starts)
@@ -531,7 +564,9 @@ impl<'m, 'f> FnWriter<'m, 'f> {
         for (id, block) in self.f.blocks() {
             self.cur = id.0 as usize;
             self.label(&format!("b{}", id.0));
-            self.count(profile::Counter::Block(block.pc), None);
+            if block.guest_start {
+                self.count(profile::Counter::Block(block.pc), None);
+            }
             for &v in &block.insts {
                 self.inst(v);
             }
@@ -543,7 +578,7 @@ impl<'m, 'f> FnWriter<'m, 'f> {
             }
         }
         self.out.push_str("}\n\n");
-        if self.m.unit.is_some() {
+        if self.m.unit.is_some() && !self.f.wrapper {
             let counters = std::mem::take(&mut self.counters);
             self.m.counted.push(profile::Counted { entry: self.f.entry, hash: self.runs.hash, counters });
         }
@@ -615,7 +650,7 @@ impl<'m, 'f> FnWriter<'m, 'f> {
 
     /// In an instrumented module, a counter for `what` (a block's entries, or by `cond` a branch's taken edge).
     fn count(&mut self, what: profile::Counter, cond: Option<&str>) {
-        if self.m.unit.is_none() {
+        if self.m.unit.is_none() || self.f.wrapper {
             return;
         }
         let i = self.m.counters;
@@ -1083,7 +1118,81 @@ impl<'m, 'f> FnWriter<'m, 'f> {
                 self.line(format!("call void @a64_svc(ptr %c, i32 {imm})"));
                 self.reload(&reload);
             }
+            Op::HostLoad { global, ty } => {
+                let t = llvm_type(ty);
+                self.m.host_global(&global, &t);
+                let p = self.global_ptr(&global);
+                self.line(format!("{dst} = load volatile {t}, ptr {p}, align {}", ty.bits() / 8));
+            }
+            Op::HostStore { global, value } => {
+                let ty = self.ty(value);
+                self.m.host_global(&global, &llvm_type(ty));
+                let p = self.global_ptr(&global);
+                let x = self.typed(value);
+                self.line(format!("store volatile {x}, ptr {p}, align {}", ty.bits() / 8));
+            }
+            Op::HostCall { callee, args, ret } => {
+                let with_state = args.contains(&HostArg::Ctx);
+                let around = with_state.then(|| self.around(v));
+                if let Some((spill, _)) = &around {
+                    self.spill(spill);
+                }
+                self.host_call(&dst, &callee, &args, ret);
+                if let Some((_, reload)) = &around {
+                    self.reload(reload);
+                }
+            }
         }
+    }
+
+    /// A pointer to the host global `g`: the global itself, or this thread's copy of a thread-local one.
+    fn global_ptr(&mut self, g: &Global) -> String {
+        if !g.thread_local {
+            return format!("@{}", g.symbol);
+        }
+        self.m.intrinsics.insert("declare ptr @llvm.threadlocal.address.p0(ptr)".into());
+        let p = self.temp();
+        self.line(format!("{p} = call ptr @llvm.threadlocal.address.p0(ptr @{})", g.symbol));
+        p
+    }
+
+    /// A host function's call (the C ABI): `dst` its value when it returns one.
+    fn host_call(&mut self, dst: &str, callee: &Callee, args: &[HostArg], ret: Option<Type>) {
+        let mut params = Vec::new();
+        let mut operands = Vec::new();
+        for a in args {
+            match a {
+                HostArg::Ctx => {
+                    params.push("ptr".to_string());
+                    operands.push("ptr %c".to_string());
+                }
+                HostArg::Value(x) => {
+                    params.push(llvm_type(self.ty(*x)));
+                    operands.push(self.typed(*x));
+                }
+                HostArg::Function(name) => {
+                    self.m.host_function(name, format!("declare void @{name}(ptr)"));
+                    params.push("ptr".to_string());
+                    operands.push(format!("ptr @{name}"));
+                }
+            }
+        }
+        let r = ret.map_or_else(|| "void".to_string(), llvm_type);
+        let target = match callee {
+            Callee::Named(name) => {
+                self.m.host_function(name, format!("declare {r} @{name}({})", params.join(", ")));
+                format!("@{name}")
+            }
+            Callee::Slot(g) => {
+                self.m.host_global(g, "ptr");
+                let p = self.global_ptr(g);
+                let fp = self.temp();
+                self.line(format!("{fp} = load volatile ptr, ptr {p}, align 8"));
+                fp
+            }
+        };
+        let call = format!("call {r} {target}({})", operands.join(", "));
+        if ret.is_some() { self.line(format!("{dst} = {call}")) } else { self.line(call) }
     }
 
     /// With [`Options::count_checks`], one more in the counter `global`.
@@ -1233,10 +1342,13 @@ impl<'m, 'f> FnWriter<'m, 'f> {
             }
             Term::Branch { cond, then, otherwise } => {
                 let c = self.val(*cond);
-                let pc = self.f.block(BlockId(self.cur as u32)).pc;
-                self.count(profile::Counter::Taken(pc), Some(&c));
+                let block = self.f.block(BlockId(self.cur as u32));
+                let (pc, guest) = (block.pc, block.guest_term);
+                if guest {
+                    self.count(profile::Counter::Taken(pc), Some(&c));
+                }
                 let (t, f) = (self.edge_label(*then), self.edge_label(*otherwise));
-                let weights = self.weights(pc);
+                let weights = if guest { self.weights(pc) } else { String::new() };
                 self.line(format!("br i1 {c}, label {t}, label {f}{weights}"));
             }
             Term::Switch { value, cases } => {

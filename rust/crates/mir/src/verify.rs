@@ -60,6 +60,23 @@ impl Checker<'_> {
                 }
             }
             Get(_) | Fence | Clrex | Counter | Call { .. } | SetjmpCall { .. } | Svc { .. } => {}
+            HostLoad { ty, .. } => scalar_int(*ty, v)?,
+            HostStore { value, .. } => scalar_int(self.operand(b, pos, *value)?, v)?,
+            HostCall { args, ret, .. } => {
+                for a in args {
+                    if let crate::HostArg::Value(x) = a {
+                        let t = self.operand(b, pos, *x)?;
+                        if t.is_vector() || t == Type::I1 || t == Type::I128 {
+                            return Err(format!("{v}: a host call's argument {x} of {t}"));
+                        }
+                    }
+                }
+                if let Some(t) = ret
+                    && (t.is_vector() || *t == Type::I1 || *t == Type::I128)
+                {
+                    return Err(format!("{v}: a host call returning {t}"));
+                }
+            }
             Set(loc, x) => self.of(b, pos, *x, loc.ty(), &format!("the value set to {loc},"))?,
             Bin(_, x, y) | Cmp(_, x, y) => {
                 let t = self.same(b, pos, *x, *y)?;
@@ -235,6 +252,15 @@ impl Checker<'_> {
 /// `t` must be of integer elements.
 fn int(t: Type, v: Value) -> Result<(), String> {
     if t.is_int() { Ok(()) } else { Err(format!("{v}: an integer operation of {t}")) }
+}
+
+/// `t` must be a scalar integer of 8 to 64 bits (what a host global holds).
+fn scalar_int(t: Type, v: Value) -> Result<(), String> {
+    if matches!(t, Type::I8 | Type::I16 | Type::I32 | Type::I64) {
+        Ok(())
+    } else {
+        Err(format!("{v}: a host global of {t}"))
+    }
 }
 
 /// `t` must be of float elements.

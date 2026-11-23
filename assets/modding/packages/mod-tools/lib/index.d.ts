@@ -850,7 +850,7 @@ export declare class FakeGame {
   }): this;
   /** What a system mod's mods.control calls asked, in order (the fake game switches nothing itself: turnOff() does). */
   readonly controls: readonly { op: "restart" | "setEnabled" | "reload"; id: string; on?: boolean }[];
-  /** One of Longshot's system mods (its folder is assets/modding/system/<name>): it may hold mods.inspect and mods.control. */
+  /** One of Longshot's system mods (its folder is game/mods/<name>): it may hold mods.inspect and mods.control. */
   readonly system: boolean;
   /** The permissions the mod holds now (its manifest's, as the player granted them; a system mod's all of them). */
   readonly granted: ReadonlySet<string>;
@@ -928,7 +928,7 @@ export declare class FakeGame {
    */
   addMod(dir: string, options?: Omit<FakeGameOptions, "modDir">): FakeGame;
   /**
-   * One of Longshot's system mods in this game, from this checkout (assets/modding/system/<name>), as the game runs the one its
+   * One of Longshot's system mods in this game, from this checkout (game/mods/<name>), as the game runs the one its
    * build ships: "discord" or "system/discord". A mod naming one in its dependencies gets it at start() anyway; this
    * reaches its game (its log, its settings). `{ off: true }`: the player switched it off. Before the first frame.
    */

@@ -1,5 +1,5 @@
 // Discord Splits' tests, run with `longshot-mod test` against the fake game. The mod names system/discord in its
-// dependencies, so the fake game runs this checkout's system/discord beside it (assets/modding/system/discord), as the game runs
+// dependencies, so the fake game runs this checkout's system/discord beside it (game/mods/discord), as the game runs
 // the one its build ships; game.systemMod("discord") reaches it, { off: true } is the player having switched it off.
 // A fake Discord client (system/discord's test/fake-discord.js) answers at Discord's endpoint, as the Discord app on
 // the PC does. Map names are made up: tests hold no game data.

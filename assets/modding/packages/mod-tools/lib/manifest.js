@@ -31,21 +31,21 @@ export function isPermission(p) {
 }
 
 /**
- * Whether a mod's folder is one of Longshot's system mods here: assets/modding/system/<name>/ of a checkout, its id
+ * Whether a mod's folder is one of Longshot's system mods here: game/mods/<name>/ of a checkout, its id
  * "system/<name>". The game trusts one by the build's hash of its installed files (host/modapi/system.c); the fake game,
  * which has no build, by where its folder is, so a test of a mod the player installs never gets a system mod's trust.
  */
 export function isSystemFolder(modDir, id) {
   const dir = path.resolve(modDir);
-  return typeof id === "string" && id === "system/" + path.basename(dir) && path.basename(path.dirname(dir)) === "system"
-    && path.basename(path.dirname(path.dirname(dir))) === "modding";
+  return typeof id === "string" && id === "system/" + path.basename(dir) && path.basename(path.dirname(dir)) === "mods"
+    && path.basename(path.dirname(path.dirname(dir))) === "game";
 }
 /**
- * The folder of a system mod of the checkout these tools are in (assets/modding/system/<name>), or null: what a mod's
+ * The folder of a system mod of the checkout these tools are in (game/mods/<name>), or null: what a mod's
  * dependency on "system/<name>" runs in the fake game, as the game runs the one its build ships.
  */
 export function systemModFolder(name) {
-  const dir = path.resolve(HERE, "..", "..", "..", "system", name);
+  const dir = path.resolve(HERE, "..", "..", "..", "..", "..", "game", "mods", name);
   return /^[a-z0-9][a-z0-9._-]*$/.test(name) && fs.existsSync(path.join(dir, "mod.json")) ? dir : null;
 }
 
@@ -73,7 +73,7 @@ export function readManifest(modDir) {
   if (typeof manifest.id !== "string" || !ID.test(manifest.id))
     problems.push(`"id" must be "owner/name" in lower case, such as "mooki/heart-tracker"`);
   else if (manifest.id.startsWith("system/") && !isSystemFolder(modDir, manifest.id))
-    problems.push(`"id": system/ is Longshot's own built-in mods (assets/modding/system/<name> of Longshot's repository)`);
+    problems.push(`"id": system/ is Longshot's own built-in mods (game/mods/<name> of Longshot's repository)`);
   const system = isSystemFolder(modDir, manifest.id);
   if (manifest.runtime !== "js")
     problems.push(`"runtime" must be "js" for a mod with a script`);

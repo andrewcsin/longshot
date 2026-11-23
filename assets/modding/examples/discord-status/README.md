@@ -23,7 +23,7 @@ What it shows:
 
 Its tests ([test/splits.test.ts](test/splits.test.ts)) run this checkout's `system/discord` beside it, as the game
 runs the one it ships, with a fake Discord client answering at Discord's endpoint
-(`assets/modding/system/discord/test/fake-discord.js`): the split shown over Longshot's status, the next split, cleared on the
+(`game/mods/discord/test/fake-discord.js`): the split shown over Longshot's status, the next split, cleared on the
 title, dropped when the mod is turned off, Discord not running, the Discord status switched off by the player
 (`game.systemMod("discord", { off: true })`), and mods not allowed to set the status (as it is until the player turns
 **Let mods set my Discord status** on; the tests turn it on with `game.systemMod("discord").setSetting("modsMaySet",

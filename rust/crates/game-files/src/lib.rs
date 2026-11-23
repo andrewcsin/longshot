@@ -23,3 +23,5 @@ pub mod zstd;
 
 #[cfg(test)]
 mod testdata;
+#[cfg(any(test, feature = "testkit"))]
+pub mod testkit;

@@ -1,16 +1,17 @@
 #!/usr/bin/env node
 // longshot-mod: the mod author's command (spec 13; docs/modding/scripting.md and docs/modding/tools.md). The game's own
-// `longshot mod` has most of its commands (lib/game-cli.js, run in QuickJS by the game exe), and this forwards them to
-// the game; test against the fake game, shaders and sites port are Node's, here. There is no build: the game compiles a
-// mod's TypeScript as it loads it (lib/compile.js), and so does the fake game.
+// `longshot mod` has its commands (lib/game-cli.js, run in QuickJS by the game exe), test against the fake game among
+// them, and this forwards them to the game; with no game (or in a checkout) they run here in Node. Shaders and sites
+// port are Node's alone. There is no build: the game compiles a mod's TypeScript as it loads it (lib/compile.js), and so
+// does the fake game.
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 
-// The fake game runs a mod as ES modules in its own realm, which needs node:vm's SourceTextModule. npm's bin shims
-// cannot pass Node a flag on every system, so start again with it.
+// The fake game runs a mod as ES modules in its own realm, which in Node needs node:vm's SourceTextModule. npm's bin
+// shims cannot pass Node a flag on every system, so start again with it.
 if (typeof vm.SourceTextModule !== "function") {
   const r = spawnSync(process.execPath,
     ["--experimental-vm-modules", "--disable-warning=ExperimentalWarning", fileURLToPath(import.meta.url),
@@ -24,7 +25,7 @@ const USAGE = `usage: longshot-mod <command> [options]
   The game's own commands (longshot mod <command>: docs/modding/tools.md), which this forwards to the game the mod
   belongs to (--game for dev and test, LONGSHOT_GAME, the mods folder the mod is in, .longshot-mod.json, the
   launcher's default build), so they run as the game runs them, with no Node needed there. In a Longshot checkout, or
-  with LONGSHOT_MOD_NODE=1, or with no game found, they run here in Node:
+  with LONGSHOT_MOD_NODE=1, or with no game found (or a game older than its fake game), they run here in Node:
 
   where, doctor, new <name>, run, attach, status, reload [id], restart [id], log [id] [--follow], stop
       Where everything is, a new mod in the game's mods folder, the game in its Dev profile with the control bridge,
@@ -36,17 +37,17 @@ const USAGE = `usage: longshot-mod <command> [options]
       Your own game's names (actors, maps, items, flags, sounds, texts...) as JSON, on your PC alone.
   format [folder] [--check]
       The mod's JavaScript and TypeScript formatted by the game's own formatter (oxc's, oxfmt's engine).
+  test [folder] [--filter TEXT] [--echo]
+      Run the mod's tests (test/*.test.ts or .js) against the fake game: no game running, no dump, no build. Under
+      the game it runs in the game's own engine (QuickJS) and compiler; here in Node, each TypeScript module compiled
+      as it loads with oxc-transform (the game's compiler, oxc, as an npm package: @longshot/mod-tools brings it).
+      Types are not checked: check does that. --filter: only tests whose name contains TEXT. --echo: also print the
+      mod's log.
   check, lint, pack, types, dev, test --game, test --live, add, publish, anim, skeleton
       A mod's checks, its package, its types, the loop with the running game, its tests in the game, its dependencies,
       its release, animations. longshot mod help (or longshot-mod help-game) has their options.
 
   Node's own (here only):
-
-  test [folder] [--filter TEXT] [--echo]
-      Run the mod's tests (test/*.test.ts or .js) against the fake game: no game, no dump, no build. The fake game
-      runs src/ as the game does, each TypeScript module compiled as it loads with oxc-transform (the game's compiler,
-      oxc, as an npm package: @longshot/mod-tools brings it). Types are not checked: check does that. --filter: only
-      tests whose name contains TEXT. --echo: also print the mod's log.
 
   shaders [folder] [--check]
       Compile the mod's screen effects, every .glsl in its folder, into a .glsl.spv beside each with glslang
@@ -88,7 +89,7 @@ class UsageError extends Error {}
 // a Longshot checkout or LONGSHOT_MOD_NODE=1 says Node: then, or when no game has them, game-cli.js runs here in Node.
 const GAME_COMMANDS = new Set(["where", "doctor", "new", "run", "attach", "status", "reload", "restart", "log", "eval",
   "shot", "press", "stick", "sequence", "teleport", "wait", "raw", "allow", "stop", "data", "format"]);
-const MOVED = new Set(["check", "lint", "pack", "types", "dev", "add", "publish", "anim", "skeleton"]);
+const MOVED = new Set(["check", "lint", "pack", "types", "dev", "test", "add", "publish", "anim", "skeleton"]);
 // (the commands whose --game is the game to run in; types' and skeleton's is a folder of the game's files to read)
 const GAME_IS_TARGET = new Set([...GAME_COMMANDS, "dev", "test"]);
 
@@ -97,7 +98,8 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 /** Whether these tools are a Longshot checkout's (assets/modding/packages/mod-tools of it), not an installed package */
 function inCheckout() {
   const root = path.resolve(HERE, "..", "..", "..", "..", "..");
-  return fs.existsSync(path.join(root, "scripts", "dev.py")) && fs.existsSync(path.join(root, "host", "modtool"));
+  return fs.existsSync(path.join(root, "scripts", "dev.py"))
+    && fs.existsSync(path.join(root, "game", "crates", "script", "src", "modtool"));
 }
 
 /** The mod's folder a command names (its plain argument, else here) */
@@ -145,7 +147,12 @@ async function forward(command, rest) {
   const modDir = modFolderOf(command, rest);
   const g = findGame({ game: given, modDir: fs.existsSync(path.join(modDir, "mod.json")) ? modDir : process.cwd() });
   const exe = g ? exeOf(g.folder) : null;
-  if (exe && fs.existsSync(exe) && fs.existsSync(path.join(g.folder, "sdk", "tools", "lib", "game-cli.js"))) {
+  const tools = g ? path.join(g.folder, "sdk", "tools", "lib") : null;
+  // (the fake game runs under a game whose tools have lib/vm.js, the realms over its QuickJS; an older game's tests
+  //  against the fake game are Node's, here)
+  const fake = command === "test" && !rest.includes("--game") && !rest.includes("--live");
+  if (exe && fs.existsSync(exe) && fs.existsSync(path.join(tools, "game-cli.js"))
+      && (!fake || fs.existsSync(path.join(tools, "vm.js")))) {
     // (the game's exe knows its own folder: the game commands' --game is not passed on)
     const args = own && at >= 0 ? [...rest.slice(0, at), ...rest.slice(at + 2)] : rest;
     if (!own)
@@ -168,17 +175,9 @@ async function main(argv) {
     const { main: gameMain } = await import("../lib/game-cli.js");
     return gameMain(["help"]);
   }
-  if (GAME_COMMANDS.has(command) || MOVED.has(command) || (command === "test" && (rest.includes("--game") ||
-      rest.includes("--live"))))
+  if (GAME_COMMANDS.has(command) || MOVED.has(command))
     return forward(command, rest);
   try {
-    if (command === "test") {
-      const o = parse(command, rest, ["--echo", "--window"], ["--filter", "--save"]);
-      if (o["--save"] !== undefined || o["--window"])
-        throw new UsageError("longshot-mod test: --save and --window go with --game <game folder>");
-      const { runTests } = await import("../lib/test-runner.js");
-      return await runTests({ modDir: o.modDir, filter: o["--filter"], echo: !!o["--echo"] });
-    }
     if (command === "build") {
       console.error("longshot-mod build: there is no build any more: the game compiles a mod's TypeScript (src/) as it "
         + "loads it, and longshot-mod test runs it the same way. mod.json's \"entry\" names the source (\"src/main.ts\"); "

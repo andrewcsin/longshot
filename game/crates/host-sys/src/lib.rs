@@ -667,7 +667,7 @@ pub mod sites {
         zstd_stream => hos_zstd_stream;
         /// `zstd.frames`: the whole-buffer decode (host/hos_zstd.c).
         zstd_frames => hos_zstd_frames;
-        /// `render.sceneFormat`: the scene's format for Native HDR.
+        /// `render.sceneFormat`: the scene's format for Native HDR (host/render_sites.c, as the five below).
         scene_format => hos_site_scene_format;
         /// `dynres.fixedPath`: the fixed resolution path taken while the host holds it.
         dynres_fixed_path => hos_site_dynres_fixed_path;

@@ -214,7 +214,8 @@ def callback(marker, source="game/oot_sites.c"):
     """the callback's C, after the build's address names it may use (each cut repeats them: a macro defined the same twice is
     one). source: the host file it is in (game/oot_wide_sites.c for widescreen's)"""
     text = (ROOT / source).read_text(encoding="utf-8")
-    return between(text, *ADDRESSES) + block(text, marker)
+    # (a host file's callbacks name no build address: host/render_sites.c)
+    return (between(text, *ADDRESSES) if ADDRESSES[0] in text else "") + block(text, marker)
 
 
 def engine_fn(x):

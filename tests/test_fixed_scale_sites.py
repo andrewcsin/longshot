@@ -1,4 +1,4 @@
-"""The fixed path's scale reaches the 3D through two hook sites of f_831f3200 (game/sites/sites.toml, game/oot_sites.c),
+"""The fixed path's scale reaches the 3D through two hook sites of f_831f3200 (game/sites/sites.toml, host/render_sites.c),
 as through the text patch they replaced (nx2/oot_patches.py fixed_scale, deleted).
 
 f_831f3200 recomputes the 3D's scale (+0xe5c = scale * +0xe58 / +0xe50) only while +0xe2c bit 3 is set; on the fixed path
@@ -112,7 +112,7 @@ def main():
     sitehooks.use(a.cc, a.cargo)
     apply = site("render.fixedScaleApply", "f_831f3200", "before", 0xcfc)
     flags = site("render.fixedScaleFlags", "f_831f3200", "after", 0xd08)
-    callbacks = (callback("int hos_site_fixed_scale_apply(") + "\n" + callback("int hos_site_fixed_scale_flags(") + "\n"
+    callbacks = (callback("int hos_site_fixed_scale_apply(", "host/render_sites.c") + "\n" + callback("int hos_site_fixed_scale_flags(", "host/render_sites.c") + "\n"
                  + slot(apply) + slot(flags))
     hooked = sitehooks.line(apply) + "\n" + LOAD_E2C + REST_E2C + LOAD_E20 + sitehooks.line(flags) + "\n"
     patched = APPLY + LOAD_E2C + REST_E2C + LOAD_E20 + FLAGS

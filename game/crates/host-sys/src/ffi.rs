@@ -329,9 +329,8 @@ unsafe extern "C" {
     pub fn hos_mouse_left_held() -> c_int;
 }
 
-/// The renderer's C site callbacks that are still in the game's C (`game/oot_sites.c`'s `hos_site_*`: the scene's format
-/// for Native HDR, dynamic resolution, the fixed scale), not `game_host.h`'s: bound by their names until they move into
-/// the renderer's C with the rest of `oot_sites.c`'s going.
+/// The renderer's C site callbacks (`game_host.h`, `host/render_sites.c`: the scene's format for Native HDR, dynamic
+/// resolution, the fixed scale), which the core installs as the engine's callbacks on their sites.
 unsafe extern "C" {
     /// `render.sceneFormat`, RGBA16F in place of R11G11B10F while Native HDR asks for it.
     pub fn hos_site_scene_format(c: *mut Ctx) -> c_int;

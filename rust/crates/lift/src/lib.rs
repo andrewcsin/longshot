@@ -50,6 +50,9 @@ pub struct Lifted {
     pub body: Function,
     /// Its wrapper, `f_<entry>`, if it has one.
     pub wrapper: Option<Function>,
+    /// The forms lowering does not do that its code has, each where it is (each a trap there: the lift's summary
+    /// counts them, so a gap in coverage shows in the build's log before it shows as a guest's crash).
+    pub unsupported: Vec<&'static str>,
 }
 
 impl Lifted {
@@ -86,15 +89,15 @@ impl<'a> Program<'a> {
     pub fn lift(&self, entry: u64) -> Result<Lifted, Skip> {
         let func = self.plan.functions.get(&entry).ok_or(Skip::NoFunction)?;
         if let Some(stub) = self.plan.plt.get(&entry) {
-            return Ok(Lifted { body: self.plt_stub(entry, stub), wrapper: None });
+            return Ok(Lifted { body: self.plt_stub(entry, stub), wrapper: None, unsupported: Vec::new() });
         }
         let edits = self.edits.get(&entry);
-        let mut body = Builder::new(self, entry, func, edits).build()?;
+        let (mut body, unsupported) = Builder::new(self, entry, func, edits).build()?;
         let wrapper = edits.and_then(|e| e.wrap.as_ref()).map(|w| {
             body.set_symbol(edits::Wrap::body_symbol(entry));
             w.wrapper(entry)
         });
-        Ok(Lifted { body, wrapper })
+        Ok(Lifted { body, wrapper, unsupported })
     }
 
     /// Everything [`Program::lift`] reads to build the function at `entry`, written out: its instructions' addresses
@@ -193,6 +196,8 @@ struct Builder<'p, 'a> {
     /// The guest instruction being lowered, and the start of the guest block it is in (edits' code is of it).
     at: u64,
     guest_block: u64,
+    /// The forms lowering does not do met so far ([`Lifted::unsupported`]).
+    unsupported: Vec<&'static str>,
 }
 
 impl<'p, 'a> Builder<'p, 'a> {
@@ -214,6 +219,7 @@ impl<'p, 'a> Builder<'p, 'a> {
             edits: edits.unwrap_or(&NO_EDITS),
             at: entry,
             guest_block: entry,
+            unsupported: Vec::new(),
         }
     }
 
@@ -266,7 +272,7 @@ impl<'p, 'a> Builder<'p, 'a> {
         }
     }
 
-    fn build(mut self) -> Result<Function, Skip> {
+    fn build(mut self) -> Result<(Function, Vec<&'static str>), Skip> {
         let starts = self.starts();
         for &pc in &starts {
             let b = if pc == self.entry { self.f.start } else { self.f.add_block(pc) };
@@ -318,7 +324,7 @@ impl<'p, 'a> Builder<'p, 'a> {
             }
             self.f.start = head;
         }
-        Ok(self.f)
+        Ok((self.f, self.unsupported))
     }
 
     /// The instruction at `pc` lowered into `b`, with its edits: the block control goes on in after it (a terminated
@@ -364,7 +370,11 @@ impl<'p, 'a> Builder<'p, 'a> {
         match insn.flow() {
             Flow::Next => match sem::lower(&mut self.f, b, pc, &insn) {
                 Ok(()) => {}
-                Err(sem::Fault::Undefined | sem::Fault::Unsupported(_)) => self.f.terminate(b, Term::Trap { pc, word }),
+                Err(sem::Fault::Undefined) => self.f.terminate(b, Term::Trap { pc, word }),
+                Err(sem::Fault::Unsupported(form)) => {
+                    self.unsupported.push(form);
+                    self.f.terminate(b, Term::Trap { pc, word });
+                }
             },
             Flow::Jump { offset } => {
                 let e = self.transfer(pc, pc.wrapping_add(offset as u64));

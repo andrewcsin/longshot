@@ -1,0 +1,25 @@
+[package]
+name = "sysmod-shadows"
+description = "Shadows, a system mod: the sun's shadow maps at the game's larger sizes, and steady near Link"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+name = "sysmod_shadows"
+
+[dependencies]
+api.workspace = true
+oot.workspace = true
+game-sites.workspace = true
+guest.workspace = true
+
+[dev-dependencies]
+game-sites = { workspace = true, features = ["fake"] }
+host-sys = { workspace = true, features = ["fake"] }
+guest = { workspace = true, features = ["fake"] }
+
+[lints]
+workspace = true

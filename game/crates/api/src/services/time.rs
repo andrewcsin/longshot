@@ -122,13 +122,13 @@ impl Services {
                         next = now + t.period;
                     }
                     self.timer_mark(&id, i, |t| t.due = next);
-                    if !scripts.call_kept(main, self, &id, t.cb, &[], "longshot/time every() callback") {
+                    if scripts.call_kept(main, self, &id, t.cb, &[], "longshot/time every() callback").is_none() {
                         self.timer_mark(&id, i, |t| t.done = true);
                     }
                 } else {
                     self.timer_mark(&id, i, |t| t.done = true);
                     let at = if t.game { "longshot/game after() callback" } else { "longshot/time after() callback" };
-                    scripts.call_kept(main, self, &id, t.cb, &[], at);
+                    let _ = scripts.call_kept(main, self, &id, t.cb, &[], at);
                     scripts.release_callback(&id, t.cb);
                 }
             }

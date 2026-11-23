@@ -1,0 +1,233 @@
+//! The services' frame: one call a phase ([`Services::frame`]) that steps every service in the order the C's loader
+//! did (loader.c `on_frame`, `on_update`), firing the events of `bindings::EVENTS` in their phase's order, polling
+//! oot's watches and settling the Promises; and the generated `ApiServices`, the services as the thunks reach them.
+
+use game_sites::{MainThread, Phase};
+
+use crate::bindings::{self, ApiServices, EventId, Feature, Frame, Permission};
+use crate::call::ModId;
+use crate::script::ScriptHost;
+use crate::value::ToValue;
+
+use super::Services;
+use super::writes::OotUndo;
+
+impl Services {
+    /// One phase of the game's frame (the acquire phase, once a game frame on the main thread): every service's step
+    /// and every event, in the events' order (`frame` 0, `storage.save.loaded` 1, `update` 2, the items' and actors'
+    /// 3 to 11, `settings.changed` 12, `permissions.changed` 13, the actions' and the pointer's 14 to 16, the game's
+    /// moments 19 to 23), the filters at their points, and the frame's end (the rules' tables, the world's answers,
+    /// the placed sounds, the passes and the world layer published). `dt`: the frame's seconds. The loader's own
+    /// frame (`Loader::frame`: the Mods tab, starts, switches, the native mods' `frame`) runs before it.
+    pub fn frame(&mut self, main: &MainThread, phase: Phase, frame: u64, dt: f64, scripts: &mut dyn ScriptHost) {
+        match phase {
+            Phase::Acquire => self.acquire(main, frame, dt, scripts),
+        }
+    }
+
+    fn fire_all(&mut self, main: &MainThread, scripts: &mut dyn ScriptHost, ev: EventId, payload: &crate::value::Value) {
+        scripts.fire(main, self, ev as u16, payload, None);
+    }
+
+    fn acquire(&mut self, main: &MainThread, frame: u64, dt: f64, scripts: &mut dyn ScriptHost) {
+        self.frame_no.set(frame);
+        scripts.frame_begin(main, frame);
+        // (before any script runs or reads: Link's life held to a write)
+        self.writes_frame_step(main);
+        // (the save's moments: the stores and the journal follow them)
+        let on_title = oot::state::read().map(|s| s.mode == oot::state::Mode::Title);
+        self.save_frame(main, host_sys::time::now_ns(), on_title);
+        // (the answers settled since the last frame handed to their scripts)
+        scripts.settle(main, self);
+        let f = Frame { frame: self.frame_no(), dt }.to_value();
+        self.fire_all(main, scripts, EventId::GameFrame, &f);
+        self.text_shown_step(main, scripts);
+        for ev in self.loaded_events(main) {
+            if let Some(n) = super::event_number(ev.path) {
+                scripts.fire(main, self, n, &ev.payload, ev.to.as_ref());
+            }
+        }
+        self.timers_step(main, dt, scripts);
+        self.fire_all(main, scripts, EventId::GameUpdate, &f);
+        // (after the update listeners: the writes, in the order asked; then the journal's undos asked)
+        self.writes_apply_step(main);
+        self.memory_step(main);
+        self.actor_writes_step(main);
+        for r in self.journal.get_mut().frame(main, frame, &mut OotUndo { main }) {
+            if r.left > 0 || r.waiting > 0 {
+                host_sys::log::info(&format!(
+                    "mod runtime: {}: undo: {} undone, {} left, {} waiting",
+                    r.id, r.undone, r.left, r.waiting
+                ));
+            }
+        }
+        self.items_step(main, scripts);
+        self.actors_step(main, scripts);
+        self.hooks_step(main, scripts);
+        for ev in self.changed_events(main) {
+            if let Some(n) = super::event_number(ev.path) {
+                scripts.fire(main, self, n, &ev.payload, ev.to.as_ref());
+            }
+        }
+        self.input_step(main, scripts);
+        self.game_events_step(main, scripts);
+        // (the frame's end)
+        self.rules_step(main);
+        self.world_step(main);
+        self.audio_place(main);
+        self.gfx_step(main);
+        scripts.frame_end(main);
+    }
+}
+
+impl ApiServices for Services {
+    fn granted(&self, mod_id: &ModId, permission: Permission) -> bool {
+        self.perms.borrow().has(mod_id.as_str(), permission.name())
+    }
+
+    fn has(&self, feature: Feature) -> bool {
+        self.feature(feature)
+    }
+
+    fn longshot(&self) -> &dyn bindings::LongshotApi {
+        self
+    }
+    fn log(&self) -> &dyn bindings::LogApi {
+        self
+    }
+    fn game(&self) -> &dyn bindings::GameApi {
+        self
+    }
+    fn game_flags(&self) -> &dyn bindings::GameFlagsApi {
+        self
+    }
+    fn player(&self) -> &dyn bindings::PlayerApi {
+        self
+    }
+    fn storage_save(&self) -> &dyn bindings::StorageSaveApi {
+        self
+    }
+    fn storage_save_flags(&self) -> &dyn bindings::StorageSaveFlagsApi {
+        self
+    }
+    fn items(&self) -> &dyn bindings::ItemsApi {
+        self
+    }
+    fn settings(&self) -> &dyn bindings::SettingsApi {
+        self
+    }
+    fn permissions(&self) -> &dyn bindings::PermissionsApi {
+        self
+    }
+    fn dev(&self) -> &dyn bindings::DevApi {
+        self
+    }
+    fn time(&self) -> &dyn bindings::TimeApi {
+        self
+    }
+    fn input(&self) -> &dyn bindings::InputApi {
+        self
+    }
+    fn input_pad(&self) -> &dyn bindings::InputPadApi {
+        self
+    }
+    fn input_pointer(&self) -> &dyn bindings::InputPointerApi {
+        self
+    }
+    fn camera(&self) -> &dyn bindings::CameraApi {
+        self
+    }
+    fn rules(&self) -> &dyn bindings::RulesApi {
+        self
+    }
+    fn rules_rewards(&self) -> &dyn bindings::RulesRewardsApi {
+        self
+    }
+    fn rules_skips(&self) -> &dyn bindings::RulesSkipsApi {
+        self
+    }
+    fn rules_actor_life(&self) -> &dyn bindings::RulesActorLifeApi {
+        self
+    }
+    fn rules_prices(&self) -> &dyn bindings::RulesPricesApi {
+        self
+    }
+    fn rules_heals(&self) -> &dyn bindings::RulesHealsApi {
+        self
+    }
+    fn rules_falls(&self) -> &dyn bindings::RulesFallsApi {
+        self
+    }
+    fn rules_rupees(&self) -> &dyn bindings::RulesRupeesApi {
+        self
+    }
+    fn rules_bottles(&self) -> &dyn bindings::RulesBottlesApi {
+        self
+    }
+    fn actors(&self) -> &dyn bindings::ActorsApi {
+        self
+    }
+    fn world(&self) -> &dyn bindings::WorldApi {
+        self
+    }
+    fn gfx(&self) -> &dyn bindings::GfxApi {
+        self
+    }
+    fn gfx_world(&self) -> &dyn bindings::GfxWorldApi {
+        self
+    }
+    fn memory(&self) -> &dyn bindings::MemoryApi {
+        self
+    }
+    fn romfs(&self) -> &dyn bindings::RomfsApi {
+        self
+    }
+    fn hooks(&self) -> &dyn bindings::HooksApi {
+        self
+    }
+    fn content(&self) -> &dyn bindings::ContentApi {
+        self
+    }
+    fn content_read(&self) -> &dyn bindings::ContentReadApi {
+        self
+    }
+    fn audio(&self) -> &dyn bindings::AudioApi {
+        self
+    }
+    fn files(&self) -> &dyn bindings::FilesApi {
+        self
+    }
+    fn store(&self) -> &dyn bindings::StoreApi {
+        self
+    }
+    fn damage_rules(&self) -> &dyn bindings::DamageRulesApi {
+        self
+    }
+    fn action(&self) -> &dyn bindings::ActionApi {
+        self
+    }
+    fn pointer_capture(&self) -> &dyn bindings::PointerCaptureApi {
+        self
+    }
+    fn camera_override(&self) -> &dyn bindings::CameraOverrideApi {
+        self
+    }
+    fn game_pause(&self) -> &dyn bindings::GamePauseApi {
+        self
+    }
+    fn effect(&self) -> &dyn bindings::EffectApi {
+        self
+    }
+    fn world_shape(&self) -> &dyn bindings::WorldShapeApi {
+        self
+    }
+    fn sound(&self) -> &dyn bindings::SoundApi {
+        self
+    }
+    fn voice(&self) -> &dyn bindings::VoiceApi {
+        self
+    }
+    fn duck(&self) -> &dyn bindings::DuckApi {
+        self
+    }
+}

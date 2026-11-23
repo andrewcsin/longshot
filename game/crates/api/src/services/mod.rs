@@ -37,6 +37,7 @@ pub mod content;
 mod dev;
 mod features;
 pub mod files;
+mod frame;
 pub mod game;
 pub mod gfx;
 pub mod hooks;
@@ -277,7 +278,7 @@ impl Services {
 
     /// At the acquire phase, before the mods' frame event: the save's moments (the journal follows them), and the
     /// stores' writes handed over. `on_title`: the game's state says the title screen (`None`: it cannot tell).
-    pub fn frame(&mut self, main: &MainThread, now_ns: i64, on_title: Option<bool>) {
+    pub fn save_frame(&mut self, main: &MainThread, now_ns: i64, on_title: Option<bool>) {
         self.storage.get_mut().frame(main, now_ns, on_title, self.journal.get_mut());
     }
 

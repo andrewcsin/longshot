@@ -887,8 +887,12 @@ fn links(
             cmd.extend(["-fuse-ld=lld".into(), "-o".into(), exe.display().to_string()]);
             cmd.extend(tc.linker(&[format!("-Map={}.map", exe.display())]));
             // (--export-dynamic-symbol: the window's state, which the renderer's own Win32 calls read by name)
+            // (the guest profile's call graph orders the functions: hfsort, not lld's default cdsort, which took 10.6 s
+            // of an 11.4 s link of the game with its profile, every relink; hfsort 0.9 s in all, and the same fps,
+            // 1 % low and game time in play: docs/dev/reference/builder.md, the compile)
             cmd.extend([
                 "-Wl,--gc-sections".into(),
+                "-Wl,--call-graph-profile-sort=hfsort".into(),
                 "-Wl,--export-dynamic-symbol=hos_posix_*".into(),
                 format!("@{}", rsp.display()),
             ]);

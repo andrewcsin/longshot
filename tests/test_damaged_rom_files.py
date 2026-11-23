@@ -71,6 +71,8 @@ extern "C" {
 const char *hos_romfs_dir;
 HosRomfsIndex *hos_romfs_index;
 size_t hos_zs_frame(void *d, size_t cap, const void *s, size_t n) { (void)d, (void)cap, (void)s, (void)n; return 0; }
+size_t hos_zs_frame_head(void *d, size_t cap, const void *s, size_t n) { (void)d, (void)cap, (void)s, (void)n; return 0; }
+void hos_log(const char *f, ...);   /* (romfs.c's too: below) */
 }
 #define HLE(sym) void imp_##sym(Ctx *c)
 #define ARG(n) (c->x[n])

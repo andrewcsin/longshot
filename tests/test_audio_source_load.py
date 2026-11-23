@@ -41,11 +41,10 @@ MAIN = r'''
 #include "audio_source.h"
 unsigned char guest[0x40000];
 const char *hos_romfs_dir;
-/* (the RomFS is read through host/romfs.c, compiled in as the game links it: the folder backend, no .nup index, so a
-   stored frame is never decoded here) */
+/* (the RomFS is read through host/romfs.c and its frames decoded by host/zs.c, with the game's dictionary, compiled in as
+   the game links them: the folder backend, no .nup index) */
 struct HosRomfsIndex;
 struct HosRomfsIndex *hos_romfs_index;
-size_t hos_zs_frame(void *d, size_t cap, const void *s, size_t n) { (void)d; (void)cap; (void)s; (void)n; return 0; }
 static char logged[4096];
 void hos_log(const char *fmt, ...) {
     va_list ap;
@@ -234,14 +233,15 @@ def main():
         inc = tmp / "host"
         inc.mkdir()
         (inc / "hos.h").write_text(HOS_H, encoding="utf-8")
-        for name in ("audio_source.c", "audio_source.h", "romfs.h", "romfs.c", "romfs_index.h", "romfs_index.c"):
+        for name in ("audio_source.c", "audio_source.h", "romfs.h", "romfs.c", "romfs_index.h", "romfs_index.c", "zs.c",
+                     "prompts_base.h", "prompts_base.c"):
             shutil.copy(ROOT / "host" / name, inc / name)
         (tmp / "gpu/vk/compat").mkdir(parents=True)
         shutil.copy(ROOT / "gpu/vk/compat/longshot_env.h", tmp / "gpu/vk/compat/longshot_env.h")
         (tmp / "main.c").write_text(MAIN, encoding="utf-8")
         exe = tmp / ("audio_source_load.exe" if os.name == "nt" else "audio_source_load")
         command = [args.cc, "-std=gnu11", "-O1", "-w", "-I", str(inc), "-I", str(ZSTD), "-DZSTD_DISABLE_ASM"]
-        sources = ([str(tmp / "main.c")] + [str(inc / n) for n in ("audio_source.c", "romfs.c", "romfs_index.c")]
+        sources = ([str(tmp / "main.c")] + [str(inc / n) for n in ("audio_source.c", "romfs.c", "romfs_index.c", "zs.c", "prompts_base.c")]
                    + [str(ZSTD / s) for s in ZSTD_SOURCES])
         if os.name != "nt":
             command += ["-I", str(ROOT / "host/posix"), "-D_GNU_SOURCE"]

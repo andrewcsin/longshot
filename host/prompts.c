@@ -39,12 +39,12 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include "../gpu/vk/vk_api.h"   /* (HOS_SW_*, HOS_PAD_*, HOS_BIND_PAD) */
-#include "zstd.h"   /* (third_party/zstd: a mod's size table) */
 #include "hd_rumble.h"   /* (hd_rumble_kind: SDL's types of the Switch's controllers) */
 #include "restbl.h"   /* (the game's size table, its font entry raised: own_sizes) */
 #include "prompts_base.h"   /* (the textures' and the layouts' game bytes: the .base files, the patch as it streams) */
 
 uint8_t *hos_zs_read_romfs(const char *rel, size_t *n, size_t limit);   /* zs.c */
+uint8_t *hos_zs_decode(const uint8_t *z, size_t zn, size_t *n, size_t limit);
 uint64_t hos_zs_romfs_content_size(const char *rel);
 int hos_zs_romfs_stream(const char *rel, int (*fn)(void *arg, const uint8_t *piece, size_t n), void *arg);
 int hos_zs_write(const char *path, const uint8_t *data, size_t n);
@@ -325,39 +325,6 @@ static int bind_font(uint8_t *otf, size_t n, int face) {
     return 0;
 }
 
-/* a zstd frame's header for raw blocks of 128 KB: the 4-byte content size, and a window of 128 KB (raw blocks never look back:
-   a single-segment frame's window, the whole content, is more than decoders take: zstd's own refuses 244 MB) */
-static void zstd_head(uint8_t head[10], size_t n) {
-    wr32le(head, 0xFD2FB528u);
-    head[4] = 0x80;   /* (FCS 4 bytes, not single segment, no checksum, no dictionary) */
-    head[5] = 7 << 3;   /* (window 2^(10+7)) */
-    wr32le(head + 6, (uint32_t)n);
-}
-
-/* one raw block of a frame (zstd_head): k bytes (at most 128 KB), last for the frame's last */
-static int zstd_block(FILE *o, const uint8_t *data, size_t k, int last) {
-    const uint32_t bh = (uint32_t)(k << 3) | (last ? 1u : 0u);
-    const uint8_t b3[3] = {(uint8_t)bh, (uint8_t)(bh >> 8), (uint8_t)(bh >> 16)};
-    return fwrite(b3, 1, 3, o) == 3 && fwrite(data, 1, k, o) == k;
-}
-
-/* data as a zstd frame of raw blocks (zstd_head) */
-static int write_zstd_raw(const char *path, const uint8_t *data, size_t n) {
-    FILE *f = fopen(path, "wb");
-    if (!f) return 0;
-    uint8_t head[10];
-    zstd_head(head, n);
-    int ok = fwrite(head, 1, 10, f) == 10;
-    size_t at = 0;
-    do {
-        const size_t k = n - at < 131072 ? n - at : 131072;
-        ok &= zstd_block(f, data + at, k, at + k == n);
-        at += k;
-    } while (at < n);
-    ok &= fclose(f) == 0;
-    return ok;
-}
-
 static uint8_t *read_all(const char *path, const char *magic, long *n) {   /* (the whole file, if it starts with magic: NULL any) */
     FILE *f = fopen(path, "rb");
     if (!f) return NULL;
@@ -372,20 +339,6 @@ static uint8_t *read_all(const char *path, const char *magic, long *n) {   /* (t
         return NULL;
     }
     return t;
-}
-
-/* a zstd frame's content, when its header gives its size (at most 64 MB): the bytes (malloc, *out_n), NULL otherwise */
-static uint8_t *unzstd(const uint8_t *in, size_t n, size_t *out_n) {
-    const unsigned long long size = ZSTD_getFrameContentSize(in, n);
-    if (size == ZSTD_CONTENTSIZE_ERROR || size == ZSTD_CONTENTSIZE_UNKNOWN || size > (64u << 20)) return NULL;
-    uint8_t *out = (uint8_t *)malloc(size ? (size_t)size : 1);
-    const size_t got = out ? ZSTD_decompress(out, (size_t)size, in, n) : 0;
-    if (!out || ZSTD_isError(got) || got != size) {
-        free(out);
-        return NULL;
-    }
-    *out_n = (size_t)size;
-    return out;
 }
 
 /* the resource size table, decompressed (rust/crates/build-assets/src/prompts size_table): "RESTBL", u32 version, u32 name field's size, u32
@@ -559,12 +512,13 @@ static int sizes(const char *key, const char *mod, char *out, size_t cap) {
             for (char *p = file; *p; p++) if (*p == '\\') *p = '/';
 #endif
             uint8_t *ours = read_all(path, NULL, &on), *theirs = read_all(file, NULL, &mn);
-            uint8_t *b = ours ? unzstd(ours, (size_t)on, &bn) : NULL, *a = theirs ? unzstd(theirs, (size_t)mn, &an) : NULL;
+            uint8_t *b = ours ? hos_zs_decode(ours, (size_t)on, &bn, 64u << 20) : NULL,
+                    *a = theirs ? hos_zs_decode(theirs, (size_t)mn, &an, 64u << 20) : NULL;
             uint8_t *t = a && b ? merge_restbl(a, an, b, bn, &n, &raised) : NULL;
             char made[MAX_PATH];
             const int have = made_dir(made, sizeof made);
             snprintf(path, sizeof path, "%srsizetable.mod.zs", made);
-            r = t && have && write_zstd_raw(path, t, n) ? 2 : 4;
+            r = t && have && hos_zs_write(path, t, n) ? 2 : 4;
             if (r == 2)
                 hos_log("prompts: %s: the button prompts' sizes merged into the mod's resource size table (%d entries raised or added)",
                         mod, raised);
@@ -1530,7 +1484,7 @@ static int build(char *out, size_t cap) {
     char made[MAX_PATH];
     const int have = made_dir(made, sizeof made);
     snprintf(out, cap, "%sExternal.bfotf.zs", made);
-    const int ok = have && write_zstd_raw(out, b, (size_t)n);
+    const int ok = have && hos_zs_write(out, b, (size_t)n);
     if (ok) {
         int bind[BINDS];
         current_binds(bind);

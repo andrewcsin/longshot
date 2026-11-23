@@ -49,4 +49,11 @@ HosPatch *hos_patch_begin(FILE *out, const HosPromptsBase *base, const HosPatchR
 int hos_patch_feed(void *patch, const uint8_t *data, size_t n);
 /* the patch ended (freed): 1 when the whole file came, as the base says it, and was written */
 int hos_patch_end(HosPatch *p);
+
+/* The one writer of a zstd frame of raw blocks (the patch above, zs.c's hos_zs_write): the header for n bytes (the
+   4-byte content size, a window of 128 KB: raw blocks never look back, and a single-segment frame's window, the whole
+   content, is more than decoders take: zstd's own refuses 244 MB); 0 when n does not fit in 4 bytes */
+int hos_zs_raw_head(FILE *out, uint64_t n);
+/* one raw block of it: k bytes (at most 128 KB), last for the frame's last */
+int hos_zs_raw_block(FILE *out, const uint8_t *data, size_t k, int last);
 #endif

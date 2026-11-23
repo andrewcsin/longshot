@@ -184,13 +184,15 @@ def main():
 #include "mods_list.h"
 #include "romfs.h"
 #include "romfs_index.h"
+#include "prompts_base.h"
 static DWORD last_error;
 static char game_root[1024];
 const char *hos_options_file(void) { return ""; }   /* (host/options_path.c: no settings file, so mods.json is the game folder's) */
 void Sleep(DWORD ms) { usleep(ms * 1000); }   /* (host/mods.c waits before it tries a write again) */
 const char *hos_romfs_dir;
 HosRomfsIndex *hos_romfs_index;   /* (host/romfs.c's folder backend reads the romfs above: no .nup index here) */
-static void hos_log(const char *f, ...) { if (getenv("MODS_TEST_LOG")) { va_list a; va_start(a, f); vfprintf(stderr, f, a); va_end(a); fputc(10, stderr); } }
+void hos_log(const char *f, ...);
+void hos_log(const char *f, ...) { if (getenv("MODS_TEST_LOG")) { va_list a; va_start(a, f); vfprintf(stderr, f, a); va_end(a); fputc(10, stderr); } }
 static int64_t hos_now_ns(void) { return 0; }
 static DWORD hos_game_path_a(char *buf, DWORD size) { return (DWORD)snprintf(buf, size, "%shookshot", game_root); }
 int hos_prompts_romfs(const char *key, const char *mod, char *out, size_t cap) { (void)key; (void)mod; (void)out; (void)cap; return 0; }
@@ -205,7 +207,7 @@ int hos_texts_romfs(const char *key, const char *mod, char *out, size_t cap) { (
         subprocess.run([a.cc, "-std=gnu11", "-O1", "-I", str(ROOT / "host/posix"), "-I", str(ROOT / "host"), "-I", str(ZSTD),
                         "-DZSTD_DISABLE_ASM", "-DZSTD_LEGACY_SUPPORT=0", "-DZSTD_MULTITHREAD=0", "-Wno-unused-function",
                         str(src), str(ROOT / "host/restbl.c"), str(ROOT / "host/mods_list.c"), str(ROOT / "host/romfs.c"),
-                        str(ROOT / "host/romfs_index.c")] + [str(ZSTD / f) for f in ZSTD_FILES] +
+                        str(ROOT / "host/romfs_index.c"), str(ROOT / "host/prompts_base.c")] + [str(ZSTD / f) for f in ZSTD_FILES] +
                        ["-o", str(exe)],
                        check=True)
 

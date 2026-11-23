@@ -2,8 +2,7 @@
    class of the asset a wave buffer plays (host/audio_source.h has the formats and the classes' rules).
 
    hos_audio_source_load reads the archives audio_source_wants names from <romfs>/Sound/Resource/*.bars.zs: each is one
-   zstd frame made with the game's dictionary (zs.zsdic, a file of <romfs>/Pack/ZsDic.pack.zs, itself a plain zstd frame
-   holding a SARC). Some 40 files, a few megabytes: read once, when the audio renderer opens, and only the checksums
+   zstd frame made with the game's dictionary (zs.zsdic, a file of <romfs>/Pack/ZsDic.pack.zs: host/zs.c reads it). Some 40 files, a few megabytes: read once, when the audio renderer opens, and only the checksums
    and classes of their assets are kept. A folder without them (another game, a dump that left them out) has no
    classes, and every sound stays on the game's output.
 
@@ -12,7 +11,7 @@
 #include "hos.h"
 #include "audio_source.h"
 #include "romfs.h"
-#include "zstd.h"
+uint8_t *hos_zs_read_romfs(const char *rel, size_t *n, size_t limit);   /* zs.c */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -36,40 +35,6 @@ const char *hos_audio_source_name(int cls) {
     return cls >= 0 && cls < AUDIO_SOURCE_CLASSES ? names[cls] : "?";
 }
 
-/* One zstd frame, with the dictionary when there is one (NULL: none). The content (freed by the caller) or NULL. */
-static uint8_t *as_unpack(const uint8_t *in, size_t n, const ZSTD_DDict *dict, size_t *out_n) {
-    const unsigned long long size = ZSTD_getFrameContentSize(in, n);
-    if (size == ZSTD_CONTENTSIZE_ERROR || size == ZSTD_CONTENTSIZE_UNKNOWN || !size || size > AS_MAX_FILE) return NULL;
-    uint8_t *out = (uint8_t *)malloc((size_t)size);
-    ZSTD_DCtx *z = out ? ZSTD_createDCtx() : NULL;
-    const size_t got = !z ? 0 : dict ? ZSTD_decompress_usingDDict(z, out, (size_t)size, in, n, dict) : ZSTD_decompressDCtx(z, out, (size_t)size, in, n);
-    ZSTD_freeDCtx(z);
-    if (!z || ZSTD_isError(got) || got != size) {
-        free(out);
-        return NULL;
-    }
-    *out_n = (size_t)size;
-    return out;
-}
-
-/* A file of a SARC by its name: its bytes inside the archive (*n of them), or NULL */
-static const uint8_t *as_sarc_file(const uint8_t *b, size_t n, const char *name, size_t *out_n) {
-    if (n < 0x28 || memcmp(b, "SARC", 4) || memcmp(b + 0x14, "SFAT", 4)) return NULL;
-    const uint32_t data = audio_source_u32(b + 0x0c), count = audio_source_u16(b + 0x1a);
-    const size_t names = 0x20 + 16 * (size_t)count + 8;
-    if (names > n || data > n) return NULL;
-    for (uint32_t i = 0; i < count; i++) {
-        const uint8_t *node = b + 0x20 + 16 * (size_t)i;
-        const size_t at = names + 4 * (size_t)(audio_source_u32(node + 4) & 0xffffff);
-        const uint32_t start = audio_source_u32(node + 8), end = audio_source_u32(node + 12);
-        if (at >= n || !memchr(b + at, 0, n - at) || strcmp((const char *)b + at, name)) continue;
-        if (start > end || end > n - data) return NULL;
-        *out_n = end - start;
-        return b + data + start;
-    }
-    return NULL;
-}
-
 /* The archives of Sound/Resource the table wants (their names: <archive>.bars.zs) */
 typedef struct { char **names; int n; } AsArchives;
 static void as_archive(void *arg, const char *name, int is_dir, uint64_t size) {
@@ -87,18 +52,6 @@ static void as_archive(void *arg, const char *name, int is_dir, uint64_t size) {
     if ((a->names[a->n] = _strdup(name))) a->n++;
 }
 
-/* The game's dictionary for its .zs files (its own copy of the bytes), or NULL */
-static ZSTD_DDict *as_dictionary(void) {
-    size_t n = 0, sarc_n = 0, dict_n = 0;
-    uint8_t *packed = hos_romfs_read("Pack/ZsDic.pack.zs", &n, AS_MAX_FILE);
-    uint8_t *sarc = packed ? as_unpack(packed, n, NULL, &sarc_n) : NULL;
-    free(packed);
-    const uint8_t *dict = sarc ? as_sarc_file(sarc, sarc_n, "zs.zsdic", &dict_n) : NULL;
-    ZSTD_DDict *d = dict ? ZSTD_createDDict(dict, dict_n) : NULL;
-    free(sarc);
-    return d;
-}
-
 static int as_on(void) {
     static int on = -1;
     if (on < 0) on = !getenv("HOS_AUDIO_SOURCE") || env_on("HOS_AUDIO_SOURCE");   /* (unset: on; 0, false, off, no: off) */
@@ -108,7 +61,6 @@ static int as_on(void) {
 void hos_audio_source_load(void) {
     static volatile LONG started;
     if (!as_on() || !hos_romfs_ready() || InterlockedExchange(&started, 1)) return;
-    ZSTD_DDict *dict = as_dictionary();   /* (none: the archives are tried as plain frames) */
     AsArchives found = {NULL, 0};
     hos_romfs_list("Sound/Resource", as_archive, &found);
     int files = 0, failed = 0, per[AUDIO_SOURCE_CLASSES] = {0};
@@ -119,11 +71,8 @@ void hos_audio_source_load(void) {
         memcpy(archive, name, len - 8);
         archive[len - 8] = 0;
         snprintf(rel, sizeof rel, "Sound/Resource/%s", name);
-        size_t n = 0, bars_n = 0;
-        uint8_t *packed = hos_romfs_read(rel, &n, AS_MAX_FILE);
-        uint8_t *bars = packed ? as_unpack(packed, n, dict, &bars_n) : NULL;
-        if (!bars && packed && dict) bars = as_unpack(packed, n, NULL, &bars_n);
-        free(packed);
+        size_t bars_n = 0;
+        uint8_t *bars = hos_zs_read_romfs(rel, &bars_n, AS_MAX_FILE);   /* (with the game's dictionary: zs.c) */
         if (!bars || audio_source_add_bars(&as_table, archive, bars, bars_n) < 0) {
             if (failed++ < 4) hos_log("audio: %s is not read as a sound archive (%s): its sounds stay on the game's output", name,
                                       bars ? "its table" : "not unpacked");
@@ -134,7 +83,6 @@ void hos_audio_source_load(void) {
         free(found.names[k]);
     }
     free(found.names);
-    ZSTD_freeDDict(dict);
     for (int i = 0; i < AUDIO_SOURCE_SLOTS; i++) per[as_table.cls[i]]++;
     char line[256];
     int at = 0;

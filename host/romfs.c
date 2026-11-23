@@ -46,6 +46,7 @@ struct HosRomfsFile {
     HosRomfsEntry e;    /* (a file of the .nup: e.offset in it) */
     int in_nup;
     Decoded *decoded;   /* (a zstd-stored one, decoded at its open) */
+    int frame;          /* (a zstd-stored one opened as it is stored: its reads are its frame's, hos_romfs_open_stored) */
     uint64_t size;
 };
 
@@ -127,6 +128,13 @@ static void release(Decoded *d) {
 
 /* (a folder of the system's: 1) */
 static int os_stat(const char *path, uint64_t *size);
+
+uint64_t hos_romfs_decoded_bytes(void) {
+    LOCK();
+    const uint64_t n = held_bytes;
+    UNLOCK();
+    return n;
+}
 
 int hos_romfs_index_beside(const char *image, char *out, size_t cap) {
     const char *slash = NULL;
@@ -265,13 +273,15 @@ int hos_romfs_list(const char *rel, HosRomfsVisit fn, void *arg) {
     return folder_path(rel, path, sizeof path) ? os_list(path, fn, arg) : -1;
 }
 
-HosRomfsFile *hos_romfs_open(const char *rel) {
-    HosRomfsFile f = {ROMFS_NO_FILE, {0, 0, 0, 0}, 0, NULL, 0};
+static HosRomfsFile *open_file(const char *rel, int stored, int *framed) {
+    HosRomfsFile f = {ROMFS_NO_FILE, {0, 0, 0, 0}, 0, NULL, 0, 0};
     char path[CAP];
+    if (framed) *framed = 0;
     if (hos_romfs_index) {
         if (hos_romfs_index_find(hos_romfs_index, rel, &f.e) != 1) return NULL;
         f.size = f.e.size, f.in_nup = 1;
-        if (f.e.zstd && !(f.decoded = decode(&f.e))) return NULL;
+        if (f.e.zstd && stored) f.frame = 1, f.size = f.e.stored, *framed = 1;
+        else if (f.e.zstd && !(f.decoded = decode(&f.e))) return NULL;
     } else {
         if (!folder_path(rel, path, sizeof path) || os_stat(path, &f.size) != 1 || (f.os = romfs_os_open(path)) == ROMFS_NO_FILE)
             return NULL;
@@ -283,6 +293,10 @@ HosRomfsFile *hos_romfs_open(const char *rel) {
     return out;
 }
 
+HosRomfsFile *hos_romfs_open(const char *rel) { return open_file(rel, 0, NULL); }
+
+HosRomfsFile *hos_romfs_open_stored(const char *rel, int *framed) { return open_file(rel, 1, framed); }
+
 uint64_t hos_romfs_file_size(const HosRomfsFile *f) { return f->size; }
 
 int64_t hos_romfs_file_read(HosRomfsFile *f, uint64_t off, void *buf, uint64_t n) {
@@ -292,6 +306,7 @@ int64_t hos_romfs_file_read(HosRomfsFile *f, uint64_t off, void *buf, uint64_t n
         memcpy(buf, f->decoded->data + off, (size_t)n);
         return (int64_t)n;
     }
+    if (f->frame) return hos_romfs_index_read_frame(hos_romfs_index, &f->e, off, buf, n);
     if (f->in_nup) return hos_romfs_index_read(hos_romfs_index, &f->e, off, buf, n);
     return romfs_os_read(f->os, off, buf, n > f->size - off ? f->size - off : n);
 }

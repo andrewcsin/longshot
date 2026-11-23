@@ -201,12 +201,12 @@ impl Watch {
 /// made share one ticket (`hos_oot_sample_ask`).
 #[must_use]
 pub fn sample_ask() -> u64 {
-    crate::state_tap::sample_ask()
+    crate::state_tap::ask()
 }
 
 /// Drops an ask that was not answered (`hos_oot_sample_cancel`): the state tap stops making samples nobody waits for.
 pub fn sample_cancel(ticket: u64) {
-    crate::state_tap::sample_cancel(ticket);
+    crate::state_tap::cancel(ticket);
 }
 
 /// The sample that answers `ticket`, `None` while it is not made yet; ticket 0 reads the last one kept, whatever its
@@ -219,7 +219,12 @@ pub fn sample(ticket: u64) -> Option<String> {
 /// Puts a connection's watch in place of the one it had; `None` cancels it and forgets its pending sample
 /// (`hos_oot_watch`). No guest reads.
 pub fn watch(slot: Slot, watch: Option<&Watch>) {
-    crate::state_tap::watch(slot.index(), watch);
+    let tap = watch.map(|w| crate::state_tap::Watch {
+        every: w.every,
+        changes: w.changes,
+        flags: w.flags.iter().map(|f| f.name.clone()).collect(),
+    });
+    crate::state_tap::watch(slot.index(), tap.as_ref());
 }
 
 /// The latest sample a connection's watch made and nobody took yet, taken; `None` when there is none

@@ -865,6 +865,10 @@ export declare class FakeGame {
   checkPlace(id: string, options?: { map?: string; resets?: boolean }): this;
   takeItem(item: string, count?: number, reason?: ItemReason): this;
   setHeld(item: string, count: number): this;
+  /** Confirm a registered custom item in L1; null selects native, cancel only previews. */
+  selectUsable(item: string | null, options?: { cancel?: boolean }): this;
+  /** Display data supplied by the mod (-1 hides count); does not model native rendering. */
+  usableDisplay(item: string): {count: number; selected: boolean} | null;
   /** Before start(): what `version` says for the session. */
   setVersion(partial: Partial<Omit<Version, "api">>): this;
   hasFeature(name: string): boolean;

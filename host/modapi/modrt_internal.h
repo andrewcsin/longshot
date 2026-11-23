@@ -573,6 +573,7 @@ int modrt_write_trace(int i, ModRtWrite *out);
 /* After `update` at the acquire phase: the item service watched while a running mod holds items.read or items.grant, its
    checks and adds fired as items.checked and items.granted, then one queued grant given when the game can take it */
 void modrt_items_frame(void);
+void modrt_equipment_gone(ModRt *m);
 /* The grants' file (longshot_mod_items.txt): one line read into the queue (1, or 0 when it is not a line the file holds), and
    the queue as the file's text (malloc'd, *len its length; NULL when out of memory). For items.c and its test */
 int modrt_items_parse_line(const char *line);

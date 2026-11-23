@@ -269,3 +269,16 @@ HOS_TABLE(rewards_drop, "rewards.drop", hos_rewards_drop_table)
 /* ... and what events give (rules.rewards' gifts): the other table host/game/rewards.c publishes (rewards.gift reads it
    inline, in OneShotAddOrRemovePouchContent) */
 HOS_TABLE(rewards_gift, "rewards.gift", hos_rewards_gift_table)
+
+/* Scripted usable items in the native shortcut selector and equipped-item HUD. */
+HOS_SITE_ENGINE(items_shortcutConfirm, "items.shortcutConfirm", game_equipment_confirm)
+HOS_SITE(items_nativeSelected, "items.nativeSelected")
+HOS_SITE(items_usableVisual, "items.usableVisual")
+HOS_SITE(items_usableCount, "items.usableCount")
+HOS_SITE(items_usableStock, "items.usableStock")
+HOS_SITE(items_usableSelected, "items.usableSelected")
+HOS_SITE(items_customFocusCurrent, "items.customFocusCurrent")
+HOS_SITE_ENGINE(items_customFocusMatch, "items.customFocusMatch", game_equipment_focus_match)
+HOS_SITE(items_customHudTick, "items.customHudTick")
+HOS_SITE(items_customHudCurrent, "items.customHudCurrent")
+HOS_SITE(items_customHudName, "items.customHudName")

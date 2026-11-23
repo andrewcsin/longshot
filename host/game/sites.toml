@@ -1271,3 +1271,85 @@ thread = "worker"
 rule = "reward_rules_gift"
 value = "rewards.gift"
 args = ["x29:ptr:frame", "x19:ptr:node"]
+
+[[site]]
+name = "items.shortcutConfirm"
+doc = "Custom confirmation skips native equip and continues through the selected tile's normal animation"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x19:ptr:model"]
+
+[[site]]
+name = "items.nativeSelected"
+doc = "Native equipment selection resumes the game's item use"
+shape = "event"
+thread = "worker"
+args = ["x0:ptr:pouch", "w1:u32:age", "w2:i32:item", "w3:u32:reason", "w4:u32:flag"]
+
+[[site]]
+name = "items.usableVisual"
+doc = "Custom shortcut icons use generic item geometry while keeping their own actor name"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:widget", "x1:ptr:name", "w2:i32:kind"]
+
+[[site]]
+name = "items.usableCount"
+doc = "A registered custom item's displayed ammo or charges, independent of native inventory"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:widget", "w1:i32:count", "w2:i32:maximum", "w3:u32:atMaximum"]
+
+[[site]]
+name = "items.usableStock"
+doc = "Whether a registered custom item's count is visible in its selector tile"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:widget", "w1:u32:visible"]
+
+[[site]]
+name = "items.usableSelected"
+doc = "The native selector's equipped border follows custom confirmation"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:widget", "w1:u32:state"]
+
+[[site]]
+name = "items.customFocusCurrent"
+doc = "A custom selection can search the reopened shortcut list even without a native item"
+at = "before"
+shape = "data"
+thread = "worker"
+args = ["w0:i32:nativeItem"]
+
+[[site]]
+name = "items.customFocusMatch"
+doc = "Reopening the shortcut matches the confirmed custom actor name instead of the stale native selection"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x8:ptr:candidate", "x9:ptr:selected"]
+
+[[site]]
+name = "items.customHudTick"
+doc = "Custom selection and displayed count changes invalidate the normal assigned-item HUD"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:hud"]
+
+[[site]]
+name = "items.customHudCurrent"
+doc = "Keep the assigned-item display active when only a custom item is equipped"
+at = "before"
+shape = "data"
+thread = "worker"
+args = ["x19:ptr:hud", "w0:i32:nativeItem"]
+
+[[site]]
+name = "items.customHudName"
+doc = "The normal assigned-item HUD displays the confirmed custom actor, without dispatching a native item"
+at = "before"
+shape = "data"
+thread = "worker"
+args = ["x19:ptr:hud", "x29:ptr:frame", "w20:i32:iconKind", "w21:u32:hideCount"]

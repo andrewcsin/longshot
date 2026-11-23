@@ -29,6 +29,7 @@ static int have_last;
 static unsigned set_seq;
 static uint64_t set_w[SET_WORDS];  /* a Set */
 static int64_t press_until[GAME_PAD_BUTTONS];
+static unsigned item_use; /* bit 0: custom selected; bit 1: waiting for release */
 
 static void words_out(const uint64_t *w, void *to, int n) {
     uint64_t v[MOST_WORDS];
@@ -43,7 +44,8 @@ static void words_in(uint64_t *w, const void *from, int n) {
 
 /* (any thread: atomics only, in one order across threads) what active is made of, now */
 static int active_now(void) {
-    int on = __atomic_load_n(&watching, __ATOMIC_SEQ_CST) || __atomic_load_n(&set_any, __ATOMIC_SEQ_CST);
+    int on = __atomic_load_n(&watching, __ATOMIC_SEQ_CST) || __atomic_load_n(&set_any, __ATOMIC_SEQ_CST) ||
+        __atomic_load_n(&item_use, __ATOMIC_SEQ_CST);
     for (int i = 0; i < GAME_PAD_BUTTONS && !on; i++) on = __atomic_load_n(&press_until[i], __ATOMIC_SEQ_CST) != 0;
     return on;
 }
@@ -58,7 +60,16 @@ static void update_active(void) {
     }
 }
 
-int game_pad_active(void) { return __atomic_load_n(&active, __ATOMIC_ACQUIRE); }
+/* A concurrent aggregate refresh may have sampled before custom selection.
+   Read the equipment guard directly so that stale aggregate cannot bypass it. */
+int game_pad_active(void) {
+    return __atomic_load_n(&active, __ATOMIC_ACQUIRE) || __atomic_load_n(&item_use, __ATOMIC_ACQUIRE);
+}
+
+void game_pad_item_use(int custom) {
+    __atomic_store_n(&item_use, custom ? 1u : 2u, __ATOMIC_RELEASE);
+    update_active();
+}
 
 void game_pad_watch(int on) {
     __atomic_store_n(&watching, on != 0, __ATOMIC_SEQ_CST);
@@ -116,7 +127,8 @@ void game_pointer_hold(int on) { __atomic_store_n(&pointer_held, on != 0, __ATOM
 int game_pointer_held(void) { return __atomic_load_n(&pointer_held, __ATOMIC_RELAXED); }
 
 void game_pad_hook(int connected, uint64_t *buttons, int32_t stick[4]) {
-    if (!__atomic_load_n(&active, __ATOMIC_ACQUIRE)) return;
+    if (!game_pad_active()) return;
+    const uint64_t raw_buttons = *buttons;
     if (__atomic_load_n(&watching, __ATOMIC_RELAXED)) {
         /* (several threads may read at once: the one that gets the odd count writes, the others skip this record) */
         unsigned s = __atomic_load_n(&last_seq, __ATOMIC_RELAXED);
@@ -160,6 +172,15 @@ void game_pad_hook(int connected, uint64_t *buttons, int32_t stick[4]) {
         if (now < until) *buttons |= 1ull << i;
         else if (__atomic_compare_exchange_n(&press_until[i], &until, 0, 0, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED))
             update_active();   /* (the last press gone: the hook is one load again) */
+    }
+    unsigned use = __atomic_load_n(&item_use, __ATOMIC_ACQUIRE);
+    if (use) {
+        const uint64_t triggers = (1ull << 8) | (1ull << 9);
+        const int released = !((raw_buttons | *buttons) & triggers);
+        *buttons &= ~triggers;
+        if (use == 2 && released &&
+            __atomic_compare_exchange_n(&item_use, &use, 0u, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED))
+            update_active();
     }
 }
 

@@ -220,6 +220,9 @@ export const services = {
     (game.removals ??= []).push({ item, count });
     return true;
   },
+  "items.registerUsable": (game, item) => game._registerUsable(item),
+  "items.setUsableCount": (game, item, count) => game._setUsableCount(item, count),
+  "items.isSelected": (game, item) => game._selectedUsable === game._ownUsableName(item),
   "items.pending": (game) => game._grants.filter((g) => g.state === "queued").length,
   "items.held": (game, item) => {
     item = game._contentName(item);

@@ -599,6 +599,7 @@ export class FakeGame {
       if (this.started && this.granted.has(p))
         this._permChanges.push({ permission: p, granted: false });
       this.granted.delete(p);
+      if (p === "input.write") this._dropUsable();
     }
     return this;
   }
@@ -1615,6 +1616,7 @@ export class FakeGame {
 
   // This mod alone stopped (its faults, or a test)
   _stopMod() {
+    this._dropUsable();
     for (const sp of [...(this._spawns ?? [])])   // (everything it spawned or asked for removed: host/modapi/spawn.c)
       this._spawnEnd(sp, "stopped");
     for (const a of [...(this._attachments ?? [])])   // (its attachments undone, its hooks gone: host/modapi/attach.c)
@@ -3077,6 +3079,59 @@ export class FakeGame {
     const games = [this, ...(this._world ?? this)._t.mods];
     const owner = games.find((g) => g instanceof FakeGame && g.manifest?.id === mod);
     return owner?.content?.names?.[item.slice(at + 1)] ?? item;
+  }
+
+  _ownUsableName(item) {
+    const colon = item.indexOf(":");
+    const name = this._contentName(item);
+    if (colon < 0 || (colon > 0 && item.slice(0, colon) !== this.manifest.id) ||
+        name === item || !name.startsWith("Item_"))
+      throw new ApiError("UnknownNameError", "Expected this mod's content item reference");
+    return name;
+  }
+
+  _registerUsable(item) {
+    const name = this._ownUsableName(item);
+    const entries = this._usableItems ??= new Set();
+    const total = (this._world ?? this)._t.mods.reduce((n, mod) => n + (mod._usableItems?.size ?? 0), 0);
+    if (!entries.has(name) && total >= 64)
+      throw new ApiError("LimitError", "Custom equipment table is full");
+    entries.add(name);
+  }
+
+  _setUsableCount(item, count) {
+    if (!Number.isInteger(count) || count < -1 || count > 99)
+      throw new ApiError("ArgumentError", "setUsableCount: use -1 to hide the number, or 0 to 99");
+    const name = this._ownUsableName(item);
+    if (!this._usableItems?.has(name))
+      throw new ApiError("UnknownNameError", "setUsableCount: register this mod's usable item first");
+    (this._usableCounts ??= new Map()).set(name, count);
+  }
+
+  _dropUsable() {
+    if (this._selectedUsable) (this._world ?? this)._itemUse = 2;
+    this._usableItems = new Set();
+    this._usableCounts = new Map();
+    this._selectedUsable = null;
+  }
+
+  /** Inspect the display data supplied by the mod; does not model native rendering. */
+  usableDisplay(item) {
+    const name = this._ownUsableName(item);
+    if (!this._usableItems?.has(name)) return null;
+    return {count: this._usableCounts?.get(name) ?? -1, selected: this._selectedUsable === name};
+  }
+
+  /** Script a native L1 confirmation. Null selects native equipment; cancel preserves selection. */
+  selectUsable(item, { cancel = false } = {}) {
+    if (cancel) return this;
+    const name = item == null ? null : this._ownUsableName(item);
+    if (name !== null && !this._usableItems?.has(name))
+      throw new Error("selectUsable: item was not registered");
+    for (const mod of (this._world ?? this)._t.mods) mod._selectedUsable = null;
+    this._selectedUsable = name;
+    (this._world ?? this)._itemUse = name ? 1 : 2;
+    return this;
   }
 
   // items.grant(item, { count, key }) (host/modapi/items.c): queued, or known when a grant with the key was made before

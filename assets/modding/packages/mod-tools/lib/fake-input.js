@@ -266,6 +266,12 @@ export class FakeInput {
     for (const [b, until] of this._pressUntil)
       if (g.time < until)
         reads.buttons[b] = true;
+    const world = g._world ?? g;
+    if (world._itemUse) {
+      const released = !(pad.buttons.zl || pad.buttons.zr || reads.buttons.zl || reads.buttons.zr);
+      reads.buttons.zl = reads.buttons.zr = false;
+      if (world._itemUse === 2 && released) world._itemUse = 0;
+    }
     this.gameReads = reads;
   }
 

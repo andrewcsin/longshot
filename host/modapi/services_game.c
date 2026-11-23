@@ -64,6 +64,7 @@
 #include "game/game.h"
 #include "game/actors.h"
 #include "game/items.h"
+#include "game/equipment.h"
 #include "game/player.h"
 #include "../oot_heart_containers.h"   /* (hos_oot_heart_containers_want: heartPieces' ids) */
 #include "game/spawn.h"
@@ -114,6 +115,9 @@ bool modrt_game_has(lsapi_feature f) {
     /* items (host/modapi/items.c over host/game/items.h): checks need the game's flags, granted the pouch's add (its sites),
        grant and pending the event action that gives, held the pouch's count */
     case LSAPI_FEATURE_ITEMS: return items != 0;
+    case LSAPI_FEATURE_ITEMS_REGISTER_USABLE:
+    case LSAPI_FEATURE_ITEMS_SET_USABLE_COUNT:
+    case LSAPI_FEATURE_ITEMS_IS_SELECTED: return game_equipment_available() != 0;
     case LSAPI_FEATURE_ITEMS_CHECKED: return (items & GAME_ITEMS_CHECKED) != 0;
     case LSAPI_FEATURE_ITEMS_GRANTED: return (items & GAME_ITEMS_GRANTED) != 0;
     case LSAPI_FEATURE_ITEMS_GRANT:

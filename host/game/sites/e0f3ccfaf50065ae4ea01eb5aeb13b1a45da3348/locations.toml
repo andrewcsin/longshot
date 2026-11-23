@@ -1391,3 +1391,79 @@ function = "f_828d4a70"
 offset = 0x254
 signature_offset = 0x254
 signature = "f9400be8 b9801be9 8b090108 381ff11f f9400be8 39400108 34000008/ff00001f f85683a8 b89703a9"
+
+[[site]]
+name = "items.shortcutConfirm"
+function = "f_833e98f0"
+offset = 0x1c4
+to = 0x1c8
+signature_offset = 0x1b4
+signature = "52800023 52800024 2a1903e2 aa1503e1 94000000/fc000000 f9403668"
+guards = [{ offset = 0x24, signature = "aa0003f3" }]
+
+[[site]]
+name = "items.nativeSelected"
+function = "f_81231c00"
+signature_offset = 0x20
+signature = "d14007ff d12c43ff b001d376 2a0403f7"
+
+[[site]]
+name = "items.usableVisual"
+function = "f_80a95ef0"
+signature_offset = 0x10
+signature = "a9035ff8 a90457f6 a9054ff4 910003fd f9404408 b9809009 aa0103f7 2a0603f5"
+
+[[site]]
+name = "items.usableCount"
+function = "f_80a95df0"
+signature_offset = 0x20
+signature = "2a0103f4 aa0003f3 9103c000 2a0303f5 1a81c102 d00198e1 9128b421 97de13c9"
+
+[[site]]
+name = "items.usableStock"
+function = "f_833dcdd0"
+signature = "f9401800 36000041 173c504a 173c5081"
+
+[[site]]
+name = "items.usableSelected"
+function = "f_833dce60"
+signature_offset = 0x10
+signature = "f9401c08 aa0003f3 aa0103f4 f9401100 973c573c 1e204001 1e220280 1e202020"
+
+[[site]]
+name = "items.customFocusCurrent"
+function = "f_833e8c40"
+offset = 0xbc
+signature_offset = 0xb0
+signature = "f9400348 39570101 94000000/fc000000 3100041f 54000001/ff00001f"
+
+[[site]]
+name = "items.customFocusMatch"
+function = "f_833e8c40"
+offset = 0x204
+to = 0x2b4
+signature_offset = 0x1f4
+signature = "aa1803e0 94000000/fc000000 f9400008 f94007e9 eb09011f 54000000/ff00001f"
+guards = [{ offset = 0x2b4, signature = "f9403660 52800024 2a1603e1 2a1f03e2" }]
+
+[[site]]
+name = "items.customHudTick"
+function = "f_802ef010"
+signature_offset = 0x24
+signature = "f0024d78 aa0003f3 f9406b18 b9437a61 f9400300 94000000/fc000000"
+guards = [{ offset = 0x198, signature = "394e2268 7100051f 54000000/ff00001f" }]
+
+[[site]]
+name = "items.customHudCurrent"
+function = "f_802ef010"
+offset = 0xd0
+signature_offset = 0xc0
+signature = "b9435661 94000000/fc000000 f0024d75 f940c2b5 3100041f 54000000/ff00001f"
+
+[[site]]
+name = "items.customHudName"
+function = "f_80a95770"
+offset = 0xe4
+signature_offset = 0xd4
+signature = "d10183a0 910183e1 94000000/fc000000 2a1f03f5 f85a03a8"
+guards = [{ offset = 0x98, signature = "f90033f8 f81a03a8 52800808 b81a83a8" }]

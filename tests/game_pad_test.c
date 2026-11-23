@@ -141,6 +141,33 @@ int main(void) {
     CHECK(game_pointer_held());
     game_pointer_hold(0);
 
+    /* Custom selection reserves both triggers, after injected presses too. Native
+       equipment cannot inherit a held trigger across a selection or unload. */
+    game_pad_watch(1);
+    game_pad_item_use(1);
+    b = 0x301;
+    game_pad_hook(1, &b, s);
+    CHECK(b == 1);
+    GamePad raw;
+    CHECK(game_pad_last(&raw) == 1 && raw.buttons == 0x301);
+    game_pad_press(9, now_ns + 100);
+    b = 0;
+    game_pad_hook(1, &b, s);
+    CHECK(b == 0);
+    game_pad_item_use(0);
+    b = 0x100;
+    game_pad_hook(1, &b, s);
+    CHECK(b == 0);
+    now_ns += 101;
+    b = 0;
+    game_pad_hook(1, &b, s);
+    CHECK(b == 0);
+    b = 0x300;
+    game_pad_hook(1, &b, s);
+    CHECK(b == 0x300);
+    game_pad_watch(0);
+    CHECK(!game_pad_active());
+
     threads_check();
 
     /* the keys' names */

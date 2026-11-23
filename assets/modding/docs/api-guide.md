@@ -313,3 +313,21 @@ The API's errors are classes of `longshot`, each extending `LongshotError`, so a
 a map the build's list does not have), `ClaimError`, `StaleHandleError`, `LimitError`, `QuotaError` and the others in
 [the error table](scripting.md#errors). A refusal that only means "not now" is not an error: `player.set()` outside play
 returns `false`. `HostError` is a bug in Longshot, not in your mod: report it.
+
+## A usable item in the L menu
+
+Give the item its own content identity, selector row, inventory count and icon. When cloning a native item, set the
+pouch's `AssignableItem` to `None` so the original item keeps its own action. The content phase sets up the row and
+assets. In the script entry, register the same item and choose what happens when Link uses it.
+
+```ts
+import { isSelected, registerUsable, setUsableCount } from "longshot/items";
+
+registerUsable(":Beacon");
+setUsableCount(":Beacon", -1); // Hide the number for a reusable tool.
+```
+
+Check `isSelected(":Beacon")` during play before handling your use action. Highlighting a row previews it, A equips it,
+and B keeps the previous choice. While the custom item is equipped, the script can read ZL and ZR and the game
+suppresses their native actions. Selecting a native item hands control back after trigger release. Selection lasts
+for the current session. A count from 0 to 99 appears on both the tile and the HUD. The script manages charges.

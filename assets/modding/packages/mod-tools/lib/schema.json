@@ -1,6 +1,6 @@
 {
  "generated": "modapi/generate.py from modapi/schema/*.toml; do not edit",
- "schemaSha256": "578ee2de5a5e8589e53763c9aec0cbfbf98caba575b932527c162fd1e82d0d38",
+ "schemaSha256": "1cb554ae2d6947d8d41aa6997ce92fc62f3fb2baecaed91aec558280e7002202",
  "version": "0.1",
  "modules": [
   {
@@ -1069,11 +1069,23 @@
    "kind": "function"
   },
   {
+   "name": "items.isSelected",
+   "kind": "function"
+  },
+  {
    "name": "items.pending",
    "kind": "function"
   },
   {
+   "name": "items.registerUsable",
+   "kind": "function"
+  },
+  {
    "name": "items.remove",
+   "kind": "function"
+  },
+  {
+   "name": "items.setUsableCount",
    "kind": "function"
   },
   {
@@ -7270,6 +7282,142 @@
        "structured": false,
        "record": "RemoveOptions",
        "optional": true
+      }
+     ],
+     "returns": {
+      "kind": "bool"
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": {
+      "list": "items",
+      "param": 0
+     },
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError",
+      "UnknownNameError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "setUsableCount",
+     "path": "items.setUsableCount",
+     "permission": "input.write",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "items.setUsableCount",
+     "params": [
+      {
+       "name": "item",
+       "type": {
+        "kind": "string"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      },
+      {
+       "name": "count",
+       "type": {
+        "kind": "int"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      }
+     ],
+     "returns": null,
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": {
+      "list": "items",
+      "param": 0
+     },
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError",
+      "UnknownNameError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "registerUsable",
+     "path": "items.registerUsable",
+     "permission": "input.write",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "items.registerUsable",
+     "params": [
+      {
+       "name": "item",
+       "type": {
+        "kind": "string"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      }
+     ],
+     "returns": null,
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": {
+      "list": "items",
+      "param": 0
+     },
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError",
+      "UnknownNameError",
+      "LimitError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "isSelected",
+     "path": "items.isSelected",
+     "permission": "items.read",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "items.isSelected",
+     "params": [
+      {
+       "name": "item",
+       "type": {
+        "kind": "string"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
       }
      ],
      "returns": {

@@ -416,6 +416,17 @@ lsapi_status lsapi_impl_items_remove(lsapi_ctx *ctx, lsapi_str item, const lsapi
     return LSAPI_OK;
 }
 void modrt_items_frame(void) {}
+/* Native equipment has its own adapter/fake tests; this runtime harness has no selector. */
+lsapi_status lsapi_impl_items_register_usable(lsapi_ctx *ctx, lsapi_str item) {
+    (void)ctx; (void)item; return LSAPI_E_NOT_AVAILABLE;
+}
+lsapi_status lsapi_impl_items_is_selected(lsapi_ctx *ctx, lsapi_str item, bool *out) {
+    (void)ctx; (void)item; *out = false; return LSAPI_OK;
+}
+lsapi_status lsapi_impl_items_set_usable_count(lsapi_ctx *ctx, lsapi_str item, int64_t count) {
+    (void)ctx; (void)item; (void)count; return LSAPI_E_NOT_AVAILABLE;
+}
+void modrt_equipment_gone(ModRt *m) { (void)m; }
 /* (host/hos_main.c's queue of map changes, for host/modapi/travel.c: no destination, nothing taken) */
 int hos_oot_destination(int index, const char **child, const char **adult) { (void)index, (void)child, (void)adult; return 0; }
 int hos_oot_teleport_ask(int index) { (void)index; return 0; }

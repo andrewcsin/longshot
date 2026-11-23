@@ -836,6 +836,7 @@ void modrt_destroy(ModRt *m) {
         modui_mod_gone(m);     /* (its UI first: the function it registered for its events is the context's) */
         modrt_perms_gone(m);   /* (its prompts: a request's answer finds no mod) */
         modrt_input_gone(m);   /* (its actions, filters' claims and pointer capture: input.c) */
+        modrt_equipment_gone(m);
         modrt_camera_gone(m);  /* (its camera override and pause: the game's view back at once; camera.c) */
         modrt_gfx_gone(m);     /* (its screen effects: off the renderer's list from the next frame; gfx.c) */
         modrt_world_gone(m);   /* (its world shapes: out of the next frame's list; gfx_world.c) */

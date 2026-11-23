@@ -675,6 +675,7 @@ void modrt_perms_frame(void) {
         if ((int)(m->granted >> sw[i].perm & 1u) == sw[i].on) continue;
         if (sw[i].on) m->granted |= LSAPI_PERM_BIT(sw[i].perm);
         else m->granted &= ~(LSAPI_PERM_BIT(sw[i].perm));
+        if (!sw[i].on && sw[i].perm == LSAPI_PERM_INPUT_WRITE) modrt_equipment_gone(m);
         note_changed(m->id, lsapi_permissions[sw[i].perm].name, sw[i].on);
         modui_permissions_changed();   /* (a UI surface's taken back: its mounts are not drawn from the next snapshot) */
     }

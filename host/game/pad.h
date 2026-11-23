@@ -4,7 +4,7 @@
    it until a time (input.press). host/modapi/input.c sets these at the acquire phase; nn_hid.c applies them at every read,
    on whichever thread reads (the game reads the controller from its job workers too).
 
-   With nothing watched or set (no mod uses input) the read costs one relaxed load: game_pad_hook returns at once. */
+   With nothing watched or set (no mod uses input) the read checks the aggregate flag and the equipment guard, then returns. */
 #ifndef LONGSHOT_GAME_PAD_H
 #define LONGSHOT_GAME_PAD_H
 #include <stdint.h>
@@ -32,6 +32,9 @@ void game_pad_set(int replace, const GamePad *pad, uint32_t consume);
    and what it was held until. game_pad_press_set sets it to exactly until_ns (0: not held), as when a mod stops */
 void game_pad_press(int button, int64_t until_ns);
 void game_pad_press_set(int button, int64_t until_ns);
+/* Custom equipment owns ZL/ZR. On return to native equipment, require both
+   triggers released before passing them through, including injected presses. */
+void game_pad_item_use(int custom);
 /* 1 while the hook does any work (something watched, set or pressed): with no mod using input, 0 */
 int game_pad_active(void);
 /* A mod takes the mouse's movement (input.pointer.capture): the game's mouse look (host/nn_hid.c mouse_stick,

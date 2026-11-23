@@ -187,7 +187,7 @@ fn frame(
                 let b = take(src, at, 1, "an RLE block")?[0];
                 out.resize(out.len() + size, b);
             }
-            2 => block(dialect, take(src, at, size, "a compressed block")?, out, start, &mut st)?,
+            2 => block(dialect, take(src, at, size, "a compressed block")?, out, start, limit, &mut st)?,
             _ => return bad("a reserved block type"),
         }
         at += if kind == 1 { 1 } else { size };
@@ -666,8 +666,22 @@ const ML_DEFAULT: [i16; 53] = [
 const OF_DEFAULT: [i16; 29] =
     [1, 1, 1, 1, 1, 1, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, -1, -1, -1, -1, -1];
 
-/// A compressed block decoded onto `out` (`start`: where its frame's output begins: matches reach no further back).
-fn block(dialect: Dialect, src: &[u8], out: &mut Vec<u8>, start: usize, st: &mut FrameState) -> Result<()> {
+/// The most a block decodes to (the format's Block_Maximum_Size: its window's, at most 128 KB).
+const BLOCK_MAX: usize = 1 << 17;
+
+/// A compressed block decoded onto `out` (`start`: where its frame's output begins: matches reach no further back),
+/// to no more than [`BLOCK_MAX`] bytes, nor past `limit` in all: a 128 KB block's sequences could otherwise copy
+/// gigabytes (each match up to 128 KB, tens of thousands of them), each checked before it is written.
+fn block(
+    dialect: Dialect,
+    src: &[u8],
+    out: &mut Vec<u8>,
+    start: usize,
+    limit: usize,
+    st: &mut FrameState,
+) -> Result<()> {
+    let cap = out.len().saturating_add(BLOCK_MAX).min(limit);
+    let fits = |end: usize| if end <= cap { Ok(()) } else { bad("a block decodes past its 128 KB, or past its data") };
     let (lits, mut at) = literals(dialect, src, st)?;
     let b0 = usize::from(take(src, at, 1, "a sequences header")?[0]);
     let count = match b0 {
@@ -689,6 +703,7 @@ fn block(dialect: Dialect, src: &[u8], out: &mut Vec<u8>, start: usize, st: &mut
     };
     if count == 0 {
         // (the byte after the literals said none: the block is its literals)
+        fits(out.len() + lits.len())?;
         out.extend_from_slice(&lits);
         return if at + 1 == src.len() { Ok(()) } else { bad("bytes after a block with no sequences") };
     }
@@ -763,8 +778,9 @@ fn block(dialect: Dialect, src: &[u8], out: &mut Vec<u8>, start: usize, st: &mut
             s_of = usize::from(c_of.base) + bits.read(u32::from(c_of.bits)) as usize;
         }
         let l = lits
-            .get(lit..lit + lit_len)
+            .get(lit..lit.saturating_add(lit_len))
             .ok_or_else(|| ZstdError("a sequence takes more literals than there are".into()))?;
+        fits(out.len() + lit_len + match_len)?;
         out.extend_from_slice(l);
         lit += lit_len;
         if offset == 0 || offset > out.len() - start {
@@ -782,6 +798,7 @@ fn block(dialect: Dialect, src: &[u8], out: &mut Vec<u8>, start: usize, st: &mut
     if bits.left != 0 {
         return bad("a sequences stream does not end with its sequences");
     }
+    fits(out.len() + lits.len() - lit)?;
     out.extend_from_slice(&lits[lit..]);
     Ok(())
 }
@@ -898,6 +915,32 @@ mod tests {
             let head = prefix(Dialect::Zstd, &f[..f.len().min(1 << 17)], 100).unwrap();
             assert_eq!(head, text[..100]);
         }
+    }
+
+    /// A frame of one byte, then a 16-byte block of four 65,539-byte matches of it (every table RLE, so its bit
+    /// stream is only the matches' extra bits): 256 KB from one block, past the format's 128 KB.
+    fn match_bomb(count: u8) -> Vec<u8> {
+        let mut f = vec![0x28, 0xb5, 0x2f, 0xfd, 0x00, 0x00]; // (no content size: the window's byte)
+        f.extend_from_slice(&[0x08, 0x00, 0x00, b'A']); // (a raw block of one byte)
+        let bits = u32::from(count) * 18; // (each match: 2 bits of offset, 16 of length, all zero)
+        let mut body = vec![0x00, count, 0x54, 0, 2, 52]; // (no literals; RLE tables: lengths 0, offset 1, matches 65539+)
+        body.extend(std::iter::repeat_n(0u8, bits as usize / 8));
+        body.push(1 << (bits % 8)); // (the stream's end marker, just past its last bit)
+        let h = (body.len() as u32) << 3 | 2 << 1 | 1;
+        f.extend_from_slice(&h.to_le_bytes()[..3]);
+        f.extend(body);
+        f
+    }
+
+    #[test]
+    fn a_block_decodes_to_no_more_than_128_kb() {
+        let bomb = match_bomb(4);
+        let size = 1 + 4 * 65539;
+        assert!(decompress(Dialect::Zstd, &bomb, size).is_err(), "four 64 KB matches in one block");
+        assert!(prefix(Dialect::Zstd, &bomb, 10).is_err(), "nor when only its head is asked for");
+        // (one match is a block of 64 KB: within the format)
+        assert_eq!(decompress(Dialect::Zstd, &match_bomb(1), 1 + 65539).unwrap(), vec![b'A'; 1 + 65539]);
+        assert!(decompress(Dialect::Zstd, &match_bomb(1), 1000).is_err(), "and no further than the size given");
     }
 
     #[test]

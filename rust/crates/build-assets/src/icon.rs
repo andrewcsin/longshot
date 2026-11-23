@@ -22,7 +22,11 @@ pub fn decode(bytes: &[u8], what: &str) -> Result<Image> {
     if bytes.starts_with(&[0xFF, 0xD8]) {
         use zune_jpeg::zune_core::colorspace::ColorSpace;
         use zune_jpeg::zune_core::options::DecoderOptions;
-        let options = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGBA);
+        // (a header may say any size: no picture this reads is larger than 4096 x 4096)
+        let options = DecoderOptions::default()
+            .jpeg_set_out_colorspace(ColorSpace::RGBA)
+            .set_max_width(4096)
+            .set_max_height(4096);
         let mut d = zune_jpeg::JpegDecoder::new_with_options(std::io::Cursor::new(bytes), options);
         let data = d.decode().map_err(|e| Error::format(what, format!("not a JPEG this reads ({e:?})")))?;
         let info = d.info().ok_or_else(|| Error::format(what, "a JPEG without its size"))?;
@@ -94,6 +98,16 @@ pub fn title_res(title: &str) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_jpeg_that_says_it_is_huge_is_refused() {
+        // (SOI, then a baseline frame header of 60,000 x 60,000)
+        let mut j = vec![0xFF, 0xD8, 0xFF, 0xC0, 0, 17, 8];
+        j.extend_from_slice(&60_000u16.to_be_bytes());
+        j.extend_from_slice(&60_000u16.to_be_bytes());
+        j.extend_from_slice(&[3, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1, 0xFF, 0xD9]);
+        assert!(decode(&j, "test").is_err());
+    }
 
     #[test]
     fn a_picture_fits_its_square_and_an_ico_reads_back() {

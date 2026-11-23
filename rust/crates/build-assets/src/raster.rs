@@ -8,6 +8,9 @@
 
 use build_core::{Error, Result};
 
+/// The most pixels a picture read from a file may have (4096 x 4096).
+pub const PICTURE_MOST: u64 = 4096 * 4096;
+
 /// An image: `width` x `height` pixels of `channels` bytes (1: grey; 4: RGBA, straight alpha), row by row.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Image {
@@ -509,6 +512,11 @@ impl Image {
         let mut d = png::Decoder::new(std::io::Cursor::new(bytes));
         d.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
         let mut r = d.read_info().map_err(|e| bad(&e))?;
+        // (a header may say any size: no picture this reads is larger than 4096 x 4096)
+        let (iw, ih) = (r.info().width, r.info().height);
+        if u64::from(iw) * u64::from(ih) > PICTURE_MOST {
+            return Err(bad(&format!("{iw} x {ih}, larger than 4096 x 4096")));
+        }
         let mut buf = vec![0; r.output_buffer_size().ok_or_else(|| bad(&"too large"))?];
         let info = r.next_frame(&mut buf).map_err(|e| bad(&e))?;
         let (w, h) = (info.width as usize, info.height as usize);
@@ -534,6 +542,19 @@ impl Image {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_png_that_says_it_is_huge_is_refused_before_its_buffer() {
+        // (a header of 60,000 x 60,000 RGBA, 14 GB, and no data)
+        let mut png = Image::rgba(1, 1).png();
+        png[16..20].copy_from_slice(&60_000u32.to_be_bytes());
+        png[20..24].copy_from_slice(&60_000u32.to_be_bytes());
+        let crc = crc32fast::hash(&png[12..29]);
+        png[29..33].copy_from_slice(&crc.to_be_bytes());
+        let started = std::time::Instant::now();
+        assert!(Image::from_png(&png, 4, "test").is_err());
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    }
 
     fn noise(w: usize, h: usize, c: usize, seed: u32) -> Image {
         let mut s = seed;

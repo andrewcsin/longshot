@@ -401,6 +401,21 @@ more (`state.write`, `items.grant`, `input.write`, `actors.write`, `actors.spawn
 have. Anything else goes out on the
 automatic checks.
 
+## format
+
+```sh
+longshot mod format            # each source written formatted
+longshot mod format --check    # nothing written: exit 1 naming each file that is not formatted
+```
+
+Formats the mod's JavaScript and TypeScript with the game's own formatter, oxc's (the engine of
+[oxfmt](https://oxc.rs/docs/guide/usage/formatter), from the project whose compiler runs a mod's TypeScript): every
+`.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.mjs`, `.cjs` and `.jsx` file of its folder, but `node_modules`, `dist`, anything
+whose name starts with `.` and the declarations `longshot mod types` makes. JSON is left as it is. Its options are
+oxfmt's defaults, 120 wide; a `.oxfmtrc.json` in the mod's folder sets `printWidth`, `useTabs`, `tabWidth`, `semi`,
+`singleQuote`, `jsxSingleQuote`, `trailingComma`, `arrowParens` and `bracketSpacing` as oxfmt reads them. A file that
+does not parse is named and left alone. It needs no Node: `longshot-mod format` forwards to the game.
+
 ## shaders and sites port: Node
 
 `longshot-mod shaders [folder] [--check]` compiles a mod's screen effects, every `.glsl` in its folder, into a

@@ -34,6 +34,8 @@ import { controlOf, devProfile, devSocket, exeOf, findGame, isGameFolder, launch
 const USAGE = `usage: longshot mod <command> [options]
 
   where [--json]                    Where the game, its mods, saves, logs, SDK and the running game are.
+  format [folder] [--check]         The mod's .ts, .tsx, .js... formatted (oxc's formatter, 120 wide or the mod's
+                                    .oxfmtrc.json). --check: write nothing, exit 1 naming each file not formatted.
   doctor                            What is there and what is missing, each with what to do.
   new <name> [--owner NAME] [--title TEXT] [--json]
                                     A new mod in the game's mods/<owner>/<name>/ (owner: local unless given):
@@ -706,7 +708,21 @@ function cmdData(rest) {
   }
 }
 
-const OWN = { where: cmdWhere, doctor: cmdDoctor, new: cmdNew, run: cmdRun, attach: cmdAttach, status: cmdStatus,
+// longshot mod format: the mod's JavaScript and TypeScript formatted by the game's own formatter (game/crates/mod-format:
+// oxc's, the engine of oxfmt), so formatting needs no Node. In Node (a checkout, LONGSHOT_MOD_NODE=1) there is none.
+function cmdFormat(rest) {
+  const o = parse(rest, ["--check"], []);
+  if (o._.length > 1)
+    throw new UsageError(`format takes one folder, not ${o._.length}`);
+  if (typeof host.format !== "function") {
+    warn("longshot mod format: the formatter is the game's own: run it with the game's longshot mod format (longshot-mod "
+      + "format forwards to it)");
+    return 77;
+  }
+  return host.format(path.resolve(o._[0] ?? "."), !!o["--check"]);
+}
+
+const OWN = { format: cmdFormat, where: cmdWhere, doctor: cmdDoctor, new: cmdNew, run: cmdRun, attach: cmdAttach, status: cmdStatus,
   reload: cmdReload, restart: cmdRestart, log: cmdLog, eval: cmdEval, shot: cmdShot, press: cmdPress, stick: cmdStick,
   sequence: cmdSequence, teleport: cmdTeleport, wait: cmdWait, raw: cmdRaw, allow: cmdAllow, stop: cmdStop, data: cmdData };
 /** The commands that need the game (where, doctor, new, run...) */

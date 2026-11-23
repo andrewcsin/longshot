@@ -75,6 +75,8 @@ export default {
   readLine: () => N.readLine(0),
   sleep: async (ms) => N.sleep(ms),
   manifest: (text) => H.manifest(text),
+  /** longshot mod format: the game binary's formatter over a mod's folder (game.h game_mod_format): its exit code */
+  format: (dir, check) => H.format(dir, check),
   compiler,
   helperSource: (specifier) => H.helper(specifier),
   linkModules,

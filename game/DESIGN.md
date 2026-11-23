@@ -44,6 +44,7 @@ runtime is `game-sites`, since the builder has a crate `sites` already: the tabl
 | `content` | `game/crates/content` | What mods add to the game's files: the RomFS layers over the host's index, the text layer (MSBT and the named tags), content packs, archives, patches, behaviour-tree edits. | no |
 | `script` | `game/crates/script` | Script mods: the `Engine` trait, QuickJS-ng behind our own small FFI (`third_party/quickjs-ng`, compiled by the crate's `build.rs`), budgets and faults, the TypeScript compiler (oxc), source maps, workers. | yes: the QuickJS FFI |
 | `schema` | `game/crates/schema` | The API's schema (`game/modapi/schema/*.toml`) read and checked, and every output made from it: the Rust bindings (used by `api`'s `build.rs`), `longshot.d.ts`, `reference.md`, `permissions.md`, `schema.json`, the guide's generated blocks. | no |
+| `mod-format` | `game/crates/mod-format` | `longshot mod format`: a mod's JavaScript and TypeScript formatted with oxc's formatter, in the game binary. | no |
 | `schema-gen` | `game/tools/schema-gen` | The dev tool that writes the schema's outputs into the repository (`--check` compares). Replaces `modapi/generate.py`. | no |
 | `longshot-game` | `game/crates/longshot-game` | `game/game.h`'s functions, `extern "C"`: start-up, the frame, input hooks, the control bridge, the input movie's hooks, menu rows, post-process passes. Wires the crates together and registers the native system mods. | yes: exports |
 | `longshot-rs` | `longshot-rs/` | The one staticlib linked into the game binary. Depends on `longshot-game`; later on the host's and renderer's crates. | no |
@@ -70,6 +71,10 @@ implements, so `api` does not depend on the interpreter. A system mod depends on
 - `cc` (`script`'s build dependency): compiles the vendored QuickJS-ng C for each target with the right compiler and
   flags (`x86_64-pc-windows-gnullvm` included), which a hand-written `build.rs` would get wrong.
 
+- `oxc_formatter` and `oxc_formatter_core` (`mod-format`): oxc's formatter, oxfmt's engine, so `longshot mod format`
+  runs in the game binary and a mod's author needs no Node (Node stays optional, for type checking). oxc does not
+  publish it, so it comes from oxc's repository at `crates_v0.157.0`, the compiler's release, and the oxc crates both
+  use are patched to that tag (`[patch.crates-io]`): one copy, the same source as crates.io's 0.157.0.
 - `miniz_oxide` (`content`): inflate for mods' zip packages and PNGs, the Rust port of the miniz the C used.
 
 Nothing else. The oxc crates come from crates.io, pinned by checksum in `Cargo.lock` as the builder's are, not from

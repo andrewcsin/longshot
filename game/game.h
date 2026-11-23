@@ -229,6 +229,12 @@ typedef struct {
 /* The passes to draw this frame. Any thread; the list stays valid until the generation changes twice */
 const GamePassList *game_post_passes(void);
 
+/* ---- the game binary's `longshot mod` commands (host/modtool's natives) ---- */
+
+/* longshot mod format: the mod at dir's JavaScript and TypeScript formatted (check 1: nothing written), its lines on the
+   standard output and error: the command's exit code */
+int game_mod_format(const char *dir, int check);
+
 /* ---- memory the game side hands over ---- */
 
 void game_free(void *p);

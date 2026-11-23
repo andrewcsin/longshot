@@ -36,6 +36,7 @@ members = [
     "game/crates/content",
     "game/crates/api",
     "game/crates/script",
+    "game/crates/mod-format",
     "game/crates/longshot-game",
     "game/tools/schema-gen",
     # (the native system mods: one crate each, game/mods/<name>; the TypeScript ones beside them are no crates)
@@ -82,6 +83,7 @@ content = { path = "game/crates/content" }
 api = { path = "game/crates/api" }
 script = { path = "game/crates/script" }
 longshot-game = { path = "game/crates/longshot-game" }
+mod-format = { path = "game/crates/mod-format" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 miniz_oxide = "0.8"
@@ -120,6 +122,11 @@ oxc_span = { version = "=0.157.0", default-features = false }
 oxc_transformer = { version = "=0.157.0", default-features = false }
 # (content: inflate for mods' zip packages and PNGs, miniz's own Rust port: game/DESIGN.md "Libraries")
 miniz_oxide = "0.8"
+# (mod-format: oxc's formatter, the engine of oxfmt, for `longshot mod format` in the game binary. It is not published
+# on crates.io (publish = false in oxc), so it comes from oxc's repository at the tag of the release the compiler above
+# is, and the oxc crates it shares with the compiler are patched to the same tag below, so the binary holds one copy)
+oxc_formatter = { git = "https://github.com/oxc-project/oxc", tag = "crates_v0.157.0", default-features = false }
+oxc_formatter_core = { git = "https://github.com/oxc-project/oxc", tag = "crates_v0.157.0" }
 # (script's build dependency: QuickJS-ng's C compiled for each target, game/DESIGN.md "Libraries")
 cc = "=1.2.41"
 
@@ -153,3 +160,25 @@ strip = "debuginfo"
 [profile.game]
 inherits = "release"
 panic = "abort"
+
+# oxc's crates from the repository at the compiler's release: the same source as crates.io's 0.157.0, one copy with the
+# formatter's (game/DESIGN.md "Libraries")
+[patch.crates-io]
+oxc_allocator = { git = "https://github.com/oxc-project/oxc", tag = "crates_v0.157.0" }
+oxc_ast = { git = "https://github.com/oxc-project/oxc", tag = "crates_v0.157.0" }
+oxc_ast_macros = { git = "https://github.com/oxc-project/oxc", tag = "crates_v0.157.0" }
+oxc_ast_visit = { git = "https://github.com/oxc-project/oxc", tag = "crates_v0.157.0" }
+oxc_codegen = { git = "https://github.com/oxc-project/oxc", tag = "crates_v0.157.0" }
+oxc_compat = { git = "https://github.com/oxc-project/oxc", tag = "crates_v0.157.0" }
+oxc_data_structures = { git = "https://github.com/oxc-project/oxc", tag = "crates_v0.157.0" }
+oxc_diagnostics = { git = "https://github.com/oxc-project/oxc", tag = "crates_v0.157.0" }
+oxc_ecmascript = { git = "https://github.com/oxc-project/oxc", tag = "crates_v0.157.0" }
+oxc_estree = { git = "https://github.com/oxc-project/oxc", tag = "crates_v0.157.0" }
+oxc_parser = { git = "https://github.com/oxc-project/oxc", tag = "crates_v0.157.0" }
+oxc_regular_expression = { git = "https://github.com/oxc-project/oxc", tag = "crates_v0.157.0" }
+oxc_semantic = { git = "https://github.com/oxc-project/oxc", tag = "crates_v0.157.0" }
+oxc_span = { git = "https://github.com/oxc-project/oxc", tag = "crates_v0.157.0" }
+oxc_str = { git = "https://github.com/oxc-project/oxc", tag = "crates_v0.157.0" }
+oxc_syntax = { git = "https://github.com/oxc-project/oxc", tag = "crates_v0.157.0" }
+oxc_transformer = { git = "https://github.com/oxc-project/oxc", tag = "crates_v0.157.0" }
+oxc_traverse = { git = "https://github.com/oxc-project/oxc", tag = "crates_v0.157.0" }

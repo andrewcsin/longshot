@@ -6,6 +6,7 @@
 #![allow(unsafe_code)]
 
 pub mod layout;
+pub mod modtool;
 pub mod post;
 pub mod romfs;
 

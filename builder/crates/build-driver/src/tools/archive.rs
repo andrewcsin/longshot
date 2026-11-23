@@ -440,6 +440,9 @@ fn unpack_into(archive: &Path, lead: &str, tmp: &Path) -> Result<u64, String> {
         }
         Ok(n)
     })();
+    // (read to zstd's end: closed early, the pipe would kill zstd (SIGPIPE) while it writes the tar's last records,
+    // and a whole archive would be said unreadable)
+    let _ = std::io::copy(&mut t.r, &mut std::io::sink());
     drop(t);
     let status = z.wait().map_err(|e| e.to_string())?;
     let n = read?;

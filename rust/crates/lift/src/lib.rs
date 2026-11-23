@@ -11,9 +11,9 @@
 //!   anything else stops the guest there;
 //! - BL and BLR write X30 first (BLR reads its target before), and call; RET returns; a BR with a recovered table is a
 //!   switch over it, any other BR an indirect jump; SVC calls the host and goes on;
-//! - an instruction that does not decode, or that the semantics call undefined, stops the guest, as the old lifter's
-//!   untranslated words do.
-//!
+//! - an instruction that does not decode, that the semantics call undefined, or that they do not cover yet (the
+//!   few FP16 forms left: [`sem::Fault::Unsupported`]), stops the guest there: a trap at its address, as the old
+//!   lifter's untranslated words did, so a word discovery reaches by mistake never fails the build.
 //!
 //! **Edits** ([`edits::FunctionEdits`]: the hook sites, the game's patches, the entry hooks) are written in as the
 //! function is built, where the builder knows each guest instruction's place: code before an instruction goes at the
@@ -22,8 +22,6 @@
 //! branch's own test and an allow site's after it, the entry's code in a block of its own that only the call enters. A
 //! function with a wrapper ([`edits::Wrap`]) is lifted as its body, under the wrapper's symbol's body name, and the
 //! wrapper with it.
-//!
-//! A function with an instruction the semantics do not cover yet is [`Skip`]ped.
 
 use a64::{Flow, Insn};
 use edits::{Edits, FunctionEdits, Target};
@@ -34,13 +32,6 @@ use std::collections::{BTreeMap, BTreeSet};
 /// Why a function is not lifted.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Skip {
-    /// An instruction of it has no semantics here yet.
-    Unsupported {
-        /// The instruction's address.
-        pc: u64,
-        /// Which form.
-        what: &'static str,
-    },
     /// The plan has no function at this entry.
     NoFunction,
 }
@@ -365,8 +356,7 @@ impl<'p, 'a> Builder<'p, 'a> {
         match insn.flow() {
             Flow::Next => match sem::lower(&mut self.f, b, pc, &insn) {
                 Ok(()) => {}
-                Err(sem::Fault::Undefined) => self.f.terminate(b, Term::Trap { pc, word }),
-                Err(sem::Fault::Unsupported(what)) => return Err(Skip::Unsupported { pc, what }),
+                Err(sem::Fault::Undefined | sem::Fault::Unsupported(_)) => self.f.terminate(b, Term::Trap { pc, word }),
             },
             Flow::Jump { offset } => {
                 let e = self.transfer(pc, pc.wrapping_add(offset as u64));

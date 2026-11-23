@@ -473,12 +473,6 @@ impl Session {
         for &entry in &unit.functions {
             let mut lifted = match program.lift(entry) {
                 Ok(l) => l,
-                Err(Skip::Unsupported { pc, what }) => {
-                    return Err(Error::format(
-                        format!("f_{entry:08x}"),
-                        format!("its instruction at {pc:#x} ({what}) has no semantics in the lifter yet"),
-                    ));
-                }
                 Err(Skip::NoFunction) => unreachable!("a discovered function"),
             };
             for f in lifted.functions_mut() {

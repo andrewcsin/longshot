@@ -36,7 +36,6 @@ const char* display_vsync_env();   // (the V-Sync switch set for this run, RX_VK
 bool display_filter_needed();   // (the window is not the Output resolution's size: the Window scaling filter has work)
 const char* display_upscale_text(int v);   // (the Window scaling filter's name for a value)
 const char* menu_dlss_why_text(int why);   // (why NVIDIA DLSS does not run here, for DLSS's DlssWhy: the Upscaler's and DLSS FG's lines)
-bool crt_native_pq();   // (the game presents Native HDR (PQ): the CRT filters are bypassed)
 const char* motion_gyro_text(int v);   // (the Motion controls row: On or Off, and whether the controller has a gyroscope)
 void menu_row_top(const int* value, int hi);   // (the row of this value ends at hi now: a list counted again)
 int upscaler();   // (the upscaler that runs now, upscaler_rows.h's: what the Upscaler row shows)

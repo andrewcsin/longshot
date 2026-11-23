@@ -5484,7 +5484,7 @@ void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation 
             }
         }
         direct_scale = tex && !dev.offscreen &&
-                       (opts.upscale || opts.sharpness || opts.crt_filter || dev.hdr || wide_sides_possible());
+                       (opts.upscale || opts.sharpness || menu_game_passes().crt_filter || dev.hdr || wide_sides_possible());
         if (tex && !dev.offscreen && (direct_scale || colour_vision::enabled(menu_colour_vision_mode()))) {
             // Keep the sampled view with the same cached image as the direct present, before advancing its age.
             VkFormat sampled_format = VK_FORMAT_UNDEFINED;
@@ -5536,7 +5536,7 @@ void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation 
                 image_barrier(r.cmd, off_image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
                 // No swapchain exists here. Exercise the same output effects on every frame, at the
                 // requested capture size, not only when a screenshot is due. Off keeps the original blit.
-                if (opts.crt_filter && tex)
+                if (menu_game_passes().crt_filter && tex)
                     headless_fx = framegen_scale(r.cmd, texture_view(tex, t, nullptr, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Sample),
                                                  src, sw, sh, crop, kShotW, kShotH,
                                                  present_native_pq.load(std::memory_order_relaxed));
@@ -8279,17 +8279,9 @@ void fill_replay_table(MkwVkRenderer& t) {
     t.nvn_register_texture = register_texture_queued;
     t.nvn_event_signal = event_signal_queued;
     t.option = [](int id) -> int {   // (3: the fixed path's scale in 1/10000, vk_menu.cpp; DLAA: full scale, vk_dlss.cpp)
-        // (the game's rows, game/menu/: Field of view, Text speed and size, Skip title screen, Skip opening, Discord status,
-        // Ultrawide menus, by their option ids; a Toggle's 0 or 1)
-        if (int v; menu_game_option(id, &v)) return v;
+        // (the game's own settings (Field of view, Sprint, Walk, the HUD, the cheats, Damage taken, Shadow resolution ...) are
+        // its system mods', kept by the game side: no option id answers them here. gpu/vk/menu/game_rows.cpp draws them)
         if (id == 11) return opts.stick_dead_zone;
-        if (id == HOS_OPT_WALK_MODE) return opts.walk_mode;
-        if (id == HOS_OPT_WALK_SPEED) return opts.walk_speed;
-        if (id == HOS_OPT_CHEAT_HEARTS) return menu_heart_protection();
-        if (id == HOS_OPT_CHEAT_FLIGHT) return menu_player_flight();
-        if (id == HOS_OPT_CHEAT_ACTION) return menu_take_cheat_action();
-        if (id == HOS_OPT_CHEAT_CAMERA) return menu_free_camera();
-        if (id == HOS_OPT_CHEAT_SPEED) return menu_link_speed();
         if (id == HOS_OPT_HDR_NATIVE) return dev.hdr && opts.hdr == 2;
         if (id == HOS_OPT_HDR_TONEMAP) return scene_tonemap_on();
         if (id == HOS_OPT_HDR_PEAK) return std::clamp(opts.hdr_peak, 400, 10000);
@@ -8298,18 +8290,14 @@ void fill_replay_table(MkwVkRenderer& t) {
         if (id == HOS_OPT_AUDIO_OUTPUT) return opts.audio_output;
         if (id == HOS_OPT_MUTE_BACKGROUND) return opts.mute_background;
         if (id == HOS_OPT_DISABLE_CAMERA_CENTERING) return opts.disable_camera_centering;
-        if (id == HOS_OPT_SPRINT) return opts.sprint;
         if (id == HOS_OPT_SPRINT_TOGGLE)
             return host && host->binding ? host->binding(HOS_BIND_SPRINT_TOGGLE, 0, 0) : 0;
         if (id == HOS_OPT_CAMERA_SPEED) return opts.camera_speed;
         if (id == HOS_OPT_PROMPTS) return opts.prompts;
         if (id == HOS_OPT_TRANSITION_AUTOSAVE) return menu_transition_autosave();
-        if (id == HOS_OPT_SHADOW_RES) return menu_shadow_res();
-        if (id == HOS_OPT_DAMAGE_TAKEN) return menu_damage_taken();
         if (id == HOS_OPT_FPS_CAP) return opts.fps_cap;
         if (id == HOS_OPT_HOLD_TOGGLE) return opts.hold_toggle;
         if (id == HOS_OPT_MOUSE_INVERT_X) return opts.mouse_invert_x;
-        if (id >= HOS_OPT_HUD_LAYOUT && id <= HOS_OPT_HUD_MINIMAP) return menu_hud_option(id);
         if (id == HOS_OPT_PAD_SPEAKER_VOLUME) return opts.pad_speaker_volume;
         if (id == HOS_OPT_PAD_SPEAKER_SYNC) return opts.pad_speaker_sync;
         if (id == HOS_OPT_PAD_SPEAKER_HEADPHONES) return opts.pad_speaker_headphones;

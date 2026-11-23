@@ -14,7 +14,8 @@
 extern "C" {
 #endif
 
-#define MKWVK_API_VERSION 48   /* (45: Windows Vulkan loader resolver; 46: romfs_read; 47: no romfs_dir; 48: game_menu_rows) */
+#define MKWVK_API_VERSION 49   /* (45: Windows Vulkan loader resolver; 46: romfs_read; 47: no romfs_dir; 48: game_menu_rows; 49: the game side's
+                                  settings, options lines, Debug actions and post-process passes in its place) */
 
 enum { OUTPUT_TRIAL_EXPIRED, OUTPUT_TRIAL_PREPARING, OUTPUT_TRIAL_READY, OUTPUT_TRIAL_ACTIVE, OUTPUT_TRIAL_SHOWN };
 enum { HOS_MONITOR_CURRENT = 1, HOS_MONITOR_PRIMARY = 2 };
@@ -35,7 +36,7 @@ typedef struct MkwVkMonitor {
 } MkwVkMonitor;
 /* The option ids of the game's own features (Field of view, Damage taken, the cheats, the HUD's layout...) are the game's:
    game/options.h. The ones here are the renderer's and the host's. Every id is answered by the one option callback. */
-#include "../../game/options.h"
+#include "../../game/game.h"   /* (and game/options.h, which it includes: the option ids; GameSettingRow, GamePassList) */
 /* (longshot) the Motion page's rows (host/pad_sdl.c reads them, vk_replay.cpp's option answers them): Motion controls on
    or off, the horizontal's and the vertical's sensitivity in percent, each turned around, and the deadzone (0 to 2) */
 enum { HOS_OPT_GYRO = 18, HOS_OPT_GYRO_SENS_X, HOS_OPT_GYRO_INV_X, HOS_OPT_GYRO_INV_Y, HOS_OPT_GYRO_SENS_Y, HOS_OPT_GYRO_DEADZONE };
@@ -45,10 +46,8 @@ enum { HOS_OPT_DLSS_JITTER_W = 24, HOS_OPT_DLSS_JITTER_H, HOS_OPT_DLSS_JITTER_PH
 /* (longshot) the Audio tab's rows (host/nn_audio.c reads them every 100 ms): the volume in percent, and no sound while
    another window has the focus */
 enum { HOS_OPT_VOLUME = 27, HOS_OPT_MUTE_BACKGROUND };
-/* (longshot) the Controls tab's Walk mode and Walk speed (host/nn_hid.c: the Walk control, HOS_KEY_WALK): 0 Link walks
-   while its key is held, 1 one press walks and the next runs again; how far the movement keys then tilt the left stick, in
-   percent of the way (15 to 90) */
-enum { HOS_OPT_WALK_MODE = 49, HOS_OPT_WALK_SPEED };
+/* (49 and 50 were Walk mode and Walk speed, 97 the Sprint row: the sprint-walk system mod's settings now (game/mods/sprint-walk),
+   which keep the numbers only as their legacy ids, for input recordings made before. Not reused) */
 /* (longshot) the Insert menu's HDR set to Native (host/nn_vi.c QueryDisplayHdrStatus and QueryDisplayHdrPaperWhite): whether
    the game is told its display is HDR10 (the swapchain is one), and the peak and paper white it is told, in nits */
 enum { HOS_OPT_HDR_NATIVE = 40, HOS_OPT_HDR_PEAK, HOS_OPT_HDR_WHITE };   /* (43 and 44 are the game's: game/options.h) */
@@ -70,9 +69,6 @@ enum { HOS_OPT_FPS_CAP = 53 };
 enum { HOS_OPT_HOLD_TOGGLE = 54 };
 /* Audio output: 0 Auto, 1 Stereo, 2 5.1, 3 Mono. Only Mono averages final stereo output live. */
 enum { HOS_OPT_AUDIO_OUTPUT = 57 };
-/* (HOS_OPT_SPRINT, 97: the Controls tab's Sprint row, game/oot_sprint.c: 1 on, 0 Sprint's key and button do
-   nothing) */
-enum { HOS_OPT_SPRINT = 97 };
 /* (HOS_OPT_SPRINT_TOGGLE, 98: the Controls page's Toggle for Sprint, toggle_sprint=: 1, a press of Sprint's key or button
    turns it on and the next or Link's state turns it off (game/oot_sprint.c); 0, the default: Sprint while held) */
 enum { HOS_OPT_SPRINT_TOGGLE = 98 };
@@ -393,9 +389,26 @@ typedef struct MkwVkHost {
        renderer's only way to the game's files (the overlays' menu font: gpu/vk/vk_imgui.cpp) */
     uint8_t *(*romfs_read)(const char *rel, size_t *n, size_t limit);
     void (*romfs_free)(void *p);
-    /* (version 48, longshot) the game's rows of the Insert menu (game/game.h game_menu_rows, game/menu/): plain data, *count
-       of them, which the menu adds to its own at the start (gpu/vk/menu/game_rows.cpp) */
-    const struct GameMenuRow *(*game_menu_rows)(int *count);
+    /* (version 49, longshot) the game side (game/game.h, the game's Rust in the executable), which the renderer's module
+       reaches only through this table. The game's settings, every system mod's (GameSettingRow), which the Insert menu draws
+       in place by key (gpu/vk/menu/game_rows.cpp): their rows (valid until settings_generation has changed twice), a value
+       by key as an int, a set as the player's, a value's text and its hint. The options file's lines: each line read handed
+       over, and the game's own lines to write back (gpu/vk/vk_menu.cpp's load and save). A Debug tab action (the menu's
+       code: game_cheat_action). The post-process passes to draw this frame (the CRT filter, colour vision: game_post_passes).
+       Any thread. Version 48's game_menu_rows (game/menu/rows.c) is gone: those rows are system mods' settings */
+    uint64_t (*game_settings_generation)(void);
+    int (*game_setting_count)(void);
+    const struct GameSettingRow *(*game_setting_row)(int i);
+    int (*game_setting_get)(const char *key);
+    void (*game_setting_set)(const char *key, int value);
+    void (*game_setting_text)(const char *key, int value, char *out, size_t cap);
+    void (*game_setting_hint)(const char *key, int value, char *out, size_t cap);
+    void (*game_options_load)(const char *key, const char *value);
+    const char *(*game_options_key)(int i);
+    void (*game_options_value)(const char *key, char *out, size_t cap);
+    int (*game_options_has)(const char *key);
+    int (*game_cheat_action)(int code);
+    const GamePassList *(*game_post_passes)(void);
 } MkwVkHost;
 /* (version 35) a cheat's kind: a heading (no opcodes), a data cheat (switched), a master cheat (always on), not supported (note) */
 enum { MKWVK_CHEAT_HEADING, MKWVK_CHEAT_DATA, MKWVK_CHEAT_MASTER, MKWVK_CHEAT_UNSUPPORTED };

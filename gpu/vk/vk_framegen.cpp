@@ -569,8 +569,9 @@ bool init_crt(int filter) {
 
 VkImage record_crt(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t sh, uint32_t dw, uint32_t dh,
                    VkImageView& output_view) {
-    const int mode = opts.crt_filter;
-    const auto raster = crt_policy::raster(dw, dh, opts.crt_lines);
+    const GamePasses passes = menu_game_passes();   // (the CRT system mod's pass: game/game.h game_post_passes)
+    const int mode = passes.crt_filter;
+    const auto raster = crt_policy::raster(dw, dh, passes.crt_lines);
     const int filter = mode <= 2 ? 0 : mode - 2;
     if (!src || !sw || !sh || !raster.w || !raster.h || !init_crt(filter)) return VK_NULL_HANDLE;
     if (crt.rw != raster.w || crt.rh != raster.h || crt.w != dw || crt.h != dh) {
@@ -1096,8 +1097,8 @@ WideSides wide_sides() {
     // (KEEP_VTABLES 1 and 3: the pause / system menus and the loading fade, whose layout game/hos_wide_ui.c then places as the
     // HUD's. 0, the item wheel's background, and 2, the event fade, keep covering the whole picture)
     constexpr uint32_t kMenus = 0xa;
-    const int* wide_menus_row = menu_game_value(HOS_OPT_WIDE_MENUS);   // (the game's Ultrawide menus row, game/menu/rows.c)
-    const int wide_menus = wide_menus_row ? *wide_menus_row : 1;
+    int wide_menus = 1;   // (the widescreen system mod's Ultrawide menus setting; 1 without it)
+    menu_game_setting("ultrawide_menus", &wide_menus);
     const float margin = host->wide_menus(wide_menus ? 0x1fu & ~kMenus : 0x1fu);
     extern std::atomic<int64_t> world_drawn_at;
     extern int64_t presents_now;
@@ -1131,7 +1132,7 @@ VkImage framegen_scale(VkCommandBuffer cmd, VkImageView src, VkImage image, uint
     // picture whatever the shrink, and fine detail shimmered)
     const bool shrink = source.w > dw || source.h > dh;
     const bool scaling = opts.upscale || opts.sharpness || wide.side || shrink;
-    const bool tube = crt_policy::enabled(opts.crt_filter, pq);
+    const bool tube = crt_policy::enabled(menu_game_passes().crt_filter, pq);   // (the CRT system mod's pass)
     if (!scaling && !tube) return VK_NULL_HANDLE;
     if (scaling && !init_scale()) return VK_NULL_HANDLE;
     // (pq: the game's own HDR10 picture (Native HDR), PQ codes in RGB10A2. Scaled into RGB10A2 images by fg_scale_pq: through

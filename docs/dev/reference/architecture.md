@@ -52,7 +52,7 @@ about Ocarina of Time is in `game/` ([its README](../../../game/README.md)). The
   `gpu/` (bar the lift's runtime, `a64.h`).
 - [`game/game.h`](../../../game/game.h): what the game gives the host and the renderer. Its start (`game_init`), the
   frame's hooks, the input hooks, the control bridge's game commands, the Mods and Cheats pages, the performance
-  summary, the files mods replace and the game's rows of the Insert menu. With [`game/options.h`](../../../game/options.h), the game's option ids, it is
+  summary, the files mods replace, the game's settings for the Insert menu and its post-process passes. With [`game/options.h`](../../../game/options.h), the game's option ids, it is
   all `host/` and `gpu/` include of `game/`. Its names are generic (`game_*`): no file of `host/` or `gpu/` names an
   `oot_` symbol.
 
@@ -600,18 +600,24 @@ MENU_MODULE(hdr) {
 
 ### The game's rows
 
-A row is the game's when it changes the game, not the picture, and is plain data: Field of view, Text speed, Text size,
-Skip title screen, Skip opening, Discord status, Ultrawide menus. It goes in `game/menu/` as a `GameMenuRow`
-([`game/game.h`](../../../game/game.h)): its key, texts, tab, kind (toggle, slider or choice), option id
-([`game/options.h`](../../../game/options.h)), range, default, choices and hints, and its place (`after` or `before` a
-key, `order`). The game's build compiles `game/menu/*.c` with the game's C, and the host hands the table to the renderer
-(`MkwVkHost`'s `game_menu_rows`).
+A row is the game's when it changes the game, not the picture: Field of view, Text speed and size, Skip title screen,
+Skip opening, Discord status, Sprint, Walk mode and speed, Ultrawide menus, the HUD's layout and placement, the CRT
+filter, Colour vision, Shadow resolution, Damage taken and the Debug tools' cheat rows. Each is a setting of the system
+mod that owns the feature (`game/mods/<name>`, a `SettingDecl` with the row's key: [game/DESIGN.md](../../../game/DESIGN.md),
+"Settings"), and the Game settings system mod (`game/mods/game-settings`) says where it goes: its tab, section, `after` or
+`before` a key, and its `order`. The game side keeps the value and writes the line of `longshot_options.ini`.
 
-One generic module, `gpu/vk/menu/game_rows.cpp`, adds the rows to the menu in place, as any module adds its own. The
-renderer keeps their values, one int by option id. The menu loads and saves them as every row, under their keys, and the
-option callback (`vk_replay.cpp`) answers `rx_option` for their ids. A row that needs the renderer's code (a `shown`,
-`hint` or `on_change` hook, an action, ImGui) stays in `gpu/vk/menu/`, even when it is about the game: the HUD layout and
-its placement, Damage taken and Autosave (the Debug tools'), Game language.
+The renderer's module reaches the game side only through `MkwVkHost` (version 49: `game_setting_count`, `_row`, `_get`,
+`_set`, `_text`, `_hint` over [`game/game.h`](../../../game/game.h)'s `GameSettingRow`). One generic module,
+`gpu/vk/menu/game_rows.cpp`, adds every game setting to the menu in place, as any module adds its own: an unsaved row
+(the game side writes its line) that reads the game's value before it is drawn (`sync`) and sets it as the player does
+(`on_change`). The renderer only draws them. Its own reactions to a game setting stay its own: Sprint's controls laid
+out when the Sprint setting changes (`apply_sprint_layout`). The Debug tab's panel (`draw_debug_rows`) still draws the
+cheats mod's rows and Damage taken with its own actions, by their values through `menu_game_setting`; its actions
+(Mark position, Teleport, Inventory...) go to `game_cheat_action`. The menu's options file hands the game side every line
+it reads and writes back the game's own lines (`game_options_*`). What the game decides about the picture comes as
+post-process passes (`game_post_passes`): the CRT filter and Colour vision are the CRT and colour-vision system mods'
+passes, which the renderer's own CRT and colour-vision code draws (`menu_game_passes`).
 
 ### The core's rows and the checks
 
@@ -619,8 +625,8 @@ its placement, Damage taken and Autosave (the Debug tools'), Game language.
 custom rows it still draws itself (Custom output size's text field, the Controls row's bindings grid, the Debug tools'
 panel: `Custom` items in the model, `bespoke_row`); the Mods tab's lines are drawn by `draw_mods`. Checks:
 `tests/test_menu_modules.py` builds every module (no game) and fails on a missing anchor, a cycle or a doubled key; a
-check that reads rows uses `tests/menu_model_fixture.py` (`menu_text()`, `built_menu()`, and `game_rows()` for the
-game's), and `tests/test_settings_table.py` compares the menu as built with the settings table in
+check that reads rows uses `tests/menu_model_fixture.py` (`menu_text()`, `built_menu()`; the game's settings are not
+built there, no game side), `tests/test_menu_ini_keys.py` counts the system mods' keys from the Game settings mod's table, and `tests/test_settings_table.py` compares the menu as built with the settings table in
 [graphics and controls](../../user/graphics-and-controls.md).
 
 ## Tools

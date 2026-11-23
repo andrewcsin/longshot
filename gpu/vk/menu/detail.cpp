@@ -1,5 +1,6 @@
 // The Insert menu's Detail rows (#1633): the Graphics tab's Detail section, after HDR: how sharp textures stay at a slant
-// (anisotropic filtering, its samplers made again on a change by set_row) and how large the sun's shadow maps are.
+// (anisotropic filtering, its samplers made again on a change by set_row) and how far the short grass reaches. (Shadow
+// resolution, after Grass distance, is the shadows system mod's setting: game/mods/shadows, drawn by game_rows.cpp.)
 #include "menu_module.h"
 
 #include <string>
@@ -17,19 +18,6 @@ const char* tx_grass_distance(int v) {
     static const char* t[] = {"Game's", "2x", "3x", "4x"};
     return (unsigned)v < 4 ? t[v] : t[0];
 }
-/// Shadow resolution: the sun's cascades at the game's own sizes (game/oot_shadow.c). Auto, the default, takes the size
-/// for the card's memory (menu_shadow_res)
-const char* tx_shadow_res(int v) {
-    static const char* t[] = {"Auto", "Game's", "High", "Highest"};
-    return (unsigned)v < 4 ? t[v] : t[0];
-}
-MODULE_HINTS(hn_shadow_res, 0,
-             "Chosen from the graphics card's memory: the game's size on 4 and 6 GB, High on 8 GB, Highest on 12 GB or "
-             "more.",
-             "1600 pixels a side, the console's. About 31 MB of video memory.",
-             "2200 pixels a side. About 58 MB of video memory.",
-             "3072 pixels a side, the game's own highest, and the shadows near you shimmer less while the camera moves. "
-             "About 113 MB of video memory.")
 } // namespace
 
 MENU_MODULE(detail) {
@@ -50,16 +38,7 @@ MENU_MODULE(detail) {
               .value = &opts.grass_distance,
               .lo = 0, .hi = 3,
               .preset_exempt = true,
-              .text = [](int v) { return std::string(tx_grass_distance(v)); }})
-        .row({.key = "shadow_resolution",
-              .label = "Shadow resolution",
-              .help = "The size of the sun's shadow maps: higher keeps the shadows of thin things near you, such as chains, fences and "
-                      "leaves, smooth instead of stair-stepped, for more video memory and a little GPU time. Highest also makes them "
-                      "shimmer less while the camera moves. Applies at once.",
-              .value = &opts.shadow_res,
-              .lo = 0, .hi = 3,
-              .text = [](int v) { return std::string(tx_shadow_res(v)); },
-              .hint = hn_shadow_res});
+              .text = [](int v) { return std::string(tx_grass_distance(v)); }});
 }
 
 } // namespace mkwvk

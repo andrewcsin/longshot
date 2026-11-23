@@ -12,7 +12,7 @@ to automatic sending, below). Crash records and logs themselves are covered in [
 | [`host/hos_crash_dialog.h`](../../../host/hos_crash_dialog.h) | Every decision, testable alone: addresses, when to offer sending, the report's fields and limits, the release flag, the answer |
 | [`gpu/vk/vk_crash_window.cpp`](../../../gpu/vk/vk_crash_window.cpp) | The window, in `longshot_vk`, drawn like the Insert menu; entry point `mkwvk_crash_page` ([`crash_window_api.h`](../../../gpu/vk/crash_window_api.h)) |
 | [`gpu/vk/compat/longshot_redact.h`](../../../gpu/vk/compat/longshot_redact.h) | The one redaction rule for logs, the crash report and the Insert menu's Bug report |
-| [`nx2/addresses.ini`](../../../nx2/addresses.ini) | `crash_reports` (the telemetry endpoint, which keeps the reports where only the team reads them) |
+| [`assets/addresses.ini`](../../../assets/addresses.ini) | `crash_reports` (the telemetry endpoint, which keeps the reports where only the team reads them) |
 | `longshot_crash.ini` | In the game folder, written by the launcher: `send=1` sends reports without asking |
 
 ## How it runs
@@ -40,11 +40,9 @@ A crash record that no helper showed (`bug-reports/shown.txt` lists those shown)
 (`longshot --crash-show <record> <game folder> <log> <options>`).
 
 **Report automatically** is offered only for a crash record (not an unclean end), only when `longshot_version.txt` has
-`crash_reports=`, and only until sent. The build's finish writes it with `version=` and `source=`
-(`build_driver::folder::version_text`), from the tree's `nx2/addresses.ini` when its address is `https://`.
-<!-- TODO(main): the old builder wrote crash_reports= only in a build from packaged tools, so a checkout's build had no
-Report automatically; longshot-build writes it whenever addresses.ini has it (checkouts too). Decide which is meant,
-and update the nx2/addresses.ini path here and in the table above if the file moves. -->
+`crash_reports=`, and only until sent. The build's finish writes it (`build_driver::folder::version_text`), from
+`assets/addresses.ini` when its address is `https://`, only in a build from packaged tools (a `VERSION` or
+`version.txt` at the tools' root); a build from a checkout has no Report automatically.
 
 Posting uses the system's `curl`: `--disable` (ignores `.curlrc`), `--proto =https`, no redirects, 10 s to connect and
 25 s in all. On Linux it runs without the game's `LD_LIBRARY_PATH` and `LD_PRELOAD`.

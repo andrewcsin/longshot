@@ -136,8 +136,7 @@ and `chore` are left out of the release notes ([releases](reference/releases.md#
 **A change the game runs is tested in the game on your own PC before its pull request opens**, where it matters (its
 area, your GPU, driver and OS): `forge.py pr create --tested-in-game "where it ran and what you saw"`, posted as the
 first comment. `pr create` refuses a branch that touches `gpu/`, `host/`, `rust/`, `assets/` or `third_party/` without it
-(`GAME_PATHS` in `scripts/check_pr_description.py`); `--force` skips that. <!-- TODO(main): GAME_PATHS still lists
-nx2/, not rust/. --> A change the game doesn't run (docs, tests, a
+(`GAME_PATHS` in `scripts/check_pr_description.py`); `--force` skips that. A change the game doesn't run (docs, tests, a
 script) runs the way it is used.
 
 ### The description

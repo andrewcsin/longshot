@@ -409,9 +409,9 @@ if (hos_site_on_text_letterStep) hos_site_fn_text_letterStep(c);    /* the state
    another site already finds says `in` that site instead of repeating its words.
 3. Check it: `longshot-build lift --work <work folder>` places every site as a build does and prints a line per site
    saying how it was found, or stops naming what did not resolve ([below](#why-a-build-stops-here)); with every other
-   function's key unchanged it lifts only the units the new site touches.
-   <!-- TODO(main): `longshot-lift sites --image <dir> --plan <file> --tables host/game` checks sites without a lift, but
-   its --plan is the old lifter's lift_plan.txt; it needs a plan from the new discovery (or none) once nx2/ is gone. -->
+   function's key unchanged it lifts only the units the new site touches. Without a lift, `longshot-lift sites --image
+   <work folder>/image --tables host/game` places the sites over the image's own discovery, a line each, and exits 1
+   naming any that does not resolve or fit, as the lift would stop.
 4. Give the host its line in `host/game/sites.def`: `HOS_SITE_ENGINE(<ident>, "<name>", <callback>)` for an engine
    feature, on from the start; `HOS_SITE(<ident>, "<name>")` for a named hook nothing in the engine uses yet. The callback
    is `void <callback>(Ctx *A64_NOESC c)` and reads and writes the registers `args` names in `c`.

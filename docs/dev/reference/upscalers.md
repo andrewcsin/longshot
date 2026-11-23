@@ -34,21 +34,21 @@ instead runs on its own inputs (`vk_fsr3_inputs.cpp`), which carry the camera's 
 
 ## Vendor files
 
-`longshot-build` downloads nothing and puts no vendor runtime in the game folder. `--upscaler dlss` builds DLSS in
-against NVIDIA's SDK in `LONGSHOT_NGX_SDK`; `--upscaler fsr4` builds FSR 4 in from AMD's MIT headers in
-`third_party/fidelityfx`; XeSS is in every Windows build. `scripts/fetch.py` downloads a vendor's files only with its
-license accepted, at one pinned commit, and checks every file against its SHA-256
-([setup](../setup.md#upscaler-sdks-optional)); `--game <folder>` puts the runtime where the game looks. How players
-turn them on is in [advanced setup](../../user/advanced.md#optional-upscalers).
+`longshot-build` downloads a vendor's files only when asked (`--upscaler dlss,fsr4,xess`) and only with its license
+accepted (`--accept-licenses nvidia,amd,intel`, which a launcher passes once the player said yes; `license_not_accepted`
+otherwise). Each file comes from its vendor at one pinned release, is checked against its SHA-256, and is kept in the
+builder's cache (`<cache>/runtimes/`) for every later build (`rust/crates/build-driver/src/runtimes.rs`). The accepted
+licenses are kept in `longshot_build.json`, so `update` needs no new answer. `scripts/fetch.py` downloads the same
+files for a developer ([setup](../setup.md#upscaler-sdks-optional)). How players turn them on is in
+[advanced setup](../../user/advanced.md#optional-upscalers).
 
-| Engine | Build in | Runtime | The game looks in, in order |
+| Engine | `--upscaler` | What the build puts in the game folder | The game looks in, in order |
 |---|---|---|---|
-| DLSS | `--upscaler dlss`, with `LONGSHOT_NGX_SDK=<sdk folder>` (`fetch.py dlss`) | `nvngx_dlss`, `nvngx_dlssg` | `RX_VK_DLSS_DIR`, the game folder's `ngx`, then `%LOCALAPPDATA%\Longshot\ngx` (Windows) or `$XDG_DATA_HOME/longshot/ngx`, else `~/.local/share/longshot/ngx` (Linux). NGX takes the newest runtime it finds across them |
-| FSR 4 | `--upscaler fsr4` | `fetch.py fsr` (Windows): FSR SDK v2.4.0 (FSR 4.1.2), `amd_fidelityfx_loader_vk.dll` and `amd_fidelityfx_upscaler_vk.dll`, with `LICENSE-AMD-FSR-SDK.md` | `RX_VK_FSR_DIR`, the executable's folder (`bin`), then the game folder |
-| XeSS | every Windows build | `fetch.py xess` (Windows): `libxess.dll` 2.0.2.68 (78 MB), with Intel's license and notices | `RX_VK_XESS_DIR`, the executable's folder, then the game folder |
+| DLSS | `dlss`: DLSS v310.9.16; built in from NVIDIA's SDK (`LONGSHOT_NGX_SDK` overrides it, and nothing of NVIDIA's is downloaded) | `nvngx_dlss`, `nvngx_dlssg` in `ngx/` | `RX_VK_DLSS_DIR`, the game folder's `ngx`, then `%LOCALAPPDATA%\Longshot\ngx` (Windows) or `$XDG_DATA_HOME/longshot/ngx`, else `~/.local/share/longshot/ngx` (Linux). NGX takes the newest runtime it finds across them |
+| FSR 4 | `fsr4`: built in from AMD's MIT headers in `third_party/fidelityfx` | Windows: FSR SDK v2.4.0 (FSR 4.1.2), `amd_fidelityfx_loader_vk.dll` and `amd_fidelityfx_upscaler_vk.dll`, with `LICENSE-AMD-FSR-SDK.md`, beside the game | `RX_VK_FSR_DIR`, the executable's folder (`bin`), then the game folder |
+| XeSS | `xess` (in every Windows build) | Windows: `libxess.dll` 2.0.2.68 (78 MB), with Intel's license and notices, beside the game | `RX_VK_XESS_DIR`, the executable's folder, then the game folder |
 
-<!-- TODO(main): the old builder copied the DLSS runtimes into the game folder's ngx/ (and fetched FSR and XeSS with
---fetch-*); longshot-build does neither. Say who does now (the launcher, fetch.py --game). -->
+- A vendor DLL in the game folder that is not the pinned one (a newer one put there by hand) is left alone.
 
 - `longshot-build update` keeps the folder's upscalers; `--upscaler` given to it changes them (`--upscaler none` takes
   them out).

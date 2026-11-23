@@ -43,9 +43,9 @@ manager, or over the network. Copy it whole rather than picking files out of it;
 list belong together.
 
 The game reads its files from your `.nup`, by the path it had on the PC that built it. Copy the `.nup` to the Deck as
-well, to the same path (the same folder under the same user name), or the game says it can't find it.
-<!-- TODO(callers): a player's way to point a copied game folder at its .nup's new place (longshot-build index --game
-<nup> --out <folder> writes only the index); then say it here instead. -->
+well, to the same path (the same folder under the same user name), or the game says it can't find it. If the
+launcher on the Deck finds the `.nup` gone, it offers **Pick the .nup again** and builds the folder again from it, which
+on the Deck takes the evening a build there takes.
 
 The game's code is compiled to fit the CPU of the PC that built it, and a newer PC may use instructions the Deck's
 CPU doesn't have: a game copied from that PC can close as soon as it starts. Whether your PC is safe is hard to
@@ -54,10 +54,8 @@ own command line ([what that is](advanced.md#the-builder-from-the-command-line),
 `RX_MARCH=x86-64-v3` in front of it:
 
 ```sh
-RX_MARCH=x86-64-v3 ./Longshot-<version>-x86_64.AppImage --cli --nup ~/your-game.nup --out ~/Games/Longshot
+RX_MARCH=x86-64-v3 ./Longshot-<version>-x86_64.AppImage --cli build --game ~/your-game.nup --out ~/Games/Longshot
 ```
-
-<!-- TODO(callers): the AppImage's command line once it runs longshot-build. -->
 
 
 `x86-64-v3` is the level the Deck's CPU runs. A plain launcher build on a PC no newer than the Deck's CPU usually

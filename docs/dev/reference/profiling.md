@@ -235,7 +235,7 @@ user name, saves, logs, game files or IDs are sent.
 | Counting, summaries, sending (system curl, off the render thread) | [`gpu/vk/perf_report.cpp`](../../../gpu/vk/perf_report.cpp), [`perf_curl.cpp`](../../../gpu/vk/perf_curl.cpp) |
 | The tick | `send=1` in the game folder's `longshot_perf.ini` (`keep_sent=0` keeps no copies), written by the launcher |
 | Waiting and sent summaries | `perf_pending/` (48 at most), `perf_sent/` (each summary the relay took, as sent; the game keeps them all, `nx2/perf_report.py` keeps the last 48) |
-| Relay address | `perf_reports=` in `longshot_version.txt`, which the build's finish stamps from [`nx2/addresses.ini`](../../../nx2/addresses.ini) <!-- TODO(main): build-driver still reads nx2/addresses.ini; update this path if the file moves --> |
+| Relay address | `perf_reports=` in `longshot_version.txt`, which the build's finish stamps from [`assets/addresses.ini`](../../../assets/addresses.ini), in a build from packaged tools only (a `VERSION` or `version.txt` at the tools' root) |
 | Map, movies and Link's pose | the host's `hos_perf_info` (`MkwVkHost::perf_info`) |
 | Local stand-in sender, for checks and testing | see [Tools](#tools) |
 

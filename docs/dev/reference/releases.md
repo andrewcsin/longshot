@@ -19,8 +19,8 @@ One Forgejo release of MagicBeanDev/Longshot: a tag, a page with the notes, and 
 
 | File | What it is |
 |---|---|
-| `LongshotBuilder-<v>-windows-x64.zip` | the Windows builder: the setup as `LongshotBuilder.exe`, the builder and Longshot's sources in `LongshotBuilder\`, the prebuilt third-party objects, `tools.lock`, `VERSION`, `recomplauncher.json` |
-| `Longshot-<v>-x86_64.AppImage` | the Linux builder: `longshot-build`, Longshot's sources, the prebuilt third-party objects, `tools.lock`, `recomplauncher.json` <!-- TODO(callers): confirm the AppImage's contents once it carries longshot-build and no Python --> |
+| `LongshotBuilder-<v>-windows-x64.zip` | the Windows builder: at the top the setup as `LongshotBuilder.exe`, `tools.lock`, `VERSION`, `recomplauncher.json`; in `LongshotBuilder\` the app, `LongshotBuilder-Setup.exe` and `LICENSE`; in `LongshotBuilder\tools\` `bin\longshot-build.exe`, the tree (`host`, `gpu`, `third_party`, `assets\{profiles,pipeline_states,prompt_faces,longshot.png}`, `builder\setup\longshot.ico`), `third_party_objects\` and `version.txt`. The setup adds `tools\llvm-mingw`, `tools\cpm` and `tools\third_party` |
+| `Longshot-<v>-x86_64.AppImage` | the Linux builder: `AppRun`; in `usr/share/longshot/` `bin/longshot-build`, the tree (`host`, `gpu`, `third_party`, `assets`, `builder/linux/`), `third_party_objects/`, `tools.lock`, `VERSION`, `LICENSE`, `licenses/`. Its tools, which its first start downloads by `tools.lock`, take the places `usr/lib/longshot/{emsdk,ffmpeg,sdl2,sysroot}` and `usr/share/longshot/cpm` of the install. No Python in either builder |
 | `tools.lock` | the build tools the builders download ([tools.lock](#toolslock)) |
 | `SHA256SUMS`, `SHA256SUMS.sig` | each file's SHA-256 (`sha256sum` format), and its signature by the release key |
 
@@ -234,11 +234,10 @@ The builders' build tools aren't in the release. [tools.lock](../../../tools.loc
 
 | System | Tools |
 |---|---|
-| Windows | `llvm-mingw` (clang, lld, the LLVM tools), `python` (with the prompt packages), `cpm` (FFmpeg, Vulkan and SPIR-V headers, VMA, dav1d), `third-party` (prebuilt `third_party` files) |
+| Windows | `llvm-mingw` (clang, lld, the LLVM tools), `cpm` (FFmpeg, Vulkan and SPIR-V headers, VMA, dav1d), `third-party` (prebuilt `third_party` files) |
 | Linux | `emsdk` (LLVM's clang and lld), `sysroot` (glibc 2.35), `ffmpeg` (with dav1d), `sdl2`, `cpm` (Vulkan, SPIR-V and VMA headers) |
 
-<!-- TODO(callers): no player's build runs Python now; drop the Windows `python` tool (and `tools.py assemble python
---requirements nx2/prompt_requirements.txt` below) here when tools.lock drops it. -->
+A trimmed set of tools, and a tools stage of the builder's own, are being built and are not in `tools.lock` yet.
 
 The Windows setup, the AppImage's first start and the launcher download each tool from the first URL that answers,
 check its size and SHA-256, and unpack it; a tool another installed version has is reused. The first URLs are
@@ -255,8 +254,8 @@ token as `RELEASE_TOKEN`; one over 100 MB needs `FORGEJO_UPLOAD_API` set to the 
   `tools.py mirror <name>` uploads the copy and makes it the first URL. For llvm-mingw, also update
   `LINUX_LLVM_MINGW` in `scripts/builder_package.py` to the same release's Linux build, which CI cross-builds with
   (`tests/test_windows_on_linux.py` checks they match).
-- **An archive Longshot makes** (Windows `python`, `cpm`, `third-party`): `tools.py assemble python --requirements
-  nx2/prompt_requirements.txt --out <zip>`, `assemble cpm --add <CPM folder> --out <zip>` or `assemble third-party --from
+- **An archive Longshot makes** (Windows `cpm`, `third-party`): `tools.py assemble cpm --add <CPM folder> --out <zip>`
+  or `assemble third-party --from
   <archive with tools/third_party> --out <zip>`, then `tools.py add <name> <version> <zip> --dest <folder> --prefix <folder>`. Check nothing made from the game is in it.
 - **A Linux tool:** change its version and `sha256` pin in `scripts/linux/deps.sh`, run `scripts/linux/docker.sh tools`
   (it builds and packs each into `build-linux/docker-deps/tools/` and writes the `tools.py add` lines to

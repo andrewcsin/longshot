@@ -32,7 +32,8 @@ in place: **keep the .nup where it was**, or the game stops with `nup_moved` and
 | `--jobs N` | Workers for every step that runs side by side: the lift's units, the compilers, the prompts' textures, the shader preparation. Default: `LONGSHOT_JOBS`, else one per CPU thread but one; `0` is the default. The [memory gate](#the-compiler-memory-gate) holds back the big compiles either way |
 | `--json` | [Events](build-events.md) as JSON Lines on stdout, and nothing else there. Without it, the same as text for a person |
 | `--language <code>` | The game's language (`en-US`, `en-GB`, `fr`, `fr-CA`, `de`, `it`, `es`, `es-419`, `pt-BR`, `nl`, `pl`, `ru`, `ja`, `ko`, `zh-Hans`, `zh-Hant`). Default: the folder's, else the system's (`LC_ALL`, `LC_MESSAGES`, `LANG`, `LANGUAGE`), else `en-US`. `update` keeps the folder's |
-| `--upscaler dlss,fsr4\|none` | Upscalers built in. `dlss` needs NVIDIA's SDK in `LONGSHOT_NGX_SDK` ([setup](../setup.md#upscaler-sdks-optional)). `update` keeps the folder's unless given |
+| `--upscaler dlss,fsr4,xess\|none` | Upscalers built in and their vendors' runtimes put in the game folder ([below](#the-upscalers-runtimes)). `update` keeps the folder's unless given |
+| `--accept-licenses nvidia,amd,intel` | The vendors' licenses the player accepted: a runtime is downloaded only with its vendor's (`license_not_accepted` otherwise). Kept in `longshot_build.json` for `update` |
 | `--compile-shaders most\|all` | What the shader preparation builds, written to `longshot_options.ini` (`compile_shaders=`): `most` (default), or `all`, the predicted pipelines too (about 40 % more time) |
 | `--no-prepare-shaders` | Leave the shader preparation to the game's first start |
 | `--user <folder>` | The user folder the game is started with: its `mods.json` says which mods' ExeFS patches go in |
@@ -51,6 +52,9 @@ For developers, to run and time a stage alone. Each takes `--json`.
 | `longshot-build index --game <file.nup> --out <folder>` | The romfs's index alone, into `<folder>` |
 | `longshot-build lift --work <dir> [--store <dir>] [--jobs N]` | The lift, from `<dir>/image/` to `<dir>/gen/`, with the tree's tables and guest profile |
 | `longshot-build compile --work <dir> [--store <dir>] [--jobs N] [--upscaler ..]` | The compile of `<dir>/gen/` and the tree into `<dir>/build/`, with the environment's switches (a release build only with `RX_RELEASE=1`) |
+| `... compile --only renderer\|game` | The renderer alone (no lift needed: `dev.py vk`), or the game without the renderer |
+| `... compile --dry-run` | What it would compile, and which files it reads are missing; nothing compiled |
+| `... compile --third-party-objects <dir>` | The release's prebuilt third-party set, written to `<dir>`; no game needed |
 
 The lifter has its own command for its parts, `longshot-lift` (`lift`, `discover`, `sites`, `profile`, `words`,
 `decode`; [the builder](builder.md#the-whole-lift)).
@@ -106,7 +110,7 @@ empty, `0`, `false`, `off` or `no` is off.
 | `RX_RELEASE=1` | A release build: no console window, shaders prepared before the title. `build` and `update` always are; `compile` only with it |
 | `LONGSHOT_THIRD_PARTY_OBJECTS=<dir>\|0` | The prebuilt third-party objects. Default: the tools' `third_party_objects/`; `0`: compile them |
 | `LONGSHOT_TRACY=1`, `LONGSHOT_TRACY_FIBERS=1` | A Tracy build ([profiling](profiling.md#tracy)); the game's fibers told to Tracy |
-| `LONGSHOT_NGX_SDK=<dir>` | NVIDIA's NGX SDK, for `--upscaler dlss`; ignored by a build that did not ask for DLSS |
+| `LONGSHOT_NGX_SDK=<dir>` | NVIDIA's NGX SDK for `--upscaler dlss`, in place of the one the builder downloads; ignored by a build that did not ask for DLSS |
 | `LONGSHOT_VERSION=<name>` | The release's name. Default: a `VERSION` or `version.txt` file at the root, else `git describe` of the version tags |
 
 **The tools**
@@ -126,9 +130,25 @@ empty, `0`, `false`, `off` or `no` is off.
 shader preparation runs the game without the builder's own environment (its `LONGSHOT_*` switches, the AppImage's
 libraries), but with `LONGSHOT_SHADER_STORE`, so it prepares in the store the game plays with.
 
-<!-- TODO(dev.py): build_compile reads RX_VK_ONLY and RX_GAME_ONLY (Mode::RendererOnly, Mode::GameOnly), but
-longshot-build's compile_options sets Mode::Game, so neither reaches a longshot-build command today; dev.py vk and
-dev.py pack's game-only packs need a way in (an option, or compile_options keeping the mode). -->
+**The lift** takes `LONGSHOT_LIFT_REG_CALLS=1`: direct calls pass guest registers in machine registers (off by
+default; `longshot-lift lift --reg-calls`). A function of more than 60,000 mid IR instructions is split into pieces of
+about 20,000 for the compiler (`longshot-lift lift --split-over N --split-piece N`; `0`: no split), and lifted units are
+compiled with two caps on LLVM's slowest passes (`-mllvm -cgpp-huge-func=1000 -grow-region-complexity-budget=1000`).
+On this PC they took the compile's CPU time from 2,172 s to 1,821 s, and the longest unit from 171.5 s to 13.4 s.
+
+## The upscalers' runtimes
+
+The builder downloads the vendors' files a build asks for itself (`rust/crates/build-driver/src/runtimes.rs`), each
+from its vendor at one pinned release, checked against its SHA-256, and kept in `<cache>/runtimes/` for every later
+build. Nothing is downloaded without its vendor's license in `--accept-licenses`.
+
+| `--upscaler` | Vendor | What the game folder gets |
+|---|---|---|
+| `dlss` | NVIDIA, DLSS v310.9.16 | DLSS built in from NVIDIA's SDK (`LONGSHOT_NGX_SDK` overrides the downloaded one, and then nothing of NVIDIA's is downloaded); DLSS's and DLSS Frame Generation's runtimes in `ngx/` |
+| `fsr4` | AMD, FSR SDK v2.4.0 | FSR 4 built in from AMD's MIT headers; on Windows, AMD's Vulkan DLLs and licence beside the game. On Linux nothing is downloaded: the player's own Vulkan FSR 4 library is loaded |
+| `xess` | Intel, XeSS 2.0.2.68 | Windows only: `libxess.dll` and Intel's licence and notices beside the game (XeSS is in every Windows build) |
+
+A vendor DLL in the game folder that is not the pinned one (the player's own, newer) is left alone.
 
 ## The compiler memory gate
 
@@ -153,7 +173,11 @@ The work folders and the stores are in the per-user cache, apart from the game f
 <cache>/work/<game folder's name>-<hash>/    exefs/, image/, gen/, build/, build_times.json, build.log, longshot-build.lock
 <cache>/store/compile/                       the object store
 <cache>/store/lifts/<key>/                   whole lifts
+<cache>/runtimes/                            the upscalers' downloaded runtimes, by SHA-256
 ```
+
+A launcher sets `LONGSHOT_CACHE` to a folder of its own (the Longshot Launcher: `longshot-build` in its build files
+folder), so its Storage page covers the builder's files too.
 
 The layout and what each holds: [the builder](builder.md#the-stores-and-the-work-folder). A first build writes about
 6 GB of lifted IR and 2 GB of objects there; the builder warns (`low_disk_space`) below 9 GB free for a first build
@@ -182,15 +206,18 @@ addresses, hashes and counts, nothing of the game's code, so it is committed.
 A profile changes the game's code layout and levels: measure it like any perf change (the
 [measure skill](../../../.claude/skills/measure/SKILL.md)), on this PC and another GPU.
 
-<!-- TODO(main): steps 2-3 are read from the code (longshot-lift lift --profile-generate, longshot-build compile,
-host/guest_profile.c, host/hos_paths.h) and not run end to end; no guest.profile is committed yet. -->
+No guest profile is committed yet, so every function is built at the lifted units' level. These steps are written
+from the code and have not been run end to end.
 
 ## Build times
 
 Measured on a Ryzen 9 7900X (12 cores, 30 GB), NVMe SSD, Linux, `--jobs 6`, from `build_times.json` in the work
 folder: a **first build** of the game's 1,011 units took 7 minutes (421 s, the compile 419 s of it; its lift came from
 the store, and a cold lift adds about 15 s at 6 jobs), and an **update with nothing changed** 2.2 s (read 0.8 s, lift
-0.1, compile 0.3, finish 0.9). A rebuild that compiled two changed units and linked took 10.3 s. The shader preparation comes after and is not in these times: about 5 minutes on an RTX 3090 with `most`.
+0.1, compile 0.3, finish 0.9). A rebuild that compiled two changed units and linked took 10.3 s. The shader preparation comes after and is not in
+these times: about 5 minutes on an RTX 3090 with `most`. These were measured before the giant-function split and the
+compile caps (above), which cut the compile's CPU time by 16 %; a build at the default jobs (all CPU threads but one)
+has not been measured yet.
 
 These numbers are quoted in the player docs (`docs/user/`): change them together. How to measure them again:
 [developing](../developing.md#measure-the-build-time).
@@ -213,9 +240,13 @@ the build log, `build.log` in the work folder.
 | `game_running`, `stage_failed` | The new files could not replace the old (the game is running from there) or could not be written; the old game is untouched | Close the game, free room, build again |
 | `disk_full`, `drive_error` | No room, or the drive could not read its own files | Free room; repair the drive (`chkdsk <drive> /f` on Windows) |
 | `not_built_here` | `update` of a folder this builder did not build (no `longshot_build.json`) | `build` into it once |
-| `tools_incomplete`, `stage_not_ready` | The tree is not beside the program | Install the tools again, or `--root` |
+| `tools_incomplete`, `stage_not_ready` | The tree, or a build tool, is not beside the program | Install the tools again, or `--root` |
+| `tool_failed` | A tool the build ran failed | Read `build.log` |
+| `builder_home` | The Windows Builder (`LongshotBuilder.exe`) cannot use its own folder | Install the Builder again, or into another folder |
+| `license_not_accepted`, `bad_license` | An upscaler's vendor files are needed without its license in `--accept-licenses`, or a name there is not `nvidia`, `amd` or `intel` | Accept the license, or build without that upscaler |
+| `download_failed` | A vendor's runtime could not be downloaded, or its SHA-256 did not match | Check the connection and build again |
 | `compiler_missing`, `cpu_unknown`, `vulkan_headers_missing`, `ffmpeg_missing` | A tool or a package is missing | [Setup](../setup.md#3-set-up-the-compiler); `RX_MARCH` for `cpu_unknown` |
-| `dlss_sdk_missing` | `--upscaler dlss` without `LONGSHOT_NGX_SDK` | Fetch the SDK, or build without DLSS |
+| `dlss_sdk_missing` | `--upscaler dlss` without NVIDIA's SDK (not downloaded, no `LONGSHOT_NGX_SDK`) | `--accept-licenses nvidia`, or build without DLSS |
 | `compile_failed`, `link_failed`, `renderer_link_failed` | A file did not compile, or a module did not link | Read `build.log`. The next build does not fail the same way at once: a lifted unit that failed is lifted again, a failed link's objects compiled again |
 | `image_missing`, `lift_missing` | `lift` or `compile` alone, before the stage before it | Run `image`, then `lift` |
 | `bad_jobs`, `bad_language`, `bad_upscaler`, `bad_compile_shaders` | An option's value | The text names what it takes |
@@ -239,7 +270,8 @@ part; `dev.py paths <part>` prints one, for scripts.
 |---|---|---|
 | `bases/` | Shared bases, one per commit of main (`dev.py base`) | |
 | `builder/` | `tools.lock`'s build tools, one folder per `tools.lock` | |
-| `stores/` | The builder's stores, which every base and pack shares (`compile/`, `lifts/`) | `LONGSHOT_STORE` |
+| `store/` | The builder's stores, which every base and pack shares (`compile/`, `lifts/`): `dev.py` passes `--root <tree> --store <this folder>` | `LONGSHOT_STORE` |
+| `cargo/` | The cargo target folder `longshot-build` is compiled in, for every checkout | |
 | `queue/` | The job queue's `history.jsonl`, jobs' `tmp/`, `nvcache/` | `LONGSHOT_QUEUE_STATE` |
 | `config/` | `dev_build.json`, `job_queue.json` | |
 | `work/` | `mise run build`'s work folder (`work-windows/`: `RX_TARGET=windows`) | `--work` |
@@ -248,9 +280,9 @@ part; `dev.py paths <part>` prints one, for scripts.
 | `update/` | `dev.py update`'s worktree `tree/`, `work/`, the game folder's `backups/`, `history.md` | |
 | `tools/` | glslang (`mise run setup`) and Tracy's capture tools (`mise run tracy-tools`) | |
 
-<!-- TODO(dev.py): confirm dev.py gives longshot-build --store <dev folder>/stores (it had stores/objects and
-stores/lifts through LONGSHOT_OBJ_STORE and LONGSHOT_LIFT_STORE, which longshot-build does not read), and that
-`mise run build` runs longshot-build with work/ as its --work. -->
+`mise run build -- <longshot-build args>` is `dev.py packs run -- <args>`: it compiles this checkout's `longshot-build`
+(into `cargo/`, or takes `LONGSHOT_BUILD`, a ready-made one), and runs it with the tree, the store and `work/` as its
+`--work` unless you give one. `mise run build-dev` is `packs run -- compile`.
 
 The queue's tickets are in `$XDG_RUNTIME_DIR/longshot-queue` (Windows: `%LOCALAPPDATA%\Longshot\queue\tickets`).
 Tooling's sign-in and chat files stay in `~/.config/longshot` (`%APPDATA%\Longshot`). A checkout keeps its own

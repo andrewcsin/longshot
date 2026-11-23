@@ -81,6 +81,9 @@ all = { level = "warn", priority = -1 }
 
 [profile.release]
 debug = "line-tables-only"
+# (an arithmetic overflow on what a .nup or a game folder says stops the build with internal_error, never wraps into
+# a wrong size or place; dist inherits it)
+overflow-checks = true
 
 # The builder players get, and what its times are measured with: the release build, optimised across crates (fat
 # LTO, one codegen unit). Slower to build than `release` (a developer's), a little faster to run. `cargo build

@@ -477,7 +477,7 @@ impl Nup {
         while let Some((node, prefix)) = pending.pop() {
             if node < nd {
                 let [_, _, first, count] = self.dirs[node];
-                for &k in self.kids[first as usize..(first + count) as usize].iter().rev() {
+                for &k in self.kids[first as usize..first as usize + count as usize].iter().rev() {
                     let k = k as usize;
                     let path = if k < nd {
                         let [no, nl, _, _] = self.dirs[k];

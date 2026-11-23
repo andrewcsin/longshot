@@ -1,0 +1,361 @@
+//! [`QuickJsHost`]: the script engine as the loader drives it (`api::script::ScriptHost`), all on the main thread.
+//!
+//! It holds the running mods' runtimes in load order (events reach them in that order), the frame's budgets across
+//! them, the promises' settlements, and the workers' pool. Each of its calls lends the runtimes the API's services and
+//! the main thread's token for its length (crate::qjs::lend), so a script's call into the API reaches them.
+
+use std::collections::VecDeque;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use api::bindings::ApiServices;
+use api::call::Settlements;
+use api::error::ApiResult;
+use api::script::{ScriptHost, ScriptMod, StartError};
+use api::services::Services;
+use api::value::Handle;
+use api::{CallbackId, ModId, Value};
+use game_sites::MainThread;
+use host_sys::time::now_ns;
+
+use crate::bind;
+use crate::engine::{Limits, RuntimeHost};
+use crate::limits::{ALL_FRAME_WARN_NS, ENTRY_NS, SETTLE_A_FRAME, SETTLE_NS, WARN_EVERY_NS};
+use crate::natives::NativeSpec;
+use crate::runtime::{HostHooks, InspectLog, InspectNumbers, ModState, ModStats, Shared};
+use crate::worker::{Pool, WorkerServices};
+
+/// The script engine of the game's mods.
+pub struct QuickJsHost {
+    shared: Rc<Shared>,
+    pool: Arc<Pool>,
+    running: Vec<Rc<ModState>>,
+    backlog: VecDeque<(u64, ApiResult<Value>)>,
+    all_warned: i64,
+    limits: Limits,
+}
+
+impl QuickJsHost {
+    /// The host over the generated tables, with the services' native members of Longshot's JavaScript, their hooks,
+    /// and what a worker's runtime calls the API with.
+    #[must_use]
+    pub fn new(natives: &'static [NativeSpec], hooks: Box<dyn HostHooks>, worker_services: WorkerServices) -> Self {
+        let tables = bind::tables::tables();
+        let shared = Shared::new(tables, natives, hooks, Arc::new(Settlements::default()));
+        let pool = Pool::new(tables, natives, worker_services);
+        *shared.pool.borrow_mut() = Some(Arc::clone(&pool));
+        Self { shared, pool, running: Vec::new(), backlog: VecDeque::new(), all_warned: 0, limits: Limits::default() }
+    }
+
+    /// Where the API's promises are settled, from any thread: the services make their promises' answers there.
+    #[must_use]
+    pub fn settlements(&self) -> Arc<Settlements> {
+        Arc::clone(&self.shared.settlements)
+    }
+
+    /// The TypeScript compiler: the loader prepares the system mods' modules through it, on its own thread.
+    #[must_use]
+    pub fn ts(&self) -> Arc<crate::ts::Compiler> {
+        Arc::clone(&self.shared.ts)
+    }
+
+    /// The inspector's log of every fault and stop (`modinspect_log`).
+    pub fn set_inspect_log(&self, f: InspectLog) {
+        *self.shared.inspect_log.borrow_mut() = Some(f);
+    }
+
+    fn lend<R>(&self, main: &MainThread, services: &mut (dyn ApiServices + 'static), f: impl FnOnce() -> R) -> R {
+        self.shared.main.lend(main, || self.shared.services.lend(services, f))
+    }
+
+    fn find(&self, id: &ModId) -> Option<&Rc<ModState>> {
+        self.running.iter().find(|m| &m.id == id)
+    }
+
+    /// The running mods, in load order.
+    #[must_use]
+    pub fn running(&self) -> Vec<ModId> {
+        self.running.iter().filter(|m| !m.stopped.get()).map(|m| m.id.clone()).collect()
+    }
+
+    /// A running mod's numbers as the last frame's end made them (the Mods tab's).
+    #[must_use]
+    pub fn stats(&self, id: &ModId) -> Option<ModStats> {
+        self.find(id).map(|m| m.stats())
+    }
+
+    /// What `inspect()` reads of a running mod beyond its stats.
+    #[must_use]
+    pub fn inspect(&self, id: &ModId) -> Option<InspectNumbers> {
+        self.find(id).map(|m| m.inspect_numbers())
+    }
+
+    /// How many live subscriptions a filter has, all mods together.
+    #[must_use]
+    pub fn filter_subscribed(&self, filter: usize) -> usize {
+        self.running.iter().map(|m| bind::filter_subscribed(m, filter)).sum()
+    }
+
+    fn feature_on(&self, services: &mut (dyn ApiServices + 'static), f: Option<api::bindings::Feature>) -> bool {
+        f.is_none_or(|f| services.has(f))
+    }
+
+    /// An event of one handle (an `Action`'s `pressed`): only that handle's subscribers, mod by mod in load order.
+    pub fn fire_handle(&mut self, main: &MainThread, services: &mut Services, event: u16, handle: Handle, payload: &Value) {
+        self.fire_one(main, services, usize::from(event), Some(handle), payload, None);
+    }
+
+    fn fire_one(
+        &mut self,
+        main: &MainThread,
+        services: &mut (dyn ApiServices + 'static),
+        ei: usize,
+        handle: Option<Handle>,
+        payload: &Value,
+        to: Option<&ModId>,
+    ) {
+        let t = self.shared.tables;
+        let Some(ev) = t.events.get(ei) else { return };
+        if !self.feature_on(services, ev.feature) || ev.handle.is_some() != handle.is_some() {
+            return;
+        }
+        let at = bind::listener_where(t, ei);
+        let round = self.shared.fire_round.get() + 1;
+        self.shared.fire_round.set(round);
+        let mods: Vec<Rc<ModState>> = self.running.iter().filter(|m| to.is_none_or(|id| &m.id == id)).cloned().collect();
+        self.lend(main, services, || {
+            for m in &mods {
+                bind::fire_mod(m, ei, handle, payload, round, &at);
+            }
+        });
+    }
+
+    /// A filter's round: each mod's subscribers in load order (each mod's in the order it subscribed), then the
+    /// exclusive one (the claim's holder's); each sees what the one before left. The draft as the last left it, or
+    /// `None` when one cancelled.
+    pub fn filter(&mut self, main: &MainThread, services: &mut Services, filter: usize, draft: Value) -> Option<Value> {
+        let t = self.shared.tables;
+        let fd = t.filters.get(filter)?;
+        if !self.feature_on(services, fd.feature) {
+            return Some(draft);
+        }
+        let at = t.member_what(Some(fd.ns), fd.name, " filter");
+        let round = self.shared.fire_round.get() + 1;
+        self.shared.fire_round.set(round);
+        let mods = self.running.clone();
+        let mut draft = draft;
+        let go_on = self.lend(main, services, || {
+            for exclusive in [false, true] {
+                for m in &mods {
+                    if m.stopped.get() {
+                        continue;
+                    }
+                    let granted = fd.permission.is_none_or(|p| m.shared.services.take(|s| s.is_some_and(|s| s.granted(&m.id, p))));
+                    if !granted {
+                        continue;
+                    }
+                    let n = m.bind.borrow().subs.len();
+                    for i in 0..n {
+                        if m.stopped.get() {
+                            break;
+                        }
+                        let f = {
+                            let b = m.bind.borrow();
+                            let Some(s) = b.subs.get(i) else { break };
+                            if s.kind != bind::SubKind::Filter(filter) || s.round == round || s.exclusive != exclusive {
+                                continue;
+                            }
+                            match &s.func {
+                                Some(f) => f.clone(),
+                                None => continue,
+                            }
+                        };
+                        if !bind::run_filter(m, filter, &f, &mut draft, &at) {
+                            return false;
+                        }
+                    }
+                }
+            }
+            true
+        });
+        go_on.then_some(draft)
+    }
+
+    /// A kept callback of a mod's (a timer's) called now with `args`: `true` when it was called, `false` when it is
+    /// gone.
+    pub fn callback(&mut self, main: &MainThread, services: &mut Services, id: &ModId, cb: CallbackId, args: &[Value], at: &str) -> bool {
+        let Some(m) = self.find(id).cloned() else { return false };
+        self.lend(main, services, || bind::callback_fire(&m, cb.0, args, at))
+    }
+
+    /// Whether a mod's callback is still kept.
+    #[must_use]
+    pub fn callback_live(&self, id: &ModId, cb: CallbackId) -> bool {
+        self.find(id).is_some_and(|m| bind::callback_live(m, cb.0))
+    }
+
+    /// A mod's kept callback let go: never called again.
+    pub fn release_callback(&mut self, id: &ModId, cb: CallbackId) {
+        if let Some(m) = self.find(id).cloned() {
+            bind::slot_free(&m, cb.0);
+        }
+    }
+
+    /// What arrives for a mod (another mod's event, a registry's change, a socket's message) delivered to the
+    /// together source's `onDeliver` function: `kind` and the values, made the script's.
+    pub fn deliver(&mut self, main: &MainThread, services: &mut Services, id: &ModId, kind: &str, args: &[Value]) {
+        let Some(m) = self.find(id).cloned() else { return };
+        self.lend(main, services, || {
+            let mut js = Vec::with_capacity(args.len());
+            for a in args {
+                match bind::values::to_js(&m, a, false) {
+                    Ok(v) => js.push(v),
+                    Err(_) => {
+                        m.cx.clear_exception();
+                        return;
+                    }
+                }
+            }
+            bind::deliver(&m, kind, &js);
+        });
+    }
+
+    /// The together step of the acquire phase: what every running mod's workers posted, and their faults, delivered.
+    pub fn workers(&mut self, main: &MainThread, services: &mut Services) {
+        let mods = self.running.clone();
+        let pool = Arc::clone(&self.pool);
+        self.lend(main, services, || {
+            for m in &mods {
+                if !m.stopped.get() {
+                    pool.frame(m);
+                }
+            }
+        });
+    }
+
+    fn destroy(m: &Rc<ModState>) {
+        m.cx.update_stack_top();
+        m.destroy();
+    }
+}
+
+impl ScriptHost for QuickJsHost {
+    fn start(&mut self, main: &MainThread, services: &mut Services, m: &ScriptMod) -> Result<(), StartError> {
+        let host = RuntimeHost::for_mod(m.id.clone(), m.root.clone(), m.system);
+        let limits = self.limits;
+        let shared = Rc::clone(&self.shared);
+        let made = self.lend(main, services, || -> Result<Rc<ModState>, String> {
+            let state = crate::runtime::make(host, &limits, &shared).map_err(|e| e.to_string())?;
+            if let Err(why) = state.run_entry(&m.entry, ENTRY_NS) {
+                Self::destroy(&state);
+                return Err(why);
+            }
+            if state.stopped.get() {
+                let why = state.stop_why.borrow().clone();
+                Self::destroy(&state);
+                return Err(why);
+            }
+            Ok(state)
+        });
+        match made {
+            Ok(state) => {
+                self.running.push(state);
+                Ok(())
+            }
+            Err(why) => Err(StartError(why)),
+        }
+    }
+
+    fn frame_begin(&mut self, _main: &MainThread, frame: u64) {
+        self.shared.frame.set(frame);
+        for m in &self.running {
+            m.frame_begin();
+        }
+    }
+
+    fn fire(&mut self, main: &MainThread, services: &mut Services, event: u16, payload: &Value, to: Option<&ModId>) {
+        let ei = usize::from(event);
+        let to_mod = self.shared.tables.events.get(ei).is_some_and(|e| e.to_mod);
+        if to_mod && to.is_none() {
+            return; // (an event of scope "mod" goes to one mod at a time)
+        }
+        self.fire_one(main, services, ei, None, payload, to);
+    }
+
+    fn settle(&mut self, main: &MainThread, services: &mut Services) {
+        self.backlog.extend(self.shared.settlements.take(main));
+        if self.backlog.is_empty() {
+            return;
+        }
+        let mods = self.running.clone();
+        let t0 = now_ns();
+        let backlog = &mut self.backlog;
+        let shared = Rc::clone(&self.shared);
+        shared.main.lend(main, || {
+            shared.services.lend(services, || {
+                // (what the settlements of one frame may cost, all mods together; the rest wait, in order)
+                let mut done = 0;
+                while done < SETTLE_A_FRAME && now_ns() - t0 < SETTLE_NS {
+                    let Some((id, result)) = backlog.pop_front() else { break };
+                    for m in &mods {
+                        if bind::settle(m, id, &result) {
+                            break;
+                        }
+                    }
+                    done += 1;
+                }
+            });
+        });
+    }
+
+    fn frame_end(&mut self, _main: &MainThread) {
+        let now = now_ns();
+        let frame = self.shared.frame.get();
+        let mut all = 0;
+        for m in &self.running {
+            all += m.frame_end(now, frame);
+        }
+        if all > ALL_FRAME_WARN_NS && now - self.all_warned > WARN_EVERY_NS {
+            self.all_warned = now;
+            host_sys::log::warn(&format!(
+                "script runtime: the mods' scripts ran {:.1} ms of CPU together in one frame (more than {} ms is warned \
+                 about)",
+                all as f64 / 1e6,
+                ALL_FRAME_WARN_NS / 1_000_000
+            ));
+        }
+    }
+
+    fn stop(&mut self, _main: &MainThread, id: &ModId, why: &str) {
+        let Some(i) = self.running.iter().position(|m| &m.id == id) else { return };
+        let m = self.running.remove(i);
+        if !m.stopped.get() {
+            m.stopped.set(true);
+            *m.stop_why.borrow_mut() = why.to_string();
+        }
+        Self::destroy(&m);
+    }
+
+    fn reap(&mut self, _main: &MainThread) -> Vec<(ModId, String)> {
+        let mut gone = Vec::new();
+        let mut keep = Vec::with_capacity(self.running.len());
+        for m in self.running.drain(..) {
+            if m.stopped.get() && m.depth.get() == 0 {
+                gone.push((m.id.clone(), m.stop_why.borrow().clone()));
+                Self::destroy(&m);
+            } else {
+                keep.push(m);
+            }
+        }
+        self.running = keep;
+        gone
+    }
+}
+
+impl Drop for QuickJsHost {
+    fn drop(&mut self) {
+        for m in self.running.drain(..) {
+            Self::destroy(&m);
+        }
+    }
+}

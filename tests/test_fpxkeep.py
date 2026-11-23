@@ -31,7 +31,8 @@ every result and FPSR equal to the build without it (the current route) on the s
 unset or 0 is the one without it, to the byte; with A64_FPXKEEP=0 it is main's. Broken quick routes that must fail: the
 second operand's NaN first, a signalling NaN taken as quiet, a flushed subnormal beside a NaN taken (its IDC dropped), a
 failing non-NaN lane accepted, a tiny result kept, a product rounded up to the smallest normal kept, a product's zero
-without a zero operand kept, 2 lanes treated as 4.
+without a zero operand kept, 2 lanes treated as 4, the destination written before the operands are read (Vd = Vn or
+Vm), FPSR.QC cleared.
 
     python -I -B tests/test_fpxkeep.py [--cc clang] [--cxx clang++] [--random 2000000] [--lanes 1000000]
                                        [--quick 1000000] [--no-faults]
@@ -100,6 +101,11 @@ QUICK_FAULTS = (
     ("quick route: a product's zero without a zero operand kept",
      "op == 2 ? _mm_and_ps(zr, _mm_or_ps(_mm_cmpeq_ps(fa, z), _mm_cmpeq_ps(fb, z))) : zr", "zr"),
     ("quick route: 2 lanes treated as 4", "const int four = k == 4,", "const int four = 1,"),
+    ("quick route: the destination written before the operands are read",
+     "    __m128 fa = _mm_loadu_ps((const float *)n), fb = _mm_loadu_ps((const float *)m);",
+     "    _mm_storeu_ps((float *)d, _mm_setzero_ps());\n    __m128 fa = _mm_loadu_ps((const float *)n), fb = _mm_loadu_ps((const float *)m);"),
+    ("quick route: FPSR.QC cleared", "    if (!RECOMP_FPX_OPEN(c)) return 0;\n    const int four",
+     "    c->fpsr &= ~(uint64_t)0x08000000u;\n    if (!RECOMP_FPX_OPEN(c)) return 0;\n    const int four"),
 )
 QUICK_HOOKS = ("if (a64_fpxq_lanes(c, d, n, m, k, #name[0] == 's')) return; \\\n", "if (a64_fpxq_lanes(c, d, n, m, 4, 2)) return;\n",
                "a64_vfpx_##name##_lanes_rest(c, d, n, m, k); } \\\n", "a64_vfpx_mul32_lanes_rest(c, d, n, m); }\n")

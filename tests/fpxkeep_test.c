@@ -25,7 +25,8 @@
                                     then n ops of each 4-lane form in the cloth's shape (a quiet NaN in lane 3, ordinary
                                     values in lanes 0-2, FZ, FPSR 0x9f), each of which must take the quick route; then
                                     n/4 FMUL and FMUL by element at the smallest normal's edge beside a quiet NaN (an
-                                    exact product just below 2^-126 that rounds up to it), FZ on and off, FPSR 0x10/0x9f
+                                    exact product just below 2^-126 that rounds up to it), FZ on and off, FPSR 0x10/0x9f;
+                                    in quick mode the destination is at times Vn's or Vm's register, and FPSR.QC at times set
    lanes and quick also print a digest of every result and FPSR, which tests/test_fpxkeep.py compares between the build
    with the quick route and the one without.
    The rules' results are counted inside the generated code (A64_FPXK_PROBE, empty in the real build): every rule must
@@ -291,6 +292,7 @@ static uint32_t lane32(void) {
     }
 }
 static uint64_t digest = UINT64_C(0xcbf29ce484222325);   /* (FNV-1a over every lane result and FPSR) */
+static int g_alias;   /* (quick mode: the destination is at times the first or the second operand's register) */
 static void digest_add(uint64_t x) {
     for (int i = 0; i < 8; i++) digest = (digest ^ ((x >> (8 * i)) & 0xff)) * UINT64_C(0x100000001b3);
 }
@@ -309,20 +311,23 @@ static unsigned long long lane_op(int op, int k, uint64_t cr, uint64_t sr, const
     memcpy(got.vreg[1], a, 16);
     memcpy(got.vreg[2], b, 16);
     got.vreg[0][0] = rnd(); got.vreg[0][1] = rnd();   /* (junk in the destination) */
+    /* (Vd = Vn or Vd = Vm: every operand must be read before the destination is written) */
+    const int alias = g_alias ? (int)rbelow(3) : 0;
+    uint64_t *dst = got.vreg[alias];
     const unsigned long long k0 = kept_total(), q0 = g_rule[4];
-    if (op == 0) a64_vfpx_add32(&got, got.vreg[0], got.vreg[1], got.vreg[2], k);
-    else if (op == 1) a64_vfpx_sub32(&got, got.vreg[0], got.vreg[1], got.vreg[2], k);
-    else if (op == 2) a64_vfpx_mul32(&got, got.vreg[0], got.vreg[1], got.vreg[2], 4);
-    else a64_vfpx_mul32_elem(&got, got.vreg[0], got.vreg[1], b[0]);
+    if (op == 0) a64_vfpx_add32(&got, dst, got.vreg[1], got.vreg[2], k);
+    else if (op == 1) a64_vfpx_sub32(&got, dst, got.vreg[1], got.vreg[2], k);
+    else if (op == 2) a64_vfpx_mul32(&got, dst, got.vreg[1], got.vreg[2], 4);
+    else a64_vfpx_mul32_elem(&got, dst, got.vreg[1], b[0]);
     /* (FPCR only: with IXC clear the first inexact lane's body sets it, and the lanes after it, in the old lane
        route as here, take the fast path and the rescues under the now open gate) */
     if ((cr & GATE_FPCR) && kept_total() != k0) closed_kept++;
     checks++;
-    if (memcmp(got.vreg[0], want, 16) || got.fpsr != ref.fpsr) {
+    if (memcmp(dst, want, 16) || got.fpsr != ref.fpsr) {
         mismatches++;
         if (report_left-- > 0) {
             uint32_t g[4];
-            memcpy(g, got.vreg[0], 16);
+            memcpy(g, dst, 16);
             printf("MISMATCH lanes op %d k %d fpcr %#llx fpsr %#llx a %08x %08x %08x %08x b %08x %08x %08x %08x: "
                    "bodies %08x %08x %08x %08x fpsr %#llx, got %08x %08x %08x %08x fpsr %#llx\n",
                    op, k, (unsigned long long)cr, (unsigned long long)sr, a[0], a[1], a[2], a[3], b[0], b[1], b[2], b[3],
@@ -330,7 +335,7 @@ static unsigned long long lane_op(int op, int k, uint64_t cr, uint64_t sr, const
                    (unsigned long long)got.fpsr);
         }
     }
-    digest_add(got.vreg[0][0]); digest_add(got.vreg[0][1]); digest_add(got.fpsr);
+    digest_add(dst[0]); digest_add(dst[1]); digest_add(got.fpsr);
     return g_rule[4] - q0;
 }
 static void run_lanes(long n) {
@@ -365,9 +370,11 @@ static uint32_t qlane(void) {
 }
 static unsigned long long cloth_missed;   /* cloth-shaped ops the quick route did not take (EXPECT_QUICK) */
 static void run_quick(long n) {
+    g_alias = 1;
     for (long i = 0; i < n; i++) {
         uint64_t cr, sr;
         if (rbelow(2)) { cr = 1u << 24; sr = 0x9f; } else gen_state(&cr, &sr);
+        if (rbelow(4) == 0) sr |= 1u << 27;   /* (QC, which no float op touches) */
         uint32_t a[4], b[4];
         for (int j = 0; j < 4; j++) { a[j] = qlane(); b[j] = qlane(); }
         if (rbelow(3) == 0) for (int j = 0; j < 3; j++) { a[j] = ordinary32(); b[j] = ordinary32(); }   /* (one odd lane) */
@@ -396,7 +403,7 @@ static void run_quick(long n) {
         memcpy(&q, &fq, 4);
         for (int j = 0; j < 3; j++) { a[j] = ((q & 0x7fffffffu) + rbelow(5) - 2) | ((r32() & 1) << 31); b[j] = b0; }
         a[3] = qnan32(); b[3] = b0;
-        const uint64_t cr = rbelow(2) ? 1u << 24 : 0, sr = rbelow(2) ? 0x10 : 0x9f;
+        const uint64_t cr = rbelow(2) ? 1u << 24 : 0, sr = (rbelow(2) ? 0x10 : 0x9f) | (rbelow(2) ? 1u << 27 : 0);
         lane_op(2, 4, cr, sr, a, b);
         lane_op(3, 4, cr, sr, a, b);
     }

@@ -1,7 +1,7 @@
 // The mod inspector's tests, run with `longshot-mod test` against the fake game (tests/test_modapi_schema.py runs them with
 // the example mods). The fake game times nothing: a test sets the numbers inspect() gives (game.modStats, a stand-in's
 // log lines too), and reads what the mod's mods.control calls asked (game.controls). It trusts this mod as a system mod
-// by its folder, assets/modding/system/. TypeScript, compiled on the fly by `longshot-mod test`, as src/ is.
+// by its folder, game/mods/. TypeScript, compiled on the fly by `longshot-mod test`, as src/ is.
 
 import type { DrawCommand, FakeGame, Tests, UiNode } from "@longshot/mod-tools";
 

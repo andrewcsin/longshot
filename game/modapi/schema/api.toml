@@ -569,7 +569,7 @@ since = "0.1"
 off_pc = true
 
 # System-only permissions (docs/modding/system-mods.md): held only by a system mod, one that ships with Longshot and is
-# installed by its build (assets/modding/system/, the game folder's system_mods/), and granted to it without a prompt. A mod the
+# installed by its build (game/mods/, the game folder's system_mods/), and granted to it without a prompt. A mod the
 # player installs that lists one is refused before it starts (its row says why), whatever its manifest claims. Checked by
 # the host in longshot/mods (host/modapi/inspect.c).
 
@@ -634,7 +634,7 @@ risk = "medium"
 told = "Can change your Discord status, which your Discord friends see"
 since = "0.1"
 off_pc = true
-host = "system/discord's setActivity and clearActivity, each a guard() of longshot/mods (assets/modding/system/discord/src/main.ts)"
+host = "system/discord's setActivity and clearActivity, each a guard() of longshot/mods (game/mods/discord/src/main.ts)"
 # (After ipc, so no permission's number moved.) Another mod's lines in the status are shown on the player's Discord
 # profile, under their name: so the player is asked, as for any way off the PC, and the Discord status's own "Let mods
 # set my Discord status" (modsMaySet) is off until the player turns it on. A way off the PC for spec 12.5 too (off_pc):

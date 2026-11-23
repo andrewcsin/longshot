@@ -211,7 +211,7 @@ export class FakeGame {
       this.manifest = manifest;
       this.warnings = warnings;
     }
-    /** One of Longshot's system mods (assets/modding/system/<name>): it may hold mods.inspect and mods.control */
+    /** One of Longshot's system mods (game/mods/<name>): it may hold mods.inspect and mods.control */
     this.system = isSystemFolder(this.modDir, this.manifest.id);
     this.granted = new Set();
     this.grant(...(options.grant ?? [...(this.manifest.permissions ?? []), ...netPermissions(this.manifest)]
@@ -478,7 +478,7 @@ export class FakeGame {
   }
 
   /**
-   * One of Longshot's system mods in this game, from the checkout these tools are in (assets/modding/system/<name>), as the game
+   * One of Longshot's system mods in this game, from the checkout these tools are in (game/mods/<name>), as the game
    * runs the one its build ships: "discord" or "system/discord". A mod that names one in its dependencies gets it at
    * start() without this; call it to reach its game (its logs, its settings), or with { off: true } for the player
    * having switched it off. Before the first frame.
@@ -490,7 +490,7 @@ export class FakeGame {
       return there;
     const dir = systemModFolder(short);
     if (!dir)
-      throw new Error(`systemMod: no system mod "${short}" in this checkout (assets/modding/system/${short}/mod.json)`);
+      throw new Error(`systemMod: no system mod "${short}" in this checkout (game/mods/${short}/mod.json)`);
     return this.addMod(dir, { optionsFile: this.optionsFile, ...options });
   }
 
@@ -555,7 +555,7 @@ export class FakeGame {
         throw new Error(`grant: "${p}" is not a permission of API ${schema.version} (one origin's is "net:<origin>", `
           + "such as net:wss://echo.example.org)");
       if (SYSTEM_PERMISSIONS.has(p) && !this.system)
-        throw new Error(`grant: ${p} is held only by Longshot's built-in mods (assets/modding/system/<name>), never this one`);
+        throw new Error(`grant: ${p} is held only by Longshot's built-in mods (game/mods/<name>), never this one`);
       if (this.started && !this.granted.has(p))
         this._permChanges.push({ permission: p, granted: true });
       this.granted.add(p);

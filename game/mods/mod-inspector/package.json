@@ -8,8 +8,8 @@
     "test": "longshot-mod test"
   },
   "devDependencies": {
-    "@longshot/api": "file:../../packages/api",
-    "@longshot/mod-tools": "file:../../packages/mod-tools",
+    "@longshot/api": "file:../../../assets/modding/packages/api",
+    "@longshot/mod-tools": "file:../../../assets/modding/packages/mod-tools",
     "typescript": "7.0.2"
   }
 }

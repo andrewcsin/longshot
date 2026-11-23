@@ -64,6 +64,14 @@ typedef struct { DWORD Offset, OffsetHigh; } OVERLAPPED;
 #define FILE_ATTRIBUTE_NORMAL 0x80
 #endif
 typedef struct { uint64_t x[32]; } Ctx;
+/* (the RomFS's reader, host/romfs.c over host/romfs_index.c, compiled as C and linked in: the folder backend, no index) */
+extern "C" {
+#include "romfs.h"
+#include "romfs_index.h"
+const char *hos_romfs_dir;
+HosRomfsIndex *hos_romfs_index;
+size_t hos_zs_frame(void *d, size_t cap, const void *s, size_t n) { (void)d, (void)cap, (void)s, (void)n; return 0; }
+}
 #define HLE(sym) void imp_##sym(Ctx *c)
 #define ARG(n) (c->x[n])
 #define RET(v) (c->x[0] = (uint64_t)(v))
@@ -144,7 +152,7 @@ static Save *save_for_path(const char *path, char *rel) { (void)path, (void)rel;
 static int save_relative(const char *p) { (void)p; return 0; }
 static int save_path(char *out, const char *root, const char *rel) { (void)out, (void)root, (void)rel; return 0; }
 static SaveNote *save_note(Save *s, const char *rel, char kind) { (void)s, (void)rel, (void)kind; return NULL; }
-typedef struct { HANDLE h; int writable; char path[HOS_FS_PATH]; Save *save; char relative[HOS_FS_PATH]; } Handle;
+typedef struct { HANDLE h; int writable; char path[HOS_FS_PATH]; Save *save; char relative[HOS_FS_PATH]; HosRomfsFile *rom; } Handle;
 static Handle *opened;
 static uint64_t new_handle(Handle *h) { opened = h; return 7; }
 static int writes_open;
@@ -195,6 +203,7 @@ static void unhex(char *out, size_t cap, const char *hex) {
 }
 int main(int argc, char **argv) {
     unhex(romfs, sizeof romfs, argv[1]);
+    hos_romfs_dir = romfs;
     unhex(mod, sizeof mod, argv[2]);
     char overlay[HOS_FS_PATH + 16] = "HOS_FS_OVERLAY=";
     unhex(overlay + strlen(overlay), sizeof overlay - strlen(overlay), argv[3]);
@@ -253,6 +262,8 @@ def main():
 
     src = (ROOT / "host" / "nn_fs.c").read_text(encoding="utf-8")
     helpers = "\n".join(block(src, marker) for marker in (
+        "static const char *index_rel(const char *path) {",
+        "const char *hos_fs_romfs_rel(const char *path) {",
         "HANDLE hos_fs_open_read(const char *path) {",
         "static void fs_overlay_path(const char *guest, char *path, size_t cap) {",
         "int hos_fs_resolve_read(const char *guest, char *path, size_t cap) {"))
@@ -268,7 +279,14 @@ def main():
         folder = Path(temporary)
         (folder / "fixture.cpp").write_text(fixture, encoding="utf-8")
         exe = folder / ("fixture.exe" if os.name == "nt" else "fixture")
-        subprocess.run([compiler, "-std=c++17", "-include", ENV_ON_H, "-O1", "-w", str(folder / "fixture.cpp"), "-o", str(exe)],
+        objects = []
+        for name in ("romfs.c", "romfs_index.c"):
+            obj = folder / (name + ".o")
+            subprocess.run([compiler, "-x", "c", "-std=gnu11", "-O1", "-w", "-I", str(ROOT / "host"), "-c",
+                            str(ROOT / "host" / name), "-o", str(obj)], check=True, timeout=120)
+            objects.append(str(obj))
+        subprocess.run([compiler, "-std=c++17", "-include", ENV_ON_H, "-O1", "-w", "-I", str(ROOT / "host"),
+                        str(folder / "fixture.cpp"), *objects, "-o", str(exe)] + ([] if os.name == "nt" else ["-lpthread"]),
                        check=True, timeout=120)
 
         def run(romfs, *opens, mod=None, overlay=None):

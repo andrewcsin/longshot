@@ -547,6 +547,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "synthetic-game"
+version = "0.1.0"
+dependencies = [
+ "build-compile",
+ "build-core",
+ "build-driver",
+ "game-files",
+ "serde_json",
+]
+
+[[package]]
 name = "thiserror"
 version = "2.0.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -32,6 +32,7 @@ and writes the game folder and its assets.
 | `crates/build-assets` | The finish's assets, from the romfs (the index or a folder): the texts reworded for a PC, the button prompts (the icon font, the textures in ASTC and BC4, the ring and hint places), the shader list, the shipped pipeline lists, the window's icon and the exe's name, the pipeline list's zip for `share`; each output cached by exactly its inputs |
 | `crates/build-driver` | The driver: the stages in order with their caches, the work folder and the stores, the game folder's files ([below](#a-build)) |
 | `crates/longshot-build` | The command players' builders run |
+| `crates/synthetic-game` | The builder end to end on a synthetic game: a small AArch64 program of its own (`game/main.S`) packed as a .nup, built through every stage, run with a test host, and built again after a one-instruction change ([below](#building-and-checking-the-builder)) |
 | `crates/longshot-lift` | The lifter's own command, for developers: `lift`, `discover`, `sites`, `profile`, `words`, `decode` |
 | `rt/` | The runtime the lifted code and the host share (`a64.h`, `a64_rt.c`, `a64_fp.c`), written into gen/rt/ by the lift ([below](#the-runtime)) |
 
@@ -312,6 +313,13 @@ python -I tests/test_lifter_semantics.py --cargo cargo --cxx clang++    #  tools
 - `tests/test_lifter_semantics.py` runs every instruction the semantics cover against Unicorn: random words of every
   integer, memory and system group, each lifted as a function of its own (through the passes too), compiled and run
   from random registers, flags and memory, all compared after. Its docstring lists what it leaves out and why.
+- `crates/synthetic-game/tests/end_to_end.rs` builds a synthetic game end to end (`cargo test --release -p
+  synthetic-game -- --ignored`; `LONGSHOT_E2E=1` makes a missing AArch64 clang or lld a failure, not a skip): its own
+  program (`game/main.S`: integer, float and memory work, indirect calls, an `svc`, a call into the host that reads the
+  RomFS) as an NSO in a .nup with a small RomFS; the builder's read stage (taking the test's build id:
+  `read::read_exefs_of`), the real lift and compile (the game module alone, a test host with the real `host/romfs.c`
+  and `rust/rt`); the program run and its result checked; then one instruction changed and the build again, which
+  must compile only that unit. Linux only.
 - Each crate's own tests (`cargo test -p <crate>`) need no game: the read stage's run on .nup files they make, the
   driver's on stand-in stages (`Stages`), the compile's on small trees.
 

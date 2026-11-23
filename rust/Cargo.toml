@@ -23,6 +23,7 @@ members = [
     "crates/profile",
     "crates/longshot-lift",
     "crates/longshot-build",
+    "crates/synthetic-game",
 ]
 
 [workspace.package]

@@ -250,6 +250,21 @@ def serve(f):
             r.update(done="time requested")
         elif cmd == "release":
             r.update(released=2)
+        elif cmd == "placeholders":   # (host/control_placeholders.inc: the state it replies with)
+            on = {"on": True, "off": False}.get(req.get("op"), bool(req.get("on")))
+            r.update(placeholders={"on": on, "map": req.get("map", ""), "link_map": "Market_Child", "spots": len((req.get("spots") or "").split("\n")) if req.get("spots") else 0,
+                                   "skipped": 0, "models": 2 if on else 0, "made": 2, "removed": 0, "failed": 1, "map_changes": 1,
+                                   "range": req.get("range", 25), "cap": req.get("cap", 8), "ticks": 9, "tick_ms": 12.5, "age_ms": 100,
+                                   "last": "Enemy_Moblin_Dictionary at 1.0 2.0 3.0: is in the map id=0x3a0003000", "skipped_kinds": ["Enemy_Lizalfos"],
+                                   "held_n": 1, "removing_n": 1, "requested": 3, "stuck": 0, "in_game": 3, "drawn_in_game": 2, "orphans": 1, "orphans_drawn": 1, "sweeping": False,
+                                   "held": [{"kind": "Enemy_Moblin", "id": "0x3a0003000", "x": 1.0, "y": 2.0, "z": 3.0, "yaw": 90.0, "phase": "held", "st": "listed", "state": 4,
+                                             "hidden": 0, "now_y": 2.0, "age_ms": 1500}],
+                                   "pending": [{"kind": "Enemy_Keese", "id": "0x3a0004000", "x": 4.0, "y": 5.0, "z": 6.0, "yaw": 0.0, "phase": "removing", "st": "going", "state": 7,
+                                                "hidden": 1, "now_y": 5.0, "age_ms": 3000, "asked_ms_ago": 400}]})
+            if req.get("op") == "check":
+                r["check"] = {"models": [{"kind": "Enemy_Moblin", "id": "0x3a0003000", "phase": "held", "st": "listed", "state": 4, "alive": True, "drawn": True, "at_spot": True, "y": 2.0, "spot_y": 2.0}],
+                              "orphans": [{"name": "Enemy_Bokoblin_Dictionary", "id": "0x3a0005000", "state": 4, "drawn": True, "x": 9.0, "y": 9.0, "z": 9.0}],
+                              "held": 1, "removing": 1, "in_game": 3, "drawn_in_game": 2, "cap": 8, "cap_holds": True, "walk_us": 300.0, "ok": False}
         elif cmd == "actors":   # (rows as hos_main.c oot_actors_run writes them, nearest first, one made at run time)
             rows = [{"name": "Obj_TimeTemple_WarpPoint_A_01", "id": "0x3a0001000", "x": 84.75, "y": 103.79, "z": -34.0, "dist": 2.5,
                      "state": 4, "hash": "0xd58e09336f178d5f", "hash_id": "15388247093283360095", "anim": None},
@@ -1436,18 +1451,64 @@ class LongshotCtl(unittest.TestCase):
         env = {k: v for k, v in os.environ.items() if k != "HOS_CONTROL"}
         self.assertIn("HOS_CONTROL", ctl("status", env=env, check=2).stderr)
 
+    def test_placeholders_requests(self):
+        r = ctl("placeholders", "set", "--map", "Market_Child", "--spot", "Enemy_Moblin,1,2,3,90", "--spot", "Enemy_Keese 4 5 6",
+                "--on", "on", "--range", "30", "--cap", "8", env=self.env, check=0)
+        req = self.last("placeholders")
+        self.assertEqual((req["op"], req["map"], req["on"], req["range"], req["cap"]), ("set", "Market_Child", True, 30, 8))
+        self.assertEqual(req["spots"], "Enemy_Moblin 1.000 2.000 3.000 90.00\nEnemy_Keese 4.000 5.000 6.000 0.00")
+        self.assertIn("placeholders on: 2 model(s) tracked (1 held, 1 being removed) for 2 spot(s) of 'Market_Child'", r.stdout)
+        self.assertIn("in the game now: 3 display actor(s), 2 drawn, 1 not ours (1 drawn)", r.stdout)
+        self.assertIn("held     0x3a0003000 Enemy_Moblin at 1.0 2.0 3.0", r.stdout)
+        self.assertIn("removing 0x3a0004000 Enemy_Keese asked 400 ms ago, now going (state 7)", r.stdout)
+        self.assertIn("skipped kinds Enemy_Lizalfos", r.stdout)
+        ctl("placeholders", "off", env=self.env, check=0)
+        self.assertEqual(self.last("placeholders"), dict(self.last("placeholders"), op="off"))
+        self.assertNotIn("range", self.last("placeholders"))
+        r = ctl("placeholders", "on", "--range", "20", env=self.env, check=0)
+        self.assertEqual((self.last("placeholders")["op"], self.last("placeholders")["range"]), ("on", 20))
+        ctl("placeholders", env=self.env, check=0)
+        self.assertEqual(self.last("placeholders")["op"], "get")
+        ctl("placeholders", "set", env=self.env, check=1)   # (--map is needed)
+        j = json.loads(ctl("--json", "placeholders", "get", env=self.env, check=0).stdout)
+        self.assertIn("placeholders", j)
+        r = ctl("placeholders", "check", env=self.env, check=0)
+        self.assertEqual(self.last("placeholders")["op"], "check")
+        self.assertIn("check: PROBLEM: 1 held, 1 removing; 3 in the scene, 2 drawn (cap 8: holds)", r.stdout)
+        self.assertIn("NOT OURS 0x3a0005000 Enemy_Bokoblin_Dictionary", r.stdout)
+        ctl("placeholders", "sweep", env=self.env, check=0)
+        self.assertEqual(self.last("placeholders")["op"], "sweep")
+
+    def test_placeholders_spots_file_lines_or_json(self):   # (--spots takes the bridge's own "KIND x y z [yaw]" lines too)
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            lines = os.path.join(tmp, "spots.txt")
+            with open(lines, "w", encoding="utf-8") as f:
+                f.write("# Temple of Time\nEnemy_Moblin 99.5 105.2 -30 180\n\nEnemy_Keese,101,105.2,-32\n")
+            ctl("placeholders", "set", "--map", "Market_Child", "--spots", lines, env=self.env, check=0)
+            self.assertEqual(self.last("placeholders")["spots"], "Enemy_Moblin 99.500 105.200 -30.000 180.00\nEnemy_Keese 101.000 105.200 -32.000 0.00")
+            js = os.path.join(tmp, "spots.json")
+            with open(js, "w", encoding="utf-8") as f:
+                json.dump([{"kind": "Enemy_Moblin", "x": 1, "y": 2, "z": 3}], f)
+            ctl("placeholders", "set", "--map", "Market_Child", "--spots", js, env=self.env, check=0)
+            self.assertEqual(self.last("placeholders")["spots"], "Enemy_Moblin 1.000 2.000 3.000 0.00")
+            with open(lines, "w", encoding="utf-8") as f:
+                f.write("Enemy_Moblin 1 2\n")
+            r = ctl("placeholders", "set", "--map", "Market_Child", "--spots", lines, env=self.env, check=1)
+            self.assertIn("is not KIND X Y Z [YAW]", r.stderr)
+
     def test_json_out_after_the_command(self):   # (--json-out and --json may follow the command too)
         import tempfile
         with tempfile.TemporaryDirectory() as tmp:
-            path = os.path.join(tmp, "act.json")
-            ctl("actors", "--json-out", path, env=self.env, check=0)
+            path = os.path.join(tmp, "ph.json")
+            ctl("placeholders", "get", "--json-out", path, env=self.env, check=0)
             with open(path, encoding="utf-8") as f:
-                self.assertIn("actors", json.load(f))
+                self.assertIn("placeholders", json.load(f))
             path2 = os.path.join(tmp, "st.json")
             ctl("status", "--json-out=" + path2, env=self.env, check=0)
             with open(path2, encoding="utf-8") as f:
                 self.assertEqual(json.load(f)["loading_s"], 0.0)
-            self.assertIn("actors", json.loads(ctl("actors", "--json", env=self.env, check=0).stdout))
+            self.assertIn("placeholders", json.loads(ctl("placeholders", "get", "--json", env=self.env, check=0).stdout))
 
     def test_status_loading_s(self):   # (how long the current load has lasted: slow against hung)
         flag = self.log + ".loading"
@@ -1462,12 +1523,12 @@ class LongshotCtl(unittest.TestCase):
     def test_json_out_is_plain_utf8_without_bom(self):   # (Windows PowerShell 5 adds a BOM to a pipe or a redirect: --json-out writes the file itself)
         import tempfile
         with tempfile.TemporaryDirectory() as tmp:
-            path = os.path.join(tmp, "act.json")
-            ctl("--json-out", path, "actors", env=self.env, check=0)
+            path = os.path.join(tmp, "ph.json")
+            ctl("--json-out", path, "placeholders", "get", env=self.env, check=0)
             with open(path, "rb") as f:
                 raw = f.read()
             self.assertFalse(raw.startswith(b"\xef\xbb\xbf"))
-            self.assertIn("actors", json.loads(raw.decode("utf-8")))
+            self.assertIn("placeholders", json.loads(raw.decode("utf-8")))
 
     def test_actorkill_guard(self):
         ctl("actorkill", "0x3a0003000", env=self.env, check=0)

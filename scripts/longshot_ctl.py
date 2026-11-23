@@ -48,6 +48,8 @@ scripts/longshot_bridge.py. Standard library only.
     aim [cast|marker|place|remove|nudge|undo|events] [--uv U V | --line ...] [--since N] [--wait S]
                                                 (OoT) where the camera aims, in the game's own collision; marker on: a crosshair,
                                                 B taps to place, holds to remove (place and remove events for a client)
+    placeholders [on|off|set|options|clear|get|check|sweep] [--map M --spots FILE | --spot KIND,X,Y,Z[,YAW]]
+                                                (OoT) a <Kind>_Dictionary display model at each spot near Link
     clock [log on|off | watch [--secs N]]       (OoT) the game's world clock: hh:mm:ss, days, flag word, rate, events
     camera off|aim|look|at|follow ...  /  event (OoT) point the picture's camera / whether an event plays
     age [child|adult] [--arrive SECS]           (OoT) the Debug tab's Switch age (none: the other age), reloading the map
@@ -818,6 +820,9 @@ def run(a):
         elif a.command == "actorkill":
             r = check(b.request("edit", verb="actorkill", arg=actorkill_arg(a), n=0, timeout=20))
             show(a, dict(r, actor=a.target), lambda r: "actorkill %s: %s" % (a.target, r["done"]))
+        elif a.command == "placeholders":
+            r = check(b.request("placeholders", timeout=20, **placeholders_args(a)))
+            show(a, r, placeholders_text)
         elif a.command == "actors":
             r = check(b.request("actors", timeout=30, **actors_args(a)))
             actors_sorted(r)
@@ -1301,6 +1306,77 @@ def actorkill_arg(a):
     return a.target if not a.name else "%s %s %.3f %.3f %.3f" % ((a.target, a.name) + tuple(a.at))
 
 
+def placeholders_spot_line(one, what):
+    """one spot, "KIND x y z [yaw]" (spaces or commas), as the bridge's line"""
+    f = one.replace(",", " ").split()
+    try:
+        if len(f) not in (4, 5):
+            raise ValueError
+        return "%s %.3f %.3f %.3f %.2f" % (f[0], float(f[1]), float(f[2]), float(f[3]), float(f[4]) if len(f) == 5 else 0.0)
+    except ValueError:
+        raise SystemExit("placeholders %s: %r is not KIND X Y Z [YAW] (yaw in degrees)" % (what, one))
+
+
+def placeholders_spots_text(a):
+    """the bridge's spots text: one "KIND x y z yaw" line each, from --spots (a file, - for stdin: either a JSON list of
+    {kind, x, y, z, yaw?} or lines "KIND x y z [yaw]", blank lines and # comments skipped) and --spot"""
+    lines = []
+    if a.spots:
+        text = sys.stdin.read() if a.spots == "-" else open(a.spots, encoding="utf-8-sig").read()
+        if text.lstrip().startswith("["):
+            for m in json.loads(text):
+                lines.append("%s %.3f %.3f %.3f %.2f" % (m["kind"], float(m["x"]), float(m["y"]), float(m["z"]), float(m.get("yaw", 0))))
+        else:
+            for one in text.splitlines():
+                if one.strip() and not one.lstrip().startswith("#"):
+                    lines.append(placeholders_spot_line(one, "--spots"))
+    for one in a.spot:
+        lines.append(placeholders_spot_line(one, "--spot"))
+    return "\n".join(lines)
+
+
+def placeholders_args(a):
+    out = {}
+    for k in ("range", "cap"):
+        if getattr(a, k) is not None:
+            out[k] = getattr(a, k)
+    if a.op == "set":
+        if not a.map:
+            raise SystemExit("placeholders set: --map is needed")
+        out.update(op="set", map=a.map, spots=placeholders_spots_text(a))
+        if a.on:
+            out["on"] = a.on == "on"
+    else:
+        out["op"] = a.op
+    return out
+
+
+def placeholders_text(r):
+    p = r["placeholders"]
+    head = ("placeholders %s: %d model(s) tracked (%d held, %d being removed) for %d spot(s) of %r (Link in %r), range %g m, cap %d; made %d, removed %d (confirmed gone), "
+            "asked to go %d, stuck %d, failed %d%s%s\nin the game now: %d display actor(s), %d drawn, %d not ours (%d drawn)\nlast: %s" % (
+                "on" if p["on"] else "off", p["models"], p.get("held_n", p["models"]), p.get("removing_n", 0), p["spots"], p["map"], p["link_map"], p["range"], p["cap"],
+                p["made"], p["removed"], p.get("requested", 0), p.get("stuck", 0), p["failed"],
+                ", skipped kinds " + ",".join(p["skipped_kinds"]) if p.get("skipped_kinds") else "",
+                "; %d line(s) of the spots were not understood" % p["skipped"] if p.get("skipped") else "",
+                p.get("in_game", 0), p.get("drawn_in_game", 0), p.get("orphans", 0), p.get("orphans_drawn", 0), p.get("last") or "-"))
+    rows = ["  held     %s %s at %.1f %.1f %.1f state %s %s" % (h["id"], h["kind"], h["x"], h["y"], h["z"], h.get("state", "?"), h.get("st", "")) for h in p.get("held", [])]
+    rows += ["  %-8s %s %s asked %s ms ago, now %s (state %s)" % (h.get("phase", "removing"), h["id"], h["kind"], h.get("asked_ms_ago", "?"), h.get("st", "?"), h.get("state", "?"))
+             for h in p.get("pending", [])]
+    out = head + ("\n" + "\n".join(rows) if rows else "")
+    c = r.get("check")
+    if c is not None:
+        if "error" in c:
+            return out + "\ncheck: refused: " + c["error"]
+        out += "\ncheck: %s: %d held, %d removing; %d in the scene, %d drawn (cap %d: %s)" % (
+            "OK" if c["ok"] else "PROBLEM", c["held"], c["removing"], c["in_game"], c["drawn_in_game"], c["cap"], "holds" if c["cap_holds"] else "EXCEEDED")
+        for m in c["models"]:
+            out += "\n  %s %s %s st=%s state=%s drawn=%s at_spot=%s y=%.1f (spot %.1f)" % (m["phase"], m["id"], m["kind"], m["st"], m["state"], m["drawn"], m["at_spot"], m["y"], m["spot_y"])
+        for o in c["orphans"]:
+            out += "\n  NOT OURS %s %s state=%s drawn=%s at %.1f %.1f %.1f" % (o["id"], o["name"], o["state"], o["drawn"], o["x"], o["y"], o["z"])
+    return out
+
+
 def radar_args(a):
     if a.op == "set":
         if not a.map:
@@ -1358,7 +1434,7 @@ def utf8_output():
 
 def hoist_global_options(argv):
     """--json and --json-out FILE (or --json-out=FILE) given after the command are moved in front of it, where argparse takes them, so
-    both `--json-out F actors` and `actors --json-out F` work"""
+    both `--json-out F placeholders get` and `placeholders get --json-out F` work"""
     front, rest, i = [], [], 0
     while i < len(argv):
         x = argv[i]
@@ -1630,6 +1706,14 @@ def main(argv=None):
     q.add_argument("target", help="the actor's id, 0x...")
     q.add_argument("--name", help="with --at: refuse unless the actor still has this name (a recycled slot)")
     q.add_argument("--at", nargs=3, type=float, metavar=("X", "Y", "Z"), help="with --name: and is within 3 m of this place")
+    q = sub.add_parser("placeholders", help="(OoT) a <Kind>_Dictionary display model at each enemy-marker spot within range of Link")
+    q.add_argument("op", nargs="?", choices=["get", "set", "on", "off", "options", "clear", "check", "sweep"], default="get")
+    q.add_argument("--map", help="set: the map the spots are for (status's game.map)")
+    q.add_argument("--spots", help="set: a file (- for stdin) of lines \"KIND x y z [yaw]\" (yaw in degrees; spaces or commas; # comments), or a JSON list [{kind, x, y, z, yaw?}]")
+    q.add_argument("--spot", action="append", default=[], metavar="KIND,X,Y,Z[,YAW]", help="set: one spot; may repeat")
+    q.add_argument("--on", choices=["on", "off"], help="set: switch it on or off in the same call")
+    q.add_argument("--range", type=float, help="metres from Link a spot gets its model (25; 1 to 80)")
+    q.add_argument("--cap", type=int, help="most models at once (8; 1 to 24)")
     q = sub.add_parser("caption", help="an on-screen panel at the bottom left: the test, what it expects, the result (none: clear)")
     q.add_argument("--test", help="what test is running (a new test clears the result)")
     q.add_argument("--expect", help="the outcome it looks for")

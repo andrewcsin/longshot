@@ -90,7 +90,7 @@ static int64_t ctl_now_ns(void) {
     return (int64_t)t.tv_sec * 1000000000 + t.tv_nsec;
 }
 #endif
-/* (longshot) a wait of ms on the calling thread */
+/* (longshot) a wait of ms on the calling thread, and a detached worker thread (0 when it could not be started) */
 static void ctl_sleep_ms(int ms) {
 #ifdef _WIN32
     Sleep((DWORD)ms);
@@ -99,6 +99,30 @@ static void ctl_sleep_ms(int ms) {
     while (nanosleep(&t, &t) != 0 && errno == EINTR) {}
 #endif
 }
+#ifdef _WIN32
+static DWORD WINAPI ctl_worker_entry(void *fn) {
+    ((void (*)(void))fn)();
+    return 0;
+}
+static int ctl_worker(void (*fn)(void)) {
+    HANDLE t = CreateThread(NULL, 0, ctl_worker_entry, (void *)fn, 0, NULL);
+    if (!t) return 0;
+    CloseHandle(t);
+    return 1;
+}
+#else
+static void *ctl_worker_entry(void *fn) {
+    ((void (*)(void))fn)();
+    return NULL;
+}
+static int ctl_worker(void (*fn)(void)) {
+    pthread_t t;
+    if (pthread_create(&t, NULL, ctl_worker_entry, (void *)fn)) return 0;
+    pthread_detach(t);
+    return 1;
+}
+#endif
+
 /* ---- a growing text buffer, and JSON written into it ---- */
 typedef struct { char *p; size_t n, cap; int failed; } Buf;
 
@@ -1995,6 +2019,7 @@ static void cmd_spawn(int ci, const JDoc *d, int req, const char *id) {
 
 #include "control_radar.inc"   /* (the debug radar and the actor labels) */
 #include "control_aim.inc"   /* (the aim: a ray into the game's collision, its marker, the pad's place requests) */
+#include "control_placeholders.inc"   /* (display-model placeholders) */
 #include "control_clock.inc"   /* (the game clock) */
 
 /* (pending_tick) what came of a teleport, an age switch or a warp: sent, refused, replaced, or not taken in time (then cancelled) */
@@ -2532,6 +2557,7 @@ static void request(int ci, const char *line, size_t len) {
     else if (!strcmp(cmd, "give")) cmd_give(ci, &d, req, id);
     else if (!strcmp(cmd, "edit")) cmd_edit(ci, &d, req, id);
     else if (!strcmp(cmd, "spawn")) cmd_spawn(ci, &d, req, id);
+    else if (!strcmp(cmd, "placeholders")) cmd_placeholders(ci, &d, req, id);
     else if (!strcmp(cmd, "enemies")) cmd_enemies(ci, &d, req, id);
     else if (!strcmp(cmd, "props")) cmd_props(ci, &d, req, id);
     else if (!strcmp(cmd, "actors")) cmd_actors(ci, &d, req, id);
@@ -3234,6 +3260,7 @@ size_t hos_oot_props_json(char *out, size_t cap) { return (size_t)snprintf(out, 
 size_t hos_oot_actors_json(char *out, size_t cap) { return (size_t)snprintf(out, cap, "\"actors\":[]"); }
 const char *hos_oot_flags_json(void) { return "\"bools\":{\"count\":0}"; }
 size_t hos_oot_aim_json(char *out, size_t cap) { return (size_t)snprintf(out, cap, "\"aim\":null"); }
+size_t hos_oot_ph_text(char *out, size_t cap) { return (size_t)snprintf(out, cap, "%s", ""); }
 int rx_option(int id, int otherwise) { (void)id; return otherwise; }
 volatile float hos_wide_ratio;
 #endif

@@ -1140,6 +1140,7 @@ static void oot_extra_say(const char *fmt, ...) {
 static void oot_spawn_run(Ctx *c, uint64_t actor, uint64_t player, const char *verb, const char *name, int n);
 static void oot_enemies_run(Ctx *c, uint64_t link_actor, uint64_t player, int rescan);
 static void oot_actors_run(Ctx *c, uint64_t link_actor, const char *arg, int limit);
+static void oot_ph_run(Ctx *c, uint64_t link_actor, const char *arg);
 static void oot_props_run(Ctx *c, uint64_t link_actor, uint64_t player, const char *filter);
 static void oot_actor_edit_run(Ctx *c, uint64_t link_actor, uint64_t player, const char *verb, const char *arg);
 static void oot_flag_run(Ctx *c, const char *verb, const char *arg, int n);
@@ -1273,6 +1274,7 @@ static void oot_extra_run(Ctx *c, uint64_t player, uint64_t link_actor) {
     } else if (!strcmp(v, "spawn") || !strcmp(v, "spawnat") || !strcmp(v, "spawncheck")) oot_spawn_run(c, link_actor, player, v, arg, n);
     else if (!strcmp(v, "enemies")) oot_enemies_run(c, link_actor, player, n);
     else if (!strcmp(v, "actors")) oot_actors_run(c, link_actor, arg, n);
+    else if (!strcmp(v, "phsync")) oot_ph_run(c, link_actor, arg);
     else if (!strcmp(v, "props")) oot_props_run(c, link_actor, player, arg);
     else if (!strcmp(v, "linkpose") || !strcmp(v, "actorkill")) oot_actor_edit_run(c, link_actor, player, v, arg);
     else if (!strcmp(v, "flagget") || !strcmp(v, "flagset")) oot_flag_run(c, v, arg, n);
@@ -2219,6 +2221,9 @@ static struct {
 } oot_spawned;
 static int oot_spawn_walk_find(Ctx *c, uint64_t link_actor, uint64_t *id, char *how, size_t cap);
 static int oot_walk_near(Ctx *c, uint64_t link_actor, const float at[3], float radius, uint64_t *out, int cap);
+static int oot_ban_actor(Ctx *c, uint64_t link_actor, uint64_t a, int lasting);
+static int oot_ban_forget(uint64_t a);
+static void oot_ph_run(Ctx *c, uint64_t link_actor, const char *arg);
 static int oot_ph_going(Ctx *c, uint64_t a);
 static int oot_ph_hidden(Ctx *c, uint64_t actor);
 static int oot_ph_request_kill(Ctx *c, uint64_t actor);
@@ -2564,6 +2569,10 @@ static int oot_ph_request_kill(Ctx *c, uint64_t actor) {
 }
 /* the request taken back (the fallback when a model did not go in time): the bit cleared, so nothing in the game is left waiting on a
    destroy; on the request or retry list with no bit it is passed over (main+0x1a611c re-lists only an actor with bits above 0xffff) */
+static void oot_ph_unask(Ctx *c, uint64_t actor) {
+    uint32_t *flags = (uint32_t *)hos_guest_range(actor + 0x30, 4);
+    if (flags && !oot_ph_going(c, actor)) __atomic_fetch_and(flags, ~0x10000u, __ATOMIC_ACQ_REL);
+}
 /* (longshot, display placeholders) The actors of the list (not Link) within radius of a point, up to cap, by the position at actor
    +796 (read from the list's own walk: a few thousand reads, no heap scan). Read from the code, to be seen in a game. */
 static int oot_walk_near(Ctx *c, uint64_t link_actor, const float at[3], float radius, uint64_t *out, int cap) {
@@ -2601,6 +2610,9 @@ static int oot_spawn_walk_find(Ctx *c, uint64_t link_actor, uint64_t *id, char *
         for (int j = 0; j < oot_spawned.nwseen; j++) old |= oot_spawned.wseen[j] == cand[i];
         if (old || !oot_actor_name(c, cand[i], name, sizeof name) || strcmp(name, oot_spawned.name)) continue;
         *id = cand[i];
+        /* (a new actor in a slot that a banish still names is not the banished one: that one is gone. The ban is dropped before its next
+           update would put the new one below the world) */
+        if (oot_ban_forget(cand[i])) hos_log("placeholders: %#llx is a new %s: the old banish of that slot dropped", (unsigned long long)cand[i], name);
         snprintf(how, cap, "found in the actor list (no life component needed)");
         return 1;
     }
@@ -2610,6 +2622,7 @@ static int oot_spawn_walk_find(Ctx *c, uint64_t link_actor, uint64_t *id, char *
         for (int j = 0; j < oot_spawned.nwseen; j++) old |= oot_spawned.wseen[j] == cand[i];
         if (old) continue;
         *id = cand[i];
+        oot_ban_forget(cand[i]);
         snprintf(how, cap, "found in the actor list by its place, named %s", oot_actor_name(c, cand[i], name, sizeof name) ? name : "?");
         return 1;
     }
@@ -3722,6 +3735,12 @@ static int oot_actor_pos(Ctx *c, uint64_t a, float p[3]) {
     return 1;
 }
 #define OOT_ACTOR_VT 0x84b45e18ULL   /* (an actor's vtable: Link's, any actor's of the list) */
+#define OOT_BAN_MAX 96
+static struct {
+    uint64_t actor;
+    int left;
+    char name[48]; /* (a lasting ban, display placeholders: the name the actor had; it is let go when the slot holds another name) */
+} oot_ban[OOT_BAN_MAX];
 static int oot_actor_ok(Ctx *c, uint64_t a);
 static int oot_prop_scan(Ctx *c, uint64_t player, uint64_t skip, const float at[3], float radius, uint64_t *out, int cap) {
     int n = 0;
@@ -3745,7 +3764,200 @@ static int oot_prop_scan(Ctx *c, uint64_t player, uint64_t skip, const float at[
     }
     return n;
 }
+static void oot_actor_put_pos(Ctx *c, uint64_t a, const float p[3], int with_yaw, float yaw) {
+    for (unsigned i = 0; i < 3; i++) {
+        uint32_t bits;
+        memcpy(&bits, &p[i], 4);
+        recomp_store32(c, a + 796 + i * 4, bits);
+    }
+    if (!with_yaw) return;
+    const float sn = sinf(yaw), cs = cosf(yaw), m[9] = {cs, 0, sn, 0, 1, 0, -sn, 0, cs};
+    for (unsigned i = 0; i < 9; i++) {
+        uint32_t bits;
+        memcpy(&bits, &m[i], 4);
+        recomp_store32(c, a + 808 + i * 4, bits);
+    }
+}
 static int oot_actor_ok(Ctx *c, uint64_t a) { return a >= HOS_HEAP_BASE && hos_guest_range(a, 0x340) && recomp_load64(c, a) == OOT_ACTOR_VT; }
+/* an actor onto the banish list: every update its height is written -5000 for 400 updates (oot_ban_tick; 0 when the list is full or a is
+   not an actor or is Link) */
+static int oot_ban_actor(Ctx *c, uint64_t link_actor, uint64_t a, int lasting) {
+    if (!oot_actor_ok(c, a) || a == link_actor) return 0;
+    int at = -1;
+    for (int i = 0; i < OOT_BAN_MAX && at < 0; i++)
+        if (oot_ban[i].left > 0 && oot_ban[i].actor == a) at = i;
+    for (int i = 0; i < OOT_BAN_MAX && at < 0; i++)
+        if (oot_ban[i].left <= 0) at = i;
+    if (at < 0) return 0;
+    oot_ban[at].actor = a, oot_ban[at].left = lasting ? 0x3fffffff : 400;   /* (lasting: every update until the map changes, which clears the table: a 400-update ban ran out and the model snapped back) */
+    oot_ban[at].name[0] = 0;
+    if (lasting) oot_actor_name(c, a, oot_ban[at].name, sizeof oot_ban[at].name);
+    const float below[3] = {oot_load_float(c, a + 796), -5000.0f, oot_load_float(c, a + 804)};
+    oot_actor_put_pos(c, a, below, 0, 0);
+    return 1;
+}
+/* every ban of a dropped (the slot holds a new actor now, or the worker has confirmed the old one gone); 1 when one was there */
+static int oot_ban_forget(uint64_t a) {
+    int had = 0;
+    for (int i = 0; i < OOT_BAN_MAX; i++)
+        if (oot_ban[i].left > 0 && oot_ban[i].actor == a) oot_ban[i].left = 0, had = 1;
+    return had;
+}
+/* (longshot, display placeholders) phsync: one look at the game's actor list for the placeholder worker (host/control_placeholders.inc), and its
+   requests. arg: requests joined with ';', each "OP ADDR NAME X Z" (the address, the name it had when made, the place it was made at; at most
+   16). OP p: probe; k: send the game's delete request (oot_ph_request_kill: the bit and the request list; sent again on every k, which the
+   game's queue function allows) and hide it; h: the fallback when a delete did not take in time: the request taken back (oot_ph_unask), hidden
+   and held below the world (the banish, keyed by address and name, dropped when the slot holds a new actor or the game destroys it after
+   all); g: forget a hold. A request is refused ("other") when the address is not an actor, has another name or is more than 3 m from X Z in
+   the ground plane (not the height); "gone" when it is not an actor. The answer, to a side buffer (hos_oot_ph_text):
+   "E ID ST STATE Y HIDDEN FLAGS" per p, k and h request in order (ST: listed, going = state 7 to 11, unlisted = an actor in memory but not in
+   the list, gone, other, killed = the request sent now, held, refused; FLAGS the raw word at +0x30), "O ID NAME STATE X Y Z HIDDEN FLAGS" for
+   each other `*_Dictionary` actor of the list, "T total drawn walked
+   walk_us". One list walk (a few thousand reads) whatever the number of requests. Read from the code; the walk itself was timed in a game
+   (0.3 to 0.6 ms). */
+static char oot_ph_text[8192];
+size_t hos_oot_ph_text(char *out, size_t cap) {
+    return (size_t)snprintf(out, cap, "%s", oot_ph_text);
+}
+static void oot_ph_run(Ctx *c, uint64_t link_actor, const char *arg) {
+    oot_ph_text[0] = 0;
+    if (!link_actor || recomp_load64(c, link_actor) != 0x84b45e18ULL) return oot_extra_say("Link is not there");
+    struct { char op; uint64_t addr; char name[72]; float x, z; } rq[16];
+    int nr = 0;
+    for (const char *p = arg; *p && nr < 16;) {
+        const char *e = strchr(p, ';');
+        char one[200];
+        const size_t len = e ? (size_t)(e - p) : strlen(p);
+        snprintf(one, sizeof one, "%.*s", (int)(len < sizeof one - 1 ? len : sizeof one - 1), p);
+        p += len + (e ? 1 : 0);
+        char op = 0;
+        unsigned long long addr = 0;
+        if (sscanf(one, " %c %llx %71s %f %f", &op, &addr, rq[nr].name, &rq[nr].x, &rq[nr].z) != 5 || !strchr("pkhg", op)) return oot_extra_say("phsync: OP ADDR NAME X Z;...");
+        rq[nr].op = op, rq[nr].addr = addr;
+        nr++;
+    }
+    int closed = 0;
+    const int64_t t0 = hos_now_ns();
+    const int n = oot_actor_walk(c, link_actor, oot_walk_buf, OOT_WALK_MAX, &closed);
+    if (!n) return oot_extra_say("phsync: Link's list node did not point back at him");
+    size_t used = 0;
+#define PH_OUT(...) (used += used < sizeof oot_ph_text ? (size_t)snprintf(oot_ph_text + used, sizeof oot_ph_text - used, __VA_ARGS__) : 0)
+    int asked = 0, held = 0;
+    for (int i = 0; i < nr; i++) {
+        if (rq[i].op == 'g') {   /* (forget a hold: the slot may be another actor's, even a new model of ours, by now) */
+            for (int b = 0; b < OOT_BAN_MAX; b++)
+                if (oot_ban[b].left > 0 && oot_ban[b].actor == rq[i].addr) oot_ban[b].left = 0;
+            PH_OUT("G %#llx\n", (unsigned long long)rq[i].addr);
+            continue;
+        }
+        const uint64_t a = rq[i].addr;
+        const char *st = "gone";
+        int state = 0, hidden = -1;
+        float y = 0;
+        if (oot_ph_valid(c, a) && a != link_actor) {
+            char have[72] = "";
+            const float dx = oot_load_float(c, a + 796) - rq[i].x, dz = oot_load_float(c, a + 804) - rq[i].z;
+            int listed = 0;
+            for (int k = 0; k < n && !listed; k++) listed = oot_walk_buf[k] == a;
+            state = (int)recomp_load32(c, a + 0x2c), y = oot_load_float(c, a + 800), hidden = oot_ph_hidden(c, a);
+            if (!oot_actor_name(c, a, have, sizeof have) || strcmp(have, rq[i].name) || !(dx * dx + dz * dz <= 9.0f)) st = "other";
+            else if (rq[i].op == 'k') {
+                if (oot_ph_going(c, a)) st = "going";
+                else if (oot_ph_request_kill(c, a)) {
+                    st = "killed", asked++;
+                    hos_log("placeholders: delete requested %s %#llx (state %d, flags now %#x)", rq[i].name, (unsigned long long)a, state, recomp_load32(c, a + 0x30));
+                } else st = "refused";
+                oot_ph_hide(c, a);
+                hidden = oot_ph_hidden(c, a);
+            } else if (rq[i].op == 'h') {   /* (the fallback: the request taken back, so no half-made destroy is left for the map's unload, then hide and banish) */
+                if (oot_ph_going(c, a)) st = "going";
+                else {
+                    oot_ph_unask(c, a);
+                    oot_ph_hide(c, a);
+                    if (oot_ban_actor(c, link_actor, a, 1)) st = "held", held++;
+                    else st = "refused";
+                    hos_log("placeholders: %s %#llx did not go (state %d, flags now %#x): request taken back, %s", rq[i].name, (unsigned long long)a, state,
+                            recomp_load32(c, a + 0x30), !strcmp(st, "held") ? "held hidden below the world" : "the banish list is full: hidden only");
+                }
+                hidden = oot_ph_hidden(c, a);
+                y = oot_load_float(c, a + 800);
+            } else st = oot_ph_going(c, a) ? "going" : listed ? "listed" : "unlisted";
+        }
+        PH_OUT("E %#llx %s %d %.3f %d %#x\n", (unsigned long long)a, st, state, (double)y, hidden, oot_ph_valid(c, a) ? recomp_load32(c, a + 0x30) : 0u);
+    }
+    int total = 0, drawn = 0, others = 0;
+    for (int k = 0; k < n; k++) {
+        const uint64_t a = oot_walk_buf[k];
+        char name[72];
+        if (a == link_actor || !hos_guest_range(a, 0x540) || !oot_actor_name(c, a, name, sizeof name)) continue;
+        const size_t len = strlen(name);
+        if (len < 11 || strcmp(name + len - 11, "_Dictionary")) continue;
+        float pos[3];
+        for (unsigned q = 0; q < 3; q++) pos[q] = oot_load_float(c, a + 796 + q * 4);
+        const int hidden = oot_ph_hidden(c, a), going = oot_ph_going(c, a);
+        const int is_drawn = !going && hidden != 1 && pos[1] > -1000.0f;
+        total++, drawn += is_drawn;
+        int asked_for = 0;
+        for (int i = 0; i < nr; i++) asked_for |= rq[i].op != 'g' && rq[i].addr == a;
+        if (asked_for || others >= 16) continue;
+        others++;
+        PH_OUT("O %#llx %s %d %.3f %.3f %.3f %d %#x\n", (unsigned long long)a, name, (int)recomp_load32(c, a + 0x2c), (double)pos[0], (double)pos[1], (double)pos[2], hidden,
+               recomp_load32(c, a + 0x30));
+    }
+    PH_OUT("T %d %d %d %.1f\n", total, drawn, n, (hos_now_ns() - t0) / 1e3);
+#undef PH_OUT
+    oot_extra.ok = 1;
+    oot_extra_say("%d request(s): %d delete(s) asked, %d held; %d display actor(s) in the list, %d drawn", nr, asked, held, total, drawn);
+}
+/* (longshot, display placeholders) The banish list's tick, at every update of Link: an actor on it is held below the world (its height
+   written -5000) while its slot still holds the same name and the game is not destroying it; a change of map (Link's actor or the map
+   name changes) empties the list, since its addresses are another map's actors by then. Nothing is read or written while the list is empty */
+static void oot_ban_tick(Ctx *c, uint64_t link_actor) {
+    static uint64_t last_link;
+    static char last_map[80];
+    static unsigned ticks;
+    int any = 0;
+    for (int i = 0; i < OOT_BAN_MAX; i++) any |= oot_ban[i].left > 0;
+    if (!any) {
+        last_link = 0;
+        return;
+    }
+    int moved = last_link && link_actor != last_link;
+    last_link = link_actor;
+    if (ticks++ % 15 == 0) {
+        char m[80] = "";
+        oot_gamedata_string(c, 0x1d6189dau, m, sizeof m);
+        if (last_map[0] && strcmp(m, last_map)) moved = 1;
+        snprintf(last_map, sizeof last_map, "%s", m);
+    }
+    if (moved) {
+        memset(oot_ban, 0, sizeof oot_ban);
+        hos_log("placeholders: the map changed, the banish list cleared");
+        return;
+    }
+    for (int i = 0; i < OOT_BAN_MAX; i++) {
+        if (oot_ban[i].left <= 0) continue;
+        oot_ban[i].left--;
+        if (!oot_actor_ok(c, oot_ban[i].actor)) continue;
+        if (oot_ban[i].name[0]) {
+            char have[48] = "";
+            if (!oot_actor_name(c, oot_ban[i].actor, have, sizeof have) || strcmp(have, oot_ban[i].name)) {
+                oot_ban[i].left = 0;
+                hos_log("placeholders: ban of %#llx let go: the slot holds %s now", (unsigned long long)oot_ban[i].actor, have[0] ? have : "?");
+                continue;
+            }
+            if (oot_ph_going(c, oot_ban[i].actor)) {   /* (the game is destroying it after all: its memory is not ours to write any more) */
+                oot_ban[i].left = 0;
+                hos_log("placeholders: ban of %#llx let go: the game is destroying it (state %u)", (unsigned long long)oot_ban[i].actor,
+                        recomp_load32(c, oot_ban[i].actor + 0x2c));
+                continue;
+            }
+        }
+        const float below[3] = {oot_load_float(c, oot_ban[i].actor + 796), -5000.0f, oot_load_float(c, oot_ban[i].actor + 804)};
+        oot_actor_put_pos(c, oot_ban[i].actor, below, 0, 0);
+    }
+}
+
 static void oot_update_player_cheats(Ctx *c, uint64_t actor, uint64_t components) {
     int rx_option(int id, int otherwise);
     static uint64_t flying_actor, marked_actor, marked_controller;
@@ -3808,6 +4020,7 @@ static void oot_update_player_cheats(Ctx *c, uint64_t actor, uint64_t components
     oot_aim_tick(c, actor, now);   /* (the bridge's aim marker and the pad's place requests) */
     oot_player_speed(c, components);
     oot_map_refresh(c, now);
+    oot_ban_tick(c, actor);   /* (display placeholders: the models held below the world) */
     if (action == OOT_EXTRA_ACTION) {
         const uint64_t movement = components ? recomp_load64(c, components + 800) : 0;
         oot_extra_run(c, movement >= HOS_HEAP_BASE + 0x1d50 ? movement - 0x1d50 : 0, actor);

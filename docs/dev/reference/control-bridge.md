@@ -18,7 +18,7 @@ the `busy` sent to a client over the limit).
 | `tests/test_longshot_ctl.py` | The command line and the client library against a fake bridge, including run folders, readiness and stopping |
 | `tests/test_oot_state_tap.py` | Snapshots, flag watches and changes against fake guest memory |
 | `tests/test_control_pipe_security.py` | The Windows pipe's DACL in the source, and a Windows compile of the bridge when a compiler is present |
-| `host/control_radar.inc`, `host/control_aim.inc`, `host/control_clock.inc` | The [dev tools](#dev-tools)' bridge side; their pure rules in `host/oot_actor_labels.h`, `host/oot_aim.h`, `host/oot_clock.h`, `host/placeholders.h`, `gpu/vk/radar_box.h`, each with a game-free test (`tests/test_oot_actor_labels.py`, `tests/test_oot_aim.py`, `tests/test_oot_clock.py`, `tests/test_radar_box.py`); `tests/test_oot_bridge_fixes.py` and `tests/test_oot_flag_tools.py` for the edits |
+| `host/control_radar.inc`, `host/control_aim.inc`, `host/control_placeholders.inc`, `host/control_clock.inc` | The [dev tools](#dev-tools)' bridge side; their pure rules in `host/oot_actor_labels.h`, `host/oot_aim.h`, `host/oot_clock.h`, `host/placeholders.h`, `gpu/vk/radar_box.h`, each with a game-free test (`tests/test_oot_actor_labels.py`, `tests/test_oot_aim.py`, `tests/test_oot_clock.py`, `tests/test_placeholders.py`, `tests/test_radar_box.py`); `tests/test_oot_bridge_fixes.py` and `tests/test_oot_flag_tools.py` for the edits |
 
 ## Turning it on
 
@@ -375,11 +375,11 @@ For Link's position, life, rupees and flags, use `status` and `subscribe` instea
 ## Dev tools
 
 Commands for testing mods by hand or by script: move Link, hand out items, read and write saved flags, spawn and list
-actors, label them in the picture, aim at the world, and draw a caption, a debug text, a radar over the
-game. They are bridge commands like the others: off until a client sends one, nothing drawn until a client turns
+actors, label them in the picture, aim at the world, and draw a caption, a debug text, a radar and display models over
+the game. They are bridge commands like the others: off until a client sends one, nothing drawn until a client turns
 it on, and every guest read and write is bounds-checked (`hos_guest_range`); a bad name or address is refused, never
 written. Those marked **(OoT)** are game-specific and live in `host/hos_main.c` (game side) and `host/control.c` with
-`host/control_radar.inc`, `host/control_aim.inc`, `host/control_clock.inc` (bridge
+`host/control_radar.inc`, `host/control_aim.inc`, `host/control_placeholders.inc`, `host/control_clock.inc` (bridge
 side); the pure rules are in headers with their own game-free tests (`host/oot_actor_labels.h`, `host/oot_aim.h`,
 `host/oot_clock.h`, `host/placeholders.h`, `gpu/vk/radar_box.h`).
 
@@ -410,6 +410,7 @@ functions are named where they are used in `host/hos_main.c`, with how they were
 | `labels` | `op` (`on`, `off`, `get`), `prefixes`, `range`, `max`, `hash`, `placed`, `spawned`, `format`, `colors`, `named_only`, `names` | `labels` {`on`, `fresh`, `shown`, `found`, `walk_us`, `rows` ...} | seen; colours and the names table's colours: read from the code, not run |
 | `radar` | `op` (`get`, `set`, `clear`, `options`, `fit`) and its fields | `radar` {...} | seen; wire boxes: read from the code, not run |
 | `aim` | `op` (`cast`, `marker`, `place`, `remove`, `nudge`, `undo`, `events`) and its fields | `aim`, `marker`, `events` | seen |
+| `placeholders` | `op` (`get`, `set`, `on`, `off`, `options`, `clear`, `check`, `sweep`), `map`, `spots`, `range`, `cap` | `placeholders` {...}, `check` | partly seen; removal read from the code, not run |
 | `clock` | `log` (`on`, `off`), `since` (a game frame) | `clock` {...} | the reading seen; `time`'s effect not yet seen |
 
 ### warp
@@ -561,6 +562,19 @@ F2 (Windows, the game window in front) places. The bridge's own `press` and `seq
 event a client polls with `events` and `since` (the newest 64 kept): `{n, kind (place, remove, nudge, undo), via, map,
 pos, normal, surface, yaw_out, yaw_face, face, link}` (`yaw_face`: toward Link on a floor, out of a wall). `place`,
 `remove`, `nudge DIR|d`, `undo` make the same events from the bridge. The client does the placing.
+
+### placeholders
+
+A display-only copy of an enemy's model (`<Kind>_Dictionary`: no AI, no life component, Link walks through it) kept at
+each spot a client sends, while Link is within `range` (25 m, at most `cap` 8 at once), so a person placing enemies
+sees them without fighting them. `set`: `map` and `spots` (`KIND x y z yawdeg` lines); `on`, `off`, `options`, `clear`;
+`get` the state; `check` one look at the game (is each model there, drawn, at its spot; which other display actors are
+in the scene); `sweep` asks the game to delete display actors it does not hold. A worker thread makes them with `spawn`
+and removes them with the game's own delete request, tracking each by address until it is gone, holding a model that
+did not go hidden below the world, and never spawning into another map (the map is checked on the game's thread in
+the same call). The decisions are `host/placeholders.h` (`tests/test_placeholders.py`). Making and listing them was
+seen; the delete request (rewritten after a first version left models that hung the next map's load) is read from the
+code, not run. This is the riskiest of these tools and can be dropped without the others.
 
 ### clock
 

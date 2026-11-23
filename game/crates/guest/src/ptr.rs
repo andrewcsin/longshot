@@ -95,6 +95,61 @@ impl<T: Pod> GuestPtr<T> {
     }
 }
 
+/// Atomic accesses of a guest word, for values the game's own threads read and write atomically (a counter, a flag word
+/// another thread ORs into). Each is sequentially consistent, as the game's `ldaxr`/`stlxr` loops and the lifted
+/// code's atomics are at least; each checks the address as [`GuestPtr::read`] does, and a write marks its pages.
+macro_rules! guest_atomics {
+    ($($t:ty => $atomic:ty),* $(,)?) => {$(
+        impl GuestPtr<$t> {
+            /// The atomic word's host form, after the address checks.
+            fn atomic(self) -> Result<&'static $atomic, GuestError> {
+                let p = checked(self.addr, size_of::<$t>() as u64, align_of::<$t>())?;
+                // SAFETY: checked() returned a host pointer to size_of mapped bytes, aligned for the type (and so for
+                // its atomic, which has the same size and alignment). The guest window is mapped for the whole run and
+                // never moves, so the reference lives as long as the program; every access through it is atomic, which
+                // is how the game's own threads touch such words.
+                Ok(unsafe { <$atomic>::from_ptr(p.as_ptr().cast::<$t>()) })
+            }
+
+            /// The value now, read atomically.
+            pub fn load_atomic(self) -> Result<$t, GuestError> {
+                Ok(self.atomic()?.load(core::sync::atomic::Ordering::SeqCst))
+            }
+
+            /// Writes `value` atomically, and marks its pages.
+            pub fn store_atomic(self, value: $t) -> Result<(), GuestError> {
+                self.atomic()?.store(value, core::sync::atomic::Ordering::SeqCst);
+                host_sys::mem::mark(self.addr, size_of::<$t>() as u64);
+                Ok(())
+            }
+
+            /// Writes `new` when the value is `current`, atomically: `Ok(Ok(current))` when it did (its pages marked),
+            /// `Ok(Err(now))` with the value found when it did not.
+            pub fn compare_exchange(self, current: $t, new: $t) -> Result<Result<$t, $t>, GuestError> {
+                use core::sync::atomic::Ordering::SeqCst;
+                let r = self.atomic()?.compare_exchange(current, new, SeqCst, SeqCst);
+                if r.is_ok() {
+                    host_sys::mem::mark(self.addr, size_of::<$t>() as u64);
+                }
+                Ok(r)
+            }
+
+            /// ORs `bits` into the value atomically, and marks its pages: the value before.
+            pub fn fetch_or(self, bits: $t) -> Result<$t, GuestError> {
+                let before = self.atomic()?.fetch_or(bits, core::sync::atomic::Ordering::SeqCst);
+                host_sys::mem::mark(self.addr, size_of::<$t>() as u64);
+                Ok(before)
+            }
+        }
+    )*};
+}
+guest_atomics!(
+    u8 => core::sync::atomic::AtomicU8,
+    u16 => core::sync::atomic::AtomicU16,
+    u32 => core::sync::atomic::AtomicU32,
+    u64 => core::sync::atomic::AtomicU64,
+);
+
 impl<T> GuestPtr<GuestPtr<T>> {
     /// The pointer stored at the address, followed: `None` when it is null.
     pub fn read_non_null(self) -> Result<Option<GuestPtr<T>>, GuestError> {
@@ -165,6 +220,25 @@ mod tests {
         assert_eq!(GuestPtr::<u64>::new(BASE + 0x100).read(), Err(GuestError::Unmapped { addr: BASE + 0x100, len: 8 }));
         assert!(GuestPtr::<u32>::new(BASE + 0xfc).read().is_ok(), "the last word");
         assert!(fake::marks().is_empty(), "a refused write marks nothing");
+    }
+
+    #[test]
+    fn atomics_read_swap_and_or_with_marks() {
+        setup();
+        let w = GuestPtr::<u32>::new(BASE + 0x20);
+        w.store_atomic(5).unwrap();
+        assert_eq!(w.load_atomic(), Ok(5));
+        assert_eq!(w.compare_exchange(4, 9), Ok(Err(5)), "a stale value: nothing written");
+        assert_eq!(w.compare_exchange(5, 9), Ok(Ok(5)));
+        assert_eq!(w.fetch_or(0x10), Ok(9));
+        assert_eq!(w.load_atomic(), Ok(0x19));
+        assert_eq!(fake::marks(), [(BASE + 0x20, 4), (BASE + 0x20, 4), (BASE + 0x20, 4)], "the three writes, not the miss");
+        let b = GuestPtr::<u8>::new(BASE + 0x23);
+        assert_eq!(b.load_atomic(), Ok(0));
+        b.store_atomic(1).unwrap();
+        assert_eq!(fake::read(BASE + 0x20, 4), [0x19, 0, 0, 1]);
+        assert_eq!(GuestPtr::<u32>::new(BASE + 2).load_atomic(), Err(GuestError::Misaligned { addr: BASE + 2, align: 4 }));
+        assert!(GuestPtr::<u32>::new(0x40).fetch_or(1).is_err());
     }
 
     #[test]

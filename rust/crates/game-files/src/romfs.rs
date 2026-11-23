@@ -286,9 +286,10 @@ pub fn index(nup: &Nup, t: &Title, game: &Path, progress: &mut dyn FnMut(f64)) -
 /// removed before it is written again, so an index with its note is one [`index_or_keep`] may keep.
 pub const INDEX_NOTE: &str = ".longshot_romfs.json";
 
-/// The rules an index is made by: changed with any change to what [`index`] writes (the entries, the stand-ins), so an
-/// index made by other rules is made again.
-pub const RECIPE: &str = "romfs index 1: entries in the .nup, stand-ins by kind, name and size";
+/// The rules an index is made by: [`VERSION`] (raised by hand for a change of format) and the hash of the sources that
+/// decide what it holds (game-files' build.rs: romfs.rs, nup.rs, zstd.rs, le.rs), so an index made by other code is
+/// made again.
+pub const RECIPE: &str = concat!("romfs index 1, sources ", env!("ROMFS_SOURCES"));
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Note {
@@ -502,6 +503,32 @@ mod tests {
         std::fs::remove_dir_all(&d).unwrap();
     }
 
+    mod recipe_hash {
+        include!(concat!(env!("CARGO_MANIFEST_DIR"), "/recipe_hash.rs"));
+    }
+
+    #[test]
+    fn the_recipe_is_of_the_sources_that_make_an_index_and_changes_with_them() {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let now = recipe_hash::hash(&src);
+        assert!(RECIPE.ends_with(&now), "the recipe is the hash of these files: {RECIPE}");
+        assert!(RECIPE.contains(&format!("romfs index {VERSION},")), "and the index's format version");
+        // (each file a part of it: one byte changed in a copy, another hash)
+        let d = scratch("romfs-recipe");
+        for f in recipe_hash::FILES {
+            std::fs::copy(src.join(f), d.join(f)).unwrap();
+        }
+        assert_eq!(recipe_hash::hash(&d), now);
+        for f in recipe_hash::FILES {
+            let mut bytes = std::fs::read(src.join(f)).unwrap();
+            bytes.push(b'\n');
+            std::fs::write(d.join(f), &bytes).unwrap();
+            assert_ne!(recipe_hash::hash(&d), now, "{f} changed, the recipe did not");
+            std::fs::copy(src.join(f), d.join(f)).unwrap();
+        }
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
     #[test]
     fn an_index_made_from_this_nup_by_these_rules_is_kept() {
         let d = scratch("romfs-keep");
@@ -516,7 +543,7 @@ mod tests {
         assert!(kept && !read && again == made, "the same .nup: nothing read again");
         // (a note of other rules: made again)
         let note = std::fs::read_to_string(d.join(INDEX_NOTE)).unwrap();
-        std::fs::write(d.join(INDEX_NOTE), note.replace(RECIPE, "romfs index 0")).unwrap();
+        std::fs::write(d.join(INDEX_NOTE), note.replace(RECIPE, "romfs index 1, sources 0")).unwrap();
         assert!(!index_or_keep(&nup, &t, &d, &mut |_| {}).unwrap().1);
         // (another package at that path: made again from it)
         let mut other = sample();

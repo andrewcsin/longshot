@@ -91,18 +91,23 @@ class Linux(OnSystem):
     def test_tools_lock_linux_lines(self):
         self.assertEqual(db.system(), "linux-x64")
         self.assertEqual(db.tools_lock_key(), lock_key("linux-x64"))
-        self.assertEqual(db.builder_dir(), os.path.join(common.dev_home(), "builder", lock_key("linux-x64")))
+        self.assertEqual(db.builder_dir(), os.path.join(common.dev_home(), "tools-store", lock_key("linux-x64")))
 
     def test_toolchain_env(self):
-        """tools.lock's linux-x64 tools as the variables longshot-build reads"""
+        """tools.lock's linux-x64 tools as the variables longshot-build reads with LONGSHOT_OWN_TOOLS=1 (build-driver's
+        tools.rs TOOLS)"""
         dirs = db.tool_dirs()
         for d in dirs.values():
             os.makedirs(d)
         with mock.patch.object(tools, "install") as inst, mock.patch.object(db, "tools_module", return_value=tools):
             env = db.toolchain()
         inst.assert_called_once()
-        self.assertEqual(env, {"EMSDK": dirs["emsdk"], "LONGSHOT_SYSROOT": dirs["sysroot"], "LONGSHOT_FFMPEG": dirs["ffmpeg"],
-                               "LONGSHOT_SDL2": os.path.join(dirs["sdl2"], "libSDL2-2.0.so.0"), "RX_CPM": dirs["cpm"]})
+        self.assertEqual(env, {"LONGSHOT_OWN_TOOLS": "1", "LONGSHOT_LLVM": dirs["llvm"], "LONGSHOT_SYSROOT": dirs["sysroot"],
+                               "LONGSHOT_FFMPEG": dirs["ffmpeg"], "LONGSHOT_SDL2": dirs["sdl2"], "RX_CPM": dirs["cpm"]})
+        with open(os.path.join(ROOT, "rust", "crates", "build-driver", "src", "tools.rs"), encoding="utf-8") as f:
+            rs = f.read()
+        for name, var in db.TOOL_ENV["linux-x64"].items():
+            self.assertIn('("linux-x64", "%s", "%s")' % (name, var), rs)
 
     def test_the_game(self):
         """The game: LONGSHOT_DEV_GAME, else dev_build.json's "game", else the newest .nup in ~/Games, two folders down"""
@@ -194,11 +199,13 @@ class Windows(OnSystem):
         dirs = db.tool_dirs()
         for t in tools.of_system(tools.load(), "windows-x64"):
             self.assertEqual(dirs[t.name], os.path.join(db.builder_dir(), *t.dest.split("/")))
-        # (every variable a Windows build reads comes from a tool tools.lock requires)
-        names = list(db.TOOL_ENV["windows-x64"])
-        self.assertEqual([v for v, _ in db.TOOL_ENV["windows-x64"].values()], ["LONGSHOT_MINGW", "RX_CPM"])
-        self.assertTrue(set(names + ["third-party"]) <= set(tools.REQUIRED["windows-x64"]))
+        # (every tool the Windows builder carries has its variable, as build-driver's tools.rs names it)
+        self.assertEqual(sorted(db.TOOL_ENV["windows-x64"]), sorted(tools.REQUIRED["windows-x64"]))
         self.assertNotIn("python", tools.REQUIRED["windows-x64"])
+        with open(os.path.join(ROOT, "rust", "crates", "build-driver", "src", "tools.rs"), encoding="utf-8") as f:
+            rs = f.read()
+        for name, var in db.TOOL_ENV["windows-x64"].items():
+            self.assertIn('("windows-x64", "%s", "%s")' % (name, var), rs)
 
     def test_windows_toolchain_env(self):
         dirs = db.tool_dirs()
@@ -207,7 +214,8 @@ class Windows(OnSystem):
         with mock.patch.object(tools, "install") as inst, mock.patch.object(db, "tools_module", return_value=tools):
             env = db.toolchain()
         inst.assert_called_once()
-        self.assertEqual(env, {"LONGSHOT_MINGW": dirs["llvm-mingw"], "RX_CPM": dirs["cpm"]})
+        self.assertEqual(env, {"LONGSHOT_OWN_TOOLS": "1", "LONGSHOT_MINGW": dirs["llvm-mingw"], "RX_CPM": dirs["cpm"],
+                               "LONGSHOT_SDL_DIR": dirs["sdl"]})
 
     def test_ngx_and_shell(self):
         ngx, lib = db.ngx_sdk()
@@ -215,26 +223,6 @@ class Windows(OnSystem):
         with open(os.path.join(ROOT, "rust", "crates", "build-compile", "src", "packages.rs"), encoding="utf-8") as f:
             self.assertIn('"%s"' % lib, f.read())
         self.assertEqual(db.shell_line("A", r"C:\x y\it's"), r"$env:A = 'C:\x y\it''s'")
-
-    def test_prebuilt_into_the_tree(self):
-        src = db.tool_dirs()["third-party"]
-        for rel in db.WINDOWS_PREBUILT:
-            p = os.path.join(src, *rel.split("/"))
-            os.makedirs(os.path.dirname(p), exist_ok=True)
-            with open(p, "wb") as f:
-                f.write(b"MZ " + rel.encode())
-        tree = os.path.join(self.tmp, "tree")
-        with contextlib.redirect_stdout(io.StringIO()):
-            db.windows_prebuilt(tree)
-        for rel in db.WINDOWS_PREBUILT:
-            with open(os.path.join(tree, "third_party", *rel.split("/")), "rb") as f:
-                self.assertEqual(f.read(), b"MZ " + rel.encode())
-            self.assertTrue(rel.endswith(".dll"))   # (git ignores *.dll: a pack or a base sees no change)
-        # (the names the third-party archive holds: scripts/tools.py assemble third-party)
-        with open(os.path.join(ROOT, "scripts", "tools.py"), encoding="utf-8") as f:
-            text = f.read()
-        for rel in db.WINDOWS_PREBUILT:
-            self.assertIn(os.path.basename(rel), text)
 
     def test_dll_exports(self):
         text = ("\nThe Data Directory\n\nExport Table:\n DLL name: longshot_vk.dll\n Ordinal base: 1\n"

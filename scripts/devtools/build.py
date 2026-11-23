@@ -22,8 +22,9 @@ The environment:
   - longshot-build: the checkout's own, compiled with cargo (mise.toml pins Rust) into the development folder's cargo/
     target folder (`dev.py packs run`); LONGSHOT_BUILD names a program to use instead
   - the build tools a player's build uses: tools.lock's lines for this system, installed once per tools.lock into the
-    development folder's builder/ (scripts/tools.py install), with the variables longshot-build reads (TOOL_ENV) and, on
-    Windows, the prebuilt SDL DLLs. A variable you set yourself wins (RX_CPM=<a CPM cache> ...)
+    development folder's tools-store/ (scripts/tools.py install), shared by every checkout, and named to longshot-build
+    by their variables (TOOL_ENV) with LONGSHOT_OWN_TOOLS=1 (a checkout carries no tools/ of its own: build-driver's
+    tools.rs). A variable you set yourself wins (RX_CPM=<a CPM cache> ...)
   - DLSS: when LONGSHOT_NGX_SDK is unset, the development folder's sdk/ngx-<linux|windows> (scripts/fetch.py dlss); with
     an SDK, the builds have DLSS (--upscaler dlss)
   - the development folder's config/dev_build.json: "env" (variables for every build), "game", "fsr" (always FSR 4). The
@@ -47,13 +48,10 @@ from . import common, jobqueue, packs, vcs
 ROOT = common.ROOT
 WHO = "dev.py"
 HOT_QUICK = {"RX_HOT_OPT": "O1"}   # (docs/dev/developing.md, Build quickly: the hot units' level, in their objects' keys)
-# (the Windows builder's prebuilt third_party files that nothing in the repository builds: tools.lock's third-party)
-WINDOWS_PREBUILT = ("sdl2/SDL2.dll", "sdl2/SDL3.dll")
-# (each tool's variable for longshot-build when it builds from a checkout (a release's finds its own tools in what it
-# carries); a variable with a file names that file in the tool's folder)
-TOOL_ENV = {"windows-x64": {"llvm-mingw": ("LONGSHOT_MINGW", ""), "cpm": ("RX_CPM", "")},
-            "linux-x64": {"emsdk": ("EMSDK", ""), "sysroot": ("LONGSHOT_SYSROOT", ""), "ffmpeg": ("LONGSHOT_FFMPEG", ""),
-                          "sdl2": ("LONGSHOT_SDL2", "libSDL2-2.0.so.0"), "cpm": ("RX_CPM", "")}}
+# (each tool's variable, build-driver's tools.rs TOOLS: the folder longshot-build takes it from, with LONGSHOT_OWN_TOOLS=1)
+TOOL_ENV = {"windows-x64": {"llvm-mingw": "LONGSHOT_MINGW", "cpm": "RX_CPM", "sdl": "LONGSHOT_SDL_DIR"},
+            "linux-x64": {"llvm": "LONGSHOT_LLVM", "sysroot": "LONGSHOT_SYSROOT", "ffmpeg": "LONGSHOT_FFMPEG",
+                          "sdl2": "LONGSHOT_SDL2", "cpm": "RX_CPM"}}
 # (what host/rx_backend.c asks the renderer's DLL for: without mkwvk_init the game draws nothing)
 RENDERER_EXPORTS = ("mkwvk_init",)
 CONFIG = "dev_build.json"   # (in the development folder's config/, beside the job queue's job_queue.json)
@@ -153,8 +151,8 @@ def tools_lock_key():
 
 
 def builder_dir():
-    # (one install per tools.lock: two checkouts on other tools.lock never unpack over each other's tools mid-build)
-    return os.path.join(common.dev_path("builder"), tools_lock_key())
+    # (one install per tools.lock, shared by every checkout: two on other tools.lock never unpack over each other's tools)
+    return os.path.join(common.dev_path("tools-store"), tools_lock_key())
 
 
 def tool_dirs():
@@ -176,35 +174,19 @@ def toolchain():
     with common.Lock(b + ".lock"):   # (two checkouts at once: the second waits, then finds them there)
         try:
             with contextlib.redirect_stdout(said):
-                tools.install(b, lock, cache=os.path.join(common.dev_path("builder"), "downloads"))
+                tools.install(b, lock, cache=os.path.join(common.dev_path("tools-store"), "downloads"))
         except SystemExit as e:
             die("the build tools could not be installed into %s (%s)" % (b, e))
         finally:   # (on stderr: `env` prints the environment alone)
             for line in said.getvalue().splitlines():
                 if not line.endswith("there already"):
                     common.say(WHO, "build tools: " + line, err=True)
-    dirs, env = tool_dirs(), {}
-    for name, (var, file) in TOOL_ENV[system()].items():
+    dirs, env = tool_dirs(), {"LONGSHOT_OWN_TOOLS": "1"}
+    for name, var in TOOL_ENV[system()].items():
         if not os.path.isdir(dirs.get(name, "")):
             die("tools.lock has no %s for %s: its tool folder %s is not there" % (name, system(), dirs.get(name)))
-        env[var] = os.path.join(dirs[name], file) if file else dirs[name]
+        env[var] = dirs[name]
     return env
-
-
-def windows_prebuilt(tree):
-    """(Windows) SDL2.dll and SDL3.dll (the game's controllers), which nothing here builds, copied from the build tools into
-    the tree's third_party when it lacks them or has others. git ignores them (*.dll), so a pack or a base sees no change"""
-    src = tool_dirs().get("third-party")
-    for rel in WINDOWS_PREBUILT:
-        a, b = os.path.join(src or "", *rel.split("/")), os.path.join(tree, "third_party", *rel.split("/"))
-        if not src or not os.path.isfile(a):
-            say("the build tools have no third_party/%s: the game folder goes without it" % rel)
-            continue
-        if os.path.isfile(b) and os.path.getsize(b) == os.path.getsize(a):
-            continue
-        os.makedirs(os.path.dirname(b), exist_ok=True)
-        shutil.copyfile(a, b + ".new")
-        os.replace(b + ".new", b)
 
 
 def game_roots():
@@ -362,8 +344,6 @@ def cmd_base(a):
         else:
             out(["git", "worktree", "add", "--detach", src, commit])
         try:
-            if common.WINDOWS:
-                windows_prebuilt(src)
             # (the shader caches of the newest base: the preparation then redoes only what changed)
             seed = [g for g in (os.path.join(p, "game") for p, _ in sorted(bases(), key=lambda x: -os.path.getmtime(x[0])))
                     if os.path.isdir(g)][:1]
@@ -385,8 +365,6 @@ def cmd_base(a):
 def cmd_pack(a):
     d, name = base_for(), pack_name()
     env = environment()
-    if common.WINDOWS:
-        windows_prebuilt(ROOT)
     on_base(d, "pack-" + name, "build", packs_cmd(ROOT, "pack", d, name, "--tree", ROOT), env)
     say("pack %s on the base %s" % (name, d))
     return 0
@@ -409,8 +387,6 @@ def cmd_game(a):
     not_on_ram(out_dir, "the game folder")
     not_on_ram(work, "the work folder")
     env = environment()
-    if common.WINDOWS:
-        windows_prebuilt(ROOT)
     if a.quick:
         env.update(HOT_QUICK)
     # (its first start prepares the shaders; LONGSHOT_NO_PREPARE=0 prepares them now)

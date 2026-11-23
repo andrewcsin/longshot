@@ -437,8 +437,6 @@ def build_cmd(tree, game, log):
     """(env, the command) of the folder's build: `dev.py packs run` of the tree, longshot-build's update of a folder it
     built (its longshot_build.json names the game), else its build from the game dev.py finds"""
     env = build.environment()
-    if common.WINDOWS:
-        build.windows_prebuilt(tree)
     if os.path.isfile(os.path.join(game, "longshot_build.json")):
         args = ["update", game]
     else:

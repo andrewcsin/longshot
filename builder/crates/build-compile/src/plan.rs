@@ -471,8 +471,6 @@ pub(crate) fn host_sources(host: &Path, posix: &Path, linux: bool, dav1d: bool) 
     });
     if let Some(tree) = host.parent() {
         srcs.extend(sorted_files(&tree.join("game"), |f| f.ends_with(".c")));
-        // (and its Insert menu rows, game/menu/: data the renderer's menu adds, through MkwVkHost's game_menu_rows)
-        srcs.extend(sorted_files(&tree.join("game").join("menu"), |f| f.ends_with(".c")));
     }
     if linux {
         srcs.extend(["win32_posix.c", "display_sdl.c", "linux_stubs.c", "prof.c"].iter().map(|f| posix.join(f)));
@@ -500,7 +498,6 @@ fn plan_host(
     let srcs = host_sources(host, posix, linux, dav1d.is_some());
     // (the game's C, game/: its objects named game_<file>.o, beside the host's host_<file>.o)
     let game_dir = l.r("game");
-    let game_menu_dir = game_dir.join("menu");
     let mut hf = [tc.target.clone(), tc.cpu.clone()].concat();
     if linux {
         hf.extend([inc(posix), "-D_GNU_SOURCE".into()]);
@@ -518,7 +515,6 @@ fn plan_host(
         let name = file_name(&src);
         let prefix = match src.parent() {
             Some(d) if d == game_dir.as_path() => "game_",
-            Some(d) if d == game_menu_dir.as_path() => "game_menu_",
             _ => "host_",
         };
         let obj = format!("{}{}.o", prefix, &name[..name.len() - 2]);

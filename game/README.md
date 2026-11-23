@@ -24,8 +24,8 @@ A file of `host/` or `gpu/` names no `oot_` or `hos_oot_` symbol: the game's hoo
 - **The game side, in Rust** (`crates/`, `mods/`): the game's services, the core fixes, the system mods, the mod API and
   the game's settings; the table below says where each is.
 - **The last of the game's C:** the Insert menu's Mods page (`mods.c`, `mods_list.c`: the mods folder's list, its order
-  and switches in mods.json, the ExeFS patches' state) and the game's static rows of the Insert menu (`menu/rows.c`,
-  `GameMenuRow`), each marked `(C)` in `game.h`. What the mods serve is the Rust's (`content::layers`).
+  and switches in mods.json, the ExeFS patches' state), marked `(C)` in `game.h`. The game's rows of the Insert menu are
+  the system mods' settings, which the renderer draws from `game_setting_*` (`gpu/vk/menu/game_rows.cpp`). What the mods serve is the Rust's (`content::layers`).
 - **The headers:** `game.h` (what the game gives the host and the renderer), `options.h` (the game's option ids the
   renderer still keeps), `phases.h` (the frame phases' C names) and `oot_cheat_items.h` (the Debug tab's inventory items,
   which the renderer draws).
@@ -113,7 +113,7 @@ What stands in for something not in this tree yet, or binds what will move:
   the renderer's (`host/render_sites.c`: the scene format, dynamic resolution, the fixed scale), all declared in
   `game_host.h`.
 - `game.h` is one header for both: where a function is still the C's, its line says `(C)` (the Mods page's list in
-  `mods.c`, the Insert menu's `GameMenuRow`s in `menu/rows.c`); every other function is `longshot-game`'s. The Mods
+  `mods.c`); every other function is `longshot-game`'s. The Mods
   page's list and the mod runtime's loader each read the mods folder (two lists, one file: mods.json).
 - The mods' resource size table: `content::layers` serves a mod's own table with the button prompts' entries merged
   in, but does not raise the entries of files mods grow nor merge several mods' tables, as `game/mods.c` did.

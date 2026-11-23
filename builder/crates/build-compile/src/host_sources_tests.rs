@@ -1,5 +1,6 @@
 //! The host's C files the game compiles ([`host_sources`]): the game's, game/ beside host/, among them (the frame
-//! phases, game/phases.c, which tests/test_game_phases.py builds and runs, and the menu rows, game/menu/), on both OSes.
+//! phases, game/phases.c, which tests/test_game_phases.py builds and runs; not game/menu/, whose rows are the game side's
+//! Rust now), on both OSes.
 
 use super::*;
 
@@ -27,17 +28,16 @@ fn the_game_compiles_game_s_files_on_both_oses() {
             .map(|p| p.strip_prefix(&d).unwrap().to_string_lossy().replace('\\', "/"))
             .collect()
     };
-    assert_eq!(names(false, false), ["host/display.c", "host/hos_main.c", "game/phases.c", "game/menu/rows.c"]);
+    assert_eq!(names(false, false), ["host/display.c", "host/hos_main.c", "game/phases.c"]);
     assert_eq!(
         names(false, true),
-        ["host/dav1d_av1.c", "host/display.c", "host/hos_main.c", "game/phases.c", "game/menu/rows.c"]
+        ["host/dav1d_av1.c", "host/display.c", "host/hos_main.c", "game/phases.c"]
     );
     assert_eq!(
         names(true, false),
         [
             "host/hos_main.c",
             "game/phases.c",
-            "game/menu/rows.c",
             "host/posix/win32_posix.c",
             "host/posix/display_sdl.c",
             "host/posix/linux_stubs.c",

@@ -208,8 +208,8 @@ pub struct SettingDecl {
 - **The menu.** The "Game settings" system mod lays out the tabs, sections and order of every game row; each row's
   data (key, label, help, kind, range or choices, section, `after`/`before`) goes to the renderer through `game.h`
   (`GameSettingRow`, `game_setting_row`), with a getter, a setter and the value's text. (#2411's `GameMenuRow`s,
-  `game/menu/rows.c`'s static rows that `game_menu_rows` hands the renderer, are another thing: data with an option
-  id, not a mod's setting.) The renderer only draws. A row that needs ImGui of
+  `game/menu/rows.c`'s static rows with an option id, are gone: those rows are the system mods' settings.) The renderer
+  only draws, through `MkwVkHost`'s game entries (version 49). A row that needs ImGui of
   its own (the Mods page's list) stays drawn by the renderer, its data through `game.h`.
 - **Published values.** Site handlers on other threads read a setting through a `Published<T>` (an atomic the settings
   service stores on each change), never through the service.
@@ -379,8 +379,8 @@ Ported, not fixed here: #2272's self-review fixes, which #2286's head has in C, 
 ## Where each C file went
 
 The C is replaced, not kept beside the Rust: every file on the left is deleted. What is left of the game side's C is
-the Insert menu's Mods page (`game/mods.c`, `mods_list.c`: the list, its order and switches, the ExeFS patches' state)
-and the game's static menu rows (`game/menu/rows.c`), each marked `(C)` in `game.h`. "Ported from untested C" in a
+the Insert menu's Mods page (`game/mods.c`, `mods_list.c`: the list, its order and switches, the ExeFS patches' state),
+marked `(C)` in `game.h`. "Ported from untested C" in a
 commit means its C (Phase 5 of the mod API: audio and audio groups, saved flags, pause-menu slots, behaviour-tree
 calls) never ran in the game.
 

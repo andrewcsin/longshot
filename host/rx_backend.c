@@ -522,7 +522,11 @@ static const MkwVkHost vk_host = {
     NULL,
 #endif
     host_romfs_read, host_romfs_free,   /* (version 46, longshot: the RomFS through host/romfs.h; 47: its only way) */
-    game_menu_rows,   /* (version 48, longshot: the game's Insert menu rows, game/menu/) */
+    /* (version 49, longshot: the game side, game/game.h: its settings, its options-file lines, a Debug tab action, the
+       post-process passes; version 48's game_menu_rows is gone with game/menu/rows.c) */
+    game_settings_generation, game_setting_count, game_setting_row, game_setting_get, game_setting_set, game_setting_text,
+    game_setting_hint, game_options_load, game_options_key, game_options_value, game_options_has, game_cheat_action,
+    game_post_passes,
 };
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */

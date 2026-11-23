@@ -14,19 +14,26 @@
 //! - an instruction that does not decode, or that the semantics call undefined, stops the guest, as the old lifter's
 //!   untranslated words do.
 //!
-//! A function with an instruction the semantics do not cover yet, or that the plan leaves to the old lifter, is
-//! [`Skip`]ped: the old lifter writes it.
+//!
+//! **Edits** ([`edits::FunctionEdits`]: the hook sites, the game's patches, the entry hooks) are written in as the
+//! function is built, where the builder knows each guest instruction's place: code before an instruction goes at the
+//! start of its lowering (at its block's start when it starts one, so every way into it runs the code), code after one
+//! after its lowering, a replaced instruction's lowering inside the code that keeps it, a branch site's code before the
+//! branch's own test and an allow site's after it, the entry's code in a block of its own that only the call enters. A
+//! function with a wrapper ([`edits::Wrap`]) is lifted as its body, under the wrapper's symbol's body name, and the
+//! wrapper with it.
+//!
+//! A function with an instruction the semantics do not cover yet is [`Skip`]ped.
 
 use a64::{Flow, Insn};
-use mir::{BlockId, Dest, Edge, Function, Loc, Op, Pred, Term, Type};
+use edits::{Edits, FunctionEdits, Target};
+use mir::{BlockId, BlockOrigin, Dest, Edge, Function, Loc, Op, Pred, Term, Type};
 use plan::Plan;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Why a function is left to the old lifter.
+/// Why a function is not lifted.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Skip {
-    /// The plan says so (C it alone splices into the function: a site's text, a patch).
-    OldOnly(String),
     /// An instruction of it has no semantics here yet.
     Unsupported {
         /// The instruction's address.
@@ -38,16 +45,39 @@ pub enum Skip {
     NoFunction,
 }
 
-/// The program the builder lifts from: the plan's functions and the image's instructions.
+/// A lifted function: its body, and the wrapper of its name when it has one (the body is then named for the wrapper
+/// to call: [`edits::Wrap::body_symbol`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Lifted {
+    /// The function's code.
+    pub body: Function,
+    /// Its wrapper, `f_<entry>`, if it has one.
+    pub wrapper: Option<Function>,
+}
+
+impl Lifted {
+    /// Its functions: the body, then the wrapper.
+    pub fn functions(&self) -> impl Iterator<Item = &Function> {
+        std::iter::once(&self.body).chain(&self.wrapper)
+    }
+
+    /// Its functions, for a pass to rewrite.
+    pub fn functions_mut(&mut self) -> impl Iterator<Item = &mut Function> {
+        std::iter::once(&mut self.body).chain(&mut self.wrapper)
+    }
+}
+
+/// The program the builder lifts from: the plan's functions, the image's instructions, and the edits.
 pub struct Program<'a> {
     image: &'a image::Image,
     plan: &'a Plan,
+    edits: &'a Edits,
 }
 
 impl<'a> Program<'a> {
-    /// The program of this image and plan.
-    pub fn new(image: &'a image::Image, plan: &'a Plan) -> Program<'a> {
-        Program { image, plan }
+    /// The program of this image and plan, with these edits (none: [`Edits::default`]).
+    pub fn new(image: &'a image::Image, plan: &'a Plan, edits: &'a Edits) -> Program<'a> {
+        Program { image, plan, edits }
     }
 
     /// The function PLT stubs lead to from `t` (a64_lift's callee: at most four stubs deep).
@@ -61,16 +91,19 @@ impl<'a> Program<'a> {
         t
     }
 
-    /// The function at `entry` as mid IR, or why the old lifter writes it.
-    pub fn lift(&self, entry: u64) -> Result<Function, Skip> {
-        if let Some(why) = self.plan.old_only.get(&entry) {
-            return Err(Skip::OldOnly(why.clone()));
-        }
+    /// The function at `entry` as mid IR, with its edits, or why it is not lifted.
+    pub fn lift(&self, entry: u64) -> Result<Lifted, Skip> {
         let func = self.plan.functions.get(&entry).ok_or(Skip::NoFunction)?;
         if let Some(stub) = self.plan.plt.get(&entry) {
-            return Ok(self.plt_stub(entry, stub));
+            return Ok(Lifted { body: self.plt_stub(entry, stub), wrapper: None });
         }
-        Builder::new(self, entry, func).build()
+        let edits = self.edits.get(&entry);
+        let mut body = Builder::new(self, entry, func, edits).build()?;
+        let wrapper = edits.and_then(|e| e.wrap.as_ref()).map(|w| {
+            body.set_symbol(edits::Wrap::body_symbol(entry));
+            w.wrapper(entry)
+        });
+        Ok(Lifted { body, wrapper })
     }
 
     /// Everything [`Program::lift`] reads to build the function at `entry`, written out: its instructions' addresses
@@ -83,7 +116,7 @@ impl<'a> Program<'a> {
         use std::fmt::Write as _;
         let mut s = String::new();
         let Some(func) = self.plan.functions.get(&entry) else { return s };
-        let _ = write!(s, "{entry:x} old={:?} labels={:?} plt={:?}", self.plan.old_only.get(&entry), func.labels, {
+        let _ = write!(s, "{entry:x} labels={:?} plt={:?}", func.labels, {
             self.plan.plt.get(&entry).map(|p| (p.target, p.slot, self.callee(p.target)))
         });
         let mut targets = BTreeSet::new();
@@ -150,6 +183,9 @@ pub fn single(word: u32, pc: u64) -> Option<Function> {
     Some(f)
 }
 
+/// No edits: a function no change touches.
+static NO_EDITS: std::sync::LazyLock<FunctionEdits> = std::sync::LazyLock::new(FunctionEdits::default);
+
 struct Builder<'p, 'a> {
     program: &'p Program<'a>,
     entry: u64,
@@ -157,13 +193,32 @@ struct Builder<'p, 'a> {
     body: BTreeSet<u64>,
     f: Function,
     blocks: BTreeMap<u64, BlockId>,
+    edits: &'a FunctionEdits,
+    /// The guest instruction being lowered, and the start of the guest block it is in (edits' code is of it).
+    at: u64,
+    guest_block: u64,
 }
 
 impl<'p, 'a> Builder<'p, 'a> {
-    fn new(program: &'p Program<'a>, entry: u64, func: &plan::Function) -> Builder<'p, 'a> {
+    fn new(
+        program: &'p Program<'a>,
+        entry: u64,
+        func: &plan::Function,
+        edits: Option<&'a FunctionEdits>,
+    ) -> Builder<'p, 'a> {
         let pcs: Vec<u64> = func.pcs().collect();
         let body = pcs.iter().copied().collect();
-        Builder { program, entry, pcs, body, f: Function::new(entry), blocks: BTreeMap::new() }
+        Builder {
+            program,
+            entry,
+            pcs,
+            body,
+            f: Function::new(entry),
+            blocks: BTreeMap::new(),
+            edits: edits.unwrap_or(&NO_EDITS),
+            at: entry,
+            guest_block: entry,
+        }
     }
 
     fn word(&self, pc: u64) -> u32 {
@@ -197,6 +252,7 @@ impl<'p, 'a> Builder<'p, 'a> {
                 _ => {}
             }
         }
+        starts.extend(self.edits.labels.iter().copied());
         starts.retain(|pc| self.body.contains(pc));
         starts
     }
@@ -231,6 +287,7 @@ impl<'p, 'a> Builder<'p, 'a> {
                     self.f.terminate(prev, Term::Jump(e));
                 }
                 cur = Some(b);
+                self.guest_block = pc;
             }
             let Some(b) = cur else {
                 continue; // (no block reaches this instruction from above, and nothing branches to it)
@@ -238,7 +295,9 @@ impl<'p, 'a> Builder<'p, 'a> {
             if self.f.is_terminated(b) {
                 continue;
             }
-            self.instruction(b, pc)?;
+            // (the block the instruction's code ends in, after any edits around it: the code after it goes on there)
+            let b = self.edited(b, pc)?;
+            cur = Some(b);
             let next_is_ours = self.pcs.get(i + 1) == Some(&(pc + 4));
             if !self.f.is_terminated(b) && !next_is_ours {
                 let e = self.transfer(pc, pc + 4);
@@ -252,7 +311,48 @@ impl<'p, 'a> Builder<'p, 'a> {
             let e = self.transfer(last, last + 4);
             self.f.terminate(b, Term::Jump(e));
         }
+        if !self.edits.entry.is_empty() {
+            // (the entry's code in a block of its own: a branch back to the entry does not run it again)
+            let start = self.f.start;
+            let head = self.f.add_block_of(self.entry, BlockOrigin::Edit);
+            self.guest_block = self.entry;
+            let code = &self.edits.entry;
+            if let Some(end) = edits::emit(&mut self, head, code)? {
+                self.f.terminate(end, Term::Jump(Edge::new(Dest::Block(start), false)));
+            }
+            self.f.start = head;
+        }
         Ok(self.f)
+    }
+
+    /// The instruction at `pc` lowered into `b`, with its edits: the block control goes on in after it (a terminated
+    /// one when every way through it ends).
+    fn edited(&mut self, mut b: BlockId, pc: u64) -> Result<BlockId, Skip> {
+        self.at = pc;
+        let ed = self.edits;
+        for code in [ed.before.get(&pc), ed.branch.get(&pc)].into_iter().flatten() {
+            match edits::emit(self, b, code)? {
+                Some(next) => b = next,
+                None => return Ok(b),
+            }
+        }
+        if let Some(code) = ed.replace.get(&pc) {
+            match edits::emit(self, b, code)? {
+                Some(next) => b = next,
+                None => return Ok(b),
+            }
+        } else {
+            self.instruction(b, pc)?;
+        }
+        if let Some(code) = ed.after.get(&pc)
+            && !self.f.is_terminated(b)
+        {
+            match edits::emit(self, b, code)? {
+                Some(next) => b = next,
+                None => return Ok(b),
+            }
+        }
+        Ok(b)
     }
 
     fn instruction(&mut self, b: BlockId, pc: u64) -> Result<(), Skip> {
@@ -276,7 +376,16 @@ impl<'p, 'a> Builder<'p, 'a> {
                 let cond = self.condition(b, pc, &insn);
                 let then = self.transfer(pc, pc.wrapping_add(offset as u64));
                 let otherwise = self.transfer(pc, pc + 4);
-                self.f.terminate(b, Term::Branch { cond, then, otherwise });
+                match self.edits.allow.get(&pc) {
+                    // (an allow site: its own test first, then the site's, asked only when the test holds)
+                    Some(allow) => {
+                        let check = self.f.add_block_of(self.guest_block, BlockOrigin::Edit);
+                        let to_check = Edge::new(Dest::Block(check), false);
+                        self.f.terminate(b, Term::Branch { cond, then: to_check, otherwise });
+                        edits::emit_cond(self, check, allow, then, otherwise);
+                    }
+                    None => self.f.terminate(b, Term::Branch { cond, then, otherwise }),
+                }
             }
             Flow::Call { offset } => {
                 let t = self.program.callee(pc.wrapping_add(offset as u64));
@@ -350,6 +459,35 @@ impl<'p, 'a> Builder<'p, 'a> {
             }
             _ => unreachable!("a conditional branch"),
         }
+    }
+}
+
+impl edits::Emit for Builder<'_, '_> {
+    type Error = Skip;
+
+    fn func(&mut self) -> &mut Function {
+        &mut self.f
+    }
+
+    fn guest_block(&self) -> u64 {
+        self.guest_block
+    }
+
+    fn edge(&mut self, to: Target) -> Edge {
+        let pc = self.at;
+        let t = match to {
+            Target::Pc(t) => t,
+            Target::Taken => match a64::decode(self.word(pc)).map(|i| i.flow()) {
+                Some(Flow::CondJump { offset }) => pc.wrapping_add(offset as u64),
+                // (plan_edits puts a branch site's code at a conditional branch alone)
+                _ => unreachable!("a branch site at {pc:#x}, no conditional branch"),
+            },
+        };
+        self.transfer(pc, t)
+    }
+
+    fn insn(&mut self, b: BlockId) -> Result<(), Skip> {
+        self.instruction(b, self.at)
     }
 }
 

@@ -24,9 +24,10 @@ that need them in memory, flags are values, and the calling convention, tail cal
 | `crates/image`, `crates/plan` | The loaded image (`image.bin`, `image.json`) and a discovery's plan: the functions, tables, stubs (also an old checkout's `lift_plan.txt`, read for parity checks) |
 | `crates/cfg` | Discovery: the functions and their control flow, the same as the old lifter's on the game (`longshot-lift discover --check`) |
 | `crates/sites` | The [hook sites](../docs/dev/reference/hooks.md): tables read, signatures resolved, each placed (`longshot-lift sites --check`) |
+| `crates/edits` | Every change Longshot makes to the game's functions as mid IR edits, in Rust data: each site's form, the supported build's patches (the output size, the gameplay HUD's wrapper), the host's entry hooks of the SDK's functions; per function, with a content key for a cache |
 | `crates/mir` | The mid IR: a function's blocks of typed SSA values over the guest state's locations, a verifier, a text dump |
 | `crates/sem` | Each instruction's semantics, from the Arm ARM, as mid IR: every integer, memory, atomic, system, floating-point and Advanced SIMD form the game uses |
-| `crates/lift` | The function builder: one discovered function as mid IR (blocks, transfers, tail calls, jump tables, setjmp calls, traps); and `whole`, the whole lift (below) |
+| `crates/lift` | The function builder: one discovered function as mid IR (blocks, transfers, tail calls, jump tables, setjmp calls, traps), its edits written in as it is built; and `whole`, the whole lift (below) |
 | `crates/passes` | Mid IR passes: page marks shared (`marks.rs`), the guest state's dead reads and writes removed and repeated pure ops shared (`simplify.rs`) |
 | `crates/llvm` | The LLVM IR writer, with the old lifter's ABI, the state synced with the context only where it must be (`sync.rs`) |
 | `crates/profile` | The guest profile (below) |
@@ -34,9 +35,8 @@ that need them in memory, flags are values, and the calling convention, tail cal
 | `crates/build-compile` | The new builder's compile: every unit and its flags, keys by content (the compiler, the flags, the source, the headers its depfile lists), the object store, the scheduler under the memory gate, the links (`cargo run -p build-compile --example plan -- --work <dir>` shows what it would compile) |
 | `rt/` | The runtime the lifted code and the host share (`a64.h`, `a64_rt.c`, `a64_fp.c`), written into gen/rt/ by the lift |
 
-Still to come: the hook sites, entry hooks and text patches as edits of the mid IR (the `edits` crate: until it is in,
-the functions they touch are *held*, below), guest registers passed between functions in machine registers. The new
-builder replaces the old one only when the [parity gates](../docs/dev/reference/parity-gates.md) pass.
+Still to come: guest registers passed between functions in machine registers. The new builder replaces the old one
+only when the [parity gates](../docs/dev/reference/parity-gates.md) pass.
 
 ## The whole lift
 
@@ -51,23 +51,24 @@ longshot-lift lift --work <dir> --repo <checkout> --exefs <dir>      # <dir>/ima
 1. **Discovery** (`cfg`): the entries from the image alone (the modules' symbols, relocations, unwind tables, BL and
    ADR targets, the HLE hooks), the functions walked, the jump tables, PLT stubs and setjmp owners. `--entries` adds
    entries, `--devirt` devirtualised calls. Two seconds on the game.
-2. **The edits** (`sites` places host/game's site tables; host/'s `ENTRY_HOOK_SYM` hooks; `--patched`, the text
-   patches' addresses): one seam, `whole::edits::Edits::apply(entry, &mut mir::Function)`, which the edits crate's
-   `apply` replaces. Until then an edited function is held: left out of the units, listed in `gen/held.txt`, and the
-   lift is not complete (`LiftOutcome::complete()`, the command's exit status without `--allow-held`).
-   `lift --check-plan <lift_plan.txt>` compares the discovery and the edited functions with an older checkout's plan.
+2. **The edits** (`edits`): the sites `sites` places from host/game's tables, the supported build's patches (Rust data
+   in `crates/edits`), host/'s `ENTRY_HOOK_SYM` hooks, planned per function and written in as each function is built
+   (`lift::Program`). Every function is written; an instruction the semantics do not cover stops the lift.
+   `lift --check-plan <lift_plan.txt>` compares the discovery with an older checkout's plan.
 3. **The units**: every other function lifted, its marks shared and its state simplified, into units cut by
    estimated compile cost (below), several units at once (`--jobs`).
 4. **The other files**: the function table, the boot constants, the import stubs, the runtime (below).
 
 The cache, all in gen/:
 - `lift.key`, written last: a key of everything the lift's files are made of (the lifter's sources, hashed into the
-  program by `crates/lift/build.rs`; the image's files; the options; the site tables' files for this build; what of
+  program by `crates/lift/build.rs`, the edits' lowering among them; the edits' data compiled in, the patches and the
+  sites' code, hashed apart, so that a change of it is a lift whose functions' keys say what changed; the image's
+  files; the options; the site tables' files for this build; what of
   host/'s sources the lift reads; `main.npdm`; the profile). The same key, with every file there at its size: the lift
   is skipped (0.2 s). `--store <dir>` keeps the newest three lifts by key, hard-linked, for other work folders.
 - Each function has a key of exactly what lifting it reads (`lift::Program::inputs`: its instructions and words, its
   labels and tables, and of each address its code goes to whether that is an entry, where a PLT stub leads and the
-  setjmp owner there; its edits; its profile counts), and each unit a key of the lifter, the IR options and its
+  setjmp owner there; its edits' key, `FunctionEdits::key`; its profile counts), and each unit a key of the lifter, the IR options and its
   functions' keys. A unit whose key is the one `units.txt` lists, with its file at its size, is not lifted again; a
   unit lifted again to the same text is not written again (its time kept), so the compile, which keys objects by
   their bytes, sees only the units whose text changed.
@@ -102,7 +103,7 @@ What the lift writes and the compile builds. Every file is written whole by a re
 | `rt/a64.h`, `rt/a64_config.h` | The guest model: the context, guest memory, the page marks, the runtime's calls; the config is the lift's choices (the window's base, the marks' table, the GPU page bitmap, polls), which the host must be compiled with: `-I gen/rt`, and none of those defined on the command line | included by host/ and gpu/ |
 | `rt/a64_rt.c`, `rt/a64_fp.c` | The runtime (below) | an object each |
 | `functions.txt` | `<entry> <instructions> <unit>` a function (`held` for a held one) | (tools: profiles, Tracy) |
-| `held.txt` | `<entry> <unit> <why>` a held function | none: a lift with any is not the whole game |
+| `edits.txt` | `<entry> <edits' key> <what changes it>` a function the edits change | none: what the lift did |
 | `profile_map.txt` | (`--profile-generate`) what each unit's counters count | read by `longshot-lift profile` |
 | `lift.key` | The lift's key and counts | none |
 

@@ -132,8 +132,6 @@ pub struct Plan {
     pub setjmp_owners: BTreeMap<u64, Vec<u64>>,
     /// BLRs called directly when they go to their usual target.
     pub devirt: BTreeMap<u64, u64>,
-    /// The functions only the old lifter writes, and why.
-    pub old_only: BTreeMap<u64, String>,
     /// The placed hook sites.
     pub sites: Vec<SiteRecord>,
 }
@@ -207,10 +205,8 @@ impl Plan {
                 let pc = hex(next("blr")?)?;
                 self.devirt.insert(pc, hex(next("target")?)?);
             }
-            "old" => {
-                let entry = hex(next("entry")?)?;
-                self.old_only.insert(entry, next("reason")?.to_string());
-            }
+            // (an old checkout's plan names the functions its old lifter kept to its own C: nothing here reads them)
+            "old" => {}
             "site" => {
                 let name = next("name")?.to_string();
                 let ident = next("ident")?.to_string();
@@ -379,7 +375,6 @@ site text.letterStep text_letterStep after 80000000 80000004 args=x19:ptr:anim c
         assert_eq!(p.function_at(0x8000_0018), None);
         assert_eq!(p.plt[&0x8000_0100], Plt { target: 0x8000_0300, slot: 0x8000_0f00 });
         assert_eq!(p.sites[0].fields["args"], "x19:ptr:anim");
-        assert_eq!(p.old_only[&0x8000_0000], "after");
     }
 
     #[test]

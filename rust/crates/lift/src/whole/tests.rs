@@ -9,6 +9,8 @@ const BASE: u64 = 0x8000_0000;
 const F0: u64 = BASE + 0x10;
 const F1: u64 = BASE + 0x20;
 const HOOK: u64 = BASE + 0x30;
+/// The made-up image's build id.
+const BUILD: &str = "00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff";
 
 /// A scratch folder of its own for a test.
 fn scratch(name: &str) -> PathBuf {
@@ -48,7 +50,7 @@ fn image_dir(dir: &Path) -> PathBuf {
     std::fs::write(image.join("image.bin"), &mem).unwrap();
     let json = format!(
         r#"{{"base": {BASE}, "end": {}, "modules": [{{"name": "main", "base": {BASE}, "size": 4096,
-            "build_id": "00ff", "init": {}, "segments": [{{"name": ".text", "addr": {}, "size": 256}},
+            "build_id": "{BUILD}", "init": {}, "segments": [{{"name": ".text", "addr": {}, "size": 256}},
             {{"name": ".rodata", "addr": {}, "size": 256}}]}}],
             "hooks": [{{"addr": {HOOK}, "c": "imp_hosted", "sym": "hosted"}},
                       {{"addr": {}, "c": "imp_nvnFoo", "sym": "nvnFoo"}},
@@ -106,6 +108,22 @@ fn compiles(cc: &str, file: &Path, include: &Path) {
     assert!(r.status.success(), "{}: {}", file.display(), String::from_utf8_lossy(&r.stderr));
 }
 
+/// The site tables of one site, `t.one`, of form `at` in f1 (found by its add and its bl), in `dir/tables-<at>`.
+fn site_tables(dir: &Path, at: &str) -> PathBuf {
+    let t = dir.join(format!("tables-{at}"));
+    let locs = t.join("sites").join(BUILD);
+    std::fs::create_dir_all(&locs).unwrap();
+    let def = "format = 2\n\n[[site]]\nname = \"t.one\"\ndoc = \"f1 is called\"\nat = \"AT\"\nshape = \"event\"\n\
+               thread = \"serial\"\n";
+    std::fs::write(t.join("sites.toml"), def.replace("AT", at)).unwrap();
+    let loc = format!(
+        "format = 2\nbuild = \"{BUILD}\"\n\n[[site]]\nname = \"t.one\"\nfunction = \"f_{F1:08x}\"\nsignature = \"91000400 94000003\"\n"
+    );
+    std::fs::write(locs.join("locations.toml"), loc).unwrap();
+    std::fs::write(t.join("sites.def"), "HOS_SITE(t_one, \"t.one\")\n").unwrap();
+    t
+}
+
 #[test]
 fn writes_every_file_and_they_compile() {
     let dir = scratch("files");
@@ -113,7 +131,7 @@ fn writes_every_file_and_they_compile() {
     let out = run(&o, &quiet()).unwrap();
     assert_eq!(out.how, How::Lifted);
     assert_eq!(out.functions, 2);
-    assert!(out.complete(), "{:?}", out.held);
+    assert_eq!(out.edited, 0);
     assert_eq!(out.units.len(), 2);
     let gen_dir = &o.gen_dir;
     for f in ["table.c", "imports.c", "image.c", "functions.txt", UNITS_FILE, KEY_FILE, "rt/a64.h", "rt/a64_rt.c"] {
@@ -149,22 +167,27 @@ fn an_unchanged_lift_is_skipped_and_a_change_rewrites_its_units() {
     assert_eq!(again.how, How::Unchanged);
     assert_eq!(again.units.len(), 2);
 
-    // (an edit in f1: its unit alone is lifted again, f1 held for the edits crate)
-    o.patched.insert(F1 + 4);
+    // (a site in f1: its unit alone is lifted again, with the site's hook)
+    o.tables = Some(site_tables(&dir, "entry"));
     let edited = run(&o, &quiet()).unwrap();
-    assert_eq!(edited.how, How::Lifted);
-    assert_eq!(edited.units_lifted, 1);
-    assert_eq!(edited.held.get(&F1).map(String::as_str), Some("text_patch"));
-    let held = std::fs::read_to_string(o.gen_dir.join(HELD_FILE)).unwrap();
-    assert_eq!(held, format!("{F1:08x} lifted_{F1:08x} text_patch\n"));
+    assert_eq!((edited.how, edited.units_lifted, edited.edited), (How::Lifted, 1, 1));
+    let unit = std::fs::read_to_string(o.gen_dir.join(format!("lifted_{F1:08x}.ll"))).unwrap();
+    assert!(unit.contains("@hos_site_on_t_one"), "{unit}");
+    let listed = std::fs::read_to_string(o.gen_dir.join(EDITS_FILE)).unwrap();
+    assert!(listed.starts_with(&format!("{F1:08x} ")) && listed.trim_end().ends_with("site: t.one"), "{listed}");
+    // (the site's form changed in its table: again f1's unit alone)
+    o.tables = Some(site_tables(&dir, "return"));
+    let moved = run(&o, &quiet()).unwrap();
+    assert_eq!((moved.units_lifted, moved.units_written), (1, 1));
+    let unit = std::fs::read_to_string(o.gen_dir.join(format!("lifted_{F1:08x}.ll"))).unwrap();
+    assert!(unit.contains(&format!("define void @f_1{F1:08x}(")), "the body under its wrapper: {unit}");
 
     // (a unit file damaged or removed is written again)
-    o.patched.clear();
+    o.tables = None;
     run(&o, &quiet()).unwrap();
     std::fs::remove_file(o.gen_dir.join(format!("lifted_{F0:08x}.ll"))).unwrap();
     let repaired = run(&o, &quiet()).unwrap();
     assert_eq!((repaired.how, repaired.units_lifted), (How::Lifted, 1));
-    assert!(repaired.complete());
 
     // (a unit lifted again to the same text: its file is left as it was, its time too)
     let unit = o.gen_dir.join(format!("lifted_{F1:08x}.ll"));
@@ -215,7 +238,7 @@ fn a_call_of_a_setjmp_owner_takes_a_host_setjmp() {
     let image = image::Image::load(&o.image).unwrap();
     let mut plan = discover(&o, &image).unwrap();
     plan.setjmp_owners.insert(F1, vec![F1 + 8]);
-    let f = Program::new(&image, &plan).lift(F0).unwrap();
+    let f = Program::new(&image, &plan, &::edits::Edits::new()).lift(F0).unwrap().body;
     assert!(f.to_string().contains(&format!("with setjmp ({:x}, 0, 0, 0)", F1 + 8)), "{f}");
     let mut m = llvm::Module::new(llvm::Options::default());
     m.add(&f);

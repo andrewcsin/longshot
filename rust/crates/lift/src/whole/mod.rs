@@ -6,8 +6,9 @@
 //! unchanged lift is skipped and a changed one rewrites only the units it changed. The gen/ folder's contract is in
 //! rust/README.md ("The gen/ folder").
 //!
-//! The game's edits (sites, entry hooks, text patches) go through one seam, [`edits::Edits::apply`]: until the edits
-//! crate lands, the functions they touch are held (left out and listed), and [`LiftOutcome::complete`] is false.
+//! The game's edits (the hook sites, the supported build's patches, the entry hooks: the `edits` crate) are written into
+//! each function as it is built ([`edits::Edits`]), and each function's key holds its edits' key. A function with an
+//! instruction the semantics do not cover stops the lift: nothing else would write it.
 
 pub mod edits;
 pub mod files;
@@ -32,8 +33,8 @@ use units::{Listed, Sizing, Unit};
 pub const KEY_FILE: &str = "lift.key";
 /// The units' list in gen/ ([`units::list_text`]).
 pub const UNITS_FILE: &str = "units.txt";
-/// The functions left out, and why: `<entry> <unit> <reason>` a line.
-pub const HELD_FILE: &str = "held.txt";
+/// The changed functions in gen/ ([`edits::Edits::list_text`]): `<entry> <edits' key> <what changes it>` a line.
+pub const EDITS_FILE: &str = "edits.txt";
 
 /// What the guest profile does in this lift.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -72,8 +73,6 @@ pub struct LiftOptions {
     pub entries: BTreeSet<u64>,
     /// BLRs called directly when they go to their usual target: BLR address to target.
     pub devirt: BTreeMap<u64, u64>,
-    /// Addresses the text patches name (nx2/oot_patches.py): their functions are edited.
-    pub patched: BTreeSet<u64>,
     /// The guest profile.
     pub profiling: Profiling,
     /// What the IR asks of the build.
@@ -103,7 +102,6 @@ impl LiftOptions {
             npdm: None,
             entries: BTreeSet::new(),
             devirt: BTreeMap::new(),
-            patched: BTreeSet::new(),
             profiling: Profiling::Off,
             codegen: llvm::Options::default(),
             mark_each: false,
@@ -134,10 +132,10 @@ pub struct LiftOutcome {
     pub key: String,
     /// How its files came to be.
     pub how: How,
-    /// The functions discovered.
+    /// The functions discovered (every one is in the units).
     pub functions: usize,
-    /// The functions left out, and why (an edit the edits crate will make; an instruction not covered).
-    pub held: BTreeMap<u64, String>,
+    /// The functions an edit changes.
+    pub edited: usize,
     /// The units, as `units.txt` lists them.
     pub units: Vec<Listed>,
     /// How many of them were lifted now (the others kept from the last lift, by their keys).
@@ -148,16 +146,13 @@ pub struct LiftOutcome {
     pub seconds: f64,
 }
 
-impl LiftOutcome {
-    /// Whether gen/ is the whole game: no function held.
-    pub fn complete(&self) -> bool {
-        self.held.is_empty()
-    }
-}
-
 /// The key of the lifter itself: a hash of the sources of the crates that shape the lifted code and of the runtime
 /// (build.rs), and the compiler that built them.
 const LIFTER: &str = env!("LIFTER_SOURCES");
+
+/// The key of the edits' data compiled into the lifter (the patches, the sites' placement and code: build.rs). A change
+/// of it is a lift to do, whose functions' own keys say which units it changes.
+const EDITS: &str = env!("EDITS_SOURCES");
 
 /// The files of the site tables a lift of the build `build_id` reads, into `k`.
 fn tables_key(k: &mut Key, tables: &Path, build_id: &str) -> Result<()> {
@@ -194,7 +189,7 @@ fn whole_key(o: &LiftOptions, image: &image::Image, host: &Host, base: &str) -> 
         Some(p) => k.part("npdm", &std::fs::read(p).at(p)?),
         None => k.text("npdm", "none"),
     };
-    k.text("patched", &format!("{:?}", o.patched));
+    k.text("edits", EDITS);
     match &o.profiling {
         Profiling::Off => k.text("profile", "off"),
         Profiling::Generate => k.text("profile", "generate"),
@@ -219,7 +214,7 @@ const OTHER_FILES: &[&str] = &[
     "imports.c",
     "functions.txt",
     UNITS_FILE,
-    HELD_FILE,
+    EDITS_FILE,
     "rt/a64.h",
     "rt/a64_config.h",
     "rt/a64_rt.c",
@@ -240,32 +235,18 @@ fn unchanged(gen_dir: &Path, key: &str) -> bool {
             .all(|u| std::fs::metadata(gen_dir.join(format!("{}.ll", u.name))).is_ok_and(|m| m.len() == u.bytes))
 }
 
-/// The held functions an earlier lift listed, by unit.
-fn read_held(gen_dir: &Path) -> BTreeMap<String, Vec<(u64, String)>> {
-    let mut out: BTreeMap<String, Vec<(u64, String)>> = BTreeMap::new();
-    for line in std::fs::read_to_string(gen_dir.join(HELD_FILE)).unwrap_or_default().lines() {
-        let mut f = line.splitn(3, ' ');
-        if let (Some(e), Some(unit), Some(why)) = (f.next(), f.next(), f.next())
-            && let Ok(e) = u64::from_str_radix(e, 16)
-        {
-            out.entry(unit.to_string()).or_default().push((e, why.to_string()));
-        }
-    }
-    out
-}
-
 /// The outcome a key file and units list describe (a lift skipped or restored).
 fn described(gen_dir: &Path, key: String, how: How, t0: Instant) -> LiftOutcome {
     let text = std::fs::read_to_string(gen_dir.join(KEY_FILE)).unwrap_or_default();
-    let functions = text.lines().find_map(|l| l.strip_prefix("functions ")?.parse().ok()).unwrap_or(0);
-    let held = read_held(gen_dir).into_values().flatten().collect();
+    let count = |what: &str| text.lines().find_map(|l| l.strip_prefix(what)?.parse().ok()).unwrap_or(0);
+    let (functions, edited) = (count("functions "), count("edited "));
     let list = std::fs::read_to_string(gen_dir.join(UNITS_FILE)).unwrap_or_default();
     let units = units::parse_list(&list).into_values().collect();
     LiftOutcome {
         key,
         how,
         functions,
-        held,
+        edited,
         units,
         units_lifted: 0,
         units_written: 0,
@@ -313,19 +294,7 @@ pub fn discover(o: &LiftOptions, image: &image::Image) -> Result<plan::Plan> {
     Ok(plan)
 }
 
-/// The entries of the functions the host hooks at their entry (`ENTRY_HOOK_SYM`): each symbol's definition in the
-/// sdk module, where it is a lifted function.
-pub fn entry_hook_functions(image: &image::Image, host: &Host, plan: &plan::Plan) -> BTreeSet<u64> {
-    let sdk = image.module("sdk");
-    host.entry_hooks
-        .keys()
-        .filter_map(|sym| image.exports().get(sym).copied())
-        .filter(|&a| sdk.is_some_and(|m| (m.base..m.base + m.size).contains(&a)))
-        .filter(|a| plan.functions.contains_key(a))
-        .collect()
-}
-
-/// The edits of a lift: the sites placed (with `o.tables`), the entry hooks, the text patches' functions.
+/// The edits of a lift: the sites placed (with `o.tables`), the host's entry hooks, the patches for the image's build.
 pub fn edits(o: &LiftOptions, image: &image::Image, host: &Host, plan: &plan::Plan) -> Result<Edits> {
     let placement = match &o.tables {
         Some(t) => match sites::apply(&sites::Tables::new(t), image, plan) {
@@ -334,14 +303,13 @@ pub fn edits(o: &LiftOptions, image: &image::Image, host: &Host, plan: &plan::Pl
         },
         None => None,
     };
-    Ok(Edits::new(plan, placement, &entry_hook_functions(image, host, plan), &o.patched))
+    Edits::new(image, plan, placement, host)
 }
 
 /// One unit's lift, done.
 struct Done {
     listed: Listed,
     written: bool,
-    held: Vec<(u64, String)>,
     counted: Vec<profile::Counted>,
     marks: passes::MarkStats,
     simplified: passes::SimplifyStats,
@@ -351,7 +319,6 @@ struct Done {
 struct Shared<'a> {
     program: Program<'a>,
     previous: &'a BTreeMap<String, Listed>,
-    edits: &'a Edits,
     o: &'a LiftOptions,
     instrument: bool,
     runs: &'a (dyn Fn(u64) -> llvm::Runs<'a> + Sync),
@@ -360,34 +327,35 @@ struct Shared<'a> {
 fn lift_unit(s: &Shared<'_>, unit: &Unit) -> Result<Done> {
     let mut m =
         if s.instrument { llvm::Module::instrumented(s.o.codegen, &unit.name) } else { llvm::Module::new(s.o.codegen) };
-    let (mut held, mut sizes) = (Vec::new(), Vec::new());
+    let mut sizes = Vec::new();
     let (mut marks, mut simplified) = (passes::MarkStats::default(), passes::SimplifyStats::default());
     for &entry in &unit.functions {
-        let mut f = match s.program.lift(entry) {
-            Ok(f) => f,
+        let mut lifted = match s.program.lift(entry) {
+            Ok(l) => l,
             Err(Skip::Unsupported { pc, what }) => {
-                held.push((entry, format!("unsupported {what} at {pc:x}")));
-                continue;
-            }
-            Err(Skip::OldOnly(why)) => {
-                held.push((entry, why));
-                continue;
+                return Err(Error::format(
+                    format!("f_{entry:08x}"),
+                    format!("its instruction at {pc:#x} ({what}) has no semantics in the lifter yet"),
+                ));
             }
             Err(Skip::NoFunction) => unreachable!("a discovered function"),
         };
-        if let Err(edits::Held(why)) = s.edits.apply(entry, &mut f) {
-            held.push((entry, why));
-            continue;
+        for f in lifted.functions_mut() {
+            if !s.o.mark_each {
+                marks += passes::share_marks(f);
+            }
+            if !s.o.no_simplify {
+                simplified += passes::simplify(f);
+            }
+            f.verify().map_err(|e| Error::format(format!("the IR of {}", f.name()), e.to_string()))?;
         }
-        if !s.o.mark_each {
-            marks += passes::share_marks(&mut f);
-        }
-        if !s.o.no_simplify {
-            simplified += passes::simplify(&mut f);
-        }
-        f.verify().map_err(|e| Error::format(format!("the IR of f_{entry:08x}"), e.to_string()))?;
         let before = m.size();
-        m.add_with(&f, (s.runs)(entry));
+        let runs = (s.runs)(entry);
+        m.add_with(&lifted.body, runs);
+        if let Some(w) = &lifted.wrapper {
+            // (the wrapper of a body: f_<entry>, in the body's unit; a profile counts the body)
+            m.add_with(w, llvm::Runs { hash: runs.hash, ..llvm::Runs::default() });
+        }
         sizes.push((m.size() - before) as u64);
     }
     let counted = m.counted().to_vec();
@@ -411,7 +379,7 @@ fn lift_unit(s: &Shared<'_>, unit: &Unit) -> Result<Done> {
         content,
         functions,
     };
-    Ok(Done { listed, written: !same, held, counted, marks, simplified })
+    Ok(Done { listed, written: !same, counted, marks, simplified })
 }
 
 /// The hot functions of a profile: those that ran most, hottest first, until they hold `share` of everything counted
@@ -485,6 +453,10 @@ pub fn run(o: &LiftOptions, r: &Reporter) -> Result<LiftOutcome> {
     if let Some(p) = &edits.placement {
         r.log(format!("lift: {} hook sites placed", p.sites.len()));
     }
+    for n in &edits.notes {
+        r.log(format!("lift: {n}"));
+    }
+    r.log(format!("lift: {} functions changed by the edits", edits.functions.len()));
     let build = image.module("main").map(|m| m.build_id.clone()).unwrap_or_default();
     let hash_of =
         |entry: u64| -> u64 { profile::code_hash(plan.functions[&entry].pcs().map(|pc| image.insn(pc).unwrap_or(0))) };
@@ -504,10 +476,10 @@ pub fn run(o: &LiftOptions, r: &Reporter) -> Result<LiftOutcome> {
             None => llvm::Runs { hash, ..llvm::Runs::default() },
         }
     };
-    let program = Program::new(&image, &plan);
+    let program = Program::new(&image, &plan, &edits.functions);
     let key_of = |entry: u64| -> String {
         let r = runs(entry);
-        let text = format!("{}\n{}\n{} {:?}", program.inputs(entry), edits.fingerprint(entry), r.cold, r.counts);
+        let text = format!("{}\n{}\n{} {:?}", program.inputs(entry), edits.key(entry), r.cold, r.counts);
         build_core::key::sha1_hex(text.as_bytes())
     };
     let instrument = matches!(o.profiling, Profiling::Generate);
@@ -517,9 +489,7 @@ pub fn run(o: &LiftOptions, r: &Reporter) -> Result<LiftOutcome> {
     // (the units the last lift wrote with these keys are kept; an instrumented lift writes every unit again, as
     // its profile map is made from the units' counters)
     let previous = units::parse_list(&std::fs::read_to_string(o.gen_dir.join(UNITS_FILE)).unwrap_or_default());
-    let mut previous_held = read_held(&o.gen_dir);
     let mut kept: Vec<Listed> = Vec::new();
-    let mut held: BTreeMap<u64, String> = BTreeMap::new();
     let mut todo: Vec<&Unit> = Vec::new();
     for u in &planned {
         let reuse = !instrument
@@ -529,7 +499,6 @@ pub fn run(o: &LiftOptions, r: &Reporter) -> Result<LiftOutcome> {
             });
         if reuse {
             kept.push(previous[&u.name].clone());
-            held.extend(previous_held.remove(&u.name).unwrap_or_default());
         } else {
             todo.push(u);
         }
@@ -544,7 +513,7 @@ pub fn run(o: &LiftOptions, r: &Reporter) -> Result<LiftOutcome> {
     }
     r.log(format!("lift: {} units, {} kept from the last lift, {} to write", planned.len(), kept.len(), todo.len()));
 
-    let shared = Shared { program, previous: &previous, edits: &edits, o, instrument, runs: &runs };
+    let shared = Shared { program, previous: &previous, o, instrument, runs: &runs };
     let next = AtomicUsize::new(0);
     let finished = AtomicUsize::new(0);
     let results: Mutex<Vec<Result<(String, Done)>>> = Mutex::new(Vec::new());
@@ -576,7 +545,6 @@ pub fn run(o: &LiftOptions, r: &Reporter) -> Result<LiftOutcome> {
         marks += d.marks;
         simplified += d.simplified;
         units_written += usize::from(d.written);
-        held.extend(d.held);
         if instrument {
             map.insert(name, d.counted);
         }
@@ -587,19 +555,13 @@ pub fn run(o: &LiftOptions, r: &Reporter) -> Result<LiftOutcome> {
     // (the other files: small, made from the plan and the image)
     let unit_of: BTreeMap<u64, &str> =
         planned.iter().flat_map(|u| u.functions.iter().map(move |&e| (e, u.name.as_str()))).collect();
-    let mut held_text = String::new();
-    for (e, why) in &held {
-        held_text.push_str(&format!("{e:08x} {} {why}\n", unit_of.get(e).copied().unwrap_or("-")));
-    }
-    let functions_text = files::functions_txt(&plan, &|e| {
-        if held.contains_key(&e) { None } else { unit_of.get(&e).map(|s| s.to_string()) }
-    });
+    let functions_text = files::functions_txt(&plan, &|e| unit_of.get(&e).map(|s| s.to_string()));
     let (imports, stubs, nvn) = files::imports_c(&image, &host);
     let mut out: Vec<(String, String)> = vec![
         ("table.c".into(), files::table_c(&plan)),
         ("imports.c".into(), imports),
         ("functions.txt".into(), functions_text),
-        (HELD_FILE.into(), held_text),
+        (EDITS_FILE.into(), edits.list_text()),
         ("rt/a64_config.h".into(), files::config_h(&o.codegen)),
     ];
     out.extend(files::RUNTIME.iter().map(|(n, t)| (format!("rt/{n}"), (*t).to_string())));
@@ -626,14 +588,13 @@ pub fn run(o: &LiftOptions, r: &Reporter) -> Result<LiftOutcome> {
     let ir: u64 = all.iter().map(|u| u.bytes).sum();
     let largest = all.iter().map(|u| u.bytes).max().unwrap_or(0);
     r.log(format!(
-        "lift: {} of {} functions in {} units ({} MB of IR, the largest unit {} MB), {} held; {stubs} import stubs, \
-         {nvn} NVN functions routed",
-        plan.functions.len() - held.len(),
+        "lift: {} functions in {} units ({} MB of IR, the largest unit {} MB), {} of them edited; {stubs} import \
+         stubs, {nvn} NVN functions routed",
         plan.functions.len(),
         all.len(),
         ir >> 20,
         largest >> 20,
-        held.len()
+        edits.functions.len()
     ));
     if units_lifted > 0 {
         r.log(format!(
@@ -648,14 +609,8 @@ pub fn run(o: &LiftOptions, r: &Reporter) -> Result<LiftOutcome> {
             simplified.dead_values
         ));
     }
-    let mut why: BTreeMap<&str, usize> = BTreeMap::new();
-    for w in held.values() {
-        *why.entry(w.split(' ').next().unwrap_or("")).or_default() += 1;
-    }
-    for (w, n) in why {
-        r.log(format!("lift: held {n:>5}  {w}"));
-    }
-    let key_text = format!("{key}\nfunctions {}\nheld {}\nunits {}\n", plan.functions.len(), held.len(), all.len());
+    let edited = edits.functions.len();
+    let key_text = format!("{key}\nfunctions {}\nedited {edited}\nunits {}\n", plan.functions.len(), all.len());
     fsx::write_atomic(&o.gen_dir.join(KEY_FILE), key_text.as_bytes())?;
     if let Some(store) = &o.store {
         store::save(store, &key, &o.gen_dir)?;
@@ -663,7 +618,7 @@ pub fn run(o: &LiftOptions, r: &Reporter) -> Result<LiftOutcome> {
     let seconds = t0.elapsed().as_secs_f64();
     r.log(format!("lift: done in {seconds:.1} s ({units_lifted} units lifted, {units_written} written)"));
     let functions = plan.functions.len();
-    Ok(LiftOutcome { key, how: How::Lifted, functions, held, units: all, units_lifted, units_written, seconds })
+    Ok(LiftOutcome { key, how: How::Lifted, functions, edited, units: all, units_lifted, units_written, seconds })
 }
 
 #[cfg(test)]

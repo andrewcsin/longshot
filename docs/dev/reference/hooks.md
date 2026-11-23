@@ -464,6 +464,10 @@ A point by an anchor, or a function by a fingerprint alone, is found only in the
 
 ## What is still done another way, and why
 
+(This section is the old builder's, `nx2/`. The new builder, `rust/`, writes every site, the output size's edits, the
+gameplay HUD's wrapper and the SDK's entry hooks as edits of its mid IR, from Rust data with no C text:
+`rust/crates/edits`. Each does there what the old builder's C does, over the same host ABI.)
+
 - **The output size's edits** (`nx2/oot_patches.py` `OUT_EDITS`, eight places the supported build's lift requires).
   They write guest memory from the host, return early from a function and change constants at places the table has no
   form for yet, and one rewrites the lines around a widescreen site's hook (`wide.outSize`'s, matched as `nx2/hooks.py`

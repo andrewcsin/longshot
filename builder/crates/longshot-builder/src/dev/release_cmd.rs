@@ -217,9 +217,18 @@ fn objects_line(out: &str) -> Option<(String, String)> {
     })
 }
 
-/// What a dry run's two outputs (without and with AMD FSR 4) must show; the first thing wrong.
-fn check_dry_runs(none: &str, fsr4: &str) -> Result<(), String> {
+/// The dry run's line saying the tree carries a prebuilt `liblongshot_rs.a` of its own Rust sources (build-compile).
+const RUST_PREBUILT: &str = "dry run: the game's Rust: prebuilt for its sources";
+
+/// What a dry run's two outputs (without and with AMD FSR 4) must show; the first thing wrong. `rust`: the tree has the
+/// game's Rust (`longshot-rs`), whose prebuilt library it must carry, or a player's build would need cargo.
+fn check_dry_runs(none: &str, fsr4: &str, rust: bool) -> Result<(), String> {
     for (up, out) in [("none", none), ("fsr4", fsr4)] {
+        if rust && !out.contains(RUST_PREBUILT) {
+            return Err(format!(
+                "the dry run ({up}): no prebuilt liblongshot_rs.a of the tree's Rust sources: a player's build would need cargo"
+            ));
+        }
         if !files_line(out) {
             return Err(format!("the dry run ({up}): files missing, or none to compile"));
         }
@@ -306,7 +315,9 @@ fn dry_run_cmd(a: &Args) -> Result<(), String> {
         }
         outs.push(String::from_utf8_lossy(&o.stdout).into_owned());
     }
-    check_dry_runs(&outs[0], &outs[1])?;
+    // (the tree it reads: --root, else the checkout it runs in, as the release does)
+    let rust = Path::new(root.unwrap_or(".")).join("longshot-rs").join("Cargo.toml").is_file();
+    check_dry_runs(&outs[0], &outs[1], rust)?;
     say("the dry runs passed".into());
     Ok(())
 }
@@ -546,17 +557,23 @@ mod tests {
         let good = "dry run: 812 files to compile besides the lift's, 0 missing\n\
                     dry run: the third-party objects: 40 of 40 in the tools' set\n";
         let fsr = format!("{good}with AMD FSR 4\n");
-        assert_eq!(check_dry_runs(good, &fsr), Ok(()));
-        assert!(check_dry_runs(good, good).is_err(), "no AMD FSR 4 where it is asked for");
-        assert!(check_dry_runs(&fsr, &fsr).is_err(), "AMD FSR 4 where it is not");
+        assert_eq!(check_dry_runs(good, &fsr, false), Ok(()));
+        assert!(check_dry_runs(good, good, false).is_err(), "no AMD FSR 4 where it is asked for");
+        assert!(check_dry_runs(&fsr, &fsr, false).is_err(), "AMD FSR 4 where it is not");
         let missing = good.replace(", 0 missing", ", 3 missing");
-        assert!(check_dry_runs(&missing, &fsr).is_err());
+        assert!(check_dry_runs(&missing, &fsr, false).is_err());
         let none = good.replace("812 files", "0 files");
-        assert!(check_dry_runs(&none, &fsr).is_err());
+        assert!(check_dry_runs(&none, &fsr, false).is_err());
         let compiled = good.replace("40 of 40", "39 of 40");
-        assert!(check_dry_runs(&compiled, &fsr).is_err());
+        assert!(check_dry_runs(&compiled, &fsr, false).is_err());
         let zero = good.replace("40 of 40", "0 of 0");
-        assert!(check_dry_runs(&zero, &fsr).is_err());
+        assert!(check_dry_runs(&zero, &fsr, false).is_err());
+        // (a tree with the game's Rust: its prebuilt library, in both runs)
+        assert!(check_dry_runs(good, &fsr, true).is_err(), "no prebuilt liblongshot_rs.a");
+        let rust = format!("{good}{RUST_PREBUILT}\n");
+        let rust_fsr = format!("{rust}with AMD FSR 4\n");
+        assert_eq!(check_dry_runs(&rust, &rust_fsr, true), Ok(()));
+        assert!(check_dry_runs(&rust, &fsr, true).is_err(), "prebuilt in one run only");
     }
 
     #[test]

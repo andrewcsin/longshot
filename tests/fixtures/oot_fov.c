@@ -1,3 +1,6 @@
+/* (tests/test_oot_fov_rust.py's fixture: game/oot_fov.c as it was before game/crates/oot/src/fov.rs replaced it, kept to
+   check the Rust against, never built into the game. Only its include changed: the check's own header in place of
+   game_host.h, and the function is renamed by the check's -D.) */
 /* The Insert menu's Field of view, as a percentage of the game's current vertical
    angle. The hook site camera.lens calls this after the angle load, before the game builds its
    projection (including the cached half-angle tangent used by CPU culling).
@@ -5,8 +8,7 @@
    Only camera zero's gameplay view is adjusted. Event cameras keep their authored
    angle. The source camera is never written: zooms still vary with the game, each
    update starts from its own angle, and 100% restores it on the next update. */
-#include "hos.h"
-#include "../gpu/vk/vk_api.h"
+#include "oot_fov_fixture.h"   /* (the check's: a64.h, rx_option, HOS_OPT_FOV) */
 #include <math.h>
 #include <string.h>
 

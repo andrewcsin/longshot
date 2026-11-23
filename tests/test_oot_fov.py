@@ -1,8 +1,9 @@
 """Game-free FOV hook, camera ownership, live changes and menu wiring.
 
-Compile the actual host helper with the hook site camera.lens (after the camera update's load of its vertical angle,
+Compile the helper with the hook site camera.lens (after the camera update's load of its vertical angle,
 game/sites/sites.toml), its callback from game/oot_sites.c and its hook as the lifted code runs it (tests/sitetable.py), against
-authored camera objects. No dump, lifted code or game assets are needed.
+authored camera objects. No dump, lifted code or game assets are needed. The helper is the C that game/crates/oot/src/fov.rs
+replaced (tests/fixtures/oot_fov.c): tests/test_oot_fov_rust.py checks the Rust does what it does, case for case.
 """
 import argparse
 import re
@@ -40,6 +41,7 @@ class InstallTests(unittest.TestCase):
     def test_lift_and_menu_wiring(self):
         menu = menu_text()   # (vk_menu.cpp and its modules' rows, #1633)
         api = (ROOT / "gpu/vk/vk_api.h").read_text(encoding="utf-8")
+        api += (ROOT / "game/options.h").read_text(encoding="utf-8")   # (the game's ids, FOV's: one space with vk_api.h's)
         options = (ROOT / "gpu/vk/vk_menu.h").read_text(encoding="utf-8")
         replay = (ROOT / "gpu/vk/vk_replay.cpp").read_text(encoding="utf-8")
         self.assertIn("HOS_OPT_FOV = 51", api)
@@ -172,7 +174,7 @@ def main():
     result = unittest.TextTestRunner().run(unittest.defaultTestLoader.loadTestsFromTestCase(InstallTests))
     if not result.wasSuccessful():
         raise SystemExit(1)
-    host = (ROOT / "game/oot_fov.c").read_text(encoding="utf-8")
+    host = (ROOT / "tests" / "fixtures" / "oot_fov.c").read_text(encoding="utf-8")
     body = "".join(line for line in host.splitlines(keepends=True) if not line.startswith("#include"))
     with tempfile.TemporaryDirectory(prefix="oot-fov-") as temporary:
         source = Path(temporary) / "fixture.c"

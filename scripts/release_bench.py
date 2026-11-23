@@ -1,4 +1,4 @@
-"""Two built game folders (a stable's and main's, each from its release AppImage), each run as one game session through
+"""Two built game folders (a stable's and main's, each from its release's builder), each run as one game session through
 the queue in timing mode that visits several areas: A, B, A, B. Each area is reached by the Debug tab's teleport, warmed up
 until no frame waits for a pipeline, then measured from the frame trace. The release-benchmark skill
 (.claude/skills/release-benchmark/SKILL.md) says how to build the folders and what to report. Python's standard library

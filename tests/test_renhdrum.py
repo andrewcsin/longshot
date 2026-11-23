@@ -247,11 +247,11 @@ class Build(unittest.TestCase):
         flags = env["RUSTFLAGS"]
         for want in ("-C target-feature=+crt-static", "--no-insert-timestamp", "--remap-path-prefix=%s=renhdrum" % cwd):
             self.assertIn(want, flags)
-        self.assertTrue(env["CARGO_HOME"].startswith(self.cache))
+        self.assertTrue(env["CARGO_HOME"].startswith(self.cache + "-renhdrum-work"), "the build is made beside the cache, never in it")
         self.assertEqual(env["CC_x86_64_pc_windows_gnullvm"], self.linker)   # (libopus: the compiler that links it)
         self.assertEqual(env["AR_x86_64_pc_windows_gnullvm"], os.path.join(self.mingw, "bin", "llvm-ar" + (".exe" if os.name == "nt" else "")))
         self.assertIn("-ffile-prefix-map=", env["CFLAGS_x86_64_pc_windows_gnullvm"])
-        self.assertFalse(os.path.exists(os.path.join(self.cache, "work")), "the work folder is left behind")
+        self.assertFalse(os.path.exists(self.cache + "-renhdrum-work"), "the work folder is left behind")
 
     def test_the_linux_build(self):
         rc, out, calls = self.build(elf(), "linux")

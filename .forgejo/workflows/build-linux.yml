@@ -88,32 +88,23 @@ jobs:
       - name: Version
         run: echo "TAG=$RELEASE_TAG" >> "$GITHUB_ENV"
 
+      # (no cache in this job, which makes the release's files: every download (the tools, the pinned Rust, the crates)
+      # is fetched afresh and checked by its SHA-256, and unpacked into this run's own $RUNNER_TEMP. A cache's key is
+      # anyone's to save first, and what a release ships must come from nothing a cache holds)
       # (tools.lock's linux-x64 bundle: each tool from Longshot's packages, checked by its SHA-256, unpacked at
-      # tools/<name>/ of the bundle (scripts/tools.py install). Their downloads are kept for every run, a release's too:
-      # tools.py checks a kept archive's size and SHA-256 each time it takes one)
-      - uses: https://github.com/actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/tools-cache
-          key: linux-tools-downloads-${{ hashFiles('tools.lock') }}
+      # tools/<name>/ of the bundle (scripts/tools.py install))
       - name: The build tools (tools.lock, linux-x64)
         run: |
           python3 -I scripts/tools.py install "$RUNNER_TEMP/bundle" --system linux-x64 --cache "$RUNNER_TEMP/tools-cache"
           echo "BUNDLE=$RUNNER_TEMP/bundle" >> "$GITHUB_ENV"
 
-      # (the pinned Rust's downloads (scripts/renhdrum.py's RUST) and rust/Cargo.lock's crates, kept between runs and checked
-      # by their SHA-256 each time they are taken; never an unpacked Rust, which nothing checks again. The programs are built
-      # again on every run)
-      - uses: https://github.com/actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ${{ runner.temp }}/longshot-build-rust/*.tar.xz
-            ${{ runner.temp }}/longshot-build-rust/crates
-          key: longshot-build-rust-linux-${{ hashFiles('scripts/renhdrum.py', 'rust/Cargo.lock') }}
+      # (the pinned Rust (scripts/renhdrum.py's RUST) and rust/Cargo.lock's crates, each checked by its SHA-256, into
+      # $RUNNER_TEMP/rust, which RenHDrum's build below takes too)
       # (a longshot-build that carries nothing, the release profile: it makes the third-party objects from the checkout
       # (--root), and builds the back end's checks)
       - name: longshot-build for this runner
         run: >-
-          python3 -I scripts/longshot_build.py build --target linux --profile release --cache "$RUNNER_TEMP/longshot-build-rust"
+          python3 -I scripts/longshot_build.py build --target linux --profile release --cache "$RUNNER_TEMP/rust"
           --out "$RUNNER_TEMP/host/longshot-build" --jobs "$(nproc)"
 
       # (the third-party code's objects a player's build takes instead of compiling them (build-compile's prebuilt.rs),
@@ -125,15 +116,9 @@ jobs:
 
       # (RenHDrum (host/rumble_renhdrum.c): renhdrum.so from third_party/renhdrum with scripts/renhdrum.py's pinned Rust,
       # linked here against glibc 2.35; a player's build puts it beside the game)
-      - uses: https://github.com/actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ${{ runner.temp }}/renhdrum-rust/*.tar.xz
-            ${{ runner.temp }}/renhdrum-rust/crates
-          key: renhdrum-rust-linux-downloads-${{ hashFiles('scripts/renhdrum.py', 'third_party/renhdrum/Cargo.lock') }}
       - name: renhdrum.so
         run: >-
-          python3 -I scripts/renhdrum.py build --target linux --linker gcc --cache "$RUNNER_TEMP/renhdrum-rust"
+          python3 -I scripts/renhdrum.py build --target linux --linker gcc --cache "$RUNNER_TEMP/rust"
           --out "$RUNNER_TEMP/renhdrum/renhdrum.so"
 
       # (what the program carries: the sources, the objects, RenHDrum's library, the tools, each part a zstd member of its
@@ -144,7 +129,7 @@ jobs:
             --third-party-objects "$RUNNER_TEMP/third_party_objects" \
             --add "third_party/renhdrum/renhdrum.so=$RUNNER_TEMP/renhdrum/renhdrum.so" --tools "$BUNDLE/tools"
           mkdir -p dist
-          python3 -I scripts/longshot_build.py build --target linux --profile dist --cache "$RUNNER_TEMP/longshot-build-rust" \
+          python3 -I scripts/longshot_build.py build --target linux --profile dist --cache "$RUNNER_TEMP/rust" \
             --sources "$RUNNER_TEMP/sources.pack" --out "dist/longshot-build-$TAG-linux-x64" --jobs "$(nproc)"
           ls -l dist
 

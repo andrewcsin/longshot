@@ -29,6 +29,13 @@ use crate::settings::{Publish, Published, SettingValue, Settings};
 use crate::storage::{Scope, Storage, StorageConfig};
 use crate::value::Value;
 
+mod features;
+pub mod longshot;
+mod slots;
+mod store;
+
+pub use longshot::LogLevel;
+
 /// What the services are made with.
 pub struct ServicesConfig {
     /// The files.
@@ -77,6 +84,7 @@ pub struct Services {
     pub settings: RefCell<Settings>,
     manifests: RefCell<BTreeMap<ModId, Arc<ModManifest>>>,
     running: RefCell<BTreeMap<ModId, bool>>,
+    log: RefCell<longshot::LogState>,
 }
 
 impl Services {
@@ -97,6 +105,7 @@ impl Services {
             settings: RefCell::new(Settings::new(cfg.options, cfg.setting_switch)),
             manifests: RefCell::new(BTreeMap::new()),
             running: RefCell::new(BTreeMap::new()),
+            log: RefCell::default(),
         }
     }
 
@@ -190,6 +199,7 @@ impl Services {
         self.claims.get_mut().gone(id.as_str());
         self.perms.get_mut().gone(id.as_str());
         self.running.get_mut().remove(id);
+        self.log.get_mut().gone(id);
     }
 
     /// At the acquire phase, before the mods' frame event: the save's moments (the journal follows them), and the

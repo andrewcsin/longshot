@@ -167,6 +167,38 @@ void idx_write(const std::string& path, uint64_t stamp, const std::vector<std::p
 }
 
 
+// (longshot) The per-user copy of a prepared program cache, beside the shader store whose SPIR-V its records name: what the
+// last preparation of this translator made (program_cache_publish), the start of a game folder that has none of its own
+// (disk_init), so that a new folder, or a new build of an unchanged translator, translates nothing again. Named under the
+// store's own files (spirv.pack.*, spirv.idx.*) so that the launcher's Free up space and its count of the store take them
+// with it (LongshotLauncher ShaderCaches.StoreFiles), and a store made again leaves no copy naming its old blobs: a copy of
+// another store is dropped by disk_init's own check of the file's head anyway. A copy is written beside its place and put
+// there whole (rename): a Longshot reading the old one keeps it, and the folder's own file is never shared between two
+// Longshots (its lock below)
+std::string seed_path(bool idx, uint64_t stamp) {
+    char name[64];
+    snprintf(name, sizeof name, "%s.programs-%016llx", idx ? "spirv.idx" : "spirv.pack", (unsigned long long)stamp);
+    return (std::filesystem::path(store.folder()) / name).string();
+}
+bool copy_whole(const std::string& from, const std::string& to) {
+    std::error_code ec, ignored;
+    const std::string fresh = to + ".new";
+    std::filesystem::copy_file(from, fresh, std::filesystem::copy_options::overwrite_existing, ec);
+    if (!ec) std::filesystem::rename(fresh, to, ec);
+    if (ec) std::filesystem::remove(fresh, ignored);
+    return !ec;
+}
+/// Whether the file at path is a program cache of this stamp, by its head
+bool cache_of_stamp(const std::string& path, uint32_t magic, uint64_t stamp) {
+    FILE* f = fopen(path.c_str(), "rb");
+    if (!f) return false;
+    uint32_t head[2]{};
+    uint64_t kept = 0;
+    const bool same = fread(head, 4, 2, f) == 2 && fread(&kept, 8, 1, f) == 1 && head[0] == magic && kept == stamp;
+    fclose(f);
+    return same;
+}
+
 void disk_init() {
     static std::once_flag once;
     std::call_once(once, [] {
@@ -209,6 +241,16 @@ void disk_init() {
         // it names; the records past it (written by a build without the index, or after a run that ended between the two
         // writes) are read as before. Anything else: all of them read as before, and the index written again)
         const std::string idx_path = path.substr(0, path.size() - 4) + ".idx";
+        // (a folder with no program cache of this translator: the store's copy, when a preparation left one)
+        if (store_on && !cache_of_stamp(path, magic, stamp) && cache_of_stamp(seed_path(false, stamp), magic, stamp)) {
+            std::error_code ec;
+            const auto size = std::filesystem::file_size(std::filesystem::path(seed_path(false, stamp)), ec);
+            if (copy_whole(seed_path(false, stamp), path)) {
+                if (!copy_whole(seed_path(true, stamp), idx_path)) remove(idx_path.c_str());   // (then read without one)
+                logf("vk: program cache %s: begun from the shader store's copy, %lld KB (what a preparation of this translator "
+                     "made, in another game folder or before)", path.c_str(), (long long)(ec ? 0 : size >> 10));
+            }
+        }
         std::vector<std::pair<uint64_t, DiskRecord>> order;   // (every record, in the file's order: for the index)
         bool idx_whole = false;   // (the index named every record, and nothing more)
         int64_t good = 0, whole = 0;
@@ -913,6 +955,18 @@ size_t program_cache_fallback_steps() {
     }
     std::lock_guard lk(shader_mu);
     return start_steps::create_steps(taken, programs);
+}
+void program_cache_publish() {
+    disk_init();
+    if (!disk_on || !store_on || disk_zstd) return;
+    std::lock_guard lk(disk_mu);
+    fflush(disk_out);
+    if (disk_idx) fflush(disk_idx);
+    const uint64_t stamp = program_cache_stamp();
+    const std::string idx_path = disk_path.substr(0, disk_path.size() - 4) + ".idx";
+    const bool ok = copy_whole(disk_path, seed_path(false, stamp)) && copy_whole(idx_path, seed_path(true, stamp));
+    logf("vk: program cache: %s the shader store, for the next game folder (%s)", ok ? "copied into" : "not copied into",
+         seed_path(false, stamp).c_str());
 }
 std::string program_cache_path() {
     disk_init();

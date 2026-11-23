@@ -357,7 +357,7 @@ def lookup(session, keys, timeout=30):
 
 def scan_presents(log_path, cursor, g, limit_frames=60 * 60):
     """The presents of one full pass of the flags' scan, from its log line (written once the four tables have a baseline:
-    game/oot_state_tap.c state_log_scan), waited for from the log's byte cursor"""
+    game/crates/oot's state_tap.rs), waited for from the log's byte cursor"""
     start = g.frame
     while True:
         with open(log_path, "rb") as f:

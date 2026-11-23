@@ -110,7 +110,6 @@ BASE_ENV = {
     "HOS_FPS_STEP": "0",              # (every frame a 60th of a second of game time: host/nn_vi.c)
     "HOS_FPS_LOG": "1",
     "HOS_OUTPUT_RES": "640x360",
-    "HOS_TEXT_SPEED": "3",
     "HOS_DISCORD": "0",
     "RX_VK_FRAMEGEN": "0",
     "HOS_RT_POOL_MB": "320",     # (render target pool: 640x360 needs far less than the default 512 MB)

@@ -1,4 +1,6 @@
-"""The Debug tab's inventory editor's items (game/oot_cheat_items.h, read by gpu/vk/vk_menu.cpp and game/oot_tools.c):
+"""The Debug tab's inventory editor's items (game/oot_cheat_items.h, read by gpu/vk/vk_menu.cpp; the game side's copy is
+game/crates/oot's travel.rs INVENTORY_ITEMS and INVENTORY_PROBES, which must be the header's pouch names and probes in its
+order, as an edit's action names an item by its place):
 no two rows share a label or a pouch name, and the probe list names no spelling twice. The Hookshot and the Longshot are
 two items of the game, each with its own row: the project's rename to Longshot once made the Hookshot's row a second
 Longshot (Item_Hookshot and Weapon_Range_Hookshot gone), so the Debug tab could not give the Hookshot.
@@ -10,6 +12,7 @@ and the game side compile. No game, no GPU.
 """
 import argparse
 import collections
+import re
 import subprocess
 import tempfile
 from pathlib import Path
@@ -75,6 +78,13 @@ def main():
     # item's actor pack, Item_ZeldaLetter, as the other rows' are; the Debug tab once had no row for it)
     if ["Zelda's Letter", "Item_ZeldaLetter", "0"] not in items:
         problems.append("no Zelda's Letter row (Item_ZeldaLetter, kind 0)")
+    travel = (ROOT / "game" / "crates" / "oot" / "src" / "travel.rs").read_text(encoding="utf-8")
+    for const, want in (("INVENTORY_ITEMS", names), ("INVENTORY_PROBES", probes)):
+        body = travel.split("pub const %s: &[&str] = &[" % const, 1)[1].split("\n];", 1)[0]
+        got = re.findall(r'^\s*"([^"]+)",', body, re.M)
+        if got != want:
+            problems.append("game/crates/oot's travel.rs %s is not the header's, in its order: %s" % (
+                const, [(i, g, w) for i, (g, w) in enumerate(zip(got, want)) if g != w][:3] or (len(got), len(want))))
     for p in problems:
         print("FAIL " + p)
     if not problems:

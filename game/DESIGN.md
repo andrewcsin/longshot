@@ -1,0 +1,377 @@
+# The game side in Rust: the design
+
+This is the contract the Rust code under `game/` follows. It is short on purpose: what each part owns, the rules
+between parts, and where every piece of the C went. Read it before you change a crate's public items, and change it in
+the same commit when you do.
+
+The game side is everything that is about Ocarina of Time rather than about the Switch: the hook sites and their
+callbacks, the player features, the game's settings, mods and the whole mod API. The host (`host/`) and the renderer
+(`gpu/`) are generic Switch emulation. The two sides talk through two C headers and nothing else:
+
+- `host/game_host.h`: what the host gives the game (guest memory, calling guest code, logging, options, input, the
+  frame clock, the RomFS, the network engine, the audio bus);
+- `game/game.h`: what the game gives the host and the renderer (start-up, frame and input hooks, the control bridge's
+  game commands, the sites' slots, the menu rows, the post-process passes).
+
+Until the `game/` boundary pull request lands, `game_host.h` does not exist yet. The crate `host-sys` stands in for it:
+a hand-written mirror of what the header will hold, so every host call already goes through one place.
+
+## Core and system mods
+
+One test decides where a feature lives: **if turning it off leaves the game as Nintendo shipped it, it is a system mod;
+if the game needs it to run correctly on a PC, it is core.**
+
+| | What | Where |
+|---|---|---|
+| Core, always on | the heap retry, the job barriers, the high-fps correctness fixes, the damaged files, the texture compaction, the OCB preload hold, the state tap, boot and save plumbing, the site runtime, the mod runtime | `game/crates/*` |
+| System mods, shipped, can be turned off, never deleted | text speed and size, Field of view, Damage taken, sprint and walk, widescreen UI, Skip title and autoload, cheats, heart containers, shadows, Voice language, OCB hold's switch, area names, Discord, the mod inspector, the CRT and colour-vision shaders, the game's settings menu | `game/mods/<name>/` |
+
+A system mod is either native (a Rust crate implementing `api::Mod`) or a script (TypeScript, as `discord` and
+`mod-inspector` are today). Both kinds use the mod API and only the mod API.
+
+## The crates
+
+One Cargo workspace at the repository's root. One staticlib, `longshot-rs`; everything else is an `rlib`.
+
+| Crate | Path | Owns | `unsafe` |
+|---|---|---|---|
+| `guest` | `game/crates/guest` | `GuestCtx` (a guest thread's registers, borrowed for one call), `GuestPtr<T>` (a checked guest address of a `Pod` type), `GuestAddr`, vector registers. The only crate that touches guest memory. | yes, each block with `// SAFETY:` |
+| `host-sys` | `game/crates/host-sys` | The FFI to `host/game_host.h`: raw `extern "C"` declarations, the `Ctx` layout, and thin safe wrappers (log, options by key, clock, input, RomFS, net, audio). Swapped for the real header when the base lands. | yes, FFI only |
+| `oot` | `game/crates/oot` | The game itself, typed: named addresses and field offsets, `#[repr(C)]` mirrors of the game's structs, `game_call` bindings, and the game services the API reads through (flags, actors, items, camera, pad, player, state, texts, pause, spawn, attach, rays, rewards, watch). Also the core fixes. No raw offset outside `oot::layout`. | no |
+| `sites` | `game/crates/sites` | The hook-site runtime: each site's flag and slot (exported to the lifted code), handler chains, data-rule values and tables, outcome sites, retiring and reclaiming, the frame phases and the `MainThread` token. | yes: exports read by the lifted code |
+| `api` | `game/crates/api` | The mod API: the `Mod` trait, the value model, the bindings generated from the schema, every service, permissions, the undo journal, storage, settings, events, claims, the mod registry and loader. | no |
+| `content` | `game/crates/content` | What mods add to the game's files: the RomFS layers over the host's index, the text layer (MSBT and the named tags), content packs, archives, patches, behaviour-tree edits. | no |
+| `script` | `game/crates/script` | Script mods: the `Engine` trait, QuickJS-ng behind our own small FFI (`third_party/quickjs-ng`, compiled by the crate's `build.rs`), budgets and faults, the TypeScript compiler (oxc), source maps, workers. | yes: the QuickJS FFI |
+| `schema` | `game/crates/schema` | The API's schema (`game/modapi/schema/*.toml`) read and checked, and every output made from it: the Rust bindings (used by `api`'s `build.rs`), `longshot.d.ts`, `reference.md`, `permissions.md`, `schema.json`, the guide's generated blocks. | no |
+| `schema-gen` | `game/tools/schema-gen` | The dev tool that writes the schema's outputs into the repository (`--check` compares). Replaces `modapi/generate.py`. | no |
+| `longshot-game` | `game/crates/longshot-game` | `game/game.h`'s functions, `extern "C"`: start-up, the frame, input hooks, the control bridge, the input movie's hooks, menu rows, post-process passes. Wires the crates together and registers the native system mods. | yes: exports |
+| `longshot-rs` | `longshot-rs/` | The one staticlib linked into the game binary. Depends on `longshot-game`; later on the host's and renderer's crates. | no |
+| system mods | `game/mods/<name>` | One crate (or TypeScript folder) a mod. | no |
+
+Dependencies point one way:
+
+```
+host-sys  <-  guest  <-  oot, sites
+host-sys  <-  content
+oot, sites, content  <-  api  <-  script
+api (and guest, for a site handler's registers)  <-  game/mods/*
+everything  <-  longshot-game  <-  longshot-rs
+schema: a build dependency of api, the library of schema-gen
+```
+
+The loader in `api` starts script mods through a trait of its own (`api::script::ScriptHost`), which `script`
+implements, so `api` does not depend on the interpreter. A system mod depends on `api` (and `guest`) alone; never on
+`oot`, `sites`, `content` or `host-sys`.
+
+**Libraries.** serde, serde_json, thiserror and toml, as the builder. Also:
+
+- `oxc_*` =0.157.0 (`script`): the TypeScript compiler the C build already linked, the same release and options.
+- `cc` (`script`'s build dependency): compiles the vendored QuickJS-ng C for each target with the right compiler and
+  flags (`x86_64-pc-windows-gnullvm` included), which a hand-written `build.rs` would get wrong.
+
+Nothing else. The oxc crates come from crates.io, pinned by checksum in `Cargo.lock` as the builder's are, not from
+`third_party/oxc/vendor`: players no longer compile Rust (they link the prebuilt `liblongshot_rs.a`), so the offline
+vendor folder has no reader left.
+
+**Settings.** The builder's edition (2024), `rust-version`, `rustfmt.toml` (`max_width = 120`) and lints, with clippy's
+pedantic group on in the game's crates (`missing_errors_doc` and `module_name_repetitions` allowed). `unsafe_code` is
+`deny` for the workspace; the five crates in the table that need it allow it at their root, and every `unsafe` block
+has a `// SAFETY:` line. The profile that links into the game has `panic = "abort"`; nothing unwinds across
+`extern "C"`.
+
+## Threads
+
+| Thread | What runs there | What it may touch |
+|---|---|---|
+| the game's main thread, at the acquire phase | the mod runtime: every script callback, every native mod's `frame`, the services' frame steps, settings and permission changes, the journal | everything, through `&MainThread` |
+| any game thread, at a hook site | site handlers | its own `GuestCtx`, atomics, a handler's own `Sync` state, published tables |
+| host threads (the decoder, workers, net, the TypeScript compile at start-up) | what a service hands them | channels and `Arc`s only |
+| the renderer's threads (the menu) | reading published snapshots, setting a setting | `api::settings::Published`, atomics |
+
+`sites::MainThread` is a zero-sized token that is neither `Send` nor `Sync`. Only the frame phase creates one, on the
+main thread, for the length of the phase; tests make one with `MainThread::for_tests()` (feature `test-support`).
+Every service method that needs the main thread takes `&MainThread` (or a `ModCx`, which holds it), so calling one from
+a site handler or a host thread does not compile. State that the main thread owns lives in a `MainCell<T>`, which is
+`Sync` but lends its value only to a holder of the token.
+
+A site handler gets a `&mut GuestCtx` and nothing else. What it reads is either its own atomics or a table published
+whole (an `Arc` swapped in, the old one retired). Rules a script sets reach the game this way: never a script call on a
+game thread.
+
+## Site chains
+
+`game/sites.def` lists every site the host knows, as today (`HOS_SITE`, `HOS_SITE_ENGINE`, `HOS_VALUE`, `HOS_TABLE`,
+`HOS_SITE_OUTCOME`, `HOS_MODSITE`). `sites`' `build.rs` reads it and generates, for each site, the two symbols the
+lifted code names (`hos_site_on_<ident>`, a byte, and `hos_site_fn_<ident>`, the slot), its dispatcher, and its entry in
+the table. The lift and its key do not change.
+
+- **A site's own callback** (`HOS_SITE_ENGINE`'s, or one set at run time) runs last, innermost.
+- **Handlers** (`Sites::add(site, priority, handler)`) run lowest priority first, the earlier added first among equals.
+  Each runs the rest with `cx.next()` and returns the site's answer. One that does not call `next` stops the chain.
+- **A handler is Rust** (`fn(&mut SiteCx<'_>) -> i32`) or C (`unsafe extern "C" fn(*mut Ctx) -> c_int`, for the host's
+  own features that sit on sites: zstd, prompts, the mouse look, the scene format).
+- **The callee.** A replace site's hook stores the function it wraps in the thread's `hos_site_callee`. The chain keeps
+  the site's own and puts it back before each handler, since a handler's own calls into the game reach other replace
+  sites, which store theirs.
+- **The cursor is the guest context's,** not the OS thread's: a fiber can resume on another OS thread in the middle of
+  a handler, and its chain goes on there. A context claims a place at its first chain and keeps it.
+- **Outcome sites** (`HOS_SITE_OUTCOME`: a branch, allow, jump, replace or can-return site on a worker thread) take no
+  handler and no callback at run time: `add` and `set` refuse them with `SiteError::Outcome`. Their engine callback
+  alone answers, since nothing would order a run-time answer with the game's other threads.
+- **Removing a handler** returns at once; a hook already in the chain on another thread may still run it. The removal
+  hands back a `Retired` guard: what the handler uses is let go only once the site's readers have been seen at zero
+  after the removal (the grace period), at the next reclaim (the acquire phase).
+- **Tables.** A data rule's table is published whole (`Tables::publish`, one atomic exchange); the old one is retired and
+  freed once its readers have been seen at zero. Publishing the live table again is a no-op, not a retirement (a
+  republished live table was freed under its readers before).
+- **A mod's own sites** (its namespaced `sites.toml`, placed at build time) get slots of the `HOS_MODSITE` pool; a mod
+  holding `hooks.unsafe` handles them through `api::hooks`.
+
+## The `Mod` trait
+
+```rust
+pub trait Mod: Send + 'static {
+    /// The mod's manifest: its id ("system/<name>"), name, permissions, settings and the sites it handles.
+    fn manifest(&self) -> &Manifest;
+    /// Called once when the mod starts, on the main thread, with its permissions granted.
+    fn start(&mut self, cx: &mut ModCx<'_>) -> Result<(), ModError>;
+    /// Called at each acquire phase while the mod runs.
+    fn frame(&mut self, cx: &mut ModCx<'_>) {}
+    /// One of its settings changed (the player, the mod itself, a save).
+    fn setting_changed(&mut self, cx: &mut ModCx<'_>, key: &str) {}
+    /// Called once before the mod stops. What it registered is undone by the journal afterwards, whatever it does here.
+    fn stop(&mut self, cx: &mut ModCx<'_>) {}
+}
+```
+
+`ModCx` holds the `MainThread` token, the mod's id and grants, and its journal. Every service is reached from it
+(`cx.settings()`, `cx.hooks()`, `cx.flags()`, `cx.gfx()` ...) and checks the mod's permissions exactly as the script
+bindings do: the bindings call the same typed methods. Native system mods are registered at compile time, in one list
+in `longshot-game` (`static SYSTEM_MODS: &[fn() -> Box<dyn Mod>]`); script system mods are found in the game folder's
+`system_mods/` as today, trusted only when their files hash to the build's table.
+
+**No back doors.** A system mod reaches the game only through `api` and the permissions it declares. When one needs
+something the API lacks, the API grows: a service method with its schema entry, so a script mod can do the same.
+
+## The undo journal
+
+One journal, `api::journal::Journal`, records every effect of every API call that changes something outside the mod
+itself, for every mod, system mods included. **Turning a mod off undoes everything it did.** An entry is one of two
+kinds:
+
+- **A write to the game's saved state** (a flag, an item, a placement's flag, a memory write): its place, the value
+  before and the value the mod wrote. These follow the game's saves as the C journal did: a save asked marks what was
+  made so far, written makes it saved, and a save loaded drops what was not saved. Turning the mod off puts back its
+  unsaved writes at the next frame's writes, each only where the game still holds what the mod wrote.
+- **A live effect** (a site handler, a data rule, a published table's part, a setting row, a post-process pass, a
+  claim, a camera override, a pause or HUD hide, a UI tree, a world shape, a timer, a subscription, a spawned actor):
+  a typed `Live` value whose undo is total. Turning the mod off undoes them all at once, newest first.
+
+A service never keeps a mod's effect anywhere but in the journal and in its own per-mod state that the journal's undo
+clears. Hot reload is a stop and a start through the same path, so it is uniform: every mod, every kind of effect.
+
+## Settings
+
+Every setting, the game's own included, is declared through the settings API:
+
+```rust
+pub struct SettingDecl {
+    pub key: &'static str,          // the line in longshot_options.ini, or the id in mod.json
+    pub kind: SettingKind,          // Toggle, Choice{choices}, Slider{lo, hi, step}, Number, Text{max}, Color, Keybind
+    pub default: SettingValue,
+    pub label: &'static str,
+    pub help: &'static str,
+    pub section: Section,           // tab and heading, laid out by the Game settings mod
+    pub restart: bool,
+    pub preset_exempt: bool,
+    pub store: Store,               // Options (longshot_options.ini) or Mod(scope): global, profile or save
+    pub legacy_id: Option<u16>,     // the old HOS_OPT_* number, for input movies recorded before
+}
+```
+
+- **Keys never change.** A system mod's setting keeps today's key exactly, so `longshot_options.ini` reads the same and
+  `tests/test_menu_ini_keys.py`'s FROZEN stays as it is. Settings with `Store::Options` are kept in the options file
+  through the host, as today.
+- **The `HOS_OPT_*` ids go away** on the game side: code reads a typed setting by key (`cx.settings().get::<bool>("sprint")`).
+  `legacy_id` is kept only so an input movie that recorded an option change by number still replays.
+- **The menu.** The "Game settings" system mod lays out the tabs, sections and order of every game row; each row's
+  data (key, label, help, kind, range or choices, section, `after`/`before`) goes to the renderer through `game.h`
+  (`game_menu_rows`), with a getter, a setter and the value's text. The renderer only draws. A row that needs ImGui of
+  its own (the Mods page's list) stays drawn by the renderer, its data through `game.h`.
+- **Published values.** Site handlers on other threads read a setting through a `Published<T>` (an atomic the settings
+  service stores on each change), never through the service.
+
+## The script engine
+
+`script::Engine` is the boundary between the API and an interpreter:
+
+```rust
+pub trait Engine {
+    type Runtime: Runtime;
+    fn create(&self, limits: &Limits, host: RuntimeHost) -> Result<Self::Runtime, EngineError>;
+}
+pub trait Runtime {
+    fn run_entry(&mut self, path: &str, deadline: Deadline) -> Result<(), Fault>;
+    fn call(&mut self, callback: CallbackId, args: &[Value], deadline: Deadline) -> Result<Value, Fault>;
+    fn heap(&self) -> HeapStats;
+    fn collect(&mut self);
+    fn interrupt_handle(&self) -> InterruptHandle;   // Send: the watchdog asks the interpreter to look at its deadline
+}
+```
+
+The only engine is QuickJS-ng, reached through our own bindings (`script::qjs::sys`, plus a small C shim for the
+header's inline functions), so we control the heap limit (our allocator, charged per mod), the interrupt (a CPU-time
+deadline, polled every 10,000 steps, with a watchdog for long builtins), stack limits and source maps. The API's
+functions reach a script through the generated tables in `api::bindings`: the engine converts its values to
+`api::Value` and back, and never knows a service. Every budget and limit of the C (`modrt_internal.h`) keeps its value.
+
+TypeScript is compiled with oxc 0.157.0 with the C build's options (ES2023, JSX automatic from `longshot/ui`, a source
+map), behind `script::ts::compile`, so the fake game's `oxc-transform` still gives the same bytes.
+
+## The post-process interface
+
+The renderer draws post-process passes; the game decides which. `game/game.h`:
+
+```c
+typedef enum { GAME_PASS_CRT = 1, GAME_PASS_COLOUR_VISION = 2, GAME_PASS_SHADER = 3 } GamePassKind;
+typedef enum { GAME_PASS_BEFORE_UPSCALE = 0, GAME_PASS_AFTER_UPSCALE = 1, GAME_PASS_OUTPUT = 2 } GamePassPoint;
+typedef struct {
+    uint64_t id;                 /* stable while the pass lives */
+    uint32_t kind, point;        /* GamePassKind, GamePassPoint */
+    int32_t order;               /* lower first at one point */
+    int32_t params[4];           /* CRT: filter (1..4), lines (0..2); colour vision: mode (1..3) */
+    const char *code;            /* GAME_PASS_SHADER: GLSL fragment source (UTF-8), else NULL */
+    uint32_t code_len;
+} GamePass;
+typedef struct { uint64_t generation; uint32_t count; const GamePass *passes; } GamePassList;
+/* The passes to draw this frame. Any thread; the list stays valid until the generation changes twice. */
+const GamePassList *game_post_passes(void);
+```
+
+The CRT and colour-vision system mods publish a `Crt` or `ColourVision` pass through `api::gfx::PostPass`; a mod's GLSL
+effect is a `Shader` pass. Today's C++ stays where it is: the renderer's CRT and colour-vision code reads its
+parameters from the list instead of from `opts`. No renderer code is rewritten here.
+
+## Errors
+
+Every fallible public function returns a `thiserror` enum. API errors (`api::ApiError`) carry the schema's error class
+(`ArgumentError`, `PermissionError`, `LimitError` ...), a message, and a stable code (`ApiError::code()`) that never
+changes meaning; scripts see the class, native mods match the enum. Logging an error is the caller's choice, not a side
+effect of making one.
+
+## What was removed: native C mods
+
+Native source mods are gone, with no replacement: no C mods and no wasm. A mod that needs native speed is a script with
+data rules or its own hook sites, and Longshot's own native code is the system mods, in Rust, in the repository.
+Removed: `host/modapi/native/longshot_native.h`, `host/modapi/native.c`, `native_core.c/h`, `nx2/native_mods.py`, the
+`longshot/native` module and the `native` permission from the schema (`native.toml`, `api.toml`'s entries), the
+launcher-facing `native_mods.txt`, and their docs (`assets/modding/docs/native.md`). A mod.json that asks for `native`
+is refused with a message that says so. `longshot.d.ts` otherwise only grows.
+
+## Fixed on the way
+
+Each entry: what the C did, and why it was wrong. Behaviour players see is otherwise unchanged.
+
+1. **Skip title's give-up clock ran while the Insert menu held the skip.** The 120 s limit counted wall time from the
+   start, so a menu left open on the title for more than 120 s made the skip give up as soon as the menu closed. The
+   clock now counts only time the skip is not held: it stops while the menu holds it and goes on after.
+2. **Skip title's fallback press could be taken by the wrong screen.** The timed fallback pressed A on a clock blind to
+   which screen waited, so the file list (`SystemLoadList_00`) could take a press before its own timed one, and the
+   presses did not match the log. Each press is now owned by the screen whose wait it is for: a press is made only for
+   the screen whose wait is current, is counted against that screen, and a wait that begins after the press was asked
+   for gets its own press, never the old one.
+3. **Republishing the live rule table freed it under its readers** (#2272 self-review). Publishing the same table again
+   retired it while it was still the live one. It is now a no-op.
+4. **A handler chain lost the site's callee** (#2272 self-review). A handler's own calls into the game reached other
+   replace sites, which overwrote the thread's `hos_site_callee`, so the site's own callback called the wrong function.
+   The chain now keeps the site's callee and puts it back before each handler and the callback.
+5. **The chain's cursor was the OS thread's** (#2272 self-review). A fiber that resumed on another OS thread inside a
+   handler lost its place in the chain. The cursor is now the guest context's.
+6. **A removed handler could be let go while still running** (#2272 self-review). The grace period now waits for the
+   site's readers to be seen at zero before what the handler uses is dropped.
+7. **Run-time handlers on outcome sites** (#2272 self-review) were accepted, though nothing ordered their answer with the
+   game's other threads. They are refused.
+8. **Voice Language read past the container's count as no option** (#2272 self-review). The game's own getter reads such
+   an index as entry 0; the C refused it, so the option was lost after a restart. It reads as the game does.
+9. **Skip title's hook path pressed on after the load began** (#2272 self-review). Once the check's A was taken and a
+   load began, further presses landed on the load and the spawn. They stop once the loading flag rises after the press.
+
+Further entries are added by the commit that fixes them.
+
+## Where each C file went
+
+The C is replaced, not kept beside the Rust. "Ported from untested C" in a commit means its C (Phase 5 of the mod API:
+audio and audio groups, saved flags, pause-menu slots, behaviour-tree calls) never ran in the game.
+
+### The game's features (as of #2286, `6d92e2f6`, with #2272's fixes)
+
+| C | Rust |
+|---|---|
+| `host/game/game.c`, `game.h` | `oot::call` (`game_call` through `host-sys`) |
+| `host/game/flags.c`, `flags.h`, `flag_set.c` | `oot::flags` |
+| `host/game/phases.c`, `phases.h` | `sites::phase` |
+| `host/game/sites.c`, `sites.h`, `sites_forms.h`, `modsites.c/h` | `sites` (`sites.def` stays the list, at `game/sites.def`) |
+| `host/game/{actors,attach,camera,items,locations,pad,pause,player,queries,rays,rewards,rules,skips,songs,spawn,state,texts,watch}.c` | `oot::{actors,attach,camera,items,locations,pad,pause,player,queries,rays,rewards,rules,skips,songs,spawn,state,texts,watch}` |
+| `host/oot_sites.c` | each callback beside its feature; the registrations in `oot::engine` |
+| `host/oot_heap_retry.c` | `oot::fixes::heap_retry` (core) |
+| `host/oot_barrier.c/h` | `oot::fixes::barrier` (core) |
+| `host/oot_high_fps.c/h` | `oot::fixes::high_fps` (core) |
+| `host/oot_damaged_files.c` | `oot::fixes::damaged_files` (core) |
+| `host/oot_tex_compact.c/h` | `oot::fixes::tex_compact` (core) |
+| `host/oot_ocb_hold.c/h` | `oot::fixes::ocb_hold` (core; its switch is a setting) |
+| `host/oot_state_tap.c` | `oot::state_tap` (core) |
+| `host/oot_teleport_check.h`, the teleports, map lock, destinations and pouch counts of `hos_main.c` | `oot::travel`, `oot::player` |
+| `host/oot_menu.c` | `oot::menus` (the menus' mouse; core) |
+| `host/oot_wide_sites.c`, `hos_wide_ui.c`, `hos_wide_size.h` | `mods/widescreen` |
+| `host/oot_text_step.c`, `oot_text_size.c` | `mods/text` |
+| `host/oot_fov.c` | `mods/fov` |
+| `host/oot_damage.c` | `mods/damage` |
+| `host/oot_sprint.c`, the walk rows | `mods/sprint-walk` |
+| `host/oot_autoload.c` | `mods/skip-title` |
+| `host/cheats.c`, the cheat rows | `mods/cheats` |
+| `host/oot_heart_containers.c/h` | `mods/heart-containers` |
+| `host/oot_shadow.c`, `oot_shadow_fit.c` | `mods/shadows` |
+| `host/oot_voice.c` | `mods/voice-language` |
+| `host/oot_area_names.c/h` | `mods/area-names` |
+| `host/discord_activity.c/h`, `discord_rpc.c` | the `discord` script system mod (`game/mods/discord`), which already did this over `longshot/ipc` |
+| `host/texts.c` | `content::texts` (the console's wording made the PC's) |
+| `host/game_layout.c/h` | `longshot-game::layout` |
+| `host/hos_tracy_game.c` | not at `6d92e2f6`; its zones go through `host-sys::trace` when it lands |
+| the game parts of `hos_main.c`, `nn_hid.c`, `nn_vi.c`, `control.c`, `input_movie.c` | `longshot-game::{boot,input,frame,control,movie}` through `game.h` |
+| `gpu/vk/menu/{sprint,walk,widescreen,gameplay,language,discord}.cpp`, the cheat and debug rows of `debug_tools.cpp`, `camera.cpp`'s game rows | each system mod's settings; laid out by `mods/game-settings` |
+| `gpu/vk/menu/{crt,colour_vision}.cpp` | `mods/crt`, `mods/colour-vision` (settings and a post-process pass); the C++ passes stay |
+
+### The mod API (Phase 5's tip, `2596a0e3`)
+
+| C | Rust |
+|---|---|
+| `host/mods.c`, `mods_list.c/h`, `mods_trust.c/h`, `mod_switch.c`, `mod_resolve.c` | `api::loader` (`list`, `trust`, `resolve`) |
+| `host/mod_manifest.c/h`, `mod_json.c/h` | `api::manifest` (serde) |
+| `host/modapi/loader.c`, `system.c`, `system_mods.h` | `api::loader`, `api::system` |
+| `host/modapi/runtime.c`, `worker.c`, `bindings.c`, `sourcemap.c`, `ts.c`, `ui_module.c` | `script::{runtime,worker,bind,sourcemap,ts,modules}` |
+| `host/modapi/longshot_api.h` (generated) | `api::bindings` (generated by `schema` in `api`'s `build.rs`) |
+| `host/modapi/services.c` | `api::services::{longshot,log}` |
+| `host/modapi/services_game.c`, `writes.c` | `api::services::{game,player}`, `api::writes` |
+| `host/modapi/services_input.c`, `input.c`, `camera.c` | `api::services::{input,camera}` |
+| `host/modapi/journal.c` | `api::journal` |
+| `host/modapi/perms.c`, `claims.c` | `api::perms`, `api::claims` |
+| `host/modapi/settings.c` | `api::settings` |
+| `host/modapi/storage.c/h` | `api::storage` |
+| `host/modapi/timers.c`, `dev.c`, `watch.c`, `mod_watch.c/h` | `api::services::time`, `api::dev`, `api::watch` |
+| `host/modapi/items.c`, `actors.c`, `attach.c`, `spawn.c` | `api::services::{items,actors}` |
+| `host/modapi/rules.c` | `api::services::rules` |
+| `host/modapi/game_events.c`, `text_shown.c`, `worldstate.c`, `world.c`, `travel.c`, `reload.c` | `api::services::{game,world}` |
+| `host/modapi/memory.c`, `hooks.c` | `api::services::{memory,hooks}` |
+| `host/modapi/gfx.c`, `gfx_world.c`, `recipes.c` | `api::services::gfx` (post-process passes, the world layer, recipes) |
+| `host/modapi/audio.c`, `audio_mix.c/h`, `audio_groups.c/h` | `api::services::audio` (ported from untested C) |
+| `host/modapi/ui.c/h`, `ui_images.c/h` | `api::services::ui` |
+| `host/modapi/together.c/h`, `net.c`, `inspect.c`, `control_mods.c` | `api::services::{together,net,inspect}`, `longshot-game::control` |
+| `host/modapi/files.c`, `content.c`, `content_read.c` | `api::services::{files,content}` over `content` |
+| `host/modapi/testing.c` | `script::testing` |
+| `host/romfs_layers.c/h`, `mod_read.c/h`, `mod_assets.c/h` | `content::{layers,read,assets}` |
+| `host/mod_text.c/h` (`336075ba`, the named tags) | `content::text` |
+| `host/mod_content.c/h`, `mod_content_pack.c`, `mod_archive.c/h`, `mod_patch.c/h` | `content::{plan,pack,archive,patch}` |
+| `host/mod_ainb.c/h`, `mod_ainb_add.c/h`, `mod_ainb_model.c/h` | `content::ainb` (behaviour-tree calls: ported from untested C) |
+| `host/modapi/native.c`, `native_core.c/h`, `native/longshot_native.h` | removed |
+| `modapi/generate.py` | `schema`, `schema-gen` |
+| `modapi/schema/*.toml`, `modapi/{ui,together,testing,behaviour}/*` | `game/modapi/` (unchanged but `native`) |

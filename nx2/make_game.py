@@ -2543,8 +2543,8 @@ def lifted_sums(gen):
 
 def refused_lift(gen, failed, errors):
     """The compile failed in the lift's files alone (failed: build.py's "FAILED <name>" lines), with a compiler's error at a place in
-    a source (errors: COMPILE_ERROR's lines). Not a compiler that ran out of memory, nor a source of the repository"""
-    return bool(failed and errors) and all(os.path.isfile(os.path.join(gen, name)) for name in failed)
+    a source in each final attempt (errors: one boolean per FAILED line). Not a compiler that ran out of memory, nor a source of the repository"""
+    return bool(failed) and len(errors) == len(failed) and all(errors) and all(os.path.isfile(os.path.join(gen, name)) for name in failed)
 
 
 def changed_lift(gen, translate):
@@ -3391,12 +3391,11 @@ def main(a=None):
     failed = []   # (build.py's "FAILED <name> (...": a file that did not compile, alone either)
     game_linked = []   # (build.py's "linked <...>/longshot[.exe]: N MB": the game linked, the renderer's link next)
 
-    errors = []   # (the compiler's errors at a place in a source: COMPILE_ERROR)
+    errors = []   # (whether each final FAILED attempt has a compiler error at a place in a source)
+    in_failure = []   # (the diagnostics following a FAILED line, until build.py's next result)
     changed = []   # (the game translated again came out different: which files, for the build's lines)
 
     def compile_line(line):
-        if COMPILE_ERROR.match(line):
-            errors.append(line)
         if re.match(r"compiled in \d+s, 0 failed$", line):
             linking.append(line)
         if re.match(r"linked .*[\\/]longshot(\.exe)?: \d+ MB \(", line):
@@ -3404,6 +3403,12 @@ def main(a=None):
         m = re.match(r"FAILED (\S+) \(", line)
         if m:
             failed.append(m.group(1))
+            errors.append(False)
+            in_failure[:] = [True]
+        elif line.startswith("@@") or re.match(r"\s+\S+\s+\d+ MB\s+\d+s", line) or line.startswith("compiled in "):
+            in_failure.clear()
+        elif in_failure and COMPILE_ERROR.match(line):
+            errors[-1] = True
         compiled(line)
 
     def translate_again():
@@ -3429,6 +3434,7 @@ def main(a=None):
               "can fail in any way" % changed[0], flush=True)
         failed.clear()
         errors.clear()
+        in_failure.clear()
         return True
 
     def changed_twice():

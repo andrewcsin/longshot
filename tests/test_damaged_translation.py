@@ -185,6 +185,26 @@ class DamagedTranslationTests(unittest.TestCase):
                 self.assertEqual((self.compiles, self.translations), (1, 0))
                 self.assertEqual(len(self.errors(printed)), 1, printed)
 
+    def test_parallel_source_error_that_succeeds_alone_does_not_classify_a_killed_compiler(self):
+        fake = FAKE.replace(
+            'for f, err in failed:\n    print("FAILED',
+            'failed = [(f, err) for f, err in failed if f != "code_000.c"]\n'
+            'print("  code_000.c          1 MB       1s  (1s, alone)")\n'
+            'for f, err in failed:\n    print("FAILED', 1)
+        self.fake.write_text(fake, encoding="utf-8")
+        printed, stopped = self.build({"code_000.c": BAD, "code_001.c": "CRASH\n"})
+        self.assertTrue(stopped)
+        self.assertEqual((self.compiles, self.translations), (1, 0))
+        self.assertIn("clang frontend command failed due to signal", self.errors(printed)[0])
+        self.assertNotIn("XMP", printed)
+
+    def test_a_killed_compiler_among_final_source_errors_is_not_a_refused_lift(self):
+        printed, stopped = self.build({"code_000.c": BAD, "code_001.c": "CRASH\n"})
+        self.assertTrue(stopped)
+        self.assertEqual((self.compiles, self.translations), (1, 0))
+        self.assertIn("clang frontend command failed due to signal", self.errors(printed)[0])
+        self.assertNotIn("XMP", printed)
+
     def test_files_that_were_not_there_did_not_change(self):
         """A player's update links the kept objects with no lifted C there (keep_translation): what it is made to is not a change"""
         printed, stopped = self.build({"hos_image.c": BAD}, [{"code_000.c": GOOD, "code_001.c": GOOD, "hos_image.c": BAD}])

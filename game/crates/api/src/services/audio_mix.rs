@@ -1047,6 +1047,14 @@ impl Mixer {
         Ok(id)
     }
 
+    /// The voices that play (or wait for their sound), in order: one lock for all.
+    #[must_use]
+    pub fn heard_voices(&self) -> Vec<u64> {
+        let mut v: Vec<u64> = self.lock().voices.iter().filter(|(_, v)| v.heard()).map(|(k, _)| *k).collect();
+        v.sort_unstable();
+        v
+    }
+
     /// Whether a voice plays (or waits for its sound).
     #[must_use]
     pub fn playing(&self, voice: u64) -> bool {

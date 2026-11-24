@@ -278,6 +278,8 @@ impl Services {
         self.manifests.get_mut().insert(id.clone(), Arc::clone(m));
         self.perms.get_mut().started(id.as_str(), grants.clone());
         let storage = self.storage.get_mut();
+        // (any mod may write the game's state, so the journal follows the saves whatever it holds)
+        storage.watch(main);
         if grants.has("storage") {
             storage.attach(main, id.as_str(), m.version);
         }
@@ -589,6 +591,30 @@ mod tests {
     use crate::disk::MemDisk;
     use crate::manifest::{Reader, parse};
     use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[test]
+    fn a_flags_only_mods_write_is_kept_once_a_save_takes_it() {
+        host_sys::fake::reset();
+        let main = MainThread::for_tests();
+        let mut s = Services::for_tests(Arc::new(MemDisk::new()));
+        let id = ModId::new("app/flags");
+        let m =
+            Arc::new(parse(b"{\"id\":\"app/flags\",\"name\":\"F\",\"version\":\"1.0.0\"}", Reader::Player).unwrap());
+        s.mod_starting(&main, &id, &m, &Grants::default(), false);
+        let w = crate::journal::Write::Flag {
+            hash: 7,
+            kind: crate::journal::FlagKind::Bool,
+            name: "f".into(),
+            before: 0,
+            after: 1,
+        };
+        s.journal.get_mut().write(&main, &id, w);
+        let notes = s.storage.get_mut().notes();
+        notes.note(crate::storage::Note::Request);
+        notes.note(crate::storage::Note::Written(0));
+        s.storage.get_mut().frame(&main, 0, None, s.journal.get_mut());
+        assert_eq!(s.journal.get_mut().count(&id).saved, 1, "the save took it: not undone when the mod stops");
+    }
 
     #[test]
     fn a_stopped_mods_live_effects_are_undone_and_its_claims_freed() {

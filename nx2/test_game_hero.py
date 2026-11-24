@@ -107,6 +107,18 @@ class GuardChecks(unittest.TestCase):
         self.assertFalse(game_hero.make(self.out, self.romfs, tid))    # (the made-up webm: ffmpeg fails on it)
         self.assertEqual([n for n in os.listdir(self.out) if "hero" in n], [])
 
+    def test_an_existing_file_that_is_not_a_hero_is_never_replaced(self):
+        # (the guard: with a movie that cannot decode, nothing at that name is touched)
+        tid = next(iter(game_hero.RECIPES))
+        self.movie()
+        dst = os.path.join(self.out, game_hero.HERO_FILE)
+        with open(dst, "wb") as f:
+            f.write(b"my own banner, thanks")
+        self.assertFalse(game_hero.make(self.out, self.romfs, tid))
+        self.assertEqual(open(dst, "rb").read(), b"my own banner, thanks",
+                         "the player's bytes stay exactly theirs")
+        self.assertEqual([n for n in os.listdir(self.out) if "part" in n], [])
+
     def test_whole_hero_is_kept_without_touching_ffmpeg(self):
         tid = next(iter(game_hero.RECIPES))     # (no movie at all: a kept hero still answers True)
         with open(os.path.join(self.out, game_hero.HERO_FILE), "wb") as f:
@@ -167,9 +179,31 @@ class DecodeChecks(unittest.TestCase):
                                    "-frames:v", "1", "-f", "null", "-"], capture_output=True)
             if back.returncode == 0:
                 self.src = src
+                self.encoder = (codec, extra)       # (the short-clip tests re-encode with it)
                 return
             os.remove(src)
         self.skipTest("this ffmpeg has no codec it can both write and read back: no clip to decode")
+
+    def counted_frames(self):
+        """how many frames this ffmpeg reads back from the fixture movie: stderr says frame=N"""
+        import re, subprocess
+        gone = subprocess.run([FFMPEG, "-i", self.src, "-f", "null", "-"], capture_output=True, text=True)
+        m = re.search(r"frame=\s*(\d+)", gone.stderr or "")
+        return int(m.group(1)) if m else None
+
+    def short_movie(self):
+        """the fixture replaced by one this ffmpeg writes and reads back with fewer frames than
+        the recipe's, counted rather than assumed: True when the fixture really is that short"""
+        import subprocess
+        codec, extra = self.encoder
+        got = subprocess.run([FFMPEG, "-loglevel", "error", "-f", "lavfi",
+                              "-i", "smptebars=size=1920x1080:rate=10:duration=1",
+                              "-c:v", codec, *extra, "-f", "matroska", "-y", self.src],
+                             capture_output=True)
+        if got.returncode != 0:
+            return None
+        n = self.counted_frames()
+        return n if n is not None and n <= game_hero.RECIPES[self.tid][1] else None
 
     def tearDown(self):
         self.dir.cleanup()
@@ -187,6 +221,53 @@ class DecodeChecks(unittest.TestCase):
         self.assertTrue(game_hero.make(self.out, self.romfs, self.tid))
         self.assertEqual(open(os.path.join(self.out, game_hero.HERO_FILE), "rb").read(), first)
 
+    def test_the_players_own_file_is_never_replaced_over(self):
+        # (the regression: with a movie that DECODES, the old run fell through its header check
+        #  and replaced whatever stood at that name, a banner the player put there themselves
+        #  included. Nothing at that name is ever replaced now, whole or broken)
+        dst = os.path.join(self.out, game_hero.HERO_FILE)
+        with open(dst, "wb") as f:
+            f.write(b"my own banner, thanks")
+        self.assertFalse(game_hero.make(self.out, self.romfs, self.tid))
+        with open(dst, "rb") as f:
+            self.assertEqual(f.read(), b"my own banner, thanks", "the player's bytes stay theirs")
+
+    def test_a_frame_past_the_movie_publishes_nothing_stale(self):
+        # (the regression: ffmpeg writes no frame for a number past its end and exits 0, and a
+        #  stage left from an older run used to be branded and published as if it were fresh)
+        n = self.short_movie()
+        if n is None:
+            self.skipTest("this ffmpeg would not write a short clip it reads back")
+        part = os.path.join(self.out, ".longshot_hero.part.png")
+        with open(part, "wb") as f:            # (a stage left by some older run, in whatever
+            f.write(png_full(game_hero.HERO_W, game_hero.HERO_H, val=7))   #  shape it had then:
+        self.assertFalse(game_hero.make(self.out, self.romfs, self.tid))    #  the old code
+                                                                            #  branded and
+                                                                            #  published it)
+        self.assertFalse(os.path.exists(os.path.join(self.out, game_hero.HERO_FILE)),
+                         "nothing publishes from a stage the movie never wrote")
+        self.assertFalse(os.path.exists(part), "and the stage does not survive to tempt the next run")
+
+    def test_the_stage_holds_the_whole_frame_before_the_band(self):
+        # (the band comes cut by brand(), from a frame checked at the movie's exact size; the
+        #  stage between the two is that whole frame, 1080 tall: the fixture movie, untouched)
+        seen = {}
+        real_brand = game_hero.brand
+        def spy(path, *rest):
+            from PIL import Image
+            with Image.open(path) as staged:
+                seen["stage"] = staged.size
+            seen["top"] = rest[0] if rest else game_hero.RECIPES[self.tid][2]
+            return real_brand(path, *rest)
+        game_hero.brand = spy
+        try:
+            self.assertTrue(game_hero.make(self.out, self.romfs, self.tid))
+        finally:
+            game_hero.brand = real_brand
+        self.assertEqual(seen.get("stage"), (game_hero.FRAME_W, game_hero.FRAME_H),
+                         "ffmpeg handed over the whole frame, uncropped")
+        self.assertEqual(seen.get("top"), game_hero.RECIPES[self.tid][2])
+
 
 
 PIL_OK = __import__("importlib.util", fromlist=["util"]).find_spec("PIL") is not None
@@ -201,51 +282,82 @@ class MarkChecks(unittest.TestCase):
         self.dir = tempfile.TemporaryDirectory()
         self.part = os.path.join(self.dir.name, "part.png")
         with open(self.part, "wb") as f:
-            f.write(png_full(1920, 620))
+            f.write(png_full(game_hero.FRAME_W, game_hero.FRAME_H))   # (the stage holds the
+        self.top = 110                                                #  movie's whole frame)
 
     def tearDown(self):
         self.dir.cleanup()
 
-    def test_the_mark_lands_at_its_box_and_nowhere_else(self):
-        self.assertTrue(game_hero.brand(self.part))
+    def test_the_band_is_cut_and_the_mark_lands_on_the_honest_ink_box(self):
+        self.assertTrue(game_hero.brand(self.part, self.top))
         from PIL import Image
         after = Image.open(self.part)
-        self.assertEqual(after.size, (game_hero.HERO_W, game_hero.HERO_H))
+        self.assertEqual(after.size, (game_hero.HERO_W, game_hero.HERO_H),
+                         "the whole frame on the stage came cut to the hero's band")
         self.assertEqual(after.mode, "RGB", "a capsule is a flat picture: no alpha channel")
-        x, y, bw, bh = game_hero.draw_mark(Image.new("RGBA", (game_hero.HERO_W, game_hero.HERO_H)))
-        self.assertLessEqual(y + bh, game_hero.MARK_SAFE_BOTTOM,
-                             "the mark's foot stays inside the band Steam paints clean")
-        self.assertLessEqual(x + bw, game_hero.HERO_W // 2, "the mark stays in the hero's left half")
+        x0, y0, x1, y1 = game_hero.draw_mark(Image.new("RGBA", (game_hero.HERO_W, game_hero.HERO_H)))
+        self.assertLessEqual(y1, game_hero.MARK_SAFE_BOTTOM,
+                             "the ink's own foot stays inside the band Steam paints clean")
+        self.assertLessEqual(x1, game_hero.HERO_W // 2, "the mark stays in the hero's left half")
         pixels = after.convert("RGB").load()
-        inside = sum(1 for j in range(y, y + bh, 7) for i in range(x, x + bw, 7)
+        inside = sum(1 for j in range(y0, y1, 7) for i in range(x0, x1, 7)
                      if pixels[i, j] != (128, 128, 128))
         self.assertGreater(inside, 300, "the box really carries a mark")
         outside = 0
         for j in range(0, game_hero.HERO_H, 13):
             for i in range(0, game_hero.HERO_W, 13):
-                if not (x - 4 <= i <= x + bw + 4 and y - 4 <= j <= y + bh + 4) \
-                        and pixels[i, j] != (128, 128, 128):
+                if not (x0 <= i < x1 and y0 <= j < y1) and pixels[i, j] != (128, 128, 128):
                     outside += 1
-        self.assertEqual(outside, 0, "every still pixel away from the mark box is left as it was")
+        self.assertEqual(outside, 0, "every still pixel outside the ink's own box is left as it was")
 
-    def test_wrong_shape_is_no_hero(self):
+    def test_wrong_frame_shape_is_no_hero(self):
         with open(self.part, "wb") as f:
-            f.write(png_full(1920, 1080))
-        self.assertFalse(game_hero.brand(self.part))
+            f.write(png_full(1920, 720))          # (not the movie's frame: no band to trust)
+        self.assertFalse(game_hero.brand(self.part, self.top))
+
+    def test_band_past_the_frame_is_no_hero(self):
+        # (ffmpeg would clamp this to different rows silently: the band is checked before any
+        #  crop happens, so a wrong band never becomes a plausible-but-wrong hero)
+        self.assertFalse(game_hero.brand(self.part, game_hero.FRAME_H - game_hero.HERO_H + 1))
+        self.assertFalse(game_hero.brand(self.part, -1))
+
+    def test_the_flourish_blends_instead_of_replacing(self):
+        # (the gold's alpha over the still, as the approved samples have it: drawing straight
+        #  onto the image replaced pixels and sent the mark out opaque)
+        self.assertTrue(game_hero.brand(self.part, self.top))
+        from PIL import Image
+        marked = Image.open(self.part).convert("RGB").load()
+        partial = opaque = 0
+        for j in range(game_hero.MARK_Y, game_hero.MARK_SAFE_BOTTOM, 2):
+            for i in range(240, 500, 2):
+                v = marked[i, j]
+                if v == game_hero.GOLD:
+                    opaque += 1                    # (a replaced pixel: exactly the fill, alpha never read)
+                elif v != (128, 128, 128) and v[0] > v[2]:
+                    partial += 1                   # (gold blended over grey: warmer than it is blue)
+        self.assertGreater(partial, 200, "gold over stone at partial alpha, not opaque gold")
+        self.assertEqual(opaque, 0, "not one mark pixel kept the fill's own value: every stroke blended")
 
     def test_missing_inputs_are_no_hero(self):
         keep = (game_hero.GLYPH_PNG, game_hero.WORD_FONT)
         try:
             game_hero.GLYPH_PNG = os.path.join(self.dir.name, "no-such-glyph.png")
-            self.assertFalse(game_hero.brand(self.part))
+            self.assertFalse(game_hero.brand(self.part, self.top))
         finally:
             game_hero.GLYPH_PNG, game_hero.WORD_FONT = keep
 
     def test_a_marked_hero_survives_the_shape_check_both_ends_read(self):
-        self.assertTrue(game_hero.brand(self.part))
+        self.assertTrue(game_hero.brand(self.part, self.top))
         with open(self.part, "rb") as f:
             self.assertTrue(game_hero.hero_ok(f.read()),
                             "the launcher's header check (SteamShortcuts.GameHero) reads what we wrote")
+
+    def test_a_header_drawn_for_show_is_no_hero(self):
+        # (signature, IHDR and IEND with their CRCs right, no pixels between: the 45-byte
+        #  impostor an old check read as art and offered to Steam in place of good capsules)
+        head = png_full(game_hero.HERO_W, game_hero.HERO_H)
+        impostor = head[:33] + head[-12:]
+        self.assertFalse(game_hero.hero_ok(impostor))
 
 
 

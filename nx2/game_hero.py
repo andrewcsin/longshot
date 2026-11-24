@@ -48,6 +48,8 @@ RECIPES = {
 }
 MAX_HERO_BYTES = 8 << 20          # (a hero PNG sits near 1 MB: well over this reads as broken output)
 HERO_W, HERO_H = 1920, 620
+FRAME_W, FRAME_H = 1920, 1080     # (every movie in this dump's romfs decodes at 1080p: the frame
+                                  #  ffmpeg must hand over before the band is cut from it)
 
 # ---- the mark on the banner: instructions, not stored art ----------------------------------
 # (the still arrives bare from ffmpeg; the Longshot mark is drawn onto it here, from the files
@@ -91,22 +93,40 @@ def ffmpeg():
     return p if p and os.path.exists(p) else None
 
 
+def _crc(tag, data):
+    import zlib
+    return struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff)
+
+
 def hero_ok(b):
-    """bytes that start as a PNG whose IHDR says the hero's exact size: this step's shape, and
-    the one shape the launcher's grid slots carry"""
-    return (b[:8] == b"\x89PNG\r\n\x1a\n" and len(b) > 24 and b[12:16] == b"IHDR"
-            and struct.unpack(">II", b[16:24]) == (HERO_W, HERO_H))
+    """bytes that are a whole PNG whose IHDR says the hero's exact size: this step's shape, and
+    the one shape the launcher's grid slots carry. Whole means whole: the IHDR where a PNG keeps
+    it, with its own chunk length and CRC right, and the IEND at the end. A twenty-five-byte
+    impostor that only draws the header reads as broken here, not as art, and neither end takes
+    a file cut mid-chunk: a hero published half-written is a broken capsule on the tile"""
+    if (b[:8] != b"\x89PNG\r\n\x1a\n" or len(b) < 45 or len(b) > MAX_HERO_BYTES
+            or b[8:12] != b"\x00\x00\x00\x0d" or b[12:16] != b"IHDR"):
+        return False
+    ihdr = b[16:29]
+    if struct.unpack(">II", ihdr[:8]) != (HERO_W, HERO_H) or b[29:33] != _crc(b"IHDR", ihdr):
+        return False
+    if b"IDAT" not in b[33:-12]:       # (pixels between the header and the end: a PNG that only
+        return False                   #  draws its IHDR is an impostor, not a picture)
+    # (the tail: 0x00 00 00 00 IEND + its CRC, the last 12 bytes of any PNG)
+    return b[-12:] == b"\x00\x00\x00\x00IEND" + _crc(b"IEND", b"")
 
 
 def title_id(nup_path):
-    """the id of the title nup.py would extract from the .nup, or None for anything unreadable"""
+    """the id of the title nup.py would extract from the .nup, or None for anything unreadable.
+    SystemExit is caught too: nup names a bad package loudly and quits, and an optional banner
+    step has no business taking a build down with it"""
     try:
         n = _nup.Nup(nup_path)
         try:
             return _nup.pick_title(n, None)["id"]
         finally:
             n.f.close()
-    except (OSError, ValueError, KeyError, IndexError, struct.error):
+    except (OSError, ValueError, KeyError, IndexError, struct.error, SystemExit):
         return None
 
 
@@ -170,22 +190,6 @@ def flourish(d, x0, x1, y, em):
     d.polygon([(mi, yi - r), (mi + r, yi), (mi, yi + r), (mi - r, yi)], fill=curl)
 
 
-def mark_size(gh):
-    """the mark's whole block at a glyph of gh tall: (width, height, word size). The stack is the
-    start-up screen's: glyph, the word 0.30*em under it, the flourish 0.18*em under the word"""
-    from PIL import ImageFont
-    em = max(8, int(gh * MARK_EM_RATIO))
-    font = ImageFont.truetype(WORD_FONT, em)
-    gap = em * GAP_RATIO
-    word_w = int(round(sum(font.getlength(ch) for ch in WORD) + gap * (len(WORD) - 1)))
-    ascent, descent = font.getmetrics()
-    g = _glyph_cache()
-    gw = max(1, int(gh * g.size[0] / g.size[1]))
-    bh = (gh + int(em * 0.30) + ascent + descent + int(em * 0.18)
-          + max(2, int(0.8 * em / K_PER_EM)))
-    return max(gw, word_w), bh, em
-
-
 _GLYPH = []
 
 
@@ -196,21 +200,40 @@ def _glyph_cache():
     return _GLYPH[0]
 
 
+def mark_size(gh):
+    """the block's width and word size at a glyph of gh tall: the start-up screen's stack, the
+    word 0.15 of the glyph, letters 0.14 of the word apart, and the block as wide as the wider
+    of glyph and word. No height here: draw_mark reports where the ink actually landed, and the
+    tests hold that to the band rather than this arithmetic"""
+    from PIL import ImageFont
+    em = max(8, int(gh * MARK_EM_RATIO))
+    font = ImageFont.truetype(WORD_FONT, em)
+    gap = em * GAP_RATIO
+    word_w = int(round(sum(font.getlength(ch) for ch in WORD) + gap * (len(WORD) - 1)))
+    g = _glyph_cache()
+    gw = max(1, int(gh * g.size[0] / g.size[1]))
+    return max(gw, word_w), em
+
+
 def draw_mark(canvas):
-    """the mark drawn onto the hero's RGBA image at the recipe's place: the glyph, the word, the
-    flourish. The anchor's foot is pulled up if the block would run past the band Steam paints
-    clean, so the numbers stay right if a future face changes the word's metrics"""
+    """the mark drawn onto the hero's RGBA image at the recipe's place through its own transparent
+    layer, then composited: the gold's alphas then mean what they say (the curls 0.8, the
+    connector 120/255 over the game's stone, as the review samples had them), where drawing
+    straight onto the image would replace pixels instead of blending them. It returns the box the
+    ink really covers, (x0, y0, x1, y1) exclusive, from the layer's own alpha: nothing has to
+    trust arithmetic about where a pen landed. The block is pulled up when the ink would cross
+    the band Steam paints clean, at any glyph size, and that guarantee is on the ink, not on the
+    box's maths."""
     from PIL import Image, ImageDraw
     g = _glyph_cache()
     gh = MARK_GLYPH_H
     gw = max(1, int(gh * g.size[0] / g.size[1]))
     glyph = g.resize((gw, gh), Image.LANCZOS)
-    bw, bh, em = mark_size(gh)
+    bw, em = mark_size(gh)
     x, y = MARK_X, MARK_Y
-    if y + bh > MARK_SAFE_BOTTOM:                       # (the band Steam paints clean wins)
-        y = max(0, MARK_SAFE_BOTTOM - bh)
-    canvas.alpha_composite(glyph, (x + (bw - gw) // 2, y))
-    d = ImageDraw.Draw(canvas)
+    layer = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+    layer.alpha_composite(glyph, (x + (bw - gw) // 2, y))
+    d = ImageDraw.Draw(layer)
     from PIL import ImageFont
     font = ImageFont.truetype(WORD_FONT, em)
     gap = em * GAP_RATIO
@@ -223,7 +246,16 @@ def draw_mark(canvas):
     ascent, descent = font.getmetrics()
     flourish(d, x + (bw - total) / 2.0, x + (bw + total) / 2.0,
              wy + ascent + descent + int(em * 0.18), em)
-    return (x, y, bw, bh)
+    ink = layer.getchannel("A").getbbox()               # (the honest box: where ink is)
+    if ink is None:                                     # (no ink at all: an empty master, which
+        return (0, 0, 0, 0)                             #  glyph_cut's own checks are for)
+    if ink[3] > MARK_SAFE_BOTTOM:                       # (the band Steam paints clean wins, in px)
+        dy = ink[3] - MARK_SAFE_BOTTOM
+        shifted = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+        shifted.paste(layer, (0, -dy))
+        layer, ink = shifted, shifted.getchannel("A").getbbox()
+    canvas.alpha_composite(layer)
+    return ink
 
 
 def recipe_in(romfs):
@@ -239,17 +271,30 @@ def make(out, romfs, tid):
     """longshot_hero.png in the game folder out, from its romfs: True when the folder has a whole
     one after this (made now, or already there), False having touched nothing else. Nothing here
     stops a build: every fault ends False with its reason printed, and the launcher's own banner
-    then stands on the tile."""
+    then stands on the tile.
+
+    The still is decoded whole and cut here, not by ffmpeg's crop filter: ffmpeg clamps an
+    out-of-bounds band silently and crops the wrong rows, and a hero off the wrong rows looks as
+    right as one off the right ones. The decode's exact size is checked, then Pillow (already
+    needed for the mark) cuts the band. The frame number is ffmpeg's: it counts over the whole
+    file as the game counts its frames, and a file with fewer frames than that writes nothing at
+    all, which is said rather than papered over."""
     dst = os.path.join(out, HERO_FILE)
-    try:            # (a whole one already there is kept first, rebuild and update alike: an
-                    #  update whose dump lacks the movie keeps the banner the first build made,
-                    #  and a banner the player put there themselves stays exactly theirs, marked
-                    #  or not: this step serves their folder, not the other way round)
+    try:            # (anything already at that name is left exactly as found, whole or broken:
+                    #  a banner the player put there themselves is theirs, and one this step made
+                    #  before keeps the recipe it was made under; a broken one is said so and
+                    #  hands the tile back to the launcher's own banner rather than being
+                    #  replaced over an owner nobody asked)
         with open(dst, "rb") as f:
             if hero_ok(f.read(MAX_HERO_BYTES + 1)):
                 return True
-    except OSError:
+            print("a %s is already in the game folder and is not a whole hero: left as it is, "
+                  "the tile keeps the launcher's own banner" % HERO_FILE, flush=True)
+            return False
+    except FileNotFoundError:
         pass
+    except OSError:
+        return False
     r = RECIPES.get(tid)
     if r is None:
         print("this title has no hero recipe: the tile keeps the launcher's own banner", flush=True)
@@ -266,24 +311,34 @@ def make(out, romfs, tid):
         return False
     part = os.path.join(out, ".longshot_hero.part.png")   # (staged with a real extension: ffmpeg
     try:                                                  # picks its muxer by the name it ends in)
-        # (one frame, counted over the whole file as the game counts its frames, then its band
-        #  cut. Never written in place: a fault leaves the old hero whole and this part, removed
-        #  below, never becomes the hero)
+        # (one frame, whole, counted over the file as the game counts its frames. The stage is
+        #  removed first: ffmpeg writes nothing for a frame past its end and exits 0, and a part
+        #  left from an older run would pass for a fresh one and be branded and published. It is
+        #  never a link either: an existing one is unlinked, not followed)
+        try:
+            os.remove(part)
+        except FileNotFoundError:
+            pass
         got = subprocess.run(
             [ff, "-loglevel", "error", "-i", src,
-             "-vf", "select=eq(n\\,%d),crop=%d:%d:0:%d" % (frame, HERO_W, HERO_H, top),
+             "-vf", "select=eq(n\\,%d)" % frame,
              "-fps_mode", "passthrough", "-frames:v", "1", "-compression_level", "9",
              "-update", "1", part],
             capture_output=True, timeout=600)
         if got.returncode != 0 or not os.path.isfile(part):
-            why = got.stderr.decode("utf-8", "replace").strip() or ("ffmpeg exit %d" % got.returncode)
-            print("the hero's movie would not decode (%s): the tile keeps the launcher's own banner" % why, flush=True)
-        else:
+            why = got.stderr.decode("utf-8", "replace").strip()
+            if not why and got.returncode == 0:
+                why = ("frame %d is past the end of %s: it holds fewer frames" % (frame, movie))
+            print("the hero's movie would not give up frame %d (%s): the tile keeps the launcher's own banner"
+                  % (frame, why), flush=True)
+        elif brand(part, top):         # (cuts the band, checks the shape, draws the mark: see brand)
             with open(part, "rb") as f:
                 b = f.read(MAX_HERO_BYTES + 1)
             if not hero_ok(b):
-                print("the hero's still came out the wrong shape or size: the tile keeps the launcher's own banner", flush=True)
-            elif brand(part):            # (the mark over the bare still: see mark_inputs)
+                print("the hero came out the wrong shape or size: the tile keeps the launcher's own banner", flush=True)
+            elif os.path.exists(dst):   # (filled between the look above and this one: theirs stands)
+                print("a %s arrived in the game folder while this one was being made: theirs stands" % HERO_FILE, flush=True)
+            else:
                 os.replace(part, dst)
                 print("the game's banner: %s, from %s's frame %d, with Longshot's mark drawn from the repository's own glyph and face"
                       % (HERO_FILE, movie, frame), flush=True)
@@ -298,13 +353,17 @@ def make(out, romfs, tid):
     return False
 
 
-def brand(path):
-    """the mark over the bare still at path (staged, not yet the hero): True when the file now
-    carries it. A mark that cannot be drawn (no Pillow in this Python, a master or face missing
-    from the checkout, a file that will not decode) leaves NO hero rather than a bare game frame
-    on the tile: the launcher's own banner, which carries its own mark, stands instead. Nothing
-    here stores a composed picture: the mark is drawn fresh from the repository's inputs every
-    build, and the result lives only in the player's own game folder"""
+def brand(path, top):
+    """the still at path (staged, not yet the hero) cut to the recipe's band and marked: True
+    when the file now carries both. The band is cut here, from the frame ffmpeg decoded whole,
+    after checking that frame's exact size: ffmpeg's own crop filter clamps an out-of-bounds
+    band silently and crops the wrong rows, which no after-the-fact shape check can see. A mark
+    that cannot be drawn (no Pillow in this Python, a master or face missing from the checkout,
+    a file that will not decode, a frame that is not the movie's whole size) leaves NO hero
+    rather than a bare game frame on the tile: the launcher's own banner, which carries its own
+    mark, stands instead. Nothing here stores a composed picture: the mark is drawn fresh from
+    the repository's inputs every build, and the result lives only in the player's own game
+    folder"""
     if mark_inputs() is None:
         return False
     try:
@@ -314,14 +373,19 @@ def brand(path):
             src = f.read(MAX_HERO_BYTES + 1)
         im = Image.open(io.BytesIO(src))
         im.load()
-        if im.size != (HERO_W, HERO_H):
-            print("the hero's still is %s here, not %s: the tile keeps the launcher's own banner"
-                  % (im.size, (HERO_W, HERO_H)), flush=True)
+        if im.size != (FRAME_W, FRAME_H):
+            print("the hero's frame is %s here, not the movie's %s: the tile keeps the launcher's own banner"
+                  % (im.size, (FRAME_W, FRAME_H)), flush=True)
             return False
-        canvas = im.convert("RGBA")
-        x, y, bw, bh = draw_mark(canvas)
+        if not 0 <= top <= FRAME_H - HERO_H:
+            print("the hero's band top %d lies outside the movie's %d rows: the tile keeps the launcher's own banner"
+                  % (top, FRAME_H), flush=True)
+            return False
+        canvas = im.convert("RGBA").crop((0, top, HERO_W, top + HERO_H))
+        ink = draw_mark(canvas)
         canvas.convert("RGB").save(path, format="PNG", compress_level=9)
-        print("the mark: %dx%d at %d,%d (the hero's own pixels left whole)" % (bw, bh, x, y), flush=True)
+        print("the mark: %dx%d to %dx%d (the hero's own pixels left whole)"
+              % (ink[2] - ink[0], ink[3] - ink[1], ink[2], ink[3]), flush=True)
         return True
     except ImportError:
         print("no Pillow in this Python (nx2/make_icon.py needs it too): the tile keeps the launcher's own banner", flush=True)

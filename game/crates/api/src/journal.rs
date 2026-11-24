@@ -19,7 +19,7 @@
 //! writes went are marked, so their count says "at least". Everything runs on the main thread; the counts the Mods
 //! tab's thread reads are published under a lock ([`Journal::counts`]).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use game_sites::MainThread;
@@ -139,6 +139,9 @@ struct WriteEntry {
     write: Write,
     state: SaveState,
     frame: u64,
+    /// Its undo was asked (its mod stopped): the next frames put it back, and a write made since (the mod started
+    /// again) is never merged into it.
+    undoing: bool,
 }
 
 /// A live effect's undo: given the services (to take its part down) on the main thread.
@@ -171,7 +174,9 @@ pub struct Counts {
 /// The journal: every mod's writes and live effects.
 #[derive(Default)]
 pub struct Journal {
-    writes: Vec<WriteEntry>,
+    writes: VecDeque<WriteEntry>,
+    /// Each mod's counts, kept as the writes change (what [`Journal::counts`] publishes).
+    counts: BTreeMap<ModId, Counts>,
     live: BTreeMap<LiveKey, (ModId, Live)>,
     next_live: u64,
     lost: BTreeSet<ModId>,
@@ -223,7 +228,33 @@ impl Journal {
             && was.len() > WRITE_BYTES
         {
             self.lost.insert(id.clone());
-            self.recount();
+            self.publish();
+            return;
+        }
+        // (the same mod writing the same flag again before a save took it: one entry, its first "before" kept, so a
+        // flag written every frame does not fill the journal; back to where it started, nothing to undo)
+        if let Write::Flag { hash, after, .. } = &write
+            && let Some(at) = self.writes.iter().rposition(|e| {
+                e.id == *id
+                    && e.state == SaveState::Made
+                    && !e.undoing
+                    && matches!(&e.write, Write::Flag { hash: h, .. } if h == hash)
+            })
+        {
+            let e = &mut self.writes[at];
+            e.frame = self.frame;
+            let back = match &mut e.write {
+                Write::Flag { before, after: kept, .. } => {
+                    *kept = *after;
+                    *before == *after
+                }
+                _ => false,
+            };
+            if back {
+                self.writes.remove(at);
+                self.change(id, -1, 0);
+                self.publish();
+            }
             return;
         }
         // (the same mod writing the same bytes again before a save took them: one entry, its first "before" kept,
@@ -232,6 +263,7 @@ impl Journal {
             && let Some(e) = self.writes.iter_mut().rev().find(|e| {
                 e.id == *id
                     && e.state == SaveState::Made
+                    && !e.undoing
                     && matches!(&e.write, Write::Memory { addr: a, was: w, .. } if a == addr && w.len() == was.len())
             })
         {
@@ -241,8 +273,14 @@ impl Journal {
             e.frame = self.frame;
             return;
         }
-        if self.writes.len() == WRITES_MAX {
-            let old = self.writes.remove(0);
+        if self.writes.len() == WRITES_MAX
+            && let Some(old) = self.writes.pop_front()
+        {
+            if old.state == SaveState::Saved {
+                self.change(&old.id, 0, -1);
+            } else {
+                self.change(&old.id, -1, 0);
+            }
             if !self.told_full {
                 self.told_full = true;
                 host_sys::log::info(&format!(
@@ -251,8 +289,15 @@ impl Journal {
             }
             self.lost.insert(old.id);
         }
-        self.writes.push(WriteEntry { id: id.clone(), write, state: SaveState::Made, frame: self.frame });
-        self.recount();
+        self.writes.push_back(WriteEntry {
+            id: id.clone(),
+            write,
+            state: SaveState::Made,
+            frame: self.frame,
+            undoing: false,
+        });
+        self.change(id, 1, 0);
+        self.publish();
     }
 
     /// A live effect a mod's call set up: its key, for [`Journal::live_done`].
@@ -302,10 +347,15 @@ impl Journal {
         }
     }
 
-    /// Asks for the mod's unsaved writes to be put back at the next frame's writes: `true` when it has some.
+    /// Asks for the mod's unsaved writes to be put back at the next frame's writes: `true` when it has some. Only
+    /// those made so far: the mod started again before items could be put back (out of play) keeps what it writes
+    /// from then on.
     pub fn undo(&mut self, id: &ModId) -> bool {
         if self.count(id).unsaved == 0 {
             return false;
+        }
+        for e in self.writes.iter_mut().filter(|e| &e.id == id && e.state != SaveState::Saved) {
+            e.undoing = true;
         }
         if !self.undo_asked.contains(id) {
             self.undo_asked.push(id.clone());
@@ -316,15 +366,8 @@ impl Journal {
     /// The mod's counts now.
     #[must_use]
     pub fn count(&self, id: &ModId) -> Counts {
-        let mut c = Counts { partial: self.lost.contains(id), ..Counts::default() };
-        for e in self.writes.iter().filter(|e| &e.id == id) {
-            if e.state == SaveState::Saved {
-                c.saved += 1;
-            } else {
-                c.unsaved += 1;
-            }
-        }
-        c
+        let c = self.counts.get(id).copied().unwrap_or_default();
+        Counts { partial: self.lost.contains(id), ..c }
     }
 
     /// At the frame's writes (after the mods' own): the undos asked made. Returns what each did, for the log.
@@ -340,7 +383,7 @@ impl Journal {
             let mut r = UndoReport { id: id.clone(), undone: 0, left: 0, waiting: 0 };
             // (newest first: a flag written twice goes back to its first value)
             for (i, e) in self.writes.iter().enumerate().rev() {
-                if e.id != id || e.state == SaveState::Saved {
+                if e.id != id || e.state == SaveState::Saved || !e.undoing {
                     continue;
                 }
                 match undo_one(&e.write, game) {
@@ -380,7 +423,9 @@ impl Journal {
         reports
     }
 
-    fn recount(&self) {
+    /// The counts made again from the writes (after a save, a load or an undo, which change many at once), and
+    /// published.
+    fn recount(&mut self) {
         let mut all: BTreeMap<ModId, Counts> = BTreeMap::new();
         for e in &self.writes {
             let c = all.entry(e.id.clone()).or_default();
@@ -390,6 +435,23 @@ impl Journal {
                 c.unsaved += 1;
             }
         }
+        self.counts = all;
+        self.publish();
+    }
+
+    /// A mod's counts moved by one write (a write each frame changes one count, not a recount of every write).
+    fn change(&mut self, id: &ModId, unsaved: isize, saved: isize) {
+        let c = self.counts.entry(id.clone()).or_default();
+        c.unsaved = c.unsaved.saturating_add_signed(unsaved);
+        c.saved = c.saved.saturating_add_signed(saved);
+        if c.unsaved == 0 && c.saved == 0 {
+            self.counts.remove(id);
+        }
+    }
+
+    /// The counts, with the mods whose writes went marked, for the Mods tab's thread.
+    fn publish(&self) {
+        let mut all = self.counts.clone();
         for id in &self.lost {
             all.entry(id.clone()).or_default().partial = true;
         }
@@ -508,10 +570,10 @@ mod tests {
         g.flags.insert(1, 7);
         g.flags.insert(2, 9); // (changed by the game since)
         j.write(&main, &b, flag(3, 0, 1));
-        assert_eq!(j.count(&a).unsaved, 3);
+        assert_eq!(j.count(&a).unsaved, 2, "flag 1's two writes are one entry");
         assert!(j.undo(&a));
         let r = j.frame(&main, 10, &mut g);
-        assert_eq!(r[0].undone, 2);
+        assert_eq!(r[0].undone, 1);
         assert_eq!(r[0].left, 1);
         assert_eq!(g.flags[&1], 0, "back to its first value");
         assert_eq!(g.flags[&2], 9, "left as the game has it");
@@ -530,6 +592,54 @@ mod tests {
         assert_eq!(j.count(&a).unsaved, 1, "one entry for the 200 writes");
         j.write(&main, &a, Write::Memory { addr: 0x1001, was: vec![0], now: vec![1] });
         assert_eq!(j.count(&a).unsaved, 2, "another address is another entry");
+    }
+
+    #[test]
+    fn a_flag_written_every_frame_is_one_entry_and_leaves_the_others() {
+        let main = MainThread::for_tests();
+        let (a, b) = (ModId::new("a/mod"), ModId::new("b/mod"));
+        let mut j = Journal::new();
+        j.write(&main, &b, flag(9, 0, 1));
+        for v in 1..=2 * WRITES_MAX as i64 {
+            j.write(&main, &a, flag(1, v - 1, v));
+        }
+        assert_eq!(j.count(&a).unsaved, 1, "one entry for every write of flag 1");
+        assert_eq!(j.count(&b), Counts { unsaved: 1, saved: 0, partial: false }, "another mod's entry is kept");
+        j.write(&main, &a, flag(1, 2 * WRITES_MAX as i64, 0));
+        assert_eq!(j.count(&a).unsaved, 0, "back to its first value: nothing to undo");
+        // (a save between: a new entry from there)
+        j.write(&main, &a, flag(1, 0, 1));
+        j.save_asked();
+        j.saved();
+        j.write(&main, &a, flag(1, 1, 2));
+        assert_eq!(j.count(&a), Counts { unsaved: 1, saved: 1, partial: false });
+        assert_eq!(j.counts().lock().unwrap()[&a].unsaved, 1, "published");
+    }
+
+    #[test]
+    fn an_undo_waiting_for_play_leaves_what_the_mod_writes_after_it_starts_again() {
+        let main = MainThread::for_tests();
+        let a = ModId::new("a/mod");
+        let mut j = Journal::new();
+        let mut g = Game::default();
+        g.pouch.insert("Bomb".into(), 5);
+        j.write(&main, &a, Write::ItemGiven { item: "Bomb".into(), count: 2 });
+        j.write(&main, &a, flag(1, 0, 4));
+        g.flags.insert(1, 4);
+        assert!(j.undo(&a));
+        assert_eq!(j.frame(&main, 1, &mut g)[0].waiting, 1);
+        assert_eq!(g.flags[&1], 0, "the flag put back at once");
+        // (the mod started again, out of play: it writes the flag again, and another)
+        j.write(&main, &a, flag(1, 0, 6));
+        j.write(&main, &a, flag(2, 0, 1));
+        g.flags.insert(1, 6);
+        g.flags.insert(2, 1);
+        g.in_play = true;
+        let r = j.frame(&main, 2, &mut g);
+        assert_eq!((r[0].undone, r[0].left, r[0].waiting), (1, 0, 0), "only the bombs");
+        assert_eq!(g.pouch["Bomb"], 3);
+        assert_eq!((g.flags[&1], g.flags[&2]), (6, 1), "the new run's writes are kept");
+        assert_eq!(j.count(&a).unsaved, 2);
     }
 
     #[test]

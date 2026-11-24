@@ -497,6 +497,10 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
             r.progress(1.0);
             clock.done("read");
 
+            // (the mods' own hook sites: the accepted ones, placed by the lift)
+            let cx = game_files::patches::Context::new(&p.out, o.user.as_deref(), env);
+            let mod_sites = crate::modsites::collect(&cx, &mut |l| r.log(l));
+
             // ---- lift
             let ask = LiftAsk {
                 image: p.work.image.clone(),
@@ -506,8 +510,11 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
                 profiling: stages::profiling(&p.root, &o.guest_profile),
                 jobs: p.jobs,
                 store: Some(p.stores.lifts()),
+                mod_sites: crate::modsites::taken(&mod_sites),
             };
             let lifted = st.lift.lift(&ask, r)?;
+            let lifted_list = crate::modsites::lifted(&p.work.gen_dir, !ask.mod_sites.is_empty());
+            let mod_list = crate::modsites::list(&mod_sites, lifted_list.as_deref());
             clock.done("lift");
 
             // ---- compile
@@ -524,11 +531,11 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
                 other => return Err(Error::format("the compile", format!("not a game build: {other:?}"))),
             };
             clock.done("compile");
-            Ok((patches, lifted, compiled))
+            Ok(((patches, mod_list), lifted, compiled))
         })();
         // (a panic there ends the process (longshot-builder's hook, an internal_error): join returns its result)
         let (placed, romfs_seconds, made) = romfs.join().expect("the romfs's thread returns or the process ends");
-        let (patches, lifted, compiled) = rest?;
+        let ((patches, mod_list), lifted, compiled) = rest?;
         let placed = placed?;
         r.log(format!(
             "romfs: {} files, {:.1} GB, placed for the game ({romfs_seconds:.0} s, beside the lift and compile){}",
@@ -540,9 +547,9 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
                 format!("; {} damaged files stood in for", placed.stood_in.len())
             }
         ));
-        Ok(((patches, lifted), compiled, placed, made.unwrap_or_default()))
+        Ok((((patches, mod_list), lifted), compiled, placed, made.unwrap_or_default()))
     })?;
-    let ((patches, lifted), compiled) = (lifted, compiled);
+    let (((patches, mod_list), lifted), compiled) = (lifted, compiled);
     r.log(format!(
         "lift: {} units, {} lifted now, {} functions edited{}; compile: {} of {} units compiled now",
         lifted.units.0,
@@ -622,6 +629,18 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
         fsx::remove_file(&list)?;
     } else {
         fsx::write_if_changed(&list, patches.list.as_bytes())?;
+    }
+    let table = p.out.join(game_files::switches::FILE);
+    if patches.switches.is_empty() {
+        fsx::remove_file(&table)?;
+    } else {
+        fsx::write_if_changed(&table, patches.switches.as_bytes())?;
+    }
+    // (what became of the mods' own sites, for the game's Mods tab and longshot/hooks)
+    let sites_list = p.out.join(sites::modsites::LIST_NAME);
+    match &mod_list {
+        Some(text) => fsx::write_if_changed(&sites_list, text.as_bytes()).map(|_| ())?,
+        None => fsx::remove_file(&sites_list)?,
     }
     // (each made from the game's files and optional in the game: it shows its own without)
     let optional = |i: usize, what: &str, made: Result<()>| {
@@ -844,6 +863,8 @@ fn alone_ask(root: &Path, work: &Work, stores: &Stores, jobs: usize) -> LiftAsk 
         profiling: stages::profiling(root, &crate::GuestProfile::Shipped),
         jobs,
         store: Some(stores.lifts()),
+        // (a lift alone is given no mods' sites: the next build places them again)
+        mod_sites: Vec::new(),
     }
 }
 

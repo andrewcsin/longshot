@@ -54,9 +54,17 @@ impl GameFiles for ReadStage {
         if !files.is_empty() {
             crate::clashes::refuse(&main, &sites::Tables::new(tables), &mut files)?;
         }
-        let applied = files.iter().filter(|f| f.kind.applies()).count();
+        // (the mods of data only, on or off, behind switches the game sets at its start; the others as before)
+        let switched = game_files::switches::plan(&mut files);
+        if switched > 0 {
+            r.log(format!(
+                "exefs: {switched} mod(s) of data only built in behind a switch (the game sets them at its start)"
+            ));
+        }
+        let applied = files.iter().filter(|f| f.takes()).count();
         let list = if files.is_empty() { String::new() } else { patches::list_text(&files) };
-        Ok(Patches { files: patches::to_json(&files), list, applied })
+        let switches = game_files::switches::table_text(&main, &files).unwrap_or_default();
+        Ok(Patches { files: patches::to_json(&files), list, applied, switches })
     }
 
     fn image(&self, exefs: &Path, p: &Patches, hle: &BTreeSet<String>, image: &Path, r: &Reporter) -> Result<()> {

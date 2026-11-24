@@ -1,0 +1,149 @@
+//! The mods' own hook sites at the build (the unsafe tier: `sites::modsites`, assets/modding/docs/unsafe.md): which
+//! manifest mods' `sites.toml` the lift is given, and the game folder's `mod_sites.txt`.
+//!
+//! A mod's sites are its code, as an ExeFS patch is: the build takes them only when its `mod.json` asks for
+//! `hooks.unsafe` and the player accepted its code as it is now (its hash in the trust file, the one the game's Mods
+//! tab keeps: `game_files::code_mods`). The build takes every accepted mod, on or off (a site nobody listens to costs
+//! one byte load), so switching such a mod needs no build. The lift places the taken ones (each whole or not at all)
+//! and lists what became of each; the mods left out before the lift get a whole-mod line (`*`, with why), so the
+//! game's Mods tab says why a mod still waits.
+
+use game_files::code_mods::{self, Choices, HOOKS_UNSAFE, SITES};
+use sites::modsites::{self, ListRow, ModTable};
+use std::path::Path;
+
+/// One manifest mod with a `sites.toml`, as the build found it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Found {
+    /// Its id.
+    pub id: String,
+    /// Its code's hash (empty when it cannot be read).
+    pub hash: String,
+    /// Its table, when the build takes it.
+    pub text: Option<String>,
+    /// Why not, when it does not.
+    pub why: String,
+}
+
+/// The manifest mods of the profile at `profile` with a `sites.toml`, in its list's order, each taken or not with
+/// why (none without a profile). Every line said goes to `log`.
+pub fn collect(profile: Option<&Path>, log: &mut dyn FnMut(String)) -> Vec<Found> {
+    let choices = Choices::read(profile);
+    let mut out = Vec::new();
+    for m in code_mods::ordered(profile, &choices) {
+        if !m.path.join(SITES).is_file() {
+            continue;
+        }
+        let hash = code_mods::code_hash(&m.path, &code_mods::code_files(&m)).unwrap_or_default();
+        let why = if !choices.broken.is_empty() {
+            choices.broken.clone()
+        } else if !m.holds(HOOKS_UNSAFE) {
+            "its mod.json does not ask for hooks.unsafe, which a mod's own sites need".to_string()
+        } else if hash.is_empty() {
+            format!("its code cannot be read, or its {SITES} is over {} KB", code_mods::SITES_MAX >> 10)
+        } else if !choices.is_accepted(&m.id, &hash) {
+            let before = choices.accepted.iter().any(|(id, _)| id == &m.id);
+            if before {
+                "not accepted yet: its code changed since it was accepted, and the Mods tab asks again".to_string()
+            } else {
+                "not accepted yet: the Mods tab asks first".to_string()
+            }
+        } else {
+            String::new()
+        };
+        let text = if why.is_empty() {
+            match std::fs::read(m.path.join(SITES)).map(String::from_utf8) {
+                Ok(Ok(t)) => Some(t),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let why = if why.is_empty() && text.is_none() { format!("its {SITES} is not UTF-8 text") } else { why };
+        log(match &text {
+            Some(_) => format!("mod sites: {}: taken ({hash})", m.id),
+            None => format!("mod sites: {}: left out: {why}", m.id),
+        });
+        out.push(Found { id: m.id, hash, text, why });
+    }
+    out
+}
+
+/// The tables the lift is given: the taken mods', in order.
+pub fn taken(found: &[Found]) -> Vec<ModTable> {
+    found
+        .iter()
+        .filter_map(|f| f.text.as_ref().map(|t| ModTable { id: f.id.clone(), hash: f.hash.clone(), text: t.clone() }))
+        .collect()
+}
+
+/// The game folder's `mod_sites.txt`: the lift's list (gen/'s, when it was given the taken mods' tables) with a
+/// whole-mod line for each mod left out before it. `None` when no mod has a `sites.toml`.
+pub fn list(found: &[Found], lifted: Option<&str>) -> Option<String> {
+    if found.is_empty() {
+        return None;
+    }
+    let mut text = match lifted {
+        Some(t) => t.to_string(),
+        None => modsites::list_text(&[]),
+    };
+    let left: Vec<ListRow> = found
+        .iter()
+        .filter(|f| f.text.is_none())
+        .map(|f| ListRow { id: f.id.clone(), hash: f.hash.clone(), site: None, note: f.why.clone() })
+        .collect();
+    // (the header is the lift's: the rows only)
+    text.extend(modsites::list_text(&left).lines().skip(1).map(|l| format!("{l}\n")));
+    Some(text)
+}
+
+/// The lift's list in gen/, when the lift was given mods' tables.
+pub fn lifted(gen_dir: &Path, given: bool) -> Option<String> {
+    given.then(|| std::fs::read_to_string(gen_dir.join(modsites::LIST_NAME)).ok()).flatten()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sha2::Digest;
+
+    #[test]
+    fn a_mods_sites_are_taken_once_accepted_and_listed_with_the_rest() {
+        let d = crate::scratch("modsites");
+        let put = |rel: &str, bytes: &[u8]| {
+            let p = d.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, bytes).unwrap();
+        };
+        let table = b"format = 1\n";
+        put("mods/a/mod.json", br#"{"id":"x/a","permissions":["hooks.unsafe"]}"#);
+        put("mods/a/sites.toml", table);
+        put("mods/b/mod.json", br#"{"id":"x/b","permissions":[]}"#);
+        put("mods/b/sites.toml", table);
+        put("mods/c/mod.json", br#"{"id":"x/c","permissions":["hooks.unsafe"]}"#);
+        put("mods/c/sites.toml", table);
+        put("mods/plain/mod.json", br#"{"id":"x/plain"}"#);
+        let hash = format!("sha256:{}", build_core::key::to_hex(&sha2::Sha256::digest(table)));
+        put(
+            "trust.json",
+            format!(r#"{{"mods":[{{"id":"x/a","accepted":"{hash}"}},{{"id":"x/c","accepted":"sha256:0"}}]}}"#)
+                .as_bytes(),
+        );
+        let found = collect(Some(&d), &mut |_| {});
+        let got: Vec<(&str, bool, &str)> =
+            found.iter().map(|f| (f.id.as_str(), f.text.is_some(), f.why.as_str())).collect();
+        assert_eq!(got[0], ("x/a", true, ""));
+        assert!(got[1].0 == "x/b" && !got[1].1 && got[1].2.contains("hooks.unsafe"), "{got:?}");
+        assert!(got[2].0 == "x/c" && got[2].2.contains("changed since it was accepted"), "{got:?}");
+        assert_eq!(found.len(), 3, "a mod without sites.toml is none");
+        assert_eq!(taken(&found), [ModTable { id: "x/a".into(), hash: hash.clone(), text: "format = 1\n".into() }]);
+        let lift = format!("# mod_sites.txt 2: lift\nx/a\t{hash}\tone\t0\tworker\tevent\tentry\t0\t-\t-\t-\t\n");
+        let text = list(&found, Some(&lift)).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 4, "{text}");
+        assert_eq!(&lines[..2], &lift.lines().collect::<Vec<_>>()[..]);
+        assert!(lines[2].starts_with("x/b\t") && lines[2].contains("\t*\t"));
+        assert_eq!(list(&[], None), None, "no mod with sites: no list");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+}

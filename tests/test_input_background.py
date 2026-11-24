@@ -142,6 +142,10 @@ void hos_gameplay_hud_toggle(void) { CHECK(!"unexpected HUD toggle with the shor
 static void host_stick_read(int32_t stick[4]) { (void)stick; }
 static void host_drag_read(int32_t stick[4]) { (void)stick; }
 static void player_used(void) { player_stamps++; }
+static int flight_mode(void) { return -1; }   /* (the Debug tools off: no flight, no free camera) */
+static int free_camera_on(void) { return 0; }
+static void game_setting_set(const char *key, int value) { (void)key; (void)value; }
+static void hos_pad_hook(int connected, uint64_t *buttons, int32_t stick[4]) { (void)connected; (void)buttons; (void)stick; }
 """
     actual = "\n".join(("static HoldToggle toggles;", cheat_state, cheat_spies, host_spies, block(hid, "static int key("), block(hid, "static int kmap_down("),
         block(hid, "static int game_in_front("), hid[start:end],

@@ -69,6 +69,7 @@ jobs:
       # and "Wine, installed" waits for it. Detached, so this step ends at once; its status is written last, whole, by mv)
       - name: Wine (installed in the background)
         run: |
+          # shellcheck disable=SC2016   # ($1: the inner shell's, single-quoted on purpose)
           setsid nohup bash -c 'sudo apt-get update && sudo apt-get install -y --no-install-recommends wine64 xvfb xauth zstd
             echo $? > "$1.tmp" && mv "$1.tmp" "$1.status"' wine "$RUNNER_TEMP/wine-apt" \
             > "$RUNNER_TEMP/wine-apt.log" 2>&1 < /dev/null &
@@ -219,17 +220,6 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
           persist-credentials: false
-      # (the headers in the CPM cache layout longshot-builder reads (build-compile's packages.rs), at the versions
-      # builder/tools/pins.sh pins)
-      - name: Check out pinned Vulkan headers
-        if: env.RELEASE_CHECKED == ''
-        run: scripts/fetch_commit.sh https://github.com/KhronosGroup/Vulkan-Headers 74d8a6cb930c68ef617b202c3ff3c59d919e086b _deps/cpm/vulkanheaders/v1.4.345   # v1.4.345
-      - name: Check out pinned SPIR-V headers
-        if: env.RELEASE_CHECKED == ''
-        run: scripts/fetch_commit.sh https://github.com/KhronosGroup/SPIRV-Headers 04f10f650d514df88b76d25e83db360142c7b174 _deps/cpm/spirv-headers/vulkan-sdk-1.4.341.0   # vulkan-sdk-1.4.341.0
-      - name: Check out pinned VulkanMemoryAllocator
-        if: env.RELEASE_CHECKED == ''
-        run: scripts/fetch_commit.sh https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator 1d8f600fd424278486eade7ed3e877c99f0846b1 _deps/cpm/vulkanmemoryallocator/v3.3.0   # v3.3.0
       - name: Set up Python
         if: env.RELEASE_CHECKED == ''
         uses: https://github.com/actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -248,6 +238,14 @@ jobs:
         run: >-
           python -I scripts/longshot_builder.py build --target linux --profile release
           --cache "$RUNNER_TEMP/longshot-builder-rust" --out "$RUNNER_TEMP/longshot-builder"
+      # (tools.lock's windows-x64 CPM cache, what a player's Windows build compiles the back end with: the Vulkan, SPIR-V
+      # and VMA headers, at the pins it was made from, checked by its SHA-256 and installed by the builder above)
+      - name: tools.lock's cpm
+        if: env.RELEASE_CHECKED == ''
+        run: |
+          "$RUNNER_TEMP/longshot-builder" dev tools install "$RUNNER_TEMP/win-tools" --system windows-x64 --only cpm \
+            --cache "$RUNNER_TEMP/tools-cache"
+          echo "RX_CPM=$RUNNER_TEMP/win-tools/tools/cpm" >> "$GITHUB_ENV"
       # (as build-linux.yml builds Linux's: the back end alone (compile --only renderer), no lift, no game, into an object
       # store of this run's own)
       - name: longshot_vk.dll
@@ -255,6 +253,6 @@ jobs:
         env:
           RX_RELEASE: '1'
         run: |
-          RX_CPM="$GITHUB_WORKSPACE/_deps/cpm" "$RUNNER_TEMP/longshot-builder" compile --only renderer --work "$RUNNER_TEMP/vk-work" \
+          "$RUNNER_TEMP/longshot-builder" compile --only renderer --work "$RUNNER_TEMP/vk-work" \
             --store "$RUNNER_TEMP/vk-store" --root "$PWD" --jobs "$(nproc)"
           ls -l "$RUNNER_TEMP/vk-work/build/longshot_vk.dll"

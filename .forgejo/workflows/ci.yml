@@ -326,17 +326,15 @@ jobs:
         uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # (the release's own binary, checked against its published SHA-256; shellcheck from the runner image checks the
-      # run: scripts)
-      - name: actionlint 1.7.12
-        env:
-          VERSION: 1.7.12
-          SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+      # (mise.toml's actionlint, the one pin: its release file and SHA-256 as mise.lock names them for linux-x64;
+      # shellcheck from the runner image checks the run: scripts)
+      - name: actionlint (mise.lock's)
         run: |
-          curl -fsSL --retry 5 --retry-delay 10 -o "$RUNNER_TEMP/actionlint.tar.gz" \
-            "https://github.com/rhysd/actionlint/releases/download/v$VERSION/actionlint_${VERSION}_linux_amd64.tar.gz"
-          echo "$SHA256  $RUNNER_TEMP/actionlint.tar.gz" | sha256sum -c -
+          read -r url sha < <(python3 -I -c 'import tomllib; t = tomllib.load(open("mise.lock", "rb"))["tools"]["github:rhysd/actionlint"][-1]["platforms.linux-x64"]; print(t["url"], t["checksum"].removeprefix("sha256:"))')
+          curl -fsSL --retry 5 --retry-delay 10 --proto '=https' -o "$RUNNER_TEMP/actionlint.tar.gz" "$url"
+          echo "$sha  $RUNNER_TEMP/actionlint.tar.gz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP" actionlint
+          "$RUNNER_TEMP/actionlint" -version
       - name: Lint the workflows
         run: '"$RUNNER_TEMP/actionlint" -color -config-file .forgejo/actionlint.yaml .forgejo/workflows/*.yml'
 

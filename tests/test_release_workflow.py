@@ -116,6 +116,14 @@ class ReleaseWorkflowTests(unittest.TestCase):
             self.assertTrue(version[at:].split("\n      - ")[0].count("if: steps.name.outputs.tag != ''"), step)
 
 
+    def test_node_for_the_actions_is_one_pin(self):
+        """The Node a job in ubuntu:22.04 installs for its actions, before the checkout (which needs it), so in each such
+        workflow: the same version and SHA-256 in each"""
+        pins = {name: sorted(set(re.findall(r"NODE_(?:VER|SHA256): (\S+)", text(name)))) for name in ("build-linux.yml", "tools.yml")}
+        self.assertEqual(len(set(map(tuple, pins.values()))), 1, pins)
+        self.assertEqual(len(pins["tools.yml"]), 2)
+
+
 class ToolsPublishTests(unittest.TestCase):
     def setUp(self):
         self.p = module("ci_tools_publish_under_test", ROOT / "scripts" / "ci_tools_publish.py")

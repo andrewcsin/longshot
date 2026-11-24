@@ -1,0 +1,99 @@
+//! `Longshot.exe mod <command>`: every mod tool, in the builder, on the game's own crates. Node is never needed to
+//! make, test, pack or install a mod.
+//!
+//! The builder parses its own flags (`--profile`, `--output`, `--cache`) and hands the rest to [`run`] with its
+//! context ([`BuilderCx`]). Each command is a module of `cmd`; they share:
+//!
+//! - [`args`]: a command's own arguments;
+//! - [`out`]: what it says, lines or one JSON document (`--output json`, for the launcher);
+//! - [`files`] and [`hash`]: a mod's shipped files and their content hash, the one hash the store, a repo's
+//!   release and a package agree on.
+//!
+//! One implementation of each part: the manifest is `api`'s, TypeScript is `script`'s (oxc, as the game compiles
+//! it), formatting `mod-format`'s, packages and assets `content`'s.
+
+pub mod args;
+mod cmd;
+pub mod cx;
+pub mod error;
+pub mod files;
+pub mod hash;
+pub mod modhook;
+pub mod ops;
+pub mod out;
+
+use std::ffi::OsString;
+use std::process::ExitCode;
+
+pub use cx::{BuilderCx, Confirmation, OutputMode, PlayRequest};
+pub use error::Error;
+use out::Out;
+
+/// `mod help`'s text.
+pub const USAGE: &str = "usage: Longshot.exe [--profile DIR] [--output text|json] [--cache DIR] mod <command> [options]
+
+  Making a mod:
+    init [folder] [--id OWNER.NAME]     a new mod: manifest, src/main.ts, tsconfig.json, the API types
+    types [folder]                      the API types (types/longshot.d.ts) refreshed
+    check [folder] [--types]            manifest, TypeScript, lint, sites, assets, permissions (--types: tsgo too)
+    format [folder] [--check]           the sources formatted with oxc's formatter
+    test [folder] [--filter TEXT]       the mod's tests, headless, against a fake game
+    run [folder]                        play the profile with this mod linked in, reloaded on change
+    vendor [folder]                     the npm packages it imports copied into vendor/
+    pack [folder] [--out FILE]          an .lsmod of the mod
+    publish [folder]                    the release: lint, pack or pin the commit, the repo entry
+    data [--out FILE]                   the game data reference, from your own game (never share it)
+
+  Mod sources and the store:
+    source add <url> | list | remove <url> | refresh
+    install <id> [--version V] [--source URL]
+    update [id]
+    remove <id>
+
+  folder: the mod's folder, with mod.json (default: here).";
+
+/// Runs `mod <args>`: the command named first, with the rest. What it says goes to stdout (one JSON document with
+/// `--output json`), a failure also to stderr; the exit status is 0, 1 (a failure), 2 (a usage error) or 77 (a tool
+/// it needs is not installed).
+pub fn run(args: &[OsString], cx: &BuilderCx<'_>) -> ExitCode {
+    let mut out = Out::stdout(cx.output);
+    let (command, rest) = match args.split_first() {
+        Some((c, rest)) => (c.to_string_lossy().into_owned(), rest),
+        None => (String::from("help"), &[][..]),
+    };
+    let outcome = dispatch(&command, rest, cx, &mut out);
+    let code = match &outcome {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => e.exit_code(),
+    };
+    out.finish(&command, &outcome);
+    code
+}
+
+fn dispatch(command: &str, rest: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) -> error::Result<()> {
+    use cmd::install::Op;
+    match command {
+        "help" | "--help" | "-h" => {
+            out.line(USAGE);
+            Ok(())
+        }
+        "init" => cmd::init::run(rest, cx, out),
+        "types" => cmd::types::run(rest, cx, out),
+        "check" => cmd::check::run(rest, cx, out),
+        "format" => cmd::format::run(rest, cx, out),
+        "test" => cmd::test::run(rest, cx, out),
+        "run" => cmd::run::run(rest, cx, out),
+        "vendor" => cmd::vendor::run(rest, cx, out),
+        "pack" => cmd::pack::run(rest, cx, out),
+        "publish" => cmd::publish::run(rest, cx, out),
+        "data" => cmd::data::run(rest, cx, out),
+        "source" => cmd::source::run(rest, cx, out),
+        "install" => cmd::install::run(Op::Install, rest, cx, out),
+        "update" => cmd::install::run(Op::Update, rest, cx, out),
+        "remove" => cmd::install::run(Op::Remove, rest, cx, out),
+        other => Err(Error::Usage(format!("no command {other} (mod help lists them)"))),
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod testing;

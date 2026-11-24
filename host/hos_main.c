@@ -15,8 +15,7 @@
 #include "hos_tracy.h"
 #endif
 #ifdef TRACY_ENABLE
-/* (LONGSHOT_TRACY: the profiler's client, started by the game's main once it knows it is the game, not the crash window's
-   helper: host/hos_tracy.h) */
+/* (LONGSHOT_TRACY: the profiler's client, started by the game's main: host/hos_tracy.h) */
 int hos_tracy_started;
 void hos_tracy_start(void) {
     ___tracy_startup_profiler();
@@ -2170,8 +2169,8 @@ static void driver_env_log(void) {
 /* (longshot) A start the launcher, the builder or the player set up wrong (the save folder unusable): said in the log
    (`start refused: <code>: <why>`, the line a launcher and the builder key on with the exit code), on stderr and in a
    plain message unless headless, then a clean end with exit code 3: no crash record, the run's marker removed, so the
-   crash window says nothing (host/hos_crash_dialog.h hos_crash_verdict). Exit code 3 alone is no such refusal (a fatal
-   error's in host/hos_thread.c ends with 3 too, with a record): the line says it. Not hos_fatal, whose crash record made
+   builder's crash window says nothing (builder/crates/crash/src/facts.rs verdict). Exit code 3 alone is no such refusal
+   (a fatal error's in host/hos_thread.c ends with 3 too, with a record): the line says it. Not hos_fatal, whose crash record made
    it "Longshot closed unexpectedly" and offered to report a crash that was none */
 #define HOS_EXIT_REFUSED 3
 static void refuse_start(const char *code, const char *why) {
@@ -2336,6 +2335,7 @@ int main(int argc, char **argv) {
 #else
 static int game_main(int argc, char **argv) {
 #endif
+#ifdef _WIN32   /* (the Windows start; Linux's main below does its own) */
 #ifdef TRACY_ENABLE
     hos_tracy_start();   /* (LONGSHOT_TRACY: the profiler's client, in the game alone: host/hos_tracy.h) */
 #endif
@@ -2350,8 +2350,7 @@ static int game_main(int argc, char **argv) {
     profile_start_slot();   /* (the profile's start_slot as HOS_START_SLOT, after the file, which may set it) */
     hos_profiling_env();   /* (HOS_PROFILE=1, host/profiling.c: after the file, which may set it) */
 #endif
-    /* (the settings file, in the user folder: chosen before the crash window's helper, the Discord status and the renderer read
-       it, and after longshot_env.txt, which may set HOS_OPTIONS_FILE; Linux's main chose it already: host/options_path.c) */
+    /* (the settings file, in the user folder: chosen before the Discord status and the renderer read it, and after longshot_env.txt, which may set HOS_OPTIONS_FILE; Linux's main chose it already: host/options_path.c) */
     hos_options_choose(argc, argv);
     {
         const char *protect_hearts = getenv("HOS_OOT_PROTECT_HEARTS");

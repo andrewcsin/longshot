@@ -562,7 +562,8 @@ pub(crate) mod tests {
         let check = |cmp: &[u32], mem: &mut Fake| {
             let mut words = vec![0x4000_0000, 0, 7, 0x4001_0000, 0, 0x10];
             words.extend_from_slice(cmp);
-            words.extend_from_slice(&[0x0410_0000, 0x80, 1, 0x2000_0000]);
+            // (the store's offset register is r2, which is 0: r0 holds 7)
+            words.extend_from_slice(&[0x0412_0000, 0x80, 1, 0x2000_0000]);
             mem.put(HEAP + 0x80, 4, 0);
             run(&words, mem);
             mem.get(HEAP + 0x80, 4)

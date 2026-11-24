@@ -199,7 +199,7 @@ mod tests {
         for s in settings().into_iter().filter(|s| per_run(&s.key)) {
             let made: String = s.label.chars().map(|c| if c == ' ' { '_' } else { c.to_ascii_lowercase() }).collect();
             assert_eq!(made, s.key);
-            assert_eq!(s.store, Store::Options);
+            assert_eq!(s.store, Store::Run, "never saved, as the menu never saved them");
             assert_eq!(s.shown_if.as_deref(), Some(DEBUG_TOOLS));
         }
         assert!(!per_run(DEBUG_TOOLS), "Debug tools was saved by the menu: it is kept");

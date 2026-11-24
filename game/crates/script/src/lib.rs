@@ -5,6 +5,7 @@
 //!
 //! - [`engine`]: the [`Engine`] and [`Runtime`] traits, the boundary between the API and an interpreter;
 //! - [`host`]: [`QuickJsHost`], the engine as the loader drives it (`api::script::ScriptHost`);
+//! - [`content`]: [`ContentModules`], a mod's content module run once at the start (`api::script::ContentRunner`);
 //! - [`runtime`]: QuickJS-ng's runtime of one mod, its budgets and faults ([`QuickJs`], [`QjsRuntime`]);
 //! - `bind`: the adapter between a script and the API's generated tables (values, calls, events, filters, promises,
 //!   the prelude); [`modules`]: what a script imports; [`natives`]: the native parts of Longshot's own JavaScript;
@@ -24,6 +25,7 @@
 
 pub(crate) mod bind;
 pub mod budget;
+pub mod content;
 pub mod engine;
 pub mod error;
 pub mod eval;
@@ -45,6 +47,7 @@ pub mod ts;
 pub mod watchdog;
 pub mod worker;
 
+pub use content::ContentModules;
 pub use engine::{
     Deadline, Engine, EngineError, Fault, FaultKind, HeapStats, InterruptHandle, Limits, Runtime, RuntimeHost,
 };

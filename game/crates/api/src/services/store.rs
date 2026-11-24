@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use crate::bindings::{PermissionsApi, SettingsApi, StorageSaveApi, StorageSaveFlagsApi, StoreApi, StoreBinding};
-use crate::call::{CallCx, Promise};
+use crate::call::{CallCx, Context, Promise};
 use crate::error::{ApiError, ApiResult};
 use crate::manifest::ModManifest;
 use crate::storage::{Scope, Storage};
@@ -116,9 +116,14 @@ impl StorageSaveFlagsApi for Services {
 
 impl SettingsApi for Services {
     fn get(&self, cx: &mut CallCx<'_>, id: &str) -> ApiResult<Json> {
-        let main = cx.main()?;
         let m = self.manifest_of(cx)?;
-        let text = self.settings.borrow().get(main, &self.storage.borrow(), cx.mod_id.as_str(), &m, id)?;
+        let text = if cx.context == Context::Content {
+            // (the content stage: before the game, no main thread; read only)
+            self.settings.borrow().value(&self.storage.borrow(), cx.mod_id.as_str(), &m, id)?
+        } else {
+            let main = cx.main()?;
+            self.settings.borrow().get(main, &self.storage.borrow(), cx.mod_id.as_str(), &m, id)?
+        };
         Json::parse(&text)
     }
 

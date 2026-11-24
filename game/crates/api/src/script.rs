@@ -26,6 +26,28 @@ pub struct ScriptMod {
 #[error("{0}")]
 pub struct StartError(pub String);
 
+/// A mod's content module, as the content stage runs it ([`crate::loader::Loader::content_stage`]).
+#[derive(Debug, Clone)]
+pub struct ContentModule<'a> {
+    /// The mod's id.
+    pub id: &'a ModId,
+    /// Its folder: modules are read from it only.
+    pub root: &'a std::path::Path,
+    /// The module (mod.json's `"content"`), a path inside the folder.
+    pub module: &'a str,
+    /// Whether it is a system mod the build's table trusts.
+    pub system: bool,
+}
+
+/// The engine side of the content stage: a content module run once, in a runtime of its own (the content context:
+/// no game, no frames, no events), the services lent for the run and no main thread. The `script` crate implements
+/// it; the stage runs on the host's main thread before the game's first instruction.
+pub trait ContentRunner {
+    /// Runs the module: its runtime made, its entry run within the entry budget, the runtime let go. `Err` with why
+    /// it failed (it threw, it was stopped, it could not be made).
+    fn run(&mut self, services: &Services, m: &ContentModule<'_>) -> Result<(), String>;
+}
+
 /// The engine side of script mods, as the loader drives it, all on the main thread.
 pub trait ScriptHost {
     /// Starts a mod: its runtime made and its entry run within its budget.

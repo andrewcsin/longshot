@@ -22,7 +22,6 @@
 use build_core::Result;
 use build_core::key::Key;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 /// The key scheme: raised when what a key holds changes, so no object of another scheme is taken for this one's.
 pub const SCHEME: &str = "build-compile 1";
@@ -142,12 +141,13 @@ pub use build_core::key::file_sha1;
 /// (`-###`'s first command: llvm-mingw's `clang.exe` is a small driver that runs `clang-<n>.exe`), not where they
 /// are. A rebuilt compiler of the same version is another compiler.
 pub fn compiler_identity(cc: &Path) -> Result<String> {
-    let version = Command::new(cc).arg("--version").output().map_err(|e| build_core::Error::io(cc, e))?;
+    let version = build_core::child::output(crate::toolchain::clang(cc).arg("--version"))
+        .map_err(|e| build_core::Error::io(cc, e))?;
     let line = String::from_utf8_lossy(&version.stdout).lines().next().unwrap_or("").trim().to_string();
     let real = std::fs::canonicalize(cc).unwrap_or_else(|_| cc.to_path_buf());
     let mut k = Key::new();
     k.text("version", &line).text("driver", &file_sha1(&real)?);
-    let probe = Command::new(cc).args(["-###", "-x", "c", "-c", "-", "-o", "-"]).output();
+    let probe = build_core::child::output(crate::toolchain::clang(cc).args(["-###", "-x", "c", "-c", "-", "-o", "-"]));
     if let Ok(out) = probe {
         let err = String::from_utf8_lossy(&out.stderr);
         if let Some(first) = err.lines().find(|l| l.trim_start().starts_with('"')) {

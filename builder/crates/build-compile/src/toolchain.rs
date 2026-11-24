@@ -12,6 +12,30 @@ use build_core::{Error, Result};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+/// The variables clang and its linker read that change what they make without showing in a unit's flags, so in no key:
+/// `CCC_OVERRIDE_OPTIONS` edits the command line itself, `COMPILER_PATH` and `SDKROOT` choose the programs and the
+/// system it builds against, `LIBRARY_PATH`, `CPATH`, `C_INCLUDE_PATH` and `CPLUS_INCLUDE_PATH` add library and header
+/// folders. Left out of every run of the compiler ([`clang`]): an object is made from its flags alone.
+pub const UNKEYED_ENV: [&str; 7] = [
+    "CCC_OVERRIDE_OPTIONS",
+    "COMPILER_PATH",
+    "LIBRARY_PATH",
+    "CPATH",
+    "C_INCLUDE_PATH",
+    "CPLUS_INCLUDE_PATH",
+    "SDKROOT",
+];
+
+/// A command running the compiler (a compile, a link, a probe) at `program`: tied to the builder
+/// ([`build_core::child`]), without the variables no key holds ([`UNKEYED_ENV`]).
+pub fn clang(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut c = build_core::child::command(program);
+    for v in UNKEYED_ENV {
+        c.env_remove(v);
+    }
+    c
+}
+
 /// The tools and the target.
 #[derive(Clone, Debug)]
 pub struct Toolchain {
@@ -104,7 +128,9 @@ const V2: &[&str] = &["sse4.2", "popcnt", "ssse3"];
 /// What clang makes of `flags` (a `-march`): its target CPU, tune CPU and features, from `-###`.
 fn probe(cc: &Path, flags: &[String]) -> Option<(String, String, Vec<String>)> {
     let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
-    let out = Command::new(cc).args(flags).args(["-###", "-x", "c", "-c", null, "-o", null]).output().ok()?;
+    let mut ask = clang(cc);
+    ask.args(flags).args(["-###", "-x", "c", "-c", null, "-o", null]);
+    let out = build_core::child::output(&mut ask).ok()?;
     let text = String::from_utf8_lossy(&out.stderr);
     let words: Vec<&str> = text.split_whitespace().map(|w| w.trim_matches('"')).collect();
     let (mut cpu, mut tune, mut feats) = (String::new(), String::new(), Vec::new());
@@ -307,6 +333,18 @@ fn cpu_flags(cc: &Path, target: &[String], s: &Settings, log: &dyn Fn(&str)) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_compiler_runs_without_the_variables_no_key_holds() {
+        let c = clang("clang");
+        let envs: Vec<(String, Option<String>)> = c
+            .get_envs()
+            .map(|(k, v)| (k.to_string_lossy().into_owned(), v.map(|v| v.to_string_lossy().into_owned())))
+            .collect();
+        for v in UNKEYED_ENV {
+            assert!(envs.contains(&(v.to_string(), None)), "{v} left in: {envs:?}");
+        }
+    }
 
     #[test]
     fn lld_link_is_lld_s_bytes_every_build() {

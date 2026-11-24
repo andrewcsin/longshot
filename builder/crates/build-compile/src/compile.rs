@@ -11,7 +11,7 @@ use build_core::{Error, IoContext, Result};
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -87,6 +87,8 @@ pub struct Keys<'a> {
     pub compilers: HashMap<PathBuf, String>,
     /// Where a lifted unit's text comes from when gen/ does not hold its file.
     pub ir: Option<IrSource>,
+    /// How long one compile may run before it is stopped ([`UNIT_LIMIT`]).
+    pub limit: Duration,
     headers: Mutex<HashMap<String, Option<String>>>,
 }
 
@@ -99,7 +101,16 @@ impl<'a> Keys<'a> {
         prebuilt: Option<&'a Prebuilt>,
         compilers: HashMap<PathBuf, String>,
     ) -> Keys<'a> {
-        Keys { anchors, state, store, prebuilt, compilers, ir: None, headers: Mutex::new(HashMap::new()) }
+        Keys {
+            anchors,
+            state,
+            store,
+            prebuilt,
+            compilers,
+            ir: None,
+            limit: UNIT_LIMIT,
+            headers: Mutex::new(HashMap::new()),
+        }
     }
 
     /// A unit's base key; `None` for a lifted unit whose text is not made yet (neither its file nor its content key
@@ -227,6 +238,25 @@ fn signal_of(s: &std::process::ExitStatus) -> Option<i32> {
     s.code().filter(|&c| c as u32 == 0xC000_0017 || c as u32 == 0xC000_012D)
 }
 
+/// The longest a unit's compile may take before it is stopped: the slowest units take minutes, and a slow CPU or a PC
+/// paging hard some times that; one past an hour is a compiler that hangs, which a build would otherwise wait on for
+/// ever. Not tried again alone (`killed: false`): the build stops naming the unit.
+pub const UNIT_LIMIT: Duration = Duration::from_secs(60 * 60);
+
+/// What a compile stopped at [`UNIT_LIMIT`] says, naming its unit (the compiler's last words after it).
+fn over_limit(unit: &str, limit: Duration, said: &str) -> String {
+    let mut text = format!(
+        "error: the compiler ran {} minutes on {unit} without finishing and was stopped (a compiler that hangs, or a PC \
+         far too short of memory for this file)",
+        limit.as_secs().div_ceil(60)
+    );
+    if !said.trim().is_empty() {
+        text.push('\n');
+        text.push_str(&tail(said, 2000));
+    }
+    text
+}
+
 /// Compiles a unit (its base given, or `None`: a lifted unit whose text is made now), inside the gate's `ticket`:
 /// the object stored and placed, or why not. `peak` gets the most memory the compiler was seen to hold (MB).
 ///
@@ -272,7 +302,7 @@ pub fn compile(u: &Unit, base: Option<&str>, keys: &Keys, ticket: Option<&Ticket
     let _ = std::fs::remove_file(&dep);
     // (what the compile read must not have changed while it ran, or the object is not stored under their keys)
     let started = std::time::SystemTime::now();
-    let mut cmd = Command::new(&u.compiler);
+    let mut cmd = crate::toolchain::clang(&u.compiler);
     cmd.args(&u.flags);
     if u.depfile {
         cmd.arg("-MD").arg("-MF").arg(&dep);
@@ -282,7 +312,8 @@ pub fn compile(u: &Unit, base: Option<&str>, keys: &Keys, ticket: Option<&Ticket
         None => cmd.arg("-c").arg(&u.source).stdin(Stdio::null()),
     };
     cmd.arg("-o").arg(&tmp).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = cmd.spawn().map_err(|e| Error::tool(u.compiler.display().to_string(), e.to_string()))?;
+    let mut child =
+        build_core::child::spawn(&mut cmd).map_err(|e| Error::tool(u.compiler.display().to_string(), e.to_string()))?;
     if let Some(t) = ticket {
         t.started(child.id());
     }
@@ -305,9 +336,21 @@ pub fn compile(u: &Unit, base: Option<&str>, keys: &Keys, ticket: Option<&Ticket
     let out = pipe(child.stdout.take().map(|s| Box::new(s) as Box<dyn Read + Send>));
     let err = pipe(child.stderr.take().map(|s| Box::new(s) as Box<dyn Read + Send>));
     let pid = child.id();
+    let t = Instant::now();
     let status = loop {
         if let Some(s) = child.try_wait().map_err(|e| Error::tool(u.compiler.display().to_string(), e.to_string()))? {
             break s;
+        }
+        if t.elapsed() > keys.limit {
+            // (killed, its pipes close and the threads reading them end)
+            let _ = child.kill();
+            let _ = child.wait();
+            let (_, said) = (out.join(), err.join().unwrap_or_default());
+            if let Some(f) = feed {
+                let _ = f.join();
+            }
+            let _ = std::fs::remove_file(&tmp);
+            return Ok(Made::Failed { text: over_limit(&u.name, keys.limit, &said), killed: false, made: text_key });
         }
         *peak = (*peak).max(build_core::memory::tree_mb(pid).unwrap_or(0));
         std::thread::sleep(Duration::from_millis(200));
@@ -495,6 +538,40 @@ mod tests {
         std::thread::sleep(Duration::from_millis(20));
         std::fs::write(&h, "#define A 2\n").unwrap();
         assert!(depfile_headers(&dep, &d.join("a.c"), &keys, started).is_none(), "written meanwhile: not stored");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_compile_past_its_time_limit_is_stopped_and_names_its_unit() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = crate::testdir("unit-limit");
+        let cc = d.join("cc");
+        std::fs::write(&cc, "#!/bin/sh\necho 'still at it' >&2\nexec sleep 60\n").unwrap();
+        std::fs::set_permissions(&cc, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(d.join("a.c"), "int a;\n").unwrap();
+        let u = Unit {
+            name: "a.c".into(),
+            module: crate::plan::Module::Game,
+            kind: Kind::Tree,
+            compiler: cc,
+            source: d.join("a.c"),
+            object: d.join("obj/a.o"),
+            flags: vec![],
+            extra: vec![],
+            depfile: false,
+            third_party: false,
+            listed: None,
+        };
+        let (state, store) = (State::load(&d), Store::open(&d.join("store")));
+        let mut keys = Keys::new(Anchors::new(), &state, &store, None, HashMap::new());
+        keys.limit = Duration::from_millis(300);
+        let t = Instant::now();
+        let made = compile(&u, Some("base"), &keys, None, &mut 0).unwrap();
+        assert!(t.elapsed() < Duration::from_secs(20), "waited for the compiler");
+        let Made::Failed { text, killed, .. } = made else { panic!("{made:?}") };
+        assert!(!killed, "not tried again alone");
+        assert!(text.contains("on a.c without finishing") && text.contains("still at it"), "{text}");
+        assert!(!d.join("obj/a.o").exists());
     }
 
     #[test]

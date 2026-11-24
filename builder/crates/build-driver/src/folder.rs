@@ -161,7 +161,8 @@ pub fn installed(out: &Path) -> Vec<String> {
 
 /// What a swap that stopped part way (the builder stopped, the PC lost power) left beside `dst`, made whole: a
 /// `<dst>.old` whose `dst` is missing put back (the swap had moved it aside and not put the new one in yet); any other
-/// `.old` removed (on Windows, one a running game holds: removed at the PC's restart, or by the next build); a
+/// `.old` removed (on Windows, one a running game holds: by the next build, or at the PC's restart for an administrator,
+/// the only one Windows takes that from); a
 /// `<dst>.new` (staged, never swapped in) removed.
 fn sweep(dst: &Path) {
     let (old, new) = (with_suffix(dst, ".old"), with_suffix(dst, ".new"));
@@ -323,7 +324,7 @@ pub fn install(
     }
     for (_, aside, _) in &done {
         if let Some(old) = aside {
-            fsx::remove_or_later(old); // (a running exe's old file: gone when the PC restarts, or at the next build)
+            fsx::remove_or_later(old); // (a running exe's old file: gone at the next build's sweep)
         }
     }
     for (dst, new, sha1) in staged {

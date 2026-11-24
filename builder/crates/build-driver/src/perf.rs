@@ -31,7 +31,7 @@ use serde::Serialize;
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::mpsc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -361,8 +361,8 @@ pub fn post(body: &[u8], url: &str, timeout: u64) -> Answer {
     };
     // (http only to this PC: endpoint() lets no other through)
     let proto = if url.starts_with("https://") { "=https" } else { "=http" };
-    let child = Command::new(curl)
-        .args(["-q", "--globoff", "-sS", "--proto", proto, "--proto-redir", "=https", "-X", "POST"])
+    let mut cmd = build_core::child::command(curl);
+    cmd.args(["-q", "--globoff", "-sS", "--proto", proto, "--proto-redir", "=https", "-X", "POST"])
         .args(["--data-binary", "@-"])
         .args(["-H", "Content-Type: application/json", "-H", "User-Agent: longshot-perf-report", "-H", "Expect:"])
         .args(["--connect-timeout", &timeout.to_string(), "--max-time", &(timeout * 2).to_string()])
@@ -370,9 +370,8 @@ pub fn post(body: &[u8], url: &str, timeout: u64) -> Answer {
         .arg(url)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn();
-    let Ok(mut child) = child else { return Answer::Later };
+        .stderr(Stdio::null());
+    let Ok(mut child) = build_core::child::spawn(&mut cmd) else { return Answer::Later };
     if let Some(mut stdin) = child.stdin.take() {
         let _ = stdin.write_all(body);
     }

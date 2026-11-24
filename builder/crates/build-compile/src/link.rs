@@ -11,7 +11,6 @@ use crate::state::Stat;
 use build_core::{Error, Result};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 /// The record's format.
 const RECORD: u32 = 2;
@@ -115,9 +114,9 @@ fn link_key(cmd: &[String], output: &Path, compiler_id: &str) -> Option<String> 
 /// What makes the linker list every file it reads, for the compiler's target (`-dumpmachine`); `None` for a target
 /// this does not know (that link keeps no record and always runs).
 fn link_trace(cmd: &[String]) -> Option<Vec<String>> {
-    let mut probe = Command::new(&cmd[0]);
+    let mut probe = crate::toolchain::clang(&cmd[0]);
     probe.args(cmd.iter().filter(|a| a.starts_with("--target="))).arg("-dumpmachine");
-    let out = probe.output().ok().filter(|o| o.status.success())?;
+    let out = build_core::child::output(&mut probe).ok().filter(|o| o.status.success())?;
     let t = String::from_utf8_lossy(&out.stdout).trim().to_lowercase();
     if t.contains("msvc") {
         Some(vec!["-Xlinker".into(), "/verbose".into()])
@@ -184,7 +183,7 @@ fn traced_files(text: &str) -> (Vec<PathBuf>, String) {
 
 /// The linker the compiler runs for this command (`-###`'s last command's first word).
 fn link_program(cmd: &[String]) -> Option<PathBuf> {
-    let out = Command::new(&cmd[0]).args(&cmd[1..]).arg("-###").output().ok()?;
+    let out = build_core::child::output(crate::toolchain::clang(&cmd[0]).args(&cmd[1..]).arg("-###")).ok()?;
     let err = String::from_utf8_lossy(&out.stderr);
     let line = err.lines().rev().find(|l| l.trim_start().starts_with('"'))?;
     let prog = line.trim_start()[1..].split('"').next()?.to_string();
@@ -222,7 +221,8 @@ pub fn run(cmd: &[String], output: &Path, compiler_id: &str, log: &dyn Fn(&str))
     let trace = link_trace(cmd);
     let mut full = cmd.to_vec();
     full.extend(trace.iter().flatten().cloned());
-    let out = Command::new(&full[0]).args(&full[1..]).output().map_err(|e| Error::tool(&cmd[0], e.to_string()))?;
+    let out = build_core::child::output(crate::toolchain::clang(&full[0]).args(&full[1..]))
+        .map_err(|e| Error::tool(&cmd[0], e.to_string()))?;
     let (so, se) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     let (mut read, said) = if trace.is_some() {
         let (f1, r1) = traced_files(&so);
@@ -318,7 +318,9 @@ pub fn image_too_big(exe: &Path) -> Option<String> {
 pub fn vk_unresolved(nm: Option<&Path>, module: &Path, tracy: bool) -> Result<Option<Vec<String>>> {
     // (GNU nm on some distributions drops the symbol versions, making libc's imports look unresolved: llvm-nm first)
     let Some(nm) = nm else { return Ok(None) };
-    let Ok(out) = Command::new(nm).args(["-D", "--undefined-only"]).arg(module).output() else { return Ok(None) };
+    let mut list = build_core::child::command(nm);
+    list.args(["-D", "--undefined-only"]).arg(module);
+    let Ok(out) = build_core::child::output(&mut list) else { return Ok(None) };
     if !out.status.success() {
         return Ok(None);
     }

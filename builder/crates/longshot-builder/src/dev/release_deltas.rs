@@ -250,7 +250,9 @@ pub fn manifest_text(v: Value) -> String {
 
 fn zstd(args: &[&std::ffi::OsStr]) -> Result<bool, String> {
     let z = archive::zstd()?;
-    Command::new(&z).args(args).status().map(|s| s.success()).map_err(|e| format!("zstd did not start: {e}"))
+    build_core::child::status(build_core::child::command(&z).args(args))
+        .map(|s| s.success())
+        .map_err(|e| format!("zstd did not start: {e}"))
 }
 
 /// A delta from each base in `bases` to the full file, each checked to give the full file back, and the manifest;

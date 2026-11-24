@@ -17,7 +17,12 @@
 //! place (the Mod API's `"mods"` among them); [`Layout`], the folder's paths. The builder's play
 //! (build_driver::play::Profile) reads and writes the file through it alone.
 
+mod edit;
 mod file;
+mod mods;
+
+pub use edit::{EDIT_LOCK, EditGuard, LockError, WAIT as EDIT_WAIT, edit_lock};
+pub use mods::{ModsError, set_mods};
 
 pub use file::{Error, FILE_MAX, Profile, Upscaler, VERSION};
 /// A value as the file has it ([`Profile::raw`], [`Profile::put`]).
@@ -79,6 +84,12 @@ impl Layout {
     #[must_use]
     pub fn mods(&self) -> PathBuf {
         self.dir.join(MODS)
+    }
+
+    /// The edit lock's file ([`EDIT_LOCK`]).
+    #[must_use]
+    pub fn edit_lock(&self) -> PathBuf {
+        self.dir.join(EDIT_LOCK)
     }
 
     /// `profile.json` read ([`Profile::read`]).

@@ -30,6 +30,7 @@ longshot-builder from-source --commit <40 hex> --out <version>   # a version fol
 longshot-builder fetch <tag|stable|nightly> --out <version folder> [--from <version folder> ...]   # a release installed (below)
 longshot-builder self-update [--channel stable|nightly]          # a copy no launcher manages updates itself (below)
 longshot-builder info [--profile <dir>]                          # what a launcher reads instead of game files (below)
+longshot-builder mod [--profile <dir>] <command> [arguments]          # the mod tools; built in by the Mod API's crate ([below](#the-mod-command))
 longshot-builder --version                                       # the release it carries and its tree's hash
 longshot-builder --help                                          # the usage (also -h, help)
 ```
@@ -363,7 +364,7 @@ it reads none, in one `info` event; a few file reads, no hashing, no network:
 |---|---|
 | `version` | `tag` (the release carried, `null` for a developer's build), `channel`, `source` (the sources' hash), `stamp` (the builder stamp play's fast check compares) |
 | `program`, `platform` | this program, and `linux-x64` or `windows-x64` |
-| `capabilities` | `builder`: what this builder can do (`play`, `profiles`, `fetch`, `self_update`, `from_source`, `info`, `verify`, `steam_shortcut`, `doctor`); `game`: what the game in the profile's game folder can do, from the sources it was built from (the build record's `features`, `game/features.txt`'s names: `save_dir`, `profile`; for a folder built before, `longshot_version.txt`'s `features=` line). A launcher asks for a name, never a version |
+| `capabilities` | `builder`: what this builder can do (`play`, `profiles`, `fetch`, `self_update`, `from_source`, `info`, `verify`, `steam_shortcut`, `doctor`, `mod` (the `mod` command is dispatched; whether the Mod API's tools are behind it, `mod` itself says), `channel` ([the game's channel to its builder](#the-games-channel-to-its-builder))); `game`: what the game in the profile's game folder can do, from the sources it was built from (the build record's `features`, `game/features.txt`'s names: `save_dir`, `profile`; for a folder built before, `longshot_version.txt`'s `features=` line). A launcher asks for a name, never a version |
 | `profile` | `dir`, `exists`, `readable`, the keys the builder knows (`name`, `color`, `version`, `game`, `last_played`, `copy_of`, `start_slot` as a number, `upscalers`) and `keys`, every key in the file |
 | `build` | the profile's game folder: `folder`, `present`, `up_to_date` (the fast check's answer), `stale` (why not, in its words), the record's `builder`, `stamp`, `game` and `upscalers` |
 | `features` | the game's capabilities again (`capabilities.game`), for a launcher that read `features=` |
@@ -376,6 +377,79 @@ A game that needs a build (the Mods tab turned on a mod with code) exits with **
 `host/longshot_exit.h` (`build_driver::play::REBUILD_EXIT`). The builder that started it then updates the game folder
 and starts the game again with the same arguments, at most 3 times in a row; the fourth 122 is said and is the
 builder's exit status.
+
+### The mod command
+
+`longshot-builder mod <anything...>` (and `Longshot.exe mod ...`, a play name's own command) is the one dispatch point
+of the mod tools: `build_driver::modhook::run(args, &BuilderCx) -> ExitCode`, the same kind of extension point as
+`build_driver::play::mods_stamp`. The Mod API's `modtool` crate fills it; **in this release it only says so**: `mod tooling
+not built in to this builder` (an `error` event with `--output json`, code `mod_tooling_missing`) and exit status **125**.
+
+The builder reads its own flags first, before the subcommand: `--profile <dir>`, `--output <mode>` and `--cache <dir>`
+(`mod --output json check ./x`). From the first other word on, everything is the hook's, untouched.
+
+`BuilderCx` holds what the builder already knows, resolved as play resolves it: the `profile` folder (`--profile`, else
+`profile/` beside the program), the `game` input its profile.json names (none when it names none or does not read), the
+`version` folder, the `cache` folder, the output (`format`, `windows`), and `play`, a function that plays a profile with
+extras: `PlayRequest { profile, extra_mod_dirs, game_args, env }`. It is the normal play path (the fast check, the update
+when it says so, the game, the crash and restart handling; one copy per profile), for `mod run`'s "play this profile
+with a dev mod linked in". Its status is the game's, or play's own (120 to 123); a Windows game's status over 255 is 121.
+`game_args` go after a `--`: the builder reads none of them.
+
+`extra_mod_dirs` reach the game in **`LONGSHOT_DEV_MODS`** (`build_driver::play::DEV_MODS_VAR`, host/longshot_profile.h),
+the folders joined by the OS's path separator (`:`, `;` on Windows). This release only passes it on: the Mod API's game
+side reads it and links each folder's mod in beside the profile's, for that run alone.
+
+### The game's channel to its builder
+
+Play gives the game it starts **one channel back to the builder** that started it: two anonymous pipes (one each way) whose
+game ends only that child inherits (`build_core::channel`: Linux, close-on-exec in the builder and cleared in the child
+after the fork alone; Windows, inheritable only while the game is started, because std's `Command` has no handle list on
+a stable compiler: the builder starts nothing else then). `LONGSHOT_BUILDER_CHANNEL=<read>,<write>` names the game's
+two ends (descriptors, or handle values on Windows). The game's side is `host/builder_channel.{h,c}`: it makes both ends
+non-inheritable at once (so nothing the game starts has them), takes the variable out of its environment and says
+`hello`. No game feature uses it yet. The builder serves it on a thread while the game runs
+(`build_driver::channel`) and closes its end when the game exits; it serves nothing else and nobody else.
+
+**Everything on it may be forged**: the game runs mod code, some native. So only typed ops, nothing generic (no
+fetching a URL, no adding a source), and trust is never granted over it: an op that needs the player's yes asks in a
+window of the builder's own (`ui::Ui::confirm`, `BuilderCx::confirm`: Enter, Escape, closing it and any key in its first
+0.4 s decline; only a click on Accept accepts; with no window possible it says so, `confirm_declined`, and declines).
+
+JSON lines both ways, a line at most 1 MiB (a longer one closes the channel):
+
+```text
+game    {"id":1,"op":"hello","v":1}
+builder {"id":1,"ok":true,"result":{"v":1,"builder":"<stamp>","ops":["hello","profile","set_mods","restart_to_apply","cancel", ...]}}
+game    {"id":2,"op":"set_mods","args":{"mods":[{"id":"a","on":false}]}}
+builder {"id":2,"ok":true,"result":{}}
+builder {"id":3,"ok":false,"code":"refused","text":"..."}
+builder {"event":"profile_changed"}
+builder {"event":"progress","id":7,"fraction":0.4,"text":"..."}
+```
+
+- The first request is `hello` (`v` the version the game speaks, 1; `id` optional): its answer has the version, the
+  builder's stamp and `ops`, the built-in ops and the ones the hook serves.
+- Built in: `hello`; `profile` (the folder, and `name`, `color`, `version`, `game`, `start_slot`, `upscalers`, `mods`);
+  `set_mods`; `restart_to_apply` (the builder notes it; the game then exits 122 as above); `cancel` (`args.id`: stops that
+  pending request, which answers `cancelled`; the answer says whether one was pending). `set_mods` takes `args.mods`, a
+  list of `{id, on}`: it changes the order of the profile's mod entries and each one's `on`, nothing else: every other
+  key of an entry (`granted`, `version`, `hash`, `path`, ...) stays as it is whatever the request carries, a mod that is
+  not in the profile is `not_found` (adding one is an install), and it never touches `trust.json`. It writes under the
+  profile's edit lock.
+- Every other op goes to the hook (`build_driver::modhook::serve(req, cx, events)`), which the Mod API's crate fills; here
+  it answers `mod_tooling_missing` to all. A name that can't be an op (`[a-z0-9_]`, up to 32) is `unknown_op`.
+- Codes: `unknown_op`, `bad_args` (not a JSON object, no op or id, `args` not an object), `refused` (no `hello` first, a
+  version it does not speak, a line over the limit: then the channel closes), `busy` (16 requests wait for answers: more
+  is `busy`; the edit lock held), `cancelled`, `not_found`, `mod_tooling_missing`.
+- Events, unasked: `profile_changed` (profile.json changed since the builder last said anything: checked on each request,
+  and not told for the game's own `set_mods`), `progress` and `done` (with the request's `id`).
+
+**The profile's edit lock**, `<profile>/.longshot-edit.lock` (`launcher_profile::edit_lock(profile)`, an RAII
+`EditGuard`): held only around a change to `profile.json` or `trust.json`, by the builder's `set_mods`, the launcher's
+`mod` commands and the Mod API's ops, so a playing profile can be changed safely. It is not the playing lock
+(`.longshot.lock`, held while the game runs). The file holds its holder's pid and when it was taken; a lock whose holder
+is dead (Linux) or older than 30 s (everywhere) is stale and taken by the next edit; waiting for it is 2 s, then `busy`.
 
 ### The game started by itself
 

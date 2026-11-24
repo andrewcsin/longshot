@@ -18,11 +18,13 @@
 
 pub mod assets;
 pub mod build;
+pub mod channel;
 pub mod clashes;
 pub mod folder;
 pub mod hle;
 pub mod layout;
 pub mod log;
+pub mod modhook;
 pub mod options;
 pub mod perf;
 pub mod play;

@@ -14,6 +14,7 @@
 //! - [`lock`]: one build at a time in a work folder;
 //! - [`child`]: the programs a build starts, tied to it so none outlives it.
 
+pub mod channel;
 pub mod child;
 pub mod fsx;
 pub mod jobs;

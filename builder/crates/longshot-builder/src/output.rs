@@ -11,47 +11,7 @@
 //! `WAYLAND_DISPLAY`) and nothing says no one is looking (`HOS_HEADLESS=1`, a job queue's job: `LONGSHOT_JOB` or a
 //! `LONGSHOT_JOB_*` variable, `CI`, RecompLauncher's Big Picture mode); else `text` ([`decide`]).
 
-use build_core::report::Format;
-
-/// How a command speaks.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Output {
-    /// JSON Lines events, for a launcher.
-    Json,
-    /// Text, never a window.
-    Text,
-    /// Text, a progress window and error boxes.
-    User,
-    /// RecompLauncher's progress and error lines.
-    RecompLauncher,
-}
-
-impl Output {
-    /// `--output`'s value, or the error's text.
-    pub fn parse(text: &str) -> Result<Output, String> {
-        match text {
-            "json" => Ok(Output::Json),
-            "text" => Ok(Output::Text),
-            "user" => Ok(Output::User),
-            "recomplauncher" => Ok(Output::RecompLauncher),
-            other => Err(format!("--output: {other:?} is not json, text, user or recomplauncher")),
-        }
-    }
-
-    /// The events' format on stdout.
-    pub fn format(self) -> Format {
-        match self {
-            Output::Json => Format::Json,
-            Output::RecompLauncher => Format::Lines,
-            Output::Text | Output::User => Format::Text,
-        }
-    }
-
-    /// Whether windows are shown (the progress window, message boxes).
-    pub fn windows(self) -> bool {
-        self == Output::User
-    }
-}
+pub use build_driver::modhook::Output;
 
 /// The output of a run asked `asked` (`--output`'s, if given): it, else `user` or `text` as the module's docs say.
 /// `terminal`: whether stderr is a terminal; `get`: the environment's variables; `names`: their names (for the job
@@ -116,6 +76,7 @@ pub fn take(args: &mut Vec<String>) -> Result<Option<Output>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use build_core::report::Format;
 
     fn env(vars: &'static [(&'static str, &'static str)]) -> (impl Fn(&str) -> Option<String>, Vec<String>) {
         (

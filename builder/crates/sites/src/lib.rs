@@ -10,12 +10,16 @@
 //! - [`named()`]: the build's named locations (its `[[location]]` tables) checked against the image, the lift and the
 //!   game's list, for `gen/locations.c` ([`locations_c`]).
 //!
+//! - [`modsites`]: the mods' own sites (a manifest mod's `sites.toml`), placed after the game's, each mod whole or
+//!   not at all, and the game folder's `mod_sites.txt`.
+//!
 //! [`apply`] does all of it for an image and a plan, and checks the host's list (`game/sites.def`) for every
 //! site's slot, every rule's value, and its `HOS_SITE_OUTCOME` lines against the sites that change the outcome on a
 //! worker thread. Nothing here matches lifted text.
 
 mod code;
 mod host;
+pub mod modsites;
 mod named;
 mod place;
 mod resolve;

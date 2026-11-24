@@ -15,6 +15,7 @@
 pub mod edits;
 pub mod files;
 pub mod host;
+pub mod mod_sites;
 pub mod store;
 pub mod units;
 
@@ -69,6 +70,9 @@ pub struct LiftOptions {
     pub host: Option<PathBuf>,
     /// The site tables (`game`). None: no sites.
     pub tables: Option<PathBuf>,
+    /// The mods' own sites the build took (their `sites.toml`s, in the list's order): placed after the game's own,
+    /// and gen/'s `mod_sites.txt` written ([`mod_sites`]). Empty: none, and nothing of the lift changes.
+    pub mod_sites: Vec<sites::modsites::ModTable>,
     /// `main.npdm`, for the boot constants (`image.c`). None: no `image.c`.
     pub npdm: Option<PathBuf>,
     /// More entries (addresses a log said the game reached, say).
@@ -107,6 +111,7 @@ impl LiftOptions {
             gen_dir: gen_dir.into(),
             host: None,
             tables: None,
+            mod_sites: Vec::new(),
             npdm: None,
             entries: BTreeSet::new(),
             devirt: BTreeMap::new(),
@@ -201,6 +206,7 @@ fn whole_key(o: &LiftOptions, image: &image::Image, host: &Host, base: &str) -> 
         let build = image.module("main").map(|m| m.build_id.clone()).unwrap_or_default();
         tables_key(&mut k, t, &build)?;
     }
+    mod_sites::key(&mut k, &o.mod_sites);
     match &o.npdm {
         Some(p) => k.part("npdm", &std::fs::read(p).at(p)?),
         None => k.text("npdm", "none"),
@@ -327,14 +333,19 @@ fn check_setjmp_owners(plan: &cfg::plan::Plan) -> Result<()> {
 
 /// The edits of a lift: the sites placed (with `o.tables`), the host's entry hooks, the patches for the image's build.
 pub fn edits(o: &LiftOptions, image: &image::Image, host: &Host, plan: &cfg::plan::Plan) -> Result<Edits> {
-    let placement = match &o.tables {
+    let (table, placement) = match &o.tables {
         Some(t) => match sites::apply(&sites::Tables::new(t), image, plan) {
-            Ok(found) => found.map(|(_, p)| p),
+            Ok(Some((table, p))) => (table, Some(p)),
+            Ok(None) => (Vec::new(), None),
             Err(e) => return Err(Error::format("the hook sites", e.to_string())),
         },
-        None => None,
+        None => (Vec::new(), None),
     };
-    Edits::new(image, plan, placement, host)
+    let mods = mod_sites::place(&o.mod_sites, image, plan, &table, placement);
+    let mut edits = Edits::new(image, plan, mods.placement, host)?;
+    edits.notes.extend(mods.log);
+    edits.mod_list = mods.list;
+    Ok(edits)
 }
 
 /// One unit's text, made.
@@ -707,7 +718,9 @@ pub fn run_with(o: &LiftOptions, r: &Reporter) -> Result<(LiftOutcome, Option<Ar
     let key = whole_key(o, &image, &host, &base)?;
     std::fs::create_dir_all(&o.gen_dir).at(&o.gen_dir)?;
     let keep_text = o.keeps_text();
-    if !o.force && unchanged(&o.gen_dir, &key, keep_text) {
+    // (a lift given mods' sites has their list beside it)
+    let lists = o.mod_sites.is_empty() || o.gen_dir.join(sites::modsites::LIST_NAME).is_file();
+    if !o.force && lists && unchanged(&o.gen_dir, &key, keep_text) {
         if !keep_text {
             remove_unit_files(&o.gen_dir, &BTreeSet::new())?;
         }
@@ -853,6 +866,7 @@ pub fn run_with(o: &LiftOptions, r: &Reporter) -> Result<(LiftOutcome, Option<Ar
         fsx::remove_file(&o.gen_dir.join("profile_map.txt"))?;
     }
     out.push((UNITS_FILE.into(), units::list_text(&all)));
+    mod_sites::write(&o.gen_dir, s.edits.mod_list.as_deref())?;
     for (name, text) in &out {
         fsx::write_if_changed(&o.gen_dir.join(name), text.as_bytes())?;
     }

@@ -8,6 +8,8 @@ use cfg::plan::Function as PlanFunction;
 use image::{Module, Segment};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod modsites;
+
 const F: u64 = 0x8000_1000;
 const G: u64 = 0x8000_2000;
 const H: u64 = 0x8000_3000;

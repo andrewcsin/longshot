@@ -1,0 +1,820 @@
+//! The mods' own hook sites, the unsafe tier (the Modding API spec's 8.3; assets/modding/docs/unsafe.md): a manifest
+//! mod's `sites.toml`, rows in the format of the game's own tables, found by their signatures when the game is built
+//! and hooked by the same placement and the same mid IR as the game's own sites. The port of nx2/mod_sites.py's
+//! check, resolve and place.
+//!
+//! - [`parse_mod_table`]: a mod's table checked whole with the mods' rules (below);
+//! - [`place_mods`]: each mod's sites found in main's code and placed against the lift, **each mod whole or not at
+//!   all**: one site that resolves zero or several times (and `builds` does not settle it), or does not fit the lift,
+//!   leaves every site of that mod out, and the mod "is not available for your game version". That is the mod's
+//!   failure, not the build's: the lift goes on. What happened is the game folder's `mod_sites.txt`
+//!   ([`ModPlacement::list`]), which `api::services::hooks` reads at the start.
+//!
+//! A mod's site is a numbered slot of the game side's pool (`game_sites::modsite`), not a line of `game/sites.def`:
+//! the game side is built before any mod is known. Slot `k` is placed as a site named `modsite.s<k>`, so its hook
+//! tests `hos_site_on_modsite_s<k>` and calls `hos_site_fn_modsite_s<k>` (the pool's trampoline, which calls
+//! `hos_modsite_call(c, k)`), and a data rule reads `hos_modsite_value_<k>`: the same forms, code and checks as every
+//! site of the game's, with nothing of the edits changed.
+//!
+//! The mods' rules, on top of the format's, so that a mod's script is never called where it cannot be asked in order
+//! (docs/dev/reference/hooks.md, who may change the outcome):
+//!
+//! - one file, `format = 1`, each row both a definition and where it is (found by its words in any build);
+//! - no `function`, `value`, `kind` or `module`; no `point`, `in`, `fingerprint` or `require`: found by its signature.
+//!   `builds` is an optional table of build id to the function's name in that build: checked against the signature
+//!   where the player's build is listed, and picking among several places where the signature alone is not unique;
+//! - the forms `entry`, `return`, `after`, `before`, `branch` and `allow`;
+//! - a `worker` site is an event or a data rule (`mul_f32`, `scale_f32` over its slot's value): never a filter, a
+//!   branch, an allow or a `can_return`;
+//! - every argument named, at most 8; at most 32 sites a mod, [`SLOTS`] slots in all.
+//!
+//! A row may instead hook one of the game's own sites by its name (`site = "items.pouchAdd"`, with a `name` of its own
+//! and a `doc`, nothing else). Its thread, form and arguments are that site's; the build takes it where this build
+//! places that site as a callback site that is not an outcome site on a worker thread. Its list row has no slot and
+//! names the site (the engine column).
+//!
+//! Two mods' sites (or two of one mod's) at one point (the same function, form and offset, one thread and
+//! `can_return`, neither a data rule, their registers read one way, at most 8 together) share one slot and one hook:
+//! the game calls their listeners in the list's order, one chain.
+
+use crate::code::{Lift, Space};
+use crate::host::{HostList, HostValue};
+use crate::place::{Placed, Point, place};
+use crate::resolve::{Found, Location};
+use crate::table::{self, Arg, Form, Kind, RegClass, Rule, Shape, Site, TableError, Thread};
+use cfg::plan::Plan;
+use image::Image;
+use std::collections::{BTreeMap, BTreeSet};
+use toml::{Table, Value};
+
+/// A mod's table's name, beside its `mod.json`.
+pub const TABLE: &str = "sites.toml";
+/// Its format.
+pub const FORMAT: i64 = 1;
+/// The most sites one mod declares.
+pub const SITES_A_MOD: usize = 32;
+/// The most arguments a mod's site reads (`game_sites::modsite::ARGS`).
+pub const MOD_ARGS: usize = 8;
+/// Slots in the game side's pool (`game_sites::modsite::SLOTS`).
+pub const SLOTS: usize = 256;
+/// The list's name, in gen/ and in the game folder.
+pub const LIST_NAME: &str = "mod_sites.txt";
+/// The list's format (2: the engine column; `api::services::hooks` reads 1 too).
+pub const LIST_FORMAT: u32 = 2;
+/// A table of this many bytes or more is not read.
+pub const TABLE_MAX: usize = 1 << 20;
+
+const LIST_HEADER: &str = "the mods' own hook sites this game was built with (longshot-builder): mod, hash, site, slot, \
+                           thread, shape, at, can_return, rule, args, engine, note";
+const MOD_FORMS: [Form; 6] = [Form::Entry, Form::Return, Form::After, Form::Before, Form::Branch, Form::Allow];
+const ENGINE_KEYS: [&str; 3] = ["site", "name", "doc"];
+
+/// A taken mod's table, as the build hands it to the lift: its id, its code's hash (`sha256:` and the hex of its
+/// `sites.toml`, the one its acceptance keeps), and the table's text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModTable {
+    /// The mod's id (`owner/name`).
+    pub id: String,
+    /// Its code's hash.
+    pub hash: String,
+    /// Its `sites.toml`.
+    pub text: String,
+}
+
+/// One row of a mod's table, checked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ModSite {
+    /// A site of the mod's own, found by its signature.
+    Own {
+        /// The site (its `function` a placeholder until it is found).
+        site: Box<Site>,
+        /// The function's address in each build that lists it.
+        builds: BTreeMap<String, u64>,
+    },
+    /// One of the game's own sites, by its name.
+    Engine {
+        /// Its name in the mod's calls.
+        name: String,
+        /// The game's site it hooks.
+        target: String,
+    },
+}
+
+impl ModSite {
+    /// Its name in the mod's calls.
+    pub fn name(&self) -> &str {
+        match self {
+            ModSite::Own { site, .. } => &site.name,
+            ModSite::Engine { name, .. } => name,
+        }
+    }
+}
+
+/// Whether `id` is a mod's id the list may name: `owner/name`, each 1 to 64 of `a-z` and `0-9`, one of `-`, `_`, `.`
+/// between them (the manifest reader's rule), so no id writes a line of its own into the list.
+pub fn mod_id_valid(id: &str) -> bool {
+    let part = |p: &str| {
+        let b = p.as_bytes();
+        !b.is_empty()
+            && b.len() <= 64
+            && b[0].is_ascii_alphanumeric()
+            && b[b.len() - 1].is_ascii_alphanumeric()
+            && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'-' | b'_' | b'.'))
+            && !b.windows(2).any(|w| !w[0].is_ascii_alphanumeric() && !w[1].is_ascii_alphanumeric())
+    };
+    matches!(id.split_once('/'), Some((o, n)) if part(o) && part(n))
+}
+
+fn engine_row(raw: &Table) -> Result<ModSite, String> {
+    let mut unknown: Vec<&str> = raw.keys().map(String::as_str).filter(|k| !ENGINE_KEYS.contains(k)).collect();
+    if !unknown.is_empty() {
+        unknown.sort_unstable();
+        return Err(format!(
+            "{}: a row that names one of the game's sites (site = \"...\") holds only site, name and doc: its form, \
+             thread and arguments are the game's site's",
+            unknown.join(", ")
+        ));
+    }
+    let target = raw.get("site").and_then(Value::as_str).unwrap_or_default();
+    let name = raw.get("name").map_or(Some(target), Value::as_str).unwrap_or_default();
+    for (what, v) in [("site", target), ("name", name)] {
+        if !table::is_name(v) {
+            return Err(format!(
+                "{what} {v:?}: dot-separated words, each a lower-case letter then letters and digits (items.pouchAdd)"
+            ));
+        }
+    }
+    if raw.get("doc").is_some_and(|d| !d.is_str()) {
+        return Err("doc: a line saying what it is for".into());
+    }
+    Ok(ModSite::Engine { name: name.into(), target: target.into() })
+}
+
+/// One `[[site]]` of a mod's table checked: its site, or what is wrong (the message the build and the Mods tab say).
+pub fn check_mod_site(raw: &Value) -> Result<ModSite, String> {
+    let raw = raw.as_table().ok_or("a site is a table")?;
+    if raw.contains_key("site") {
+        return engine_row(raw);
+    }
+    let not_mods = [
+        ("function", "a mod's site names its function per build, in builds (the signature finds it in any build)"),
+        ("value", "a mod's data rule reads its own slot's value (hooks.setValue), never a host value"),
+        ("kind", "a mod's site is found by its signature (vslot sites are the engine's)"),
+        ("module", "a mod's site is in the game's main"),
+        (
+            "point",
+            "a mod's site is at an offset from its signature's function (anchors are the game's tables' for now)",
+        ),
+        ("in", "a mod's site is found by its own signature (anchors are the game's tables' for now)"),
+        ("fingerprint", "a mod's site is found by its signature (fingerprints are the game's tables' for now)"),
+        ("require", "a mod's site is always required: one not found leaves its mod out"),
+    ];
+    if let Some((k, why)) = not_mods.iter().find(|(k, _)| raw.contains_key(*k)) {
+        return Err(format!("{k}: {why}"));
+    }
+    let builds_err = || {
+        "builds: a table of build ids (40 lower-case hex digits) and the function's name in each (\"f_80012340\")"
+            .to_string()
+    };
+    let mut builds = BTreeMap::new();
+    match raw.get("builds") {
+        None => {}
+        Some(Value::Table(t)) => {
+            for (b, f) in t {
+                let ok = b.len() == 40 && b.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c));
+                let addr = f.as_str().and_then(table::function_address).filter(|_| ok).ok_or_else(builds_err)?;
+                builds.insert(b.clone(), addr);
+            }
+        }
+        Some(_) => return Err(builds_err()),
+    }
+    let mut plain: Table =
+        raw.iter().filter(|(k, _)| k.as_str() != "builds").map(|(k, v)| (k.clone(), v.clone())).collect();
+    // (its own function, found by the signature: place_mods; a rule's value is its slot's)
+    plain.insert("function".into(), Value::String("f_00000000".into()));
+    if plain.contains_key("rule") {
+        plain.insert("value".into(), Value::String("modsite".into()));
+    }
+    let site = table::check_site(&plain, None)?;
+    let Some(c) = site.code() else { return Err("a mod's site is code".into()) };
+    if !MOD_FORMS.contains(&c.form) {
+        let forms: Vec<&str> = MOD_FORMS.iter().map(|f| f.name()).collect();
+        return Err(format!(
+            "at = \"{}\" is the engine's (replace does an instruction's work, a jump needs the lift's flags kept): a \
+             mod's site is at {}",
+            c.form.name(),
+            forms.join(", ")
+        ));
+    }
+    if site.shape == Shape::Data {
+        if !matches!(c.rule.as_ref().map(|r| r.rule), Some(Rule::MulF32 | Rule::ScaleF32)) {
+            return Err("a mod's data rule is one of mul_f32, scale_f32 (over its slot's value)".into());
+        }
+    } else if c.rule.is_some() {
+        return Err("a rule is a data rule (shape = \"data\")".into());
+    }
+    if site.thread == Thread::Worker && site.shape != Shape::Data && (c.form.changes_outcome() || c.can_return) {
+        return Err(format!(
+            "a worker site's listener is told at the next frame, so it cannot answer: {} is for a serial site (or an \
+             engine feature's, never a mod's; docs/dev/reference/hooks.md, who may change the outcome)",
+            if c.can_return { "can_return".to_string() } else { format!("at = \"{}\"", c.form.name()) }
+        ));
+    }
+    if site.args.len() > MOD_ARGS {
+        return Err(format!("at most {MOD_ARGS} arguments"));
+    }
+    if site.args.iter().any(|a| a.name.is_none()) {
+        return Err("each argument is named (<register>:<type>:<name>): the names are its listener's fields".into());
+    }
+    Ok(ModSite::Own { site: Box::new(site), builds })
+}
+
+/// A mod's table checked whole: its rows in order, or the first fault naming `place` and the site.
+pub fn parse_mod_table(text: &str, place: &str) -> Result<Vec<ModSite>, TableError> {
+    let fault = |site: Option<String>, what: String| TableError { place: place.into(), site, what };
+    let doc = text.parse::<Table>().map_err(|e| fault(None, format!("not TOML: {}", e.message())))?;
+    let mut unknown: Vec<&str> = doc.keys().map(String::as_str).filter(|k| *k != "format" && *k != "site").collect();
+    if !unknown.is_empty() {
+        unknown.sort_unstable();
+        return Err(fault(
+            None,
+            format!("unknown key(s) {} (a mod's table has format and [[site]] rows)", unknown.join(", ")),
+        ));
+    }
+    if doc.get("format").and_then(Value::as_integer) != Some(FORMAT) {
+        return Err(fault(None, format!("format = {FORMAT} expected")));
+    }
+    let rows = match doc.get("site") {
+        Some(Value::Array(a)) if !a.is_empty() => a,
+        _ => return Err(fault(None, "no [[site]] rows".into())),
+    };
+    if rows.len() > SITES_A_MOD {
+        return Err(fault(None, format!("{} sites, at most {SITES_A_MOD} a mod", rows.len())));
+    }
+    let mut out = Vec::new();
+    let mut seen = BTreeSet::new();
+    for (i, r) in rows.iter().enumerate() {
+        let label = r
+            .as_table()
+            .and_then(|t| t.get("name").or_else(|| t.get("site")))
+            .and_then(Value::as_str)
+            .map_or_else(|| format!("#{}", i + 1), String::from);
+        let s = check_mod_site(r).map_err(|e| fault(Some(label.clone()), e))?;
+        if !seen.insert(s.name().to_string()) {
+            return Err(fault(Some(label), "its name is taken".into()));
+        }
+        out.push(s);
+    }
+    Ok(out)
+}
+
+/// One line of the list: a site's row, or a whole mod's (`site` `None`: `*`, its note why it was left out).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ListRow {
+    /// The mod's id.
+    pub id: String,
+    /// Its code's hash.
+    pub hash: String,
+    /// The site's row; `None` for the whole mod.
+    pub site: Option<SiteRow>,
+    /// Why it was not built (empty: it was).
+    pub note: String,
+}
+
+/// What the list says of one site.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SiteRow {
+    /// Its name in the mod's calls.
+    pub name: String,
+    /// Its slot, when built as a site of the mod's own.
+    pub slot: Option<usize>,
+    /// Where it is reached.
+    pub thread: Thread,
+    /// What its listener is.
+    pub shape: Shape,
+    /// Its form.
+    pub at: Form,
+    /// An entry that may return.
+    pub can_return: bool,
+    /// A data rule's template.
+    pub rule: Option<Rule>,
+    /// Its arguments.
+    pub args: Vec<Arg>,
+    /// The game's site a built row hooks by name.
+    pub engine: Option<String>,
+}
+
+fn clean(s: &str) -> String {
+    s.replace(['\t', '\r', '\n'], " ")
+}
+
+impl ListRow {
+    /// Its line (tab-separated, 12 fields).
+    pub fn line(&self) -> String {
+        let mut f: Vec<String> = vec![self.id.clone(), self.hash.clone()];
+        match &self.site {
+            None => {
+                f.push("*".into());
+                f.extend(std::iter::repeat_n("-".to_string(), 8));
+            }
+            Some(s) => {
+                f.push(s.name.clone());
+                f.push(s.slot.map_or_else(|| "-".into(), |k| k.to_string()));
+                f.push(if s.thread == Thread::Serial { "serial" } else { "worker" }.into());
+                f.push(
+                    match s.shape {
+                        Shape::Event => "event",
+                        Shape::Filter => "filter",
+                        Shape::Data => "data",
+                    }
+                    .into(),
+                );
+                f.push(s.at.name().into());
+                f.push(if s.can_return { "1" } else { "0" }.into());
+                f.push(s.rule.map_or("-", Rule::name).into());
+                let args: Vec<String> = s.args.iter().map(ToString::to_string).collect();
+                f.push(if args.is_empty() { "-".into() } else { args.join(",") });
+                f.push(s.engine.clone().filter(|_| self.note.is_empty()).unwrap_or_else(|| "-".into()));
+            }
+        }
+        f.push(clean(&self.note));
+        f.join("\t")
+    }
+}
+
+/// The list's text: the header, then a line per row whose id and hash fit a line.
+pub fn list_text(rows: &[ListRow]) -> String {
+    let mut out = format!("# {LIST_NAME} {LIST_FORMAT}: {LIST_HEADER}\n");
+    for r in rows.iter().filter(|r| mod_id_valid(&r.id) && !r.hash.contains(['\t', '\r', '\n'])) {
+        out.push_str(&r.line());
+        out.push('\n');
+    }
+    out
+}
+
+/// What placing the mods' sites gave.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ModPlacement {
+    /// The placed hooks, a slot each (several mods' sites at one point share one), after the game's own.
+    pub sites: Vec<Placed>,
+    /// The list's rows: each site of each mod, or a whole mod's line.
+    pub rows: Vec<ListRow>,
+    /// A line per mod: taken, or why not.
+    pub log: Vec<String>,
+}
+
+impl ModPlacement {
+    /// The game folder's `mod_sites.txt`.
+    pub fn list(&self) -> String {
+        list_text(&self.rows)
+    }
+}
+
+/// What the mods' sites must not meet: the game's own placement and the functions the host wraps.
+#[derive(Clone, Copy, Debug)]
+pub struct Around<'a> {
+    /// The game's own sites as placed (`apply`'s).
+    pub placed: Option<&'a [Placed]>,
+    /// The game's own sites, read for this build (a row naming one by name takes its definition).
+    pub sites: &'a [Site],
+    /// Functions the host runs under a wrapper of its own (a `return` site cannot go there).
+    pub wrapped: &'a BTreeSet<u64>,
+}
+
+/// Where a hook goes, for two sites to share one: its function, form, offset and `can_return`.
+type PointKey = (u64, &'static str, u64, bool);
+
+fn point_key(p: &Placed) -> PointKey {
+    let (form, pc, cr) = match p.point {
+        Point::Entry { can_return } => ("entry", 0, can_return),
+        Point::Return => ("return", 0, false),
+        Point::After { pc } => ("after", pc, false),
+        Point::Before { pc } => ("before", pc, false),
+        Point::Branch { pc } => ("branch", pc, false),
+        Point::Allow { pc } => ("allow", pc, false),
+        Point::Replace { pc, .. } => ("replace", pc, false),
+        Point::Jump { pc, .. } => ("jump", pc, false),
+    };
+    (p.entry, form, pc, cr)
+}
+
+/// A shared slot: its number, its thread, and its registers (by bank: x3 and w3 are one, s1 and d1 are one) with how
+/// each is read.
+#[derive(Clone, Debug)]
+struct Shared {
+    slot: usize,
+    thread: Thread,
+    regs: BTreeMap<(bool, u8), (RegClass, table::ArgType)>,
+}
+
+fn bank(a: &Arg) -> (bool, u8) {
+    (matches!(a.class, RegClass::X | RegClass::W), a.reg)
+}
+
+/// `p`'s registers with `args` added, or `None` when they cannot share it: another thread, a register read as another
+/// type, more than [`MOD_ARGS`] together.
+fn shares(p: &Shared, thread: Thread, args: &[Arg]) -> Option<BTreeMap<(bool, u8), (RegClass, table::ArgType)>> {
+    if p.thread != thread {
+        return None;
+    }
+    let mut regs = p.regs.clone();
+    for a in args {
+        if *regs.entry(bank(a)).or_insert((a.class, a.ty)) != (a.class, a.ty) {
+            return None;
+        }
+    }
+    (regs.len() <= MOD_ARGS).then_some(regs)
+}
+
+/// The pcs the game's own sites (and the mods' taken so far) hold at their branches, the instructions replaced, and
+/// the jumps.
+#[derive(Default)]
+struct Taken {
+    branches: BTreeSet<u64>,
+    replaced: BTreeSet<u64>,
+    jumps: BTreeSet<u64>,
+}
+
+impl Taken {
+    fn add(&mut self, p: &Placed) {
+        match p.point {
+            Point::Branch { pc } | Point::Allow { pc } => {
+                self.branches.insert(pc);
+            }
+            Point::Replace { pc, .. } => {
+                self.replaced.insert(pc);
+            }
+            Point::Jump { pc, .. } => {
+                self.jumps.insert(pc);
+            }
+            _ => {}
+        }
+    }
+
+    /// Why `p` cannot go where it is beside what is taken.
+    fn clash(&self, p: &Placed) -> Option<String> {
+        match p.point {
+            Point::Branch { pc } | Point::Allow { pc } if self.branches.contains(&pc) => {
+                Some(format!("{pc:#x} has a branch or allow site of the game's or another mod's: one per branch"))
+            }
+            Point::After { pc } if self.replaced.contains(&pc) => {
+                Some(format!("{pc:#x} is replaced by one of the game's sites: no code after it"))
+            }
+            Point::Before { pc } if self.jumps.contains(&pc) => {
+                Some(format!("{pc:#x} has a jump site of the game's: one site before an instruction"))
+            }
+            _ => None,
+        }
+    }
+}
+
+/// One mod's own site, found: its address and the function it puts it in.
+fn find_one(s: &Site, builds: &BTreeMap<String, u64>, space: &Space<'_>, build_id: &str) -> Result<(u64, u64), String> {
+    let c = s.code().ok_or("not code")?;
+    let sig = c.signature.as_ref().ok_or("no signature")?;
+    let hits = sig.find(&space.code, space.base, 8);
+    let named = builds.get(build_id).map(|&f| f.wrapping_add_signed(c.signature_offset));
+    let at = match (&hits[..], named) {
+        ([hit], None) => *hit,
+        ([hit], Some(want)) if *hit == want => *hit,
+        (_, Some(want)) if hits.contains(&want) => want,
+        ([hit], Some(_)) => {
+            return Err(format!(
+                "its signature finds f_{:08x}, its builds name f_{:08x} for this build",
+                hit.wrapping_add_signed(-c.signature_offset),
+                builds[build_id]
+            ));
+        }
+        ([], _) => return Err("not found in this game's code".into()),
+        (_, _) => {
+            return Err(format!(
+                "found {}{} times, and its builds do not name this build's",
+                if hits.len() >= 8 { "at least " } else { "" },
+                hits.len()
+            ));
+        }
+    };
+    let entry = at.wrapping_add_signed(-c.signature_offset);
+    let differs = c
+        .guards
+        .iter()
+        .find(|g| !space.index(entry.wrapping_add(g.offset)).is_some_and(|i| g.signature.matches_at(&space.code, i)));
+    if let Some(g) = differs {
+        return Err(format!("found at {at:#x}, but its guard at +{:#x} of the function differs", g.offset));
+    }
+    Ok((at, entry))
+}
+
+/// The game's site a row names, as a mod's listener may take it: (thread, shape, form, `can_return`, args), or why not.
+fn engine_target(target: &str, sites: &[Site], placed: Option<&[Placed]>) -> Result<Target, String> {
+    let s = sites
+        .iter()
+        .find(|s| s.name == target)
+        .filter(|_| placed.is_some_and(|p| p.iter().any(|p| p.name == target)))
+        .ok_or_else(|| format!("the game's site {target} is not in this game build's table"))?;
+    let c = s.code().ok_or_else(|| format!("the game's site {target} is not one in the code"))?;
+    if c.rule.is_some() {
+        return Err(format!(
+            "the game's site {target} is a data rule (its C reads a value): it has no callback to chain"
+        ));
+    }
+    if s.decides_on_worker() {
+        return Err(format!(
+            "the game's site {target} changes the game's outcome on a worker thread: only the game's own callback \
+             answers there"
+        ));
+    }
+    if s.args.len() > MOD_ARGS || s.args.iter().any(|a| a.name.is_none()) {
+        return Err(format!("the game's site {target} has arguments a mod's listener cannot be given"));
+    }
+    let shape = if s.thread == Thread::Serial && s.shape == Shape::Filter && c.form != Form::Replace {
+        Shape::Filter
+    } else {
+        Shape::Event
+    };
+    Ok((s.thread, shape, c.form, c.can_return, s.args.clone()))
+}
+
+/// One mod placed: its new hooks, each row's slot, the shared points with its own added, the next free slot.
+struct Mine {
+    new: Vec<Placed>,
+    slots: Vec<Option<usize>>,
+    points: BTreeMap<PointKey, Shared>,
+    next: usize,
+}
+
+/// Where the mods placed so far left things: the places taken, the shared points, the next free slot.
+struct Before<'a> {
+    taken: &'a Taken,
+    points: &'a BTreeMap<PointKey, Shared>,
+    next: usize,
+}
+
+/// One mod's sites placed, whole, or the first reason one cannot be.
+fn place_one(
+    sites: &[ModSite],
+    lift: &Lift<'_>,
+    plan: &Plan,
+    space: &Space<'_>,
+    build_id: &str,
+    around: &Around<'_>,
+    before: &Before<'_>,
+) -> Result<Mine, String> {
+    let mut mine = Mine { new: Vec::new(), slots: Vec::new(), points: before.points.clone(), next: before.next };
+    let mut host = HostList::default();
+    let mut taken_here = Taken::default();
+    for s in sites {
+        let ModSite::Own { site, builds } = s else {
+            mine.slots.push(None);
+            continue;
+        };
+        let (at, entry) = find_one(site, builds, space, build_id).map_err(|e| format!("{}: {e}", site.name))?;
+        // (placed as the site of the next slot; one at a point it may share keeps that point's slot instead)
+        let k = mine.next;
+        let mut s = (**site).clone();
+        s.name = format!("modsite.s{k}");
+        if let Kind::Code(c) = &mut s.kind {
+            c.function = entry;
+            if let Some(r) = &mut c.rule {
+                r.value = s.name.clone();
+                host.values.insert(
+                    r.value.clone(),
+                    HostValue {
+                        ident: table::ident(&s.name),
+                        ctype: r.rule.host_type().into(),
+                        symbol: format!("hos_modsite_value_{k}"),
+                    },
+                );
+            }
+        }
+        let mut found = Found::new();
+        found.insert(s.name.clone(), Location { addr: at, how: None, offset: None });
+        let placed = place(std::slice::from_ref(&s), lift, &found, &host).map_err(|e| {
+            let text = e.to_string();
+            let why: Vec<&str> = text.lines().skip(1).map(str::trim).collect();
+            format!("{}: {}", site.name, why.join("; ").replace(&format!("{}: ", s.name), ""))
+        })?;
+        let Some(p) = placed.sites.into_iter().next() else { return Err(format!("{}: not placed", site.name)) };
+        let rule = site.code().is_some_and(|c| c.rule.is_some());
+        let key = point_key(&p);
+        if !rule
+            && let Some(sh) = mine.points.get(&key)
+            && let Some(regs) = shares(sh, site.thread, &site.args)
+        {
+            // (one slot, one hook: the game calls each row's listeners in turn)
+            let slot = sh.slot;
+            mine.points.insert(key, Shared { slot, thread: site.thread, regs });
+            mine.slots.push(Some(slot));
+            continue;
+        }
+        if let Some(why) = before.taken.clash(&p).or_else(|| taken_here.clash(&p)) {
+            return Err(format!("{}: {why}", site.name));
+        }
+        if p.point == Point::Return && around.wrapped.contains(&p.entry) {
+            return Err(format!(
+                "{}: f_{:08x} runs under a wrapper of the host's: a return site cannot go there",
+                site.name, p.entry
+            ));
+        }
+        if p.functions().iter().any(|h| plan.plt.contains_key(h)) {
+            return Err(format!("{}: in a PLT stub, whose code is not lifted", site.name));
+        }
+        if k >= SLOTS {
+            return Err(format!(
+                "the game has room for {SLOTS} mod sites, and the mods above it in the list took them"
+            ));
+        }
+        mine.next += 1;
+        if !rule {
+            let regs = site.args.iter().map(|a| (bank(a), (a.class, a.ty))).collect();
+            mine.points.insert(key, Shared { slot: k, thread: site.thread, regs });
+        }
+        taken_here.add(&p);
+        mine.slots.push(Some(k));
+        mine.new.push(p);
+    }
+    Ok(mine)
+}
+
+/// The taken mods' sites placed, each mod whole or not at all, after the game's own (`around`); `build_id`: main's.
+/// A mod that does not place is listed with why; the lift goes on.
+pub fn place_mods(mods: &[ModTable], image: &Image, plan: &Plan, around: &Around<'_>) -> ModPlacement {
+    let mut out = ModPlacement::default();
+    let build_id: String =
+        image.module("main").map(|m| m.build_id.to_ascii_lowercase().chars().take(40).collect()).unwrap_or_default();
+    let Some(space) = Space::of(image, "main") else {
+        for m in mods {
+            out.rows.push(ListRow {
+                id: m.id.clone(),
+                hash: m.hash.clone(),
+                site: None,
+                note: "the image has no main with code".into(),
+            });
+        }
+        return out;
+    };
+    let lift = Lift::new(image, plan);
+    let mut taken = Taken::default();
+    for p in around.placed.unwrap_or_default() {
+        taken.add(p);
+    }
+    let mut points: BTreeMap<PointKey, Shared> = BTreeMap::new();
+    let mut next = 0;
+    for m in mods {
+        let sites = match parse_mod_table(&m.text, &format!("{}'s {TABLE}", m.id)) {
+            Ok(s) => s,
+            Err(e) => {
+                out.log.push(format!("mod sites: {}: left out: {e}", m.id));
+                out.rows.push(ListRow { id: m.id.clone(), hash: m.hash.clone(), site: None, note: e.to_string() });
+                continue;
+            }
+        };
+        let engine: Result<Vec<Option<Target>>, String> = sites
+            .iter()
+            .map(|s| match s {
+                ModSite::Engine { name, target } => {
+                    engine_target(target, around.sites, around.placed).map(Some).map_err(|e| format!("{name}: {e}"))
+                }
+                ModSite::Own { .. } => Ok(None),
+            })
+            .collect();
+        let before = Before { taken: &taken, points: &points, next };
+        let placed = engine.and_then(|engine| {
+            place_one(&sites, &lift, plan, &space, &build_id, around, &before).map(|mine| (engine, mine))
+        });
+        let (engine, mine, why) = match placed {
+            Ok((e, mine)) => (e, Some(mine), String::new()),
+            Err(why) => (vec![None; sites.len()], None, why),
+        };
+        out.log.push(match &mine {
+            Some(mine) => {
+                format!("mod sites: {}: {} site(s) placed, {} new hook(s)", m.id, sites.len(), mine.new.len())
+            }
+            None => format!("mod sites: {}: not available for this game version: {why}", m.id),
+        });
+        for (i, s) in sites.iter().enumerate() {
+            let slot = mine.as_ref().and_then(|m| m.slots.get(i).copied().flatten());
+            out.rows.push(ListRow {
+                id: m.id.clone(),
+                hash: m.hash.clone(),
+                site: Some(site_row(s, slot, engine.get(i).cloned().flatten())),
+                note: why.clone(),
+            });
+        }
+        if let Some(mine) = mine {
+            for p in &mine.new {
+                taken.add(p);
+            }
+            points = mine.points;
+            next = mine.next;
+            out.sites.extend(mine.new);
+        }
+    }
+    out
+}
+
+/// What the build's table says of a game's site a row names: thread, shape, form, `can_return`, arguments.
+type Target = (Thread, Shape, Form, bool, Vec<Arg>);
+
+/// A row's line in the list.
+fn site_row(s: &ModSite, slot: Option<usize>, engine: Option<Target>) -> SiteRow {
+    match s {
+        ModSite::Own { site, .. } => {
+            let c = site.code();
+            SiteRow {
+                name: site.name.clone(),
+                slot,
+                thread: site.thread,
+                shape: site.shape,
+                at: c.map_or(Form::Entry, |c| c.form),
+                can_return: c.is_some_and(|c| c.can_return),
+                rule: c.and_then(|c| c.rule.as_ref().map(|r| r.rule)),
+                args: site.args.clone(),
+                engine: None,
+            }
+        }
+        ModSite::Engine { name, target } => {
+            let (thread, shape, at, can_return, args) =
+                engine.unwrap_or((Thread::Worker, Shape::Event, Form::Entry, false, Vec::new()));
+            SiteRow {
+                name: name.clone(),
+                slot: None,
+                thread,
+                shape,
+                at,
+                can_return,
+                rule: None,
+                args,
+                engine: Some(target.clone()),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(text: &str) -> Result<ModSite, String> {
+        check_mod_site(&Value::Table(text.parse::<Table>().unwrap()))
+    }
+
+    const OWN: &str = "name = \"step\"\ndoc = \"a step\"\nat = \"entry\"\nshape = \"event\"\nthread = \"worker\"\n\
+                       signature = \"d503201f\"\nargs = [\"x0:ptr:anim\"]\n";
+
+    #[test]
+    fn a_mods_row_keeps_the_mods_rules() {
+        assert!(matches!(row(OWN), Ok(ModSite::Own { .. })));
+        let with = |extra: &str| row(&format!("{OWN}{extra}"));
+        assert!(with("function = \"f_80000000\"\n").unwrap_err().starts_with("function:"));
+        assert!(with("require = false\n").unwrap_err().starts_with("require:"));
+        assert!(with("can_return = true\n").unwrap_err().contains("cannot answer"), "a worker site never answers");
+        let filter = OWN.replace("shape = \"event\"", "shape = \"filter\"");
+        assert!(row(&filter).is_err(), "a filter is serial");
+        let replace = OWN.replace("at = \"entry\"", "at = \"replace\"\noffset = 4");
+        assert!(row(&replace).unwrap_err().contains("the engine's"));
+        let unnamed = OWN.replace("x0:ptr:anim", "x0:ptr");
+        assert!(row(&unnamed).unwrap_err().contains("named"));
+        let builds = format!("{OWN}builds = {{ {} = \"f_80001000\" }}\n", "a".repeat(40));
+        let Ok(ModSite::Own { builds, .. }) = row(&builds) else { panic!("builds are read") };
+        assert_eq!(builds.values().copied().collect::<Vec<_>>(), [0x8000_1000]);
+        assert!(row(&format!("{OWN}builds = {{ abc = \"f_80001000\" }}\n")).is_err(), "a build id is 40 digits");
+        let rule = "name = \"k\"\ndoc = \"d\"\nat = \"after\"\noffset = 0\nshape = \"data\"\nthread = \"worker\"\n\
+                    signature = \"d503201f\"\nrule = \"scale_f32\"\nargs = [\"s0:f32:out\"]\n";
+        assert!(matches!(row(rule), Ok(ModSite::Own { .. })), "a mod's rule over its slot's value");
+        assert!(matches!(
+            row("site = \"items.pouchAdd\"\nname = \"pouch\"\n"),
+            Ok(ModSite::Engine { name, target }) if name == "pouch" && target == "items.pouchAdd"
+        ));
+        assert!(row("site = \"items.pouchAdd\"\nat = \"entry\"\n").unwrap_err().contains("holds only"));
+    }
+
+    #[test]
+    fn a_table_is_checked_whole() {
+        let t = format!("format = 1\n[[site]]\n{OWN}\n[[site]]\nsite = \"a.b\"\n");
+        assert_eq!(parse_mod_table(&t, "t").unwrap().len(), 2);
+        let twice = format!("format = 1\n[[site]]\n{OWN}\n[[site]]\n{OWN}");
+        assert!(parse_mod_table(&twice, "t").unwrap_err().to_string().contains("taken"));
+        assert!(parse_mod_table("format = 2\n", "t").is_err());
+        assert!(parse_mod_table("format = 1\n", "t").is_err(), "no rows");
+        let many =
+            format!("format = 1\n{}", (0..33).map(|i| format!("[[site]]\nsite = \"a.s{i}\"\n")).collect::<String>());
+        assert!(parse_mod_table(&many, "t").unwrap_err().to_string().contains("at most 32"));
+    }
+
+    #[test]
+    fn ids_that_would_break_a_line_are_not_listed() {
+        assert!(mod_id_valid("a-b/c.d_e1"));
+        for bad in ["a", "a/b/c", "A/b", "a/b\tc", "a/-b", "a/b--c", "/b", &format!("a/{}", "b".repeat(65))] {
+            assert!(!mod_id_valid(bad), "{bad}");
+        }
+        let rows = [
+            ListRow { id: "a/b".into(), hash: "sha256:1".into(), site: None, note: "left\tout".into() },
+            ListRow { id: "a/b\nx".into(), hash: "h".into(), site: None, note: String::new() },
+        ];
+        let text = list_text(&rows);
+        assert_eq!(text.lines().count(), 2, "{text}");
+        assert!(text.starts_with("# mod_sites.txt 2:"));
+        assert_eq!(text.lines().nth(1).unwrap(), "a/b\tsha256:1\t*\t-\t-\t-\t-\t-\t-\t-\t-\tleft out");
+    }
+}

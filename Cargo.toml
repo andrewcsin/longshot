@@ -23,6 +23,7 @@ members = [
     "builder/crates/profile",
     "builder/crates/steam",
     "builder/crates/longshot-builder",
+    "builder/crates/ui",
     "builder/crates/synthetic-game",
     "longshot-rs",
 ]
@@ -54,6 +55,7 @@ lift = { path = "builder/crates/lift" }
 passes = { path = "builder/crates/passes" }
 profile = { path = "builder/crates/profile" }
 steam = { path = "builder/crates/steam" }
+ui = { path = "builder/crates/ui" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 miniz_oxide = "0.8"
@@ -73,6 +75,13 @@ lzma-rs = "=0.3.0"
 png = "=0.18.1"
 ttf-parser = { version = "=0.25.1", default-features = false, features = ["std", "glyph-names"] }
 zune-jpeg = "=0.5.15"
+# (the builder's windows, builder/crates/ui: Slint with only its winit back end and software renderer (compat-1-18 is
+# Slint's required marker, no code); rfd's file chooser
+# with no GTK: Windows' own, the XDG desktop portal on Linux)
+slint = { version = "=1.18.1", default-features = false, features = ["compat-1-18", "backend-winit", "renderer-software"] }
+slint-build = { version = "=1.18.1", default-features = false, features = ["compat-1-18", "renderer-software"] }
+fontique = { version = "=0.11.1", default-features = false, features = ["fontconfig-dlopen"] }
+rfd = { version = "=0.17.2", default-features = false, features = ["xdg-portal"] }
 
 [workspace.lints.rust]
 # (deny, not forbid: build-core/src/sys.rs's Windows module (Win32), build-core/src/vulkan.rs (the Vulkan loader's queries,

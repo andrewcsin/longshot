@@ -772,10 +772,20 @@ content reader). What the design said and the build does otherwise:
   out: it then stays stopped until its next change), each with a default. `CallHost::kept_as(key)` (default nothing)
   tells the engine a call's result is `dev.keep`'s value: it hands back the same object for that key to the instance's
   later calls, and reads it back as JSON under the callback budget.
-- **Not built (stand-ins, `game/README.md`):** what the watch finds besides a folder script mod's files (a served
-  folder's files, a rescan, `mods.json`, a package replaced) is logged and applies at the next start: the layers'
-  rebuild, the loader's rescan, the list read again, a package's reload and the map's reload (`api::services::reload`)
-  are not ported. The watch still places and debounces them, so each joins at `Due`.
+- **The layers' rebuild** (`api::loader::hot`, `Loader::hot_layers`, from `host/mods.c`'s `hos_mods_hot` and
+  `hot_layers`): `Due::content` at the frame's end, each changed mod's content stage run again
+  (`Loader::content_stage_one`, through `LayersHost::stage`: the game side's `runtime::HotLayers`, which `game_init`
+  sets with the RomFS it read), the layers built again into `Layers::rebuild`'s table with the merged-file step, each
+  changed path held (`Builder::keep`) when the size table fitted to the new layers wants a larger entry than the one
+  the start served, then published. `Layers::enable_rebuilds` is called by `publish_layers` while the watch is on.
+  *Changed from the C:* a rebuild needs the start's order and switches whole (`Loader::changed() == 0`).
+- **The map's reload** (`api::services::reload`, from `reload.c`): `MapReload` (`RELOAD`), its game side a trait
+  (`reload::Game`, `OotGame` over `oot::travel`, `oot::player`, `oot::state`), stepped at the loader's frame; the
+  map loads reach it through `services::game`'s poll, which polls them for it with no listener. Link's move back is
+  an `oot::actors` write of his position and facing (`reload::rotation_of`).
+- **Not built (stand-ins, `game/README.md`):** a rescan, `mods.json` and a package replaced are logged and apply at
+  the next start: the loader's rescan, the list read again and a package's reload are not ported, and the Mods tab
+  does not draw the map reload's offer. The watch still places and debounces them, so each joins at `Due`.
 - **The host's part.** `host/mod_watch.c` and `.h` are the branch's but for the header's comment; `game_host.h`
   includes it. The thread is a Rust thread (`std::thread`, 256 KiB), so `mod_watch_thread` has no binding. Where no
   notices can be had the mods folder's shape is each mod's start parts (`mod.json`, `sites.toml`, `exefs/`, `native/`,
@@ -1339,10 +1349,10 @@ hooks generic names (`hos_oot_state` is `game_state`). The Rust exports those na
 | `host/modapi/perms.c`, `claims.c` | `api::perms`, `api::claims` |
 | `host/modapi/settings.c` | `api::settings` |
 | `host/modapi/storage.c/h` | `api::storage` |
-| `host/modapi/timers.c`, `dev.c`, `watch.c`, `mod_watch.c/h` | `api::services::{time,dev}`; `api::watch` over the host's `host/mod_watch.c` (`host_sys::watch`), the reload `api::loader::Loader::reload`; the rescan, the layers' rebuild and `reload.c` not yet (Still to port, 4) |
+| `host/modapi/timers.c`, `dev.c`, `watch.c`, `mod_watch.c/h`, `reload.c`, `host/mods.c`'s `hos_mods_hot` | `api::services::{time,dev}`; `api::watch` over the host's `host/mod_watch.c` (`host_sys::watch`), the reload `api::loader::Loader::reload`, the layers' rebuild `api::loader::hot` (`Loader::hot_layers`), the map's reload `api::services::reload`; the rescan and the list read again not yet (Still to port, 4) |
 | `host/modapi/items.c`, `actors.c`, `attach.c`, `spawn.c` | `api::services::{items,actors}` |
 | `host/modapi/rules.c` | `api::services::rules` |
-| `host/modapi/game_events.c`, `text_shown.c`, `worldstate.c`, `world.c`, `travel.c` | `api::services::{game,world}` (`reload.c`: not yet, above) |
+| `host/modapi/game_events.c`, `text_shown.c`, `worldstate.c`, `world.c`, `travel.c` | `api::services::{game,world}` (`reload.c`: `api::services::reload`, above) |
 | `host/modapi/memory.c`, `hooks.c` | `api::services::{memory,hooks}`; the in-place visits through `longshot-game::hosts::InPlaceVisits` and `game_sites::phase::in_place`; `host/game/sites.c`'s `hos_modsite_engine_*` are `chain::add` and `chain::remove_retired` |
 | `host/modapi/gfx.c`, `gfx_world.c` | `api::services::gfx` (post-process passes, the world layer); the renderer's lists in `longshot-game::{post,world}` (`game_post_passes`, `game_post_report`, `game_world_draws`) |
 | `host/texture_packs.c/h`, `host/modapi/recipes.c`, `host/ktx2_decode.c/h` | the rules and formats in `content::textures` (the index, the numbers, `recipe.json`, an upscale recipe's job) and `content::assets::ktx2`; the start in `api::textures` (`Loader::texture_packs` lists the packs); the renderer's `game_texture_replacement*` and the upscale job's thread in `longshot-game::textures`; the sun's shadows' recipe in the shadows system mod (`resolution_with`) |
@@ -1360,7 +1370,7 @@ hooks generic names (`hos_oot_state` is `game_state`). The Rust exports those na
 | `host/modapi/audio_mix.c`'s `modaudio_mix` call in `nn_audio.c` | `game_audio_mix` (`longshot-game::hosts`) over `api::services::audio_mix::Mixer` |
 | `host/modapi/testing.c` | `script::testing` (the runner, `Batch`), `longshot-game::mod_tests` (the start's switches, the batch run, the end); `hos_main.c`'s `mod_tests_args` and quit thread are `game_start_args` and `hos_quit` |
 | `host/romfs_layers.c/h`, `mod_read.c/h`, `mod_assets.c/h` | `content::{layers,read,assets}` |
-| `host/romfs_merge.c/h` (member files, typed patches, the content stage's new packs; `modcache/files/`, `members.txt`), `host/mods.c`'s `index_patches`, `index_content`, `index_members` | `content::merge` (`merge`, over a `Rom`: `HostRom` the game's), called by `Loader::publish_layers` before the size table's fit; `mods.c`'s `merge_archives` (several mods' whole copies of an archive made one) and the skins' makers (`RomfsAssets`) are not ported |
+| `host/romfs_merge.c/h` (member files, typed patches, the content stage's new packs; `modcache/files/`, `members.txt`), `host/mods.c`'s `index_patches`, `index_content`, `index_members` | `content::merge` (`merge`, over a `Rom`: `HostRom` the game's), called by `Loader::publish_layers` before the size table's fit; with it `mods.c`'s `merge_archives` (several mods' whole copies of an archive made one, a record beside each), the skins and the model and animation checks (`RomfsAssets`, over `content::assets`), `modcache.c`'s `modcache_trim` (`merge::sweep`) and `host/modapi/content.c`'s `ainb_schema` (`merge::ainb_schema`, called by the content stage) |
 | `host/mod_text.c/h` (`336075ba`, the named tags) | `content::text` |
 | `host/mod_content.c/h`, `mod_content_pack.c`, `mod_archive.c/h`, `mod_patch.c/h` | `content::{plan,pack,archive,patch}` |
 | `host/mod_ainb.c/h`, `mod_ainb_add.c/h`, `mod_ainb_model.c/h` | `content::ainb` (behaviour-tree calls: ported from untested C) |

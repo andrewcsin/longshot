@@ -67,15 +67,15 @@ while the game runs: the Mods tab says "Changed while the game runs: ... Restart
 
 ## Files, content and patches
 
-> **Not in this Longshot yet.** The file layers' rebuild while the game runs, the rescan and the map's reload are not
-> in the Rust game side: a change below is logged and applies at the next start (a changed content module runs again
-> then, and the files it and the typed patches make are made again). Folder script mods reload as above.
+> **Not in this Longshot yet.** The mods folder looked at again while the game runs (a mod added or removed, its
+> `mod.json` changed, a package replaced) and `mods.json` read again: those are logged and apply at the next start.
+> The Mods tab does not show the map's reload line yet; dev mode makes the reload by itself, and the log says when one
+> is offered.
 
 A **folder** mod's files the game serves are rebuilt while it runs too: its `romfs/` files, its
 [typed patches](files.md) (`patches/`: by path, rows, placements, texts) and its [content module](content.md). Once a
 change in such a mod's folder has been still for 0.3 s the game builds the file layers again, on the main thread at the
-next frame. A mod of files alone that appears while the game runs (an emulator mod, a manifest mod with no script) is
-added to the layers the same way, and one that is removed is taken out. What is the same as before is found made in `modcache/` and made again for nothing,
+next frame. What is the same as before is found made in `modcache/`, not made again,
 so only what the change touches is made: the patched file of that path, the pack a member goes into, the content
 module's outputs when its scripts changed (it runs again). The log says each path served anew:
 
@@ -116,10 +116,8 @@ What it does not do while the game runs, each said in the log and on the Mods ta
   it once): one that grew past what the game sized it for, or a new file. It keeps its old bytes until the next start,
   which makes the table again. Changing a value without growing the file (a number, a name of the same length) applies
   on next load; adding keys, rows or text does not until the restart.
-- **A move, or a switch, that only a start applies** ([which mods switch while the game
-  runs](lifecycle.md#which-mods-switch-at-once): code, a texture pack, a script moved past another): the layers are the
-  start's, so changes wait for the next start until the list is as it was. A switch that applies while the game runs
-  (files, a content module, cheats, a script beside them) and a move of a mod of files are made by the same rebuild.
+- **A move, or a switch, in the Mods tab since the start**: the layers are the start's, so changes wait for the next
+  start until the list is as it was (this Longshot does not rebuild the layers for a switch or a move yet).
 - A packed mod (`.lsmod`), a mod's `mod.json`, and the texture packs (`gfx.textures`) are as at the start.
 
 ## Source maps

@@ -77,8 +77,8 @@ file, and never again in that session:
 What it declares is **data**: the same declarations make the same files on every PC. Longshot keeps them by the content
 of your script files (and by the path, size and time of writing of the mod's other files, the data it may read), so an
 unchanged mod runs no content script at the next start and makes nothing again. A change of
-a script file runs the content module again at the next start (this Longshot does not rebuild the file layers while
-the game runs yet: [hot reload](dev.md#files-content-and-patches)). The log says what each mod's content came to, and
+a script file runs the content module again: at the next start, or while the game runs for a folder mod
+([hot reload](dev.md#files-content-and-patches)), its new files served from their next load. The log says what each mod's content came to, and
 whether its module ran or its kept plan was used:
 
 ```
@@ -641,10 +641,9 @@ not there is the stage's error (`error`); without it every name is the model `<n
 
 Not made by this Longshot yet (its game side is the Rust rewrite's; the C before it made them):
 
-- A new actor's `skin` and `animations`, and the checks of a model of yours against its actor (its textures, its
-  skeleton): the actor is made with the copied actor's look, and the log says the skin is passed over.
-- A [sound](#sounds-the-games-music-replaced) (`sound`): the game's own stream plays.
-- A [tree](behaviour.md#trees) that adds nodes: refused until the game's tree schema is made on your PC.
+- Two mods' `changeActor` of one actor are made one over the other, but the log does not name the places both change.
+- An actor that copies another mod's new actor made after it (lower in the list): it is not added, as the copied one
+  has no pack yet when it is made.
 
 Not in the game at all yet:
 

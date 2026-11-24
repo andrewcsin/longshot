@@ -17,6 +17,10 @@ Which files your game has (its models, textures, sound archives and streams, tab
 reference your game makes on your PC, [`longshot mod data`](tools.md#data): each row names its file in the RomFS.
 - A path that several mods have is served **the last layer's copy** (the mod lowest in the list), whole. The Mods tab
   says how many of a mod's files are taken by a mod lower in the list.
+- An **archive** that several mods ship whole (a `.zs` file that is a SARC archive in the game: an actor pack, a text
+  archive) is made one archive of all their copies: each file inside it from the mod that changed it from the game's,
+  the mod lower in the list where several did (the log names both). A file the lowest mod's copy leaves out is left
+  out. A copy that cannot be read, or an archive that would be too large, leaves the lowest mod's whole copy served.
 
 A mod's files are the ones under its `romfs` folder, at the path they have there:
 
@@ -26,9 +30,9 @@ mods/
   02-other/romfs/UI/Some/File.bntx.zs            lower in the list: this one is served
 ```
 
-The layers are built at each start, before the game opens its first file (this Longshot does not rebuild them while the
-game runs yet: a change of a mod's `romfs` or `patches` applies at the next start; [hot reload](dev.md#files-content-and-patches)).
-The log says what each mod's layer holds:
+The layers are built at each start, before the game opens its first file, and again while the game runs when a folder
+mod's `romfs`, `patches` or content module changes ([hot reload](dev.md#files-content-and-patches)). The log says what
+each mod's layer holds:
 
 ```
 mods: local/tougher-octoroks: 0 RomFS files, 1 typed patches
@@ -58,9 +62,7 @@ mods/
 - A member the named archive does not have is added to that archive alone. Its name must be printable ASCII with `/`
   between its parts. Other packs only have members they already carry replaced.
 - The archive the member goes into is the one the layers serve: the game's own, a mod's whole copy of it, or the one
-  archive made of several mods' copies. Each member keeps the alignment its archive gave it. (This Longshot does not
-  make several mods' whole copies of one archive into one yet: the copy of the mod lowest in the list is served whole,
-  and the members go into it.)
+  archive made of several mods' copies. Each member keeps the alignment its archive gave it.
 - Two mods that put the same member into one pack: the mod lower in the list wins it, in every pack. The log names
   both, and the Mods tab says the other's member is taken.
 - A mod lower in the list that serves the whole pack and changes that member in it wins over a member file of a mod
@@ -221,8 +223,8 @@ one flag's name, to different values are named, the lower mod's used.
 Everything Longshot makes from the game's files and the mods' (merged archives, packs with members put in, patched
 files, the size table) stays on your PC, in the game folder's `modcache/`. It is never shipped. Each made file is named by the content of
 what it was made of, so switching back to a set of mods you used before finds its files made already. Files no mod that
-is on uses will be removed, oldest first, once `modcache/files/` holds more than about 1 GiB (this Longshot does not
-sweep it yet). Deleting `modcache/` is always
+is on uses are removed, oldest first, at each start while `modcache/files/` holds more than about 1 GiB (the log says how
+many). Deleting `modcache/` is always
 safe: the next start makes what it needs again.
 
 ## The resource size table

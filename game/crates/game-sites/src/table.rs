@@ -69,7 +69,9 @@ pub(crate) struct SiteDef {
 /// A value's storage, by its width.
 #[derive(Clone, Copy)]
 pub(crate) enum ValueCell {
+    #[allow(dead_code, reason = "no value of sites.def is 8 bits now; the generator makes one when a value is")]
     U8(&'static AtomicU8),
+    #[allow(dead_code, reason = "no value of sites.def is 16 bits now; the generator makes one when a value is")]
     U16(&'static AtomicU16),
     U32(&'static AtomicU32),
     U64(&'static AtomicU64),

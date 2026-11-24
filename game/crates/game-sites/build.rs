@@ -169,7 +169,9 @@ fn main() {
         .unwrap();
         writeln!(
             o,
-            "unsafe extern \"C\" fn dispatch_{ident}(c: *mut Ctx) -> c_int {{ crate::chain::dispatch({i}, c) }}\n\
+            "#[allow(non_snake_case, reason = \"named after the site's identifier in sites.def\")]\n\
+             unsafe extern \"C\" fn dispatch_{ident}(c: *mut Ctx) -> c_int {{ crate::chain::dispatch({i}, c) }}\n\
+             #[allow(non_snake_case, reason = \"named after the site's identifier in sites.def\")]\n\
              unsafe extern \"C\" fn plain_{ident}(c: *mut Ctx) -> c_int {{ crate::chain::plain({i}, c) }}\n"
         )
         .unwrap();

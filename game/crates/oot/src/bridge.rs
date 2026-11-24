@@ -271,8 +271,8 @@ mod tests {
 
     #[test]
     fn the_state_names_links_age() {
-        let s = State::from((false, true, true));
+        let s = State { event: false, loading: true, child: true };
         assert_eq!((s.event, s.loading, s.age()), (false, true, "child"));
-        assert_eq!(State::from((false, false, false)).age(), "adult");
+        assert_eq!(State { event: false, loading: false, child: false }.age(), "adult");
     }
 }

@@ -5,7 +5,7 @@ lane: P[0][2], P[1][2]), never to the game's memory, where the shadow cascades' 
 shadows flickered). The callbacks, with the hooks as the lift lowers them (tests/sitehooks.py: longshot-builder dev
 site-hooks, compiled by clang), are built against a stand-in context and run. No game or GPU needed.
 
-python -I -B tests/test_oot_jitter.py [--cc gcc] [--cargo cargo] [--clang clang]
+python -I -B tests/test_oot_jitter.py [--cc clang] [--cargo cargo]
 """
 import argparse
 import os
@@ -20,9 +20,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves t
 from sitecheck import callback, site, slot  # noqa: E402
 import sitehooks  # noqa: E402
 
-CC = "gcc"
-CARGO = None
-CLANG = None
+RUN_ALL_ARGS = ["--cc", "{clang}", "--cargo", "{cargo}"]
+
+CC = "clang"
 MAIN = 0x80020000
 # (each site: its name, where, the load's word as main's nx2/oot_jitter.py checked it, and the registers whose third lane gets
 # the jitter's x and y, -1 for a row not loaded there)
@@ -53,8 +53,7 @@ class SiteTests(unittest.TestCase):
         xs = sites()
         cases = ["#define A64_NOESC", callback("static void jitter_rows(")]
         for i, (x, marker) in enumerate(zip(xs, CALLBACKS)):
-            cases += [callback(marker), slot(x), sitehooks.decls("hook%d" % i),
-                      "static void site%d(Ctx *c) {\n%s\n}" % (i, sitehooks.stmt(x, "hook%d" % i))]
+            cases += [callback(marker), slot(x), "static void site%d(Ctx *c) {\n%s\n}" % (i, sitehooks.line(x))]
         runs = []
         for i, (_, _, _, xreg, yreg) in enumerate(SITES):
             for on in (1, 0):
@@ -108,17 +107,17 @@ int main(void) {
             c = os.path.join(tmp, "sites.c")
             exe = os.path.join(tmp, "sites")
             Path(c).write_text(src)
-            obj = sitehooks.build(tmp, ["hook%d=%s" % (i, x.name) for i, x in enumerate(xs)], CARGO, CLANG)
-            subprocess.run([CC, "-std=c11", "-Wall", "-Werror", "-Wno-unused-function", c, obj, "-o", exe], check=True)
+            subprocess.run([CC, "-std=c11", "-Wall", "-Werror", "-Wno-unused-function", c, *sitehooks.objects(tmp, src),
+                            "-o", exe], check=True)
             r = subprocess.run([exe], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("--cc", default="gcc")
+    ap.add_argument("--cc", default="clang")
     ap.add_argument("--cargo")
-    ap.add_argument("--clang")
     args, rest = ap.parse_known_args()
-    CC, CARGO, CLANG = args.cc, args.cargo, args.clang
+    CC = args.cc
+    sitehooks.use(args.cc, args.cargo)
     unittest.main(argv=[sys.argv[0]] + rest)

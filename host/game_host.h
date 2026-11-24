@@ -34,6 +34,7 @@
 #include "restbl.h"
 #include "options_path.h"
 #include "hos_wide_size.h"
+#include "shadow_res.h"
 #include "input_movie.h"
 #include "control.h"
 #include "mod_watch.h"

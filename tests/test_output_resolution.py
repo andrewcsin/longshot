@@ -10,7 +10,7 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
-from menu_model_fixture import menu_text, output_engine  # noqa: E402
+from menu_model_fixture import output_engine  # noqa: E402
 
 # (a row's texts as their English: gpu/vk/menu_text.h, its keys and values left out)
 MTEXT_H = str(Path(__file__).resolve().parents[1] / "gpu" / "vk" / "menu_text.h")
@@ -52,6 +52,7 @@ int GetSystemMetrics(int) { return 0; }
 volatile uint64_t hos_wide_out = 0;   // (host/hos_main.c: the widescreen picture, 0 = none; nn_applet.c reads it)
 struct { int handheld, output_res, ultrawide; } opts;
 #include "host/hos_wide_size.h"
+#include "host/shadow_res.h"
 // (the main screen tx_output_res shapes its sizes for: none unless a check sets one)
 static uint32_t screen_w = 0, screen_h = 0;
 bool screen_size(uint32_t* w, uint32_t* h) { return screen_w ? (*w = screen_w, *h = screen_h, true) : false; }
@@ -79,7 +80,20 @@ int main(int argc, char **argv) {
     const unsigned w = atoi(argv[2]), h = atoi(argv[3]);
     assert(output_mode() == (mode != 0));
     assert(hos_output_size(0) == w && hos_output_size(1) == h);
-    assert(hos_rt_pool_size(305ull << 20) == ((uint64_t)pool << 20));   // (512 MB at least, 900 MB at most above 4K: nn_applet.c)
+    // (512 MB at least, 900 MB at most above 4K: nn_applet.c; and room for Highest's 4096 sun shadows, 84 MB, within 900 MB:
+    // issue 2274, host/shadow_res.h)
+    const bool sixteen = !getenv("HOS_SHADOW_RES") && !getenv("HOS_RT_POOL_MB") && pool + 84 <= 900;
+    assert(hos_rt_pool_size(305ull << 20) == ((uint64_t)(sixteen ? pool + 84 : pool) << 20));
+    if (w == 5120 && h == 1440 && !getenv("HOS_SHADOW_RES") && !getenv("HOS_RT_POOL_MB")) {   // (issue 2274: room for the sun's larger map, host/shadow_res.h; pictures of no more pixels than the output's, the same pool under them)
+        assert(hos_shadow_res_granted == (sixteen ? 4096u : 0u));   // (a 16:9 picture: 4096)
+        hos_wide_out = (uint64_t)1440 << 32 | 5120;   // (a 32:9 picture: 5120, 192 MB more, where the pool stays within 900 MB)
+        const bool room = pool + 192 <= 900;
+        assert(hos_rt_pool_size(305ull << 20) == ((uint64_t)(room ? pool + 192 : pool) << 20) && hos_shadow_res_granted == (room ? 5120u : 0u));
+        hos_wide_out = (uint64_t)1440 << 32 | 3440;   // (21:9: 4512, 125 MB more)
+        assert(hos_rt_pool_size(305ull << 20) == ((uint64_t)(pool + 125 <= 900 ? pool + 125 : pool) << 20));
+        hos_wide_out = 0;
+        assert(hos_rt_pool_size(305ull << 20) == ((uint64_t)(sixteen ? pool + 84 : pool) << 20));
+    }
     // (the menu reads the same text: the ini's, or HOS_OUTPUT_RES over it)
     const char* e = getenv("HOS_OUTPUT_RES");
     char text[80] = "";
@@ -343,6 +357,7 @@ int main(int argc, char **argv) {
 #include <cassert>
 #include <cstdio>
 #include "host/hos_wide_size.h"
+#include "host/shadow_res.h"
 int main() {
     uint32_t w = 1, h = 1;
     const auto is = [&](uint32_t sw, uint32_t sh, uint32_t ew, uint32_t eh) {

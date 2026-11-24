@@ -686,15 +686,6 @@ pub fn version_text(
     s
 }
 
-/// The tree's list of what the game can do that a launcher may ask of it (`game/features.txt`, one name a line,
-/// `#` comments), as `longshot_version.txt`'s line: `features=<name>,<name>\n`, or nothing when the tree lists none.
-/// The builder writes it for the game it built from that tree, so a launcher knows (a profile's saves folder:
-/// `save_dir`, `profile`) without running the game.
-pub fn features_line(tree_list: &str) -> String {
-    let names = features(tree_list);
-    if names.is_empty() { String::new() } else { format!("features={}\n", names.join(",")) }
-}
-
 /// The tree's list of what the game can do (`game/features.txt`: one name a line, `#` comments), as names: what the
 /// build records ([`Record::features`]) and `longshot-builder info` says as the game's capabilities.
 pub fn features(tree_list: &str) -> Vec<String> {
@@ -748,7 +739,7 @@ pub struct Record {
     pub stamp: Option<Stamp>,
     /// What the game built here can do that a launcher may ask of it, from the sources it was built from
     /// (`game/features.txt`, [`features`]): `longshot-builder info`'s game capabilities. Empty in a record of an
-    /// earlier builder (`longshot_version.txt`'s `features=` line says the same, for now).
+    /// earlier builder (whose `longshot_version.txt` had a `features=` line, which `info` reads then).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub features: Vec<String>,
 }
@@ -1196,16 +1187,12 @@ mod tests {
     }
 
     #[test]
-    fn the_features_line_lists_the_trees_names() {
-        assert_eq!(
-            features_line("# a comment\nstart_slot\n\n  other_one  # why\nBad Name\n"),
-            "features=start_slot,other_one\n"
-        );
-        assert_eq!(features_line("# none yet\n"), "");
+    fn the_features_are_the_trees_names() {
+        assert_eq!(features("# a comment\nstart_slot\n\n  other_one  # why\nBad Name\n"), ["start_slot", "other_one"]);
+        assert!(features("# none yet\n").is_empty());
         // (the tree's own list: the profile is there, and the save folder switch it replaced is gone)
         let tree = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../game/features.txt")).unwrap();
-        let line = features_line(&tree);
-        let names: Vec<&str> = line.trim_end().split('=').nth(1).unwrap().split(',').collect();
-        assert!(!names.contains(&"save_dir") && names.contains(&"profile"), "{line}");
+        let names = features(&tree);
+        assert!(!names.iter().any(|n| n == "save_dir") && names.iter().any(|n| n == "profile"), "{names:?}");
     }
 }

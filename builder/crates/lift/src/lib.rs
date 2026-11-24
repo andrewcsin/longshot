@@ -442,8 +442,13 @@ impl<'p, 'a> Builder<'p, 'a> {
                 let Insn::BranchReg { rn, .. } = insn else { unreachable!("a BLR") };
                 let target = sem::Sem::new(&mut self.f, b, pc).x(rn);
                 self.set_link(b, pc);
-                let usual = self.program.plan.devirt.get(&pc).copied().filter(|u| entries.contains(u));
-                self.f.push(b, Op::CallIndirect { target, usual: usual.map(|u| self.program.callee(u)) });
+                // (the register is compared with the usual address as the guest holds it, a PLT stub's or a
+                // function's; the call goes to the function it leads to)
+                let usual = self.program.plan.devirt.get(&pc).copied().and_then(|address| {
+                    let callee = self.program.callee(address);
+                    entries.contains(&callee).then_some(mir::Usual { address, callee })
+                });
+                self.f.push(b, Op::CallIndirect { target, usual });
             }
             Flow::JumpReg => {
                 let Insn::BranchReg { rn, .. } = insn else { unreachable!("a BR") };

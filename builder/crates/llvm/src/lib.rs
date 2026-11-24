@@ -1115,10 +1115,10 @@ impl<'m, 'f> FnWriter<'m, 'f> {
                         let hit = self.temp();
                         let (direct, indirect, join) = (self.fresh_label(), self.fresh_label(), self.fresh_label());
                         let (direct, indirect, join) = (direct.as_str(), indirect.as_str(), join.as_str());
-                        self.line(format!("{hit} = icmp eq i64 {t}, {u}"));
+                        self.line(format!("{hit} = icmp eq i64 {t}, {}", u.address));
                         self.line(format!("br i1 {hit}, label %{direct}, label %{indirect}, !prof !0"));
                         self.label(direct);
-                        self.call_guest(u);
+                        self.call_guest(u.callee);
                         self.line(format!("br label %{join}"));
                         self.label(indirect);
                         self.site_call(&t, "a64_icall_site");

@@ -77,6 +77,12 @@ pub struct TabRow {
     pub system: bool,
     /// The player cannot switch it off.
     pub required: bool,
+    /// Its code (its own hook sites) waits for the player's acceptance of [`TabRow::warning`] ([`Edit::Accept`]).
+    pub asks: bool,
+    /// What the player is told before accepting its code (`""` when it asks nothing).
+    pub warning: String,
+    /// It waits for a build: its own hook sites, or ExeFS patches of a mod that is on.
+    pub build: bool,
     /// The running mods that need it, by name (the confirmation before it is turned off).
     pub dependents: Vec<String>,
     /// Its page, for a manifest mod.
@@ -139,6 +145,18 @@ pub enum Edit {
     Restart {
         /// The mod.
         id: String,
+    },
+    /// The player accepted the warning about a mod's code (its own hook sites).
+    Accept {
+        /// The mod.
+        id: String,
+    },
+    /// The player's answer to the permission prompt numbered `serial` (ignored when it is not the one waiting).
+    Answer {
+        /// The prompt's number.
+        serial: u32,
+        /// Allowed.
+        allow: bool,
     },
 }
 
@@ -258,6 +276,17 @@ pub(super) fn row_of(l: &Loader, i: usize, services: Option<&Services>) -> TabRo
             }),
         }
     });
+    let warning = if r.asks {
+        let name = l.found_of(i).map_or_else(|| r.id.clone(), |(m, _)| m.name.clone());
+        format!(
+            "{name} brings code of its own (its hook sites, in sites.toml): it changes the game's code as an ExeFS patch \
+             does, with full access to the running game. Accept it only for a mod whose source you trust. Its sites go into \
+             the game at the next Rebuild for mods in Longshot Builder; you are asked again whenever they change."
+        )
+    } else {
+        String::new()
+    };
+    let exefs_waits = r.enabled && r.exefs.as_ref().is_some_and(|e| e.waiting > 0);
     TabRow {
         id: r.id.clone(),
         detail,
@@ -266,6 +295,9 @@ pub(super) fn row_of(l: &Loader, i: usize, services: Option<&Services>) -> TabRo
         live: r.live,
         system: r.system,
         required: r.required,
+        asks: r.asks,
+        warning,
+        build: r.waits_build || exefs_waits,
         dependents: l.dependents(&r.id),
         page,
     }

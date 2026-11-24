@@ -59,6 +59,10 @@ const OLD_LIST_MAX: usize = 16 << 20;
 pub const LIST_NOTE: &str = "mods_json.txt";
 /// The build's list of the ExeFS patch files it applied, in the game folder (the builder's `game-files` `write_list`).
 pub const EXEFS_LIST: &str = "exefs_patches.txt";
+/// The build's list of the mods' own hook sites, in the game folder (a line a site: mod, hash, ...; `api::services::hooks`).
+pub const MOD_SITES_LIST: &str = "mod_sites.txt";
+/// A mod's `sites.toml`'s most bytes read to hash it.
+const SITES_MAX: usize = 1 << 20;
 /// An ExeFS patch file's most bytes read to hash it (larger: not counted, as the build would not take it either).
 const EXEFS_FILE_MAX: usize = 64 << 20;
 
@@ -285,6 +289,12 @@ pub struct Row {
     pub start_grants: Grants,
     /// Its ExeFS patch files against the build's list (a mod of the emulators' layout with an `exefs` folder).
     pub exefs: Option<Exefs>,
+    /// The hash of its own hook sites (`sha256:` and the hex of its `sites.toml`), a manifest mod that has them.
+    pub code_hash: Option<String>,
+    /// Its code waits for the player to accept its warning (the Mods tab's [`Edit::Accept`]).
+    pub asks: bool,
+    /// Its code is accepted and not in the game's build as it is now: it waits for a build.
+    pub waits_build: bool,
     /// Its `"granted"` list as the start read it (`mods.json`'s merged with the trust file's unsafe ones), given to the
     /// permissions service at the first acquire phase.
     listed_granted: Option<String>,
@@ -321,6 +331,9 @@ impl Row {
             root: None,
             start_grants: Grants::default(),
             exefs: None,
+            code_hash: None,
+            asks: false,
+            waits_build: false,
             listed_granted: None,
             chosen: None,
             reason: None,
@@ -382,6 +395,9 @@ pub struct Loader {
     /// The order and the switches at the start ([`Loader::changed`] compares with it).
     start_key: u64,
 }
+
+/// Why a mod with its own hook sites is held back while the game's build does not have them as they are now.
+const WAITS_BUILD: &str = "it waits for a build: Rebuild for mods in Longshot Builder puts its own hook sites into the game";
 
 /// The order and the switches with no row: FNV-1a's offset basis (`game/mods.c`'s `MODS_KEY_NONE`).
 const KEY_NONE: u64 = 0xcbf2_9ce4_8422_2325;
@@ -535,6 +551,7 @@ impl Loader {
         self.read_trust();
         self.read_state();
         self.put_systems();
+        self.code_status();
         self.resolve_scan();
         self.exefs_status();
         for r in &mut self.rows {
@@ -619,6 +636,87 @@ impl Loader {
             log(&format!(
                 "mods: {stale} ExeFS patch files built into the game belong to mods that are off or gone: they stay in it until it is built again"
             ));
+        }
+    }
+
+    /// Each manifest mod's own hook sites (its `sites.toml`), its code as an ExeFS patch is (docs: `unsafe.md`): hashed,
+    /// held back until the player accepts its warning (the hash kept as its `"accepted"` in the trust file), then held
+    /// back whole until the game's build has its sites as they are now (the build's `mod_sites.txt` names the mod with
+    /// this hash). A system mod's are Longshot's own: never asked.
+    fn code_status(&mut self) {
+        let text = self
+            .cfg
+            .disk
+            .read(&self.cfg.game_dir.join(MOD_SITES_LIST), crate::services::hooks::HOOKS_LIST_MAX)
+            .map(|b| String::from_utf8_lossy(&b).into_owned())
+            .unwrap_or_default();
+        let built: Vec<(&str, &str)> = text
+            .lines()
+            .filter(|l| !l.starts_with('#'))
+            .filter_map(|l| {
+                let mut f = l.split('\t');
+                Some((f.next()?, f.next()?))
+            })
+            .collect();
+        for i in 0..self.rows.len() {
+            if !matches!(self.rows[i].kind, RowKind::Manifest { .. }) || self.rows[i].system {
+                continue;
+            }
+            let Some(bytes) = self.sites_toml(i) else { continue };
+            let hash = format!("sha256:{}", system::hex(&system::sha256(&bytes)));
+            let id = self.rows[i].id.clone();
+            let accepted = self.trust.entry(&id).and_then(|e| e.string("accepted")).flatten().is_some_and(|a| a == hash);
+            let in_build = built.iter().any(|&(owner, h)| owner == id && h == hash);
+            let r = &mut self.rows[i];
+            // (its code is the start's: its switch never takes effect while the game runs)
+            r.fixed = true;
+            r.asks = !accepted;
+            r.waits_build = accepted && !in_build;
+            if r.asks {
+                r.held = Some("its own hook sites change the game's code: it waits for the player to accept its warning in the Mods tab".into());
+            } else if r.waits_build {
+                r.held = Some(WAITS_BUILD.into());
+            }
+            r.code_hash = Some(hash);
+        }
+    }
+
+    /// A manifest mod's `sites.toml`, from its folder or its package; `None` when it has none.
+    fn sites_toml(&self, i: usize) -> Option<Vec<u8>> {
+        let r = &self.rows[i];
+        match r.kind {
+            RowKind::Manifest { package: false } => {
+                (self.cfg.disk.kind(&r.path.join("sites.toml")) == Some(EntryKind::File))
+                    .then(|| self.cfg.disk.read_inside(&r.path, "sites.toml", SITES_MAX).ok())
+                    .flatten()
+            }
+            RowKind::Manifest { package: true } => {
+                let p = self.cfg.packages.open(&r.path).ok()?;
+                p.names().iter().any(|n| n == "sites.toml").then(|| p.read("sites.toml", SITES_MAX).ok()).flatten()
+            }
+            _ => None,
+        }
+    }
+
+    /// The player accepted a mod's code warning (the Mods tab, op 4): its hash kept in the trust file (a confined
+    /// game that cannot write it keeps the yes for this run). Its code is fixed at the start, so the mod stays held
+    /// until the game is built with its sites and started again.
+    fn accept(&mut self, id: &str) {
+        let Some(i) = self.row(id) else { return };
+        let Some(hash) = self.rows[i].code_hash.clone().filter(|_| self.rows[i].asks) else { return };
+        let kept = self.trust_keep(id, "accepted", &hash);
+        log(&format!(
+            "mods: {id}: the player accepted its code's warning ({hash}){}: its sites go into the game at the next Rebuild for mods",
+            if kept { "" } else { ", for this run" }
+        ));
+        let r = &mut self.rows[i];
+        r.asks = false;
+        r.waits_build = true;
+        if r.held.is_some() {
+            r.held = Some(WAITS_BUILD.into());
+        }
+        if r.state == State::Held {
+            r.set(State::Held, WAITS_BUILD);
         }
     }
 
@@ -2062,6 +2160,8 @@ impl Loader {
                     self.grants_save(&id, &save);
                 }
             }
+            Edit::Accept { id } => self.accept(&id),
+            Edit::Answer { serial, allow } => services.perms.borrow().answer(serial, allow),
             Edit::Restart { id } => {
                 if let Some(i) = self.row(&id)
                     && self.rows[i].chosen.is_some()

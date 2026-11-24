@@ -1,4 +1,4 @@
-// The published declarations of system/discord 0.3.0, written by longshot-mod types (typescript 7.0.2) from mod.json's "exports".
+// The published declarations of system/discord 0.4.0, written by longshot-mod types (typescript 7.0.2) from mod.json's "exports".
 // A call to another mod is asynchronous: each export returns a Promise (docs/modding/mods-together.md).
 declare module "mod:system/discord" {
   /** Sets the calling mod's Discord status: its two lines (details over state), a small picture with its text, and the

@@ -43,7 +43,7 @@ const TITLE: &str = "Longshot";
 
 /// The builder's commands: under a play name, a first word that is none of these starts the game with it. Every
 /// command main.rs takes is here (main.rs's `every_command_it_takes_is_one_play_leaves_alone` checks it).
-pub const COMMANDS: [&str; 22] = [
+pub const COMMANDS: [&str; 23] = [
     "build",
     "update",
     "check",
@@ -61,6 +61,7 @@ pub const COMMANDS: [&str; 22] = [
     "play",
     "steam-shortcut",
     "doctor",
+    "diagnostics",
     "panic-test",
     "--version",
     "--help",
@@ -143,6 +144,11 @@ fn places(exe: &Path, asked: Option<&Path>) -> (PathBuf, PathBuf) {
 /// a job or RecompLauncher's Big Picture mode, whose `exit_codes` say it there). `wait`: until it is closed; else it
 /// stays while the work goes on.
 pub fn say(text: &str, error: bool, wait: bool) {
+    // (--output user: the builder's own error window, its Send report and Save diagnostics)
+    if error && wait && crate::after::error_window(text) {
+        eprintln!("longshot: {text}");
+        return;
+    }
     eprintln!("longshot: {text}");
     if !crate::output::chosen().windows() {
         return;
@@ -243,9 +249,7 @@ pub type RunBuild = fn(&BuildOptions, Format, Option<build_core::report::Observe
 /// error's text when it stopped (said by the caller).
 pub fn shown_build(o: &BuildOptions, run_build: RunBuild, format: Format, text: Option<&str>) -> Result<(), String> {
     use std::sync::{Arc, Mutex};
-    if !crate::output::chosen().windows() {
-        return run_build(o, format, None);
-    }
+    let windows = crate::output::chosen().windows();
     let ui = Arc::new(Mutex::new(crate::progress::open()));
     if let Some(t) = text {
         ui.lock().unwrap_or_else(|p| p.into_inner()).step(t, 0.0);
@@ -253,9 +257,10 @@ pub fn shown_build(o: &BuildOptions, run_build: RunBuild, format: Format, text: 
     let seen = Mutex::new((String::new(), 0.0));
     let shown = ui.clone();
     let observer: build_core::report::Observer = Arc::new(move |e| {
+        crate::after::build_event(e);
         let mut s = seen.lock().unwrap_or_else(|p| p.into_inner());
         let (step, fraction) = &mut *s;
-        if crate::progress::shown(e, step, fraction) {
+        if windows && crate::progress::shown(e, step, fraction) {
             shown.lock().unwrap_or_else(|p| p.into_inner()).step(step, *fraction);
         }
     });
@@ -270,6 +275,7 @@ pub fn shown_build(o: &BuildOptions, run_build: RunBuild, format: Format, text: 
 struct Player<'a> {
     run_build: RunBuild,
     release: Option<&'a str>,
+    builder: &'a str,
 }
 
 impl Host for Player<'_> {
@@ -300,7 +306,15 @@ impl Host for Player<'_> {
             Stale::NoStamp | Stale::Builder => None,
         };
         eprintln!("longshot: updating the game folder: {}", why.why());
-        shown_build(&o, self.run_build, crate::output::chosen().format(), text)
+        let kind = match why {
+            Stale::NotBuilt => crash::build_report::FIRST_BUILD,
+            Stale::Builder | Stale::Shaders | Stale::NoStamp => crash::build_report::UPDATE,
+            _ => crash::build_report::REBUILD,
+        };
+        crate::after::build_began(&o, kind);
+        let done = shown_build(&o, self.run_build, crate::output::chosen().format(), text);
+        crate::after::build_ended(&done, self.release, self.builder);
+        done
     }
 
     fn play_anyway(&mut self, text: &str) -> bool {
@@ -315,8 +329,17 @@ impl Host for Player<'_> {
             .env(play::STARTED_BY, play::STARTED_BY_BUILDER)
             .env(play::PROFILE_VAR, profile);
         // (Windows: out of the builder's job, which ends what is in it with the builder; Linux: SIGTERM and SIGINT
-        // passed on to it)
-        Ok(exit_status(build_core::run_game(&mut c)?))
+        // passed on to it. Its process and start for its crash records; its out-of-memory watch: after.rs)
+        // (the progress window closes as the game starts; the game opens its own)
+        crate::after::ui().done();
+        let started = crash::store::now();
+        let mut run = None;
+        let status = build_core::run_game_with(&mut c, &mut |pid| run = Some((pid, crate::after::watch(pid))))?;
+        if let Some((pid, watch)) = run {
+            let paths = crate::after::paths(&crate::after::folder_of(program), profile);
+            crate::after::after_game(&paths, pid, started, status, watch.oom());
+        }
+        Ok(exit_status(status))
     }
 
     fn too_many_restarts(&mut self) {
@@ -354,6 +377,8 @@ pub fn run(exe: &Path, args: &[String], run_build: RunBuild, release: Option<&st
             return 2;
         }
     };
+    crate::after::take_statistics(&mut args);
+    crate::after::set_builder(release, builder);
     let PlayArgs { game, upscalers, profile, cache, rest } = split_args(&args);
     if let Some(c) = cache {
         build_driver::set_flag("LONGSHOT_CACHE", &c.to_string_lossy());
@@ -371,8 +396,8 @@ pub fn run(exe: &Path, args: &[String], run_build: RunBuild, release: Option<&st
             return FAILED;
         }
     };
-    // (no picker yet: the builder's own windows (Slint) bring one)
-    let pick = || None;
+    // (--output user: the builder's picker of the player's .nup)
+    let pick = crate::after::pick;
     let p = match profile_for(&profile, game.as_deref(), upscalers.as_deref(), &pick) {
         Ok(p) => p,
         Err((status, text)) => {
@@ -380,7 +405,11 @@ pub fn run(exe: &Path, args: &[String], run_build: RunBuild, release: Option<&st
             return status;
         }
     };
-    let mut host = Player { run_build, release };
+    // (a crash record of an earlier run nobody showed: shown first)
+    for folder in crate::after::game_folders(&version) {
+        crate::after::at_start(&crate::after::paths(&folder, &profile));
+    }
+    let mut host = Player { run_build, release, builder };
     let mut first = true;
     let mut checked = |stale: Option<Stale>, took: std::time::Duration| {
         // (the first check's time from this program's start: longshot.json read and checked)
@@ -388,7 +417,7 @@ pub fn run(exe: &Path, args: &[String], run_build: RunBuild, release: Option<&st
         let said = stale.map_or("up to date", |s| s.why());
         eprintln!("longshot: fast check: {said} ({:.1} ms)", since.as_secs_f64() * 1000.0);
     };
-    match play::play(&version, &profile, &p, builder, &rest, &build_driver::env, &mut host, &mut checked) {
+    let status = match play::play(&version, &profile, &p, builder, &rest, &build_driver::env, &mut host, &mut checked) {
         Played::Exited(status) => status,
         Played::UpdateFailed(text) => {
             say(&text, true, true);
@@ -398,7 +427,9 @@ pub fn run(exe: &Path, args: &[String], run_build: RunBuild, release: Option<&st
             say(&format!("Longshot could not start the game {why}."), true, true);
             FAILED
         }
-    }
+    };
+    crate::after::wait_sent();
+    status
 }
 
 #[cfg(test)]

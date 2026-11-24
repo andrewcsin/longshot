@@ -228,6 +228,24 @@ pub enum Event {
         /// The checks, in their order.
         checks: Vec<DoctorCheck>,
     },
+    /// The game ended abnormally (play): what happened, for the player, and where its crash record and log are
+    /// (docs/dev/reference/crash-window.md).
+    Crash {
+        /// The crash record's path, when there is one (a start that failed has none).
+        record: Option<String>,
+        /// The run's log, when it was found.
+        log: Option<String>,
+        /// What happened and why.
+        text: String,
+    },
+    /// A failed build's report, as Send would post it to Longshot-api's telemetry/build (crash::build_report): for a
+    /// launcher to show the player and send itself. Nothing is sent by the builder for it.
+    BuildReport {
+        /// The report's JSON, exactly as it would be sent.
+        report: String,
+        /// Where it would go.
+        address: String,
+    },
     /// The build stopped.
     Error {
         /// Stable id (see [`crate::Error::code`]).
@@ -521,6 +539,11 @@ fn text_line(event: &Event, shown_percent: &mut i64, shown_eta: &mut u64) -> Opt
             }
             text + if *ok { "Nothing stops Longshot here." } else { "Something above stops Longshot: see its fix." }
         }
+        Event::Crash { record, text, .. } => match record {
+            Some(r) => format!("crash: {text}\ncrash record: {r}"),
+            None => format!("crash: {text}"),
+        },
+        Event::BuildReport { .. } => return None,
         Event::Error { text, .. } => format!("error: {text}"),
         Event::Done { folder, seconds, .. } => format!("done in {:.0} min: {folder}", seconds / 60.0),
     })

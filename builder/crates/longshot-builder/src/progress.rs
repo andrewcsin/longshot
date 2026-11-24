@@ -62,6 +62,9 @@ impl UserUi for Stderr {
 
 /// The person's view for this run.
 pub fn open() -> Box<dyn UserUi> {
+    if crate::output::chosen().windows() {
+        return Box::new(crate::after::Windows);
+    }
     Box::new(Stderr::default())
 }
 

@@ -90,7 +90,16 @@ pub fn hidden_console() {
 /// are passed on to the game while it runs (a terminal's Ctrl+C reaches the game itself, in the same process group,
 /// and is not sent twice); the builder lives on until the game ends. Elsewhere, [`std::process::Command::status`].
 pub fn run_game(cmd: &mut std::process::Command) -> std::io::Result<std::process::ExitStatus> {
-    imp::run_game(cmd)
+    imp::run_game(cmd, &mut |_| {})
+}
+
+/// [`run_game`], `started` told the game's process id once it is started (play's crash watch: its records are found
+/// by it, and on Linux its cgroup's out-of-memory count is read then).
+pub fn run_game_with(
+    cmd: &mut std::process::Command,
+    started: &mut dyn FnMut(u32),
+) -> std::io::Result<std::process::ExitStatus> {
+    imp::run_game(cmd, started)
 }
 
 /// Windows: `text` in a message box titled `title` (an error's icon when `error`), until the player closes it: true
@@ -112,7 +121,10 @@ mod imp {
 
     #[cfg(target_os = "linux")]
     #[allow(unsafe_code)]
-    pub(super) fn run_game(cmd: &mut std::process::Command) -> std::io::Result<std::process::ExitStatus> {
+    pub(super) fn run_game(
+        cmd: &mut std::process::Command,
+        started: &mut dyn FnMut(u32),
+    ) -> std::io::Result<std::process::ExitStatus> {
         use std::sync::atomic::{AtomicI32, Ordering};
         /// The game's pid while it runs, 0 otherwise.
         static GAME: AtomicI32 = AtomicI32::new(0);
@@ -128,6 +140,7 @@ mod imp {
         }
         let mut child = cmd.spawn()?;
         GAME.store(child.id() as i32, Ordering::SeqCst);
+        started(child.id());
         let sigs = [libc::SIGTERM, libc::SIGINT];
         // SAFETY: zeroed sigaction structures are valid empty ones; each is filled before use and outlives its call.
         let mut old: [libc::sigaction; 2] = unsafe { std::mem::zeroed() };
@@ -151,8 +164,13 @@ mod imp {
     }
 
     #[cfg(not(target_os = "linux"))]
-    pub(super) fn run_game(cmd: &mut std::process::Command) -> std::io::Result<std::process::ExitStatus> {
-        cmd.status()
+    pub(super) fn run_game(
+        cmd: &mut std::process::Command,
+        started: &mut dyn FnMut(u32),
+    ) -> std::io::Result<std::process::ExitStatus> {
+        let mut child = cmd.spawn()?;
+        started(child.id());
+        child.wait()
     }
 
     pub(super) fn message_box(_title: &str, _text: &str, _error: bool) -> bool {
@@ -443,8 +461,18 @@ mod imp {
         let _ = holder.wait();
     }
 
-    pub(super) fn run_game(cmd: &mut std::process::Command) -> std::io::Result<std::process::ExitStatus> {
-        detached(cmd)
+    pub(super) fn run_game(
+        cmd: &mut std::process::Command,
+        started: &mut dyn FnMut(u32),
+    ) -> std::io::Result<std::process::ExitStatus> {
+        use std::os::windows::process::CommandExt;
+        // (as detached: out of the builder's job where the job allows it)
+        let mut child = match cmd.creation_flags(CREATE_BREAKAWAY_FROM_JOB).spawn() {
+            Err(e) if e.raw_os_error() == Some(5) => cmd.creation_flags(0).spawn()?,
+            done => done?,
+        };
+        started(child.id());
+        child.wait()
     }
 
     pub(super) fn message_box(title: &str, text: &str, error: bool) -> bool {

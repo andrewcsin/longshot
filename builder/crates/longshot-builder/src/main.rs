@@ -40,6 +40,7 @@ use build_driver::{BuildOptions, CompileShaders, GameSource, GuestProfile, Place
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+mod after;
 mod dev;
 mod doctor;
 mod output;
@@ -778,6 +779,7 @@ fn main() -> ExitCode {
     }
     match args.first().map(String::as_str) {
         Some("dev") => return dev::run(&args[1..]),
+        Some("diagnostics") => return ExitCode::from(after::diagnostics(&exe, &args[1..]) as u8),
         Some("--version") => {
             println!("{}", version_line(carried::SOURCES));
             return ExitCode::SUCCESS;
@@ -953,7 +955,7 @@ mod tests {
             .flat_map(|l| l[..l.find("=>").unwrap_or(l.len())].split('"').skip(1).step_by(2))
             .filter(|c| !c.is_empty())
             .collect();
-        taken.extend(["dev", "--version", "--help", "-h", "help"]);
+        taken.extend(["dev", "diagnostics", "--version", "--help", "-h", "help"]);
         assert!(taken.len() > 15, "{taken:?}");
         for c in &taken {
             assert!(play::COMMANDS.contains(c), "{c} is a command, missing from play.rs's COMMANDS");

@@ -2432,6 +2432,7 @@ dependencies = [
  "build-core",
  "build-driver",
  "cfg",
+ "crash",
  "crc32fast",
  "edits",
  "game-files",
@@ -2445,6 +2446,7 @@ dependencies = [
  "serde_json",
  "sites",
  "steam",
+ "ui",
 ]
 
 [[package]]

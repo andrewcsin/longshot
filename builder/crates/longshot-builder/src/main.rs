@@ -210,10 +210,14 @@ fn parse(args: &[String]) -> std::result::Result<Args, Usage> {
     }
 }
 
-/// A drive that could not read its own files, said as that with what to do (nothing in the builder or the game files
-/// is wrong there, and a build meets it again until the drive is repaired); else the error as it is.
+/// A full drive said as `disk_full` (from any file's error; the game folder's own copy says it there), and a drive
+/// that could not read its own files said as that with what to do (nothing in the builder or the game files is wrong
+/// there, and a build meets it again until the drive is repaired); else the error as it is.
 fn drive_error(e: Error) -> Error {
     let Error::Io { path, source } = &e else { return e };
+    if build_core::is_disk_full(source) {
+        return build_core::disk_full(path);
+    }
     let reason = match source.raw_os_error() {
         // (Windows: ERROR_CRC, ERROR_IO_DEVICE, ERROR_FILE_CORRUPT, ERROR_DISK_CORRUPT)
         Some(23) if cfg!(windows) => "a read failed its data check",
@@ -569,6 +573,16 @@ mod tests {
 
     fn args(s: &str) -> std::result::Result<Args, Usage> {
         parse(&s.split_whitespace().map(String::from).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn a_full_drive_is_disk_full_from_any_file_s_error() {
+        let full = if cfg!(windows) { [112, 39] } else { [28, if cfg!(target_os = "linux") { 122 } else { 69 }] };
+        for code in full {
+            let e = drive_error(Error::io("/g/longshot", std::io::Error::from_raw_os_error(code)));
+            assert_eq!(e.code(), "disk_full", "{code}");
+        }
+        assert_eq!(drive_error(Error::io("/g/x", std::io::Error::from_raw_os_error(2))).code(), "io");
     }
 
     #[test]

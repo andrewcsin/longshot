@@ -79,6 +79,30 @@ impl Error {
     }
 }
 
+/// Whether `e` is a full drive: ENOSPC or EDQUOT (a user's quota) on Unix, ERROR_DISK_FULL (112) or
+/// ERROR_HANDLE_DISK_FULL (39) on Windows.
+pub fn is_disk_full(e: &std::io::Error) -> bool {
+    let Some(code) = e.raw_os_error() else { return e.kind() == std::io::ErrorKind::StorageFull };
+    if cfg!(windows) {
+        matches!(code, 112 | 39)
+    } else {
+        // (EDQUOT: 122 on Linux, 69 on the BSDs and macOS)
+        code == 28 || code == if cfg!(target_os = "linux") { 122 } else { 69 }
+    }
+}
+
+/// A full drive said to the player (`disk_full`): where, and what to do.
+pub fn disk_full(path: &Path) -> Error {
+    Error::player(
+        "disk_full",
+        format!(
+            "The drive is full: no room to write {}. Free some space, or choose a game folder or a work folder on \
+             another drive, and build again.",
+            path.display()
+        ),
+    )
+}
+
 /// `.at(path)` on an [`std::io::Result`]: the error with the path it was about.
 pub trait IoContext<T> {
     /// The error, said with `path`.

@@ -344,6 +344,9 @@ pub fn install(
         if let Err(e) = copied {
             unstage(&staged);
             let _ = std::fs::remove_file(&new);
+            if build_core::is_disk_full(&e) {
+                return Err(build_core::disk_full(&new));
+            }
             return Err(Error::player(
                 "stage_failed",
                 format!(

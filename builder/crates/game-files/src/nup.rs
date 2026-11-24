@@ -969,9 +969,7 @@ pub struct Extracted {
 /// A full drive, said with the file being written and what the drive reports (a drive can refuse a write with room to
 /// spare: the two are told apart).
 fn out_of_space(e: &std::io::Error, dst: &Path, rel: &str, size: u64) -> Option<Error> {
-    // (ENOSPC on Linux, ERROR_DISK_FULL and ERROR_HANDLE_DISK_FULL on Windows)
-    let full = if cfg!(windows) { matches!(e.raw_os_error(), Some(112 | 39)) } else { e.raw_os_error() == Some(28) };
-    if !full {
+    if !build_core::is_disk_full(e) {
         return None;
     }
     let folder = dst.parent().unwrap_or(dst);

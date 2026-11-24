@@ -2,7 +2,8 @@
 //!
 //! The game's half runs where the free camera and the field-of-view setting already sit: the free camera's view site
 //! (camera zero's view, after the game's own camera update) calls [`view_hook`] and, once the frame's view matrix is
-//! written, [`matrix_hook`]; the lens site (the projection's vertical angle) calls [`fov_hook`]. The mod API reads and
+//! written, [`matrix_hook`]; the lens site (the projection's vertical angle) calls [`fov_hook`] and, with the
+//! projection, [`near_hook`] (a rig's near plane, [`crate::layout::camera`]). The mod API reads and
 //! sets the camera at the acquire phase ([`watch`], [`last`], [`set`]). docs/dev/reference/camera.md has the whole.
 //!
 //! A mod's view is a rig ([`View`]): the view hook works it out each time the game builds its view, from Link's feet
@@ -19,9 +20,11 @@
 //! generation, counted once more by each new watch inside the record's count: a hook writes only for the watch it
 //! looked at, so one in flight across a new watch never writes over its reset.
 //!
-//! With nothing watched or overridden (no mod uses the camera), each hook costs one load ([`active`]).
+//! With nothing watched or overridden (no mod uses the camera), each hook costs two loads ([`active`]).
 
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering, fence};
+
+use crate::layout::camera as layout;
 
 /// A view built within this long ago (in ns of the host's clock) is the camera now; none is (a title screen, a load)
 /// when the last is older.
@@ -74,7 +77,7 @@ pub enum Last {
 // ---- the records ----
 
 const LAST_WORDS: usize = 15;
-const SET_WORDS: usize = 17;
+const SET_WORDS: usize = 18;
 
 /// A record of `N` 8-byte words under a sequence count (odd while written).
 struct Seq<const N: usize> {
@@ -195,6 +198,8 @@ pub struct View {
     pub blend_start_ns: i64,
     /// How long the blend in lasts (ns); 0, none.
     pub blend_ns: i64,
+    /// The projection's near plane, in metres; 0: the game's own.
+    pub near: f64,
 }
 
 /// The view a mod set in the game's place, as the hooks read it.
@@ -272,7 +277,7 @@ impl View {
 }
 
 // (an override's words: on 0, the eye 1-3, the target 4-6, the fov 7, attached 8, the offset 9-11, look 12, yaw 13,
-// pitch 14, the blend's start 15 and length 16)
+// pitch 14, the blend's start 15 and length 16, near 17)
 fn override_to_words(o: &Override) -> [u64; SET_WORDS] {
     let v = &o.v;
     let mut w = [0u64; SET_WORDS];
@@ -289,6 +294,7 @@ fn override_to_words(o: &Override) -> [u64; SET_WORDS] {
     w[14] = v.pitch.to_bits();
     w[15] = v.blend_start_ns as u64;
     w[16] = v.blend_ns as u64;
+    w[17] = v.near.to_bits();
     w
 }
 
@@ -307,6 +313,7 @@ fn override_from_words(w: &[u64; SET_WORDS]) -> Override {
             pitch: f(14),
             blend_start_ns: w[15] as i64,
             blend_ns: w[16] as i64,
+            near: f(17),
         },
     }
 }
@@ -321,9 +328,16 @@ struct Service {
     watch: AtomicU32,
     last: Seq<LAST_WORDS>,
     set: Seq<SET_WORDS>,
+    /// The projection whose near plane an override wrote (0: none), and the game's own near plane there (f32 bits),
+    /// put back once no override sets one. Only the lens site writes them (one camera update at a time).
+    near_projection: AtomicU64,
+    near_game: AtomicU32,
 }
 
 static CAMERA: Service = Service::new();
+
+/// A rig's near plane, the least and the most (metres).
+pub const NEAR_RANGE: core::ops::RangeInclusive<f64> = 0.01..=10.0;
 
 impl Service {
     const fn new() -> Self {
@@ -333,6 +347,8 @@ impl Service {
             watch: AtomicU32::new(0),
             last: Seq::new(),
             set: Seq::new(),
+            near_projection: AtomicU64::new(0),
+            near_game: AtomicU32::new(0),
         }
     }
 
@@ -342,7 +358,9 @@ impl Service {
     }
 
     fn active(&self) -> bool {
-        self.active.load(Ordering::Acquire)
+        // (a near plane still to put back keeps the lens site working after the override ends: the lens site alone
+        // writes it, so the main thread's `active` never has to follow it)
+        self.active.load(Ordering::Acquire) || self.near_projection.load(Ordering::Relaxed) != 0
     }
 
     fn watch(&self, on: bool) {
@@ -458,6 +476,49 @@ impl Service {
         }
         replaced
     }
+
+    fn near_hook(&self, projection: u64) {
+        if projection == 0 || !self.active() {
+            return;
+        }
+        let want = self.get_set().map(|o| o.v.near).filter(|n| NEAR_RANGE.contains(n));
+        let mut saved = self.near_projection.load(Ordering::Relaxed);
+        if saved != 0 && saved != projection {
+            // (another projection now, the old one perhaps freed with its camera: it is never written again)
+            self.near_projection.store(0, Ordering::Relaxed);
+            saved = 0;
+        }
+        let near = match want {
+            Some(n) => {
+                if saved == 0 {
+                    let Some(game) = layout::PROJECTION_NEAR.read(projection).filter(|v| v.is_finite() && *v > 0.0)
+                    else {
+                        return;
+                    };
+                    self.near_game.store(game.to_bits(), Ordering::Relaxed);
+                    self.near_projection.store(projection, Ordering::Relaxed);
+                }
+                n as f32
+            }
+            None if saved != 0 => {
+                self.near_projection.store(0, Ordering::Relaxed);
+                f32::from_bits(self.near_game.load(Ordering::Relaxed))
+            }
+            None => return,
+        };
+        put_near(projection, near);
+    }
+}
+
+/// The near plane of a projection set to `near` (metres), and the projection made to build its matrix again, when it
+/// is not that already.
+fn put_near(projection: u64, near: f32) {
+    if layout::PROJECTION_NEAR.read(projection) == Some(near) {
+        return;
+    }
+    if layout::PROJECTION_NEAR.write(projection, near) {
+        let _ = layout::PROJECTION_DIRTY.write(projection, 1);
+    }
 }
 
 /// Records (`true`) or stops recording the views the game builds (`game_camera_watch`).
@@ -490,6 +551,15 @@ pub fn view_hook(eye: [f64; 3], target: [f64; 3]) -> Option<([f64; 3], [f64; 3])
 #[must_use]
 pub fn fov_hook(angle: f32) -> Option<f32> {
     CAMERA.fov_hook(angle)
+}
+
+/// The lens site's call for camera zero's projection outside events (`camera.lens`, after [`fov_hook`]),
+/// `projection` the gameplay camera's perspective projection (the site's x20): an override's near plane written there
+/// in place of the game's (the projection then builds its matrix again), and the game's own put back at the first
+/// update with none. A projection other than the one written (a new camera) is never written back: its camera may be
+/// gone.
+pub fn near_hook(projection: u64) {
+    CAMERA.near_hook(projection);
 }
 
 /// The free camera's view site's call once the view's matrix is written for the frame (`game_camera_matrix_hook`):
@@ -530,6 +600,7 @@ mod tests {
             pitch: 12.5,
             blend_start_ns: 99,
             blend_ns: 150_000_000,
+            near: 0.2,
         };
         let o = Override { on: true, v };
         assert_eq!(override_from_words(&override_to_words(&o)), o);
@@ -680,6 +751,51 @@ mod tests {
         let now = s.watched().unwrap();
         s.record(now, Some((EYE, TARGET)), None);
         assert!(matches!(s.last(), Last::Live(_)));
+    }
+
+    fn near_of(projection: u64) -> f32 {
+        let b = fake::read(projection + layout::PROJECTION_NEAR.offset(), 4);
+        f32::from_le_bytes([b[0], b[1], b[2], b[3]])
+    }
+
+    fn dirty_of(projection: u64) -> u8 {
+        fake::read(projection + layout::PROJECTION_DIRTY.offset(), 1)[0]
+    }
+
+    #[test]
+    fn a_rigs_near_plane_is_written_and_the_games_put_back() {
+        fake::reset();
+        let (proj, other) = (0x9000_0000, 0x9000_1000);
+        fake::map(proj, 0x100);
+        fake::map(other, 0x100);
+        for p in [proj, other] {
+            fake::write(p + layout::PROJECTION_NEAR.offset(), &0.5f32.to_le_bytes());
+        }
+        let s = Service::new();
+        s.near_hook(proj);
+        assert_eq!((near_of(proj), dirty_of(proj)), (0.5, 0), "no mod: the game's untouched");
+        s.set(Some(&View { near: 0.05, ..view(EYE, TARGET, 0.0) }));
+        s.near_hook(proj);
+        assert_eq!((near_of(proj), dirty_of(proj)), (0.05, 1), "the rig's, and the matrix built again");
+        fake::write(proj + layout::PROJECTION_DIRTY.offset(), &[0]);
+        s.near_hook(proj);
+        assert_eq!(dirty_of(proj), 0, "unchanged: not made dirty again");
+        s.set(Some(&view(EYE, TARGET, 0.0)));
+        assert!(s.active(), "the game's near plane still to put back");
+        s.near_hook(proj);
+        assert_eq!((near_of(proj), dirty_of(proj)), (0.5, 1), "no near plane in the rig: the game's back");
+        s.set(None);
+        assert!(!s.active(), "nothing left to do");
+        s.set(Some(&View { near: 0.05, ..view(EYE, TARGET, 0.0) }));
+        s.near_hook(proj);
+        s.near_hook(other);
+        assert_eq!(near_of(other), 0.05, "a new camera's projection takes the rig's");
+        s.set(None);
+        s.near_hook(other);
+        assert_eq!((near_of(proj), near_of(other)), (0.05, 0.5), "only the projection last written is put back");
+        s.set(Some(&View { near: 50.0, ..view(EYE, TARGET, 0.0) }));
+        s.near_hook(other);
+        assert_eq!(near_of(other), 0.5, "a near plane out of range is none");
     }
 
     #[test]

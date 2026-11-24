@@ -362,9 +362,10 @@ export interface FakeInput {
 export interface FakeCamera {
   /** The game's camera from now on, or null: none (the title screen, a load). */
   set(view: null | { position?: Vec3; target?: Vec3; fov?: number | null }): FakeGame;
-  /** The view the game would draw: the override's while one is on; null with no camera. */
+  /** The view the game would draw: the override's while one is on; null with no camera. near is the override's near
+   *  plane in metres (null: the game's, as with no override). */
   readonly view: null | { readonly position: Vec3; readonly target: Vec3; readonly fov: number | null;
-    readonly overridden: boolean };
+    readonly overridden: boolean; readonly near?: number | null };
 }
 
 /** The game's memory (longshot/memory: the unsafe tier, lib/fake-unsafe.js): parts a test maps, shared by the game's mods. */

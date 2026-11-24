@@ -155,11 +155,13 @@ What stands in for something not in this tree yet, or binds what will move:
   not record the mod-owned ids' table the spec names (mod-owned ids are derived the same on every PC, `content.md`),
   and the items' grant queue is still one a mod, not one a slot. `storage.profile` stays the mod list's
   (`HOS_MODS_LIST`), not the save profile's.
-- Camera rigs (`oot::camera::View`) have no `bone`, `near`, `collide` or `drivePlayerFacing`: a bone's place needs the
-  model's bone matrices (no layout for them, and no site after the skeleton's update), `near` the projection's near
-  plane (the lens site has the angle only), `collide` a ray at the view site (`world.ray` is the main thread's), and
+- Camera rigs (`oot::camera::View`) have no `bone`, `collide` or `drivePlayerFacing`: a bone's place needs the
+  model's bone matrices (no layout for them, and no site after the skeleton's update), `collide` a ray at the view site
+  (`world.ray` is the main thread's), and
   `drivePlayerFacing` a write of the player camera's yaw at `camera.update` (a host site today, `host/mouse_native.c`'s,
-  at +0x1a4). A view on Link is his feet plus an offset turned by his facing.
+  at +0x1a4). A view on Link is his feet plus an offset turned by his facing. A rig's `near` is written into the
+  gameplay projection at `camera.lens` (x20 there, sead's `PerspectiveProjection`: `oot::layout::camera`), read from
+  the code and not seen in a run.
 - The unsafe tier is built and checked without the game, not yet played: a mod's `sites.toml` placed by the lift
   (`sites::modsites`, `gen/mod_sites.txt` into the game folder, read at the start), a manifest mod's `exefs/` under
   `exefs`, `vslot` sites (`game_sites::vslot`, a host call's thunk in the slot; no site of the supported build's table

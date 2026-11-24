@@ -89,7 +89,8 @@ pub fn scaled(angle: f32, percent: i32) -> f32 {
 
 /// `camera.lens`'s logic (the C's `hos_oot_fov`): `row` is the Field of view row's percentage (100 the game's). The vertical
 /// angle in s0 of camera zero's gameplay view (the camera in x19) becomes the game's times the percentage; a mod's
-/// camera hears it, and an override's angle takes its place. s0 is written only when it changes.
+/// camera hears it, and an override's angle takes its place (and its near plane the projection's, x20). s0 is written
+/// only when it changes.
 pub fn lens(g: &mut GuestCtx<'_>, row: i32) {
     let percent = percent(row);
     // (a mod's camera: with no mod watching, one relaxed load)
@@ -97,6 +98,10 @@ pub fn lens(g: &mut GuestCtx<'_>, row: i32) {
     let camera = g.x(layout::CAMERA_REG);
     if (percent == 100 && !mods) || camera == 0 || !is_gameplay_camera(camera) {
         return;
+    }
+    if mods {
+        // (a rig's near plane, written into the projection the site's next instruction stores the angle in)
+        crate::camera::near_hook(g.x(crate::layout::camera::LENS_PROJECTION_REG));
     }
     let mut angle = g.vreg_f32(layout::ANGLE_VREG);
     if !is_lens(angle) {

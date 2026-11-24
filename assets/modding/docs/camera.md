@@ -84,6 +84,7 @@ mouse.moved.on(({ dx, dy }) => {        // mouse look: a pointer capture's movem
 | `pitchMin`, `pitchMax` | The lowest and highest pitch, from -89 to 89 | -80, 80 |
 | `fov` | 5 to 140 degrees | the game's |
 | `blendSeconds` | How long the view eases from the game's to the rig's when the override begins, 0 to 5. Releasing is at once | 0 |
+| `near` | The near plane in metres, 0.01 to 10: nothing closer to the eye is drawn. An eye inside Link's head wants it just past the head (about 0.2), so the inside of his face is not drawn. The game's is back once the override ends. `has("camera.override.near")`; Preview: read from the game's code, not seen in a run yet | the game's |
 
 - Angles are degrees: the yaw about the world's up from +z toward +x (an actor's yaw), the pitch up from level. A rig
   starts looking where the game's camera looks. `angles()` reads them (for a `"target"` rig, the direction to its
@@ -93,12 +94,15 @@ mouse.moved.on(({ dx, dy }) => {        // mouse look: a pointer capture's movem
 - The game's camera keeps running underneath: the right stick turns it too, and Link walks by **its** direction, not
   yours. A first-person mod keeps the stick from the game with an exclusive `pad.intercept` (cancel the right stick)
   and turns the left stick into the view's direction there.
-- In the fake game a rig is drawn at once (no blend), on `game.player`'s position and facing.
+- An option this game build does not have is a `NotAvailableError`: each has its own feature,
+  `has("camera.override.near")` and so on, for a mod that can do without it.
+- In the fake game a rig is drawn at once (no blend), on `game.player`'s position and facing; `game.camera.view.near`
+  is the rig's near plane (null: the game's), and `game.removed.add("camera.override.near")` makes a build without it.
 
-Not in this version (spec 9.10): `bone` (an eye on a bone of Link's model, as his head), `near`, `collide` and
+Not in this version (spec 9.10): `bone` (an eye on a bone of Link's model, as his head), `collide` and
 `drivePlayerFacing` (the game's own camera following the view, so the stick walks Link where you look), and hiding a
 part of Link's model. Each needs something of the game Longshot cannot reach yet; `offset` above Link's feet stands in
-for his head.
+for his head, and `near` keeps the inside of it from being drawn.
 
 ## Pausing the game and hiding the HUD
 

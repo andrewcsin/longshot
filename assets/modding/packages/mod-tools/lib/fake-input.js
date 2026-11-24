@@ -343,7 +343,7 @@ export class FakeCamera {
     if (o.rig.attach === "player") {
       const p = this._game._player;
       if (!p?.position)
-        return { ...structuredClone(this._view), fov: o.fov ?? this._view.fov, overridden: true };
+        return { ...structuredClone(this._view), fov: o.fov ?? this._view.fov, overridden: true, near: o.rig.near };
       const f = ((p.facing ?? 0) * Math.PI) / 180, ahead = { x: Math.sin(f), z: Math.cos(f) };
       const { x, y, z } = o.rig.offset;
       position = { x: p.position.x - ahead.z * x + ahead.x * z, y: p.position.y + y, z: p.position.z + ahead.x * x + ahead.z * z };
@@ -353,7 +353,7 @@ export class FakeCamera {
       const y = (o.rig.yaw * Math.PI) / 180, pt = (o.rig.pitch * Math.PI) / 180;
       target = { x: position.x + Math.sin(y) * Math.cos(pt), y: position.y + Math.sin(pt), z: position.z + Math.cos(y) * Math.cos(pt) };
     }
-    return { position, target, fov: o.fov ?? this._view.fov, overridden: true };
+    return { position, target, fov: o.fov ?? this._view.fov, overridden: true, near: o.rig.near };
   }
 
   /** A rig looking by the right stick turned for one frame of dt seconds by the player's pad (lib/fake-game.js's step) */
@@ -403,11 +403,22 @@ export class FakeCamera {
     const blend = rig.blendSeconds ?? 0;
     if (!(blend >= 0 && blend <= 5))
       throw new ApiError("ArgumentError", `${where}: blendSeconds is from 0 to 5, given ${blend}`);
+    this._rigFeatures(rig, where);
+    const near = rig.near ?? null;
+    if (near !== null && !(near >= 0.01 && near <= 10))
+      throw new ApiError("ArgumentError", `${where}: near is from 0.01 to 10 metres, given ${near}`);
     const e = this._view.position, t = this._view.target;
     const dx = t.x - e.x, dy = t.y - e.y, dz = t.z - e.z;
     const yaw = wrap180((Math.atan2(dx, dz) * 180) / Math.PI);
     const pitch = Math.max(limits[0], Math.min(limits[1], (Math.atan2(dy, Math.hypot(dx, dz)) * 180) / Math.PI));
-    return { attach, look, offset, pitchLimits: [limits[0], limits[1]], yaw, pitch, blendSeconds: blend };
+    return { attach, look, offset, pitchLimits: [limits[0], limits[1]], yaw, pitch, blendSeconds: blend, near };
+  }
+
+  /** A rig's options the game build does not have refused, as api's camera service does (rig_features) */
+  _rigFeatures(rig, where) {
+    for (const [field, feature] of [["near", "camera.override.near"]])
+      if (rig[field] !== undefined && this._game.removed.has(feature))
+        throw new ApiError("NotAvailableError", `${where}: ${feature} is not available in this game build`);
   }
 
   _setOffset(id, offset) {

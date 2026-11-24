@@ -7,11 +7,11 @@ the done store clear it. The tick's three gates (the mode check, the input conte
 that refuses, say a dialogue took the buttons, must not leave the host swapping the pads.
 
 The two functions, made up in the shape the lift writes them (the sites in their order inside the tick), are built with the
-sites' hooks as the lifted code runs them (tests/sitetable.py) (after an instruction, or before one: after its label) and, side by side, with the
+sites' hooks as the lift lowers them (tests/sitehooks.py) (after an instruction, or before one: after its label) and, side by side, with the
 patch's edits of the form main made them (OLD_EDITS), and run over every input kind, flag byte, mode, context and owner: the same wait, kind and beat, and the
 same registers. The input kinds that arm the note buttons are the ocarina's performances (13, a dialogue's, is not).
 
-python -I -B tests/test_ocarina_wait.py [--cc gcc]
+python -I -B tests/test_ocarina_wait.py [--cc clang] [--cargo cargo]
 """
 import argparse
 import re
@@ -22,7 +22,10 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves this folder off the path)
-from sitecheck import check, site, callback, hooks, slot  # noqa: E402
+from sitecheck import check, site, callback, slot  # noqa: E402
+import sitehooks  # noqa: E402
+
+RUN_ALL_ARGS = ["--cc", "{clang}", "--cargo", "{cargo}"]
 
 # (the text patch's edits, each (the lifted text, the text in its place), and the declarations it put at the file's head: the
 # side-by-side check below runs the functions both ways. The lifted text is made up, in the lift's form: the registers and
@@ -82,7 +85,8 @@ SIDE = r"""#include <stdint.h>
 typedef struct { uint64_t x[32]; uint8_t z; } Ctx;
 #define A64_NOESC
 #define A64_POLL(c) ((void)0)
-static uint64_t in_kind, in_flags, in_context, in_owner, stored;
+static uint64_t in_kind, in_flags, in_context, in_owner;
+static volatile uint64_t stored;   /* (written, never read: volatile, so clang does not warn) */
 static uint64_t recomp_load32(Ctx *c, uint64_t a) { (void)c; (void)a; return in_kind; }
 static uint64_t recomp_load8(Ctx *c, uint64_t a) { (void)c; (void)a; return in_flags; }
 static void recomp_store32(Ctx *c, uint64_t a, uint64_t v) { (void)c; (void)a; stored = v; }
@@ -131,7 +135,7 @@ def hooked():
     for name, function, at, offset, anchor, put in PLACES:
         x = site(name, function, at, offset)
         check(text.count(anchor) == 1, "%s's place is not once in the authored functions" % name)
-        hook = hooks.line(x) + "\n"
+        hook = sitehooks.line(x) + "\n"
         text = text.replace(anchor, anchor + "\n" + hook if put == "after" else hook + anchor, 1)
         fn = slot(x).split(") = ")[1].split(";")[0]
         if fn not in callbacks:
@@ -143,8 +147,10 @@ def hooked():
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--cc", default="gcc")
+    p.add_argument("--cc", default="clang")
+    p.add_argument("--cargo")
     a = p.parse_args()
+    sitehooks.use(a.cc, a.cargo)
     calls = (Path(__file__).resolve().parents[1] / "host" / "oot_sites.c").read_text(encoding="utf-8")
     kinds = {int(k) for k in re.findall(r"\(k\) == (\d+)", calls.split("#define HOS_OC_BUTTONS(k)")[1].split("\n")[0])}
     check(kinds == {1, 2, 3, 7, 10, 11}, "the kinds that arm the note buttons are not the ocarina's performances: "
@@ -164,7 +170,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix="oc-wait-") as tmp:
         f, exe = Path(tmp) / "t.c", Path(tmp) / "t.exe"
         f.write_text(code, encoding="utf-8")
-        subprocess.run([cc, "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-label", str(f), "-o", str(exe)], check=True)
+        subprocess.run([cc, "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-label", str(f),
+                        *sitehooks.objects(tmp, code), "-o", str(exe)], check=True)
         r = subprocess.run([str(exe)], text=True, capture_output=True)
         check(r.returncode == 0, "the sites and the text patch differ:\n" + r.stdout + r.stderr)
     print("PASS: the note wait reports itself through its sites as through the text patch: the same wait, kind, beat and registers")

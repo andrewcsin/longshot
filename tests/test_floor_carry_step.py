@@ -21,7 +21,7 @@ patch's branch it replaced (OLD, as main had it), each compiled with hos_oot_flo
   without the fix).
 No game files or lifted function body are used.
 
-python -I -B tests/test_floor_carry_step.py [--cc gcc]
+python -I -B tests/test_floor_carry_step.py [--cc clang] [--cargo cargo]
 """
 import argparse
 import subprocess
@@ -29,12 +29,13 @@ import sys
 import tempfile
 from pathlib import Path
 
-RUN_ALL_ARGS = ["--cc", "gcc"]
+RUN_ALL_ARGS = ["--cc", "{clang}", "--cargo", "{cargo}"]
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))   # (python -I leaves the check's own folder off the path)
 from srccut import block  # noqa: E402
-from sitecheck import site, callback, hooks, slot  # noqa: E402
+from sitecheck import site, callback, slot  # noqa: E402
+import sitehooks  # noqa: E402
 
 # (the three modules and their sites: the game's test of the physics time object's 1/dt (+40) against 100, then its branch to
 # the tenth)
@@ -65,7 +66,7 @@ def allowed(x, label):
     """the branch with the allow site around it, as the lifted code runs it: the branch's own if, its test and block
     kept inside the site's"""
     cond, then = (BRANCH % label)[3:].rstrip("\n").split(" { ", 1)
-    return hooks.line(x).replace(hooks.COND, cond).replace(hooks.THEN, "{ " + then) + "\n"
+    return sitehooks.line(x).replace(sitehooks.COND, cond).replace(sitehooks.THEN, "{ " + then) + "\n"
 
 
 def hooked(on=1):
@@ -163,16 +164,20 @@ int main(void) {
 
 def build_and_run(cc, update, host, directory):
     source, binary = Path(directory) / "fixture.c", Path(directory) / "fixture.exe"
-    source.write_text(FIXTURE.replace("@HOST@", host).replace("@UPDATE@", update), encoding="utf-8")
+    text = FIXTURE.replace("@HOST@", host).replace("@UPDATE@", update)
+    source.write_text(text, encoding="utf-8")
     subprocess.run([cc, "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-Wno-unused-const-variable",
-                    "-I", str(ROOT / "host"), str(source), "-o", str(binary), "-lm"], check=True)
+                    "-I", str(ROOT / "host"), str(source), *sitehooks.objects(directory, text), "-o", str(binary), "-lm"],
+                   check=True)
     return subprocess.run([str(binary)], text=True, capture_output=True, timeout=30)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cc", default="gcc")
+    parser.add_argument("--cc", default="clang")
+    parser.add_argument("--cargo")
     args = parser.parse_args()
+    sitehooks.use(args.cc, args.cargo)
     text = (ROOT / "host" / "oot_high_fps.c").read_text(encoding="utf-8")
     host = block(text, "int hos_oot_floor_carry_slow(uint32_t inv_dt_bits, uint64_t slot) {")
     old = UPDATES

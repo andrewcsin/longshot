@@ -306,6 +306,11 @@ the queue (`--mode shared`, or `--mode timing` for numbers). Ways to drive a run
 - **`scripts/run-vk.ps1 -Window -Graceful`** (Windows, through PowerShell): a muted windowed run with a screenshot every 300 presents in
   `work/runs/<name>/shots`, closed gracefully at the end. Parameters: `-Seconds`, `-Name`, `-BuildName "what this tests"`,
   `-Sound`, `-ShotEvery`.
+- **A mod's own tests** (its `test/` folder, or every mod of a folder of mods): `dev.py game-tests <mod folder>` runs
+  them in the game's test mode, headless from a repository save (`--save`, default `kokiri-start`) in the runtime
+  (`--runtime`, default `rt-<checkout>` else `rt-base`), as one job of the queue in shared mode, and prints the results
+  (`--json` for `longshot-mod test --game`, which takes this route for a mod in the checkout; `--dry-run` for the plan).
+  Each run's reports, the game's log and its user folder are in the development folder's `runs/game-tests/`.
 - **Switches** in the environment, or in a test's own file named by `HOS_ENV_FILE`, with its settings in its own
   profile's `settings.ini` (the control bridge makes one per run: `longshot_ctl.py launch --options FILE`), so the
   player's files stay as they are. The game takes its settings, saves and start slot from a profile alone
@@ -635,6 +640,7 @@ The same steps for people and agents. Forge commands are Tooling's `forge.py`
 | `longshot-builder`, `longshot-builder dev` | The builder, and the lifter's own parts ([the build](reference/build.md)) |
 | `scripts/dev.py base`, `pack`, `rt`, `bases`, `game`, `vk`, `env` | Shared bases, packs, runtimes and builds through the queue; `env` prints a player's build environment |
 | `scripts/dev.py ab` | A switch or this checkout's change against main in the game, written up ([measure a change](#measure-a-change)) |
+| `scripts/dev.py game-tests` | A mod's own tests in the game's test mode, through the queue ([run the game for a test](#run-the-game-for-a-test)) |
 | `scripts/dev.py queue` | The PC's job queue: `run`, `status`, `history`, `cancel` |
 | `scripts/dev.py update` | A game folder you play kept on main's newest commit, `--gui` in a window ([keep a game on main](#keep-a-game-on-main)) |
 | `scripts/dev.py packs` | A base folder of your own: `base`, `pack`, `rt`, `warm` |

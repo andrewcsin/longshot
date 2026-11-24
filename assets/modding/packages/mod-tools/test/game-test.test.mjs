@@ -1,7 +1,7 @@
 // The tests of a mod in both places (lib/game-test.js, docs/modding/testing.md), game-free: the setup API on the fake
 // game, a test entry's options, the test files the game runs, `longshot-mod test --game`'s arguments and the
 // command it starts, and the results' printing. (tests/test_mod_tools.py runs it; the game's runner itself is
-// tests/test_mod_tests_runner.py's, in the real script runtime.)
+// game/crates/script/src/testing.rs's, in the real script runtime; dev.py game-tests is tests/test_dev_game_tests.py's.)
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -193,6 +193,40 @@ test("longshot-mod test --game: the game in its test mode, or dev.py game-tests 
   assert.ok(d.args.includes("--json") && d.args.includes("--save") && d.args.includes("--runtime"));
   assert.ok(!d.args.includes("--window"));
   assert.ok(gameCommand({ modDir: mod, game, window: true, checkout: repo }).args.includes("--window"));
+  // (the checkout's dev.py takes what the tools pass it: its plan, nothing run, with --dry-run)
+  const w = gameCommand({ modDir: mod, game, save: "kokiri-start", window: true, checkout: repo });
+  const r = spawnSync(w.cmd, [...w.args, "--dry-run"], { encoding: "utf8" });
+  assert.equal(r.status, 0, `${w.cmd} ${w.args.join(" ")} --dry-run: ${r.stderr}`);
+  assert.match(r.stdout, new RegExp(`HOS_MOD_TESTS=${mod.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&")}( |$)`, "m"));
+  assert.match(r.stdout, /^window: shown \(--window\)$/m);
+  assert.match(r.stdout, /^queue: shared, /m);
+});
+
+test("longshot-mod test --game: a mod in the tools' own checkout goes through its dev.py; one outside runs the game", () => {
+  const game = tmp();
+  const exe = path.join(game, process.platform === "win32" ? "longshot.exe" : "longshot");
+  fs.writeFileSync(exe, "");
+  const repo = longshotCheckout(HERE);
+  const saved = process.env.LONGSHOT_CHECKOUT;
+  delete process.env.LONGSHOT_CHECKOUT;
+  try {
+    // (a system mod of this checkout: the tools come from it, so it is trusted without LONGSHOT_CHECKOUT)
+    const inside = path.join(repo, "game", "mods", "discord");
+    const c = gameCommand({ modDir: inside, game });
+    assert.equal(c.via, "dev.py game-tests");
+    assert.deepEqual(c.args.slice(1, 4), [path.join(repo, "scripts", "dev.py"), "game-tests", inside]);
+    const outside = makeMod({});
+    const e = gameCommand({ modDir: outside, game });
+    assert.equal(e.via, "the game's test mode");
+    assert.equal(e.cmd, exe);
+    assert.deepEqual(e.args, ["--mod-tests", outside]);
+    // (LONGSHOT_CHECKOUT naming a folder that is no checkout: the game itself, never that folder's dev.py)
+    process.env.LONGSHOT_CHECKOUT = tmp();
+    assert.equal(gameCommand({ modDir: outside, game }).cmd, exe);
+  } finally {
+    if (saved === undefined) delete process.env.LONGSHOT_CHECKOUT;
+    else process.env.LONGSHOT_CHECKOUT = saved;
+  }
 });
 
 test("longshot-mod test --game: a dev.py found by walking up from the mod's folder is never run (audit N12)", () => {

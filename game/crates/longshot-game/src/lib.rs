@@ -8,6 +8,7 @@
 //! - [`hosts`], [`host`], [`post`], [`world`], [`reader`], [`packages`], [`spirv`]: what the services and the loader
 //!   are given of the host and the renderer;
 //! - [`options`], [`menu`]: the options file's game lines and the Insert menu's game rows;
+//! - [`mods_page`]: the Insert menu's Mods tab (the loader's rows as C, the menu's edits);
 //! - [`control`], [`control_mods`]: the control bridge's game commands and mod commands;
 //! - [`cheats`]: the Debug tab's actions, the live input's `!cheat`, the Mods tab's cheats;
 //! - [`input`]: the flight shortcut, the frame's numbers, the input movie's hooks;
@@ -26,6 +27,7 @@ pub mod hosts;
 pub mod input;
 pub mod layout;
 pub mod menu;
+pub mod mods_page;
 pub mod modtool;
 pub mod options;
 pub mod packages;
@@ -66,10 +68,12 @@ pub const NATIVE_MODS: &[(&str, api::mods::ModCtor)] = &[
 
 static STARTED: AtomicBool = AtomicBool::new(false);
 
-/// The game side made: the core's engine callbacks installed on their sites, the host's parts worked out, and the mod
-/// runtime's step added to the acquire phase (the runtime itself, the system mods and the player's mods are made and
-/// found at its first run, on the game's main thread). Once, on the host's main thread, after the RomFS index is read
-/// and before the guest's first instruction. 1, or 0 when it was made before.
+/// The game side made: the core's engine callbacks installed on their sites, the host's parts worked out, the mods
+/// found (the loader's scan: the list, the resolve, the Mods tab's first rows) and their RomFS layers published, and
+/// the mod runtime's step added to the acquire phase (the runtime itself is made at its first run, on the game's main
+/// thread, and starts the mods the scan chose). Once, on the host's main thread, after the RomFS index is read and
+/// before the guest's first instruction, so the mods' files are served from the game's first read. 1, or 0 when it
+/// was made before.
 #[unsafe(no_mangle)]
 pub extern "C" fn game_init() -> c_int {
     if STARTED.swap(true, Ordering::AcqRel) {
@@ -77,7 +81,12 @@ pub extern "C" fn game_init() -> c_int {
     }
     oot::engine::install();
     let game_dir = host_sys::paths::dir(host_sys::paths::Dir::Game).unwrap_or_else(|| std::path::PathBuf::from("."));
-    runtime::prepare(runtime::Start { hosts: hosts::hosts(), game_dir });
+    let hosts = hosts::hosts();
+    let mut loader = api::loader::Loader::new(runtime::loader_config(&game_dir, &hosts));
+    loader.scan();
+    loader.publish_layers(&content::layers::LAYERS);
+    mods_page::set_tab(loader.tab());
+    runtime::prepare(runtime::Start { hosts, game_dir, loader });
     game_sites::phase::add(
         game_sites::Phase::Acquire,
         runtime::ORDER,

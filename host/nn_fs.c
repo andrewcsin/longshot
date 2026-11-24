@@ -365,6 +365,16 @@ static int save_sync_parent(const char *path) {
     if (last == parent) last[1] = 0; else *last = 0;
     return save_sync_directory(parent);
 }
+/* (the user folder, and the folder it is in) Synced as the save's own folders are, but a folder the game may not open
+   (ERROR_ACCESS_DENIED: EACCES or EPERM) is one this run did not change: their entries, save/ and save-work/ in the
+   user folder and the user folder in its own, were made at the start, before the sandbox confined the game
+   (host/sandbox_linux.c makes them and syncs them first), and a confined game may list the user folder only and
+   not open the one it is in. Counting that refusal as a failed commit failed every Commit of a confined game, and the
+   game asked again without end, its load never done */
+static int save_sync_outer(const char *path, int parent) {
+    if (parent ? save_sync_parent(path) : save_sync_directory(path)) return 1;
+    return GetLastError() == ERROR_ACCESS_DENIED;
+}
 static int save_relative(const char *p) {
     const size_t n = strlen(p);
     if (!n || *p == '/' || !guest_path_ok(p) || p[n - 1] == '/' || strstr(p, "//")) return 0;
@@ -807,7 +817,7 @@ static int save_replay(Save *s) {
 }
 static int save_journal(SavePlan *p) {
     if (!save_sync_directory(p->save->committed) || !save_sync_parent(p->save->committed) ||
-        !save_sync_directory(hos_saves_root()) || !save_sync_parent(hos_saves_root())) return 0;
+        !save_sync_outer(hos_saves_root(), 0) || !save_sync_outer(hos_saves_root(), 1)) return 0;
     size_t bytes = 2;
     for (SaveOp *o = p->first; o; o = o->next) bytes += strlen(o->path) + 3;
     if (bytes > 16 * 1024 * 1024) return 0;

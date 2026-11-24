@@ -141,9 +141,10 @@ static inline const char *sbx_abi_open(const SbxAbiPlan *p, int i) {
     return i >= 0 && i < n ? open[i] : NULL;
 }
 
-/* ---- the seccomp filter: no socket but UNIX and netlink ones ---- */
+/* ---- the seccomp filter: no socket but UNIX and netlink ones, no namespace, none of the kernel's riskier corners ---- */
 typedef struct { uint16_t code; uint8_t jt, jf; uint32_t k; } SbxBpf;   /* (struct sock_filter's layout) */
 #define SBX_BPF_LD_ABS 0x20u   /* BPF_LD | BPF_W | BPF_ABS */
+#define SBX_BPF_AND 0x54u      /* BPF_ALU | BPF_AND | BPF_K */
 #define SBX_BPF_JEQ 0x15u      /* BPF_JMP | BPF_JEQ | BPF_K */
 #define SBX_BPF_JGE 0x35u      /* BPF_JMP | BPF_JGE | BPF_K */
 #define SBX_BPF_RET 0x06u      /* BPF_RET | BPF_K */
@@ -152,13 +153,18 @@ typedef struct { uint16_t code; uint8_t jt, jf; uint32_t k; } SbxBpf;   /* (stru
 #define SBX_ARCH_X86_64 0xC000003Eu
 #define SBX_ARCH_AARCH64 0xC00000B7u
 #define SBX_X32_BIT 0x40000000u
+#define SBX_EPERM 1
 #define SBX_EACCES 13
 #define SBX_ENOSYS 38
-/* (struct seccomp_data: nr at 0, arch at 4, args[0] at 16; socket()'s family is an int, its low 32 bits on these little-endian
-   machines) */
+/* (struct seccomp_data: nr at 0, arch at 4, args[0] at 16; socket()'s family, clone()'s and unshare()'s flags are the low 32
+   bits of the first argument on these little-endian machines) */
 #define SBX_DATA_NR 0
 #define SBX_DATA_ARCH 4
 #define SBX_DATA_ARG0 16
+/* the namespace flags (linux/sched.h): CLONE_NEWNS, CLONE_NEWCGROUP, CLONE_NEWUTS, CLONE_NEWIPC, CLONE_NEWUSER,
+   CLONE_NEWPID, CLONE_NEWNET; and CLONE_NEWTIME, which only unshare() takes (clone()'s low byte is its exit signal) */
+#define SBX_CLONE_NS 0x7E020000u
+#define SBX_UNSHARE_NS (SBX_CLONE_NS | 0x80u)
 
 typedef struct { int family; const char *name; int allowed; const char *why; } SbxFamily;
 /* Every family named: the allowed ones are the filter's whole list, every other family is refused with EACCES */
@@ -171,11 +177,47 @@ static const SbxFamily sbx_families[] = {
 };
 #define SBX_FAMILIES ((int)(sizeof sbx_families / sizeof sbx_families[0]))
 
-/* the system call numbers the filter names, per architecture: 0 when the architecture is not one the game is built for */
-static inline int sbx_arch_numbers(uint32_t arch, uint32_t *socket_nr, uint32_t *io_uring_setup_nr) {
-    if (arch == SBX_ARCH_X86_64) return *socket_nr = 41, *io_uring_setup_nr = 425, 1;
-    if (arch == SBX_ARCH_AARCH64) return *socket_nr = 198, *io_uring_setup_nr = 425, 1;
-    return 0;
+/* What the filter does with a call it names */
+enum {
+    SBX_CALL_SOCKET = 1,    /* socket(): its family checked against sbx_families */
+    SBX_CALL_CLONE = 2,     /* clone(): EPERM with a namespace flag (SBX_CLONE_NS), else allowed */
+    SBX_CALL_UNSHARE = 3,   /* unshare(): EPERM with a namespace flag (SBX_UNSHARE_NS), else allowed */
+    SBX_CALL_NOSYS = 4,     /* ENOSYS, as on a kernel without it: the caller falls back (glibc's clone3 to clone) */
+    SBX_CALL_EPERM = 5,     /* EPERM */
+};
+typedef struct { uint32_t nr; int what; const char *name; } SbxCall;
+#define SBX_CALLS_MAX 16
+/* The calls the filter names on arch, into out (SBX_CALLS_MAX): their count, 0 when the architecture is not one the game is
+   built for.
+   - socket(): its family (the network: a UNIX or netlink socket only);
+   - io_uring_setup: ENOSYS (its IORING_OP_SOCKET would make a socket past this filter);
+   - clone3: ENOSYS (its flags are behind a pointer the filter cannot read; glibc and Rust fall back to clone, which is
+     checked);
+   - clone() and unshare() with a namespace flag, setns: EPERM. A user namespace would give the game CAP_NET_ADMIN over a
+     network namespace of its own: netlink's nf_tables and the rest of the kernel's root-only code, the commonest way from a
+     process to the kernel;
+   - userfaultfd (stalls the kernel at a page fault of the caller's choosing, a race's best friend), keyctl, add_key and
+     request_key (the user's keyrings: another process's secrets), perf_event_open (HOS_WATCH's breakpoints need
+     HOS_SANDBOX=0) and bpf: EPERM. The game uses none of them. */
+static inline int sbx_arch_calls(uint32_t arch, SbxCall *out) {
+    /* x86-64's numbers, then aarch64's (the generic table) */
+    static const SbxCall x86_64[] = {{41, SBX_CALL_SOCKET, "socket"}, {56, SBX_CALL_CLONE, "clone"}, {272, SBX_CALL_UNSHARE, "unshare"},
+                                     {425, SBX_CALL_NOSYS, "io_uring_setup"}, {435, SBX_CALL_NOSYS, "clone3"},
+                                     {308, SBX_CALL_EPERM, "setns"}, {323, SBX_CALL_EPERM, "userfaultfd"},
+                                     {250, SBX_CALL_EPERM, "keyctl"}, {248, SBX_CALL_EPERM, "add_key"},
+                                     {249, SBX_CALL_EPERM, "request_key"}, {298, SBX_CALL_EPERM, "perf_event_open"},
+                                     {321, SBX_CALL_EPERM, "bpf"}};
+    static const SbxCall aarch64[] = {{198, SBX_CALL_SOCKET, "socket"}, {220, SBX_CALL_CLONE, "clone"}, {97, SBX_CALL_UNSHARE, "unshare"},
+                                      {425, SBX_CALL_NOSYS, "io_uring_setup"}, {435, SBX_CALL_NOSYS, "clone3"},
+                                      {268, SBX_CALL_EPERM, "setns"}, {282, SBX_CALL_EPERM, "userfaultfd"},
+                                      {219, SBX_CALL_EPERM, "keyctl"}, {217, SBX_CALL_EPERM, "add_key"},
+                                      {218, SBX_CALL_EPERM, "request_key"}, {241, SBX_CALL_EPERM, "perf_event_open"},
+                                      {280, SBX_CALL_EPERM, "bpf"}};
+    const SbxCall *t = arch == SBX_ARCH_X86_64 ? x86_64 : arch == SBX_ARCH_AARCH64 ? aarch64 : NULL;
+    if (!t) return 0;
+    const int n = (int)(sizeof x86_64 / sizeof *x86_64);
+    for (int i = 0; i < n; i++) out[i] = t[i];
+    return n;
 }
 
 static inline SbxBpf sbx_insn(uint16_t code, uint8_t jt, uint8_t jf, uint32_t k) {
@@ -186,36 +228,54 @@ static inline SbxBpf sbx_insn(uint16_t code, uint8_t jt, uint8_t jf, uint32_t k)
    - another architecture's call (i386's int 0x80 from this x86-64 process, which has socketcall): ENOSYS, every call;
    - x86-64's x32 calls (the X32 bit): ENOSYS;
    - socket() with a family that is not allowed: EACCES, so a library sees "not permitted" and gives up;
-   - io_uring_setup: ENOSYS, as on a kernel without io_uring (its IORING_OP_SOCKET would make a socket past this filter);
+   - the calls sbx_arch_calls names, as it says;
    - anything else: allowed. */
 static inline int sbx_seccomp_build(uint32_t arch, SbxBpf *out, int cap) {
-    uint32_t socket_nr, uring_nr;
-    if (!sbx_arch_numbers(arch, &socket_nr, &uring_nr)) return 0;
+    SbxCall calls[SBX_CALLS_MAX];
+    const int ncalls = sbx_arch_calls(arch, calls);
+    if (!ncalls) return 0;
     int allowed = 0;
     for (int i = 0; i < SBX_FAMILIES; i++) allowed += sbx_families[i].allowed;
     const int x32 = arch == SBX_ARCH_X86_64;
-    /* the layout: 0 ld arch, 1 jeq arch, 2 ld nr, [3 jge x32], jeq socket, jeq io_uring, ret allow,
-       ld arg0, jeq family x allowed, ret eacces, ret allow (L_ALLOW), ret enosys (L_NOSYS) */
-    const int s = 3 + x32;                       /* jeq socket */
-    const int l_sock = s + 3;                    /* ld arg0 */
-    const int l_allow = l_sock + 1 + allowed + 1;
-    const int l_nosys = l_allow + 1;
+    /* the layout: ld arch, jeq arch, ld nr, [jge x32], a jeq a call, ret allow; then the labels:
+       L_SOCK ld arg0, jeq family x allowed, ret eacces; L_CLONE and L_UNSHARE ld arg0, and flags, jeq 0;
+       L_ALLOW ret allow; L_EPERM ret eperm; L_NOSYS ret enosys */
+    const int table = 3 + x32;
+    const int l_sock = table + ncalls + 1;
+    const int l_clone = l_sock + 1 + allowed + 1;
+    const int l_unshare = l_clone + 3;
+    const int l_allow = l_unshare + 3;
+    const int l_eperm = l_allow + 1;
+    const int l_nosys = l_eperm + 1;
     const int n = l_nosys + 1;
     if (n > cap || l_nosys - 2 > 255) return 0;
     int at = 0;
+#define SBX_TO(label) ((uint8_t)((label) - at - 1))
     out[at++] = sbx_insn(SBX_BPF_LD_ABS, 0, 0, SBX_DATA_ARCH);
-    out[at] = sbx_insn(SBX_BPF_JEQ, 0, (uint8_t)(l_nosys - at - 1), arch), at++;
+    out[at] = sbx_insn(SBX_BPF_JEQ, 0, SBX_TO(l_nosys), arch), at++;
     out[at++] = sbx_insn(SBX_BPF_LD_ABS, 0, 0, SBX_DATA_NR);
-    if (x32) out[at] = sbx_insn(SBX_BPF_JGE, (uint8_t)(l_nosys - at - 1), 0, SBX_X32_BIT), at++;
-    out[at] = sbx_insn(SBX_BPF_JEQ, (uint8_t)(l_sock - at - 1), 0, socket_nr), at++;
-    out[at] = sbx_insn(SBX_BPF_JEQ, (uint8_t)(l_nosys - at - 1), 0, uring_nr), at++;
+    if (x32) out[at] = sbx_insn(SBX_BPF_JGE, SBX_TO(l_nosys), 0, SBX_X32_BIT), at++;
+    for (int i = 0; i < ncalls; i++) {
+        const int w = calls[i].what;
+        const int to = w == SBX_CALL_SOCKET ? l_sock : w == SBX_CALL_CLONE ? l_clone : w == SBX_CALL_UNSHARE ? l_unshare
+                     : w == SBX_CALL_NOSYS ? l_nosys : l_eperm;
+        out[at] = sbx_insn(SBX_BPF_JEQ, SBX_TO(to), 0, calls[i].nr), at++;
+    }
     out[at++] = sbx_insn(SBX_BPF_RET, 0, 0, SBX_RET_ALLOW);
-    out[at++] = sbx_insn(SBX_BPF_LD_ABS, 0, 0, SBX_DATA_ARG0);
+    out[at++] = sbx_insn(SBX_BPF_LD_ABS, 0, 0, SBX_DATA_ARG0);   /* L_SOCK */
     for (int i = 0; i < SBX_FAMILIES; i++)
-        if (sbx_families[i].allowed) out[at] = sbx_insn(SBX_BPF_JEQ, (uint8_t)(l_allow - at - 1), 0, (uint32_t)sbx_families[i].family), at++;
+        if (sbx_families[i].allowed) out[at] = sbx_insn(SBX_BPF_JEQ, SBX_TO(l_allow), 0, (uint32_t)sbx_families[i].family), at++;
     out[at++] = sbx_insn(SBX_BPF_RET, 0, 0, SBX_RET_ERRNO | SBX_EACCES);
-    out[at++] = sbx_insn(SBX_BPF_RET, 0, 0, SBX_RET_ALLOW);
-    out[at++] = sbx_insn(SBX_BPF_RET, 0, 0, SBX_RET_ERRNO | SBX_ENOSYS);
+    out[at++] = sbx_insn(SBX_BPF_LD_ABS, 0, 0, SBX_DATA_ARG0);   /* L_CLONE */
+    out[at++] = sbx_insn(SBX_BPF_AND, 0, 0, SBX_CLONE_NS);
+    out[at] = sbx_insn(SBX_BPF_JEQ, SBX_TO(l_allow), SBX_TO(l_eperm), 0), at++;
+    out[at++] = sbx_insn(SBX_BPF_LD_ABS, 0, 0, SBX_DATA_ARG0);   /* L_UNSHARE */
+    out[at++] = sbx_insn(SBX_BPF_AND, 0, 0, SBX_UNSHARE_NS);
+    out[at] = sbx_insn(SBX_BPF_JEQ, SBX_TO(l_allow), SBX_TO(l_eperm), 0), at++;
+    out[at++] = sbx_insn(SBX_BPF_RET, 0, 0, SBX_RET_ALLOW);                 /* L_ALLOW */
+    out[at++] = sbx_insn(SBX_BPF_RET, 0, 0, SBX_RET_ERRNO | SBX_EPERM);     /* L_EPERM */
+    out[at++] = sbx_insn(SBX_BPF_RET, 0, 0, SBX_RET_ERRNO | SBX_ENOSYS);    /* L_NOSYS */
+#undef SBX_TO
     return at == n ? n : 0;
 }
 

@@ -48,7 +48,7 @@ pub fn status(cmd: &mut Command) -> io::Result<ExitStatus> {
     spawn(cmd)?.wait()
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

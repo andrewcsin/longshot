@@ -14,6 +14,9 @@
 //! A launcher profile's `profile.json` is the same list with each mod's switch under `"on"` ([`SwitchKey`]; the
 //! profile's other keys, its name, its game, are kept as above): docs/dev/reference/profiles.md.
 //!
+//! `"cheats"` is read only to be kept: the cheats' switches are the cheats mod's own storage now, which takes an older
+//! list's switches once (`api::services::native`'s `legacy_cheats`). A profile never gets one.
+//!
 //! Read strictly: the text is one JSON object (RFC 8259) in UTF-8, a byte order mark before it allowed; `"mods"` an
 //! array of objects, each with one `"id"` that is a string and at most one `"enabled"` that is `true` or `false`
 //! (none: on); `"cheats"` an object; `"mods"` and `"cheats"` at most once. Anything else is not a list, and nothing of

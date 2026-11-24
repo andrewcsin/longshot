@@ -277,6 +277,26 @@ fn the_mods_tab_writes_a_profiles_mods() {
     assert_eq!(profile_mods::FILE, super::trust::PROFILE_LIST, "the profile's list is the one the rule knows");
 }
 
+/// `mods.json`'s older `"cheats"` reach the cheats mod at the start (each key once, its last switch; a value that is
+/// no switch left out), and the list keeps them as they are.
+#[test]
+fn an_older_lists_cheats_reach_the_cheats_mod() {
+    let disk = Arc::new(MemDisk::new());
+    disk.put("/g/mods/inf/cheats/0123456789abcdef.txt", "[Infinite]\n");
+    disk.put(
+        "/u/mods.json",
+        "{\"mods\":[],\"cheats\":{\"cheat_a\":true,\"cheat_b\":[1],\"cheat_a\":false,\"cheat_c\":true}}",
+    );
+    let main = MainThread::for_tests();
+    let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+    let mut l = Loader::new(config(&disk, Vec::new()));
+    l.start(&main, &mut services);
+    let mut s = Scripts::default();
+    l.frame(&main, &mut services, &mut s);
+    let legacy = services.start.borrow().as_ref().map(|i| i.legacy_cheats.clone()).unwrap();
+    assert_eq!(legacy, [("cheat_a".to_owned(), false), ("cheat_c".to_owned(), true)]);
+}
+
 /// A profile's file that is not a list is never put aside: it is the launcher's, and more than the list.
 #[test]
 fn a_profiles_file_that_is_no_list_is_left_as_it_is() {
@@ -369,8 +389,9 @@ fn folders_and_their_ids() {
     assert!(folder_matches("contents/x/mooki/hd-grass", "mooki/hd-grass"));
     assert!(!folder_matches("other/hd-grass", "mooki/hd-grass"));
     assert!(!folder_matches("xmooki/hd-grass", "mooki/hd-grass"));
-    assert_eq!(list_path(Path::new("/g"), Some(Path::new("/u/longshot_options.ini")), None), Path::new("/u/mods.json"));
-    assert_eq!(list_path(Path::new("/g"), None, Some("/l/inst.json")), Path::new("/l/inst.json"));
+    assert_eq!(list_path(Path::new("/g"), None), Path::new("/g/mods.json"));
+    assert_eq!(list_path(Path::new("/g"), Some("")), Path::new("/g/mods.json"));
+    assert_eq!(list_path(Path::new("/g"), Some("/l/inst.json")), Path::new("/l/inst.json"));
 }
 
 fn files_mod(disk: &MemDisk, name: &str) {
@@ -544,39 +565,6 @@ fn exefs_patches_from_the_builders_own_writer() {
         fps.exefs,
         Some(Exefs { files: 3, built: 1, waiting: 1, other: 0, bad: 1, note: "a write falls outside main".into() })
     );
-}
-
-/// The builder orders the mods it builds in by mods.json (game-files' `parse_list`) and the game reads the same file
-/// (`ModsList::parse`): one rule, so a list one takes the other takes, with the same ids and switches.
-#[test]
-fn the_builder_and_the_game_read_mods_json_by_one_rule() {
-    let cases: [&[u8]; 16] = [
-        br#"{"mods":[{"id":"a"},{"id":"b","enabled":false}]}"#,
-        br#"{"mods":[],"cheats":{}}"#,
-        br#"{}"#,
-        br#"[]"#,
-        br#"{"mods":{}}"#,
-        br#"{"mods":[1]}"#,
-        br#"{"mods":[{"enabled":true}]}"#,
-        br#"{"mods":[{"id":"a","id":"b"}]}"#,
-        br#"{"mods":[{"id":"a","enabled":1}]}"#,
-        br#"{"mods":[{"id":"a","enabled":true,"enabled":false}]}"#,
-        br#"{"mods":[],"mods":[]}"#,
-        br#"{"cheats":[]}"#,
-        br#"{"cheats":{},"cheats":{}}"#,
-        br#"{"mods":[{"id":7}]}"#,
-        b"{\"mods\":[{\"id\":\"\xff\"}]}",
-        br#"{"mods":[{"id":"a","x":[[[]]]}],"other":1} "#,
-    ];
-    for raw in cases {
-        let builder = game_files::patches::parse_list(raw);
-        let game = super::list::ModsList::parse(raw)
-            .map(|l| l.mods.into_iter().map(|m| (m.id, m.enabled)).collect::<Vec<_>>());
-        assert_eq!(builder.is_ok(), game.is_ok(), "{}: {builder:?} / {game:?}", String::from_utf8_lossy(raw));
-        if let (Ok(b), Ok(g)) = (builder, game) {
-            assert_eq!(b, g, "{}", String::from_utf8_lossy(raw));
-        }
-    }
 }
 
 #[test]
@@ -1340,8 +1328,9 @@ fn the_mods_stamp_is_the_builders() {
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(p, bytes).unwrap();
     };
-    // (a sites mod and a manifest mod with sites and ExeFS patches, both accepted; one not accepted; a data-only mod of
-    // the emulators' layout the build made a switch, one with code patches and a code module, one of files alone)
+    // (a launcher profile: a sites mod and a manifest mod with sites and ExeFS patches, both accepted; one not accepted;
+    // two mods of the emulators' layout, one with ExeFS patches and a code module: the builder stamps and builds
+    // manifest mods alone, so neither is in either stamp)
     put("mods/a/sites/mod.json", script_mod("a/sites", "\"hooks.unsafe\"").as_bytes());
     put("mods/a/sites/sites.toml", b"format = 1\n");
     put("mods/a/code/mod.json", script_mod("a/code", "\"hooks.unsafe\",\"exefs\"").as_bytes());
@@ -1349,47 +1338,39 @@ fn the_mods_stamp_is_the_builders() {
     put("mods/a/code/exefs/E0.ips", b"PATCHEOF");
     put("mods/b/asks/mod.json", script_mod("b/asks", "\"hooks.unsafe\"").as_bytes());
     put("mods/b/asks/sites.toml", b"format = 1\n# asks\n");
-    put("mods/data/exefs/D0.ips", b"PATCH\x00\x00\x10\x00\x01\xffEOF");
-    put("mods/emu/exefs/E1.pchtxt", b"@enabled\n");
-    put("mods/emu/exefs/subsdk1", b"MOD0");
     put("mods/files/romfs/x.bin", b"x");
+    put("mods/emu/exefs/E1.ips", b"PATCHEOF");
+    put("mods/emu/exefs/subsdk9", b"module");
     let hash = |files: &[(&str, &[u8])]| {
         code_hash(&files.iter().map(|(n, b)| ((*n).to_owned(), b.to_vec())).collect::<Vec<_>>())
     };
     let sites = hash(&[("sites.toml", b"format = 1\n")]);
     let code = hash(&[("exefs/E0.ips", b"PATCHEOF"), ("sites.toml", b"format = 1\n# code\n")]);
     put(
-        "mods-trust.json",
+        "trust.json",
         format!(r#"{{"mods":[{{"id":"a/sites","accepted":"{sites}"}},{{"id":"a/code","accepted":"{code}"}}]}}"#)
             .as_bytes(),
     );
-    put(
-        "mods.json",
-        br#"{"mods":[{"id":"local/emu","enabled":true},{"id":"a/code","enabled":true},{"id":"a/sites","enabled":false},{"id":"local/data","enabled":false}]}"#,
-    );
-    put("exefs_switch.txt", b"# exefs_switch.txt 1: test\nswitch\t0\tdata\nwrite\t10\t00\tgame\nwrite\t10\t01\t0\n");
+    put("profile.json", br#"{"v":1,"mods":[{"id":"a/code","on":true},{"id":"a/sites","on":false}]}"#);
     let game = || {
         let mut l = Loader::new(LoaderConfig {
             disk: Arc::new(crate::disk::OsDisk),
             game_dir: d.clone(),
             mods_dir: d.join("mods"),
-            list_path: d.join("mods.json"),
+            list_path: d.join("profile.json"),
             cache_dir: d.join("modcache"),
             ..config(&Arc::new(MemDisk::new()), Vec::new())
         });
         l.scan();
         l.mods_stamp()
     };
-    let builder = || game_files::code_mods::current_stamp(&d, None, |_| None);
+    let builder = || game_files::code_mods::current_stamp(&d, Some(&d));
     let s = game();
     assert_eq!(s, builder(), "the game's stamp and the builder's");
     let ids: Vec<&str> = s.mods.iter().map(|e| e.id.as_str()).collect();
-    assert_eq!(ids, ["local/emu", "a/code", "a/sites", "local/data"], "{s:?}");
-    // (switched: the sites mod on, the switch on, the code mod off: still the same on both sides)
-    put(
-        "mods.json",
-        br#"{"mods":[{"id":"local/emu","enabled":true},{"id":"a/code","enabled":false},{"id":"a/sites","enabled":true},{"id":"local/data","enabled":true}]}"#,
-    );
+    assert_eq!(ids, ["a/code", "a/sites"], "{s:?}");
+    // (switched: the sites mod on, the code mod off: still the same on both sides)
+    put("profile.json", br#"{"v":1,"mods":[{"id":"a/code","on":false},{"id":"a/sites","on":true}]}"#);
     let off = game();
     assert_eq!(off, builder());
     assert_eq!(mods_stamp::compare(&s, &off), [mods_stamp::Change::Changed("a/code".into())], "its patches left out");

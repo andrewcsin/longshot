@@ -231,8 +231,7 @@ pub struct LoaderConfig {
     pub native: Vec<ModCtor>,
     /// Safe start (`HOS_NO_MODS`): only the `always` system mods, and `mods.json` read, never written.
     pub safe_start: bool,
-    /// The run has a list of its own (`HOS_OPTIONS_FILE` or `HOS_MODS_LIST`: a test, a script, a launcher's
-    /// instance): the game folder's `mods.json` is not carried, and the build's note is left as it is.
+    /// The run has a list of its own (`HOS_MODS_LIST`: a test, a script, a launcher's profile): the game folder's `mods.json` is not carried, and the build's note is left as it is.
     pub own_list: bool,
     /// An environment switch's value (`host_sys::paths::switch`).
     pub switch: fn(&str) -> Option<String>,
@@ -242,17 +241,11 @@ pub struct LoaderConfig {
     pub held_why: fn() -> String,
 }
 
-/// Where `mods.json` is: `HOS_MODS_LIST` when it is set (the launcher's list of an instance); else beside the player's
-/// settings file; else in the game folder.
+/// Where the list of mods is: `HOS_MODS_LIST` when it is set (a launcher profile's `profile.json`); else the game
+/// folder's `mods.json`.
 #[must_use]
-pub fn list_path(game_dir: &Path, options_file: Option<&Path>, named: Option<&str>) -> PathBuf {
-    if let Some(n) = named.filter(|n| !n.is_empty()) {
-        return PathBuf::from(n);
-    }
-    match options_file.and_then(Path::parent) {
-        Some(dir) if !dir.as_os_str().is_empty() => dir.join("mods.json"),
-        _ => game_dir.join("mods.json"),
-    }
+pub fn list_path(game_dir: &Path, named: Option<&str>) -> PathBuf {
+    named.filter(|n| !n.is_empty()).map_or_else(|| game_dir.join("mods.json"), PathBuf::from)
 }
 
 /// Where the game's test mode's next tested mod is ([`Loader::test_row`]).
@@ -1588,11 +1581,10 @@ impl Loader {
     fn read_trust(&mut self) {
         self.trust = ModsList::default();
         // (the game's test mode: its list is the run's own, but the trust file is the player's, beside the list the run
-        // was started with (HOS_MOD_TESTS_PLAYER_LIST, else beside the settings file, else the game folder's), read
-        // and never written: an unsafe permission is granted a tested mod only when the player granted it there)
+        // was started with (HOS_MOD_TESTS_PLAYER_LIST, else the game folder's), read and never written: an unsafe
+        // permission is granted a tested mod only when the player granted it there)
         let list = if self.tests_on() {
-            let options = (self.cfg.switch)("HOS_OPTIONS_FILE").filter(|s| !s.is_empty()).map(PathBuf::from);
-            list_path(&self.cfg.game_dir, options.as_deref(), (self.cfg.switch)("HOS_MOD_TESTS_PLAYER_LIST").as_deref())
+            list_path(&self.cfg.game_dir, (self.cfg.switch)("HOS_MOD_TESTS_PLAYER_LIST").as_deref())
                 .to_string_lossy()
                 .into_owned()
         } else {
@@ -2357,11 +2349,24 @@ impl Loader {
 
     // ---- running: the acquire phase ----
 
+    /// The list's older `"cheats"` switches (the cheats mod's own storage keeps them now): each key once, its last
+    /// switch; a value that is no switch left out.
+    fn legacy_cheats(&self) -> Vec<(String, bool)> {
+        let mut out: Vec<(String, bool)> = Vec::new();
+        for c in self.list.cheats.iter().filter(|c| c.raw.is_none()) {
+            match out.iter_mut().find(|(k, _)| *k == c.key) {
+                Some(e) => e.1 = c.on,
+                None => out.push((c.key.clone(), c.on)),
+            }
+        }
+        out
+    }
+
     /// The loader's steps of the acquire phase: the Mods tab's edits, the permission prompt's answers, one mod's start,
     /// the native mods' frames, the switches, the mods that stopped reaped, and the tab's snapshot.
     pub fn frame(&mut self, main: &MainThread, services: &mut Services, scripts: &mut dyn ScriptHost) {
         if services.start.borrow().is_none() {
-            services.set_start(&self.cfg.mods_dir, !self.cfg.safe_start);
+            services.set_start(&self.cfg.mods_dir, !self.cfg.safe_start, self.legacy_cheats());
         }
         for e in self.tab.take_edits() {
             self.edit(main, services, e);

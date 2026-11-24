@@ -160,10 +160,15 @@ pub enum Edit {
     },
 }
 
+/// Edits of the Mods tab waiting for the main thread, at most.
+pub const EDITS_QUEUED: usize = 256;
+
 #[derive(Default)]
 struct Shared {
     latest: Mutex<Arc<TabSnapshot>>,
     edits: Mutex<Vec<Edit>>,
+    /// Whether an edit was dropped (said once).
+    edits_dropped: AtomicBool,
     reading: AtomicBool,
 }
 
@@ -184,9 +189,20 @@ impl TabHandle {
         Arc::clone(&self.shared.latest.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
     }
 
-    /// An edit queued for the main thread. Any thread.
+    /// An edit queued for the main thread. Any thread. At most [`EDITS_QUEUED`] wait: past them an edit is dropped
+    /// (the main thread takes them every frame; a menu that sends more is stuck, and the log says so once).
     pub fn edit(&self, e: Edit) {
-        self.shared.edits.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(e);
+        let mut q = self.shared.edits.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if q.len() >= EDITS_QUEUED {
+            drop(q);
+            if !self.shared.edits_dropped.swap(true, Ordering::Relaxed) {
+                host_sys::log::warn(&format!(
+                    "mods: more than {EDITS_QUEUED} Mods tab edits wait: the newest are dropped"
+                ));
+            }
+            return;
+        }
+        q.push(e);
     }
 
     pub(crate) fn take_edits(&self) -> Vec<Edit> {

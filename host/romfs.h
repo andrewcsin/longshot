@@ -25,6 +25,9 @@ uint64_t hos_romfs_decoded_bytes(void);
 
 /* the index's path beside image (UTF-8, either separator): 0 when it does not fit in cap */
 int hos_romfs_index_beside(const char *image, char *out, size_t cap);
+/* the romfs folder's path beside image, as a game started with no image has it beside the executable: 0 when it does
+   not fit */
+int hos_romfs_dir_beside(const char *image, char *out, size_t cap);
 
 /* whether the game has a RomFS (an index open, or a folder that is there) */
 int hos_romfs_ready(void);

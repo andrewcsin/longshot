@@ -2273,9 +2273,12 @@ static int game_main(int argc, char **argv) {
     }
     {   /* (longshot) The RomFS read in place from the player's .nup (romfs_index.h): the game folder has the index the
            builder wrote beside image.bin, and no romfs folder. A .nup moved or replaced is said here, before the game starts */
-        static char index_path[2048];
+        static char index_path[2048], romfs_beside[2048];
         if (!hos_romfs_index_beside(image, index_path, sizeof index_path))
             hos_fatal(NULL, "romfs_index_bad: the game folder's path is too long (%s)", image);
+        /* (started as `game image.bin` with no --romfs: the romfs folder beside the image, as a start with nothing has it
+           beside the executable, so the index beside the image is opened when that folder is not there) */
+        if (!hos_romfs_dir && hos_romfs_dir_beside(image, romfs_beside, sizeof romfs_beside)) hos_romfs_dir = romfs_beside;
         if (hos_romfs_dir && GetFileAttributesA(hos_romfs_dir) == INVALID_FILE_ATTRIBUTES &&
             GetFileAttributesA(index_path) != INVALID_FILE_ATTRIBUTES) {
             extern HosRomfsIndex *hos_romfs_index;   /* nn_fs.c */

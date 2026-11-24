@@ -142,6 +142,9 @@ int main(int argc, char **argv) {
         !hos_romfs_index_beside("image.bin", beside, sizeof beside) || strcmp(beside, "longshot_romfs.idx") ||
         hos_romfs_index_beside("/a/very/long/path/that/does/not/fit/in/sixty-four/bytes/image.bin", beside, sizeof beside))
         failed("the index beside the image", beside);
+    if (!hos_romfs_dir_beside("C:\\Games\\Oot/x\\image.bin", beside, sizeof beside) || strcmp(beside, "C:\\Games\\Oot/x\\romfs") ||
+        !hos_romfs_dir_beside("image.bin", beside, sizeof beside) || strcmp(beside, "romfs"))
+        failed("the romfs folder beside the image", beside);
     hos_romfs_dir = "/no/such/romfs";   /* (the game's, beside image.bin: no folder there) */
     if (hos_romfs_ready()) failed("ready", "no index and no folder");
     hos_romfs_index = hos_romfs_index_open(argv[1], why, sizeof why);

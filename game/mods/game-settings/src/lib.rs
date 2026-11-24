@@ -405,6 +405,8 @@ mod tests {
             preset_exempt: true,
             value: SettingValue::Bool(false),
             text: String::new(),
+            format: api::settings::Format::PLAIN,
+            default: SettingValue::Bool(false),
             shown: true,
         }
     }

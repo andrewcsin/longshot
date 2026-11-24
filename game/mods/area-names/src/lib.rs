@@ -23,7 +23,7 @@ use std::time::Instant;
 
 use api::bindings::GameMode;
 use api::mods::{Enabled, Manifest, Mod, ModCx, ModError};
-use api::settings::{Section, SettingDecl, SettingKind, SettingValue, Store};
+use api::settings::{Format, Section, SettingDecl, SettingKind, SettingValue, Store};
 
 /// The mod's id.
 pub const ID: &str = "system/area-names";
@@ -74,6 +74,7 @@ pub fn setting() -> SettingDecl {
         store: Store::Options,
         legacy_id: None,
         shown_if: None,
+        format: Format::PLAIN,
     }
 }
 

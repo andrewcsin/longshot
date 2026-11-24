@@ -14,7 +14,7 @@ use api::error::ApiResult;
 use api::mods::{Enabled, Manifest, Mod, ModCx, ModError};
 use api::services::ModApi;
 use api::services::host::{PostKind, PostPoint};
-use api::settings::{Section, SettingDecl, SettingKind, SettingValue, Store};
+use api::settings::{Format, Section, SettingDecl, SettingKind, SettingValue, Store};
 
 /// The mod's id.
 pub const ID: &str = "system/colour-vision";
@@ -54,6 +54,7 @@ pub fn settings() -> Vec<SettingDecl> {
         store: Store::Options,
         legacy_id: None,
         shown_if: None,
+        format: Format::PLAIN,
     }]
 }
 

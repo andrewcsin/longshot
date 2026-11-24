@@ -3,7 +3,7 @@
 
 use std::borrow::Cow;
 
-use api::settings::{Section, SettingDecl, SettingKind, SettingValue, Store};
+use api::settings::{Format, Section, SettingDecl, SettingKind, SettingValue, Store};
 
 /// Field of view's key (`longshot_options.ini`).
 pub const FIELD_OF_VIEW: &str = "field_of_view";
@@ -44,6 +44,7 @@ pub fn settings() -> Vec<SettingDecl> {
         store: Store::Options,
         legacy_id: Some(FIELD_OF_VIEW_LEGACY),
         shown_if: None,
+        format: Format::percent_with_default("100% (original)"),
     }]
 }
 
@@ -62,6 +63,8 @@ mod tests {
         assert_eq!(d.kind, SettingKind::Slider { lo: 50, hi: 150, step: 5 });
         assert_eq!(d.store, Store::Options);
         assert!(d.preset_exempt);
+        assert_eq!(d.format.text("100", true), "100% (original)", "the default reads as the menu showed it");
+        assert_eq!(d.format.text("120", false), "120%");
         assert!(d.help.contains("100% is the original view. Higher"), "one space where the C's two strings meet");
     }
 

@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use api::mods::{Enabled, Manifest, Mod, ModCx, ModError};
 use api::services::native::SiteHandler;
-use api::settings::{Section, SettingDecl, SettingKind, SettingValue, Store};
+use api::settings::{Format, Section, SettingDecl, SettingKind, SettingValue, Store};
 use game_sites::SiteCx;
 use oot::sysmods::skip_title as game;
 
@@ -68,6 +68,7 @@ pub fn opening_setting() -> SettingDecl {
         store: Store::Options,
         legacy_id: Some(OPENING_LEGACY_ID),
         shown_if: None,
+        format: Format::PLAIN,
     }
 }
 
@@ -104,6 +105,7 @@ pub fn setting() -> SettingDecl {
         store: Store::Options,
         legacy_id: Some(LEGACY_ID),
         shown_if: None,
+        format: Format::PLAIN,
     }
 }
 

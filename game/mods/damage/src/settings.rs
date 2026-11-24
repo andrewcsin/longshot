@@ -4,7 +4,7 @@
 
 use std::borrow::Cow;
 
-use api::settings::{Section, SettingDecl, SettingKind, SettingValue, Store};
+use api::settings::{Format, Section, SettingDecl, SettingKind, SettingValue, Store};
 use oot::sysmods::damage::DamageScale;
 
 /// Damage taken's key (`longshot_options.ini`).
@@ -54,6 +54,7 @@ pub fn settings() -> Vec<SettingDecl> {
         legacy_id: Some(DAMAGE_TAKEN_LEGACY),
         // (shown while the Cheats mod's Debug tools are on, as the C gated it)
         shown_if: Some(Cow::Borrowed("system/cheats:debug_tools")),
+        format: Format::PLAIN,
     }]
 }
 

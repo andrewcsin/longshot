@@ -124,6 +124,8 @@ fn startup_rows() -> Arc<Vec<MenuRow>> {
                     preset_exempt: d.preset_exempt,
                     value: stored.unwrap_or_else(|| d.default.clone()),
                     text: String::new(),
+                    format: d.format.clone(),
+                    default: d.default.clone(),
                     shown: true,
                 });
             }
@@ -327,15 +329,17 @@ pub unsafe extern "C" fn game_setting_set(key: *const c_char, value: c_int) {
     }
 }
 
-/// The text a row shows for `value`: a toggle's On or Off, a choice's label, a number (with its unit when it is the
-/// value now); for a text, a colour or a keybind, its value now.
+/// The text a row shows for `value`: a toggle's On or Off, a choice's label, a number in its format (its unit, or the
+/// default's own text); for a text, a colour or a keybind, its value now.
 fn text_of(r: &MenuRow, value: i32) -> String {
     match &r.kind {
         SettingKind::Toggle => if value != 0 { "On" } else { "Off" }.to_owned(),
         SettingKind::Choice { choices, .. } => {
             usize::try_from(value).ok().and_then(|i| choices.get(i)).map_or_else(String::new, |c| (*c).to_owned())
         }
-        SettingKind::Slider { .. } | SettingKind::Number { .. } if int_of(&r.value) != value => value.to_string(),
+        SettingKind::Slider { .. } | SettingKind::Number { .. } => {
+            r.format.text(&value.to_string(), value == int_of(&r.default))
+        }
         _ => r.text.clone(),
     }
 }
@@ -391,6 +395,8 @@ mod tests {
             preset_exempt: false,
             value,
             text: "50%".into(),
+            format: api::settings::Format::PERCENT,
+            default: SettingValue::Int(45),
             shown: true,
         }
     }
@@ -415,8 +421,15 @@ mod tests {
         assert_eq!(text_of(&c, 2), "High");
         assert_eq!(text_of(&c, 9), "");
         let s = row("walk_speed", SettingKind::Slider { lo: 0, hi: 100, step: 5 }, SettingValue::Int(50));
-        assert_eq!(text_of(&s, 50), "50%", "the value now: the service's text, its unit in it");
-        assert_eq!(text_of(&s, 40), "40");
+        assert_eq!(text_of(&s, 50), "50%", "the value now, its unit in it");
+        assert_eq!(text_of(&s, 40), "40%", "any value, its unit in it (the row's text while it moves)");
+        let fov = MenuRow {
+            format: api::settings::Format::percent_with_default("100% (original)"),
+            default: SettingValue::Int(100),
+            ..row("field_of_view", SettingKind::Slider { lo: 50, hi: 150, step: 5 }, SettingValue::Int(120))
+        };
+        assert_eq!(text_of(&fov, 100), "100% (original)", "the default's own text");
+        assert_eq!(text_of(&fov, 120), "120%");
     }
 
     #[test]

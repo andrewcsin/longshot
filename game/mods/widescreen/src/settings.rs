@@ -8,7 +8,7 @@
 
 use std::borrow::Cow;
 
-use api::settings::{Section, SettingDecl, SettingKind, SettingValue, Store};
+use api::settings::{Format, Section, SettingDecl, SettingKind, SettingValue, Store};
 
 use crate::hud::pack_placement;
 
@@ -95,6 +95,7 @@ fn row(
         store: Store::Options,
         legacy_id: None,
         shown_if: None,
+        format: Format::PLAIN,
     }
 }
 
@@ -104,6 +105,7 @@ fn placement(key: &'static str, label: &'static str, help: &'static str, size: b
     let (lo, hi) = if size { SIZE_RANGE } else { MOVE_RANGE };
     SettingDecl {
         shown_if: Some(Cow::Borrowed(HUD_LAYOUT)),
+        format: Format::PERCENT,
         ..row(
             key,
             SettingKind::Slider { lo, hi, step: 1 },
@@ -230,6 +232,10 @@ mod tests {
         assert_eq!((s[0].legacy_id, &s[0].default), (Some(102), &SettingValue::Int(1)), "Centred, blurred sides");
         assert_eq!((s[1].legacy_id, &s[1].default), (Some(71), &SettingValue::Int(0)), "Screen's edges");
         assert!(s[2..].iter().all(|r| r.legacy_id.is_none() && r.shown_if.as_deref() == Some(HUD_LAYOUT)));
+        assert!(
+            s[2..11].iter().all(|r| r.format == Format::PERCENT),
+            "the placement rows read in percent, as the menu showed them"
+        );
         assert!(s.iter().all(|r| r.store == Store::Options && r.preset_exempt && !r.restart));
     }
 

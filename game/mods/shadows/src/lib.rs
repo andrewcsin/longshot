@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use api::error::ApiResult;
 use api::mods::{Enabled, Manifest, Mod, ModCx, ModError};
-use api::settings::{Section, SettingDecl, SettingKind, SettingValue, Store};
+use api::settings::{Format, Section, SettingDecl, SettingKind, SettingValue, Store};
 use game_sites::SiteCx;
 use guest::GuestCtx;
 use oot::layout::sysmods::shadows as layout;
@@ -96,6 +96,7 @@ pub fn settings() -> Vec<SettingDecl> {
             store: Store::Options,
             legacy_id: Some(LEGACY_RESOLUTION),
             shown_if: None,
+            format: Format::PLAIN,
         },
         SettingDecl {
             key: Cow::Borrowed(STEADY),
@@ -112,6 +113,7 @@ pub fn settings() -> Vec<SettingDecl> {
             store: Store::Options,
             legacy_id: None,
             shown_if: None,
+            format: Format::PLAIN,
         },
     ]
 }

@@ -155,7 +155,8 @@ impl ImageSet {
             let shown: String = path.chars().take(80).collect();
             return Err(format!("a mod may show {IMAGES} image files at once (\"{shown}\" would be one more)"));
         }
-        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed) + 1;
+        // (wrapping: ids are never given back, and every mod's batches count; 0 is no image's)
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed).wrapping_add(1).max(1);
         self.entries.push(Entry { id, path: path.to_owned(), state: State::New, why: String::new(), told: false });
         Ok(id)
     }

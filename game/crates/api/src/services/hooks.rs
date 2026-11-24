@@ -3,22 +3,42 @@
 //! `mod_sites.txt` (a line a site: mod, hash, site, slot, thread, shape, at, can_return, rule, args, engine, note; a
 //! line `*` for a mod left out whole). [`Services::sites_read`] reads it once at start.
 //!
-//! **Where a listener runs.** Every visit is recorded, on whatever thread reached the site (at most [`HOOKS_RING`] a
-//! frame, the rest counted), and told to the site's listeners at the next frame's hooks point, frozen; the site answers
-//! 0 and changes nothing. A data rule (`mul_f32`, `scale_f32`) has no listener: `setValue` stores the factor the slot's
-//! value holds, which the game's C reads on any thread; the mod's stop sets it back to 0 (off).
+//! **Where a listener runs** (game/DESIGN.md, "Serial in-place listeners and engine rows"), kept by the one handler
+//! every slot calls, on the thread that reached the site:
 //!
-//! Changed from the C: a serial site reached on the main thread no longer runs its listener there and then (inside the
-//! game's code, with the answer and the registers written back): no script runs off the acquire phase in the Rust
-//! design (game/DESIGN.md, "Threads"). Its visits are told at the next frame like a worker site's. A row that hooks one
-//! of the game's own sites by name (its engine column) is listed but not hooked: the engine chain's handler for it
-//! comes with that same rule, as a data rule of the core's (see the report).
+//! - a **serial** site reached on the game's main thread, between two acquire phases: its listeners run there and
+//!   then, inside the game's code, under the callback budget ([`Services::visit_now`], through the host's
+//!   [`InPlace`](super::host::InPlace), which takes the main thread's token from `phase::in_place` and the runtime
+//!   without waiting). An event gets a frozen record of the named arguments; a filter a sealed draft, whose fields are
+//!   read back after it returns (a value of the wrong type is a fault, and nothing is written) and written back into
+//!   the registers, and whose answer (`true` or `false`) is the site's for the forms that ask one. Reached while a
+//!   script runs (a host call of a script's that reached the game's code), the visit is missed: counted, not told, and
+//!   the site answers 0;
+//! - a **worker** site, or a serial one reached on any other thread: the visit is recorded (at most [`HOOKS_RING`] a
+//!   frame, the rest counted) and told to the site's listeners at the next frame's hooks point, frozen; the site
+//!   answers 0 and changes nothing;
+//! - a **data rule** (`mul_f32`, `scale_f32`) has no listener: `setValue` stores the factor the slot's value holds,
+//!   which the game's C reads on any thread; the mod's stop sets it back to 0 (off).
+//!
+//! Two mods' sites at one point share a slot: one chain, each row's listeners in turn, each filter seeing the
+//! arguments as the one before left them and the answer so far. A row that hooks one of the game's own sites by name
+//! (its engine column, `site = "items.pouchAdd"`) has no slot: its first listener adds a handler to that site's chain
+//! (`chain::add`, at `chain::order::MOD` and the mod's load order), its last one gone removes it (its `Retired` guard
+//! kept until the grace period). The handler keeps the same rules, and passes a serial filter's answer on to the next
+//! mod's handler of that site (a thread's own note). Two mods that both answer in one chain, or a mod's answer used
+//! over the game's own where they differ, are a clash: said once in the log, and each mod's Mods tab row names the
+//! site and the other side ([`Services::sites_note`]). A row naming an outcome site, or a site this Longshot does not
+//! have, is listed with that note and never hooked.
 
-use std::sync::{Arc, Mutex};
+use std::cell::Cell;
+use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use game_sites::modsite::{self, Arg, ArgType, Visit};
-
-use game_sites::MainThread;
+use game_sites::chain::{self, Handler, HandlerHandle, Retired};
+use game_sites::modsite::{self, Answer, Arg, ArgType, Visit};
+use game_sites::phase::{self, Phase};
+use game_sites::{MainThread, SiteCx, SiteError, SiteId};
 
 use crate::bindings::{HooksApi, SiteInfo, SiteShape, SiteThread};
 use crate::call::{CallCx, ModId};
@@ -27,6 +47,7 @@ use crate::script::ScriptHost;
 use crate::value::{CallbackId, Value};
 
 use super::Services;
+use super::host::InPlace;
 
 /// Site lines kept from the list.
 pub const HOOKS_ROWS: usize = 320;
@@ -36,6 +57,10 @@ pub const HOOKS_LIST_MAX: usize = 1 << 20;
 pub const HOOKS_RING: usize = 256;
 /// Listeners of one mod's site.
 pub const HOOKS_LISTENERS: usize = 8;
+/// Clashes between two mods' sites said in the log, at most (each once).
+pub const HOOKS_CLASHES: usize = 64;
+/// Mods with a clash noted for their Mods tab row, at most (each its first).
+pub const HOOKS_NOTES: usize = 32;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Shape {
@@ -54,25 +79,251 @@ struct Row {
     engine: String,
     worker: bool,
     shape: Shape,
+    /// Its form reads the answer (`can_return`, `branch`, `allow`).
+    answers: bool,
     args: Vec<(Arg, String)>,
     /// Each argument's place in its slot's visit (two mods' sites sharing a slot read its registers together).
     arg_index: Vec<usize>,
     note: String,
+    /// One of the game's sites that takes no mod's handler (an outcome site, or none of this Longshot's): never
+    /// hooked, its note says why.
+    refused: bool,
     place: usize,
     chain: usize,
     listeners: Vec<(ModId, CallbackId)>,
+    /// (one of the game's sites) its handler there, while it has a listener.
+    handle: Option<HandlerHandle>,
+    /// (one of the game's sites) its handlers removed whose grace period is not over.
+    retired: Vec<Retired>,
 }
 
 impl Row {
     fn built(&self) -> bool {
-        self.slot.is_some() || !self.engine.is_empty()
+        (self.slot.is_some() || !self.engine.is_empty()) && !self.refused
     }
+
+    /// The site's name as a clash names it: the game's site it hooks, else its own.
+    fn site_name(&self) -> &str {
+        if self.engine.is_empty() { &self.name } else { &self.engine }
+    }
+}
+
+/// One visit told in place (a serial site reached on the main thread): the slot's argument values, and the answer
+/// passed along its chain.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HookVisit {
+    /// The arguments' values as read from the registers; a filter's draft that came back whole is written here.
+    pub visit: Visit,
+    /// The answer so far (the site's, for the forms that ask one).
+    pub answer: bool,
+    /// The row whose listener gave that answer, `None` while none has.
+    pub given: Option<usize>,
+    /// A filter's draft came back whole: the values are written back into the registers.
+    pub wrote: bool,
+}
+
+impl HookVisit {
+    /// A visit with no answer given yet.
+    #[must_use]
+    pub fn new(visit: Visit) -> Self {
+        HookVisit { visit, answer: false, given: None, wrote: false }
+    }
+}
+
+/// What a hook on a game thread knows of a row: fixed once the list is read.
+struct View {
+    owner: String,
+    name: String,
+    engine: String,
+    worker: bool,
+    data: bool,
+    answers: bool,
+    args: Vec<Arg>,
+}
+
+impl View {
+    fn site_name(&self) -> &str {
+        if self.engine.is_empty() { &self.name } else { &self.engine }
+    }
+}
+
+/// The rows as the hooks see them, and each slot's first row.
+struct Table {
+    views: Vec<View>,
+    first: Vec<Option<usize>>,
 }
 
 #[derive(Default)]
 struct Ring {
-    visits: Vec<Visit>,
+    visits: Vec<(Option<usize>, Visit)>,
     dropped: u32,
+}
+
+#[derive(Default)]
+struct Clashes {
+    /// The pairs said in the log: the mod whose answer was replaced, the one used, the site.
+    said: BTreeSet<(String, String, String)>,
+    /// Each mod's first clash, for its Mods tab row.
+    notes: Vec<(String, String)>,
+}
+
+/// What the hooks share with the main thread: any thread's.
+#[derive(Default)]
+struct Shared {
+    table: OnceLock<Table>,
+    in_place: OnceLock<Arc<dyn InPlace>>,
+    ring: Mutex<Ring>,
+    /// Serial visits made while a script ran (or nested in a listener's call): not told.
+    missed: AtomicU32,
+    clashes: Mutex<Clashes>,
+}
+
+impl Shared {
+    /// A visit recorded for the next frame (`row`: one of the game's sites, that row's; `None`: the slot's rows).
+    fn record(&self, row: Option<usize>, v: Visit) {
+        let mut r = self.ring.lock().unwrap_or_else(PoisonError::into_inner);
+        if r.visits.len() < HOOKS_RING {
+            r.visits.push((row, v));
+        } else {
+            r.dropped = r.dropped.saturating_add(1);
+        }
+    }
+
+    fn note(&self, id: &str, text: String) {
+        let mut c = self.clashes.lock().unwrap_or_else(PoisonError::into_inner);
+        if c.notes.len() < HOOKS_NOTES && !c.notes.iter().any(|(m, _)| m == id) {
+            c.notes.push((id.to_owned(), text));
+        }
+    }
+
+    /// Row `lost`'s answer replaced by row `won`'s (`None`: the game's own replaced by `lost`'s): said once a pair in
+    /// the log, and noted for each mod's row. Two rows of one mod are no clash.
+    fn clash(&self, lost: usize, won: Option<usize>) {
+        let Some(t) = self.table.get() else { return };
+        let Some(l) = t.views.get(lost) else { return };
+        let site = l.site_name();
+        let Some(w) = won.and_then(|k| t.views.get(k)) else {
+            if let Some(s) = SiteId::by_name(&l.engine) {
+                chain::report_clash(s, &l.owner, "the game");
+            }
+            self.note(&l.owner, format!("Both {} and the game answer at the site {site}: {}'s answer is used", l.owner, l.owner));
+            return;
+        };
+        if w.owner == l.owner {
+            return;
+        }
+        let wsite = w.site_name();
+        if !l.engine.is_empty() && l.engine == w.engine {
+            if let Some(s) = SiteId::by_name(&l.engine) {
+                chain::report_clash(s, &w.owner, &l.owner);
+            }
+        } else {
+            let first = {
+                let mut c = self.clashes.lock().unwrap_or_else(PoisonError::into_inner);
+                let key = (l.owner.clone(), w.owner.clone(), site.to_owned());
+                let seen = c.said.contains(&key);
+                if !seen && c.said.len() < HOOKS_CLASHES {
+                    c.said.insert(key);
+                }
+                !seen
+            };
+            if first {
+                host_sys::log::warn(&format!(
+                    "mods: at one point, {}'s site {site} and {}'s site {wsite} both answer: {}'s answer is used (the later in \
+                     load order)",
+                    l.owner, w.owner, w.owner
+                ));
+            }
+        }
+        let said = |at: &str| format!("Both {} and {} answer at the site {at}: {}'s answer is used", l.owner, w.owner, w.owner);
+        self.note(&l.owner, said(site));
+        self.note(&w.owner, said(wsite));
+    }
+}
+
+/// A thread's note of the answer so far at one of the game's sites, for the next mod's handler on it.
+#[derive(Debug, Clone, Copy)]
+struct Passing {
+    site: Option<usize>,
+    answer: bool,
+    given: Option<usize>,
+}
+
+thread_local! {
+    static PASSING: Cell<Passing> = const { Cell::new(Passing { site: None, answer: false, given: None }) };
+}
+
+/// The handler of every slot, on the thread that reached the site.
+fn slot_visit(shared: &Shared, v: &mut Visit) -> Answer {
+    let Some(t) = shared.table.get() else { return Answer::default() };
+    let Some(&Some(first)) = t.first.get(v.slot as usize) else { return Answer::default() };
+    let view = &t.views[first];
+    if view.data {
+        return Answer::default();
+    }
+    if !view.worker
+        && phase::on_thread(Phase::Acquire)
+        && let Some(ip) = shared.in_place.get()
+    {
+        let mut hv = HookVisit::new(*v);
+        return match ip.visit(first, &mut hv) {
+            Some(a) => {
+                v.v = hv.visit.v;
+                a
+            }
+            None => {
+                shared.missed.fetch_add(1, Ordering::Relaxed);
+                Answer::default()
+            }
+        };
+    }
+    shared.record(None, *v);
+    Answer::default()
+}
+
+/// A mod's handler on one of the game's sites, on the thread that reached it: the row's listeners told (in place at
+/// a serial site on the main thread, else at the next frame), then the rest of the chain. The site's answer is the
+/// last a mod gave (the inner handlers' included), else the rest's.
+fn engine_visit(shared: &Shared, row: usize, cx: &mut SiteCx<'_, '_>) -> i32 {
+    let Some(view) = shared.table.get().and_then(|t| t.views.get(row)) else { return cx.next() };
+    let mut v = Visit { slot: modsite::SLOTS as u32, nargs: view.args.len().min(modsite::ARGS), v: [0; modsite::ARGS] };
+    for (i, a) in view.args.iter().enumerate().take(modsite::ARGS) {
+        v.v[i] = a.read_from(cx.guest());
+    }
+    let ip = shared.in_place.get().filter(|_| !view.worker && phase::on_thread(Phase::Acquire));
+    let Some(ip) = ip else {
+        shared.record(Some(row), v);
+        return cx.next();
+    };
+    let site = cx.site().index();
+    let saved = PASSING.with(Cell::get);
+    // (another mod's handler on this site is outside this one: its answer so far is passed in)
+    let inner = saved.site == Some(site);
+    let mut hv = HookVisit { visit: v, answer: inner && saved.answer, given: if inner { saved.given } else { None }, wrote: false };
+    if ip.visit(row, &mut hv).is_none() {
+        shared.missed.fetch_add(1, Ordering::Relaxed);
+    }
+    if hv.wrote {
+        for (i, a) in view.args.iter().enumerate().take(modsite::ARGS) {
+            a.write_to(cx.guest(), hv.visit.v[i]);
+        }
+    }
+    PASSING.with(|p| p.set(Passing { site: Some(site), answer: hv.answer, given: hv.given }));
+    let rest = cx.next();
+    let after = PASSING.with(Cell::get);
+    let out = if after.given.is_some() { i32::from(after.answer) } else { rest };
+    // (the outermost mod's handler: a mod's answer used over the game's own, where they differ)
+    if !inner
+        && view.answers
+        && let Some(by) = after.given
+        && (rest != 0) != (out != 0)
+    {
+        shared.clash(by, None);
+    }
+    if !inner {
+        PASSING.with(|p| p.set(saved));
+    }
+    out
 }
 
 /// The hooks service's state.
@@ -80,9 +331,88 @@ struct Ring {
 pub(crate) struct HooksService {
     rows: Vec<Row>,
     read: bool,
-    ring: Arc<Mutex<Ring>>,
+    shared: Arc<Shared>,
     handler_set: bool,
     told_lost: i64,
+}
+
+impl HooksService {
+    /// The rows read, the table the hooks see made from them (once).
+    fn install(&mut self, rows: Vec<Row>) {
+        let mut first = vec![None; modsite::SLOTS];
+        for (i, r) in rows.iter().enumerate() {
+            if let Some(s) = r.slot.filter(|_| r.built()) {
+                first[s as usize].get_or_insert(i);
+            }
+        }
+        let views = rows
+            .iter()
+            .map(|r| View {
+                owner: r.owner.clone(),
+                name: r.name.clone(),
+                engine: r.engine.clone(),
+                worker: r.worker,
+                data: r.shape == Shape::Data,
+                answers: r.answers,
+                args: r.args.iter().map(|(a, _)| *a).collect(),
+            })
+            .collect();
+        let _ = self.shared.table.set(Table { views, first });
+        self.rows = rows;
+    }
+
+    /// Row `i`'s handler added to its game site's chain, at `order` (the mods' place, then the load order).
+    fn engine_hook(&mut self, i: usize, order: i32) -> ApiResult<()> {
+        let r = &mut self.rows[i];
+        if r.handle.is_some() {
+            return Ok(());
+        }
+        let Some(site) = SiteId::by_name(&r.engine) else {
+            return Err(ApiError::limit(format!("the game's site {} is not one of this Longshot's", r.engine)));
+        };
+        let shared = Arc::clone(&self.shared);
+        let handler = Handler::Shared(Arc::new(move |cx: &mut SiteCx<'_, '_>| engine_visit(&shared, i, cx)));
+        match chain::add(site, order, handler) {
+            Ok(h) => {
+                r.handle = Some(h);
+                Ok(())
+            }
+            Err(e @ SiteError::Outcome(_)) => {
+                // (never hooked: listed with the chain's note)
+                r.refused = true;
+                r.note = e.to_string();
+                Err(Services::row_unknown(Some(r), &r.name.clone()))
+            }
+            Err(e) => Err(ApiError::limit(format!("the game's site {} takes no more handlers ({e})", r.engine))),
+        }
+    }
+
+    /// Row `i`'s handler taken off its game site's chain (its guard kept until the grace period is over).
+    fn engine_unhook(&mut self, i: usize) {
+        let r = &mut self.rows[i];
+        if let Some(h) = r.handle.take()
+            && let Some(g) = chain::remove_retired(h)
+        {
+            r.retired.push(g);
+        }
+    }
+
+    fn slot_listened(&self, slot: u32) -> bool {
+        self.rows.iter().any(|r| r.slot == Some(slot) && !r.listeners.is_empty())
+    }
+
+    /// A row with no listener left: its slot off with its chain's last, its handler off its game site.
+    fn row_idle(&mut self, i: usize) {
+        if !self.rows[i].listeners.is_empty() {
+            return;
+        }
+        if let Some(s) = self.rows[i].slot
+            && !self.slot_listened(s)
+        {
+            modsite::enable(s, false);
+        }
+        self.engine_unhook(i);
+    }
 }
 
 fn arg_type(t: &str) -> Option<ArgType> {
@@ -151,12 +481,16 @@ fn parse_line(line: &str, format: u8) -> Option<Row> {
         engine: String::new(),
         worker: false,
         shape: Shape::Event,
+        answers: false,
         args: Vec::new(),
         arg_index: Vec::new(),
         note: note.into(),
+        refused: false,
         place: 0,
         chain: 0,
         listeners: Vec::new(),
+        handle: None,
+        retired: Vec::new(),
     };
     if r.name == "*" {
         return Some(r);
@@ -188,11 +522,11 @@ fn parse_line(line: &str, format: u8) -> Option<Row> {
     if !r.engine.is_empty() && r.shape == Shape::Data {
         return None;
     }
-    let answers = f[7] == "1" || f[6] == "branch" || f[6] == "allow";
+    r.answers = f[7] == "1" || f[6] == "branch" || f[6] == "allow";
     if (r.shape == Shape::Data) != (f[8] == "mul_f32" || f[8] == "scale_f32") || (r.shape != Shape::Data && f[8] != "-") {
         return None;
     }
-    if r.worker && (r.shape == Shape::Filter || (r.shape == Shape::Event && answers)) {
+    if r.worker && (r.shape == Shape::Filter || (r.shape == Shape::Event && r.answers)) {
         return None;
     }
     if f[9] != "-" {
@@ -204,6 +538,19 @@ fn parse_line(line: &str, format: u8) -> Option<Row> {
         }
     }
     r.arg_index = (0..r.args.len()).collect();
+    // (one of the game's sites: one this Longshot has, and not an outcome site, whose answer only its engine callback
+    // gives; else listed with why and never hooked)
+    if !r.engine.is_empty() {
+        let why = match SiteId::by_name(&r.engine) {
+            None => Some(format!("this Longshot has no hook site {}", r.engine)),
+            Some(s) if s.is_outcome() => Some(SiteError::Outcome(s.name()).to_string()),
+            Some(_) => None,
+        };
+        if let Some(why) = why {
+            r.refused = true;
+            r.note = why;
+        }
+    }
     Some(r)
 }
 
@@ -234,7 +581,7 @@ fn read_list(text: &str) -> Option<(Vec<Row>, usize)> {
         let ok = (|| {
             if let Some(f) = first[s] {
                 let (a, b) = (&rows[f], &rows[i]);
-                if a.worker != b.worker || a.shape == Shape::Data || b.shape == Shape::Data {
+                if a.worker != b.worker || a.answers != b.answers || a.shape == Shape::Data || b.shape == Shape::Data {
                     return false;
                 }
             }
@@ -299,6 +646,81 @@ fn arg_value(ty: ArgType, v: u64) -> Value {
     }
 }
 
+/// A row's named arguments of a visit, as a record.
+fn args_record(r: &Row, v: &Visit) -> Value {
+    Value::Record(
+        r.args
+            .iter()
+            .zip(&r.arg_index)
+            .map(|((a, name), &k)| (name.clone(), arg_value(a.ty, v.v.get(k).copied().unwrap_or(0))))
+            .collect(),
+    )
+}
+
+/// A script's value back as its type's register bits: `None` when it is not of the type (a 64-bit integer is its
+/// decimal text; a float finite; an integer whole and in its type's range).
+fn arg_bits(ty: ArgType, v: &Value) -> Option<u64> {
+    let (lo, hi): (i64, i64) = match ty {
+        ArgType::Bool => return if let Value::Bool(b) = v { Some(u64::from(*b)) } else { None },
+        ArgType::U64 => return if let Value::String(s) = v { s.parse::<u64>().ok() } else { None },
+        ArgType::I64 => return if let Value::String(s) = v { s.parse::<i64>().ok().map(|i| i as u64) } else { None },
+        ArgType::F32 | ArgType::F64 => {
+            let d = match v {
+                Value::Int(i) => *i as f64,
+                Value::Number(n) if n.is_finite() => *n,
+                _ => return None,
+            };
+            return Some(if ty == ArgType::F64 { d.to_bits() } else { u64::from((d as f32).to_bits()) });
+        }
+        ArgType::Ptr => (0, (1 << 53) - 1),
+        ArgType::U32 => (0, i64::from(u32::MAX)),
+        ArgType::I32 => (i64::from(i32::MIN), i64::from(i32::MAX)),
+        ArgType::U16 => (0, i64::from(u16::MAX)),
+        ArgType::I16 => (i64::from(i16::MIN), i64::from(i16::MAX)),
+        ArgType::U8 => (0, i64::from(u8::MAX)),
+        ArgType::I8 => (i64::from(i8::MIN), i64::from(i8::MAX)),
+    };
+    let i = match v {
+        Value::Int(i) => *i,
+        Value::Number(n) if n.is_finite() && n.fract() == 0.0 && n.abs() < 9.3e18 => *n as i64,
+        _ => return None,
+    };
+    (lo..=hi).contains(&i).then_some(i as u64)
+}
+
+/// A filter's draft read back over the visit's values: each of the row's arguments, of its type. Why not, naming the
+/// field, when one is missing or of another type (then nothing is written back).
+fn draft_back(args: &[(Arg, String)], arg_index: &[usize], draft: &Value, visit: &Visit) -> Result<Visit, String> {
+    let Value::Record(fields) = draft else { return Err("its draft is not an object".into()) };
+    let mut out = *visit;
+    for ((a, name), &k) in args.iter().zip(arg_index) {
+        let Some((_, v)) = fields.iter().find(|(n, _)| n == name) else {
+            return Err(format!("its draft's {name} is missing"));
+        };
+        if k >= visit.nargs {
+            continue;
+        }
+        out.v[k] = arg_bits(a.ty, v).ok_or_else(|| format!("its draft's {name} is not a {}", type_name(a.ty)))?;
+    }
+    Ok(out)
+}
+
+fn type_name(ty: ArgType) -> &'static str {
+    match ty {
+        ArgType::Ptr => "pointer (a whole number from 0 to 2^53 - 1)",
+        ArgType::U64 => "u64 (its decimal digits, as a string)",
+        ArgType::I64 => "i64 (its decimal digits, as a string)",
+        ArgType::U32 => "u32",
+        ArgType::I32 => "i32",
+        ArgType::U16 => "u16",
+        ArgType::I16 => "i16",
+        ArgType::U8 => "u8",
+        ArgType::I8 => "i8",
+        ArgType::Bool => "boolean",
+        ArgType::F32 | ArgType::F64 => "finite number",
+    }
+}
+
 impl Services {
     /// The build's list of the mods' sites read (once; `mod_sites.txt` in the game folder): how many lines it kept.
     pub fn sites_read(&self, path: &std::path::Path) -> usize {
@@ -316,7 +738,7 @@ impl Services {
         if bad > 0 {
             host_sys::log::warn(&format!("mods: {}: {bad} line(s) left out (not the build's format)", path.display()));
         }
-        h.rows = rows;
+        h.install(rows);
         h.rows.len()
     }
 
@@ -348,42 +770,102 @@ impl Services {
         Ok(())
     }
 
-    fn slot_listened(h: &HooksService, slot: u32) -> bool {
-        h.rows.iter().any(|r| r.slot == Some(slot) && !r.listeners.is_empty())
+    /// A mod's first clash at its sites (two mods answering at one point, or its answer over the game's own), for
+    /// its Mods tab row: "Both A and B answer at the site gate: B's answer is used".
+    #[must_use]
+    pub fn sites_note(&self, id: &str) -> Option<String> {
+        let shared = Arc::clone(&self.hooks.borrow().shared);
+        let c = shared.clashes.lock().unwrap_or_else(PoisonError::into_inner);
+        c.notes.iter().find(|(m, _)| m == id).map(|(_, t)| t.clone())
     }
 
     fn hook_drop(&self, id: &ModId, site: &str, cb: CallbackId) {
         let mut h = self.hooks.borrow_mut();
         let Some(i) = h.rows.iter().position(|r| r.owner == id.as_str() && r.name == site) else { return };
         h.rows[i].listeners.retain(|(m, c)| !(m == id && *c == cb));
-        if let Some(s) = h.rows[i].slot
-            && !Self::slot_listened(&h, s)
-        {
-            modsite::enable(s, false);
+        h.row_idle(i);
+    }
+
+    /// A serial site's visit told in place, on the main thread between two phases (the token `phase::in_place`
+    /// lent; the host's [`InPlace`] calls it): `row`'s listeners, and for a slot every row of its chain in turn, each
+    /// filter seeing the arguments as the one before left them and the answer so far. The site's answer, and whether
+    /// `visit`'s values are to be written back.
+    pub fn visit_now(&mut self, main: &MainThread, scripts: &mut dyn ScriptHost, row: usize, visit: &mut HookVisit) -> Answer {
+        let (chain, shared) = {
+            let h = self.hooks.get_mut();
+            let chain: Vec<(usize, Row)> = match h.rows.get(row) {
+                None => Vec::new(),
+                Some(r) => match r.slot {
+                    Some(s) => h.rows.iter().enumerate().filter(|(_, x)| x.slot == Some(s)).map(|(i, x)| (i, x.clone())).collect(),
+                    None => vec![(row, r.clone())],
+                },
+            };
+            (chain, Arc::clone(&h.shared))
+        };
+        for (i, r) in &chain {
+            let before = visit.given;
+            let at = format!("longshot/hooks listener of site {}", r.name);
+            for (m, cb) in &r.listeners {
+                if !self.runs(m) || !scripts.callback_live(m, *cb) {
+                    continue;
+                }
+                let args = args_record(r, &visit.visit);
+                if r.shape != Shape::Filter {
+                    let _ = scripts.call_kept(main, self, m, *cb, &[args, Value::Bool(visit.answer)], &at);
+                    continue;
+                }
+                let Some((draft, answer)) = scripts.hook_filter(main, self, m, *cb, args, visit.answer, &at) else { continue };
+                match draft_back(&r.args, &r.arg_index, &draft, &visit.visit) {
+                    Ok(v) => {
+                        visit.visit = v;
+                        visit.wrote = true;
+                        if r.answers
+                            && let Some(a) = answer
+                        {
+                            visit.answer = a;
+                            visit.given = Some(*i);
+                        }
+                    }
+                    Err(why) => scripts.fault_mod(main, m, &at, &format!("{why}: nothing is written back")),
+                }
+            }
+            if let (Some(b), Some(by)) = (before, visit.given)
+                && b != by
+            {
+                shared.clash(b, Some(by));
+            }
         }
+        Answer { answer: i32::from(visit.answer), write_back: visit.wrote }
     }
 
     /// The visits recorded since the last frame told to their sites' listeners (after the actors' events).
     pub(crate) fn hooks_step(&mut self, main: &MainThread, scripts: &mut dyn ScriptHost) {
+        let shared = Arc::clone(&self.hooks.get_mut().shared);
         let (visits, lost) = {
-            let h = self.hooks.get_mut();
-            let mut ring = h.ring.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut ring = shared.ring.lock().unwrap_or_else(PoisonError::into_inner);
             (std::mem::take(&mut ring.visits), std::mem::take(&mut ring.dropped))
         };
+        let missed = shared.missed.swap(0, Ordering::Relaxed);
+        if missed > 0 {
+            host_sys::log::debug(&format!(
+                "mod runtime: the mods' serial sites were reached {missed} times while a script ran: not told"
+            ));
+        }
+        self.hooks.get_mut().rows.iter_mut().for_each(|r| r.retired.retain(|g| !g.passed()));
         let any = self.hooks.get_mut().rows.iter().any(|r| !r.listeners.is_empty());
         if !any {
             return;
         }
-        for v in visits {
-            let rows: Vec<Row> = self.hooks.get_mut().rows.iter().filter(|r| r.slot == Some(v.slot)).cloned().collect();
+        for (row, v) in visits {
+            let rows: Vec<Row> = {
+                let h = self.hooks.get_mut();
+                match row {
+                    Some(i) => h.rows.get(i).cloned().into_iter().collect(),
+                    None => h.rows.iter().filter(|r| r.slot == Some(v.slot)).cloned().collect(),
+                }
+            };
             for r in rows {
-                let args = Value::Record(
-                    r.args
-                        .iter()
-                        .zip(&r.arg_index)
-                        .map(|((a, name), &k)| (name.clone(), arg_value(a.ty, v.v.get(k).copied().unwrap_or(0))))
-                        .collect(),
-                );
+                let args = args_record(&r, &v);
                 let at = format!("longshot/hooks listener of site {}", r.name);
                 for (m, cb) in &r.listeners {
                     if self.runs(m) && scripts.callback_live(m, *cb) {
@@ -400,7 +882,7 @@ impl Services {
                 "mod runtime: the mods' sites were reached more than {HOOKS_RING} times in a frame: {lost} visits were not told"
             ));
         }
-        // (listeners whose subscription ended let go, their slots off)
+        // (listeners whose subscription ended let go: their slots off, their handlers on the game's sites taken off)
         let ended: Vec<(ModId, String, CallbackId)> = h
             .rows
             .iter()
@@ -412,11 +894,13 @@ impl Services {
         }
     }
 
-    /// A stopped mod's listeners let go and its data rules set back to off.
+    /// A stopped mod's listeners let go (its rows' slots off, their handlers taken off the game's sites) and its data
+    /// rules set back to off.
     pub(crate) fn hooks_gone(&self, id: &ModId) {
         let mut h = self.hooks.borrow_mut();
-        let mut off = Vec::new();
-        for r in &mut h.rows {
+        for i in 0..h.rows.len() {
+            let r = &mut h.rows[i];
+            let had = !r.listeners.is_empty();
             r.listeners.retain(|(m, _)| m != id);
             if r.owner == id.as_str()
                 && r.shape == Shape::Data
@@ -424,13 +908,8 @@ impl Services {
             {
                 modsite::set_value(s, 0.0);
             }
-            if let Some(s) = r.slot {
-                off.push(s);
-            }
-        }
-        for s in off {
-            if !Self::slot_listened(&h, s) {
-                modsite::enable(s, false);
+            if had {
+                h.row_idle(i);
             }
         }
     }
@@ -445,6 +924,19 @@ impl Services {
         };
         ApiError::new(ErrorClass::UnknownName, m)
     }
+
+    /// The slots' handler set, and the host's in-place visits taken (at the first listener).
+    fn hooks_handler(&self, h: &mut HooksService) {
+        if h.handler_set {
+            return;
+        }
+        h.handler_set = true;
+        if let Some(ip) = self.hosts().in_place {
+            let _ = h.shared.in_place.set(ip);
+        }
+        let shared = Arc::clone(&h.shared);
+        modsite::set_handler(Some(Arc::new(move |v: &mut Visit, _g: &mut guest::GuestCtx<'_>| slot_visit(&shared, v))));
+    }
 }
 
 impl HooksApi for Services {
@@ -454,8 +946,7 @@ impl HooksApi for Services {
             return Err(Self::row_unknown(None, site));
         };
         let r = &h.rows[i];
-        if !r.built() || r.slot.is_none() {
-            // (one of the game's sites by name: not hooked by this port, see the module's doc)
+        if !r.built() {
             return Err(Self::row_unknown(Some(r), site));
         }
         if r.shape == Shape::Data {
@@ -467,18 +958,10 @@ impl HooksApi for Services {
                 r.name
             )));
         }
-        if !h.handler_set {
-            h.handler_set = true;
-            let ring = Arc::clone(&h.ring);
-            modsite::set_handler(Some(Arc::new(move |v: &mut Visit, _g: &mut guest::GuestCtx<'_>| {
-                let mut r = ring.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                if r.visits.len() < HOOKS_RING {
-                    r.visits.push(*v);
-                } else {
-                    r.dropped = r.dropped.saturating_add(1);
-                }
-                modsite::Answer::default()
-            })));
+        self.hooks_handler(&mut h);
+        if !h.rows[i].engine.is_empty() {
+            let load = self.load_order.borrow().iter().position(|m| m == cx.mod_id).unwrap_or(0xffff).min(0xffff);
+            h.engine_hook(i, chain::order::MOD as i32 + load as i32)?;
         }
         h.rows[i].listeners.push((cx.mod_id.clone(), r#fn));
         if let Some(s) = h.rows[i].slot {
@@ -558,5 +1041,100 @@ mod tests {
         assert_eq!((rows[0].place, rows[0].chain, rows[1].place), (1, 2, 2));
         assert_eq!(rows[1].arg_index, vec![0, 1]);
         assert!(!rows[2].built());
+    }
+
+    #[test]
+    fn a_rows_answer_is_read_from_its_form_and_a_slot_takes_one_form() {
+        let text = "# mod_sites.txt 2: test\n\
+            a/x\tsha256:1\tgate\t5\tserial\tfilter\tbranch\t0\t-\tw0:u32:n\t-\t\n\
+            b/y\tsha256:2\tlook\t5\tserial\tevent\tafter\t0\t-\tw0:u32:n\t-\t\n";
+        let (rows, bad) = read_list(text).unwrap();
+        assert!(rows[0].answers && !rows[1].answers);
+        assert_eq!(bad, 1, "a row that does not answer cannot join a slot whose first row does");
+        assert!(!rows[1].built());
+    }
+
+    #[test]
+    fn a_filters_draft_is_read_back_at_each_arguments_type() {
+        let args: Vec<(Arg, String)> = ["w0:u8:small", "x1:i64:big", "s0:f32:k", "w2:bool:on", "x3:ptr:p"]
+            .iter()
+            .map(|a| parse_arg(a).unwrap())
+            .collect();
+        let idx: Vec<usize> = (0..args.len()).collect();
+        let visit = Visit { slot: 1, nargs: 5, v: [9, 0, 0, 0, 0, 0, 0, 0] };
+        let draft = |small: Value, big: Value, k: Value, on: Value, p: Value| {
+            Value::Record(vec![
+                ("small".into(), small),
+                ("big".into(), big),
+                ("k".into(), k),
+                ("on".into(), on),
+                ("p".into(), p),
+            ])
+        };
+        let ok = draft_back(
+            &args,
+            &idx,
+            &draft(Value::Int(255), Value::String("-2".into()), Value::Number(1.5), Value::Bool(true), Value::Number(4096.0)),
+            &visit,
+        )
+        .unwrap();
+        assert_eq!(ok.v[..5], [255, (-2i64) as u64, u64::from(1.5f32.to_bits()), 1, 4096]);
+        let wrong = [
+            draft(Value::Int(256), Value::String("1".into()), Value::Int(0), Value::Bool(false), Value::Int(0)),
+            draft(Value::Int(1), Value::Int(1), Value::Int(0), Value::Bool(false), Value::Int(0)),
+            draft(Value::Int(1), Value::String("1".into()), Value::Number(f64::NAN), Value::Bool(false), Value::Int(0)),
+            draft(Value::Int(1), Value::String("1".into()), Value::Int(0), Value::Int(1), Value::Int(0)),
+            draft(Value::Number(1.5), Value::String("1".into()), Value::Int(0), Value::Bool(false), Value::Int(0)),
+            draft(Value::Int(1), Value::String("1".into()), Value::Int(0), Value::Bool(false), Value::Int(-1)),
+            Value::Record(vec![("small".into(), Value::Int(1))]),
+            Value::Null,
+        ];
+        for (k, d) in wrong.iter().enumerate() {
+            assert!(draft_back(&args, &idx, d, &visit).is_err(), "draft {k} is refused");
+        }
+    }
+
+    #[test]
+    fn an_engine_row_is_hooked_by_its_first_listener_and_let_go_after_the_grace() {
+        let text = "# mod_sites.txt 2: test\n\
+            a/x\tsha256:1\tpouch\t-\tserial\tevent\tafter\t0\t-\tx0:ptr:item\titems.pouchAdded\t\n\
+            a/x\tsha256:1\tsleep\t-\tworker\tevent\tafter\t0\t-\t-\tbarrier.sleepClaim\t\n\
+            a/x\tsha256:1\tnone\t-\tserial\tevent\tafter\t0\t-\t-\tno.suchSite\t\n";
+        let (rows, bad) = read_list(text).unwrap();
+        assert_eq!(bad, 0);
+        assert!(rows[0].built() && rows[0].chain == 1);
+        assert!(!rows[1].built() && rows[1].note.contains("outcome"), "an outcome site is listed with the chain's note");
+        assert!(!rows[2].built() && rows[2].note.contains("no hook site"));
+        let mut h = HooksService::default();
+        h.install(rows);
+        h.engine_hook(0, chain::order::MOD as i32).unwrap();
+        assert!(h.rows[0].handle.is_some());
+        h.engine_hook(0, chain::order::MOD as i32).unwrap();
+        h.rows[0].listeners.push((ModId::new("a/x"), CallbackId(1)));
+        h.row_idle(0);
+        assert!(h.rows[0].handle.is_some(), "kept while it has a listener");
+        h.rows[0].listeners.clear();
+        h.row_idle(0);
+        assert!(h.rows[0].handle.is_none());
+        assert_eq!(h.rows[0].retired.len(), 1);
+        game_sites::retire::reclaim();
+        assert!(h.rows[0].retired[0].passed(), "no hook was in the chain");
+    }
+
+    #[test]
+    fn a_clash_is_noted_for_both_mods_once() {
+        let text = "# mod_sites.txt 2: test\n\
+            a/x\tsha256:1\tgate\t7\tserial\tfilter\tbranch\t0\t-\t-\t-\t\n\
+            b/y\tsha256:2\tdoor\t7\tserial\tfilter\tbranch\t0\t-\t-\t-\t\n";
+        let (rows, _) = read_list(text).unwrap();
+        let mut h = HooksService::default();
+        h.install(rows);
+        h.shared.clash(0, Some(1));
+        h.shared.clash(0, Some(1));
+        let c = h.shared.clashes.lock().unwrap();
+        assert_eq!(c.said.len(), 1);
+        assert_eq!(c.notes.len(), 2);
+        assert_eq!(c.notes[0].1, "Both a/x and b/y answer at the site gate: b/y's answer is used");
+        assert_eq!(c.notes[1].1, "Both a/x and b/y answer at the site door: b/y's answer is used");
     }
 }

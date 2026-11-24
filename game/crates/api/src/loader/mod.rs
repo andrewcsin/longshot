@@ -2428,8 +2428,15 @@ impl Loader {
             State::Off => String::new(),
             State::Content => self.files_note(r).into(),
             State::Running => {
-                let claims = services.map(|s| s.claims.borrow().note(&r.id)).unwrap_or_default();
-                if claims.is_empty() { "Running.".into() } else { format!("Running. {claims}") }
+                let mut n = String::from("Running.");
+                let notes = services.map(|s| [s.claims.borrow().note(&r.id), s.sites_note(&r.id).unwrap_or_default()]);
+                for more in notes.into_iter().flatten() {
+                    if !more.is_empty() {
+                        n.push(' ');
+                        n.push_str(&more);
+                    }
+                }
+                n
             }
             State::Failed => format!("Did not start: {}.", r.why),
             State::Stopped => format!("Stopped for this session: {}.", r.why),

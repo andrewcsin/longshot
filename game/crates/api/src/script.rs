@@ -92,6 +92,32 @@ pub trait ScriptHost {
         let _ = (id, cb);
     }
 
+    /// A hook site's filter listener (`longshot/hooks`, a serial filter told in place) called now with `draft` (a
+    /// record of the site's named arguments) sealed and `answer`, the answer so far, as its second argument, under the
+    /// callback budget (`at` names it in a fault): the draft as the listener left it, and its answer (`None`: it
+    /// returned nothing or null, passing the answer on). `None` when it is gone, threw, ran out of time, or left a
+    /// draft that is no plain record (the engine faults the mod as for any callback).
+    #[allow(clippy::too_many_arguments)]
+    fn hook_filter(
+        &mut self,
+        main: &MainThread,
+        services: &mut Services,
+        id: &ModId,
+        cb: CallbackId,
+        draft: Value,
+        answer: bool,
+        at: &str,
+    ) -> Option<(Value, Option<bool>)> {
+        let _ = (main, services, id, cb, draft, answer, at);
+        None
+    }
+
+    /// A fault of a mod's that its call did not throw (a hook filter's draft with a field of another type), counted
+    /// as a thrown error is: `at` names where, `what` what.
+    fn fault_mod(&mut self, main: &MainThread, id: &ModId, at: &str, what: &str) {
+        let _ = (main, id, at, what);
+    }
+
     /// What arrives for a mod (another mod's event, a registry's change, a socket's message) delivered to the
     /// together source's `onDeliver`: `kind` and the values.
     fn deliver(&mut self, main: &MainThread, services: &mut Services, id: &ModId, kind: &str, args: &[Value]) {

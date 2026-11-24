@@ -56,6 +56,50 @@ Steer it with your own input: an exclusive `input.pad.intercept` that reads the 
 controller from Link while you fly ([input.md](input.md)), and a `pointer.capture()` gives the mouse while you hold the
 camera.
 
+## Rigs: a view on Link, looked around by the stick
+
+`override(rig)` takes more than a field of view. A rig is data the game works out where it builds its view, every frame,
+so a view attached to Link follows him with no frame of delay and no script runs there:
+
+```js
+using view = camera.override({
+  attach: "player",                     // the eye on Link: his feet plus offset, turned with his facing
+  offset: { x: 0, y: 1.55, z: 0.15 },   // metres: x to his right, y up, z ahead
+  look: "input",                        // yaw and pitch, which the right stick turns
+  pitchMin: -70, pitchMax: 70,
+  fov: 75,
+  blendSeconds: 0.2,                    // eased from the game's view to this one
+});
+mouse.moved.on(({ dx, dy }) => {        // mouse look: a pointer capture's movement added to the angles
+  const a = view.angles();
+  view.setAngles(a.yaw - dx * 0.1, a.pitch - dy * 0.1);
+});
+```
+
+| Field | What | Left out |
+|---|---|---|
+| `attach` | `"world"`: the eye is where `setPosition` puts it. `"player"`: Link's feet plus `offset`, turned with his facing; while Link is not in play the game's view is drawn | `"world"` |
+| `offset` | With `"player"`, the eye from Link's feet in metres (each within 100); `setOffset` moves it | `{ x: 0, y: 1.5, z: 0 }` |
+| `look` | `"target"`: at the point `setTarget` sets. `"input"`: along a yaw and pitch the right stick turns (120 degrees a second across and 90 up and down at full tilt, up looks up, as the player holds the stick before any filter) and `setAngles` sets. `"fixed"`: the same angles, which only `setAngles` changes | `"input"` on Link, else `"target"` |
+| `pitchMin`, `pitchMax` | The lowest and highest pitch, from -89 to 89 | -80, 80 |
+| `fov` | 5 to 140 degrees | the game's |
+| `blendSeconds` | How long the view eases from the game's to the rig's when the override begins, 0 to 5. Releasing is at once | 0 |
+
+- Angles are degrees: the yaw about the world's up from +z toward +x (an actor's yaw), the pitch up from level. A rig
+  starts looking where the game's camera looks. `angles()` reads them (for a `"target"` rig, the direction to its
+  target); `setAngles` keeps the yaw from -180 up to 180 and holds the pitch to the limits.
+- The setters that do not fit the rig are a `ContextError`: `setPosition` on a rig on Link, `setOffset` on one in the
+  world, `setTarget` on one that looks by its angles, `setAngles` on one that looks at a point.
+- The game's camera keeps running underneath: the right stick turns it too, and Link walks by **its** direction, not
+  yours. A first-person mod keeps the stick from the game with an exclusive `pad.intercept` (cancel the right stick)
+  and turns the left stick into the view's direction there.
+- In the fake game a rig is drawn at once (no blend), on `game.player`'s position and facing.
+
+Not in this version (spec 9.10): `bone` (an eye on a bone of Link's model, as his head), `near`, `collide` and
+`drivePlayerFacing` (the game's own camera following the view, so the stick walks Link where you look), and hiding a
+part of Link's model. Each needs something of the game Longshot cannot reach yet; `offset` above Link's feet stands in
+for his head.
+
 ## Pausing the game and hiding the HUD
 
 ```js

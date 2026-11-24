@@ -1030,15 +1030,61 @@ fields = [
   { name = "overridden", type = "bool", doc = "True while a mod's `camera.override` sets the view." },
 ]
 
+[[enum]]
+name = "CameraAttach"
+since = "0.1"
+doc = "Where a camera override's eye is (`CameraRig.attach`)."
+values = [
+  { name = "world", doc = "A point of the world, which `setPosition` moves." },
+  { name = "player", doc = "On Link: his feet plus the rig's `offset`, turned with his facing, each time the game builds its view. While Link is not in play (a load, the title screen), the game's own view is drawn." },
+]
+
+[[enum]]
+name = "CameraLook"
+since = "0.1"
+doc = "Which way a camera override looks (`CameraRig.look`)."
+values = [
+  { name = "target", doc = "At a point of the world, which `setTarget` moves; it starts where the game's camera looks." },
+  { name = "input", doc = "Along its yaw and pitch, which the right stick turns each frame (as the player holds it, before any mod's filter: 120 degrees a second across, 90 up and down, at full tilt; up looks up), and `setAngles` sets. They start where the game's camera looks." },
+  { name = "fixed", doc = "Along its yaw and pitch, which only `setAngles` changes. They start where the game's camera looks." },
+]
+
+[[record]]
+name = "CameraOffset"
+since = "0.1"
+options = true
+doc = "Where a camera rig's eye is from Link's feet (`CameraRig.offset`), in metres, each part within 100 either way and 0 when left out."
+fields = [
+  { name = "x", type = "number", doc = "To his right." },
+  { name = "y", type = "number", doc = "Up." },
+  { name = "z", type = "number", doc = "Ahead of him." },
+]
+
 [[record]]
 name = "CameraRig"
 since = "0.1"
 options = true
-doc = """The options of `camera.override`: each may be left out (the view then starts where the game's camera is). A \
-field this version does not have is an ArgumentError. (Spec 9.10's rig also has `attach`, `look`, `when` and the rest: \
-a later version's.)"""
+doc = """The options of `camera.override`, its rig: each may be left out (the view then starts where the game's camera \
+is, and looks where it looks). A rig is data the game works out where it builds its view each frame, so a view \
+attached to Link follows him with no frame of delay and runs no script there. A field this version does not have is \
+an ArgumentError. (Spec 9.10's rig also has `bone`, `near`, `collide` and `drivePlayerFacing`: not in this version.)"""
 fields = [
   { name = "fov", type = "Degrees", doc = "The vertical field of view, 5 to 140; left out, the game's." },
+  { name = "attach", type = "CameraAttach", doc = "Where the eye is: `world` (left out: where `setPosition` puts it) or `player` (Link's feet plus `offset`, turned with him)." },
+  { name = "offset", type = "CameraOffset", doc = "With `attach: \"player\"`, the eye from Link's feet in metres: `x` to his right, `y` up, `z` ahead of him (a part left out, 0). Left out, (0, 1.5, 0): about an adult's eyes." },
+  { name = "look", type = "CameraLook", doc = "Which way it looks: left out, `input` when attached to Link, else `target`." },
+  { name = "pitchMin", type = "Degrees", doc = "With `look` `input` or `fixed`, the lowest pitch, -89 to 89 and not above `pitchMax`. Left out, -80." },
+  { name = "pitchMax", type = "Degrees", doc = "With `look` `input` or `fixed`, the highest pitch, -89 to 89. Left out, 80." },
+  { name = "blendSeconds", type = "Seconds", doc = "How long the view takes to move from the game's to the rig's when the override begins, 0 to 5 (smoothly, eased at both ends); left out, 0: at once." },
+]
+
+[[record]]
+name = "CameraAngles"
+since = "0.1"
+doc = "Which way a camera override looks, as its yaw and pitch (`CameraOverride.angles`). Frozen."
+fields = [
+  { name = "yaw", type = "Degrees", doc = "About the world's up, from +z toward +x (as an actor's yaw), -180 up to 180." },
+  { name = "pitch", type = "Degrees", doc = "Up from level, within the rig's `pitchMin` and `pitchMax`." },
 ]
 
 [[record]]
@@ -1131,16 +1177,53 @@ name = "setPosition"
 since = "0.1"
 permission = "camera.write"
 contexts = ["mod"]
-doc = "Moves the eye. Takes effect at the next view the game builds."
+doc = """Moves the eye. Takes effect at the next view the game builds. A ContextError on a rig attached to Link \
+(`setOffset` moves that one)."""
 params = [{ name = "position", type = "Vec3", doc = "The eye, in metres." }]
+throws = ["ContextError"]
 
 [[handle.function]]
 name = "setTarget"
 since = "0.1"
 permission = "camera.write"
 contexts = ["mod"]
-doc = "Turns the view to look at a point (at least a centimetre from the eye; up is the world's up)."
+doc = """Turns the view to look at a point (at least a centimetre from the eye; up is the world's up). A ContextError \
+on a rig that looks by its angles (`look` `input` or `fixed`: `setAngles` turns that one)."""
 params = [{ name = "target", type = "Vec3", doc = "The point, in metres." }]
+throws = ["ContextError"]
+
+[[handle.function]]
+name = "setOffset"
+since = "0.1"
+permission = "camera.write"
+contexts = ["mod"]
+doc = """Moves the eye of a rig attached to Link (`attach: "player"`), from his feet: `x` to his right, `y` up, `z` \
+ahead, in metres (each within 100). A ContextError on another."""
+params = [{ name = "offset", type = "Vec3", doc = "The eye from Link's feet, in metres." }]
+throws = ["ContextError"]
+
+[[handle.function]]
+name = "setAngles"
+since = "0.1"
+permission = "camera.write"
+contexts = ["mod"]
+doc = """Turns a rig that looks by its angles (`look` `input` or `fixed`): a yaw (any number of degrees, kept from -180 \
+up to 180) and a pitch, held to its `pitchMin` and `pitchMax`. Mouse look is `pointer.capture()`'s movement added here. A \
+ContextError on a rig that looks at a point."""
+params = [
+  { name = "yaw", type = "Degrees", doc = "About the world's up, from +z toward +x." },
+  { name = "pitch", type = "Degrees", doc = "Up from level." },
+]
+throws = ["ContextError"]
+
+[[handle.function]]
+name = "angles"
+since = "0.1"
+permission = "camera.write"
+contexts = ["mod"]
+doc = """Which way the view looks now, as a yaw and a pitch: a rig's own angles (after this frame's stick), or for one \
+that looks at a point, the direction from its eye to it (its eye on Link: as of the last view the game built)."""
+returns = { type = "CameraAngles", doc = "The yaw and pitch, a fresh record." }
 
 [[handle.function]]
 name = "setFov"

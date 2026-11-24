@@ -90,6 +90,7 @@ SETUP_KEYS = ("quality_preset", "upscaler", "resolution", "output_res", "frame_g
 # (set by the queue, the build and the control bridge's supervisor for each run: never compared. HOS_CONTROL is the bridge's
 #  socket, a name of its own each run; HOS_CONTROL_MEM and HOS_CONTROL_PEER_SID change what a run can do and stay compared)
 RUN_ONLY = re.compile(r"LONGSHOT_BUILD_NAME$|LONGSHOT_JOB|HOS_CONTROL$")
+UNREADY_ROW_TEXT = "Load an area"   # (gpu/vk/menu/sim_turf_settings.h decimal: shown while a per-area row is locked)
 # (a switch's menu row, as its switches.def row names its options-file key: "the options file's fullscreen=",
 # "(frame_rate_cap in the options file)")
 MENU_KEY = re.compile(r"options file's (\w+)=|\((\w+) in the options file\)")
@@ -317,6 +318,8 @@ def what_ran(status, options, facts, skip=()):
     """What a run is compared on: the renderer, the window, every menu row's text, the switches set (less skip)"""
     return {"renderer": status.get("renderer"), "window": status.get("window"),
             "options": {r["key"]: r.get("text", r.get("value")) for r in options if r.get("key") not in skip},
+            "unready": sorted(r["key"] for r in options
+                              if r.get("fixed") and r.get("text") == UNREADY_ROW_TEXT and r.get("key") not in skip),
             "switches": {k: v for k, v in facts["switches"].items() if k not in skip and not RUN_ONLY.match(k)}}
 
 
@@ -325,13 +328,27 @@ def differences(ran, version_counts=False):
     they agree"""
     keys = sorted(ran)
     out = []
+    if len(keys) < 2:
+        return out
+    ref0 = ran[keys[0]]
     for key in keys[1:]:
-        r, ref = ran[key], ran[keys[0]]
-        pairs = [(part, r.get(part), ref.get(part)) for part in ("renderer", "window") + (("version",) if version_counts else ())]
-        pairs += [("%s %s" % (part, k), r[part].get(k), ref[part].get(k))
-                  for part in ("options", "switches") for k in sorted(set(r[part]) | set(ref[part]))]
+        r = ran[key]
+        pairs = [(part, r.get(part), ref0.get(part)) for part in ("renderer", "window") + (("version",) if version_counts else ())]
+        pairs += [("switches %s" % k, r["switches"].get(k), ref0["switches"].get(k))
+                  for k in sorted(set(r["switches"]) | set(ref0["switches"]))]
         out += ["%s: %s%d has %r, %s%d %r" % (what, key[0], key[1], mine, keys[0][0], keys[0][1], theirs)
                 for what, mine, theirs in pairs if mine != theirs]
+    opt_keys = sorted({k for r in ran.values() for k in r["options"]})
+    for k in opt_keys:
+        ready = [key for key in keys if k not in (ran[key].get("unready") or ())]
+        if len(ready) < 2:
+            continue
+        ref_key = ready[0]
+        theirs = ran[ref_key]["options"].get(k)
+        for key in ready[1:]:
+            mine = ran[key]["options"].get(k)
+            if mine != theirs:
+                out.append("options %s: %s%d has %r, %s%d %r" % (k, key[0], key[1], mine, ref_key[0], ref_key[1], theirs))
     return out
 
 
@@ -694,8 +711,6 @@ def run_one(plan, side, k, pinned):
             drive.teleport(g, scene["dest"][0], scene["dest"][1], scene["age"])
         if scene["hour"] is not None:
             g.cheat(route.TIME_ACTION + scene["hour"])
-        status = g.must("status")
-        options = g.must("option_get", timeout=30).get("options") or []
         lap(clock, "teleport")
         phase = "warm-up"
         t0 = time.monotonic()
@@ -704,6 +719,8 @@ def run_one(plan, side, k, pinned):
             if time.monotonic() - t0 >= plan["warmup"] and settled(read_trace(trace)):
                 r["warm"] = True
                 break
+        status = g.must("status")
+        options = g.must("option_get", timeout=30).get("options") or []
         lap(clock, "warm-up")
         phase = "measured"
         rows = read_trace(trace)

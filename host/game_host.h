@@ -171,6 +171,11 @@ void hos_options_save(void);
 int hos_input_taken(void);
 int hos_key_down(int vk);
 
+/* ---- (host/nn_fs.c, host/nn_applet.c) for the game's Rust */
+int hos_fs_save_root(char *out, size_t cap);   /* the save folder's host path, held until hos_fs_save_end: 1, or 0 before it is mounted */
+void hos_fs_save_end(void);                      /* lets go of what hos_fs_save_root held */
+const char *hos_game_language(void);             /* the game's language as the player chose it */
+
 #ifdef __cplusplus
 }
 #endif

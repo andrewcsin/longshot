@@ -40,6 +40,32 @@ fn host_str(p: *const c_char) -> Option<String> {
 
 /// Guest memory: the host's window over the guest's address space.
 pub mod mem {
+    /// The class of guest memory `[addr, addr + len)` is wholly in (`region::*`), 0 when it is not wholly mapped.
+    #[must_use]
+    pub fn region(addr: u64, len: u64) -> i32 {
+        #[cfg(not(feature = "fake"))]
+        {
+            // SAFETY: a value call.
+            unsafe { crate::ffi::hos_mem_region(addr, len) }
+        }
+        #[cfg(feature = "fake")]
+        {
+            if crate::fake::range(addr, len).is_some() { region::HEAP } else { 0 }
+        }
+    }
+
+    /// [`region`]'s classes.
+    pub mod region {
+        /// The game's image.
+        pub const IMAGE: i32 = 1;
+        /// Longshot's own objects.
+        pub const SYSTEM: i32 = 2;
+        /// The heap.
+        pub const HEAP: i32 = 3;
+        /// An address region the game mapped.
+        pub const REGION: i32 = 4;
+    }
+
     use core::ptr::NonNull;
 
     /// A host pointer to the `len` guest bytes at `addr`, or `None` when any of them is outside the guest window
@@ -470,6 +496,50 @@ pub mod time {
 
 /// What this build is.
 pub mod info {
+    /// The game's language as the player chose it (`"en-US"`, `"fr"` ...); `"en-US"` when the host has none.
+    #[must_use]
+    pub fn game_language() -> String {
+        #[cfg(not(feature = "fake"))]
+        {
+            // SAFETY: the host's static string, or null.
+            crate::host_str(unsafe { crate::ffi::hos_game_language() }).filter(|s| !s.is_empty()).unwrap_or_else(|| "en-US".to_owned())
+        }
+        #[cfg(feature = "fake")]
+        {
+            "en-US".to_owned()
+        }
+    }
+
+    /// Every movie's totals this session (the performance summary's five numbers).
+    #[must_use]
+    pub fn movie_stats() -> [i64; 5] {
+        #[cfg(not(feature = "fake"))]
+        {
+            let mut out = [0i64; 5];
+            // SAFETY: out holds the five numbers the host writes.
+            unsafe { crate::ffi::hos_movie_stats(out.as_mut_ptr()) };
+            out
+        }
+        #[cfg(feature = "fake")]
+        {
+            [0; 5]
+        }
+    }
+
+    /// The screens kept whole at this present (the Ultrawide menus row's mask, or `HOS_WIDE_KEEP`'s).
+    #[must_use]
+    pub fn wide_keep_mask() -> u32 {
+        #[cfg(not(feature = "fake"))]
+        {
+            // SAFETY: a host global read atomically.
+            unsafe { crate::ffi::hos_wide_keep_mask.load(core::sync::atomic::Ordering::Relaxed) }
+        }
+        #[cfg(feature = "fake")]
+        {
+            0
+        }
+    }
+
     /// `"<release> (source <fingerprint>)"`.
     #[must_use]
     pub fn version() -> String {
@@ -1600,6 +1670,54 @@ pub mod romfs {
 /// The game folder's own files.
 pub mod files {
     use std::path::Path;
+
+    /// A host file read and decoded whole (a `.zs` file of a mod's layer, with the game's dictionaries), at most
+    /// `limit` bytes decoded; `None` when it is missing, larger, or not zstd.
+    #[must_use]
+    pub fn zs_read(path: &Path, limit: usize) -> Option<Vec<u8>> {
+        #[cfg(not(feature = "fake"))]
+        {
+            let p = crate::c_string(&path.to_string_lossy());
+            let mut n = 0usize;
+            // SAFETY: a NUL-terminated path and a local; the host returns null or a malloc'd buffer of n bytes.
+            let data = unsafe { crate::ffi::hos_zs_read(p.as_ptr(), &raw mut n, limit) };
+            if data.is_null() {
+                return None;
+            }
+            // SAFETY: data holds n bytes the host allocated; copied, then freed with the host's free.
+            let out = unsafe { core::slice::from_raw_parts(data, n) }.to_vec();
+            // SAFETY: data came from the host's allocator and is not used again.
+            unsafe { crate::mem::free_host(data.cast()) };
+            Some(out)
+        }
+        #[cfg(feature = "fake")]
+        {
+            let _ = limit;
+            std::fs::read(path).ok()
+        }
+    }
+
+    /// The save folder's host path (`/` separators), `None` before the game mounted it.
+    #[must_use]
+    pub fn save_root() -> Option<String> {
+        #[cfg(not(feature = "fake"))]
+        {
+            let mut buf = vec![0 as core::ffi::c_char; 4096];
+            // SAFETY: buf is writable for its length; the host holds the save folder until hos_fs_save_end.
+            if unsafe { crate::ffi::hos_fs_save_root(buf.as_mut_ptr(), buf.len()) } == 0 {
+                return None;
+            }
+            // SAFETY: the host wrote a NUL-terminated path into buf.
+            let root = unsafe { core::ffi::CStr::from_ptr(buf.as_ptr()) }.to_string_lossy().replace('\\', "/");
+            // SAFETY: pairs the hos_fs_save_root above.
+            unsafe { crate::ffi::hos_fs_save_end() };
+            Some(root)
+        }
+        #[cfg(feature = "fake")]
+        {
+            None
+        }
+    }
 
     /// The part of a host path under the RomFS folder the game is served from (to read with [`crate::romfs`]),
     /// `None` when it is not in it.

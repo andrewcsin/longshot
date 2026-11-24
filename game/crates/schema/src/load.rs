@@ -314,10 +314,9 @@ impl Ctx<'_> {
             }
             // (a record parameter is an options record with fields, every one of which may be left out, or a plain
             //  record of scalars, every field given: a position)
-            let mut plain = false;
             if let Type::Record(rn) = &t {
                 let r = self.record(rn);
-                plain = !r.options;
+                let mut plain = !r.options;
                 if plain {
                     for x in &r.fields {
                         if let Type::Optional(inner) = &x.ty

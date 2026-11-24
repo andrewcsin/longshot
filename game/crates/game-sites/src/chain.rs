@@ -169,7 +169,7 @@ impl<'g> SiteCx<'g, '_> {
         let raw = self.guest.as_raw();
         let me = core::ptr::from_mut(self).cast::<c_void>();
         let place = places::claim(raw);
-        let saved = place.map(|p| p.swap(me));
+        let saved = place.map(|p| p.swap(me, Ordering::AcqRel));
         // SAFETY: raw is this hook's own context, which the guest borrow above came from; nothing touches self
         // through its reference while the C runs (a hos_site_next it makes reaches self through `me`, below).
         let r = unsafe { f(raw) };

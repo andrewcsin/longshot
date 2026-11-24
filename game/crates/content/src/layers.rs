@@ -342,15 +342,11 @@ impl Builder<'_> {
     /// merged into it (the size table). At most [`SERVED_MAX`] paths; one more is ignored, as the C did.
     pub fn serve(&mut self, key: &str, host: &Path, whole: bool) {
         let served = &mut self.table.served;
-        match served.iter_mut().find(|s| s.key == key) {
-            Some(s) => {
-                host.clone_into(&mut s.host);
-                s.whole = whole;
-            }
-            None if served.len() < SERVED_MAX => {
-                served.push(Served { key: key.to_owned(), host: host.to_owned(), whole, told: AtomicBool::new(false) });
-            }
-            None => {}
+        if let Some(s) = served.iter_mut().find(|s| s.key == key) {
+            host.clone_into(&mut s.host);
+            s.whole = whole;
+        } else if served.len() < SERVED_MAX {
+            served.push(Served { key: key.to_owned(), host: host.to_owned(), whole, told: AtomicBool::new(false) });
         }
     }
 

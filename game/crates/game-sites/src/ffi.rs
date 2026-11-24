@@ -224,6 +224,14 @@ unsafe impl Send for CPhase {}
 // SAFETY: as Send.
 unsafe impl Sync for CPhase {}
 
+impl CPhase {
+    /// The callback called with its user pointer (taken whole, so a closure holds the `CPhase`, not its raw fields).
+    fn call(&self, frame: u64) {
+        // SAFETY: the caller of game_phase_add's contract.
+        unsafe { (self.f)(self.user, frame) };
+    }
+}
+
 /// `game_phase_add`: a handle > 0, or 0 when `f` is null or the phase is unknown.
 ///
 /// # Safety
@@ -241,10 +249,7 @@ pub unsafe extern "C" fn game_phase_add(
     let h = phase::add(
         Phase::Acquire,
         order,
-        Arc::new(move |_, frame| {
-            // SAFETY: the caller's contract.
-            unsafe { (c.f)(c.user, frame) };
-        }),
+        Arc::new(move |_, frame| c.call(frame)),
     );
     c_int::try_from(h.as_raw()).unwrap_or(0)
 }

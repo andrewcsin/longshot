@@ -407,7 +407,7 @@ mod tests {
 
     #[test]
     fn reads_values_in_order() {
-        let v = parse(br#"{"b": [1, 2.5, -3e2], "a": "xé😀", "c": null, "d": true}"#).unwrap();
+        let v = parse(r#"{"b": [1, 2.5, -3e2], "a": "xé😀", "c": null, "d": true}"#.as_bytes()).unwrap();
         let o = v.as_object().unwrap();
         assert_eq!(o.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), ["b", "a", "c", "d"]);
         assert_eq!(v.get("b").unwrap().as_array().unwrap()[2], Json::Number(-300.0));

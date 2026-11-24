@@ -93,10 +93,73 @@ pub struct Net<'a> {
 }
 
 impl Net<'static> {
-    /// curl's (build_driver::tools::store).
+    /// curl's: build_driver::tools::store's, https only; an `http://` address (RELEASE_UPLOAD_API, the server on the
+    /// runners' own network: [`Bases::mirror`]) by a curl of its own, which follows a redirect to https only.
     pub fn curl() -> Net<'static> {
-        Net { json: &store::json, file: &store::download_checked }
+        Net { json: &curl_json, file: &curl_file }
     }
+}
+
+fn plain_curl() -> Command {
+    let mut c = Command::new("curl");
+    c.args(["-q", "--globoff", "--proto", "=http,https", "--proto-redir", "=https", "-fsSL"]);
+    c.args(["--retry", "3", "--connect-timeout", "60", "-A", "longshot-tools"]);
+    c
+}
+
+fn curl_json(url: &str) -> Result<Value, String> {
+    if !url.starts_with("http://") {
+        return store::json(url);
+    }
+    let o = plain_curl()
+        .args(["--max-time", "120", "-H", "Accept: application/json"])
+        .arg(url)
+        .output()
+        .map_err(|e| format!("curl did not start: {e}"))?;
+    if !o.status.success() {
+        return Err(format!("{url}: curl failed ({})", o.status));
+    }
+    serde_json::from_slice(&o.stdout).map_err(|e| format!("{url}: not JSON ({e})"))
+}
+
+fn curl_file(url: &str, to: &Path, sha256: &str, size: u64) -> Result<(), String> {
+    if !url.starts_with("http://") {
+        return store::download_checked(url, to, sha256, size);
+    }
+    let mut part = to.as_os_str().to_owned();
+    part.push(".part");
+    let part = PathBuf::from(part);
+    let got = plain_curl()
+        .args(["--speed-limit", "1024", "--speed-time", "60", "--max-filesize", &size.to_string(), "-o"])
+        .arg(&part)
+        .arg(url)
+        .status()
+        .map_err(|e| format!("curl did not start: {e}"))
+        .and_then(|s| if s.success() { Ok(()) } else { Err(format!("{url}: curl failed ({s})")) })
+        .and_then(|()| archive::sha256_file(&part))
+        .and_then(|(sha, n)| {
+            if sha == sha256 && n == size {
+                std::fs::rename(&part, to).map_err(|e| format!("{}: {e}", to.display()))
+            } else {
+                Err(format!("{url}: {n} bytes, SHA-256 {sha}; {size} bytes, {sha256} wanted"))
+            }
+        });
+    let _ = std::fs::remove_file(&part);
+    got
+}
+
+/// The length of `url`'s `scheme://host[:port]`, None without one.
+fn origin_len(url: &str) -> Option<usize> {
+    let (scheme, rest) = url.split_once("://")?;
+    let host = rest.split('/').next().filter(|h| !h.is_empty())?;
+    Some(scheme.len() + 3 + host.len())
+}
+
+/// `url` on `server`'s scheme and host (`<server>/api/v1`, its path dropped as Tooling's release.py download() does),
+/// when `url` is on `public`'s; else None.
+pub fn through(url: &str, public: &str, server: &str) -> Option<String> {
+    let (u, p, s) = (origin_len(url)?, origin_len(public)?, origin_len(server)?);
+    (url[..u].eq_ignore_ascii_case(&public[..p])).then(|| format!("{}{}", &server[..s], &url[u..]))
 }
 
 /// What [`fetch_bases`] looks for.
@@ -107,6 +170,9 @@ pub struct Bases<'a> {
     pub not: &'a str,
     pub out: &'a Path,
     pub api: &'a str,
+    /// The same server by another address, FORGEJO_UPLOAD_API (`<server>/api/v1`: past Cloudflare, as publish's
+    /// downloads and uploads go): each request on `api`'s server tried there first, then at its public address.
+    pub mirror: Option<&'a str>,
     pub repo: &'a str,
     pub keep: usize,
 }
@@ -114,18 +180,43 @@ pub struct Bases<'a> {
 /// The last `keep` releases of the channel (but `not`) that published this platform's full file, into `out`, newest
 /// first; each said by `say`. A release whose manifest or full file cannot be had or checked is left out and the next
 /// one taken; a release list that cannot be read leaves the bases found so far (none: the release has no deltas, and
-/// launchers take its full file). Never fails but for `out` itself.
+/// launchers take its full file). Fewer than `keep` while more of the channel's releases have the platform's files, or
+/// with a list that could not be read, is said as a CI warning (`::warning::`): launchers on the missing ones download
+/// the full file. Never fails but for `out` itself.
 pub fn fetch_bases(b: &Bases<'_>, net: &Net<'_>, say: &mut dyn FnMut(String)) -> Result<Vec<String>, String> {
     std::fs::create_dir_all(b.out).map_err(|e| format!("{}: {e}", b.out.display()))?;
+    // (through the mirror first, then the public address; the mirror's failures counted, said once at the end)
+    let missed = std::cell::Cell::new(0usize);
+    let mirrored = |url: &str| b.mirror.and_then(|m| through(url, b.api, m));
+    let json = |url: &str| {
+        if let Some(m) = mirrored(url) {
+            match (net.json)(&m) {
+                Ok(v) => return Ok(v),
+                Err(_) => missed.set(missed.get() + 1),
+            }
+        }
+        (net.json)(url)
+    };
+    let file = |url: &str, to: &Path, sha: &str, size: u64| {
+        if let Some(m) = mirrored(url) {
+            match (net.file)(&m, to, sha, size) {
+                Ok(()) => return Ok(()),
+                Err(_) => missed.set(missed.get() + 1),
+            }
+        }
+        (net.file)(url, to, sha, size)
+    };
     let mut got: Vec<String> = Vec::new();
+    let (mut candidates, mut unread) = (0usize, false);
     let mut page = 1;
     while got.len() < b.keep && page < 20 {
         let url = format!("{}/repos/{}/releases?draft=false&limit=50&page={page}", b.api, b.repo);
-        let releases = match (net.json)(&url) {
+        let releases = match json(&url) {
             Ok(Value::Array(r)) if !r.is_empty() => r,
             Ok(_) => break,
             Err(e) => {
                 say(format!("the release list (page {page}) could not be read: {e}"));
+                unread = true;
                 break;
             }
         };
@@ -151,7 +242,8 @@ pub fn fetch_bases(b: &Bases<'_>, net: &Net<'_>, say: &mut dyn FnMut(String)) ->
             let (Some(full_url), Some(manifest_url)) = (asset(&full), asset(&manifest)) else {
                 continue; // (a release from before longshot-builder shipped alone)
             };
-            let fetched = (net.json)(&manifest_url).and_then(|m| {
+            candidates += 1;
+            let fetched = json(&manifest_url).and_then(|m| {
                 let want = m.get("full").ok_or("its manifest has no \"full\"")?;
                 let name = want.get("name").and_then(Value::as_str);
                 if name != Some(full.as_str()) {
@@ -159,7 +251,7 @@ pub fn fetch_bases(b: &Bases<'_>, net: &Net<'_>, say: &mut dyn FnMut(String)) ->
                 }
                 let sha = want.get("sha256").and_then(Value::as_str).ok_or("its manifest names no SHA-256")?;
                 let size = want.get("size").and_then(Value::as_u64).ok_or("its manifest names no size")?;
-                (net.file)(&full_url, &b.out.join(&full), sha, size)
+                file(&full_url, &b.out.join(&full), sha, size)
             });
             if let Err(e) = fetched {
                 say(format!("{tag} left out: {e}"));
@@ -170,7 +262,27 @@ pub fn fetch_bases(b: &Bases<'_>, net: &Net<'_>, say: &mut dyn FnMut(String)) ->
         }
         page += 1;
     }
+    if missed.get() > 0 {
+        say(format!(
+            "{} requests through {} failed: their public address instead",
+            missed.get(),
+            b.mirror.unwrap_or("")
+        ));
+    }
     say(format!("{} bases: {}", got.len(), if got.is_empty() { "none".into() } else { got.join(", ") }));
+    if got.len() < b.keep && (unread || candidates > got.len()) {
+        let why = if unread {
+            "the release list stopped answering".to_string()
+        } else {
+            format!("{} of the {} {} releases with its files left out", candidates - got.len(), candidates, b.channel)
+        };
+        say(format!(
+            "::warning::{} bases for {}, not {}: {why} (launchers on the others download the full file)",
+            got.len(),
+            b.platform,
+            b.keep
+        ));
+    }
     Ok(got)
 }
 
@@ -364,6 +476,8 @@ pub struct Files<'a> {
     /// What runs the full file (wine, for Windows' on Linux).
     pub runner: Option<&'a str>,
     pub api: &'a str,
+    /// [`Bases::mirror`].
+    pub mirror: Option<&'a str>,
     pub repo: &'a str,
 }
 
@@ -382,7 +496,16 @@ pub fn files(f: &Files<'_>, net: &Net<'_>, say: &mut dyn FnMut(String)) -> Resul
     let out = full.parent().unwrap_or(Path::new(".")).to_path_buf();
     let work = std::path::absolute(f.work).map_err(|e| e.to_string())?;
     let bases = work.join("bases");
-    let b = Bases { platform: f.platform, channel, not: f.version, out: &bases, api: f.api, repo: f.repo, keep: KEEP };
+    let b = Bases {
+        platform: f.platform,
+        channel,
+        not: f.version,
+        out: &bases,
+        api: f.api,
+        mirror: f.mirror,
+        repo: f.repo,
+        keep: KEEP,
+    };
     fetch_bases(&b, net, say)?;
     let stamps = work.join("stamps.json");
     let file = std::fs::File::create(&stamps).map_err(|e| format!("{}: {e}", stamps.display()))?;
@@ -441,6 +564,14 @@ mod tests {
 
     /// fetch-bases over stand-in answers (`Err` for a URL that does not answer); the files it wrote and what it said.
     fn run_it(answers: &BTreeMap<String, Result<Value, String>>, failing: &[&str]) -> (Vec<String>, String) {
+        run_via(answers, failing, None)
+    }
+
+    fn run_via(
+        answers: &BTreeMap<String, Result<Value, String>>,
+        failing: &[&str],
+        mirror: Option<&str>,
+    ) -> (Vec<String>, String) {
         let d = scratch("bases");
         let json = |url: &str| answers.get(url).cloned().unwrap_or_else(|| Err(format!("{url}: no answer")));
         let file = |url: &str, to: &Path, _: &str, _: u64| {
@@ -451,7 +582,16 @@ mod tests {
         };
         let net = Net { json: &json, file: &file };
         let mut said = String::new();
-        let b = Bases { platform: P, channel: "nightly", not: "nightly-9-a", out: &d, api: "api", repo: "r", keep: 5 };
+        let b = Bases {
+            platform: P,
+            channel: "nightly",
+            not: "nightly-9-a",
+            out: &d,
+            api: API,
+            mirror,
+            repo: "r",
+            keep: 5,
+        };
         fetch_bases(&b, &net, &mut |s| said += &(s + "\n")).unwrap();
         let mut files: Vec<String> =
             std::fs::read_dir(&d).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
@@ -462,8 +602,14 @@ mod tests {
 
     fn page(releases: Vec<Value>) -> BTreeMap<String, Result<Value, String>> {
         BTreeMap::from([
-            ("api/repos/r/releases?draft=false&limit=50&page=1".to_string(), Ok(Value::Array(releases))),
-            ("api/repos/r/releases?draft=false&limit=50&page=2".to_string(), Ok(json!([]))),
+            (
+                "https://git.magicbean.dev/api/v1/repos/r/releases?draft=false&limit=50&page=1".to_string(),
+                Ok(Value::Array(releases)),
+            ),
+            (
+                "https://git.magicbean.dev/api/v1/repos/r/releases?draft=false&limit=50&page=2".to_string(),
+                Ok(json!([])),
+            ),
         ])
     }
 
@@ -491,14 +637,72 @@ mod tests {
     }
 
     #[test]
+    fn fewer_bases_than_releases_is_a_warning() {
+        // (a release whose base could not be had: its launchers download the full file, which CI says)
+        let tags = ["nightly-3-a", "nightly-2-a"];
+        let mut answers = page(tags.iter().map(|t| release(t)).collect());
+        for t in tags {
+            let full = json!({"name": full_name(t, P), "sha256": "0".repeat(64), "size": 1});
+            answers.insert(format!("manifest:{t}"), Ok(json!({ "full": full })));
+        }
+        let (files, said) = run_it(&answers, &[]);
+        assert_eq!(files.len(), 2, "{said}");
+        assert!(!said.contains("::warning::"), "every release a base, though fewer than KEEP: {said}");
+        let (files, said) = run_it(&answers, &["full:nightly-3-a"]);
+        assert_eq!(files, [full_name("nightly-2-a", P)], "{said}");
+        assert!(said.contains("::warning::1 bases for linux-x64, not 5: 1 of the 2 nightly releases"), "{said}");
+    }
+
+    #[test]
+    fn the_bases_come_through_the_mirror_then_the_public_address() {
+        let public = |t: &str| format!("https://git.magicbean.dev/x/{t}");
+        let rel = |t: &str| {
+            json!({"tag_name": t, "assets": [
+                {"name": full_name(t, P), "browser_download_url": public(&format!("full-{t}"))},
+                {"name": manifest_name(t, P), "browser_download_url": public(&format!("manifest-{t}"))},
+            ]})
+        };
+        let manifest = |t: &str| Ok(json!({"full": {"name": full_name(t, P), "sha256": "0", "size": 1}}));
+        let list = "repos/r/releases?draft=false&limit=50&page=";
+        let mut answers = BTreeMap::from([
+            (format!("http://10.0.0.2:3000/api/v1/{list}1"), Ok(json!([rel("nightly-3-a"), rel("nightly-2-a")]))),
+            (format!("http://10.0.0.2:3000/api/v1/{list}2"), Ok(json!([]))),
+            ("http://10.0.0.2:3000/x/manifest-nightly-3-a".to_string(), manifest("nightly-3-a")),
+            (public("manifest-nightly-2-a"), manifest("nightly-2-a")),
+        ]);
+        let (files, said) = run_via(&answers, &[], Some("http://10.0.0.2:3000/api/v1"));
+        assert_eq!(files, [full_name("nightly-2-a", P), full_name("nightly-3-a", P)], "{said}");
+        assert!(said.contains("1 requests through http://10.0.0.2:3000/api/v1 failed"), "{said}");
+        // (a mirror that does not answer at all: everything from the public address)
+        answers.retain(|k, _| !k.starts_with("http://"));
+        answers.extend(page(vec![rel("nightly-3-a")]));
+        answers.insert(public("manifest-nightly-3-a"), manifest("nightly-3-a"));
+        let (files, said) = run_via(&answers, &[], Some("http://10.0.0.2:3000/api/v1"));
+        assert_eq!(files, [full_name("nightly-3-a", P)], "{said}");
+    }
+
+    #[test]
+    fn a_url_through_the_mirror() {
+        let (public, mirror) = (API, "http://10.0.0.2:3000/api/v1");
+        assert_eq!(
+            through("https://git.magicbean.dev/MagicBeanDev/Longshot/releases/download/v1/f", public, mirror)
+                .as_deref(),
+            Some("http://10.0.0.2:3000/MagicBeanDev/Longshot/releases/download/v1/f")
+        );
+        assert_eq!(through("https://elsewhere.example/f", public, mirror), None, "only the public server's");
+        assert_eq!(through("not a url", public, mirror), None);
+    }
+
+    #[test]
     fn an_unreadable_release_list_leaves_no_bases() {
         let answers = BTreeMap::from([(
-            "api/repos/r/releases?draft=false&limit=50&page=1".to_string(),
+            "https://git.magicbean.dev/api/v1/repos/r/releases?draft=false&limit=50&page=1".to_string(),
             Err::<Value, String>("down".into()),
         )]);
         let (files, said) = run_it(&answers, &[]);
         assert!(files.is_empty());
         assert!(said.contains("0 bases: none"), "{said}");
+        assert!(said.contains("::warning::0 bases for linux-x64, not 5: the release list stopped answering"), "{said}");
     }
 
     #[test]
@@ -587,6 +791,7 @@ mod tests {
             work: Path::new("nowhere"),
             runner: None,
             api: API,
+            mirror: None,
             repo: REPO,
         };
         files(&f, &net, &mut |s| said.push(s)).unwrap();

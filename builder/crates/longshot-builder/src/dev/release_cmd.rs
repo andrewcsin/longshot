@@ -17,7 +17,8 @@
 //!                      but PATH and HOME, first its `sources`, timed), or one that carries nothing with --root
 //! fetch-bases --platform <p> --channel nightly|stable --out <folder> [--not <tag>] [--api <url>] [--repo <o/n>]
 //!             [--keep N]
-//!                      the last releases' full files of a channel, to make deltas from (release_deltas.rs)
+//!                      the last releases' full files of a channel, to make deltas from (release_deltas.rs): through
+//!                      FORGEJO_UPLOAD_API's server first when it is set, as Tooling's release.py downloads, then --api's
 //! deltas <full file> --version <tag> --channel nightly|stable --platform <p> --out <folder> [--bases <folder>]
 //!        [--stamps <json file>]
 //!                      the deltas from earlier full files, and the release's manifest
@@ -130,8 +131,19 @@ fn checkout(given: Option<&str>) -> Result<PathBuf, String> {
         .ok_or_else(|| "no checkout (tools.lock) at or above this folder: name one with --root".into())
 }
 
+/// A line of what it does; a CI annotation (`::warning::...`) as it is, where Forgejo reads it.
 fn say(s: String) {
-    println!("longshot-builder dev release: {s}");
+    if s.starts_with("::") {
+        println!("{s}");
+    } else {
+        println!("longshot-builder dev release: {s}");
+    }
+}
+
+/// FORGEJO_UPLOAD_API (RELEASE_UPLOAD_API in CI: the server past Cloudflare), when set: the bases are fetched through it
+/// first (release_deltas.rs's Bases::mirror).
+fn mirror() -> Option<String> {
+    std::env::var("FORGEJO_UPLOAD_API").ok().map(|m| m.trim().to_string()).filter(|m| !m.is_empty())
 }
 
 fn sources_cmd(a: &Args) -> Result<(), String> {
@@ -413,6 +425,7 @@ fn run_parsed(a: &Args) -> Result<(), String> {
         "unpack" => unpack_cmd(a),
         "dry-run" => dry_run_cmd(a),
         "fetch-bases" => {
+            let mirror = mirror();
             let keep = a.one("--keep").map_or(rd::KEEP, |k| k.parse().unwrap_or(rd::KEEP));
             let b = rd::Bases {
                 platform: a.one("--platform").unwrap_or(""),
@@ -420,6 +433,7 @@ fn run_parsed(a: &Args) -> Result<(), String> {
                 not: a.one("--not").unwrap_or(""),
                 out: Path::new(a.one("--out").unwrap_or("")),
                 api: a.one("--api").unwrap_or(rd::API),
+                mirror: mirror.as_deref(),
                 repo: a.one("--repo").unwrap_or(rd::REPO),
                 keep,
             };
@@ -438,6 +452,7 @@ fn run_parsed(a: &Args) -> Result<(), String> {
             rd::deltas(&d, &mut say).map(|_| ())
         }
         "files" => {
+            let mirror = mirror();
             let f = rd::Files {
                 full: Path::new(&a.words[0]),
                 version: a.one("--version").unwrap_or(""),
@@ -445,6 +460,7 @@ fn run_parsed(a: &Args) -> Result<(), String> {
                 work: Path::new(a.one("--work").unwrap_or("")),
                 runner: a.one("--runner"),
                 api: a.one("--api").unwrap_or(rd::API),
+                mirror: mirror.as_deref(),
                 repo: a.one("--repo").unwrap_or(rd::REPO),
             };
             rd::files(&f, &Net::curl(), &mut say)

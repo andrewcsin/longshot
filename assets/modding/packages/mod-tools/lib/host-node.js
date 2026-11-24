@@ -113,6 +113,8 @@ export default {
   },
   sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
   format: null,     // (the formatter is the game binary's: longshot mod format runs in its exe)
+  confine() {},     // (Node confines nothing: it runs with its user's rights, as any program they start)
+  confined: () => null,
   gameData: null,   // (the game's data readers are the game's: longshot mod data runs in its exe)
   manifest(text) {
     try {

@@ -31,6 +31,7 @@ import { schema } from "./manifest.js";
 import { DataError, dataCommand, LISTS as DATA_LISTS } from "./game-data.js";
 import { controlOf, devProfile, devSocket, exeOf, findGame, isGameFolder, launcherBuilds, launcherHome, onPath, playerUser,
   readJson, readStamp, sdkOf } from "./game-find.js";
+import { confineCommand } from "./fence.js";
 
 const USAGE = `usage: longshot mod <command> [options]
 
@@ -743,6 +744,8 @@ export async function main(argv) {
     warn(`longshot mod: ${command} is not a command (${COMMAND_NAMES.join(", ")})\n\n` + USAGE);
     return 2;
   }
+  // (under the game: the command confined to the folders it needs, before any of the mod's code runs: lib/fence.js)
+  confineCommand(command, rest);
   try {
     return await fn(rest);
   } catch (e) {

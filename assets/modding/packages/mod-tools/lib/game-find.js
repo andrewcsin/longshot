@@ -70,11 +70,20 @@ function upFrom(dir, test) {
   }
 }
 
+let pinned;   // (pinGame's: undefined until a command is confined)
+
+/** The game findGame gives from now on (null: none), whatever it is asked: lib/fence.js pins the one it found when it
+    confines a command, as finding it again would read folders above the mod's, which the command may not */
+export function pinGame(found) {
+  pinned = found ?? null;
+}
+
 /** The game: {folder, how} or null. In this order: --game, LONGSHOT_GAME, the game the mod's folder is inside, the
     mod's .longshot-mod.json (its game, or its launcher build found again by id when the launcher moved the folder),
-    the launcher's default build, a game in ~/Games/Longshot */
+    the launcher's default build, a game in ~/Games/Longshot (or the one pinGame pinned, after --game) */
 export function findGame({ game, modDir = ".", env = process.env } = {}) {
   if (game) return { folder: path.resolve(game), how: "--game" };
+  if (pinned !== undefined) return pinned;
   if (env.LONGSHOT_GAME) return { folder: path.resolve(env.LONGSHOT_GAME), how: "LONGSHOT_GAME" };
   const inside = upFrom(modDir, (at) => path.basename(path.dirname(path.dirname(at))) === "mods"
     && isGameFolder(path.dirname(path.dirname(path.dirname(at)))));

@@ -14,7 +14,7 @@ from pathlib import Path
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
-from menu_model_fixture import game_row, menu_text, output_engine  # noqa: E402
+from menu_model_fixture import menu_text, output_engine  # noqa: E402
 
 
 def definition(text, name):
@@ -61,19 +61,20 @@ def fixture(source):
                                  (["fov"] if "fov" in names else [])))
     rows = "\n".join('    {TAB_GRAPHICS, "%s", &opts.%s, 0, 100, 1, %s, nullptr},' %
                      (names[member], member, text_functions.get(member, "tx_number")) for member in members)
-    # (Field of view: the game's row now, game/menu/rows.c, its value kept apart from opts and its default its own
-    # (vk_menu.cpp menu_game_row); in an older checkout, opts.fov)
+    # (Field of view: a setting of the fov system mod now, its value kept by the game side outside opts (game/game.h
+    # game_setting_get), and its default the game side's: the report does not list it, nor change it. In an older
+    # checkout, opts.fov, a row of the menu's own whose change is reported)
     fov = "game_fov" if "fov" not in names else "opts.fov"
     if fov == "game_fov":
-        g = game_row("field_of_view", source)
-        rows += '\n    {TAB_GAMEPLAY, %s, &game_fov, %s, %s, %s, tx_number, nullptr},' % (g["label"], g["lo"], g["hi"], g["step"])
-        game_stand_in = (r'''
-int game_fov = 100;   // (the game's Field of view row's value, as gpu/vk/menu/game_rows.cpp keeps it)
-GameMenuRow game_fov_row{};
-const GameMenuRow* menu_game_row(const int* value) { return value == &game_fov ? &game_fov_row : nullptr; }
-''', "game_fov_row.default_value = %s; game_fov = %s;" % (g["default_value"], g["default_value"]), " && game_fov == fov_before")
+        rows += '\n    {TAB_GAMEPLAY, "Field of view", &game_fov, 70, 130, 1, tx_number, nullptr},'
+        game_stand_in = ("""
+int game_fov = 100;   // (the game side's Field of view, as gpu/vk/menu/game_rows.cpp reads it: outside opts)
+""", "game_fov = 100;", " && game_fov == fov_before",
+                         'CHECK(changed.find("Field of view: ") == std::string::npos && pc.find("Field of view: ") == '
+                         'std::string::npos, "a game setting, its default the game side\'s, listed");')
     else:
-        game_stand_in = ("", "", "")
+        game_stand_in = ("", "", "", 'CHECK(changed.find("Field of view: 110 (default: 100)") != std::string::npos, '
+                                     '"fixed default stopped reporting a real change");')
     formatter = definition(menu, "std::string changed_rows_text")
     modern = "std::string&" in formatter.split("{")[0]
     policy = definition(menu, "bool report_default_depends_on_pc") if modern else ""
@@ -111,7 +112,6 @@ const GameMenuRow* menu_game_row(const int* value) { return value == &game_fov ?
 #include "host/hos_wide_size.h"
 #include "gpu/vk/display_modes.h"
 #include "gpu/vk/upscaler_rows.h"
-#include "game/game.h"   // (GameMenuRow: the game's rows' defaults, changed_rows_text)
 namespace mkwvk::menu { struct Setting; }   // (Row.setting: a module's row, #1633)
 using namespace mkwvk;
 namespace ur = upscaler_rows;
@@ -255,7 +255,7 @@ int main(int argc, char** argv) {
     if (which == "stable-sentinels") {
         CHECK(changed.find("GPU device: 0: Authored GPU (default: Auto)") != std::string::npos, "GPU Auto sentinel changed");
         CHECK(changed.find("Microphone: a microphone by its name (default: Default)") != std::string::npos, "microphone sentinel/privacy changed");
-        CHECK(changed.find("Field of view: 110 (default: 100)") != std::string::npos, "fixed default stopped reporting a real change");
+        ''' + game_stand_in[3] + r'''
         CHECK(pc.find("GPU device: ") == std::string::npos && pc.find("Microphone: ") == std::string::npos, "stable sentinel put in PC section");
         CHECK(mic_calls == 0 && changed.find("PRIVATE_MICROPHONE_NAME") == std::string::npos, "microphone name leaked");
     }

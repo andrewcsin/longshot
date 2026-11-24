@@ -6,9 +6,9 @@ out: tests/menu_model_fixture.py built_menu compiles and runs it, with no game) 
 "| Tab | Option | Choices | Default |" table. Restart and Quit are actions with no choice to list; the
 Controls page's two rows have lines of their own among the Controls tab's; the Motion page's rows are on the Motion
 line, the Graphics tab's section titles have none, and the Debug tab's lines at the table's end are left out. The system
-mods' settings (GAME_ROWS: the CRT filter, the HUD, Colour vision, Shadow resolution, Field of view, Text, Skip title,
-Discord, Walk, Sprint) are drawn from the game side (gpu/vk/menu/game_rows.cpp), which the menu built here has not: their
-lines are checked to be the system mods' (their labels in game/mods), and left out of the order check.
+mods' settings (GAME_ROWS: the CRT filter, the HUD, Colour vision, Shadow resolution, Steady sun shadows, Field of view,
+Text, Skip title, Discord, Walk, Sprint) are drawn from the game side (gpu/vk/menu/game_rows.cpp), which the menu built
+here has not: their lines are checked to be the system mods' (their labels in game/mods), and left out of the order check.
 
     python -I -B tests/test_settings_table.py [--cxx g++]
 """
@@ -30,9 +30,9 @@ ACTIONS = {"Restart", "Quit"}
 GAME_ROWS = {"CRT filter", "CRT lines", "Ultrawide menus", "HUD layout", "Hearts and magic horizontal",
              "Hearts and magic vertical", "Hearts and magic size", "Action and item buttons horizontal",
              "Action and item buttons vertical", "Action and item buttons size", "Minimap horizontal", "Minimap vertical",
-             "Minimap size", "Reset HUD placement", "Colour vision correction", "Shadow resolution", "Field of view",
-             "Text speed", "Text size", "Skip title screen", "Discord status", "Skip opening", "Walk mode", "Walk speed",
-             "Sprint"}
+             "Minimap size", "Reset HUD placement", "Colour vision correction", "Shadow resolution", "Steady sun shadows",
+             "Field of view", "Text speed", "Text size", "Skip title screen", "Discord status", "Skip opening", "Walk mode",
+             "Walk speed", "Sprint"}
 
 PAGES = {"GRAPHICS": "graphics", "AUDIO": "audio", "GAMEPLAY": "gameplay", "CONTROLS": "controls", "PAGE": "controls_page",
          "NFC": "nfc", "DEBUG": "debug"}

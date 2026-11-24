@@ -1,16 +1,18 @@
 //! The host's list of sites, `game/sites.def`: a flag byte and a callback slot for each site (`HOS_SITE`, and
 //! `HOS_SITE_ENGINE` for a site the engine's own feature uses, on from the start), the values the inline rules read
-//! (`HOS_VALUE`), and the sites that change the game's outcome on a worker thread (`HOS_SITE_OUTCOME`, which the host
+//! (`HOS_VALUE`) and the tables (`HOS_TABLE`), and the sites that change the game's outcome on a worker thread (`HOS_SITE_OUTCOME`, which the host
 //! refuses a callback set at run time). A site with no line here would not link, so the lift stops first.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-/// A value a data rule reads: its C identifier, C type and the variable that holds it.
+/// A value a data rule reads: its C identifier, C type and the variable that holds it. A table (`HOS_TABLE`) is one
+/// of the type `table` ([`crate::table::TABLE_TYPE`]): its symbol the pointer, its readers' counter
+/// `hos_table_readers_<ident>` (game/crates/game-sites/build.rs defines both).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HostValue {
     /// The value's C identifier.
     pub ident: String,
-    /// Its C type (`uint32_t`, `uint64_t`).
+    /// Its C type (`uint32_t`, `uint64_t`; `table` for a table).
     pub ctype: String,
     /// The C variable the rule reads or writes.
     pub symbol: String,
@@ -23,7 +25,7 @@ pub struct HostList {
     pub sites: BTreeMap<String, String>,
     /// The sites the engine's own features use (`HOS_SITE_ENGINE`), by name.
     pub engine: BTreeSet<String>,
-    /// The rules' values, by name.
+    /// The rules' values and tables, by name.
     pub values: BTreeMap<String, HostValue>,
     /// The sites that change the game's outcome on a worker thread (`HOS_SITE_OUTCOME`): their C identifier and name.
     pub outcome: BTreeMap<String, String>,
@@ -86,6 +88,18 @@ impl HostList {
                     name.into(),
                     HostValue { ident: (*ident).into(), ctype: (*ctype).into(), symbol: (*symbol).into() },
                 );
+            } else if let Some(a) = call(line, "HOS_TABLE")
+                && let [ident, name, symbol] = &a[..]
+                && let Some(name) = quoted(name).filter(|_| is_word(ident) && is_word(symbol))
+            {
+                out.values.insert(
+                    name.into(),
+                    HostValue {
+                        ident: (*ident).into(),
+                        ctype: crate::table::TABLE_TYPE.into(),
+                        symbol: (*symbol).into(),
+                    },
+                );
             }
         }
         out
@@ -103,7 +117,8 @@ mod tests {
              HOS_SITE(test_step, \"test.step\")\n\
              HOS_SITE_ENGINE(test_engine, \"test.engine\", fn)\n\
              HOS_VALUE(frame_seconds, \"frame.seconds\", uint32_t, hos_frame_seconds_bits)\n\
-             HOS_SITE_OUTCOME(test_engine, \"test.engine\")\n",
+             HOS_SITE_OUTCOME(test_engine, \"test.engine\")\n\
+             HOS_TABLE(rules_life, \"rules.life\", hos_rules_life_table)\n",
         );
         assert_eq!(list.sites.len(), 2);
         assert_eq!(list.outcome, [("test_engine".to_string(), "test.engine".to_string())].into());
@@ -113,6 +128,11 @@ mod tests {
         assert_eq!(
             (v.ident.as_str(), v.ctype.as_str(), v.symbol.as_str()),
             ("frame_seconds", "uint32_t", "hos_frame_seconds_bits")
+        );
+        let t = &list.values["rules.life"];
+        assert_eq!(
+            (t.ident.as_str(), t.ctype.as_str(), t.symbol.as_str()),
+            ("rules_life", "table", "hos_rules_life_table")
         );
     }
 }

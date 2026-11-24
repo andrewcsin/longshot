@@ -30,8 +30,8 @@ pub use resolve::{Found, Location, locate, resolve, string_addresses};
 pub use signature::{MAX_WORDS, MaskedWord, Signature};
 pub use table::{
     Anchor, AnchorKind, Arg, ArgType, CodeSite, End, Fingerprint, Form, Guard, Kind, Part, RegClass, Returns, Rule,
-    RuleUse, Shape, Site, TableError, Thread, check_site, function_address, ident, is_name, join, parse_definitions,
-    parse_locations, parse_table,
+    RuleUse, Shape, Site, TABLE_TYPE, TableError, Thread, check_site, function_address, ident, is_name, join,
+    parse_definitions, parse_locations, parse_table, table_readers,
 };
 
 use cfg::plan::Plan;
@@ -187,12 +187,18 @@ pub fn apply(tables: &Tables, image: &Image, plan: &Plan) -> Result<Option<(Vec<
     let wrong: Vec<String> = sites
         .iter()
         .filter_map(|s| s.code()?.rule.as_ref().map(|r| (s, r)))
-        .filter(|(_, r)| host.values.get(&r.value).is_none_or(|v| v.ctype != r.rule.host_type()))
+        // (a table's readers' counter is named by its line's identifier, which the rule names by the table's name)
+        .filter(|(_, r)| {
+            host.values.get(&r.value).is_none_or(|v| {
+                v.ctype != r.rule.host_type() || (r.rule.reads_table() && v.ident != table::ident(&r.value))
+            })
+        })
         .map(|(s, r)| format!("{} ({})", s.name, r.value))
         .collect();
     if !wrong.is_empty() {
         return Err(ResolveError::Host(format!(
-            "game/sites.def has no HOS_VALUE line of the rule's type for {}: the game would not link",
+            "game/sites.def has no HOS_VALUE line of the rule's type (a HOS_TABLE line, its identifier the table's name's, \
+             for a rule over a table) for {}: the game would not link",
             wrong.join(", ")
         )));
     }

@@ -12,6 +12,7 @@
 pub mod code;
 pub mod entry_hooks;
 pub mod patches;
+mod rules;
 pub mod site;
 
 pub use code::{Arg, Cond, Emit, Expr, Stmt, Target, Wrap, emit, emit_cond};

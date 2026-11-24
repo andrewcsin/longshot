@@ -415,3 +415,66 @@ fn each_rule_of_the_split() {
     assert!(parse_definitions(&DEFS.replace("format = 2", "format = 1"), "d.toml").is_err());
     assert!(parse_locations(&locs().replace(BUILD, &format!("e{}", &BUILD[1..])), "l.toml", Some(BUILD)).is_err());
 }
+
+#[test]
+fn the_rules_over_a_table_read_with_their_arguments() {
+    // (each as the C era's table has it at its first site: its table and its registers by name)
+    let rows: &[(&str, &str, &str)] = &[
+        (
+            "life_rules_hit",
+            "rules.life",
+            r#"["x19:ptr:target", "x13:ptr:life", "w11:u32:old", "w12:u32:next", "w9:u32:hit"]"#,
+        ),
+        ("spawn_rules_max", "rules.spawn", r#"["x19:ptr:target", "x9:ptr:cell", "w8:u32:value"]"#),
+        ("spawn_rules_life", "rules.spawn", r#"["x19:ptr:target", "x9:ptr:cell", "w8:u32:value"]"#),
+        ("actor_writes", "actors.writes", r#"["x0:ptr:actor"]"#),
+        ("actor_binds", "actors.binds", r#"["x0:ptr:actor"]"#),
+        ("query_answer", "actors.answers.isDead", r#"["x0:ptr:node", "w21:u32:answer"]"#),
+        ("actor_lights", "actors.lights", r#"["x0:ptr:slot", "w19:u32:state"]"#),
+        ("reward_rules_drop", "rewards.drop", r#"["x24:ptr:drop", "x22:ptr:info"]"#),
+        ("reward_rules_gift", "rewards.gift", r#"["x29:ptr:frame", "x19:ptr:node"]"#),
+        ("reward_rules_count", "rewards.gift", r#"["x29:ptr:frame", "w3:u32:count"]"#),
+        ("price_rules", "rules.prices", r#"["x21:ptr:node", "x22:ptr:shop", "x25:u64:at", "w0:u32:price"]"#),
+        ("scale_rules", "rules.heals", r#"["w8:u32:value"]"#),
+        ("scale_rules_by", "rules.rupees", r#"["w28:u32:value", "w24:u32:key"]"#),
+        ("bottle_rules", "rules.bottles", r#"["w2:u32:content"]"#),
+    ];
+    let names: BTreeSet<&str> = rows.iter().map(|r| r.0).collect();
+    let tables: BTreeSet<&str> = Rule::ALL.iter().filter(|r| r.reads_table()).map(|r| r.name()).collect();
+    assert_eq!(names, tables, "a row for each rule over a table");
+    for &(name, value, args) in rows {
+        let (r, v) = (format!("\"{name}\""), format!("\"{value}\""));
+        let at =
+            [("rule", Some(r.as_str())), ("value", Some(v.as_str())), ("args", Some(args)), ("at", Some("\"before\""))];
+        let s = read(&table(&[&rule(&at)]), None).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let used = s[0].code().unwrap().rule.clone().unwrap();
+        assert_eq!((used.rule.name(), used.value.as_str()), (name, value));
+        assert!(used.rule.reads_table() && used.rule.host_type() == TABLE_TYPE, "{name}");
+        // (each argument the rule reads is needed: one taken out stops naming it, its register's class and the rule)
+        for (want, class) in used.rule.needs() {
+            let fewer: Vec<String> =
+                s[0].args.iter().filter(|a| a.name.as_deref() != Some(*want)).map(|a| format!("\"{a}\"")).collect();
+            let fewer = format!("[{}]", fewer.join(", "));
+            let at = [("rule", Some(r.as_str())), ("value", Some(v.as_str())), ("args", Some(fewer.as_str()))];
+            let l = class.letter();
+            let said = format!("rule {name} needs an argument named {want} in a {l} register");
+            bad(&table(&[&rule(&at)]), &[said.as_str()]);
+        }
+    }
+    // (a W register where the rule reads an X one is not its argument)
+    let wrong = r#"["w0:u32:actor"]"#;
+    bad(
+        &table(&[&rule(&[
+            ("rule", Some("\"actor_writes\"")),
+            ("value", Some("\"actors.writes\"")),
+            ("args", Some(wrong)),
+        ])]),
+        &["needs an argument named actor in a x register"],
+    );
+    // (an unknown rule: the message lists them all)
+    let e = bad(&table(&[&rule(&[("rule", Some("\"life_rules\""))])]), &["rule 'life_rules': one of"]);
+    for r in Rule::ALL {
+        assert!(e.contains(r.name()), "{} not in {e}", r.name());
+    }
+    assert_eq!(table_readers("actors.answers.isDead"), "hos_table_readers_actors_answers_isDead");
+}

@@ -218,6 +218,33 @@ pub fn command(u: &Unit) -> Vec<String> {
     c
 }
 
+/// The compiler's first `error:` line in `text`, trimmed: what it stopped on, often hundreds of lines before its last
+/// words (a note, a count of errors).
+pub fn first_error(text: &str) -> Option<&str> {
+    text.lines().find(|l| l.contains("error:")).map(str::trim)
+}
+
+/// About `n` bytes of a failure's text: all of it when it fits, else its first `error:` line (or its first line), a
+/// mark of what is left out, and its last bytes. The tail alone lost the error the compile stopped on.
+fn clip(text: &str, n: usize) -> String {
+    if text.len() <= n {
+        return text.to_string();
+    }
+    let head = first_error(text).or_else(|| text.lines().next()).unwrap_or("");
+    let head = &head[..floor(head, n / 2)];
+    let end = tail(text, n.saturating_sub(head.len()));
+    format!("{head}\n[... {} bytes left out ...]\n{end}", text.len() - head.len() - end.len())
+}
+
+/// The highest character boundary in `s` at or below `n`.
+fn floor(s: &str, n: usize) -> usize {
+    let mut i = n.min(s.len());
+    while !s.is_char_boundary(i) {
+        i -= 1;
+    }
+    i
+}
+
 /// The last `n` bytes of `text`, cut at a character.
 fn tail(text: &str, n: usize) -> String {
     let mut start = text.len().saturating_sub(n);
@@ -366,7 +393,7 @@ pub fn compile(u: &Unit, base: Option<&str>, keys: &Keys, ticket: Option<&Ticket
         let mut text = if said.is_empty() {
             format!("Compiler exited with status {} without diagnostics.", status.code().unwrap_or(-1))
         } else {
-            tail(&said, 4000)
+            clip(&said, 4000)
         };
         if let Some(sig) = killed {
             text.push_str(&format!(
@@ -485,9 +512,9 @@ pub fn seconds(u: &Unit, size: u64, measured: Option<f64>) -> f64 {
     }
 }
 
-/// The last `n` bytes of a failure's text, for the log.
+/// About `n` bytes of a failure's text, for the log: its first error and its end (see `clip`).
 pub fn short(text: &str, n: usize) -> String {
-    tail(text, n)
+    clip(text, n)
 }
 
 /// How long since `t`, in seconds.

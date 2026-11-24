@@ -97,9 +97,14 @@ impl Failure {
             Stopped::Compile => Error::player(
                 "compile_failed",
                 format!(
-                    "{} file(s) did not compile: {}",
+                    "{} file(s) did not compile: {}{}",
                     self.units.len(),
-                    self.units.iter().map(|u| u.name.as_str()).collect::<Vec<_>>().join(", ")
+                    self.units.iter().map(|u| u.name.as_str()).collect::<Vec<_>>().join(", "),
+                    self.units
+                        .iter()
+                        .find_map(|u| compile::first_error(&u.text))
+                        .map(|e| format!(". The compiler said: {e}"))
+                        .unwrap_or_default()
                 ),
             ),
             Stopped::GameLink => {

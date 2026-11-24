@@ -91,7 +91,8 @@
   },
   "exit_codes": {
     "120": "Longshot isn't built yet. Set it up with Easy Setup on the game's page, which builds it from your copy of the game.",
-    "121": "Longshot couldn't build or update the game, or start it. The reason is in builds/default/logs/longshot_update.log in the game's folder."
+    "121": "Longshot couldn't build or update the game, or start it. The reason is in builds/default/logs/longshot_update.log in the game's folder.",
+    "123": "Longshot is already running for this profile. Close the game, or wait for its build to end, then start it again."
   },
   "config": [
     {

@@ -1,6 +1,6 @@
 //! What only the system can tell or do: the memory free, what a process tree holds, keeping the PC awake, a file
-//! removed when the PC restarts (Windows, for an administrator), the registry, a hidden console, a message box, and the
-//! children tied to the builder ([`crate::child`]).
+//! removed when the PC restarts (Windows, for an administrator), the registry, a hidden console, a message box, a
+//! game's window brought to the front, and the children tied to the builder ([`crate::child`]).
 //!
 //! Linux reads `/proc` and asks `prctl` for a child's end; Windows calls the Win32 functions through `windows-sys`.
 //! This is the builder's one place with `unsafe` (each call is a plain query on memory this module owns).
@@ -88,6 +88,13 @@ pub fn message_box(title: &str, text: &str, error: bool) -> bool {
     imp::message_box(title, text, error)
 }
 
+/// Windows: the window of a program process `parent` started (the game a builder plays) brought to the front, restored
+/// when it was minimised: whether there was one. Nothing elsewhere (false: Linux's desktops each do it their own way,
+/// and gamescope shows one program anyway).
+pub fn raise_window_of_child(parent: u32) -> bool {
+    imp::raise_window_of_child(parent)
+}
+
 #[cfg(not(windows))]
 mod imp {
     pub(super) fn hidden_console() {}
@@ -138,6 +145,10 @@ mod imp {
     }
 
     pub(super) fn message_box(_title: &str, _text: &str, _error: bool) -> bool {
+        false
+    }
+
+    pub(super) fn raise_window_of_child(_parent: u32) -> bool {
         false
     }
 
@@ -422,6 +433,78 @@ mod imp {
             MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), MB_OK | icon | MB_SETFOREGROUND)
         };
         shown != 0
+    }
+
+    /// Every process running now: its pid, its parent's pid and its program's file name. Empty when Windows can't say.
+    pub(super) fn processes() -> Vec<(u32, u32, String)> {
+        use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+        };
+        // SAFETY: a plain call; the snapshot handle is checked and closed below.
+        let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+        if snap == INVALID_HANDLE_VALUE || snap.is_null() {
+            return Vec::new();
+        }
+        let mut all = Vec::new();
+        // SAFETY: a zeroed PROCESSENTRY32W is a valid one; its size is set as the calls require.
+        let mut e: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+        e.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        // SAFETY: `e` is owned here and its size is the one set; the snapshot is open.
+        let mut more = unsafe { Process32FirstW(snap, &mut e) } != 0;
+        while more {
+            all.push((e.th32ProcessID, e.th32ParentProcessID, text(&e.szExeFile)));
+            // SAFETY: as above.
+            more = unsafe { Process32NextW(snap, &mut e) } != 0;
+        }
+        // SAFETY: the snapshot opened above, closed once.
+        unsafe { CloseHandle(snap) };
+        all
+    }
+
+    pub(super) fn raise_window_of_child(parent: u32) -> bool {
+        use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            EnumWindows, GW_OWNER, GetWindow, GetWindowThreadProcessId, IsIconic, IsWindowVisible, SW_RESTORE,
+            SetForegroundWindow, ShowWindow,
+        };
+        struct Look {
+            pids: Vec<u32>,
+            found: HWND,
+        }
+        unsafe extern "system" fn each(window: HWND, look: LPARAM) -> BOOL {
+            // SAFETY: `look` is the `Look` EnumWindows was given below, alive for its whole call; `window` is Windows'.
+            unsafe {
+                let look = &mut *(look as *mut Look);
+                if IsWindowVisible(window) == 0 || !GetWindow(window, GW_OWNER).is_null() {
+                    return 1;
+                }
+                let mut pid = 0u32;
+                GetWindowThreadProcessId(window, &mut pid);
+                if look.pids.contains(&pid) {
+                    look.found = window;
+                    return 0;
+                }
+                1
+            }
+        }
+        let pids: Vec<u32> = processes().into_iter().filter(|p| p.1 == parent && p.0 != parent).map(|p| p.0).collect();
+        if pids.is_empty() {
+            return false;
+        }
+        let mut look = Look { pids, found: std::ptr::null_mut() };
+        // SAFETY: the callback reads `look` only while EnumWindows runs, which returns before `look` goes.
+        unsafe { EnumWindows(Some(each), &mut look as *mut Look as LPARAM) };
+        if look.found.is_null() {
+            return false;
+        }
+        // SAFETY: a window handle Windows just gave; a window that closed since makes the calls fail, nothing worse.
+        unsafe {
+            if IsIconic(look.found) != 0 {
+                ShowWindow(look.found, SW_RESTORE);
+            }
+            SetForegroundWindow(look.found) != 0
+        }
     }
 
     pub(super) fn delete_at_restart(path: &std::path::Path) -> bool {

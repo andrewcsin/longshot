@@ -96,7 +96,7 @@ code the builder can say is in this table, and only those (`build-driver/tests/c
 | The builder's own failures | `io`, `tool_failed`, `bad_data`, `internal_error` (the builder stopped on a bug of its own: the text names the log) |
 | The command line, the tools | `usage` (exit status 2), `bad_jobs`, `bad_language`, `bad_upscaler`, `bad_compile_shaders`, `tools_incomplete`, `stage_not_ready` |
 | The game files | `game_not_found`, `game_folder_incomplete`, `no_game_files`, `no_romfs`, `nup_missing`, `not_a_nup`, `nup_incomplete`, `nup_unreadable`, `nup_locked`, `nup_drive_error`, `nup_unsafe_path`, `nup_path_not_unicode`, `nup_path_too_long` (more than the 1023 bytes the game takes), `nup_damaged` (its files laid out in a way the game refuses: data past its end, or files sharing data but not its size), `no_such_title`, `nup_moved`, `not_the_same_nup` (`index` given another .nup than the folder's, to point it at), `not_a_module`, `unsupported_build`, `romfs_incomplete`, `dump_damaged`, `dump_has_links`, `dump_unreadable`, `extraction_link` |
-| The folders | `work_folder_busy`, `game_folder_busy` (another build is writing the same game folder), `game_folder_not_writable`, `game_folder_overlaps`, `game_files_overlap` (the game or work folder is the game files' or inside them, or they are inside it), `romfs_folder_theirs` (a build from a dump into a game folder with a `romfs` folder of the player's own, which it would write over), `not_built_here` (an update of a folder this builder did not build), `profile_unreadable` (a profile's `profile.json` it can't read, of a newer format, or naming no copy where `--profile` needs one: [play](build.md#play-the-version-folder-and-the-profile)), `stage_failed`, `game_running`, `disk_full`, `drive_error` |
+| The folders | `work_folder_busy`, `game_folder_busy` (another build is writing the same game folder), `game_folder_not_writable`, `game_folder_overlaps`, `game_files_overlap` (the game or work folder is the game files' or inside them, or they are inside it), `romfs_folder_theirs` (a build from a dump into a game folder with a `romfs` folder of the player's own, which it would write over), `not_built_here` (an update of a folder this builder did not build), `profile_in_use` (play: another start holds the profile, its game running or being built; exit status 123: [one copy per profile](build.md#one-copy-per-profile)), `profile_unreadable` (a profile's `profile.json` it can't read, of a newer format, or naming no copy where `--profile` needs one: [play](build.md#play-the-version-folder-and-the-profile)), `stage_failed`, `game_running`, `disk_full`, `drive_error` |
 | The upscalers' vendor files | `license_not_accepted` (a vendor's license not accepted for its files' pin: an update asks again after the builder moves to a new pin), `bad_license`, `download_failed` |
 | The lift and the compile | `image_missing`, `lift_missing`, `compiler_missing`, `cpu_unknown`, `compile_failed`, `link_failed`, `renderer_link_failed`, `ffmpeg_missing`, `vulkan_headers_missing`, `dlss_sdk_missing` |
 | `share` | `pipelines_not_shared` |
@@ -110,9 +110,10 @@ folder is not as the build put it, said by the `verify` event). 2: a command
 line it does not take, said on stderr (and with `--output json` as a `usage` error event).
 
 Playing (`longshot-builder play`, or the program players start in a version folder:
-[play](build.md#play-the-version-folder-and-the-profile)) writes no events: its exit status is the game's, or 120 (not
-set up: the profile names no copy, none given or chosen) or
-121 (the build, the update or the game's start failed, said in a message box and in the game folder's
-`logs/longshot_update.log`). The game's own exit status 122 asks the builder that started it for a build
-([the rebuild exit code](build.md#the-rebuild-exit-code)): the builder never returns it unless the game asked four times
-in a row.
+[play](build.md#play-the-version-folder-and-the-profile)) writes no event of its own but `profile_in_use`: its exit status
+is the game's, or 120 (not set up: the profile names no copy, none given or chosen), 121 (the build, the update or the
+game's start failed, said in a message box and in the game folder's `logs/longshot_update.log`) or 123 (another start
+is playing the same profile, its game running or being built: with `--output json` or `recomplauncher` an `error`
+event, `profile_in_use`, says so; [one copy per profile](build.md#one-copy-per-profile)). The game's own exit status
+122 asks the builder that started it for a build ([the rebuild exit code](build.md#the-rebuild-exit-code)): the builder
+never returns it unless the game asked four times in a row.

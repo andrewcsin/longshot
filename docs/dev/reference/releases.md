@@ -379,7 +379,8 @@ Linux, and `start` and `prepare` both run it. The install folder is a version fo
   `builds/default/logs/longshot_update.log`), then `builds/default/longshot` with every other argument and
   `LONGSHOT_PROFILE` in its environment (the game's saves folder is the profile's `saves/`). It waits for the game and its exit status is the game's; the game's
   122 (it needs a build) is an update and a new start. A profile with no copy and none chosen exits 120; a build or a
-  start that failed exits 121. An update that failed of a folder that has its game says why and then starts the game it
+  start that failed exits 121; a second start of a profile whose game runs (or is being built) exits 123 with
+  `--output text` (the profile's lock, [one copy per profile](build.md#one-copy-per-profile)). An update that failed of a folder that has its game says why and then starts the game it
   had (the swap puts in all of a build or none, so that game is whole). Both are said in a message box (Windows; zenity
   or kdialog on Linux, when there) when the output is `user` (never in RecompLauncher's Big Picture mode:
   [output](build.md#output)), and `exit_codes` explain them; `folders.logs` is the game folder's `logs/`.

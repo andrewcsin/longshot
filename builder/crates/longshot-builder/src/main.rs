@@ -41,6 +41,7 @@ mod dev;
 mod output;
 mod play;
 mod progress;
+mod single;
 
 const USAGE: &str =
     "usage: longshot-builder build --game <file.nup | dump folder> --out <folder> [--work <dir>] [--store <dir>]
@@ -973,6 +974,7 @@ mod tests {
         assert!(play::wanted(name, &[]).is_some());
         assert_eq!(m["exit_codes"][play::NOT_BUILT.to_string()].as_str().map(|t| t.contains("Easy Setup")), Some(true));
         assert!(m["exit_codes"][play::FAILED.to_string()].as_str().unwrap().contains(play::LOG));
+        assert!(m["exit_codes"][single::IN_USE.to_string()].as_str().unwrap().contains("already running"));
         // (the version folder's default game folder, the profile's saves)
         let game = build_driver::play::game_folder(Path::new("{install}"), None);
         assert_eq!(m["folders"]["game"][0]["path"], game.to_string_lossy().as_ref());

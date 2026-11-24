@@ -246,6 +246,11 @@ pub fn content_stage(loader: &mut Loader, rom: &dyn content::merge::Rom) {
     }
     let mut services = Services::new(services_config());
     services.set_dev_mode(dev_mode());
+    // (the Ogg Vorbis decoder, for a bwav: recipe's sound; nothing else of the host is the stage's)
+    services.set_hosts(api::services::host::Hosts {
+        decode: Some(std::sync::Arc::new(crate::hosts::Ogg)),
+        ..Default::default()
+    });
     let mut runner = script::ContentModules::new(script::NATIVES);
     let n = loader.content_stage(&mut services, &mut runner, rom);
     host_sys::log::info(&format!("game: the content stage ran ({n} mods' content added)"));

@@ -91,8 +91,9 @@ themselves in this checkout.
 
 The build makes two modules: the game (`longshot.exe`, `longshot` on Linux) and the Vulkan renderer (`longshot_vk.dll`,
 `longshot_vk.so`). Every build compiles the renderer, so its headers and clang++ are always needed. The builder itself,
-`longshot-builder`, is Rust 1.99.1, which `mise install` puts in (pinned in `mise.toml`, with rustfmt, clippy and the musl
-target). `dev.py`'s builds and `mise run build` compile it for you into your development folder's `cargo/`, from the
+`longshot-builder`, is Rust 1.99.1, which `mise install` puts in (pinned in `mise.toml`, with rustfmt, clippy and the Windows
+target, `x86_64-pc-windows-gnullvm`, for `cargo clippy --target`). `dev.py`'s builds and `mise run build` compile it
+for you into your development folder's `cargo/`, from the
 checkout they build (`LONGSHOT_CARGO` names another cargo; `LONGSHOT_BUILD`, a ready-made `longshot-builder`); by hand,
 `cargo build --release -p longshot-builder`. CI and the release use rustup's 1.99.1 or `scripts/longshot_builder.py build` (the parts
 `scripts/renhdrum.py` pins).
@@ -130,8 +131,8 @@ headers) in the checkout's `tools/`, as longshot-builder carries them. Without t
 `LONGSHOT_VMA_HEADERS`, else `/usr/local` and `/usr`, and FFmpeg from `LONGSHOT_FFMPEG` with `lib/libavcodec.a`, else
 `pkg-config`. A missing one stops the build with its code
 (`compiler_missing`, `vulkan_headers_missing`, `ffmpeg_missing`; [when a build stops](reference/build.md#when-a-build-stops)).
-The release's Linux `longshot-builder` is a static (musl) program that carries the same tools, so a game built with it
-runs on glibc 2.35 and newer with a Vulkan 1.3 driver (mesh shaders recommended). Nobody makes the tools themselves to
+The release's Linux `longshot-builder` is linked against glibc 2.35 (tools.lock's sysroot; its windows load X11 or
+Wayland at run time) and carries the same tools, so it and a game built with it run on glibc 2.35 and newer with a Vulkan 1.3 driver (mesh shaders recommended). Nobody makes the tools themselves to
 build: CI makes each archive from its pins and uploads it, and `tools.lock` names it. Only someone bumping a pin makes one
 (`builder/tools/make.sh`, or the Make tools workflow: [bumping a tool](reference/releases.md#bumping-a-tool)).
 

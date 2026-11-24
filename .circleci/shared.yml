@@ -146,7 +146,7 @@ commands:
           name: Package installs without fsync
           command: echo force-unsafe-io > /etc/dpkg/dpkg.cfg.d/force-unsafe-io
       # (git for the version, curl and xz for the downloads, zstd for the pack and the deltas (1.4.8: --patch-from),
-      # Python for the scripts, gcc for the links: RenHDrum's against this glibc, longshot-builder's with musl's start files)
+      # Python for the scripts, gcc for the links: RenHDrum's and longshot-builder's against this glibc, 2.35)
       - run:
           name: System packages (build-linux.yml)
           environment:
@@ -596,7 +596,7 @@ jobs:
             ccache --show-stats
 
   linux-longshot-builder:
-    # (.forgejo/workflows/build-linux.yml linux: longshot-builder-<version>-linux-x64, one static program (musl, the dist
+    # (.forgejo/workflows/build-linux.yml linux: longshot-builder-<version>-linux-x64, one program (glibc 2.35, the dist
     # profile) that carries the sources, the release's third-party objects, renhdrum.so and tools.lock's linux-x64 bundle,
     # built in Ubuntu 22.04, the oldest system the game it builds is for (glibc 2.35). release: true is the release's
     # (release.env's version and channel: the deltas from the channel's last releases and the manifest, the files persisted

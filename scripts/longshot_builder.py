@@ -19,14 +19,17 @@ runner's own longshot-builder, built first by `build --target linux --profile re
   cache key): the Linux build of tools.lock's release (builder/tools/pins.sh pins it), which links the Windows
   longshot-builder, so it is needed before that program exists. (On Windows, tools.lock's own llvm-mingw:
   `longshot-builder dev tools install . --system windows-x64 --only llvm-mingw`.)
-- `check`: a built program's headers, as `build` checks its own output: x86-64, and a Linux program with no library to
-  load, a Windows one with Windows' own only. It reads the program before anything runs it (a Windows one cannot run on
+- `check`: a built program's headers, as `build` checks its own output: x86-64, and a Linux program that loads glibc's
+  libraries only (GLIBC_2.35 at most: the game's floor, Ubuntu 22.04), a Windows one with Windows' own only. It reads the program before anything runs it (a Windows one cannot run on
   the Linux runner that built it) and shares scripts/renhdrum.py's readers of ELF and PE headers.
 
 `build` compiles the longshot-builder package with Cargo.toml's profile (dist, the release's: fat LTO, one codegen
 unit; release, a developer's quicker one):
-- linux (the default elsewhere): x86_64-unknown-linux-musl, static, so it runs on any Linux system whatever its C
-  library (any distribution's, the Steam Deck's); linked by --linker (default cc), with Rust's own musl start files;
+- linux (the default elsewhere): x86_64-unknown-linux-gnu, linked against glibc 2.35, the game's own floor: by
+  --linker (default cc) against the system's glibc, or with --sysroot <folder> against tools.lock's `sysroot` (Ubuntu
+  22.04's glibc and GCC's runtime pieces), as the game is (then --linker is the bundle's clang, which links with lld).
+  Not static: its windows (builder/crates/ui, Slint's winit) load X11 or Wayland at run time (dlopen), which a static
+  program can't; it loads glibc's own libraries and libgcc_s only;
 - windows (the default on Windows): x86_64-pc-windows-gnullvm, linked by llvm-mingw (--llvm-mingw, else LONGSHOT_MINGW),
   the one the game is built with, its unwinder linked in and the C runtime Windows' own UCRT.
 No time stamp and no path of this machine go in. --sources: the pack it carries (`longshot-builder dev release sources`
@@ -52,8 +55,14 @@ import renhdrum  # noqa: E402
 from helpers import ROOT  # noqa: E402
 
 RUST_DIR = os.path.join(ROOT, "builder")   # (the builder's crates; the Cargo workspace and its Cargo.lock are the root's)
-TARGETS = {"linux": "x86_64-unknown-linux-musl", "windows": "x86_64-pc-windows-gnullvm"}
-STD = {"linux": "linux-musl", "windows": "windows"}   # (renhdrum.RUST_STD's keys)
+TARGETS = {"linux": "x86_64-unknown-linux-gnu", "windows": "x86_64-pc-windows-gnullvm"}
+STD = {"linux": "linux", "windows": "windows"}   # (renhdrum.RUST_STD's keys)
+# (what the Linux program may load: renhdrum.SYSTEM_NEEDED, glibc's own libraries and GCC's unwinder, which every Linux
+# system the game runs on has. X11, Wayland and xkbcommon are opened with dlopen by winit, never named here. Windows:
+# Windows' own DLLs, renhdrum.SYSTEM_IMPORT's and those the windows (builder/crates/ui: winit, rfd's file chooser) import)
+WINDOWS_UI_IMPORT = re.compile(r"^(gdi32|dwmapi|uxtheme|imm32|comctl32|comdlg32|shell32|ole32|oleaut32|shlwapi|"
+                               r"propsys|uiautomationcore|winmm|dbghelp|version|opengl32|crypt32|secur32|psapi|combase|dwrite)\.dll$", re.I)
+GLIBC_MAX = (2, 35)   # (Ubuntu 22.04's: the game's floor, tools.lock's sysroot)
 NAMES = {"linux": "longshot-builder", "windows": "longshot-builder.exe"}
 PROFILES = ("dist", "release")
 PT_INTERP = 3
@@ -96,14 +105,20 @@ def problems(data, target):
         machine, imports, _ = renhdrum.pe_info(data)
         out = [] if machine == 0x8664 else ["machine %#x, not x86-64" % machine]
         return out + ["needs %s, which is not part of Windows: a player would need it installed" % i
-                      for i in imports if not renhdrum.SYSTEM_IMPORT.match(i)]
+                      for i in imports if not (renhdrum.SYSTEM_IMPORT.match(i) or WINDOWS_UI_IMPORT.match(i))]
     if not is_elf:
         return ["not a Linux (ELF) program (--target linux)"]
     machine, needed, _ = renhdrum.elf_info(data)
     out = [] if machine == 62 else ["machine %#x, not x86-64" % machine]
-    out += ["needs %s: a static program needs no library" % n for n in needed]
-    if elf_interpreter(data):
-        out.append("asks for a program interpreter: not a static program")
+    out += ["needs %s, which is not glibc's: a player would need it installed (X11 and Wayland are loaded at run time)" % n
+            for n in needed if not renhdrum.SYSTEM_NEEDED.match(n)]
+    if not elf_interpreter(data):
+        out.append("asks for no program interpreter: not a program linked against glibc")
+    versions = {tuple(int(x) for x in m.groups()) for m in re.finditer(rb"GLIBC_(\d+)\.(\d+)", data)}
+    newer = sorted(v for v in versions if v > GLIBC_MAX)
+    if newer:
+        out.append("needs glibc %s, newer than %s (link with --sysroot: tools.lock's sysroot)"
+                   % (".".join(map(str, newer[-1])), ".".join(map(str, GLIBC_MAX))))
     return out
 
 
@@ -164,6 +179,9 @@ def cmd_build(a):
         linker = shutil.which(a.linker or "cc")
         if not linker:
             fail("no %s to link with: pass --linker <cc>" % (a.linker or "cc"))
+        sysroot = a.sysroot or os.environ.get("LONGSHOT_SYSROOT", "")
+        if sysroot and not os.path.isdir(os.path.join(sysroot, "usr", "lib")):
+            fail("--sysroot %s has no usr/lib: tools.lock's sysroot (`longshot-builder dev tools install`)" % sysroot)
     cache = os.path.abspath(a.cache or os.path.join(ROOT, "build", "longshot-builder-rust"))
     bin_dir = renhdrum.toolchain(cache, STD[target])
     out = os.path.abspath(a.out or os.path.join(ROOT, "build-windows" if target == "windows" else "build-linux",
@@ -185,8 +203,16 @@ def cmd_build(a):
     # links llvm-mingw's unwinder in, the C runtime staying Windows' UCRT; no time stamp in the PE header. Linux: musl's
     # own start files and C library, linked in; no build id)
     flags = "--remap-path-prefix=%s=rust --remap-path-prefix=%s=crates" % (RUST_DIR, os.path.join(work, "crates"))
-    flags += (" -C target-feature=+crt-static -C link-arg=-Wl,--no-insert-timestamp" if target == "windows"
-              else " -C target-feature=+crt-static -C link-arg=-Wl,--build-id=none")
+    if target == "windows":
+        flags += " -C target-feature=+crt-static -C link-arg=-Wl,--no-insert-timestamp"
+    else:
+        flags += " -C link-arg=-Wl,--build-id=none"
+        if sysroot:
+            # (the game's link: clang with the sysroot's glibc 2.35 and GCC runtime, lld; the sysroot's path by a name of
+            # its own in nothing but the link, which records none)
+            flags += " -C link-arg=--sysroot=%s" % sysroot
+            if "clang" in os.path.basename(linker):
+                flags += " -C link-arg=-fuse-ld=lld"
     under = triple.replace("-", "_")
     env = dict(os.environ)
     env.update({
@@ -231,6 +257,8 @@ def main(argv=None):
     b.add_argument("--profile", choices=PROFILES, default="dist", help="Cargo.toml's profile (default: dist)")
     b.add_argument("--llvm-mingw", help="windows: llvm-mingw's folder (default: LONGSHOT_MINGW)")
     b.add_argument("--linker", help="linux: the C compiler that links it (default: cc)")
+    b.add_argument("--sysroot", help="linux: tools.lock's sysroot to link against (glibc 2.35; default LONGSHOT_SYSROOT, "
+                                     "else the system's own glibc)")
     b.add_argument("--cache", help="where the pinned Rust's and the crates' downloads are kept (default: "
                                    "build/longshot-builder-rust)")
     b.add_argument("--work", help="where the build is made (default: <cache>-work, never inside the cache)")

@@ -250,8 +250,10 @@ int main(int argc, char **argv) {
     CHECK(oc_pad_word(raw2) == raw2);
     oc_front = 1;
     CHECK((oc_pad_word(raw2) & (1ULL << HOS_SW_R)) && !(oc_pad_word(raw2) & (1ULL << HOS_SW_L)));
-    /* (k) staleness: the wait only lives while the game's note action stamps its beat; a cancelled action (a pause
-       that killed it without a not-running tick) must not hold the wait, or the shared keys stay eaten forever */
+    /* (k) a wait that goes off at the poll (the game side's NotePoll ends a button wait nobody ticked for half a second:
+       its own test is game/crates/oot video.rs a_wait_nobody_ticks_goes_stale; the stand-in above does the same, so the
+       500 ms here is the stand-in's): the host must give the shared keys back at once, and take them again when a live
+       action re-arms the wait, or they stay eaten forever. What is checked is the host's side of it */
     hos_oc_beat++;
     oc_now = 1000000000LL;
     oc_notes();

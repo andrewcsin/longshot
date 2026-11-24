@@ -1,0 +1,57 @@
+// (longshot) Script mods' UI in the renderer (vk_modui.cpp): the snapshot the host publishes (MkwVkHost.ui_snapshot, version 45;
+// gpu/vk/modui_snapshot.h) laid out (modui_layout.h) and drawn with Dear ImGui in the Insert menu's style (vk_ui.h): the HUD
+// over the game, windows over it with the input while one has the focus, and each mod's settings page for the Mods tab.
+// What a player does comes back to the mod as events (MkwVkHost.ui_post). assets/modding/docs/ui-channel.md; the rules in docs/dev/reference/architecture.md
+// section 14. With no mod UI none of this does anything: one call to the host a present, which returns NULL.
+#pragma once
+
+#include <string>
+
+namespace mkwvk {
+namespace ui {
+struct Ctx;
+}
+
+/// Once a present, on the thread that presents, before the menu reads its keys (menu_tick): the newest snapshot, and a focused
+/// window's keys, controller, mouse and text (taken before the menu sees them: Esc closes the window, not opens the menu)
+void modui_tick();
+/// Something of the mods' to draw over the game this present (a HUD root or a window)
+bool modui_shown();
+/// The HUD and the windows, over the game and under the menu (menu_open: drawn as it is, no window has the input)
+void modui_draw(ui::Ctx& c, bool menu_open);
+/// A mod window has the focus and the menu is closed: the game gets no input (MkwVkRenderer.option 1). Any thread
+bool modui_captures_input();
+/// A mod window has the focus, the menu open over it or not: the mouse stays let go (menu_tick tells the window). The
+/// thread that presents
+bool modui_window_focused();
+/// A mod window's text field has the keyboard: the menu leaves MkwVkHost.take_text to it
+bool modui_owns_text();
+/// The mod (its manifest id) has a settings page mounted
+bool modui_has_settings(const char* mod_id);
+/// Its settings page drawn in (x0, y0)-(x1, y1), the window's pixels, scrolled by scroll (virtual px; the page's height in
+/// *content_h): the Mods tab's page area (vk_menu.cpp draw_mod_page_view). focused: the page has the menu's keys, its
+/// controls recorded for modui_settings_input and its focused one drawn selected
+void modui_draw_settings(ui::Ctx& c, const char* mod_id, float x0, float y0, float x1, float y1, float scroll, float* content_h,
+                         bool focused = false);
+/// The Mods tab's keys for the settings page drawn focused last (the menu is open, so no mod window has the input): Up, Down,
+/// Left and Right move the focus or change a Choice, Slider or Toggle, ok presses a Button or a List's item. A TextInput and
+/// a Keybind are typed and bound in windows, not here yet. 1 when a key was used
+bool modui_settings_input(bool up, bool down, bool left, bool right, bool ok);
+/// (snapshot version 10) The mod (its manifest id) has a debug page mounted, open or not: its page in the Mods tab has the
+/// Debug line and the Open debug page key (gpu/vk/modpage.h MKWVK_MOD_SETTING_DEBUG_KEY)
+bool modui_has_debug(const char* mod_id);
+/// The mods with a debug page, their ids one a line, as the last snapshot taken lists them: the menu reads their keys again
+/// when it changes (vk_menu.cpp mods_debug_keys)
+const std::string& modui_debug_mods();
+/// Its debug page is open (drawn: fullscreen, with the focus)
+bool modui_debug_open(const char* mod_id);
+/// The player opens it (the Debug line, from_menu: its close then opens the menu on the mod's page again, vk_menu.h
+/// menu_mods_debug_closed; or its key): the host opens it, from a snapshot or two later, and the mod hears onOpen. False
+/// when it has none, or it is open
+bool modui_open_debug(const char* mod_id, bool from_menu);
+/// Its key again while it is open: closed as Esc closes it
+void modui_close_debug(const char* mod_id);
+/// A key's name as a Keybind and a declared keybind setting name it ("F6", "K", "Space"); nullptr for a key with none
+const char* modui_key_name(int vk);
+
+}  // namespace mkwvk

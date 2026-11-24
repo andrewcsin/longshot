@@ -7,6 +7,8 @@
 #ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
 #include "../gpu/vk/compat/longshot_env.h"
 #endif
+#include <stddef.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #define WIN32_LEAN_AND_MEAN
@@ -514,6 +516,7 @@ static const MkwVkHost vk_host = {
     hos_ab_frame,   /* (version 34, longshot: the frame trace's ab_side, host/hos_ab.c) */
     game_mods_snapshot, game_mod_edit, game_mod_setting_set, game_mod_permission_set, game_mod_prompt_answer,
     hos_cheat_info, hos_cheat_set,   /* (version 50: the Mods tab's rows from the game side's loader, game/game.h) */
+    game_ui_snapshot, game_ui_post,   /* (version 52, longshot: the mods' UI, game/game.h over api::services::ui) */
     host_ab_value,  /* (version 36, longshot: a renderer switch's A/B value, host/hos_ab.c) */
     nvn_output_preview_request,
     host_input_record, host_input_play, host_input_status,   /* (version 42, longshot: input recordings, host/input_movie.c) */
@@ -534,6 +537,19 @@ static const MkwVkHost vk_host = {
     game_post_passes,
     hos_broker_perf_send, hos_broker_save_download, hos_broker_open,   /* (version 51, longshot: the sandbox's broker, host/broker.h) */
 };
+
+/* The mods' UI block as the game side's Rust writes it (game/crates/longshot-game/src/ui.rs, whose layout test holds
+   the same numbers): a 64-bit target's sizes of gpu/vk/modui_snapshot.h version 10 */
+#if UINTPTR_MAX == 0xFFFFFFFFFFFFFFFFu
+_Static_assert(sizeof(MkwVkUiImage) == 24 && sizeof(MkwVkUiDrawCmd) == 52 && sizeof(MkwVkUiDrawList) == 40,
+               "the mods' UI block: the game side's Rust mirrors these");
+_Static_assert(sizeof(MkwVkUiNode) == 232 && offsetof(MkwVkUiNode, value) == 88 && offsetof(MkwVkUiNode, draw) == 224,
+               "the mods' UI block: the game side's Rust mirrors these");
+_Static_assert(sizeof(MkwVkUiSurface) == 104 && offsetof(MkwVkUiSurface, node) == 96 && sizeof(MkwVkUiMod) == 24,
+               "the mods' UI block: the game side's Rust mirrors these");
+_Static_assert(sizeof(MkwVkUiSnapshot) == 72 && sizeof(MkwVkUiEvent) == 48 && offsetof(MkwVkUiEvent, text) == 32,
+               "the mods' UI block: the game side's Rust mirrors these");
+#endif
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */
 static HMODULE vk_module;   /* (the last back end loaded: rx_close_asked) */

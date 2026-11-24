@@ -12,7 +12,8 @@ import sys
 import tempfile
 from pathlib import Path
 
-RUN_ALL_ARGS = []
+RUN_ALL_ARGS = ["--cc", "{cc}"]
+RUN_ALL_SKIP = {"windows": "built over host/posix (Linux)"}
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -20,9 +21,6 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--cc", default=os.environ.get("CC", "gcc"))
     a = p.parse_args()
-    if os.name == "nt":
-        print("SKIP: built over host/posix (Linux)")
-        return 0
     with tempfile.TemporaryDirectory(prefix="guest-profile-") as tmp:
         exe = Path(tmp) / "guest_profile_test"
         subprocess.run([a.cc, "-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror", "-D_GNU_SOURCE", "-pthread", "-I",

@@ -630,6 +630,12 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
     } else {
         fsx::write_if_changed(&list, patches.list.as_bytes())?;
     }
+    let modules_list = p.out.join(game_files::modules::LIST);
+    if patches.modules.is_empty() {
+        fsx::remove_file(&modules_list)?;
+    } else {
+        fsx::write_if_changed(&modules_list, game_files::modules::list_text(&patches.modules).as_bytes())?;
+    }
     let table = p.out.join(game_files::switches::FILE);
     if patches.switches.is_empty() {
         fsx::remove_file(&table)?;

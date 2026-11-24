@@ -91,6 +91,51 @@ pub struct Exefs {
     pub note: String,
 }
 
+/// The build's list of the mods' code modules, in the game folder (the builder's `game_files::modules`).
+pub const MODULES_LIST: &str = "exefs_modules.txt";
+/// A mod's code module file names.
+const MODULE_NAMES: [&str; 10] =
+    ["subsdk0", "subsdk1", "subsdk2", "subsdk3", "subsdk4", "subsdk5", "subsdk6", "subsdk7", "subsdk8", "subsdk9"];
+
+/// One code module of a mod (`exefs/subsdk*`, the spec's 8.5) against the build's list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModuleState {
+    /// The file's name.
+    pub file: String,
+    /// What the build did with it.
+    pub state: ModuleBuilt,
+    /// Why it was left out (`""` otherwise).
+    pub note: String,
+}
+
+/// What a build did with a code module.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModuleBuilt {
+    /// Built into the game as it is now: placed after the game's modules, translated, started with them.
+    Built,
+    /// Not in the build's list with these bytes: it goes in at the next build.
+    Waits,
+    /// The build left it out (the note says why).
+    Left,
+}
+
+/// The Mods tab's words for a mod's code modules: each "built in", "waits for a build" or "left out" with why.
+#[must_use]
+pub fn modules_note(m: &[ModuleState], enabled: bool) -> String {
+    let mut n = String::new();
+    for s in m {
+        let said = match s.state {
+            ModuleBuilt::Built if enabled => "built in".to_owned(),
+            ModuleBuilt::Built => "built in; it stays in the game until it is built again".to_owned(),
+            ModuleBuilt::Waits if enabled => "waits for a build (Longshot Builder)".to_owned(),
+            ModuleBuilt::Waits => "not built in while its mod is off".to_owned(),
+            ModuleBuilt::Left => format!("left out: {}", s.note),
+        };
+        n.push_str(&format!("Code module {}: {said}. ", s.file));
+    }
+    n
+}
+
 /// FNV-1a over a file's bytes, the build's hash of a patch file (`exefs_patches.txt`'s third column, `%08x`).
 #[must_use]
 pub fn fnv32(data: &[u8]) -> u32 {
@@ -345,6 +390,8 @@ pub struct Row {
     pub content_out: Option<PathBuf>,
     /// Its ExeFS patch files against the build's list (a mod of the emulators' layout with an `exefs` folder).
     pub exefs: Option<Exefs>,
+    /// Its code modules (`exefs/subsdk*`) against the build's list (`exefs_modules.txt`): each file and its state.
+    pub modules: Vec<ModuleState>,
     /// The hash of its own hook sites (`sha256:` and the hex of its `sites.toml`), a manifest mod that has them.
     pub code_hash: Option<String>,
     /// Its code waits for the player to accept its warning (the Mods tab's [`Edit::Accept`]).
@@ -390,6 +437,7 @@ impl Row {
             start_grants: Grants::default(),
             content_out: None,
             exefs: None,
+            modules: Vec::new(),
             code_hash: None,
             asks: false,
             waits_build: false,
@@ -724,6 +772,12 @@ impl Loader {
             .unwrap_or_default();
         let lines: Vec<Vec<&str>> =
             text.lines().filter(|l| !l.starts_with('#') && l.contains('\t')).map(|l| l.split('\t').collect()).collect();
+        let modules_text = disk
+            .read(&self.cfg.game_dir.join(MODULES_LIST), NOTE_MAX)
+            .map(|b| String::from_utf8_lossy(&b).into_owned())
+            .unwrap_or_default();
+        let modules: Vec<Vec<&str>> =
+            modules_text.lines().filter(|l| !l.starts_with('#')).map(|l| l.split('\t').collect()).collect();
         let applies = |kind: &str| kind == "code" || kind == "data";
         let mut stale = 0;
         // (a manifest mod's exefs/ is its code under the permission exefs: listed by the build under its id)
@@ -797,6 +851,27 @@ impl Loader {
                 log(&format!("mods: {name}: ExeFS {file}: {said}"));
             }
             r.exefs = Some(e);
+            // (its code modules, against the build's list of them)
+            r.modules = MODULE_NAMES
+                .iter()
+                .filter(|n| disk.kind(&dir.join(n)) == Some(EntryKind::File))
+                .map(|&file| {
+                    let fnv = disk.read(&dir.join(file), EXEFS_FILE_MAX).map(|b| format!("{:08x}", fnv32(&b)));
+                    let line = modules.iter().find(|f| {
+                        f.len() >= 4 && f[0] == name && f[1] == file && fnv.as_deref().is_ok_and(|h| h == f[2])
+                    });
+                    let (state, note) = match line {
+                        Some(f) if f[3] == "built" => (ModuleBuilt::Built, String::new()),
+                        Some(f) => (ModuleBuilt::Left, f.get(4).map_or("", |n| n.trim()).to_owned()),
+                        None => (ModuleBuilt::Waits, String::new()),
+                    };
+                    log(&format!(
+                        "mods: {name}: code module {file}: {}",
+                        modules_note(&[ModuleState { file: file.to_owned(), state, note: note.clone() }], r.enabled)
+                    ));
+                    ModuleState { file: file.to_owned(), state, note }
+                })
+                .collect();
         }
         // (applied files whose mod is gone: their code stays in the game until it is built again)
         for f in &lines {
@@ -830,10 +905,15 @@ impl Loader {
         };
         let sites_text = read(MOD_SITES_LIST, crate::services::hooks::HOOKS_LIST_MAX);
         let exefs_text = read(EXEFS_LIST, NOTE_MAX);
+        let modules_text = read(MODULES_LIST, NOTE_MAX);
         let built: Vec<Vec<&str>> =
             sites_text.lines().filter(|l| !l.starts_with('#')).map(|l| l.split('\t').collect()).collect();
-        let patched: Vec<Vec<&str>> =
-            exefs_text.lines().filter(|l| !l.starts_with('#')).map(|l| l.split('\t').collect()).collect();
+        let patched: Vec<Vec<&str>> = exefs_text
+            .lines()
+            .chain(modules_text.lines())
+            .filter(|l| !l.starts_with('#'))
+            .map(|l| l.split('\t').collect())
+            .collect();
         for i in 0..self.rows.len() {
             if !matches!(self.rows[i].kind, RowKind::Manifest { .. }) || self.rows[i].system {
                 continue;
@@ -891,7 +971,8 @@ impl Loader {
         let exefs = self.manifest(&r.id).is_some_and(|m| m.permissions.iter().any(|p| p == "exefs"));
         if exefs && r.kind == (RowKind::Manifest { package: false }) {
             let dir = r.path.join("exefs");
-            for name in self.exefs_names(&dir) {
+            let modules = MODULE_NAMES.iter().filter(|n| self.cfg.disk.kind(&dir.join(n)) == Some(EntryKind::File));
+            for name in self.exefs_names(&dir).into_iter().chain(modules.map(|n| (*n).to_owned())) {
                 if let Ok(bytes) = self.cfg.disk.read(&dir.join(&name), EXEFS_FILE_MAX) {
                     out.push((format!("exefs/{name}"), bytes));
                 }
@@ -3041,6 +3122,7 @@ impl Loader {
             if let Some(e) = &r.exefs {
                 note.push_str(&exefs_note(e, r.enabled));
             }
+            note.push_str(&modules_note(&r.modules, r.enabled));
             if r.enabled != r.start_enabled {
                 note.push_str("Applies at the next start.");
             }

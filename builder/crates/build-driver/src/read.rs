@@ -64,13 +64,17 @@ impl GameFiles for ReadStage {
         let applied = files.iter().filter(|f| f.takes()).count();
         let list = if files.is_empty() { String::new() } else { patches::list_text(&files) };
         let switches = game_files::switches::table_text(&main, &files).unwrap_or_default();
-        Ok(Patches { files: patches::to_json(&files), list, applied, switches })
+        // (the mods' code modules, placed after the game's last module)
+        let modules = game_files::modules::of(&cx, &mut |l| r.log(l));
+        Ok(Patches { files: patches::to_json(&files), list, applied, switches, modules })
     }
 
     fn image(&self, exefs: &Path, p: &Patches, hle: &BTreeSet<String>, image: &Path, r: &Reporter) -> Result<()> {
         let files = if p.files.is_empty() { Vec::new() } else { patches::from_json(&p.files)? };
         let opts = image::build::Options { hle: hle.clone(), ..Default::default() };
-        let built = image::build::build_from_exefs(exefs, &files, &opts)?;
+        let mut modules = nso::load_exefs(exefs)?;
+        modules.extend(game_files::modules::load(&p.modules)?);
+        let built = image::build::Image::build(modules, &files, &opts)?;
         built.write(image)?;
         r.log(format!(
             "image: {} modules, {} MB, {} hooks, {} unresolved imports",

@@ -208,17 +208,20 @@ void disk_init() {
         disk_zstd = env_on("RX_VK_PROGRAM_CACHE_ZSTD");
         const std::string path = cache_path(disk_zstd ? "longshot_programs.zst.bin" : "longshot_programs.bin");   // (vk_paths.h)
         // (one Longshot at a time on a cache: a second one, started while the first wrote, took the record being written for one
-        // cut short and cut the file there, under the first, whose list of records then named bytes written over since. Held
-        // until the process ends)
+        // cut short and cut the file there, under the first, whose list of records then named bytes written over since. A lock on
+        // a file beside the cache, cache/longshot_programs.bin.lock, held until the process ends, when the system lets it go.
+        // On Windows too: a named mutex there was the session's (Local\), so a Longshot of another user or session, or a
+        // second spelling of one folder (a share, a junction), took the same cache under the first)
         {
-            uint64_t h = 0xCBF29CE484222325ull;
-            for (const char ch : path) h = (h ^ (uint8_t)tolower((unsigned char)ch)) * 1099511628211ull;
-            char name[64];
-            snprintf(name, sizeof name, "Local\\LongshotProgramCache_%016llx", (unsigned long long)h);
 #ifdef _WIN32
-            const HANDLE held = CreateMutexA(nullptr, FALSE, name);
-            const bool taken = !held || GetLastError() == ERROR_ALREADY_EXISTS;
-#else   // (linux: a lock on a file beside the cache, let go when the process ends)
+            const HANDLE held = CreateFileA((path + ".lock").c_str(), GENERIC_READ | GENERIC_WRITE,
+                                            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_ALWAYS,
+                                            FILE_ATTRIBUTE_NORMAL, nullptr);
+            OVERLAPPED ov{};
+            const bool taken = held == INVALID_HANDLE_VALUE ||
+                               !LockFileEx(held, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &ov);
+            if (taken && held != INVALID_HANDLE_VALUE) CloseHandle(held);
+#else
             const int fd = open((path + ".lock").c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0644);
             const bool taken = fd >= 0 && flock(fd, LOCK_EX | LOCK_NB) != 0;
 #endif
@@ -969,9 +972,13 @@ void program_cache_publish() {
     const uint64_t stamp = program_cache_stamp();
     const std::string idx_path = disk_path.substr(0, disk_path.size() - 4) + ".idx";
     bool ok = false;   // (under the store's lock: disk_init reads the copy and its index as one)
-    store.with_lock([&] { ok = copy_whole(disk_path, seed_path(false, stamp)) && copy_whole(idx_path, seed_path(true, stamp)); });
-    logf("vk: program cache: %s the shader store, for the next game folder (%s)", ok ? "copied into" : "not copied into",
-         seed_path(false, stamp).c_str());
+    int pruned = 0;   // (the copies of translators before the last two: removed, as each is hundreds of MB)
+    store.with_lock([&] {
+        ok = copy_whole(disk_path, seed_path(false, stamp)) && copy_whole(idx_path, seed_path(true, stamp));
+        pruned = spirv_pack::prune_program_copies(store.folder(), stamp, 2);
+    });
+    logf("vk: program cache: %s the shader store, for the next game folder (%s)%s", ok ? "copied into" : "not copied into",
+         seed_path(false, stamp).c_str(), pruned ? "; older translators' copies removed" : "");
 }
 std::string program_cache_path() {
     disk_init();

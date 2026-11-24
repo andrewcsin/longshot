@@ -969,12 +969,7 @@ fn wav(rate: u32, frames: usize) -> Vec<u8> {
 fn a_content_sound_is_made_the_games_stream_and_served() {
     const STREAM: &str = "Sound/Resource/Stream/BGM_Field.bwav";
     let disk = Arc::new(MemDisk::new());
-    content_mod(
-        &disk,
-        "mooki/tune",
-        "sound {\"replace\": \"BGM_Field\", \"file\": \"tune.wav\"}",
-        "\"content.add\"",
-    );
+    content_mod(&disk, "mooki/tune", "sound {\"replace\": \"BGM_Field\", \"file\": \"tune.wav\"}", "\"content.add\"");
     disk.put("/g/mods/mooki/tune/tune.wav", wav(24_000, 2400));
     disk.put("/u/mods.json", "{\"mods\":[{\"id\":\"mooki/tune\",\"granted\":[\"content.add\"]}]}");
     let mut rom = boots_game(&disk);
@@ -1060,4 +1055,95 @@ fn a_mods_patches_folder_rebalances_a_served_file() {
     let layers = content::layers::Layers::new();
     l.publish_layers(&layers, None, None);
     assert_eq!(served(&layers, &disk, ACTOR_INFO), None);
+}
+
+// ---- hot reload's rebuild of the layers
+
+/// The game's parts a rebuild needs, over the test's disk and layers.
+struct TestLayers {
+    layers: &'static content::layers::Layers,
+    rom: DiskRom,
+}
+
+impl super::LayersHost for TestLayers {
+    fn layers(&self) -> &content::layers::Layers {
+        self.layers
+    }
+    fn rom(&self) -> &dyn content::merge::Rom {
+        &self.rom
+    }
+    fn sizes(&self) -> Option<&dyn content::restbl::SizeHost> {
+        None
+    }
+    fn dev_mode(&self) -> bool {
+        false
+    }
+    fn stage(&self, loader: &mut Loader, id: &str) -> bool {
+        let mut stage = Services::for_tests(Arc::clone(&self.rom.disk) as Arc<dyn Disk>);
+        let mut run = Declares { disk: Arc::clone(&self.rom.disk), ran: Vec::new() };
+        loader.content_stage_one(&mut stage, &mut run, &self.rom, id)
+    }
+}
+
+#[test]
+fn a_changed_folder_rebuilds_the_layers_while_the_game_runs() {
+    static LAYERS: content::layers::Layers = content::layers::Layers::new();
+    let disk = Arc::new(MemDisk::new());
+    disk.put("/g/mods/a/romfs/UI/x.bin", "one");
+    disk.put("/g/mods/a/romfs/UI/kept.bin", "same");
+    let mut l = Loader::new(config(&disk, Vec::new()));
+    l.scan();
+    let rom = DiskRom { disk: Arc::clone(&disk), game: std::collections::BTreeMap::new() };
+    l.publish_layers(&LAYERS, Some(&rom), None);
+    l.set_layers_host(Box::new(TestLayers { layers: &LAYERS, rom }));
+    assert_eq!(served(&LAYERS, &disk, "UI/x.bin").as_deref(), Some(&b"one"[..]));
+    // (the game opened it in this map: a change of it offers the map's reload)
+    let _ = LAYERS.resolve("UI/x.bin");
+    disk.put("/g/mods/a/romfs/UI/x.bin", "three");
+    disk.put("/g/mods/a/romfs/UI/new.bin", "added");
+    let main = MainThread::for_tests();
+    let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+    l.start(&main, &mut services);
+    let offered = crate::services::reload::RELOAD.offer().paths;
+    assert_eq!(l.hot_layers(&mut services, &[PathBuf::from("/g/mods/a")]), Some(2), "the changed file and the new one");
+    assert_eq!(served(&LAYERS, &disk, "UI/x.bin").as_deref(), Some(&b"three"[..]), "served anew from its next load");
+    assert_eq!(served(&LAYERS, &disk, "UI/new.bin").as_deref(), Some(&b"added"[..]));
+    assert!(crate::services::reload::RELOAD.offer().paths > offered, "the map's reload is offered");
+    // (the Mods tab switched a mod since the start: the change waits for the next start)
+    l.tab().edit(Edit::Switch { id: "local/a".into(), on: false });
+    let mut s = Scripts::default();
+    l.frame(&main, &mut services, &mut s);
+    disk.put("/g/mods/a/romfs/UI/gone.bin", "x");
+    assert_eq!(l.hot_layers(&mut services, &[PathBuf::from("/g/mods/a")]), None);
+    assert!(served(&LAYERS, &disk, "UI/gone.bin").is_none(), "the start's layers stay as they were");
+    assert!(served(&LAYERS, &disk, "UI/x.bin").is_some());
+}
+
+#[test]
+fn a_content_mods_changed_module_runs_again_and_its_outputs_are_served() {
+    static LAYERS: content::layers::Layers = content::layers::Layers::new();
+    let disk = Arc::new(MemDisk::new());
+    content_mod(&disk, "mooki/boots", "item {\"id\": \"boots\", \"from\": \"Item_Boots_Iron\"}", "\"content.add\"");
+    disk.put("/u/mods.json", "{\"mods\":[{\"id\":\"mooki/boots\",\"granted\":[\"content.add\"]}]}");
+    let rom = boots_game(&disk);
+    let mut stage = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+    let mut run = Declares { disk: Arc::clone(&disk), ran: Vec::new() };
+    let mut l = Loader::new(config(&disk, Vec::new()));
+    l.scan();
+    assert_eq!(l.content_stage(&mut stage, &mut run, &rom), 1);
+    l.publish_layers(&LAYERS, Some(&rom), None);
+    l.set_layers_host(Box::new(TestLayers { layers: &LAYERS, rom: boots_game(&disk) }));
+    let main = MainThread::for_tests();
+    let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+    l.start(&main, &mut services);
+    let first = services.content_resolve(&ModId::new("x/y"), "mooki/boots:boots").unwrap();
+    // (a second item: the module runs again, and its new actor's pack is served)
+    disk.put(
+        "/g/mods/mooki/boots/content.js",
+        "item {\"id\": \"boots\", \"from\": \"Item_Boots_Iron\"}\nitem {\"id\": \"more\", \"from\": \"Item_Boots_Iron\"}",
+    );
+    assert!(l.hot_layers(&mut services, &[PathBuf::from("/g/mods/mooki/boots")]).is_some_and(|n| n > 0));
+    let more = services.content_resolve(&ModId::new("x/y"), "mooki/boots:more").expect("its new declaration resolves");
+    assert_eq!(services.content_resolve(&ModId::new("x/y"), "mooki/boots:boots"), Some(first));
+    assert!(served(&LAYERS, &disk, &format!("Pack/Actor/{more}.pack.zs")).is_some(), "its pack served anew");
 }

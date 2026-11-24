@@ -27,6 +27,7 @@
 //! Script mods start through [`ScriptHost`]; native system mods through [`Mod`]. After the scan everything here runs
 //! on the main thread; the Mods tab's thread reads a published snapshot ([`TabHandle`]) and queues its edits there.
 
+mod hot;
 pub mod list;
 pub mod resolve;
 pub mod stage;
@@ -49,6 +50,7 @@ use crate::services::Services;
 use crate::settings::options::{self, OptionsFile};
 use crate::system::{self, SystemTable};
 use crate::watch::{Due, Mode, Reason, Watch};
+pub use hot::LayersHost;
 use list::{ListMod, ModsList};
 use resolve::{ListEntry, OffReason, Resolution};
 pub use tab::{ControlRow, Edit, PageStatus, TabHandle, TabRow, TabSnapshot};
@@ -434,6 +436,12 @@ pub struct Loader {
     start_key: u64,
     /// The content stage's declarations, each mod's, for the runtime's services ([`Loader::start`]).
     content_kept: Vec<(ModId, content::plan::Content)>,
+    /// The game's tree schema was looked at this run (made, or found made: the content stage's).
+    schema_checked: bool,
+    /// What hot reload's rebuild of the layers needs of the game ([`Loader::set_layers_host`]).
+    layers_host: Option<Box<dyn LayersHost>>,
+    /// The resource size table the start served (`None` inside: the game's own), what a rebuild holds files to.
+    start_sizes: Option<Option<Vec<u8>>>,
 }
 
 /// Why a mod with its own hook sites is held back while the game's build does not have them as they are now.
@@ -505,6 +513,9 @@ impl Loader {
             scanned: false,
             start_key: KEY_NONE,
             content_kept: Vec::new(),
+            schema_checked: false,
+            layers_host: None,
+            start_sizes: None,
         }
     }
 
@@ -839,7 +850,36 @@ impl Loader {
         rom: Option<&dyn content::merge::Rom>,
         sizes: Option<(&dyn content::restbl::SizeHost, &std::path::Path)>,
     ) -> usize {
+        // (hot reload: the layers may be rebuilt while the game runs, and the game's opens are noted for the map's
+        // reload; not in the game's test mode, at a safe start or with HOS_MODS_WATCH=0)
+        if self.watches() {
+            layers.enable_rebuilds();
+        }
         let mut b = layers.builder();
+        let (files, layer, merged) = self.build_layers(&mut b, rom, false);
+        if layer > 0 {
+            if let Some((host, cache_dir)) = sizes {
+                let fit = b.fit_sizes(host, cache_dir);
+                self.start_sizes = Some(fit.and_then(|f| f.table));
+            }
+            b.publish();
+            // (the made files no mod that is on uses now, oldest first, while there are too many)
+            if let (Some(rom), Some(m)) = (rom, merged) {
+                content::merge::sweep(rom, &self.cfg.cache_dir, &m.used, content::merge::FILES_MAX);
+            }
+        }
+        files
+    }
+
+    /// Each loading mod's layer added to `b` (see [`Loader::publish_layers`]), and with `rom` the merged-file step run
+    /// over them: the files added, the layers, and what the step did. `again`: a rebuild while the game runs (the
+    /// layers' lines are not said again).
+    fn build_layers(
+        &mut self,
+        b: &mut content::layers::Builder<'_>,
+        rom: Option<&dyn content::merge::Rom>,
+        again: bool,
+    ) -> (usize, usize, Option<content::merge::Merged>) {
         let disk = Arc::clone(&self.cfg.disk);
         let mut parts = content::merge::Parts::default();
         // (each layer's mod, by its number: 0 is the game)
@@ -864,7 +904,7 @@ impl Loader {
                 // (its content stage's outputs, as its own files: its own romfs folder's after them win a path)
                 let r = out.join("romfs");
                 if disk.kind(&r) == Some(EntryKind::Dir) {
-                    n += add_tree(disk.as_ref(), &mut b, &r, "", layer, 0, &mut parts.members);
+                    n += add_tree(disk.as_ref(), b, &r, "", layer, 0, &mut parts.members);
                 }
                 let p = out.join("patches");
                 if disk.kind(&p) == Some(EntryKind::Dir) {
@@ -888,25 +928,28 @@ impl Loader {
                 }
             }
             if let Some(root) = &romfs {
-                n += add_tree(disk.as_ref(), &mut b, root, "", layer, 0, &mut parts.members);
+                n += add_tree(disk.as_ref(), b, root, "", layer, 0, &mut parts.members);
             }
             if let Some(p) = &patches {
                 add_patches(disk.as_ref(), p, "patches", layer, 0, &mut parts.patches);
             }
             let (np, nm) = (parts.patches.len() - had.0, parts.members.len() - had.1);
-            log(&format!(
-                "mods: {}: {n} RomFS files{}{}",
-                self.rows[i].id,
-                if nm > 0 { format!(", {nm} member files") } else { String::new() },
-                if np > 0 { format!(", {np} typed patches") } else { String::new() }
-            ));
+            if !again {
+                log(&format!(
+                    "mods: {}: {n} RomFS files{}{}",
+                    self.rows[i].id,
+                    if nm > 0 { format!(", {nm} member files") } else { String::new() },
+                    if np > 0 { format!(", {np} typed patches") } else { String::new() }
+                ));
+            }
             files += n;
         }
+        let mut merged = None;
         if layer > 0 {
             match rom {
                 Some(rom) => {
                     let name = |l: usize| names.get(l).cloned().unwrap_or_default();
-                    content::merge::merge(&mut b, &parts, rom, &self.cfg.cache_dir, &name);
+                    merged = Some(content::merge::merge(b, &parts, rom, &self.cfg.cache_dir, &name));
                 }
                 None if !parts.is_empty() => {
                     warn(
@@ -915,12 +958,8 @@ impl Loader {
                 }
                 None => {}
             }
-            if let Some((host, cache_dir)) = sizes {
-                b.fit_sizes(host, cache_dir);
-            }
-            b.publish();
         }
-        files
+        (files, layer, merged)
     }
 
     /// The mods that load and list `gfx.textures` (texture packs, recipes), in the Mods tab's order, each with its
@@ -2497,9 +2536,13 @@ impl Loader {
     /// started with), at a safe start, or with `HOS_MODS_WATCH=0`; a folder script mod is still known to the watch, so
     /// the inspector's Reload and Shift+F8 reload it.
     fn watch_begin(&mut self) {
-        let tests = (self.cfg.switch)("HOS_MOD_TESTS").is_some_and(|v| !v.is_empty() && v != "0");
-        if !self.watch.mode().on() || tests || self.cfg.safe_start {
+        if !self.watches() {
             return;
+        }
+        // (the map's loads followed, for the reload of the map after a rebuild)
+        if self.layers_host.is_some() {
+            let dev = self.layers_host.as_ref().is_some_and(|h| h.dev_mode());
+            crate::services::reload::RELOAD.watch(dev);
         }
         for r in &self.rows {
             if r.system || !self.loads(&r.id) {
@@ -2515,14 +2558,29 @@ impl Loader {
         self.watch.start(&mods, Some(list.as_path()));
     }
 
+    /// Whether hot reload watches the mods folder: not in the game's test mode (it runs the files it started with), at
+    /// a safe start, or with `HOS_MODS_WATCH=0`.
+    fn watches(&self) -> bool {
+        let tests = (self.cfg.switch)("HOS_MOD_TESTS").is_some_and(|v| !v.is_empty() && v != "0");
+        self.watch.mode().on() && !tests && !self.cfg.safe_start
+    }
+
     /// The watch's step, at the frame's end (before the switches' stops): Shift+F8, then what is due.
     fn watch_frame(&mut self, main: &MainThread, services: &mut Services, scripts: &mut dyn ScriptHost) {
+        // (the reload of the map a rebuild asked for, under way or asked)
+        let reload = &crate::services::reload::RELOAD;
+        if reload.watching() {
+            reload.frame(main, &crate::services::reload::OotGame);
+        }
         self.reload_key();
         let due = self.watch.frame(main);
         if due.is_empty() {
             return;
         }
         self.files_changed(&due);
+        if !due.content.is_empty() {
+            self.hot_layers(services, &due.content);
+        }
         for (id, reason) in &due.reloads {
             self.reload(main, services, scripts, id, *reason);
         }
@@ -2538,8 +2596,9 @@ impl Loader {
         self.reload_key_was = down;
     }
 
-    /// What changed in the mods folder besides scripts. The file layers' rebuild, the mods folder looked at again and
-    /// `mods.json` read again while the game runs are not in this build: the log says it applies at the next start.
+    /// What changed in the mods folder besides scripts and served files (those rebuild the layers: [`Loader::hot_layers`]).
+    /// The mods folder looked at again and `mods.json` read again while the game runs are not in this build: the log
+    /// says it applies at the next start.
     fn files_changed(&self, due: &Due) {
         let mut what = Vec::new();
         if due.rescan {
@@ -2548,12 +2607,9 @@ impl Loader {
         if due.list {
             what.push(self.cfg.list_path.display().to_string());
         }
-        for c in &due.content {
-            what.push(format!("the files of {}", c.display()));
-        }
         if !what.is_empty() {
             log(&format!(
-                "mods: {} changed: it applies at the next start (while the game runs, this build reloads folder script mods only)",
+                "mods: {} changed: it applies at the next start (while the game runs, this build reloads folder mods' scripts and files only)",
                 what.join(", ")
             ));
         }

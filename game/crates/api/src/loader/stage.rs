@@ -20,6 +20,11 @@
 //!   `romfs/` as its romfs folder, its `patches/` as its patches, its `packs/<name>.txt` as new packs
 //!   (`content::merge`).
 //!
+//! A mod whose tree adds nodes has the game's tree schema made first (`modcache/ainb-schema.txt`,
+//! [`content::merge::ainb_schema`]), once a run: its new packs' trees are checked by it.
+//!
+//! Hot reload runs one mod's stage again when its folder changes while the game runs ([`Loader::content_stage_one`]).
+//!
 //! With no mod that has a content module, nothing here runs (and `game_init` makes no services for it).
 
 use std::path::{Path, PathBuf};
@@ -208,6 +213,27 @@ impl Loader {
         added
     }
 
+    /// The content stage of the loading mod `id` alone (hot reload's, when its folder changed while the game runs:
+    /// [`Loader::hot_layers`]): its plan taken from the cache when its scripts are the same, else its module run again,
+    /// and its outputs found made or made now. `services` and `runner` are the stage's own, as at the start. Whether
+    /// its content was added (its row's outputs kept for the layers' rebuild).
+    pub fn content_stage_one(
+        &mut self,
+        services: &mut Services,
+        runner: &mut dyn ContentRunner,
+        rom: &dyn Rom,
+        id: &str,
+    ) -> bool {
+        let Some(i) = self.row(id) else { return false };
+        let r = &self.rows[i];
+        if !r.is_manifest() || r.chosen.is_none() || !self.loads(id) || matches!(r.kind, RowKind::NativeSystem(_)) {
+            return false;
+        }
+        let Some(m) = self.manifest(id) else { return false };
+        let Some(module) = m.content.clone() else { return false };
+        self.stage_one(services, runner, rom, i, &m, &module)
+    }
+
     /// What a content module may use: everything its manifest requires granted (a system mod: all it lists).
     fn stage_grants(&self, services: &Services, i: usize, m: &ModManifest) -> Result<Grants, String> {
         let r = &self.rows[i];
@@ -384,6 +410,11 @@ impl Loader {
             }
             c
         };
+        // (a tree that adds nodes: the game's tree schema, which the new packs' trees are checked by, made once a run)
+        if c.adds_nodes() && !self.schema_checked {
+            self.schema_checked = true;
+            content::merge::ainb_schema(rom, &self.cfg.cache_dir);
+        }
         let decoder = services.hosts().decode;
         let Some((dir, made)) = self.stage_outputs(&id, &root, &c, rom, decoder.as_deref()) else {
             services.content_forget(&id);
@@ -521,8 +552,9 @@ impl Loader {
                 let stream = content::assets::bwav::stream(game, &head)?;
                 let pcm = crate::services::audio_mix::decode_whole(&read(file)?, SOUND_MAX, decoder)
                     .map_err(|e| format!("{file}: {e}"))?;
-                let bwav = content::assets::bwav::from_sound(&pcm.samples, usize::from(pcm.channels), pcm.rate, stream, how)
-                    .map_err(|e| format!("{file}: {e}"))?;
+                let bwav =
+                    content::assets::bwav::from_sound(&pcm.samples, usize::from(pcm.channels), pcm.rate, stream, how)
+                        .map_err(|e| format!("{file}: {e}"))?;
                 return if rom.write(path, &bwav, false) { Ok(()) } else { Err("it cannot be written".into()) };
             }
             _ => {}

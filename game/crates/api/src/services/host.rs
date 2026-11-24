@@ -390,6 +390,20 @@ pub trait UiSink: Send + Sync {
     }
 }
 
+/// What the renderer draws of what mods ask of it. A feature it does not draw is absent (`has()` false, its calls
+/// NotAvailableError) and a prompt is not asked, rather than a mod waiting for ever for what no one shows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Drawn {
+    /// The Mods tab draws the permission prompt and the player answers it (`game.h`'s `GameModsSnapshot.prompt`,
+    /// `game_mod_prompt_answer`): mods may be asked for permissions (`permissions.request`, a switch-on's, a start's).
+    pub prompts: bool,
+    /// The renderer runs a mod's shader passes (`GAME_PASS_SHADER`) and reports them (`game_post_report`):
+    /// `gfx.effect`.
+    pub effects: bool,
+    /// The renderer draws the world layer (`game_world_draws`): `gfx.world`.
+    pub world: bool,
+}
+
 /// The host's parts the services use, each optional.
 #[derive(Clone, Default)]
 pub struct Hosts {
@@ -413,11 +427,14 @@ pub struct Hosts {
     pub in_place: Option<Arc<dyn InPlace>>,
     /// Where the mods' UI goes.
     pub ui: Option<Arc<dyn UiSink>>,
+    /// What the renderer draws of the mods' asks (nothing: [`Drawn::default`]).
+    pub drawn: Drawn,
 }
 
 impl super::Services {
     /// The host's parts, given once at start by `longshot-game`.
     pub fn set_hosts(&self, hosts: Hosts) {
+        self.perms.borrow_mut().set_prompts_drawn(hosts.drawn.prompts);
         *self.hosts.borrow_mut() = hosts;
     }
 

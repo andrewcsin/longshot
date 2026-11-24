@@ -1829,8 +1829,13 @@ impl Loader {
             return false;
         }
         if !missing.is_empty() {
+            let asks = if services.perms.borrow().prompts_drawn() {
+                "The game asks; they can be granted in mods.json too"
+            } else {
+                "This Longshot cannot ask for them yet: grant them in mods.json"
+            };
             let why = format!(
-                "it waits for the player to grant: {}. The game asks; they can be granted in mods.json too, in the mod's entry: \"granted\": [{}]",
+                "it waits for the player to grant: {}. {asks}, in the mod's entry: \"granted\": [{}]",
                 missing.join(", "),
                 listed.join(", ")
             );

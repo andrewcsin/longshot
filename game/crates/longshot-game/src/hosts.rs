@@ -15,7 +15,7 @@ use std::sync::{Arc, OnceLock};
 
 use api::services::audio_mix::Mixer;
 use api::services::hooks::HookVisit;
-use api::services::host::{AudioOut, GameMemory, Hosts, InPlace, MemPart, ServedFiles};
+use api::services::host::{AudioOut, Drawn, GameMemory, Hosts, InPlace, MemPart, ServedFiles};
 use game_sites::SiteId;
 use game_sites::modsite::Answer;
 use host_sys::paths::{self, Dir};
@@ -164,7 +164,16 @@ pub fn hosts() -> Hosts {
         reader: Some(Arc::new(crate::reader::RomfsReader::default())),
         in_place: Some(Arc::new(InPlaceVisits)),
         ui: Some(Arc::new(crate::ui::Sink)),
+        drawn: drawn(),
     }
+}
+
+/// What the renderer draws of the mods' asks: nothing yet. The Mods tab's per-mod page with the permission prompt,
+/// a mod's shader passes and the world layer are the renderer's still to come; until then their features are absent
+/// and nothing is asked of the player.
+#[must_use]
+pub fn drawn() -> Drawn {
+    Drawn::default()
 }
 
 static MIXER: OnceLock<Arc<Mixer>> = OnceLock::new();

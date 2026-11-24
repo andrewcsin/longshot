@@ -595,9 +595,15 @@ mod tests {
         let mut ui = Ui::new();
         let mut mem = hud();
         tick(&mut ui, &mem, 21.0 / 9.0, 1);
-        assert!(!ui.shape().on, "wider, Middle 16:9: the HUD in the middle, nothing to plan");
+        // (the plan runs all the same, as the C's ui_on: the loading fade still spans the wider picture)
+        let shape = ui.shape();
+        assert!(shape.on && shape.fill_x > 1.0, "wider, Middle 16:9: the loading fade spans the picture");
+        assert_eq!((shape.ex, shape.ey), (0.0, 0.0), "wider, Middle 16:9: the HUD in the middle");
         place(&mut ui, &mut mem, &[]);
+        tick(&mut ui, &mem, 21.0 / 9.0, 1);
+        place(&mut ui, &mut mem, &[(HEARTS, -1700.0, 950.0), (MAP, 1600.0, -800.0), (MIDDLE, 0.0, 0.0)]);
         assert_eq!(mem.get(HEARTS).x, -1700.0);
+        assert_eq!(mem.get(MAP).x, 1600.0);
     }
 
     #[test]

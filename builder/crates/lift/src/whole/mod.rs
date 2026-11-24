@@ -712,6 +712,8 @@ pub fn run_with(o: &LiftOptions, r: &Reporter) -> Result<(LiftOutcome, Option<Ar
         r.log(format!("lift: unchanged (key {}), {:.1} s", &key[..12], t0.elapsed().as_secs_f64()));
         return Ok((described(&o.gen_dir, key, How::Unchanged, t0), None));
     }
+    // (the lift of this key marked in use in the store until the lift is done: another build's prune leaves it)
+    let _in_use = o.store.as_deref().map(|s| store::in_use(s, &key)).transpose()?;
     if !o.force
         && let Some(store) = &o.store
         && store::restore(store, &key, &o.gen_dir)?

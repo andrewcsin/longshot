@@ -149,7 +149,7 @@ test's override: the launcher sets none of them.
 | Switch | What it does |
 |---|---|
 | `LONGSHOT_DATA=<dir>` | The per-user data folder: the licenses accepted ([where things are](#where-things-are)) |
-| `LONGSHOT_LIFT_STORE_KEEP=<n>` | How many whole lifts the lifts' store keeps (3) |
+| `LONGSHOT_LIFT_STORE_MB=<n>` | The lifts' store's size cap, in MB (1024; `0`: the newest and those in use only). Every lift used in the last two weeks is kept within it, the least recently used let go first ([the builder](builder.md#the-stores-and-the-work-folder)) |
 | `--cache <dir>` (`LONGSHOT_CACHE`, for one release) | The per-user cache: the work folders and, by default, the stores. Default: `%LOCALAPPDATA%\Longshot\Builder` on Windows, `$XDG_CACHE_HOME/longshot-builder` (else `~/.cache/longshot-builder`) elsewhere |
 | `LONGSHOT_STORE=<dir>` | The stores' folder (`--store` wins) |
 | `LONGSHOT_ROOT=<dir>` | The tree to build from (`--root` wins) |

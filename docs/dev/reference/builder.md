@@ -241,7 +241,8 @@ All of it is in gen/:
   sites' code, hashed apart, so a change of it is a lift whose functions' keys say what changed), the image's files,
   the options, the site tables' files for this build, what of `host/`'s sources the lift reads, `main.npdm`, the
   profile. The same key, with every file there at its size: the lift is skipped (0.2 s). The lifts' store
-  (`<store>/lifts/<key>/`) keeps the newest three whole lifts by key, hard-linked, for other work folders.
+  (`<store>/lifts/<key>/`) keeps whole lifts by key, hard-linked, for other work folders: every one used in the last
+  two weeks, within 1 GB ([below](#the-stores-and-the-work-folder)).
 - Each function has a key of exactly what lifting it reads (`lift::Program::inputs`: its instructions and words, its
   labels and tables, and of each address its code goes to whether that is an entry, where a PLT stub leads and the
   setjmp owner there; its edits' key, `FunctionEdits::key`; its profile counts), and each unit a key of the lifter, the
@@ -433,7 +434,8 @@ program is in (a developer's build, under `target/`, carries no pack). A program
   store/                       shared by every work folder (--store or LONGSHOT_STORE names another)
     compile/v1/objects/, manifests/   the object store, by key (v1: its layout's version; an earlier layout beside it goes
                                after a build)
-    lifts/<key>/               whole lifts, hard-linked; .lock while one is saved, pruned or taken
+    lifts/<key>/               whole lifts, hard-linked; .lock while one is saved, pruned or taken; <key>.use held
+                               (shared) by each build using that lift
 <data>/                        LONGSHOT_DATA, else %LOCALAPPDATA%\Longshot\Builder-data, else $XDG_DATA_HOME/longshot-builder
                                or ~/.local/share/longshot-builder: what a clean-up of the cache must not take
   licenses/<id>.json           the licenses the player accepted for the game folder of record id <id>, and its place
@@ -446,8 +448,13 @@ sees a whole file or none, and two builds side by side make the same bytes for t
 are hard links to the store's (a copy across drives).
 
 The object store cleans itself at each finish: objects no build used for two weeks go, then the oldest while it is
-over 8 GB. The lifts' store keeps three lifts (`LONGSHOT_LIFT_STORE_KEEP`), each saved, pruned or taken holding its
-lock, a save under a name of its own (`<key>.<pid>.part`; one a stopped save left goes at the next). The builder
+over 8 GB. The lifts' store keeps lifts by their last use (made new when one is taken), as the object store does: every lift used
+in the last two weeks, within 1 GB (`LONGSHOT_LIFT_STORE_MB`; a lift is about 26 MB), the least recently used let go
+first, and never the newest nor one a build is using (`<key>.use`, held from the lift's key on). Several profiles
+whose code mods differ, and a version switched back to, find their lifts there: a fixed count of three made each
+switch a lift again (about 5 s, and the units that changed compiled again). A lift's size counts each file once: the
+files a lift left unchanged are links of the last one's. Each is saved, pruned or taken holding the store's lock, a
+save under a name of its own (`<key>.<pid>.part`; one a stopped save left goes at the next). The builder
 removes a work folder only when its game folder is gone (above): a game folder's own is what makes an update take
 seconds. After a build it also lets go of the vendor files no pin names any more, the license notes of game folders
 gone for a month, the object store's earlier layouts, and, in its own cache (not a launcher's `--cache`), by name,

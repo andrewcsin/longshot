@@ -218,6 +218,18 @@ int main() {
     hos_bind(HOS_BIND_KEY, HOS_KEY_OC_NOTE_L, 0, 'K');
     reset_control(row(HOS_KEY_OC_NOTE_L));
     CHECK(hos_binding(HOS_BIND_PAD, HOS_KEY_OC_NOTE_L, 0) == -1 && hos_binding(HOS_BIND_KEY, HOS_KEY_OC_NOTE_L, 0) == 0);
+    // A's default key is in another row: refuse the whole reset and leave both rows unchanged.
+    defaults();
+    hos_bind(HOS_BIND_KEY, HOS_SW_B, 0, hos_binding_default(HOS_BIND_KEY, HOS_SW_A, 0));
+    hos_bind(HOS_BIND_PAD, HOS_SW_A, 1, HOS_PAD_RPADDLE1);
+    const int before_conflict = saved;
+    reset_control(row(HOS_SW_A));
+    CHECK(reset_key_conflict == row(HOS_SW_A) && saved == before_conflict);
+    CHECK(hos_binding(HOS_BIND_KEY, HOS_SW_B, 0) == hos_binding_default(HOS_BIND_KEY, HOS_SW_A, 0));
+    CHECK(hos_binding(HOS_BIND_KEY, HOS_SW_A, 0) == 0 && hos_binding(HOS_BIND_PAD, HOS_SW_A, 1) == HOS_PAD_RPADDLE1);
+    hos_bind(HOS_BIND_KEY, HOS_SW_B, 0, 0);
+    reset_control(row(HOS_SW_A));
+    CHECK(reset_key_conflict == -1 && hos_binding(HOS_BIND_KEY, HOS_SW_A, 0) == hos_binding_default(HOS_BIND_KEY, HOS_SW_A, 0));
     // an older host (no binding_default): nothing changes
     defaults();
     hos_bind(HOS_BIND_PAD, HOS_SW_A, 1, HOS_PAD_RPADDLE1);

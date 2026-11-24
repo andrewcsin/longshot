@@ -1381,11 +1381,25 @@ bool keys_only(int i) {
 }
 bool can_reset_control() { return can_bind() && host->version >= 37 && host->binding_default; }
 // (longshot) a row back to its default: Input 1 the layout preset's (Nintendo's under Custom: the defaults' own), no Input 2,
-// its default keys, no hold-to-toggle. Through bind as a rebind: an input another button has trades places with this
-// one's (hos_bind), so none is left doubled, and a default key is taken from the row that has it
+// its default keys, no hold-to-toggle. Refuse a key conflict before changing anything: keys do not swap in hos_bind.
+int reset_key_conflict = -1;
 void reset_control(int i) {
     if (i < 0 || i >= kControls || !can_reset_control()) return;
     const int b = controls[i].button;
+    reset_key_conflict = -1;
+    if (b < HOS_KEY_OC_NOTE_L || b > HOS_KEY_OC_NOTE_X)
+        for (int k = 0; k < 2; k++) {
+            const int code = host->binding_default(HOS_BIND_KEY, b, k);
+            if (!code) continue;
+            for (int other = 0; other < HOS_KEY_N; other++) {
+                if (other == b || (other >= HOS_KEY_OC_NOTE_L && other <= HOS_KEY_OC_NOTE_X)) continue;
+                for (int slot = 0; slot < 2; slot++)
+                    if (host->binding(HOS_BIND_KEY, other, slot) == code) {
+                        reset_key_conflict = i;
+                        return;
+                    }
+            }
+        }
     if (!keys_only(i)) {
         int code = host->binding_default(HOS_BIND_PAD, b, 0);
         for (int f = 0; f < 4; f++)
@@ -2556,6 +2570,7 @@ void draw_controls(ui::Ctx& c) {
     const char* title = page_row ? page_row->name : sel_i < kControls ? controls[sel_i].name : "Reset to defaults";
     const char* help = listening ? (listening == 1 ? "Press the gamepad button to use. Esc cancels." : "Press the key to use. Esc cancels.")
                        : page_row ? page_row->help
+                       : sel_i == reset_key_conflict ? "Cannot reset this row: a default key is assigned to another control. Clear or rebind that key first."
                        : sel_i < kControls && controls[sel_i].button < HOS_SW_N && controls[sel_i].button != HOS_SW_PLUS &&
                          controls[sel_i].button != HOS_SW_MINUS && ccol == kCtlToggle
                            ? "Hold-to-toggle: press once to hold this Switch button, again to release it. Either gamepad input or a "

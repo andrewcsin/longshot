@@ -847,8 +847,13 @@ static void guide_make(int face, const int *bind) {
         pg_draw_rows(l, img, rows);
         int any = 0;
         for (size_t i = 0; i < (size_t)PG_W * PG_H && !any; i++) any = img[i] != 0;
-        if (any && (k.bc4[t] = (uint8_t *)malloc(gd.size[t])) != NULL) pg_bc4(img, gd.w[t], gd.h[t], gd.gobs[t], k.bc4[t]);
+        if (any) {
+            k.bc4[t] = (uint8_t *)malloc(gd.size[t]);
+            if (!k.bc4[t]) ok = 0;
+            else pg_bc4(img, gd.w[t], gd.h[t], gd.gobs[t], k.bc4[t]);
+        }
     }
+    if (!ok) for (int t = 0; t < GUIDE_TEX; t++) free(k.bc4[t]), k.bc4[t] = NULL;
     if (ok) {
         for (int p = 0; p < GUIDE_PANES; p++) {
             const int owner = p == GUIDE_SUB_A ? HOS_SW_A : p == GUIDE_SUB_RS ? HOS_SW_RS : -1;
@@ -1116,15 +1121,17 @@ static void guide_texts(int face, const int *bind) {
     const int at = guide_game(face, bind) || gd.face_state[texture_face(face)] != 1 ? -1 : guide_find(guide_key(face, bind));
     if (at >= 0 && guide_kept[at].ok) memcpy(want, guide_kept[at].shows, sizeof want);
     guide_done(at);
-    const int moved = memcmp(want, msg.shows, sizeof want) != 0;
-    if (msg.state == 0 || (msg.state == 3 && moved && msg.tries < 20 && hos_now_ns() - msg.last > 5000000000LL)) {
+    const LONG state = InterlockedCompareExchange(&msg.state, 0, 0);
+    if (state == 1) return;   /* the worker owns the arrays until it publishes its result */
+    const int moved = state == 0 || memcmp(want, msg.shows, sizeof want) != 0;
+    if (state == 0 || (state == 3 && moved && msg.tries < 20 && hos_now_ns() - msg.last > 5000000000LL)) {
         InterlockedExchange(&msg.state, 1);
         HANDLE t = CreateThread(NULL, 0, msg_main, NULL, 0, NULL);
         if (t) CloseHandle(t);
         else InterlockedExchange(&msg.state, 3);
         return;
     }
-    if (msg.state != 2 || !moved) return;
+    if (state != 2 || !moved) return;
     for (int p = 0; p < HOS_SW_N; p++)   /* (still the game's table: each index as last written) */
         for (int k = 0; k < 2; k++) {
             const uint32_t *q = (const uint32_t *)hos_guest_range(msg.at[p][k], 4);

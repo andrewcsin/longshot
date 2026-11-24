@@ -48,7 +48,7 @@ test('canonical guide images resolve to this site, with descriptive alt text', a
     for (const file of files) {
       assert.ok(markdown.includes(`/docs/user/images/guide/${file}`), `${page}: ${file}`);
       const image = markdown.split('\n').find(line => line.includes(file) && line.trimStart().startsWith('!['));
-      assert.match(image ?? '', /^\s*!\[[^\]]{20,}\]\(\/docs\/images\/guide\//);
+      assert.match(image ?? '', /^\s*!\[[^\]]{20,}\]\(\/docs\/user\/images\/guide\//);
       assert.ok(!image?.includes('git.magicbean.dev'));
       assert.ok(code.includes(`href="/docs/user/images/guide/${file}"`), `${file}: full-size link`);
     }

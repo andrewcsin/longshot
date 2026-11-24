@@ -154,6 +154,9 @@ oxc_formatter = { git = "https://github.com/oxc-project/oxc", tag = "crates_v0.1
 oxc_formatter_core = { git = "https://github.com/oxc-project/oxc", tag = "crates_v0.157.0" }
 # (script's build dependency: QuickJS-ng's C compiled for each target, game/DESIGN.md "Libraries")
 cc = "=1.2.41"
+# (longshot-game: the mods' Ogg Vorbis sounds, decoded whole and streamed a packet at a time; pure, safe Rust, no C,
+# game/DESIGN.md "Libraries")
+lewton = "=0.10.2"
 
 [workspace.lints.rust]
 # (deny, not forbid: build-core/src/sys.rs's Windows module (Win32), build-core/src/vulkan.rs (the Vulkan loader's queries,

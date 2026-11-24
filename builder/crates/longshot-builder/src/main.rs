@@ -117,8 +117,9 @@ const USAGE: &str =
        longshot-builder --version
 Every command also takes --cache <folder> (the per-user cache), --ngx-sdk <folder> (NVIDIA's NGX SDK, for DLSS) and
 --builder-exe <file> (the builder longshot_version.txt names: a launcher's), and every command that builds or plays
---output json|text|user|recomplauncher (the events as JSON Lines; text; text for a person and error boxes;
-RecompLauncher's lines. Default: user when started from a desktop with no terminal, else text)";
+--output json|text|user|recomplauncher (the events as JSON Lines; text; the builder's windows for a person;
+RecompLauncher's lines. Default: user when started from a desktop with no terminal, else text). play, build and update
+take --send-build-statistics (the player's yes, which a launcher passes: each build's end sent, with no log)";
 
 /// The command line, read.
 #[derive(Debug, Default)]

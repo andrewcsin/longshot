@@ -299,15 +299,8 @@ fn realm_synthetic(tool: &Rc<Tool>, cx: &Context, args: &[Val]) -> JsResult<Val>
     let name = unique_name(tool, id, &identifier);
     let names: Vec<String> = cx.own_keys(&exports)?.into_iter().filter_map(|k| k.name.ok()).collect();
     let def = realm.new_module(&name, ModuleKind::Own, exports, &names)?;
-    let m = RealmModule {
-        realm: id,
-        name,
-        def: Some(def),
-        source: None,
-        compiled: None,
-        evaluated: None,
-        linked: true,
-    };
+    let m =
+        RealmModule { realm: id, name, def: Some(def), source: None, compiled: None, evaluated: None, linked: true };
     Ok(push_module(tool, cx, m))
 }
 

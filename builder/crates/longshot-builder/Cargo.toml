@@ -12,6 +12,7 @@ build-assets.workspace = true
 build-core.workspace = true
 build-driver.workspace = true
 cfg.workspace = true
+crash.workspace = true
 crc32fast.workspace = true
 edits.workspace = true
 game-files.workspace = true
@@ -25,6 +26,7 @@ serde.workspace = true
 serde_json.workspace = true
 sites.workspace = true
 steam.workspace = true
+ui.workspace = true
 
 [lints]
 workspace = true

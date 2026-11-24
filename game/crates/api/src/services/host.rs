@@ -6,6 +6,8 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use super::audio_mix::Pcm;
+
 /// A part of the game's memory, as the host's map names it (`hos_mem_part`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MemPart {
@@ -227,11 +229,41 @@ pub trait AudioOut: Send + Sync {
     fn set_group_gain(&self, group: u8, gain: f32, fade_s: f32);
 }
 
-/// Decodes a mod's sound file (WAV or Ogg Vorbis) into 32-bit float frames, interleaved stereo at `rate`, off the main
-/// thread. The decoders are the host's (the C linked stb_vorbis): `api` takes no codec crate.
+/// Decodes a mod's Ogg Vorbis file whole (at most [`super::audio_mix::FILE_MAX`]), on the audio service's decoding
+/// thread. The decoder is the host's (`longshot-game`'s, over lewton): `api` takes no codec crate; WAV it reads itself.
 pub trait AudioDecode: Send + Sync {
-    /// The file's samples, or why not.
-    fn decode(&self, bytes: &[u8], rate: u32) -> Result<Vec<f32>, String>;
+    /// The file's samples (1 or 2 channels, more mixed down to 2, at its own rate: the mixer resamples), or why not. A
+    /// result of more than `max_bytes` (2 a sample) is refused, before its samples are made when the file says its
+    /// length.
+    fn decode(&self, bytes: &[u8], max_bytes: usize) -> Result<Pcm, String>;
+}
+
+/// What a streamed file holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StreamInfo {
+    /// The channels it gives: 1 or 2 (a file of more is mixed down to 2).
+    pub channels: u8,
+    /// Its rate, Hz (8000 to 192000).
+    pub rate: u32,
+    /// Its length in frames, as its last page says; `None` when that says none.
+    pub frames: Option<u64>,
+}
+
+/// Opens streamed sounds (`audio.load(path, { stream: true })`): the host's (`longshot-game`'s, over lewton).
+pub trait AudioStreams: Send + Sync {
+    /// A streamed file checked (Ogg Vorbis, 8000 to 192000 Hz): a decoder over its bytes, or why not.
+    fn open(&self, file: Arc<[u8]>) -> Result<Box<dyn StreamDecoder>, String>;
+}
+
+/// One streamed voice's decoder, used by the decoding thread alone.
+pub trait StreamDecoder: Send {
+    /// Its channels, rate and length.
+    fn info(&self) -> StreamInfo;
+    /// Up to `frames` frames, interleaved (`info().channels` a frame) at its own rate, appended to `out`: how many (0
+    /// at its end).
+    fn read(&mut self, out: &mut Vec<i16>, frames: usize) -> Result<usize, String>;
+    /// Back to its start (a looping voice).
+    fn rewind(&mut self) -> Result<(), String>;
 }
 
 /// One read of the game's data as the mods left it (`content.read`), named and checked by the service.
@@ -313,8 +345,10 @@ pub struct Hosts {
     pub world: Option<Arc<dyn WorldSink>>,
     /// The audio mix's output.
     pub audio: Option<Arc<dyn AudioOut>>,
-    /// The sound decoder.
+    /// The Ogg Vorbis decoder, for sounds decoded whole.
     pub decode: Option<Arc<dyn AudioDecode>>,
+    /// The Ogg Vorbis streams, for streamed sounds.
+    pub streams: Option<Arc<dyn AudioStreams>>,
     /// The reader of the game's data, for `content.read`.
     pub reader: Option<Arc<dyn ContentReader>>,
 }

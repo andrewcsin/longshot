@@ -1,7 +1,8 @@
 //! `longshot/audio` (audio.c, ported from untested C): a mod's sounds of its own folder, played plain, at a point of
 //! the world, or on an actor (each placed voice's gain and side from the camera every frame), and the game's own sound
 //! groups (`setGroupVolume` under the claim `audio.groups`, `duck`). The mix is [`Mixer`]'s, which the host's mixer
-//! thread runs ([`Services::audio_mixer`]).
+//! thread runs ([`Services::audio_mixer`]). A sound loaded `{ stream: true }` is an Ogg Vorbis file kept as it is,
+//! each voice of it decoded as it plays ([`audio_mix`]'s streams).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -18,7 +19,7 @@ use crate::journal::LiveKey;
 use crate::value::Handle;
 
 use super::Services;
-use super::audio_mix::{self, Mixer, Play};
+use super::audio_mix::{self, Codec, Mixer, Play, VoiceSet};
 use super::slots::Slots;
 
 /// Ducks a mod holds at once.
@@ -112,10 +113,7 @@ fn play_of(o: &PlayOptions) -> ApiResult<Play> {
         pan: o.pan.unwrap_or(0.0),
         pitch: o.pitch.unwrap_or(1.0),
         looped: o.r#loop == Some(true),
-        placed: false,
-        lowpass: 0.0,
-        room: 0.0,
-        wet: 0.0,
+        ..Play::default()
     };
     if !(0.0..=2.0).contains(&p.volume) {
         return Err(ApiError::argument(format!("options.volume is from 0 to 2, given {}", p.volume)));
@@ -262,13 +260,18 @@ impl AudioApi for Services {
             return Err(ApiError::argument(format!("path {path:?}: a streamed sound is an Ogg Vorbis file (.ogg)")));
         }
         let id = cx.mod_id.clone();
-        let bytes = self.mod_file(&id, path, audio_mix::FILE_MAX).map_err(|why| ApiError::argument(format!("{path}: {why}")))?;
+        let stream = options.stream == Some(true);
+        let limit = if stream { audio_mix::STREAM_FILE_MAX } else { audio_mix::FILE_MAX };
+        // (a file too big, or not there, makes a sound that failed, as the C's read on its decoding thread did: the
+        // handle is given and its state tells why)
+        let read = self.mod_file(&id, path, limit);
         let volume = self
             .manifest(id.as_str())
             .map_or(1.0, |m| self.settings.borrow().sound_volume(&self.storage.borrow(), id.as_str(), m.version));
+        let hosts = self.hosts();
+        let codec = if stream { Codec::Stream(hosts.streams) } else { Codec::Whole(hosts.decode) };
         let mixer = self.audio_mixer();
-        mixer.set_volume(id.as_str(), volume);
-        let sid = mixer.load(id.as_str(), bytes, ogg, self.hosts().decode).map_err(ApiError::limit)?;
+        let sid = mixer.load(id.as_str(), path, volume, read, codec).map_err(ApiError::limit)?;
         let h = match self.audio.borrow_mut().sounds.insert(&id, (sid, LiveKey::default())) {
             Some(h) => h,
             None => {
@@ -368,7 +371,7 @@ impl SoundApi for Services {
         let a = self.audio.borrow();
         let (sid, _) = a.sounds.get(cx.mod_id, this).ok_or_else(|| ApiError::stale("sound"))?;
         Ok(match a.mixer.sound_state(*sid) {
-            Some(audio_mix::SoundState::Ready(_)) => SoundState::Ready,
+            Some(audio_mix::SoundState::Ready { .. }) => SoundState::Ready,
             Some(audio_mix::SoundState::Failed(_)) => SoundState::Failed,
             _ => SoundState::Loading,
         })
@@ -387,7 +390,8 @@ impl SoundApi for Services {
         let a = self.audio.borrow();
         let (sid, _) = a.sounds.get(cx.mod_id, this).ok_or_else(|| ApiError::stale("sound"))?;
         Ok(match a.mixer.sound_state(*sid) {
-            Some(audio_mix::SoundState::Ready(p)) => Some(p.samples.len() as f64 / 2.0 / f64::from(audio_mix::RATE)),
+            // (a streamed file whose last page says no length: null)
+            Some(audio_mix::SoundState::Ready { seconds }) => seconds,
             _ => None,
         })
     }
@@ -416,33 +420,28 @@ impl VoiceApi for Services {
         if !(0.0..=2.0).contains(&volume) {
             return Err(ApiError::argument(format!("volume is from 0 to 2, given {volume}")));
         }
-        Ok(self.voice_id(cx, this).is_some_and(|v| self.audio.borrow().mixer.voice_set(v, |p| p.volume = volume)))
+        Ok(self.voice_id(cx, this).is_some_and(|v| self.audio.borrow().mixer.voice_set(v, VoiceSet::Volume(volume))))
     }
 
     fn set_pan(&self, cx: &mut CallCx<'_>, this: Handle, pan: f64) -> ApiResult<bool> {
         if !(-1.0..=1.0).contains(&pan) {
             return Err(ApiError::argument(format!("pan is from -1 to 1, given {pan}")));
         }
-        Ok(self.voice_id(cx, this).is_some_and(|v| self.audio.borrow().mixer.voice_set(v, |p| p.pan = pan)))
+        Ok(self.voice_id(cx, this).is_some_and(|v| self.audio.borrow().mixer.voice_set(v, VoiceSet::Pan(pan))))
     }
 
     fn set_pitch(&self, cx: &mut CallCx<'_>, this: Handle, pitch: f64) -> ApiResult<bool> {
         if !(0.25..=4.0).contains(&pitch) {
             return Err(ApiError::argument(format!("pitch is from 0.25 to 4, given {pitch}")));
         }
-        Ok(self.voice_id(cx, this).is_some_and(|v| self.audio.borrow().mixer.voice_set(v, |p| p.pitch = pitch)))
+        Ok(self.voice_id(cx, this).is_some_and(|v| self.audio.borrow().mixer.voice_set(v, VoiceSet::Pitch(pitch))))
     }
 
     fn set_effects(&self, cx: &mut CallCx<'_>, this: Handle, effects: &SoundEffects) -> ApiResult<bool> {
-        let mut probe = Play { volume: 1.0, pan: 0.0, pitch: 1.0, looped: false, placed: false, lowpass: 0.0, room: 0.0, wet: 0.0 };
+        let mut probe = Play::default();
         effects_of("effects", Some(effects), &mut probe)?;
-        Ok(self.voice_id(cx, this).is_some_and(|v| {
-            self.audio.borrow().mixer.voice_set(v, |p| {
-                p.lowpass = probe.lowpass;
-                p.room = probe.room;
-                p.wet = probe.wet;
-            })
-        }))
+        let Some(v) = self.voice_id(cx, this) else { return Ok(false) };
+        self.audio.borrow().mixer.voice_effects(v, probe.lowpass, probe.room, probe.wet).map_err(ApiError::limit)
     }
 
     fn move_to(&self, cx: &mut CallCx<'_>, this: Handle, position: &Vec3) -> ApiResult<bool> {
@@ -452,9 +451,17 @@ impl VoiceApi for Services {
         }
         let Some(v) = self.voice_id(cx, this) else { return Ok(false) };
         let mut a = self.audio.borrow_mut();
-        let Some(p) = a.placed.get_mut(&v) else { return Ok(false) };
+        if !a.mixer.playing(v) {
+            return Ok(false);
+        }
+        // (a voice of play(): placed from now on, heard as playAt's defaults)
+        let p = a.placed.entry(v).or_insert(Placed { place: Place::At(at), at, near: 2.0, far: 50.0 });
         p.place = Place::At(at);
         p.at = at;
+        drop(a);
+        if let Ok(main) = cx.main() {
+            self.audio_place(main);
+        }
         Ok(true)
     }
 }

@@ -372,8 +372,8 @@ unsafe extern "C" {
     pub fn hos_mouse_left_held() -> c_int;
 }
 
-/// The renderer's C site callbacks (`game_host.h`, `host/render_sites.c`: the scene's format for Native HDR, dynamic
-/// resolution, the fixed scale), which the core installs as the engine's callbacks on their sites.
+// The renderer's C site callbacks (`game_host.h`, `host/render_sites.c`: the scene's format for Native HDR, dynamic
+// resolution, the fixed scale), which the core installs as the engine's callbacks on their sites.
 unsafe extern "C" {
     /// `render.sceneFormat`, RGBA16F in place of R11G11B10F while Native HDR asks for it.
     pub fn hos_site_scene_format(c: *mut Ctx) -> c_int;
@@ -406,8 +406,8 @@ pub struct HosPad {
 
 const _: () = assert!(core::mem::size_of::<HosPad>() == 24);
 
-/// The mods' controller (host/pad_mods.c, host/pad_sdl.c): the main thread's (the acquire phase), unless a line says
-/// otherwise.
+// The mods' controller (host/pad_mods.c, host/pad_sdl.c): the main thread's (the acquire phase), unless a line says
+// otherwise.
 unsafe extern "C" {
     /// Records (1) or stops recording (0) the player's read at each read of the game's, before any mod.
     pub fn hos_pad_watch(on: c_int);
@@ -460,8 +460,8 @@ pub struct HosNetEvent {
     pub len: usize,
 }
 
-/// The run's switches, the quit and background threads, and the mods' network and local IPC (`host/game_host.h`:
-/// `host/game_host.c`, `host/hos_relaunch.c`, `host/hos_thread.c`, `host/net_link.c`).
+// The run's switches, the quit and background threads, and the mods' network and local IPC (`host/game_host.h`:
+// `host/game_host.c`, `host/hos_relaunch.c`, `host/hos_thread.c`, `host/net_link.c`).
 unsafe extern "C" {
     /// An environment switch set for the rest of the run: the host's main thread at the start. 1 set, 0 refused.
     pub fn hos_switch_set(name: *const c_char, value: *const c_char) -> c_int;
@@ -542,8 +542,8 @@ pub struct ModWatchStats {
     pub bytes: usize,
 }
 
-/// The mods folder's change notices (`host/mod_watch.c`, re-exported by `game_host.h`). Paths are UTF-8, `/` or `\`
-/// between names. `mod_watch_wait` is the waiting thread's alone; the others any thread's.
+// The mods folder's change notices (`host/mod_watch.c`, re-exported by `game_host.h`). Paths are UTF-8, `/` or `\`
+// between names. `mod_watch_wait` is the waiting thread's alone; the others any thread's.
 unsafe extern "C" {
     /// Watches `root` and `list_file` (null: none): null only when out of memory; what cannot be watched is said by
     /// the stats. `max_dirs`: the most folders watched one by one; `force_poll`: no notices at all.

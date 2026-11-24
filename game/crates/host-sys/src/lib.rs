@@ -2121,6 +2121,7 @@ pub mod files {
 /// IPC. The game side calls it at the acquire phase, one call at a time; nothing here waits on the network. With the
 /// feature `fake`, an in-memory engine a test scripts ([`crate::fake::net`]).
 pub mod net {
+    #[cfg(not(feature = "fake"))]
     use core::ffi::c_int;
 
     /// What a connection is (`HOS_NET_FETCH`, `HOS_NET_WEBSOCKET`, `HOS_NET_IPC`).

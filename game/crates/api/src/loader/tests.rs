@@ -490,3 +490,36 @@ fn the_prompts_answer_is_an_edit_made_at_the_next_frame() {
     l.frame(&main, &mut services, &mut s);
     assert_eq!(s.started, ["a/hud"]);
 }
+
+#[test]
+fn the_starts_layers_follow_the_list_and_leave_out_links() {
+    let disk = Arc::new(MemDisk::new());
+    disk.put("/g/mods/a/romfs/UI/x.bin", "a's");
+    disk.put("/g/mods/a/romfs/UI/only_a.bin", "a");
+    disk.put("/g/mods/b/romfs/UI/x.bin", "b's");
+    disk.put_link("/g/mods/b/romfs/up");
+    disk.put("/g/mods/off/romfs/UI/x.bin", "off");
+    disk.put("/u/mods.json", "{\"mods\":[{\"id\":\"local/b\"},{\"id\":\"local/a\"},{\"id\":\"local/off\",\"enabled\":false}]}");
+    let mut l = Loader::new(config(&disk, Vec::new()));
+    l.scan();
+    let layers = content::layers::Layers::new();
+    assert_eq!(l.publish_layers(&layers), 3, "a's two and b's one; not the link, not the mod that is off");
+    let table = layers.live();
+    let x = table.find(&content::layers::key("UI/x.bin")).unwrap();
+    assert_eq!(x.served(), Some(Path::new("/g/mods/a/romfs/UI/x.bin")), "the mod lower in the list wins");
+    assert_eq!(x.copies().len(), 2);
+    assert_eq!(x.top().unwrap().size, 3);
+    assert!(table.find("up").is_none());
+    assert!(table.find("ui").unwrap().is_dir());
+}
+
+#[test]
+fn no_romfs_publishes_nothing() {
+    let disk = Arc::new(MemDisk::new());
+    disk.put("/g/mods/fps/exefs/a.ips", "AAAA");
+    let mut l = Loader::new(config(&disk, Vec::new()));
+    l.scan();
+    let layers = content::layers::Layers::new();
+    assert_eq!(l.publish_layers(&layers), 0);
+    assert!(layers.live().is_empty());
+}

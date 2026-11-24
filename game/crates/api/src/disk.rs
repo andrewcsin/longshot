@@ -79,6 +79,12 @@ pub trait Disk: Send + Sync {
     fn list(&self, dir: &Path) -> Option<Vec<Entry>>;
     /// What `path` is, a link not followed; `None` when there is nothing.
     fn kind(&self, path: &Path) -> Option<EntryKind>;
+    /// A plain file's size in bytes and its last write (100 ns ticks since 1970, 0 when not known), a link not
+    /// followed; `None` when it is not a plain file. The RomFS layers keep both, to see a file edited in place.
+    fn meta(&self, path: &Path) -> Option<(u64, u64)> {
+        let _ = path;
+        None
+    }
     /// The file written whole and moved over the old one, so a crash never leaves half of it: `true` written.
     fn write_atomic(&self, path: &Path, data: &[u8]) -> bool;
     /// The file written in place (an existing one overwritten and cut to the new length, else made): for a file the
@@ -209,6 +215,19 @@ impl Disk for OsDisk {
         } else {
             EntryKind::Other
         })
+    }
+
+    fn meta(&self, path: &Path) -> Option<(u64, u64)> {
+        let m = std::fs::symlink_metadata(path).ok()?;
+        if !m.is_file() {
+            return None;
+        }
+        let ticks = m
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |d| u64::try_from(d.as_nanos() / 100).unwrap_or(u64::MAX));
+        Some((m.len(), ticks))
     }
 
     fn write_atomic(&self, path: &Path, data: &[u8]) -> bool {
@@ -379,6 +398,14 @@ impl Disk for MemDisk {
                 MemNode::Dir => EntryKind::Dir,
                 MemNode::Link => EntryKind::Other,
             })
+        })
+    }
+
+    fn meta(&self, path: &Path) -> Option<(u64, u64)> {
+        let p = clean(path);
+        self.with(|n| match n.get(&p) {
+            Some(MemNode::File(d)) => Some((d.len() as u64, 0)),
+            _ => None,
         })
     }
 

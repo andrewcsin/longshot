@@ -7,14 +7,14 @@ f_802cfca0 advances the clock of each animation entry (time +4, start +16, end +
 f_80944aa0 writes the time into the list the skeletons read, wrapped into the range kept beside it (+4, +8).
 
 This compiles the production hook sites (anim.loop*: replace sites on the two multiplies and the store, whose callbacks do the
-instruction's work with the host's step or time, as the lifted code runs them (tests/sitetable.py) with host/oot_sites.c's callbacks) in authored
+instruction's work with the host's step or time, as the lift lowers them (tests/sitehooks.py) with host/oot_sites.c's callbacks) in authored
 updates cut the way the lifted ones are, with host/loop_step.h's functions the callbacks reach; and, side by side, the text
 patch's lines they replaced (OLD_*, as main had them). The same checks run on the updates without the hooks (and with them
 off): they must fail there, or the test checks nothing. And each of the three places is run alone, hooked and as the patch
 had it, from contexts of random registers and memory: the same context (every register, s8 and s0 among them) and the same
 memory after. No game files or lifted function body are used.
 
-python -I -B tests/test_loop_step.py [--cc gcc]
+python -I -B tests/test_loop_step.py [--cc clang] [--cargo cargo]
 """
 import argparse
 import subprocess
@@ -22,11 +22,12 @@ import sys
 import tempfile
 from pathlib import Path
 
-RUN_ALL_ARGS = ["--cc", "gcc"]
+RUN_ALL_ARGS = ["--cc", "{clang}", "--cargo", "{cargo}"]
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves this folder off the path)
-from sitecheck import site, callback, hooks, slot  # noqa: E402
+from sitecheck import site, callback, slot  # noqa: E402
+import sitehooks  # noqa: E402
 
 HEADER = ROOT / "host" / "loop_step.h"
 
@@ -239,8 +240,8 @@ def hooked_updates(on=1):
     clock = CLOCK
     for text, x in ((SITE_1, step), (SITE_2, other)):
         mul = text[len(tbz(text)):]
-        clock = clock.replace(text, tbz(text) + hooks.line(x) + "\n" + mul + hooks.REPLACE_END + "\n", 1)
-    pose = POSE.replace("\n" + STORE, "\n" + hooks.line(pose_site) + "\n" + STORE + hooks.REPLACE_END + "\n", 1)
+        clock = clock.replace(text, tbz(text) + sitehooks.line(x) + "\n" + mul + sitehooks.REPLACE_END + "\n", 1)
+    pose = POSE.replace("\n" + STORE, "\n" + sitehooks.line(pose_site) + "\n" + STORE + sitehooks.REPLACE_END + "\n", 1)
     return clock.replace('#include "a64.h"\n', '#include "a64.h"\n' + calls, 1), pose
 
 
@@ -302,11 +303,12 @@ def side_by_side(cc, directory):
                                         (sites[1], SITE_2[len(tbz(SITE_2)):], SITE_2[len(tbz(SITE_2)):].replace(LOAD8, OLD_STEP, 1)),
                                         (sites[2], STORE, OLD_STORE))):
         places.append("static void new_%d(Ctx *c) {\n%s\n%s%s\n}\nstatic void old_%d(Ctx *c) {\n%s}\n"
-                      % (k, hooks.line(x), text, hooks.REPLACE_END, k, old))
+                      % (k, sitehooks.line(x), text, sitehooks.REPLACE_END, k, old))
     source, binary = directory / "side.c", directory / "side.exe"
-    source.write_text(SIDE.replace("@HEAD@", calls).replace("@PLACES@", "".join(places)), encoding="utf-8")
-    subprocess.run([cc, "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", str(source), "-o", str(binary)],
-                   check=True)
+    text = SIDE.replace("@HEAD@", calls).replace("@PLACES@", "".join(places))
+    source.write_text(text, encoding="utf-8")
+    subprocess.run([cc, "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", str(source),
+                    *sitehooks.objects(directory, text), "-o", str(binary)], check=True)
     r = subprocess.run([str(binary)], text=True, capture_output=True, timeout=30)
     if r.returncode != 0 or "same" not in r.stdout:
         raise SystemExit("FAIL: the sites and the text patch leave different contexts or memory:\n" + r.stdout + r.stderr)
@@ -325,17 +327,20 @@ def run(cc, directory, clock, pose):
     source, binary = directory / "fixture.c", directory / "fixture.exe"
     # (the patched text starts with the include the fixture has already: its second copy is left out)
     updates = clock.replace('#include "a64.h"\n', "", 1) + pose.replace('#include "a64.h"\n', "", 1)
-    source.write_text(FIXTURE.replace("@HOOKS@", hooks).replace("@UPDATES@", updates), encoding="utf-8")
+    text = FIXTURE.replace("@HOOKS@", hooks).replace("@UPDATES@", updates)
+    source.write_text(text, encoding="utf-8")
     command = [cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-I", str(ROOT / "host"), str(source),
-               "-o", str(binary), "-lm"]
+               *sitehooks.objects(directory, text), "-o", str(binary), "-lm"]
     subprocess.run(command, check=True)
     return subprocess.run([str(binary)], text=True, capture_output=True, timeout=30)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cc", default="gcc")
+    parser.add_argument("--cc", default="clang")
+    parser.add_argument("--cargo")
     args = parser.parse_args()
+    sitehooks.use(args.cc, args.cargo)
     with tempfile.TemporaryDirectory(prefix="loop-step-") as directory:
         directory = Path(directory)
         for what, (clock, pose) in (("the hooks", hooked_updates()), ("the text patch", old_updates())):

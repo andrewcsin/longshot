@@ -40,7 +40,9 @@ static inline DWORD hos_game_path_w(wchar_t *buf, DWORD size) {
 }
 
 /* hos_game_path_w's path as UTF-8 (the code page the manifest gives the A functions), whatever the system's: GetModuleFileNameA
-   gave the ANSI code page's bytes before the manifest, and at most MAX_PATH of them. size or more when it does not fit */
+   gave the ANSI code page's bytes before the manifest, and at most MAX_PATH of them. size or more when it does not fit. Where
+   the manifest's code page does not apply (before Windows 10 1903: 1809 LTSC) UTF-8 and the ANSI code page agree only on a
+   plain ASCII path: host/hos_main.c's narrow_paths_ok refuses any other at the start */
 static inline DWORD hos_game_path_a(char *buf, DWORD size) {
     wchar_t w[HOS_PATH_CAP];
     const DWORD wn = hos_game_path_w(w, HOS_PATH_CAP);

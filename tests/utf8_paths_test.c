@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
+#define HOS_PATH_CAP 4096   /* (host/hos_paths.h's, which narrow_paths_ok's buffers take) */
 
 /* ACTUAL_NARROW_PATHS_OK */
 

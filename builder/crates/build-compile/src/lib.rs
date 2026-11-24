@@ -399,7 +399,10 @@ pub fn run(o: &Options, r: &Reporter) -> Result<Outcome> {
 
     // ---- each unit's key, what the store holds, and the compile of the rest
     let jobs = build_core::jobs::chosen(o.jobs, o.settings.jobs_env.as_deref())?;
-    let gate = o.settings.mem_gate.then(build_core::memory::Gate::from_env);
+    let gate = o
+        .settings
+        .mem_gate
+        .then(|| o.gate.clone().unwrap_or_else(|| std::sync::Arc::new(build_core::memory::Gate::from_env())));
     let compdb_dir = l.out.clone();
     let lift_dir = l.gen_dir.clone();
     let cc_id = keys.compilers[&tc.cc].clone();
@@ -434,7 +437,7 @@ pub fn run(o: &Options, r: &Reporter) -> Result<Outcome> {
         compile_all(
             units,
             &keys,
-            &Session { jobs, gate: gate.as_ref(), reporter: r, compdb: Some((&compdb_dir, &lift_dir)), early },
+            &Session { jobs, gate: gate.as_deref(), reporter: r, compdb: Some((&compdb_dir, &lift_dir)), early },
         )
     })?;
     state.save()?;
@@ -1183,9 +1186,7 @@ pub fn link_prepare(
             "-o".into(),
             stand_o.display().to_string(),
         ]);
-        let made = std::process::Command::new(&cc[0])
-            .args(&cc[1..])
-            .output()
+        let made = build_core::child::output(crate::toolchain::clang(&cc[0]).args(&cc[1..]))
             .map_err(|e| Error::tool(&cc[0], e.to_string()))?;
         if !made.status.success() {
             r.log(format!(

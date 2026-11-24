@@ -114,7 +114,7 @@ test's override: the launcher sets none of them.
 | `LONGSHOT_ROOT=<dir>` | The tree to build from (`--root` wins) |
 | `LONGSHOT_JOBS=<n>` | Workers (`--jobs` wins); `0` or empty: one per CPU thread but one. Not a whole number: `bad_jobs` |
 | `LONGSHOT_MEM_GATE=0` | Compilers start by the job count alone ([below](#the-compiler-memory-gate)) |
-| `LONGSHOT_MEM_LIMIT_GB=<n>` | Memory the compilers may reserve together, whatever is free now |
+| `LONGSHOT_MEM_LIMIT_GB=<n>` | Memory the compilers and the shader preparation beside them may reserve together, whatever is free now |
 | `LONGSHOT_MEM_RESERVE_GB=<n>` | Memory the gate keeps free (1.5) |
 | `LONGSHOT_NO_PREPARE=1` | Leave the shader preparation to the game's first start (as `--no-prepare-shaders`). A preparation that dies or hangs inside the GPU driver's compiler is started again without that shader: [shader preparation](shader-preparation.md) |
 | `LONGSHOT_PREPARE_EARLY=0` | Prepare the shaders after the finish, not beside the compile (a first build's) |
@@ -195,6 +195,10 @@ A vendor DLL in the game folder that is not the pinned one (the player's own, ne
 - **What a running compiler holds** is the resident memory of the compiler and all its descendants. A compiler that
   has ended counts 0, and so does a counter that can't be read.
 - The free memory is read again every second, so a program opened during a build makes later compiles wait.
+- **One gate for the build**: the shader preparation that runs beside the compile on a first build (9.5 GB, or
+  `LONGSHOT_MEM_LIMIT_GB` when that is less) waits in the same gate until it fits beside the compilers running, or none
+  is in. It counts in the room like a compiler but not toward the compilers that always run, so the compile goes on
+  while it runs.
 
 The scheduler starts the costliest units first; when the first waiting one does not fit, the next that does starts
 instead, so the CPUs stay busy while a big one waits for room.

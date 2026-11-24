@@ -1,5 +1,5 @@
-//! The memory gate: a big job (a compiler on a lifted unit, a prompts' texture batch) starts only when the memory free
-//! holds it (`nx2/build.py`'s `MemoryGate`).
+//! The memory gate: a big job (a compiler on a lifted unit, a prompts' texture batch, the shader preparation) starts
+//! only when the memory free holds it.
 //!
 //! One compiler per CPU thread runs PCs out of memory (the kernel stops a compiler, or the whole build), and a count low
 //! enough for the biggest files leaves most threads idle. So a job starts when the memory free, less what the jobs
@@ -8,6 +8,11 @@
 //! smaller CPUs), as Windows pages rather than fails; on Linux one, as Linux stops what does not fit and the build
 //! compiles it again alone. With `LONGSHOT_MEM_LIMIT_GB` the player chooses: a job starts when the needs of those
 //! running and its own fit in that, whatever is free.
+//!
+//! A build has one gate for all its jobs ([`Gate::from_env`] once), so its limit is one limit. A job beside the step's
+//! own ([`Gate::enter_beside`]: the shader preparation beside the compile) counts in the room like the others but not
+//! toward the floor, and goes in when it fits or the gate is empty: it never holds the compile below its floor, and
+//! never waits for room the PC does not have.
 
 use std::collections::HashMap;
 use std::sync::{Condvar, Mutex};
@@ -33,6 +38,8 @@ pub fn limit_from(value: Option<&str>) -> Option<u64> {
 struct Lease {
     need: u64,
     pid: Option<u32>,
+    /// A job beside the step's own ([`Gate::enter_beside`]): not counted toward the floor.
+    beside: bool,
 }
 
 struct Running {
@@ -40,6 +47,13 @@ struct Running {
     leases: HashMap<u64, Lease>,
     /// The first choice that did not fit, by its job's id, and since when it waits.
     head: Option<(u64, std::time::Instant)>, // (the job's id, and since when)
+}
+
+impl Running {
+    /// The step's own jobs inside (the floor counts these).
+    fn own(&self) -> usize {
+        self.leases.values().filter(|l| !l.beside).count()
+    }
 }
 
 /// How long the first choice of [`Gate::enter_first`] waits while smaller jobs go by it: past that, none does, so the
@@ -57,6 +71,16 @@ pub struct Gate {
     free: fn() -> Option<u64>,
     held: fn(u32) -> Option<u64>,
     patience: Duration,
+}
+
+impl std::fmt::Debug for Gate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Gate")
+            .field("reserve", &self.reserve)
+            .field("limit", &self.limit)
+            .field("floor", &self.floor)
+            .finish()
+    }
 }
 
 /// A job let through the gate: it leaves when this is dropped.
@@ -143,21 +167,38 @@ impl Gate {
         self.room(r).is_none_or(|room| room >= need)
     }
 
-    fn admit(&self, r: &mut Running, need: u64) -> Ticket<'_> {
+    fn admit(&self, r: &mut Running, need: u64, beside: bool) -> Ticket<'_> {
         let id = r.next;
         r.next += 1;
-        r.leases.insert(id, Lease { need, pid: None });
+        r.leases.insert(id, Lease { need, pid: None, beside });
         Ticket { gate: self, id }
     }
 
     /// Waits until a job that needs `need` MB fits, and lets it in.
     pub fn enter(&self, need: u64) -> Ticket<'_> {
         let mut r = self.running.lock().unwrap_or_else(|p| p.into_inner());
-        while r.leases.len() >= self.floor && self.room(&r).is_some_and(|room| room < need) {
+        while r.own() >= self.floor && self.room(&r).is_some_and(|room| room < need) {
             // (the memory free is read again every second: a program opened during the build makes later jobs wait)
             r = self.changed.wait_timeout(r, Duration::from_secs(1)).unwrap_or_else(|p| p.into_inner()).0;
         }
-        self.admit(&mut r, need)
+        self.admit(&mut r, need, false)
+    }
+
+    /// A job beside the step's own (the shader preparation beside the compile) let in: once `need` MB fits (its need
+    /// at most the limit, when there is one), or the gate is empty; `None` when `stop` says so first. It does not
+    /// count toward the floor, so the step's own jobs still run while it is in.
+    pub fn enter_beside(&self, need: u64, stop: &dyn Fn() -> bool) -> Option<Ticket<'_>> {
+        let need = self.limit.map_or(need, |l| need.min(l));
+        let mut r = self.running.lock().unwrap_or_else(|p| p.into_inner());
+        loop {
+            if stop() {
+                return None;
+            }
+            if r.leases.is_empty() || self.room(&r).is_none_or(|room| room >= need) {
+                return Some(self.admit(&mut r, need, true));
+            }
+            r = self.changed.wait_timeout(r, Duration::from_millis(200)).unwrap_or_else(|p| p.into_inner()).0;
+        }
     }
 
     /// Without waiting: the first of `needs` (MB each, in the caller's order of preference) that fits now, let in, with
@@ -167,7 +208,7 @@ impl Gate {
     pub fn enter_first(&self, jobs: &[(u64, u64)]) -> Option<(usize, Ticket<'_>)> {
         let mut r = self.running.lock().unwrap_or_else(|p| p.into_inner());
         let &(head_id, head) = jobs.first()?;
-        let room = if r.leases.len() < self.floor { None } else { self.room(&r) };
+        let room = if r.own() < self.floor { None } else { self.room(&r) };
         let first = match room {
             Some(room) if head > room => {
                 // (the same job still first: its wait goes on; another job of the same need starts its own)
@@ -189,7 +230,7 @@ impl Gate {
         if first == 0 {
             r.head = None;
         }
-        Some((first, self.admit(&mut r, jobs[first].1)))
+        Some((first, self.admit(&mut r, jobs[first].1, false)))
     }
 
     /// Waits until a job leaves the gate, or `timeout` passes (the memory free may have changed meanwhile).
@@ -250,6 +291,42 @@ mod tests {
         let r = gate.running.lock().unwrap();
         assert!(gate.fits(&r, 1600));
         assert!(!gate.fits(&r, 1601));
+    }
+
+    #[test]
+    fn a_job_beside_the_step_counts_in_the_room_not_the_floor() {
+        // (a 16 GB limit: the preparation's 9.5 GB goes in beside 6 GB of compiles, and the compile then has what is left)
+        let gate = Gate::with_probes(0, Some(16_000), 1, || None, |_| None);
+        let a = gate.enter(6_000);
+        let prep = gate.enter_beside(9_500, &|| false).expect("it fits");
+        let r = gate.running.lock().unwrap();
+        assert!(gate.fits(&r, 500) && !gate.fits(&r, 501), "one limit for both");
+        drop(r);
+        drop(a);
+        // (the floor counts the compile's own: one runs whatever the preparation holds)
+        let alone = gate.enter(15_000);
+        drop((alone, prep));
+        // (a preparation bigger than the limit is held to it, and goes in once the compile's jobs are out)
+        let small = Gate::with_probes(0, Some(8_000), 1, || None, |_| None);
+        let job = small.enter(1_000);
+        let stopped = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|s| {
+            let waiting = s.spawn(|| small.enter_beside(9_500, &|| stopped.load(Ordering::SeqCst)).map(|t| t.id));
+            std::thread::sleep(Duration::from_millis(100));
+            assert!(!waiting.is_finished(), "1 GB in: 8 GB does not fit");
+            drop(job);
+            assert!(waiting.join().unwrap().is_some(), "the gate empty: in");
+        });
+        // (no room the PC has: in only once the gate is empty, and out when the build stops)
+        let tiny = Gate::with_probes(0, None, 1, || Some(4_000), |_| None);
+        let job = tiny.enter(100);
+        std::thread::scope(|s| {
+            let waiting = s.spawn(|| tiny.enter_beside(9_500, &|| stopped.load(Ordering::SeqCst)).is_none());
+            std::thread::sleep(Duration::from_millis(100));
+            stopped.store(true, Ordering::SeqCst);
+            assert!(waiting.join().unwrap(), "stopped while it waited");
+        });
+        drop(job);
     }
 
     #[test]

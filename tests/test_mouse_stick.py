@@ -40,6 +40,8 @@ static int32_t move_x, move_y;
 static int captured = 1, menu_invert, menu_invert_x;
 static int rx_option(int id, int otherwise) { return id == 8 ? menu_invert : id == 61 ? menu_invert_x : otherwise; }
 static int hos_mouse_take(int32_t *dx, int32_t *dy) { *dx = move_x, *dy = move_y; move_x = move_y = 0; return captured; }
+static int pointer_held;   /* (host/pad_mods.c: a mod's pointer capture has the mouse) */
+static int hos_pointer_held(void) { return pointer_held; }
 static void mouse_sens_keys(void) {}
 """
 
@@ -90,6 +92,15 @@ int main(int argc, char **argv) {
         moved(100, 100, pointing);
         CHECK(rx < 0 && ry > 0);
     }
+    /* a mod's pointer capture holds the mouse: its movement is left for the mod, and the stick eases back to rest */
+    menu_invert = menu_invert_x = 0;
+    moved(100, 0, 0);
+    pointer_held = 1;
+    move_x = 100, move_y = 0;
+    for (int i = 0; i < 100; i++) clock_ns += MOUSE_TICK_NS, mouse_stick(&rx, &ry, 0);
+    CHECK(move_x == 100);
+    CHECK(rx == 0 && ry == 0);
+    pointer_held = 0;
     if (!fails) printf("PASS\n");
     return fails != 0;
 }

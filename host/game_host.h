@@ -176,6 +176,30 @@ int hos_fs_save_root(char *out, size_t cap);   /* the save folder's host path, h
 void hos_fs_save_end(void);                      /* lets go of what hos_fs_save_root held */
 const char *hos_game_language(void);             /* the game's language as the player chose it */
 
+/* ---- the mods' controller (host/pad_mods.c, host/pad_sdl.c). Buttons are the HID's bits (A 0, B 1, X 2, Y 3, LS 4, RS 5,
+   L 6, R 7, ZL 8, ZR 9, Plus 10, Minus 11, Left 12, Up 13, Right 14, Down 15); sticks -32767 to 32767 an axis, y up. Main
+   thread (the acquire phase) unless a line says otherwise. The game's reads (host/nn_hid.c npad_states, on whichever
+   thread reads) take what is set here through the host's own hook (host/pad_mods.h) */
+typedef struct HosPad { int32_t connected; uint32_t buttons; int32_t stick[4]; } HosPad;   /* left x, y, right x, y */
+/* Recording (1) or not (0) the player's read at each read of the game's, before any mod */
+void hos_pad_watch(int on);
+/* That read: 1 with *out, 0 none since watching began, -1 every copy torn (keep the last) */
+int hos_pad_last(HosPad *out);
+/* What the game reads from now on: *pad in place of the player's when replace, the consume buttons kept from it
+   either way; replace 0 and consume 0 give the player's own back. Lapses 250 ms after it was set */
+void hos_pad_set(int replace, const HosPad *pad, uint32_t consume);
+/* A button held for the game until until_ns (hos_now_ns's clock), the later of this and what it had; _set to exactly
+   that (0: let go) */
+void hos_pad_press(int button, int64_t until_ns);
+void hos_pad_press_set(int button, int64_t until_ns);
+/* A mod takes the mouse's movement (1): the mouse look (nn_hid.c mouse_stick, mouse_native.c) leaves it while held */
+void hos_pointer_hold(int on);
+/* The mouse's movement since the last call, the sensitivity applied: 1 while the window captures the mouse, else 0 */
+int hos_pointer_take(double *dx, double *dy);
+/* (host/pad_sdl.c) A mod's rumble, strength 0 to 1 for ms (0 ends it), over the game's own, which resumes after it;
+   played by the pads' poll at the Rumble strength row's scale */
+void hos_rumble_mod(double strength, int ms);
+
 #ifdef __cplusplus
 }
 #endif

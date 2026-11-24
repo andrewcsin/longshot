@@ -48,6 +48,7 @@ _Static_assert(sizeof(HosMotionState) == sizeof(((MovieMotion *)0)->v), "a motio
 #include "../gpu/vk/compat/longshot_env.h"
 #endif
 #include "../game/game.h"   /* (the game's hooks this file calls) */
+#include "pad_mods.h"   /* (the mods' controller: hos_pad_hook, hos_pointer_held) */
 
 enum { B_A = 0, B_B, B_X, B_Y, B_LS, B_RS, B_L, B_R, B_ZL, B_ZR, B_PLUS, B_MINUS, B_LEFT, B_UP, B_RIGHT, B_DOWN };
 /* (a script's or the control bridge's SPRINT, host/control.c: Sprint's key held, for test runs; npad_states takes it out
@@ -265,7 +266,9 @@ static int mouse_stick(int32_t *rx, int32_t *ry, int pointing) {
     const int64_t now = hos_now_ns();
     if (now >= next_tick) {
         int32_t dx, dy;
-        captured = hos_mouse_take(&dx, &dy);
+        /* (a mod's pointer capture has the mouse's motion: host/pad_mods.h hos_pointer_held) */
+        if (hos_pointer_held()) dx = dy = 0, captured = 1;
+        else captured = hos_mouse_take(&dx, &dy);
         if (pointing != was_pointing) look_x = look_y = 0, was_pointing = pointing;
         if (!captured) look_x = look_y = 0;
         else if (pointing) {
@@ -1638,6 +1641,9 @@ static void npad_states(Ctx *c) {
     if (connected && !played) buttons = hos_title_input(buttons);
     uint64_t hos_frame_step_buttons(uint64_t buttons);   /* nn_vi.c: the frame step of the wheel and quick menus */
     if (connected && !played) buttons = hos_frame_step_buttons(buttons);
+    /* (the mods' controller, host/pad_mods.c: the player's read recorded, then the mods' filters, consumed buttons and
+       presses; with no mod using input, one relaxed load) */
+    hos_pad_hook(connected, &buttons, stick);
     /* (no stick direction bits 16-23 in the state: the game's own controllers take bits 16-19 as the D-pad, so the left
        stick pushed forward, bit 17, held one and A pressed while running forward did not roll. They work out the
        sticks' directions from the axes themselves) */

@@ -49,6 +49,7 @@ void hos_input_movie_cam_end(const MovieCam *c);
 void hos_mouse_give_back(int32_t dx, int32_t dy);                               /* display.c */
 int rx_option(int id, int otherwise);
 double hos_mouse_sensitivity(void);   /* (nn_hid.c: the menu's Mouse sensitivity) */
+int hos_pointer_held(void);   /* (pad_mods.h: a mod's pointer capture has the mouse) */
 
 enum { LIMITS_AT = 0x178, PITCH_AT = 0x18c, YAW_AT = 0x1a4, STATE_AT = 0x204 };
 #define LIVE_NS 150000000LL   /* (the hook ran this recently: the camera takes the mouse) */
@@ -194,7 +195,7 @@ void hos_mouse_camera(uint64_t cam) {
     int moved = 0;
     if (movie == 1) {
         moved = mc.moved, dyaw = mc.dyaw, dpitch = mc.dpitch;
-    } else {
+    } else if (!hos_pointer_held()) {   /* (a mod holds the pointer: the motion is its, not the camera's) */
         int32_t dx, dy, sx, sy;
         int captured = hos_mouse_take(&dx, &dy);
         if (hos_script_mouse_take(&sx, &sy)) captured = 1, dx += sx, dy += sy;   /* (a test's motion: MX=, MY=) */

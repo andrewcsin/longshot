@@ -174,6 +174,13 @@ pub fn of(cx: &Context, log: &mut dyn FnMut(String)) -> Vec<ModuleFile> {
     collect(&mods, log)
 }
 
+/// The mods of `cx` with a code module file, on or off (their patches are never switched: [`crate::switches::plan`]).
+pub fn mods_with_modules(cx: &Context) -> std::collections::BTreeSet<String> {
+    let (_, mods) = patches::mod_order(cx, &mut |_| {});
+    let mods = crate::code_mods::with_manifest_exefs(mods, cx, &mut |_| {});
+    mods.into_iter().filter(|(_, path, _)| has_modules(path)).map(|(name, _, _)| name).collect()
+}
+
 /// Whether `dir` (a mod's folder) has a code module file.
 pub fn has_modules(dir: &Path) -> bool {
     NAMES.iter().any(|n| dir.join("exefs").join(n).is_file())

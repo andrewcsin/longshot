@@ -13,11 +13,12 @@ use std::path::Path;
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ReadStage;
 
-/// The manifest mods of `profile` whose ExeFS patches a build takes (name, folder, on), in their order: the Mod API's
-/// layer reads them (their `mod.json`, the profile's `mods` and trust); this builder has none of its own, as
-/// [`crate::play::mods_stamp`] has no stamp. The extension point of the Mod API stack.
-pub fn manifest_mods(_profile: Option<&Path>) -> Vec<patches::Mod> {
-    Vec::new()
+/// The manifest mods of `profile` whose ExeFS patches and code modules a build takes (name, folder, on), in the order
+/// of its `profile.json`: a mod's `exefs/` only under the permission `exefs` with its code accepted in the profile's
+/// `trust.json` as it is now, else the mod is off (`game_files::code_mods::exefs_mods`). Each mod left out goes to
+/// `log`, with why. None without a profile.
+pub fn manifest_mods(profile: Option<&Path>, log: &mut dyn FnMut(String)) -> Vec<patches::Mod> {
+    game_files::code_mods::exefs_mods(profile, log)
 }
 
 impl GameFiles for ReadStage {
@@ -50,22 +51,32 @@ impl GameFiles for ReadStage {
                 r.warn("mod_needs_import", mod_layout::import_text(&mods, &old));
             }
         }
-        let mut files = patches::collect(&main, &manifest_mods(profile), &mut |l| r.log(l))?;
+        let mods = manifest_mods(profile, &mut |l| r.log(l));
+        let mut files = patches::collect(&main, &mods, &mut |l| r.log(l))?;
         if !files.is_empty() {
             crate::clashes::refuse(&main, &sites::Tables::new(tables), &mut files)?;
         }
-        // (the mods of data only, on or off, behind switches the game sets at its start; the others as before)
-        let switched = game_files::switches::plan(&mut files);
+        // (the mods, on or off, behind switches the game sets at its start: a switch flipped needs no build; the
+        // others as before)
+        let with_modules = game_files::modules::mods_with_modules(&mods);
+        let switched = game_files::switches::plan(&main, &mut files, &with_modules);
         if switched > 0 {
+            let code: BTreeSet<&str> = files
+                .iter()
+                .filter(|f| f.switch.is_some() && f.kind == patches::Kind::Code)
+                .map(|f| f.mod_name.as_str())
+                .collect();
             r.log(format!(
-                "exefs: {switched} mod(s) of data only built in behind a switch (the game sets them at its start)"
+                "exefs: {switched} mod(s) built in behind a switch, {} of them with code (the game sets them at its \
+                 start)",
+                code.len()
             ));
         }
         let applied = files.iter().filter(|f| f.takes()).count();
         let list = if files.is_empty() { String::new() } else { patches::list_text(&files) };
         let switches = game_files::switches::table_text(&main, &files).unwrap_or_default();
         // (the mods' code modules, placed after the game's last module)
-        let modules = game_files::modules::of(&cx, &mut |l| r.log(l));
+        let modules = game_files::modules::collect(&mods, &mut |l| r.log(l));
         Ok(Patches { files: patches::to_json(&files), list, applied, switches, modules })
     }
 
@@ -279,6 +290,47 @@ mod tests {
         std::fs::create_dir_all(out.join("romfs")).unwrap();
         ReadStage.romfs(&game, &out, &staging, &r).unwrap();
         assert!(crate::folder::romfs_made_here(&out));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_profiles_accepted_manifest_mods_are_its_exefs_mods_in_its_order() {
+        let d = crate::scratch("manifest-mods");
+        let put = |rel: &str, bytes: &[u8]| {
+            let p = d.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, bytes).unwrap();
+        };
+        for m in ["one", "two"] {
+            put(&format!("mods/{m}/mod.json"), format!(r#"{{"id":"x/{m}","permissions":["exefs"]}}"#).as_bytes());
+            put(&format!("mods/{m}/exefs/E0.ips"), b"PATCHEOF");
+        }
+        put("mods/old/exefs/E0.ips", b"PATCHEOF");
+        put("profile.json", br#"{"v":1,"mods":[{"id":"x/two","on":true},{"id":"x/one","on":false}]}"#);
+        let hash = |m: &str| {
+            let (id, permissions) = game_files::code_mods::manifest(&d.join("mods").join(m)).unwrap();
+            let mm =
+                game_files::code_mods::ManifestMod { rel: m.into(), path: d.join("mods").join(m), id, permissions };
+            game_files::code_mods::code_hash(&mm.path, &game_files::code_mods::code_files(&mm)).unwrap()
+        };
+        put(
+            "trust.json",
+            format!(
+                r#"{{"mods":[{{"id":"x/one","accepted":"{}"}},{{"id":"x/two","accepted":"{}"}}]}}"#,
+                hash("one"),
+                hash("two")
+            )
+            .as_bytes(),
+        );
+        let got: Vec<(String, bool)> = manifest_mods(Some(&d), &mut |_| {})
+            .into_iter()
+            .map(|(n, p, on)| {
+                assert!(p.starts_with(d.join("mods")));
+                (n, on)
+            })
+            .collect();
+        assert_eq!(got, [("x/two".to_string(), true), ("x/one".to_string(), false)], "the list's order and switches");
+        assert!(manifest_mods(None, &mut |_| {}).is_empty(), "no profile: none");
         std::fs::remove_dir_all(&d).unwrap();
     }
 }

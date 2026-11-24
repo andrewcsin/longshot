@@ -498,8 +498,7 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
             clock.done("read");
 
             // (the mods' own hook sites: the accepted ones, placed by the lift)
-            let cx = game_files::patches::Context::new(&p.out, o.user.as_deref(), env);
-            let mod_sites = crate::modsites::collect(&cx, &mut |l| r.log(l));
+            let mod_sites = crate::modsites::collect(o.profile.as_deref(), &mut |l| r.log(l));
 
             // ---- lift
             let ask = LiftAsk {
@@ -511,6 +510,9 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
                 jobs: p.jobs,
                 store: Some(p.stores.lifts()),
                 mod_sites: crate::modsites::taken(&mod_sites),
+                // (the builder's own table: one it cannot read is its error)
+                switches: lift::whole::switches::Switches::parse(&patches.switches)
+                    .map_err(|e| Error::format("the mods' switches", e))?,
             };
             let lifted = st.lift.lift(&ask, r)?;
             let lifted_list = crate::modsites::lifted(&p.work.gen_dir, !ask.mod_sites.is_empty());
@@ -690,8 +692,7 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
     record.stamp = o.stamp.clone();
     record.features = folder::features(&features);
     // (the mods whose code is in this build, as the game will compare them at its start)
-    let cx = game_files::patches::Context::new(&p.out, o.user.as_deref(), env);
-    record.mods = Some(game_files::code_mods::stamp(&cx, &patches.switches));
+    record.mods = Some(game_files::code_mods::stamp(o.profile.as_deref(), &patches.switches));
     record.write(&p.out)?;
     r.progress(1.0);
     clock.done("finish");
@@ -872,8 +873,9 @@ fn alone_ask(root: &Path, work: &Work, stores: &Stores, jobs: usize) -> LiftAsk 
         profiling: stages::profiling(root, &crate::GuestProfile::Shipped),
         jobs,
         store: Some(stores.lifts()),
-        // (a lift alone is given no mods' sites: the next build places them again)
+        // (a lift alone is given no mods' sites nor switches: the next build places them again)
         mod_sites: Vec::new(),
+        switches: lift::whole::switches::Switches::default(),
     }
 }
 

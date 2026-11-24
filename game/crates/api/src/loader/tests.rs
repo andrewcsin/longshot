@@ -1365,10 +1365,20 @@ fn the_mods_tab_asks_for_a_restart_through_the_builder_only_for_code_that_waits_
         "/g/mod_sites.txt",
         format!("# mod_sites.txt 2: test\na/hook\t{hook}\tone\t3\tworker\tevent\tafter\t0\t-\t-\t-\t\n"),
     );
-    disk.put("/g/exefs_patches.txt", format!("# test\ndata\tD0.ips\t{:08x}\tdata\tswitch 0\n", fnv32(b"DATA")));
+    // (and code patches built in behind a switch, their mod off: the build translated their functions both ways)
+    disk.put("/g/mods/swcode/exefs/S0.ips", "SWCODE");
+    disk.put(
+        "/g/exefs_patches.txt",
+        format!(
+            "# test\ndata\tD0.ips\t{:08x}\tdata\tswitch 0\nswcode\tS0.ips\t{:08x}\tcode\tswitch 1\n",
+            fnv32(b"DATA"),
+            fnv32(b"SWCODE")
+        ),
+    );
     // (each start from this list: the tab writes its edits into it)
     let list = "{\"mods\":[{\"id\":\"local/code\",\"enabled\":false},{\"id\":\"local/data\",\"enabled\":true},\
-         {\"id\":\"a/hook\",\"enabled\":true},{\"id\":\"a/ask\",\"enabled\":true}]}";
+         {\"id\":\"a/hook\",\"enabled\":true},{\"id\":\"a/ask\",\"enabled\":true},\
+         {\"id\":\"local/swcode\",\"enabled\":false}]}";
     let started = |edits: &[Edit]| {
         disk.put("/u/mods.json", list);
         started(&disk, edits)
@@ -1376,9 +1386,10 @@ fn the_mods_tab_asks_for_a_restart_through_the_builder_only_for_code_that_waits_
     let l = started(&[]);
     assert!(l.rebuild_needed().is_empty() && l.changed() == 0, "{:?}", l.rebuild_needed());
     let switch = |id: &str, on: bool| Edit::Switch { id: id.into(), on };
-    // (a switch, a sites mod: a restart, but no build)
-    let l = started(&[switch("local/data", false), switch("a/hook", false)]);
+    // (a switch, a sites mod, a code mod behind a switch: a restart, but no build)
+    let l = started(&[switch("local/data", false), switch("a/hook", false), switch("local/swcode", true)]);
     assert!(l.rebuild_needed().is_empty(), "{:?}", l.rebuild_needed());
+    assert_ne!(l.changed(), 0, "the restart question");
     // (code patches turned on: they wait for a build)
     let l = started(&[switch("local/code", true)]);
     assert_eq!(l.rebuild_needed(), ["local/code"]);

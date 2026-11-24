@@ -1,45 +1,37 @@
 //! A restart that needs a build: the Mods tab's changes include a mod whose code waits for one (a code mod turned on,
-//! its code accepted or changed: `api::loader::Loader::rebuild_needed`), and the game was started by the builder. The
-//! menu's Restart now then ends the game with [`REBUILD_EXIT`] instead of starting it again (`game_restart_exit`,
-//! asked by `host/hos_relaunch.c`): the builder updates the game folder and starts the game again. Switching a mod of
-//! data-only patches (a switch), a mod's own sites, files or scripts needs no build: such a restart starts the game
-//! again as before.
+//! its code accepted or changed: `api::loader::Loader::rebuild_needed`). The menu's Restart now then asks the builder
+//! that started the game, over its channel (`restart_to_apply`, host/builder_channel.h), to build it again and start it,
+//! and the game exits normally (`game_restart_via_builder`, asked by `host/hos_relaunch.c`). With no channel (the game
+//! was not started by a builder) the game starts itself again as before, and the Mods tab says the code waits for a
+//! restart from the builder. Switching a mod of patches built in behind a switch, a mod's own sites, files or scripts
+//! needs no build: such a restart starts the game again as before.
 
 use core::ffi::c_int;
 
-/// The exit status that asks the builder for an update and a new start: #2286's `host/longshot_exit.h` value ("rebuild
-/// needed"), named here until that header is in this tree.
-pub const REBUILD_EXIT: c_int = 122;
-
-/// The environment variable the builder sets when it starts the game.
-pub const STARTED_BY: &str = "LONGSHOT_STARTED_BY";
-/// The value the builder sets [`STARTED_BY`] to.
-pub const STARTED_BY_BUILDER: &str = "builder";
-
-/// The exit status a restart ends the game with: [`REBUILD_EXIT`] when mods `rebuild` wait for a build and the builder
-/// started the game (`by_builder`: it updates and starts the game again), else `None` (the game starts itself again;
-/// started any other way, the mods wait for the next build, as the Mods tab says).
-#[must_use]
-pub fn restart_exit(rebuild: &[String], by_builder: bool) -> Option<c_int> {
-    (by_builder && !rebuild.is_empty()).then_some(REBUILD_EXIT)
+/// Whether a restart asked now goes through the builder: mods `rebuild` wait for a build and `ask` (the builder's
+/// `restart_to_apply` over the channel) was answered yes. `ask` is not called when no build is needed.
+pub fn restart_via_builder(rebuild: &[String], ask: impl FnOnce() -> bool) -> bool {
+    !rebuild.is_empty() && ask()
 }
 
-/// The exit status a restart asked now ends the game with (0: start it again as before). The host's close of the window
-/// for a restart (`host/hos_relaunch.c`), any thread.
+/// 1 when the builder builds and starts the game again (the host then exits with 0), else 0 (the host starts the game
+/// again as before). The host's close of the window for a restart (`host/hos_relaunch.c`), any thread.
 #[unsafe(no_mangle)]
-pub extern "C" fn game_restart_exit() -> c_int {
+pub extern "C" fn game_restart_via_builder() -> c_int {
     let rebuild = crate::mods_page::latest(false).rebuild.clone();
-    let by_builder = host_sys::paths::switch(STARTED_BY).is_some_and(|v| v == STARTED_BY_BUILDER);
-    match restart_exit(&rebuild, by_builder) {
-        Some(code) => {
-            host_sys::log::info(&format!(
-                "mods: the restart needs a build ({}): the game exits with {code} for the builder to update it",
-                rebuild.join(", ")
-            ));
-            code
-        }
-        None => 0,
+    let via = restart_via_builder(&rebuild, host_sys::builder::restart_to_apply);
+    if via {
+        host_sys::log::info(&format!(
+            "mods: the restart needs a build ({}): the builder builds the game and starts it again",
+            rebuild.join(", ")
+        ));
+    } else if !rebuild.is_empty() {
+        host_sys::log::info(&format!(
+            "mods: the restart needs a build ({}), and no builder's channel took it: started again as it is",
+            rebuild.join(", ")
+        ));
     }
+    c_int::from(via)
 }
 
 #[cfg(test)]
@@ -47,10 +39,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_restart_exits_for_the_builder_only_when_a_build_is_needed_and_it_started_the_game() {
+    fn a_restart_goes_through_the_builder_only_when_a_build_is_needed_and_its_channel_takes_it() {
         let code = vec!["a/code".to_owned()];
-        assert_eq!(restart_exit(&code, true), Some(REBUILD_EXIT));
-        assert_eq!(restart_exit(&code, false), None, "started any other way: started again as before");
-        assert_eq!(restart_exit(&[], true), None, "switches, sites, files, scripts: no build");
+        host_sys::fake::reset();
+        host_sys::fake::set_builder_channel(Some(true));
+        assert!(restart_via_builder(&code, host_sys::builder::restart_to_apply));
+        assert_eq!(host_sys::fake::builder_ops(), ["restart_to_apply"]);
+        assert!(!restart_via_builder(&[], host_sys::builder::restart_to_apply), "switches, sites, files: no build");
+        assert_eq!(host_sys::fake::builder_ops().len(), 1, "nothing asked when no build is needed");
+        host_sys::fake::set_builder_channel(Some(false));
+        assert!(!restart_via_builder(&code, host_sys::builder::restart_to_apply), "the builder said no: as before");
+        host_sys::fake::set_builder_channel(None);
+        assert!(
+            !restart_via_builder(&code, host_sys::builder::restart_to_apply),
+            "no channel: started again as before"
+        );
+        host_sys::fake::reset();
     }
 }

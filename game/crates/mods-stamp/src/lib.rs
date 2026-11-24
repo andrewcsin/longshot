@@ -15,8 +15,8 @@
 //! - a manifest mod's own hook sites (`sites.toml`): whether it is on or off (a site nobody listens to costs one byte
 //!   load), so switching it needs no build;
 //! - its ExeFS patches (`exefs/*.ips`, `*.pchtxt`, under the permission `exefs`), and those of a mod of the emulators'
-//!   layout: when it is on, or whatever its switch when the build made it a switch (data only, `exefs_switch.txt`: the
-//!   game sets it at its start);
+//!   layout: when it is on, or whatever its switch when the build made it a switch (`exefs_switch.txt`: the game sets
+//!   it at its start);
 //! - its code modules (`exefs/subsdk0` .. `subsdk9`): when it is on.
 //!
 //! A manifest mod's code is taken only when the player accepted it as it is now (its hash in the trust file); a mod of

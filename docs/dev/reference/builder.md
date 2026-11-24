@@ -181,7 +181,7 @@ starts the game whether the mods still match the build (the game makes the same 
 
 `game_files::code_mods::current_stamp(game, user, env)` is the stamp now; `mods_stamp::compare(built, now)` says what
 needs a build: a mod added or removed, its code or its parts changed, its place moved among the mods with `patches` or
-`subsdk` (a mod's own sites are placed apart), or the accepted set changed. A mod of data only switched, a sites mod
+`subsdk` (a mod's own sites are placed apart), or the accepted set changed. A mod built in behind a switch switched, a sites mod
 switched, or mods of sites alone moved, is no change. A record of an earlier builder has no stamp.
 
 There is no `romfs` folder: the game reads its romfs from the .nup. A game folder built from an unpacked dump (a
@@ -268,12 +268,14 @@ All of it is in gen/:
   program by `crates/lift/build.rs`, the edits' lowering among them), the edits' data compiled in (the patches and the
   sites' code, hashed apart, so a change of it is a lift whose functions' keys say what changed), the image's files,
   the options, the site tables' files for this build, what of `host/`'s and `game/`'s sources the lift reads, `main.npdm`, the
-  profile. The same key, with every file there at its size: the lift is skipped (0.2 s). The lifts' store
-  (`<store>/lifts/<key>/`) keeps whole lifts by key, hard-linked, for other work folders, by their last use within the
-  cache's budget ([below](#the-stores-and-the-work-folder)).
+  profile, and the mods' switches (their numbers and bytes, not which is on). The same key, with every file there at
+  its size: the lift is skipped (0.2 s). The lifts' store (`<store>/lifts/<key>/`) keeps whole lifts by key,
+  hard-linked, for other work folders, by their last use within the cache's budget
+  ([below](#the-stores-and-the-work-folder)).
 - Each function has a key of exactly what lifting it reads (`lift::Program::inputs`: its instructions and words, its
   labels and tables, and of each address its code goes to whether that is an entry, where a PLT stub leads and the
-  setjmp owner there; its edits' key, `FunctionEdits::key`; its profile counts), and each unit a key of the lifter, the
+  setjmp owner there; its edits' key, `FunctionEdits::key`; its profile counts; for a function the mods' switches
+  change, its switches and each version's inputs), and each unit a key of the lifter, the
   IR options and its functions' keys. A unit whose key is the one `units.txt` lists (with its file at its size, when
   the texts are kept) is not lifted again. A unit lifted again to the same text is not written again (its time kept), so the compile, which keys
   objects by their bytes, sees only the units whose text changed.
@@ -345,6 +347,29 @@ four zero bits, and before one that would take it past its budget. So one functi
 boundaries beside it, and a unit's name is its first entry (`lifted_<entry>.ll`), the same from lift to lift. On the
 game the largest unit is 25 MB of IR (a single function of that size).
 
+### Switching a code mod
+
+A mod's ExeFS patches are written into `main` before the lift, so a patch that writes code is translated as the image
+has it. A mod the read stage makes a switch (`game_files::switches::plan`: mods of data and, at most
+`CODE_SWITCH_MAX` (8), mods with code, on or off) has its patches in the image as with every switch on, and the
+switches' table (`exefs_switch.txt`) is given to the lift (`LiftOptions::switches`, `lift::whole::switches`):
+
+- every word a switch writes in the game's code is the switch's; a function holding one is changed by it. For each
+  other state of its switches the function is walked again over the image with those bytes as the game has them (or
+  as an earlier switch on writes them; `cfg::Discovery::walk_again`, the plan's entries and jump tables known), and a
+  walk that meets another switch's words adds that switch;
+- each such state is a version, `f_<entry>__s<state>` (bit `i` of the state: the function's `i`th switch on), in the
+  function's unit; the function itself, as lifted with every switch on, first tests its switches' bytes
+  (`hos_patch_on[n]`, set by the game at its start: `longshot-game`'s `switches.rs`) and tail calls the version of
+  their state when they are not all on (`lift::switch::dispatch`);
+- the places a version calls are entries: the game's own words' calls where a switch writes, before the discovery,
+  and any further call a version's walk meets, the discovery done again with them (at most three times).
+
+Which switch is on is in no key, so flipping one needs only a restart. The cost is the build's: each function a switch
+changes is translated and compiled once more (a function two switches change, three times more, and so on): a mod
+that changes a few functions adds a few functions to the build. A function changed by more than eight switches stops
+the lift (the read stage takes at most eight mods with code as switches, so it does not happen).
+
 ## The gen/ folder
 
 What the lift writes and the compile builds: the contract between the two. Every file is written whole by a rename,
@@ -352,7 +377,7 @@ and only when its bytes change.
 
 | File | What | Built |
 |---|---|---|
-| `lifted_<entry>.ll`, `lifted_hot_<entry>.ll`, `lifted_cold_<entry>.ll` | (`LONGSHOT_KEEP_IR=1`, `longshot-builder dev lift`, an instrumented lift) The lifted functions, LLVM IR, `f_<entry>(ptr)` each; else not written, [made as the compile needs them](#the-units-texts) | each one object; hot ones at the hot code's level, cold ones at the cold code's |
+| `lifted_<entry>.ll`, `lifted_hot_<entry>.ll`, `lifted_cold_<entry>.ll` | (`LONGSHOT_KEEP_IR=1`, `longshot-builder dev lift`, an instrumented lift) The lifted functions, LLVM IR, `f_<entry>(ptr)` each (and beside a function the mods' switches change, a version for each other state of its switches, `f_<entry>__s<state>`: [switching a code mod](#switching-a-code-mod)); else not written, [made as the compile needs them](#the-units-texts) | each one object; hot ones at the hot code's level, cold ones at the cold code's |
 | `units.txt` | A line per unit, most costly first: `<file> <compile cost> <bytes> <key> <content sha1> <functions>` (the cost in bytes of IR, a function's size plus its square over 1.4 MB; `-` for the content key of a unit whose text is not made yet, its cost and size estimated) | read by the compile: its order, and the start of each object's key |
 | `table.c` | `a64_fn_count`, `a64_fn_addr[]`, `a64_fn_ptr[]`: every function and hooked address, ascending (what `a64_lookup` searches); each hooked address's `f_<address>`, a tail call of its host function | one object |
 | `imports.c` | A stub for each hooked symbol `host/` does not define (it logs its first call and returns 0), and each NVN function routed to `nvn2_dispatch` | one object |

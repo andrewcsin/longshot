@@ -1,9 +1,17 @@
 //! The mods' ExeFS patches switched at the start (`api::loader::switch`): the build's table (`exefs_switch.txt` in
-//! the game folder) read, each switch set as the loader found its mod, and the bytes written into the game's main
-//! image before any of its code runs. With no table, nothing is done.
+//! the game folder) read, each switch set as the loader found its mod ([`hos_patch_on`]), and the bytes written into
+//! the game's main image before any of its code runs. With no table, nothing is done.
 
 use api::loader::{Loader, switch};
 use std::path::Path;
+use std::sync::atomic::{AtomicU8, Ordering};
+
+/// Each switch's byte, by number: 1 while its mod is on at this start. A function a switched mod's code changes was
+/// translated for every state of its switches and tests theirs at its entry (the lift's `switch::FLAGS`): all on, it
+/// runs as built; else it goes to the version for their state. Set once, before the guest's first instruction.
+#[unsafe(no_mangle)]
+#[allow(non_upper_case_globals)]
+pub static hos_patch_on: [AtomicU8; 256] = [const { AtomicU8::new(0) }; 256];
 
 /// The switches set and their bytes written: on the host's main thread at `game_init`, after the loader's scan and
 /// before the guest's first instruction. How many bytes were written.
@@ -25,6 +33,11 @@ pub fn apply(loader: &Loader, game_dir: &Path) -> usize {
         }
     };
     let decided = switch::apply(&parsed.tables(), |n| parsed.mods.get(n).is_some_and(|m| loader.switch_on(m)));
+    for (n, &on) in decided.on.iter().enumerate() {
+        if let Some(flag) = hos_patch_on.get(n) {
+            flag.store(u8::from(on), Ordering::Relaxed);
+        }
+    }
     let base = host_sys::info::main_image().base;
     let (mut set, mut outside) = (0usize, 0usize);
     for (off, byte) in &decided.writes {

@@ -23,8 +23,8 @@ mods in the game folder's `system_mods/` load either way.
 
 ## Turning it on or off
 
-`HOS_SANDBOX`, **in the real environment only**. `longshot_env.txt` cannot set it: a run the sandbox confined must not be
-able to turn the next run's sandbox off by writing a file.
+`HOS_SANDBOX`, **in the real environment only**. Neither `longshot_env.txt` nor the file `HOS_ENV_FILE` names can set it:
+a run the sandbox confined must not be able to turn the next run's sandbox off by writing a file.
 
 | Value | What the game does |
 |---|---|
@@ -37,8 +37,9 @@ The log says, near its top, what was done: one `sandbox: allowed ...` line per r
 then `sandbox: confined` or what was not.
 
 A mod's author runs it under the rules players run it under: the sandbox is the default. Nor can `longshot_env.txt` set
-the broker's own variables (`LONGSHOT_BROKER_FD`, `LONGSHOT_BROKER_PIPE`, `LONGSHOT_SANDBOX_NOTE`, `LONGSHOT_SANDBOX_USER`, which the game sets
-for a restart, the crash window and the confined game) or the control bridge's (`HOS_CONTROL*`).
+the broker's own variables (`LONGSHOT_BROKER_FD`, `LONGSHOT_BROKER_PIPE`, `LONGSHOT_SANDBOX_NOTE`, `LONGSHOT_SANDBOX_USER`,
+which the game sets for a restart, the crash window and the confined game; `HOS_ENV_FILE`'s file cannot either) or the
+control bridge's (`HOS_CONTROL*`).
 
 **When something stops working only with the sandbox on**, run once with `HOS_SANDBOX=0`: if that fixes it, the game needs
 a folder, a file or a device the rules do not give. Report it with both logs.

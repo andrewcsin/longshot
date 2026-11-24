@@ -31,9 +31,9 @@ sources read.
 - in the sources: the AppContainer has no capability (PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES with CapabilityCount 0,
   no capability SID anywhere), the game is started suspended, put in a KILL_ON_JOB_CLOSE job and then let go, only its
   standard handles are inherited; the broker serves only a client in its job and its container, impersonates only to open
-  the crash report and reverts at once, makes its pipe the first instance and local only; the client reads each reply into
+  a file the client names and reverts at once, makes its pipe the first instance and local only; the client reads each reply into
   a buffer of the call's own (the game's channel and the side channel hold different locks); Windows' main() calls the
-  sandbox after the settings file is chosen and before the log, the game run's start and the crash window's helper;
+  sandbox after the settings file is chosen and before the log and the game run's start;
   LONGSHOT_BROKER_PIPE and LONGSHOT_SANDBOX_NOTE are refused from longshot_env.txt and have their rows;
 - with LONGSHOT_MINGW set (llvm-mingw's folder), every Windows file of the sandbox and the broker syntax-checked for
   x86_64-w64-mingw32.
@@ -201,21 +201,21 @@ static void plan(void) {
     sbxw_plan(&in, &p);
     CHECK("plan: the grants' record's folder itself: not granted", !find(&p, in.nfc_dir) && p.ndropped > 0);
 
-    /* HOS_SAVE_DIR (host/save_dir.h): a launcher profile's saves, its save\\ and save-work\\ written (made first), itself
+    /* A launcher profile's saves (host/save_dir.h): its save\\ and save-work\\ written (made first), itself
        listed; another profile's not granted */
     in = layout();
     in.save_dir = "D:\\Profiles\\two\\saves";
     sbxw_plan(&in, &p);
-    CHECK("plan: HOS_SAVE_DIR listed", has(&p, "D:\\Profiles\\two\\saves", SBXW_FILE_READ));
-    CHECK("plan: HOS_SAVE_DIR's save\\ and save-work\\ written, made first",
+    CHECK("plan: the profile's saves listed", has(&p, "D:\\Profiles\\two\\saves", SBXW_FILE_READ));
+    CHECK("plan: the profile's save\\ and save-work\\ written, made first",
           has(&p, "D:\\Profiles\\two\\saves\\save", SBXW_WRITE) && find(&p, "D:\\Profiles\\two\\saves\\save")->make &&
           has(&p, "D:\\Profiles\\two\\saves\\save-work", SBXW_WRITE) &&
           has(&p, "D:\\Profiles\\two\\saves\\modstore", SBXW_WRITE));
-    CHECK("plan: HOS_SAVE_DIR: no other profile, nothing above it", !find(&p, "D:\\Profiles\\one\\saves\\save") &&
+    CHECK("plan: the profile's saves: no other profile, nothing above it", !find(&p, "D:\\Profiles\\one\\saves\\save") &&
                                                                   !find(&p, "D:\\Profiles\\two") && !find(&p, "D:\\Profiles"));
     in.save_dir = "saves";
     sbxw_plan(&in, &p);
-    CHECK("plan: a HOS_SAVE_DIR that is no whole path: not granted", !find(&p, "saves") && p.ndropped > 0);
+    CHECK("plan: a saves folder that is no whole path: not granted", !find(&p, "saves") && p.ndropped > 0);
 
     in = layout();
     in.romfs = "D:\\Dumps\\romfs", in.image = "D:\\Dumps\\image.bin", in.mods_dir = "E:\\Mods";
@@ -496,11 +496,11 @@ def test_source():
           "the broker serves only a client in its job and its AppContainer")
     opened = block(broker, "static HANDLE open_as_client(HANDLE pipe, const wchar_t *path) {")
     check(opened.index("ImpersonateNamedPipeClient(") < opened.index("CreateFileW(") < opened.index("RevertToSelf()") and
-          "ExitProcess" in opened, "the crash report is opened as the client, and the broker reverts at once")
+          "ExitProcess" in opened, "a file the client names is opened as the client, and the broker reverts at once")
     check(broker.count("ImpersonateNamedPipeClient(") == 1, "impersonation in one place, open_as_client")
     named = block(broker, "static HANDLE client_file(Client *cl, const uint8_t *payload, size_t n, int *regular, long long *size) {")
     check("open_as_client(cl->pipe" in named and "FILE_ATTRIBUTE_REPARSE_POINT" in named and "FILE_TYPE_DISK" in named,
-          "a file a client names (a crash report, a summary, a download) is opened as the client, a plain file on a disk")
+          "a file a client names (a summary, a download) is opened as the client, a plain file on a disk")
     perf = block(broker, "static int perf_send(Client *cl, const uint8_t *payload, size_t n, uint8_t *out) {")
     check("client_file(" in perf and "perf_reports)" in perf and "--proto =https" in perf and "--disable" in perf and
           "--location" not in perf and "broker_perf_allowed(" in perf,
@@ -515,9 +515,6 @@ def test_source():
     req = block(broker, "static int request_in(HANDLE *cp, SRWLOCK *lk, uint16_t type,")
     req_code = re.sub(r"/\*.*?\*/|//[^\n]*", "", req[req.index("{"):], flags=re.S)   # (the body, its comments out)
     check(not re.search(r"\bstatic\b", req_code), "request_in keeps nothing static: each call reads its reply into a buffer of its own")
-    send = block(broker, "int hos_broker_crash_send(const char *path, char **body) {")
-    send_code = re.sub(r"/\*.*?\*/|//[^\n]*", "", send[send.index("{"):], flags=re.S)
-    check(not re.search(r"\bstatic\b", send_code), "hos_broker_crash_send keeps nothing static: two sends never share a reply")
     # (the grants' record: where the container is never granted, its SID never the record's, its paths held to the never list)
     revoke_all = block(sbx, "static int revoke_all(")
     check("r.sid" not in revoke_all and "derive(CONTAINER_NAME" in revoke_all and "sbxw_record_keep(" in revoke_all,
@@ -534,20 +531,17 @@ def test_source():
     instance = block(broker, "static HANDLE new_instance(int first) {")
     check("FILE_FLAG_FIRST_PIPE_INSTANCE" in instance and "PIPE_REJECT_REMOTE_CLIENTS" in instance and "&pipe_sa" in instance,
           "the broker's pipe: the first instance, local only, its own DACL")
-    send = block(broker, "static int crash_send(Client *cl, const uint8_t *payload, size_t n, uint8_t *out, size_t cap, size_t *out_n) {")
-    check("reports)" in send and "--proto =https" in send and "--disable" in send and "--location" not in send,
-          "the crash report goes to the stamp's address, https only, no redirect, no _curlrc")
 
     main = (ROOT / "host/hos_main.c").read_text(encoding="utf-8")
     win_main = between(main, "int main(int argc, char **argv) {\n#else\nstatic int game_main(int argc, char **argv) {",
                        "longshot_log.txt")
     at = win_main.index("hos_sandbox_start(argc, argv)")
-    check(win_main.index("load_longshot_env();") < at and win_main.index("hos_options_choose(argc, argv);") < at,
+    check(win_main.index("load_longshot_env();") < at and win_main.index("hos_options_choose();") < at,
           "the sandbox after longshot_env.txt and the settings file are chosen")
     check("hos_sandbox_exit_code()" in win_main, "a broker's run ends with the confined game's exit code")
     rest = main[main.index("hos_sandbox_start(argc, argv);\n        if (sandbox < 0)"):]
     check(rest.index("longshot_log.txt") < rest.index("    game_init();"), "the sandbox before the log and the game side's start")
-    allowed = block(main, "static int env_line_allowed(const char *name, const char *value) {")
+    allowed = block(main, "static int env_sandbox_own(const char *name) {")   # (env_line_allowed's and HOS_ENV_FILE's refusals)
     check('"LONGSHOT_BROKER_PIPE"' in allowed and '"LONGSHOT_SANDBOX_NOTE"' in allowed,
           "the broker's pipe and the note are refused from longshot_env.txt")
     table = (ROOT / "gpu/vk/switches.def").read_text(encoding="utf-8")

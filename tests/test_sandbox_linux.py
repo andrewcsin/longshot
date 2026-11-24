@@ -776,8 +776,12 @@ def test_source():
     check(linux_main.index("load_longshot_env();") < start and linux_main.index("hos_options_choose(argc, argv);") < start,
           "the sandbox after longshot_env.txt and the settings file are chosen")
     allowed_fn = block(main, "static int env_line_allowed(const char *name, const char *value) {")
-    for name in ("HOS_SANDBOX", "LONGSHOT_BROKER_FD", "LONGSHOT_BROKER_PIPE", "LONGSHOT_SANDBOX_NOTE"):
-        check('!strcmp(name, "%s")' % name in allowed_fn, "%s is refused from longshot_env.txt" % name)
+    own = block(main, "static int env_sandbox_own(const char *name) {")
+    for name in ("HOS_SANDBOX", "LONGSHOT_BROKER_FD", "LONGSHOT_BROKER_PIPE", "LONGSHOT_SANDBOX_NOTE", "LONGSHOT_SANDBOX_USER"):
+        check('!strcmp(name, "%s")' % name in own, "%s is refused from longshot_env.txt and HOS_ENV_FILE's file" % name)
+    check("if (env_sandbox_own(name)) return 0;" in allowed_fn and
+          "if (other && *other && env_sandbox_own(s)) {" in block(main, "static void load_longshot_env(void) {"),
+          "the sandbox's switches come from the real environment only, never longshot_env.txt or HOS_ENV_FILE's file")
     plan = (ROOT / "host/sandbox_linux.c").read_text(encoding="utf-8")
     check(plan.index("hos_broker_launch(game)") < plan.index("apply_landlock(&plan, &in, threads)") < plan.index("apply_seccomp(threads)"),
           "the broker is started before the process is confined")

@@ -683,7 +683,16 @@ static void recover_writes(void) {
    (longshot) longshot_env.txt is a file players pass around, so it sets only the game's own switches (RX_, HOS_,
    LONGSHOT_, EDEN_, NVN_ and SDL_ names), never HOS_ENV_FILE, HOS_CONTROL_PEER_SID or SDL's library override, and no
    value that is a path but RX_VK_DLSS_DIR's: the system's variables (the Vulkan loader's layers, PATH and the like) can
-   load code, and the dump switches write files where they name. The file HOS_ENV_FILE names sets anything. */
+   load code, and the dump switches write files where they name. The file HOS_ENV_FILE names sets anything but the
+   sandbox's own switches (env_sandbox_own). */
+/* (longshot) HOS_SANDBOX, the broker's channel and notes: from the real environment only, never from a file, not even the one
+   HOS_ENV_FILE names (which may lie where a confined run writes): a run the sandbox confined (host/sandbox_linux.c,
+   host/sandbox_windows.c) must not be able to turn the next run's sandbox off, or hand it a broker, through a file
+   (docs/dev/reference/sandbox.md) */
+static int env_sandbox_own(const char *name) {
+    return !strcmp(name, "HOS_SANDBOX") || !strcmp(name, "LONGSHOT_BROKER_FD") || !strcmp(name, "LONGSHOT_BROKER_PIPE") ||
+           !strcmp(name, "LONGSHOT_SANDBOX_NOTE") || !strcmp(name, "LONGSHOT_SANDBOX_USER");
+}
 static int env_line_allowed(const char *name, const char *value) {
     static const char *const prefixes[] = {"RX_", "HOS_", "LONGSHOT_", "EDEN_", "NVN_", "SDL_"};
     int ok = 0;
@@ -692,12 +701,7 @@ static int env_line_allowed(const char *name, const char *value) {
     /* (longshot) nor HOS_CONTROL_PEER_SID: it lets one more account into the control bridge's pipe (host/control.c), so a
        shared file would let another user of this PC steer the game and read its memory. The environment still sets it */
     if (!strcmp(name, "HOS_CONTROL_PEER_SID")) return 0;
-    /* (longshot) nor HOS_SANDBOX, nor the broker's channel and notes: a run the sandbox confined (host/sandbox_linux.c,
-       host/sandbox_windows.c) must not be able to turn the next run's sandbox off through a file; only the real environment
-       does (docs/dev/reference/sandbox.md) */
-    if (!strcmp(name, "HOS_SANDBOX") || !strcmp(name, "LONGSHOT_BROKER_FD") || !strcmp(name, "LONGSHOT_BROKER_PIPE") ||
-        !strcmp(name, "LONGSHOT_SANDBOX_NOTE") || !strcmp(name, "LONGSHOT_SANDBOX_USER"))
-        return 0;
+    if (env_sandbox_own(name)) return 0;   /* (nor the sandbox's own switches) */
     /* (longshot) nor the libraries SDL loads by name (SDL_VULKAN_LIBRARY, SDL_OPENGL_LIBRARY, SDL_VIDEO_GL_DRIVER,
        SDL_VIDEO_EGL_DRIVER...): a bare file name is looked for beside the game and in the current folder on Windows */
     if (!strncmp(name, "SDL_", 4) && (strstr(name, "_LIB") || strstr(name, "GL_DRIVER"))) return 0;
@@ -766,6 +770,10 @@ static void load_longshot_env(void) {
             }
         if (!(other && *other) && !env_line_allowed(s, eq + 1)) {
             fprintf(stderr, "env: longshot_env.txt: %s left out (only the game's switches, and no paths, are taken from it)\n", s);
+            continue;
+        }
+        if (other && *other && env_sandbox_own(s)) {
+            fprintf(stderr, "env: HOS_ENV_FILE: %s left out (the sandbox's switches come from the real environment only)\n", s);
             continue;
         }
         int ours = 0;

@@ -121,6 +121,8 @@ pub mod owners {
     pub const COLOUR_VISION: &str = "system/colour-vision";
     /// Shadows (`mods/shadows`).
     pub const SHADOWS: &str = "system/shadows";
+    /// The area name banner (`mods/area-names`).
+    pub const AREA_NAMES: &str = "system/area-names";
 }
 
 use owners as o;
@@ -153,6 +155,7 @@ pub const LAYOUT: &[Placed] = &[
     gameplay("text_size", o::TEXT, 330),
     gameplay("skip_title_screen", o::SKIP_TITLE, 340),
     gameplay("discord_status", o::DISCORD, 500),
+    gameplay("area_name_banner", o::AREA_NAMES, 510),
     gameplay("skip_opening", o::SKIP_TITLE, 600),
     // ---- Controls: its top, before the Controls page (the camera's rows 110 to 180 are the renderer's) ----
     controls("walk_mode", o::SPRINT_WALK, 220),
@@ -307,6 +310,7 @@ mod tests {
 
     /// The keys of `tests/test_menu_ini_keys.py`'s FROZEN that are game rows, and the new one.
     const GAME_KEYS: &[&str] = &[
+        "area_name_banner",
         "colour_vision",
         "crt_filter",
         "crt_lines",

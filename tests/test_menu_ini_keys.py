@@ -24,6 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 FROZEN = {   # (a key: the value its row saves, as players' files hold them)
     "amd_anti-lag_2": "&opts.antilag",
     "anisotropic_filtering": "&opts.anisotropy",
+    "area_name_banner": "game:AREA_NAMES",   # (new with the area names system mod's banner)
     "astc_as_rgba8": "&opts.astc_rgba8",
     "audio_output": "&opts.audio_output",
     "autosave:": "&opts.transition_autosave",

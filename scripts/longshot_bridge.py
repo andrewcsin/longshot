@@ -278,6 +278,20 @@ def check(reply):
     return reply
 
 
+# What every run a tool starts (start_session, tours/drive.py start_game) has unless its caller's env says otherwise:
+# the Discord status system mod off (its offSwitch, game/mods/discord/mod.json), so no test run sets a live status on
+# the PC's Discord. A player's game is untouched: only these starts set it
+TEST_RUN_ENV = {"HOS_DISCORD": "0"}
+
+
+def test_run_env(env):
+    """env (the caller's changes, or a whole environment) with TEST_RUN_ENV's names it does not set"""
+    out = dict(env or {})
+    for k, v in TEST_RUN_ENV.items():
+        out.setdefault(k, v)
+    return out
+
+
 def game_exe(game, exe=None):
     """A builder folder's root executable is the launcher, not the game; a source build has no bin folder"""
     if exe:
@@ -1082,7 +1096,7 @@ def start_session(game_dir, *, run=None, root=None, exe=None, image=None, romfs=
         raise Failed("test profile owns its user folder; use --save or --repo-save for a copy, not --user or --data", 2)
     if cwd and not image:
         raise Failed("--cwd needs --image (otherwise the game changes back to its image folder)", 2)
-    changes = dict(env or {})
+    changes = test_run_env(env)
     if any(not k or "=" in k or "\0" in k + v for k, v in changes.items()):
         raise Failed("--env NAME=VALUE", 2)
     if wrapper is not None and (not isinstance(wrapper, list) or not all(isinstance(s, str) and s for s in wrapper)):

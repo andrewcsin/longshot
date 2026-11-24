@@ -82,6 +82,16 @@ impl Function {
         self.blocks.values().sum()
     }
 
+    /// Each branch's taken count at most its block's count. The instrumented IR's counters are plain loads and
+    /// stores, not atomic, so threads running the same block lose increments of either, and a run can record a branch
+    /// taken more often than its block was entered; a profile file can say anything. Past its block's count, a taken
+    /// count would make the not-taken edge's weight negative and the branch's weights overflow LLVM's 32 bits.
+    pub fn clamp_taken(&mut self) {
+        for (pc, t) in &mut self.taken {
+            *t = (*t).min(self.blocks.get(pc).copied().unwrap_or(0));
+        }
+    }
+
     fn add(&mut self, o: &Function) {
         self.entries += o.entries;
         for (&pc, &n) in &o.blocks {
@@ -179,6 +189,7 @@ impl Profile {
                 _ => return Err(bad(i + 1, line)),
             }
         }
+        p.functions.values_mut().for_each(Function::clamp_taken);
         Ok(p)
     }
 
@@ -336,6 +347,7 @@ impl Map {
                         }
                     }
                 }
+                out.clamp_taken();
                 if out.entries > 0 || out.blocks.values().any(|&n| n > 0) {
                     p.functions.insert(f.entry, out);
                 }

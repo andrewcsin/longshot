@@ -127,6 +127,36 @@ fn a_profile_gives_the_branch_its_weights_and_the_function_its_entries() {
     assert!(cold.finish().contains("(ptr noalias nocapture %c) #1 {"));
 }
 
+#[test]
+fn a_branch_taken_more_often_than_its_block_ran_keeps_its_weights_in_32_bits() {
+    let weights = |n: u64, t: u64| {
+        let mut counts = profile::Function { hash: 1, entries: 1, ..profile::Function::default() };
+        counts.blocks.insert(0x8000_1004, n);
+        counts.taken.insert(0x8000_1004, t);
+        let mut m = Module::new(Options::default());
+        m.add(&sample(), Runs { hash: 1, counts: Some(&counts), cold: false });
+        let text = m.finish();
+        // (the branch's: not the polls' and the fast paths' fixed `2000, 1` and `1, 2000`)
+        let w = text
+            .lines()
+            .filter_map(|l| l.split_once("!\"branch_weights\", i32 "))
+            .map(|(_, w)| w)
+            .find(|w| !w.contains("2000"))
+            .expect("the branch's weights");
+        let (a, b) = w.trim_end_matches('}').split_once(", i32 ").unwrap();
+        let (a, b): (u64, u64) = (a.parse().unwrap(), b.parse().unwrap());
+        assert!(a + b <= i32::MAX as u64, "n {n} t {t}: {a} {b}");
+        (a, b)
+    };
+    // (a taken count past its block's, as racing counters give: the branch always taken)
+    assert_eq!(weights(100, 130), (100, 0));
+    // (past 32 bits, with the taken count past the block's: scaled from the larger, fitting)
+    let (a, b) = weights(3 << 31, 5 << 31);
+    assert!(a > 0 && b == 0);
+    let (a, b) = weights(3 << 31, 1 << 31);
+    assert!(a > 0 && b > a);
+}
+
 /// Where clang is found, that it compiles `text` at -O1.
 /// The clang the tests compile with; a test fails without one, unless `LONGSHOT_NO_CLANG=1` says to pass over what
 /// needs it.

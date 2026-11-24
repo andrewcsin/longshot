@@ -13,11 +13,12 @@ with. It parses the command line and hands the work to `build-driver`.
   longshot-builder update <folder> [options]
   longshot-builder check --game <file.nup | dump folder>
   longshot-builder image | index | lift | compile ...        (developers: one stage at a time)
+  longshot-builder prepare <folder>                          (a built folder's shaders prepared again, supervised)
   longshot-builder share <folder> [--out <dir>]              (the pipeline list's zip)
   longshot-builder sources | perf-report | stamps
   longshot-builder play [--game <copy>] [game arguments]     (the folder beside it updated, then the game; by the name
                                                              Longshot.exe or Longshot.x86_64 with no command: src/play.rs)
-  longshot-builder dev discover | sites | lift | profile | words | decode ...   (the lifter's own, for developers)
+  longshot-builder dev discover | sites | lift | profile | site-hooks | words | decode ...   (the lifter's own)
   longshot-builder dev tools check | install | add | missing | publish | make  (tools.lock: developers, CI, the release)
   longshot-builder dev release sources | unpack | dry-run | fetch-bases | deltas | files | recomplauncher   (the release's)
   ```
@@ -37,6 +38,9 @@ with. It parses the command line and hands the work to `build-driver`.
     writes the units' texts;
   - [`profile_cmd.rs`](src/dev/profile_cmd.rs): `profile --map <profile_map.txt> --raw <counts> ... [--into <profile>]
     --out <profile>`: a run's raw counts made a guest profile;
+  - [`site_hooks.rs`](src/dev/site_hooks.rs): `site-hooks --tables <host/game> --build <build id> --out <file.ll>
+    <name>=<site>...`: hook sites as the lift lowers them, each a function a C test calls, for the site tests
+    (`tests/sitehooks.py`; docs/dev/reference/builder.md, "Building and checking the builder");
   - [`words.rs`](src/dev/words.rs): `words --in <file> --pc <hex> --out <file.ll> --list <file> [--count-checks]`:
     each word as a function of its own, for `tests/test_lifter_semantics.py`;
   - [`tools_cmd.rs`](src/dev/tools_cmd.rs): `tools`: `tools.lock`, the build tools the builder carries (over build-driver's
@@ -53,10 +57,10 @@ with. It parses the command line and hands the work to `build-driver`.
 
 ## Used by / uses
 
-Used by nothing in the workspace (it is the program); `tests/test_lifter_semantics.py` runs `dev words`; CI's release
-jobs run `dev tools` and `dev release`. Uses `build-driver`, `build-core` and `build-assets` (`share`); `dev` uses `a64`,
-`cfg`, `edits`, `image`, `lift`, `llvm`, `mir`, `passes`, `profile` and `sites`, and `dev release` serde_json (the
-manifest) and crc32fast (the zip).
+Used by nothing in the workspace (it is the program); `tests/test_lifter_semantics.py` runs `dev words`, the site tests
+(`tests/sitehooks.py`) `dev site-hooks`; CI's release jobs run `dev tools` and `dev release`. Uses `build-driver`,
+`build-core` and `build-assets` (`share`); `dev` uses `a64`, `cfg`, `edits`, `image`, `lift`, `llvm`, `mir`, `passes`,
+`profile` and `sites`, and `dev release` serde_json (the manifest) and crc32fast (the zip).
 
 ## Rules it keeps
 
@@ -75,9 +79,10 @@ manifest) and crc32fast (the zip).
 cargo test -p longshot-builder
 ```
 
-[`tests/panic.rs`](tests/panic.rs) runs the program's `panic-test` command (a debug build's, which panics on a worker
-thread) and checks the `error` event and status 1. The stages are tested in their crates, and the build that
-`longshot-builder build` runs (`build_driver::build::build`) end to end in `synthetic-game`.
+[`tests/cli.rs`](tests/cli.rs) checks the command line's own answers (`--help` is the usage with status 0, `--version`
+says what the program carries). [`tests/panic.rs`](tests/panic.rs) runs the program's `panic-test` command (a debug
+build's, which panics on a worker thread) and checks the `error` event and status 1. The stages are tested in their
+crates, and the build that `longshot-builder build` runs (`build_driver::build::build`) end to end in `synthetic-game`.
 
 See [the build](../../../docs/dev/reference/build.md) (how to run it, its switches and its errors),
 [one stage at a time](../../../docs/dev/reference/build.md#one-stage-at-a-time),

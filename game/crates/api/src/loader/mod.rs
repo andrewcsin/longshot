@@ -53,7 +53,7 @@ use crate::settings::options::{self, OptionsFile};
 use crate::system::{self, SystemTable};
 use crate::watch::{Due, Mode, Reason, Watch};
 pub use hot::LayersHost;
-use list::{ListMod, ModsList};
+use list::{ListMod, ModsList, SwitchKey};
 use resolve::{ListEntry, OffReason, Resolution};
 pub use tab::{ControlRow, Edit, PageStatus, TabHandle, TabRow, TabSnapshot};
 
@@ -586,12 +586,13 @@ impl Loader {
     pub fn new(cfg: LoaderConfig) -> Self {
         let natives = cfg.native.iter().map(|&ctor| Native { ctor, instance: None }).collect();
         let watch = Watch::new(Mode::from_switch((cfg.switch)("HOS_MODS_WATCH").as_deref()));
+        let list = ModsList::empty(SwitchKey::of_path(&cfg.list_path));
         Loader {
             cfg,
             found: Vec::new(),
             rows: Vec::new(),
             natives,
-            list: ModsList::default(),
+            list,
             trust: ModsList::default(),
             trust_path: None,
             list_bad: false,
@@ -1616,16 +1617,21 @@ impl Loader {
         self.rows.sort_by_key(|a| a.id.to_ascii_lowercase());
         let path = self.cfg.list_path.clone();
         match self.cfg.disk.read(&path, list::LIST_MAX - 1) {
-            Ok(text) => match ModsList::parse(&text) {
+            Ok(text) => match ModsList::parse_as(&text, SwitchKey::of_path(&path)) {
                 Ok(l) => {
                     self.list = l;
                     log(&format!("mods: the list (the order and the switches) is {}", path.display()));
                 }
                 Err(why) => {
                     self.list_bad = true;
+                    let then = if SwitchKey::of_path(&path) == SwitchKey::On {
+                        "the launcher writes the profile again (the Mods tab leaves a profile's file as it is)"
+                    } else {
+                        "the Mods tab changes something, which keeps this file as mods.json.bad and writes a new one"
+                    };
                     log(&format!(
-                        "mods: {} is not a list of mods ({why}): every mod is on, in the order of the folders' names, until the \
-                         Mods tab changes something, which keeps this file as mods.json.bad and writes a new one",
+                        "mods: {} is not a list of mods ({why}): every mod is on, in the order of the folders' names, until \
+                         {then}",
                         path.display()
                     ));
                 }
@@ -1796,12 +1802,23 @@ impl Loader {
         }
         let path = self.cfg.list_path.clone();
         let disk = Arc::clone(&self.cfg.disk);
+        let key = SwitchKey::of_path(&path);
+        self.list.switch_key = key;
         if disk.kind(&path).is_some() {
-            match disk.read(&path, list::LIST_MAX - 1).map(|t| ModsList::parse(&t)) {
+            match disk.read(&path, list::LIST_MAX - 1).map(|t| ModsList::parse_as(&t, key)) {
                 Ok(Ok(now)) => self.list = now,
                 Err(crate::disk::DiskError::Io(why)) => {
                     log(&format!(
                         "mods: {} cannot be opened now ({why}): the change is kept and written at the next one",
+                        path.display()
+                    ));
+                    self.unsaved = true;
+                    return false;
+                }
+                Ok(Err(why)) if key == SwitchKey::On => {
+                    // (a launcher profile's file is more than the list: never put aside for one of the tab's own)
+                    log(&format!(
+                        "mods: {} is not a profile's list of mods ({why}): left as it is, the change is not saved",
                         path.display()
                     ));
                     self.unsaved = true;
@@ -1823,7 +1840,7 @@ impl Loader {
                         path.display(),
                         bad.display()
                     ));
-                    self.list = ModsList::default();
+                    self.list = ModsList::empty(key);
                 }
             }
         }

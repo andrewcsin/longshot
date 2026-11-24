@@ -21,6 +21,13 @@ use crate::json::{self, Kind, Rules};
 /// What the trust file's name ends with, beside the list's.
 pub const SUFFIX: &str = "-trust.json";
 
+/// A launcher profile's list (`launcher-profile`'s file): its trust file is [`PROFILE_TRUST`], not
+/// `profile-trust.json`.
+pub const PROFILE_LIST: &str = "profile.json";
+
+/// A launcher profile's trust file, beside its [`PROFILE_LIST`].
+pub const PROFILE_TRUST: &str = "trust.json";
+
 /// The permissions whose grant the trust file keeps: the unsafe tier's that a player's mod may hold. (`native` stays,
 /// so an old file's grant of it stays where it is; it grants nothing now.)
 pub const UNSAFE: [&str; 5] = ["memory.read", "memory.write", "hooks.unsafe", "native", "exefs"];
@@ -66,9 +73,9 @@ fn same_path(a: &str, b: &str) -> bool {
         })
 }
 
-/// The trust file of the list at `list_path`: its name without `.json` (when it has it), then [`SUFFIX`], beside it;
-/// in `game_dir` (the game folder) when the list is in the game folder's `user/` folder, which the sandbox lets the
-/// game write. `None` for no list.
+/// The trust file of the list at `list_path`: its name without `.json` (when it has it), then [`SUFFIX`], beside it
+/// ([`PROFILE_TRUST`] for a launcher profile's [`PROFILE_LIST`]; on Windows any case); in `game_dir` (the game folder)
+/// when the list is in the game folder's `user/` folder, which the sandbox lets the game write. `None` for no list.
 #[must_use]
 pub fn path(list_path: &str, game_dir: Option<&str>) -> Option<String> {
     if list_path.is_empty() {
@@ -77,6 +84,8 @@ pub fn path(list_path: &str, game_dir: Option<&str>) -> Option<String> {
     let base = list_path.rfind(sep).map_or(0, |i| i + 1);
     let name = &list_path[base..];
     let stem = if name.len() > 5 && name.ends_with(".json") { &name[..name.len() - 5] } else { name };
+    let profile = if cfg!(windows) { name.eq_ignore_ascii_case(PROFILE_LIST) } else { name == PROFILE_LIST };
+    let trust = if profile { PROFILE_TRUST.to_owned() } else { format!("{stem}{SUFFIX}") };
     if let Some(game) = game_dir.filter(|g| !g.is_empty())
         && base >= 6
     {
@@ -84,10 +93,10 @@ pub fn path(list_path: &str, game_dir: Option<&str>) -> Option<String> {
         let parent_end = dir.rfind(sep).map_or(0, |i| i + 1);
         if &dir[parent_end..] == "user" && parent_end > 0 && same_path(&list_path[..parent_end - 1], game) {
             let sepc = &list_path[base - 1..base];
-            return Some(format!("{}{sepc}{stem}{SUFFIX}", game.trim_end_matches(sep)));
+            return Some(format!("{}{sepc}{trust}", game.trim_end_matches(sep)));
         }
     }
-    Some(format!("{}{stem}{SUFFIX}", &list_path[..base]))
+    Some(format!("{}{trust}", &list_path[..base]))
 }
 
 /// Whether a permission's grant is the trust file's.
@@ -347,6 +356,18 @@ mod tests {
         assert_eq!(path("/x/inst.json", None).as_deref(), Some("/x/inst-trust.json"));
         assert_eq!(path("list", None).as_deref(), Some("list-trust.json"));
         assert_eq!(path("", None), None);
+    }
+
+    #[test]
+    fn a_profiles_place() {
+        assert_eq!(path("/p/ana/profile.json", Some("/g")).as_deref(), Some("/p/ana/trust.json"));
+        assert_eq!(path("profile.json", None).as_deref(), Some("trust.json"));
+        assert_eq!(path("/g/user/profile.json", Some("/g")).as_deref(), Some("/g/trust.json"));
+        assert_eq!(path("/p/my-profile.json", None).as_deref(), Some("/p/my-profile-trust.json"));
+        assert_eq!(path("/p/profile.jsonx", None).as_deref(), Some("/p/profile.jsonx-trust.json"));
+        let upper = path("/p/PROFILE.json", None);
+        let want = if cfg!(windows) { "/p/trust.json" } else { "/p/PROFILE-trust.json" };
+        assert_eq!(upper.as_deref(), Some(want));
     }
 
     #[test]

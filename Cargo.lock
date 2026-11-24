@@ -119,6 +119,7 @@ dependencies = [
  "host-sys",
  "mods-stamp",
  "oot",
+ "profile-mods",
  "schema",
  "serde",
  "serde_json",

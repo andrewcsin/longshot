@@ -1248,7 +1248,10 @@ impl Loader {
                 }
             },
             Err(crate::disk::DiskError::Missing) => {
-                log(&format!("mods: no list yet ({}): every mod is on, in the order of the folders' names", path.display()));
+                log(&format!(
+                    "mods: no list yet ({}): every mod is on, in the order of the folders' names",
+                    path.display()
+                ));
             }
             Err(e) => {
                 self.list_bad = true;

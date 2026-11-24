@@ -55,7 +55,13 @@ static BROKEN: AtomicBool = AtomicBool::new(false);
 /// The stores' flush, for the game's close (any thread).
 static FLUSH: OnceLock<FlushHandle> = OnceLock::new();
 /// `--mod-dev` on the command line (`game_mod_tool` reads it before anything starts).
+#[cfg(not(test))]
 static DEV_MODE: AtomicBool = AtomicBool::new(false);
+// (the tests run in parallel and set it each their own way: one a thread, as the stand-in host's switches are)
+#[cfg(test)]
+thread_local! {
+    static DEV_MODE: AtomicBool = const { AtomicBool::new(false) };
+}
 
 /// What the runtime is made with, worked out by `game_init` (any thread's values only).
 pub struct Start {
@@ -71,13 +77,20 @@ static START: Mutex<Option<Start>> = Mutex::new(None);
 
 /// The game was started with `--mod-dev` (dev mode: `longshot mod run` passes it).
 pub fn set_dev_mode(on: bool) {
+    #[cfg(not(test))]
     DEV_MODE.store(on, Ordering::Relaxed);
+    #[cfg(test)]
+    DEV_MODE.with(|d| d.store(on, Ordering::Relaxed));
 }
 
 /// Whether the game runs in dev mode (`--mod-dev`, or a test run of mods).
 #[must_use]
 pub fn dev_mode() -> bool {
-    DEV_MODE.load(Ordering::Relaxed) || paths::switch("HOS_MOD_TESTS").is_some_and(|v| !v.is_empty() && v != "0")
+    #[cfg(not(test))]
+    let on = DEV_MODE.load(Ordering::Relaxed);
+    #[cfg(test)]
+    let on = DEV_MODE.with(|d| d.load(Ordering::Relaxed));
+    on || paths::switch("HOS_MOD_TESTS").is_some_and(|v| !v.is_empty() && v != "0")
 }
 
 /// What the runtime will be made with, given once by `game_init`.

@@ -1163,6 +1163,15 @@ script mod's page are drawn when the branch's `modpage` drawing joins, from the 
 `gpu/vk/menu/pipeline_list.cpp`'s own walk of the mods folder is left as it is (the pipelines' list, not the Mods
 page).
 
+## Deferred
+
+- **Code modules that write the game's code at their start-up** (exlaunch and the like: a `subsdk` with a system call
+  that makes or maps code memory). The spec's plan is to run such a start-up once at build time in a confined AArch64
+  emulator, check its writes as data and apply them as a patch, cached by hash. Not built, and no interpreter, emulator
+  library or native run stands in: the build leaves such a module out with its reason (`game_files::modules::refusal`,
+  "running that start-up when the game is built is not supported yet"), which the build log and the Mods tab's
+  "left out" line show. Revisit after #2286 and the new IR settle.
+
 ## Errors
 
 Every fallible public function returns a `thiserror` enum. API errors (`api::ApiError`) carry the schema's error class

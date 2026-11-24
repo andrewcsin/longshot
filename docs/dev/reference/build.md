@@ -202,9 +202,8 @@ builder does for a launcher comes from the generic flags it passes (`--output js
 
 The game takes three things from `LONGSHOT_PROFILE` (`host/longshot_profile.h`, [profiles](profiles.md#playing-a-profile-longshot_profile)):
 its saves in `<profile>/saves/` (`save/`, `save-work/`), its settings in `<profile>/settings.ini`, and the save slot it
-starts on, `profile.json`'s `start_slot`, handed on as `HOS_START_SLOT`. `--user <folder>` (a developer's or a test's
-override) keeps the saves and the settings in that folder instead; `HOS_SAVE_DIR`, `HOS_OPTIONS_FILE` and
-`HOS_START_SLOT` set explicitly win too. A saves folder the game cannot make or write refuses the start: exit 3 with
+starts on, `profile.json`'s `start_slot`. These three come from the profile alone: no switch and no command line
+names another place (a developer's or a test's run plays a throwaway profile of its own). A saves folder the game cannot make or write refuses the start: exit 3 with
 `start refused: save_dir_unusable: ...` in the log, no crash ([a refused start](profiles.md#a-refused-start)). The rest
 stays where it is without a profile: the logs and the caches in the game folder (`builds/<build>/logs/`, `cache/`,
 made again by any build), the recordings and the mouse's sensitivity in the per-user place (`%APPDATA%\Longshot`,
@@ -214,8 +213,9 @@ The profile and its `saves/` are made when missing. The first play of a profile 
 player's earlier saves into it, once, and keeps them where they were: `save/` of the first that has a save of an
 earlier game folder's `user/` in the version folder (`Longshot/`, `game/`, `builds/default/`), then of the per-user
 place the game moved them to on its own (`%APPDATA%\Longshot`, `~/.local/share/longshot`), and its
-`longshot_options.ini` as the profile's `settings.ini` when the profile has none. A game started without a profile
-nor `--user` (a developer's, the Test Farm's) keeps its saves as before, moved once to the per-user place.
+`longshot_options.ini` as the profile's `settings.ini` when the profile has none. A game started without a profile (a
+developer's game folder) keeps its saves as before, moved once to the per-user place; the development tools and the
+Test Farm start it with a profile of their own.
 
 `--game <copy>` and `--upscaler <list>` write `profile.json` (a new one, or those keys changed) before the check; so do
 `build --profile <dir>` and `update --profile <dir>`, which then build or update the profile's game folder beside the
@@ -607,7 +607,7 @@ no such tool (a checkout without `tools/`), or for a developer who sets `LONGSHO
 | `LONGSHOT_SDL_DIR=<dir>` | `SDL2.dll` and `SDL3.dll` to put beside a Windows game (`tools/sdl`; else the tree's `third_party/sdl2`) |
 | `--builder-exe <path>` (`LONGSHOT_BUILDER_EXE`, for one release) | Given by a launcher: `longshot_version.txt` names the builder that made the folder |
 
-**The read stage** takes `HOS_MODS` and `HOS_OPTIONS_FILE` as the game does, to find the same mods' ExeFS patches. The
+**The read stage** takes `HOS_MODS` as the game does, to find the same mods' ExeFS patches. The
 shader preparation runs the game without the builder's own environment (its `LONGSHOT_*` switches, the tools'
 libraries on the search path), but with `LONGSHOT_SHADER_STORE`, so it prepares in the store the game plays with.
 

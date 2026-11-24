@@ -6,12 +6,12 @@
    (<mods>/contents/<title id>/<name>/romfs): any folder holding a romfs, exefs or cheats folder is a mod. Folders whose names
    start with '-' or '_' are left out (off).
    (hookshot) The order and the switches: the Insert menu's Mods tab, kept in mods.json beside the player's settings file (in
-   the user folder, else in the game folder: state_file; mods_list.h has the file's shape: "mods", an entry a mod with its
+   the profile, else in the game folder: state_file; mods_list.h has the file's shape: "mods", an entry a mod with its
    id "local/<name>" and "enabled", in the list's order, and "cheats" for the cheats' switches). A mod the file does not name
    goes after the named ones, by name, and is on: with no file the order is the folders' names. When two mods have the same
    file, the one lower in the list wins (with no file: the one whose name sorts last, as before). A change in the menu
    applies at the next start (what the game reads is indexed at the start). The game folder's mods.json is copied into the
-   user folder once, as the settings are (carry_state).
+   profile once, as the settings are (carry_state).
    Every mod file is indexed once at the start (no disk lookups per open); nn_fs.c asks hos_mods_romfs for each rom:
    path and lists a folder's mod-only entries with the game's own (hos_mods_dir_extras). HOS_FS_OVERLAY (nn_fs.c) is
    looked at after this, so a test overlay wins over mods.
@@ -305,9 +305,9 @@ static int write_file(const char *path, const char *text, size_t len) {
     return 0;
 }
 
-/* Where mods.json is: beside the player's settings file (host/options_path.c chose it: HOS_OPTIONS_FILE's folder, else the
-   user folder --user names, the launcher's, the same for every build it starts), and in the game folder when the settings
-   are there (a game started by itself) or nowhere. One rule for both files: an update into a new folder keeps the list */
+/* Where mods.json is: beside the player's settings file (host/options_path.c chose it: the profile's, the same for every
+   build it plays), and in the game folder when the settings are there (no profile) or nowhere. One rule for both files: an
+   update into a new folder keeps the list */
 static void state_file(const char *game_dir) {
     const char *options = hos_options_file(), *sep = options[0] ? last_sep(options) : NULL;
     const int n = sep ? snprintf(state_path, sizeof state_path, "%.*smods.json", (int)(sep + 1 - options), options) : -1;
@@ -316,15 +316,14 @@ static void state_file(const char *game_dir) {
     snprintf(state_game_dir, sizeof state_game_dir, "%s", game_dir);
 }
 
-/* The game folder's list into the user folder, once: a player who started the game by itself and starts it through the
-   launcher now keeps their order and switches, as they keep their settings (host/options_path.c hos_options_carry, and by its
-   rules: when the user folder has no list, not with a settings file of the run's own, a copy that leaves the game folder's
-   file as it is, which is the list again when the game is started by itself). Only a file that is a list is carried */
+/* The game folder's list into the profile, once: a player who started the game by itself and plays a profile now keeps their order and switches, as they keep their settings (host/options_path.c hos_options_carry, and by its
+   rules: when the profile has no list, a copy that leaves the game folder's file as it is, which is the list again when the
+   game is started without a profile). Only a file that is a list is carried */
 static void carry_state(const char *game_dir) {
-    const char *own = getenv("HOS_OPTIONS_FILE"), *why = "";
+    const char *why = "";
     char beside[HOS_PATH_CAP];
     snprintf(beside, sizeof beside, "%smods.json", game_dir);
-    if ((own && own[0]) || same_path(beside, state_path) || path_exists(state_path) || !path_exists(beside)) return;
+    if (same_path(beside, state_path) || path_exists(state_path) || !path_exists(beside)) return;
     size_t len = 0;
     char *text = read_bytes(beside, MODS_LIST_MAX, &len, &why);
     ModsList carried;
@@ -335,7 +334,7 @@ static void carry_state(const char *game_dir) {
         if (write_file(state_path, text, len)) {
             hos_log("mods: the list in %s was copied to %s, where every build the launcher starts reads it now (the game "
                     "folder's copy is left as it is: it is the list when the game is started by itself)", beside, state_path);
-        } else {   /* (a user folder that cannot be written: this run reads and keeps the game folder's, as the settings do) */
+        } else {   /* (a profile that cannot be written: this run reads and keeps the game folder's, as the settings do) */
             hos_log("mods: %s could not be copied to %s: this run keeps the game folder's", beside, state_path);
             snprintf(state_path, sizeof state_path, "%s", beside);
         }
@@ -356,11 +355,8 @@ static int mod_id(const char *name, char *out, size_t cap) {
 
 /* The build (builder/crates/game-files/src/patches.rs list_file) is given the game folder only, so a list that is not there is named there:
    modcache/mods_json.txt holds its path, and is taken away when the list is beside the game or not there at all. With or
-   without mods, once the list exists: a build may come after mods are added. A run with a settings file of its own (HOS_OPTIONS_FILE: a test, a script) leaves the note
-   as it is, as it leaves the player's settings */
+   without mods, once the list exists: a build may come after mods are added */
 static void note_state_file(const char *game_dir) {
-    const char *own = getenv("HOS_OPTIONS_FILE");
-    if (own && own[0]) return;
     char beside[HOS_PATH_CAP], path[HOS_PATH_CAP + 2];
     snprintf(beside, sizeof beside, "%smods.json", game_dir);
     if (same_path(beside, state_path) || !mods_list_utf8(state_path)) {   /* (the note is UTF-8, as the game's paths are) */

@@ -1,28 +1,20 @@
-/* The player's settings, longshot_options.ini (options_path.h): in the user folder the game is given, the saves' (host/hos_main.c),
-   not beside the game. The launcher starts every build with the same one (--user: %APPDATA%\Longshot on Windows, a portable
-   launcher's own folder), so an update, a new build or another channel keeps the Insert menu's choices and the controls; a
-   build in its own folder kept its own before, and an update into a new folder started from the defaults. Where it is:
-   - HOS_OPTIONS_FILE=<path>: that file (a scripted or test run brings its own and leaves the player's as it is, as HOS_ENV_FILE
-     does for longshot_env.txt);
-   - --user <folder>: in that folder. A relative folder is made whole against the folder the game will run in (the game folder
-     when it is started with nothing: hos_main.c goes there), so the crash window's helper, started before that, reads the same
-     file;
-   - else the profile's settings.ini (LONGSHOT_PROFILE, which longshot-builder's play sets: host/longshot_profile.h), the
-     file every build the profile plays reads;
-   - else beside the game, as before: a game started by itself (RecompLauncher, which sets its rows in that file and updates in
-     place, a shortcut, the tools) keeps its folder's.
+/* The player's settings, longshot_options.ini's lines (options_path.h). Where they are:
+   - the profile's settings.ini (LONGSHOT_PROFILE, which longshot-builder's play sets: host/longshot_profile.h), the file
+     every build the profile plays reads, so an update, a new build or another channel keeps the Insert menu's choices
+     and the controls. The profile is the one place: no switch and no command line names another file (a developer's or a
+     test's run plays a throwaway profile of its own, scripts/longshot_bridge.py);
+   - without a profile (a developer's game folder, a test), beside the game, as before.
    Chosen with no side effect, before anything reads it. The build's own choice stays in the game folder's file: compile_shaders=,
    which longshot-builder writes there (gpu/vk/vk_draw.cpp compile_all). A game folder's file from before is copied once into the
-   user folder when that has none (hos_options_carry), whole or not at all (host/hos_atomic_file.h): a kill in the copy leaves no
+   profile when that has none (hos_options_carry), whole or not at all (host/hos_atomic_file.h): a kill in the copy leaves no
    file there, and the next start copies again. */
 #include "hos_paths.h"   /* (first: windows.h, host/posix's on Linux) */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "options_path.h"
-#include "prepare_args.h"
 #include "hos_atomic_file.h"
-#include "longshot_profile.h"   /* (LONGSHOT_PROFILE: the profile's settings.ini when --user names no folder) */
+#include "longshot_profile.h"   /* (LONGSHOT_PROFILE: the profile's settings.ini) */
 
 #ifdef _WIN32
 #define SEP '\\'
@@ -76,41 +68,16 @@ static void put(const char *base, const char *folder, const char *name) {
         file[0] = 0;
 }
 
-void hos_options_choose(int argc, char **argv) {
+void hos_options_choose(void) {
     if (chosen) return;
     chosen = 1;
     file[0] = 0;
-    const char *own = getenv("HOS_OPTIONS_FILE");
-    if (own && own[0]) {
-        put("", own, NULL);
-        return;
-    }
-    /* (the game's command line as hos_main.c reads it: --romfs and --compile-shaders take a value; the first other word is
-       the image) */
-    const char *user = NULL, *image = NULL;
-    for (int i = 1; i < argc; i++) {
-        if ((!strcmp(argv[i], "--romfs") || !strcmp(argv[i], "--compile-shaders") || hos_prepare_arg_switch(argv[i])) &&
-            i + 1 < argc)
-            i++;   /* (and a supervised preparation's own, prepare_args.h: their values are no image) */
-        else if (!strcmp(argv[i], "--user") && i + 1 < argc) user = argv[++i];
-        else if (!strcmp(argv[i], "--trace") || !strcmp(argv[i], "--prepare-shaders")) continue;
-        else if (!image) image = argv[i];
-    }
-    char settings[HOS_PATH_CAP];
-    if (!user && longshot_profile_settings(getenv(LONGSHOT_PROFILE), SEP, settings, sizeof settings)) {
+    char settings[HOS_PATH_CAP], game[HOS_PATH_CAP];
+    if (longshot_profile_settings(getenv(LONGSHOT_PROFILE), SEP, settings, sizeof settings)) {
         put("", settings, NULL);   /* (absolute: the builder gives it so) */
         return;
     }
-    char game[HOS_PATH_CAP], probe[HOS_PATH_CAP];
-    const size_t g = game_folder(game, sizeof game);
-    if (!user) {
-        if (g) put(game, options_name, NULL);   /* (beside the game, as before) */
-        return;
-    }
-    /* (started with nothing and image.bin beside: hos_main.c goes into the game folder, where a relative --user is) */
-    const int beside = !image && g && snprintf(probe, sizeof probe, "%simage.bin", game) < (int)sizeof probe &&
-                       GetFileAttributesA(probe) != INVALID_FILE_ATTRIBUTES;
-    put(beside ? game : "", user, options_name);
+    if (game_folder(game, sizeof game)) put(game, options_name, NULL);   /* (beside the game, as before) */
 }
 
 const char *hos_options_file(void) { return file; }
@@ -134,10 +101,9 @@ void hos_options_carry(void) {
     static int done;
     if (done) return;
     done = 1;
-    const char *own = getenv("HOS_OPTIONS_FILE");
     /* (where it is, for a report: longshot-builder share reads it from this line) */
     hos_log("options: the settings file is %s", file[0] ? file : "none (every setting at its default, nothing saved)");
-    if ((own && own[0]) || !file[0] || GetFileAttributesA(file) != INVALID_FILE_ATTRIBUTES) return;
+    if (!file[0] || GetFileAttributesA(file) != INVALID_FILE_ATTRIBUTES) return;
     char from[HOS_PATH_CAP];
     const size_t g = game_folder(from, sizeof from);
     if (!g || snprintf(from + g, sizeof from - g, "%s", options_name) >= (int)(sizeof from - g)) return;
@@ -151,13 +117,13 @@ void hos_options_carry(void) {
     snprintf(folder, sizeof folder, "%s", file);
     char *slash = folder + strlen(folder);
     while (slash > folder && !is_sep(slash[-1])) slash--;
-    if (slash > folder) slash[-1] = 0, CreateDirectoryA(folder, NULL);   /* (hos_main.c made the user folder: in case) */
+    if (slash > folder) slash[-1] = 0, CreateDirectoryA(folder, NULL);   /* (the builder made the profile: in case) */
     if (hos_atomic_copy_file(from, file)) {
-        hos_log("options: the settings in %s were copied to %s, where every build the launcher starts reads them now (the game "
+        hos_log("options: the settings in %s were copied to %s, where every build the profile plays reads them now (the game "
                 "folder's copy is no longer read, but for compile_shaders=)", from, file);
         return;
     }
-    /* (a user folder that cannot be written: this run reads and saves the game folder's, as before, and the next one tries again) */
+    /* (a profile that cannot be written: this run reads and saves the game folder's, as before, and the next one tries again) */
     hos_log("options: %s could not be copied to %s (error %lu): this run keeps the game folder's", from, file,
             (unsigned long)GetLastError());
     snprintf(file, sizeof file, "%s", from);

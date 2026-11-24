@@ -651,7 +651,7 @@ def run_one(plan, side, k, pinned):
     open(no_env, "w").close()
     env = dict(plan["common_env"])
     env.update(s["env"])
-    env.update(HOS_OPTIONS_FILE=opts, HOS_ENV_FILE=no_env)
+    env.update(HOS_ENV_FILE=no_env)
     if scene["hour"] is not None:   # (the Debug tab's clock: a live input line, with the Debug tab's tools on)
         open(live, "w").close()
         env.update(HOS_INPUT_LIVE=live, HOS_OOT_CHEATS="1")
@@ -669,7 +669,7 @@ def run_one(plan, side, k, pinned):
         session = longshot_bridge.start_session(
             s["runtime"],
             run=os.path.join(d, "game"), user=os.path.join(d, "user"), save=scene["folder"], slot=scene["slot"],
-            repo_save=scene["save"], env=env, ready="present", timeout=1800, wrapper=wrapper)
+            repo_save=scene["save"], options=opts, env=env, ready="present", timeout=1800, wrapper=wrapper)
         lap(clock, "start")   # (the queue's wait, the boot, to the first frame)
         phase = "title and load"
         g = drive.Game(session.connect(30), d, "", live=live)

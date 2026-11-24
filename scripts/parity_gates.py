@@ -21,8 +21,8 @@ changed flags the bridge could not all report, no save written). SIGTERM (dev.py
 progress and its game.
 
 run: one game, the scenario below, from a save in the repository (assets/saves; kokiri-start by default) in a test profile of
-its own (scripts/longshot_bridge.py start_session: --user in the run folder, so the player's saves and options are never read or
-written), with no mods (HOS_MODS names an empty folder of the run's) and none of the caller's own HOS_, RX_, A64_ or OOT_
+its own (scripts/longshot_bridge.py start_session: a profile and --user in the run folder, so the player's saves and options
+are never read or written), with no mods (HOS_MODS names an empty folder of the run's) and none of the caller's own HOS_, RX_, A64_ or OOT_
 switches. It refuses to start a game outside a --mode shared job of the queue, on Windows, and with a run or game folder on a
 RAM file system. It writes <out>/<name>/: result.json (each checkpoint, the save files as they were when the game had stopped
 writing them, the process's threads and children for gate 5), saves/ (a copy of those files, made before the game was told

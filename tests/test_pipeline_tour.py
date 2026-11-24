@@ -786,8 +786,8 @@ def folder_kept(tour):
     env = drive.run_environ({"PATH": "/bin", "RX_VK_NO_STATE_LIST": "1", "HOS_FPS_MAX": "30", "HOME": "/h"}, {"HOS_FPS_MAX": "1000"})
     if env != {"PATH": "/bin", "HOME": "/h", "HOS_FPS_MAX": "1000"}:
         fail("run_environ: %s" % env)
-    if '"HOS_ENV_FILE": no_env' not in src or '[exe, "--user", user]' not in src:
-        fail("the game reads the folder's longshot_env.txt, or its saves are not the run's own")
+    if '"HOS_ENV_FILE": no_env' not in src or '[exe, "--user", user]' not in src or '"LONGSHOT_PROFILE": profile' not in src:
+        fail("the game reads the folder's longshot_env.txt, or its saves are not the run's own (its profile)")
     # tour.md: no path of the run's, the options as the runs had them
     if tour.published_settings({"RX_VK_SHOTS": "/home/u/run/shots", "RX_VK_PGO_FILE": "/r/vk.profraw", "RX_VK_SHOT_W": "320",
                                 "HOS_OUTPUT_RES": "640x360", "RX_VK_X": "/abs"}) != {"RX_VK_SHOT_W": "320", "HOS_OUTPUT_RES": "640x360"}:

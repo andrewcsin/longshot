@@ -33,7 +33,8 @@ stands in for a menu row overrides it for that run only; the options file keeps 
 
   The one path it takes is `RX_VK_DLSS_DIR`'s, a folder on this PC (not a network share).
 - The file `HOS_ENV_FILE` names has none of these limits: use it for a scripted or A/B run, so the player's file stays as
-  it is. `HOS_OPTIONS_FILE=<path>` does the same for the options file (set in the environment or the `HOS_ENV_FILE` file).
+  it is. Its settings come from the run's own profile (`LONGSHOT_PROFILE`'s `settings.ini`), the only place the game
+  reads them from.
 - Lines left out are logged as `env: longshot_env.txt: <name> left out (...)`.
 
 ### On and off
@@ -83,12 +84,14 @@ the translator doesn't read belongs elsewhere.
 
 ## The options file
 
-`longshot_options.ini` holds the Insert menu's settings. It lives in the user folder the game is given, with the saves
+`longshot_options.ini`'s lines hold the Insert menu's settings. They live in the profile the game plays, with its saves
 (`host/options_path.c`):
 
-1. `HOS_OPTIONS_FILE=<path>`, if set (in the environment or the `HOS_ENV_FILE` file);
-2. else the `--user` folder (the launcher's `%APPDATA%\Longshot` on Windows);
-3. else beside the game.
+1. the profile's `settings.ini` (`LONGSHOT_PROFILE`, [profiles](profiles.md));
+2. without a profile (a developer's game folder), `longshot_options.ini` beside the game.
+
+No switch and no command line names another file: a scripted or test run plays a profile of its own, with the settings
+it wants in its `settings.ini` (`scripts/longshot_bridge.py` `start_session(options=...)`).
 
 The log's `options: the settings file is <path>` says which. Only `compile_shaders=`, the build's choice, stays in the game
 folder's own file, where `longshot-builder --compile-shaders` writes it.
@@ -137,11 +140,10 @@ Upscaler switches are in [upscalers](upscalers.md#switches).
 | `LONGSHOT_BUILD_NAME=<text>` | Shown under the version at the menu's top right (F1) and on the start-up screen, so a screenshot says which change it was. `dev.py queue run --desc` sets it for a game run (default: the job's name) |
 | `HOS_AUDIO=0` | Open no sound device (the mixer still runs). `HOS_AUDIO_MUTE=1` opens it at volume 0 |
 | `HOS_CONTROL=<socket>` | Start the [control bridge](control-bridge.md) |
-| `HOS_ENV_FILE=<path>`, `HOS_OPTIONS_FILE=<path>` | A test's own switches and settings files |
+| `HOS_ENV_FILE=<path>` | A test's own switches file (its settings: its own profile's `settings.ini`) |
 | `HOS_SKIP_OPENING=1` | Skip the new-game opening |
-| `LONGSHOT_PROFILE=<folder>` | Play that [profile](profiles.md) (longshot-builder's play sets it): the run keeps its saves in its `saves/` and its settings in its `settings.ini` unless `--user` names a folder, and starts on its `profile.json`'s `start_slot` (`HOS_START_SLOT`); an explicit `HOS_SAVE_DIR`, `HOS_OPTIONS_FILE` or `HOS_START_SLOT` wins. Environment only (`longshot_env.txt` cannot name a folder). The game folder says it can (`features=` lists `profile`) |
-| `HOS_SAVE_DIR=<folder>` | Keep this run's saves (`save/<uid>/`, `save-work/`) in that folder, a launcher profile's, instead of the user folder's; everything else stays in the user folder. A whole path, made when missing; one that is not a whole path, cannot be made or cannot be written refuses the start (`start refused: save_dir_unusable: ...` in the log, exit 3, no crash: [a refused start](profiles.md#a-refused-start)), never the user folder's saves instead. Environment only (`longshot_env.txt` cannot set a `_DIR`). `longshot_bridge.start_session` copies a `--save` or `--repo-save` there when the run's env names it. The game folder says it can (`features=` lists `save_dir`) |
-| `HOS_START_SLOT=<n>` | The save slot (`slot_NN`, 0-99) the run starts on: set from the profile's `start_slot` at the start unless set already. The game hands it on; the Mod API's Skip title mod presses through to it |
+| `LONGSHOT_PROFILE=<folder>` | Play that [profile](profiles.md) (longshot-builder's play sets it, and so does `longshot_bridge.start_session` for a developer's run): the run keeps its saves in its `saves/` and its settings in its `settings.ini`, and starts on its `profile.json`'s `start_slot`. The one place of the three: no switch and no `--user` names another. A profile whose `saves/` the game cannot make or write refuses the start ([a refused start](profiles.md#a-refused-start)). Environment only (`longshot_env.txt` cannot name a folder). The game folder says it can (`features=` lists `profile`) |
+| `HOS_START_SLOT` | Not a switch to set: the game sets it at the start from the profile's `start_slot`, for its own side (the Mod API's Skip title mod presses through to it), and takes away one the environment brought. A run that starts on a slot plays a profile whose `profile.json` names it |
 | `HOS_OOT_CHEATS=1` | The Debug tab's tools (flight, free camera, teleport, inventory) |
 | `HOS_FIXED_TIME=<POSIX seconds>` | The game's clock starts there, so runs compare |
 | `HOS_LANGUAGE=<code>` | The game's language for this run |

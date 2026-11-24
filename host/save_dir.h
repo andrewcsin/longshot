@@ -1,19 +1,20 @@
 /* (longshot) The run's save folder: where it keeps its saves (save/<uid>/ and save-work/), in place of the user folder.
-   HOS_SAVE_DIR=<folder> names it (a launcher gives each of its profiles a folder of its own); else, given a profile
-   (LONGSHOT_PROFILE) and no --user, the profile's saves/ (host/longshot_profile.h). Everything else of the user folder
-   (the recordings, the mouse's sensitivity, the game's cache storage) stays there.
+   It is the profile's saves/ (LONGSHOT_PROFILE, which longshot-builder's play sets: host/longshot_profile.h), and only
+   that: no switch and no command line names another (a developer's or a test's run plays a throwaway profile of its
+   own, scripts/longshot_bridge.py). Everything else of the user folder (the recordings, the mouse's sensitivity, the
+   game's cache storage) stays there.
 
-   Unset or empty: the user folder, as before. Set: an absolute path (on Windows a drive's or a share's,
-   \\server\share\...), made when it is not there (and its save/ and save-work/), and written to once to be sure the game
-   may; a folder that is relative, cannot be made or cannot be written is refused, and the game does not start
+   No profile: the user folder, as before. A profile: its saves/ made when it is not there (and its save/ and save-work/),
+   and written to once to be sure the game may; a profile that is not a whole path (on Windows a drive's or a share's,
+   \\server\share\...), or whose saves/ cannot be made or written, is refused, and the game does not start
    (hos_main.c's game_main refuses the start, save_dir_unusable): it never falls back to the user folder's saves, which
-   may be another profile's. The same for a profile's saves/.
+   may be another profile's.
 
    The choice's rules are here (header-only, for the tests); the run's choice is kept by host/nn_fs.c, chosen once at
    the start, which keeps its saves under hos_saves_root(); the control bridge's save paths come from there
    (hos_fs_save_root), and so does the skip title's newest save (host/oot_autoload.c). Only the real environment sets
-   it: longshot_env.txt cannot (hos_main.c env_line_allowed: a _DIR), as a run's saves are the launcher's choice.
-   Docs: docs/dev/reference/switches.md. */
+   the profile: longshot_env.txt cannot (hos_main.c env_line_allowed), as a run's saves are the builder's choice.
+   Docs: docs/dev/reference/profiles.md. */
 #pragma once
 #include <stddef.h>
 #include <stdio.h>
@@ -21,7 +22,6 @@
 #include <windows.h>
 #include "hos_paths.h"
 
-#define SAVE_DIR_SWITCH "HOS_SAVE_DIR"
 #define SAVE_DIR_MAX HOS_PATH_CAP   /* (a path as long as the host's other paths: host/hos_paths.h) */
 #ifdef _WIN32
 #define SAVE_DIR_SEP "\\"
@@ -74,10 +74,10 @@ static inline int hos_save_dir_make(const char *path) {
     return at != INVALID_FILE_ATTRIBUTES && (at & FILE_ATTRIBUTE_DIRECTORY);
 }
 
-/* A save folder's value (HOS_SAVE_DIR's, or a profile's saves/) made the run's save folder: its trailing separators off,
-   the folder and its save/ and save-work/ made, a file written in save/ and taken away again. 1 with the folder in out
-   ("" for unset or empty: the user folder's), else 0 with why (a sentence for the player, the folder named after
-   label: "HOS_SAVE_DIR=", "the profile's saves folder ") */
+/* A save folder's value (a profile's saves/) made the run's save folder: its trailing separators off, the folder and its
+   save/ and save-work/ made, a file written in save/ and taken away again. 1 with the folder in out ("" for unset or
+   empty: the user folder's), else 0 with why (a sentence for the player, the folder named after label: "the profile's
+   saves folder ") */
 static inline int hos_save_dir_check_from(const char *value, const char *label, char *out, size_t cap, char *why,
                                           size_t why_cap) {
     if (!value || !*value) {
@@ -122,23 +122,15 @@ static inline int hos_save_dir_check_from(const char *value, const char *label, 
     }
     return 1;
 }
-/* HOS_SAVE_DIR's value made the run's save folder (hos_save_dir_check_from) */
-static inline int hos_save_dir_check(const char *value, char *out, size_t cap, char *why, size_t why_cap) {
-    return hos_save_dir_check_from(value, SAVE_DIR_SWITCH "=", out, cap, why, why_cap);
-}
-
 /* ---- the run's choice (host/nn_fs.c) ---- */
-/* Chosen once: HOS_SAVE_DIR's folder, else, with no --user named (hos_user_named), the profile's saves/
-   (LONGSHOT_PROFILE: host/longshot_profile.h), else none (the user folder's). 1 usable, 0 refused (hos_save_dir_refused
-   says why) */
+/* Chosen once: the profile's saves/ (LONGSHOT_PROFILE: host/longshot_profile.h), else none (the user folder's). 1
+   usable, 0 refused (hos_save_dir_refused says why) */
 int hos_save_dir_choose(void);
 /* Why the save folder was refused, NULL when it was not */
 const char *hos_save_dir_refused(void);
-/* The save folder chosen for this run (HOS_SAVE_DIR's or the profile's), NULL when none or refused */
+/* The save folder chosen for this run (the profile's), NULL when none or refused */
 const char *hos_save_dir_chosen(void);
-/* Which chose it: "HOS_SAVE_DIR" or "LONGSHOT_PROFILE" (NULL when none did) */
+/* Which chose it: "LONGSHOT_PROFILE" (NULL when none did) */
 const char *hos_save_dir_source(void);
 /* The folder the saves (save/<uid>/, save-work/) are kept in: the one chosen, else the user folder */
 const char *hos_saves_root(void);
-/* Set by hos_main.c when the command line names a --user folder: the profile's saves/ is then not the save folder */
-extern int hos_user_named;

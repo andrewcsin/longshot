@@ -44,7 +44,7 @@ static int64_t fake_now_ns;
 static int option, menu, player, taps;
 static int64_t tap_at[128];
 const char *hos_user_dir = "";
-const char *hos_saves_root(void) { return hos_user_dir; }   /* (host/nn_fs.c: no HOS_SAVE_DIR here) */
+const char *hos_saves_root(void) { return hos_user_dir; }   /* (host/nn_fs.c: no profile here) */
 
 int64_t hos_now_ns(void) { return fake_now_ns; }
 int rx_option(int id, int otherwise) {

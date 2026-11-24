@@ -47,21 +47,19 @@ pub struct Context {
     pub game: PathBuf,
     /// `HOS_MODS`: the mods' folder instead of the game folder's `mods`.
     pub mods: Option<PathBuf>,
-    /// `HOS_OPTIONS_FILE`: a settings file of the run's own (its folder has mods.json).
-    pub options_file: Option<PathBuf>,
-    /// The user folder the game is started with (the launcher's `--user`; relative: to the game folder).
+    /// The folder of the game's settings file, which has mods.json: the profile's (longshot-builder's play gives it;
+    /// relative: to the game folder).
     pub user: Option<PathBuf>,
 }
 
 impl Context {
-    /// The game folder's, the game's `HOS_MODS` and `HOS_OPTIONS_FILE` as `get` gives them (the caller's environment:
-    /// the driver reads it, this crate reads none).
+    /// The game folder's, and the game's `HOS_MODS` as `get` gives it (the caller's environment: the driver reads it,
+    /// this crate reads none).
     pub fn new(game: &Path, user: Option<&Path>, get: impl Fn(&str) -> Option<String>) -> Context {
         let var = |k| get(k).filter(|v| !v.is_empty()).map(PathBuf::from);
         Context {
             game: game.to_path_buf(),
             mods: var("HOS_MODS"),
-            options_file: var("HOS_OPTIONS_FILE"),
             user: user.map(Path::to_path_buf),
         }
     }
@@ -114,18 +112,10 @@ fn absolute(p: &str) -> bool {
     if cfg!(windows) { p.starts_with(['/', '\\']) || p.as_bytes().get(1) == Some(&b':') } else { p.starts_with('/') }
 }
 
-/// Where mods.json is, by the game's rule (beside the player's settings file): `HOS_OPTIONS_FILE`'s folder; else the
-/// user folder the game is started with; else where the game itself last read it (its note, followed only when it
-/// holds a whole path to a file that is there); else the game folder. What a note says, and why it is not followed,
-/// goes to `log`.
+/// Where mods.json is, by the game's rule (beside the player's settings file): the folder of the profile the game
+/// plays; else where the game itself last read it (its note, followed only when it holds a whole path to a file that is
+/// there); else the game folder. What a note says, and why it is not followed, goes to `log`.
 pub fn list_file(cx: &Context, log: &mut dyn FnMut(String)) -> PathBuf {
-    if let Some(own) = &cx.options_file {
-        return std::path::absolute(own)
-            .unwrap_or_else(|_| own.clone())
-            .parent()
-            .unwrap_or(Path::new(""))
-            .join(LIST_NAME);
-    }
     if let Some(user) = &cx.user {
         return std::path::absolute(cx.game.join(user)).unwrap_or_else(|_| cx.game.join(user)).join(LIST_NAME);
     }
@@ -812,10 +802,7 @@ pub struct PatchFile {
 pub fn mod_order(cx: &Context, log: &mut dyn FnMut(String)) -> (PathBuf, Vec<(String, PathBuf, bool)>) {
     let listed = list_file(cx, log);
     let mut beside = Some(cx.game.join(LIST_NAME));
-    if cx.options_file.is_some() {
-        // (a settings file of the run's own: the game folder's list is the player's, not read)
-        beside = None;
-    } else if beside.as_ref().map(|b| std::path::absolute(b).ok()) == Some(std::path::absolute(&listed).ok()) {
+    if beside.as_ref().map(|b| std::path::absolute(b).ok()) == Some(std::path::absolute(&listed).ok()) {
         beside = None;
     }
     let mods = ordered(find_mods(&cx.mods_root()), &listed, beside.as_deref(), log);

@@ -29,9 +29,16 @@ if (-not (Test-Path $exe)) { $exe = Join-Path $Game "longshot.exe" }
 $image = Join-Path $Game "image.bin"
 if (-not (Test-Path $image)) { "no built game in $Game (python -I scripts/dev.py game, or -Game <folder>)"; exit 2 }
 $user = Join-Path $root "work\user"
+# (the profile the game plays, kept across runs: its saves\ and settings.ini, the only place the game takes them from;
+# docs/dev/reference/profiles.md. Not $profile: PowerShell's own)
+$gameProfile = Join-Path $root "work\profile"
 $out = Join-Path $root "work\runs\$Name"
 $shots = Join-Path $out "shots"
-New-Item -ItemType Directory -Force $out, $user, $shots | Out-Null
+New-Item -ItemType Directory -Force $out, $user, $shots, (Join-Path $gameProfile "saves") | Out-Null
+if (-not (Test-Path (Join-Path $gameProfile "profile.json"))) {
+    Set-Content -Path (Join-Path $gameProfile "profile.json") -Value '{"v": 1, "name": "run-vk"}' -Encoding ascii
+}
+$env:LONGSHOT_PROFILE = $gameProfile
 if ($Window) { Remove-Item Env:HOS_HEADLESS -ErrorAction SilentlyContinue; $env:HOS_WINDOW_NOACTIVATE = "1" } else { $env:HOS_HEADLESS = "1" }
 $env:RX_VK_SHOTS = $shots
 $env:RX_VK_SHOT_EVERY = "$ShotEvery"

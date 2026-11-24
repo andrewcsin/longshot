@@ -86,7 +86,7 @@ The build reads your game and never changes it.
 
 - **Caches:** `cache` (several GB, made for this version and this graphics card) can be deleted at any time; the next
   start prepares the shaders again, which takes minutes on some PCs.
-- **Saves elsewhere:** start the game with `--user <folder>` ([command line](advanced.md#start-the-game-from-the-command-line)).
+- **Saves elsewhere:** your saves are your profile's (its `saves` folder): play another profile, `Longshot.exe --profile <folder>` ([command line](advanced.md#the-builder-from-the-command-line)).
 - **`.hosnew` files** are settings the game was writing when it stopped: the next start removes the ones it knows, and
   you can delete any other.
 - **Uninstall:** uninstall the launcher (Windows: *Apps & features*), then delete its folder, the game folder and the

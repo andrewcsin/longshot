@@ -149,8 +149,10 @@ pub fn plan(
 /// The folder asked for made whole (absolute; its links resolved where the system can), else as asked.
 fn made_whole(asked: &str) -> String {
     #[cfg(not(windows))]
-    if let Ok(p) = std::fs::canonicalize(asked) {
-        return p.to_string_lossy().into_owned();
+    {
+        if let Ok(p) = std::fs::canonicalize(asked) {
+            return p.to_string_lossy().into_owned();
+        }
     }
     std::path::absolute(asked).map_or_else(|_| asked.to_owned(), |p| p.to_string_lossy().into_owned())
 }

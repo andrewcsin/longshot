@@ -392,4 +392,21 @@ mod tests {
         }
         fs::remove_dir_all(&d).unwrap();
     }
+
+    #[test]
+    fn a_hard_linked_file_has_two_names() {
+        let d = std::env::temp_dir().join(format!("fsx-links-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        let (a, b) = (d.join("a"), d.join("b"));
+        fs::write(&a, b"x").unwrap();
+        assert_eq!(link_count(&a, &fs::symlink_metadata(&a).unwrap()), 1);
+        fs::hard_link(&a, &b).unwrap();
+        assert_eq!(link_count(&a, &fs::symlink_metadata(&a).unwrap()), 2);
+        assert_eq!(
+            link_count(&d.join("missing"), &fs::symlink_metadata(&b).unwrap()).max(1),
+            link_count(&d.join("missing"), &fs::symlink_metadata(&b).unwrap())
+        );
+        fs::remove_dir_all(&d).unwrap();
+    }
 }

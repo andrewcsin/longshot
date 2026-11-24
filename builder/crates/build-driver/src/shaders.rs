@@ -155,8 +155,9 @@ fn run_once(
 /// The preparation started early, beside the game's compile: as soon as the renderer and the preparation's driver are
 /// linked (build_compile's [`RendererReady`](build_compile::RendererReady)) and the finish's assets are made, in a
 /// staging folder of the work folder (`<work>/prepare/`: the assets, the renderer, fetched files and the driver named
-/// as the game, `longshot`, linked in) with a memory gate's room. Its output is moved into the game folder at the
-/// shader step ([`Early::finish`]). Only for a game folder whose caches the preparation would make from nothing (a
+/// as the game, `longshot`, linked in) with a memory gate's room. Its lines wait in a channel until the build reaches
+/// its shader step ([`Early::finish`]), so its progress never shows as the compile's; from there they are said as they
+/// come, and its output is moved into the game folder once it ends. Only for a game folder whose caches the preparation would make from nothing (a
 /// first build, or one whose caches were deleted): the staging folder has none of the folder's own, which a
 /// preparation there adds to.
 pub struct Early {
@@ -169,12 +170,11 @@ pub struct Early {
     level: CompileShaders,
     jobs: usize,
     assets: (std::sync::Mutex<Option<bool>>, std::sync::Condvar),
-    started: std::sync::Mutex<Option<std::thread::JoinHandle<Prepared>>>,
+    started: std::sync::Mutex<Option<(std::thread::JoinHandle<Prepared>, mpsc::Receiver<String>)>>,
 }
 
-/// What an early preparation came to: its lines, and whether it got to its end.
+/// What an early preparation came to: whether it got to its end (its lines went through [`Early::start`]'s channel).
 struct Prepared {
-    lines: Vec<String>,
     result: std::result::Result<(), String>,
     seconds: f64,
 }
@@ -261,8 +261,8 @@ impl Early {
     /// made and the memory gate has room.
     pub fn start(self: &std::sync::Arc<Self>, module: &Path, driver: &Path) {
         let (me, module, driver) = (self.clone(), module.to_path_buf(), driver.to_path_buf());
+        let (tx, rx) = mpsc::channel::<String>();
         let handle = std::thread::spawn(move || {
-            let mut lines = Vec::new();
             let ok = {
                 let mut made = me.assets.0.lock().unwrap_or_else(|e| e.into_inner());
                 while made.is_none() {
@@ -271,10 +271,10 @@ impl Early {
                 made.unwrap_or(false)
             };
             if !ok {
-                return Prepared { lines, result: Err("the shader list was not made".into()), seconds: 0.0 };
+                return Prepared { result: Err("the shader list was not made".into()), seconds: 0.0 };
             }
             if let Err(e) = me.stage(&module, &driver) {
-                return Prepared { lines, result: Err(format!("its staging folder: {e}")), seconds: 0.0 };
+                return Prepared { result: Err(format!("its staging folder: {e}")), seconds: 0.0 };
             }
             let quiet = Reporter::to(build_core::report::Format::Text, Box::new(std::io::sink()));
             let _ = build_assets::seed_pipelines(&me.root, &me.staging, &quiet);
@@ -282,29 +282,38 @@ impl Early {
             let _room = gate.enter(PREPARE_MB);
             let t = std::time::Instant::now();
             let exe = me.staging.join("longshot");
-            let lines_m = std::sync::Mutex::new(Vec::new());
+            // (each line kept in the channel for the shader step: none lost if the build never gets there)
             let result = supervised(&exe, &me.staging, me.level, me.jobs, &|l| {
-                lines_m.lock().unwrap_or_else(|e| e.into_inner()).push(l.to_string())
+                let _ = tx.send(l.to_string());
             });
-            lines.extend(lines_m.into_inner().unwrap_or_else(|e| e.into_inner()));
-            Prepared { lines, result, seconds: t.elapsed().as_secs_f64() }
+            Prepared { result, seconds: t.elapsed().as_secs_f64() }
         });
-        *self.started.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
+        *self.started.lock().unwrap_or_else(|e| e.into_inner()) = Some((handle, rx));
     }
 
-    /// At the shader step: the early preparation's end waited for, its lines said, and what it made moved into the
-    /// game folder's cache. `None`: it never started (the preparation then runs now, as before); else whether the
-    /// shaders are prepared.
+    /// At the shader step: the early preparation's lines said, those from before the step first (its log in order,
+    /// its progress the latest only) and then each as it comes until it ends, and what it made moved into the game
+    /// folder's cache. `None`: it never started (the preparation then runs now, as before); else whether the shaders
+    /// are prepared.
     pub fn finish(&self, r: &Reporter) -> Option<bool> {
-        let handle = self.started.lock().unwrap_or_else(|e| e.into_inner()).take()?;
+        let (handle, rx) = self.started.lock().unwrap_or_else(|e| e.into_inner()).take()?;
         r.stage(Stage::Shaders, "Preparing the shaders");
         let t = std::time::Instant::now();
-        let Ok(p) = handle.join() else { return Some(not_prepared(r, "its thread stopped")) };
-        for l in &p.lines {
-            if !l.starts_with("@@progress ") {
-                said(r, l);
+        let mut last = None;
+        for l in rx.try_iter() {
+            match l.strip_prefix("@@progress ").and_then(|v| v.trim().parse::<f64>().ok()) {
+                Some(f) => last = Some(f),
+                None => said(r, &l),
             }
         }
+        if let Some(f) = last {
+            r.progress(f);
+        }
+        // (until the thread lets its sender go: at its end, or a panic's; a run silent for SILENCE is stopped)
+        for l in rx.iter() {
+            said(r, &l);
+        }
+        let Ok(p) = handle.join() else { return Some(not_prepared(r, "its thread stopped")) };
         r.log(format!(
             "shaders: prepared beside the compile in {:.0} s; {:.0} s more waited for here",
             p.seconds,
@@ -763,6 +772,67 @@ mod tests {
         early.start(&module, &driver);
         early.assets_made(false);
         assert_eq!(early.finish(&r), Some(false));
+    }
+
+    /// The early preparation's lines from before the shader step wait for it (its progress would show as the
+    /// compile's), and from the step on are said as they come, not when it ends: a stand-in that says progress and a
+    /// line, then waits to be let go before saying more and ending.
+    #[cfg(unix)]
+    #[test]
+    fn an_early_preparation_says_its_progress_at_the_shader_step_as_it_goes() {
+        use std::os::unix::fs::PermissionsExt;
+        let (out, finish, module, driver) = early_folder("shaders-early-live", 0);
+        let d = out.parent().unwrap().to_path_buf();
+        let (began, go) = (d.join("began"), d.join("go"));
+        std::fs::write(
+            &driver,
+            format!(
+                "#!/bin/sh\necho '@@progress 0.25'\necho 'first line'\ntouch '{}'\n\
+                 while [ ! -f '{}' ]; do sleep 0.02; done\n\
+                 echo '@@progress 0.75'\necho 'last line'\necho made > cache/longshot_programs.bin\nexit 0\n",
+                began.display(),
+                go.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&driver, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let staging = d.join("work/prepare");
+        let early =
+            Early::new(true, false, |_| None, &out, &finish, &staging, &[], &out, CompileShaders::Most, 2).unwrap();
+        let said = Said::default();
+        let r = std::sync::Arc::new(Reporter::to(build_core::report::Format::Json, Box::new(said.clone())));
+        r.stage(Stage::Compile, "Compiling the game");
+        early.start(&module, &driver);
+        early.assets_made(true);
+        let wait_for = |what: &dyn Fn() -> bool, why: &str| {
+            let t = std::time::Instant::now();
+            while !what() {
+                assert!(t.elapsed() < Duration::from_secs(30), "{why}");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        wait_for(&|| began.exists(), "the stand-in never began");
+        std::thread::sleep(Duration::from_millis(100));
+        let text = || String::from_utf8_lossy(&said.0.lock().unwrap()).into_owned();
+        assert!(!text().contains(r#""fraction":0.25"#), "no progress before the shader step: {}", text());
+        assert!(!text().contains("first line"), "kept for the shader step: {}", text());
+        let waiting = {
+            let (early, r) = (early.clone(), r.clone());
+            std::thread::spawn(move || early.finish(&r))
+        };
+        let progress = r#""type":"progress","stage":"shaders","fraction":0.25"#;
+        wait_for(&|| text().contains(progress), "the progress from before the step, said at the step");
+        assert!(!waiting.is_finished(), "said while the preparation still runs");
+        let now = text();
+        let at = |s: &str| now.find(s).unwrap_or_else(|| panic!("{s:?} in {now}"));
+        assert!(at(r#""stage":"shaders","text""#) < at("first line") && at("first line") < at(progress), "{now}");
+        assert!(!now.contains("last line"), "{now}");
+        std::fs::write(&go, b"").unwrap();
+        assert_eq!(waiting.join().unwrap(), Some(true));
+        let now = text();
+        let at = |s: &str| now.find(s).unwrap_or_else(|| panic!("{s:?} in {now}"));
+        assert!(at(r#""fraction":0.75"#) < at("last line") && at("last line") < at("prepared beside the compile"));
+        assert_eq!(std::fs::read(out.join("cache/longshot_programs.bin")).unwrap(), b"made\n");
     }
 
     #[test]

@@ -69,7 +69,9 @@ per-user cache, seconds on an SSD and a minute or so on a hard drive, with no `p
 `overall` places a step's progress in the whole
 build by its usual share of the time (read 0 to 0.15, lift to 0.26, compile to 0.87, finish to 1), so one bar can show
 it; `shaders`, the built game preparing its shaders after the build's times, keeps `overall` at 1 and has its own
-`fraction`.
+`fraction`. A first build may start that preparation beside the compile; its events still come only after
+the `shaders` `stage` event, never among another step's: what it said before then comes at once (its log lines in order,
+then its latest `progress`), and the rest as it goes until it ends.
 
 ```json
 {"v":1,"type":"stage","stage":"compile","text":"Compiling the game"}

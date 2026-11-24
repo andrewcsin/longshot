@@ -105,8 +105,9 @@ flowchart TD
    for it (9.5 GB). The driver is the game's executable without the lifted game (`build_compile::link_prepare`: the
    host and the lift's runtime, the lifted game's few symbols the host names stood in for), named `longshot` as the
    game is, since NVIDIA's driver files its shader cache by the program's name; `--prepare-shaders` returns before the
-   image and the OS layer, so it runs the game's own code for this. Its `cache/` is moved into the game folder's at
-   this step. `LONGSHOT_PREPARE_EARLY=0`: after the finish, as before.
+   image and the OS layer, so it runs the game's own code for this. Its lines wait until this step, so its progress
+   never shows as the compile's; from the step on they are said as they come while the build waits for its end
+   ([events](build-events.md)). Its `cache/` is moved into the game folder's at this step. `LONGSHOT_PREPARE_EARLY=0`: after the finish, as before.
 
 A build stopped in the swap itself (the PC lost power: the swap takes milliseconds) can leave some files of each
 build, a `<name>.old` whose `<name>` is missing, or a `<name>.new` never swapped in. The next build's finish first

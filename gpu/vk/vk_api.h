@@ -14,9 +14,9 @@
 extern "C" {
 #endif
 
-#define MKWVK_API_VERSION 50   /* (45: Windows Vulkan loader resolver; 46: romfs_read; 47: no romfs_dir; 48: game_menu_rows; 49: the game side's
+#define MKWVK_API_VERSION 51   /* (45: Windows Vulkan loader resolver; 46: romfs_read; 47: no romfs_dir; 48: game_menu_rows; 49: the game side's
                                   settings, options lines, Debug actions and post-process passes in its place; 50: the Mods
-                                  tab's rows from the game side's loader, by id) */
+                                  tab's rows from the game side's loader, by id; 51: the sandbox's broker) */
 
 enum { OUTPUT_TRIAL_EXPIRED, OUTPUT_TRIAL_PREPARING, OUTPUT_TRIAL_READY, OUTPUT_TRIAL_ACTIVE, OUTPUT_TRIAL_SHOWN };
 enum { HOS_MONITOR_CURRENT = 1, HOS_MONITOR_PRIMARY = 2 };
@@ -420,6 +420,17 @@ typedef struct MkwVkHost {
     int (*game_options_has)(const char *key);
     int (*game_cheat_action)(int code);
     const GamePassList *(*game_post_passes)(void);
+    /* (version 50, longshot) what the renderer asks the process sandbox's broker for, every run being confined (host/broker.c,
+       host/broker_windows.c; docs/dev/reference/sandbox.md#the-broker), each -1 when no broker serves the game (HOS_SANDBOX=0,
+       or a run the system could not confine: the renderer then does it itself, as before). broker_perf_send: a performance
+       summary's file (path, UTF-8) posted to longshot_version.txt's perf_reports= address: the HTTP status, 0 no answer.
+       broker_save_download: size bytes at data saved as name (longshot-<...>.zip) in the player's Downloads folder, else the
+       home folder (*where 1), the folder opened when show: 1 saved, the folder in dir (cap bytes), 0 refused or failed.
+       broker_open: a https link under Longshot's pages opened in the browser: 1 opened, 0 not. Any thread but a frame's: each
+       waits for the broker's answer (a summary's send up to 15 s) */
+    int (*broker_perf_send)(const char *path);
+    int (*broker_save_download)(const char *name, const void *data, size_t size, int show, char *dir, size_t cap, int *where);
+    int (*broker_open)(const char *what);
 } MkwVkHost;
 /* (version 35) a cheat's kind: a heading (no opcodes), a data cheat (switched), a master cheat (always on), not supported (note) */
 enum { MKWVK_CHEAT_HEADING, MKWVK_CHEAT_DATA, MKWVK_CHEAT_MASTER, MKWVK_CHEAT_UNSUPPORTED };

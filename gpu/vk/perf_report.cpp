@@ -237,7 +237,14 @@ pr::SendResult send_summary(const std::string& name) {
                answer = pending / (name + ".answer.txt");
     std::error_code ec;
     fsys::remove(headers, ec), fsys::remove(answer, ec);
-    const int status = perf_curl::post(path, headers, answer, send_url);
+    // (a run the sandbox confines has no network: the broker posts it, to the same address, read by itself from the stamp;
+    // -1 when no broker serves the game, and the renderer's curl does)
+    int status = -1;
+    if (host && host->version >= 50 && host->broker_perf_send) {   // (both systems; the path as UTF-8, never the ANSI code page)
+        const auto u8 = path.u8string();
+        status = host->broker_perf_send(std::string(u8.begin(), u8.end()).c_str());
+    }
+    if (status < 0) status = perf_curl::post(path, headers, answer, send_url);
     const pr::SendResult result = pr::send_result(status);
     fsys::remove(headers, ec), fsys::remove(answer, ec);
     if (!pr::drop_after(result)) return result;   // (busy or no answer: kept)

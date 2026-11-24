@@ -75,6 +75,9 @@ const char *hos_nfc_name(int index);
 int hos_nfc_tap(int index);
 int hos_nfc_state(void);
 const char *hos_nfc_dir(void);
+int hos_broker_perf_send(const char *path);   /* (host/broker.h: the process sandbox's broker) */
+int hos_broker_save_download(const char *name, const void *data, size_t size, int show, char *dir, size_t cap, int *where);
+int hos_broker_open(const char *what);
 int hos_nfc_scan(int start);
 const char *hos_nfc_scan_name(void);
 void hos_bind(int set, int button, int slot, int code);
@@ -529,6 +532,7 @@ static const MkwVkHost vk_host = {
     game_settings_generation, game_setting_count, game_setting_row, game_setting_get, game_setting_set, game_setting_text,
     game_setting_hint, game_options_load, game_options_key, game_options_value, game_options_has, game_cheat_action,
     game_post_passes,
+    hos_broker_perf_send, hos_broker_save_download, hos_broker_open,   /* (version 50, longshot: the sandbox's broker, host/broker.h) */
 };
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */

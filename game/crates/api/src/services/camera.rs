@@ -9,7 +9,7 @@
 use game_sites::MainThread;
 
 use crate::bindings::{
-    CameraAngles, CameraApi, CameraAttach, CameraLook, CameraOverrideApi, CameraRig, CameraState, GameMode,
+    CameraAngles, CameraApi, CameraAttach, CameraLook, CameraOverrideApi, CameraRig, CameraState, Feature, GameMode,
     GamePauseApi, HandleType, Vec3,
 };
 use crate::call::{CallCx, ModId};
@@ -57,6 +57,8 @@ struct Rig {
     pitch_limits: [f64; 2],
     blend_start_ns: i64,
     blend_ns: i64,
+    /// Metres; 0: the game's.
+    near: f64,
 }
 
 /// A rig's pitch at most, either way: straight up or down has no yaw.
@@ -101,6 +103,11 @@ fn rig_of(r: &CameraRig, start: ([f64; 3], [f64; 3]), now_ns: i64) -> ApiResult<
             pitch_limits[0], pitch_limits[1]
         )));
     }
+    let near = r.near.unwrap_or(0.0);
+    if r.near.is_some() && !oot::camera::NEAR_RANGE.contains(&near) {
+        let (lo, hi) = (oot::camera::NEAR_RANGE.start(), oot::camera::NEAR_RANGE.end());
+        return Err(ApiError::argument(format!("near is from {lo} to {hi} metres, given {near}")));
+    }
     let blend = r.blend_seconds.unwrap_or(0.0);
     if !(0.0..=BLEND_MAX).contains(&blend) {
         return Err(ApiError::argument(format!("blendSeconds is from 0 to {BLEND_MAX}, given {blend}")));
@@ -117,6 +124,7 @@ fn rig_of(r: &CameraRig, start: ([f64; 3], [f64; 3]), now_ns: i64) -> ApiResult<
         pitch_limits,
         blend_start_ns: now_ns,
         blend_ns,
+        near,
     })
 }
 
@@ -143,6 +151,7 @@ impl Override {
             pitch: r.pitch,
             blend_start_ns: r.blend_start_ns,
             blend_ns: r.blend_ns,
+            near: r.near,
         }
     }
 
@@ -498,6 +507,16 @@ impl Services {
         }
     }
 
+    /// A rig's options this game build does not have refused (`NotAvailableError`), each by its feature.
+    fn rig_features(&self, rig: &CameraRig) -> ApiResult<()> {
+        for (given, name) in [(rig.near.is_some(), "camera.override.near")] {
+            if given && !Feature::by_name(name).is_some_and(|f| self.feature(f)) {
+                return Err(ApiError::not_available(name));
+            }
+        }
+        Ok(())
+    }
+
     fn override_release(&self, main: &MainThread, id: &ModId, h: Handle) -> Option<LiveKey> {
         let mut c = self.camera.borrow_mut();
         let o = c.over.remove(id, h)?;
@@ -529,6 +548,7 @@ impl CameraApi for Services {
 
     fn r#override(&self, cx: &mut CallCx<'_>, rig: &CameraRig) -> ApiResult<Handle> {
         let main = cx.main()?;
+        self.rig_features(rig)?;
         if let Some(f) = rig.fov
             && !(5.0..=140.0).contains(&f)
         {
@@ -711,12 +731,19 @@ mod tests {
         let r = rig_of(&CameraRig::default(), START, 7).expect("a rig");
         assert_eq!((r.attach, r.look), (CameraAttach::World, CameraLook::Target), "no rig: today's override");
         assert!((r.yaw - 90.0).abs() < 1e-9 && (r.pitch - 45.0).abs() < 1e-9, "toward +x and up: {r:?}");
-        assert_eq!((r.offset, r.pitch_limits, r.blend_ns), (OFFSET, PITCH_LIMITS, 0));
+        assert_eq!((r.offset, r.pitch_limits, r.blend_ns, r.near), (OFFSET, PITCH_LIMITS, 0, 0.0));
         let on_link =
             CameraRig { attach: Some(CameraAttach::Player), blend_seconds: Some(0.25), ..CameraRig::default() };
         let r = rig_of(&on_link, START, 7).expect("a rig");
         assert_eq!(r.look, CameraLook::Input, "on Link, the stick looks by default");
         assert_eq!((r.blend_start_ns, r.blend_ns), (7, 250_000_000));
+        let near = CameraRig { near: Some(0.05), ..CameraRig::default() };
+        let r = rig_of(&near, START, 0).expect("a rig");
+        assert_eq!(r.near, 0.05);
+        assert_eq!(
+            Override { eye: START.0, target: START.1, fov: 0.0, rig: r, key: LiveKey::default() }.view().near,
+            0.05
+        );
         let low = CameraRig { pitch_min: Some(-10.0), pitch_max: Some(10.0), ..CameraRig::default() };
         assert_eq!(rig_of(&low, START, 0).expect("a rig").pitch, 10.0, "the start held to the limits");
     }
@@ -730,6 +757,9 @@ mod tests {
             CameraRig { pitch_max: Some(f64::NAN), ..CameraRig::default() },
             CameraRig { blend_seconds: Some(5.5), ..CameraRig::default() },
             CameraRig { blend_seconds: Some(-1.0), ..CameraRig::default() },
+            CameraRig { near: Some(0.0), ..CameraRig::default() },
+            CameraRig { near: Some(10.5), ..CameraRig::default() },
+            CameraRig { near: Some(f64::NAN), ..CameraRig::default() },
             CameraRig {
                 offset: Some(CameraOffset { y: Some(101.0), ..CameraOffset::default() }),
                 ..CameraRig::default()

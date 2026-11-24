@@ -99,6 +99,7 @@ fn sites_of(name: &str) -> &'static [&'static str] {
         _ if member("actors") => &["actors.update"],
         "items.checked" | "items.grant" | "items.pending" | "items.remove" => &["items.pouchAdd"],
         "items.granted" => &["items.pouchAdded"],
+        "camera.override.near" => &["camera.lens"],
         _ => &[],
     }
 }
@@ -183,6 +184,8 @@ fn named(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn) -> boo
         "actors.spawn" | "actors.remove" => oot::spawn::features().spawn && actors_have(Actors::LIST),
         "actors.despawn" => oot::spawn::features().despawn && actors_have(Actors::LIST),
         "camera" | "camera.state" | "camera.state.fov" | "camera.override" => state_has(st::MODE),
+        // (a rig's options: each through its site, above)
+        "camera.override.near" => state_has(st::MODE),
         "audio.setGroupVolume" | "audio.duck" => audio_groups,
         "net" | "net.connect" | "net.fetch" => host_sys::net::available(host_sys::net::Kind::WebSocket),
         "ipc" | "ipc.connect" => host_sys::net::available(host_sys::net::Kind::Ipc),

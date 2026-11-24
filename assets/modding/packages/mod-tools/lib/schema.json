@@ -1,6 +1,6 @@
 {
  "generated": "game/tools/schema-gen from game/modapi/schema/*.toml; do not edit",
- "schemaSha256": "059618b390dbb9cb778866b15d6786434ab59ded92c69295020a2e837a5891c2",
+ "schemaSha256": "fda03f25179c700bc2b37796d1877031ad0ba88267657c2971a760f9b82558da",
  "version": "0.1",
  "modules": [
   {
@@ -807,6 +807,10 @@
   {
    "name": "camera.override",
    "kind": "function"
+  },
+  {
+   "name": "camera.override.near",
+   "kind": "option"
   },
   {
    "name": "camera.state",
@@ -5602,6 +5606,17 @@
      "type": {
       "kind": "unit",
       "name": "Seconds",
+      "of": {
+       "kind": "number"
+      }
+     },
+     "feature": null
+    },
+    {
+     "name": "near",
+     "type": {
+      "kind": "unit",
+      "name": "Metres",
       "of": {
        "kind": "number"
       }

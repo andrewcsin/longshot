@@ -133,32 +133,34 @@ def distance(commit):
 
 # ---- the environment ----
 
-def tools_lock_key():
-    with open(os.path.join(ROOT, "tools.lock"), encoding="utf-8") as f:
+def tools_lock_key(tree=ROOT):
+    """tree's tools.lock, its lines for this system, as a short key: the install's folder name"""
+    with open(os.path.join(tree, "tools.lock"), encoding="utf-8") as f:
         lines = [l for l in f if l.startswith("tool ") and " %s " % system() in l]
     return hashlib.sha1("".join(lines).encode()).hexdigest()[:12]
 
 
-def builder_dir():
+def builder_dir(tree=ROOT):
     # (one install per tools.lock, shared by every checkout: two on other tools.lock never unpack over each other's tools)
-    return os.path.join(common.dev_path("tools-store"), tools_lock_key())
+    return os.path.join(common.dev_path("tools-store"), tools_lock_key(tree))
 
 
-def tool_dirs():
+def tool_dirs(tree=ROOT):
     """{tool: its folder}: this system's tools at their dest under the builder folder, tools/<name> (every line's, a rule
     `longshot-builder dev tools check` and build-driver's tools/lock.rs test keep)"""
-    b = builder_dir()
+    b = builder_dir(tree)
     return {name: os.path.join(b, "tools", name) for name in TOOL_ENV[system()]}
 
 
-def toolchain():
-    """tools.lock's tools for this system, installed once (`longshot-builder dev tools install`, by the checkout's own
-    builder: downloaded on first use, checked by size and SHA-256), as {variable: path}"""
-    b = builder_dir()
+def toolchain(tree=ROOT):
+    """tree's tools.lock's tools for this system (this checkout's, or the tree `dev.py packs run --tree` builds with),
+    installed once (`longshot-builder dev tools install`, by this checkout's own builder: downloaded on first use,
+    checked by size and SHA-256), as {variable: path}"""
+    b = builder_dir(tree)
     with contextlib.redirect_stdout(sys.stderr):   # (on stderr: `env` prints the environment alone)
         exe = packs.builder(ROOT, os.path.join(own_dir(), "longshot-builder-tools" + (".exe" if common.WINDOWS else "")))
     with common.Lock(b + ".lock"):   # (two checkouts at once: the second waits, then finds them there)
-        r = subprocess.run([exe, "dev", "tools", "--lock", os.path.join(ROOT, "tools.lock"), "install", b, "--system",
+        r = subprocess.run([exe, "dev", "tools", "--lock", os.path.join(tree, "tools.lock"), "install", b, "--system",
                             system(), "--cache", os.path.join(common.dev_path("tools-store"), "downloads")],
                            capture_output=True, text=True)
         for line in (r.stdout + r.stderr).splitlines():
@@ -166,7 +168,7 @@ def toolchain():
                 common.say(WHO, "build tools: " + line, err=True)
         if r.returncode:
             die("the build tools could not be installed into %s" % b)
-    dirs, env = tool_dirs(), {"LONGSHOT_OWN_TOOLS": "1"}
+    dirs, env = tool_dirs(tree), {"LONGSHOT_OWN_TOOLS": "1"}
     for name, var in TOOL_ENV[system()].items():
         if not os.path.isdir(dirs.get(name, "")):
             die("tools.lock has no %s for %s: its tool folder %s is not there" % (name, system(), dirs.get(name)))
@@ -209,12 +211,12 @@ def ngx_sdk():
     return common.dev_path("sdk/ngx-linux"), "libnvsdk_ngx.a"
 
 
-def environment(quiet=False):
-    """The build's environment: this one less the queue's variables, with the build tools' (yours win), the NGX SDK,
-    dev_build.json's "env" and the stores"""
+def environment(quiet=False, tree=ROOT):
+    """The build's environment: this one less the queue's variables, with the build tools' of tree's tools.lock (yours
+    win), the NGX SDK, dev_build.json's "env" and the stores"""
     c = config()
     env = jobqueue.without_queue_vars(os.environ)
-    for k, v in toolchain().items():
+    for k, v in toolchain(tree).items():
         env.setdefault(k, v)
     ngx, ngx_lib = ngx_sdk()
     if "LONGSHOT_NGX_SDK" not in env and os.path.isfile(os.path.join(ngx, "lib", ngx_lib)):

@@ -361,7 +361,7 @@ part; `dev.py paths <part>` prints one, for scripts.
 | Part | What | Its own variable |
 |---|---|---|
 | `bases/` | Shared bases, one per commit of main (`dev.py base`) | |
-| `tools-store/` | `tools.lock`'s build tools, one folder per `tools.lock`, shared by every checkout (`dev.py` names them with `LONGSHOT_OWN_TOOLS=1`) | |
+| `tools-store/` | `tools.lock`'s build tools, one folder per `tools.lock`, shared by every checkout (`dev.py` names them with `LONGSHOT_OWN_TOOLS=1`; `dev.py packs run --tree <other>` takes that tree's `tools.lock`) | |
 | `store/` | The builder's stores, which every base and pack shares (`compile/`, `lifts/`): `dev.py` passes `--root <tree> --store <this folder>` | `LONGSHOT_STORE` |
 | `cargo/` | The cargo target folder `longshot-builder` is compiled in, for every checkout | |
 | `queue/` | The job queue's `history.jsonl`, jobs' `tmp/`, `nvcache/` | `LONGSHOT_QUEUE_STATE` |
@@ -380,7 +380,9 @@ The queue's tickets are in `$XDG_RUNTIME_DIR/longshot-queue` (Windows: `%LOCALAP
 Tooling's sign-in and chat files stay in `~/.config/longshot` (`%APPDATA%\Longshot`). A checkout keeps its own
 `build-linux/` (`build-windows\`: runtimes, `dev.py game`'s folders, `deps/`). On a PC set up before the development
 folder, run `python -I scripts/dev.py migrate` once, with no job in the queue (`--dry-run` says what would move). The
-Test Farm sets its stores and `HOME` itself.
+development folder's `builder/` is the build tools' folder of the `dev.py` before `tools-store/`: `migrate` says when it
+is there, and you delete it once no checkout of yours is that old (it holds downloads only). The Test Farm sets its stores
+and `HOME` itself.
 
 ## Tools
 

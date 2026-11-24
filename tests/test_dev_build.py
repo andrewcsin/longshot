@@ -36,7 +36,7 @@ TOOLS_RS = os.path.join(ROOT, "builder", "crates", "build-driver", "src", "tools
 LOCK_RS = os.path.join(ROOT, "builder", "crates", "build-driver", "src", "tools", "lock.rs")
 
 
-def installed(test):
+def installed(test, tree=None):
     """db.toolchain() with its builder and `dev tools install` stood in for: (its env, the install's command line)"""
     ran = []
 
@@ -44,7 +44,7 @@ def installed(test):
         ran.append(cmd)
         return subprocess.CompletedProcess(cmd, 0, "", "")
     with mock.patch.object(packs, "builder", return_value="/b/longshot-builder"), mock.patch.object(db.subprocess, "run", run):
-        env = db.toolchain()
+        env = db.toolchain() if tree is None else db.toolchain(tree)
     test.assertEqual(len(ran), 1)
     return env, ran[0]
 
@@ -108,6 +108,24 @@ class Linux(OnSystem):
         self.assertEqual(db.tools_lock_key(), lock_key("linux-x64"))
         self.assertEqual(db.builder_dir(), os.path.join(common.dev_home(), "tools-store", lock_key("linux-x64")))
 
+    def test_another_tree_s_tools_lock(self):
+        """`dev.py packs run --tree OTHER`: the tools of OTHER's tools.lock, in their own folder, not this checkout's"""
+        other = os.path.join(self.tmp, "other")
+        os.makedirs(other)
+        with open(os.path.join(db.ROOT, "tools.lock"), encoding="utf-8") as f:
+            lines = [l for l in f if l.startswith("tool ") and " linux-x64 " in l]
+        lines[0] = lines[0].replace(lines[0].split()[2], lines[0].split()[2] + "-other", 1)
+        with open(os.path.join(other, "tools.lock"), "w", encoding="utf-8") as f:
+            f.write("".join(lines))
+        self.assertNotEqual(db.tools_lock_key(other), db.tools_lock_key())
+        for d in db.tool_dirs(other).values():
+            os.makedirs(d)
+        env, cmd = installed(self, other)
+        self.assertEqual((cmd[4], cmd[6]), (os.path.join(other, "tools.lock"), db.builder_dir(other)))
+        self.assertEqual(env["LONGSHOT_LLVM"], db.tool_dirs(other)["llvm"])
+        with open(os.path.join(db.ROOT, "scripts", "devtools", "packs.py"), encoding="utf-8") as f:
+            self.assertIn("build.environment(quiet=True, tree=tree)", f.read())
+
     def test_toolchain_env(self):
         """tools.lock's linux-x64 tools as the variables longshot-builder reads with LONGSHOT_OWN_TOOLS=1 (build-driver's
         tools/mod.rs TOOLS)"""
@@ -119,6 +137,7 @@ class Linux(OnSystem):
                                               "linux-x64"])
         self.assertEqual(env, {"LONGSHOT_OWN_TOOLS": "1", "LONGSHOT_LLVM": dirs["llvm"], "LONGSHOT_SYSROOT": dirs["sysroot"],
                                "LONGSHOT_FFMPEG": dirs["ffmpeg"], "LONGSHOT_SDL2": dirs["sdl2"], "RX_CPM": dirs["cpm"]})
+        self.assertEqual(cmd[4], os.path.join(db.ROOT, "tools.lock"))
         with open(TOOLS_RS, encoding="utf-8") as f:
             rs = f.read()
         for name, var in db.TOOL_ENV["linux-x64"].items():

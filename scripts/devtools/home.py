@@ -17,6 +17,8 @@ dev_packs.busy while it moves them. A part already in the development folder is 
 have stays at the old place, said, for you to compare. Never moved: the player's data (~/.local/share/longshot,
 %APPDATA%\\Longshot's saves and options), Tooling's sign-in and chat files beside the two settings files, the queue's tickets
 ($XDG_RUNTIME_DIR/longshot-queue; on Windows the old queue folder's tickets/, which every version of the queue reads).
+The development folder's builder/, the build tools of dev.py before tools-store/, is left where it is and said: a checkout
+of an older dev.py still installs its tools there, and it holds downloads only, so you delete it once none is left.
 """
 import argparse
 import contextlib
@@ -300,6 +302,19 @@ def repoint_bases(old_root, home):
             os.replace(p + ".tmp", p)
 
 
+# (the build tools' folder of dev.py before tools-store/: `longshot-builder dev tools install` installs them there now)
+OLD_TOOLS = "builder"
+
+
+def old_tools_note():
+    """The old build tools' folder in the development folder, when it is there: said, never deleted, for a checkout of an
+    older dev.py may still read it"""
+    p = os.path.join(common.dev_home(), OLD_TOOLS)
+    if os.path.isdir(p) and not os.path.islink(p):
+        say("%s holds the build tools of dev.py before tools-store/ (downloads only): once no checkout of yours is that "
+            "old, delete it" % p)
+
+
 def cmd_migrate(a):
     home = common.dev_home()
     s = jobqueue.settings()
@@ -307,6 +322,7 @@ def cmd_migrate(a):
     todo = plan(qdir)
     if not todo:
         say("nothing to move: everything is in %s" % home)
+        old_tools_note()
         return 0
     for _, old, new, _ in todo:
         say("%s -> %s" % (old, new))
@@ -340,6 +356,7 @@ def cmd_migrate(a):
         say("left %s where it was: the development folder has one too; compare them and delete the one you don't need" % p)
     if not failed:
         say("done: `dev.py paths` shows the development folder")
+    old_tools_note()
     return 1 if failed else 0
 
 

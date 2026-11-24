@@ -8,21 +8,18 @@
 #
 # 1. version: the version's name first; a tag is checked too (Tooling's scripts/release.py check-tag: its form, on main,
 #    above every release, and as high as the commits since the last stable call for). Then, only when there is a version
-#    to build (a nightly with nothing new is none), tools.lock (`longshot-builder dev tools check`: every tool the Windows
-#    and the Linux builder carry has its line; `dev tools missing`: the lines whose copy Longshot's store lacks yet).
-#    Either refused builds nothing.
+#    to build (a nightly with nothing new is none), tools.lock (`longshot-builder dev tools check --require`: every tool
+#    the Windows and the Linux builder carry has its line, and every line's archive is in Longshot's store with its size
+#    and SHA-256). Either refused builds nothing. A release only downloads the pinned tools: the Make tools workflow
+#    (tools.yml, started by hand) makes and uploads them, never a release.
 #    A tag whose commit CI has released already (for a stable, the nightly of its commit) names that release in
 #    `checked` (Tooling's scripts/release.py released-as: published, its SHA256SUMS signed by a key the launcher trusts and naming its
 #    every file; one that is not stops the run). Its run passed every check of the commit, so the build checks that ship
 #    no file are not run again. Its files are not reused: each carries its version (the VERSION in what longshot-builder
 #    carries), and a release never ships a file that names another version.
-# 1b. tools-make, tools-publish (only when a line's copy is missing): those tools made again from their pins, checked to be
-#    the archives their lines name, and uploaded as BeanTools (PACKAGES_TOKEN_SEALED, opened only on the deploy runner).
 #    The builds take every tool from the store (`longshot-builder dev tools install`) into what longshot-builder carries.
-#    version and tools-make build a longshot-builder of their own (mise.toml's Rust, scripts/ci_rust.sh), which reads the
-#    lock and needs none of the tools to be built; tools-publish, which holds the packages token, compiles and runs
-#    nothing of the checkout's but scripts/ci_tools_publish.py (Python's standard library), which checks each archive
-#    against its line again before it uploads.
+#    version builds a longshot-builder of its own (mise.toml's Rust, scripts/ci_rust.sh), which reads the lock and needs
+#    none of the tools to be built.
 # 2. linux, windows (build-linux.yml, build-windows.yml), per platform p (linux-x64, windows-x64):
 #    longshot-builder-<v>-<p> (.exe on Windows), the deltas to it from the channel's last 5 releases,
 #    longshot-builder-<from>-to-<v>-<p>.zst-patch, its manifest, longshot-builder-<v>-<p>.json, and RecompLauncher's
@@ -36,9 +33,9 @@
 # Secret (docs/dev/reference/releases.md, One-time setup): RELEASE_SIGNING_KEY_SEALED (the release key's private PEM, sealed:
 # scripts/ci_secret.sh). version and publish run on the runner kept for them (runs-on: deploy); publish gets the seal.key
 # that opens it from the seal broker, which hands it to a run of main or a v* tag only; the builds run on the release
-# runners (docs/dev/reference/ci.md, Runners). publish and tools-publish compile no Rust and run no program the checkout
-# builds: what they sign or upload was made and checked elsewhere, and each secret (the sealed ones, the job's token) is
-# given only to the steps that use it, never to the job.
+# runners (docs/dev/reference/ci.md, Runners). publish compiles no Rust and runs no program the checkout builds: what
+# they sign or upload was made and checked elsewhere, and each secret (the sealed ones, the job's token) is given only to
+# the steps that use it, never to the job.
 # Releases are made with the job's own token (forgejo.token, passed to Tooling's scripts/release.py as RELEASE_TOKEN; no secret, no bot account): on a push to this repository Forgejo gives it write access to this repository's every
 # unit (routers/api/v1/permissions/repo_access.go), so it may make, upload to, publish and delete releases and delete tags
 # here, and nowhere else. No `permissions:` key: Forgejo 17 ignores it (with a warning). Variable: RELEASE_UPLOAD_API (passed to release.py as FORGEJO_UPLOAD_API; Forgejo reserves the FORGEJO_ prefix for variables), the
@@ -68,7 +65,6 @@ jobs:
       tag: ${{ steps.name.outputs.tag }}
       ref: ${{ steps.name.outputs.ref }}
       checked: ${{ steps.name.outputs.checked }}
-      tools: ${{ steps.tools.outputs.missing }}
     steps:
       - uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -145,166 +141,24 @@ jobs:
           cargo build --locked -q -p longshot-builder
           echo "TOOLS=$PWD/target/debug/longshot-builder dev tools" >> "$GITHUB_ENV"
       - name: The tools
-        id: tools
         if: steps.name.outputs.tag != ''
         run: |
-          # (every tool the Windows and the Linux builder carry is in tools.lock, every line's first URLs Longshot's store's
-          # (dev tools check refuses any other): before any build. A line whose copy
-          # Longshot's store lacks yet (a pull request's new tool, `dev tools add ... --no-upload`) is made and uploaded by
-          # tools-make and tools-publish below, before the builders, which unpack every tool into the builder they ship)
+          # (every tool the Windows and the Linux builder carry is in tools.lock, every line's first URLs Longshot's store's,
+          # and every line's archive there with its size and SHA-256: before any build. A release uploads no tool: a line
+          # whose archive is not there yet is the Make tools workflow's to make and upload)
           if ! $TOOLS check; then
             echo "::error::tools.lock lacks a tool a builder needs; docs/dev/reference/releases.md, Bumping a tool"
             exit 1
           fi
-          missing=$($TOOLS missing | tr '\n' ' ')
-          echo "missing=$missing" >> "$GITHUB_OUTPUT"
-          if [[ -z $missing ]]; then
-            # (nothing to make: every line's copy in the store now, its size and SHA-256 the line's. With some missing,
-            # tools-publish runs the same check once it uploaded them, before any build)
-            $TOOLS check --require
-          else
-            echo "::notice::not in Longshot's store yet, made and uploaded by this run: $missing"
+          if ! $TOOLS check --require; then
+            echo "::error::a tools.lock line's archive is not in Longshot's store (above): a release uploads no tool. Run the Make tools workflow (Actions > Make tools, on main) for it, or fix the line; docs/dev/reference/releases.md, Bumping a tool"
+            exit 1
           fi
-
-  # The build tools tools.lock names that Longshot's store lacks (the version job's `tools`), made again from their pins in
-  # the system the Linux builder is built in: builder/tools/make.sh <system>/<name> ... (a recipe per tool). Each comes out
-  # the same as when its pull request made its line (deterministic: `dev tools make` with make.sh's
-  # pinned zstd, nasm --reproducible, objects without time stamps); tools-publish refuses one that doesn't. The sysroot is
-  # this system's files of the day, never made the same twice: a new one is uploaded by hand (Bumping a tool)
-  tools-make:
-    name: The missing build tools
-    needs: version
-    if: needs.version.outputs.tag != '' && needs.version.outputs.tools != ''
-    runs-on: release  # (a release's build: only the runners kept for them take it, docs/dev/reference/ci.md)
-    container: ubuntu:22.04
-    timeout-minutes: 120
-    env:
-      MISSING: ${{ needs.version.outputs.tools }}
-    steps:
-      - name: Package installs without fsync
-        run: echo force-unsafe-io > /etc/dpkg/dpkg.cfg.d/force-unsafe-io
-      # (builder/tools/Dockerfile's packages, the same list)
-      - name: System packages
-        env:
-          DEBIAN_FRONTEND: noninteractive
-        run: |
-          retry_packages() {
-            for try in 1 2 3; do
-              if "$@"; then return 0; else package_status=$?; fi
-              if [ "$try" = 3 ]; then return "$package_status"; fi
-              sleep 20
-            done
-          }
-          base_packages() {
-            apt-get update &&
-              apt-get install -y --no-install-recommends software-properties-common gpg-agent
-          }
-          toolchain_packages() {
-            # (the PPA from ppa.launchpad.net, as builder/tools/Dockerfile: ppa.launchpadcontent.net, add-apt-repository's
-            # choice, answered 503 for hours on 2026-11-23 while the former served the same archive; apt checks the
-            # archive's signature with the key enrollment added)
-            timeout --kill-after=5s 180s add-apt-repository -y --no-update ppa:ubuntu-toolchain-r/test &&
-              sed -i 's|https://ppa\.launchpadcontent\.net/|http://ppa.launchpad.net/|g' /etc/apt/sources.list.d/*.list &&
-              apt-get update &&
-              apt-get install -y --no-install-recommends g++-13 libstdc++-13-dev &&
-              apt-get install -y --no-install-recommends git ca-certificates curl xz-utils file unzip python3 \
-              build-essential gcc-12 g++-12 libstdc++-12-dev nasm meson ninja-build cmake pkg-config \
-              libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev libxfixes-dev libxinerama-dev \
-              libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev libegl-dev libgles-dev libdrm-dev libgbm-dev \
-              libpulse-dev libasound2-dev libpipewire-0.3-dev libudev-dev libdbus-1-dev zlib1g-dev
-          }
-          retry_packages base_packages
-          retry_packages toolchain_packages
-      # (build-linux.yml's Node for the actions: ubuntu:22.04 has none)
-      - name: Node for the actions
-        env:
-          NODE_VER: v24.22.3
-          NODE_SHA256: 4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66fcfb
-        run: |
-          node_tar="$RUNNER_TEMP/node.tar.xz"
-          curl -fL --retry 5 --retry-all-errors --retry-delay 5 --proto '=https' -o "$node_tar" \
-            "https://nodejs.org/dist/$NODE_VER/node-$NODE_VER-linux-x64.tar.xz"
-          echo "$NODE_SHA256  $node_tar" | sha256sum -c --quiet -
-          tar -xJf "$node_tar" -C /usr/local --strip-components=1 "node-$NODE_VER-linux-x64/bin/node"
-          rm -f "$node_tar"
-      - uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.version.outputs.ref }}
-          persist-credentials: false
-      - name: Trust the checkout
-        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
-      # (the builder whose `dev tools make` packs every archive and checks it, mise.toml's Rust: scripts/ci_rust.sh)
-      - name: longshot-builder for the tools
-        run: |
-          scripts/ci_rust.sh
-          cargo build --locked -q -p longshot-builder
-          echo "LONGSHOT_BUILD=$PWD/target/debug/longshot-builder" >> "$GITHUB_ENV"
-      - name: Make them
-        run: |
-          # (MISSING: "<name> <system> <name> <system> ...", the version job's `dev tools missing`)
-          read -ra m <<< "$MISSING"
-          want=()
-          for ((i = 0; i < ${#m[@]}; i += 2)); do want+=("${m[i+1]}/${m[i]}"); done
-          builder/tools/make.sh --out made "${want[@]}"
-          rm -f made/add.sh made/*/*.version
-          ls -lR made
-          # (checked here as tools-publish checks them again: each the archive its line names, by SHA-256 and size)
-          for f in made/*/*.tar.zst; do
-            "$LONGSHOT_BUILD" dev tools publish "$(basename "$f" .tar.zst)" "$f" --system "$(basename "$(dirname "$f")")" \
-              --check-only
-          done
-      - uses: https://data.forgejo.org/forgejo/upload-artifact@16871d9e8cfcf27ff31822cac382bbb5450f1e1e   # v4 (4.3.1 with the GHES check off; Forgejo's: GitHub's v4 and later refuse a server that is not github.com)
-        with:
-          name: tools-made
-          path: made/
-          if-no-files-found: error
-
-  # The made tools into Longshot's store (scripts/ci_tools_publish.py: only an archive its line names, by size and
-  # SHA-256), as BeanTools, whose token (write:package alone) is the sealed secret PACKAGES_TOKEN_SEALED
-  # (docs/dev/reference/releases.md, One-time setup). On the deploy runner: only it has the seal.key that opens it, so
-  # another runner that takes this job uploads nothing; and it reaches RELEASE_UPLOAD_API (llvm is past Cloudflare's
-  # 100 MB upload limit's reach otherwise). Nothing is compiled here, and no program tools-make built is run: the upload
-  # is Python's standard library, the archives files it only reads and sends
-  tools-publish:
-    name: The missing build tools, uploaded
-    needs: [version, tools-make]
-    if: needs.version.outputs.tag != '' && needs.version.outputs.tools != ''
-    runs-on: deploy
-    container:
-      image: ghcr.io/catthehacker/ubuntu:act-24.04
-      volumes: ['/magicbean-secrets:/run/magicbean-secrets:ro']   # (seal.key; a runner that doesn't allow it mounts nothing)
-    timeout-minutes: 30
-    env:
-      FORGEJO_UPLOAD_API: ${{ vars.RELEASE_UPLOAD_API }}
-    steps:
-      - uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.version.outputs.ref }}
-          persist-credentials: false
-      - uses: https://data.forgejo.org/forgejo/download-artifact@d8d0a99033603453ad2255e58720b460a0555e1e   # v4 (4.1.4 with the GHES check off)
-        with:
-          name: tools-made
-          path: made
-      # (each archive checked against its tools.lock line, by size and SHA-256, then uploaded; then every line's copy
-      # checked to be in the store, as `dev tools check --require` checks it)
-      - name: Upload them
-        env:
-          SEALED: ${{ secrets.PACKAGES_TOKEN_SEALED }}
-        run: |
-          # (BeanTools' write:package token, sealed: only the runner kept for deploys opens it, docs/dev/reference/ci.md)
-          RELEASE_TOKEN=$(printf '%s' "$SEALED" | scripts/ci_secret.sh unseal)
-          echo "::add-mask::$RELEASE_TOKEN"
-          export RELEASE_TOKEN
-          python3 -I scripts/ci_tools_publish.py made --lock tools.lock
 
   linux:
     name: longshot-builder (Linux)
-    needs: [version, tools-make, tools-publish]
-    # (after the missing tools are in the store, or with none missing: those two skipped. Not when either failed)
-    if: >-
-      ${{ !cancelled() && needs.version.result == 'success' && needs.version.outputs.tag != ''
-      && contains(fromJSON('["success", "skipped"]'), needs.tools-make.result)
-      && contains(fromJSON('["success", "skipped"]'), needs.tools-publish.result) }}
+    needs: version
+    if: needs.version.outputs.tag != ''
     uses: ./.forgejo/workflows/build-linux.yml
     with:
       tag: ${{ needs.version.outputs.tag }}
@@ -313,12 +167,8 @@ jobs:
 
   windows:
     name: longshot-builder (Windows)
-    needs: [version, tools-make, tools-publish]
-    # (after the missing tools are in the store, or with none missing: those two skipped. Not when either failed)
-    if: >-
-      ${{ !cancelled() && needs.version.result == 'success' && needs.version.outputs.tag != ''
-      && contains(fromJSON('["success", "skipped"]'), needs.tools-make.result)
-      && contains(fromJSON('["success", "skipped"]'), needs.tools-publish.result) }}
+    needs: version
+    if: needs.version.outputs.tag != ''
     uses: ./.forgejo/workflows/build-windows.yml
     with:
       tag: ${{ needs.version.outputs.tag }}

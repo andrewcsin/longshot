@@ -43,10 +43,9 @@ The checks, in `.circleci/shared.yml`:
 | `vulkan-dlss` | `longshot_vk.dll` compiled and linked with DLSS and FSR 4 (by hand for now) |
 | `website` | the website's build and checks |
 
-What CircleCI does not do yet: make and publish tools.lock's archives (Forgejo's `tools-make` and `tools-publish`,
-which need `PACKAGES_TOKEN_SEALED` and the deploy runner's `seal.key`). Its release only checks that every line's
-archive is published (`release-version`); until those jobs are ported, a tools bump is released by Forgejo's
-`release.yml` first. Nor does its `release-stage` make RecompLauncher's zips yet, which Forgejo's build jobs make
+What CircleCI does not do: make and publish tools.lock's archives (Forgejo's Make tools workflow, `tools.yml`, which
+needs `PACKAGES_TOKEN_SEALED` and the deploy runner). Its release only checks that every line's archive is published
+(`release-version`), as Forgejo's does. Nor does its `release-stage` make RecompLauncher's zips yet, which Forgejo's build jobs make
 (`longshot-builder dev release recomplauncher`, after `dev release files`): a TODO there says so for the cutover.
 
 `mapping.conf` turns on areas by path (`tests`, `gpu`, `linux`, `windows`, `website`, or `full` for everything: the
@@ -74,7 +73,8 @@ After 14 days with no push the label is removed.
 | `pr-description.yml` | Pull request | The description against the template (`scripts/check_pr_description.py`) |
 | `third-party.yml` | Pull request, push, nightly | `scripts/check_third_party.py`, and the upstream comparison at night |
 | `guide-screenshots.yml` | Pull request, push | The guide screenshots' source review |
-| `release.yml` | Push to `main`, tag `v*` | The nightly or the stable release: makes and publishes tools.lock's archives a line lacks (`tools-make`, `tools-publish`), calls `build-linux.yml` and `build-windows.yml`, signs and publishes ([releases](releases.md)) |
+| `release.yml` | Push to `main`, tag `v*` | The nightly or the stable release: checks every tools.lock line's archive is in the store (it uploads none), calls `build-linux.yml` and `build-windows.yml`, signs and publishes ([releases](releases.md)) |
+| `tools.yml` | By hand (any branch; uploads on `main` only) | Make tools: the build tools named made twice from their pins (`builder/tools/make.sh --check`), uploaded to the store and given as `tools.lock` lines ([bumping a tool](releases.md#bumping-a-tool)) |
 | `build-linux.yml`, `build-windows.yml` | Called by `release.yml` | `longshot-builder-<v>-<p>` per platform, its deltas and manifest (`scripts/longshot_builder.py build`; then the runner's longshot-builder's `dev release`: `sources`, `dry-run`, `files`) |
 | `website.yml` | Push to `main` that changes the site's sources, hourly, pull request | Deploys longshot.magicbean.dev; a pull request gets a preview |
 | `vulkan-dlss.yml` | By hand | The Windows Vulkan back end built with NVIDIA's DLSS SDK and AMD FSR 4 |
@@ -90,7 +90,7 @@ started under Wine. The labels the workflows ask for, all on the image `docker:/
 | `ubuntu-latest`, `ubuntu-24.04` | the checks. No secrets: a runner anyone in the team lends can carry these |
 | `quick` | jobs of a few minutes (title, description, third-party, actionlint, guide screenshots), on a runner kept for them so they never wait behind a build |
 | `release` | the release's `longshot-builder` builds, on a runner that carries no other label, so CI never takes it. It needs about 50 GB of disk |
-| `deploy` | the jobs that sign, publish or deploy: a release's version and publish, the website's deploy and preview upload. Only the server's quick runner, on the seal broker's network ([below](#secrets-only-our-runners-can-open)). A pull request's own code never runs on it |
+| `deploy` | the jobs that sign, publish or deploy: a release's version and publish, the Make tools workflow's upload, the website's deploy and preview upload. Only the server's quick runner, on the seal broker's network ([below](#secrets-only-our-runners-can-open)). A pull request's own code never runs on it |
 
 Register a runner with `forgejo-runner register --instance https://git.magicbean.dev --token <token> --labels ...` from
 MagicBeanDev's *Settings > Actions > Runners*, and run `forgejo-runner daemon`. A runner lent by someone else gets
@@ -145,7 +145,7 @@ rests on main and the `v*` tags being protected: whoever may push to main or pus
 | Secret (organization) | Sealed | Used by |
 |---|---|---|
 | `RELEASE_SIGNING_KEY_SEALED` | the release key's private PEM, `release.pem` | `release.yml` publish ([signing](releases.md#signing)) |
-| `PACKAGES_TOKEN_SEALED` | a Forgejo token with `write:package` alone | `release.yml` tools-publish: the build tools' archives uploaded as BeanTools ([releases](releases.md#one-time-setup)) |
+| `PACKAGES_TOKEN_SEALED` | a Forgejo token with `write:package` alone | `tools.yml` publish: the build tools' archives uploaded as BeanTools ([releases](releases.md#one-time-setup)) |
 | `CLOUDFLARE_API_TOKEN_SEALED` | the Cloudflare token | `website.yml`, deploy and preview |
 | `PREVIEW_COMMENT_TOKEN_SEALED` | optional, a Forgejo token with `write:issue` | `website.yml`, the preview's comment on a fork's PR |
 
@@ -164,10 +164,10 @@ What sealing doesn't cover:
 
 What the `deploy` jobs run is kept to what they need, since every step of such a job can read what it mounts:
 
-- `publish` and `tools-publish` compile no Rust and run no program the checkout builds (a build script or a proc
+- `release.yml`'s and `tools.yml`'s `publish` compile no Rust and run no program the checkout builds (a build script or a proc
   macro would run where `seal.key` is). The build jobs make every file publish signs, RecompLauncher's zips too;
-  `tools-publish` uploads with `scripts/ci_tools_publish.py`, Python's standard library, after checking each archive's
-  size and SHA-256 against its `tools.lock` line. The version job compiles the builder that reads `tools.lock`, with
+  `tools.yml`'s uploads with `scripts/ci_tools_publish.py`, Python's standard library, the archives its make job made
+  twice on a `release` runner, refusing one whose version `tools.lock` names with other bytes. The version job compiles the builder that reads `tools.lock`, with
   no secret and no `seal.key` mounted, and only when there is a version to build.
 - A secret, sealed or the job's token, is given in the `env:` of the steps that use it, never the job's.
 - The jobs that make a release's files (`build-linux.yml`, `build-windows.yml`) restore no cache: a cache's key is

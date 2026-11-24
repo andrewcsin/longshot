@@ -16,6 +16,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 DOCKERFILE = ROOT / "builder/tools/Dockerfile"
 WORKFLOW = ROOT / ".forgejo/workflows/build-linux.yml"
+TOOLS_WORKFLOW = ROOT / ".forgejo/workflows/tools.yml"
 
 
 def installs(text):
@@ -51,6 +52,14 @@ class LinuxDockerPackages(unittest.TestCase):
         self.assertEqual(sorted(ci - docker), [], "in the workflow, not in the Dockerfile")
         self.assertLessEqual({"g++-13", "libstdc++-13-dev"}, docker, "the Dockerfile has no GCC 13 for the sysroot")
 
+    def test_the_make_tools_workflow_is_the_image(self):
+        """The Make tools workflow makes the archives a developer makes in the image (builder/tools/docker.sh): the same
+        system, packages and PPA"""
+        wf = TOOLS_WORKFLOW.read_text(encoding="utf-8")
+        self.assertEqual(re.search(r"^\s*container:\s*(\S+)", wf, re.M).group(1), "ubuntu:22.04")
+        self.assertEqual(sorted(installs(wf) ^ installs(self.docker)), [])
+        self.assertEqual(ppas(wf), ppas(self.docker))
+
     def test_ppa_options(self):
         ppa = "ppa:example/testing"
         for flags in ("", "-y ", "--no-update ", "-y --no-update ", "--no-update -y "):
@@ -77,7 +86,7 @@ class LinuxDockerPackages(unittest.TestCase):
                     after = text[m.end():]
                     self.assertIn(rewrite, after, "the PPA's source is not rewritten")
                     self.assertLess(after.index(rewrite), after.index("apt-get update"), "rewritten after the update")
-        self.assertGreaterEqual(adders, 2, "the Dockerfile's and the release's tools job's PPA were not found")
+        self.assertGreaterEqual(adders, 2, "the Dockerfile's and the Make tools workflow's PPA were not found")
 
 
 if __name__ == "__main__":

@@ -40,7 +40,7 @@
       "--progress-lines"
     ],
     "done": [
-      "{install}/Longshot/longshot_builder.json"
+      "{install}/Longshot/longshot_build.json"
     ],
     "label": "Building the game (10 to 20 minutes the first time)",
     "options": [

@@ -91,7 +91,7 @@ impl GameFiles for FakeGame {
     }
     fn romfs(&self, _: &GameSource, out: &Path, staging: &Path, _: &Reporter) -> Result<RomfsPlaced> {
         // (staged: nothing of the game folder changes before the swap)
-        assert!(!out.join("longshot_romfs.idx").exists() || out.join("longshot_builder.json").is_file());
+        assert!(!out.join("longshot_romfs.idx").exists() || out.join("longshot_build.json").is_file());
         std::fs::create_dir_all(staging).unwrap();
         std::fs::write(staging.join("longshot_romfs.idx"), b"LSRI").unwrap();
         self.romfs_done.store(true, Ordering::SeqCst);
@@ -190,7 +190,7 @@ fn a_build_an_update_and_a_failed_link() {
     assert!(ev.iter().any(|e| e["type"] == "warning" && e["code"] == "shaders_not_prepared"));
     assert!(ev.iter().any(|e| e["type"] == "warning" && e["code"] == "low_disk_space"));
     assert!(game.romfs_done.load(Ordering::SeqCst));
-    for f in ["image.bin", "longshot_vk.so", "language.txt", "longshot_builder.json", "longshot_romfs.idx"] {
+    for f in ["image.bin", "longshot_vk.so", "language.txt", "longshot_build.json", "longshot_romfs.idx"] {
         assert!(out.join(f).is_file(), "{f} in the game folder");
     }
     assert!(built.exe.is_file());

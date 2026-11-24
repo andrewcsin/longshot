@@ -67,7 +67,7 @@ candidate tag (`vX.Y.Z-rc.N`) is on no channel.
 The public surface is the command line of `longshot-builder`, `longshot-builder --json`'s events and
 error codes ([builder events](build-events.md)), the `RX_` and `HOS_` switches, `longshot_options.ini`,
 `longshot_env.txt`, the files a build writes into a game folder (`language.txt`, `longshot_version.txt`,
-`longshot_builder.json`, `longshot_romfs.idx`), saves, the release files' names, the manifest's format, `SHA256SUMS` and the format of
+`longshot_build.json`, `longshot_romfs.idx`), saves, the release files' names, the manifest's format, `SHA256SUMS` and the format of
 `longshot_log.txt`. C sources and internal headers are not an API.
 
 ### Where the version shows
@@ -394,7 +394,7 @@ no arguments. So the zip holds longshot-builder once, as `Longshot.exe` on Windo
   `--cache`), shared with every other game folder on the PC. A build of a folder it built before keeps what did
   not change, as `update` does. The ticks add `--upscaler dlss` with `--accept-licenses nvidia`, and `--upscaler xess`
   with `--accept-licenses intel` on Windows: longshot-builder fetches those files itself. The build is finished when
-  the folder has its record, `longshot_builder.json` (`done`).
+  the folder has its record, `longshot_build.json` (`done`).
 - **Saves** are the save folders only, `<user>/save` and the mouse sensitivity, on both systems, never the whole data
   folder: on Linux, `~/.local/share/longshot` also holds the NFC tags, NVIDIA's files and the save backups.
 - RecompLauncher builds the game again whenever the release it installed changes, so the file ships as it is, with

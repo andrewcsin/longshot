@@ -639,7 +639,7 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
     // (a work folder of the cache's own: those beside it; one named with --work is the developer's to keep)
     let works = layout::cache_root(crate::env_os).join("work");
     let gone = if p.work.dir.parent() == Some(works.as_path()) {
-        layout::prune_work(&works, &p.work.dir, folder::RECORD_FILE)
+        layout::prune_work(&works, &p.work.dir, &folder::RECORD_FILES)
     } else {
         Vec::new()
     };

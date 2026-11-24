@@ -165,7 +165,8 @@ def cmap4(mapping, single):
 # d-pad icon (STATIC's order) and each of its glyphs, the offset in the font of each of its calls' numbers (left, up, right,
 # down), u32
 # The last glyph of each icon shows neutral rings only for its active directions when the live slots are exhausted.
-DPAD_BASE, DPAD_GLYPHS = 0xF8E0, 10
+# U+FA2E..U+FAFF is unused in the game's fonts; it leaves room for live changes.
+DPAD_BASE, DPAD_GLYPHS = 0xFA2E, 70
 DPAD_WAYS = {0xE049: "lurd", 0xE064: "ud", 0xE065: "lr"}   # (the ways each d-pad icon shows: host/prompts.c static_ways)
 
 

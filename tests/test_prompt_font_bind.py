@@ -69,6 +69,8 @@ def stick_shows(i, move):
 
 def move_env(move, dpad=None):
     env = dict(os.environ, MOVE_KEYS=" ".join("%d %d" % k for k in move))
+    env.pop("DPAD", None)
+    env.pop("DPAD_SECOND", None)
     if dpad:   # (the d-pad table, made up: face f's icon of pad input i 100 f + i, key k's 1000 + k, face f's hollow 2000 + f)
         env["DPAD"] = " ".join(map(str, dpad))
     return env
@@ -173,8 +175,8 @@ def main():
         base = prompt_assets.PAD_BASE + prompt_assets.FACE_CODES * f
         mapping.update({base + i: 200 + 100 * f + i for i in range(len(prompt_assets.PADS))})
         mapping.update({base + prompt_assets.STATIC_AT + k: 290 + 100 * f + k for k in range(len(prompt_assets.STATIC))})
-    # (the d-pad icons' glyphs of pieces on 1500 + 10 x icon + glyph)
-    mapping.update({prompt_assets.DPAD_BASE + prompt_assets.DPAD_GLYPHS * k + g: 1500 + 10 * k + g
+    # (the d-pad icons' glyphs of pieces, one consecutive range per icon)
+    mapping.update({prompt_assets.DPAD_BASE + prompt_assets.DPAD_GLYPHS * k + g: 1500 + prompt_assets.DPAD_GLYPHS * k + g
                     for k in range(len(prompt_assets.STATIC)) for g in range(prompt_assets.DPAD_GLYPHS)})
     # (the keyboard's: its keys' icons on 900 + key, the sticks on 1200.. (theirs; the left stick's one way on its default key's
     # icon, as the build places it) and 1300.. (the game's), each stick a segment of its own on 1400..)
@@ -304,7 +306,7 @@ def main():
             out = runs[f]
             for k, code in enumerate(prompt_assets.STATIC):
                 piece = dpad_pieces(k, f, d)
-                want = 290 + 100 * f + k if piece is None else 1500 + 10 * k
+                want = 290 + 100 * f + k if piece is None else 1500 + prompt_assets.DPAD_GLYPHS * k
                 check(int(out[1 + nsw + k]) == want, "face %d, d-pad on %s: d-pad icon U+%04X on glyph %s, not %d" %
                       (f, d, code, out[1 + nsw + k], want))
                 calls = [int(x) for x in out[-12 + 4 * k:len(out) - 12 + 4 * k + 4]]
@@ -350,7 +352,7 @@ def main():
     check(all(end <= lo or prompt_assets.DPAD_BASE >= hi for lo, hi in (
               (prompt_keys.SLOT_BASE, prompt_keys.SLOT_BASE + prompt_keys.SLOTS),
               (prompt_assets.BIND_BASE, prompt_assets.BIND_BASE + nfaces * 16 * len(prompt_assets.PADS)),
-              (prompt_assets.PAD_BASE, prompt_keys.STICK_GAME + 16))) and 0xE000 <= prompt_assets.DPAD_BASE and end <= 0xF900,
+              (prompt_assets.PAD_BASE, prompt_keys.STICK_GAME + 16))) and 0xE000 <= prompt_assets.DPAD_BASE and end <= 0xFFFF,
           "the d-pad's glyphs' code points overlap the others' or are not 3 bytes in UTF-8 from U+E000 (text_rewrite)")
     texts = check_text_code(a.cc, src, nfaces)
     check_dpad_live(a.cc, src)
@@ -456,7 +458,7 @@ def check_text_code(cc, src, nfaces):
             codes.append(code), of.append(("s", i))
     for c in (0x41, 0xE048, 0xE04A, 0xE090, prompt_assets.BIND_BASE - 1, prompt_assets.BIND_BASE + nfaces * nsw * npad,
               prompt_keys.SLOT_BASE + prompt_keys.SLOTS - 1, prompt_keys.STICK_GAME + len(stick_codes),
-              prompt_assets.DPAD_BASE + prompt_assets.DPAD_GLYPHS * len(prompt_assets.STATIC), 0xFA30):
+              prompt_assets.DPAD_BASE + prompt_assets.DPAD_GLYPHS * len(prompt_assets.STATIC), 0xFA2D):
         codes.append(c), of.append(None)   # (a slot not given out is no button's)
     with tempfile.TemporaryDirectory() as tmp:
         c, exe = Path(tmp) / "text.c", Path(tmp) / "text"
@@ -526,7 +528,7 @@ def check_text_code(cc, src, nfaces):
         # (a code given out names its button: on another face it becomes that face's code for the button)
         out = run("face", 0, prompt_keys.SLOT_BASE)
         check(out == [-1], "a slot not given out in this run named a button: %r" % out)
-        check(run("face", KEYBOARD, 0xFA30, dpad=True) == [-1], "U+FA30 CJK text changed with the d-pad table present")
+        check(run("face", KEYBOARD, 0xFA2D, dpad=True) == [-1], "U+FA2D CJK text changed with the d-pad table present")
     return len(codes)
 
 

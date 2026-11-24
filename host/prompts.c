@@ -241,8 +241,8 @@ static void wr16(uint8_t *p, unsigned v) { p[0] = (uint8_t)(v >> 8), p[1] = (uin
    key's, each face's hollow piece, as the font's calls take them (global subr numbers, biased), and where in the font each
    d-pad icon's glyphs call them (left, up, right, down). Glyph 0 is the start's (bind_font), the others given out to texts as
    they come (dpad_slot) */
-#define DPAD_BASE 0xF8E0   /* private-use codes, nx2/prompt_assets.py DPAD_BASE */
-#define DPAD_GLYPHS 10
+#define DPAD_BASE 0xFA2E   /* unused in the game's fonts, nx2/prompt_assets.py DPAD_BASE */
+#define DPAD_GLYPHS 70
 static struct dpad_table {
     int faces;   /* (0: no file, the faces' own d-pad icons) */
     int16_t pad[HOS_PROMPT_N][HOS_PAD_ART_N], key[256], hollow[HOS_PROMPT_N];
@@ -1722,8 +1722,8 @@ static int build(char *out, size_t cap) {
     long n;
     uint32_t key;
     int bound;
-    struct dpad_table table;
-    uint8_t *b = font_bound(dir, face, &n, &key, &bound, &table);
+    struct dpad_table dpad_data;
+    uint8_t *b = font_bound(dir, face, &n, &key, &bound, &dpad_data);
     if (!b) return 0;
     if (n >= 8 + 64) memcpy(font.head, b + 8, sizeof font.head);
     for (long i = 8; i < n; i += 4) wr32le(b + i, rd32le(b + i) ^ key);
@@ -1733,7 +1733,7 @@ static int build(char *out, size_t cap) {
     const int ok = have && write_zstd_raw(out, b, (size_t)n);
     if (ok) {
         AcquireSRWLockExclusive(&slot_lock);
-        dpad = table;
+        dpad = dpad_data;
         ReleaseSRWLockExclusive(&slot_lock);
         int bind[BINDS];
         current_binds(bind);

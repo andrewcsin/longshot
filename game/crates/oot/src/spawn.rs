@@ -902,14 +902,14 @@ impl Spawner {
             .iter()
             .enumerate()
             .fold(0, |m, (i, &f)| if manager.bool(f) == Some(true) { m | 1 << i } else { m });
-        let events = rd64(Location::state_eventMgr.addr());
         gate(&GateIn {
             played,
             loading: manager.bool(layout::F_LOADING) == Some(true),
             moving,
             clock_seen: link.clock_at != 0,
             clock_age_ms: if link.clock_at != 0 { (now - link.clock_at) / MS } else { 0 },
-            event: (events != 0).then(|| layout::EVENT_PLAYING.read(events).unwrap_or(0) != 0),
+            // (EventMgr behind its holder, as the state line reads it; None before it is made)
+            event: crate::state::event(),
         })
     }
 

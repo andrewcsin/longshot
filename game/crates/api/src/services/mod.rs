@@ -43,7 +43,7 @@ pub mod audio_mix;
 pub mod camera;
 pub mod content;
 mod dev;
-mod features;
+pub mod features;
 pub mod files;
 mod frame;
 pub mod native;

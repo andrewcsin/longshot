@@ -36,88 +36,96 @@ impl Services {
     /// Whether this game build has the feature (the generated thunks' `has`).
     #[must_use]
     pub fn feature(&self, f: Feature) -> bool {
-        self.feature_named(f.name(), f.kind())
+        named(f.name(), f.kind(), self.audio_groups_known())
     }
+}
 
-    fn feature_named(&self, name: &str, kind: FeatureKind) -> bool {
-        use oot::state::field as st;
-        if PREVIEW_ABSENT.contains(&name) {
-            return false;
+/// The names of the features this game build has, given whether the audio mix knows the game's groups: what the
+/// loader's resolve is given at the start, before the services are made (`Hosts::audio`'s `groups_known`).
+#[must_use]
+pub fn present(audio_groups: bool) -> Vec<String> {
+    Feature::ALL.iter().filter(|f| named(f.name(), f.kind(), audio_groups)).map(|f| f.name().to_owned()).collect()
+}
+
+/// Whether the feature of that name and kind is here (`audio_groups`: the audio mix knows the game's groups).
+fn named(name: &str, kind: FeatureKind, audio_groups: bool) -> bool {
+    use oot::state::field as st;
+    if PREVIEW_ABSENT.contains(&name) {
+        return false;
+    }
+    if let Some(own) = host_own(name) {
+        return own;
+    }
+    let items = oot::items::features();
+    let rules = oot::rules::features();
+    match name {
+        "game.flags" | "game.flags.get" | "game.flags.has" | "game.flagChanged" | "game.paused" => true,
+        "game.state" | "game.after" | "game.saveWriting" => state_has(st::MODE),
+        "game.state.timeOfDay" => state_has(st::TIME_OF_DAY),
+        "game.mapLoading" | "game.mapLoaded" => state_has(st::LOADING | st::MAP),
+        "game.flags.set" => oot::locations::Location::flags_setBool.func().is_some(),
+        "game.pause" => state_has(st::MODE) && oot::pause::features() & oot::pause::feature::HOLD != 0,
+        "player" | "player.state" => player_has(oot::player::field::PRESENT),
+        "player.state.position" => player_has(oot::player::field::POS),
+        "player.state.velocity" => player_has(oot::player::field::VEL),
+        "player.state.life" => player_has(oot::player::field::LIFE),
+        "player.state.maxLife" => player_has(oot::player::field::MAX_LIFE),
+        "player.state.rupees" => player_has(oot::player::field::RUPEES),
+        "player.state.maxRupees" => player_has(oot::player::field::WALLET),
+        "player.state.skulltulas" => player_has(oot::player::field::TOKENS),
+        "player.state.heartPieces" => player_has(oot::player::field::PIECES),
+        "player.set" => {
+            use oot::player::field as p;
+            player_has(p::LIFE | p::MAX_LIFE | p::RUPEES)
         }
-        if let Some(own) = host_own(name) {
-            return own;
+        "player.setPosition" => player_has(oot::player::field::PRESENT) && actors_have(Actors::WRITE_POS),
+        "player.setAge" | "world" | "world.destinations" | "world.travel" | "world.states" | "world.state"
+        | "world.setState" => true,
+        "items" => items.checked || items.granted || items.give || items.held,
+        "items.checked" => items.checked,
+        "items.granted" => items.granted,
+        "items.grant" | "items.pending" | "items.remove" => items.give,
+        "items.held" => items.held,
+        "rules" | "rules.remove" => rules.damage || rules.spawn,
+        "rules.damageTaken" | "rules.damageTaken.add" | "rules.damageDealt" | "rules.damageDealt.add" => rules.damage,
+        "rules.actorLife" | "rules.actorLife.add" => rules.spawn,
+        "rules.skips" | "rules.skips.add" => true,
+        "rules.rewards" | "rules.rewards.add" => oot::rewards::features(),
+        "rules.heals" | "rules.heals.add" => scale_has(oot::rules::ScaleKind::Heal),
+        "rules.falls" | "rules.falls.add" => scale_has(oot::rules::ScaleKind::Fall),
+        "rules.rupees" | "rules.rupees.add" => scale_has(oot::rules::ScaleKind::Rupees),
+        "rules.bottles" | "rules.bottles.add" => oot::rewards::bottles_features(),
+        "rules.prices" | "rules.prices.add" => oot::rewards::prices_features(),
+        "actors" | "actors.list" | "actors.info" | "actors.alive" | "actors.spawned" | "actors.removed"
+        | "actors.lifted" | "actors.thrown" | "actors.dropped" | "actors.lifted.lifter" => actors_have(Actors::LIST),
+        "actors.died" => actors_have(Actors::LIFE),
+        "actors.setLife" => actors_have(Actors::WRITE_LIFE),
+        "actors.damage" => actors_have(Actors::DAMAGE),
+        "actors.setPosition" => actors_have(Actors::WRITE_POS),
+        "actors.setRotation" => actors_have(Actors::WRITE_ROT),
+        "actors.setVelocity" => actors_have(Actors::WRITE_VEL),
+        "actors.setVisible" => actors_have(Actors::WRITE_SHOWN),
+        "actors.light" => actors_have(Actors::LIGHT),
+        "actors.info.target" => actors_have(Actors::LIST | Actors::TARGET),
+        "actors.info.behaviour" => actors_have(Actors::LIST | Actors::BEHAVIOUR),
+        "actors.attach" | "actors.detach" | "actors.attached" => oot::attach::features() && actors_have(Actors::LIST),
+        "actors.answer" => oot::queries::features() != 0 && actors_have(Actors::LIST),
+        "actors.damaged" => actors_have(Actors::LIFE) && rules.damage,
+        "actors.spawn" | "actors.remove" => oot::spawn::features().spawn && actors_have(Actors::LIST),
+        "actors.despawn" => oot::spawn::features().despawn && actors_have(Actors::LIST),
+        "camera" | "camera.state" | "camera.state.fov" | "camera.override" => state_has(st::MODE),
+        "audio.setGroupVolume" | "audio.duck" => audio_groups,
+        "net" | "net.connect" | "net.fetch" => host_sys::net::available(),
+        "ipc" | "ipc.connect" => host_sys::net::available(),
+        // (a namespace or a module the lists above do not name: here when one of its members is)
+        _ if matches!(kind, FeatureKind::Namespace | FeatureKind::Module) => {
+            let prefix = format!("{name}.");
+            Feature::ALL
+                .iter()
+                .filter(|f| f.name().starts_with(&prefix) && !matches!(f.kind(), FeatureKind::Namespace))
+                .any(|f| named(f.name(), f.kind(), audio_groups))
         }
-        let items = oot::items::features();
-        let rules = oot::rules::features();
-        match name {
-            "game.flags" | "game.flags.get" | "game.flags.has" | "game.flagChanged" | "game.paused" => true,
-            "game.state" | "game.after" | "game.saveWriting" => state_has(st::MODE),
-            "game.state.timeOfDay" => state_has(st::TIME_OF_DAY),
-            "game.mapLoading" | "game.mapLoaded" => state_has(st::LOADING | st::MAP),
-            "game.flags.set" => oot::locations::Location::flags_setBool.func().is_some(),
-            "game.pause" => state_has(st::MODE) && oot::pause::features() & oot::pause::feature::HOLD != 0,
-            "player" | "player.state" => player_has(oot::player::field::PRESENT),
-            "player.state.position" => player_has(oot::player::field::POS),
-            "player.state.velocity" => player_has(oot::player::field::VEL),
-            "player.state.life" => player_has(oot::player::field::LIFE),
-            "player.state.maxLife" => player_has(oot::player::field::MAX_LIFE),
-            "player.state.rupees" => player_has(oot::player::field::RUPEES),
-            "player.state.maxRupees" => player_has(oot::player::field::WALLET),
-            "player.state.skulltulas" => player_has(oot::player::field::TOKENS),
-            "player.state.heartPieces" => player_has(oot::player::field::PIECES),
-            "player.set" => {
-                use oot::player::field as p;
-                player_has(p::LIFE | p::MAX_LIFE | p::RUPEES)
-            }
-            "player.setPosition" => player_has(oot::player::field::PRESENT) && actors_have(Actors::WRITE_POS),
-            "player.setAge" | "world" | "world.destinations" | "world.travel" | "world.states" | "world.state"
-            | "world.setState" => true,
-            "items" => items.checked || items.granted || items.give || items.held,
-            "items.checked" => items.checked,
-            "items.granted" => items.granted,
-            "items.grant" | "items.pending" | "items.remove" => items.give,
-            "items.held" => items.held,
-            "rules" | "rules.remove" => rules.damage || rules.spawn,
-            "rules.damageTaken" | "rules.damageTaken.add" | "rules.damageDealt" | "rules.damageDealt.add" => rules.damage,
-            "rules.actorLife" | "rules.actorLife.add" => rules.spawn,
-            "rules.skips" | "rules.skips.add" => true,
-            "rules.rewards" | "rules.rewards.add" => oot::rewards::features(),
-            "rules.heals" | "rules.heals.add" => scale_has(oot::rules::ScaleKind::Heal),
-            "rules.falls" | "rules.falls.add" => scale_has(oot::rules::ScaleKind::Fall),
-            "rules.rupees" | "rules.rupees.add" => scale_has(oot::rules::ScaleKind::Rupees),
-            "rules.bottles" | "rules.bottles.add" => oot::rewards::bottles_features(),
-            "rules.prices" | "rules.prices.add" => oot::rewards::prices_features(),
-            "actors" | "actors.list" | "actors.info" | "actors.alive" | "actors.spawned" | "actors.removed"
-            | "actors.lifted" | "actors.thrown" | "actors.dropped" | "actors.lifted.lifter" => actors_have(Actors::LIST),
-            "actors.died" => actors_have(Actors::LIFE),
-            "actors.setLife" => actors_have(Actors::WRITE_LIFE),
-            "actors.damage" => actors_have(Actors::DAMAGE),
-            "actors.setPosition" => actors_have(Actors::WRITE_POS),
-            "actors.setRotation" => actors_have(Actors::WRITE_ROT),
-            "actors.setVelocity" => actors_have(Actors::WRITE_VEL),
-            "actors.setVisible" => actors_have(Actors::WRITE_SHOWN),
-            "actors.light" => actors_have(Actors::LIGHT),
-            "actors.info.target" => actors_have(Actors::LIST | Actors::TARGET),
-            "actors.info.behaviour" => actors_have(Actors::LIST | Actors::BEHAVIOUR),
-            "actors.attach" | "actors.detach" | "actors.attached" => oot::attach::features() && actors_have(Actors::LIST),
-            "actors.answer" => oot::queries::features() != 0 && actors_have(Actors::LIST),
-            "actors.damaged" => actors_have(Actors::LIFE) && rules.damage,
-            "actors.spawn" | "actors.remove" => oot::spawn::features().spawn && actors_have(Actors::LIST),
-            "actors.despawn" => oot::spawn::features().despawn && actors_have(Actors::LIST),
-            "camera" | "camera.state" | "camera.state.fov" | "camera.override" => state_has(st::MODE),
-            "audio.setGroupVolume" | "audio.duck" => self.audio_groups_known(),
-            "net" | "net.connect" | "net.fetch" => host_sys::net::available(),
-            "ipc" | "ipc.connect" => host_sys::net::available(),
-            // (a namespace or a module the lists above do not name: here when one of its members is)
-            _ if matches!(kind, FeatureKind::Namespace | FeatureKind::Module) => {
-                let prefix = format!("{name}.");
-                Feature::ALL
-                    .iter()
-                    .filter(|f| f.name().starts_with(&prefix) && !matches!(f.kind(), FeatureKind::Namespace))
-                    .any(|f| self.feature_named(f.name(), f.kind()))
-            }
-            _ => false,
-        }
+        _ => false,
     }
 }
 

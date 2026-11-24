@@ -1244,3 +1244,246 @@ function = "f_81545b60"
 offset = 0x140
 signature_offset = 0x13c
 signature = "94000000/fc000000 91004260 910003e1"   # (bl *; add x0, x19, #0x10; mov x1, sp)
+
+# ---- named locations: the functions and data of this build the game's Rust reads by name
+# (game/crates/oot/src/locations.rs, Location; docs/dev/reference/hooks.md#named-locations). The lift
+# (builder/crates/sites, named) checks a function is one it found and a datum lies in main's read-only data, data or
+# bss, and writes them into gen/locations.c (hos_locations_resolved). Names and addresses only, as the sites above.
+
+# the items (oot::items)
+[[location]]
+name = "items.pouchAdd"           # (the pouch's add: the site items.pouchAdd's function)
+function = "f_8112d570"
+[[location]]
+name = "items.addOrRemove"        # (the event action that adds to or removes from the pouch, called to give)
+function = "f_828d4a70"
+[[location]]
+name = "items.pouchCount"         # (the pouch manager's count of one content)
+function = "f_805b63e0"
+[[location]]
+name = "items.pouch"              # (the pouch's slot: the add's x0)
+data = 0x84c9e0d0
+[[location]]
+name = "items.pouchState"         # (the state the action looks at)
+data = 0x84c9e2a8
+[[location]]
+name = "items.actorDb"            # (the actor database the action looks the name up in)
+data = 0x84eb6888
+[[location]]
+name = "items.actorInfo"          # (the pouch actor info table)
+data = 0x84e8c060
+[[location]]
+name = "items.pouchManager"       # (the pouch manager the count asks)
+data = 0x84e98e28
+[[location]]
+name = "items.reasonScript"       # (the reason's text the action is given: the script's)
+data = 0x83f0a6d8
+
+# the actors (oot::actors) and Link (oot::player)
+[[location]]
+name = "actors.update"            # (GameActor's per-frame method: the site actors.update's function)
+function = "f_82c3d740"
+[[location]]
+name = "actors.vtable"            # (GameActor's class: Link's actor's too)
+data = 0x84b45e18
+[[location]]
+name = "actors.cctChangePosition" # (the character controller's position method)
+function = "f_806d2530"
+[[location]]
+name = "actors.cctChangeRotation"
+function = "f_806d8910"
+[[location]]
+name = "actors.cctSetVelocity"
+function = "f_80559cd0"
+[[location]]
+name = "actors.bodySetVelocity"   # (a rigid body's linear velocity)
+function = "f_8014dbe0"
+[[location]]
+name = "actors.bodySetTransform"  # (a rigid body's transform)
+function = "f_806d21c0"
+[[location]]
+name = "actors.registerDamage"    # (registers an internal hit)
+function = "f_804a58d0"
+[[location]]
+name = "actors.shootableState"    # (the Shootable query's execute: the site actors.lights's function)
+function = "f_82b03400"
+[[location]]
+name = "actors.bsaVerbName"       # (the query that names a BSA action's verb: ActorInfo.behaviour's names)
+function = "f_829d9470"
+
+# attaching (oot::attach)
+[[location]]
+name = "attach.modelBindVtable"   # (the ModelBind component's class)
+data = 0x84c81350
+[[location]]
+name = "attach.modelBindSet"
+function = "f_808b01e0"
+[[location]]
+name = "attach.modelBindClear"
+function = "f_80980340"
+[[location]]
+name = "attach.linkSet"           # (points an empty actor link at an actor)
+function = "f_802dc440"
+[[location]]
+name = "attach.linkClass"         # (an actor link's class's slot)
+data = 0x84c9e270
+
+# the mods' rays (oot::rays): the game's synchronous ray query, as its ground check f_80e865e0 builds one on its
+# stack: the executor, the query's vtable, the slot holding its collision filter's vtable, and the filter's set-up from a
+# preset of the game's collision table
+[[location]]
+name = "rays.execute"             # (the query's executor: takes the world's lock shared, casts, answers in the query)
+function = "f_80e86730"
+[[location]]
+name = "rays.filterInit"          # (a collision filter set from one of the game's presets: x0 the filter, w1 the preset)
+function = "f_803f3bf0"
+[[location]]
+name = "rays.queryVtable"         # (the ray query's vtable; the object holds it + 0x10)
+data = 0x8499fb90
+[[location]]
+name = "rays.filterVtableSlot"    # (the slot holding the filter's vtable; the filter holds it + 0x10)
+data = 0x84cd7580
+
+# the answered queries (oot::queries)
+[[location]]
+name = "queries.dead"
+function = "f_808541b0"
+[[location]]
+name = "queries.thrown"
+function = "f_82a6b220"
+[[location]]
+name = "queries.put"
+function = "f_82a6aeb0"
+
+# pausing and the layers (oot::pause)
+[[location]]
+name = "pause.request"
+function = "f_80b1b980"
+[[location]]
+name = "pause.release"
+function = "f_80b1ba70"
+[[location]]
+name = "pause.manager"            # (the pause manager's slot)
+data = 0x84eb7e38
+[[location]]
+name = "pause.layerSetVisible"    # (the event action that shows or hides a layer)
+function = "f_82959180"
+[[location]]
+name = "pause.layerNames"         # (the layers' names' slot)
+data = 0x84eb50a8
+[[location]]
+name = "pause.layerList"          # (the render layers' slot)
+data = 0x84ea1cf0
+
+# the game's state and flags (oot::state, oot::flags)
+[[location]]
+name = "state.eventMgr"           # (the event manager's holder)
+data = 0x84c9e090
+[[location]]
+name = "state.world"              # (the world's slot)
+data = 0x84c9e898
+[[location]]
+name = "state.worldClockTime"     # (the clock's time method, the default one)
+function = "f_802c8de0"
+[[location]]
+name = "flags.manager"            # (the game data manager's holder)
+data = 0x84c9e180
+[[location]]
+name = "flags.setBool"            # (a Bool flag's setter)
+function = "f_806a2b20"
+
+# the rewards and the rules (oot::rewards, oot::rules)
+[[location]]
+name = "rewards.dropRead"
+function = "f_80bf1c00"
+[[location]]
+name = "rules.lifeApply"          # (the life component's apply of the frame's hits: the site rules.lifeHit's function)
+function = "f_804bd8c0"
+[[location]]
+name = "rules.lifeVtable"         # (the life component's class)
+data = 0x84b6c460
+[[location]]
+name = "rules.lifeInit"           # (sets a life component's maximum and life: the sites rules.lifeInit*'s function)
+function = "f_808f8c50"
+[[location]]
+name = "rules.priceRead"          # (a shop entry's price: the function the sites rules.price* follow the calls of)
+function = "f_82ed6f90"
+[[location]]
+name = "rules.healPickup"         # (a pickup's heal: the site rules.heal's function)
+function = "f_833c84f0"
+[[location]]
+name = "rules.fallDamage"         # (a fall's damage: the site rules.fall's function)
+function = "f_804a2740"
+[[location]]
+name = "rules.bottlePush"         # (OneShotPushToEmptyBottle's execute: the site rules.bottle's function)
+function = "f_829364c0"
+[[location]]
+name = "rules.bottleContent"      # (the pouch's lookup of a content's number by its name)
+function = "f_80a90030"
+
+# spawning (oot::spawn)
+[[location]]
+name = "spawn.actorMgr"           # (the actor manager's slot)
+data = 0x84eb1888
+[[location]]
+name = "spawn.actorSys"           # (the queue of pending creates' holder)
+data = 0x84eb0d90
+[[location]]
+name = "spawn.matchVtable"        # (the matcher that finds a pending create)
+data = 0x84c795e0
+[[location]]
+name = "spawn.emptyText"          # (an empty text in read-only data)
+data = 0x83f04f8c
+[[location]]
+name = "spawn.create"
+function = "f_80392a70"
+[[location]]
+name = "spawn.take"
+function = "f_8038fbd0"
+[[location]]
+name = "spawn.drop"
+function = "f_8038fde0"
+[[location]]
+name = "spawn.queueFind"
+function = "f_80b4e020"
+[[location]]
+name = "spawn.requestFree"
+function = "f_80b4e6e0"
+[[location]]
+name = "spawn.requestDelete"
+function = "f_80b4e2e0"
+[[location]]
+name = "spawn.actorDelete"
+function = "f_800c6490"
+[[location]]
+name = "spawn.setMatrix"
+function = "f_80c8fd60"
+[[location]]
+name = "spawn.fadeDelete"         # (the delete with a fade: OneShotGenericDeleteThisActor's other)
+function = "f_80d0feb0"
+[[location]]
+name = "spawn.respawnSet"         # (whether a placed actor comes back: OneShotActorChangeIsRespawn's call)
+function = "f_80f27130"
+
+# the engine's sites' callbacks (oot::engine, and the widescreen mod's access)
+[[location]]
+name = "time.slot"                # (the time object's pointer)
+data = 0x84c9e890
+[[location]]
+name = "cloth.clock"              # (the cloth's clock word)
+data = 0x84d61fc8
+[[location]]
+name = "wide.keepShortcutBg"      # (the screens whose wide layout is kept: their classes)
+data = 0x84c0d098
+[[location]]
+name = "wide.keepCommon"
+data = 0x84c04fb0
+[[location]]
+name = "wide.keepEventFade"
+data = 0x84c061c8
+[[location]]
+name = "wide.keepLoadingFade"
+data = 0x84c07b30
+[[location]]
+name = "wide.keepSystemOverlay"
+data = 0x84c0f4a0

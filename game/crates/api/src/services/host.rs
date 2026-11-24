@@ -332,6 +332,17 @@ pub trait ContentReader: Send + Sync {
     fn read(&self, job: &ReadJob) -> Result<Option<String>, (crate::error::ErrorClass, String)>;
 }
 
+/// A mod's serial hook site reached on the game's main thread, told there and then (game/DESIGN.md, "Serial in-place
+/// listeners and engine rows"): `longshot-game` takes the main thread's token from `phase::in_place` and the runtime
+/// without waiting, and calls [`super::Services::visit_now`]. Called on the thread that reached the site, once the
+/// hooks have seen it is the acquire phase's.
+pub trait InPlace: Send + Sync {
+    /// Row `row`'s visit (a slot's first row: its whole chain) told now: the site's answer, `visit` holding the values
+    /// to write back and the answer passed on. `None`: missed (inside the phase's run, inside another visit, or the
+    /// runtime in use further up this thread: a script's host call reached the game's code), not told, answering 0.
+    fn visit(&self, row: usize, visit: &mut super::hooks::HookVisit) -> Option<game_sites::modsite::Answer>;
+}
+
 /// The host's parts the services use, each optional.
 #[derive(Clone, Default)]
 pub struct Hosts {
@@ -351,6 +362,8 @@ pub struct Hosts {
     pub streams: Option<Arc<dyn AudioStreams>>,
     /// The reader of the game's data, for `content.read`.
     pub reader: Option<Arc<dyn ContentReader>>,
+    /// The mods' serial sites told in place (none: every visit is told at the next frame).
+    pub in_place: Option<Arc<dyn InPlace>>,
 }
 
 impl super::Services {

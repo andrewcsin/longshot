@@ -1,6 +1,6 @@
 {
  "generated": "game/tools/schema-gen from game/modapi/schema/*.toml; do not edit",
- "schemaSha256": "1b7875d38a024d35adc294f80e356f863dc18970359ce91c8d79b8538297a4ae",
+ "schemaSha256": "c577d706436ac87e0f2d2c590813c933c89f6e9864dcf1ffbebd7164a749d96e",
  "version": "0.1",
  "modules": [
   {
@@ -1515,6 +1515,18 @@
   },
   {
    "name": "storage.save.usedBytes",
+   "kind": "function"
+  },
+  {
+   "name": "storage.saves",
+   "kind": "namespace"
+  },
+  {
+   "name": "storage.saves.current",
+   "kind": "function"
+  },
+  {
+   "name": "storage.saves.profile",
    "kind": "function"
   },
   {
@@ -3687,6 +3699,43 @@
       "kind": "optional",
       "of": {
        "kind": "int"
+      }
+     },
+     "feature": null
+    }
+   ]
+  },
+  {
+   "name": "SaveProfile",
+   "options": false,
+   "fields": [
+    {
+     "name": "id",
+     "type": {
+      "kind": "string"
+     },
+     "feature": null
+    },
+    {
+     "name": "separate",
+     "type": {
+      "kind": "bool"
+     },
+     "feature": null
+    },
+    {
+     "name": "vanillaCompatible",
+     "type": {
+      "kind": "bool"
+     },
+     "feature": null
+    },
+    {
+     "name": "name",
+     "type": {
+      "kind": "optional",
+      "of": {
+       "kind": "string"
       }
      },
      "feature": null
@@ -8020,6 +8069,86 @@
       "of": {
        "kind": "string"
       }
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": null,
+     "dispose": false
+    }
+   ],
+   "filters": [],
+   "events": []
+  },
+  {
+   "name": "storage.saves",
+   "module": "longshot/storage",
+   "parent": "storage",
+   "member": "saves",
+   "implements": null,
+   "constants": [],
+   "functions": [
+    {
+     "name": "profile",
+     "path": "storage.saves.profile",
+     "permission": "storage",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "storage.saves.profile",
+     "params": [
+      {
+       "name": "name",
+       "type": {
+        "kind": "string"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      }
+     ],
+     "returns": {
+      "kind": "bool"
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "current",
+     "path": "storage.saves.current",
+     "permission": "storage",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "storage.saves.current",
+     "params": [],
+     "returns": {
+      "kind": "record",
+      "name": "SaveProfile"
      },
      "async": false,
      "callback": null,

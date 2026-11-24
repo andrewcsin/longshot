@@ -129,6 +129,9 @@ impl ApiServices for Services {
     fn storage_save_flags(&self) -> &dyn bindings::StorageSaveFlagsApi {
         self
     }
+    fn storage_saves(&self) -> &dyn bindings::StorageSavesApi {
+        self
+    }
     fn items(&self) -> &dyn bindings::ItemsApi {
         self
     }

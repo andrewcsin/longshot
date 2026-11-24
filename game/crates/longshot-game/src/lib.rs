@@ -101,6 +101,8 @@ pub extern "C" fn game_init() -> c_int {
     }
     let mut loader = api::loader::Loader::new(runtime::loader_config(&game_dir, &hosts));
     loader.scan();
+    // (the save profile before the game reads a save: a mod's own keeps the player's saves unopened)
+    let saves = runtime::choose_saves(&loader);
     // (the mods' content modules, before the layers: their outputs are served as the mods' own files)
     let rom = content::merge::HostRom::new();
     runtime::content_stage(&mut loader, &rom);
@@ -114,7 +116,7 @@ pub extern "C" fn game_init() -> c_int {
     // (texture packs and recipes: over the layers just published, before the renderer's first upload)
     textures::start(&game_dir, &loader.texture_packs());
     mods_page::set_tab(loader.tab());
-    runtime::prepare(runtime::Start { hosts, game_dir, loader });
+    runtime::prepare(runtime::Start { hosts, game_dir, loader, saves });
     game_sites::phase::add(
         game_sites::Phase::Acquire,
         runtime::ORDER,

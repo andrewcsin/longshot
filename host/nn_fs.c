@@ -120,7 +120,11 @@ const char *hos_save_dir_chosen(void) {
     return save_dir_state > 0 && save_dir_chosen[0] ? save_dir_chosen : NULL;
 }
 const char *hos_save_dir_source(void) { return hos_save_dir_chosen() ? save_dir_from : NULL; }
+/* (longshot) A mod's save profile for the run (hos_saves_profile, below): set once by game_init, before the guest's first
+   instruction; empty for the player's own saves */
+static char profile_dir[SAVE_DIR_MAX];
 const char *hos_saves_root(void) {
+    if (profile_dir[0]) return profile_dir;
     const char *c = hos_save_dir_chosen();
     return c ? c : hos_user_dir;
 }
@@ -923,6 +927,25 @@ int hos_fs_save_root(char *out, size_t cap) {
     return have;
 }
 void hos_fs_save_end(void) { ReleaseSRWLockShared(&save_lock); }
+
+/* (longshot, game_host.h) A mod's save profile (game/crates/api's profiles: a mod with "saves": "separate", or one that
+   adds flags to the game's save): its folder, <saves>/save/.profiles/<name> (inside the save folder the sandbox already
+   gives the game, a dotted folder no save tool takes for a user's), keeps the run's save/, save-work/ and modstore/ from
+   now on, checked and made as a launcher profile's saves/ is. game_init calls it before the guest's first instruction, so the game
+   never opened the player's own saves; a folder that cannot be used, or a call after the game opened a save, ends the
+   start, never falling back to the player's own saves */
+void hos_saves_profile(const char *folder) {
+    char out[SAVE_DIR_MAX] = "", why[SAVE_DIR_MAX + 256] = "no folder was named";
+    AcquireSRWLockExclusive(&save_lock);
+    const int opened = saves != NULL || save_root[0];
+    const int ok = !opened && hos_save_dir_check_from(folder, "the mod's save profile ", out, sizeof out, why,
+                                                                 sizeof why) && out[0];
+    if (ok) snprintf(profile_dir, sizeof profile_dir, "%s", out);
+    ReleaseSRWLockExclusive(&save_lock);
+    if (opened) hos_fatal(NULL, "a mod's save profile (%s) was chosen after the game opened its saves", folder);
+    if (!ok) hos_fatal(NULL, "a mod's save profile cannot be used, so the game does not start on your own saves: %s", why);
+    hos_log("fs: the saves are kept in %s (a mod's save profile)", profile_dir);
+}
 
 static int user_mount(const char *name, const char *sub) {
     char root[HOS_FS_PATH];

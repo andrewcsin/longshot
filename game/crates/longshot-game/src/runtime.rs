@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError, TryLockError};
 
 use api::loader::{Loader, LoaderConfig};
 use api::manifest::Version;
+use api::profiles;
 use api::services::host::Hosts;
 use api::services::{Services, ServicesConfig};
 use api::storage::FlushHandle;
@@ -71,9 +72,63 @@ pub struct Start {
     pub game_dir: PathBuf,
     /// The loader, its scan made (the mods found and resolved, the tab's first rows, the layers published).
     pub loader: Loader,
+    /// The save profile the run plays in ([`choose_saves`]).
+    pub saves: profiles::Run,
 }
 
 static START: Mutex<Option<Start>> = Mutex::new(None);
+
+/// The save profile the run plays in (spec 9.6, `api::profiles`), chosen from the mods that load before the game reads
+/// a save: `game_init`, after the loader's scan, before the guest's first instruction. A profile of a mod's own
+/// becomes the host's saves folder (`hos_saves_profile`, which ends the start when it cannot be used) and its record is
+/// written; with none, the player's own saves, untouched.
+#[must_use]
+pub fn choose_saves(loader: &Loader) -> profiles::Run {
+    let mods: Vec<profiles::ProfileMod> = loader
+        .rows()
+        .iter()
+        .filter(|r| !r.system && loader.loads(&r.id))
+        .filter_map(|r| loader.manifest(&r.id))
+        .map(|m| profiles::ProfileMod::of(&m))
+        .collect();
+    saves_in(&mods, paths::dir(Dir::Saves), &api::disk::OsDisk)
+}
+
+fn saves_in(mods: &[profiles::ProfileMod], base: Option<PathBuf>, disk: &dyn api::disk::Disk) -> profiles::Run {
+    let names = base.as_deref().map(|b| profiles::read_names(disk, b).0).unwrap_or_default();
+    let profile = profiles::choose(mods, &names);
+    let (Some(folder), Some(b)) = (profile.folder.as_deref(), base.as_deref()) else {
+        if profile.folder.is_some() {
+            // (no saves folder at all: no save is read either)
+            host_sys::log::warn("saves: a mod plays in a profile of its own, but the run has no saves folder");
+        }
+        return profiles::Run { base, profile };
+    };
+    // (a whole path, as the host takes one: the user folder may be the game folder's relative "user")
+    let dir = profiles::profiles_dir(b).join(folder);
+    let dir = std::path::absolute(&dir).unwrap_or(dir);
+    host_sys::paths::saves_profile(&dir);
+    // (the host made it; made here too, so the record has its folder whatever made the run's saves)
+    let _ = disk.make_dirs(&dir);
+    let record = dir.join(profiles::RECORD_FILE);
+    let before = disk.read(&record, profiles::NAMES_BYTES).map(|t| profiles::record_mods(&String::from_utf8_lossy(&t)));
+    for c in profiles::changes(&before.unwrap_or_default(), mods) {
+        host_sys::log::info(&format!("saves: the profile {folder} was last played with other mods: {c}"));
+    }
+    if !disk.write_atomic(&record, profiles::record_text(&profile, mods).as_bytes()) {
+        host_sys::log::warn(&format!("saves: the profile {folder}'s record could not be written"));
+    }
+    host_sys::log::info(&format!(
+        "saves: playing in the profile {folder} ({}), its saves in {}",
+        if profile.vanilla_compatible {
+            "vanilla-compatible"
+        } else {
+            "not vanilla-compatible: a mod adds flags to the save"
+        },
+        dir.display()
+    ));
+    profiles::Run { base, profile }
+}
 
 /// The game was started with `--mod-dev` (dev mode: `longshot mod run` passes it).
 pub fn set_dev_mode(on: bool) {
@@ -295,6 +350,7 @@ fn make(main: &MainThread, start: Start) -> Option<Runtime> {
     let user = paths::dir(Dir::User).unwrap_or_else(|| PathBuf::from("user"));
     let services = Services::new(services_config());
     services.set_hosts(start.hosts);
+    services.set_saves(start.saves);
     crate::hosts::set_mixer(services.audio_mixer());
     services.set_dev_mode(dev_mode());
     crate::menu::set_handle(services.settings.borrow().menu());
@@ -443,5 +499,38 @@ mod tests {
         assert_eq!(save_storage_root(), None, "HOS_SAVE_DIR unset: the user folder's modstore, as before");
         host_sys::fake::set_dir(Dir::Saves, std::path::Path::new("/profiles/two"));
         assert_eq!(save_storage_root(), Some(PathBuf::from("/profiles/two/modstore")));
+    }
+
+    #[test]
+    fn a_separate_mod_moves_the_saves_into_its_profile_and_records_it() {
+        use api::disk::{Disk, MemDisk};
+        use profiles::ProfileMod;
+        host_sys::fake::reset();
+        let user = std::path::Path::new("/u");
+        host_sys::fake::set_dir(Dir::User, user);
+        let disk = MemDisk::new();
+        let shared =
+            ProfileMod { id: "b/shared".into(), version: Version::new(1, 0, 0), separate: false, save_flags: false };
+        // (no mod of its own: the player's own saves, nothing written)
+        let run = saves_in(std::slice::from_ref(&shared), Some(user.into()), &disk);
+        assert_eq!(run.profile.id(), "default");
+        assert_eq!(paths::dir(Dir::Saves).as_deref(), Some(user), "the saves where they were");
+        assert!(disk.list(&user.join("save")).is_none());
+        // (a separate mod with a seed's name: the saves and the mods' per-save data in its profile, its record there)
+        let rando =
+            ProfileMod { id: "a/rando".into(), version: Version::new(2, 1, 0), separate: true, save_flags: false };
+        let names = std::collections::BTreeMap::from([("a/rando".to_owned(), "seed-3".to_owned())]);
+        assert!(disk.make_dirs(&user.join("save/.profiles")));
+        assert!(disk.write_atomic(&user.join("save/.profiles/names.json"), profiles::names_text(&names).as_bytes()));
+        let run = saves_in(&[shared.clone(), rando], Some(user.into()), &disk);
+        let dir = user.join("save/.profiles/a~rando@seed-3");
+        assert_eq!(run.profile.id(), "a~rando@seed-3");
+        assert_eq!(run.base.as_deref(), Some(user), "the names stay with the player's saves folder");
+        assert_eq!(paths::dir(Dir::Saves), Some(dir.clone()));
+        assert_eq!(save_storage_root(), Some(dir.join("modstore")), "the mods' per-save data goes with them");
+        let record = disk.read(&dir.join("profile.json"), 1 << 16).expect("its record");
+        let mods = profiles::record_mods(&String::from_utf8_lossy(&record));
+        assert_eq!(mods.get("a/rando").map(String::as_str), Some("2.1.0"));
+        assert_eq!(mods.get("b/shared").map(String::as_str), Some("1.0.0"));
     }
 }

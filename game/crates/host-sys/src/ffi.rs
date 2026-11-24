@@ -237,9 +237,12 @@ unsafe extern "C" {
     pub static hos_romfs_dir: *const c_char;
     /// The user folder (the player's settings; the saves' unless `HOS_SAVE_DIR`), UTF-8: set once before any game thread.
     pub static hos_user_dir: *const c_char;
-    /// The folder the saves (`save/<uid>/`, `save-work/`) are kept in: `HOS_SAVE_DIR`'s, else the user folder
-    /// (host/save_dir.h). Chosen once before any game thread.
+    /// The folder the saves (`save/<uid>/`, `save-work/`) are kept in: a mod's save profile's, else `HOS_SAVE_DIR`'s,
+    /// else the user folder (host/save_dir.h). Chosen once before any game thread.
     pub fn hos_saves_root() -> *const c_char;
+    /// (host/nn_fs.c) A mod's save profile's folder keeps the run's saves from now on, made and checked as
+    /// `HOS_SAVE_DIR`'s is: `game_init`, before the guest's first instruction. One that cannot be used ends the start.
+    pub fn hos_saves_profile(folder: *const c_char);
     /// An environment switch's value, null when it is not set (`getenv`, as `env_on` reads it).
     pub fn hos_switch(name: *const c_char) -> *const c_char;
     /// The player's settings file, `longshot_options.ini` (host/options_path.c), UTF-8: `""` when none was chosen.

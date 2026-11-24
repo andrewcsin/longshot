@@ -99,7 +99,8 @@ int hos_input_movie_link(const float pos[3], float to[3]);
 int64_t hos_input_movie_time(HosMovieTime *t, int64_t wall_ns);   /* a clock that keeps a recording's time */
 
 /* ---- files, the zstd streams and the button prompts (host/nn_fs.c, host/zs.c, host/hos_zstd.c, host/prompts.c, host/hos_mem.c) */
-const char *hos_saves_root(void);   /* where the saves are kept: HOS_SAVE_DIR's folder, else the player's (host/save_dir.h) */
+const char *hos_saves_root(void);   /* where the saves are kept: a mod's save profile's, else HOS_SAVE_DIR's folder, else the
+                                       player's (host/save_dir.h) */
 HANDLE hos_fs_open_read(const char *path);
 const char *hos_fs_romfs_rel(const char *path);
 int hos_fs_resolve_read(const char *guest, char *path, size_t cap);
@@ -166,6 +167,10 @@ int64_t hos_thread_major_faults(void);
    once at the start before any game thread (host/nn_fs.c, host/hos_main.c) */
 const char *hos_game_folder(void);
 extern const char *hos_romfs_dir, *hos_user_dir;
+/* (host/nn_fs.c) A mod's save profile: folder (a whole path, <saves>/save/.profiles/<name>) keeps the run's saves from now
+   on, made and checked as HOS_SAVE_DIR's is. game_init, before the guest's first instruction; a folder that cannot be used
+   ends the start (never the player's own saves instead) */
+void hos_saves_profile(const char *folder);
 /* Main's place in guest memory (the lift's gen/image.c): its address (0 when the build has none), its size, and the end of
    its code, where its read-only data starts; and main's NSO build id in hex (hos.h's hos_main_build_id) */
 extern const uint64_t hos_main_base, hos_main_size, hos_main_code_end;

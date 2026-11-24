@@ -122,6 +122,12 @@ mods keep for each save, `modstore/`), which the game is given for that run (`LO
 the mouse's sensitivity stay in the user folder above, the caches and logs in the game folder. If the saves folder
 cannot be made or written, the game does not start and says why, rather than play on another profile's saves.
 
+**Mods with saves of their own:** a mod that changes your progress (a randomizer, a new quest) can ask to keep its own
+saves. While it is on, the game plays in a save profile of that mod's, in `save/.profiles/<profile>/` inside the save
+folder above, and never opens your own saves; turn the mod off and your own saves are back as they were. A randomizer
+may keep one such profile per seed. Copy `save/<user id>/` alone to give your saves to an emulator: `.profiles` is the
+mods'.
+
 `save-work/<user id>/` beside `save/` is the game's working copy: the game writes there, and a finished save goes into
 `save/` one file at a time. A program reading during a save can see files from different saves; copy the folder while the
 game is closed. You can delete the working copy while the game is closed. Leave `<user id>.journal` beside it alone: when

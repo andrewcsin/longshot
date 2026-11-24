@@ -1,0 +1,35 @@
+# storage.saves: the save profile the game plays in (Modding API spec 9.6). Game side: api::profiles (the choice at
+# game_init, the host's hos_saves_profile) and api::services::store; the fake game: assets/modding/packages/mod-tools/lib/storage.js;
+# for authors: docs/modding/storage.md#save-profiles.
+
+[namespace]
+name = "storage.saves"
+since = "0.1"
+doc = """The save profile the game plays in. Every save lives in a profile: the player's own saves are the default \
+profile, the one with no mods, byte for byte what the unmodded game and the emulators read. A mod that declares \
+`"saves": "separate"` in mod.json (one that changes progression: a randomizer, a new quest), or that holds `save.flags`, \
+plays in a profile of its own, so the player's own saves are never opened; `profile(name)` gives it one per seed or \
+room. The profile is chosen when the game starts, before it reads a save, so a change applies at the next start. See \
+the [storage guide](storage.md#save-profiles)."""
+
+[[function]]
+name = "profile"
+since = "0.1"
+permission = "storage"
+contexts = ["mod"]
+doc = """Chooses the profile this mod plays in from the next start: its own profile with that name (one per seed or \
+room: `"seed-12"`), or with `""` its base profile. Kept with the player's saves folder, so it holds for every later \
+start until changed. The running game keeps the profile it started in: the return value says whether that already \
+is the one asked for. A ContextError for a mod that plays in the player's own saves (no `"saves": "separate"`, no \
+`save.flags`)."""
+params = [{ name = "name", type = "string", doc = "1 to 64 characters of a-z, A-Z, 0-9, `-`, `_` and `.`, not beginning or ending with `.`; `\"\"` for the mod's base profile." }]
+returns = { type = "bool", doc = "True when the game plays in that profile now; false when it applies at the next start." }
+throws = ["ContextError"]
+
+[[function]]
+name = "current"
+since = "0.1"
+permission = "storage"
+contexts = ["mod"]
+doc = "The save profile the game plays in, as it was chosen when the game started."
+returns = { type = "SaveProfile", doc = "The profile, a fresh record." }

@@ -838,6 +838,20 @@ pub mod paths {
         }
     }
 
+    /// A mod's save profile's folder keeps the run's saves from now on (`hos_saves_profile`): [`Dir::Saves`] is it.
+    /// `game_init` only, before the guest's first instruction. The host ends the start when the folder cannot be used
+    /// (never the player's own saves instead); a path that is not UTF-8 is refused the same way.
+    pub fn saves_profile(folder: &std::path::Path) {
+        #[cfg(not(feature = "fake"))]
+        {
+            let f = crate::c_string(folder.to_str().unwrap_or(""));
+            // SAFETY: a NUL-terminated string the host copies; it returns only when the folder is the saves' now.
+            unsafe { crate::ffi::hos_saves_profile(f.as_ptr()) }
+        }
+        #[cfg(feature = "fake")]
+        crate::fake::set_dir(Dir::Saves, folder);
+    }
+
     /// The player's settings file (`longshot_options.ini`: `HOS_OPTIONS_FILE`, else the user folder's, else the game
     /// folder's, as host/options_path.c chose it), `None` when none was chosen. `mods.json` sits beside it.
     #[must_use]

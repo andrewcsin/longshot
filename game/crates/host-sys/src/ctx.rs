@@ -2,6 +2,7 @@
 
 use core::ffi::c_void;
 use core::mem::{offset_of, size_of};
+use core::sync::atomic::AtomicU32;
 
 /// A guest thread's context, `GuestContext` (`Ctx`) of `builder/rt/a64.h`.
 ///
@@ -46,8 +47,10 @@ pub struct Ctx {
     pub excl_valid: i32,
     /// The OS layer's thread object.
     pub thread: *mut c_void,
-    /// An interrupt request: a back edge clears it and calls the poll when it is set.
-    pub poll: u32,
+    /// An interrupt request: a back edge clears it and calls the poll when it is set. Another thread sets it
+    /// (host/hos_thread.c, atomically) while this one runs, so it is an atomic here: a `&mut Ctx` held across a hook
+    /// would claim it alone (guest's `GuestCtx` holds a pointer instead).
+    pub poll: AtomicU32,
     /// Which entry block the next piece of a split function starts at.
     pub piece: u32,
 }
@@ -84,7 +87,7 @@ impl Ctx {
             excl_size: 0,
             excl_valid: 0,
             thread: core::ptr::null_mut(),
-            poll: 0,
+            poll: AtomicU32::new(0),
             piece: 0,
         }
     }

@@ -66,6 +66,10 @@ struct Host {
     movie_menus: Vec<(u64, crate::movie::MenuChoice)>,
     mouse: MouseState,
     control_on: bool,
+    /// The builder's channel: `None` none, else whether the builder answers yes.
+    builder: Option<bool>,
+    /// The ops sent over it, in order.
+    builder_ops: Vec<String>,
     ab: HashMap<String, i32>,
     dirs: HashMap<crate::paths::Dir, PathBuf>,
     switches: HashMap<String, String>,
@@ -94,6 +98,7 @@ fn with<R>(f: impl FnOnce(&mut Host) -> R) -> R {
 
 pub mod net;
 mod run;
+pub mod settings;
 pub use run::quit_code;
 pub(crate) use run::{set_quit, switch_set};
 
@@ -102,6 +107,7 @@ pub fn reset() {
     with(|h| *h = Host::default());
     net::reset();
     run::reset();
+    settings::reset();
 }
 
 /// Maps `len` bytes of guest memory at `addr`, zeroed.
@@ -428,6 +434,30 @@ pub(crate) fn control_on() -> bool {
     with(|h| h.control_on)
 }
 
+/// Gives the run a channel to a builder (`None`: none), which answers yes or not.
+pub fn set_builder_channel(answers_yes: Option<bool>) {
+    with(|h| h.builder = answers_yes);
+}
+
+/// The ops the game sent over the builder's channel, in order.
+pub fn builder_ops() -> Vec<String> {
+    with(|h| h.builder_ops.clone())
+}
+
+pub(crate) fn builder_channel_on() -> bool {
+    with(|h| h.builder.is_some())
+}
+
+pub(crate) fn builder_request(op: &str) -> bool {
+    with(|h| match h.builder {
+        Some(yes) => {
+            h.builder_ops.push(op.to_owned());
+            yes
+        }
+        None => false,
+    })
+}
+
 /// Runs an A/B's side 1 for a switch: `paths::ab_value` of that name gives `value` (`None`: no A/B for it).
 pub fn set_ab(name: &str, value: Option<i32>) {
     with(|h| match value {
@@ -532,7 +562,7 @@ pub fn set_dir(which: crate::paths::Dir, path: &Path) {
 }
 
 pub(crate) fn dir(which: crate::paths::Dir) -> Option<PathBuf> {
-    // (the saves' folder is the user folder's unless a test gives it one, as the host's HOS_SAVE_DIR unset)
+    // (the saves' folder is the user folder's unless a test gives it one, as the host's with no profile)
     with(|h| {
         h.dirs.get(&which).cloned().or_else(|| {
             (which == crate::paths::Dir::Saves).then(|| h.dirs.get(&crate::paths::Dir::User).cloned()).flatten()

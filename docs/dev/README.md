@@ -30,6 +30,7 @@ How each part is implemented.
 
 Features: [crash window](reference/crash-window.md) · [fullscreen monitor](reference/fullscreen.md) ·
 [input](reference/input.md) · [mods](reference/mods.md) · [mods' network engine](reference/broker-net.md) ·
+[the menu's settings as declarations](reference/settings-declarations.md) ·
 [NFC tags](reference/nfc.md) · [the process sandbox](reference/sandbox.md) · [profiles](reference/profiles.md) ·
 [saves](reference/saves.md) · [upscalers and frame generation](reference/upscalers.md)
 

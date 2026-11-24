@@ -15,6 +15,7 @@ pub mod ctx;
 #[cfg(feature = "fake")]
 pub mod fake;
 pub mod ffi;
+pub mod renderer_settings;
 
 pub use ctx::Ctx;
 
@@ -793,9 +794,9 @@ pub mod paths {
     pub enum Dir {
         /// The RomFS folder the game is served from, when it is a folder (a developer's unpacked dump).
         Romfs,
-        /// The user folder (`--user`: the player's settings; the saves too, unless `HOS_SAVE_DIR` names their own).
+        /// The user folder (`--user`: the player's settings; the saves too, unless a launcher profile keeps them).
         User,
-        /// The folder the saves are kept in (`save/<uid>/slot_NN/`, `save-work/`): `HOS_SAVE_DIR`'s, a launcher profile's,
+        /// The folder the saves are kept in (`save/<uid>/slot_NN/`, `save-work/`): a launcher profile's `saves/`,
         /// else the user folder.
         Saves,
         /// The game folder.
@@ -852,8 +853,8 @@ pub mod paths {
         crate::fake::set_dir(Dir::Saves, folder);
     }
 
-    /// The player's settings file (`longshot_options.ini`: `HOS_OPTIONS_FILE`, else the user folder's, else the game
-    /// folder's, as host/options_path.c chose it), `None` when none was chosen. `mods.json` sits beside it.
+    /// The player's settings file (a launcher profile's `settings.ini`, `LONGSHOT_PROFILE`, as host/options_path.c chose
+    /// it), `None` when none was chosen.
     #[must_use]
     pub fn options_file() -> Option<PathBuf> {
         #[cfg(not(feature = "fake"))]
@@ -863,7 +864,9 @@ pub mod paths {
         }
         #[cfg(feature = "fake")]
         {
-            crate::fake::switch("HOS_OPTIONS_FILE").filter(|p| !p.is_empty()).map(PathBuf::from)
+            crate::fake::switch("LONGSHOT_PROFILE")
+                .filter(|p| !p.is_empty())
+                .map(|p| PathBuf::from(p).join("settings.ini"))
         }
     }
 
@@ -917,6 +920,39 @@ pub mod control {
         #[cfg(feature = "fake")]
         {
             crate::fake::control_on()
+        }
+    }
+}
+
+/// The game's channel to the builder that started it (host/builder_channel.h, `LONGSHOT_BUILDER_CHANNEL`).
+pub mod builder {
+    /// Whether the game holds a channel to the builder that started it: a restart can then build the game.
+    #[must_use]
+    pub fn has_channel() -> bool {
+        #[cfg(not(feature = "fake"))]
+        {
+            // SAFETY: a value call; reads the host's flag.
+            unsafe { crate::ffi::bc_has_channel() == 1 }
+        }
+        #[cfg(feature = "fake")]
+        {
+            crate::fake::builder_channel_on()
+        }
+    }
+
+    /// Asks the builder to build the game again and start it (`restart_to_apply`), the game to exit normally after:
+    /// `true` when the builder said yes. `false` with no channel (the game was not started by a builder, or another
+    /// call took it) or when the builder did not answer yes. Blocks until the answer; once a run.
+    #[must_use]
+    pub fn restart_to_apply() -> bool {
+        #[cfg(not(feature = "fake"))]
+        {
+            // SAFETY: a value call; the host opens, uses and closes the channel it claimed at the start.
+            unsafe { crate::ffi::bc_restart_to_apply() == 1 }
+        }
+        #[cfg(feature = "fake")]
+        {
+            crate::fake::builder_request("restart_to_apply")
         }
     }
 }

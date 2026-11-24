@@ -1,0 +1,365 @@
+//! The Insert menu's settings as the renderer declares them (`MkwVkRenderer`'s `renderer_setting_*`, version 57;
+//! `host/game_host.h`'s `rx_setting_*`): what the Settings system mod (`game/mods/settings`) draws with the mods' UI.
+//! The contract is `docs/dev/reference/settings-declarations.md`.
+//!
+//! [`list`] copies the declarations out whole (they are the renderer's until its generation has moved on twice);
+//! [`state`] reads a row as it is now; [`set`], [`press`] and [`put_text`] change one, the renderer applying it. Every
+//! call is a short one under the menu's lock: any thread.
+
+use std::ffi::c_char;
+
+/// What a declaration is (`MKWVK_SETTING_*`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// A tab of the strip.
+    Tab,
+    /// A page a [`Kind::Link`] opens.
+    Page,
+    /// A section's title.
+    Heading,
+    /// Off or on.
+    Toggle,
+    /// One of a list.
+    Choice,
+    /// A number in steps.
+    Slider,
+    /// An action.
+    Button,
+    /// Opens a page.
+    Link,
+    /// Typed text.
+    Text,
+    /// A line of text.
+    Line,
+    /// Drawn by the mod from another channel's data, named by [`Decl::widget`].
+    Custom,
+}
+
+impl Kind {
+    /// From `MKWVK_SETTING_*`; `None` for a number this side does not know (a newer renderer's).
+    #[must_use]
+    pub fn from_c(k: i32) -> Option<Self> {
+        Some(match k {
+            1 => Self::Tab,
+            2 => Self::Page,
+            3 => Self::Heading,
+            4 => Self::Toggle,
+            5 => Self::Choice,
+            6 => Self::Slider,
+            7 => Self::Button,
+            8 => Self::Link,
+            9 => Self::Text,
+            10 => Self::Line,
+            11 => Self::Custom,
+            _ => return None,
+        })
+    }
+
+    /// Whether a row of this kind has a value (`renderer_setting_set` sets it).
+    #[must_use]
+    pub fn has_value(self) -> bool {
+        matches!(self, Self::Toggle | Self::Choice | Self::Slider)
+    }
+}
+
+/// `MKWVK_SETTING_*` flags.
+pub mod flag {
+    /// A change applies at the next start.
+    pub const RESTART: i32 = 1;
+    /// The Quality preset leaves it alone.
+    pub const PRESET_EXEMPT: i32 = 2;
+    /// The arrows stop at its ends.
+    pub const STOPS_AT_ENDS: i32 = 4;
+    /// A slider that goes round past its ends.
+    pub const WRAPS: i32 = 8;
+    /// A button that asks for a second press.
+    pub const CONFIRM: i32 = 16;
+    /// A heavy slider: set when the drag ends.
+    pub const COMMIT_ON_RELEASE: i32 = 32;
+    /// The row has hints.
+    pub const HINTS: i32 = 64;
+    /// A system mod's setting the menu shows in place.
+    pub const GAME: i32 = 128;
+}
+
+/// One declaration (`MkwVkSettingDecl`), copied out.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Decl {
+    /// Its key: a page's id, a section's id, a row's `longshot_options.ini` key, or `@` and its label.
+    pub key: String,
+    /// The tab or page it is on (`""` for a tab or a page).
+    pub page: String,
+    /// The section it is in (`""` the page's top).
+    pub section: String,
+    /// What it is; `None` for a kind this side does not know (drawn as nothing).
+    pub kind: Option<Kind>,
+    /// Its label, in the menu's language.
+    pub label: String,
+    /// Its help line (and tooltip), in the menu's language.
+    pub help: String,
+    /// Its lowest value.
+    pub lo: i32,
+    /// Its highest value.
+    pub hi: i32,
+    /// Its step.
+    pub step: i32,
+    /// A fresh options file's value.
+    pub default_value: i32,
+    /// The texts of `lo ..`, when they never change (else empty: [`text`] gives each).
+    pub choices: Vec<String>,
+    /// A link's page.
+    pub opens: String,
+    /// What a button's press does, for a prompt (`""` none).
+    pub verb: String,
+    /// A custom row's widget (`"bindings"`, `"debug_tool"`).
+    pub widget: String,
+    /// [`flag`]s.
+    pub flags: i32,
+}
+
+impl Decl {
+    /// Whether it has the flag `f`.
+    #[must_use]
+    pub fn has(&self, f: i32) -> bool {
+        self.flags & f != 0
+    }
+}
+
+/// A row as it is now (`MkwVkSettingState`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct State {
+    /// Its value.
+    pub value: i32,
+    /// Shown on its page now.
+    pub shown: bool,
+    /// Nothing to choose on this PC.
+    pub fixed: bool,
+    /// The value's text (a text row's text).
+    pub text: String,
+    /// The line about the value now.
+    pub hint: String,
+    /// Why it cannot change now (`""` it can).
+    pub locked: String,
+}
+
+/// The renderer's declarations now and their generation; `(0, [])` with no renderer (or one older than version 57).
+#[must_use]
+pub fn list() -> (u64, Vec<Decl>) {
+    #[cfg(not(feature = "fake"))]
+    {
+        real::list()
+    }
+    #[cfg(feature = "fake")]
+    {
+        crate::fake::settings::list()
+    }
+}
+
+/// The generation of the declarations: it moves on when they change (built, the menu's language changed).
+#[must_use]
+pub fn generation() -> u64 {
+    #[cfg(not(feature = "fake"))]
+    // SAFETY: a call into the renderer's table through the host; no arguments.
+    unsafe {
+        crate::ffi::rx_settings_generation()
+    }
+    #[cfg(feature = "fake")]
+    crate::fake::settings::generation()
+}
+
+/// The row of `key` as it is now; `None` for no such row.
+#[must_use]
+pub fn state(key: &str) -> Option<State> {
+    #[cfg(not(feature = "fake"))]
+    {
+        real::state(key)
+    }
+    #[cfg(feature = "fake")]
+    {
+        crate::fake::settings::state(key)
+    }
+}
+
+/// The text of `value` on the row of `key` (`""` none).
+#[must_use]
+pub fn text(key: &str, value: i32) -> String {
+    #[cfg(not(feature = "fake"))]
+    {
+        real::text(key, value)
+    }
+    #[cfg(feature = "fake")]
+    {
+        crate::fake::settings::text(key, value)
+    }
+}
+
+/// The row of `key` set to `value` as the menu's arrows set it: 1 set, 0 no such row, -1 fixed here, -2 no step
+/// reaches it.
+pub fn set(key: &str, value: i32) -> i32 {
+    #[cfg(not(feature = "fake"))]
+    {
+        let k = crate::c_string(key);
+        // SAFETY: a NUL-terminated key, read during the call only.
+        unsafe { crate::ffi::rx_setting_set(k.as_ptr(), value) }
+    }
+    #[cfg(feature = "fake")]
+    {
+        crate::fake::settings::set(key, value)
+    }
+}
+
+/// A button row's press, made at the menu's next tick: whether it was taken.
+pub fn press(key: &str) -> bool {
+    #[cfg(not(feature = "fake"))]
+    {
+        let k = crate::c_string(key);
+        // SAFETY: a NUL-terminated key, read during the call only.
+        unsafe { crate::ffi::rx_setting_press(k.as_ptr()) != 0 }
+    }
+    #[cfg(feature = "fake")]
+    {
+        crate::fake::settings::press(key)
+    }
+}
+
+/// A text row's text, applied at the menu's next tick: whether it was taken.
+pub fn put_text(key: &str, text: &str) -> bool {
+    #[cfg(not(feature = "fake"))]
+    {
+        let (k, t) = (crate::c_string(key), crate::c_string(text));
+        // SAFETY: NUL-terminated strings, read during the call only.
+        unsafe { crate::ffi::rx_setting_put_text(k.as_ptr(), t.as_ptr()) != 0 }
+    }
+    #[cfg(feature = "fake")]
+    {
+        crate::fake::settings::put_text(key, text)
+    }
+}
+
+/// A fixed C string field as a Rust string (up to its first NUL; lossy).
+#[cfg_attr(feature = "fake", allow(dead_code))]
+fn field(b: &[c_char]) -> String {
+    let bytes: Vec<u8> = b.iter().take_while(|&&c| c != 0).map(|&c| u8::from_ne_bytes(c.to_ne_bytes())).collect();
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+#[cfg(not(feature = "fake"))]
+mod real {
+    use std::ffi::c_char;
+
+    use super::{Decl, Kind, State, field};
+    use crate::ffi::{MkwVkSettingDecl, MkwVkSettingState};
+
+    fn s(p: *const c_char) -> String {
+        crate::host_str(p).unwrap_or_default()
+    }
+
+    pub(super) fn list() -> (u64, Vec<Decl>) {
+        // SAFETY: calls into the renderer's table through the host. A declaration lives until the generation has moved
+        // on twice: each is copied out at once, and the generation read again after, so a list that moved on twice
+        // meanwhile is read again (at most a few times: it moves on with the menu's language alone).
+        for _ in 0..4 {
+            let generation = unsafe { crate::ffi::rx_settings_generation() };
+            let n = unsafe { crate::ffi::rx_setting_count() };
+            let mut out = Vec::with_capacity(usize::try_from(n).unwrap_or(0));
+            for i in 0..n {
+                let p = unsafe { crate::ffi::rx_setting_decl(i) };
+                if p.is_null() {
+                    break;
+                }
+                // SAFETY: not null, valid until the generation moves on twice (above).
+                out.push(copy(unsafe { &*p }));
+            }
+            if unsafe { crate::ffi::rx_settings_generation() } == generation {
+                return (generation, out);
+            }
+        }
+        (0, Vec::new())
+    }
+
+    fn copy(d: &MkwVkSettingDecl) -> Decl {
+        let n = usize::try_from(d.nchoices).unwrap_or(0);
+        let choices = if d.choices.is_null() {
+            Vec::new()
+        } else {
+            // SAFETY: nchoices pointers at choices, each NULL or a NUL-terminated string, as long as the declaration.
+            (0..n).map(|i| s(unsafe { *d.choices.add(i) })).collect()
+        };
+        Decl {
+            key: s(d.key),
+            page: s(d.page),
+            section: s(d.section),
+            kind: Kind::from_c(d.kind),
+            label: s(d.label),
+            help: s(d.help),
+            lo: d.lo,
+            hi: d.hi,
+            step: d.step,
+            default_value: d.default_value,
+            choices,
+            opens: s(d.opens),
+            verb: s(d.verb),
+            widget: s(d.widget),
+            flags: d.flags,
+        }
+    }
+
+    pub(super) fn state(key: &str) -> Option<State> {
+        let k = crate::c_string(key);
+        // SAFETY: the struct is plain data the renderer fills; zeroed first.
+        let mut st: MkwVkSettingState = unsafe { std::mem::zeroed() };
+        // SAFETY: a NUL-terminated key and a struct of the declared layout.
+        if unsafe { crate::ffi::rx_setting_state(k.as_ptr(), &raw mut st) } == 0 {
+            return None;
+        }
+        Some(State {
+            value: st.value,
+            shown: st.shown != 0,
+            fixed: st.fixed != 0,
+            text: field(&st.text),
+            hint: field(&st.hint),
+            locked: field(&st.locked),
+        })
+    }
+
+    pub(super) fn text(key: &str, value: i32) -> String {
+        let k = crate::c_string(key);
+        let mut out = [0 as c_char; 256];
+        // SAFETY: a NUL-terminated key and a buffer of its length.
+        unsafe { crate::ffi::rx_setting_text(k.as_ptr(), value, out.as_mut_ptr(), out.len()) };
+        field(&out)
+    }
+}
+
+#[cfg(all(test, feature = "fake"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_fake_renderer_answers_what_it_was_given() {
+        crate::fake::reset();
+        assert_eq!(list(), (0, Vec::new()));
+        let d = Decl { key: "vsync".into(), kind: Some(Kind::Choice), hi: 2, ..Decl::default() };
+        crate::fake::settings::put(vec![d.clone()]);
+        crate::fake::settings::put_state(
+            "vsync",
+            State { value: 1, shown: true, text: "On".into(), ..State::default() },
+        );
+        let (g, l) = list();
+        assert!(g > 0);
+        assert_eq!(l, vec![d]);
+        assert_eq!(state("vsync").map(|s| s.value), Some(1));
+        assert_eq!(set("vsync", 2), 1);
+        assert_eq!(state("vsync").map(|s| s.value), Some(2));
+        assert_eq!(set("nothing", 2), 0);
+        assert!(!press("vsync"));
+        assert_eq!(crate::fake::settings::asked(), vec!["set vsync 2".to_owned()]);
+    }
+
+    #[test]
+    fn a_kind_of_a_newer_renderer_is_none() {
+        assert_eq!(Kind::from_c(4), Some(Kind::Toggle));
+        assert_eq!(Kind::from_c(99), None);
+        assert!(Kind::Slider.has_value() && !Kind::Button.has_value());
+    }
+}

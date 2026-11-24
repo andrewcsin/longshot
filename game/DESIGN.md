@@ -224,6 +224,12 @@ pub struct SettingDecl {
   `game/menu/rows.c`'s static rows with an option id, are gone: those rows are the system mods' settings.) The renderer
   only draws, through `MkwVkHost`'s game entries (version 49). A row that needs ImGui of
   its own (the Mods page's list) stays drawn by the renderer, its data through `game.h`.
+- **The renderer's own settings, declared.** The other way round, the renderer declares every row of its Insert menu
+  (`MkwVkRenderer`'s `renderer_setting_*`, version 57: key, kind, label, help, range or choices, page and section, in the
+  menu's order, the game's rows among them) and keeps each row's effect; the **Settings** system mod (`mods/settings`)
+  draws them with the mods' UI and sends the player's changes back by key. Today it draws them as its own settings page,
+  beside the menu that still draws them itself; the contract and what is left are
+  [docs/dev/reference/settings-declarations.md](../docs/dev/reference/settings-declarations.md).
 - **Published values.** Site handlers on other threads read a setting through a `Published<T>` (an atomic the settings
   service stores on each change), never through the service.
 
@@ -980,7 +986,7 @@ switch_set` and `quit`). As designed, but:
   `HOS_MOD_TESTS_TIMEOUT`. *Changed from the C:* `HOS_MOD_TESTS=0` is no test run, as `runtime::dev_mode` already read
   it; the C took any value that was not empty.
 - **The trust file's list** with no `HOS_MOD_TESTS_PLAYER_LIST` is the player's list as the runtime names it
-  (`loader::list_path` beside `HOS_OPTIONS_FILE`, else the game folder's `mods.json`), not the host's chosen settings
+  (`loader::list_path`: `HOS_MODS_LIST`, else the game folder's `mods.json`), not the host's chosen settings
   file's folder, which the game side does not see.
 - The game's test mode's step runs after the loader's frame, before the workers and the services' frame (the C's
   `modrt_tests_frame` ran at the loader's frame too). A live `mod_test` in the test mode is refused ("the game runs its
@@ -1050,7 +1056,9 @@ port departs from the design below:
 - The list has lines of its own: **Reload the map to see the change** first, while `services::reload` offers it
   (`TabSnapshot::reload`, `GameModsSnapshot.reload_*`; `game_mod_edit` op 6 calls `MapReload::now` at once, from the
   menu's thread); **Restart now** while the order or a switch waits for the next start (`changed`; the restart
-  question's own Restart now, so a mod whose code waits for a build goes through the builder, `nrebuild` says so);
+  question's own Restart now, so a mod whose code waits for a build goes through the builder, `nrebuild` says so, and
+  `builder` whether the game has the builder's channel: `host/hos_relaunch.c` asks `game_restart_via_builder`, which
+  sends `restart_to_apply` and the game exits 0; without a channel the game starts itself again and the code waits);
   **Safe start** last (op 7 leaves `safe_start_once` in the user folder, then the menu restarts the game; the next
   start's loader config takes the file: `longshot-game::safe_start`. `GameModsSnapshot.safe_start` is 2 in that
   start, whose line restarts the game with its mods, and 1 for `HOS_NO_MODS`, which a restart keeps).
@@ -1058,8 +1066,8 @@ port departs from the design below:
   runtime publishes to `mods_page` each frame while the tab is read; the loader has none. A native mod's button
   setting has no row on its page (no `GAME_MOD_SETTING_*` kind for it; the game's settings draw it).
 - `changed` counts a live row as neither on nor off (its switch takes effect at once, so it asks for no restart).
-- The game folder's list is not carried and the build's note is left as it is with a list of the run's own: `HOS_OPTIONS_FILE`, as the C had it, and `HOS_MODS_LIST` (the launcher's instance list,
-  which the C did not know); nor in Safe start, which never writes the list.
+- The game folder's list is not carried and the build's note is left as it is with a list of the run's own, `HOS_MODS_LIST` (a launcher profile's
+  `profile.json`, which the C did not know); nor in Safe start, which never writes the list.
 - A mod's own sites (`sites.toml`) are its code: hashed as `sha256:` and the hex of the file, accepted into the trust
   file's `"accepted"`, found built when the build's `mod_sites.txt` names the mod with that hash; held back whole until
   both (docs `unsafe.md`). The C of this tree had no such acceptance; the hash's form is the trust file's.

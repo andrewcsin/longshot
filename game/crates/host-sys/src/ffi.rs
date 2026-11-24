@@ -31,6 +31,42 @@ pub struct GameCallMore {
     pub s1: *mut f32,
 }
 
+/// `MkwVkSettingDecl` of `gpu/vk/vk_api.h` (version 57): one of the Insert menu's settings as the renderer declares it.
+#[repr(C)]
+#[derive(Debug)]
+#[allow(missing_docs)]
+pub struct MkwVkSettingDecl {
+    pub key: *const c_char,
+    pub page: *const c_char,
+    pub section: *const c_char,
+    pub kind: c_int,
+    pub label: *const c_char,
+    pub help: *const c_char,
+    pub lo: c_int,
+    pub hi: c_int,
+    pub step: c_int,
+    pub default_value: c_int,
+    pub choices: *const *const c_char,
+    pub nchoices: c_int,
+    pub opens: *const c_char,
+    pub verb: *const c_char,
+    pub widget: *const c_char,
+    pub flags: c_int,
+}
+
+/// `MkwVkSettingState` of `gpu/vk/vk_api.h` (version 57): a row as it is now.
+#[repr(C)]
+#[derive(Debug)]
+#[allow(missing_docs)]
+pub struct MkwVkSettingState {
+    pub value: c_int,
+    pub shown: c_int,
+    pub fixed: c_int,
+    pub text: [c_char; 256],
+    pub hint: [c_char; 512],
+    pub locked: [c_char; 256],
+}
+
 /// One menu choice of an input recording's (`MovieMenu` of `host/input_movie.h`).
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
@@ -87,6 +123,11 @@ unsafe extern "C" {
     pub fn hos_sys_alloc(size: u64, align: u64) -> u64;
     /// Frees what the host allocated and handed the game side (`hos_romfs_read`'s, `hos_zs_read_romfs`'s buffers).
     pub fn hos_free(p: *mut c_void);
+    /// Asks the builder over the channel the game claimed at its start for a build and a new start
+    /// (`restart_to_apply`, host/builder_channel.c): 1 when it answered yes, 0 with no channel, -1 otherwise.
+    pub fn bc_restart_to_apply() -> c_int;
+    /// 1 when the game holds a channel to the builder that started it (host/builder_channel.c).
+    pub fn bc_has_channel() -> c_int;
 
     // ---- calling guest code (host/game_call.c) ----
 
@@ -235,13 +276,14 @@ unsafe extern "C" {
     pub fn hos_game_folder() -> *const c_char;
     /// The RomFS folder the game is served from (UTF-8), null for a .nup: set once before any game thread.
     pub static hos_romfs_dir: *const c_char;
-    /// The user folder (the player's settings; the saves' unless `HOS_SAVE_DIR`), UTF-8: set once before any game thread.
+    /// The user folder (the saves' unless a launcher profile keeps them), UTF-8: set once before any game thread.
     pub static hos_user_dir: *const c_char;
-    /// The folder the saves (`save/<uid>/`, `save-work/`) are kept in: a mod's save profile's, else `HOS_SAVE_DIR`'s,
+    /// The folder the saves (`save/<uid>/`, `save-work/`) are kept in: a mod's save profile's, else the launcher
+    /// profile's `saves/`,
     /// else the user folder (host/save_dir.h). Chosen once before any game thread.
     pub fn hos_saves_root() -> *const c_char;
     /// (host/nn_fs.c) A mod's save profile's folder keeps the run's saves from now on, made and checked as
-    /// `HOS_SAVE_DIR`'s is: `game_init`, before the guest's first instruction. One that cannot be used ends the start.
+    /// a launcher profile's `saves/` is: `game_init`, before the guest's first instruction. One that cannot be used ends the start.
     pub fn hos_saves_profile(folder: *const c_char);
     /// An environment switch's value, null when it is not set (`getenv`, as `env_on` reads it).
     pub fn hos_switch(name: *const c_char) -> *const c_char;
@@ -257,6 +299,25 @@ unsafe extern "C" {
     pub fn rx_option_set(id: c_int, value: c_int);
     /// `longshot_options.ini` written again by the Insert menu's writer, the game side's lines with it.
     pub fn hos_options_save();
+
+    // ---- the Insert menu's settings as declarations (host/rx_backend.c, version 57: renderer_settings.rs) ----
+
+    /// The declarations' generation (0 with no renderer).
+    pub fn rx_settings_generation() -> u64;
+    /// How many declarations there are.
+    pub fn rx_setting_count() -> c_int;
+    /// The i-th, null past the last: valid until the generation has moved on twice.
+    pub fn rx_setting_decl(i: c_int) -> *const MkwVkSettingDecl;
+    /// A row's state by key: 1, 0 no such row.
+    pub fn rx_setting_state(key: *const c_char, out: *mut MkwVkSettingState) -> c_int;
+    /// A value's text by key, into `out` (`cap` bytes).
+    pub fn rx_setting_text(key: *const c_char, value: c_int, out: *mut c_char, cap: usize);
+    /// A row's value set as the menu's arrows set it (1, 0, -1, -2).
+    pub fn rx_setting_set(key: *const c_char, value: c_int) -> c_int;
+    /// A button row's press, at the menu's next tick: 1 taken.
+    pub fn rx_setting_press(key: *const c_char) -> c_int;
+    /// A text row's text, at the menu's next tick: 1 taken.
+    pub fn rx_setting_put_text(key: *const c_char, utf8: *const c_char) -> c_int;
 
     // ---- input (host/nn_hid.c, host/game_host.c) ----
 

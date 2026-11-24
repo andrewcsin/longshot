@@ -945,7 +945,10 @@ impl BridgeQueue {
     fn state(&self, t: Ticket) -> TicketState {
         match &self.done {
             Some((done, outcome)) if *done == t.0 => TicketState::Done(outcome.clone()),
-            _ if self.taking == t.0 || (self.ticket == t.0 && self.asked.is_some()) => TicketState::Waiting,
+            // (taking 0 is none taken: no ticket is 0)
+            _ if (self.taking != 0 && self.taking == t.0) || (self.ticket == t.0 && self.asked.is_some()) => {
+                TicketState::Waiting
+            }
             _ => TicketState::Gone,
         }
     }

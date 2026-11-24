@@ -22,7 +22,7 @@ RUN_ALL_ARGS = ["--cc", "gcc"]
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
-import sitetable as hooks  # noqa: E402
+import sitecheck  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (tests/srccut.py: python -I leaves this folder off the path)
 from srccut import block   # noqa: E402
 
@@ -41,12 +41,12 @@ def check(cond, what):
 
 def site_checks():
     """the four functions' returns are hook sites with the engine's callback"""
-    sites = {x.name: x for x in hooks.load(BUILD)}
+    sites = {x.name: x for x in sitecheck.load(BUILD)}
     for name, function in SITES:
         x = sites.get(name)
         check(x is not None and (x.at, x.function) == ("return", function), "%s is not the return of %s" % (name, function))
         check("s0:f32:speed" in x.args, "%s does not name the speed it scales" % name)
-        check(hooks.host_sites().get(hooks.ident(name)) == name, "host/game/sites.def has no slot for " + name)
+        check(sitecheck.host_sites().get(sitecheck.ident(name)) == name, "host/game/sites.def has no slot for " + name)
     sites_def = (ROOT / "host" / "game" / "sites.def").read_text(encoding="utf-8")
     check(sites_def.count(", hos_site_camera_turn_speed)") == 4, "the four sites do not all call hos_site_camera_turn_speed")
 

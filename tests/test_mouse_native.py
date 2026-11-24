@@ -218,11 +218,11 @@ class MouseNativeTests(unittest.TestCase):
         """the camera's update hands the camera to hos_mouse_camera at its entry: the hook site camera.update (the text
         patch it replaced put the same call first in f_80644c80)"""
         sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves this folder off the path)
-        from sitecheck import site, callback, hooks
+        from sitecheck import site, callback
         x = site("camera.update", "f_80644c80")
         self.assertIn("x0:ptr:camera", x.args)
         self.assertIn("hos_mouse_camera(c->x[0]);\n    return 0;", callback("int hos_site_mouse_camera("))
-        self.assertNotIn("return;", hooks.line(x))   # (the update runs on: the hook only looks)
+        self.assertFalse(x.can_return)   # (the update runs on: the hook only looks)
 
     def test_turns_the_player_camera(self):
         if sys.platform == "win32":

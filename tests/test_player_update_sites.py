@@ -17,7 +17,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves this folder off the path)
-from sitecheck import check, site, callback, hooks  # noqa: E402
+from sitecheck import check, site, callback  # noqa: E402
 
 SITES = (
     ("player.update", "f_82c415e0", 0x14c, "hos_site_player_update", "hos_oot_lift_player(c, c->x[19]);", "x19:ptr:actor"),
@@ -31,7 +31,7 @@ def main():
     for name, function, offset, fn, call, arg in SITES:
         x = site(name, function, "before", offset)
         check(arg in x.args, "%s does not name %s" % (name, arg))
-        check("return;" not in hooks.line(x), "%s's hook leaves the function" % name)
+        check(not x.can_return, "%s's hook leaves the function" % name)
         check(call + "\n    return 0;" in callback("int %s(" % fn), "%s does not call %s" % (name, call))
     print("PASS: Link's update, his pose and the flight's rotation reach the host through before sites, as the patches did")
 

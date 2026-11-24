@@ -18,7 +18,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves this folder off the path)
-from sitecheck import check, site, callback, hooks  # noqa: E402
+from sitecheck import check, site, callback  # noqa: E402
 
 SITES = (
     ("menu.focus", "f_802ed660", "hos_site_menu_focus", "hos_oot_menu_focus(c, c->x[0], c->x[1], c->x[30]);"),
@@ -33,7 +33,7 @@ def main():
     sites_def = (Path(__file__).resolve().parents[1] / "host" / "game" / "sites.def").read_text(encoding="utf-8")
     for name, function, fn, call in SITES:
         x = site(name, function)
-        check("return;" not in hooks.line(x), "%s's hook returns from the function" % name)
+        check(not x.can_return, "%s's hook returns from the function" % name)
         check(call + "\n    return 0;" in callback("int %s(" % fn), "%s does not call %s" % (name, call))
         check('"%s", %s)' % (name, fn) in sites_def, "%s's slot does not name %s" % (name, fn))
     patches = (Path(__file__).resolve().parents[1] / "builder" / "crates" / "edits" / "src" / "patches.rs").read_text(encoding="utf-8")

@@ -42,6 +42,8 @@ pub const CONTAINER_GYAML: &str = "Obj_Heart_Container";
 
 /// The most bytes a map file is read to.
 const MAP_LIMIT: usize = 1 << 30;
+/// The dictionary the map files' frames are made with, by its name in the game's `Pack/ZsDic.pack.zs`.
+const MAP_DICTIONARY: &str = "bcett.byml.zsdic";
 
 // ---- the map files: BYML, read with bounds (anything short or odd is "not found") ----
 
@@ -203,9 +205,10 @@ pub fn load() -> Option<Loaded> {
     let mut ids = [0u64; CONTAINERS];
     let mut got = 0;
     for dungeon in DUNGEONS {
-        // (each map a frame made with bcett.byml.zsdic: the host finds it by the frame's dictionary id)
+        // (each map a frame made with bcett.byml.zsdic: the host finds it by the frame's dictionary id, or by that name
+        // for a frame that names none)
         let path = format!("Banc/{dungeon}/{dungeon}_Static.bcett.byml.zs");
-        let Some(map) = host_sys::romfs::read_zs(&path, MAP_LIMIT) else { continue };
+        let Some(map) = host_sys::romfs::read_zs_named(&path, MAP_LIMIT, Some(MAP_DICTIONARY)) else { continue };
         if let Some(one) = byml_actor_ids(&map, CONTAINER_GYAML, 1)
             && let [id] = one[..]
         {

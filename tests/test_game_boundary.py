@@ -184,8 +184,8 @@ def main():
         ("host/nn_hid.c", '#include "../game/oot_sprint.h"\n', "a game header's include"),
         ("host/nn_hid.c", "int oot_planted(void);\n", "an oot_ name"),
         ("gpu/vk/menu/audio.cpp", '#include "../../game/flags.h"\n', "a game header through the renderer's -I gpu/vk"),
-        ("game/oot_menu.c", "#include <control.h>\n", "a host header through -I host, with <...>"),
-        ("game/oot_menu.c", "extern const char *hos_romfs_dir;\n", "a host symbol host/game_host.h does not give"),
+        ("game/crates/script/shim/qjs_shim.c", "#include <control.h>\n", "a host header through -I host, with <...>"),
+        ("game/crates/script/shim/qjs_shim.c", "extern const char *hos_romfs_dir;\n", "a host symbol host/game_host.h does not give"),
     )
     given = "".join(comments_out(read(h)) for h in ("host/game_host.h", "host/hos.h", "host/romfs.h"))
     if re.search(r"\bhos_romfs_dir\b", given):

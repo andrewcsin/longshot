@@ -1,6 +1,5 @@
-//! The host's C files the game compiles ([`host_sources`]): the game's, game/ beside host/, among them (the frame
-//! phases, game/phases.c, which tests/test_game_phases.py builds and runs; not game/menu/, whose rows are the game side's
-//! Rust now), on both OSes.
+//! The host's C files the game compiles ([`host_sources`]): any C of the game's, game/ beside host/, among them, on both
+//! OSes. The checkout's own game/ has none: the game side is Rust (game/crates, linked as liblongshot_rs.a).
 
 use super::*;
 
@@ -29,10 +28,7 @@ fn the_game_compiles_game_s_files_on_both_oses() {
             .collect()
     };
     assert_eq!(names(false, false), ["host/display.c", "host/hos_main.c", "game/phases.c"]);
-    assert_eq!(
-        names(false, true),
-        ["host/dav1d_av1.c", "host/display.c", "host/hos_main.c", "game/phases.c"]
-    );
+    assert_eq!(names(false, true), ["host/dav1d_av1.c", "host/display.c", "host/hos_main.c", "game/phases.c"]);
     assert_eq!(
         names(true, false),
         [
@@ -44,12 +40,17 @@ fn the_game_compiles_game_s_files_on_both_oses() {
             "host/posix/prof.c"
         ]
     );
-    // (the checkout's own)
+    // (the checkout's own: the host's C, none of the game's)
     let real = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../host");
     for linux in [false, true] {
+        let srcs = host_sources(&real, &real.join("posix"), linux, false);
         assert!(
-            host_sources(&real, &real.join("posix"), linux, false).iter().any(|p| p.ends_with("game/phases.c")),
-            "game/phases.c is not compiled (linux: {linux})"
+            srcs.iter().any(|p| p.ends_with("host/hos_main.c")),
+            "host/hos_main.c is not compiled (linux: {linux})"
+        );
+        assert!(
+            !srcs.iter().any(|p| p.parent().is_some_and(|d| d.ends_with("game"))),
+            "C of game/ is compiled, but the game side is Rust (linux: {linux})"
         );
     }
 }

@@ -1880,12 +1880,28 @@ pub mod romfs {
     /// zstd, or it decodes to more than `limit` bytes. The stand-in host's RomFS files are taken as decoded already.
     #[must_use]
     pub fn read_zs(rel: &str, limit: usize) -> Option<Vec<u8>> {
+        read_zs_named(rel, limit, None)
+    }
+
+    /// [`read_zs`], a frame that names no dictionary (its id left out, as some of the game's files are) decoded with
+    /// the game's dictionary `named` (`bcett.byml.zsdic` for a map file); `None`: such a frame is not read.
+    #[must_use]
+    pub fn read_zs_named(rel: &str, limit: usize, named: Option<&str>) -> Option<Vec<u8>> {
         #[cfg(not(feature = "fake"))]
         {
             let r = crate::c_string(rel);
+            let dict = named.map(crate::c_string);
             let mut n = 0usize;
-            // SAFETY: a NUL-terminated path and a local; the host returns null or a malloc'd buffer of n bytes.
-            let p = unsafe { crate::ffi::hos_zs_read_romfs(r.as_ptr(), &raw mut n, limit) };
+            // SAFETY: NUL-terminated strings (or null) and a local; the host returns null or a malloc'd buffer of n
+            // bytes.
+            let p = unsafe {
+                crate::ffi::hos_zs_read_romfs_named(
+                    r.as_ptr(),
+                    &raw mut n,
+                    limit,
+                    dict.as_ref().map_or(core::ptr::null(), |d| d.as_ptr()),
+                )
+            };
             if p.is_null() {
                 return None;
             }
@@ -1897,6 +1913,7 @@ pub mod romfs {
         }
         #[cfg(feature = "fake")]
         {
+            let _ = named;
             crate::fake::romfs_get(rel).filter(|b| b.len() <= limit)
         }
     }

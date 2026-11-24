@@ -323,6 +323,8 @@ unsafe extern "C" {
     /// A `.zs` file of the RomFS read and decoded whole (with the game's dictionaries), at most `limit` bytes decoded
     /// (malloc'd, freed with [`hos_free`]; `*n` its size); null when none, larger, or not zstd.
     pub fn hos_zs_read_romfs(rel: *const c_char, n: *mut usize, limit: usize) -> *mut u8;
+    /// The same, a frame that names no dictionary decoded with the game's dictionary `named` (null: none).
+    pub fn hos_zs_read_romfs_named(rel: *const c_char, n: *mut usize, limit: usize, named: *const c_char) -> *mut u8;
     /// The size a `.zs` file of the RomFS decodes to, as its frame says; 0 when there is none.
     pub fn hos_zs_romfs_content_size(rel: *const c_char) -> u64;
     /// `rel`'s spelling in the RomFS (a file or a folder), its letters in any case, into `out` (`cap` bytes): 1 with

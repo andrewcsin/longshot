@@ -1269,13 +1269,13 @@ pub mod input {
     }
 
     /// The mouse's movement since the last call, the menu's sensitivity applied, while the window captures the mouse
-    /// (`hos_pointer_take`); `None` while it does not (what moved meanwhile is dropped).
+    /// (`hos_pointer_motion`); `None` while it does not (what moved meanwhile is dropped).
     #[must_use]
     pub fn pointer_take() -> Option<(f64, f64)> {
         let (mut dx, mut dy) = (0.0, 0.0);
         #[cfg(not(feature = "fake"))]
         // SAFETY: dx and dy are locals.
-        let captured = unsafe { crate::ffi::hos_pointer_take(&raw mut dx, &raw mut dy) } != 0;
+        let captured = unsafe { crate::ffi::hos_pointer_motion(&raw mut dx, &raw mut dy) } != 0;
         #[cfg(feature = "fake")]
         let captured = crate::fake::pointer_take(&mut dx, &mut dy);
         captured.then_some((dx, dy))

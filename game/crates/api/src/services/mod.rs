@@ -51,6 +51,7 @@ pub mod game;
 pub mod gfx;
 pub mod hooks;
 pub mod host;
+pub mod inspect;
 pub mod input;
 pub mod items;
 pub mod longshot;
@@ -61,6 +62,7 @@ mod slots;
 mod store;
 pub mod time;
 pub mod together;
+pub mod ui;
 pub mod world;
 pub mod writes;
 
@@ -137,6 +139,12 @@ pub struct Services {
     audio: RefCell<audio::AudioService>,
     together: RefCell<together::TogetherService>,
     net: RefCell<net::NetService>,
+    /// The mods' UI.
+    pub(crate) ui: RefCell<ui::UiService>,
+    /// The inspector's view and asks.
+    pub(crate) inspect: RefCell<inspect::InspectState>,
+    /// The mods' last lines (shared with the workers' services and the engine).
+    pub(crate) log_rings: inspect::LogRings,
     pub(crate) start: RefCell<Option<native::StartInfo>>,
     /// Each native mod's manifest's sites (the only ones its handlers may use), set at its start.
     pub(crate) native_sites: RefCell<BTreeMap<ModId, Vec<&'static str>>>,
@@ -184,6 +192,9 @@ impl Services {
             audio: RefCell::default(),
             together: RefCell::default(),
             net: RefCell::default(),
+            ui: RefCell::default(),
+            inspect: RefCell::default(),
+            log_rings: inspect::LogRings::default(),
             start: RefCell::default(),
             native_sites: RefCell::default(),
             disk: Arc::clone(&cfg.disk),
@@ -297,6 +308,7 @@ impl Services {
         self.audio_gone(main, id);
         self.together_gone(id);
         self.net_gone(id);
+        self.ui_gone(id);
     }
 
     /// At the acquire phase, before the mods' frame event: the save's moments (the journal follows them), and the

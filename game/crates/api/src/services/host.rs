@@ -378,6 +378,18 @@ pub trait InPlace: Send + Sync {
     fn visit(&self, row: usize, visit: &mut super::hooks::HookVisit) -> Option<game_sites::modsite::Answer>;
 }
 
+/// Where the mods' UI goes (`longshot-game::ui`, the renderer's `game_ui_snapshot` and `game_ui_post`).
+pub trait UiSink: Send + Sync {
+    /// The newest snapshot, in place of the last (the renderer takes it at its next present).
+    fn publish(&self, s: Arc<super::ui::snapshot::Snapshot>);
+    /// The events the renderer posted since the last call, in the order they came.
+    fn take_events(&self) -> Vec<super::ui::UiEvent>;
+    /// Events dropped so far (more than `ui::EVENTS` waiting), all told.
+    fn dropped(&self) -> u64 {
+        0
+    }
+}
+
 /// The host's parts the services use, each optional.
 #[derive(Clone, Default)]
 pub struct Hosts {
@@ -399,6 +411,8 @@ pub struct Hosts {
     pub reader: Option<Arc<dyn ContentReader>>,
     /// The mods' serial sites told in place (none: every visit is told at the next frame).
     pub in_place: Option<Arc<dyn InPlace>>,
+    /// Where the mods' UI goes.
+    pub ui: Option<Arc<dyn UiSink>>,
 }
 
 impl super::Services {

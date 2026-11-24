@@ -269,19 +269,27 @@ fn scripts_subs(scripts: &dyn ScriptHost, ev: EventId) -> Vec<(ModId, Option<Val
     scripts.subscriptions(ev as u16)
 }
 
-impl GameApi for Services {
-    fn state(&self, _cx: &mut CallCx<'_>) -> ApiResult<GameState> {
+impl Services {
+    /// `game.state()`'s value now (a native mod's through [`super::ModApi::game_state`]).
+    #[must_use]
+    pub fn game_state_now(&self) -> GameState {
         let s = oot::state::read();
         let mode = self.game_mode();
         let s = s.unwrap_or_default();
-        Ok(GameState {
+        GameState {
             frame: self.frame_no(),
             mode,
             // (the game's names are ASCII; anything else: nothing)
             map: s.map.filter(|m| !m.is_empty() && m.is_ascii()),
             age: s.child.map(|c| if c { Age::Child } else { Age::Adult }),
             time_of_day: s.hours.filter(|h| (0.0..24.0).contains(h)),
-        })
+        }
+    }
+}
+
+impl GameApi for Services {
+    fn state(&self, _cx: &mut CallCx<'_>) -> ApiResult<GameState> {
+        Ok(self.game_state_now())
     }
 
     fn after(&self, cx: &mut CallCx<'_>, seconds: f64, r#fn: CallbackId) -> ApiResult<()> {

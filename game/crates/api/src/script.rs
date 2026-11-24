@@ -81,6 +81,24 @@ pub trait ScriptHost {
         None
     }
 
+    /// A kept callback called as [`ScriptHost::call_kept`] calls it, but under `budget_ns` in place of the callback
+    /// budget and with its time not counted in the mod's frame (a mod's first UI flush: part of its start, as its
+    /// entry module is).
+    #[allow(clippy::too_many_arguments)]
+    fn call_kept_long(
+        &mut self,
+        main: &MainThread,
+        services: &mut Services,
+        id: &ModId,
+        cb: CallbackId,
+        args: &[Value],
+        at: &str,
+        budget_ns: i64,
+    ) -> Option<Value> {
+        let _ = budget_ns;
+        self.call_kept(main, services, id, cb, args, at)
+    }
+
     /// Whether a mod's callback is still kept (its subscription not ended).
     fn callback_live(&self, id: &ModId, cb: CallbackId) -> bool {
         let _ = (id, cb);

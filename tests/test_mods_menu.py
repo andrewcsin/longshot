@@ -215,7 +215,7 @@ int main() {
     CHECK(last_set == "local/a speed null");
     key(UP), key(UP);
     CHECK(sel_kind() == 'p');
-    key(ENTER);   /* (its Permissions) */
+    key(ENTER), key(UP);   /* (its Permissions; the title is never chosen) */
     CHECK(mods_view == MODS_PERMS && kinds_now() == "tqq" && sel_kind() == 'q');
     key(ENTER);   /* (a required one: not switched here) */
     CHECK(last_perm.empty());

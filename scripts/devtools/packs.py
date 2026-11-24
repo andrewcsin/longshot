@@ -28,8 +28,8 @@ checkout's own builder/ (docs/dev/developing.md, *Test a change against a base*)
     dev.py packs run [--tree T] -- ARGS...
         longshot-builder of the checkout T (default this one) with ARGS: its build, update, lift or compile with T as its
         --root and the PC's stores as its --store, in T's own work folder of the development folder's work/, unless ARGS
-        name others, with the development folder's builder-cache/ as its cache, as a job of the PC's queue (what `dev.py
-        game`, `vk` and `mise run build` run).
+        name others, with the development folder's builder-cache/ and builder-data/ as its cache and data folders, as a
+        job of the PC's queue (what `dev.py game`, `vk` and `mise run build` run).
     dev.py packs warm DIR --run "CMD with {runtime}" [--run ...]
         Play a runtime with no pack once per command (split as a POSIX shell would), copy the caches play made or grew
         into the base's game folder and delete the runtime: every later runtime starts warm for those scenes.

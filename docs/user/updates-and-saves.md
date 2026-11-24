@@ -46,7 +46,8 @@ When you report a problem, say the exact version: it's on the launcher's home pa
 
 Each version also ships a file for [RecompLauncher](https://recomplauncher.com)
 (`longshot-builder-<version>-<system>-recomplauncher.zip`). It only finds releases on GitHub, so for now add a downloaded
-one to it by hand. The game reads your `.nup` where it is: keep it there.
+one to it by hand. The game reads your `.nup` where it is: keep it there. The program to start is `Longshot.exe`
+(`Longshot.x86_64` on Linux): it brings the game up to date and starts it, so a shortcut or a Steam entry points there.
 ## Where the files go
 
 The build reads your game and never changes it.

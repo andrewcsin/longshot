@@ -12,7 +12,10 @@
 //! longshot-builder sources                                            (the sources it carries, unpacked: their folder)
 //! longshot-builder perf-report <folder> [--send | --tick on|off [--keep-sent on|off]]  (the performance statistics)
 //! longshot-builder stamps [--root <tools>]                            (what a launcher keys shader caches by)
+//! longshot-builder play [--game <file.nup | dump folder>] [game arguments]  (the folder beside it updated, the game started)
 //! ```
+//!
+//! Named `Longshot.exe` or `Longshot.x86_64` (RecompLauncher's zip) and given no command, it plays (play.rs).
 //!
 //! A release's program carries the sources it builds the game from (build_driver::sources), unpacked into its cache at
 //! the first use; `--root <checkout>` (or `LONGSHOT_ROOT`) builds from a checkout instead, as a developer's must.
@@ -29,6 +32,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 mod dev;
+mod play;
 
 const USAGE: &str =
     "usage: longshot-builder build --game <file.nup | dump folder> --out <folder> [--work <dir>] [--store <dir>]
@@ -50,6 +54,9 @@ const USAGE: &str =
        longshot-builder sources [--json]
        longshot-builder perf-report <game folder> [--send | --tick on|off [--keep-sent on|off]] [--json]
        longshot-builder stamps [--root <tools>] [--json]
+       longshot-builder play [--game <file.nup | dump folder>] [game arguments]
+                            (the game folder Longshot beside this program updated or built, then the game started;
+                            by the name Longshot.exe or Longshot.x86_64, with no command, it plays)
        longshot-builder --version
 Every command also takes --cache <folder> (the per-user cache), --ngx-sdk <folder> (NVIDIA's NGX SDK, for DLSS) and
 --builder-exe <file> (the builder longshot_version.txt names: a launcher's)";
@@ -233,8 +240,8 @@ fn drive_error(e: Error) -> Error {
     )
 }
 
-/// The error said: a player's as it is, the builder's own with where the log is.
-fn say_error(r: &Reporter, e: Error, log: Option<&Path>) {
+/// The error said: a player's as it is, the builder's own with where the log is. Its text.
+fn say_error(r: &Reporter, e: Error, log: Option<&Path>) -> String {
     let e = drive_error(e);
     let text = match (&e, log) {
         (Error::Player { .. }, _) => e.to_string(),
@@ -244,7 +251,8 @@ fn say_error(r: &Reporter, e: Error, log: Option<&Path>) {
         ),
         (_, None) => format!("The builder stopped on an error: {e}."),
     };
-    r.send(Event::Error { code: e.code(), text });
+    r.send(Event::Error { code: e.code(), text: text.clone() });
+    text
 }
 
 fn format(a: &Args) -> Format {
@@ -281,27 +289,25 @@ fn build_options(a: &Args) -> Result<BuildOptions> {
 
 /// A build or an update.
 fn build_cmd(a: &Args) -> ExitCode {
-    let (o, p) = match build_options(a).and_then(|o| Places::of(&o).map(|p| (o, p))) {
-        Ok(x) => x,
-        Err(e) => {
-            say_error(&Reporter::stdout(format(a)), e, None);
-            return ExitCode::FAILURE;
-        }
+    let done = match build_options(a) {
+        Ok(o) => run_build(&o, format(a)),
+        Err(e) => Err(say_error(&Reporter::stdout(format(a)), e, None)),
     };
+    if done.is_ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+}
+
+/// A build or an update with options `o`, said in `format` on stdout and in the logs (the work folder's, `o.log`):
+/// the error's text when it stopped.
+fn run_build(o: &BuildOptions, format: Format) -> std::result::Result<(), String> {
+    let p = Places::of(o).map_err(|e| say_error(&Reporter::stdout(format), e, None))?;
     let log = p.work.log();
-    on_panic(format(a), [Some(log.clone()), o.log.clone()].into_iter().flatten().collect());
+    on_panic(format, [Some(log.clone()), o.log.clone()].into_iter().flatten().collect());
     let mut files: Vec<&Path> = vec![&log];
     if let Some(l) = &o.log {
         files.push(l);
     }
-    let r = Reporter::to(format(a), Box::new(build_driver::log::Tee::new(Box::new(std::io::stdout()), &files)));
-    match build::build(&o, &p, &Stages::real(), &r) {
-        Ok(_) => ExitCode::SUCCESS,
-        Err(e) => {
-            say_error(&r, e, Some(&log));
-            ExitCode::FAILURE
-        }
-    }
+    let r = Reporter::to(format, Box::new(build_driver::log::Tee::new(Box::new(std::io::stdout()), &files)));
+    build::build(o, &p, &Stages::real(), &r).map(|_| ()).map_err(|e| say_error(&r, e, Some(&log)))
 }
 
 /// The places of a developer's one-stage command in `--work`.
@@ -503,8 +509,16 @@ fn version_line(pack: &[u8]) -> String {
 }
 
 fn main() -> ExitCode {
+    // (Windows: RecompLauncher's Longshot.exe is a windowed program, release_cmd.rs: what it starts opens no window)
+    build_core::hidden_console();
     build_driver::sources::set_embedded(carried::SOURCES);
     let args: Vec<String> = std::env::args().skip(1).collect();
+    let exe = std::env::current_exe().unwrap_or_default();
+    if let Some(game_args) = play::wanted(&exe, &args) {
+        let release = build_driver::sources::carried_release(carried::SOURCES).map(|(release, _)| release);
+        // (the game's status as it is: on Windows a 32-bit one)
+        std::process::exit(play::run(&exe, &game_args, run_build, release.as_deref()));
+    }
     match args.first().map(String::as_str) {
         Some("dev") => return dev::run(&args[1..]),
         Some("--version") => {
@@ -625,6 +639,16 @@ mod tests {
         assert_eq!(a.upscalers.map(|u| u.len()), Some(m["prepare"]["options"].as_array().unwrap().len()));
         let programs: Vec<&str> =
             m["prepare"]["program"].as_array().unwrap().iter().map(|p| p.as_str().unwrap()).collect();
-        assert_eq!(programs, ["longshot-builder", "longshot-builder.exe"], "the names the release's zip holds it by");
+        assert_eq!(programs, play::NAMES, "the names the release's zip holds it by");
+        let name = Path::new(programs[0]);
+        assert!(play::wanted(name, &line).is_none(), "by that name, prepare's line is still a build");
+        // (start: the same program, which plays by its name with no command; Easy Setup or not, it is what runs)
+        let start: Vec<&str> = m["start"]["program"].as_array().unwrap().iter().map(|p| p.as_str().unwrap()).collect();
+        assert_eq!(start, programs, "the one program players start, and the one that builds");
+        assert!(m["start"].get("args").is_none());
+        assert!(play::wanted(name, &[]).is_some());
+        assert_eq!(m["exit_codes"][play::NOT_BUILT.to_string()].as_str().map(|t| t.contains("Easy Setup")), Some(true));
+        assert!(m["exit_codes"][play::FAILED.to_string()].as_str().unwrap().contains(play::LOG));
+        assert_eq!(m["folders"]["game"][0]["path"], format!("{{install}}/{}", play::FOLDER));
     }
 }

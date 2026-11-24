@@ -1,5 +1,5 @@
 //! What only the system can tell or do: the memory free, what a process tree holds, keeping the PC awake, a file
-//! removed when the PC restarts, the registry.
+//! removed when the PC restarts, the registry, a hidden console and a message box.
 //!
 //! Linux reads `/proc`; Windows calls the Win32 functions through `windows-sys`, the builder's one place with `unsafe`
 //! (each call is a plain query on memory this module owns).
@@ -33,8 +33,28 @@ pub fn machine_registry(path: &str) -> (Vec<(String, String)>, Vec<String>) {
     imp::machine_registry(path)
 }
 
+/// Windows: a hidden console for a process that has none (RecompLauncher's `Longshot.exe`, a windowed program, started
+/// by a launcher, a shortcut or Steam), so the console programs it starts (the compilers, the shader preparation) share
+/// it instead of each opening a window of its own. Its standard handles stay the ones it was given, so what it starts
+/// inherits those (the game, given none, writes its log file). Nothing to do with a console already, or elsewhere.
+pub fn hidden_console() {
+    imp::hidden_console();
+}
+
+/// Windows: `text` in a message box titled `title` (an error's icon when `error`), until the player closes it: true
+/// when it was shown. Nothing elsewhere (false).
+pub fn message_box(title: &str, text: &str, error: bool) -> bool {
+    imp::message_box(title, text, error)
+}
+
 #[cfg(not(windows))]
 mod imp {
+    pub(super) fn hidden_console() {}
+
+    pub(super) fn message_box(_title: &str, _text: &str, _error: bool) -> bool {
+        false
+    }
+
     pub(super) fn machine_registry(_path: &str) -> (Vec<(String, String)>, Vec<String>) {
         (Vec::new(), Vec::new())
     }
@@ -186,6 +206,63 @@ mod imp {
                 std::mem::size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32,
             );
         }
+    }
+
+    pub(super) fn hidden_console() {
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::System::Console::{
+            AttachConsole, GetConsoleCP, GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+            SetStdHandle,
+        };
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        // SAFETY: a plain query: 0 when this process has no console.
+        if unsafe { GetConsoleCP() } != 0 {
+            return;
+        }
+        // (a console made with no window belongs to a process started so: cmd.exe, waiting on its own input, holds it
+        // while this process joins it, then goes; the console stays while this process is in it)
+        let system = std::env::var_os("SystemRoot").map_or_else(|| "C:\\Windows".into(), std::path::PathBuf::from);
+        let Ok(mut holder) = std::process::Command::new(system.join("System32").join("cmd.exe"))
+            .args(["/d", "/q", "/k"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+        else {
+            return;
+        };
+        let ids = [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE];
+        // SAFETY: plain queries of this process's standard handles.
+        let given = ids.map(|id| unsafe { GetStdHandle(id) });
+        // (its console is made as it starts: tried again for up to a second)
+        for _ in 0..100 {
+            // SAFETY: joins the console of a running process of ours; nothing is kept past the call.
+            if unsafe { AttachConsole(holder.id()) } != 0 {
+                for (id, handle) in ids.into_iter().zip(given) {
+                    // SAFETY: the handle this process had there before, given back.
+                    unsafe { SetStdHandle(id, handle) };
+                }
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let _ = holder.kill();
+        let _ = holder.wait();
+    }
+
+    pub(super) fn message_box(title: &str, text: &str, error: bool) -> bool {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            MB_ICONERROR, MB_ICONINFORMATION, MB_OK, MB_SETFOREGROUND, MessageBoxW,
+        };
+        let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+        let (title, text) = (wide(title), wide(text));
+        let icon = if error { MB_ICONERROR } else { MB_ICONINFORMATION };
+        // SAFETY: both texts are NUL-ended and live across the call; no owner window.
+        let shown = unsafe {
+            MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), MB_OK | icon | MB_SETFOREGROUND)
+        };
+        shown != 0
     }
 
     pub(super) fn delete_at_restart(path: &std::path::Path) {

@@ -24,8 +24,9 @@
 //! files <full file> --version <tag> --platform <p> --work <folder> [--runner <program>] [--api <url>] [--repo <o/n>]
 //!                      a release's stamps, deltas and manifest beside its full file (fetch-bases, then deltas)
 //! recomplauncher <full file> [--out <folder>] [--root <checkout>]
-//!                      RecompLauncher's release file: the full file as longshot-builder (.exe on Windows) and the
-//!                      checkout's recomplauncher.json, zipped, stored, the same files giving the same zip
+//!                      RecompLauncher's release file: the full file as Longshot.exe (Windows, made a windowed program)
+//!                      or Longshot.x86_64 (Linux), the program players start (play.rs), and the checkout's
+//!                      recomplauncher.json, zipped, stored, the same files giving the same zip
 //! ```
 //!
 //! `--root` defaults to the checkout this runs in (the first folder at or above it with a tools.lock). Exit status 1
@@ -332,10 +333,32 @@ pub fn stored_zip(files: &[(&str, &[u8], u32)]) -> Vec<u8> {
     out
 }
 
-/// RecompLauncher's release file for the full file at `full`, into `out`: the program as longshot-builder (.exe on
-/// Windows), the name recomplauncher.json's prepare runs, and `manifest` (recomplauncher.json) beside it, where
-/// RecompLauncher reads it. Stored, not compressed (the program is compressed inside already); the program in it is
-/// the full file byte for byte, which SHA256SUMS names too. Returns its path.
+/// The Windows program `exe` made a windowed one: its PE subsystem 2 (Windows GUI), not 3 (console). Started by
+/// RecompLauncher, a shortcut or Steam it then opens no console window, and what it starts shares a hidden one
+/// (build-core's `hidden_console`); its output still reaches whoever reads its stdout (RecompLauncher's prepare). That
+/// one field changes: the image carries no signature, and Windows checks no checksum of a program.
+fn windowed(mut exe: Vec<u8>) -> Result<Vec<u8>, String> {
+    let u16_at = |b: &[u8], i: usize| b.get(i..i + 2).map(|s| u16::from_le_bytes([s[0], s[1]]));
+    let pe = exe.get(0x3c..0x40).map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]) as usize);
+    let pe = pe.filter(|&pe| exe.starts_with(b"MZ") && exe.get(pe..pe + 4) == Some(b"PE\0\0".as_slice()));
+    let Some(pe) = pe else { return Err("the Windows program is not a PE image".into()) };
+    // (the optional header after the 24 bytes of signature and file header; its subsystem at 68, PE32 or PE32+)
+    let (optional, subsystem) = (pe + 24, pe + 24 + 68);
+    if !matches!(u16_at(&exe, optional), Some(0x10b | 0x20b)) {
+        return Err("the Windows program has no optional header".into());
+    }
+    match u16_at(&exe, subsystem) {
+        Some(2 | 3) => exe[subsystem..subsystem + 2].copy_from_slice(&2u16.to_le_bytes()),
+        other => return Err(format!("the Windows program's subsystem is {other:?}, not a console's or a window's")),
+    }
+    Ok(exe)
+}
+
+/// RecompLauncher's release file for the full file at `full`, into `out`: the program players start, named as play.rs
+/// plays by (`Longshot.exe`, made a windowed program by [`windowed`], or `Longshot.x86_64`), which recomplauncher.json's
+/// `start` and `prepare` both run, and `manifest` (recomplauncher.json) beside it, where RecompLauncher reads it.
+/// Stored, not compressed (the program is compressed inside already); on Linux the program is the full file byte for
+/// byte, on Windows all but its subsystem. Returns its path.
 fn recomplauncher(full: &Path, out: Option<&Path>, manifest: &Path) -> Result<PathBuf, String> {
     let name = full.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let (version, platform) = release_of(&name).ok_or_else(|| {
@@ -346,7 +369,8 @@ fn recomplauncher(full: &Path, out: Option<&Path>, manifest: &Path) -> Result<Pa
     let to = dir.join(RECOMPLAUNCHER.replace("{v}", &version).replace("{p}", platform));
     let program = std::fs::read(full).map_err(|e| format!("{}: {e}", full.display()))?;
     let json = std::fs::read(manifest).map_err(|e| format!("{}: {e}", manifest.display()))?;
-    let exe = if name.ends_with(".exe") { "longshot-builder.exe" } else { "longshot-builder" };
+    let [windows, linux] = crate::play::NAMES;
+    let (exe, program) = if name.ends_with(".exe") { (windows, windowed(program)?) } else { (linux, program) };
     let zip = stored_zip(&[(exe, &program, 0o755), ("recomplauncher.json", &json, 0o644)]);
     let mut new = to.as_os_str().to_owned();
     new.push(".new");
@@ -525,7 +549,8 @@ mod tests {
         let manifest = checkout.join("recomplauncher.json");
         for (platform, exe) in rd::PLATFORMS {
             let full = d.join(format!("longshot-builder-v3.2.0-{platform}{exe}"));
-            std::fs::write(&full, format!("the program {platform}")).unwrap();
+            let program = if exe.is_empty() { b"the program".to_vec() } else { fake_pe(3) };
+            std::fs::write(&full, &program).unwrap();
             let out = recomplauncher(&full, None, &manifest).unwrap();
             assert_eq!(out, d.join(format!("longshot-builder-v3.2.0-{platform}-recomplauncher.zip")));
             let first = std::fs::read(&out).unwrap();
@@ -533,13 +558,36 @@ mod tests {
             assert_eq!(std::fs::read(&out).unwrap(), first, "the same files make the same zip");
             let files = read_zip(&first);
             let names: Vec<&str> = files.iter().map(|f| f.0.as_str()).collect();
-            assert_eq!(names, [format!("longshot-builder{exe}").as_str(), "recomplauncher.json"]);
-            assert_eq!(files[0].1, std::fs::read(&full).unwrap());
+            let name = if exe.is_empty() { "Longshot.x86_64" } else { "Longshot.exe" };
+            assert_eq!(names, [name, "recomplauncher.json"], "the program players start, not a builder");
+            assert_eq!(files[0].1, if exe.is_empty() { program } else { fake_pe(2) }, "Windows': a windowed program");
             assert_eq!(files[1].1, std::fs::read(&manifest).unwrap());
             assert_eq!((files[0].2 & 0o777, files[1].2 & 0o777), (0o755, 0o644));
         }
         assert!(recomplauncher(&d.join("something-else"), None, &manifest).is_err());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A PE image of subsystem `subsystem` (the headers alone).
+    fn fake_pe(subsystem: u16) -> Vec<u8> {
+        let mut b = vec![0u8; 0x200];
+        b[..2].copy_from_slice(b"MZ");
+        b[0x3c..0x40].copy_from_slice(&0x80u32.to_le_bytes());
+        b[0x80..0x84].copy_from_slice(b"PE\0\0");
+        b[0x98..0x9a].copy_from_slice(&0x20bu16.to_le_bytes());
+        b[0xdc..0xde].copy_from_slice(&subsystem.to_le_bytes());
+        b
+    }
+
+    #[test]
+    fn the_windows_program_is_made_a_windowed_one() {
+        assert_eq!(windowed(fake_pe(3)).unwrap(), fake_pe(2));
+        assert_eq!(windowed(fake_pe(2)).unwrap(), fake_pe(2));
+        assert!(windowed(fake_pe(1)).is_err(), "a driver's");
+        assert!(windowed(b"the program".to_vec()).is_err());
+        let mut no_header = fake_pe(3);
+        no_header[0x98] = 0;
+        assert!(windowed(no_header).is_err());
     }
 
     #[test]

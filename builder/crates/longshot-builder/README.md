@@ -15,6 +15,8 @@ with. It parses the command line and hands the work to `build-driver`.
   longshot-builder image | index | lift | compile ...        (developers: one stage at a time)
   longshot-builder share <folder> [--out <dir>]              (the pipeline list's zip)
   longshot-builder sources | perf-report | stamps
+  longshot-builder play [--game <copy>] [game arguments]     (the folder beside it updated, then the game; by the name
+                                                             Longshot.exe or Longshot.x86_64 with no command: src/play.rs)
   longshot-builder dev discover | sites | lift | profile | words | decode ...   (the lifter's own, for developers)
   longshot-builder dev tools check | install | add | missing | publish | make  (tools.lock: developers, CI, the release)
   longshot-builder dev release sources | unpack | dry-run | fetch-bases | deltas | files | recomplauncher   (the release's)
@@ -43,7 +45,8 @@ with. It parses the command line and hands the work to `build-driver`.
   - [`release_cmd.rs`](src/dev/release_cmd.rs): `release`, a release's packaging, run in CI by a builder built first:
     `sources` (the pack it carries, by build-driver's `sources` writer: the same files give the same bytes), `unpack`
     (a pack into a plain folder, checked), `dry-run <program>` (a player's build's dry run, with and without AMD FSR 4,
-    checked), `recomplauncher <full file>` (RecompLauncher's zip, stored, the same files giving the same bytes);
+    checked), `recomplauncher <full file>` (RecompLauncher's zip: the program as `Longshot.exe`, made a windowed
+    program, or `Longshot.x86_64`, stored, the same files giving the same bytes);
   - [`release_deltas.rs`](src/dev/release_deltas.rs): `fetch-bases` (the channel's last 5 releases' full files, from
     the release API by curl, each checked against its manifest), `deltas` (`zstd --patch-from` from each, checked to
     give the full file back, and the manifest), `files` (a release's stamps, bases, deltas and manifest together).

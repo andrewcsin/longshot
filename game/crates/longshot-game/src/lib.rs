@@ -10,7 +10,7 @@
 //! - [`ui`]: the mods' UI for the renderer (`game_ui_snapshot`, `game_ui_post`);
 //! - [`options`], [`menu`]: the options file's game lines and the Insert menu's game rows;
 //! - [`mods_page`]: the Insert menu's Mods tab (the loader's rows as C, the menu's edits); [`rebuild`]: a restart
-//!   that needs the builder (`game_restart_exit`);
+//!   that goes through the builder (`game_restart_via_builder`);
 //! - [`net`]: the build's system mods' IPC endpoints, for the network engine (`game_system_ipc`);
 //! - [`control`], [`control_mods`]: the control bridge's game commands and mod commands;
 //! - [`cheats`]: the Debug tab's actions, the live input's `!cheat`, the Mods tab's cheats;
@@ -75,6 +75,7 @@ pub const NATIVE_MODS: &[(&str, api::mods::ModCtor)] = &[
     ("fov", sysmod_fov::ctor),
     ("game-settings", sysmod_game_settings::ctor),
     ("heart-containers", sysmod_heart_containers::ctor),
+    ("settings", sysmod_settings::ctor),
     ("shadows", sysmod_shadows::ctor),
     ("skip-title", sysmod_skip_title::ctor),
     ("sprint-walk", sysmod_sprint_walk::ctor),

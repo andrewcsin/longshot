@@ -223,6 +223,9 @@ pub struct ModUi {
     pub images: ImageSet,
     /// `onEvents`'s function.
     pub on_events: Option<CallbackId>,
+    /// A native mod's events (it has no `onEvents`): kept until it takes them ([`crate::services::ModApi::ui_take_events`]),
+    /// at most [`super::EVENTS`].
+    pub native_events: Vec<super::UiEvent>,
     /// `requestFlush`'s function, called at the end of this frame's update round.
     pub flush: Option<CallbackId>,
     /// A flush was called: the next is no longer its first.

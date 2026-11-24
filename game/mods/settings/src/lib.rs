@@ -1,0 +1,252 @@
+//! Settings, a system mod: the Insert menu's settings, as the renderer declares them, drawn with the mods' UI
+//! (`docs/dev/reference/settings-declarations.md`).
+//!
+//! The renderer publishes every row of its menu as a declaration (`host_sys::renderer_settings`: its key, kind, label,
+//! help, range, choices, page and section, in the menu's order) and keeps each row's effect. This mod reads them when
+//! their generation moves on, reads the rows of the page shown while the Insert menu is open, and draws them as one
+//! tree of the generic elements ([`view::build`]): the tab strip, a section a heading, and a `Toggle`, `Choice`,
+//! `Slider`, `Button`, `TextInput` or `Text` a row, each input's `focusKey` its row's key. The player's changes go back
+//! to the renderer by key ([`Settings::apply`]): a value set as the menu's arrows set it, a press, a text.
+//!
+//! **Where it is drawn.** As its own settings page (the `settings` surface: its page in the Mods tab), beside the
+//! Insert menu that still draws the same rows itself, so the two can be compared in the game; the menu hosting this
+//! tree as its body is the next step (the page above).
+
+pub mod view;
+
+use std::borrow::Cow;
+
+use api::mods::{Enabled, Manifest, Mod, ModCx, ModError};
+use api::services::ui::UiEvent;
+use api::services::ui::snapshot::{event, value};
+use host_sys::renderer_settings::{self as rs, Decl, State};
+
+use view::{Action, Built, Source, View};
+
+/// The mod's id.
+pub const ID: &str = "system/settings";
+
+/// The renderer's option that says the Insert menu is open (`MkwVkRenderer.option` 1).
+const MENU_OPEN: i32 = 1;
+
+const PERMISSIONS: &[&str] = &["ui.settings"];
+
+/// Its manifest: no setting of its own, the settings page alone.
+#[must_use]
+pub fn manifest() -> Manifest {
+    Manifest {
+        id: Cow::Borrowed(ID),
+        name: Cow::Borrowed("Settings"),
+        version: Cow::Borrowed("1.0.0"),
+        permissions: Cow::Borrowed(PERMISSIONS),
+        sites: Cow::Borrowed(&[]),
+        settings: Cow::Borrowed(&[]),
+        enabled: Enabled::Always,
+        required: false,
+        legacy_switch: None,
+    }
+}
+
+/// The renderer, as the tree is built from it.
+struct Renderer;
+
+impl Source for Renderer {
+    fn state(&self, key: &str) -> Option<State> {
+        rs::state(key)
+    }
+
+    fn text(&self, key: &str, value: i32) -> String {
+        rs::text(key, value)
+    }
+}
+
+/// The Settings mod.
+pub struct Settings {
+    manifest: Manifest,
+    generation: u64,
+    decls: Vec<Decl>,
+    view: View,
+    built: Built,
+    /// The tree could not be drawn (said once).
+    told: bool,
+}
+
+/// The mod, for the compile-time list of native system mods.
+#[must_use]
+pub fn ctor() -> Box<dyn Mod> {
+    Box::new(Settings::new())
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Settings {
+    /// Nothing read yet.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            manifest: manifest(),
+            generation: 0,
+            decls: Vec::new(),
+            view: View::default(),
+            built: Built::default(),
+            told: false,
+        }
+    }
+
+    /// The declarations read again when their generation moved on: whether they changed.
+    pub fn refresh(&mut self) -> bool {
+        let g = rs::generation();
+        if g == self.generation && !self.decls.is_empty() {
+            return false;
+        }
+        let (g, decls) = rs::list();
+        self.generation = g;
+        self.decls = decls;
+        true
+    }
+
+    /// The tree for what is shown now; `Some(batch)` when it differs from the last one drawn.
+    pub fn redraw(&mut self, src: &dyn Source) -> Option<String> {
+        let b = view::build(&self.decls, &self.view, src);
+        if b.ops == self.built.ops {
+            return None;
+        }
+        self.built = b;
+        Some(self.built.ops.clone())
+    }
+
+    /// The tree drawn last.
+    #[must_use]
+    pub fn built(&self) -> &Built {
+        &self.built
+    }
+
+    /// The declarations read last.
+    #[must_use]
+    pub fn decls(&self) -> &[Decl] {
+        &self.decls
+    }
+
+    /// What is shown.
+    #[must_use]
+    pub fn view(&self) -> &View {
+        &self.view
+    }
+
+    /// One of the player's events on the tree drawn last, made: a value set, a press, a text, a page opened.
+    pub fn apply(&mut self, e: &UiEvent) {
+        let Some(a) = self.built.actions.get(&e.node).cloned() else { return };
+        let number = || (e.value_kind == value::NUMBER || e.value_kind == value::BOOL).then_some(e.a);
+        if !matches!(a, Action::Confirm(_)) {
+            // (anything else done disarms a button that asks again)
+            self.view.armed = None;
+        }
+        match (a, e.kind) {
+            (Action::Toggle(key), event::CHANGE) => {
+                if let Some(v) = number() {
+                    rs::set(&key, i32::from(v != 0.0));
+                }
+            }
+            (Action::Choice(key, vals), event::CHANGE) => {
+                if let Some(v) = number().and_then(index_of).and_then(|i| vals.get(i).copied()) {
+                    rs::set(&key, v);
+                }
+            }
+            (Action::Slider(key), event::CHANGE) => {
+                if let Some(v) = number().and_then(int_of) {
+                    rs::set(&key, v);
+                }
+            }
+            (Action::Press(key), event::PRESS) => {
+                rs::press(&key);
+            }
+            (Action::Confirm(key), event::PRESS) => {
+                if self.view.armed.as_deref() == Some(key.as_str()) {
+                    self.view.armed = None;
+                    rs::press(&key);
+                } else {
+                    self.view.armed = Some(key);
+                }
+            }
+            (Action::Text(key), event::SUBMIT) => {
+                if let Some(t) = e.text.as_deref() {
+                    rs::put_text(&key, t);
+                }
+            }
+            (Action::Open(page, label), event::PRESS) => self.view.page = Some((page, label)),
+            (Action::Back, event::PRESS) => self.view.page = None,
+            (Action::Tabs, event::CHANGE) => {
+                if let Some(i) = number().and_then(index_of) {
+                    self.view.tab = i;
+                    self.view.page = None;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn commit(&mut self, cx: &mut ModCx<'_>, ops: &str) {
+        if let Err(e) = cx.api.ui_commit(ops)
+            && !self.told
+        {
+            self.told = true;
+            cx.api.log(api::services::LogLevel::Warn, &format!("the settings could not be drawn: {}", e.message));
+        }
+    }
+}
+
+/// An index from an event's number (`None` for one that is not a whole number at or above 0).
+fn index_of(v: f64) -> Option<usize> {
+    (v.is_finite() && v >= 0.0 && v.fract() == 0.0 && v <= 1e6).then(|| {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let i = v as usize;
+        i
+    })
+}
+
+/// A whole number from an event's number, within `i32`.
+fn int_of(v: f64) -> Option<i32> {
+    (v.is_finite() && v.abs() <= f64::from(i32::MAX)).then(|| {
+        #[allow(clippy::cast_possible_truncation)]
+        let i = v.round() as i32;
+        i
+    })
+}
+
+impl Mod for Settings {
+    fn manifest(&self) -> &Manifest {
+        &self.manifest
+    }
+
+    fn start(&mut self, _cx: &mut ModCx<'_>) -> Result<(), ModError> {
+        self.generation = 0;
+        self.decls.clear();
+        self.view = View::default();
+        self.built = Built::default();
+        Ok(())
+    }
+
+    fn frame(&mut self, cx: &mut ModCx<'_>) {
+        for e in cx.api.ui_take_events() {
+            self.apply(&e);
+        }
+        // (the rows are read only while the menu is open: its settings page is drawn nowhere else)
+        if host_sys::options::renderer(MENU_OPEN, 0) == 0 && !self.built.ops.is_empty() {
+            return;
+        }
+        self.refresh();
+        if self.decls.is_empty() {
+            return;
+        }
+        if let Some(ops) = self.redraw(&Renderer) {
+            self.commit(cx, &ops);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

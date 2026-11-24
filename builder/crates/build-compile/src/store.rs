@@ -17,8 +17,9 @@
 //! A manifest is read, added to and renamed in whole: two builds adding to one at once may lose one's entry, which costs
 //! that object a compile later, never a wrong one.
 //!
-//! The store's clean-up ([`Store::prune`]): an object not used for a while goes, the oldest first while the store is
-//! over its size. A build marks each object it uses (its time), so one in use is never the oldest.
+//! The store's clean-up is the builder's cache budget's (build_driver::storage): the objects not used for the longest
+//! go first while the cache is over its size. A build marks each object it uses (its time, [`Store::used`]), so one in
+//! use is never the oldest.
 
 use build_core::Result;
 use std::fs;
@@ -174,44 +175,10 @@ impl Store {
         }
     }
 
-    /// The clean-up: objects unused for `keep` go, then the oldest while the objects come to more than `max_bytes`; an
-    /// object used within `recent` never goes (a build may be fetching it). Manifests whose every object is gone go
-    /// too. Returns (objects removed, bytes freed).
-    pub fn prune(&self, keep: Duration, max_bytes: u64, recent: Duration) -> (usize, u64) {
-        let now = SystemTime::now();
-        let mut objects = Vec::new(); // (age, size, path)
-        let Ok(subs) = fs::read_dir(self.root.join("objects")) else { return (0, 0) };
-        for sub in subs.flatten() {
-            let Ok(files) = fs::read_dir(sub.path()) else { continue };
-            for f in files.flatten() {
-                let Ok(m) = f.metadata() else { continue };
-                let age = m.modified().ok().and_then(|t| now.duration_since(t).ok()).unwrap_or_default();
-                let name = f.file_name();
-                let tmp = name.to_string_lossy().ends_with(".tmp");
-                if tmp && age > Duration::from_secs(3600) {
-                    objects.push((Duration::MAX, m.len(), f.path())); // (a copy a stopped build left)
-                } else if !tmp {
-                    objects.push((age, m.len(), f.path()));
-                }
-            }
-        }
-        objects.sort_by_key(|a| std::cmp::Reverse(a.0));
-        let mut total: u64 = objects.iter().map(|o| o.1).sum();
-        let (mut removed, mut freed) = (0, 0);
-        for (age, size, path) in objects {
-            if age < recent || (age < keep && total <= max_bytes) {
-                continue;
-            }
-            if fs::remove_file(&path).is_ok() {
-                total -= size;
-                removed += 1;
-                freed += size;
-            }
-        }
-        if removed > 0 {
-            self.prune_manifests();
-        }
-        (removed, freed)
+    /// The manifests whose every object is gone, removed (after the cache's budget let objects go:
+    /// build_driver::storage).
+    pub fn drop_orphan_manifests(&self) {
+        self.prune_manifests();
     }
 
     fn prune_manifests(&self) {
@@ -306,24 +273,5 @@ mod tests {
             parse_manifest("@ k1\nh1 <root>/a.h\n= 1\n@ k2\nh2 <root>/a.h\n"),
             [Entry { key: "k1".into(), headers: vec![("<root>/a.h".into(), "h1".into())] }]
         );
-    }
-
-    #[test]
-    fn the_clean_up_takes_the_oldest_and_never_a_recent_one() {
-        let d = crate::testdir("prune");
-        let s = Store::at(&d);
-        for k in ["aa01", "aa02", "aa03"] {
-            let o = d.join(format!("{k}.o")); // (one file each: links of one file share its time)
-            fs::write(&o, vec![0u8; 100]).unwrap();
-            s.put(k, &o).unwrap();
-        }
-        let old = SystemTime::now() - Duration::from_secs(7200);
-        for k in ["aa01", "aa02"] {
-            fs::File::options().write(true).open(s.object(k)).unwrap().set_modified(old).unwrap();
-        }
-        // (over 150 bytes: the old ones go, the one used now stays)
-        let (n, freed) = s.prune(Duration::from_secs(86_400 * 14), 150, Duration::from_secs(3600));
-        assert_eq!((n, freed), (2, 200));
-        assert!(s.has("aa03"));
     }
 }

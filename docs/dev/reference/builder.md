@@ -247,8 +247,8 @@ All of it is in gen/:
   sites' code, hashed apart, so a change of it is a lift whose functions' keys say what changed), the image's files,
   the options, the site tables' files for this build, what of `host/`'s sources the lift reads, `main.npdm`, the
   profile. The same key, with every file there at its size: the lift is skipped (0.2 s). The lifts' store
-  (`<store>/lifts/<key>/`) keeps whole lifts by key, hard-linked, for other work folders: every one used in the last
-  two weeks, within 1 GB ([below](#the-stores-and-the-work-folder)).
+  (`<store>/lifts/<key>/`) keeps whole lifts by key, hard-linked, for other work folders, by their last use within the
+  cache's budget ([below](#the-stores-and-the-work-folder)).
 - Each function has a key of exactly what lifting it reads (`lift::Program::inputs`: its instructions and words, its
   labels and tables, and of each address its code goes to whether that is an entry, where a PLT stub leads and the
   setjmp owner there; its edits' key, `FunctionEdits::key`; its profile counts), and each unit a key of the lifter, the
@@ -424,9 +424,8 @@ own builder, compiled with the pack inside.
 <cache>/                       --cache (LONGSHOT_CACHE), else %LOCALAPPDATA%\Longshot\Builder, else $XDG_CACHE_HOME/longshot-builder or ~/.cache/longshot-builder
   sources/<hash>/              the tree a release's longshot-builder carries, unpacked (above)
   tools/<name>-<hash>/         its build tools, unpacked; each folder here and in sources/ marked used (.used) by each
-                               build; one no release used for a week goes, the last two kept
-  runtimes/                    the upscalers' downloaded runtimes, by SHA-256; a file no pin of this builder names goes
-                               after a build
+                               build
+  runtimes/                    the upscalers' downloaded runtimes, by SHA-256
   shaders/<translator stamp>/<driver>/   a profile's game folder's shader and pipeline caches, shared by every build
                                of that translator on these drivers (build.md, "Where things are")
   work/<folder name>-<hash>/   a game folder's work folder (--work names another); <hash>: of the game folder's absolute path
@@ -457,16 +456,16 @@ what its keys still match. Nothing is written in place: a file is written beside
 sees a whole file or none, and two builds side by side make the same bytes for the same key. A work folder's objects
 are hard links to the store's (a copy across drives).
 
-The object store cleans itself at each finish: objects no build used for two weeks go, then the oldest while it is
-over 8 GB. The lifts' store keeps lifts by their last use (made new when one is taken), as the object store does: every lift used
-in the last two weeks, within 1 GB (`LONGSHOT_LIFT_STORE_MB`; a lift is about 26 MB), the least recently used let go
-first, and never the newest nor one a build is using (`<key>.use`, held from the lift's key on). Several profiles
-whose code mods differ, and a version switched back to, find their lifts there: a fixed count of three made each
-switch a lift again (about 5 s, and the units that changed compiled again). A lift's size counts each file once: the
-files a lift left unchanged are links of the last one's. Each is saved, pruned or taken holding the store's lock, a
-save under a name of its own (`<key>.<pid>.part`; one a stopped save left goes at the next). The builder
-removes a work folder only when its game folder is gone (above): a game folder's own is what makes an update take
-seconds. After a build it also lets go of the vendor files no pin names any more, the object store's earlier layouts, and, in its own cache (not a launcher's `--cache`), by name,
+No store prunes itself: each marks its entries' last use (an object's time, a lift's `complete`, a folder's `.used`, a
+work folder's log), and **one budget** over the whole cache lets the least recently used go, whatever their kind,
+never one used in the last hour, one held (a work folder a build holds, a lift a build uses: `<key>.use`, held from
+the lift's key on; a shader cache folder a running game holds) nor the newest of each kind ([the cache's
+budget](build.md#the-caches-budget), `build_driver::storage`; `longshot-builder storage` says each kind's size).
+Several profiles whose code mods differ, and a version switched back to, find their lifts there: a fixed count of
+three made each switch a lift again (about 5 s, and the units that changed compiled again). A lift's size counts each
+file once: the files a lift left unchanged are links of the last one's. Each is saved, let go or taken holding the
+store's lock, a save under a name of its own (`<key>.<pid>.part`; one a stopped save left goes at the next). After a
+build it also lets go of the object store's earlier layouts, and, in its own cache (not a launcher's `--cache`), by name,
 what the builders before it left: `sa/`, `objcache/`, `exefs/` and `image/` beside `work/`, and
 `~/.cache/longshot-builder-windows` (Windows: `%LOCALAPPDATA%\LongshotBuilder`), saying what it freed. Deleting a
 work folder (or the whole cache) is always safe; the next build is a first build.

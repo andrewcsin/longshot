@@ -22,6 +22,7 @@ longshot-builder prepare <game folder>                           # its shaders p
 longshot-builder share <game folder> [--out <dir>]               # the pipeline list zipped for the "Submit your pipelines" issue
 longshot-builder sources                                         # unpack the pack it carries now, and print the folders
 longshot-builder stamps                                          # the compiler's and the shader translator's stamps
+longshot-builder storage [--prune]                               # the cache by kind against its budget (below)
 longshot-builder perf-report <game folder> [--send | --tick on|off]   # the performance statistics (profiling.md)
 longshot-builder verify --out <game folder> [--repair]           # its files checked against what the build put there
 longshot-builder steam-shortcut [--profile <dir>] [--name <text>] [--remove] [--quit-steam]   # a Steam tile (below)
@@ -373,7 +374,7 @@ it reads none, in one `info` event; a few file reads, no hashing, no network:
 |---|---|
 | `version` | `tag` (the release carried, `null` for a developer's build), `channel`, `source` (the sources' hash), `stamp` (the builder stamp play's fast check compares) |
 | `program`, `platform` | this program, and `linux-x64` or `windows-x64` |
-| `capabilities` | `builder`: what this builder can do (`play`, `profiles`, `fetch`, `self_update`, `from_source`, `info`, `verify`, `steam_shortcut`, `doctor`, `mod` (the `mod` command is dispatched; whether the Mod API's tools are behind it, `mod` itself says), `channel` ([the game's channel to its builder](#the-games-channel-to-its-builder))); `game`: what the game in the profile's game folder can do, from the sources it was built from (the build record's `features`, `game/features.txt`'s names: `save_dir`, `profile`; for a folder built before, `longshot_version.txt`'s `features=` line). A launcher asks for a name, never a version |
+| `capabilities` | `builder`: what this builder can do (`play`, `profiles`, `fetch`, `self_update`, `from_source`, `info`, `verify`, `steam_shortcut`, `doctor`, `mod` (the `mod` command is dispatched; whether the Mod API's tools are behind it, `mod` itself says), `channel` ([the game's channel to its builder](#the-games-channel-to-its-builder)), `storage` ([the cache's budget](#the-caches-budget))); `game`: what the game in the profile's game folder can do, from the sources it was built from (the build record's `features`, `game/features.txt`'s names: `save_dir`, `profile`; for a folder built before, `longshot_version.txt`'s `features=` line). A launcher asks for a name, never a version |
 | `profile` | `dir`, `exists`, `readable`, the keys the builder knows (`name`, `color`, `version`, `game`, `last_played`, `copy_of`, `start_slot` as a number, `upscalers`) and `keys`, every key in the file |
 | `build` | the profile's game folder: `folder`, `present`, `up_to_date` (the fast check's answer), `stale` (why not, in its words), the record's `builder`, `stamp`, `game` and `upscalers` |
 | `features` | the game's capabilities again (`capabilities.game`), for a launcher that read `features=` |
@@ -638,7 +639,7 @@ test's override: the launcher sets none of them.
 
 | Switch | What it does |
 |---|---|
-| `LONGSHOT_LIFT_STORE_MB=<n>` | The lifts' store's size cap, in MB (1024; `0`: the newest and those in use only). Every lift used in the last two weeks is kept within it, the least recently used let go first ([the builder](builder.md#the-stores-and-the-work-folder)) |
+| `LONGSHOT_CACHE_MB=<n>` | The [cache's budget](#the-caches-budget), in MB (12288; `0`: only what is held, used in the last hour or the newest of its kind). The least recently used of the whole cache goes first while it is over |
 | `--cache <dir>` (`LONGSHOT_CACHE`, for one release) | The per-user cache: the work folders and, by default, the stores. Default: `%LOCALAPPDATA%\Longshot\Builder` on Windows, `$XDG_CACHE_HOME/longshot-builder` (else `~/.cache/longshot-builder`) elsewhere |
 | `LONGSHOT_STORE=<dir>` | The stores' folder (`--store` wins) |
 | `LONGSHOT_ROOT=<dir>` | The tree to build from (`--root` wins) |
@@ -759,7 +760,7 @@ SHA-1 of this PC's drivers and GPUs as the fast check reads them (`shaders::driv
 libraries' sizes and times, NVIDIA's version, each GPU, `LONGSHOT_SHADER_STORE`). They are what the caches are made
 from and for, so every build and version of that translator shares them on these drivers: a new build of an unchanged
 translator, a second profile's build of other code mods, or a version switched back to finds them prepared. A driver
-update or a new translator is a new folder; the old one stays until the cache is emptied. The builder
+update or a new translator is a new folder; the old one goes by the [cache's budget](#the-caches-budget). The builder
 tells the game the folder in `LONGSHOT_SHADER_CACHE` (play, and its preparation, early or not), and seeds the pipeline
 notes there. A game folder built for no profile (a developer's `build --out`, the Test Farm's) and a game started by
 itself keep them in the game folder's `cache/`, as before.
@@ -778,6 +779,37 @@ gen/ stays); the builder warns (`low_disk_space`) below 3 GB free for a first bu
 and 1 GB in the game folder. Keep the work folder to keep updates quick; deleting it, or the whole cache, only makes the
 next build a first build. The game folder must not be inside the work folder, the stores or the tools, nor hold them
 (`game_folder_overlaps`).
+
+### The cache's budget
+
+Everything in the cache can be made again, so one rule keeps it to a size (`build_driver::storage`): **least recently
+used first, within one budget** over every kind it holds, 12 GB by default (`LONGSHOT_CACHE_MB`). The stores' own caps
+before it came to 9 GB (the object store's 8 GB, the lifts' 1 GB), and what had none comes to about 3 GB more for one
+game folder (its work folder, the unpacked sources and tools, the vendors' files): 12 GB holds one release's whole
+cache, its shader caches among it, with room for a second (a version switched back to, a profile's code mods).
+
+| Kind | What one entry is | Its last use |
+|---|---|---|
+| `objects` | an object of the object store (`<store>/compile/v1/objects/`) | its time, made new by each build that uses it (a day at most behind) |
+| `lifts` | a whole lift (`<store>/lifts/<key>/`) | its `complete`, made new when a build takes it |
+| `shaders` | a shader cache folder (`<cache>/shaders/<translator stamp>/<driver>/`) | its `.used`, at each play and preparation |
+| `runtimes` | a vendor's file or SDK folder (`<cache>/runtimes/`) | its time, made new by each build that uses it |
+| `tools`, `sources` | an unpacked tool or tree (`<cache>/tools/`, `<cache>/sources/`) | its `.used`, at each build |
+| `rust` | a Rust toolchain `from-source` installed (`<cache>/rust/`) | its `.used`, at each use |
+| `work` | a work folder (`<cache>/work/<name>/`) | its `build.log`, `build_times.json` or `game_folder.txt` |
+| `mods` | a folder or file of the Mod API's store (`<cache>/mods/`) | its `.used`, else its time; the Mod API registers its own rule (`storage::register`) |
+
+A file hard-linked elsewhere counts its share (a work folder's objects are links of the store's). While the whole is
+over the budget the least recently used entry goes, whatever its kind, but never one used in the last hour, one held
+(a work folder a build holds, a lift a build uses, a shader cache folder a running game holds, and while any build
+runs, the tools, sources and vendors' files) nor the most recently used of each kind. What a stopped write left (a
+`.part`, a `.tmp`, a work folder's `.gone-`) goes once it is a day old, whatever the budget. Builds and play prune at
+their end (`the cache: ... let go` in the log); the stores are the build's own (`--store`, `LONGSHOT_STORE`: a
+developer's shared store is under the same budget).
+
+`longshot-builder storage [--output json|text]` says each kind's size and how many entries it has, against the
+budget, and with `--prune` prunes to it first: a [`storage` event](build-events.md#the-events). `--store` names the
+stores as a build's does.
 
 ### What the builder trusts
 
@@ -844,7 +876,7 @@ not in these times: about 5 minutes on an RTX 3090 with `most`.
 
 ### Disk space
 
-A first build needs **about 5 GB free**: the work folder ends at 1.7 GB, the game folder about 0.6 GB (and the romfs's
+A first build needs **about 5 GB free** (and the cache keeps itself within [its budget](#the-caches-budget), 12 GB): the work folder ends at 1.7 GB, the game folder about 0.6 GB (and the romfs's
 index, 16 MB), a release's
 longshot-builder unpacks what it carries into its cache (about 0.6 GB: the sources and the build tools), and the builder
 warns (`low_disk_space`) below 3 GB free for a first build ([where things are](#where-things-are)). This is the one

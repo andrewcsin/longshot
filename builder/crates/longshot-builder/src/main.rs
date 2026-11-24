@@ -12,6 +12,7 @@
 //! longshot-builder sources                                            (the sources it carries, unpacked: their folder)
 //! longshot-builder perf-report <folder> [--send | --tick on|off [--keep-sent on|off]]  (the performance statistics)
 //! longshot-builder stamps [--root <tools>]                            (what a launcher keys shader caches by)
+//! longshot-builder storage [--prune]                                  (the cache by kind, pruned to its budget)
 //! longshot-builder verify --out <folder> [--repair]                   (its files checked against what the build put there)
 //! longshot-builder steam-shortcut [--profile <dir>] [--name <text>] [--remove] [--quit-steam]
 //!                                                     (Longshot as a non-Steam game in Steam's library: steam_cmd.rs)
@@ -86,6 +87,8 @@ const USAGE: &str =
        longshot-builder sources
        longshot-builder perf-report <game folder> [--send | --tick on|off [--keep-sent on|off]]
        longshot-builder stamps [--root <tools>]
+       longshot-builder storage [--prune] [--store <dir>]
+                            (the builder's cache by kind against its budget; --prune lets the least recently used go)
        longshot-builder verify --out <folder> [--repair] [--work <dir>] [--store <dir>] [--root <tools>] [--jobs N]
                             [--profile <dir>] [--accept-licenses ..]   (the licences of a repair's update)
        longshot-builder steam-shortcut [--profile <dir>] [--name <text>] [--remove] [--quit-steam]
@@ -155,6 +158,8 @@ struct Args {
     keep_sent: Option<bool>,
     /// `verify --repair`: the damaged files put back.
     repair: bool,
+    /// `storage --prune`: the cache pruned to its budget.
+    prune: bool,
     /// `steam-shortcut --name <text>`: the tile's name.
     name: Option<String>,
     /// `steam-shortcut --remove`: the tile taken out.
@@ -266,6 +271,7 @@ fn parse(args: &[String]) -> std::result::Result<Args, Usage> {
             "--guest-profile" if a.command == "build" => a.guest_profile = Some(GuestProfile::parse(&value()?)),
             "--send" if a.command == "perf-report" => a.send = true,
             "--repair" if a.command == "verify" => a.repair = true,
+            "--prune" if a.command == "storage" => a.prune = true,
             "--tick" | "--keep-sent" if a.command == "perf-report" => {
                 let on = match value()?.as_str() {
                     "on" => true,
@@ -306,6 +312,7 @@ fn parse(args: &[String]) -> std::result::Result<Args, Usage> {
         "lift" | "compile" => need(&a.work, "--work"),
         "sources" => None,
         "stamps" => None,
+        "storage" => None,
         "steam-shortcut" => None,
         "doctor" => None,
         "from-source" if a.archive.is_none() && a.commit.is_none() => {
@@ -783,6 +790,29 @@ fn run(a: &Args, r: &Reporter) -> Result<bool> {
         "stamps" => {
             let (compiler, translator) = build_driver::tools::stamps(&layout::tree_root(a.root.as_deref(), env)?)?;
             r.send(Event::Stamps { stamps: build_core::report::Stamps { compiler, translator } });
+            return Ok(true);
+        }
+        "storage" => {
+            // (the cache by kind against its one budget; --prune: the least recently used let go while it is over)
+            use build_driver::storage;
+            let cache = layout::cache_root(build_driver::env_os);
+            let store = layout::store_root(a.store.as_deref(), &cache, env);
+            let at = storage::Places { cache: cache.clone(), store };
+            let budget = storage::budget(env);
+            let rep = if a.prune { storage::prune(&at, budget) } else { storage::survey(&at, budget) };
+            let kinds = rep
+                .kinds
+                .iter()
+                .map(|k| build_core::report::StorageKind { kind: k.kind.clone(), bytes: k.bytes, entries: k.entries })
+                .collect();
+            r.send(Event::Storage {
+                cache: cache.display().to_string(),
+                budget,
+                total: rep.total(),
+                kinds,
+                removed: rep.removed.len(),
+                freed: rep.freed(),
+            });
             return Ok(true);
         }
         #[cfg(debug_assertions)]

@@ -2,8 +2,8 @@
 //! checked by the SHA-256 the source pins, and its components' files merged into one folder as Rust's own install.sh
 //! would lay them out (scripts/renhdrum.py's `toolchain`, ported): `<cache>/rust/<version>-<key>/`, `<key>` of the parts'
 //! SHA-256s, so another pin for the same version is another folder. Its `.complete` note, written last, names every
-//! part; a folder without it (a stopped install) is made again. The folders not used lately go
-//! (build_driver::sources::prune: the two used last stay, and any used within a week).
+//! part; a folder without it (a stopped install) is made again. Each use marks it (`.used`): the cache's budget lets
+//! the least recently used go (build_driver::storage, its `rust` kind).
 
 use super::pins::Part;
 use build_core::{Error, Result};
@@ -71,7 +71,6 @@ pub fn install(rust: &Path, version: &str, parts: &[Part], progress: &dyn Fn(f64
         let _ = build_core::fsx::remove_tree(&downloads);
     }
     let _ = std::fs::write(dir.join(build_driver::sources::USED), b"");
-    build_driver::sources::prune(rust, std::slice::from_ref(&dir), |_| "rust".into());
     progress(1.0);
     Ok((dir, downloaded))
 }

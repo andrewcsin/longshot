@@ -645,6 +645,10 @@ static int relaunch(int argc, char **argv, const char *game, const char **why) {
     memset(&in, 0, sizeof in);
     in.game_dir = game, in.user_dir = f.user;
     in.save_dir = hos_save_dir_chosen();   /* (HOS_SAVE_DIR: chosen and made before this, hos_main.c main) */
+    if (in.save_dir && hos_save_dir_share_root(in.save_dir)) {   /* (a container has no network: its saves would fail) */
+        *why = "HOS_SAVE_DIR is on a network share, which the AppContainer cannot reach (it has no network)";
+        goto done;
+    }
     in.options_file = if_there(options), in.mods_list = if_there(mods_list), in.mods_trust = trust[0] ? if_there(trust) : NULL;
     in.mods_dir = is_dir(mods_root(game)) ? mods_root(game) : NULL;
     in.romfs = is_dir(f.romfs) ? f.romfs : NULL;

@@ -858,7 +858,8 @@ void restart_values(int* now) {
     for (int i = 0; i < (int)std::size(rows); i++)
         if (restart_slot[i] >= 0) now[restart_slot[i]] = row_restart_value(rows[i]);
     if (mods_slot >= 0) {   // (the mods' order and switches: 0 while they are the start's, else a number for them)
-        const uint64_t k = can_mods() ? host->mods_changed() : 0;
+        const GameModsSnapshot* m = can_mods() ? host->mods_snapshot(0) : nullptr;
+        const uint64_t k = m ? m->changed : 0;
         now[mods_slot] = (int)(k ^ k >> 32) | (k ? 1 : 0);
     }
 }
@@ -2478,29 +2479,40 @@ void row_value_cell(ui::Ctx& c, const Row& r, ImVec2 va, ImVec2 vb, bool selecte
     }
 }
 
-// ---- the Mods tab: the mods of the mods folder (game/mods.c), in their order, each on or off, and the cheats of those
-// that were on at the start (game/cheats.c). Shown only when there are mods. Left and Right (or a click on a half) switch the
-// selected one; Enter picks a mod up, Up and Down move it, Enter or Esc puts it down. The order and the mods' switches apply at the
-// next start (the restart question names them); a cheat's switch at once.
+// ---- the Mods tab: the game side's one list of mods (game/game.h game_mods_snapshot: the loader's rows, system mods
+// first, then the mods folder's in their order), each on or off, and the cheats of those that were on at the start (the
+// cheats system mod). Shown only when there are mods. Left and Right (or a click on a half) switch the selected one; Enter
+// picks a mod up, Up and Down move it, Enter or Esc puts it down; on a mod whose code asks to be accepted, Enter accepts
+// its warning. Edits go by the mod's id and are made at the game's next frame; the order and a switch that is not live
+// apply at the next start (the restart question names them); a cheat's switch at once.
 bool can_mods() {
-    return host && host->mod_info && host->mod_edit && host->mods_changed && host->cheat_info && host->cheat_set;
+    return host && host->mods_snapshot && host->mod_edit_id && host->cheat_info && host->cheat_set;
+}
+/// The Mods tab's rows now (reading: the tab is open, its rows built again each frame while it is), nullptr without the
+/// host's functions. Valid until the second call after this one: each function takes it once
+const GameModsSnapshot* mods_now(bool reading) {
+    return can_mods() ? host->mods_snapshot(reading ? 1 : 0) : nullptr;
 }
 bool mods_present() {
-    const char *n, *d, *o;
-    int e;
-    return can_mods() && host->mod_info(0, &n, &d, &o, &e);
+    const GameModsSnapshot* m = mods_now(false);
+    return m && m->count > 0;
 }
 bool tab_shown(int t) { return t != TAB_MODS || mods_present(); }
+/// A row's name: its page's, else its folder under the mods folder
+const char* mod_name(const GameModRow& r) {
+    if (r.has_page && r.page.name && *r.page.name) return r.page.name;
+    return strncmp(r.id, "local/", 6) ? r.id : r.id + 6;
+}
 struct ModLine {
-    char kind;   // 'm' a mod (index: its place), 'h' the heading over a mod's cheats, 's' a cheat file's own heading, 'c' a cheat
+    char kind;   // 'm' a mod (index: its row), 'h' the heading over a mod's cheats, 's' a cheat file's own heading, 'c' a cheat
     int index;   // (the cheat's, for 'h', 's' and 'c')
 };
-std::vector<ModLine> mod_lines() {
+std::vector<ModLine> mod_lines(const GameModsSnapshot* m) {
     std::vector<ModLine> out;
-    if (!can_mods()) return out;
-    const char *n, *d, *o, *mod, *last = nullptr;
-    int e, kind, on;
-    for (int i = 0; host->mod_info(i, &n, &d, &o, &e); i++) out.push_back({'m', i});
+    if (!m) return out;
+    const char *n, *mod, *o, *last = nullptr;
+    int kind, on;
+    for (int i = 0; i < m->count; i++) out.push_back({'m', i});
     for (int j = 0; host->cheat_info(j, &n, &mod, &o, &kind, &on); j++) {
         if (!last || strcmp(last, mod)) out.push_back({'h', j}), last = mod;
         out.push_back({kind == MKWVK_CHEAT_HEADING ? 's' : 'c', j});
@@ -2508,26 +2520,37 @@ std::vector<ModLine> mod_lines() {
     return out;
 }
 bool mod_line_chosen(const ModLine& l) { return l.kind == 'm' || l.kind == 'c'; }
-int mods_sel = 0;     // (the selected line: a mod or a cheat)
-int mods_grab = -1;   // (the mod picked up to move: its place; -1 none)
+int mods_sel = 0;           // (the selected line: a mod or a cheat)
+int mods_grab = -1;         // (the mod picked up to move: its place as the menu's edits leave it; -1 none)
+std::string mods_grab_id;   // (and its id: what its moves name)
+uint64_t mods_sent = 0;     // (the menu's edits sent: the snapshot has them all once its edits count reaches this)
+void mod_edit(const char* id, int op) {
+    host->mod_edit_id(id, op);
+    mods_sent++;
+}
 /// The line after (dir 1) or before (dir -1) sel that can be chosen; sel itself at the ends
 int mods_step(const std::vector<ModLine>& lines, int sel, int dir) {
     for (int i = sel + dir; i >= 0 && i < (int)lines.size(); i += dir)
         if (mod_line_chosen(lines[i])) return i;
     return sel;
 }
-/// The Mods tab's keys (menu_tick): the selection, the switches and the order
+/// The Mods tab's keys (menu_tick): the selection, the switches, the order and a code's acceptance
 void mods_tick(const bool* press, bool& changed) {
-    const std::vector<ModLine> lines = mod_lines();
+    const GameModsSnapshot* m = mods_now(true);
+    const std::vector<ModLine> lines = mod_lines(m);
     if (lines.empty()) return;
     mods_sel = std::clamp(mods_sel, 0, (int)lines.size() - 1);
     if (!mod_line_chosen(lines[mods_sel])) mods_sel = mods_step(lines, mods_sel, 1);
     const ModLine l = lines[mods_sel];
     if (mods_grab >= 0) {   // (a mod picked up: Up and Down move it a place, Enter or Esc put it down)
-        if (press[1] && mods_grab > 0) host->mod_edit(mods_grab, 2), mods_grab--, mods_sel = mods_grab, changed = true;
-        if (press[2] && mods_grab + 1 < (int)std::count_if(lines.begin(), lines.end(), [](const ModLine& x) { return x.kind == 'm'; }))
-            host->mod_edit(mods_grab, 3), mods_grab++, mods_sel = mods_grab, changed = true;
-        if (press[7] || press[5]) mods_grab = -1, changed = true;
+        if (m->edits >= mods_sent)   // (every move made: its place is the snapshot's)
+            for (int i = 0; i < m->count; i++)
+                if (mods_grab_id == m->rows[i].id) mods_grab = mods_sel = i;
+        mods_grab = std::clamp(mods_grab, 0, m->count - 1);
+        if (press[1] && mods_grab > 0 && !m->rows[mods_grab - 1].system)   // (never above a system mod: they stay first)
+            mod_edit(mods_grab_id.c_str(), 2), mods_grab--, mods_sel = mods_grab, changed = true;
+        if (press[2] && mods_grab + 1 < m->count) mod_edit(mods_grab_id.c_str(), 3), mods_grab++, mods_sel = mods_grab, changed = true;
+        if (press[7] || press[5]) mods_grab = -1, mods_grab_id.clear(), changed = true;
         return;
     }
     if (press[1]) mods_sel = mods_step(lines, mods_sel, -1), changed = true;
@@ -2535,9 +2558,11 @@ void mods_tick(const bool* press, bool& changed) {
     if (press[1] || press[2]) return;
     const char *n, *d, *o;
     int on = 0, kind = 0;
-    if (l.kind == 'm' && host->mod_info(l.index, &n, &d, &o, &on)) {
-        if (press[3] || press[4]) host->mod_edit(l.index, press[4] ? 1 : 0), changed = true;
-        if (press[7]) mods_grab = l.index, changed = true;
+    if (l.kind == 'm') {
+        const GameModRow& r = m->rows[l.index];
+        if ((press[3] && r.enabled && !r.required) || (press[4] && !r.enabled)) mod_edit(r.id, press[4] ? 1 : 0), changed = true;
+        if (press[7] && r.asks) mod_edit(r.id, 4), changed = true;   // (its code's warning accepted)
+        else if (press[7] && !r.system) mods_grab = l.index, mods_grab_id = r.id, changed = true;
     } else if (l.kind == 'c' && host->cheat_info(l.index, &n, &d, &o, &kind, &on) && kind == MKWVK_CHEAT_DATA) {
         if (press[3] || press[4] || press[7]) host->cheat_set(l.index, press[7] ? !on : press[4] ? 1 : 0), changed = true;
     }
@@ -2545,7 +2570,9 @@ void mods_tick(const bool* press, bool& changed) {
 /// The Mods tab's rows and help, under the tab strip (draw_options)
 void draw_mods(ui::Ctx& c, float cx0, float cx1, float hx0, float hx1, bool narrow, float hh) {
     const float s = c.s;
-    const std::vector<ModLine> lines = mod_lines();
+    const std::string pending_line = restart_pending() ? restart_line(c, 16 * s, hx1 - hx0 - 66 * s) : "";   // (before the rows: it reads the snapshot too)
+    const GameModsSnapshot* m = mods_now(true);
+    const std::vector<ModLine> lines = mod_lines(m);
     const int count = (int)lines.size();
     mods_sel = count ? std::clamp(mods_sel, 0, count - 1) : 0;
     if (count && !mod_line_chosen(lines[mods_sel])) mods_sel = mods_step(lines, mods_sel, 1);
@@ -2553,22 +2580,31 @@ void draw_mods(ui::Ctx& c, float cx0, float cx1, float hx0, float hx1, bool narr
     const char *name = "", *detail = "", *note = "", *mod = "";
     int on = 0, kind = 0;
     std::string help, hint;
-    if (count && lines[mods_sel].kind == 'm' && host->mod_info(lines[mods_sel].index, &name, &detail, &note, &on)) {
+    if (count && lines[mods_sel].kind == 'm') {
+        const GameModRow& r = m->rows[lines[mods_sel].index];
+        name = mod_name(r), detail = r.detail, note = r.note, on = r.enabled;
         help = detail;
         hint = *note ? std::string(note) + " " : "";
+        if (r.asks && r.warning && *r.warning) hint += std::string(r.warning) + " Enter accepts it. ";
+        else if (r.build) hint += "It waits for a build of the game (Longshot Builder). ";
         hint += mods_grab >= 0 ? "Up or Down moves it; Enter puts it down."
-                               : "A mod lower in the list wins a file two mods have. Its switch and its place apply at the next start.";
+              : r.system      ? "A mod of Longshot's own: it stays first. Its switch applies at once."
+              : r.live        ? "A mod lower in the list wins a file two mods have. Its switch applies at once, its place at the next start."
+                              : "A mod lower in the list wins a file two mods have. Its switch and its place apply at the next start.";
+        if (m->list_bad && !strstr(note, "mods.json")) hint = "mods.json is not a list of mods, so every mod is on (the log says why). " + hint;
     } else if (count && host->cheat_info(lines[mods_sel].index, &name, &mod, &note, &kind, &on)) {
         help = std::string("A cheat of ") + mod + ".";
         hint = kind == MKWVK_CHEAT_DATA ? "On and Off apply at once."
              : kind == MKWVK_CHEAT_MASTER ? "Its file's master code: always on while its mod is."
                                           : std::string("Not supported: ") + note + ".";
     }
-    const std::string pending_line = restart_pending() ? restart_line(c, 16 * s, hx1 - hx0 - 66 * s) : "";
     ui::Prompt prompt_list[5] = {{ui::kUpDown, "Choose"}, {ui::kLeftRight, "On / Off"}, {ui::kConfirm, "Move"}, {ui::kTabs, "Tabs"},
                                  {ui::kBack, "Close"}};
     int prompts_n = 5;
     if (mods_grab >= 0) prompt_list[0] = {ui::kUpDown, "Move"}, prompt_list[1] = {ui::kConfirm, "Put down"}, prompts_n = 2;
+    else if (count && lines[mods_sel].kind == 'm' && m->rows[lines[mods_sel].index].asks) prompt_list[2] = {ui::kConfirm, "Accept"};
+    else if (count && lines[mods_sel].kind == 'm' && m->rows[lines[mods_sel].index].system)   // (never moved)
+        prompt_list[2] = prompt_list[3], prompt_list[3] = prompt_list[4], prompts_n = 4;
     else if (count && lines[mods_sel].kind == 'c') {
         prompt_list[2] = prompt_list[3], prompt_list[3] = prompt_list[4], prompts_n = 4;
         if (kind != MKWVK_CHEAT_DATA) prompt_list[1] = prompt_list[2], prompt_list[2] = prompt_list[3], prompts_n = 3;
@@ -2595,12 +2631,12 @@ void draw_mods(ui::Ctx& c, float cx0, float cx1, float hx0, float hx1, bool narr
         const float y = top + (i - first) * pitch;
         if (y + rh < top - 8 * s || y > bottom + 8 * s) continue;
         const ModLine& l = lines[i];
-        const char *n = "", *d = "", *o = "", *m = "";
+        const char *n = "", *o = "", *cm = "";
         int e = 0, k = 0;
-        if (l.kind == 'm') host->mod_info(l.index, &n, &d, &o, &e);
-        else host->cheat_info(l.index, &n, &m, &o, &k, &e);
+        if (l.kind == 'm') n = mod_name(m->rows[l.index]), e = m->rows[l.index].enabled;
+        else host->cheat_info(l.index, &n, &cm, &o, &k, &e);
         if (l.kind == 'h' || l.kind == 's') {   // (a heading: gold for a mod's cheats, quieter for its file's own)
-            const std::string title = l.kind == 'h' ? std::string("Cheats: ") + m : std::string(n);
+            const std::string title = l.kind == 'h' ? std::string("Cheats: ") + cm : std::string(n);
             const float ty = y + rh * 0.62f, px = (l.kind == 'h' ? 19 : 17) * s;
             const std::string t = fit(c, c.f.heading, px, rx1 - rx0 - 40 * s, title, false);
             const float tw = ui::size_of(c.f.heading, px, t.c_str()).x;

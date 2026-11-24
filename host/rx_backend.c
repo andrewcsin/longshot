@@ -508,7 +508,8 @@ static const MkwVkHost vk_host = {
     hos_sdl_rumble_test,
     hos_nfc_count, hos_nfc_name, hos_nfc_tap, hos_nfc_state, hos_nfc_dir, hos_nfc_scan, hos_nfc_scan_name,
     hos_ab_frame,   /* (version 34, longshot: the frame trace's ab_side, host/hos_ab.c) */
-    hos_mod_info, hos_mod_edit, hos_mods_changed, hos_cheat_info, hos_cheat_set,
+    game_mods_snapshot, game_mod_edit, game_mod_setting_set, game_mod_permission_set, game_mod_prompt_answer,
+    hos_cheat_info, hos_cheat_set,   /* (version 50: the Mods tab's rows from the game side's loader, game/game.h) */
     host_ab_value,  /* (version 36, longshot: a renderer switch's A/B value, host/hos_ab.c) */
     nvn_output_preview_request,
     host_input_record, host_input_play, host_input_status,   /* (version 42, longshot: input recordings, host/input_movie.c) */

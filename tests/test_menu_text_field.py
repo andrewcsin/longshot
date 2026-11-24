@@ -83,7 +83,8 @@ int restart_slot[kRows] = {0, 1, 2};
 int mods_slot = -1;   // (the Mods tab's slot, which restart_values fills after the rows': no mods here)
 bool can_mods() { return false; }
 uint32_t hos_pad_raw();
-struct { uint32_t (*pad_raw)(); uint64_t (*mods_changed)(); } host_value{hos_pad_raw, nullptr}, *host = &host_value;
+struct GameModsSnapshot { uint64_t changed; };   // (game/game.h's: restart_values reads its changed)
+struct { uint32_t (*pad_raw)(); const GameModsSnapshot* (*mods_snapshot)(int); } host_value{hos_pad_raw, nullptr}, *host = &host_value;
 namespace mr = menu_restart;
 struct RestartState : mr::State {
     int noted = 0;
@@ -157,6 +158,9 @@ bool press[13] = {}, changed = false, mouse = false;
 int64_t edit_keys_until = 0;
 std::vector<uint32_t> scripted;
 int cur_tab = 0, tab_selected[1] = {}, wheel_rows[1] = {}, mx = 0, my = 0;
+enum { TAB_MODS = 5 };   // (vk_menu.cpp's Mods tab: its selection is mods_sel, not tab_selected)
+int mods_sel = 0;
+bool repeated[5] = {};   // (the menu's tick: the presses that are a held key's repeats)
 struct { int pressed = 0, wheel = 0; } ptr;
 namespace menu_hit { enum { kRow }; struct Hit { int part = kRow, index = 0; }; }
 struct { menu_hit::Hit at(float, float) { return {}; } } hits;

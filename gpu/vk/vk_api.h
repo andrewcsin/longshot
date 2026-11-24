@@ -14,8 +14,9 @@
 extern "C" {
 #endif
 
-#define MKWVK_API_VERSION 49   /* (45: Windows Vulkan loader resolver; 46: romfs_read; 47: no romfs_dir; 48: game_menu_rows; 49: the game side's
-                                  settings, options lines, Debug actions and post-process passes in its place) */
+#define MKWVK_API_VERSION 50   /* (45: Windows Vulkan loader resolver; 46: romfs_read; 47: no romfs_dir; 48: game_menu_rows; 49: the game side's
+                                  settings, options lines, Debug actions and post-process passes in its place; 50: the Mods
+                                  tab's rows from the game side's loader, by id) */
 
 enum { OUTPUT_TRIAL_EXPIRED, OUTPUT_TRIAL_PREPARING, OUTPUT_TRIAL_READY, OUTPUT_TRIAL_ACTIVE, OUTPUT_TRIAL_SHOWN };
 enum { HOS_MONITOR_CURRENT = 1, HOS_MONITOR_PRIMARY = 2 };
@@ -351,14 +352,21 @@ typedef struct MkwVkHost {
        its warm-up), 0 the switch's normal value, 1 the A/B's, 2 or 3 those sides in a transition (a flip inside the frame,
        or less than 0.3 s before its end), which scripts/perf.py ab leaves out */
     int (*ab_frame)(int64_t from_ns, int64_t to_ns);
-    /* (version 35: 24 is the audio outputs, 25 the microphone test, 26 the performance summary, 27 the frame trace, 28 the renderer's out of memory note, 29 the monitors, 30 the performance sample's tracking, 31 the renderer's quick invalidate, 32 the rumble test, 33 the NFC tags, 34 the A/B within one run) the Mods tab (game/mods.c, game/cheats.c). mod_info: mod i in the list's order, 0 past the end
-       (name: its folder; detail: what it has; note: what of it is not used and why, "" none); mod_edit: op 0 off, 1 on, 2 up a
-       place, 3 down a place, kept at once and applied at the next start; mods_changed: 0 while the order and the switches are
-       the start's, else a number for them (the restart question). cheat_info: cheat i of the mods that were on at the start,
-       0 past the end (kind: MKWVK_CHEAT_*); cheat_set: a data cheat on or off, at once */
-    int (*mod_info)(int i, const char **name, const char **detail, const char **note, int *enabled);
-    void (*mod_edit)(int i, int op);
-    uint64_t (*mods_changed)(void);
+    /* (version 35: 24 is the audio outputs, 25 the microphone test, 26 the performance summary, 27 the frame trace, 28 the renderer's out of memory note, 29 the monitors, 30 the performance sample's tracking, 31 the renderer's quick invalidate, 32 the rumble test, 33 the NFC tags, 34 the A/B within one run) the Mods tab.
+       (version 50: version 35's mod_info, mod_edit and mods_changed, game/mods.c's, are these five, the game side's loader:
+       game/game.h's game_mods_snapshot, game_mod_edit, game_mod_setting_set, game_mod_permission_set,
+       game_mod_prompt_answer.) mods_snapshot: the newest rows (reading 1 while the tab is open), valid until the next call;
+       mod_edit_id: a row's edit by its id (op 0 off, 1 on, 2 up a place, 3 down a place, 4 accept its code's warning, 5
+       start again), made at the game's next frame; mod_setting_set, mod_permission_set: a mod page's setting (JSON) and
+       optional permission; mod_prompt_answer: the permission prompt's answer by its serial. The snapshot's changed is 0
+       while the order and the switches are the start's, else a number for them (the restart question). cheat_info: cheat i
+       of the mods that were on at the start, 0 past the end (kind: MKWVK_CHEAT_*); cheat_set: a data cheat on or off, at
+       once */
+    const struct GameModsSnapshot *(*mods_snapshot)(int reading);
+    void (*mod_edit_id)(const char *id, int op);
+    int (*mod_setting_set)(const char *id, const char *key, const char *json);
+    void (*mod_permission_set)(const char *id, const char *name, int on);
+    void (*mod_prompt_answer)(uint32_t serial, int allow);
     int (*cheat_info)(int i, const char **name, const char **mod, const char **note, int *kind, int *on);
     void (*cheat_set)(int i, int on);
     /* (version 36, longshot) a renderer switch's value under that A/B (host/hos_ab.c hos_ab_value): normal outside the A/B, on

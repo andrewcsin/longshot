@@ -129,6 +129,44 @@ fn form_variant(at: &str) -> &'static str {
     }
 }
 
+/// Each `<dir>/<build id>/locations.toml`: its `build`, and the `name` of each `[[site]]`, sorted by build.
+fn placed_tables(dir: &Path) -> Vec<(String, Vec<String>)> {
+    println!("cargo::rerun-if-changed={}", dir.display());
+    let mut out = Vec::new();
+    let Ok(entries) = std::fs::read_dir(dir) else { return out };
+    for e in entries.flatten() {
+        let path = e.path().join("locations.toml");
+        let Ok(text) = std::fs::read_to_string(&path) else { continue };
+        println!("cargo::rerun-if-changed={}", path.display());
+        let value = |line: &str, key: &str| {
+            let rest = line.strip_prefix(key)?.trim_start().strip_prefix('=')?.trim();
+            let rest = rest.split('#').next()?.trim();
+            rest.strip_prefix('"')?.strip_suffix('"').map(str::to_owned)
+        };
+        let mut build = None;
+        let mut names = Vec::new();
+        let mut in_site = false;
+        for line in text.lines().map(str::trim) {
+            if line.starts_with("[[") {
+                in_site = line == "[[site]]";
+            } else if in_site {
+                if let Some(n) = value(line, "name") {
+                    names.push(n);
+                }
+            } else if build.is_none() {
+                build = value(line, "build");
+            }
+        }
+        if let Some(b) = build {
+            names.sort();
+            names.dedup();
+            out.push((b.to_ascii_lowercase(), names));
+        }
+    }
+    out.sort();
+    out
+}
+
 fn main() {
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"));
     let game = manifest.join("../..");
@@ -197,6 +235,15 @@ fn main() {
         .unwrap();
     }
     writeln!(o, "/// How many sites the host knows.\npub const SITE_COUNT: usize = {n};\n").unwrap();
+    // ---- each build's placed sites (game/sites/<build id>/locations.toml): what the lift puts hooks at ----
+    o.push_str(
+        "/// Each game build's site table: its id, and the names of the sites it places (the lift hooks only those).\n",
+    );
+    o.push_str("pub static PLACED: &[(&str, &[&str])] = &[\n");
+    for (build, names) in placed_tables(&game.join("sites")) {
+        writeln!(o, "    ({build:?}, &{names:?}),").unwrap();
+    }
+    o.push_str("];\n\n");
     writeln!(
         o,
         "/// Every site, in game/sites.def's order.\npub(crate) static SITES: [SiteDef; SITE_COUNT] = [\n{entries}];\n"

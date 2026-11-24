@@ -21,6 +21,7 @@ pub mod hash;
 pub mod modhook;
 pub mod ops;
 pub mod out;
+pub mod profile;
 
 use std::ffi::OsString;
 use std::process::ExitCode;

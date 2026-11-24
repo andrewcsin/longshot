@@ -15,7 +15,8 @@ mod-store.workspace = true
 mods-stamp.workspace = true
 script.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+# (raw_value: a profile.json's values kept as their text, so what the tools do not know is written back as it was)
+serde_json = { workspace = true, features = ["raw_value"] }
 thiserror.workspace = true
 
 [lints]

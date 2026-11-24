@@ -1,0 +1,973 @@
+//! A profile's mods and trust, as the builder's `mod` tools read and write them: `profile.json`'s `"mods"`, the
+//! profile's own `mods/` folder, and its trust file `trust.json`.
+//!
+//! ```text
+//! <profile>/
+//!   profile.json     its "mods" (below) beside the launcher's and the builder's keys, which are kept as written
+//!   trust.json       the code the player accepted and the unsafe tier's grants (api::loader::trust's format)
+//!   mods/            the player's own mods: folders and .lsmod files put there by hand
+//!   .longshot-edit.lock   held while a program changes the profile (edit_lock)
+//! ```
+//!
+//! `"mods"` is the profile's mods in their order, each an object:
+//!
+//! ```json
+//! "mods": [
+//!   {"id": "mooki/rando", "version": "1.2.0", "hash": "<content hash>", "on": true, "granted": ["storage"]},
+//!   {"id": "me/tweak", "path": "mods/tweak", "on": false}
+//! ]
+//! ```
+//!
+//! - a mod from a source ([`Pin::Source`]): its `version` and its content `hash` ([`crate::hash`]), its files the
+//!   store's (in the builder's cache), shared by every profile that pins the same release;
+//! - a mod of the player's own ([`Pin::Manual`]): `path`, a folder or an `.lsmod` in the profile's `mods/`, read where
+//!   it is and hashed when it is trusted;
+//! - `on`: whether it loads (none: on);
+//! - every other key (`granted`, the safe tier's grants the game's prompt keeps; a newer program's keys) kept as it is
+//!   written, in its place.
+//!
+//! The profile is the same mod on at one release in one profile and off, or at another, in the next: an update moves a
+//! pin ([`Profile::move_pin`]), a rollback moves it back while the store still holds the old release.
+//!
+//! Every write is made under the profile's edit lock ([`edit_lock`], [`edit`]): `profile.json` whole or not at all
+//! (`profile.json.new`, flushed, moved over: docs/dev/reference/profiles.md's rule), `trust.json` in place (the
+//! game's sandbox makes its read rule on that file at the start, so it is never replaced: api::loader::trust).
+//!
+//! `profile.json` is read the way #2286's `launcher_profile::Profile` reads it (one object, no key twice, `"v"` 1 or
+//! none, every value kept as its text): when that crate is in this tree, the file's half of this module becomes it.
+
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+
+use api::loader::list::ModsList;
+use api::loader::trust;
+use api::manifest::{self, ModManifest, Reader};
+use serde::de::{Deserialize, Deserializer, MapAccess, Visitor};
+use serde_json::value::RawValue;
+
+use crate::cx::BuilderCx;
+use crate::ops::OpError;
+
+/// The profile's own file.
+pub const FILE: &str = "profile.json";
+/// Its trust file, beside it (the launcher's `ProfileMods.TrustName`).
+pub const TRUST_FILE: &str = "trust.json";
+/// The folder of the player's own mods.
+pub const MODS_DIR: &str = "mods";
+/// The edit lock's file.
+pub const LOCK_FILE: &str = ".longshot-edit.lock";
+/// The format of `profile.json` this module reads and writes.
+pub const VERSION: u64 = 1;
+/// The most bytes of a `profile.json` (a thousand mods are about 60 KB).
+pub const FILE_MAX: usize = 1 << 20;
+/// The most bytes of a `mod.json` read.
+const MANIFEST_MAX: usize = api::loader::MANIFEST_MAX;
+/// The most bytes of a file of a package read to hash it.
+const PACKAGE_FILE_MAX: usize = 512 << 20;
+/// The most bytes of a code file read (the loader's most for an ExeFS patch file).
+const CODE_FILE_MAX: usize = 64 << 20;
+
+/// Why a profile could not be read or changed.
+#[derive(Debug, thiserror::Error)]
+pub enum ProfileError {
+    /// The builder was given no profile.
+    #[error("no profile (the builder's --profile)")]
+    NoProfile,
+    /// Another program holds the profile's edit lock.
+    #[error("the profile is being changed by another program ({0} is held); try again")]
+    Locked(PathBuf),
+    /// A file of the profile is not of its format.
+    #[error("{path}: {why}")]
+    Unreadable {
+        /// The file.
+        path: PathBuf,
+        /// What is wrong.
+        why: String,
+    },
+    /// A file could not be read or written.
+    #[error("{path}: {source}")]
+    Io {
+        /// The file or folder.
+        path: PathBuf,
+        /// The system's error.
+        source: std::io::Error,
+    },
+    /// No such mod in the profile, or no files for it.
+    #[error("{0}")]
+    NotFound(String),
+    /// A change the profile does not take (a mod twice, a path out of its `mods/`).
+    #[error("{0}")]
+    Refused(String),
+}
+
+impl ProfileError {
+    fn io(path: impl Into<PathBuf>, source: std::io::Error) -> Self {
+        Self::Io { path: path.into(), source }
+    }
+
+    fn unreadable(path: impl Into<PathBuf>, why: impl Into<String>) -> Self {
+        Self::Unreadable { path: path.into(), why: why.into() }
+    }
+
+    /// The op's error code: `busy` (locked), `profile_unreadable` (#2286's name), `not_found`, `refused`, `failed`.
+    #[must_use]
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Locked(_) => "busy",
+            Self::Unreadable { .. } => "profile_unreadable",
+            Self::NotFound(_) => "not_found",
+            Self::Refused(_) => "refused",
+            Self::NoProfile | Self::Io { .. } => "failed",
+        }
+    }
+}
+
+impl From<ProfileError> for OpError {
+    fn from(e: ProfileError) -> Self {
+        OpError::new(e.code(), e.to_string())
+    }
+}
+
+impl From<ProfileError> for crate::Error {
+    fn from(e: ProfileError) -> Self {
+        crate::Error::Failed(e.to_string())
+    }
+}
+
+/// A profile result.
+pub type Result<T, E = ProfileError> = std::result::Result<T, E>;
+
+/// A file's bytes, at most `max` of them; `None` when there is no such file. With std alone: these tools link no
+/// host C (api::disk::OsDisk's writes are the game host's).
+fn read_file(path: &Path, max: usize) -> Result<Option<Vec<u8>>> {
+    use std::io::Read as _;
+    let f = match std::fs::File::open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(ProfileError::io(path, e)),
+    };
+    let mut out = Vec::new();
+    // (one byte more than the most: a file over it is refused, never cut short)
+    f.take(u64::try_from(max).unwrap_or(u64::MAX).saturating_add(1))
+        .read_to_end(&mut out)
+        .map_err(|e| ProfileError::io(path, e))?;
+    if out.len() > max {
+        return Err(ProfileError::unreadable(path, format!("it is over {max} bytes")));
+    }
+    Ok(Some(out))
+}
+
+// ---- the edit lock
+
+/// The profile's edit lock, held until dropped.
+#[derive(Debug)]
+pub struct EditGuard {
+    path: PathBuf,
+}
+
+impl Drop for EditGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// Takes the profile's edit lock (`<profile>/.longshot-edit.lock`), which every program that writes the profile holds
+/// while it reads, changes and writes it: the launcher, the builder, these tools.
+///
+/// TODO(#2286): this must become `launcher_profile::edit_lock(profile)`, #2286's lock (its file holds the holder's
+/// pid, and it has a rule for a lock its holder left behind). Until that crate is in this tree, a minimal stand-in of
+/// the same file: made only when it is not there (create-new), this process's id written in it, removed when the
+/// guard drops. A lock already there is [`ProfileError::Locked`] at once: no wait, and no stale rule (a lock left by
+/// a killed program stays until it is deleted; #2286's rule takes that over).
+pub fn edit_lock(profile: &Path) -> Result<EditGuard> {
+    let path = profile.join(LOCK_FILE);
+    match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+        Ok(mut f) => {
+            let _ = writeln!(f, "{}", std::process::id());
+            Ok(EditGuard { path })
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(ProfileError::Locked(path)),
+        Err(e) => Err(ProfileError::io(path, e)),
+    }
+}
+
+/// The profile at `dir` read, changed by `f` and written back (only when `f` changed it), all under its edit lock.
+pub fn edit<T>(dir: &Path, f: impl FnOnce(&mut Profile) -> Result<T>) -> Result<T> {
+    let _lock = edit_lock(dir)?;
+    let mut p = Profile::read(dir)?;
+    let before = p.to_text();
+    let out = f(&mut p)?;
+    if p.to_text() != before {
+        p.write()?;
+    }
+    Ok(out)
+}
+
+/// The builder's profile folder, or [`ProfileError::NoProfile`].
+pub fn dir_of(cx: &BuilderCx<'_>) -> Result<PathBuf> {
+    cx.profile_dir.clone().ok_or(ProfileError::NoProfile)
+}
+
+// ---- profile.json
+
+/// An object's members in the file's order, each value as its text (serde_json's own map is sorted).
+struct Members(Vec<(String, Box<RawValue>)>);
+
+impl<'de> Deserialize<'de> for Members {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = Members;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a JSON object")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> std::result::Result<Members, A::Error> {
+                let mut out: Vec<(String, Box<RawValue>)> = Vec::new();
+                while let Some((k, v)) = map.next_entry::<String, Box<RawValue>>()? {
+                    if out.iter().any(|(o, _)| *o == k) {
+                        return Err(serde::de::Error::custom(format!("{k:?} twice")));
+                    }
+                    out.push((k, v));
+                }
+                Ok(Members(out))
+            }
+        }
+        d.deserialize_map(V)
+    }
+}
+
+/// The members of the JSON object `text`, no key twice.
+fn members(text: &str) -> std::result::Result<Vec<(String, Box<RawValue>)>, String> {
+    serde_json::from_str::<Members>(text).map(|m| m.0).map_err(|e| e.to_string())
+}
+
+/// Text this module made, as a value (JSON by construction).
+fn raw(text: String) -> Box<RawValue> {
+    RawValue::from_string(text).unwrap_or_default()
+}
+
+fn json_string(s: &str) -> String {
+    serde_json::to_string(s).unwrap_or_else(|_| "\"\"".into())
+}
+
+/// A key's value set in its place, or after the others when it is new.
+fn put(members: &mut Vec<(String, Box<RawValue>)>, key: &str, value: Box<RawValue>) {
+    match members.iter_mut().find(|(k, _)| k == key) {
+        Some((_, v)) => *v = value,
+        None => members.push((key.to_owned(), value)),
+    }
+}
+
+/// An object's text: its members on one line (`indent` none) or a member a line.
+fn object_text(members: &[(String, Box<RawValue>)], indent: Option<&str>) -> String {
+    let mut t = String::from("{");
+    for (i, (k, v)) in members.iter().enumerate() {
+        match indent {
+            Some(pad) => {
+                t.push_str(if i == 0 { "\n" } else { ",\n" });
+                t.push_str(pad);
+            }
+            None if i > 0 => t.push_str(", "),
+            None => {}
+        }
+        t.push_str(&json_string(k));
+        t.push_str(": ");
+        t.push_str(v.get());
+    }
+    if indent.is_some() && !members.is_empty() {
+        t.push('\n');
+    }
+    t.push('}');
+    t
+}
+
+/// Where a mod's files come from: what its entry pins.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Pin {
+    /// A mod from a source, at a release: its files the store's, by their content hash.
+    Source {
+        /// The release's version.
+        version: String,
+        /// Its content hash ([`crate::hash`]), as the source lists it and the store keeps it.
+        hash: String,
+    },
+    /// A mod of the player's own: a folder or an `.lsmod` in the profile's `mods/` (`"mods/<name>"`).
+    Manual {
+        /// Its path in the profile, with `/`.
+        path: String,
+    },
+}
+
+/// One entry of `"mods"`: its keys in the file's order, each value as written.
+#[derive(Debug, Clone)]
+pub struct Entry {
+    members: Vec<(String, Box<RawValue>)>,
+}
+
+impl PartialEq for Entry {
+    fn eq(&self, other: &Self) -> bool {
+        object_text(&self.members, None) == object_text(&other.members, None)
+    }
+}
+
+impl Eq for Entry {}
+
+impl Entry {
+    /// A new entry: its id, its pin and its switch.
+    #[must_use]
+    pub fn new(id: &str, pin: &Pin, on: bool) -> Self {
+        let mut e = Self { members: vec![("id".into(), raw(json_string(id)))] };
+        e.set_pin(pin);
+        e.set_on(on);
+        e
+    }
+
+    fn string(&self, key: &str) -> Option<String> {
+        self.raw(key).and_then(|v| serde_json::from_str(v.get()).ok())
+    }
+
+    /// A key's value as the file has it.
+    #[must_use]
+    pub fn raw(&self, key: &str) -> Option<&RawValue> {
+        self.members.iter().find(|(k, _)| k == key).map(|(_, v)| &**v)
+    }
+
+    /// The mod's id.
+    #[must_use]
+    pub fn id(&self) -> String {
+        self.string("id").unwrap_or_default()
+    }
+
+    /// Whether it loads (`"on"`; none, or not `true` or `false`: on, as the launcher reads it).
+    #[must_use]
+    pub fn on(&self) -> bool {
+        self.raw("on").and_then(|v| serde_json::from_str::<bool>(v.get()).ok()).unwrap_or(true)
+    }
+
+    /// Its switch set, in its place.
+    pub fn set_on(&mut self, on: bool) {
+        put(&mut self.members, "on", raw(on.to_string()));
+    }
+
+    /// What it pins: `path` (a mod of the player's own), else `version` and `hash` (a source's); `None` for an entry
+    /// with neither (written by hand, or by an older launcher: it names a mod the profile does not hold).
+    #[must_use]
+    pub fn pin(&self) -> Option<Pin> {
+        if let Some(path) = self.string("path") {
+            return Some(Pin::Manual { path });
+        }
+        Some(Pin::Source { version: self.string("version")?, hash: self.string("hash")? })
+    }
+
+    /// Its pin set in place of the one it had (the other kind's keys taken out).
+    pub fn set_pin(&mut self, pin: &Pin) {
+        match pin {
+            Pin::Source { version, hash } => {
+                self.members.retain(|(k, _)| k != "path");
+                put(&mut self.members, "version", raw(json_string(version)));
+                put(&mut self.members, "hash", raw(json_string(hash)));
+            }
+            Pin::Manual { path } => {
+                self.members.retain(|(k, _)| k != "version" && k != "hash");
+                put(&mut self.members, "path", raw(json_string(path)));
+            }
+        }
+    }
+
+    /// `"granted"` as the file has it (the safe tier's grants the game's prompt keeps).
+    #[must_use]
+    pub fn granted(&self) -> Vec<String> {
+        self.raw("granted").map(|g| trust::names(g.get())).unwrap_or_default()
+    }
+
+    /// What an op answers of it: `{id, on}` and its pin's keys.
+    #[must_use]
+    pub fn summary(&self) -> serde_json::Value {
+        let mut v = serde_json::json!({ "id": self.id(), "on": self.on() });
+        match self.pin() {
+            Some(Pin::Source { version, hash }) => {
+                v["version"] = version.into();
+                v["hash"] = hash.into();
+            }
+            Some(Pin::Manual { path }) => v["path"] = path.into(),
+            None => {}
+        }
+        v
+    }
+}
+
+/// A profile's `profile.json`: its keys in order, its `"mods"` read into entries.
+#[derive(Debug, Clone)]
+pub struct Profile {
+    dir: PathBuf,
+    members: Vec<(String, Box<RawValue>)>,
+    mods: Vec<Entry>,
+}
+
+impl Profile {
+    /// The profile at `dir`: its `profile.json` read (none there: a new profile, `"v": 1` alone).
+    ///
+    /// Read strictly: one JSON object in UTF-8 (a byte order mark before it allowed), no key twice, `"v"` 1 or none;
+    /// `"mods"` (none: no mods) an array of objects, each with a string `"id"`, no id twice. A file that is not one is
+    /// [`ProfileError::Unreadable`] and is never written over.
+    pub fn read(dir: &Path) -> Result<Self> {
+        let path = dir.join(FILE);
+        let Some(bytes) = read_file(&path, FILE_MAX)? else {
+            return Ok(Self { dir: dir.to_path_buf(), members: vec![("v".into(), raw("1".into()))], mods: vec![] });
+        };
+        let text = String::from_utf8(bytes).map_err(|_| ProfileError::unreadable(&path, "it is not UTF-8"))?;
+        Self::parse(dir, text.strip_prefix('\u{feff}').unwrap_or(&text))
+    }
+
+    /// The profile of a `profile.json`'s text, as [`Profile::read`] reads it.
+    pub fn parse(dir: &Path, text: &str) -> Result<Self> {
+        let path = dir.join(FILE);
+        let bad = |why: String| ProfileError::unreadable(&path, why);
+        let top = members(text).map_err(|e| bad(format!("it is not one JSON object ({e})")))?;
+        if let Some((_, v)) = top.iter().find(|(k, _)| k == "v") {
+            match serde_json::from_str::<u64>(v.get()) {
+                Ok(VERSION) => {}
+                Ok(n) if n > VERSION => return Err(bad(format!("a newer profile (\"v\": {n}): update Longshot"))),
+                _ => return Err(bad("\"v\" is not 1".into())),
+            }
+        }
+        let mut mods: Vec<Entry> = Vec::new();
+        if let Some((_, v)) = top.iter().find(|(k, _)| k == "mods") {
+            let list: Vec<Box<RawValue>> =
+                serde_json::from_str(v.get()).map_err(|_| bad("\"mods\" is not an array".into()))?;
+            for item in list {
+                let m = members(item.get()).map_err(|e| bad(format!("an entry of \"mods\" is not an object ({e})")))?;
+                let e = Entry { members: m };
+                if e.string("id").is_none_or(|id| id.is_empty()) {
+                    return Err(bad("an entry of \"mods\" has no \"id\" string".into()));
+                }
+                let id = e.id();
+                if mods.iter().any(|o| o.id() == id) {
+                    return Err(bad(format!("\"mods\" lists {id} twice")));
+                }
+                mods.push(e);
+            }
+        }
+        Ok(Self { dir: dir.to_path_buf(), members: top, mods })
+    }
+
+    /// Its folder.
+    #[must_use]
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// Its mods, in order.
+    #[must_use]
+    pub fn mods(&self) -> &[Entry] {
+        &self.mods
+    }
+
+    /// The entry of `id`.
+    #[must_use]
+    pub fn entry(&self, id: &str) -> Option<&Entry> {
+        self.mods.iter().find(|e| e.id() == id)
+    }
+
+    /// The entry of `id`, to change.
+    pub fn entry_mut(&mut self, id: &str) -> Option<&mut Entry> {
+        self.mods.iter_mut().find(|e| e.id() == id)
+    }
+
+    /// Its mods in a new order with new switches: `order` names every mod of the profile once, each with its switch.
+    /// Each entry is kept whole, only its `"on"` set. Refused: an id the profile does not have ([`ProfileError::NotFound`]),
+    /// an id twice, a mod left out ([`ProfileError::Refused`]).
+    pub fn reorder(&mut self, order: &[(String, bool)]) -> Result<()> {
+        for (i, (id, _)) in order.iter().enumerate() {
+            if self.entry(id).is_none() {
+                return Err(ProfileError::NotFound(format!("{id} is not a mod of this profile")));
+            }
+            if order[..i].iter().any(|(o, _)| o == id) {
+                return Err(ProfileError::Refused(format!("{id} is named twice")));
+            }
+        }
+        if let Some(left) = self.mods.iter().find(|e| !order.iter().any(|(id, _)| *id == e.id())) {
+            return Err(ProfileError::Refused(format!(
+                "{} is left out: the list names every mod of the profile (remove takes one out)",
+                left.id()
+            )));
+        }
+        let mut old = std::mem::take(&mut self.mods);
+        for (id, on) in order {
+            if let Some(i) = old.iter().position(|e| e.id() == *id) {
+                let mut e = old.swap_remove(i);
+                e.set_on(*on);
+                self.mods.push(e);
+            }
+        }
+        Ok(())
+    }
+
+    /// A mod added at the end of the list, pinned to `pin`, with its switch. Refused when the profile has it already
+    /// (an update moves its pin: [`Profile::move_pin`]), and for a [`Pin::Manual`] path out of the profile's `mods/`.
+    pub fn add(&mut self, id: &str, pin: &Pin, on: bool) -> Result<()> {
+        if id.is_empty() || !trust::id_ok(id) {
+            return Err(ProfileError::Refused(format!("{id:?} is not a mod's id")));
+        }
+        if self.entry(id).is_some() {
+            return Err(ProfileError::Refused(format!("{id} is in the profile already")));
+        }
+        if let Pin::Manual { path } = pin {
+            check_manual_path(path)?;
+        }
+        self.mods.push(Entry::new(id, pin, on));
+        Ok(())
+    }
+
+    /// A mod's pin moved (an update, a rollback), its place, switch and other keys kept; the pin it had given back.
+    pub fn move_pin(&mut self, id: &str, pin: &Pin) -> Result<Option<Pin>> {
+        if let Pin::Manual { path } = pin {
+            check_manual_path(path)?;
+        }
+        let e =
+            self.entry_mut(id).ok_or_else(|| ProfileError::NotFound(format!("{id} is not a mod of this profile")))?;
+        let had = e.pin();
+        e.set_pin(pin);
+        Ok(had)
+    }
+
+    /// A mod taken out of the list; its entry given back. Its files stay (the store's are its clean-up's, a manual
+    /// mod's the player's).
+    pub fn remove(&mut self, id: &str) -> Result<Entry> {
+        let i = self
+            .mods
+            .iter()
+            .position(|e| e.id() == id)
+            .ok_or_else(|| ProfileError::NotFound(format!("{id} is not a mod of this profile")))?;
+        Ok(self.mods.remove(i))
+    }
+
+    /// What an op answers of its mods: each [`Entry::summary`], in order.
+    #[must_use]
+    pub fn summary(&self) -> serde_json::Value {
+        self.mods.iter().map(Entry::summary).collect()
+    }
+
+    /// The file's text: a key a line, `"mods"` an entry a line, every value as it is kept.
+    #[must_use]
+    pub fn to_text(&self) -> String {
+        let mut members = self.members.clone();
+        let had_mods = members.iter().any(|(k, _)| k == "mods");
+        if had_mods || !self.mods.is_empty() {
+            let mut list = String::from("[");
+            for (i, e) in self.mods.iter().enumerate() {
+                list.push_str(if i == 0 { "\n    " } else { ",\n    " });
+                list.push_str(&object_text(&e.members, None));
+            }
+            list.push_str(if self.mods.is_empty() { "]" } else { "\n  ]" });
+            put(&mut members, "mods", raw(list));
+        }
+        let mut t = object_text(&members, Some("  "));
+        t.push('\n');
+        t
+    }
+
+    /// `profile.json` written whole or not at all: `profile.json.new` written and flushed, then moved over it.
+    pub fn write(&self) -> Result<()> {
+        let path = self.dir.join(FILE);
+        let tmp = self.dir.join(format!("{FILE}.new"));
+        let written = (|| {
+            let mut f = std::fs::File::create(&tmp)?;
+            f.write_all(self.to_text().as_bytes())?;
+            f.sync_all()?;
+            std::fs::rename(&tmp, &path)
+        })();
+        if let Err(e) = written {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(ProfileError::io(path, e));
+        }
+        Ok(())
+    }
+}
+
+/// A manual mod's path: `mods/<name>`, `<name>` one plain part (no `..`, no dot folder).
+fn check_manual_path(path: &str) -> Result<()> {
+    match api::disk::rel_ok(path) {
+        Ok(parts) if parts.len() == 2 && parts[0] == MODS_DIR && !parts[1].starts_with('.') => Ok(()),
+        _ => Err(ProfileError::Refused(format!("{path:?} is not a mod in the profile's mods/ (mods/<name>)"))),
+    }
+}
+
+// ---- a mod's files
+
+/// Where a mod's files are.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ModFiles {
+    /// A folder with its `mod.json`.
+    Folder(PathBuf),
+    /// An `.lsmod` (or a `.zip` with `mod.json` at its root).
+    Package(PathBuf),
+}
+
+/// Where the store keeps a source mod's files: its release's folder, `None` when the store does not hold it.
+///
+/// TODO(mt-store): the store's lookup (`mod-store`'s record of `id` at `version` with content hash `hash`, under the
+/// builder's cache). Until it is in this crate, no source mod's files are found: `request_trust` answers `not_found`
+/// for one, `set_mods` takes a source mod as code (`code_changed`), and `resolve` does not see the store's mods.
+#[must_use]
+pub fn store_files(cx: &BuilderCx<'_>, id: &str, version: &str, hash: &str) -> Option<ModFiles> {
+    let _ = (cx, id, version, hash);
+    None
+}
+
+/// Every manifest the store holds, for `resolve`.
+///
+/// TODO(mt-store): the store's records. Until then, none.
+#[must_use]
+pub fn store_manifests(cx: &BuilderCx<'_>) -> Vec<ModManifest> {
+    let _ = cx;
+    Vec::new()
+}
+
+/// Where an entry's files are: a manual mod's in the profile (never a link), a source mod's the store's
+/// ([`store_files`]).
+pub fn files_of(cx: &BuilderCx<'_>, profile: &Path, entry: &Entry) -> Result<ModFiles> {
+    let id = entry.id();
+    match entry.pin() {
+        Some(Pin::Manual { path }) => {
+            check_manual_path(&path)?;
+            let at = profile.join(&path);
+            let meta = std::fs::symlink_metadata(&at)
+                .map_err(|_| ProfileError::NotFound(format!("{id}: {path} is not in the profile")))?;
+            if meta.is_dir() {
+                Ok(ModFiles::Folder(at))
+            } else if meta.is_file() {
+                Ok(ModFiles::Package(at))
+            } else {
+                Err(ProfileError::Refused(format!("{id}: {path} is a link (a mod is a folder or a file of its own)")))
+            }
+        }
+        Some(Pin::Source { version, hash }) => store_files(cx, &id, &version, &hash)
+            .ok_or_else(|| ProfileError::NotFound(format!("{id}: the store does not hold {version} ({hash})"))),
+        None => Err(ProfileError::NotFound(format!("{id}: its entry pins no release and no path"))),
+    }
+}
+
+/// What the tools need to know of a mod's files to trust it.
+#[derive(Debug, Clone)]
+pub struct ModInfo {
+    /// Its manifest.
+    pub manifest: ModManifest,
+    /// Its content hash ([`crate::hash`]).
+    pub content_hash: String,
+    /// Its code files (api::loader::folder_code_files'), empty for a mod without code.
+    pub code: Vec<(String, Vec<u8>)>,
+}
+
+impl ModInfo {
+    /// The hash its acceptance is of (`api::loader::code_hash`), `None` for a mod without code.
+    #[must_use]
+    pub fn code_hash(&self) -> Option<String> {
+        (!self.code.is_empty()).then(|| api::loader::code_hash(&self.code))
+    }
+}
+
+/// A mod's manifest, content hash and code files, read as the game's loader reads them.
+pub fn inspect(files: &ModFiles) -> Result<ModInfo> {
+    match files {
+        ModFiles::Folder(dir) => {
+            let mpath = dir.join("mod.json");
+            let text =
+                read_file(&mpath, MANIFEST_MAX)?.ok_or_else(|| ProfileError::unreadable(&mpath, "there is none"))?;
+            let manifest =
+                manifest::parse(&text, Reader::Player).map_err(|e| ProfileError::unreadable(&mpath, e.to_string()))?;
+            let content_hash = crate::hash::of_dir(dir).map_err(|e| ProfileError::unreadable(dir, e.to_string()))?;
+            let exefs = manifest.lists("exefs");
+            let mut code = Vec::new();
+            for f in crate::files::shipped(dir).map_err(|e| ProfileError::unreadable(dir, e.to_string()))? {
+                if api::loader::is_code_file(&f.rel, exefs) {
+                    let bytes = read_file(&f.path, CODE_FILE_MAX)?.unwrap_or_default();
+                    code.push((f.rel, bytes));
+                }
+            }
+            Ok(ModInfo { manifest, content_hash, code })
+        }
+        ModFiles::Package(path) => {
+            let bad = |why: String| ProfileError::unreadable(path, why);
+            let a = content::archive::Archive::open(path, None).map_err(|e| bad(e.to_string()))?;
+            let read = |name: &str, max: usize| -> Option<Result<Vec<u8>>> {
+                a.find(name).map(|i| a.read(i, max).map_err(|e| bad(format!("{name}: {e}"))))
+            };
+            let text = read("mod.json", MANIFEST_MAX).ok_or_else(|| bad("it has no mod.json at its root".into()))??;
+            let manifest = manifest::parse(&text, Reader::Player).map_err(|e| bad(format!("mod.json: {e}")))?;
+            let mut shipped = Vec::new();
+            for i in 0..a.count() {
+                if a.is_folder(i) {
+                    continue;
+                }
+                let Some(name) = a.name(i).filter(|n| crate::files::ships(n)) else { continue };
+                let bytes = a.read(i, PACKAGE_FILE_MAX).map_err(|e| bad(format!("{name}: {e}")))?;
+                shipped.push((name.to_owned(), bytes));
+            }
+            let content_hash = crate::hash::of_files(shipped.iter().map(|(n, b)| (n.as_str(), b.as_slice())));
+            // (a package's code is its sites.toml alone, as the loader reads it)
+            let code = shipped.into_iter().filter(|(n, _)| n == "sites.toml").collect();
+            Ok(ModInfo { manifest, content_hash, code })
+        }
+    }
+}
+
+// ---- trust.json
+
+/// A profile's trust file: what the player accepted (each mod's code hash, `"accepted"`) and the unsafe tier's grants
+/// (`"granted"`), in api::loader::trust's format, which the game's loader reads.
+#[derive(Debug, Clone)]
+pub struct Trust {
+    path: PathBuf,
+    text: Option<Vec<u8>>,
+    list: ModsList,
+}
+
+impl Trust {
+    /// The trust file of the profile at `dir` (none there: nothing trusted).
+    pub fn read(dir: &Path) -> Result<Self> {
+        let path = dir.join(TRUST_FILE);
+        let text = read_file(&path, api::loader::list::LIST_MAX)?;
+        let list = match &text {
+            Some(t) if !t.is_empty() => {
+                ModsList::parse(t).map_err(|e| ProfileError::unreadable(&path, e.to_string()))?
+            }
+            _ => ModsList::default(),
+        };
+        Ok(Self { path, text, list })
+    }
+
+    /// The code hash the player accepted for `id`.
+    #[must_use]
+    pub fn accepted(&self, id: &str) -> Option<String> {
+        self.list.entry(id).and_then(|e| e.string("accepted")).flatten()
+    }
+
+    /// The unsafe tier's permissions granted to `id`.
+    #[must_use]
+    pub fn granted(&self, id: &str) -> Vec<String> {
+        self.list.entry(id).and_then(|e| e.raw("granted")).map(trust::names).unwrap_or_default()
+    }
+
+    /// `id`'s `key` set (`"accepted"`: a code hash; `"granted"`: a JSON array of unsafe permissions), as
+    /// `api::loader::trust::edit` checks and writes it.
+    pub fn set(&mut self, id: &str, key: &str, value: &str) -> Result<()> {
+        let out = trust::edit(self.text.as_deref(), id, key, value)
+            .map_err(|e| ProfileError::Refused(format!("{id}: {key}: {e}")))?;
+        self.list = ModsList::parse(out.as_bytes()).map_err(|e| ProfileError::unreadable(&self.path, e.to_string()))?;
+        self.text = Some(out.into_bytes());
+        Ok(())
+    }
+
+    /// Written in place (never a new file moved over it: the sandbox's read rule is on the file).
+    pub fn write(&self) -> Result<()> {
+        let data = self.text.as_deref().unwrap_or_default();
+        // (on the disk before it says written: the file holds the player's answers)
+        let written = (|| {
+            let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(&self.path)?;
+            f.write_all(data)?;
+            f.set_len(data.len() as u64)?;
+            f.sync_all()
+        })();
+        written.map_err(|e| ProfileError::io(&self.path, e))
+    }
+}
+
+// ---- every profile's pins
+
+/// One source mod a profile pins: what the store's clean-up keeps.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourcePin {
+    /// The profile's folder.
+    pub profile: PathBuf,
+    /// The mod's id.
+    pub id: String,
+    /// The release's version.
+    pub version: String,
+    /// Its content hash.
+    pub hash: String,
+}
+
+/// The profiles these tools know of: the builder's (`--profile`) and the folders beside it that hold a
+/// `profile.json` (a launcher keeps its profiles side by side, `<launcher data>/profiles/<id>/`).
+///
+/// A profile elsewhere (another launcher's, a builder's default `profile/` beside another version) is not seen: the
+/// store's clean-up must be given those too, or it would take what they pin.
+#[must_use]
+pub fn known_profiles(cx: &BuilderCx<'_>) -> Vec<PathBuf> {
+    let Some(dir) = cx.profile_dir.clone() else { return Vec::new() };
+    let mut out = vec![dir.clone()];
+    if let Some(parent) = dir.parent()
+        && let Ok(entries) = std::fs::read_dir(parent)
+    {
+        let mut siblings: Vec<PathBuf> =
+            entries.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| *p != dir && p.join(FILE).is_file()).collect();
+        siblings.sort();
+        out.extend(siblings);
+    }
+    out
+}
+
+/// Every source mod the profiles at `dirs` pin. A profile that cannot be read stops it (its pins are not known, so a
+/// clean-up must not run).
+pub fn source_pins(dirs: &[PathBuf]) -> Result<Vec<SourcePin>> {
+    let mut out = Vec::new();
+    for dir in dirs {
+        let p = Profile::read(dir)?;
+        for e in p.mods() {
+            if let Some(Pin::Source { version, hash }) = e.pin() {
+                out.push(SourcePin { profile: dir.clone(), id: e.id(), version, hash });
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// A list of permission names for a person: `a, b` or `none`.
+#[must_use]
+pub fn names_text(names: &[String]) -> String {
+    if names.is_empty() { "none".into() } else { names.join(", ") }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::Scratch;
+
+    const FILE_TEXT: &str = r#"{
+  "v": 1,
+  "name": "Ana",
+  "mods": [{"id": "a/one", "version": "1.0.0", "hash": "h1", "on": true, "granted": ["storage"], "x": {"k": [1, 2]}},
+           {"id": "b/two", "path": "mods/two", "on": false}],
+  "game": "/g/oot.nup"
+}"#;
+
+    #[test]
+    fn unknown_keys_and_order_are_kept() {
+        let s = Scratch::new("profile-keep");
+        let p = Profile::parse(s.path(), FILE_TEXT).unwrap();
+        assert_eq!(p.mods().len(), 2);
+        assert_eq!(p.mods()[0].pin(), Some(Pin::Source { version: "1.0.0".into(), hash: "h1".into() }));
+        assert_eq!(p.mods()[1].pin(), Some(Pin::Manual { path: "mods/two".into() }));
+        assert!(!p.mods()[1].on());
+        assert_eq!(p.mods()[0].granted(), ["storage"]);
+        let t = p.to_text();
+        assert!(t.find("\"name\"").unwrap() < t.find("\"mods\"").unwrap());
+        assert!(t.find("\"mods\"").unwrap() < t.find("\"game\"").unwrap(), "{t}");
+        assert!(t.contains(r#""x": {"k": [1, 2]}"#), "{t}");
+        let back = Profile::parse(s.path(), &t).unwrap();
+        assert_eq!(back.to_text(), t, "written again: the same");
+        assert_eq!(back.mods(), p.mods());
+    }
+
+    #[test]
+    fn not_a_profile() {
+        let s = Scratch::new("profile-bad");
+        for bad in [
+            "[]",
+            r#"{"v": 2}"#,
+            r#"{"v": "1"}"#,
+            r#"{"a": 1, "a": 2}"#,
+            r#"{"mods": {}}"#,
+            r#"{"mods": [1]}"#,
+            r#"{"mods": [{"on": true}]}"#,
+            r#"{"mods": [{"id": "a/b"}, {"id": "a/b"}]}"#,
+            r#"{"mods": [{"id": "a/b", "id": "c/d"}]}"#,
+        ] {
+            assert!(matches!(Profile::parse(s.path(), bad), Err(ProfileError::Unreadable { .. })), "{bad}");
+        }
+        let p = Profile::read(s.path()).unwrap();
+        assert!(p.mods().is_empty(), "no file: a new profile");
+    }
+
+    #[test]
+    fn reorder_keeps_entries_and_refuses_a_changed_set() {
+        let s = Scratch::new("profile-order");
+        let mut p = Profile::parse(s.path(), FILE_TEXT).unwrap();
+        p.reorder(&[("b/two".into(), true), ("a/one".into(), false)]).unwrap();
+        assert_eq!(p.mods()[0].id(), "b/two");
+        assert!(p.mods()[0].on() && !p.mods()[1].on());
+        assert_eq!(p.mods()[1].granted(), ["storage"], "granted kept");
+        assert!(matches!(p.reorder(&[("a/one".into(), true)]), Err(ProfileError::Refused(_))), "one left out");
+        assert!(matches!(
+            p.reorder(&[("a/one".into(), true), ("b/two".into(), true), ("c/new".into(), true)]),
+            Err(ProfileError::NotFound(_))
+        ));
+        assert!(matches!(p.reorder(&[("a/one".into(), true), ("a/one".into(), true)]), Err(ProfileError::Refused(_))));
+    }
+
+    #[test]
+    fn pins_are_added_moved_and_removed() {
+        let s = Scratch::new("profile-pins");
+        let src = Pin::Source { version: "2.0.0".into(), hash: "h2".into() };
+        edit(s.path(), |p| p.add("c/three", &src, false)).unwrap();
+        assert!(!s.path().join(LOCK_FILE).exists(), "the lock is let go");
+        let had =
+            edit(s.path(), |p| p.move_pin("c/three", &Pin::Source { version: "1.0.0".into(), hash: "h1".into() }))
+                .unwrap();
+        assert_eq!(had, Some(src.clone()));
+        let p = Profile::read(s.path()).unwrap();
+        assert_eq!(p.entry("c/three").unwrap().summary()["version"], "1.0.0");
+        assert!(matches!(edit(s.path(), |p| p.add("c/three", &src, true)), Err(ProfileError::Refused(_))));
+        for bad in ["../x", "mods/../x", "mods/a/b", "other/x", "mods/.hidden", "/abs"] {
+            let r = edit(s.path(), |p| p.add("d/four", &Pin::Manual { path: bad.into() }, true));
+            assert!(matches!(r, Err(ProfileError::Refused(_))), "{bad}");
+        }
+        edit(s.path(), |p| p.move_pin("c/three", &Pin::Manual { path: "mods/three".into() })).unwrap();
+        let p = Profile::read(s.path()).unwrap();
+        let e = p.entry("c/three").unwrap();
+        assert!(e.raw("version").is_none() && e.raw("hash").is_none(), "the other kind's keys go");
+        let pins = source_pins(&[s.path().to_path_buf()]).unwrap();
+        assert!(pins.is_empty());
+        edit(s.path(), |p| p.remove("c/three").map(|_| ())).unwrap();
+        assert!(Profile::read(s.path()).unwrap().mods().is_empty());
+        assert!(matches!(edit(s.path(), |p| p.remove("c/three").map(|_| ())), Err(ProfileError::NotFound(_))));
+    }
+
+    #[test]
+    fn the_edit_lock_is_one_at_a_time() {
+        let s = Scratch::new("profile-lock");
+        let held = edit_lock(s.path()).unwrap();
+        assert!(matches!(edit(s.path(), |_| Ok(())), Err(ProfileError::Locked(_))));
+        assert_eq!(ProfileError::Locked(PathBuf::new()).code(), "busy");
+        drop(held);
+        edit(s.path(), |_| Ok(())).unwrap();
+    }
+
+    #[test]
+    fn trust_is_the_loaders_format() {
+        let s = Scratch::new("profile-trust");
+        let hash = format!("sha256:{}", "a".repeat(64));
+        let mut t = Trust::read(s.path()).unwrap();
+        assert_eq!(t.accepted("a/b"), None);
+        t.set("a/b", "accepted", &hash).unwrap();
+        t.set("a/b", "granted", "[\"memory.read\"]").unwrap();
+        assert!(t.set("a/b", "granted", "[\"storage\"]").is_err(), "the safe tier is not the trust file's");
+        t.write().unwrap();
+        let back = Trust::read(s.path()).unwrap();
+        assert_eq!(back.accepted("a/b").as_deref(), Some(hash.as_str()));
+        assert_eq!(back.granted("a/b"), ["memory.read"]);
+        let text = std::fs::read(s.path().join(TRUST_FILE)).unwrap();
+        let list = ModsList::parse(&text).unwrap();
+        assert_eq!(list.entry("a/b").unwrap().string("accepted"), Some(Some(hash)));
+    }
+
+    #[test]
+    fn a_manual_mods_files_and_hashes() {
+        let s = Scratch::new("profile-files");
+        s.write("mods/tweak/mod.json", r#"{"id": "me/tweak", "name": "Tweak", "version": "1.0.0"}"#);
+        s.write("mods/tweak/sites.toml", "x = 1\n");
+        let b = crate::testing::FakeBuilder::new("profile-files");
+        let e = Entry::new("me/tweak", &Pin::Manual { path: "mods/tweak".into() }, true);
+        let f = b.with(|cx| files_of(cx, s.path(), &e)).unwrap();
+        assert_eq!(f, ModFiles::Folder(s.path().join("mods/tweak")));
+        let info = inspect(&f).unwrap();
+        assert_eq!(info.manifest.id, "me/tweak");
+        assert_eq!(info.content_hash, crate::hash::of_dir(&s.path().join("mods/tweak")).unwrap());
+        assert_eq!(info.code_hash().unwrap(), api::loader::code_hash(&[("sites.toml".into(), b"x = 1\n".to_vec())]));
+        let gone = Entry::new("me/gone", &Pin::Manual { path: "mods/gone".into() }, true);
+        assert!(matches!(b.with(|cx| files_of(cx, s.path(), &gone)), Err(ProfileError::NotFound(_))));
+        let src = Entry::new("me/src", &Pin::Source { version: "1.0.0".into(), hash: "h".into() }, true);
+        assert!(matches!(b.with(|cx| files_of(cx, s.path(), &src)), Err(ProfileError::NotFound(_))), "no store yet");
+    }
+}

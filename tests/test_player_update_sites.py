@@ -9,30 +9,54 @@ patch_flight_rotation, deleted) put the same calls:
   hos_oot_flight_rotation(c, x0, x1).
 
 A before site runs after the instruction's label, on every way into it, as the patch's text after the label did; the hook
-goes on into the instruction. The calls' own behaviour is checked by the debug tools' and the state tap's checks.
+goes on into the instruction. The hooks, as the lift lowers them (tests/sitehooks.py), with their callbacks run against
+stubs of the three calls over known registers: each is handed what is listed above. The calls' own behaviour is checked
+by the debug tools' and the state tap's checks.
 
-python -I -B tests/test_player_update_sites.py
+python -I -B tests/test_player_update_sites.py [--cc clang] [--cargo cargo]
 """
+import argparse
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves this folder off the path)
-from sitecheck import check, site, callback  # noqa: E402
+from sitecheck import CTX, check, engine_fn, hands, reg, site  # noqa: E402
+import sitehooks  # noqa: E402
 
+RUN_ALL_ARGS = ["--cc", "{clang}", "--cargo", "{cargo}"]
+
+# (each site, its function and offset, its callback, the argument it names, and what the host is handed: which stub
+# (STUBS), then its arguments)
 SITES = (
-    ("player.update", "f_82c415e0", 0x14c, "hos_site_player_update", "hos_oot_lift_player(c, c->x[19]);", "x19:ptr:actor"),
-    ("player.pose", "f_82c415e0", 0x198, "hos_site_player_pose", "hos_oot_flight_pose(c, c->x[19], c->x[25]);", "x25:ptr:matrix"),
-    ("player.flightRotation", "f_806d2530", 0x94, "hos_site_flight_rotation", "hos_oot_flight_rotation(c, c->x[0], c->x[1]);",
-     "x1:ptr:matrix"),
+    ("player.update", "f_82c415e0", 0x14c, "hos_site_player_update", "x19:ptr:actor", (1, CTX, reg(19))),
+    ("player.pose", "f_82c415e0", 0x198, "hos_site_player_pose", "x25:ptr:matrix", (2, CTX, reg(19), reg(25))),
+    ("player.flightRotation", "f_806d2530", 0x94, "hos_site_flight_rotation", "x1:ptr:matrix", (3, CTX, reg(0), reg(1))),
 )
+STUBS = r"""
+void hos_oot_lift_player(Ctx *c, uint64_t actor) { calls++, got[0] = 1, got[1] = (uint64_t)(uintptr_t)c, got[2] = actor; }
+void hos_oot_flight_pose(Ctx *c, uint64_t actor, uint64_t matrix) {
+    calls++, got[0] = 2, got[1] = (uint64_t)(uintptr_t)c, got[2] = actor, got[3] = matrix;
+}
+void hos_oot_flight_rotation(Ctx *c, uint64_t controller, uint64_t matrix) {
+    calls++, got[0] = 3, got[1] = (uint64_t)(uintptr_t)c, got[2] = controller, got[3] = matrix;
+}
+"""
 
 
 def main():
-    for name, function, offset, fn, call, arg in SITES:
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--cc", default="clang")
+    p.add_argument("--cargo")
+    a = p.parse_args()
+    sitehooks.use(a.cc, a.cargo)
+    runs = []
+    for name, function, offset, fn, arg, handed in SITES:
         x = site(name, function, "before", offset)
         check(arg in x.args, "%s does not name %s" % (name, arg))
         check(not x.can_return, "%s's hook leaves the function" % name)
-        check(call + "\n    return 0;" in callback("int %s(" % fn), "%s does not call %s" % (name, call))
+        check(engine_fn(x) == fn, "%s's slot does not name %s" % (name, fn))
+        runs.append((x, "int %s(" % fn, handed))
+    hands(a.cc, runs, STUBS)
     print("PASS: Link's update, his pose and the flight's rotation reach the host through before sites, as the patches did")
 
 

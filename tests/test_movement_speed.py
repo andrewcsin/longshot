@@ -5,17 +5,28 @@ of its two setter calls (player.speedMove, player.speedMoveOther: a frame's spee
 (player.speedSet) and f_80964bf0 after its first load (player.speedSetComponent: a second's). Only the supported build has a
 table. host/hos_main.c's hos_oot_cct_speed scales the speed for
 Link's controller alone, only while the left stick is pushed and only up to 15 m/s (a ledge climb's 55 is left alone); the menu
-sends the row's percent (menu_link_speed), 100 while the debug tools are off.
+sends the row's percent (menu_link_speed), 100 while the debug tools are off. The four hooks, as the lift lowers them
+(tests/sitehooks.py), with their callbacks run against a stub hos_oot_cct_speed: each hands it the context, x0 and its
+unit, and the function goes on.
 
-python -I -B tests/test_movement_speed.py
+python -I -B tests/test_movement_speed.py [--cc clang] [--cargo cargo]
 """
+import argparse
 import re
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves this folder off the path)
-from sitecheck import site, callback  # noqa: E402
+from sitecheck import CTX, engine_fn, hands, reg, site  # noqa: E402
+import sitehooks  # noqa: E402
+
+RUN_ALL_ARGS = ["--cc", "{clang}", "--cargo", "{cargo}"]
+STUBS = r"""
+void hos_oot_cct_speed(Ctx *c, uint64_t controller, int per_second) {
+    calls++, got[0] = (uint64_t)(uintptr_t)c, got[1] = controller, got[2] = 0x100 | (uint64_t)per_second;
+}
+"""
 
 SITES = (("player.speedMove", "f_809552f0", "after", 0x134, 0), ("player.speedMoveOther", "f_809552f0", "after", 0x1ec, 0),
          ("player.speedSet", "f_80559df0", "entry", None, 1), ("player.speedSetComponent", "f_80964bf0", "after", 0x0, 1))
@@ -27,15 +38,21 @@ def check(cond, what):
 
 
 def main():
-    defs = (ROOT / "host" / "game" / "sites.def").read_text(encoding="utf-8")
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--cc", default="clang")
+    p.add_argument("--cargo")
+    a = p.parse_args()
+    sitehooks.use(a.cc, a.cargo)
+    runs = []
     for name, function, at, offset, per_second in SITES:
         x = site(name, function, at, offset)
         check("x0:ptr:controller" in x.args and "s0:f32:speed" in x.args, "%s does not name the controller and the speed" % name)
         check(not x.can_return, "%s's hook leaves the function" % name)
-        fn = "hos_site_speed_per_second" if per_second else "hos_site_speed_per_frame"
-        check('"%s", %s)' % (name, fn) in defs, "%s does not call %s" % (name, fn))
-    check("hos_oot_cct_speed(c, c->x[0], 0);" in callback("int hos_site_speed_per_frame("), "a frame's speed is not 0")
-    check("hos_oot_cct_speed(c, c->x[0], 1);" in callback("int hos_site_speed_per_second("), "a second's speed is not 1")
+        fn = engine_fn(x)
+        check(fn in ("hos_site_speed_per_frame", "hos_site_speed_per_second"), "%s's slot names %s" % (name, fn))
+        # (the unit the host is told is the site's: a frame's 0, a second's 1, whichever callback the slot names)
+        runs.append((x, "int %s(" % fn, (CTX, reg(0), 0x100 | per_second)))
+    hands(a.cc, runs, STUBS)
 
     host = (ROOT / "host" / "hos_main.c").read_text(encoding="utf-8")
     fn = host[host.index("void hos_oot_cct_speed("):]

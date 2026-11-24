@@ -244,6 +244,7 @@ pub fn pack(folder: &Path, out: &Path) -> Result<(String, u64), String> {
 struct Entry {
     name: String,
     kind: u8,
+    #[cfg_attr(not(unix), expect(dead_code, reason = "only unix keeps a file's mode"))]
     mode: u32,
     size: u64,
     link: String,

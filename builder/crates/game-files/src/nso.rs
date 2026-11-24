@@ -641,6 +641,52 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_untrusted_bss_size_is_bounded() {
+        // (the header's bss size at 0x3C, past any module: the image's end plus it would be about 4 GB)
+        let mut raw = synthetic(1, false);
+        raw[0x3C..0x40].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(Nso::parse("m".into(), &raw).is_err(), "bss size {:#x}", u32::MAX);
+    }
+
+    #[test]
+    fn an_untrusted_relocation_table_range_is_refused() {
+        // (DT_RELASZ, image 0x258 (raw 0x358), made to overflow DT_RELA + its size)
+        let mut raw = synthetic(1, false);
+        raw[0x358..0x360].copy_from_slice(&u64::MAX.to_le_bytes());
+        raw[0xC] &= !(8 << 1); // (.rodata's hash not checked: the edit is to be read, not refused as damage)
+        assert!(Nso::parse("m".into(), &raw).is_err(), "DT_RELASZ {:#x}", u64::MAX);
+    }
+
+    #[test]
+    fn an_untrusted_relr_entry_is_refused() {
+        // (the first RELR entry, image 0x1b0 (raw 0x2b0): an even address of u64::MAX - 1, whose next overflows)
+        let mut raw = synthetic(1, false);
+        raw[0x2b0..0x2b8].copy_from_slice(&(u64::MAX - 1).to_le_bytes());
+        raw[0xC] &= !(8 << 1); // (.rodata's hash not checked: the edit is to be read, not refused as damage)
+        assert!(Nso::parse("m".into(), &raw).is_err(), "RELR entry {:#x}", u64::MAX - 1);
+    }
+
+    #[test]
+    fn an_untrusted_init_array_is_refused() {
+        // (DT_INIT_ARRAY and DT_INIT_ARRAYSZ where the dynamic section's terminator was, image 0x2b0..0x2d0 (raw
+        // 0x3b0..0x3d0): a start near u64::MAX and 0x100 bytes, so the count and every offset walk off the module)
+        let mut raw = synthetic(1, false);
+        for (at, v) in [
+            (0x3b0usize, DT_INIT_ARRAY as u64),
+            (0x3b8, u64::MAX - 8),
+            (0x3c0, DT_INIT_ARRAYSZ as u64),
+            (0x3c8, 0x100),
+            (0x3d0, 0),
+        ] {
+            raw[at..at + 8].copy_from_slice(&v.to_le_bytes());
+        }
+        raw[0xC] &= !(8 << 1); // (.rodata's hash not checked: the edit is to be read, not refused as damage)
+        let n = Nso::parse("m".into(), &raw).unwrap();
+        let offsets = n.init_array_offsets();
+        assert!(offsets.iter().all(|&off| off < n.image.len() as u64), "DT_INIT_ARRAY {:#x}", u64::MAX - 8);
+    }
+
+    #[test]
     fn a_module_s_tables() {
         for compress in [false, true] {
             let n = Nso::parse("main".into(), &synthetic(0xe0, compress)).unwrap();

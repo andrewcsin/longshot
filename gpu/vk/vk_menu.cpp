@@ -2540,7 +2540,8 @@ struct ModLine {
                  // The tab's own, on the list: 'L' Reload the map (first, while one is offered), 'R' Restart now (while the
                  // order or a switch waits for the next start), 'S' Safe start (the last).
                  // Across mods: on the list, 'T' their heading (index 0), 'K' Keybinds, 'C' Commands, 'U' HUD layout; their
-                 // pages: 'T' the title (index: the page), 'b' a binding (index: its place in keybinds), 'k' a command
+                 // pages: 'T' the title (index: the page; 6 the heading over Longshot's own keys), 'b' a binding (index: its
+                 // place in keybinds), 'o' one of Longshot's own keys (index: longshot_key's), 'k' a command
                  // (index: its place in commands), 'r' its argument (sub: its place), 'u' a HUD root (index: its place)
     int index;
     int sub = 0;
@@ -2563,6 +2564,11 @@ void mods_page_tick(const GameModsSnapshot* m, const ModLine& l, const bool* pre
 void mods_shared_tick(const GameModsSnapshot* m, const ModLine& l, const bool* press, bool& used);   // (below: the pages across mods)
 int64_t mods_now_ns();   // (below: prof_now, the menu's clock)
 void mods_restart_now();   // (below: as the restart question's Restart now, everything saved, the window closed)
+/// (below) Longshot's own keys, for the Keybinds page: how many, key i's label, its key's name (as a mod's keybind names
+/// it, vk_modui.h modui_key_name) and where the player sets it; the place of the one named key, -1 none
+int longshot_key_count();
+bool longshot_key(int i, std::string& label, std::string& key, std::string& where);
+int longshot_key_of(const char* key);
 /// The row of the mod id, or -1
 int mod_row_of(const GameModsSnapshot* m, const std::string& id) {
     for (int i = 0; m && i < m->count; i++)
@@ -2664,8 +2670,13 @@ std::vector<ModLine> mod_lines(const GameModsSnapshot* m) {
     if (!m) return out;
     if (mods_view_valid(m) && mods_view >= MODS_KEYS) {   // (a page across mods: its title, then its lines)
         out.push_back({'T', mods_view});
-        if (mods_view == MODS_KEYS)
+        if (mods_view == MODS_KEYS) {   // (the mods' keys, then Longshot's own, which a mod's key can clash with)
             for (int k = 0; k < m->nkeybinds; k++) out.push_back({'b', k});
+            if (const int n = longshot_key_count()) {
+                out.push_back({'T', 6});
+                for (int k = 0; k < n; k++) out.push_back({'o', k});
+            }
+        }
         if (mods_view == MODS_COMMANDS)
             for (int k = 0; k < m->ncommands; k++) {
                 out.push_back({'k', k});
@@ -2720,7 +2731,7 @@ std::vector<ModLine> mod_lines(const GameModsSnapshot* m) {
     out.push_back({'S', 0});
     return out;
 }
-bool mod_line_chosen(const ModLine& l) { return l.kind && strchr("mcepvPixMDqfKCUbkruLRS", l.kind) != nullptr; }
+bool mod_line_chosen(const ModLine& l) { return l.kind && strchr("mcepvPixMDqfKCUbkruLRSo", l.kind) != nullptr; }
 int mods_sel = 0;           // (the selected line of the page shown)
 int mods_grab = -1;         // (the mod picked up to move: its place as the menu's edits leave it; -1 none)
 std::string mods_grab_id;   // (and its id: what its moves name)
@@ -2901,6 +2912,43 @@ void mods_tick(const bool* press, bool& changed) {
 // ---- (end of the Mods tab's lines and keys: tests/test_mods_menu.py cuts them from can_mods to here) ----
 
 int64_t mods_now_ns() { return prof_now(); }
+/// Longshot's own keys, as the Keybinds page lists them beside the mods' (a mod's key that is one of them clashes): the
+/// menu's (Insert, F1, Esc as the Menu shortcut row says) and the game's keyboard controls (the Controls page's)
+struct LongshotKey {
+    std::string label, key, where;
+};
+std::vector<LongshotKey> longshot_keys() {
+    std::vector<LongshotKey> out;
+    auto add = [&](const char* label, int vk, const char* where) {
+        const char* n = vk > 0 ? modui_key_name(vk) : nullptr;
+        if (n && *n) out.push_back({label, n, where});
+    };
+    if (opts.menu_shortcut != 1) add("Open the menu", VK_INSERT, "the Controls tab's Menu shortcut row");
+    add("Open the menu", VK_F1, "always: the menu is one key away");
+    if (opts.menu_shortcut == 2) add("Open the menu", VK_ESCAPE, "the Controls tab's Menu shortcut row");
+    for (int i = 0; host && host->binding && i < kControls; i++)
+        for (int slot = 0; slot < 2; slot++) add(controls[i].name, host->binding(HOS_BIND_KEY, controls[i].button, slot), "the Controls page");
+    return out;
+}
+int longshot_key_count() { return (int)longshot_keys().size(); }
+bool longshot_key(int i, std::string& label, std::string& key, std::string& where) {
+    const std::vector<LongshotKey> all = longshot_keys();
+    if (i < 0 || i >= (int)all.size()) return false;
+    label = all[(size_t)i].label, key = all[(size_t)i].key, where = all[(size_t)i].where;
+    return true;
+}
+int longshot_key_of(const char* key) {
+    const std::vector<LongshotKey> all = longshot_keys();
+    auto same = [](const std::string& a, const char* b) {   // (a key's name in any case, as the game side's clashes)
+        size_t i = 0;
+        for (; i < a.size() && b[i]; i++)
+            if (tolower((unsigned char)a[i]) != tolower((unsigned char)b[i])) return false;
+        return i == a.size() && !b[i];
+    };
+    for (size_t i = 0; key && *key && i < all.size(); i++)
+        if (same(all[i].key, key)) return (int)i;
+    return -1;
+}
 void mods_restart_now() {
     logf("menu: restart now, from the Mods tab");
     save();
@@ -3366,7 +3414,7 @@ void mods_shared_help(const GameModsSnapshot* m, const ModLine& l, std::string& 
     if (!m) return;
     switch (l.kind) {
     case 'K':
-        title = "Keybinds", help = "Every key and controller chord the running mods use, side by side.";
+        title = "Keybinds", help = "Every key and controller chord the running mods use, side by side, and Longshot's own keys.";
         hint = "Two mods that share one are marked: Enter shows them, and a mod's keybind setting is changed there.";
         return;
     case 'C':
@@ -3388,11 +3436,29 @@ void mods_shared_help(const GameModsSnapshot* m, const ModLine& l, std::string& 
             help += std::string(help.empty() ? "Shared with " : ", ") + mod_name_of(m, m->keybinds[o].mod_id) + ": " +
                     (m->keybinds[o].label ? m->keybinds[o].label : "?");
         }
+        if (const int own = longshot_key_of(k.key); own >= 0) {   // (one of Longshot's own keys too)
+            std::string label, key, where;
+            longshot_key(own, label, key, where);
+            help += std::string(help.empty() ? "Shared with " : ", ") + "Longshot: " + label;
+        }
         help = help.empty() ? "No other mod uses its key or its chord." : help + ". Both act on it: change one of them.";
         const ModLine v = mod_binding_setting(m, k);
         if (!v.kind) hint = "The mod binds it itself: its own settings or its author change it.";
         else if (mods_listening && mods_listen_mod == m->rows[v.index].id && mods_listen_k == v.sub) hint = "Press a key for it (Esc: no change).";
         else hint = "Enter: a new key; Backspace: none; Delete: its default.";
+        return;
+    }
+    case 'o': {
+        std::string label, key, where;
+        if (!longshot_key(l.index, label, key, where)) return;
+        title = "Longshot: " + label;
+        help.clear();
+        for (int k = 0; k < m->nkeybinds; k++)
+            if (longshot_key_of(m->keybinds[k].key) == longshot_key_of(key.c_str()))
+                help += std::string(help.empty() ? "Shared with " : ", ") + mod_name_of(m, m->keybinds[k].mod_id) + ": " +
+                        (m->keybinds[k].label ? m->keybinds[k].label : "?");
+        help = help.empty() ? "Longshot's own key: no running mod uses it." : help + ". Both act on it: change the mod's.";
+        hint = "Set on " + where + ".";
         return;
     }
     case 'k': {
@@ -3585,8 +3651,8 @@ void draw_shared_line(ui::Ctx& c, const GameModsSnapshot* m, const ModLine& l, I
     const float s = c.s;
     switch (l.kind) {
     case 'K': {
-        int clashes = 0;
-        for (int k = 0; k < m->nkeybinds; k++) clashes += m->keybinds[k].nclashes > 0;
+        int clashes = 0;   // (a key another mod's, or Longshot's own, shares)
+        for (int k = 0; k < m->nkeybinds; k++) clashes += m->keybinds[k].nclashes > 0 || longshot_key_of(m->keybinds[k].key) >= 0;
         name_cell(c, na, nb, "Keybinds", selected);
         if (clashes) ui::diamond(c, ImVec2(nb.x - 16 * s, (na.y + nb.y) * 0.5f), 5 * s, kModDanger);
         choice_cell(c, va, vb, clashes ? std::to_string(clashes) + " share a key" : std::to_string(m->nkeybinds) + " keys", selected, false, true);
@@ -3605,7 +3671,7 @@ void draw_shared_line(ui::Ctx& c, const GameModsSnapshot* m, const ModLine& l, I
         const GameModKeybind& k = m->keybinds[l.index];
         const std::string label = std::string(mod_name_of(m, k.mod_id)) + ": " + (k.label ? k.label : "?");
         name_cell(c, na, nb, label.c_str(), selected);
-        if (k.nclashes > 0) ui::diamond(c, ImVec2(nb.x - 16 * s, (na.y + nb.y) * 0.5f), 5 * s, kModDanger);
+        if (k.nclashes > 0 || longshot_key_of(k.key) >= 0) ui::diamond(c, ImVec2(nb.x - 16 * s, (na.y + nb.y) * 0.5f), 5 * s, kModDanger);
         const ModLine v = mod_binding_setting(m, k);
         if (v.kind && mods_listening && mods_listen_mod == m->rows[v.index].id && mods_listen_k == v.sub) {
             choice_cell(c, va, vb, "Press a key...", selected, false, false);
@@ -3614,6 +3680,16 @@ void draw_shared_line(ui::Ctx& c, const GameModsSnapshot* m, const ModLine& l, I
         std::string keys = k.key && *k.key ? k.key : "";
         if (k.pad && *k.pad) keys += (keys.empty() ? "" : " / ") + std::string(k.pad);
         choice_cell(c, va, vb, keys.empty() ? "None" : keys, selected, false, false, !v.kind);
+        return;
+    }
+    case 'o': {   // (one of Longshot's own keys: read only here, marked when a mod's key is the same)
+        std::string label, key, where;
+        if (!longshot_key(l.index, label, key, where)) return;
+        name_cell(c, na, nb, label.c_str(), selected);
+        bool shared = false;
+        for (int k = 0; k < m->nkeybinds && !shared; k++) shared = longshot_key_of(m->keybinds[k].key) == longshot_key_of(key.c_str());
+        if (shared) ui::diamond(c, ImVec2(nb.x - 16 * s, (na.y + nb.y) * 0.5f), 5 * s, kModDanger);
+        choice_cell(c, va, vb, key, selected, false, false, true);
         return;
     }
     case 'k': {
@@ -3720,7 +3796,7 @@ void draw_mods(ui::Ctx& c, float cx0, float cx1, float hx0, float hx1, bool narr
     // (the help: what the selected line is, and what its keys do)
     const ModLine sel = count ? lines[mods_sel] : ModLine{0, 0};
     const char sel_kind = sel.kind;
-    const GameModRow* sr = sel_kind && !strchr("chsTKCUbkruLRS", sel_kind) && m && sel.index >= 0 && sel.index < m->count
+    const GameModRow* sr = sel_kind && !strchr("chsTKCUbkruLRSo", sel_kind) && m && sel.index >= 0 && sel.index < m->count
                                ? &m->rows[sel.index] : nullptr;
     const GameModRow* page_row = mods_view != MODS_LIST && m ? (mod_row_of(m, mods_view_id) >= 0 ? &m->rows[mod_row_of(m, mods_view_id)] : nullptr) : nullptr;
     const char *name = "", *mod = "", *note = "";
@@ -3796,7 +3872,7 @@ void draw_mods(ui::Ctx& c, float cx0, float cx1, float hx0, float hx1, bool narr
         hint = "Enter starts it again at the next frame, its script afresh. Its storage and settings are kept.";
     } else if ((sel_kind == 'v' || sel_kind == 'P' || sel_kind == 'q') && sr) {
         mod_page_help(*sr, sel, title, help, hint);
-    } else if (strchr("KCUbkru", sel_kind) && sel_kind) {
+    } else if (strchr("KCUbkruo", sel_kind) && sel_kind) {
         mods_shared_help(m, sel, title, help, hint);
     } else if (strchr("LRS", sel_kind) && sel_kind) {
         mods_action_help(m, sel_kind, title, help, hint);
@@ -3870,7 +3946,7 @@ void draw_mods(ui::Ctx& c, float cx0, float cx1, float hx0, float hx1, bool narr
         int e = 0, k = 0;
         const bool cheat_line = l.kind == 'h' || l.kind == 's' || l.kind == 'c';
         if (cheat_line) host->cheat_info(l.index, &n, &cm, &o, &k, &e);
-        const bool shared_line = strchr("TKCUbkru", l.kind) != nullptr;
+        const bool shared_line = strchr("TKCUbkruo", l.kind) != nullptr;
         const GameModRow* r = !cheat_line && !shared_line && l.index >= 0 && l.index < m->count ? &m->rows[l.index] : nullptr;
         if (strchr("LRS", l.kind)) {   // (the list's own: Reload the map, Restart now, Safe start)
             draw_mods_action_line(c, m, l.kind, na, nb, va, vb, selected);
@@ -3883,12 +3959,13 @@ void draw_mods(ui::Ctx& c, float cx0, float cx1, float hx0, float hx1, bool narr
             continue;
         }
         if (l.kind == 'T') {   // (their heading: on the list, Across mods; a page's, its title)
-            static const char* const titles[] = {"Across mods", "", "", "Keybinds", "Commands", "HUD layout"};
-            const float ty = y + rh * 0.62f, px = (l.index ? 22 : 19) * s;
-            const char* t = l.index >= 0 && l.index < 6 ? titles[l.index] : "";
+            static const char* const titles[] = {"Across mods", "", "", "Keybinds", "Commands", "HUD layout", "Longshot's own"};
+            const bool section = l.index == 0 || l.index == 6;   // (a heading on its page, not its title)
+            const float ty = y + rh * 0.62f, px = (section ? 19 : 22) * s;
+            const char* t = l.index >= 0 && l.index < 7 ? titles[l.index] : "";
             const float tw = ui::size_of(c.f.heading, px, t).x;
-            ui::text_mid(c, c.f.heading, px, rx0 + 2 * s, ty, l.index ? ui::kInkBright : ui::kGoldHi, t);
-            if (!l.index) c.d->AddLine(ImVec2(rx0 + tw + 16 * s, ty), ImVec2(rx1, ty), ui::alpha(ui::kEdge, 0.9f), std::max(1.0f, s));
+            ui::text_mid(c, c.f.heading, px, rx0 + 2 * s, ty, section ? ui::kGoldHi : ui::kInkBright, t);
+            if (section) c.d->AddLine(ImVec2(rx0 + tw + 16 * s, ty), ImVec2(rx1, ty), ui::alpha(ui::kEdge, 0.9f), std::max(1.0f, s));
             continue;
         }
         if (l.kind == 't' || l.kind == 'g' || l.kind == 'F' || l.kind == 'a' || l.kind == 'h' || l.kind == 's') {

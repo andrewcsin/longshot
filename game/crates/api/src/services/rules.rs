@@ -640,7 +640,8 @@ impl RulesSkipsApi for Services {
             )));
         }
         let per = format!("a mod may skip {SKIPS_PER_MOD} events at once (remove one first)");
-        let all = format!("no room for another skip now ({SKIPS_PER_MOD} mods' skips at most)");
+        let all =
+            format!("no room for another skip now ({} skips at most, every mod's)", oot::layout::skips::SKIPS_MAX);
         self.rule_add(
             cx,
             Rule::Skip(e.to_owned()),

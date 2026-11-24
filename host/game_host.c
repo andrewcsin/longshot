@@ -37,6 +37,17 @@ const char *hos_game_folder(void) {
    good until the environment changes */
 const char *hos_switch(const char *name) { return name ? getenv(name) : NULL; }
 
+/* An environment switch set for the rest of the run (setenv; _putenv_s on Windows): the host's main thread at the start,
+   before any other thread reads the environment. 1 set, 0 refused (no name, a name with '=', or the C library's no) */
+int hos_switch_set(const char *name, const char *value) {
+    if (!name || !*name || strchr(name, '=') || !value) return 0;
+#ifdef _WIN32
+    return _putenv_s(name, value) == 0;
+#else
+    return setenv(name, value, 1) == 0;
+#endif
+}
+
 /* A file written whole or not at all (hos_atomic_file.h's hos_atomic_write: "<path>.hosnew" written, flushed and moved over
    path): 1 when path is the new file, 0 (and path as it was) when anything failed. path UTF-8 */
 #include "hos_atomic_file.h"

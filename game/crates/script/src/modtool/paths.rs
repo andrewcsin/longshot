@@ -99,9 +99,10 @@ pub fn normalize_specifier(base: &str, name: &str, resolve: impl Fn(&str) -> Opt
     }
     let joined = join_relative(dir_of(base), name);
     if is_typescript(base)
-        && let Some(found) = resolve(&joined) {
-            return found;
-        }
+        && let Some(found) = resolve(&joined)
+    {
+        return found;
+    }
     joined
 }
 
@@ -191,9 +192,10 @@ pub fn game_dir_of(exe: &Path) -> PathBuf {
     let in_bin = dir.file_name().and_then(|n| n.to_str()).is_some_and(|n| n == "bin" || n == "BIN");
     if in_bin
         && let Some(parent) = dir.parent()
-            && parent.join("image.bin").is_file() {
-                return parent.to_path_buf();
-            }
+        && parent.join("image.bin").is_file()
+    {
+        return parent.to_path_buf();
+    }
     dir
 }
 

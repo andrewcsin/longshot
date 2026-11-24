@@ -271,9 +271,10 @@ impl Compiler {
         }
         let path = self.cache.as_ref().filter(|_| !trusted).map(|d| d.join(&key));
         if let Some(p) = &path
-            && let Some((code, map)) = std::fs::read(p).ok().and_then(|b| read_record(&b, &key)) {
-                return Ok(Compiled { code, map, compile_ns: 0 });
-            }
+            && let Some((code, map)) = std::fs::read(p).ok().and_then(|b| read_record(&b, &key))
+        {
+            return Ok(Compiled { code, map, compile_ns: 0 });
+        }
         let t0 = host_sys::time::thread_cpu_ns();
         let (code, map) = transform_caught(src, rel, tsx)?;
         let compile_ns = host_sys::time::thread_cpu_ns() - t0;

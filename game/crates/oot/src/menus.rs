@@ -154,18 +154,19 @@ fn button_rect(button: u64) -> Option<Rect> {
         Rect { x0: tx + sx * b[0], x1: tx + sx * (b[0] + b[2]), y0: ty + sy * b[1], y1: ty + sy * (b[1] + b[3]) };
     let s2 = mem::read::<f32>(bx, layout::BOX2_SCALE);
     if let (Some(s2), Some(c)) = (s2, peek_f32s::<2>(bx.wrapping_add(layout::BOX2_CENTRE)))
-        && s2 > 1e-3 {
-            let (w, h) = (r.x1 - r.x0, r.y1 - r.y0);
-            let (cx, cy) = ((r.x0 + r.x1) / 2.0, (r.y0 + r.y1) / 2.0);
-            // (the picture's centre near the box)
-            if c[0] - cx < w && cx - c[0] < w && c[1] - cy < h && cy - c[1] < h {
-                let (x0, x1, y0, y1) = (2.0 * c[0] - r.x1, 2.0 * c[0] - r.x0, 2.0 * c[1] - r.y1, 2.0 * c[1] - r.y0);
-                r.x0 = r.x0.min(x0);
-                r.x1 = r.x1.max(x1);
-                r.y0 = r.y0.min(y0);
-                r.y1 = r.y1.max(y1);
-            }
+        && s2 > 1e-3
+    {
+        let (w, h) = (r.x1 - r.x0, r.y1 - r.y0);
+        let (cx, cy) = ((r.x0 + r.x1) / 2.0, (r.y0 + r.y1) / 2.0);
+        // (the picture's centre near the box)
+        if c[0] - cx < w && cx - c[0] < w && c[1] - cy < h && cy - c[1] < h {
+            let (x0, x1, y0, y1) = (2.0 * c[0] - r.x1, 2.0 * c[0] - r.x0, 2.0 * c[1] - r.y1, 2.0 * c[1] - r.y0);
+            r.x0 = r.x0.min(x0);
+            r.x1 = r.x1.max(x1);
+            r.y0 = r.y0.min(y0);
+            r.y1 = r.y1.max(y1);
         }
+    }
     Some(r)
 }
 
@@ -245,11 +246,12 @@ fn hit_test(screen: u64, h: &mut Hit) {
     h.hit = 0;
     each_entry(screen, 400, |button| {
         if h.n < 128
-            && let Some(r) = button_rect(button) {
-                h.rect[h.n] = r;
-                h.button[h.n] = button;
-                h.n += 1;
-            }
+            && let Some(r) = button_rect(button)
+        {
+            h.rect[h.n] = r;
+            h.button[h.n] = button;
+            h.n += 1;
+        }
     });
     list_boxes(h);
     if on_back_prompt(h.x, h.y) {

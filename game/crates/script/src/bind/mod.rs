@@ -574,17 +574,20 @@ fn api_filter(m: &ModState, fi: usize, args: &[Val]) -> JsResult<Val> {
         return Err(arg_err(format!("{what}: no filter here may be exclusive")));
     }
     if let Some(claim) = f.claim.filter(|_| exclusive)
-        && let Err(holder) = claim_take(m, claim) {
-            let msg = format!("{what}: the claim \"{claim}\" is {holder}'s: another mod's filter takes the controller");
-            return Err(throw_error(m, ErrorClass::Claim, &msg, &[Some(claim.to_string()), Some(holder)]));
-        }
+        && let Err(holder) = claim_take(m, claim)
+    {
+        let msg = format!("{what}: the claim \"{claim}\" is {holder}'s: another mod's filter takes the controller");
+        return Err(throw_error(m, ErrorClass::Claim, &msg, &[Some(claim.to_string()), Some(holder)]));
+    }
     let mut sub = plain_sub(SubKind::Filter(fi), &args[0]);
     sub.exclusive = exclusive;
     let r = subscribe(m, &what, sub);
-    if r.is_err() && exclusive
-        && let Some(c) = f.claim {
-            claim_release(m, c);
-        }
+    if r.is_err()
+        && exclusive
+        && let Some(c) = f.claim
+    {
+        claim_release(m, c);
+    }
     r
 }
 
@@ -646,9 +649,10 @@ pub(crate) fn fire_mod(m: &ModState, ei: usize, handle: Option<Handle>, payload:
                 continue;
             }
             if let Some(h) = handle
-                && s.handle.is_none_or(|sh| sh.id != h.id || sh.generation != h.generation) {
-                    continue;
-                }
+                && s.handle.is_none_or(|sh| sh.id != h.id || sh.generation != h.generation)
+            {
+                continue;
+            }
             if !filter_takes(s.matcher.as_ref(), payload) {
                 continue;
             }
@@ -753,9 +757,10 @@ pub(crate) fn run_filter(m: &ModState, fi: usize, f: &Val, draft: &mut Value, at
                 if let Value::Record(orig) = &*draft {
                     for (name, v) in &mut fields {
                         if desc.readonly.contains(&name.as_str())
-                            && let Some((_, o)) = orig.iter().find(|(n, _)| n == name) {
-                                *v = o.clone();
-                            }
+                            && let Some((_, o)) = orig.iter().find(|(n, _)| n == name)
+                        {
+                            *v = o.clone();
+                        }
                     }
                 }
                 match (desc.check_draft)(&Value::Record(fields), "its draft") {
@@ -1201,9 +1206,10 @@ pub(crate) fn api_call(m: &ModState, fi: usize, this_handle: Option<Handle>, arg
     if f.cache_frame && argv.is_empty() {
         let b = m.bind.borrow();
         if let Some(Some((fr, v))) = b.cache.get(fi)
-            && *fr == frame {
-                return Ok(v.clone());
-            }
+            && *fr == frame
+        {
+            return Ok(v.clone());
+        }
     }
     let what = match f.handle {
         Some(h) => format!("{}.{}()", t.handles.get(h).map_or("?", |d| d.name), f.name),
@@ -1270,53 +1276,57 @@ pub(crate) fn api_call(m: &ModState, fi: usize, this_handle: Option<Handle>, arg
     let t0 = now_ns();
     let (mut res, mut key) = run_thunk(m, f.call, &vals);
     if let Err(e) = &res
-        && refused_bytes_or_handle(e) {
-            // (bytes and handles offered to a `value` parameter as their text, which is what it takes)
-            let mut again = false;
-            for (i, a) in argv.iter().take(argc).enumerate() {
-                if matches!(vals[off + i], Value::Bytes(_) | Value::Handle(_)) {
-                    match values::as_text(m, a) {
-                        Ok(v) => vals[off + i] = v,
-                        Err(Thrown) => {
-                            let frame = std::mem::replace(&mut m.bind.borrow_mut().call, outer);
-                            drop(frame);
-                            if let Some(c) = cb {
-                                slot_free(m, c);
-                            }
-                            return Err(Thrown);
+        && refused_bytes_or_handle(e)
+    {
+        // (bytes and handles offered to a `value` parameter as their text, which is what it takes)
+        let mut again = false;
+        for (i, a) in argv.iter().take(argc).enumerate() {
+            if matches!(vals[off + i], Value::Bytes(_) | Value::Handle(_)) {
+                match values::as_text(m, a) {
+                    Ok(v) => vals[off + i] = v,
+                    Err(Thrown) => {
+                        let frame = std::mem::replace(&mut m.bind.borrow_mut().call, outer);
+                        drop(frame);
+                        if let Some(c) = cb {
+                            slot_free(m, c);
                         }
+                        return Err(Thrown);
                     }
-                    again = true;
                 }
-            }
-            if again {
-                (res, key) = run_thunk(m, f.call, &vals);
+                again = true;
             }
         }
+        if again {
+            (res, key) = run_thunk(m, f.call, &vals);
+        }
+    }
     let frame_state = std::mem::replace(&mut m.bind.borrow_mut().call, outer);
     if let (Err(e), Some(why)) = (&mut res, &refused)
-        && e.class == ErrorClass::Argument {
-            e.message.clone_from(why);
-        }
+        && e.class == ErrorClass::Argument
+    {
+        e.message.clone_from(why);
+    }
     // a handle released: its events' subscriptions go with it (they would never fire again)
-    if res.is_ok() && f.dispose
-        && let (Some(h), Some(ht)) = (this_handle, f.handle) {
-            let ids: Vec<u32> = m
-                .bind
-                .borrow()
-                .subs
-                .iter()
-                .filter(|s| {
-                    s.func.is_some()
-                        && matches!(s.kind, SubKind::Event(e) if t.events[e].handle == Some(ht))
-                        && s.handle.is_some_and(|sh| sh.id == h.id && sh.generation == h.generation)
-                })
-                .map(|s| s.id)
-                .collect();
-            for id in ids {
-                slot_free(m, id);
-            }
+    if res.is_ok()
+        && f.dispose
+        && let (Some(h), Some(ht)) = (this_handle, f.handle)
+    {
+        let ids: Vec<u32> = m
+            .bind
+            .borrow()
+            .subs
+            .iter()
+            .filter(|s| {
+                s.func.is_some()
+                    && matches!(s.kind, SubKind::Event(e) if t.events[e].handle == Some(ht))
+                    && s.handle.is_some_and(|sh| sh.id == h.id && sh.generation == h.generation)
+            })
+            .map(|s| s.id)
+            .collect();
+        for id in ids {
+            slot_free(m, id);
         }
+    }
     let promise = frame_state.promise;
     let kept_as = frame_state.kept_as;
     let out: JsResult<Val> = if let Some(exc) = frame_state.threw {
@@ -1365,18 +1375,20 @@ pub(crate) fn api_call(m: &ModState, fi: usize, this_handle: Option<Handle>, arg
         m.bind.borrow_mut().promises.retain(|p| p.id != *id);
     }
     if let Some(c) = cb
-        && (!(f.subscribes || frame_state.kept) || out.is_err()) {
-            slot_free(m, c); // (let go: the call is over)
-        }
+        && (!(f.subscribes || frame_state.kept) || out.is_err())
+    {
+        slot_free(m, c); // (let go: the call is over)
+    }
     m.cost.borrow_mut().host(f.path, now_ns() - t0);
     if let Ok(v) = &out
-        && f.cache_frame {
-            let mut b = m.bind.borrow_mut();
-            if b.cache.len() <= fi {
-                b.cache.resize_with(fi + 1, || None);
-            }
-            b.cache[fi] = Some((frame, v.clone()));
+        && f.cache_frame
+    {
+        let mut b = m.bind.borrow_mut();
+        if b.cache.len() <= fi {
+            b.cache.resize_with(fi + 1, || None);
         }
+        b.cache[fi] = Some((frame, v.clone()));
+    }
     out
 }
 
@@ -1429,9 +1441,10 @@ pub(crate) fn handle_object(m: &ModState, ty: Option<usize>, mut h: Handle) -> J
         })?;
         cx.define(&obj, f.name, func.clone(), JS_PROP_ENUMERABLE)?;
         if f.dispose
-            && let Some(d) = &dispose {
-                cx.define_atom(&obj, d, func, 0)?;
-            }
+            && let Some(d) = &dispose
+        {
+            cx.define_atom(&obj, d, func, 0)?;
+        }
     }
     for (ei, ev) in t.events.iter().enumerate().filter(|(_, e)| e.handle == Some(ty)) {
         let w = m.weak();

@@ -512,9 +512,10 @@ impl Services {
         };
         // (no engine, or the link refused the open: closed at the next step, as "unavailable", never thrown)
         if (!self.net_ready(&id) || !engine::open(no, conn, &open))
-            && let Some(c) = self.net.borrow_mut().conns.get_mut(&conn) {
-                c.dead = true;
-            }
+            && let Some(c) = self.net.borrow_mut().conns.get_mut(&conn)
+        {
+            c.dead = true;
+        }
         Ok(Value::Int(i64::from(conn)))
     }
 

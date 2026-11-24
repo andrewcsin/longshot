@@ -125,9 +125,11 @@ pub(crate) fn normalize(m: &ModState, base: &str, name: &str) -> JsResult<String
             }
         }
     } else if let Some(stem) = path.strip_suffix(".mjs").map(str::to_string)
-        && !files::file_is(&m.root, &rel(&path)) && files::file_is(&m.root, &rel(&format!("{stem}.mts"))) {
-            path = format!("{stem}.mts");
-        }
+        && !files::file_is(&m.root, &rel(&path))
+        && files::file_is(&m.root, &rel(&format!("{stem}.mts")))
+    {
+        path = format!("{stem}.mts");
+    }
     Ok(path)
 }
 

@@ -61,14 +61,8 @@ impl GameMemory for Memory {
     }
 
     fn copy_out(&self, addr: u64, out: &mut [u8]) -> bool {
-        if out.is_empty() {
-            return true;
-        }
-        let Some(p) = host_sys::mem::range(addr, out.len() as u64) else { return false };
-        // SAFETY: the host checked [addr, addr + len) lies in its mapped window; the bytes are copied out at once.
-        // (`hos_mem_copy_out`'s no-fault read of an uncommitted page on Windows is not in this tree: see the report)
-        unsafe { core::ptr::copy_nonoverlapping(p.as_ptr(), out.as_mut_ptr(), out.len()) };
-        true
+        // (through the kernel on Windows: a page the game has not touched or gave back is refused, never faulted in)
+        host_sys::mem::copy_out(addr, out)
     }
 
     fn copy_in(&self, addr: u64, data: &[u8]) -> bool {
@@ -176,5 +170,18 @@ mod tests {
         assert_eq!(image_part(0x1000, 0x1100, i), MemPart::Code);
         assert_eq!(image_part(0x2000, 0x2100, i), MemPart::Data);
         assert_eq!(image_part(0x1ff0, 0x2010, i), MemPart::Unmapped, "across the two");
+    }
+
+    #[test]
+    fn reads_copy_out_and_refuse_what_is_not_there() {
+        host_sys::fake::reset();
+        host_sys::fake::map(0x10_0000, 0x1000);
+        host_sys::fake::write(0x10_0010, &[1, 2, 3, 4]);
+        let mut out = [0u8; 4];
+        assert!(Memory.copy_out(0x10_0010, &mut out));
+        assert_eq!(out, [1, 2, 3, 4]);
+        assert!(!Memory.copy_out(0x10_0ffe, &mut out), "past the mapped range");
+        assert!(!Memory.copy_out(0x20_0000, &mut out), "nothing mapped");
+        assert!(Memory.copy_out(0x20_0000, &mut []), "nothing to read");
     }
 }

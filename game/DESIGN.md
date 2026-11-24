@@ -47,7 +47,7 @@ runtime is `game-sites`, since the builder has a crate `sites` already: the tabl
 | `schema` | `game/crates/schema` | The API's schema (`game/modapi/schema/*.toml`) read and checked, and every output made from it: the Rust bindings (used by `api`'s `build.rs`), `longshot.d.ts`, `reference.md`, `permissions.md`, `schema.json`, the guide's generated blocks. | no |
 | `mod-format` | `game/crates/mod-format` | `longshot mod format`: a mod's JavaScript and TypeScript formatted with oxc's formatter, in the game binary. | no |
 | `schema-gen` | `game/tools/schema-gen` | The dev tool that writes the schema's outputs into the repository (`--check` compares). Replaces `modapi/generate.py`. | no |
-| `longshot-game` | `game/crates/longshot-game` | `game/game.h`'s functions, `extern "C"`: start-up, the frame, input hooks, the control bridge, the input movie's hooks, menu rows, the options file's game lines, post-process passes, the world layer, the mods' audio mix. Wires the crates together (the services' host parts, the loader's packages, `content.read`'s reader, the effects' SPIR-V check) and registers the native system mods. | yes: exports |
+| `longshot-game` | `game/crates/longshot-game` | `game/game.h`'s functions, `extern "C"`: start-up (the loader's scan), the frame, input hooks, the control bridge, the input movie's hooks, menu rows, the Mods tab's rows and edits, the options file's game lines, post-process passes, the world layer, the mods' audio mix. Wires the crates together (the services' host parts, the loader's packages, `content.read`'s reader, the effects' SPIR-V check) and registers the native system mods. | yes: exports |
 | `longshot-rs` | `longshot-rs/` | The one staticlib linked into the game binary. Depends on `longshot-game`; later on the host's and renderer's crates. | no |
 | system mods | `game/mods/<name>` | One crate (or TypeScript folder) a mod. | no |
 
@@ -842,6 +842,26 @@ as the C's was. A stopped mod's presses are held to the other mods' latest end r
 
 ### 9. The Mods page in Rust
 
+**Ported** (`api::loader`'s `Loader::scan` and `tab`, `longshot-game::mods_page`, `MkwVkHost` version 50). Where the
+port departs from the design below:
+
+- `MkwVkHost` version 50 has no `ui_snapshot` or `ui_post`: their `game.h` functions are §3's, which does not exist
+  yet; they join `MkwVkHost` with §3.
+- The permission prompt and a script mod's page are not drawn yet (the branch's `modpage` drawing): the snapshot has
+  them, and `gpu/vk/vk_menu.cpp` draws the rows, their switches, their moves and a code's acceptance (Enter on a row
+  that asks).
+- `GameModPage.frame_ms` and `frame_avg_ms` are 0: the loader has no frame times of a mod's. A native mod's button
+  setting has no row on its page (no `GAME_MOD_SETTING_*` kind for it; the game's settings draw it).
+- `changed` counts a live row as neither on nor off (its switch takes effect at once, so it asks for no restart).
+- The game folder's list is not carried, the build's note is left as it is and `longshot_mods.txt` is not imported with
+  a list of the run's own: `HOS_OPTIONS_FILE`, as the C had it, and `HOS_MODS_LIST` (the launcher's instance list,
+  which the C did not know); nor in Safe start, which never writes the list.
+- A mod's own sites (`sites.toml`) are its code: hashed as `sha256:` and the hex of the file, accepted into the trust
+  file's `"accepted"`, found built when the build's `mod_sites.txt` names the mod with that hash; held back whole until
+  both (docs `unsafe.md`). The C of this tree had no such acceptance; the hash's form is the trust file's.
+- The scan publishes the start's RomFS layers (`Loader::publish_layers`): nothing had filled them since #2411's port
+  of `mods.c`'s index. A link in a mod's `romfs` is left out, a file's as a folder's (the C kept file links).
+
 One list: the loader's. `game/mods.c`, `mods_list.c` and `mods_list.h` are deleted, with `hos_mods_init`,
 `hos_mod_info`, `hos_mod_edit` and `hos_mods_changed` (the `(C)` lines of `game.h`).
 
@@ -1032,6 +1052,10 @@ Each entry: what the C did, and why it was wrong. Behaviour players see is other
     crate, `sites.def`, the site tables, `game/modapi` or the vendored engine linked a stale library. The key covers
     them.
 
+42. **The Mods tab's switch and move wrote `mods.json` on the menu's thread** (`hos_mod_edit`'s `write_state`), while
+    the mod runtime's loader wrote the same file on the main thread, each from a list of its own. One list, the
+    loader's, takes the menu's edits by id and writes the file on the main thread at the next frame.
+
 Further entries are added by the commit that fixes them.
 
 Ported, not fixed here: #2272's self-review fixes, which #2286's head has in C, keep their behaviour in the Rust:
@@ -1054,11 +1078,10 @@ Ported, not fixed here: #2272's self-review fixes, which #2286's head has in C, 
 
 ## Where each C file went
 
-The C is replaced, not kept beside the Rust: every file on the left is deleted. What is left of the game side's C is
-the Insert menu's Mods page (`game/mods.c`, `mods_list.c`: the list, its order and switches, the ExeFS patches' state),
-marked `(C)` in `game.h`, until "The Mods page in Rust" (Still to port, 9) deletes it. "Ported from untested C" in a
-commit means its C (Phase 5 of the mod API: audio and audio groups, saved flags, pause-menu slots, behaviour-tree
-calls) never ran in the game.
+The C is replaced, not kept beside the Rust: every file on the left is deleted. None of the game side's C is left: the
+Insert menu's Mods page (`game/mods.c`, `mods_list.c/h`) went with "The Mods page in Rust" (Still to port, 9).
+"Ported from untested C" in a commit means its C (Phase 5 of the mod API: audio and audio groups, saved flags,
+pause-menu slots, behaviour-tree calls) never ran in the game.
 
 ### The game's features (as #2411, `game-boundary` at `f79e6c57`, moved them)
 
@@ -1096,7 +1119,8 @@ hooks generic names (`hos_oot_state` is `game_state`). The Rust exports those na
 | `game/discord_activity.c/h`, `discord_rpc.c` | the `discord` script system mod (`game/mods/discord`), which already did this over `longshot/ipc` |
 | `game/texts.c` | `content::texts` (the console's wording made the PC's) |
 | `game/game_layout.c/h` | `longshot-game::layout` |
-| `game/mods.c`'s RomFS index, size table and cheats' part | `api::loader`, `content::layers` through `longshot-game::romfs` (`hos_mods_romfs`, `hos_mods_file`, `hos_mods_dir_extras`); the cheat files and their switches `mods/cheats`. The Mods page (`hos_mods_init`, `hos_mod_info`, `hos_mod_edit`, `hos_mods_changed`) and `mods_list.c/h` stay C until Still to port, 9 |
+| `game/mods.c`'s RomFS index, size table and cheats' part | `api::loader` (`Loader::publish_layers`), `content::layers` through `longshot-game::romfs` (`hos_mods_romfs`, `hos_mods_file`, `hos_mods_dir_extras`); the cheat files and their switches `mods/cheats` |
+| `game/mods.c`'s Mods page (`hos_mods_init`, `hos_mod_info`, `hos_mod_edit`, `hos_mods_changed`: the list, its order and switches, the ExeFS patches' state, `modcache/mods_json.txt`, `longshot_mods.txt`'s import, `mods.json` carried into the user folder), `game/mods_list.c/h` | `api::loader` (`Loader::scan`, `list`, `tab`), run by `game_init`; `longshot-game::mods_page` (`game_mods_snapshot`, `game_mod_edit`, `game_mod_setting_set`, `game_mod_permission_set`, `game_mod_prompt_answer`), which `MkwVkHost` version 50 hands the renderer (Still to port, 9) |
 | `game/menu/rows.c` (the game's static rows) | each system mod's settings through `MenuHandle`, laid out by `mods/game-settings` |
 | the game parts of `host/nn_hid.c`, `nn_vi.c`, `hos_thread.c`, `control.c`, `input_movie.c`: the walk (`walk_held`, `walk_percent`, `move_keys_stick`), the ocarina's note wait (`hos_oc_wait`, `hos_oc_last_kind`, `hos_oc_beat`), `realtime_step`'s game part, `hos_camera_scale`, `hos_text_scale`, `hos_movie_frames`, the whole-frame counters and the loops' step (`host/frame_whole.h`, `loop_step.h`), `hos_gfx_module`, `hos_input_movie_option` | `longshot-game::{input,sysmods,runtime,control}` through `game.h` (`game_walk_read`, `game_walk_stick`, `game_note_wait`, `game_note_wait_poll`, `game_note_kind`, `game_presented`, `game_camera_scale`, `game_clock_read`, `game_movie_seen_ns`, `game_movie_setting`, `game_movie_setting_value`), over `oot::video` and `mods/sprint-walk` |
 | `gpu/vk/menu/{sprint,walk,widescreen,discord}.cpp`, the cheat and debug rows of `debug_tools.cpp`, `camera.cpp`'s game rows | each system mod's settings; laid out by `mods/game-settings` |

@@ -23,9 +23,11 @@ A file of `host/` or `gpu/` names no `oot_` or `hos_oot_` symbol: the game's hoo
   lift reads the tables; `crates/game-sites` makes the slots the lifted code names and runs what is on them.
 - **The game side, in Rust** (`crates/`, `mods/`): the game's services, the core fixes, the system mods, the mod API and
   the game's settings; the table below says where each is.
-- **The last of the game's C:** the Insert menu's Mods page (`mods.c`, `mods_list.c`: the mods folder's list, its order
-  and switches in mods.json, the ExeFS patches' state), marked `(C)` in `game.h`. The game's rows of the Insert menu are
-  the system mods' settings, which the renderer draws from `game_setting_*` (`gpu/vk/menu/game_rows.cpp`). What the mods serve is the Rust's (`content::layers`).
+- **No C of the game's own:** the Insert menu's Mods page is the loader's rows (`crates/api`'s `loader`: the mods
+  folder, `mods.json`, the ExeFS patches' state), which the renderer reads through `game_mods_snapshot`
+  (`gpu/vk/vk_menu.cpp`). The game's rows of the Insert menu are the system mods' settings, which the renderer draws
+  from `game_setting_*` (`gpu/vk/menu/game_rows.cpp`). What the mods serve is the Rust's (`content::layers`, published
+  by the loader at `game_init`).
 - **The headers:** `game.h` (what the game gives the host and the renderer), `options.h` (the game's option ids the
   renderer still keeps), `phases.h` (the frame phases' C names) and `oot_cheat_items.h` (the Debug tab's inventory items,
   which the renderer draws).
@@ -111,11 +113,12 @@ What stands in for something not in this tree yet, or binds what will move:
 - `host_sys::sites` binds the host's C callbacks the core installs on sites: the zstd decodes (`host/hos_zstd.c`) and
   the renderer's (`host/render_sites.c`: the scene format, dynamic resolution, the fixed scale), all declared in
   `game_host.h`.
-- `game.h` is one header for both: where a function is still the C's, its line says `(C)` (the Mods page's list in
-  `mods.c`); every other function is `longshot-game`'s. The Mods
-  page's list and the mod runtime's loader each read the mods folder (two lists, one file: mods.json).
+- `game.h` is one header for both host and renderer; every function in it is `longshot-game`'s.
 - The mods' resource size table: `content::layers` serves a mod's own table with the button prompts' entries merged
-  in, but does not raise the entries of files mods grow nor merge several mods' tables, as `game/mods.c` did.
+  in, but does not raise the entries of files mods grow nor merge several mods' tables, as the C's `game/mods.c` did.
+- The Mods tab: the permission prompt and a script mod's page are in the snapshot (`game_mods_snapshot`) but not drawn
+  until the mod API branch's page drawing joins; a page's frame times are 0. `MkwVkHost` version 50 lacks `ui_snapshot`
+  and `ui_post` until the UI channel is ported (DESIGN.md, Still to port 3).
 - Host functions the Rust needs that the host's C did not have, in `host/game_host.h` (or the host headers it
   re-exports): `game_run` (`host/game_call.c`, a call on a hook's context with no registers put back); `hos_locations_resolved`, the build's named
   locations, which the lift writes into `gen/locations.c` from the build's `locations.toml`; `hos_input_movie_clock`
@@ -137,7 +140,8 @@ What stands in for something not in this tree yet, or binds what will move:
   `third_party/`). The game's sub mixes are not known as groups.
 - The renderer reads `game_post_passes` and `game_world_draws` once its effects and world layer join this tree (they
   are on the mod API's branch); the reports come back through `game_post_report`.
-- The mod runtime is made at the first acquire phase, not in `game_init` (it belongs to the main thread); `game_shutdown`
+- The mods are found in `game_init` (the loader's scan, which needs no main thread), but the mod runtime is made at the
+  first acquire phase (it belongs to the main thread), which starts them; `game_shutdown`
   writes the mods' stores but does not tell the mods (no main thread there). Workers get services of their own over
   the same folders (their `longshot/files` sees no mod roots); the script host has no `HostHooks` yet (claims a filter
   takes are refused, watched events are not checked by the service).

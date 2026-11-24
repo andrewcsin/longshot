@@ -140,11 +140,15 @@ class RecompLauncherJsonTests(unittest.TestCase):
             self.assertNotEqual(name, manifest["folders"]["game"][0]["path"].rsplit("/", 1)[1])
         play = (ROOT / "builder" / "crates" / "longshot-builder" / "src" / "play.rs").read_text(encoding="utf-8")
         self.assertIn('pub const NAMES: [&str; 2] = ["%s", "%s"];' % tuple(start), play)
-        # (its exit statuses, explained: never built, and a build, update or start that failed, with its log)
+        # (its exit statuses, explained: never built, a build, update or start that failed, with its log, and the
+        # profile in use by another start, single.rs)
         codes = manifest["exit_codes"]
         self.assertIn("pub const NOT_BUILT: i32 = 120;", play)
         self.assertIn("pub const FAILED: i32 = 121;", play)
-        self.assertEqual(set(codes), {"120", "121"})
+        single = (ROOT / "builder" / "crates" / "longshot-builder" / "src" / "single.rs").read_text(encoding="utf-8")
+        self.assertIn("pub const IN_USE: i32 = 123;", single)
+        self.assertEqual(set(codes), {"120", "121", "123"})
+        self.assertIn("already running", codes["123"])
         self.assertIn('pub const LOG: &str = "logs/longshot_update.log";', play)
         self.assertIn("builds/default/logs/longshot_update.log", codes["121"])
         self.assertEqual(manifest["folders"]["logs"], [{"path": "{install}/builds/default/logs"}])

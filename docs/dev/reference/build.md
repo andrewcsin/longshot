@@ -201,8 +201,26 @@ without `--user` (a developer's, the Test Farm's) keeps its saves as before, mov
 `build --profile <dir>` and `update --profile <dir>`, which then build or update the profile's game folder beside the
 program and record the stamp. With no copy in the profile and none given, the builder says how to set the game up and
 exits with 120 (a file picker comes with the builder's own windows). A build, an update or a start that failed: exit
-status 121, said in a message box with `--output user`. `--output` and `--cache` are play's own options too (before a
+status 121, said in a message box with `--output user`. A profile another start is playing: exit status 123
+([one copy per profile](#one-copy-per-profile)). `--output` and `--cache` are play's own options too (before a
 `--`).
+
+### One copy per profile
+
+Play holds its profile while it builds and while the game runs: an OS file lock on `<profile>/.longshot.lock`
+(`build_core::lock::ProfileLock`), which goes with the builder however it ends (a crash too), and the builder's pid in
+`<profile>/.longshot.pid` beside it (Windows keeps a locked file's bytes from every other program). A second start for
+the same profile (a second click on the icon, Steam's Play again, the game started by itself while one runs) starts no
+second game writing the same saves (`longshot-builder/src/single.rs`):
+
+- `--output user`: the running game's window is brought to the front (Windows: the window of the process the holding
+  builder started, restored if minimised; Linux: not done), then exit status 0. With no window to bring (the game is
+  still being built), a message box says Longshot is already running for that profile.
+- `--output text`: said on stderr; `json` and `recomplauncher`: an `error` event, `profile_in_use`, too. Exit status
+  **123** (recomplauncher.json's `exit_codes` explain it).
+
+Another profile has its own lock: two profiles play at once. A profile folder whose lock can't be made (read-only) is
+said on stderr and played without one. `longshot-builder doctor` says whether a profile is held now.
 
 ### The rebuild exit code
 

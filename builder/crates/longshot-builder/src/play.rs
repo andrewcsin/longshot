@@ -355,6 +355,11 @@ pub fn run(exe: &Path, args: &[String], run_build: RunBuild, release: Option<&st
         build_driver::set_flag("LONGSHOT_CACHE", &c.to_string_lossy());
     }
     let (version, profile) = places(exe, profile.as_deref());
+    // (one copy per profile: held while it builds and while the game runs; a second start stops here, single.rs)
+    let _held = match crate::single::hold(&profile) {
+        Ok(held) => held,
+        Err(status) => return status,
+    };
     let upscalers = match upscalers.as_deref().map(Upscaler::parse_list).transpose() {
         Ok(u) => u,
         Err(e) => {

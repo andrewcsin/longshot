@@ -506,3 +506,66 @@ fn a_mods_own_sites_are_placed_keyed_and_listed() {
     assert_eq!((plain.how, plain.edited), (How::Lifted, 0));
     assert!(!o.gen_dir.join("mod_sites.txt").exists());
 }
+
+#[test]
+fn a_function_a_switch_changes_is_lifted_for_each_state_and_tests_the_switch() {
+    let dir = scratch("switches");
+    let mut o = options(&dir);
+    // (a mod's patch, built in as with its switch on: f0's `bl X` (X a ret no one else calls) made a nop)
+    let x = BASE + 0x40;
+    let mut mem = std::fs::read(o.image.join("image.bin")).unwrap();
+    put(&mut mem, x, &0xd65f_03c0u32.to_le_bytes());
+    put(&mut mem, F0 + 4, &0xd503_201fu32.to_le_bytes());
+    std::fs::write(o.image.join("image.bin"), &mem).unwrap();
+    let bl_x = 0x9400_0000u32 | ((x - (F0 + 4)) / 4) as u32;
+    let mut table = String::from("# test\nswitch\t0\ta/mod\n");
+    for (i, (game, nop)) in bl_x.to_le_bytes().into_iter().zip(0xd503_201fu32.to_le_bytes()).enumerate() {
+        let off = F0 + 4 - BASE + i as u64;
+        table.push_str(&format!("write\t{off:x}\t{game:02x}\tgame\nwrite\t{off:x}\t{nop:02x}\t0\n"));
+    }
+    o.switches = switches::Switches::parse(&table).unwrap();
+    assert_eq!(o.switches.count, 1);
+    assert_eq!(o.switches.places.len(), 4);
+    let out = run(&o, &quiet()).unwrap();
+    assert_eq!(out.functions, 3, "X, which the game's own word calls, is a function");
+    let unit = std::fs::read_to_string(o.gen_dir.join(format!("lifted_{F0:08x}.ll"))).unwrap();
+    let version = mir::version_symbol(F0, 0);
+    assert!(unit.contains(&format!("define void @{version}(")), "{unit}");
+    assert!(unit.contains(&format!("musttail call void @{version}(ptr %c)")), "{unit}");
+    assert!(unit.contains("@hos_patch_on = external global [0 x i8]"), "{unit}");
+    let (own, other) = unit.split_at(unit.find(&format!("define void @{version}(")).unwrap());
+    let call_x = format!("call void @f_{x:08x}(ptr %c)");
+    assert!(other.contains(&call_x), "the version calls X: {other}");
+    assert!(!own.contains(&call_x), "the function as built (switch on) does not: {own}");
+    if let Some(cc) = clang() {
+        for u in &out.units {
+            compiles(&cc, &o.gen_dir.join(format!("{}.ll", u.name)), &o.gen_dir.join("rt"));
+        }
+    }
+
+    // (the switches are in the lift's key; which is on is not: the table names no state)
+    let key = out.key.clone();
+    o.switches = switches::Switches::default();
+    let none = run(&o, &quiet()).unwrap();
+    assert_ne!(none.key, key);
+    assert_eq!(none.functions, 2);
+    let unit = std::fs::read_to_string(o.gen_dir.join(format!("lifted_{F0:08x}.ll"))).unwrap();
+    assert!(!unit.contains("hos_patch_on") && !unit.contains("__s0"), "{unit}");
+}
+
+#[test]
+fn the_switch_table_is_read_as_the_lift_needs_it() {
+    let t = "# x\nswitch\t0\ta\nswitch\t1\tb\nwrite\t10\taa\tgame\nwrite\t10\t01\t0\nwrite\t10\t02\t1\n\
+             write\t20\t00\tgame\nwrite\t20\t05\talways\n";
+    let s = switches::Switches::parse(t).unwrap();
+    assert_eq!(s.count, 2);
+    assert_eq!(
+        s.places,
+        [switches::Place { offset: 0x10, game: 0xaa, writers: vec![(0, 1), (1, 2)] }],
+        "a byte built in for good is the image's"
+    );
+    assert_eq!(s.key_text(), "switches 2 10:aa,0=01,1=02");
+    for bad in ["switch\t1\ta\n", "switch\t0\ta\nwrite\t10\t00\t1\n", "write\t10\t00\n", "nonsense\n"] {
+        assert!(switches::Switches::parse(bad).is_err(), "{bad:?}");
+    }
+}

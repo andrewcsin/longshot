@@ -584,18 +584,40 @@ pub struct Global {
     pub symbol: String,
     /// Whether it is `_Thread_local` (one per host thread).
     pub thread_local: bool,
+    /// The element read or written when the global is an array of them (`hos_patch_on[k]`); none: the global itself.
+    pub index: Option<u32>,
 }
 
 impl Global {
     /// The process-wide global `symbol`.
     pub fn new(symbol: impl Into<String>) -> Global {
-        Global { symbol: symbol.into(), thread_local: false }
+        Global { symbol: symbol.into(), thread_local: false, index: None }
     }
 
     /// The thread-local global `symbol`.
     pub fn thread_local(symbol: impl Into<String>) -> Global {
-        Global { symbol: symbol.into(), thread_local: true }
+        Global { symbol: symbol.into(), thread_local: true, index: None }
     }
+
+    /// Element `index` of the process-wide global array `symbol` (of the type the access reads or writes).
+    pub fn element(symbol: impl Into<String>, index: u32) -> Global {
+        Global { symbol: symbol.into(), thread_local: false, index: Some(index) }
+    }
+}
+
+impl Display for Global {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self.index {
+            Some(i) => write!(f, "@{}[{i}]", self.symbol),
+            None => write!(f, "@{}", self.symbol),
+        }
+    }
+}
+
+/// The symbol of the version of the function at `entry` for the state `state` of the mods' switches that change it
+/// (`f_<entry>__s<state>`: the lift's [`Dest::Version`]; a `__` is in no other function's name).
+pub fn version_symbol(entry: u64, state: u32) -> String {
+    format!("f_{entry:08x}__s{state}")
 }
 
 /// The host function an [`Op::HostCall`] calls.
@@ -884,6 +906,14 @@ pub enum Dest {
     Tail(u64),
     /// An address that is no entry and no instruction of this function: the guest stops there.
     BadTarget(u64),
+    /// Another version of the function at `entry`, by a tail call: the one lifted for the state `state` of the mods'
+    /// switches that change its code ([`version_symbol`]).
+    Version {
+        /// The function's entry.
+        entry: u64,
+        /// The switches' state the version is lifted for.
+        state: u32,
+    },
     /// Another piece of the same split function ([`Pieces`]), entered at its entry block `entry` (an index into that
     /// piece's [`Function::entries`]): the state goes through the context, as across a tail call.
     Piece {
@@ -1517,11 +1547,11 @@ impl Display for Op {
                 write!(f, "call [{target}] usually {:#x}: f_{:08x}", u.address, u.callee)
             }
             Op::Svc { imm } => write!(f, "svc {imm:#x}"),
-            Op::HostLoad { global, ty } => write!(f, "host load {ty} @{}", global.symbol),
-            Op::HostStore { global, value } => write!(f, "host store @{}, {value}", global.symbol),
-            Op::HostAtomicLoad { global, ty, order } => write!(f, "host load {ty} @{} {order:?}", global.symbol),
+            Op::HostLoad { global, ty } => write!(f, "host load {ty} {global}"),
+            Op::HostStore { global, value } => write!(f, "host store {global}, {value}"),
+            Op::HostAtomicLoad { global, ty, order } => write!(f, "host load {ty} {global} {order:?}"),
             Op::HostRmw { global, op, value, order } => {
-                write!(f, "host atomic {} @{}, {value} {order:?}", format!("{op:?}").to_lowercase(), global.symbol)
+                write!(f, "host atomic {} {global}, {value} {order:?}", format!("{op:?}").to_lowercase())
             }
             Op::HostCall { callee, args, .. } => {
                 let args: Vec<String> = args
@@ -1548,6 +1578,7 @@ impl Display for Edge {
             Dest::Block(b) => write!(f, "{b}")?,
             Dest::Tail(t) => write!(f, "tail f_{t:08x}")?,
             Dest::BadTarget(t) => write!(f, "bad {t:#x}")?,
+            Dest::Version { entry, state } => write!(f, "tail {}", version_symbol(entry, state))?,
             Dest::Piece { piece, entry } => write!(f, "piece {piece} entry {entry}")?,
         }
         if self.poll { f.write_str(" (poll)") } else { Ok(()) }

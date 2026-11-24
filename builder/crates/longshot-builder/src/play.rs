@@ -614,9 +614,9 @@ pub fn run_with(
             FAILED
         }
     };
-    // (the cache's budget, as a build's end prunes it: build_driver::storage)
+    // (the cache's budget, at most once an hour at play's end; a build's end prunes every time: build_driver::storage)
     let said = build_core::report::Reporter::to(Format::Text, Box::new(std::io::stderr()));
-    build_driver::storage::prune_here(None, &said);
+    build_driver::storage::prune_if_due(&said);
     crate::after::wait_sent();
     crate::self_update::wait_swap();
     status

@@ -117,11 +117,9 @@ What stands in for something not in this tree yet, or binds what will move:
   page's list and the mod runtime's loader each read the mods folder (two lists, one file: mods.json).
 - The mods' resource size table: `content::layers` serves a mod's own table with the button prompts' entries merged
   in, but does not raise the entries of files mods grow nor merge several mods' tables, as `game/mods.c` did.
-- The root `Cargo.toml` leaves `builder/` out (it keeps its own workspace) until the two are joined.
 - Host functions the Rust needs that the host's C did not have, in `host/game_host.h` (or the host headers it
-  re-exports): `game_run` (`host/game_call.c`, a call on a hook's context with no registers put back); a weak
-  `hos_locations_resolved` returning NULL (`host/game_call.c`: the lift writes no table of named locations yet, so
-  every `oot` location is 0 and every feature that needs one stays off); `hos_input_movie_clock`
+  re-exports): `game_run` (`host/game_call.c`, a call on a hook's context with no registers put back); `hos_locations_resolved`, the build's named
+  locations, which the lift writes into `gen/locations.c` from the build's `locations.toml`; `hos_input_movie_clock`
   (`host/input_movie.c`), `hos_mouse_left_held` (`host/display.c`, Windows only), `hos_note_slept`, `hos_wait_bound`,
   `hos_wait_on`, `hos_wake_all` (`host/hos_thread.c`, a wait on a word of host memory: the job barriers'), declared in
   `host/hos.h`; `hos_guest_bytes`, `hos_free` (`host/game_guest.c`), `hos_site_callee_get`/`_set`,

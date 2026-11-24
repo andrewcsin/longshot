@@ -501,7 +501,8 @@ does not name a location has 0 for it, so what needs it is off there. Struct off
 - **What builds again**: the site tables of this build and the host's list (`game/sites.def`, whose `HOS_VALUE`
   symbols the lift writes and whose lines it checks) are in the lift's key, and each function's edits in its own key
   ([the builder](builder.md#the-lifts-cache)), so a table changed lifts and compiles only the units of the functions
-  whose sites changed. A change to `host/game/`'s C alone only compiles the host again.
+  whose sites changed. A change to the game side's Rust (`game/crates/`) alone lifts and compiles none of the game's
+  units again.
 
 ## ExeFS patch mods
 
@@ -541,6 +542,7 @@ in `builder/crates/edits` rather than as a site of the table:
   its locals.
 - **Boot and a thread's entry** (`host/hos_main.c` `call_guest_args`, `host/hos_thread.c`): they start the game's code on
   a fresh stack, before anything a `game_call` needs exists. Every other call the host makes into the game's functions
-  goes through `game_call` (`host/game/game.h`), or `game_call_more` where it needs x8, its own LR or s0 and s1 back.
+  goes through `game_call` (`host/game_call.h`, which `guest::call` and `oot::call` reach through `host-sys`), or
+  `game_call_more` where it needs x8, its own LR or s0 and s1 back.
 - **The SDK's functions** are hooked by symbol (`edits::entry_hooks`, from `host/`'s `ENTRY_HOOK_SYM` lines), not by
   the table: they are found by name in every build.

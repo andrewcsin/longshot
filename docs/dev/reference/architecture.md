@@ -133,7 +133,7 @@ flowchart TD
     overlay -->|yes| ovfile["the overlay's file"]
     overlay -->|no| mods{"a mod has the file?<br/>(mods.c)"}
     mods -->|yes| modfile["the mod's file"]
-    mods -->|no| damaged{"a texture damaged in this dump,<br/>with a whole stand-in? (oot_damaged_files.c)"}
+    mods -->|no| damaged{"a texture damaged in this dump,<br/>with a whole stand-in? (oot::fixes::damaged_files)"}
     damaged -->|yes: the stand-in| api
     damaged -->|no| api["host/romfs.h"]
     api --> where{"an index open?"}

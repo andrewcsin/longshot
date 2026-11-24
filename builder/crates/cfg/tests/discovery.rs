@@ -208,3 +208,27 @@ fn a_mask_after_the_table_s_load_bounds_nothing() {
     let p = d.plan("image.bin".as_ref());
     assert_eq!(p.jump_tables[&0x101c], UNBOUNDED);
 }
+
+#[test]
+fn a_compare_of_another_register_does_not_cut_a_masked_table_short() {
+    // `cmp w5, #1; b.hi 1030` (a range check of w5: 2) then `and w0, w0, #3; adr x1, 1100`: the index is masked to
+    // four entries, the window's last compare says two of another register; the larger is read (not cases 2 and 3 left
+    // to the switch's default, an indirect jump to no function)
+    let img = program_with_words(&[(0x1000, 0x7100_04bf), (0x1008, 0x1200_0400), (0x100c, 0x1000_07a1)]);
+    let mut d = Discovery::new(&img, inputs());
+    d.run();
+    let p = d.plan("image.bin".as_ref());
+    assert_eq!(p.jump_tables[&0x101c], vec![0x1020, 0x1024, 0x1028, 0x1020]);
+    assert_eq!(d.stats.counts.get("jt_bounded"), Some(&1));
+}
+
+#[test]
+fn a_compare_s_shifted_immediate_bounds_by_its_value() {
+    // `cmp w0, #1, lsl #12`: 4096 entries, past what a table is taken to hold, so no bound (read until an entry leaves
+    // the function), not two
+    let img = program_with(0x1000, 0x7140_041f);
+    let mut d = Discovery::new(&img, inputs());
+    d.run();
+    let p = d.plan("image.bin".as_ref());
+    assert_eq!(p.jump_tables[&0x101c], UNBOUNDED);
+}

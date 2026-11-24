@@ -145,6 +145,25 @@ pub fn transform(src: &str, filename: &str, tsx: bool, map: bool) -> Result<(Str
     Ok((out.code, out.map.map(|m| m.to_json_string())))
 }
 
+/// The first syntax error of a JavaScript module (parsed as `filename` names it, no type stripped), as [`transform`]
+/// words one; `None` when it parses. A panic inside oxc is caught and said as an error. What the mod tool's
+/// `realmModule` checks when the module is made, before QuickJS compiles it at its link.
+#[must_use]
+pub fn syntax_error(src: &str, filename: &str) -> Option<String> {
+    let check = || {
+        let allocator = Allocator::default();
+        let ty = SourceType::mjs();
+        let parsed = Parser::new(&allocator, src, ty).parse();
+        parsed
+            .diagnostics
+            .iter()
+            .find(|d| d.severity == oxc_diagnostics::Severity::Error)
+            .map(|d| describe(src, filename, d))
+    };
+    catch_unwind(AssertUnwindSafe(check))
+        .unwrap_or_else(|_| Some(format!("{filename}: the parser failed on it (an internal error of oxc)")))
+}
+
 /// [`transform`] with a map, a NUL refused and a panic inside oxc caught (see the module's top).
 pub fn transform_caught(src: &str, filename: &str, tsx: bool) -> Result<(String, String), String> {
     if src.contains('\0') {

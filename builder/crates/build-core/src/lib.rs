@@ -12,10 +12,12 @@
 //!   writes, copies, links);
 //! - [`key`]: the hashes the caches are keyed by;
 //! - [`lock`]: one build at a time in a work folder;
-//! - [`child`]: the programs a build starts, tied to it so none outlives it.
+//! - [`child`]: the programs a build starts, tied to it so none outlives it;
+//! - [`curl`]: the system's curl, its options and where it is found.
 
 pub mod channel;
 pub mod child;
+pub mod curl;
 pub mod fsx;
 pub mod jobs;
 pub mod key;

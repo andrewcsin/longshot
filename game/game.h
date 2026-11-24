@@ -8,8 +8,7 @@
    function pointers is only where the host keeps one already (the control bridge's HosControlGame, host/control.h).
    C and C++.
 
-   The functions are the game side's Rust (game/crates/longshot-game, in liblongshot_rs.a: game/DESIGN.md), unless a
-   line says (C): those are still game/'s C, until the Rust takes them over too. */
+   The functions are the game side's Rust (game/crates/longshot-game, in liblongshot_rs.a: game/DESIGN.md). */
 #ifndef LONGSHOT_GAME_GAME_H
 #define LONGSHOT_GAME_GAME_H
 
@@ -25,11 +24,11 @@ extern "C" {
 struct HosControlGameWatch;   /* (host/control.h) */
 
 /* ---- the start (host/hos_main.c) */
-/* The game side made: the core's engine callbacks installed on their sites, the host's parts worked out, and the mod
-   runtime's step added to the acquire phase (the runtime itself, the system mods and the player's mods are made and
-   found at its first run, on the game's main thread). Once, on the host's main thread, after the RomFS index is read
-   (hos_mods_init) and before the guest's first instruction. 1, or 0 when it was made before (a second call does
-   nothing) */
+/* The game side made: the core's engine callbacks installed on their sites, the host's parts worked out, the mods found
+   (the loader's scan: the mods folder, mods.json, the system mods, the Mods tab's rows) and their RomFS files published,
+   and the mod runtime's step added to the acquire phase (the runtime itself is made at its first run, on the game's main
+   thread, and starts the mods). Once, on the host's main thread, after the RomFS index is read and before the guest's
+   first instruction. 1, or 0 when it was made before (a second call does nothing) */
 int game_init(void);
 void game_shutdown(void);                   /* (host/hos_relaunch.c) the host is quitting: the mods' stores written. Any thread */
 /* The host's sandbox confines the game (1) or not (0): a player's script mod starts only in a confined game, or with
@@ -37,7 +36,6 @@ void game_shutdown(void);                   /* (host/hos_relaunch.c) the host is
 void game_set_confined(int on);
 void hos_game_layout(void);                 /* the game folder's cache/ and logs/, before anything writes there */
 void hos_game_layout_log(void);             /* what it moved or made, once the log is open */
-void hos_mods_init(const char *image_path); /* (C, game/mods.c) the Mods page's list: the mods folder's mods, order and switches */
 /* `longshot mod <command> ...`, `longshot --version [--json]` and `longshot --help`: the host's main calls it first, with
    its own argc and argv (UTF-8), before anything of the game starts. The command's exit code, or -1 when the command
    line is not the tools' (the game starts). `mod` runs the SDK's mod-tools in QuickJS (game/DESIGN.md "Node is optional
@@ -131,10 +129,8 @@ int game_movie_setting(int legacy_id, int value);
    setting */
 int game_movie_setting_value(int legacy_id, int *value);
 
-/* ---- the renderer's table (host/rx_backend.c's MkwVkHost): the Insert menu's Mods and Cheats pages, the performance summary */
-int hos_mod_info(int i, const char **name, const char **detail, const char **note, int *enabled);   /* (C, game/mods.c) */
-void hos_mod_edit(int i, int op);                                                                   /* (C, game/mods.c) */
-uint64_t hos_mods_changed(void);                                                                    /* (C, game/mods.c) */
+/* ---- the renderer's table (host/rx_backend.c's MkwVkHost): the Insert menu's Cheats page, the performance summary (the
+   Mods page's: below) */
 /* The cheats of the mods (the cheats system mod): cheat i, 0 past the end (kind: MKWVK_CHEAT_*; the texts stay valid for
    the run); a data cheat switched on or off, made at the mod's next frame. Any thread */
 int hos_cheat_info(int i, const char **name, const char **mod, const char **note, int *kind, int *on);

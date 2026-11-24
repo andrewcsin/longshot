@@ -405,6 +405,5 @@ Why the engine and not the mod: a mod that is off does not run, so it cannot rea
   `system/` id in `mods/` refused; a folder copied into `system_mods/` never loaded; a file added refused; a file changed
   after the start's check refused at start. `tests/test_mods_together.py` `check_system_lib`: a system mod as a library
   (its export called by a required and an optional dependent, `caller()`, its own permission used, the caller's refused;
-  switched off). `tests/test_mods_list.py` `system_switch`: the switch from `mods.json` with and without mods and in Safe
-  start, and `legacySwitch` carried once. `tests/mod_vectors/resolve.json`'s "system mods:" cases. `tests/test_mods_menu.py`: the Built in group. `tests/mod_vectors`: a
+  switched off). `game/crates/api/src/loader/tests.rs`: the switch from `mods.json`, and `legacySwitch` carried once. `tests/mod_vectors/resolve.json`'s "system mods:" cases. `tests/test_mods_menu.py`: the Built in group. `tests/mod_vectors`: a
   `system/` id refused by the manifest reader. The inspector's own tests: `game/mods/mod-inspector/test/`.

@@ -73,13 +73,17 @@ pub fn opening_setting() -> SettingDecl {
     }
 }
 
-/// Skip opening's value this run: `HOS_SKIP_OPENING` when it is set (a test run's), else the row's.
+/// Skip opening's value this run: `HOS_SKIP_OPENING` when it is set (a test run's, read by the switches' one rule:
+/// empty, `0`, `false`, `off` or `no` in any case is off, anything else on), else the row's.
 fn opening_on(cx: &mut ModCx<'_>) -> bool {
-    match host_sys::paths::switch("HOS_SKIP_OPENING").as_deref() {
-        Some("1" | "on" | "true" | "yes") => true,
-        Some("0" | "off" | "false" | "no") => false,
-        _ => cx.settings().get_bool(OPENING_KEY).unwrap_or(false),
-    }
+    opening_of(host_sys::paths::switch("HOS_SKIP_OPENING").as_deref(), || {
+        cx.settings().get_bool(OPENING_KEY).unwrap_or(false)
+    })
+}
+
+/// Skip opening from the switch's value `switch` (`None`: not set), else from the row.
+fn opening_of(switch: Option<&str>, row: impl FnOnce() -> bool) -> bool {
+    switch.map_or_else(row, |v| !oot::sysmods::switch_value_off(v))
 }
 
 /// The Gameplay tab's Skip title screen row, as `gpu/vk/menu/gameplay.cpp` had it.
@@ -299,6 +303,17 @@ impl Mod for SkipTitle {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_opening_switch_reads_as_every_switch() {
+        for on in ["1", "TRUE", "2", " 1", "on", "Yes"] {
+            assert!(opening_of(Some(on), || false), "{on:?}");
+        }
+        for off in ["", "0", "off", "False", " no "] {
+            assert!(!opening_of(Some(off), || true), "{off:?}");
+        }
+        assert!(opening_of(None, || true), "not set: the row");
+    }
 
     #[test]
     fn the_row_keeps_its_key_and_number() {

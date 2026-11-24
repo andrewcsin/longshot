@@ -2473,12 +2473,13 @@ pub mod run {
         }
     }
 
-    /// The game quits with `code`: the close's own path, then the process's exit. The main thread, outside the game
-    /// side's runtime. Under the stand-in host, the code is kept ([`crate::fake::quit_code`]) and the call returns.
+    /// The game quits with `code` (`hos_quit`): the close (the mods' stores written) and the exit, on a thread of the
+    /// host's; this returns at once and the game runs on until the exit. Once: a later call does nothing. Under the
+    /// stand-in host, the code is kept ([`crate::fake::quit_code`]).
     pub fn quit(code: i32) {
         #[cfg(not(feature = "fake"))]
         {
-            // SAFETY: the host's quit; it does not return.
+            // SAFETY: a plain call; the host keeps the code and starts its own thread.
             unsafe { crate::ffi::hos_quit(code) }
         }
         #[cfg(feature = "fake")]

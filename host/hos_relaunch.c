@@ -208,13 +208,29 @@ void hos_close_finish(void) {
     hos_crash_clean_end();
 }
 
-/* (longshot, game_host.h) The game quits with code, as a close does (rx_close_asked, then hos_close_finish: the mods'
-   stores written), then ExitProcess(code). The main thread, outside the game side's runtime (batch --mod-tests' end) */
-void hos_quit(int code) {
-    void rx_close_asked(void);   /* (rx_backend.c) */
-    hos_log("stop: the game side asked to quit (exit code %d)", code);
+/* (longshot) The game quits with an exit code (game_host.h's hos_quit: the game's test mode's end, game/crates/longshot-game/
+   src/mod_tests.rs): as the control bridge's quit, on a thread of its own, since the close waits for work of the main
+   thread's, from which the game side asks. Once */
+static volatile LONG quit_asked;
+static int quit_code;
+void rx_close_asked(void);   /* (rx_backend.c) */
+static DWORD WINAPI quit_thread(LPVOID unused) {
+    (void)unused;
     rx_close_asked();
+    hos_log("quit: the game exits with %d", quit_code);
     hos_close_finish();
+    ExitProcess((UINT)quit_code);
+    return 0;
+}
+void hos_quit(int code) {
+    if (InterlockedExchange(&quit_asked, 1)) return;
+    quit_code = code;
+    HANDLE t = CreateThread(NULL, 0, quit_thread, NULL, 0, NULL);
+    if (t) {
+        CloseHandle(t);
+        return;
+    }
+    hos_close_finish();   /* (no thread: the close from here, the window's work not waited for) */
     ExitProcess((UINT)code);
 }
 

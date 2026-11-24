@@ -3,8 +3,8 @@
 The pause menu draws the whole picture into the save's 543 x 306 JPEG through the game's viewport helper. Past 16:9 the
 patch widens that one SetViewport, centred, so the middle 16:9 of the picture fills the texture; narrower than 16:9 (4:3,
 16:10) it makes it taller, centred, so the picture's middle band fills the texture at its own shape; every other
-viewport, and a 16:9 window, stay as the game set them. No game or image is used: the site's hook is as the lifted code
-runs it (tests/sitetable.py), its callback cut from host/oot_wide_sites.c. The site is after main+0x284824 (ldr x8, [x8], before blr x8).
+viewport, and a 16:9 window, stay as the game set them. No game or image is used: the site's hook is as the lift lowers
+it (tests/sitehooks.py), its callback cut from host/oot_wide_sites.c. The site is after main+0x284824 (ldr x8, [x8], before blr x8).
 """
 import argparse
 import os
@@ -13,11 +13,12 @@ import subprocess
 import sys
 import tempfile
 
-RUN_ALL_ARGS = ["--cc", "gcc"]
+RUN_ALL_ARGS = ["--cc", "{clang}", "--cargo", "{cargo}"]
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))   # (python -I leaves the check's own folder off the path)
 from widesites import hook, site  # noqa: E402
+import sitehooks  # noqa: E402
 
 FIXTURE = r"""
 #include <stdint.h>
@@ -102,8 +103,10 @@ int main(void) {
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cc", default="gcc")
+    parser.add_argument("--cc", default="clang")
+    parser.add_argument("--cargo")
     args = parser.parse_args()
+    sitehooks.use(args.cc, args.cargo)
     x = site("wide.savePicture")
     assert int(x.function[2:], 16) + x.offset == 0x80020000 + 0x284824, "wide.savePicture is not after main+0x284824"
     at = (x.offset - x.signature_offset) // 4
@@ -113,9 +116,11 @@ def main():
     with tempfile.TemporaryDirectory(prefix="oot-wide-save-picture-") as temporary:
         folder = Path(temporary)
         source = folder / "fixture.c"
-        source.write_text(FIXTURE.replace("DEFS_C", defs).replace("SITE_C", line), encoding="utf-8")
+        text = FIXTURE.replace("DEFS_C", defs).replace("SITE_C", line)
+        source.write_text(text, encoding="utf-8")
         executable = folder / "fixture.exe"
-        for command in ([args.cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", str(source), "-o", str(executable)],
+        for command in ([args.cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", str(source),
+                         *sitehooks.objects(temporary, text), "-o", str(executable)],
                         [str(executable)]):
             result = subprocess.run(command, creationflags=flags, capture_output=True, text=True,
                                     encoding="utf-8", errors="replace", timeout=30)

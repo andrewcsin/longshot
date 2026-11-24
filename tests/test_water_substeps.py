@@ -8,13 +8,14 @@ The substeps are carried instead: at 108 fps with 4 substeps a frame, every fram
 the console runs at 60.
 
 The check takes the lifted lines of the site (the substeps' load, the cut, the multiply and its store) with the replace
-site's hook on the cut as the lifted code runs it (tests/sitetable.py) (host/oot_sites.c's callback), and, side by side, with the text patch's line it
+site's hook on the cut as the lift lowers it (tests/sitehooks.py) (host/oot_sites.c's callback), and, side by side, with the text patch's line it
 replaced, and compiles each with host/nn_vi.c's own entry points cut out of it, over frames at 108 and 144 fps, a cap of 60
-and 30 fps. (A lift is translated again whenever the site table changes: no lift patched by an earlier build is met.) Needs a
-C compiler (gcc or clang).
+and 30 fps. (A lift is translated again whenever the site table changes: no lift patched by an earlier build is met.) Needs
+clang and cargo.
 
-python -I -B tests/test_water_substeps.py
+python -I -B tests/test_water_substeps.py [--cc clang] [--cargo cargo]
 """
+import argparse
 import shutil
 import subprocess
 import sys
@@ -26,6 +27,11 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from srccut import block  # noqa: E402
 from whole_sites import hook_whole, old_whole  # noqa: E402
+import sitehooks  # noqa: E402
+
+RUN_ALL_ARGS = ["--cc", "{clang}", "--cargo", "{cargo}"]
+
+CC = "clang"
 
 HEAD = "void f_800672e0(Ctx *__restrict A64_NOESC c) {\n"
 LOAD = "    c->x[8]=recomp_load32(c,c->x[19] + 76);\n"
@@ -125,7 +131,7 @@ def host_entry_points():
 
 class WaterSubstepTests(unittest.TestCase):
     def run_frames(self, lifted):
-        compiler = shutil.which("gcc") or shutil.which("clang")
+        compiler = shutil.which(CC)
         if not compiler:
             self.skipTest("no C compiler")
         patched, count = lifted
@@ -137,7 +143,8 @@ class WaterSubstepTests(unittest.TestCase):
             (tmp / "t.c").write_text(DRIVER % {"host": host_entry_points()}, encoding="utf-8")
             binary = tmp / "t.exe"
             build = subprocess.run([compiler, "-std=gnu11", "-Wall", "-O1", "-I", str(tmp), "-I", str(ROOT / "host"),
-                                    str(tmp / "t.c"), "-o", str(binary), "-lm"], text=True, capture_output=True)
+                                    str(tmp / "t.c"), *sitehooks.objects(tmp, patched), "-o", str(binary), "-lm"],
+                                   text=True, capture_output=True)
             self.assertEqual(build.returncode, 0, build.stderr)
             run = subprocess.run([str(binary)], text=True, capture_output=True, timeout=30)
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
@@ -150,4 +157,10 @@ class WaterSubstepTests(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    raise SystemExit(unittest.main(verbosity=1))
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--cc", default="clang")
+    ap.add_argument("--cargo")
+    args, rest = ap.parse_known_args()
+    CC = args.cc
+    sitehooks.use(args.cc, args.cargo)
+    raise SystemExit(unittest.main(argv=[sys.argv[0]] + rest, verbosity=1))

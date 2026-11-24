@@ -9,7 +9,7 @@ pane spanning the canvas is drawn the screen's width instead; the HUD's gauges m
 stays, the minimap's icons move with it and the map page keeps its own. A menu's layout is not moved. A change of the shape
 marks every pane to remake its transform.
 
-python -I -B tests/test_wide_ui.py [--cc gcc]
+python -I -B tests/test_wide_ui.py [--cc clang] [--cargo cargo]
 """
 import argparse
 import os
@@ -19,13 +19,14 @@ import sys
 import tempfile
 from pathlib import Path
 
-RUN_ALL_ARGS = ["--cc", "gcc"]
+RUN_ALL_ARGS = ["--cc", "{clang}", "--cargo", "{cargo}"]
 
 ROOT = Path(__file__).resolve().parents[1]
 # (env_on, the switches' rule, before the code cut out of the sources: gpu/vk/compat/longshot_env.h)
 ENV_ON_H = str(ROOT / "gpu" / "vk" / "compat" / "longshot_env.h")
 sys.path.insert(0, str(ROOT / "tests"))   # (python -I leaves the check's own folder off the path)
 from widesites import hook, site  # noqa: E402
+import sitehooks  # noqa: E402
 
 FIXTURE_HEAD = '#include "%s"\n' % (ROOT / "gpu/vk/vk_api.h").as_posix() + r'''#include <math.h>
 #include <stdint.h>
@@ -433,8 +434,10 @@ def check(cond, what):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--cc", default="gcc")
+    p.add_argument("--cc", default="clang")
+    p.add_argument("--cargo")
     a = p.parse_args()
+    sitehooks.use(a.cc, a.cargo)
 
     host = (ROOT / "host" / "hos_wide_ui.c").read_text(encoding="utf-8")
     backend = (ROOT / "host" / "rx_backend.c").read_text(encoding="utf-8")
@@ -462,13 +465,14 @@ def main():
     for decl in ("extern volatile float hos_wide_ratio;\n",):
         check(decl in body, "the host file no longer declares " + decl.strip())
         body = body.replace(decl, "", 1)
-    defs, line = hook("ui.paneDirty")   # (the force site, its callback from host/oot_wide_sites.c, as the lift calls it)
+    defs, line = hook("ui.paneDirty")   # (the force site, its callback from host/oot_wide_sites.c, as the lift lowers it)
     src = FIXTURE_HEAD + body + "#define A64_NOESC\n" + defs + FIXTURE_MAIN.replace("FORCE_SITE", line)
     with tempfile.TemporaryDirectory(prefix="wide-ui-") as tmp:
         c = Path(tmp) / "fixture.c"
         exe = Path(tmp) / ("fixture.exe" if sys.platform == "win32" else "fixture")
         c.write_text(src, encoding="utf-8")
-        cc = subprocess.run([a.cc, "-std=c11", "-O1", "-include", ENV_ON_H, "-Wall", "-Wno-unused-function", "-o", str(exe), str(c), "-lm"],
+        cc = subprocess.run([a.cc, "-std=c11", "-O1", "-include", ENV_ON_H, "-Wall", "-Wno-unused-function", "-o", str(exe), str(c),
+                             *sitehooks.objects(tmp, src), "-lm"],
                             capture_output=True, text=True)
         check(cc.returncode == 0, "fixture did not compile:\n" + cc.stdout + cc.stderr)
         env = {k: v for k, v in os.environ.items() if k not in ("HOS_WIDE_UI", "HOS_WIDE_KEEP", "HOS_WIDE_UI_LOG",

@@ -21,7 +21,7 @@ use std::time::Duration;
 
 use crate::bindings::{ContentApi, ContentReadApi, PlacementsOptions, ReadTextOptions, resolve};
 use crate::call::{CallCx, ModId, Promise, Settlements};
-use crate::error::{ApiError, ApiResult, ErrorClass};
+use crate::error::{ApiError, ApiResult};
 use crate::value::Json;
 
 use super::Services;
@@ -377,6 +377,5 @@ mod tests {
         assert!(!word_ok("Actor_Info", 64, false));
         assert!(word_ok("KokiriForest_Child", 63, true));
         assert!(!word_ok("", 63, true));
-        let _ = ErrorClass::Host;
     }
 }

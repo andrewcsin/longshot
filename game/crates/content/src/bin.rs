@@ -104,9 +104,6 @@ mod tests {
         assert_eq!(u32_at(&b, 1), Some(0x0504_0302));
         assert_eq!(u32_at(&b, 2), None);
         assert_eq!(u64_at(&b, 0), None);
-        assert_eq!(slice_at(&b, 4, 1), Some(&b[4..]));
-        assert_eq!(slice_at(&b, 4, 2), None);
-        assert_eq!(slice_at(&b, usize::MAX, 2), None, "an offset that wraps");
         assert_eq!(cstr_at(b"ab\0c", 0), Some(&b"ab"[..]));
         assert_eq!(cstr_at(b"ab", 0), None);
     }

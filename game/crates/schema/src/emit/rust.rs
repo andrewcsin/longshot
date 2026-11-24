@@ -148,13 +148,15 @@ fn to_value(s: &Schema, t: &Type, v: &str, has: &str) -> String {
         Type::Bytes => format!("crate::value::Value::Bytes({v}.as_slice().into())"),
         Type::Value => format!("crate::value::Value::Json({v}.clone())"),
         Type::Enum(_) => format!("crate::value::Value::String({v}.name().to_owned())"),
-        Type::Record(n) if s.record(n).is_some_and(|r| r.options) => format!("crate::value::ToValue::to_value({v})"),
+        Type::Record(n) if s.record(n).is_some_and(|r| r.options) => {
+            format!("crate::value::ToValue::to_value({})", bare(v))
+        }
         Type::Record(_) => format!("{v}.to_value_for({has})"),
         Type::Handle(h) => {
             format!("crate::value::Value::Handle(crate::value::Handle {{ ty: HandleType::{h} as u16, ..*{v} }})")
         }
         Type::Optional(of) => {
-            format!("match {v} {{ Some(x) => {}, None => crate::value::Value::Null }}", to_value(s, of, "x", has))
+            format!("match {} {{ Some(x) => {}, None => crate::value::Value::Null }}", bare(v), to_value(s, of, "x", has))
         }
         Type::List(of) => {
             format!("crate::value::Value::List({v}.iter().map(|x| {}).collect())", to_value(s, of, "x", has))
@@ -163,12 +165,21 @@ fn to_value(s: &Schema, t: &Type, v: &str, has: &str) -> String {
     }
 }
 
+/// `v` without the parentheses a caller wrapped it in (`(&self.x)`, `(&r)`: kept where a method follows it), for a
+/// place that needs none (a match's scrutinee, a function's argument).
+fn bare(v: &str) -> &str {
+    match v.strip_prefix('(').and_then(|v| v.strip_suffix(')')) {
+        Some(inner) if !inner.contains(['(', ')']) => inner,
+        _ => v,
+    }
+}
+
 /// The check that `v` (an expression of type `&T`) keeps the API's rules, when `T` has one.
 fn valid(t: &Type, v: &str) -> Option<String> {
     match t.base() {
         Type::Int => Some(format!("rt::int_ok(*{v})")),
         Type::Number => Some(format!("{v}.is_finite()")),
-        Type::Bytes => Some(format!("rt::bytes_ok({v})")),
+        Type::Bytes => Some(format!("rt::bytes_ok({})", bare(v))),
         Type::Handle(_) => Some(format!("{v}.id != 0")),
         Type::Record(_) => Some(format!("{v}.valid()")),
         Type::Optional(of) => valid(of, "x").map(|c| format!("{v}.as_ref().is_none_or(|x| {c})")),

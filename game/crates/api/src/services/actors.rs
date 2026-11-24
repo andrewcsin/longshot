@@ -27,7 +27,7 @@ use crate::journal::{LiveKey, Write};
 use crate::script::ScriptHost;
 use crate::value::{CallbackId, Handle, Json, ToValue, Value};
 
-use oot::actors::{Actor, ActorWrite, Hit, WriteKinds, WriteTarget};
+use oot::actors::{Actor, ActorWrite, Hit, WriteTarget};
 
 use super::Services;
 

@@ -293,10 +293,15 @@ fn show_game_hud(s: &Services, cx: &mut CallCx<'_>, args: &[Value]) -> ApiResult
 
 // ---- the calls
 
-/// A list's trailing `undefined`s left out (an optional parameter not given: a call's arguments).
+/// A list's trailing `undefined`s left out (an optional parameter not given: a call's arguments). A list longer than
+/// a value's bytes is taken as it is: it is no value, and the conversion refuses it at once, where walking back from
+/// a `length` of 2^32 - 1 would freeze the game (native code the interrupt never sees).
 fn trimmed(m: &ModState, v: &Val) -> JsResult<Val> {
     let cx = &m.cx;
     let n = cx.length(v)?;
+    if n > i64::try_from(api::value::VALUE_BYTES).unwrap_or(i64::MAX) {
+        return Ok(v.clone());
+    }
     let mut keep = n;
     while keep > 0 && cx.is_undefined(&cx.get_index(v, keep - 1)?) {
         keep -= 1;
@@ -633,6 +638,28 @@ mod tests {
                 assert!(NATIVES.iter().any(|o| o.group == n.group && o.name == u), "{}'s undo {u} missing", n.name);
             }
         }
+    }
+
+    #[test]
+    fn a_huge_lists_length_is_not_walked() {
+        let shared = crate::runtime::Shared::new(
+            crate::bind::tables::fake::tables(Vec::new(), Vec::new()),
+            &[],
+            Box::new(crate::runtime::ServiceHooks),
+            std::sync::Arc::new(api::call::Settlements::default()),
+        );
+        let dir = std::path::PathBuf::from("/nonexistent/longshot-script-test");
+        let host = crate::engine::RuntimeHost::for_mod(ModId::new("me/test"), dir, false);
+        let m = crate::runtime::make(host, &crate::engine::Limits::default(), &shared).expect("a runtime");
+        let a =
+            m.cx.eval_global("const big = [1, null]; big.length = 2 ** 32 - 1; big", "<test>", false).expect("a list");
+        let t0 = std::time::Instant::now();
+        let got = trimmed(&m, &a).expect("no throw");
+        assert!(t0.elapsed() < std::time::Duration::from_secs(1), "walked {:?}", t0.elapsed());
+        assert_eq!(m.cx.length(&got).expect("a list"), 4_294_967_295);
+        let short = m.cx.eval_global("const short = [1, 2]; short.length = 4; short", "<test>", false).expect("a list");
+        assert_eq!(m.cx.length(&trimmed(&m, &short).expect("no throw")).expect("a list"), 2);
+        m.destroy();
     }
 
     #[test]

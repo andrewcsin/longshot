@@ -14,7 +14,8 @@
 //! - [`rules`]: data rules' values and tables, which the lifted code reads in C without calling back;
 //! - [`retire`]: what was replaced while a hook may still read it, let go once no hook can;
 //! - [`modsite`]: the pool of slots for the mods' own sites;
-//! - [`phase`]: the frame phases, and the [`MainThread`] token only the acquire phase makes;
+//! - [`phase`]: the frame phases, and the [`MainThread`] token only the acquire phase makes (and `phase::in_place`, for
+//!   a mod's serial site reached on that thread between two phases);
 //! - `ffi`: the same as C functions, for the host's own C features on sites, and `game_phase_run`.
 //!
 //! A dormant site costs the hook one byte load and a predicted branch, as before. docs/dev/reference/hooks.md has
@@ -30,7 +31,7 @@ pub mod rules;
 mod slot;
 mod table;
 
-pub use chain::{Handler, HandlerHandle, SharedSiteFn, SiteCx, SiteFn, SubFlags, SubHandle};
+pub use chain::{Handler, HandlerHandle, Retired, SharedSiteFn, SiteCx, SiteFn, SubFlags, SubHandle};
 pub use phase::{MainCell, MainThread, Phase, PhaseFn, PhaseHandle};
 pub use rules::{TableId, ValueId};
 pub use table::{CSiteFn, Form, SITE_COUNT, SiteForm};

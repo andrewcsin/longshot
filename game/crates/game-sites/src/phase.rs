@@ -7,7 +7,12 @@
 //!
 //! Callbacks of one phase run in their `order` (lower first; ties by when they were added). Orders 0 to 99 are the
 //! engine's (the retired tables' reclaim is 20). With nothing added, a run costs one atomic load.
+//!
+//! The token has one other maker, [`in_place`]: a mod's own serial hook site reached on the acquire phase's thread
+//! between two runs (the game's own code, on the game's main thread) is lent one for the length of its visit, so its
+//! listeners run there and then (game/DESIGN.md, "Serial in-place listeners and engine rows").
 
+use std::cell::Cell;
 use std::marker::PhantomData;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -23,9 +28,9 @@ const PHASES: usize = 1;
 
 /// Proof that the code holding it runs on the game's main thread, inside the acquire phase.
 ///
-/// It is neither `Send` nor `Sync`, and only the phase's run makes one (tests make one with
-/// [`MainThread::for_tests`]), so a function that takes `&MainThread` cannot be called from a hook on a worker
-/// thread or from a host thread: it does not compile.
+/// It is neither `Send` nor `Sync`, and only the phase's run makes one, and [`in_place`] on that same thread (tests
+/// make one with [`MainThread::for_tests`]), so a function that takes `&MainThread` cannot be called from a hook on a
+/// worker thread or from a host thread: it does not compile.
 pub struct MainThread {
     _not_send: PhantomData<*const ()>,
 }
@@ -120,6 +125,27 @@ static PHASES_STATE: Phases = Phases {
     thread: [const { AtomicUsize::new(0) }; PHASES],
 };
 
+thread_local! {
+    /// Whether this thread lends a token now: inside a phase's run, or inside an [`in_place`] visit.
+    static LENDING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// This thread's lending set for the guard's life, put back as it was when it goes.
+struct Lending(bool);
+
+impl Lending {
+    fn enter() -> Self {
+        Lending(LENDING.with(|l| l.replace(true)))
+    }
+}
+
+impl Drop for Lending {
+    fn drop(&mut self) {
+        let was = self.0;
+        LENDING.with(|l| l.set(was));
+    }
+}
+
 /// The calling thread, as a number no other live thread has (the address of a thread-local).
 fn me() -> usize {
     thread_local! {
@@ -174,6 +200,7 @@ pub fn run(phase: Phase, frame: u64) {
     }
     let mine = me();
     PHASES_STATE.thread[p].store(mine, Ordering::Relaxed);
+    let _lending = Lending::enter();
     let token = MainThread::new();
     // (a copy of the list: a callback may add or remove others while it runs, from the next run on)
     let list: Vec<(u64, PhaseFn)> = lock().0[p].added.iter().map(|a| (a.handle, Arc::clone(&a.f))).collect();
@@ -201,6 +228,19 @@ pub fn on_thread(phase: Phase) -> bool {
     t != 0 && t == me()
 }
 
+/// The main thread's token lent to `f` for a mod's serial hook site reached on the acquire phase's thread outside the
+/// phase (the game's own code between two runs): `f`'s answer, or `None` on any other thread (or before the phase first
+/// ran with something added), inside the phase's run (a script's host call that reached the game's code), and inside
+/// another `in_place` (a listener's call that reached a site again). The second and last maker of a [`MainThread`].
+pub fn in_place<R>(f: impl FnOnce(&MainThread) -> R) -> Option<R> {
+    if !on_thread(Phase::Acquire) || LENDING.with(Cell::get) {
+        return None;
+    }
+    let _lending = Lending::enter();
+    let token = MainThread::new();
+    Some(f(&token))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -224,6 +264,23 @@ mod tests {
         remove(c);
         let got: Vec<_> = seen.lock().unwrap().iter().filter(|(_, f)| *f == 7 || *f == 8).copied().collect();
         assert_eq!(got, [("a", 7), ("b", 7), ("c", 7), ("a", 8), ("c", 8)]);
+    }
+
+    #[test]
+    fn in_place_lends_the_token_on_the_phases_thread_alone_and_never_twice() {
+        let other = std::thread::spawn(|| in_place(|_| ()).is_none()).join().unwrap();
+        assert!(other, "a thread that never ran the phase");
+        let inside = Arc::new(StdMutex::new(Vec::new()));
+        let seen = Arc::clone(&inside);
+        let h = add(Phase::Acquire, 90, Arc::new(move |_: &MainThread, _| seen.lock().unwrap().push(in_place(|_| ()).is_some())));
+        // (another test may run the phase on its own thread between the run and the look: try again then)
+        let lent = (0..100).any(|_| {
+            run(Phase::Acquire, 1);
+            in_place(|_| in_place(|_| ()).is_none()) == Some(true)
+        });
+        remove(h);
+        assert!(lent, "between two runs on the phase's thread, once and not nested");
+        assert!(!inside.lock().unwrap().iter().any(|lent| *lent), "never inside the phase's run");
     }
 
     #[test]

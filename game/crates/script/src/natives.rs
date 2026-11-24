@@ -486,10 +486,57 @@ fn define_settings(m: &ModState, native: &Val) -> JsResult<()> {
         cx.call(&on, &ev, &args[..args.len().min(1)])
     })?;
     cx.define(&s, "onChange", on_change, JS_PROP_ENUMERABLE)?;
+    // (`<SettingRow id>`'s description of a declared setting: what its row shows and takes, as JSON text)
+    let w = m.weak();
+    let spec = cx.new_function("spec", 1, move |cx, _this, args| {
+        let Some(m) = w.upgrade() else { return cx.string("null") };
+        let id = match args.first().filter(|a| cx.is_string(a)) {
+            Some(a) => cx.to_text(a)?.ok(),
+            None => None,
+        };
+        let json = id
+            .and_then(|id| {
+                m.shared
+                    .full
+                    .with(|s| s.and_then(|s| s.manifest(m.id.as_str())).and_then(|man| setting_spec_json(&man, &id)))
+            })
+            .unwrap_or_else(|| "null".to_owned());
+        cx.string(&json)
+    })?;
+    cx.define(&s, "spec", spec, JS_PROP_ENUMERABLE)?;
     cx.define(&s, "get", cx.get(&ns, "get")?, JS_PROP_ENUMERABLE)?;
     cx.define(&s, "set", cx.get(&ns, "set")?, JS_PROP_ENUMERABLE)?;
     cx.freeze(&s)?;
     cx.define(native, "settings", s, JS_PROP_ENUMERABLE)
+}
+
+/// A declared setting of the manifest as `<SettingRow>` reads it (`native.settings.spec`): `{id, type, label, help,
+/// options, min, max, step, unit, maxLength, secret, restart}` as JSON (a field the type has not is null); `None` for an
+/// id the manifest does not declare (or a native mod's button, which has no row).
+#[must_use]
+pub fn setting_spec_json(man: &api::manifest::ModManifest, id: &str) -> Option<String> {
+    use api::manifest::SettingType as T;
+    use serde_json::{Value as J, json};
+    let s = man.settings.iter().find(|s| s.id == id)?;
+    let (kind, options, min, max, step, unit, max_length) = match &s.kind {
+        T::Toggle => ("toggle", J::Null, None, None, None, None, None),
+        T::Choice { options } => ("choice", json!(options), None, None, None, None, None),
+        T::Slider { min, max, step, unit } => {
+            ("slider", J::Null, Some(*min), Some(*max), Some(*step), unit.clone(), None)
+        }
+        T::Number { min, max, step, unit } => ("number", J::Null, *min, *max, Some(*step), unit.clone(), None),
+        T::Text { max_length, .. } => ("text", J::Null, None, None, None, None, Some(*max_length)),
+        T::Keybind => ("keybind", J::Null, None, None, None, None, None),
+        T::Color => ("color", J::Null, None, None, None, None, None),
+        T::Button => return None,
+    };
+    Some(
+        json!({
+            "id": s.id, "type": kind, "label": s.label, "help": s.help, "options": options, "min": min, "max": max,
+            "step": step, "unit": unit, "maxLength": max_length, "secret": s.secret(), "restart": s.restart,
+        })
+        .to_string(),
+    )
 }
 
 /// The UI's `native.actorRef(v)`: an actor's handle object as `[id, generation]` (what a `<World at={actor}>` follows),
@@ -629,6 +676,40 @@ pub(crate) fn define(m: &ModState, group: &str, native: &Val) -> JsResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `<SettingRow>`'s description of each declared type, with the fields its type has; nothing for an id the
+    /// manifest does not declare.
+    #[test]
+    fn a_settings_spec_is_its_rows_description() {
+        let text = r##"{"id": "a/rows", "name": "Rows", "version": "1.0.0", "api": "0.1", "runtime": "js",
+            "entry": "main.js", "game": {"builds": ["*"]}, "settings": [
+            {"id": "loud", "type": "toggle", "label": "Loud"},
+            {"id": "corner", "type": "choice", "label": "Corner", "options": ["Left", "Right"]},
+            {"id": "scale", "type": "slider", "label": "Size", "min": 50, "max": 200, "step": 10, "unit": "%"},
+            {"id": "token", "type": "text", "label": "Token", "secret": true, "maxLength": 32, "restart": true},
+            {"id": "open", "type": "keybind", "label": "Open"}]}"##;
+        let man = api::manifest::parse(text.as_bytes(), api::manifest::Reader::Player).expect("a manifest");
+        let spec = |id: &str| -> serde_json::Value {
+            serde_json::from_str(&setting_spec_json(&man, id).expect("declared")).expect("JSON")
+        };
+        let loud = spec("loud");
+        assert_eq!((loud["type"].as_str(), loud["label"].as_str()), (Some("toggle"), Some("Loud")));
+        assert!(loud["options"].is_null() && loud["min"].is_null() && loud["help"].is_null());
+        assert_eq!(spec("corner")["options"], serde_json::json!(["Left", "Right"]));
+        let scale = spec("scale");
+        assert_eq!(
+            (scale["min"].as_f64(), scale["max"].as_f64(), scale["step"].as_f64()),
+            (Some(50.0), Some(200.0), Some(10.0))
+        );
+        assert_eq!(scale["unit"].as_str(), Some("%"));
+        let token = spec("token");
+        assert_eq!(
+            (token["secret"].as_bool(), token["restart"].as_bool(), token["maxLength"].as_u64()),
+            (Some(true), Some(true), Some(32))
+        );
+        assert_eq!(spec("open")["type"].as_str(), Some("keybind"));
+        assert!(setting_spec_json(&man, "nothing").is_none());
+    }
 
     #[test]
     fn the_games_members_are_named_once_and_their_undo_is_there() {

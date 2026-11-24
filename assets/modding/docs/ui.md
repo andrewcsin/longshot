@@ -83,7 +83,7 @@ Elements are components too, imported by name; there are no tag names (`<div>` d
 |---|---|
 | Layout | `Row`, `Column`, `Stack`, `Grid`, `Scroll`, `Spacer`, `Divider`, `Tabs` / `Tab`, `Section` |
 | Content | `Text`, `Badge`, `Progress`, `ButtonPrompt`, `Image`, `Icon`, `Canvas` (below: [Pictures and icons](#pictures-and-icons), [Free drawing](#free-drawing-canvas)) |
-| Input | `Button`, `Toggle`, `Choice`, `Slider`, `TextInput`, `Keybind`, `List` |
+| Input | `Button`, `Toggle`, `Choice`, `Slider`, `TextInput`, `Keybind`, `List`, `SettingRow` (one of the mod's [declared settings](settings.md) as its standard row) |
 | Surfaces (a mount's root) | `Hud`, `Window`, `SettingsPage`, `World` |
 | Extension points | `Slot` |
 
@@ -238,6 +238,22 @@ mounts. A settings page opens from a line of the mod's page in the Mods tab, bes
 [declared settings](settings.md), and is drawn in their place; there the Up and Down keys (and the controller) move its focus, Left and Right change a `Choice`, `Slider` or `Toggle`, Enter
 presses, and Esc goes back to the generated rows. A `TextInput` or a `Keybind` on a settings page is shown but typed
 into only in a window, for now.
+
+`<SettingRow id>` places one of the mod's declared settings on a page as its standard row: its label and the input its
+type takes (a toggle a `Toggle`, a choice a `Choice`, a slider a `Slider`, a keybind a `Keybind`; a number, a text and a
+color a `TextInput` that sets it on Enter, a secret's value never shown), bound to the setting as `useSetting` is. A
+custom page built of them keeps the rows the generated page and the launcher show:
+
+```tsx
+mount(
+  <SettingsPage>
+    <Section title="Server"><SettingRow id="server" /><Button onPress={connect}>Connect</Button></Section>
+    <Section title="Display"><SettingRow id="corner" /><SettingRow id="scale" /></Section>
+  </SettingsPage>,
+);
+```
+
+An id `mod.json` does not declare is `UnknownNameError`, as `settings.get`'s.
 
 The handle: `update(element)` shows another element in the same place (components keep their state where they match),
 `unmount()` takes it away (effects cleaned up, subscriptions ended), and `[Symbol.dispose]` is `unmount`, so

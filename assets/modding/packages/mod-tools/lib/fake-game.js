@@ -2283,6 +2283,13 @@ export class FakeGame {
         const r = this.granted.has("state.read") && !this.stopped ? this.camera.project(p) : null;
         return JSON.stringify({ value: r ? { x: r.x, y: r.y, visible: r.onScreen, behind: !r.inFront, depth: r.depth } : null });
       }
+      if (op === "uiSettingSpec") {   // (<SettingRow>'s: the game's script::natives setting_spec_json, as JSON text)
+        const s = this._settingDecl.get(a);
+        const spec = s ? { id: s.id, type: s.type, label: s.label, help: s.help ?? null, options: s.options ?? null,
+          min: s.min ?? null, max: s.max ?? null, step: s.type === "slider" || s.type === "number" ? s.step : null,
+          unit: s.unit ?? null, maxLength: s.maxLength ?? null, secret: s.secret === true, restart: s.restart === true } : null;
+        return JSON.stringify({ value: JSON.stringify(spec) });
+      }
       if (op === "uiRequestFlush") {
         this._uiFlush = true;
         return "null";

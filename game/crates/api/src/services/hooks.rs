@@ -81,9 +81,10 @@ struct Row {
     shape: Shape,
     /// Its form reads the answer (`can_return`, `branch`, `allow`).
     answers: bool,
-    args: Vec<(Arg, String)>,
+    /// (shared: a visit's listeners read them, and are told of it without a copy)
+    args: Arc<[(Arg, String)]>,
     /// Each argument's place in its slot's visit (two mods' sites sharing a slot read its registers together).
-    arg_index: Vec<usize>,
+    arg_index: Arc<[usize]>,
     note: String,
     /// One of the game's sites that takes no mod's handler (an outcome site, or none of this Longshot's): never
     /// hooked, its note says why.
@@ -100,6 +101,32 @@ struct Row {
 impl Row {
     fn built(&self) -> bool {
         (self.slot.is_some() || !self.engine.is_empty()) && !self.refused
+    }
+}
+
+/// What a visit's listeners need of a row, taken out of the list for the calls (each may change the list): its
+/// arguments shared, not copied.
+struct Told {
+    i: usize,
+    name: String,
+    shape: Shape,
+    answers: bool,
+    args: Arc<[(Arg, String)]>,
+    arg_index: Arc<[usize]>,
+    listeners: Vec<(ModId, CallbackId)>,
+}
+
+impl Told {
+    fn of(i: usize, r: &Row) -> Self {
+        Told {
+            i,
+            name: r.name.clone(),
+            shape: r.shape,
+            answers: r.answers,
+            args: Arc::clone(&r.args),
+            arg_index: Arc::clone(&r.arg_index),
+            listeners: r.listeners.clone(),
+        }
     }
 }
 
@@ -497,8 +524,8 @@ fn parse_line(line: &str, format: u8) -> Option<Row> {
         worker: false,
         shape: Shape::Event,
         answers: false,
-        args: Vec::new(),
-        arg_index: Vec::new(),
+        args: Arc::from([]),
+        arg_index: Arc::from([]),
         note: note.into(),
         refused: false,
         place: 0,
@@ -546,12 +573,14 @@ fn parse_line(line: &str, format: u8) -> Option<Row> {
         return None;
     }
     if f[9] != "-" {
+        let mut args = Vec::new();
         for a in f[9].split(',') {
-            if r.args.len() >= modsite::ARGS {
+            if args.len() >= modsite::ARGS {
                 return None;
             }
-            r.args.push(parse_arg(a)?);
+            args.push(parse_arg(a)?);
         }
+        r.args = args.into();
     }
     r.arg_index = (0..r.args.len()).collect();
     // (one of the game's sites: one this Longshot has, and not an outcome site, whose answer only its engine callback
@@ -602,7 +631,7 @@ fn read_list(text: &str) -> Option<(Vec<Row>, usize)> {
                 }
             }
             let mut idx = Vec::new();
-            for (a, _) in &rows[i].args {
+            for (a, _) in rows[i].args.iter() {
                 let gp = matches!(a.reg, b'x' | b'w');
                 let k = slot_args[s].iter().position(|x| matches!(x.reg, b'x' | b'w') == gp && x.n == a.n);
                 match k {
@@ -615,7 +644,7 @@ fn read_list(text: &str) -> Option<(Vec<Row>, usize)> {
                     }
                 }
             }
-            rows[i].arg_index = idx;
+            rows[i].arg_index = idx.into();
             true
         })();
         if ok {
@@ -664,11 +693,10 @@ fn arg_value(ty: ArgType, v: u64) -> Value {
 }
 
 /// A row's named arguments of a visit, as a record.
-fn args_record(r: &Row, v: &Visit) -> Value {
+fn args_record(args: &[(Arg, String)], arg_index: &[usize], v: &Visit) -> Value {
     Value::Record(
-        r.args
-            .iter()
-            .zip(&r.arg_index)
+        args.iter()
+            .zip(arg_index)
             .map(|((a, name), &k)| (name.clone(), arg_value(a.ty, v.v.get(k).copied().unwrap_or(0))))
             .collect(),
     )
@@ -819,29 +847,33 @@ impl Services {
     ) -> Answer {
         let (chain, shared) = {
             let h = self.hooks.get_mut();
-            let chain: Vec<(usize, Row)> = match h.rows.get(row) {
+            let chain: Vec<Told> = match h.rows.get(row) {
                 None => Vec::new(),
                 Some(r) => match r.slot {
                     Some(s) => h
                         .rows
                         .iter()
                         .enumerate()
-                        .filter(|(_, x)| x.slot == Some(s))
-                        .map(|(i, x)| (i, x.clone()))
+                        .filter(|(_, x)| x.slot == Some(s) && !x.listeners.is_empty())
+                        .map(|(i, x)| Told::of(i, x))
                         .collect(),
-                    None => vec![(row, r.clone())],
+                    None => vec![Told::of(row, r)],
                 },
             };
             (chain, Arc::clone(&h.shared))
         };
-        for (i, r) in &chain {
+        for r in &chain {
+            let i = &r.i;
             let before = visit.given;
-            let at = format!("longshot/hooks listener of site {}", r.name);
+            let mut at = String::new();
             for (m, cb) in &r.listeners {
                 if !self.runs(m) || !scripts.callback_live(m, *cb) {
                     continue;
                 }
-                let args = args_record(r, &visit.visit);
+                if at.is_empty() {
+                    at = format!("longshot/hooks listener of site {}", r.name);
+                }
+                let args = args_record(&r.args, &r.arg_index, &visit.visit);
                 if r.shape != Shape::Filter {
                     let _ = scripts.call_kept(main, self, m, *cb, &[args, Value::Bool(visit.answer)], &at);
                     continue;
@@ -891,19 +923,31 @@ impl Services {
             return;
         }
         for (row, v) in visits {
-            let rows: Vec<Row> = {
+            let rows: Vec<Told> = {
                 let h = self.hooks.get_mut();
                 match row {
-                    Some(i) => h.rows.get(i).cloned().into_iter().collect(),
-                    None => h.rows.iter().filter(|r| r.slot == Some(v.slot)).cloned().collect(),
+                    Some(i) => h.rows.get(i).map(|r| Told::of(i, r)).into_iter().collect(),
+                    None => h
+                        .rows
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, r)| r.slot == Some(v.slot) && !r.listeners.is_empty())
+                        .map(|(i, r)| Told::of(i, r))
+                        .collect(),
                 }
             };
             for r in rows {
-                let args = args_record(&r, &v);
-                let at = format!("longshot/hooks listener of site {}", r.name);
+                // (made once a row, and only when a listener of it is there to be told)
+                let mut told: Option<(Value, String)> = None;
                 for (m, cb) in &r.listeners {
                     if self.runs(m) && scripts.callback_live(m, *cb) {
-                        let _ = scripts.call_kept(main, self, m, *cb, &[args.clone(), Value::Bool(false)], &at);
+                        let (args, at) = told.get_or_insert_with(|| {
+                            (
+                                args_record(&r.args, &r.arg_index, &v),
+                                format!("longshot/hooks listener of site {}", r.name),
+                            )
+                        });
+                        let _ = scripts.call_kept(main, self, m, *cb, &[args.clone(), Value::Bool(false)], at);
                     }
                 }
             }
@@ -1079,7 +1123,7 @@ mod tests {
         let (rows, bad) = read_list(text).unwrap();
         assert_eq!((rows.len(), bad), (3, 1));
         assert_eq!((rows[0].place, rows[0].chain, rows[1].place), (1, 2, 2));
-        assert_eq!(rows[1].arg_index, vec![0, 1]);
+        assert_eq!(*rows[1].arg_index, [0, 1]);
         assert!(!rows[2].built());
     }
 

@@ -22,7 +22,7 @@ permission = "input.write"
 phase = "acquire"
 order = 0
 draft = "PadState"
-readonly = ["frame", "connected"]
+readonly = ["frame", "connected", "device", "gyro"]
 claim = "input.pad"
 doc = """Changes what the game reads from the controller: `filter(draft)` is called once a game frame, after the \
 frame's events, with the controller as the player holds it (or as the mod before this one left it: filters chain in \

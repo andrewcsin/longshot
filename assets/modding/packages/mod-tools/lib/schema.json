@@ -1,6 +1,6 @@
 {
  "generated": "game/tools/schema-gen from game/modapi/schema/*.toml; do not edit",
- "schemaSha256": "376e054ddb23c349acb6dffccd11121565bbda664daf0bb534d3a184f97e54b5",
+ "schemaSha256": "4416f80266ef0591a17b674ab05acc18578b73569df2a33f5c3ad25a6a2f7897",
  "version": "0.1",
  "modules": [
   {
@@ -1732,6 +1732,17 @@
     "dpadUp",
     "dpadRight",
     "dpadDown"
+   ]
+  },
+  {
+   "name": "PadDevice",
+   "values": [
+    "nintendo",
+    "xbox",
+    "ps4",
+    "ps5",
+    "steamDeck",
+    "keyboard"
    ]
   },
   {
@@ -4880,6 +4891,28 @@
    ]
   },
   {
+   "name": "PadGyro",
+   "options": false,
+   "fields": [
+    {
+     "name": "rate",
+     "type": {
+      "kind": "record",
+      "name": "Vec3"
+     },
+     "feature": null
+    },
+    {
+     "name": "accel",
+     "type": {
+      "kind": "record",
+      "name": "Vec3"
+     },
+     "feature": null
+    }
+   ]
+  },
+  {
    "name": "PadState",
    "options": false,
    "fields": [
@@ -4918,6 +4951,25 @@
      "type": {
       "kind": "record",
       "name": "Stick"
+     },
+     "feature": null
+    },
+    {
+     "name": "device",
+     "type": {
+      "kind": "enum",
+      "name": "PadDevice"
+     },
+     "feature": null
+    },
+    {
+     "name": "gyro",
+     "type": {
+      "kind": "optional",
+      "of": {
+       "kind": "record",
+       "name": "PadGyro"
+      }
      },
      "feature": null
     }
@@ -8633,7 +8685,9 @@
      "draft": "PadState",
      "readonly": [
       "frame",
-      "connected"
+      "connected",
+      "device",
+      "gyro"
      ],
      "claim": "input.pad",
      "feature": "input.pad.intercept"

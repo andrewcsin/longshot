@@ -594,12 +594,39 @@ struct PadHost {
     pointer_held: bool,
     pointer: Option<(f64, f64)>,
     rumbles: Vec<(f64, i32)>,
+    motion: Option<crate::input::Motion>,
+    device: i32,
 }
 
 /// Sets the player's controller as the game last read it (`hos_pad_last`'s record: the HID's bits, sticks of
 /// +-32767); `None`: none read since watching began.
 pub fn set_pad(pad: Option<HosPad>) {
     with(|h| h.pad.last = pad);
+}
+
+/// Sets the motion the game is handed (`hos_pad_motion`); `None`: a controller lying still.
+pub fn set_pad_motion(motion: Option<crate::input::Motion>) {
+    with(|h| h.pad.motion = motion);
+}
+
+pub(crate) fn pad_motion(accel: &mut [f32; 3], gyro: &mut [f32; 3]) -> i32 {
+    with(|h| match h.pad.motion {
+        Some(m) => {
+            (*accel, *gyro) = (m.accel, m.gyro);
+            1
+        }
+        None => 0,
+    })
+}
+
+/// Sets the kind of controller the player plays with (`hos_pad_device`'s number, `HOS_PROMPT_*`; 0, the Switch's,
+/// until set).
+pub fn set_pad_device(device: i32) {
+    with(|h| h.pad.device = device);
+}
+
+pub(crate) fn pad_device() -> i32 {
+    with(|h| h.pad.device)
 }
 
 /// Makes every read of the last record torn (`hos_pad_last`'s -1), or not.

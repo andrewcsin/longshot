@@ -1191,6 +1191,73 @@ pub mod input {
         crate::fake::pad_set(raw, consume);
     }
 
+    /// The motion the game is handed now (`hos_pad_motion`): `None` while it is handed a controller lying still
+    /// (Motion controls off, no controller with a gyroscope, the window behind another).
+    #[must_use]
+    pub fn pad_motion() -> Option<Motion> {
+        let (mut accel, mut gyro) = ([0f32; 3], [0f32; 3]);
+        #[cfg(not(feature = "fake"))]
+        // SAFETY: two local arrays of three floats the host writes.
+        let r = unsafe { crate::ffi::hos_pad_motion(accel.as_mut_ptr(), gyro.as_mut_ptr()) };
+        #[cfg(feature = "fake")]
+        let r = crate::fake::pad_motion(&mut accel, &mut gyro);
+        (r == 1).then_some(Motion { accel, gyro })
+    }
+
+    /// The kind of controller the player plays with (`hos_pad_device`), as Auto's button prompts tell it.
+    #[must_use]
+    pub fn pad_device() -> Device {
+        #[cfg(not(feature = "fake"))]
+        // SAFETY: a value call; the host reads its own records under their locks.
+        let r = unsafe { crate::ffi::hos_pad_device() };
+        #[cfg(feature = "fake")]
+        let r = crate::fake::pad_device();
+        Device::from_host(r)
+    }
+
+    /// A controller's motion as the game is handed it: the Switch's frame (x right, y away from the player, z out of
+    /// the face), after the player's Motion rows.
+    #[derive(Debug, Clone, Copy, Default, PartialEq)]
+    pub struct Motion {
+        /// The acceleration in G: gravity's pull and the controller's own (lying face up and still, (0, 0, -1)).
+        pub accel: [f32; 3],
+        /// The angular velocity about x, y and z, in turns a second.
+        pub gyro: [f32; 3],
+    }
+
+    /// The kind of controller the player plays with (`HOS_PROMPT_*` of `gpu/vk/vk_api.h`, in its order).
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+    pub enum Device {
+        /// A Switch controller (and the game's own icons).
+        Switch,
+        /// An Xbox controller, or one laid out as it is.
+        Xbox,
+        /// A PlayStation 4 controller.
+        Ps4,
+        /// A PlayStation 5 controller.
+        Ps5,
+        /// A Steam Deck, or a Steam Controller.
+        SteamDeck,
+        /// The keyboard and mouse: no controller.
+        #[default]
+        Keyboard,
+    }
+
+    impl Device {
+        /// The host's number; one it does not know is the keyboard.
+        #[must_use]
+        pub fn from_host(v: i32) -> Self {
+            match v {
+                0 => Self::Switch,
+                1 => Self::Xbox,
+                2 => Self::Ps4,
+                3 => Self::Ps5,
+                4 => Self::SteamDeck,
+                _ => Self::Keyboard,
+            }
+        }
+    }
+
     /// A button (by the API's order) held for the game until `until_ns` (the host's clock): the later of this and
     /// what it had (`hos_pad_press`), or exactly that when `exact` (0 or before: let go; `hos_pad_press_set`). A
     /// number past the last button does nothing.

@@ -915,18 +915,46 @@ fields = [
   { name = "y", type = "number", doc = "Down (-1) to up (1)." },
 ]
 
+[[enum]]
+name = "PadDevice"
+since = "0.1"
+doc = """The kind of controller the player plays with: which glyphs its buttons have. A controller the game does not \
+know by its name or type is `xbox` (most copy its layout)."""
+values = [
+  { name = "nintendo", doc = "A Switch controller: a Pro Controller, Joy-Con, or one that names itself a Switch's." },
+  { name = "xbox", doc = "An Xbox controller, or one laid out as one." },
+  { name = "ps4", doc = "A PlayStation 4 controller (DualShock 4)." },
+  { name = "ps5", doc = "A PlayStation 5 controller (DualSense)." },
+  { name = "steamDeck", doc = "A Steam Deck's controls, or a Steam Controller." },
+  { name = "keyboard", doc = "No controller: the keyboard and mouse." },
+]
+
+[[record]]
+name = "PadGyro"
+since = "0.1"
+doc = """A controller's motion, as the game is given it for aiming: in the controller's own frame, `x` to its right, \
+`y` away from the player (toward its top edge), `z` out of its face, after the player's Motion sensitivity and \
+Invert motion settings. Frozen with the `PadState` it is in."""
+fields = [
+  { name = "rate", type = "Vec3", doc = "How fast it turns about each axis, in degrees a second, signed as the Switch's own motion sensor reports it (the game aims with that)." },
+  { name = "accel", type = "Vec3", doc = "The acceleration it feels, in G: gravity's pull and its own movement. Lying face up and still, (0, 0, -1)." },
+]
+
 [[record]]
 name = "PadState"
 since = "0.1"
 doc = """The controller as the game reads it, in one game frame: the player's devices through their bindings (keyboard \
 and mouse included, as the game sees them), before any mod's filter or press. Frozen when `pad.state()` gives it; a \
-filter's draft is this record with every field but `frame` and `connected` writable."""
+filter's draft is this record with `buttons`, `left` and `right` writable (the rest is what the player holds, and \
+read-only)."""
 fields = [
   { name = "frame", type = "int", doc = "The game frame it was read in (`Frame.frame`)." },
   { name = "connected", type = "bool", doc = "Whether the game sees a controller at all (false: every button up, the sticks at rest)." },
   { name = "buttons", type = "PadButtons", doc = "The buttons." },
   { name = "left", type = "Stick", doc = "The left stick: Link's movement." },
   { name = "right", type = "Stick", doc = "The right stick: the camera." },
+  { name = "device", type = "PadDevice", doc = "The kind of controller the player plays with, as the game's Auto button prompts tell it (whatever the player's Button prompts setting shows): `keyboard` with no controller." },
+  { name = "gyro", type = "PadGyro?", doc = "The controller's motion as the game is given it, for aiming; null while the game is given a controller lying still (Motion controls off, no controller with a gyroscope, or the game's window behind another)." },
 ]
 
 [[record]]

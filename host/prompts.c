@@ -200,6 +200,17 @@ static int auto_face(const char *name, int sdl, int type) {
     return !name[0] && keyboard_built && !hos_xinput_pads() ? HOS_PROMPT_KEYBOARD : face_of_pad(name, sdl, type);
 }
 
+/* (game_host.h: the mods' pad state's device) the kind of controller the player plays with: Auto's face of the first
+   controller, an XInput pad's the Xbox's, none the keyboard's (whether the build drew the keyboard's face or not, and
+   whatever the Button prompts row shows) */
+int hos_pad_device(void) {
+    char name[256];
+    int type = 0, sdl = 0;
+    hos_sdl_pad_first(name, sizeof name, &type, &sdl);
+    if (name[0]) return face_of_pad(name, sdl, type);
+    return hos_xinput_pads() ? HOS_PROMPT_XBOX : HOS_PROMPT_KEYBOARD;
+}
+
 /* HOS_PROMPT_* (faces[]) */
 static int choose_face(const char *dir) {
     char path[MAX_PATH], line[80];

@@ -155,7 +155,11 @@ fn estimates_and_growth() {
     assert_eq!(estimate("Model/A.bfres", u64::MAX), ENTRY_MAX);
     // (in proportion, at least the growth itself, rounded up to 32)
     assert_eq!(grow("A.bfres", 3000, 1000, 2000), 6016);
-    assert_eq!(grow("A.bfres", 1000, 1000, 1100), 2112, "the growth: 1000 + 100 + its allowance");
+    assert_eq!(grow("A.bfres", 1000, 1000, 1100), 1120, "the growth: 1000 + 100");
+    // (a BYML file: at least 8 bytes a byte grown and 4 KiB on top)
+    assert_eq!(grow("A.bgyml", 1000, 1000, 1100), 5920, "1000 + 8 * 100 + 4096");
+    assert_eq!(grow("A.byml", 1000, 1000, 1100), 5920);
+    assert_eq!(grow("A.bgyml", 100_000, 1000, 2000), 200_000, "in proportion, when that is more");
     assert_eq!(grow("A.bfres", 3000, 1000, 900), 3000, "never lowered");
     assert_eq!(grow("A.bfres", 100, 0, 100), 12288, "no size known: the estimate");
 }

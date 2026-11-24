@@ -19,7 +19,8 @@
 //! bgyml 10.6, bcul 5, bntx 3.65, bkprcb 2.73, bkprb 2.53, bkres 2.06, bbox 1.91, asb 1.42; bgyml and bkres also a
 //! constant of up to 8 KiB). A type the table does not list takes 1.5 times its size plus 8 KiB, as TOTK's does. A file
 //! that grew takes its entry in proportion (the same allowance per byte as the game's own copy), not TOTK's per-type
-//! factor: the types whose entry is a multiple of the size vary from file to file here. The members of packs (TOTK
+//! factor: the types whose entry is a multiple of the size vary from file to file here. A BYML file that grew takes
+//! more still ([`BYML_GROWTH`]). The members of packs (TOTK
 //! sizes them each) are left out: Ocarina of Time's packs are sized as a whole.
 //!
 //! From valentderah/totk-pc-recomp `runtime/restbl.c` and `runtime/mods.c` (MIT):
@@ -337,8 +338,22 @@ pub fn estimate(key: &str, size: u64) -> u32 {
     clamp32((e + 4095) & !4095)
 }
 
+/// Entry bytes a grown BYML parameter file (`.bgyml`, `.byml`) gets at least for each byte it grew, on top of its
+/// entry and [`BYML_SLACK`].
+///
+/// Such a file is parsed into objects in the heap its entry sizes, and what a mod adds to one is mostly list elements,
+/// which cost far more there than their bytes: over the game's 5,602 ControllerSetParam files the entry is 6,619 + 1.04
+/// a byte + 60 to 180 an element of each list, over its 170 ClothParam files 4,653 + 1.90 a byte + 289 a mesh + 31 a
+/// collision shape. A player's ControllerSetParam grown from 15,256 to 56,116 bytes needs about 178,600 by that fit;
+/// in proportion it got 125,664 and the game's loading thread failed on a null object. This allowance is twice what
+/// the fits ask of such growth (the C's `RESTBL_BYML_GROWTH`).
+pub const BYML_GROWTH: u64 = 8;
+/// Entry bytes a grown BYML parameter file gets on top of [`BYML_GROWTH`] a byte (the C's `RESTBL_BYML_SLACK`).
+pub const BYML_SLACK: u64 = 4096;
+
 /// The entry of a file the game lists with `entry` for its own copy of `old` bytes (decompressed), now `new_size`:
-/// raised in proportion, and never by less than the growth itself, rounded up to 32 bytes; never lowered.
+/// raised in proportion, and never by less than the growth itself (a BYML file never by less than [`BYML_GROWTH`] a
+/// byte grown plus [`BYML_SLACK`]), rounded up to 32 bytes; never lowered.
 #[must_use]
 pub fn grow(key: &str, entry: u32, old: u64, new_size: u64) -> u32 {
     if new_size <= old {
@@ -347,9 +362,13 @@ pub fn grow(key: &str, entry: u32, old: u64, new_size: u64) -> u32 {
     if old == 0 {
         return estimate(key, new_size).max(entry);
     }
+    let grown = u128::from(new_size - old);
     let scaled = (u128::from(entry) * u128::from(new_size)).div_ceil(u128::from(old));
-    let plus = u128::from(entry) + u128::from(new_size - old);
-    clamp32((scaled.max(plus) + 31) & !31)
+    let mut e = scaled.max(u128::from(entry) + grown);
+    if key.ends_with(".bgyml") || key.ends_with(".byml") {
+        e = e.max(u128::from(entry) + grown * u128::from(BYML_GROWTH) + u128::from(BYML_SLACK));
+    }
+    clamp32((e + 31) & !31)
 }
 
 // ---- the fit

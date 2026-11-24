@@ -504,6 +504,7 @@ dependencies = [
  "launcher-profile",
  "lift",
  "ruzstd",
+ "schema",
  "serde",
  "serde_json",
  "sha1_smol",

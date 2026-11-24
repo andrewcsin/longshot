@@ -18,6 +18,10 @@ void hos_sandbox_log(void);
    tells the game side so (game/game.h game_set_confined) */
 int hos_sandbox_confined(void);
 int hos_sandbox_network_closed(void);
+/* whether a player's script mod may start: both of the above and, on Linux, Landlock ABI 9 or later (below it the session
+   bus and the user's other local services stay reachable: host/sandbox_plan.h sbx_lets_scripts). host/hos_main.c tells the
+   game side (game/game.h game_set_confined) */
+int hos_sandbox_lets_scripts(void);
 #ifdef _WIN32
 /* (Windows, any time: before hos_sandbox_start too) whether this process runs inside an AppContainer: the confined game the
    broker started, or one a host such as the Test Farm's put there */

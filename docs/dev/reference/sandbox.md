@@ -14,9 +14,10 @@ window's helper before it is handed its channel. A step the system refuses (a ke
 with no permissions to grant) leaves the run unconfined, and the log says which.
 
 The game side does not take the host's word for more than it said: `host/hos_main.c` tells it, once the log is open,
-whether files and the network were both confined (`game/game.h` `game_set_confined`), and the loader starts a player's
-script mod (or content module) only then, or when `HOS_SANDBOX=0` turned the sandbox off; otherwise it leaves it
-unstarted and says why in the Mods tab and the log. Mods of files alone (textures, content packs, cheats) and the system
+whether files and the network were both confined and, on Linux, the local services too (Landlock ABI 9, kernel 7.1:
+`host/sandbox.h` `hos_sandbox_lets_scripts`, `game/game.h` `game_set_confined`), and the loader starts a player's script
+mod (or content module) only then, or when `HOS_SANDBOX=0` turned the sandbox off; otherwise it leaves it unstarted and
+says why in the Mods tab and the log. Mods of files alone (textures, content packs, cheats) and the system
 mods in the game folder's `system_mods/` load either way.
 
 
@@ -27,7 +28,7 @@ able to turn the next run's sandbox off by writing a file.
 
 | Value | What the game does |
 |---|---|
-| unset, `1` (or `on`, `true`, `yes`) | Confines itself as far as the system allows, every run, and starts anyway when it cannot (the log says what was not confined). A player's script mods start only when both files and the network were confined (Linux: Landlock and seccomp; Windows: an AppContainer with no capability): a kernel with no Landlock, or a container that refuses seccomp, holds them, and the log says which part failed. |
+| unset, `1` (or `on`, `true`, `yes`) | Confines itself as far as the system allows, every run, and starts anyway when it cannot (the log says what was not confined). A player's script mods start only when both files and the network were confined (Linux: Landlock and seccomp, and Landlock ABI 9 for the local services; Windows: an AppContainer with no capability): a kernel with no Landlock or one older than 7.1, or a container that refuses seccomp, holds them, and the log says which part failed. |
 | `0` (or `off`, `false`, `no`) | Never confines itself, and a player's script mods run with everything your user can do. For debugging: a tool that must reach the game's process, a `LONGSHOT_TRACY` build's profiler (which also leaves the network open on its own). |
 | `strict` | Confines every run, and refuses to start unless both files and the network could be confined. |
 
@@ -93,13 +94,14 @@ that apply):
 | 5 (6.10) | device ioctls | ioctls on the devices above go unchecked |
 | 6 (6.12) | signals scoped | signals to your other processes |
 | 8 (7.0) | every thread at once | (the game confines itself before its first thread, so nothing is missed) |
-| 9 (7.1) | pathname sockets, and abstract ones scoped | **the session bus and every local service of yours**: a confined game could ask one that is not confined (a file manager, `systemd --user`) to act for it |
+| 9 (7.1) | pathname sockets, and abstract ones scoped | **the session bus and every local service of yours**: a confined game could ask one that is not confined (a file manager, `systemd --user`) to act for it. So a player's script mods are held below 9 (`HOS_SANDBOX=0` runs them unconfined, the player's own choice); the game itself, its system mods and mods of files alone run |
 
 Abstract sockets are scoped from ABI 9 only, though the kernel can from ABI 6: below 9 every pathname socket is open
 anyway, and the scope would break obs-vkcapture (which captures through an abstract socket) for little. From ABI 9
 obs-vkcapture does not reach OBS from a confined game.
 
-SteamOS 3.8 runs 6.16 (ABI 7): files, devices, signals and TCP are confined there; the session bus is not.
+SteamOS 3.8 runs 6.16 (ABI 7): files, devices, signals and TCP are confined there; the session bus is not, and a player's
+script mods are held.
 
 **Open on every kernel**, because the window and the sound need a way into a server that is not confined:
 

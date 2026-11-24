@@ -22,8 +22,9 @@ kernel call:
   on ABI 8 and the fallback when refused, a refused socket rule skipped alone, a restart's broker meaning no second layer
   only when the kernel says the run before confined the process whole (else it confines itself again), and the folders made
   before their rules;
-- host/hos_main.c tells the game side what the sandbox did (game_set_confined: files and the network both confined, never
-  one of the two), and the game side's own reading of HOS_SANDBOX=0 (game/crates/longshot-game/src/runtime.rs) takes the
+- host/hos_main.c tells the game side whether a player's script may start (game_set_confined: files and the network both
+  confined, never one of the two, and on Linux Landlock ABI 9 or later, which closes the session bus; below it, held with
+  the log saying why, a restart's too), and the game side's own reading of HOS_SANDBOX=0 (game/crates/longshot-game/src/runtime.rs) takes the
   words host/sandbox_plan.h's sbx_mode_of takes as off, and no other;
 - in the source: the broker's main before the mod tool and the crash helper in main(), the user folder chosen and the
   sandbox started before SDL's first thread, HOS_SANDBOX refused from longshot_env.txt, its row in gpu/vk/switches.def.
@@ -147,6 +148,7 @@ const char *hos_user_dir;   /* (host/nn_fs.c's: the user folder main() chose bef
 const char *hos_save_dir_chosen(void) { return getenv("T_SAVE_DIR") && *getenv("T_SAVE_DIR") ? getenv("T_SAVE_DIR") : NULL; }
 int hos_sandbox_confined(void);
 int hos_sandbox_network_closed(void);
+int hos_sandbox_lets_scripts(void);
 
 DWORD GetModuleFileNameA(HMODULE m, LPSTR out, DWORD cap) {
     (void)m;
@@ -243,6 +245,7 @@ int main(int argc, char **argv) {
     hos_user_dir = getenv("T_USER_DIR");
     const int r = hos_sandbox_start(argc, argv);
     printf("result %d confined %d net %d\n", r, hos_sandbox_confined(), hos_sandbox_network_closed());
+    printf("scripts %d\n", hos_sandbox_lets_scripts());
     printf("dbus %s\n", getenv("DBUS_SESSION_BUS_ADDRESS") ? getenv("DBUS_SESSION_BUS_ADDRESS") : "-");
     for (const char *s = hos_sandbox_said(); *s;) {
         const char *e = strchr(s, '\n');
@@ -513,7 +516,7 @@ def apply(exe, tmp, abi=9, sandbox=None, extra=None, no_user=False, **kw):
         env["HOS_SANDBOX"] = sandbox
     env.update(extra or {})
     out = run(exe, *(() if no_user else ("--user", str(user))), env=env)
-    rules, said, info = [], [], {"restrict": [], "seccomp": [], "broker": [], "dbus": [], "trust": []}
+    rules, said, info = [], [], {"restrict": [], "seccomp": [], "broker": [], "dbus": [], "trust": [], "scripts": []}
     for line in out:
         word, _, rest = line.partition(" ")
         if word == "rule":
@@ -621,12 +624,21 @@ def test_apply(cc, tmp_root):
     check(info["restrict"] == ["8"], "ABI 8: TSYNC asked")
     rules, said, info, _ = apply(exe, fresh(), abi=7)
     check(info["restrict"] == ["0"] and info["result"] == "0 confined 1 net 1", "ABI 7 (SteamOS 3.8): no TSYNC asked")
+    # (a player's script mod: only from ABI 9, where the session bus and the user's other services are closed too; below
+    # it, files and the network confined, it is held and the log says why)
+    check(info["scripts"] == ["0"] and any("script mod is held" in s and "session bus" in s for s in said),
+          "ABI 7: a player's script held, the log says why (%r; %r)" % (info["scripts"], said[-2:]))
+    rules, said, info, _ = apply(exe, fresh(), abi=9)
+    check(info["scripts"] == ["1"] and not any("script mod is held" in s for s in said), "ABI 9: a player's script may start")
+    rules, said, info, _ = apply(exe, fresh(), abi=11)
+    check(info["scripts"] == ["1"], "a newer ABI than 9: a player's script may start")
     rules, said, info, _ = apply(exe, fresh(), abi=8, extra={"T_REFUSE_TSYNC": "1"})
     check(info["restrict"] == ["8", "0"] and info["result"] == "0 confined 1 net 1", "TSYNC refused: this thread, still confined")
     # seccomp refused (a container's own filter, an arch with none): files confined, the network open, and the log says a
     # player's script mod is held for it (Landlock alone never lets one start)
     rules, said, info, _ = apply(exe, fresh(), extra={"T_REFUSE_SECCOMP": "1"})
-    check(rules and info["result"] == "0 confined 1 net 0" and any("script mod" in s and "held" in s for s in said),
+    check(rules and info["result"] == "0 confined 1 net 0" and any("script mod" in s and "held" in s for s in said) and
+          info["scripts"] == ["0"],
           "seccomp refused: the network open, and the log says a script mod is held (%s; %r)" % (info.get("result"), said[-3:]))
     # a socket's rule refused alone: that socket skipped, the rest kept
     rules, said, info, _ = apply(exe, fresh(), extra={"T_REFUSE_RESOLVE_FILE": "1"})
@@ -688,8 +700,11 @@ def test_apply(cc, tmp_root):
     # a write of the trust file refused). Then no second layer; else this run confines itself, and what it cannot confine
     # holds a player's script mod, as at any start (audit N1: adopting the broker alone never counts as confined)
     rules, said, info, _ = apply(exe, fresh(), trust=True, extra={"T_ADOPTED": "1", "T_KERNEL_CONFINED": "1"})
-    check(not rules and not info["restrict"] and info["result"] == "0 confined 1 net 1",
+    check(not rules and not info["restrict"] and info["result"] == "0 confined 1 net 1" and info["scripts"] == ["1"],
           "a restart over a run confined whole: no second layer (%s)" % info.get("result"))
+    rules, said, info, _ = apply(exe, fresh(), abi=7, trust=True, extra={"T_ADOPTED": "1", "T_KERNEL_CONFINED": "1"})
+    check(not rules and info["result"] == "0 confined 1 net 1" and info["scripts"] == ["0"],
+          "a restart over a run confined whole on ABI 7: a player's script still held (%r)" % info["scripts"])
     rules, said, info, _ = apply(exe, fresh(), trust=True, extra={"T_ADOPTED": "1"})
     check(rules and info["restrict"] == ["8"] and info["seccomp"] == ["1"] and info["result"] == "0 confined 1 net 1",
           "a restart over a run that was not confined: it confines itself again (%s, %d rules)" % (info.get("result"), len(rules)))
@@ -708,8 +723,13 @@ def test_game_told():
     as off exactly the words host/sandbox_plan.h sbx_mode_of takes as off: a word the host confines for must never let a
     player's script start unconfined"""
     main = (ROOT / "host/hos_main.c").read_text(encoding="utf-8")
-    told = "game_set_confined(hos_sandbox_confined() && hos_sandbox_network_closed());"
-    check(told in main, "host/hos_main.c does not tell the game side both were confined: %s" % told)
+    told = "game_set_confined(hos_sandbox_lets_scripts());"
+    check(told in main, "host/hos_main.c does not tell the game side whether a player's script may start: %s" % told)
+    linux = (ROOT / "host/sandbox_linux.c").read_text(encoding="utf-8")
+    check("lets_scripts = sbx_lets_scripts(fs, net, plan.abi)" in linux, "Linux: files, the network and ABI 9's local services")
+    windows = (ROOT / "host/sandbox_windows.c").read_text(encoding="utf-8")
+    check("int hos_sandbox_lets_scripts(void) { return confined && network_closed; }" in windows,
+          "Windows: the container and no capability, never one of the two")
     banner = between(main, '    hos_log("run_id: %s", hos_report_run_id());', "    removed_switch_notes();")
     check(banner.index("hos_sandbox_log();") < banner.index(told), "what the sandbox did, in the log's banner, then the game side told")
     check(main.index(told) < main.index("    game_init();"), "the game side told before game_init")

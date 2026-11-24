@@ -100,7 +100,7 @@ struct sbx_fprog { unsigned short len; SbxBpf *filter; };
 
 static char said[32 << 10];
 static size_t said_n;
-static int confined, network_closed;
+static int confined, network_closed, lets_scripts;
 
 static void say(const char *fmt, ...) {
     if (said_n >= sizeof said - 2) return;
@@ -116,6 +116,7 @@ static void say(const char *fmt, ...) {
 
 int hos_sandbox_confined(void) { return confined; }
 int hos_sandbox_network_closed(void) { return network_closed; }
+int hos_sandbox_lets_scripts(void) { return lets_scripts; }
 #ifdef HOS_SANDBOX_TEST
 const char *hos_sandbox_said(void) { return said; }
 #endif
@@ -549,6 +550,14 @@ static int apply_landlock(const SbxAbiPlan *plan, const SbxInput *in, int thread
     return 1;
 }
 
+/* (files and the network confined, Landlock older than ABI 9) why a player's script mod is held: sbx_lets_scripts */
+static void say_scripts_held(int abi) {
+    say("sandbox: a player's script mod is held (the game plays without it): Landlock ABI %d leaves the session bus and the "
+        "user's other local services reachable (ABI %d, kernel 7.1, closes them), and a script that took the game over could "
+        "ask one (systemd --user) to run a program unconfined. HOS_SANDBOX=0 runs script mods unconfined, the player's own "
+        "choice", abi, SBX_ABI_SCRIPTS);
+}
+
 static int apply_seccomp(int threads) {
 #if defined(TRACY_ENABLE)
     (void)threads;
@@ -655,8 +664,10 @@ int hos_sandbox_start(int argc, char **argv) {
         const char *why = "";
         if (confined_already(trust, &why)) {
             confined = network_closed = 1;
+            lets_scripts = sbx_lets_scripts(1, 1, plan.abi);   /* (the same kernel: the run before had this ABI) */
             say("sandbox: confined by the run before this restart (the kernel refuses the network and a write of the trust "
                 "file; its broker goes on serving this one)");
+            if (!lets_scripts) say_scripts_held(plan.abi);
             return 0;
         }
         say("sandbox: the run before this restart did not confine this process whole (%s): it confines itself, the "
@@ -768,7 +779,7 @@ int hos_sandbox_start(int argc, char **argv) {
     const int fs = plan.abi >= 1 ? apply_landlock(&plan, &in, threads) : 0;
     if (plan.abi < 1) say("sandbox: no Landlock in this kernel (%s): files and folders are not confined", abi_raw < 0 ? strerror(abi_err) : "ABI 0");
     const int net = apply_seccomp(threads);
-    confined = fs, network_closed = net;
+    confined = fs, network_closed = net, lets_scripts = sbx_lets_scripts(fs, net, plan.abi);
     if (mode == SBX_MODE_STRICT && (!fs || !net)) {
         fprintf(stderr, "%s", said);
         fprintf(stderr, "sandbox: HOS_SANDBOX=strict and the game could not be confined whole: it does not start\n");
@@ -777,9 +788,11 @@ int hos_sandbox_start(int argc, char **argv) {
     for (int i = 0; sbx_abi_open(&plan, i); i++) say("sandbox: stays open on this kernel: %s", sbx_abi_open(&plan, i));
     say("sandbox: %s (HOS_SANDBOX=0 turns it off, for debugging; docs/dev/reference/sandbox.md)",
         fs && net ? "confined" : fs ? "files confined, the network open" : net ? "the network closed, files open" : "not confined");
-    if (!fs || !net)   /* (host/hos_main.c sandbox_lets_scripts: both, or none of a player's scripts) */
+    if (!fs || !net)   /* (host/hos_main.c hos_sandbox_lets_scripts: both, or none of a player's scripts) */
         say("sandbox: a player's script mod is held (the game plays without it): it runs only with files and the network "
             "both confined, and %s", !fs && !net ? "neither is" : !fs ? "files are not" : "the network is not");
+    else if (!lets_scripts)
+        say_scripts_held(plan.abi);
     return 0;
 }
 #else

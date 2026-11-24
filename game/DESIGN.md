@@ -1016,8 +1016,7 @@ port departs from the design below:
 - `GameModPage.frame_ms` and `frame_avg_ms` are 0: the loader has no frame times of a mod's. A native mod's button
   setting has no row on its page (no `GAME_MOD_SETTING_*` kind for it; the game's settings draw it).
 - `changed` counts a live row as neither on nor off (its switch takes effect at once, so it asks for no restart).
-- The game folder's list is not carried, the build's note is left as it is and `longshot_mods.txt` is not imported with
-  a list of the run's own: `HOS_OPTIONS_FILE`, as the C had it, and `HOS_MODS_LIST` (the launcher's instance list,
+- The game folder's list is not carried and the build's note is left as it is with a list of the run's own: `HOS_OPTIONS_FILE`, as the C had it, and `HOS_MODS_LIST` (the launcher's instance list,
   which the C did not know); nor in Safe start, which never writes the list.
 - A mod's own sites (`sites.toml`) are its code: hashed as `sha256:` and the hex of the file, accepted into the trust
   file's `"accepted"`, found built when the build's `mod_sites.txt` names the mod with that hash; held back whole until
@@ -1035,9 +1034,9 @@ One list: the loader's. `game/mods.c`, `mods_list.c` and `mods_list.h` are delet
   first acquire phase, takes the scanned loader and starts its mods.
 - **What `mods.c` did besides**, now the loader's: the ExeFS patches' state against the build's
   `exefs_patches.txt` (a patch the list lacks with the same contents waits for the next build, and the row says so),
-  `modcache/mods_json.txt` naming the list's place for the builder, `longshot_mods.txt` read once when there is no
-  `mods.json` (then put aside), the game folder's `mods.json` carried into the user folder once, and a list that is not
-  one (said, never written over).
+  `modcache/mods_json.txt` naming the list's place for the builder, the game folder's `mods.json` carried into the user
+  folder once, and a list that is not one (said, never written over). `longshot_mods.txt` is not read, as main's
+  `mods.c` stopped reading it.
 - **The snapshot.** `TabSnapshot` gains `changed: u64` (0 while the order and switches are the start's, else a number
   for them: the restart question), each row `asks`/`warning` (code waiting for the player's acceptance) and `build`
   (waits for a build), and `list_bad`/`unsaved`. `longshot-game::mods_page` turns the newest one into a C block the
@@ -1315,7 +1314,7 @@ hooks generic names (`hos_oot_state` is `game_state`). The Rust exports those na
 | `game/texts.c` | `content::texts` (the console's wording made the PC's) |
 | `game/game_layout.c/h` | `longshot-game::layout` |
 | `game/mods.c`'s RomFS index, size table and cheats' part | `api::loader` (`Loader::publish_layers`), `content::layers` (the size table's fit: `content::restbl`, `Builder::fit_sizes`, called by `publish_layers`) through `longshot-game::romfs` (`hos_mods_romfs`, `hos_mods_file`, `hos_mods_dir_extras`); the cheat files and their switches `mods/cheats` |
-| `game/mods.c`'s Mods page (`hos_mods_init`, `hos_mod_info`, `hos_mod_edit`, `hos_mods_changed`: the list, its order and switches, the ExeFS patches' state, `modcache/mods_json.txt`, `longshot_mods.txt`'s import, `mods.json` carried into the user folder), `game/mods_list.c/h` | `api::loader` (`Loader::scan`, `list`, `tab`), run by `game_init`; `longshot-game::mods_page` (`game_mods_snapshot`, `game_mod_edit`, `game_mod_setting_set`, `game_mod_permission_set`, `game_mod_prompt_answer`), which `MkwVkHost` version 50 hands the renderer (Still to port, 9) |
+| `game/mods.c`'s Mods page (`hos_mods_init`, `hos_mod_info`, `hos_mod_edit`, `hos_mods_changed`: the list, its order and switches, the ExeFS patches' state, `modcache/mods_json.txt`, `mods.json` carried into the user folder), `game/mods_list.c/h` | `api::loader` (`Loader::scan`, `list`, `tab`), run by `game_init`; `longshot-game::mods_page` (`game_mods_snapshot`, `game_mod_edit`, `game_mod_setting_set`, `game_mod_permission_set`, `game_mod_prompt_answer`), which `MkwVkHost` version 50 hands the renderer (Still to port, 9) |
 | `game/menu/rows.c` (the game's static rows) | each system mod's settings through `MenuHandle`, laid out by `mods/game-settings` |
 | the game parts of `host/nn_hid.c`, `nn_vi.c`, `hos_thread.c`, `control.c`, `input_movie.c`: the walk (`walk_held`, `walk_percent`, `move_keys_stick`), the ocarina's note wait (`hos_oc_wait`, `hos_oc_last_kind`, `hos_oc_beat`), `realtime_step`'s game part, `hos_camera_scale`, `hos_text_scale`, `hos_movie_frames`, the whole-frame counters and the loops' step (`host/frame_whole.h`, `loop_step.h`), `hos_gfx_module`, `hos_input_movie_option` | `longshot-game::{input,sysmods,runtime,control}` through `game.h` (`game_walk_read`, `game_walk_stick`, `game_note_wait`, `game_note_wait_poll`, `game_note_kind`, `game_presented`, `game_camera_scale`, `game_clock_read`, `game_movie_seen_ns`, `game_movie_setting`, `game_movie_setting_value`), over `oot::video` and `mods/sprint-walk` |
 | `gpu/vk/menu/{sprint,walk,widescreen,discord}.cpp`, the cheat and debug rows of `debug_tools.cpp`, `camera.cpp`'s game rows | each system mod's settings; laid out by `mods/game-settings` |

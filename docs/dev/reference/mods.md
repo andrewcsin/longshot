@@ -23,7 +23,7 @@ Nothing else reads that layout from a profile:
 
 | Code | What it does |
 |---|---|
-| [`game/crates/api/src/loader`](../../../game/crates/api/src/loader) | Finds mods and reads their order and switches from `mods.json` at `game_init` (`Loader::scan`), with the ExeFS patches' state, the build's note (`modcache/mods_json.txt`), `longshot_mods.txt`'s import and the carry into the user folder; publishes the start's RomFS layers (`Loader::publish_layers`); gives the Mods tab its rows (`tab`) and takes its edits; `list.rs` reads and writes `mods.json` |
+| [`game/crates/api/src/loader`](../../../game/crates/api/src/loader) | Finds mods and reads their order and switches from `mods.json` at `game_init` (`Loader::scan`), with the ExeFS patches' state, the build's note (`modcache/mods_json.txt`) and the carry into the user folder; publishes the start's RomFS layers (`Loader::publish_layers`); gives the Mods tab its rows (`tab`) and takes its edits; `list.rs` reads and writes `mods.json` |
 | [`game/crates/content/src/layers.rs`](../../../game/crates/content/src/layers.rs) | The RomFS layers: which mod's file each RomFS path is served, through `hos_mods_romfs` (`game/crates/longshot-game/src/romfs.rs`) |
 | [`host/nn_fs.c`](../../../host/nn_fs.c) | Asks `hos_mods_romfs` for every RomFS open, and lists mod-only entries in a folder (`hos_mods_dir_extras`) |
 | [`host/prompts.c`](../../../host/prompts.c) | Merges the button prompts' entries into the last mod's own size table when no merged table is served |

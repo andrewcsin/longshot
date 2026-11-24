@@ -13,8 +13,9 @@
 //!   edits, the permission prompt's answers, one mod's start (in load order), the native mods' frames, the switches
 //!   that take effect at once, and the mods that stopped reaped.
 //! - What `game/mods.c` did besides the list, the loader's now: `mods.json` carried from the game folder into the user
-//!   folder once, `modcache/mods_json.txt` naming the list's place for the builder, `longshot_mods.txt` (the list of
-//!   builds before `mods.json`) read once and put aside.
+//!   folder once, and `modcache/mods_json.txt` naming the list's place for the builder. `mods.json` is the only list:
+//!   `longshot_mods.txt` (the list of builds before it) is read by neither the game nor the build, as main's
+//!   `game/mods.c` left it.
 //!
 //! What a row's files are served as (the RomFS layers, archives, the size table) is the content layer's: the loader
 //! publishes the start's layers from the mods that load ([`Loader::publish_layers`]), in the list's order. Cheats are
@@ -55,10 +56,8 @@ pub use tab::{ControlRow, Edit, PageStatus, TabHandle, TabRow, TabSnapshot};
 pub const MANIFEST_MAX: usize = crate::json::MAX;
 /// How deep a mod may sit in the mods folder (`<mods>/contents/<title id>/<name>/romfs`).
 pub const FIND_DEPTH: usize = 4;
-/// The list of builds before `mods.json`, in the game folder: read once when there is no `mods.json`.
-pub const OLD_LIST: &str = "longshot_mods.txt";
-/// Its most bytes read (and the build's note's).
-const OLD_LIST_MAX: usize = 16 << 20;
+/// The build's note's most bytes read, and the ExeFS list's.
+const NOTE_MAX: usize = 16 << 20;
 /// The build's note of where the list is, in the game folder's `modcache/`.
 pub const LIST_NOTE: &str = "mods_json.txt";
 /// The build's list of the ExeFS patch files it applied, in the game folder (the builder's `game-files` `write_list`).
@@ -160,8 +159,7 @@ pub struct LoaderConfig {
     /// Safe start (`HOS_NO_MODS`): only the `always` system mods, and `mods.json` read, never written.
     pub safe_start: bool,
     /// The run has a list of its own (`HOS_OPTIONS_FILE` or `HOS_MODS_LIST`: a test, a script, a launcher's
-    /// instance): the game folder's `mods.json` is not carried, the build's note is left as it is, and
-    /// `longshot_mods.txt` is not imported.
+    /// instance): the game folder's `mods.json` is not carried, and the build's note is left as it is.
     pub own_list: bool,
     /// An environment switch's value (`host_sys::paths::switch`).
     pub switch: fn(&str) -> Option<String>,
@@ -601,7 +599,7 @@ impl Loader {
     /// The start's finding part, which needs no main thread: `game_init` runs it on the host's main thread, after the
     /// RomFS index and before the guest's first instruction, so the mods' files are served from the game's first read
     /// and the Mods tab has rows before the first frame. The game folder's list carried into the user folder and the
-    /// build's note written; the mods found, the list read (`longshot_mods.txt` imported when there is none), the system
+    /// build's note written; the mods found, the list read, the system
     /// mods put first, the manifests resolved, the ExeFS patches' state read, and the tab's first snapshot published.
     /// Once: a second call does nothing.
     pub fn scan(&mut self) {
@@ -659,7 +657,7 @@ impl Loader {
     fn exefs_status(&mut self) {
         let disk = Arc::clone(&self.cfg.disk);
         let text = disk
-            .read(&self.cfg.game_dir.join(EXEFS_LIST), OLD_LIST_MAX)
+            .read(&self.cfg.game_dir.join(EXEFS_LIST), NOTE_MAX)
             .map(|b| String::from_utf8_lossy(&b).into_owned())
             .unwrap_or_default();
         let lines: Vec<Vec<&str>> =
@@ -1234,7 +1232,6 @@ impl Loader {
     fn read_state(&mut self) {
         self.rows.sort_by_key(|a| a.id.to_ascii_lowercase());
         let path = self.cfg.list_path.clone();
-        let mut imported = false;
         match self.cfg.disk.read(&path, list::LIST_MAX - 1) {
             Ok(text) => match ModsList::parse(&text) {
                 Ok(l) => {
@@ -1251,13 +1248,7 @@ impl Loader {
                 }
             },
             Err(crate::disk::DiskError::Missing) => {
-                imported = self.read_old_list();
-                if !imported {
-                    log(&format!(
-                        "mods: no list yet ({}): every mod is on, in the order of the folders' names",
-                        path.display()
-                    ));
-                }
+                log(&format!("mods: no list yet ({}): every mod is on, in the order of the folders' names", path.display()));
             }
             Err(e) => {
                 self.list_bad = true;
@@ -1274,38 +1265,6 @@ impl Loader {
             }
         }
         self.sync_tab();
-        if imported && self.write_state() {
-            // (read once: the old file is put aside, so nothing brings its list back)
-            let old = self.cfg.game_dir.join(OLD_LIST);
-            let aside = self.cfg.game_dir.join(format!("{OLD_LIST}.imported"));
-            let moved = self.cfg.disk.rename(&old, &aside);
-            log(&format!(
-                "mods: the order and the switches of {} are in {} now, where they are kept from here on; the old file {}",
-                old.display(),
-                path.display(),
-                if moved {
-                    "is kept as longshot_mods.txt.imported and never read again"
-                } else {
-                    "could not be renamed, and is read again only if mods.json goes missing"
-                }
-            ));
-        }
-    }
-
-    /// `longshot_mods.txt` in the game folder, the list of builds before `mods.json`, read into the list when there is
-    /// none: a line a mod, `on <name>` or `off <name>` (its id `local/<name>`), and `cheat <key> on|off`. Not with a
-    /// list of the run's own, nor in Safe start. `true` when it was read.
-    fn read_old_list(&mut self) -> bool {
-        if self.cfg.own_list || self.cfg.safe_start {
-            return false;
-        }
-        let Ok(bytes) = self.cfg.disk.read(&self.cfg.game_dir.join(OLD_LIST), OLD_LIST_MAX) else { return false };
-        let (mods, cheats) = parse_old_list(&String::from_utf8_lossy(&bytes));
-        self.list.mods.extend(mods);
-        for (key, on) in cheats {
-            self.list.set_cheat(&key, on);
-        }
-        true
     }
 
     /// The game folder's `mods.json` copied into the user folder once (`game/mods.c`'s `carry_state`), as the settings
@@ -1373,7 +1332,7 @@ impl Loader {
             }
             return;
         };
-        if disk.read(&note, OLD_LIST_MAX).is_ok_and(|now| now == text.as_bytes()) {
+        if disk.read(&note, NOTE_MAX).is_ok_and(|now| now == text.as_bytes()) {
             return;
         }
         if !(disk.make_dirs(&self.cfg.cache_dir) && disk.write_atomic(&note, text.as_bytes())) {
@@ -2918,29 +2877,6 @@ impl Loader {
         let f = r.chosen.map(|c| &self.found[c]).or_else(|| self.found.iter().find(|f| f.ok() && f.id == r.id))?;
         Some((f.manifest.as_deref()?, f.package))
     }
-}
-
-/// `longshot_mods.txt`'s lines: each mod's entry (`on <name>` or `off <name>`, its id `local/<name>`) in the file's
-/// order, and each cheat's switch (`cheat <key> on|off`, a key of at most 63 bytes). Other lines are left out.
-#[must_use]
-pub fn parse_old_list(text: &str) -> (Vec<ListMod>, Vec<(String, bool)>) {
-    let mut mods = Vec::new();
-    let mut cheats = Vec::new();
-    for line in text.split(['\r', '\n']) {
-        if let Some(name) = line.strip_prefix("on ") {
-            mods.push(ListMod::new(format!("local/{name}"), true));
-        } else if let Some(name) = line.strip_prefix("off ") {
-            mods.push(ListMod::new(format!("local/{name}"), false));
-        } else if let Some(rest) = line.strip_prefix("cheat ") {
-            let mut parts = rest.split_whitespace();
-            if let (Some(key), Some(switch)) = (parts.next(), parts.next())
-                && key.len() <= 63
-            {
-                cheats.push((key.to_owned(), switch == "on"));
-            }
-        }
-    }
-    (mods, cheats)
 }
 
 /// Every file and folder under `dir` added to the table being built as layer `layer`'s (`rel`: `dir`'s RomFS path,

@@ -183,15 +183,54 @@ markers.changed.on(() => redraw());
 
 - `list()` gives every entry, in the mods' load order, then the order each mod added them, each with the `mod` that added
   it. Entries are copied values (64 KB each); `remove()` takes one out, and a stopped mod's entries go with it.
-- Longshot's own registries are `keybinds`, `hud`, `markers`, `commands`, `items`, `locations` and `actors` (spec 9.8).
-  In this version they are lists mods share; the engine's menus that resolve them (the keybind conflicts, the command
-  palette, the map layer) come with their own pieces.
+- Longshot's own registries are `keybinds`, `hud`, `markers`, `commands`, `items`, `locations` and `actors` (spec 9.8):
+  lists mods share, which the game also reads ([below](#longshots-own-registries)).
 - A short name (`"targets"`) is the mod's own registry, which others name `"<its id>:targets"`; a full name is another
   mod's. A mod's registry exists once that mod adds to it or watches it: adding to another mod's registry before then is
   `ArgumentError` ("no such registry"). Any mod can add to a registry that exists, and to Longshot's own.
 - `changed` is heard at the next serial phase after an entry was added or removed.
 - Limits: a mod makes at most 16 registries of its own; it has at most 256 entries in one registry and 1 MB of entries in
   all registries together (`LimitError` past each).
+
+### Longshot's own registries
+
+The game reads four of them itself and shows them to the player on the Mods tab of the Insert menu, under the mods
+("Across mods"). An entry the game cannot read (a field it does not know, a value of the wrong kind) stays in the
+registry, which other mods still list, and is left out of what the game shows; the log does not name it, so check
+your entries' shapes against these.
+
+| Registry | An entry | What the game does with it |
+|---|---|---|
+| `keybinds` | `{ id, label, key?, pad? }`: a key (a keybind setting's names: `F6`, `K`, `Num1`) or a chord (`"l+rs"`) the mod binds another way than a keybind setting | **Keybinds**: every running mod's keybind settings (and its debug page's key) are listed without an entry, with these; two that share a key, or a chord (its buttons as a set, in any case), are marked, and the help names the other. A setting is rebound there as on its mod's page; an entry the mod binds itself is shown only |
+| `commands` | `{ id, label, help?, args? }`, through `command()` below | **Commands**: the command palette. Each command with its arguments under it; Enter runs it |
+| `hud` | `{ id, label }`: what the HUD page calls the HUD root of that `<Hud id>` | **HUD layout**: each running mod's HUD roots (any it mounts, with or without an entry), which the player moves to another of the nine regions or hides. Their place is kept with the mod and applied as the UI is drawn: the mod's tree is not told and changes nothing |
+| `markers` | `{ x, y?, z, map?, label?, color? }`: a point of the world in metres, on the map `map` (every map when left out), `color` `"#rrggbb"` | **The marker layer**: drawn by the world layer as a ring on the ground, a line up and its label, faded behind the scene and not past 150 m; any minimap or compass mod reads the same list |
+
+`items`, `locations` and `actors` are tables mods read and write between themselves; the game draws nothing of them.
+
+A command of the palette is added with `command()` of `longshot/mods`, which adds its entry to `commands` and runs its
+function when the player chooses it:
+
+```ts
+import { command } from "longshot/mods";
+
+using spawn = command(
+  { id: "spawn", label: "Spawn enemies", help: "Around Link.", args: [
+    { name: "kind", type: "choice", options: ["Octorok", "Keese"] },
+    { name: "count", type: "number", min: 1, max: 8, default: 2 },
+    { name: "angry", type: "toggle" },
+  ] },
+  (args) => spawnSome(args.kind as string, args.count as number, args.angry as boolean),
+);
+```
+
+- An argument is a `toggle` (a boolean), a `choice` of up to 16 `options` (its value the option's text), a `number`
+  (`min` 0, `max` 100, `step` 1 when left out; `step` 0 any) or `text` (up to 256 bytes); `default` is its value until the
+  player picks another (false, the first option, `min`, `""`). Up to 8 arguments; a `text` one is always its default in
+  the palette, which types none.
+- The game checks the player's values against the command as the mod gave it at that moment, and calls the function at
+  the next serial phase with every argument by name. An `id` is a letter, then letters and digits, once per mod.
+- `remove()` (or `using`'s end) takes it out of the palette, as a stopped mod's commands go.
 
 ## Claims
 

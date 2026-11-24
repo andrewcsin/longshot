@@ -8,8 +8,8 @@ the screen (the ops, the host's rules and caps, the renderer) is [the channel, f
 
 > **Status:** the modules `longshot/ui` and `longshot/ui/jsx-runtime`, their reconciler, and the fake game's UI are
 > here. In the game the host keeps each mod's tree and the renderer draws it in the Insert menu's style
-> ([the channel](ui-channel.md)): pictures of the mod's own (`Image`), the built-in icons (`Icon`) and free drawing
-> (`Canvas`) included. `World` labels are drawn over the picture and tested against the scene's depth at their point
+> ([the channel](ui-channel.md)): pictures of the mod's own (`Image`), the built-in icons and the game's item icons
+> (`Icon`), thumbnails of the picture (`longshot/capture`) and free drawing (`Canvas`) included. `World` labels are drawn over the picture and tested against the scene's depth at their point
 > ([World](#world-labels-over-the-world)); shapes drawn inside the scene are the world layer's ([World drawing](world.md)).
 
 It is **not React**, though it is shaped like it on purpose: function components, the hooks you know, keys. There is
@@ -154,6 +154,36 @@ size (`size`, default `"body"`): `heart`, `heart-empty`, `rupee`, `arrow-up`, `a
 `check`, `cross`, `plus`, `minus`, `gear`, `star`, `map-pin`, `info`, `warning`, `clock`, `eye`, `lock`, `bell`,
 `home`, `search`, `person`, `flag`, `sword`, `shield`, `key`, `dot`, `circle`, `square`. Another name is refused (and a
 type error).
+
+`<Icon item>` draws **the game's own icon of an item** instead, by the item's name as `items.held()` and `content.read`
+give it (`<Icon item="Item_Bomb" size={48} />`; a mod's new item's icon too): the picture of the pause menu, in the
+Icon's square, tinted only when `color` is given. The game reads it from its own files and hands it to the renderer; the
+mod never sees its pixels. While it loads nothing is drawn; an item with no icon is an empty place, and the log says why.
+It counts among the mod's 64 images. A name that is no item's (letters, digits and `_`) is refused.
+
+### Thumbnails of the picture: longshot/capture
+
+`thumbnail()` of `longshot/capture` (permission `ui.window`) takes a part of the game's picture as a small image the mod
+shows but **never reads**: its pixels are the game's (spec 12.5), so the handle has no read, only its `src` for an
+`<Image>`:
+
+```tsx
+import { thumbnail, load } from "longshot/capture";
+
+const shot = thumbnail({ rect: { x: 0.25, y: 0.25, width: 0.5, height: 0.5 }, size: { width: 128, height: 128 } });
+<Image src={shot.src()} width={128} />;      // its place until it is taken, then the picture
+if (shot.state() === "ready") shot.save("octorok-1");
+const again = load("octorok-1");             // a later session: ready at once (NotFoundError: none saved)
+```
+
+- The renderer copies the part asked for at a later present (a frame or two), the scene as the player sees it without the
+  game's overlays above it, the Insert menu or any mod's UI, scaled to `size` (16 to 256 pixels a side; 128 by 128 left
+  out). `rect` is in fractions of the picture from its top left (all of it left out).
+- `state()` is `pending`, then `ready` or `failed` (`failure()` says why: not copied within 4 seconds, say).
+- `save(name)` keeps it among the game's files for the mod (`<user>/modstore/captures/`, a folder no mod reads), at most
+  64 a mod; `load(name)`, `saved()` and `remove(name)` give them back, list and delete them. A `src` is the mod's own:
+  another mod's `<Image>` of it shows nothing.
+- A mod holds at most 16 thumbnails, 4 of them pending; each counts among its images' caps once shown.
 
 ## Free drawing: Canvas
 
@@ -310,6 +340,18 @@ mount(<Hud region="top-right"><Timer /></Hud>, { hideWithGame: false });
 A mod's own [`hideGameHud()`](camera.md#pausing-the-game-and-hiding-the-hud) does not hide the mods' HUD (it is how a
 photo mode keeps its own controls). The tree stays as the mod has it while hidden: nothing is unmounted, its state is
 kept, and it is drawn again the frame the game's HUD is back. World roots and windows do not follow the game's HUD.
+
+### The player's HUD layout
+
+The player can move each HUD root of each mod to another region of the screen, or hide it, on the Mods tab's **HUD
+layout** page ([Longshot's own registries](mods-together.md#longshots-own-registries)). The place is kept with the mod,
+by the root's `<Hud id>` (or its place among the mod's HUD roots in the order mounted, when it gives none), and applied
+as the UI is drawn: the mod's tree is not told, and nothing in it changes. Give each root an `id` and a `title` so the
+page names it, and the player's choice stays when the mod mounts its roots in another order:
+
+```tsx
+mount(<Hud id="tracker" title="Item tracker" region="top-right"><Tracker /></Hud>);
+```
 
 ### Windows and the game's input
 

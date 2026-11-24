@@ -156,7 +156,7 @@ along its parent's axis) and `onLayout`.
 | `Section` | `title`, `color`, `gap`, `padding`, `align`, `justify`, `outline` | any | a titled column (the title in the accent colour, a line under it) |
 | `Text` | `color`, `size`, `weight`, `outline`, `wrap` (default true, but false for a `Button`'s or `Badge`'s label: one line, cut with an ellipsis past its box), `textAlign` (`"start"`, `"center"`, `"end"`: its lines across its box, `MkwVkUiNode.text_align`); its text by the `text` op | none | the menu's font |
 | `Image` | `src` (a PNG of the mod's folder), `fit` (`"contain"`, `"cover"`, `"fill"`, `"none"`), `tint` (a colour) | none | its picture ([Images](#images)); its place, a dark cell, while it loads or when it failed |
-| `Icon` | `name` (a built-in icon), `color`, `size` | none | the icon's shapes (`gpu/vk/modui_icons.cpp`) in a square |
+| `Icon` | `name` (a built-in icon) or `item` (an item's name), `color`, `size` | none | the icon's shapes (`gpu/vk/modui_icons.cpp`) in a square; an item's, the game's own picture there ([Images](#images)), nothing while it loads |
 | `Badge` | `color`, `padding`, `outline` | its label | a pill, its text small |
 | `Progress` | `value`, `max` (default 1), `color` | none | a track and its fill |
 | `ButtonPrompt` | `action` (`"confirm"`, `"back"`, `"updown"`, `"leftright"`, `"tabs"`, `"key"`), `key` | none | the player's own controller's glyph, or a key cap |
@@ -197,6 +197,12 @@ Every node and draw list of the mod naming one file shares one image, decoded on
 - **Caps.** A file past 4 MiB, a side past 2,048 or an image past 4 MiB decoded fails, as do a missing file and one that
   is not a PNG: it is not refused (the batch is kept), its place is shown, and the log says why once. Decoded images count
   against the mod's 16 MiB while its tree shows them; the one that would pass it fails. A 65th file in use is refused.
+- **Two more sources.** An Icon's `item` is an image of the set too: the game's icon of that item, read on the same thread
+  through the host's `ItemIcons` (`longshot-game`'s `textures.rs`: the file the game is served for
+  `UI/Tex/Icon/<item>.bntx.zs`, its first plain 2D texture's level 0 through the renderer's decoder). A `src` of
+  `capture:<n>` is one of the mod's thumbnails (`longshot/capture`, `api::services::capture`), whose pixels the capture
+  service holds: loading until the renderer took it, then ready, or failed. Both count against the caps above, and
+  neither ever reaches a script.
 - **To the renderer.** A snapshot lists the images its nodes and draw lists name (`MkwVkUiSnapshot.images`, by id), and
   holds their pixels until it is freed; an Image node gives its index there (`MkwVkUiNode.image`). The renderer copies a
   ready image into a texture once, by id (`ui::user_texture`, Dear ImGui's own texture path in `gpu/vk/vk_imgui.cpp`,
@@ -360,14 +366,23 @@ builds one snapshot (`gpu/vk/modui_snapshot.h`) into one block: every mounted tr
 order, every string, the images its nodes name (their pixels held for it) and the canvases' draw lists (held for it, not
 copied: a list never changes once made). It never changes after that (`MKWVK_UI_SNAPSHOT_VERSION` 6 since a window's place
 and resizing, `MkwVkUiSurface.placed`, `x`, `y`, `resizable` and `fullscreen`, appended; 10 since a debug page, its
-surface kind and `MkwVkUiSurface.node`, the `open` event and `MKWVK_UI_DEBUG_PAGE` appended; the structs only grow at
-their ends). It is published with an atomic exchange; the renderer takes it with
+surface kind and `MkwVkUiSurface.node`, the `open` event and `MKWVK_UI_DEBUG_PAGE` appended; 11 since the thumbnails
+asked of the picture, `MkwVkUiSnapshot.captures` with `MKWVK_UI_EVENT_CAPTURED` and `MKWVK_UI_VALUE_PIXELS` for the
+answer; the structs only grow at their ends). It is published with an atomic exchange; the renderer takes it with
 `MkwVkHost.ui_snapshot` (version 45) once a present and reads it until its next call; the older one goes back on a
 lock-free stack and is freed at the next build, letting go of the pixels and lists it held. With no mod UI there is no snapshot and the call is one relaxed load
 that returns NULL.
 
 Events come back through `MkwVkHost.ui_post`: copied into a queue of 256 under a short spin lock, delivered at the next
 frame to the mod that owns the node (by its UI's serial: a mod gone meanwhile gets nothing).
+
+A thumbnail (`longshot/capture`) is asked in the snapshot: `captures` lists each ask the renderer has not answered (its id,
+its size, the part of the picture as fractions). The renderer hands each new id to the present once (`vk_modui.cpp`
+`thumbs_tick`, `vk_replay.cpp` `thumb_ask`): the part is blitted from the picture the control bridge's shots are taken
+from (the scene, no overlay) into an image of its own, read back once the GPU is past it, and posted as
+`MKWVK_UI_EVENT_CAPTURED` (node: the ask's id; value `MKWVK_UI_VALUE_PIXELS` with its RGBA8 rows, or none when it could
+not). The game side keeps such an answer apart from the mods' events (at most 8 waiting) and takes it at the next
+frame's start (`Services::capture_frame`); an ask unanswered for 4 s fails.
 
 ## Where it is wired
 

@@ -11,12 +11,12 @@ size, parent, a vtable with tryAlloc and getFreeSize) and a stand-in for the gam
 - the CPU buffer is tried in each parent with room, returned in x0, the other registers and the flags as they were;
 - HOS_GPU_ALLOC_RETRY=0: the game's call alone, as shipped; HOS_GPU_ALLOC_TEST_FAIL=<n>: the first n refused by the named
   heap without calling it (nothing leaks), and the retry makes them;
-- the four calls are replace sites (host/game/sites.toml, host/oot_sites.c's callbacks): built as the emit makes them and,
+- the four calls are replace sites (host/game/sites.toml, host/oot_sites.c's callbacks): built as the lift lowers them (tests/sitehooks.py) and,
   side by side, as the text patch they replaced had them (OLD_*, on main), over stand-ins that log each call to the host and the
   game: the same calls with the same arguments and the same registers, for a refusal or not and a null or not (x30 aside where
   the patch made no call under HOS_GPU_ALLOC_TEST_FAIL: the hook's x30 is the return address, as a call leaves it).
 
-python -I -B tests/test_oot_heap_retry.py [--cc gcc]
+python -I -B tests/test_oot_heap_retry.py [--cc clang] [--cargo cargo]
 """
 import argparse
 import os
@@ -26,14 +26,15 @@ import sys
 import tempfile
 from pathlib import Path
 
-RUN_ALL_ARGS = ["--cc", "gcc"]
+RUN_ALL_ARGS = ["--cc", "{clang}", "--cargo", "{cargo}"]
 
 ROOT = Path(__file__).resolve().parents[1]
 
 # (env_on, the switches' rule, before the code cut out of the sources: gpu/vk/compat/longshot_env.h)
 ENV_ON_H = str(Path(__file__).resolve().parents[1] / "gpu" / "vk" / "compat" / "longshot_env.h")
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves this folder off the path)
-from sitecheck import site, callback, hooks, slot  # noqa: E402
+from sitecheck import site, callback, slot  # noqa: E402
+import sitehooks  # noqa: E402
 
 # (the four calls as the lift writes them, and as the text patch had them on main)
 GPU_CALL = "c->x[30] = %#xULL; f_80522050(c);"
@@ -341,15 +342,18 @@ int main(int argc, char **argv) {
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--cc", default="gcc")
+    p.add_argument("--cc", default="clang")
+    p.add_argument("--cargo")
     a = p.parse_args()
+    sitehooks.use(a.cc, a.cargo)
 
     sites = [site(name, "f_804566e0", "replace", offset) for name, offset, _, _ in SITES]
     functions, hooked_names, patched_names = [], [], []
     for x, (name, offset, call, old) in zip(sites, SITES):
         lr = 0x804566e0 + offset + 4
         lifted = call % lr
-        hook = hooks.call_replaced(hooks.line(x), 0x804566e0 + offset, 0x80522050 if call == GPU_CALL else None) + "\n" + lifted.rstrip("\n") + "\n" + hooks.REPLACE_END
+        hook = (sitehooks.line(x, 0x804566e0 + offset, 0x80522050 if call == GPU_CALL else None, call=True) + "\n" + lifted.rstrip("\n") + "\n"
+                + sitehooks.REPLACE_END)
         ident = x.ident
         functions.append("static void new_%s(Ctx *c) {\n%s\n}\nstatic void old_%s(Ctx *c) {\n%s\n}\n"
                          % (ident, hook, ident, old % ((lr,) if call == GPU_CALL else (lr, lr))))
@@ -359,18 +363,19 @@ def main():
                          + "".join(slot(x) for x in sites))
             .replace("@FUNCTIONS@", "".join(functions)).replace("@HOOKED@", ", ".join(hooked_names))
             .replace("@PATCHED@", ", ".join(patched_names)))
-    cc = shutil.which(a.cc) or shutil.which("gcc") or shutil.which("clang")
+    cc = shutil.which(a.cc)
     if cc:
         with tempfile.TemporaryDirectory(prefix="heap-retry-sites-") as tmp:
             c, exe = Path(tmp) / "side.c", Path(tmp) / "side.exe"
             c.write_text(side, encoding="utf-8")
-            subprocess.run([cc, "-std=gnu11", "-Wall", "-Wextra", "-Werror", str(c), "-o", str(exe)], check=True)
+            subprocess.run([cc, "-std=gnu11", "-Wall", "-Wextra", "-Werror", str(c), *sitehooks.objects(tmp, side), "-o", str(exe)],
+                           check=True)
             r = subprocess.run([str(exe)], capture_output=True, text=True)
             if r.returncode:
                 raise SystemExit("FAIL: the sites and the text patch differ:\n" + r.stdout + r.stderr)
         print("PASS: the four calls through their sites, as through the text patch: the same calls, arguments and registers")
 
-    cc = shutil.which(a.cc) or shutil.which("gcc") or shutil.which("clang")
+    cc = shutil.which(a.cc)
     if not cc:
         print("SKIP: no C compiler")
         return

@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError, TryLockError};
 
 use api::loader::{Loader, LoaderConfig};
 use api::manifest::Version;
-use api::services::host::Hosts;
+use api::services::host::{AudioOut as _, Hosts};
 use api::services::{Services, ServicesConfig};
 use api::storage::FlushHandle;
 use api::system::SystemTable;

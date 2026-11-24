@@ -121,9 +121,14 @@ fn main() {
         .output()
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         .unwrap_or_default();
-    let lock_path = crates.parent().expect("builder/").join("Cargo.lock");
+    // (the workspace's one Cargo.lock, at the repository's root: builder/crates/lift/../../..)
+    let lock_path = crates.parent().and_then(Path::parent).expect("the repository").join("Cargo.lock");
     println!("cargo:rerun-if-changed={}", lock_path.display());
-    let lock = std::fs::read_to_string(&lock_path).unwrap_or_default();
+    let lock = std::fs::read_to_string(&lock_path)
+        .unwrap_or_else(|e| panic!("{}: {e}: the lifter's key holds its dependencies' versions", lock_path.display()));
+    if !lock.split("[[package]]").any(|p| p.lines().any(|l| l.trim() == "name = \"lift\"")) {
+        panic!("{} has no lift package: not the workspace's lock", lock_path.display());
+    }
     let deps = locked_dependencies(&lock, "lift");
     let (mut a, mut b) = (0xcbf2_9ce4_8422_2325u64, 0x8422_2325_cbf2_9ce4u64);
     for part in [sources.as_bytes(), version.as_bytes(), deps.as_bytes()] {

@@ -34,10 +34,24 @@ struct Retired {
 
 static RETIRED: Mutex<Vec<Retired>> = Mutex::new(Vec::new());
 static PHASE_ADDED: AtomicBool = AtomicBool::new(false);
+/// Retired things waiting, past which the log says a reader has not left (once a run).
+const RETIRED_SAY: usize = 1024;
 
 /// Keeps `gone` until `readers` has been seen at zero, then lets it go and calls `then`.
 pub(crate) fn retire(gone: Gone, readers: &'static AtomicU32, then: Option<Box<dyn FnOnce() + Send>>) {
-    RETIRED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(Retired { gone, readers, then });
+    let waiting = {
+        let mut list = RETIRED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        list.push(Retired { gone, readers, then });
+        list.len()
+    };
+    // (nothing retired can be let go while a reader stays in, so a reader that never leaves keeps every table published
+    // after it: said once, as that is a bug of the reader's, never freed under it)
+    static SAID: AtomicBool = AtomicBool::new(false);
+    if waiting >= RETIRED_SAY && !SAID.swap(true, Ordering::Relaxed) {
+        host_sys::log::info(&format!(
+            "sites: {waiting} retired tables wait for their readers: a reader has not left its table (they are kept)"
+        ));
+    }
     // (the first retirement adds the reclaim to the acquire phase, at order 20 of the engine's 0..99; with nothing
     // ever retired, nothing is added and the phase costs what it did)
     if !PHASE_ADDED.swap(true, Ordering::AcqRel) {

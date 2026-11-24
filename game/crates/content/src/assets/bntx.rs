@@ -434,7 +434,8 @@ fn linear_to_srgb(v: f32) -> u8 {
     (s * 255.0 + 0.5) as u8
 }
 
-/// The level below an image: each pixel the mean of the 2x2 above it (an odd side's last row or column taken once);
+/// The level below an image: each pixel the mean of the 2x2 above it (an odd side's last row or column left out, as
+/// the level is half the side rounded down; a side of 1 kept);
 /// an sRGB image's colour averaged in linear light, alpha as it is.
 fn halve(src: &[u8], w: u32, h: u32, srgb: Option<&[f32; 256]>) -> Vec<u8> {
     let (dw, dh) = ((w / 2).max(1), (h / 2).max(1));

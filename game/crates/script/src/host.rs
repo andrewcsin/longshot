@@ -487,6 +487,26 @@ impl ScriptHost for QuickJsHost {
         }
     }
 
+    fn hook_filter(
+        &mut self,
+        main: &MainThread,
+        services: &mut Services,
+        id: &ModId,
+        cb: CallbackId,
+        draft: Value,
+        answer: bool,
+        at: &str,
+    ) -> Option<(Value, Option<bool>)> {
+        let m = self.find(id).cloned()?;
+        self.lend(main, services, || bind::hook_filter(&m, cb.0, &draft, answer, at))
+    }
+
+    fn fault_mod(&mut self, _main: &MainThread, id: &ModId, at: &str, what: &str) {
+        if let Some(m) = self.find(id) {
+            m.fault(crate::error::FaultKind::Threw, at, what);
+        }
+    }
+
     fn deliver(&mut self, main: &MainThread, services: &mut Services, id: &ModId, kind: &str, args: &[Value]) {
         let Some(m) = self.find(id).cloned() else { return };
         self.lend(main, services, || {

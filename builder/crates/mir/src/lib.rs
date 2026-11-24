@@ -498,6 +498,7 @@ pub enum Cast {
 #[allow(missing_docs)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Order {
+    Relaxed,
     Acquire,
     Release,
     SeqCst,
@@ -852,6 +853,26 @@ pub enum Op {
         /// What it returns, if anything (an integer or a float).
         ret: Option<Type>,
     },
+    /// An atomic load of a host global (volatile, as of a C `volatile` object): an integer of `ty`.
+    HostAtomicLoad {
+        /// The global.
+        global: Global,
+        /// What it reads.
+        ty: Type,
+        /// Its ordering.
+        order: Order,
+    },
+    /// An atomic read-modify-write of a host global (volatile): its old value.
+    HostRmw {
+        /// The global.
+        global: Global,
+        /// The operation.
+        op: Rmw,
+        /// The operand.
+        value: Value,
+        /// Its ordering.
+        order: Order,
+    },
 }
 
 /// Where an edge goes.
@@ -953,7 +974,8 @@ impl Op {
             | Op::Call { .. }
             | Op::SetjmpCall { .. }
             | Op::Svc { .. }
-            | Op::HostLoad { .. } => Vec::new(),
+            | Op::HostLoad { .. }
+            | Op::HostAtomicLoad { .. } => Vec::new(),
             Op::HostCall { args, .. } => args
                 .iter_mut()
                 .filter_map(|a| match a {
@@ -961,7 +983,7 @@ impl Op {
                     HostArg::Ctx | HostArg::Function(_) => None,
                 })
                 .collect(),
-            Op::HostStore { value: v, .. } => vec![v],
+            Op::HostStore { value: v, .. } | Op::HostRmw { value: v, .. } => vec![v],
             Op::Set(_, v)
             | Op::Un(_, v)
             | Op::Cast(_, _, v)
@@ -1341,7 +1363,8 @@ impl Function {
             Op::CmpXchg { expected, .. } => of(expected),
             Op::Cmp(_, a, _) => of(a).map(|t| t.with_elem(Type::I1)),
             Op::Ldxr { .. } | Op::Counter => Some(Type::I64),
-            Op::HostLoad { ty, .. } => Some(*ty),
+            Op::HostLoad { ty, .. } | Op::HostAtomicLoad { ty, .. } => Some(*ty),
+            Op::HostRmw { value, .. } => of(value),
             Op::HostCall { ret, .. } => *ret,
             Op::Ldxp { .. } => Some(Type::I128),
             Op::Stxr { .. } | Op::Stxp { .. } => Some(Type::I32),
@@ -1420,6 +1443,8 @@ impl Op {
             | Op::Svc { .. }
             | Op::HostLoad { .. }
             | Op::HostStore { .. }
+            | Op::HostAtomicLoad { .. }
+            | Op::HostRmw { .. }
             | Op::HostCall { .. } => false,
         }
     }
@@ -1494,6 +1519,10 @@ impl Display for Op {
             Op::Svc { imm } => write!(f, "svc {imm:#x}"),
             Op::HostLoad { global, ty } => write!(f, "host load {ty} @{}", global.symbol),
             Op::HostStore { global, value } => write!(f, "host store @{}, {value}", global.symbol),
+            Op::HostAtomicLoad { global, ty, order } => write!(f, "host load {ty} @{} {order:?}", global.symbol),
+            Op::HostRmw { global, op, value, order } => {
+                write!(f, "host atomic {} @{}, {value} {order:?}", format!("{op:?}").to_lowercase(), global.symbol)
+            }
             Op::HostCall { callee, args, .. } => {
                 let args: Vec<String> = args
                     .iter()

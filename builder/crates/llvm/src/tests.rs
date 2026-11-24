@@ -394,6 +394,34 @@ fn a_thread_local_global_is_asked_for_at_each_access() {
 }
 
 #[test]
+fn a_host_global_s_atomics_keep_their_orderings() {
+    // (a table rule's reader count and its pointer: the add and the load sequentially consistent, the first look
+    // relaxed, the leave a release, each volatile as the C's objects were)
+    use mir::{Order, Rmw};
+    let mut f = Function::new(0x8000_1000);
+    let b0 = f.start;
+    let (table, readers) = (mir::Global::new("hos_t_table"), mir::Global::new("hos_table_readers_t"));
+    f.push(b0, Op::HostAtomicLoad { global: table.clone(), ty: Type::I64, order: Order::Relaxed });
+    let one = f.push(b0, Op::Const { ty: Type::I32, value: 1 });
+    f.push(b0, Op::HostRmw { global: readers.clone(), op: Rmw::Add, value: one, order: Order::SeqCst });
+    f.push(b0, Op::HostAtomicLoad { global: table, ty: Type::I64, order: Order::SeqCst });
+    let minus = f.push(b0, Op::Const { ty: Type::I32, value: 0xffff_ffff });
+    f.push(b0, Op::HostRmw { global: readers, op: Rmw::Add, value: minus, order: Order::Release });
+    f.terminate(b0, Term::Return);
+    f.verify().unwrap();
+    let mut m = Module::new(Options::default());
+    m.add(&f, Runs::default());
+    let text = m.finish();
+    assert!(text.contains("load atomic volatile i64, ptr @hos_t_table monotonic, align 8"), "{text}");
+    assert!(text.contains("load atomic volatile i64, ptr @hos_t_table seq_cst, align 8"), "{text}");
+    assert!(text.contains("atomicrmw volatile add ptr @hos_table_readers_t, i32 1 seq_cst, align 4"), "{text}");
+    assert!(text.contains("atomicrmw volatile add ptr @hos_table_readers_t, i32 -1 release, align 4"), "{text}");
+    assert!(text.contains("@hos_t_table = external global i64"), "{text}");
+    assert!(text.contains("@hos_table_readers_t = external global i32"), "{text}");
+    compiles(&text);
+}
+
+#[test]
 fn a_splat_wider_than_128_bits_is_written_lane_by_lane() {
     // (SQRDMULH's form: the 4 x 32 products widened to 4 x i64, a <4 x i64> splat of its rounding 1 << 30 added and
     // shifted by a splat of 31. Every lane is the splat's value, the lanes past 128 bits too)

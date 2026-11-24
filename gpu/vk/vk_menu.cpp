@@ -2385,16 +2385,20 @@ std::string changed_rows_text(std::string& pc_options) {
     for (const Row& r : rows) {
         const char* at = (const char*)r.value;
         if (!r.value || !r.text || r.heading) continue;
-        // (a row of the game's settings keeps its value outside opts, and its default is the game side's: not listed here)
-        if (at < (const char*)&opts || at >= (const char*)(&opts + 1)) continue;
-        const int was = report_default(r, *(const int*)((const char*)&defaults + (at - (const char*)&opts)));
-        const bool depends = report_default_depends_on_pc(r);
-        if (!depends && *r.value == was) continue;
+        // (a row of the game's settings, a system mod's: its value kept outside opts by the game side, its default the
+        // game side's)
+        int game_now = 0, game_default = 0;
+        const bool game = menu_game_row_values(r.value, &game_now, &game_default);
+        if (!game && (at < (const char*)&opts || at >= (const char*)(&opts + 1))) continue;
+        const int now = game ? game_now : *r.value;
+        const int was = game ? game_default : report_default(r, *(const int*)((const char*)&defaults + (at - (const char*)&opts)));
+        const bool depends = !game && report_default_depends_on_pc(r);
+        if (!depends && now == was) continue;
         std::string& to = depends ? pc_options : out;
         to += r.name;
         to += ": ";
         // (a microphone chosen by its name, not the name: a device's name can be a person's)
-        to += r.value == &opts.mic && *r.value >= 2 ? "a microphone by its name" : r.text(*r.value);
+        to += r.value == &opts.mic && *r.value >= 2 ? "a microphone by its name" : r.text(now);
         if (r.value == &opts.framegen && *r.value >= 2) {
             char mult[16];
             snprintf(mult, sizeof mult, " (%dx)", *r.value);

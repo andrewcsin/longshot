@@ -81,6 +81,20 @@ bool menu_game_setting(const char* key, int* out) {
     return true;
 }
 
+bool menu_game_row_values(const int* value, int* now, int* fallback) {
+    const MkwVkHost* g = game_side();
+    if (!g || !value) return false;
+    for (const Kept& k : kept) {
+        if (&k.value != value) continue;
+        const GameSettingRow* r = row_now(k.key.c_str());
+        if (!r) return false;
+        *now = g->game_setting_get(k.key.c_str());
+        *fallback = r->default_value;
+        return true;
+    }
+    return false;
+}
+
 void menu_game_set(const char* key, int value) {
     if (const MkwVkHost* g = game_side(); g && g->game_setting_set) g->game_setting_set(key, value);
 }

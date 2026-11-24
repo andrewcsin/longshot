@@ -3336,15 +3336,36 @@ void cmd_arg_put(const GameModCommand& c, const GameModCommandArg& a, const std:
         if (e.first == k) return void(e.second = json);
     cmd_args.push_back({k, json});
 }
+/// A text argument's text now: its JSON string's, \" \\ and \/ undone; *plain false when it holds anything else (another
+/// escape, kept as written, or a byte past printable ASCII): the menu's field does not type it
+std::string cmd_arg_string(const GameModCommand& c, const GameModCommandArg& a, bool* plain = nullptr) {
+    const std::string j = cmd_arg_json(c, a);
+    std::string t;
+    bool ok = true;
+    for (size_t i = 1; i + 1 < j.size(); i++) {
+        if (j[i] == '\\' && i + 2 < j.size() && strchr("\"\\/", j[i + 1])) t += j[++i];
+        else ok = ok && j[i] != '\\' && j[i] >= 0x20 && j[i] <= 0x7e, t += j[i];
+    }
+    if (plain) *plain = ok;
+    return t;
+}
 /// Its value as the line shows it
 std::string cmd_arg_text(const GameModCommand& c, const GameModCommandArg& a) {
     const std::string j = cmd_arg_json(c, a);
     if (a.kind == GAME_ARG_TOGGLE) return j == "true" ? "On" : "Off";
     if (a.kind == GAME_ARG_NUMBER) return j;
-    // (a JSON string: its text, the escapes undone well enough for a cell)
-    std::string t;
-    for (size_t i = 1; i + 1 < j.size(); i++) t += j[i] == '\\' && i + 2 < j.size() ? j[++i] : j[i];
+    const std::string t = cmd_arg_string(c, a);
     return t.empty() ? std::string("(empty)") : t;
+}
+/// A text argument typed in the menu's field (keyboard and controller alike, as a mod's text setting is): its Enter keeps
+/// the text as the argument's value until the palette runs the command
+TextField cmd_field;
+std::string cmd_field_key;   // (the argument it types: cmd_arg_key's)
+const char* cmd_field_apply() {
+    for (auto& e : cmd_args)
+        if (e.first == cmd_field_key) return e.second = json_string(cmd_field.text), nullptr;
+    cmd_args.push_back({cmd_field_key, json_string(cmd_field.text)});
+    return nullptr;
 }
 /// The command run: its arguments as they are now, sent by its mod's id
 bool cmd_run(const GameModCommand& c) {
@@ -3395,7 +3416,20 @@ void mods_shared_tick(const GameModsSnapshot* m, const ModLine& l, const bool* p
                 cmd_arg_put(c, a, json_number(v)), used = true;
             }
             break;
-        default: break;   // (a text: the mod's default; the menu types none)
+        default:   // (a text: typed in the menu's field; one it cannot hold is not cut short by an edit)
+            if (!press[7]) break;
+            bool plain = false;
+            if (const std::string t = cmd_arg_string(c, a, &plain); plain && t.size() < sizeof cmd_field.text) {
+                cmd_field.max = (int)sizeof cmd_field.text - 1, cmd_field.allow = nullptr, cmd_field.pad_chars = mod_text_pad_chars;
+                text_set(cmd_field, t.c_str());
+                cmd_field_key = cmd_arg_key(c, a);
+                edit_start(cmd_field, cmd_field_apply);
+            } else {
+                mods_shared_note = "Longer than the menu's field holds, or not plain text: its mod's default is kept.";
+                mods_shared_note_k = l.index;
+            }
+            used = true;
+            break;
         }
         return;
     }
@@ -3474,7 +3508,11 @@ void mods_shared_help(const GameModsSnapshot* m, const ModLine& l, std::string& 
         if (l.index < 0 || l.index >= m->ncommands || l.sub < 0 || l.sub >= m->commands[l.index].nargs) return;
         const GameModCommandArg& a = m->commands[l.index].args[l.sub];
         title = a.label ? a.label : "?", help = std::string("What ") + (m->commands[l.index].label ? m->commands[l.index].label : "the command") + " is run with.";
-        hint = a.kind == GAME_ARG_TEXT ? "Text: the mod's own; the menu does not type one." : "Left and Right change it.";
+        const bool typing = editing == &cmd_field && cmd_field_key == cmd_arg_key(m->commands[l.index], a);
+        hint = typing ? "Type it: Enter keeps it, Esc puts it back. With the controller, Up and Down choose a character, the right "
+                        "shoulder adds one and the left removes one."
+             : a.kind == GAME_ARG_TEXT ? (mods_shared_note_k == l.index && !mods_shared_note.empty() ? mods_shared_note : "Enter types it.")
+                                       : "Left and Right change it.";
         return;
     }
     case 'u': {
@@ -3706,7 +3744,8 @@ void draw_shared_line(ui::Ctx& c, const GameModsSnapshot* m, const ModLine& l, I
         const GameModCommandArg& a = cm.args[l.sub];
         name_cell(c, ImVec2(na.x + 28 * s, na.y), nb, a.label ? a.label : "?", selected);
         if (a.kind == GAME_ARG_TOGGLE) halves_cell(c, va, vb, "Off", "On", cmd_arg_json(cm, a) == "true", selected, false);
-        else choice_cell(c, va, vb, cmd_arg_text(cm, a), selected, a.kind != GAME_ARG_TEXT, a.kind != GAME_ARG_TEXT, a.kind == GAME_ARG_TEXT);
+        else if (a.kind == GAME_ARG_TEXT && editing == &cmd_field && cmd_field_key == cmd_arg_key(cm, a)) text_cell(c, va, vb, cmd_field, selected, true, "");
+        else choice_cell(c, va, vb, cmd_arg_text(cm, a), selected, a.kind != GAME_ARG_TEXT, a.kind != GAME_ARG_TEXT);
         return;
     }
     case 'u': {

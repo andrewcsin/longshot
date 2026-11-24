@@ -193,8 +193,8 @@ fn a_mod_without_its_grant_waits_and_the_prompt_asks() {
     assert!(written.contains("\"granted\": [\"storage\"]"), "{written}");
 }
 
-/// The renderer in this build draws no permission prompt: a mod that lacks a grant waits, saying where to grant it,
-/// and no prompt waits for an answer that cannot come.
+/// A host whose renderer draws no permission prompt (`Drawn::prompts` false): a mod that lacks a grant waits, saying
+/// where to grant it, and no prompt waits for an answer that cannot come.
 #[test]
 fn with_no_prompt_drawn_a_mod_without_its_grant_says_where_to_grant_it() {
     let disk = Arc::new(MemDisk::new());

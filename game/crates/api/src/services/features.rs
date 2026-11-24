@@ -304,6 +304,9 @@ mod tests {
         assert!(services.feature(*item), "a stage's declarations were added");
     }
 
+    /// What a host's renderer does not draw (`Drawn::default()`: the tests' services) is absent, so `has()` says so and
+    /// the calls throw NotAvailableError rather than wait for ever. The game's own renderer draws the prompt
+    /// (`longshot-game`'s `hosts::drawn`).
     #[test]
     fn what_no_renderer_draws_is_absent() {
         let services = Services::for_tests(std::sync::Arc::new(crate::disk::MemDisk::new()));

@@ -7,7 +7,7 @@
 //! inside a dungeon are maps of their own (`GohmaStage`): they get the fight's name. The table and its rules are
 //! `oot::sysmods::area_names` ([`name`] is that one).
 //!
-//! **The banner.** While its setting (`area_name_banner`, the Gameplay tab, on by default) is on, the mod reads the
+//! **The banner.** While its setting (`area_name_banner`, the Gameplay tab, off by default) is on, the mod reads the
 //! game's state each frame (`state.read`) and, when play begins on a map other than the last one it saw, shows the
 //! map's name in a small banner at the top centre (`ui.hud`: a `longshot/ui` HUD root holding a Canvas), whole for
 //! [`SHOWN_S`] seconds and then faded out over [`FADE_S`]. A load screen, a movie and the pause screen never show one;
@@ -57,7 +57,8 @@ pub fn setting() -> SettingDecl {
     SettingDecl {
         key: Cow::Borrowed(BANNER),
         kind: SettingKind::Toggle,
-        default: SettingValue::Bool(true),
+        // (off out of the box: the banner is new, English only, and changes what a player sees)
+        default: SettingValue::Bool(false),
         label: Cow::Borrowed("Area name banner"),
         help: Cow::Borrowed(
             "Shows the name of the place at the top of the screen for a few seconds when you enter a new area.",
@@ -280,7 +281,7 @@ impl AreaNames {
     }
 
     fn on(cx: &mut ModCx<'_>) -> bool {
-        cx.settings().get_bool(BANNER).unwrap_or(true)
+        cx.settings().get_bool(BANNER).unwrap_or(false)
     }
 }
 
@@ -339,7 +340,7 @@ mod tests {
         assert!(m.sites.is_empty());
         assert_eq!(m.settings.len(), 1);
         assert_eq!(m.settings[0].key, BANNER);
-        assert_eq!(m.settings[0].default, SettingValue::Bool(true), "on by default");
+        assert_eq!(m.settings[0].default, SettingValue::Bool(false), "off by default");
     }
 
     #[test]

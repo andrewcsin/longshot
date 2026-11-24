@@ -95,6 +95,8 @@ pub const SUBSCRIBERS: usize = 12;
 /// The running site's context: the guest thread's registers and the chain's place.
 pub struct SiteCx<'g, 'c> {
     guest: GuestCtx<'g>,
+    /// The site that runs (its index): the plain trampoline's has no chain to name it.
+    site: usize,
     chain: &'c Chain,
     at: usize,
     answers: bool,
@@ -110,7 +112,7 @@ impl<'g> SiteCx<'g, '_> {
     /// The site that runs.
     #[must_use]
     pub fn site(&self) -> SiteId {
-        SiteId(self.chain.site)
+        SiteId(self.site)
     }
 
     /// Whether this callback is the site's answerer: its answer is the site's, and it may write the site's
@@ -188,12 +190,11 @@ pub(crate) struct CoreEntry {
 
 /// A site's chain as published.
 pub(crate) struct Chain {
-    site: usize,
     wraps: Vec<Handler>,
     core: Vec<CoreEntry>,
 }
 
-static EMPTY_CHAIN: Chain = Chain { site: 0, wraps: Vec::new(), core: Vec::new() };
+static EMPTY_CHAIN: Chain = Chain { wraps: Vec::new(), core: Vec::new() };
 
 /// Each site's published chain (null when nothing runs there).
 static CHAINS: [AtomicPtr<Chain>; SITE_COUNT] = [const { AtomicPtr::new(core::ptr::null_mut()) }; SITE_COUNT];
@@ -212,7 +213,7 @@ pub(crate) fn dispatch(i: usize, c: *mut Ctx) -> c_int {
     // replaced, and this hook is counted in from before its load until after its last use. c is the context the
     // lifted code handed this hook.
     if let (Some(chain), Some(guest)) = (unsafe { p.as_ref() }, unsafe { GuestCtx::from_raw(c) }) {
-        let mut cx = SiteCx { guest, chain, at: 0, answers: true, callee: host_sys::call::site_callee() };
+        let mut cx = SiteCx { guest, site: i, chain, at: 0, answers: true, callee: host_sys::call::site_callee() };
         r = cx.run_link();
     }
     READERS[i].fetch_sub(1, Ordering::Release);
@@ -229,7 +230,8 @@ pub(crate) fn plain(i: usize, c: *mut Ctx) -> c_int {
     let f: SiteFn = unsafe { core::mem::transmute::<*mut (), SiteFn>(p) };
     // SAFETY: c is the context the lifted code handed this hook.
     let Some(guest) = (unsafe { GuestCtx::from_raw(c) }) else { return 0 };
-    let mut cx = SiteCx { guest, chain: &EMPTY_CHAIN, at: 0, answers: true, callee: host_sys::call::site_callee() };
+    let mut cx =
+        SiteCx { guest, site: i, chain: &EMPTY_CHAIN, at: 0, answers: true, callee: host_sys::call::site_callee() };
     f(&mut cx)
 }
 
@@ -432,7 +434,7 @@ fn publish(reg: &mut Registry, i: usize) {
     let live = !wraps.is_empty() || !core.is_empty();
     let plain_owner =
         if wraps.is_empty() && core.len() == 1 && core[0].answers { Some(core[0].handler.clone()) } else { None };
-    let chain = live.then(|| Box::new(Chain { site: i, wraps, core }));
+    let chain = live.then(|| Box::new(Chain { wraps, core }));
     let new_ptr = chain.map_or(core::ptr::null_mut(), Box::into_raw);
     // (the chain first, then the slot, then the flag: a hook that sees the flag calls a callback that has what it
     // needs. Off: the flag first)
@@ -655,12 +657,17 @@ mod tests {
         1
     }
 
+    /// 1 when the site the handler is told is camera.view.
+    fn at_camera_view(cx: &mut SiteCx<'_, '_>) -> i32 {
+        i32::from(cx.site() == site("camera.view"))
+    }
+
     #[test]
     fn an_owner_alone_is_called_through_the_plain_trampoline() {
         let s = site("camera.view");
-        set_owner(s, Some(Handler::Fn(answer_one))).unwrap();
+        set_owner(s, Some(Handler::Fn(at_camera_view))).unwrap();
         assert_eq!(SITES[s.0].slot.load(Ordering::Acquire), SITES[s.0].plain as *mut ());
-        assert_eq!(run(s), 1);
+        assert_eq!(run(s), 1, "called, and told its site (no chain names it)");
         set_owner(s, None).unwrap();
         assert_eq!(run(s), -1, "off");
     }

@@ -474,3 +474,35 @@ fn a_host_store_on_the_gpu_bitmap_marks_when_its_last_page_is_the_gpu_s() {
     assert!(Command::new(&exe).status().unwrap().success(), "both pages marked, and only those");
     let _ = std::fs::remove_dir_all(&d);
 }
+
+#[test]
+fn a_mods_own_sites_are_placed_keyed_and_listed() {
+    let dir = scratch("mod-sites");
+    let mut o = options(&dir);
+    assert_eq!(run(&o, &quiet()).unwrap().how, How::Lifted);
+    assert!(!o.gen_dir.join("mod_sites.txt").exists(), "no mods' sites: no list");
+    let table = |sig: &str| {
+        format!(
+            "format = 1\n[[site]]\nname = \"call\"\ndoc = \"f1 is called\"\nat = \"entry\"\nshape = \"event\"\n\
+             thread = \"worker\"\nsignature = \"{sig}\"\nargs = [\"x0:ptr:obj\"]\n"
+        )
+    };
+    let m =
+        |id: &str, sig: &str| sites::modsites::ModTable { id: id.into(), hash: "sha256:00".into(), text: table(sig) };
+    // (one found once in f1, one found nowhere: the second is listed with why, and changes nothing)
+    o.mod_sites = vec![m("a/b", "91000400 94000003"), m("c/d", "91000800")];
+    let placed = run(&o, &quiet()).unwrap();
+    assert_eq!((placed.how, placed.edited), (How::Lifted, 1));
+    let unit = std::fs::read_to_string(o.gen_dir.join(format!("lifted_{F1:08x}.ll"))).unwrap();
+    assert!(unit.contains("@hos_site_on_modsite_s0") && unit.contains("hos_site_fn_modsite_s0"), "{unit}");
+    let list = std::fs::read_to_string(o.gen_dir.join("mod_sites.txt")).unwrap();
+    let lines: Vec<&str> = list.lines().collect();
+    assert_eq!(lines[1], "a/b\tsha256:00\tcall\t0\tworker\tevent\tentry\t0\t-\tx0:ptr:obj\t-\t", "{list}");
+    assert!(lines[2].starts_with("c/d\tsha256:00\tcall\t-\t") && lines[2].ends_with("not found in this game's code"));
+    assert_eq!(run(&o, &quiet()).unwrap().how, How::Unchanged, "the same mods: the same key");
+    // (the list taken away: the lift's key holds it, so the hook goes and so does the list)
+    o.mod_sites.clear();
+    let plain = run(&o, &quiet()).unwrap();
+    assert_eq!((plain.how, plain.edited), (How::Lifted, 0));
+    assert!(!o.gen_dir.join("mod_sites.txt").exists());
+}

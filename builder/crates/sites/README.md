@@ -21,6 +21,9 @@ turns into mid IR.
 - [`src/host.rs`](src/host.rs): `HostList`, the host's list `game/sites.def` (a flag and a callback slot per site,
   the values the inline rules read).
 - [`src/code.rs`](src/code.rs): what the resolver reads of the game: a module's code and the lift's functions.
+- [`src/modsites.rs`](src/modsites.rs): the mods' own sites (a manifest mod's `sites.toml`, the unsafe tier): the
+  mods' rules, each mod's sites found and placed after the game's, whole or not at all, a slot of the game side's pool
+  each (`modsite.s<k>`), and the game folder's `mod_sites.txt`.
 
 ## Used by / uses
 

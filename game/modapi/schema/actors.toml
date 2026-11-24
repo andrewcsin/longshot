@@ -1,13 +1,13 @@
-# The module "longshot/actors": the game's live actors (spec 9.3), over the actor service (host/game/actors.h;
-# host/modapi/actors.c). What the game gives and how sure each part is: docs/dev/reference/actors.md. Writes (actors.write: life,
+# The module "longshot/actors": the game's live actors (spec 9.3), over the actor service (oot::actors;
+# api::services::actors). What the game gives and how sure each part is: docs/dev/reference/actors.md. Writes (actors.write: life,
 # position, rotation, velocity, visibility) are queued at the call and made by the game's own thread for that actor, at
 # its next update (the site actors.write), each through the game's own setter; scale is not offered. Spawning
-# (actors.spawn, actors.remove) asks the game's own create and delete from Link's update (host/game/spawn.h, the calls
-# co-op's #68 makes its bodies with); host/modapi/spawn.c. actors.despawn (permission actors.remove) asks the same delete
+# (actors.spawn, actors.remove) asks the game's own create and delete from Link's update (oot::spawn, the calls
+# co-op's #68 makes its bodies with); api::services::actors. actors.despawn (permission actors.remove) asks the same delete
 # for an actor of the game's. The liftables' events are the liftable component's state,
 # read at the poll. Attaching (attach, detach) is the game's model bind, made at the child's own update (the site
-# actors.bind; host/game/attach.h, host/modapi/attach.c); answer() fills the tables the sites actors.query.* read where a
-# behaviour tree's query stores its answer (host/game/queries.h).
+# actors.bind; oot::attach, api::services::actors); answer() fills the tables the sites actors.query.* read where a
+# behaviour tree's query stores its answer (oot::queries).
 
 [namespace]
 name = "actors"

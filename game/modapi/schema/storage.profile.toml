@@ -1,4 +1,4 @@
-# storage.profile: the mod's data with the mod list. A Store (types.toml); host/modapi/storage.c; docs/modding/storage.md.
+# storage.profile: the mod's data with the mod list. A Store (types.toml); api::storage; docs/modding/storage.md.
 
 [namespace]
 name = "storage.profile"

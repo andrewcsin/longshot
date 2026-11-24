@@ -1,5 +1,5 @@
 # rules.skips: one-shot events (cutscenes) skipped by name, for randomizers and speedrun mods (SkipRule, types.toml;
-# host/modapi/rules.c over host/game/skips.h). Applied in C at the three sites Skip opening uses (opening.request,
+# api::services::rules over oot::skips). Applied at the three sites Skip opening uses (opening.request,
 # opening.timeline, opening.skipQuery): the event's timelines left unstarted and its script told it was skipped.
 
 [namespace]

@@ -1,6 +1,7 @@
-# The module "longshot/audio": a mod's own sounds. Where each piece is in the host: host/modapi/audio.c (the API's half:
-# the services, the voices' places from the camera each frame) and host/modapi/audio_mix.c (the decoding thread, the
-# voices and the mods' bus, mixed after the game's own mix by host/nn_audio.c's mixer thread); docs/modding/audio.md is the
+# The module "longshot/audio": a mod's own sounds. Where each piece is: api::services::audio (the API's half: the
+# services, the voices' places from the camera each frame) and api::services::audio_mix (the decoding thread, the voices
+# and the mods' bus, mixed after the game's own mix by host/nn_audio.c's mixer thread through game_audio_mix; Ogg Vorbis
+# decoded by longshot-game::hosts::Ogg); docs/modding/audio.md is the
 # guide.
 
 [namespace]

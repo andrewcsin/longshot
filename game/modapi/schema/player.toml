@@ -1,7 +1,7 @@
 # The module "longshot/player": Link: read (state.read), and his life and rupees written (state.write). set() writes the
 # flag each field of its record is (game.flags.toml's [[range]] names it) with the same checks as game.flags.set. His
 # position (setPosition) goes through his character controller's own method, a request it applies at its next step, made on
-# his own thread by the site actors.write as longshot/actors' setPosition is (host/game/actors.c; docs/dev/reference/actors.md).
+# his own thread by the site actors.write as longshot/actors' setPosition is (oot::actors; docs/dev/reference/actors.md).
 
 [namespace]
 name = "player"

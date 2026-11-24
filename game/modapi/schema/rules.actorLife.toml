@@ -1,5 +1,5 @@
-# rules.actorLife: an actor's health when the game sets it up (ActorLifeRule, types.toml; host/modapi/rules.c over
-# host/game/rules.h). Applied in C where the game sets an actor's life component from its data, as the actor is created
+# rules.actorLife: an actor's health when the game sets it up (ActorLifeRule, types.toml; api::services::rules over
+# oot::rules). Applied where the game sets an actor's life component from its data, as the actor is created
 # (and when the game resets it): the inline sites rules.lifeInitMax and rules.lifeInit (docs/dev/reference/actors.md#an-actors-life-at-spawn).
 
 [namespace]

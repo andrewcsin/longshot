@@ -1,10 +1,10 @@
-# storage.global: the mod's data with the mod, for all play on this PC. A Store (types.toml); host/modapi/storage.c;
+# storage.global: the mod's data with the mod, for all play on this PC. A Store (types.toml); api::storage;
 # docs/modding/storage.md.
 #
-# The name `global`: Lua 5.5 reserves it for its global declarations. It is kept (generate.py's RESERVED leaves it
-# out, saying why): the Lua adapter, after 1.0, is built with LUA_COMPAT_GLOBAL, under which `global` is a keyword only
-# at the start of a declaration, so `storage.global.get(k)` reads the same in Lua as in JavaScript; without that, a Lua
-# script would write storage["global"]. Decided with the storage reshape (docs/modding/storage.md#the-three-scopes).
+# The name `global`: Lua 5.5 reserves it for its global declarations. It is kept (the schema crate's RESERVED list,
+# game/crates/schema/src/load.rs, does not hold it): the Lua adapter, after 1.0, is built with LUA_COMPAT_GLOBAL, under
+# which `global` is a keyword only at the start of a declaration, so `storage.global.get(k)` reads the same in Lua as
+# in JavaScript; without that, a Lua script would write storage["global"]. Decided with the storage reshape (docs/modding/storage.md#the-three-scopes).
 
 [namespace]
 name = "storage.global"

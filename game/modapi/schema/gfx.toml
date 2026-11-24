@@ -1,4 +1,5 @@
-# The module "longshot/gfx": the mod's own screen effects (spec 10.3). The host's half is host/modapi/gfx.c, the renderer's
+# The module "longshot/gfx": the mod's own screen effects (spec 10.3). The game side's half is api::services::gfx
+# (published through longshot-game::post), the renderer's
 # gpu/vk/vk_effects.cpp, and the template a shader keeps gpu/vk/fx_spirv.h; docs/modding/gfx.md is the guide, and
 # docs/dev/reference/architecture.md#screen-effects the renderer's rules.
 

@@ -18,8 +18,8 @@
 //! - budget hints (spec 7.5): scripts past the 2 MB a package's script may be, every-frame callbacks, an
 //!   `actors.list()` with no filter, a loop that cannot end.
 //!
-//! Not ported: lint.js's check that an `.anim.bfres` is `longshot-mod anim`'s output of the glTF beside it (`anim` is
-//! not a command of the builder's); such a file outside `romfs/` is refused as a game file.
+//! An `.anim.bfres` outside `romfs/` that `mod anim` makes again byte for byte from the glTF beside it is the author's
+//! own ([`crate::anim::authored`]), not a game file.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
@@ -561,6 +561,10 @@ fn package(m: &ModDir, shipped: &[Shipped], report: &mut Report) {
             script_bytes = script_bytes.saturating_add(std::fs::metadata(&f.path).map_or(0, |md| md.len()));
         }
         let Some(kind) = game_format(&f.rel, &f.path) else { continue };
+        // (an animation of the author's: mod anim's of the glTF beside it, made again byte for byte)
+        if crate::anim::authored(&f.path).is_some() {
+            continue;
+        }
         if f.rel.starts_with("romfs/") {
             report.warning(
                 "package.romfs",
@@ -576,7 +580,13 @@ fn package(m: &ModDir, shipped: &[Shipped], report: &mut Report) {
                 Some(&f.rel),
                 format!(
                     "{kind}, outside romfs/: a package carries scripts, typed patches, text and authored assets, never \
-                     the game's own files or anything made from them (spec 12.5)"
+                     the game's own files or anything made from them (spec 12.5){}",
+                    if f.rel.to_ascii_lowercase().ends_with(".anim.bfres") {
+                        "; an animation of your own is kept with the glTF mod anim made it of, beside it under the same \
+                         name, so mod check can make it again and see it is yours"
+                    } else {
+                        ""
+                    }
                 ),
             );
         }
@@ -763,6 +773,27 @@ mod tests {
         let l = lint_of(s.path());
         assert!(has(&l, &["error data/thing.dat", "a SARC archive, outside romfs/"]), "{l:#?}");
         assert!(has(&l, &["warning romfs/Pack/A.pack.zs", "in romfs/: a repository's review holds"]), "{l:#?}");
+    }
+
+    #[test]
+    fn an_animation_of_the_authors_is_kept_with_its_gltf() {
+        let ex = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../assets/modding/examples/puffed-cucco/anims");
+        let gltf = std::fs::read_to_string(ex.join("puff.gltf")).expect("the glTF");
+        let anim = std::fs::read(ex.join("puff.anim.bfres")).expect("its file");
+        let s = test_mod("lint-anim", json!({}), &[("anims/puff.gltf", &gltf)]);
+        s.write("anims/puff.anim.bfres", &anim);
+        let l = lint_of(s.path());
+        assert!(!has(&l, &["anims/puff.anim.bfres"]), "{l:#?}");
+        // (one byte of its curves changed: not what its glTF makes, so it may be the game's)
+        let mut changed = anim.clone();
+        let at = changed.len() - 9;
+        changed[at] ^= 0x40;
+        s.write("anims/puff.anim.bfres", &changed);
+        assert!(has(&lint_of(s.path()), &["error anims/puff.anim.bfres", "a BFRES model, outside romfs/"]));
+        // (and with no glTF beside it, the error says to keep it)
+        std::fs::remove_file(s.path().join("anims/puff.gltf")).expect("removed");
+        s.write("anims/puff.anim.bfres", &anim);
+        assert!(has(&lint_of(s.path()), &["error anims/puff.anim.bfres", "kept with the glTF mod anim made it of"]));
     }
 
     #[test]

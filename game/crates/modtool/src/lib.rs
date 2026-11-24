@@ -12,6 +12,7 @@
 //! One implementation of each part: the manifest is `api`'s, TypeScript is `script`'s (oxc, as the game compiles
 //! it), formatting `mod-format`'s, packages and assets `content`'s.
 
+mod anim;
 mod apitypes;
 pub mod args;
 mod cmd;
@@ -56,6 +57,8 @@ pub const USAGE: &str = "usage: Longshot.exe [--profile DIR] [--output text|json
     run [folder]                        play the profile with this mod linked in, reloaded on change
     vendor [folder]                     the npm packages it imports copied into vendor/
     pack [folder] [--out FILE]          an .lsmod of the mod
+    anim <file.gltf> [--out FILE] [--fps 30] [--loop] [--name NAME]
+                                        a glTF's animations as an animation file the game reads
     publish [folder]                    the release: lint, pack or pin the commit, the repo entry
     data [--out FILE]                   the game data reference, from your own game (never share it)
 
@@ -115,6 +118,7 @@ fn dispatch(command: &str, rest: &[OsString], cx: &BuilderCx<'_>, out: &mut Out)
         "run" => cmd::run::run(rest, cx, out),
         "vendor" => cmd::vendor::run(rest, cx, out),
         "pack" => cmd::pack::run(rest, cx, out),
+        "anim" => cmd::anim::run(rest, cx, out),
         "publish" => cmd::publish::run(rest, cx, out),
         "data" => cmd::data::run(rest, cx, out),
         "serve" => cmd::serve::run(rest, cx, out),

@@ -174,8 +174,11 @@ fn le32(b: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
 }
 
-/// A GLB's JSON chunk and its BIN chunk.
-fn glb(data: &[u8]) -> Result<(&[u8], Option<&[u8]>), GltfError> {
+/// A GLB's JSON chunk and its BIN chunk (`mod anim` reads a glTF's animations with it too).
+///
+/// # Errors
+/// A header or chunk that is not a GLB's.
+pub fn glb(data: &[u8]) -> Result<(&[u8], Option<&[u8]>), GltfError> {
     const JSON: u32 = 0x4E4F_534A;
     const BIN: u32 = 0x004E_4942;
     let (Some(version), Some(length)) = (le32(data, 4), le32(data, 8)) else {
@@ -211,8 +214,11 @@ fn glb(data: &[u8]) -> Result<(&[u8], Option<&[u8]>), GltfError> {
     }
 }
 
-/// `data:<mime>;base64,<data>`'s bytes.
-fn data_uri(uri: &str, cap: usize) -> Result<Vec<u8>, GltfError> {
+/// `data:<mime>;base64,<data>`'s bytes, at most about `cap`.
+///
+/// # Errors
+/// A URI that is not base64 data, or over `cap`.
+pub fn data_uri(uri: &str, cap: usize) -> Result<Vec<u8>, GltfError> {
     let Some((head, body)) = uri.split_once(',') else { return err("a data: URI without its data") };
     if !head.ends_with(";base64") {
         return err("a data: URI that is not base64");
@@ -246,7 +252,10 @@ fn base64(s: &str) -> Option<Vec<u8>> {
 }
 
 /// A relative URI with its percent-escapes decoded.
-fn unescape(uri: &str) -> Result<String, GltfError> {
+///
+/// # Errors
+/// A bad `%`-escape, or bytes that are not UTF-8.
+pub fn unescape(uri: &str) -> Result<String, GltfError> {
     let b = uri.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;

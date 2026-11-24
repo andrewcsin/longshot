@@ -1,5 +1,6 @@
 //! The commands, one module each.
 
+pub(crate) mod anim;
 pub(crate) mod check;
 pub(crate) mod data;
 pub(crate) mod format;

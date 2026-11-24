@@ -397,7 +397,7 @@ mod tests {
     }
 
     #[test]
-    fn every_example_passes_but_the_one_that_breaks_every_rule_and_an_authored_animation() {
+    fn every_example_passes_but_the_one_that_breaks_every_rule() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../assets/modding/examples");
         let mut mods = Vec::new();
         let mut stack = vec![root.clone()];
@@ -420,14 +420,6 @@ mod tests {
             let name = d.strip_prefix(&root).unwrap_or(d).display().to_string();
             // (misbehaving breaks the API's rules at run time on purpose, for the tests of the game's limits)
             if name == "misbehaving" {
-                continue;
-            }
-            // (puffed-cucco keeps the .anim.bfres `longshot-mod anim` made of its own glTF; telling that from a game
-            // file needs that glTF made into the same bytes again, a writer the builder does not have yet)
-            if name == "puffed-cucco"
-                && errors.len() == 1
-                && errors[0].starts_with("package.game_file anims/puff.anim.bfres: a BFRES model, outside romfs/")
-            {
                 continue;
             }
             if !errors.is_empty() {

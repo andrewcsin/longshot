@@ -2241,6 +2241,8 @@ static void hand_over(int argc, char **argv) {
     memset(&si, 0, sizeof si), si.cb = sizeof si;
     if (CreateProcessW(wbuilder, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
         CloseHandle(pi.hThread), CloseHandle(pi.hProcess);
+        void hos_crash_clean_end(void);
+        hos_crash_clean_end();   /* (a normal exit: the builder plays it. Before the record starts, so nothing to clear) */
         ExitProcess(0);
     }
     free(cmd);

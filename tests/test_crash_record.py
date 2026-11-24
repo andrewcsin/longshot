@@ -88,7 +88,7 @@ def source_contract():
     expected = {
         "control.c": ["ExitProcess(0);"],
         "display.c": ["ExitProcess(1);", "ExitProcess(1);"],  # a window that failed to start; the renderer did not start (#2102)
-        "hos_main.c": ["ExitProcess(result);"],
+        "hos_main.c": ["ExitProcess(0);", "ExitProcess(result);"],  # handed over to the builder; the game's end
         "hos_relaunch.c": ["ExitProcess(0);"],
         "hos_svc.c": ["ExitProcess(0);"],
         "hos_thread.c": ["ExitProcess(3);"],  # fatal: record, not a clean end

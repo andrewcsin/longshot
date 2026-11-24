@@ -42,6 +42,10 @@ pub enum SarcError {
     /// members or 4 GiB).
     #[error("the archive would be too large")]
     TooLarge,
+    /// Two members of different names have one hash (a mod's name colliding with another): the game finds members by
+    /// hash, and could not tell them apart.
+    #[error("two members of different names have one hash: the game could not tell them apart")]
+    HashClash,
 }
 
 impl SarcError {
@@ -52,6 +56,7 @@ impl SarcError {
             SarcError::Unreadable => "sarc.unreadable",
             SarcError::CopyUnreadable { .. } => "sarc.copy_unreadable",
             SarcError::TooLarge => "sarc.too_large",
+            SarcError::HashClash => "sarc.hash_clash",
         }
     }
 }
@@ -221,6 +226,10 @@ fn arc_write(nodes: &mut [Node<'_>], key: u32, version: u16, cap: u64) -> Result
         return Err(SarcError::TooLarge);
     }
     nodes.sort_by(|x, y| x.hash.cmp(&y.hash).then(x.name.cmp(y.name)).then(x.at.cmp(&y.at)));
+    // (one name several times is a group, as the layout archives hold; two names of one hash are not)
+    if nodes.windows(2).any(|w| w[0].hash == w[1].hash && w[0].name != w[1].name) {
+        return Err(SarcError::HashClash);
+    }
     let mut off = Vec::with_capacity(nodes.len());
     let (mut names_len, mut pos, mut align_max) = (0u64, 0u64, ALIGN_MIN);
     for n in nodes.iter() {

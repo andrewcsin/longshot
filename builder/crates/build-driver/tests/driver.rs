@@ -329,9 +329,19 @@ fn index_takes_the_same_nup_moved_and_names_it_in_the_record() {
     assert!(!game.romfs_done.load(Ordering::SeqCst), "nothing indexed from another .nup");
     assert_eq!(named(), GameSource::Nup(old.clone()));
 
+    // (make_game's game in bin/, an old builder's exefs copy: the one game there is to play until a build installs
+    // one, so the index leaves them)
+    std::fs::create_dir_all(out.join("bin")).unwrap();
+    std::fs::create_dir_all(out.join(".longshot_exefs")).unwrap();
+    for f in ["bin/longshot", "bin/longshot_vk.so", ".longshot_exefs/main"] {
+        std::fs::write(out.join(f), b"old game").unwrap();
+    }
     build::index_only(&GameSource::from_path(&moved).unwrap(), &out, &st, &r()).unwrap();
     assert!(game.romfs_done.load(Ordering::SeqCst));
     assert_eq!(named(), GameSource::Nup(std::path::absolute(&moved).unwrap()));
+    for f in ["bin/longshot", "bin/longshot_vk.so", ".longshot_exefs/main"] {
+        assert!(out.join(f).is_file(), "the index removed {f}, with no game installed in its place");
+    }
 }
 
 /// Assets standing in: the texts as `TEXT` says, written where the finish's assets go.

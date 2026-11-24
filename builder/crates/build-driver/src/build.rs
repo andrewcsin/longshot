@@ -769,7 +769,11 @@ pub fn index_only(game: &GameSource, out: &Path, st: &Stages, r: &Reporter) -> R
     }
     // (in place: a developer's command, or a game folder whose game is already built)
     let placed = st.game.romfs(game, out, out, r)?;
-    folder::after_swap(out, &placed.remove, placed.romfs_dir);
+    // (only the index's own removals: nothing was installed, so an old builder's game in `bin/` stays playable)
+    let gone = folder::index_removals(out, &placed.remove, placed.romfs_dir);
+    if !gone.is_empty() {
+        r.log(format!("the game folder: {} removed (the index has none of them)", gone.join(", ")));
+    }
     r.log(format!("romfs: {} files, {:.1} GB", placed.files, placed.bytes as f64 / GB as f64));
     if let Ok(mut rec) = Record::read(out)
         && matches!(rec.game, GameSource::Nup(_))

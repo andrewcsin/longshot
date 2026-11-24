@@ -7,6 +7,7 @@
 //! - [`runtime`]: the services, the loader and the script engine, made at the first acquire phase and stepped there;
 //! - [`hosts`], [`host`], [`post`], [`world`], [`reader`], [`packages`], [`spirv`]: what the services and the loader
 //!   are given of the host and the renderer;
+//! - [`ui`]: the mods' UI for the renderer (`game_ui_snapshot`, `game_ui_post`);
 //! - [`options`], [`menu`]: the options file's game lines and the Insert menu's game rows;
 //! - [`mods_page`]: the Insert menu's Mods tab (the loader's rows as C, the menu's edits);
 //! - [`net`]: the build's system mods' IPC endpoints, for the network engine (`game_system_ipc`);
@@ -30,6 +31,7 @@ pub mod control_mods;
 pub mod host;
 pub mod hosts;
 pub mod input;
+pub mod inspect;
 pub mod layout;
 pub mod menu;
 pub mod mod_tests;
@@ -46,6 +48,7 @@ pub mod runtime;
 pub mod spirv;
 pub mod sysmods;
 pub mod tables;
+pub mod ui;
 pub mod world;
 
 use core::ffi::c_int;

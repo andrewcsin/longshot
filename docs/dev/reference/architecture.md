@@ -602,10 +602,18 @@ untouched when no mod has a UI.
    mod when the drag ends), and a window the player closes is hidden by the renderer at once and by the game side when
    its event arrives, whatever the mod does (its `close` is a notice). A Canvas hears the pointer only in the window with
    the input, its moves capped at 30 a second (`kPointerEvery`).
-5. **The World roots' depth test never waits, and costs nothing without a World root.** This tree has no depth test yet
-   (`gpu/vk/modui_world_off.cpp`): every World root is drawn over the picture, its occlude taken as "none", and each
-   place that would test is one call that answers no (`world_depth_wanted`). When the test joins, it reads a copy of the
-   scene's depth only once the GPU has passed the recording that made it, and adds no fence or timeline wait.
+5. **The World roots' depth test never waits, and costs nothing without a World root.** The thread that presents publishes
+   the World roots it draws (`modui_tick`, `world_depth_publish`). At the frame's gameplay upscale, where the scene's
+   depth is whole (`vk_draw.cpp` `world_depth_at`, before any upscaler takes the dispatch; `vk_temporal.cpp`
+   `temporal_world_depth`, with the camera `temporal_note_scene_draw` took, engine or not), the recording copies five
+   depth texels around each root's point into a small mapped buffer (`vk_world_depth.cpp`). A later present reads that
+   copy only once `vk_timeline_completed()` has passed the recording's value. If every copy is still in flight, the
+   frame goes untested: no fence or timeline wait is added anywhere. Each tap's depth goes back to a distance through the
+   scene's own projection (`world_depth.h`; `fsr3_math.h`'s model), and the result reaches the game side as
+   `MKWVK_UI_EVENT_OCCLUDED` (`api::services::ui`) for its `mods: world:` line. With no World root that asks, each place
+   that would test is one relaxed load (`world_depth_wanted`). `tests/test_world_depth.py` checks this. A root of
+   `occlude="depth"` drawn in the scene is not tested here: the world layer tests each of its pixels
+   ([the world layer](#the-world-layer), rule 7).
 6. **A mod's pictures and drawing are data the snapshot holds, never work of the render thread's.** A mod's PNG is read
    and decoded by the game side on a thread of its own and capped (`services::ui::images`, the `lsmod-images` thread); a
    Canvas's draw list is checked and made one block by the game side (`services::ui::canvas`). Both are held by each
@@ -672,6 +680,108 @@ How a texture pack's image takes a game texture's place (the Modding API spec's 
 The renderer also exports `mkwvk_texture_decode` (`gpu/vk/texture_decode.cpp`, looked up by name by `host/rx_backend.c` when
 the back end loads, given to the game side as `hos_texture_decode`): level 0 of a BNTX texture made RGBA8 on the CPU for an
 upscale recipe's job, by texdecode's block-linear and ASTC decoders and its own BC1 to BC5 and BC7 ones (`tests/test_texture_decode.py`).
+
+## Screen effects
+
+Script mods' own fragment shaders over the picture (`longshot/gfx`, the Modding API spec's 10.3; an author reads
+[assets/modding/docs/gfx.md](../../../assets/modding/docs/gfx.md)). The game side keeps the list (`api::services::gfx`)
+and publishes each effect as a `GAME_PASS_SHADER` pass of `game_post_passes` (`longshot-game::post`); the renderer takes
+them (`gpu/vk/fx_list.h`), checks them against the template (`gpu/vk/fx_spirv.h`, plain C, no Vulkan) and draws them
+(`gpu/vk/vk_effects.cpp`); `tests/test_gfx_effects.py` checks them.
+
+1. **No effect, nothing runs.** `fx_poll` (once a present, beside `temporal_idle`) asks `game_post_passes` (MkwVkHost
+   version 55) and, until a mod's effect has been listed once, only compares the list's generation (the CRT filter's
+   pass is not an effect). The dispatch path asks `fx_any()`, one relaxed load, before it looks for the upscale's picture
+   or input; `upscale_picture` is looked for only with FSR 3.1 interpolation, ReShade, an effect on or a world layer to
+   draw. `RX_VK_FX=0` keeps every effect off for an A/B.
+2. **Nothing but checked SPIR-V reaches a driver.** The game side checks a shader against the template when the mod makes
+   the effect (`longshot-game::spirv`, the Rust port of `fx_spirv.h`, so the mod gets the reason), and the renderer
+   checks the same words again before `vkCreateShaderModule`. The template allows one fragment entry point, the picture
+   at set 0 binding 0, uv at location 0, one vec4 output, a push constant block of float vectors (the params, read by
+   name from the module), and nothing else: no buffer, storage image, specialization constant, discard, atomic, barrier
+   or pointer cast; every loop a counted one (constant start, bound and step, the counter left alone by the body), at
+   most 1,024 turns through loops inside each other and calls; back edges only from a loop's continue block; no
+   recursion. The renderer never compiles GLSL: `longshot-mod shaders` does, with the pinned glslang, and `-g` keeps the
+   source, which the game side compares with the mod's `.glsl`. The renderer copies a shader's words and params out of
+   the game side's list as it takes it (the list is valid only until its generation has changed twice).
+3. **The points are the gameplay upscale's.** Before it: the network's input (`fx_run(..., MKWVK_FX_BEFORE_UPSCALE)` ahead
+   of every stand-in in the dispatch path), square-root encoded, decoded for the shader and encoded again. After it:
+   `finish_upscale_picture`, on every path that writes the picture (FSR 3.1's, the temporal chain's, the TAAU
+   stand-in's, the network's own dispatch, the upscale stub's), **before** ReShade's and `framegen_hud_before`, so frame
+   generation's HUD-less copy and its made frames carry the effect. `beforeHud` (`GAME_PASS_OUTPUT`) is the same moment
+   in OoT (its HUD is drawn right after the upscale), after the `afterUpscale` effects. The input is not written where the
+   network reads it in another format than the image's (the fixed shares' RGB9E5 bits in a B10G11R11 image) or on the
+   stub's path: the effect is told `unsupported`.
+4. **The passes are the renderer's own images, the game's picture written once.** `fx_load.comp` copies the picture into an
+   RGBA16F image of the effects' own (one pair per size: render, output), each effect draws one full-screen triangle from
+   one into the other (dynamic rendering, push descriptors, the params as push constants), and `fx_store.comp` writes the
+   last back in the picture's format, finite and not below 0. Full barriers around them, `texture_written` after, and the
+   draw path's binds made again (`bound().reset()`, `descriptors_disturbed`).
+5. **GPU time is measured, capped and reported.** Two timestamps around each effect's pass, read back at the present
+   without waiting (a ring of 4 an effect); over `MKWVK_FX_BUDGET_US` (2 ms, `RX_VK_FX_BUDGET_US`) averaged over 8 frames,
+   or 8 times it in one frame, the effect is stopped for the session. Each effect's state, its GPU time and why it stopped
+   go to the game side through `game_post_report` when they change (its time every 60 presents), which the mod reads with
+   `info()`. Its pipeline is let go on the GPU timeline, as everything retired is.
+6. **The player switches each effect.** A mod's page in the Mods tab lists its effects (`vk_menu.cpp`, the 'f' lines),
+   each with a switch of the player's for the session (`fx_player_set`): off, it is not drawn and the mod is told it is
+   waiting; the page's help gives the mod's effects' GPU time beside its script's.
+
+## The world layer
+
+What script mods draw inside the 3D scene (`gfx.world` of `longshot/gfx`, the Modding API spec's 10.1; an author reads
+[assets/modding/docs/world.md](../../../assets/modding/docs/world.md)). The game side keeps the shapes
+(`api::services::gfx`) and publishes them each frame they change as `game_world_draws` (`longshot-game::world`); the
+renderer makes them its primitives (`gpu/vk/world_list.h`, into `gpu/vk/mod_world.h`'s list) and draws them
+(`gpu/vk/vk_world_layer.cpp`, its math in `gpu/vk/world_layer.h`, its shaders `shaders/world.vert`, `world.frag`);
+`tests/test_gfx_world.py` checks them. The same pass draws the UI's World roots of `occlude="depth"` (rule 7).
+
+1. **The renderer reads its own copy, never shapes being changed.** At the end of its frame the game side publishes one
+   immutable list of every running mod's shapes, each with its kind, a shape that follows an actor at its position this
+   frame, only when something changed or a shape follows an actor; it stays valid until the generation has changed
+   twice. The thread that presents takes the newest once a present (`world_layer_poll`, beside `fx_poll`) when its
+   generation moved and copies it at once into the renderer's own primitives (`world_list::make`: a box its 12 edges, a
+   circle its 48 segments, a billboard a quad or a text); a billboard's image is copied once, by the id the game side gave
+   it, and kept while a list names it.
+2. **Nothing without a shape.** Until a list with a shape has been taken, `world_layer_poll` compares the game side's
+   generation and returns; the dispatch path asks `world_layer_any()`, one relaxed load, before it looks for the
+   upscale's picture (`upscale_picture`, and the stub's path) or keeps the scene camera (`temporal_note_scene_draw`). An
+   empty list (every shape released) leaves `world_layer_any()` false. `RX_VK_WORLD=0` draws nothing for an A/B.
+3. **Drawn on the gameplay upscale's picture, as part of the scene.** In `finish_upscale_picture`, on every path that
+   writes the picture, before the screen effects after the upscale (so a grade applies to it) and frame generation's
+   HUD-less copy (so made frames carry it), at the output's size (lines and letters stay sharp, and nothing is fed to a
+   temporal upscaler without motion vectors). The camera is the scene's own (`temporal_world_scene`: the view-projection
+   and projection `temporal_note_scene_draw` took this frame, kept in a copy of its own, `world_cam`: every upscaler takes
+   the chain's camera as it draws, before the world layer runs), its jitter taken out in the vertex stage; the viewport is
+   upside down as the game's own draws are.
+4. **Each fragment is tested against the scene's depth, never waited for.** The fragment stage fetches the scene's depth
+   texel under its pixel (the scene fills the picture) and turns it into a view distance through the scene's projection
+   (`world_depth.h`'s model), compared with the fragment's own (its clip w) less a bias (`world_layer.h bias`: 5 cm and
+   0.4%); `hide` discards it behind, `fade` keeps a third of its alpha, `none` never tests. The depth is the frame's own,
+   whole at the upscale, in GENERAL as the renderer keeps every image; nothing is read back to the CPU.
+5. **Data only reaches the GPU.** The quads (`world_layer.h build`: 80 bytes each, grouped by texture) are copied into the
+   recording's stream (`stream_copy`, flushed with it) each frame the layer draws; a mod's image is uploaded once by its id
+   through the stream (RGBA8 sRGB, sampled as linear colour; at most 32 MB a frame) and let go on the GPU timeline when no
+   list names it; texts use the bundled Libertinus Sans Bold baked once by `stb_truetype` (Dear ImGui's copy, private to
+   the file) into one R8 atlas, at the first list with a text. No shader of a mod's runs: the pipeline is the renderer's,
+   one per picture format, blended where the format can be (`COLOR_ATTACHMENT_BLEND`, else not drawn, said once).
+6. **Caps.** 2,000 shapes and 16,384 primitives a mod (the game side's `LimitError`), 65,536 primitives a frame for every
+   mod together and 64 images a list (`world_list.h`; the rest left out), a text 128 bytes.
+7. **World roots drawn in the scene (`occlude="depth"`) are the UI's drawing in the world layer's pass, never a wait.** The
+   thread that presents lays such a root out as any World root and draws it with Dear ImGui into its cell of one atlas
+   (`world_layer.h` `Atlas`: 2,048 x 1,024 texels of the overlays' own format, 64 cells, each kept while its root's size
+   fits; `vk_world_layer.cpp` `world_labels_atlas` makes it at the first such root). Its list is drawn on the present's
+   own command buffer, after the frame's textures are up and before the window's pass (`vk_imgui.cpp` `offscreen`: the
+   atlas cleared whole, then the labels; the backend's vertex buffers doubled, as a frame draws twice), and the present
+   publishes the labels with their points and sizes (`world_labels_publish`, under the layer's lock). The world layer
+   draws each as a quad (`label_quad`: on its point, in pixels as high as the root is over the picture, or in metres),
+   after the shapes, the nearest last, its texels unmultiplied, tested as rule 4 says with `hide`. The atlas is written and
+   read on one queue only, each side after a full barrier: a recording after a present's submit reads that present's
+   labels; a cell let go is taken again only `Atlas::kReuse` (8) presents later, so a recording that named it on its way
+   to the queue reads nothing there rather than another label; labels are published only once the atlas has been drawn
+   into once (its layout is never `UNDEFINED` when sampled). Nothing is read back. Without such a root no atlas exists,
+   the labels' bit of `world_layer_any()` is clear (one relaxed load for both), and publishing none is one relaxed load;
+   the atlas is let go 600 presents after the last root, destroyed in the poll past the timeline's value then. A root with
+   no cell, an HDR window, a format without 8 bits a channel or `RX_VK_WORLD=0` draws it over the picture as `hide`.
 
 ## Render-target recipes
 

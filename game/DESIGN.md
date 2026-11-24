@@ -673,9 +673,10 @@ and `ui_post`, after the Mods tab's and the cheats' members). Where it differs f
   how many were ever pushed (`LogRings::count`, `lines_since`).
 - `reload(id)` queues `ControlAsk::Reload`; `longshot-game::inspect::reload` asks hot reload's watch for it
   (`Loader::watch().request(id)`, made at the next frame's end), a refusal said in the log.
-- Not in this tree yet, so answered as absent by `gpu/vk/modui_world_off.cpp`: the World roots' depth test and the world
-  layer's labels (`vk_world_depth.cpp`, `vk_world_layer.cpp`): a World root is drawn over the picture, never hidden by the
-  scene. The window's thread takes `MKWVK_UI_RECT_MSG` (`host/display.c`, `host/posix/display_sdl.c`: a click on a
+- The World roots' depth test and the world layer's labels are the renderer's (`gpu/vk/vk_world_depth.cpp`,
+  `vk_world_layer.cpp`): a World root is tested against the scene's depth at its point (hidden or dimmed behind it), or,
+  with `occlude="depth"`, drawn in the scene pixel by pixel. A World root needs `gfx.world` (the spec's 11.6), not
+  `ui.hud`: it is drawing in the scene, the world layer's. The window's thread takes `MKWVK_UI_RECT_MSG` (`host/display.c`, `host/posix/display_sdl.c`: a click on a
   mod's window with no menu open is the renderer's), and the Mods tab's page answers `menu_mod_keys` (a mod's keybind
   settings and its debug key) and `menu_mods_debug_closed` (back to the mod's page).
 

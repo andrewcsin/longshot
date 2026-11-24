@@ -230,7 +230,7 @@ What it shows is sent at the end of the frame's `update`, so it is on the screen
 | Debug page | `<DebugPage title onOpen onClose>` | the whole screen, as a fullscreen window with the input, opened by the player alone: its **Debug** line at the bottom of the mod's page in the Mods tab, or its key in play ([below](#a-debug-page)); one a mod |
 | Slot | any element but a surface | `mount(el, { surface: "slot", mod: "owner/mod", name: "its-slot" })` (below) |
 
-Each surface needs its permission in `mod.json`: `ui.hud` for a HUD or a World, `ui.window` for a window, `ui.settings`
+Each surface needs its permission in `mod.json`: `ui.hud` for a HUD, `gfx.world` for a World, `ui.window` for a window, `ui.settings`
 for a settings page or a debug page, and any one of the three to fill a slot. A mount without it throws `PermissionError` (naming it), as
 every call does; the game refuses the batch too. A mod that only sometimes shows a surface can list it in
 `optionalPermissions` and ask for it with `permissions.request` ([Permissions](scripting.md#permissions)) before it
@@ -458,9 +458,9 @@ mods: world: 3 roots, 1 visible; hidden: 0 behind, 1 off screen, 0 far, 0 gone, 
 the end says what the frame's view was made from (the game's own view matrix, or its eye and target), or why there was
 none. A label that never shows is then one line away from its cause.
 
-- **Permission `ui.hud`** (the spec's 11.6 names `gfx.world`: that is the world layer's, shapes drawn inside the scene,
-  [World drawing](world.md); a label drawn over the picture is the HUD's kind of drawing). Following an actor needs `actors.read` too, as its
-  handle comes from `longshot/actors`.
+- **Permission `gfx.world`** (the spec's 11.6): a World root is drawing in the scene, tested against its depth, as the
+  world layer's shapes are ([World drawing](world.md)); `ui.hud` alone does not mount one. Following an actor needs
+  `actors.read` too, as its handle comes from `longshot/actors`.
 - **Display only**: a World never takes input or the focus, as the HUD. 64 roots a mod.
 - **Depth-tested at its point, over the picture** (but with `occlude="depth"`): it is hidden or dimmed behind the scene as
   a whole, never cut by a wall's edge across the label, and it is drawn over the game's own picture, under the mods' HUD.
@@ -519,8 +519,9 @@ draw it in the scene (an HDR window, or the world layer turned off with `RX_VK_W
 
 ### What a game run must confirm
 
-`occlude="depth"` is built and tested without the game (the host's prop and snapshot, the renderer's placement math and
-its atlas, the fake game), not yet drawn in a game run. One run with [enemy-names](../examples/enemy-names) in
+`occlude="depth"` and the depth test of `"hide"` and `"fade"` are drawn by the renderer and tested without the game
+(the game side's prop and snapshot, the renderer's placement math and its atlas, the depth test's math, the fake game),
+not yet seen in a game run. One run with [enemy-names](../examples/enemy-names) in
 Kokiri Forest and at the Deku Tree, on the game's own upscale and on DLSS or FSR:
 
 1. **The cut**: a label behind a tree trunk or a pillar is cut at its edge, in the frame the camera moves, and is whole
@@ -534,6 +535,8 @@ Kokiri Forest and at the Deku Tree, on the game's own upscale and on DLSS or FSR
 5. **The cost**: the frame time with 32 labels in the scene against 32 with `"hide"`, inside the 2% band; with none,
    nothing (the log has no `their atlas made` line); the atlas let go after the last one (`their atlas let go`).
 6. **An HDR window**: the labels drawn over the picture as `"hide"`, said once.
+7. **`"hide"` and `"fade"`**: a label over the picture whose point goes behind a wall is hidden (or dimmed) a frame or two
+   later, eased, and the `mods: world:` line counts it `occluded`.
 
 `project(position)` gives a point's place on the screen yourself, for a marker of your own on the HUD: `{ x, y, visible,
 behind }` in the 1920x1080 virtual space ([Style and layout](#style-and-layout); a picture wider than 16:9 is 1080 high

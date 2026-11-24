@@ -1,7 +1,8 @@
 # World drawing
 
-> **Preview.** Built and tested without the game (the host's list and its checks, the renderer's math, the fake game); not
-> yet drawn in a game run. What a run must confirm is at the end of this page.
+> **Preview.** The renderer draws them, and it is tested without the game (the game side's list and its checks, the
+> renderer's taking of it and its math, the fake game); not yet seen in a game run. What a run must confirm is at the end
+> of this page.
 
 A mod can draw **simple shapes inside the 3D scene**: lines, the outline of a box, a ring on the ground, and billboards (a
 picture or a line of text standing at a point and always facing the camera). The renderer draws them after the upscaler
@@ -103,29 +104,32 @@ a millisecond of GPU time for what fits in the limits.
 
 ## The permission
 
-`gfx.world` is **low**: *Can draw its own shapes and labels in the game's world*. It is drawing only, as data the host
+`gfx.world` is **low**: *Can draw its own shapes and labels in the game's world*. It is drawing only, as data the game
 checks and the renderer's own shaders draw: no shader of the mod's runs, and nothing is read back.
 
 ## Testing in the fake game
 
-The fake game checks what the host checks at each call. A test reads `game.gfx.world.shapes` (each shape as the mod set
+The fake game checks what the game checks at each call. A test reads `game.gfx.world.shapes` (each shape as the mod set
 it: `kind`, `a`, `b`, `radius`, `color` as `0xRRGGBBAA`, `width`, `occlude`, `maxDistance`, `fade`, `image`, `text`,
-`background`, `size`, `pixels`, `visible`, `follow`) and `game.gfx.world.items()`, the primitives the host would hand the
-renderer this frame (a box as its 12 lines, a shape that follows an actor at the actor's place).
+`background`, `size`, `pixels`, `visible`, `follow`) and `game.gfx.world.items()`, the primitives the renderer would
+draw this frame (a box as its 12 lines, a shape that follows an actor at the actor's place).
 
 ## For contributors
 
 The game side's half is `api::services::gfx` (`game/crates/api/src/services/gfx.rs`: the shapes, their checks and
-caps), its frame's list handed to the renderer by `longshot-game::world` (`game_world_draws`); the list's layout `gpu/vk/mod_world.h`, the renderer's `gpu/vk/vk_world_layer.cpp` with
-its math in `gpu/vk/world_layer.h` and its shaders `gpu/vk/shaders/world.vert` and `world.frag`. The same pass draws the
+caps), its frame's list handed to the renderer by `longshot-game::world` (`game_world_draws`), which the renderer copies
+into its own primitives at once (`gpu/vk/world_list.h`: a box's 12 edges, a circle's 48 segments, a billboard's image by
+its id; the primitives' layout `gpu/vk/mod_world.h`), and draws in `gpu/vk/vk_world_layer.cpp` with its math in
+`gpu/vk/world_layer.h` and its shaders `gpu/vk/shaders/world.vert` and `world.frag`. The same pass draws the
 World roots of `occlude="depth"` from the atlas the overlays draw them into (`world_labels_*` in
 `gpu/vk/vk_world_layer.h`; `gpu/vk/vk_modui.cpp`, `gpu/vk/vk_imgui.h` `offscreen`). The rules are
-[architecture: the world layer](../../../docs/dev/reference/architecture.md#the-world-layer). Checked by `api::services::gfx`'s tests.
+[architecture: the world layer](../../../docs/dev/reference/architecture.md#the-world-layer). Checked by
+`api::services::gfx`'s tests and `tests/test_gfx_world.py`.
 `RX_VK_WORLD=0` draws no mod's shapes, for an A/B.
 
 ### What a game run must confirm
 
-None of this has been drawn yet. One run with [debug-hitboxes](../examples/debug-hitboxes) in Kokiri Forest,
+None of this has been seen in a game run yet. One run with [debug-hitboxes](../examples/debug-hitboxes) in Kokiri Forest,
 on the game's own upscale and on DLSS or FSR:
 
 1. **The camera**: the ring lies on the ground around Link and stays there as the camera turns (the scene's view-projection

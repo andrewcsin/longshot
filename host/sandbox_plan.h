@@ -115,6 +115,14 @@ static inline SbxAbiPlan sbx_abi_plan(int abi) {
     return p;
 }
 
+/* Whether a player's script mod may start: files and the network both confined (fs: Landlock held; net: the seccomp filter
+   held) and, from ABI 9, the local services closed too. Below 9 every pathname socket is open: the session bus, and through
+   it systemd --user's StartTransientUnit, would run a program unconfined for a script that took the game over, so a
+   player's script waits for ABI 9 (kernel 7.1) or HOS_SANDBOX=0, the player's own choice (host/hos_main.c tells the game
+   side, game/game.h game_set_confined). Mods of files alone and the system mods load either way */
+#define SBX_ABI_SCRIPTS 9
+static inline int sbx_lets_scripts(int fs, int net, int abi) { return fs && net && abi >= SBX_ABI_SCRIPTS; }
+
 /* What stays open on this ABI, one item a call (i from 0; NULL past the last): first what an older Landlock leaves, then
    what no ABI closes. The seccomp filter is there whatever the ABI, so a new socket other than a UNIX or netlink one is
    refused on every kernel */
@@ -128,7 +136,7 @@ static inline const char *sbx_abi_open(const SbxAbiPlan *p, int i) {
     if (p->abi < 6) open[n++] = "signals to the user's other processes (no signal scope before ABI 6)";
     if (p->abi < 9) open[n++] = "pathname UNIX sockets: the session bus, the system bus and any other local service of the user's "
                                 "(ssh-agent, gpg-agent, a container engine), and abstract ones (no RESOLVE_UNIX before ABI 9): a "
-                                "way out through a service that runs unconfined";
+                                "way out through a service that runs unconfined, so a player's script mods are held";
     /* (open on every ABI: what the window and the sound need is a way into an unconfined server) */
     open[n++] = "the X11 server, when the game draws through X11: XTEST can type and click into the user's other windows, "
                 "and another window's picture can be read";

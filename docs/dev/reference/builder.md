@@ -418,6 +418,7 @@ program is in (a developer's build, under `target/`, carries no pack). A program
   runtimes/                    the upscalers' downloaded runtimes, by SHA-256; a file no pin of this builder names goes
                                after a build
   work/<folder name>-<hash>/   a game folder's work folder (--work names another); <hash>: of the game folder's absolute path
+                               (on Windows both in lower case: one name however the folder's case is typed)
     longshot-builder.lock        one build at a time
     game_folder.txt            the game folder it builds: a work folder whose game folder is gone (no longshot_builder.json,
                                its parent there) and that no build used for a day, or whose game folder's parent has

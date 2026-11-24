@@ -145,7 +145,7 @@ static inline const char *sbx_abi_open(const SbxAbiPlan *p, int i) {
     open[n++] = "PipeWire's socket: a client sees the user's other streams and can record them (the microphone, a screen "
                 "share)";
     open[n++] = "the kernel itself through the GPU's driver, /dev's devices the game may use, and /proc (other processes' "
-                "command lines; their memory and environment are Landlock's to refuse)";
+                "command lines, and their oom_score_adj raised; their memory and environment are Landlock's to refuse)";
     return i >= 0 && i < n ? open[i] : NULL;
 }
 
@@ -327,8 +327,9 @@ typedef struct {
     const char *nup;                          /* the player's .nup the RomFS is read from in place (the index's), read alone */
     const char *writable[SBX_LIST_MAX];       /* folders written: LONGSHOT_NFC_DIR, a private /tmp, diagnostics' folders */
     const char *control_dir;                  /* HOS_CONTROL's socket's folder: the socket is made there, and shots */
-    const char *mesa_cache_dir;               /* MESA_SHADER_CACHE_DIR (else MESA_GLSL_CACHE_DIR) */
-    const char *nv_cache_dir;                 /* __GL_SHADER_DISK_CACHE_PATH */
+    const char *mesa_cache_dir;               /* MESA_SHADER_CACHE_DIR (else MESA_GLSL_CACHE_DIR): the player's, Steam's, or
+                                                 the game's own (host/sandbox_linux.c sets it when neither is set) */
+    const char *nv_cache_dir;                 /* __GL_SHADER_DISK_CACHE_PATH: the same */
     const char *shader_store;                 /* the renderer's shader store every game folder shares (gpu/vk/spirv_pack.h) */
     int nvidia;                               /* /dev/nvidiactl is there */
     const char *dev_nodes[SBX_LIST_MAX];      /* /dev/nvidia*, /dev/hidraw*, /dev/udmabuf: devices with their ioctls */
@@ -339,6 +340,7 @@ typedef struct {
     const char *wayland_display, *pipewire_remote, *pulse_server;
     const char *runtime_entries[64];          /* the names in XDG_RUNTIME_DIR, for the sockets the game may reach */
     const char *dbus_proxy;                   /* the broker's filtered session bus socket (host/broker_dbus.c), NULL none */
+    int steam;                                /* Steam started the game: /dev/shm written (its overlay's shared memory) */
 } SbxInput;
 
 typedef struct {
@@ -447,7 +449,9 @@ static inline int sbx_rules_build(const SbxInput *in, uint64_t handled, SbxRule 
     for (int i = 0; i < SBX_LIST_MAX; i++)
         if (in->dev_nodes[i] && sbx_starts(in->dev_nodes[i], "/dev/") && !strstr(in->dev_nodes[i], "uinput") && !strstr(in->dev_nodes[i], "tty"))
             sbx_add(&r, in->dev_nodes[i], SBX_DEV & SBX_FS_FILE_RIGHTS, "a device the game uses (NVIDIA's, hidraw, udmabuf)");
-    sbx_add(&r, "/dev/shm", SBX_RW, "shared memory (the Steam overlay)");
+    /* (/dev/shm only under Steam, whose overlay needs it: it holds other programs' shared memory too, the Steam client's and
+       JACK's among them, which a game taken over could change. Wayland's buffers and the sound's are memfds, not files there) */
+    if (in->steam) sbx_add(&r, "/dev/shm", SBX_RW, "shared memory (the Steam overlay, Steam started the game)");
     /* the game */
     sbx_add(&r, in->game_dir, SBX_RX, "the game folder, read only");
     sbx_add(&r, in->nup, SBX_FS_READ_FILE, "the player's .nup, its files read in place");

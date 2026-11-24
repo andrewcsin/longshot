@@ -53,8 +53,8 @@ a folder, a file or a device the rules do not give. Report it with both logs.
 | your `.nup`, wherever it is, read alone: the game reads its files in place from it ([the game files' index](../../../host/romfs_index.h); its path is taken from the index's header before the game opens it) | the renderer's shader store, which every game folder shares (`~/.cache/longshot/shaders`, or `LONGSHOT_SHADER_STORE` when it names a narrow folder) |
 | the system: `/usr`, `/lib*`, `/bin`, `/opt`, `/etc` (read only), `/nix/store`, Flatpak's `/app`, Steam's runtime (`/run/host`, `/run/pressure-vessel`) | in the user folder (`--user`, else `~/.local/share/longshot`, the place an older build's `user/` is moved to before the sandbox starts): `save/`, `save-work/` (the saves' work copies, their locks and journals), `temp/`, `cache/`, `nfc/`, `recordings/` (input recordings), `modstore/` (the script mods' data and settings). The user folder itself is only listed: the launcher keeps its own `launcher/` there (settings, builds, toolchains), which the game neither reads nor writes. With `HOS_SAVE_DIR` (a launcher profile's saves), that folder's `save/`, `save-work/` and `modstore/` (the mods' per-save data) the same, the folder itself listed |
 | `/sys`, `/run/udev`; `/proc` (written only where the kernel lets your user, such as a thread's name; other processes' memory and environment are refused) | single files, written in place: the settings file, `mods.json` (the game folder's; `HOS_MODS_LIST`'s when the launcher names one, else beside `HOS_OPTIONS_FILE`'s settings when that is set), the mods' items journal `longshot_mod_items.txt` in the user folder, `mouse_sens.txt` there, the game folder's `language.txt`. Each is made at the start when missing (`mods.json` an empty list), so the Game language row, the Mods tab's switches and the mods' grants are kept: the folder takes no new file, so the game writes them in place where it cannot write a new one beside them (`host/hos_atomic_file.h`) |
-| the Vulkan drivers and layers the system, `~/.local/share/vulkan`, `~/.config/vulkan` and the `VK_*` variables name, and the folders their libraries are in (the Steam overlay's, MangoHud's); MangoHud's and vkBasalt's settings | the shader caches: Mesa's (`~/.cache/mesa_shader_cache*`, or `MESA_SHADER_CACHE_DIR`), AMDVLK's (`~/.cache/AMD/VkCache`), NVIDIA's (`~/.cache/nvidia`, or `__GL_SHADER_DISK_CACHE_PATH`); Steam's `STEAM_FOSSILIZE_DUMP_PATH` |
-| `LD_LIBRARY_PATH`, `LD_PRELOAD` and its folders; Steam's `linux64`, `ubuntu12_*` and runtime, when Steam started the game | a private `/tmp/longshot-<uid>`, which the game gets as `TMPDIR`; `/dev/shm` (the Steam overlay) |
+| the Vulkan drivers and layers the system, `~/.local/share/vulkan`, `~/.config/vulkan` and the `VK_*` variables name, and the folders their libraries are in (the Steam overlay's, MangoHud's); MangoHud's and vkBasalt's settings | the shader caches: Mesa's and NVIDIA's of the game's own (`~/.cache/longshot/mesa`, `~/.cache/longshot/nvidia`, which the game names in `MESA_SHADER_CACHE_DIR` and `__GL_SHADER_DISK_CACHE_PATH` when neither you nor Steam named one; else the one named), AMDVLK's (`~/.cache/AMD/VkCache`); Steam's `STEAM_FOSSILIZE_DUMP_PATH` |
+| `LD_LIBRARY_PATH`, `LD_PRELOAD` and its folders; Steam's `linux64`, `ubuntu12_*` and runtime, when Steam started the game | a private `/tmp/longshot-<uid>`, which the game gets as `TMPDIR`; `/dev/shm` when Steam started the game (its overlay) |
 | X11's cookie, PulseAudio's cookie, PipeWire's and ALSA's settings, `~/.drirc` | `LONGSHOT_NFC_DIR`, `HOS_CONTROL`'s folder; `~/.local/share/longshot/nfc` |
 | `--romfs`, the image, `HOS_ENV_FILE`, `HOS_MODS`; `RX_VK_DLSS_DIR` when it holds DLSS's runtime; `~/.local/share/longshot/ngx`; `mods-trust.json` beside `mods.json` (made first when missing: the unsafe tier's grants and the code the player accepted, which the launcher or an unconfined game writes and the broker only narrows, [below](#the-trust-file)) | the folders of diagnostic switches set in the real environment (`RX_VK_SHOTS`, `HOS_PROFILE_DIR`, `RX_VK_FRAME_LOG`'s, the dumps'), never the home, the root or a system folder |
 
@@ -110,7 +110,15 @@ script mods are held.
 - **PulseAudio**: a client can ask the server to load a module, and some modules write files or listen on the network
   (PipeWire's pulse server refuses most).
 - **PipeWire**: a client sees your other streams and can record them (the microphone, a screen share).
-- The kernel itself, through the GPU's driver and the devices above, and `/proc` (other processes' command lines).
+- The kernel itself, through the GPU's driver and the devices above, and `/proc` (other processes' command lines; and
+  written where the kernel lets your user, so the game could raise another of your processes' `oom_score_adj`, making it
+  the first an out-of-memory stop ends).
+- **Under Steam, `/dev/shm`**, for the Steam overlay: the Steam client's own shared memory is there too (and JACK's, when it
+  runs), and the game could change it. Started by anything else, `/dev/shm` is closed.
+- **A shader cache other programs share**: AMDVLK's `~/.cache/AMD/VkCache`, and Mesa's or NVIDIA's when you or Steam
+  named one (`MESA_SHADER_CACHE_DIR`, `__GL_SHADER_DISK_CACHE_PATH`; Steam's is the game's own folder of its shader
+  pre-caching). A game taken over could plant an entry there that another program's driver reads. Mesa's and NVIDIA's
+  are otherwise the game's own (above).
 
 ## The broker
 

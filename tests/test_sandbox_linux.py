@@ -7,7 +7,8 @@ kernel call:
   TSYNC from 8) and what it says stays open: the session bus below 9, and on every ABI X11, PulseAudio, PipeWire;
 - the rules for made-up folders: devices by class (never /dev/uinput or a tty), the user folder listed with only the game's
   folders in it written (never the launcher's launcher/), single files written in place, the player's .nup read alone,
-  the renderer's shader store written, every right masked to the ABI; a switch's folder never the root, the home or above it;
+  the renderer's shader store written, /dev/shm only under Steam, Mesa's shader cache the game's own unless one is named,
+  every right masked to the ABI; a switch's folder never the root, the home or above it;
 - the seccomp filter, run here by a BPF interpreter of this test's own on x86-64's and aarch64's call numbers: sockets but
   UNIX and netlink refused, io_uring and clone3 ENOSYS, clone and unshare with a namespace flag, setns, userfaultfd, the
   keyrings' calls, perf_event_open and bpf EPERM, a thread's and a process's clone allowed;
@@ -54,7 +55,7 @@ PLAN_DRIVER = r"""
 #include <stdlib.h>
 #include <string.h>
 
-static void rules(int abi, int nvidia) {
+static void rules(int abi, int nvidia, int steam) {
     SbxInput in;
     memset(&in, 0, sizeof in);
     in.home = "/home/p";
@@ -72,6 +73,7 @@ static void rules(int abi, int nvidia) {
     in.nup = "/home/p/Downloads/game.nup";
     in.shader_store = "/home/p/.cache/longshot/shaders";
     in.nvidia = nvidia;
+    in.steam = steam;
     in.dev_nodes[0] = "/dev/nvidia0";
     in.dev_nodes[1] = "/dev/hidraw3";
     in.dev_nodes[2] = "/dev/uinput";
@@ -103,7 +105,7 @@ int main(int argc, char **argv) {
             for (int i = 0; sbx_abi_open(&p, i); i++) printf("open %d %s\n", abi, sbx_abi_open(&p, i));
         }
     } else if (!strcmp(argv[1], "rules")) {
-        rules(atoi(argv[2]), atoi(argv[3]));
+        rules(atoi(argv[2]), atoi(argv[3]), argc > 4 ? atoi(argv[4]) : 0);
     } else if (!strcmp(argv[1], "bpf")) {
         SbxBpf prog[64];
         const unsigned arch = (unsigned)strtoul(argv[2], NULL, 0);
@@ -246,6 +248,7 @@ int main(int argc, char **argv) {
     const int r = hos_sandbox_start(argc, argv);
     printf("result %d confined %d net %d\n", r, hos_sandbox_confined(), hos_sandbox_network_closed());
     printf("scripts %d\n", hos_sandbox_lets_scripts());
+    printf("mesa %s\n", getenv("MESA_SHADER_CACHE_DIR") ? getenv("MESA_SHADER_CACHE_DIR") : "-");
     printf("dbus %s\n", getenv("DBUS_SESSION_BUS_ADDRESS") ? getenv("DBUS_SESSION_BUS_ADDRESS") : "-");
     for (const char *s = hos_sandbox_said(); *s;) {
         const char *e = strchr(s, '\n');
@@ -369,8 +372,8 @@ def test_abi(exe):
 
 
 def test_rules(exe):
-    def rules_for(abi, nvidia=0):
-        out = run(exe, "rules", abi, nvidia)
+    def rules_for(abi, nvidia=0, steam=0):
+        out = run(exe, "rules", abi, nvidia, steam)
         check(out[0] == "dropped 0", "no rule dropped")
         return [(int(line.split(" ", 2)[1]), line.split(" ", 2)[2]) for line in out[1:]]
     r9 = rules_for(9)
@@ -402,6 +405,9 @@ def test_rules(exe):
     for dev in ("/dev/uinput", "/dev/tty1", "/dev/tty", "/dev/sda", "/dev/kvm", "/dev/hidraw9"):
         check(not allowed(r9, dev) & (W | FS_IOCTL_DEV | FS_READ_FILE), "%s not opened" % dev)
     check(allowed(r9, "/dev/null") & W and not allowed(r9, "/dev/null") & FS_IOCTL_DEV, "/dev/null written, no ioctl")
+    # (/dev/shm only when Steam started the game, for its overlay: the Steam client's and JACK's shared memory is there too)
+    check(not allowed(r9, "/dev/shm/u1000-Shm_x") & (W | FS_READ_FILE), "/dev/shm neither read nor written without Steam")
+    check(allowed(rules_for(9, 0, 1), "/dev/shm/x") & (W | FS_MAKE_REG) == W | FS_MAKE_REG, "/dev/shm written under Steam")
     check(allowed(r9, "/dev") & FS_READ_DIR and not allowed(r9, "/dev/x") & FS_READ_FILE, "/dev listed only")
     check(allowed(r9, "/usr/lib/libvulkan.so.1") & FS_EXECUTE and not allowed(r9, "/usr/lib/x") & W, "the system read and run")
     check(allowed(r9, "/home/p/.local/share/Steam/ubuntu12_64/steamoverlayvulkanlayer.so") & FS_READ_FILE, "a layer's library read")
@@ -516,7 +522,7 @@ def apply(exe, tmp, abi=9, sandbox=None, extra=None, no_user=False, **kw):
         env["HOS_SANDBOX"] = sandbox
     env.update(extra or {})
     out = run(exe, *(() if no_user else ("--user", str(user))), env=env)
-    rules, said, info = [], [], {"restrict": [], "seccomp": [], "broker": [], "dbus": [], "trust": [], "scripts": []}
+    rules, said, info = [], [], {"restrict": [], "seccomp": [], "broker": [], "dbus": [], "trust": [], "scripts": [], "mesa": []}
     for line in out:
         word, _, rest = line.partition(" ")
         if word == "rule":
@@ -570,7 +576,7 @@ def test_apply(cc, tmp_root):
     writes = [U + "/save/0100000000010000/x", U + "/temp/x", U + "/cache/0/x", U + "/nfc/x", U + "/recordings/a.lsrec",
               U + "/modstore/global/a~heart.json", G + "/cache/longshot_vk_pipelines.bin", G + "/cache/prompts/Common.bntx.zs",
               G + "/logs/longshot_log.txt", G + "/bug-reports/pending/r.txt", G + "/modcache/content/k/x",
-              G + "/perf_pending/1.json", G + "/perf_sent/1.json", str(home / ".cache/mesa_shader_cache/x"),
+              G + "/perf_pending/1.json", G + "/perf_sent/1.json", str(home / ".cache/longshot/mesa/mesa_shader_cache/x"),
               str(home / ".cache/longshot/shaders/spirv.pack")]
     for path in writes:
         check(allowed(rules, path) & (W | FS_MAKE_REG) == W | FS_MAKE_REG, "the game writes %s" % path)
@@ -602,6 +608,19 @@ def test_apply(cc, tmp_root):
     check(allowed(rules, G + "/bin/longshot") & FS_EXECUTE, "the executable run")
     check(allowed(rules, str(run_dir / "wayland-0")) & FS_RESOLVE_UNIX and not allowed(rules, str(run_dir / "bus")), "Wayland, not the bus")
     check(info["dbus"] == ["-"], "no filter of the bus: DBUS_SESSION_BUS_ADDRESS left as it was")
+    # (Mesa's shader cache: the game's own, not the one the compositor and the browsers share; /dev/shm not without Steam)
+    check(info["mesa"] == [str(home / ".cache/longshot/mesa")] and (home / ".cache/longshot/mesa").is_dir() and
+          not allowed(rules, str(home / ".cache/mesa_shader_cache/x")) & W and
+          not allowed(rules, str(home / ".cache/mesa_shader_cache_db/x")) & W,
+          "Mesa's shader cache is the game's own, made and named (%r)" % info["mesa"])
+    check(not allowed(rules, "/dev/shm/x") & W, "/dev/shm not written without Steam")
+    case = fresh()
+    mine = case / "mine"
+    mine.mkdir()
+    rules, said, info, _ = apply(exe, case, extra={"MESA_SHADER_CACHE_DIR": str(mine), "SteamAppId": "1"})
+    check(info["mesa"] == [str(mine)] and allowed(rules, str(mine / "mesa_shader_cache/x")) & W and
+          allowed(rules, "/dev/shm/x") & W and any("Steam" in s and "/dev/shm" in s for s in said),
+          "a MESA_SHADER_CACHE_DIR set (Steam's, the player's) kept; /dev/shm written under Steam, the log says so")
     check(any("allowed" in s for s in said) and any(s.startswith("sandbox: stays open") for s in said), "the log says what was done")
     # the player's .nup, which the game files' index beside image.bin names: read alone
     rules, said, info, (home, user, game, run_dir) = apply(exe, fresh(), nup=True)

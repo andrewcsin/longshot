@@ -21,10 +21,10 @@
 //!
 //! A time limit stops the code with an `Error` whose `.code` is `ERR_SCRIPT_EXECUTION_TIMEOUT`, as Node's says it.
 
-use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use super::fence::Op;
 use super::natives::{Native, arg, bytes_of, given, object_of, plain_path, set, str_arg, string_array, throw_coded};
 use super::state::{Realm, RealmModule, Tool, record_index};
 use crate::qjs::sys::JS_PROP_C_W_E;
@@ -94,11 +94,13 @@ fn manifest(tool: &Rc<Tool>, cx: &Context, args: &[Val]) -> JsResult<Val> {
     Ok(o)
 }
 
-/// format(dir, check): `longshot mod format`'s exit code, its lines printed.
+/// format(dir, check): `longshot mod format`'s exit code, its lines printed. The folder is one the command may write
+/// (it is formatted in place).
 fn format(tool: &Rc<Tool>, cx: &Context, args: &[Val]) -> JsResult<Val> {
     let dir = str_arg(cx, args, 0, "format")?;
+    let at = tool.fenced(cx, &dir, Op::Write, true, "format")?;
     let check = cx.to_bool(&arg(cx, args, 1))?;
-    Ok(cx.int32(tool.host.format(Path::new(&dir), check)))
+    Ok(cx.int32(tool.host.format(&at, check)))
 }
 
 fn data_error(cx: &Context, what: &str, why: &str) -> crate::qjs::Thrown {
@@ -196,6 +198,8 @@ fn realm_arg(tool: &Tool, cx: &Context, args: &[Val], i: usize) -> JsResult<(usi
 }
 
 fn realm_new(tool: &Rc<Tool>, cx: &Context, args: &[Val]) -> JsResult<Val> {
+    // (a realm runs the mod's code: the command is confined first, to its default when it has not confined itself)
+    tool.seal_default();
     let name = if given(cx, args, 0) { cx.to_string_lossy(&args[0])? } else { "a context".into() };
     let Some(realm) = tool.cx.new_realm() else { return Err(cx.throw_out_of_memory()) };
     let global = realm.global();

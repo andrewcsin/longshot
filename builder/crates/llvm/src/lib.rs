@@ -385,8 +385,23 @@ fn loc_offset(loc: Loc) -> u64 {
     }
 }
 
+fn rmw_name(op: Rmw) -> &'static str {
+    match op {
+        Rmw::Xchg => "xchg",
+        Rmw::Add => "add",
+        Rmw::And => "and",
+        Rmw::Or => "or",
+        Rmw::Xor => "xor",
+        Rmw::Max => "max",
+        Rmw::Min => "min",
+        Rmw::UMax => "umax",
+        Rmw::UMin => "umin",
+    }
+}
+
 fn order_name(o: Order) -> &'static str {
     match o {
+        Order::Relaxed => "monotonic",
         Order::Acquire => "acquire",
         Order::Release => "release",
         Order::SeqCst => "seq_cst",
@@ -1010,17 +1025,7 @@ impl<'m, 'f> FnWriter<'m, 'f> {
             }
             Op::Mark { addr, bytes } => self.mark(addr, bytes),
             Op::AtomicRmw { op, addr, value, order } => {
-                let name = match op {
-                    Rmw::Xchg => "xchg",
-                    Rmw::Add => "add",
-                    Rmw::And => "and",
-                    Rmw::Or => "or",
-                    Rmw::Xor => "xor",
-                    Rmw::Max => "max",
-                    Rmw::Min => "min",
-                    Rmw::UMax => "umax",
-                    Rmw::UMin => "umin",
-                };
+                let name = rmw_name(op);
                 let p = self.guest_ptr(addr);
                 let align = self.ty(value).bits() / 8;
                 let x = self.typed(value);
@@ -1180,6 +1185,21 @@ impl<'m, 'f> FnWriter<'m, 'f> {
                 let p = self.global_ptr(&global);
                 let x = self.typed(value);
                 self.line(format!("store volatile {x}, ptr {p}, align {}", ty.bits() / 8));
+            }
+            Op::HostAtomicLoad { global, ty, order } => {
+                let t = llvm_type(ty);
+                self.m.host_global(&global, &t);
+                let p = self.global_ptr(&global);
+                let o = order_name(order);
+                self.line(format!("{dst} = load atomic volatile {t}, ptr {p} {o}, align {}", ty.bits() / 8));
+            }
+            Op::HostRmw { global, op, value, order } => {
+                let ty = self.ty(value);
+                self.m.host_global(&global, &llvm_type(ty));
+                let p = self.global_ptr(&global);
+                let x = self.typed(value);
+                let (name, o) = (rmw_name(op), order_name(order));
+                self.line(format!("{dst} = atomicrmw volatile {name} ptr {p}, {x} {o}, align {}", ty.bits() / 8));
             }
             Op::HostCall { callee, args, ret } => {
                 let with_state = args.contains(&HostArg::Ctx);

@@ -858,7 +858,7 @@
 
   // A listener of one of the mod's sites (longshot/hooks, host/modapi/hooks.c): its arguments a frozen object, or a filter's
   // sealed draft read back field by field (a value of another type: a fault, nothing written back). 64-bit integers cross
-  // as decimal text, and are BigInt here
+  // as decimal text and stay text here, as the game gives them (game/DESIGN.md, "Serial in-place listeners")
   const SITE_RANGE = { ptr: [0, 2 ** 53 - 1], u32: [0, 4294967295], i32: [-2147483648, 2147483647], u16: [0, 65535],
     i16: [-32768, 32767], u8: [0, 255], i8: [-128, 127] };
   function siteCall(p) {
@@ -868,7 +868,7 @@
     const o = {};
     for (const [name, type] of p.types) {
       const v = p.args[name];
-      o[name] = type === "u64" || type === "i64" ? BigInt(v) : v;
+      o[name] = type === "u64" || type === "i64" ? String(v) : v;
     }
     if (p.draft)
       Object.seal(o);
@@ -889,9 +889,9 @@
       if (type === "bool")
         ok = typeof v === "boolean";
       else if (type === "u64")
-        ok = typeof v === "bigint" && v >= 0n && v < 2n ** 64n;
+        ok = typeof v === "string" && /^[0-9]{1,20}$/.test(v) && BigInt(v) < 2n ** 64n;
       else if (type === "i64")
-        ok = typeof v === "bigint" && v >= -(2n ** 63n) && v < 2n ** 63n;
+        ok = typeof v === "string" && /^-?[0-9]{1,19}$/.test(v) && BigInt(v) >= -(2n ** 63n) && BigInt(v) < 2n ** 63n;
       else if (type === "f32" || type === "f64")
         ok = Number.isFinite(v);
       else
@@ -899,7 +899,7 @@
       if (!ok)
         return JSON.stringify({ faults: [{ name: "Fault", message: "its draft came back with a field of another type (or "
           + "not finite): nothing is written back", stack: "" }], args: null, answer: false });
-      back[name] = typeof v === "bigint" ? String(v) : type === "f32" ? Math.fround(v) : v;
+      back[name] = type === "f32" ? Math.fround(v) : v;
     }
     return JSON.stringify({ faults: [], args: back, answer: r === true || (r !== undefined && r !== null && !!r),
       given: r !== undefined && r !== null });

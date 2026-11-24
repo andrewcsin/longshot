@@ -167,7 +167,8 @@ their operands masked. Never more of the game's code than the signature needs, n
 | A row naming one of the game's sites (`site = "..."`) holds only `site`, `name` and `doc` | Its form, thread and arguments are that site's |
 
 **What a listener gets.** The site's named arguments, read from the registers: pointers as numbers, 64-bit integers as
-`BigInt`, the rest as numbers and booleans.
+their decimal digits in a string (`BigInt(x)` makes one a `BigInt`; a filter gives one back as such a string, in its
+type's range), the rest as numbers and booleans.
 
 - An **event** gets them frozen. A `serial` event runs there and then, inside the game's code, under the callback budget
   (5 ms); a `worker` one is told at the next frame's serial point, after the actors' events (at most 256 visits a frame;
@@ -203,7 +204,8 @@ Your listener is then added to that site's own chain, after the engine's and the
 by the same rules: on a `worker` site what it saw is recorded and told at the next frame; at a `serial` filter it runs
 there, and its answer is passed on to the next mod's. The build takes such a row where the player's build has that site
 (else the mod is "not available for your game version", as for a signature not found); a data rule of the game's has no
-callback to chain, and is refused.
+callback to chain, and is refused; so is a site that changes the game's outcome on a worker thread (only the game's own
+callback answers there): the row says why, and the mod is "not available for your game version".
 
 `hooks.sites()` says which of your sites this game was built with, why the others were not, which of the game's sites a
 row hooks (`engine`), and each one's place in its chain (`place` of `chain`, 1 of 1 when it is alone there).

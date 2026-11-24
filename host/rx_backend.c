@@ -639,7 +639,7 @@ int rx_start(void *hwnd) {
     /* (longshot: Vulkan, the only renderer; RX_BACKEND, which once picked the WebGPU one, is not read) */
     const char *dll = "longshot_vk.dll";
     const MkwVkRenderer *r = load_vulkan(dll);
-    /* (the crash report's renderer: host/hos_crash_dialog.h. Before start(), which prepares the shaders: a crash in there
+    /* (the crash report's renderer: builder/crates/crash/src/facts.rs reads it. Before start(), which prepares the shaders: a crash in there
        is a crash of this renderer too) */
     if (r) hos_log("report: renderer Vulkan");
     if (r && r->start(hwnd)) {
@@ -679,7 +679,7 @@ void rx_close_asked(void) {
     }
 #endif
     /* (first, before anything that takes time: the player asked to quit, so however the process ends from here (a second
-       close of a window that stopped answering) the crash window says nothing; a crash still counts: host/hos_crash_dialog.h) */
+       close of a window that stopped answering) the crash window says nothing; a crash still counts: builder/crates/crash/src/facts.rs) */
     void hos_crash_quit_asked(void);
     hos_crash_quit_asked();
     if (!vk_module) return;

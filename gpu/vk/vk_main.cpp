@@ -293,7 +293,7 @@ bool pick_device() {
     std::vector<VkPhysicalDevice> all(n);
     vkEnumeratePhysicalDevices(dev.instance, &n, all.data());
     if (!n) {   // (longshot) no device at all: no Vulkan driver lists a GPU. Why, where the PC says (NVIDIA's driver not loaded, a
-                // real-time kernel): the window after the start reads this line (host/hos_crash_dialog.h)
+                // real-time kernel): the window after the start reads this line (builder/crates/crash/src/facts.rs)
         LongshotNoGpu why;
 #ifdef _WIN32
         longshot_no_gpu_probe(nullptr, &why);
@@ -2156,7 +2156,7 @@ static const MkwVkRenderer* init_body(const MkwVkHost* h) {
     logf("vk: driver: %s", driver_text().c_str());   // (the builders' Save my pipeline list reads it: longshot-builder share)
     // (what this PC is, what it gets for it, and which of those a switch set: device_policy.h)
     device_policy_log(dev.policy, dev.facts, [](const char* line) { logf("%s", line); });
-    // (the crash report's facts, as the bug report words them: host/hos_crash_dialog.h reads the last of each)
+    // (the crash report's facts, as the bug report words them: builder/crates/crash/src/facts.rs reads the last of each)
     logf("report: gpu %s", device_report_text().c_str());
     logf("report: cpu %s", mkwvk::bug_report::cpu_text().c_str());
     logf("report: os %s", mkwvk::bug_report::os_text().c_str());

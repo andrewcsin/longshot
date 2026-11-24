@@ -91,7 +91,7 @@ def sources():
         if f'"{name}"' not in header or f'"{name}"' not in names:
             raise SystemExit(f"{name}: not a name both the game and the builder have")
     # (both starts hand over first, before anything of the game runs or is written: Windows after its paths' check,
-    # Linux after the crash window's helper)
+    # Linux first thing)
     main = (ROOT / "host" / "hos_main.c").read_text(encoding="utf-8")
     calls = [m.start() for m in re.finditer(r"\n    hand_over\(argc, argv\);", main)]
     if len(calls) != 2:
@@ -99,7 +99,7 @@ def sources():
     win = main.index("if (!narrow_paths_ok(argc, argv)) return 1;")
     if not win < calls[0] < main.index("hos_game_layout();", win):
         raise SystemExit("hos_main.c: Windows' start hands over after it lays the folder out")
-    linux = main.rindex("const int helper = hos_crash_helper_main(argc, argv);")
+    linux = main.rindex("int main(int argc, char **argv) {")
     if not linux < calls[1] < main.index("hos_game_layout();", linux):
         raise SystemExit("hos_main.c: Linux's start hands over after it lays the folder out")
     if "execv(builder, v)" not in main or "CreateProcessW(wbuilder, cmd" not in main:

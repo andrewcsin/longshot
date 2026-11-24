@@ -57,7 +57,7 @@ inline const char* phase_name(int p) {
 }
 
 /// The "map" before the game is in one: the start-up screen preparing the shaders, then the intro, title and file select
-/// (the crash report names them the same: host/hos_crash_dialog.h)
+/// (the crash report names them the same: builder/crates/crash/src/facts.rs)
 constexpr const char* kPreparingShaders = "Preparing shaders";
 constexpr const char* kTitleAndIntro = "Title and intro";
 
@@ -328,7 +328,8 @@ inline std::string kernel_of(const std::string& os_text) {
 }
 
 /// The relay's address in a game folder's longshot_version.txt stamp (longshot-builder writes it from assets/addresses.ini):
-/// only an https:// address on a line of its own, like the crash helper's stamp reader. False when there is no such key
+/// only an https:// address on a line of its own, like the crash window's (builder/crates/crash/src/names.rs stamp_address).
+/// False when there is no such key
 inline bool stamp_address(const std::string& stamp, const std::string& key, std::string& out) {
     const std::string prefix = key + "=";
     size_t at = 0;
@@ -351,7 +352,7 @@ inline bool stamp_address(const std::string& stamp, const std::string& key, std:
     return false;
 }
 
-/// A release's version (the crash helper's hos_crash_release_version): vX.Y.Z, vX.Y.Z-rc.N, nightly-<count>-<8 hex>
+/// A release's version (the crash window's: builder/crates/crash/src/facts.rs release_version): vX.Y.Z, vX.Y.Z-rc.N, nightly-<count>-<8 hex>
 inline bool is_release_version(const std::string& v) {
     size_t p = 0;
     const auto digits = [&]() -> bool {

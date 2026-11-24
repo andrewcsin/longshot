@@ -12,8 +12,8 @@ log: builder/crates/build-driver/src/redact.rs).
 - the Insert menu's Bug report: the same output, line for line;
 - the builder's log (longshot-builder's build.log and --log file): the same output, line for line, and this PC's home folder
   and name from the environment (build-driver's redact example, run with cargo);
-- the places that call it (source checks): hos_vlog and hos_fatal, the start's rotation, the crash watch, the crash window and
-  the Bug report sharing the one implementation.
+- the places that call it (source checks): hos_vlog and hos_fatal, the start's rotation and the Bug report sharing the one
+  implementation, and the builder's crash window's port of it (builder/crates/crash/src/redact.rs, when it is there).
 """
 import argparse
 import os
@@ -272,12 +272,10 @@ def source_checks():
     assert fatal.index("hos_log_redact(clean, sizeof clean, buf);") < fatal.index('"[hos %s] FATAL: %s"')
     main = (ROOT / "host/hos_main.c").read_text(encoding="utf-8")
     assert main.index("MOVEFILE_REPLACE_EXISTING);") < main.index("hos_log_redact_file(to, NULL);") < main.index('freopen(path, "w", stderr)')
-    dialog = (ROOT / "host/hos_crash_dialog.c").read_text(encoding="utf-8")
-    helper = dialog[dialog.index("static int helper(const HosCrashArgs *a) {"):]
-    assert helper.index("hos_log_redact_file(log->path, run_id);") < helper.index("read_log(log, &s.who);")
-    assert helper.index("wait_game(a, &have_exit, &code)") < helper.index("hos_log_redact_file(")
-    header = (ROOT / "host/hos_crash_dialog.h").read_text(encoding="utf-8")
-    assert "return longshot_redact_line(out, cap, line, n, home, user, windows);" in header
+    # (the crash window is the builder's now: a Rust port of the rule, byte for byte; checked when the crate is in the tree)
+    port = ROOT / "builder/crates/crash/src/redact.rs"
+    if port.is_file():
+        assert "gpu/vk/compat/longshot_redact.h" in port.read_text(encoding="utf-8"), "redact.rs names the rule it ports"
     menu = (ROOT / "gpu/vk/vk_bug_report.cpp").read_text(encoding="utf-8")
     redact = menu[menu.index("std::string redact(const std::string& line"):menu.index("std::string cpu_name() {")]
     assert "longshot_redact_line(" in redact

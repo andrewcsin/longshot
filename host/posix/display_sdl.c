@@ -207,7 +207,8 @@ static DWORD WINAPI renderer_main(void *p) {
     (void)p;
     const int ok = rx_start(&vk_window);
     if (!ok) {   /* (longshot) the game ends at once: behind a black window it played on with its sound until the player closed
-                    it, and only then did the window after it (host/hos_crash_dialog.c) say why. That window reads this line */
+                    it, and only then did the window after it say why. That window (the builder's: builder/crates/crash/src/facts.rs)
+                    reads this line */
         if (!rx_start_failure_claim()) return 0;
         hos_log("display: the renderer did not start: the game ends, and the window after it says why");
         hos_log_flush();

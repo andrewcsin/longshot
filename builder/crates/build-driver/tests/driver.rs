@@ -336,7 +336,7 @@ fn index_takes_the_same_nup_moved_and_names_it_in_the_record() {
         let t = n.pick_title(None).unwrap().clone();
         game_files::romfs::index(&n, &t, &out, &mut |_| {}).unwrap();
     }
-    build_driver::folder::Record::new("test", &GameSource::Nup(old.clone()), &[], None).write(&out).unwrap();
+    build_driver::folder::Record::new("test", &GameSource::Nup(old.clone()), &[]).write(&out).unwrap();
     let game = FakeGame { romfs_done: AtomicBool::new(false) };
     let compile = FakeCompile { fail: AtomicBool::new(false) };
     let lift = build_driver::stages::LiftStage;

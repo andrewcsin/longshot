@@ -62,7 +62,6 @@ const USAGE: &str =
                             [--upscaler ..] [--compile-shaders most|all] [--no-prepare-shaders] [--log <file>]
                             [--accept-licenses ..]
        longshot-builder update --profile <dir> [the same options]
-       (build and update also take --launcher longshot-launcher|recomplauncher=<program>, kept in the folder's record)
        longshot-builder check --game <file.nup | dump folder>
        longshot-builder image --game <...> --work <dir> [--out <folder>] [--user <folder>] [--root <tools>]
        longshot-builder index --game <file.nup | dump folder> --out <folder>
@@ -121,8 +120,6 @@ struct Args {
     /// `build`/`update --profile <dir>`: that profile's profile.json (written from `--game` and `--upscaler`) and its
     /// game folder beside this program.
     profile: Option<PathBuf>,
-    /// `--launcher <kind>=<program>`: the launcher running the build, the record's.
-    launcher: Option<build_driver::folder::Launcher>,
     /// `perf-report --send`: the waiting summaries sent.
     send: bool,
     /// `perf-report --tick on|off`.
@@ -212,9 +209,6 @@ fn parse(args: &[String]) -> std::result::Result<Args, Usage> {
             "--name" if a.command == "steam-shortcut" => a.name = Some(value()?),
             "--remove" if a.command == "steam-shortcut" => a.remove = true,
             "--quit-steam" if a.command == "steam-shortcut" => a.quit_steam = true,
-            "--launcher" if matches!(a.command.as_str(), "build" | "update") => {
-                a.launcher = Some(build_driver::folder::Launcher::parse(&value()?).map_err(Usage)?)
-            }
             "--guest-profile" if a.command == "build" => a.guest_profile = Some(GuestProfile::parse(&value()?)),
             "--send" if a.command == "perf-report" => a.send = true,
             "--repair" if a.command == "verify" => a.repair = true,
@@ -361,9 +355,6 @@ fn build_options(a: &Args, builder: &str, version: &Path) -> Result<BuildOptions
     o.compile_shaders = a.compile_shaders;
     o.prepare_shaders = !a.no_prepare;
     o.guest_profile = a.guest_profile.clone().unwrap_or_default();
-    if let Some(l) = &a.launcher {
-        o.launcher = Some(l.clone()); // (an update keeps the record's unless given)
-    }
     Ok(o)
 }
 
@@ -994,24 +985,21 @@ mod tests {
     }
 
     #[test]
-    fn a_profile_s_build_and_update_and_the_launcher() {
-        use build_driver::folder::LauncherKind;
-        let a = args("build --profile /p --game g --launcher longshot-launcher=/opt/L/l").ok().unwrap();
+    fn a_profile_s_build_and_update() {
+        let a = args("build --profile /p --game g").ok().unwrap();
         assert_eq!(a.profile.as_deref(), Some(Path::new("/p")));
-        assert_eq!(a.launcher.map(|l| l.kind), Some(LauncherKind::LongshotLauncher));
         assert!(args("build --profile /p").is_ok(), "the copy the profile's");
-        assert!(args("update --profile /p --launcher recomplauncher=/r").is_ok());
-        assert!(args("update /g --launcher recomplauncher=/r").is_ok(), "any build's or update's");
+        assert!(args("update --profile /p").is_ok());
+        assert!(args("update /g").is_ok());
         assert!(args("build --profile /p --out o").is_err(), "one or the other");
         assert!(args("build --profile /p --user u").is_err(), "the profile's saves are the user folder");
         assert!(args("update /g --profile /p").is_err());
         assert!(args("index --game g --out o --profile /p").is_err(), "a build's or an update's");
-        assert!(args("update --profile /p --launcher steam=/s").is_err());
+        assert!(args("build --profile /p --launcher recomplauncher=/r").is_err(), "the builder knows no launcher");
     }
 
     #[test]
     fn a_build_for_a_profile_writes_profile_json_and_builds_its_folder_beside_the_program() {
-        use build_driver::folder::LauncherKind;
         use build_driver::play::Profile;
         let d = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../../target/test-scratch")
@@ -1026,11 +1014,8 @@ mod tests {
         assert_eq!(build_options(&a, "b1", &version).unwrap_err().code(), "profile_unreadable");
         let a = line(format!("build --profile {} --game {}", prof.display(), d.join("missing.nup").display()));
         assert_eq!(build_options(&a, "b1", &version).unwrap_err().code(), "game_not_found");
-        let a = line(format!(
-            "build --profile {} --game {} --upscaler fsr4 --launcher recomplauncher=/r/R",
-            prof.display(),
-            d.join("g.nup").display()
-        ));
+        let a =
+            line(format!("build --profile {} --game {} --upscaler fsr4", prof.display(), d.join("g.nup").display()));
         let o = build_options(&a, "b1", &version).unwrap();
         let p = Profile::read(&prof).unwrap().unwrap();
         assert_eq!(
@@ -1040,7 +1025,6 @@ mod tests {
         assert_eq!(p.file.name().as_deref(), Some("Default"));
         assert_eq!(o.out, build_driver::layout::game_folder(&version.join("builds/default")));
         assert!(o.stamp.as_ref().is_some_and(|s| s.builder == "b1"), "stamped for the fast check");
-        assert_eq!(o.launcher.map(|l| l.kind), Some(LauncherKind::RecompLauncher), "the record's");
         assert!(!o.update);
         // (an update for it: the profile's, nothing written)
         let a = line(format!("update --profile {}", prof.display()));

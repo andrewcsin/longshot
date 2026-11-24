@@ -197,6 +197,7 @@ mod prepare_tests {
         assert!(in_prepare(&unit("opus", Module::Game, ThirdParty, "third_party/opus/x.c")));
         assert!(in_prepare(&unit("a64_rt.c", Module::Game, LiftC, "work/gen/rt/a64_rt.c")));
         assert!(!in_prepare(&unit("table.c", Module::Game, LiftC, "work/gen/table.c")));
+        assert!(in_prepare(&unit("locations.c", Module::Game, LiftC, "work/gen/locations.c")));
         for k in [LiftedIr, LiftedHotIr, LiftedColdIr] {
             assert!(!in_prepare(&unit("lifted_1.ll", Module::Game, k, "work/gen/lifted_1.ll")));
         }
@@ -1123,12 +1124,16 @@ fn link_renderer(
 }
 
 /// Whether a unit is in the shader preparation's driver: the game's own units but the lifted game (its units, and the
-/// lift's function table, imports and image; the lift's runtime, `gen/rt`, stays).
+/// lift's function table, imports and image; the lift's runtime, `gen/rt`, stays, and so does its named locations'
+/// table, `locations.c`: data alone, which the game's Rust names).
 pub fn in_prepare(u: &Unit) -> bool {
     u.module == Module::Game
         && match u.kind {
             plan::Kind::LiftedIr | plan::Kind::LiftedHotIr | plan::Kind::LiftedColdIr => false,
-            plan::Kind::LiftC => u.source.parent().and_then(Path::file_name).is_some_and(|d| d == "rt"),
+            plan::Kind::LiftC => {
+                u.source.parent().and_then(Path::file_name).is_some_and(|d| d == "rt")
+                    || u.source.file_name().is_some_and(|f| f == "locations.c")
+            }
             _ => true,
         }
 }

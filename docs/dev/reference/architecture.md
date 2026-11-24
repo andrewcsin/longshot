@@ -152,7 +152,7 @@ A folder of the RomFS is listed from `romfs.h` with the mods' own entries added.
 What the build puts in it is listed in [the builder](builder.md#the-game-folder): the game and the renderer (a folder an
 older builder made has them in `bin/`, which the host still reads), `image.bin`, `longshot_romfs.idx`, the
 assets and the build's records. It has no `romfs` folder: the game reads the .nup in place, so the .nup must stay where
-it was. What the game writes at run time goes in two subfolders, which the host creates (`game/game_layout.c`,
+it was. What the game writes at run time goes in two subfolders, which the game side creates (`longshot-game::layout`, and
 `gpu/vk/vk_paths.h`):
 
 - `cache/`: the program cache (`longshot_programs.bin` and `.idx`), pipeline caches, this PC's pipeline state list

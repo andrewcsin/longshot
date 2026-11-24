@@ -160,6 +160,12 @@ impl ModApi<'_> {
         Ok(())
     }
 
+    /// `game.state()`: the game's mode, map, age and time of day now (`state.read`).
+    pub fn game_state(&self) -> ApiResult<crate::bindings::GameState> {
+        self.require("state.read")?;
+        Ok(self.services.game_state_now())
+    }
+
     /// A line in the game's log, under the mod's id.
     pub fn log(&self, level: LogLevel, text: &str) {
         let line = format!("{}: {text}", self.id);

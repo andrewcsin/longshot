@@ -2574,6 +2574,18 @@ impl Loader {
         true
     }
 
+    /// `longshot/mods` `restart` (a system mod's `mods.control`), as the mod's page's Start again: `true` when a mod
+    /// stopped by its faults, or whose start failed, is asked to start again at the next frame.
+    pub fn restart(&mut self, id: &str) -> bool {
+        let Some(i) = self.row(id) else { return false };
+        if self.rows[i].chosen.is_none() || !matches!(self.rows[i].state, State::Failed | State::Stopped) {
+            return false;
+        }
+        self.rows[i].restart_asked = true;
+        self.switch_dirty = true;
+        true
+    }
+
     /// A row as `longshot/mods` sees it (the control bridge's and the inspector's).
     #[must_use]
     pub fn control_row(&self, id: &str) -> Option<ControlRow> {

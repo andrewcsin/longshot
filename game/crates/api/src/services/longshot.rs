@@ -1,8 +1,9 @@
 //! The module `longshot`'s own services (`has`, `version`) and `longshot/log` (services.c): a mod's lines, one line
 //! each, never a throw. Past [`LOG_LINES`] lines a second a mod's lines are dropped and counted, and the count is said
-//! at the next second. The last [`KEPT_LINES`] lines of each mod are kept for the mod inspector (`logs()`).
+//! at the next second. The last [`KEPT_LINES`] lines of each mod are kept for the mod inspector (`logs()`), in the
+//! shared rings of [`super::inspect::LogRings`].
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 
 use crate::bindings::{Feature, LogApi, LongshotApi, Version};
 use crate::call::{CallCx, ModId};
@@ -15,8 +16,8 @@ use super::Services;
 pub const LOG_LINES: u32 = 100;
 /// The longest line, in bytes; a longer one is cut at a character's start.
 pub const LINE_MAX_BYTES: usize = 4095;
-/// Lines kept per mod for the inspector.
-pub const KEPT_LINES: usize = 200;
+/// Lines kept per mod for the inspector (its rings: [`super::inspect::LOG_LINES`]).
+pub const KEPT_LINES: usize = super::inspect::LOG_LINES;
 
 /// A log line's level, as the inspector shows it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,17 +43,11 @@ struct Window {
 #[derive(Default)]
 pub(crate) struct LogState {
     windows: BTreeMap<ModId, Window>,
-    kept: BTreeMap<ModId, VecDeque<(LogLevel, String)>>,
 }
 
 impl LogState {
     pub(crate) fn gone(&mut self, id: &ModId) {
         self.windows.remove(id);
-    }
-
-    /// A mod's last lines, oldest first (kept after it stops, until it starts again).
-    pub(crate) fn lines(&self, id: &ModId) -> Vec<(LogLevel, String)> {
-        self.kept.get(id).map(|q| q.iter().cloned().collect()).unwrap_or_default()
     }
 }
 
@@ -162,14 +157,8 @@ impl Services {
             }
         }
         let line = line_of(parts);
-        {
-            let mut st = self.log.borrow_mut();
-            let q = st.kept.entry(id.clone()).or_default();
-            if q.len() == KEPT_LINES {
-                q.pop_front();
-            }
-            q.push_back((level, line.clone()));
-        }
+        // (the inspector's and the control bridge's rings: shared with the workers' services)
+        self.log_rings.push(id, level, &line);
         match level {
             // (always written: at info, marked, so the game's log level does not hide it)
             LogLevel::Debug => host_sys::log::info(&format!("mod runtime: {id}: debug: {line}")),
@@ -182,7 +171,7 @@ impl Services {
     /// A mod's last log lines, oldest first (the inspector's `logs()`).
     #[must_use]
     pub fn log_lines(&self, id: &ModId) -> Vec<(LogLevel, String)> {
-        self.log.borrow().lines(id)
+        self.log_rings.lines(id, 0).into_iter().map(|l| (l.level, l.text)).collect()
     }
 }
 

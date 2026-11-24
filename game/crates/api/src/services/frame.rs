@@ -33,6 +33,7 @@ impl Services {
 
     fn acquire(&mut self, main: &MainThread, frame: u64, dt: f64, scripts: &mut dyn ScriptHost) {
         self.frame_no.set(frame);
+        self.log_rings.set_frame(i64::try_from(frame).unwrap_or(i64::MAX));
         scripts.frame_begin(main, frame);
         // (before any script runs or reads: Link's life held to a write)
         self.writes_frame_step(main);
@@ -42,6 +43,8 @@ impl Services {
         // (the answers settled since the last frame handed to their scripts)
         scripts.settle(main, self);
         let f = Frame { frame: self.frame_no(), dt }.to_value();
+        // (each mod's UI events of the last frame to its onEvents, before the frame event)
+        self.ui_frame_begin(main, scripts);
         self.fire_all(main, scripts, EventId::GameFrame, &f);
         self.text_shown_step(main, scripts);
         for ev in self.loaded_events(main) {
@@ -63,6 +66,8 @@ impl Services {
         self.game_events_step(main, scripts);
         // (the calls between mods, their answers, events and registries, the network's and the workers' deliveries)
         self.together_step(main, scripts);
+        // (each mod's requestFlush once, in load order, after the together step)
+        self.ui_update_end(main, scripts);
         // (after everything a mod's code ran this frame: the writes, in the order asked; then the journal's undos
         // asked. What an export, an event's listener or a flush asked to write is made in the same frame, as the C's
         // on_update had it)
@@ -82,6 +87,8 @@ impl Services {
         self.world_step(main);
         self.audio_place(main);
         self.gfx_step(main);
+        // (a new snapshot of the mods' UI when anything changed)
+        self.ui_frame_end(main);
         scripts.frame_end(main);
     }
 }

@@ -15,7 +15,7 @@ pub(crate) mod tables;
 pub(crate) mod values;
 
 use api::bindings::ApiServices;
-use api::call::{CallCx, CallHost, Promise};
+use api::call::{CallCx, CallHost, Promise, Settled};
 use api::error::{ApiError, ApiResult, ErrorClass};
 use api::value::{Handle, Json};
 use api::{CallbackId, Context as Place, ModId, Value};
@@ -65,6 +65,8 @@ pub(crate) struct Pending {
     pub id: u64,
     pub resolve: Val,
     pub reject: Val,
+    /// The array its parts' members were defined on so far, and how many (an answer settled in parts).
+    pub parts: Option<(Val, u32)>,
 }
 
 /// What the running API call holds (put back after a nested one).
@@ -849,23 +851,89 @@ pub(crate) fn take_kept(m: &ModState) -> Vec<(String, Result<Json, String>)> {
 
 // ---- asynchronous calls: their promises, settled at the acquire phase
 
-/// A promise settled: its mod's continuation called with the value (or an instance of its own error class). `false`
-/// when this mod has no such promise.
-pub(crate) fn settle(m: &ModState, id: u64, result: &ApiResult<Value>) -> bool {
-    settle_as(m, id, result, false)
+/// A promise settled: its mod's continuation called with the value (or an instance of its own error class); a part of
+/// its answer parsed in its runtime and its members defined on the promise's array, the last resolving it with the
+/// array. A part that does not fit in the mod's heap rejects the promise with `LimitError` and lets the parts go.
+/// `false` when this mod has no such promise.
+pub(crate) fn settle(m: &ModState, id: u64, settled: &Settled) -> bool {
+    settle_as(m, id, settled, false)
 }
 
-/// The same; with `delivered`, a value made as a delivery's is ([`values::to_js_delivered`]: bytes a `Uint8Array`).
-pub(crate) fn settle_as(m: &ModState, id: u64, result: &ApiResult<Value>, delivered: bool) -> bool {
+/// The same; with `delivered`, a whole value made as a delivery's is ([`values::to_js_delivered`]: bytes a
+/// `Uint8Array`).
+pub(crate) fn settle_as(m: &ModState, id: u64, settled: &Settled, delivered: bool) -> bool {
     if m.stopped.get() {
         return false;
     }
-    let p = {
-        let mut b = m.bind.borrow_mut();
-        let Some(i) = b.promises.iter().position(|p| p.id == id) else { return false };
-        b.promises.remove(i)
-    };
+    let Some(i) = m.bind.borrow().promises.iter().position(|p| p.id == id) else { return false };
     m.cx.update_stack_top();
+    let (json, last) = match settled {
+        Settled::Whole(result) => {
+            // (a rejection after parts drops them, with the promise)
+            let p = m.bind.borrow_mut().promises.remove(i);
+            finish(m, &p, result, delivered);
+            return true;
+        }
+        Settled::Part { json, last } => (json, *last),
+    };
+    match add_part(m, i, json.as_str()) {
+        Ok(()) if !last => {}
+        Ok(()) => {
+            let p = m.bind.borrow_mut().promises.remove(i);
+            let arr = match &p.parts {
+                Some((arr, _)) => Ok(arr.clone()),
+                None => m.cx.new_array(),
+            };
+            match arr {
+                Ok(arr) => {
+                    m.call(&p.resolve, &[arr], "a Promise's continuation", CALLBACK_NS);
+                }
+                Err(Thrown) => {
+                    m.cx.clear_exception();
+                    m.fault(FaultKind::Host, "a Promise's settlement", "its value could not be made: out of memory");
+                }
+            }
+        }
+        Err(Thrown) => {
+            m.cx.clear_exception();
+            let p = m.bind.borrow_mut().promises.remove(i);
+            let why = format!(
+                "the answer does not fit in the mod's heap ({} MB): ask for less",
+                m.cx.heap().limit() >> 20
+            );
+            finish(m, &Pending { parts: None, ..p }, &Err(ApiError::limit(why)), false);
+        }
+    }
+    true
+}
+
+/// A part's members defined (not set: no setter runs) on promise `i`'s array, after the members before them.
+fn add_part(m: &ModState, i: usize, json: &str) -> JsResult<()> {
+    let cx = &m.cx;
+    let got = cx.parse_json(json, "<an answer's part>")?;
+    let before = m.bind.borrow().promises[i].parts.clone();
+    let (arr, mut n) = match before {
+        Some(p) => p,
+        None => (cx.new_array()?, 0),
+    };
+    if cx.is_array(&got) {
+        let len = u32::try_from(cx.length(&got)?).unwrap_or(u32::MAX);
+        for k in 0..len {
+            let v = cx.get_index(&got, i64::from(k))?;
+            cx.define_index(&arr, n, v, JS_PROP_C_W_E)?;
+            n += 1;
+        }
+    } else {
+        // (a part that is no array is one member)
+        cx.define_index(&arr, n, got, JS_PROP_C_W_E)?;
+        n += 1;
+    }
+    m.bind.borrow_mut().promises[i].parts = Some((arr, n));
+    Ok(())
+}
+
+/// A whole answer handed to the promise's continuation.
+fn finish(m: &ModState, p: &Pending, result: &ApiResult<Value>, delivered: bool) {
     let arg = match result {
         Ok(v) if delivered => values::to_js_delivered(m, v),
         Ok(v) => values::to_js(m, v, false),
@@ -881,7 +949,6 @@ pub(crate) fn settle_as(m: &ModState, id: u64, result: &ApiResult<Value>, delive
             m.fault(FaultKind::Host, "a Promise's settlement", "its value could not be made: out of memory");
         }
     }
-    true
 }
 
 /// What the engine lends a thunk while it runs: the call's promise, its callback.
@@ -909,7 +976,7 @@ impl CallHost for CallHostImpl<'_> {
         match m.cx.promise_capability() {
             Ok((pv, resolve, reject)) => {
                 let mut b = m.bind.borrow_mut();
-                b.promises.push(Pending { id, resolve, reject });
+                b.promises.push(Pending { id, resolve, reject, parts: None });
                 b.call.promise = Some((pv, id));
             }
             Err(Thrown) => {
@@ -1570,6 +1637,59 @@ mod tests {
         assert_eq!(subscriptions(&m, 0), vec![(id, None)]);
         // (the thread's mods: this one, which watched_now counts)
         assert_eq!(watched_now(&m, 1).len(), 1);
+        m.destroy();
+    }
+
+    /// A promise of the API's numbered `id`, pending in `m`.
+    fn pending(m: &ModState, id: u64) -> Val {
+        let (pv, resolve, reject) = m.cx.promise_capability().expect("a promise");
+        m.bind.borrow_mut().promises.push(Pending { id, resolve, reject, parts: None });
+        pv
+    }
+
+    fn part(text: &str, last: bool) -> Settled {
+        Settled::Part { json: Json::parse(text).expect("JSON"), last }
+    }
+
+    #[test]
+    fn an_answer_in_parts_resolves_with_every_parts_members_in_order() {
+        let m = runtime("");
+        let p = pending(&m, 5);
+        assert!(settle(&m, 5, &part("[1,2]", false)));
+        assert!(matches!(m.cx.promise_state(&p), crate::qjs::PromiseState::Pending), "not before its last part");
+        assert!(settle(&m, 5, &part("[{\"a\":3}]", true)));
+        assert!(matches!(m.cx.promise_state(&p), crate::qjs::PromiseState::Fulfilled));
+        let got = m.cx.stringify(&m.cx.promise_result(&p)).expect("its text");
+        assert_eq!(m.cx.to_string_lossy(&got).expect("a string"), "[1,2,{\"a\":3}]");
+        assert!(!settle(&m, 5, &part("[9]", true)), "settled: no such promise any more");
+        m.destroy();
+    }
+
+    #[test]
+    fn a_rejection_after_parts_drops_them() {
+        let m = runtime("");
+        let p = pending(&m, 6);
+        assert!(settle(&m, 6, &part("[1]", false)));
+        assert!(settle(&m, 6, &Settled::Whole(Err(ApiError::limit("no more")))));
+        assert!(matches!(m.cx.promise_state(&p), crate::qjs::PromiseState::Rejected));
+        assert!(m.bind.borrow().promises.is_empty());
+        m.destroy();
+    }
+
+    #[test]
+    fn dev_keep_hands_back_the_same_object_and_reads_it_back_as_it_is() {
+        let m = runtime("");
+        let first = m.cx.parse_json("{\"n\":1}", "<test>").expect("an object");
+        let held = held_value(&m, "count".into(), first.clone());
+        let again = held_value(&m, "count".into(), m.cx.parse_json("{\"n\":0}", "<test>").expect("an object"));
+        assert!(m.cx.same_object(&held, &again), "the same object each call");
+        m.cx.set_index(&first, 0, m.cx.int32(7)).expect("a change");
+        let kept = take_kept(&m);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].0, "count");
+        let j = kept[0].1.as_ref().expect("JSON").to_value().expect("a value");
+        assert_eq!(j["n"], 1);
+        assert_eq!(j["0"], 7, "as the instance last changed it");
         m.destroy();
     }
 

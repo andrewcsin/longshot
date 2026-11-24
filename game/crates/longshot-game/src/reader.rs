@@ -13,8 +13,10 @@
 //!   `LocationMsg/Location.msbt`, else the label of the `Banc/` folder its files are in.
 //! - **Components**: the actor's pack (`Pack/Actor/<actor>.pack.zs`), the component resolved and made a document.
 //! - **Placements**: the map's `Dynamic` and `Static` files, each in the first `Banc/` folder that has it (the game's
-//!   folders and those only a mod's layer has), never kept. The whole answer is made at once, at most
-//!   [`content::read::PLACEMENTS_JSON`] bytes (the C delivered it in parts; the service's settle takes it whole).
+//!   folders and those only a mod's layer has), never kept. The answer is sent in parts of about
+//!   [`PART_BYTES`](api::services::host::PART_BYTES) ([`ContentReader::read_parts`]), as the C delivered it: the
+//!   service's thread waits while the mods have not taken what was sent, and the read stops when its promise is let
+//!   go.
 //!
 //! The cache keeps every file read, [`CACHE_BYTES`] at most (the least recently used let go past it); a file that
 //! cannot be read is told once and read as null for the session, as the C did.
@@ -23,8 +25,8 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 use api::error::ErrorClass;
-use api::services::host::{ContentReader, ReadJob};
-use content::read::{PlacementQuery, Table, Texts};
+use api::services::host::{ContentReader, PART_BYTES, PartSink, PartStop, ReadJob};
+use content::read::{PartEnd, PlacementQuery, Table, Texts};
 
 /// The bytes the cache keeps, at most (`MODREAD_CACHE`).
 pub const CACHE_BYTES: usize = 64 << 20;
@@ -332,6 +334,90 @@ impl RomfsReader {
     }
 }
 
+/// One part sent: `members` (comma-separated) as an array. `false`: its promise is gone, the read stops.
+fn send(out: &mut dyn PartSink, members: &str, last: bool) -> Result<bool, Failure> {
+    match out.part(&format!("[{members}]"), last) {
+        Ok(()) => Ok(true),
+        Err(PartStop::Gone) => Ok(false),
+        Err(PartStop::Refused(why)) => Err((ErrorClass::Host, why)),
+    }
+}
+
+impl RomfsReader {
+    /// A map's placements in parts of about [`PART_BYTES`]: each part's members are whole placements, and one part
+    /// waits for the next before it is sent, so the last can say it is. `Ok(false)`: the map has no placements file.
+    fn placements_parts(
+        map: &str,
+        param: Option<&str>,
+        actor: Option<&str>,
+        out: &mut dyn PartSink,
+    ) -> Result<bool, Failure> {
+        let host = |m: String| (ErrorClass::Host, m);
+        let folders = banc_folders().map_err(|why| host(format!("map {map}: {why}")))?;
+        let files: Vec<(&str, String)> = [("Dynamic", "dynamic"), ("Static", "static")]
+            .into_iter()
+            .filter_map(|(layer, name)| map_file(&folders, map, layer).map(|(_, rel)| (name, rel)))
+            .collect();
+        if files.is_empty() {
+            return Ok(false);
+        }
+        let t0 = host_sys::time::now_ns();
+        let (mut buf, mut count, mut total, mut parts) = (String::new(), 0usize, 0usize, 0usize);
+        let mut ready: Option<String> = None;
+        for (layer, rel) in &files {
+            let data = read_served(rel).ok_or_else(|| host(format!("{rel}: it cannot be read or decompressed")))?;
+            let q = PlacementQuery { layer, file: Some(rel), param, actor };
+            let mut next = 0u32;
+            loop {
+                let end = content::read::placements_part(&data, &q, &mut next, PART_BYTES, &mut buf, &mut count)
+                    .map_err(|e| match e {
+                        content::read::ReadError::PlacementTooLarge => (
+                            ErrorClass::Limit,
+                            format!(
+                                "map {map}: a placement of {rel} is over {} KiB as JSON",
+                                content::read::JSON >> 10
+                            ),
+                        ),
+                        e => host(format!("{rel}: {e}")),
+                    })?;
+                if buf.len() >= PART_BYTES {
+                    // (a full part: the one before it sent, this one held for the next)
+                    if let Some(r) = ready.take() {
+                        parts += 1;
+                        if !send(out, &r, false)? {
+                            return Ok(true);
+                        }
+                    }
+                    ready = Some(std::mem::take(&mut buf));
+                    total += count;
+                    count = 0;
+                }
+                if matches!(end, PartEnd::Done) {
+                    break;
+                }
+            }
+        }
+        total += count;
+        if let Some(r) = ready {
+            parts += 1;
+            if buf.is_empty() {
+                send(out, &r, true)?;
+            } else if send(out, &r, false)? {
+                parts += 1;
+                send(out, &buf, true)?;
+            }
+        } else {
+            parts += 1;
+            send(out, &buf, true)?;
+        }
+        host_sys::log::info(&format!(
+            "mods: content.read: map {map}: {total} placements in {parts} parts ({:.1} ms)",
+            (host_sys::time::now_ns() - t0) as f64 / 1e6
+        ));
+        Ok(true)
+    }
+}
+
 impl ContentReader for RomfsReader {
     fn read(&self, job: &ReadJob) -> Result<Option<String>, (ErrorClass, String)> {
         match job {
@@ -352,6 +438,11 @@ impl ContentReader for RomfsReader {
             ReadJob::Component { actor, name } => Ok(self.component(actor, name)),
             ReadJob::Placements { map, param, actor } => Self::placements(map, param.as_deref(), actor.as_deref()),
         }
+    }
+
+    fn read_parts(&self, job: &ReadJob, out: &mut dyn PartSink) -> Option<Result<bool, Failure>> {
+        let ReadJob::Placements { map, param, actor } = job else { return None };
+        Some(Self::placements_parts(map, param.as_deref(), actor.as_deref(), out))
     }
 }
 

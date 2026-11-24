@@ -1,12 +1,12 @@
 //! A call into the API: who makes it, from where, and what the engine lends the service for it.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use game_sites::MainThread;
 
 use crate::error::{ApiError, ApiResult};
-use crate::value::{CallbackId, Value};
+use crate::value::{CallbackId, Json, Value};
 
 /// Where a mod's code runs (the schema's `[[context]]`s).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -83,9 +83,21 @@ impl Promise {
         self.to.push(self.id, Ok(v));
     }
 
-    /// Settles it with an error.
+    /// Settles it with an error (parts handed before are dropped).
     pub fn reject(self, e: ApiError) {
         self.to.push(self.id, Err(e));
+    }
+
+    /// A part of its answer ([`Settlements::part`]): `json` a JSON array whose members follow the parts before it; at
+    /// `last` it resolves with every part's members.
+    pub fn part(&self, json: Json, last: bool) {
+        self.to.part(self.id, json, last);
+    }
+
+    /// The queue it settles into: what a reader sending parts waits on ([`Settlements::pending_bytes`]).
+    #[must_use]
+    pub fn settlements(&self) -> &Arc<Settlements> {
+        &self.to
     }
 
     /// Its number, for the engine.
@@ -101,20 +113,89 @@ impl std::fmt::Debug for Promise {
     }
 }
 
-/// The answers settled and not yet handed to the mods: any thread settles, the main thread takes them.
+/// One settlement of a promise.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Settled {
+    /// The whole answer, or its error.
+    Whole(ApiResult<Value>),
+    /// A part of the answer: a JSON array whose members follow the parts before it; `last` resolves the promise with
+    /// every part's members.
+    Part {
+        /// The array's text.
+        json: Json,
+        /// The last part.
+        last: bool,
+    },
+}
+
+/// What a reader that sends parts is told, on the main thread: a promise let go unsettled, and answers taken.
+struct Hooks {
+    gone: Box<dyn Fn(u64) + Send + Sync>,
+    taken: Box<dyn Fn() + Send + Sync>,
+}
+
+/// The answers settled and not yet handed to the mods: any thread settles, the main thread takes them. An answer may
+/// come in parts ([`Settlements::part`]), so no one large answer (a map's placements) is parsed whole on the main
+/// thread.
 #[derive(Default)]
 pub struct Settlements {
-    queue: Mutex<Vec<(u64, ApiResult<Value>)>>,
+    queue: Mutex<Vec<(u64, Settled)>>,
+    /// The parts' bytes settled and not yet handed to their mods.
+    bytes: AtomicUsize,
+    hooks: Mutex<Option<Arc<Hooks>>>,
 }
 
 impl Settlements {
     fn push(&self, id: u64, r: ApiResult<Value>) {
-        self.queue.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((id, r));
+        self.queue.lock().unwrap_or_else(PoisonError::into_inner).push((id, Settled::Whole(r)));
     }
 
-    /// Every answer settled since the last take, in the order they came (main thread).
-    pub fn take(&self, _main: &MainThread) -> Vec<(u64, ApiResult<Value>)> {
-        std::mem::take(&mut *self.queue.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+    /// A part of `id`'s answer, from any thread: `json` is a JSON array whose members follow the parts before it; at
+    /// `last` the promise resolves with every part's members. A rejection after parts drops them.
+    pub fn part(&self, id: u64, json: Json, last: bool) {
+        self.bytes.fetch_add(json.as_str().len(), Ordering::AcqRel);
+        self.queue.lock().unwrap_or_else(PoisonError::into_inner).push((id, Settled::Part { json, last }));
+    }
+
+    /// The parts' bytes settled and not yet handed to the mods (a reader waits past its own bound).
+    #[must_use]
+    pub fn pending_bytes(&self) -> usize {
+        self.bytes.load(Ordering::Acquire)
+    }
+
+    /// Told on the main thread: `gone(id)` when a promise is let go unsettled (its mod stopped), `taken()` after a
+    /// settle took answers. One pair (the content reader's): a second replaces the first.
+    pub fn set_hooks(&self, gone: Box<dyn Fn(u64) + Send + Sync>, taken: Box<dyn Fn() + Send + Sync>) {
+        *self.hooks.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(Hooks { gone, taken }));
+    }
+
+    fn hooks(&self) -> Option<Arc<Hooks>> {
+        self.hooks.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// Every settlement since the last take, in the order they came (main thread).
+    pub fn take(&self, _main: &MainThread) -> Vec<(u64, Settled)> {
+        std::mem::take(&mut *self.queue.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// The engine handed a part of `bytes` to its mod, or dropped it (its promise is no more): no longer pending.
+    pub fn handed(&self, _main: &MainThread, bytes: usize) {
+        let _ = self.bytes.fetch_update(Ordering::AcqRel, Ordering::Acquire, |b| Some(b.saturating_sub(bytes)));
+    }
+
+    /// The engine's settle took answers: the reader that waits is told.
+    pub fn taken(&self, _main: &MainThread) {
+        if let Some(h) = self.hooks() {
+            (h.taken)();
+        }
+    }
+
+    /// A promise let go unsettled (its mod stopped; the engine's, on the main thread): the reader making its answer
+    /// is told, and stops.
+    pub fn let_go(&self, id: u64) {
+        if let Some(h) = self.hooks() {
+            (h.gone)(id);
+        }
     }
 
     /// A new promise numbered `id` that settles into this queue.
@@ -256,7 +337,48 @@ impl<'a> CallCx<'a> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::AtomicUsize;
+
     use super::*;
+
+    #[test]
+    fn parts_are_counted_until_handed_and_the_reader_is_told() {
+        let main = MainThread::for_tests();
+        let s = Arc::new(Settlements::default());
+        let gone = Arc::new(Mutex::new(Vec::new()));
+        let taken = Arc::new(AtomicUsize::new(0));
+        let (g, t) = (Arc::clone(&gone), Arc::clone(&taken));
+        s.set_hooks(
+            Box::new(move |id| g.lock().unwrap().push(id)),
+            Box::new(move || {
+                t.fetch_add(1, Ordering::Relaxed);
+            }),
+        );
+        let p = s.promise(7);
+        p.part(Json::parse("[1,2]").unwrap(), false);
+        p.part(Json::parse("[3]").unwrap(), true);
+        assert_eq!(s.pending_bytes(), 8);
+        let got = s.take(&main);
+        assert_eq!(
+            got,
+            [
+                (7, Settled::Part { json: Json::parse("[1,2]").unwrap(), last: false }),
+                (7, Settled::Part { json: Json::parse("[3]").unwrap(), last: true }),
+            ]
+        );
+        assert_eq!(s.pending_bytes(), 8, "taken is not handed: the engine may still hold them");
+        s.handed(&main, 5);
+        assert_eq!(s.pending_bytes(), 3);
+        s.handed(&main, 9);
+        assert_eq!(s.pending_bytes(), 0, "never below nothing");
+        s.taken(&main);
+        s.let_go(9);
+        assert_eq!(taken.load(Ordering::Relaxed), 1);
+        assert_eq!(*gone.lock().unwrap(), [9]);
+        // (a whole answer is as before)
+        s.promise(8).reject(ApiError::limit("no"));
+        assert!(matches!(s.take(&main)[..], [(8, Settled::Whole(Err(_)))]));
+    }
 
     #[test]
     fn a_charge_past_the_limit_is_refused_and_leaves_nothing() {

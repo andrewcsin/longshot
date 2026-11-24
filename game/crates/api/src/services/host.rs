@@ -323,6 +323,28 @@ pub enum ReadJob {
     },
 }
 
+/// The bytes of a part of an answer a reader sends in parts, about (a part ends after the member that passes them).
+pub const PART_BYTES: usize = 64 << 10;
+/// A reader sending parts waits while the parts settled and not yet handed to the mods pass this many bytes.
+pub const PART_WAIT_BYTES: usize = 8 << 20;
+
+/// Why a reader's answer in parts stops.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PartStop {
+    /// The promise was let go (its mod stopped): the read stops, and nothing settles.
+    Gone,
+    /// The part was refused (it is no value), with why: the read fails.
+    Refused(String),
+}
+
+/// Where a reader sends an answer in parts, so no one large answer (a map's placements) is parsed whole on the main
+/// thread (`api::call::Settlements::part`).
+pub trait PartSink {
+    /// One part: a JSON array's text whose members follow the parts before it; `last` resolves the promise with every
+    /// part's members. Waits while more than [`PART_WAIT_BYTES`] wait to be handed to the mods.
+    fn part(&mut self, json: &str, last: bool) -> Result<(), PartStop>;
+}
+
 /// What `content.read` reads with: the files the layers serve, decompressed (the host's zstd), read through
 /// `content::read`. Called on the service's reader thread.
 pub trait ContentReader: Send + Sync {
@@ -330,6 +352,19 @@ pub trait ContentReader: Send + Sync {
     /// `Err((class, message))` with `class` an `ArgumentError` for a name the game has not (no table, no archive of
     /// that language) or a `HostError` for a file that cannot be read.
     fn read(&self, job: &ReadJob) -> Result<Option<String>, (crate::error::ErrorClass, String)>;
+
+    /// The read's answer sent in parts through `out`, for a job whose answer is an array it makes in parts (a map's
+    /// placements): `Some(Ok(true))` sent (its last part, or stopped as `out` said), `Some(Ok(false))` nothing of that
+    /// name (null), `Some(Err(..))` why it failed (the parts before it dropped); `None` when it reads that job whole
+    /// ([`ContentReader::read`]).
+    fn read_parts(
+        &self,
+        job: &ReadJob,
+        out: &mut dyn PartSink,
+    ) -> Option<Result<bool, (crate::error::ErrorClass, String)>> {
+        let _ = (job, out);
+        None
+    }
 }
 
 /// A mod's serial hook site reached on the game's main thread, told there and then (game/DESIGN.md, "Serial in-place

@@ -2,6 +2,10 @@
 //! group's selector bits fixed), each decoded here and by `llvm-mc --disassemble -mcpu=cortex-a78c -M no-aliases`.
 //! Both must agree on whether the word is an instruction, and on its text.
 //!
+//! Any llvm-mc from LLVM 18 on: CI installs Ubuntu 24.04's (LLVM 18), which names PRFM's SLC operations (`pldslckeep`)
+//! only with `-mattr=+prfm-slc-target` (newer LLVM names them either way), and reads two more encodings as an older
+//! architecture did (`older_llvm`).
+//!
 //! What is not compared: the system registers this decoder does not name (llvm-mc names thousands), and the SYS
 //! aliases (DC, IC, AT, TLBI).
 //!
@@ -40,7 +44,7 @@ fn disassemble(mc: &str, words: &[u32]) -> Vec<Option<String>> {
         input.push_str(&format!("0x{:02x} 0x{:02x} 0x{:02x} 0x{:02x}\n", b[0], b[1], b[2], b[3]));
     }
     let mut child = Command::new(mc)
-        .args(["--disassemble", "-triple=aarch64", "-mcpu=cortex-a78c", "-M", "no-aliases"])
+        .args(["--disassemble", "-triple=aarch64", "-mcpu=cortex-a78c", "-mattr=+prfm-slc-target", "-M", "no-aliases"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -82,6 +86,19 @@ fn later_architecture(insn: Option<&Insn>, theirs: &str) -> bool {
         }
         Some(Insn::LoadStore { kind: a64::LsKind::Prefetch, .. }) => mnemonic == "rprfm",
         _ => false,
+    }
+}
+
+/// Where LLVM 18's llvm-mc reads a word as an older architecture did and newer LLVM agrees with this decoder: it rejects
+/// LDAPR, LDAPRB and LDAPRH whose should-be-one Rs bits (20:16) are not all ones (newer LLVM decodes them, warning
+/// "potentially undefined"), and it has no name for PRFM's IR operation (#24).
+fn older_llvm(word: u32, ours: &str, theirs: Option<&str>) -> bool {
+    let mnemonic = ours.split(' ').next().unwrap_or("");
+    match theirs {
+        None => matches!(mnemonic, "ldapr" | "ldaprb" | "ldaprh") && (word >> 16) & 0x1f != 0x1f,
+        Some(t) => {
+            matches!(mnemonic, "prfm" | "prfum") && ours.contains(" ir,") && t == ours.replacen(" ir,", " #24,", 1)
+        }
     }
 }
 
@@ -196,7 +213,10 @@ fn matches_llvm_mc() {
         let ours = insn.as_ref().map(Insn::to_string);
         let ok = match (&insn, &ours, &theirs) {
             (None, None, None) => true,
-            (Some(i), Some(o), Some(t)) => o == t || tolerated(i, o, t) || later_architecture(Some(i), t),
+            (Some(i), Some(o), Some(t)) => {
+                o == t || tolerated(i, o, t) || later_architecture(Some(i), t) || older_llvm(w, o, Some(t))
+            }
+            (Some(_), Some(o), None) => older_llvm(w, o, None),
             (None, None, Some(t)) => later_architecture(None, t),
             _ => false,
         };

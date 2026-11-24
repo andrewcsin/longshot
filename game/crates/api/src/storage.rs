@@ -287,7 +287,7 @@ pub struct StorageConfig {
     pub disk: Arc<dyn Disk>,
     /// `<user>/modstore`.
     pub root: PathBuf,
-    /// Where the per-save stores go (`save/<uid>/slot_NN/`) when not under `root`: `<HOS_SAVE_DIR>/modstore`, a
+    /// Where the per-save stores go (`save/<uid>/slot_NN/`) when not under `root`: `<profile>/saves/modstore`, a
     /// launcher profile's, so two profiles' slot 0 never share a mod's save data. `None`: under `root`, as before.
     pub save_root: Option<PathBuf>,
     /// `HOS_MODS_LIST`'s path, when the launcher names one (the profile's).
@@ -481,9 +481,13 @@ struct WriterShared {
     work: Condvar,
     done: Condvar,
     disk: Arc<dyn Disk>,
+    /// The global and profile scopes whose write failed, (mod, scope): made dirty again at the next hand-over, so
+    /// a failed write is tried again (a second later), not lost until the mod's next change.
+    failed: Mutex<Vec<(String, Scope)>>,
 }
 
-fn run_job(disk: &dyn Disk, j: &Job) {
+/// A job done: `false` when a write failed.
+fn run_job(disk: &dyn Disk, j: &Job) -> bool {
     match j {
         Job::DeleteDir(dir) => {
             // (only the mods' files are here; a folder or a link is not ours and is left, never followed)
@@ -507,12 +511,26 @@ fn run_job(disk: &dyn Disk, j: &Job) {
                     "mod storage: {id}: {} could not be written: the last copy on the disk stays",
                     path.display()
                 ));
+                return false;
             }
         }
     }
+    true
 }
 
 impl WriterShared {
+    /// A job run; a global or profile write that failed noted for the next hand-over.
+    fn ran(&self, j: &Job) {
+        if !run_job(self.disk.as_ref(), j)
+            && let Job::Write { id, sc: sc @ (Scope::Global | Scope::Profile), .. } = j
+        {
+            let mut f = self.failed.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !f.iter().any(|(i, s)| i == id && s == sc) {
+                f.push((id.clone(), *sc));
+            }
+        }
+    }
+
     fn lock(&self) -> MutexGuard<'_, Queue> {
         self.q.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
@@ -529,7 +547,7 @@ impl WriterShared {
                 q.current = Some(job.clone());
                 job
             };
-            run_job(self.disk.as_ref(), &job);
+            self.ran(&job);
             let mut q = self.lock();
             q.busy = false;
             q.current = None;
@@ -552,7 +570,7 @@ impl WriterShared {
         if !q.started {
             drop(q);
             host_sys::log::warn("mod storage: the writer thread could not start: writing on this thread");
-            run_job(self.disk.as_ref(), &j);
+            self.ran(&j);
             return;
         }
         if let Job::Write { path, .. } = &j {
@@ -966,6 +984,17 @@ impl Inner {
     /// The global and profile data that changed handed to the writer: all of it (`now`), or what has been quiet for
     /// [`FLUSH_NS`].
     fn hand_over(&mut self, writer: &Arc<WriterShared>, now: bool, t: i64) {
+        // (a write that failed: its scope dirty again, written again once quiet, or now)
+        let failed = std::mem::take(&mut *writer.failed.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+        for (id, sc) in failed {
+            if let Some(k) = self.find(&id) {
+                let c = &mut self.stores[k].sc[idx(sc)];
+                if !c.dirty {
+                    c.dirty = true;
+                    c.changed_at = t;
+                }
+            }
+        }
         for k in 0..self.stores.len() {
             for sc in [Scope::Global, Scope::Profile] {
                 let c = &self.stores[k].sc[idx(sc)];
@@ -1038,6 +1067,7 @@ impl Storage {
             work: Condvar::new(),
             done: Condvar::new(),
             disk: Arc::clone(&cfg.disk),
+            failed: Mutex::default(),
         });
         let inner = Inner {
             cfg,
@@ -1382,7 +1412,7 @@ mod tests {
 
     #[test]
     fn a_profiles_save_folder_holds_the_per_save_stores() {
-        // (HOS_SAVE_DIR: a launcher profile's saves, and with them its mods' per-save data; the global and profile stores
+        // (LONGSHOT_PROFILE: a launcher profile's saves, and with them its mods' per-save data; the global and profile stores
         // stay in the user folder's modstore)
         let cfg = |save_root: Option<&str>| StorageConfig {
             disk: Arc::new(MemDisk::new()) as Arc<dyn Disk>,

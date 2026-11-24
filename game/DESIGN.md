@@ -746,6 +746,32 @@ the next frame, as now.
   once in the log (`chain::ClashFn`), and each mod's row names the site and the other side. An outcome site refuses the
   handler (`SiteError::Outcome`): the row is listed with that note and never hooked.
 
+*Built* (`game_sites::phase::in_place`, `chain::remove_retired` and `chain::report_clash`; `api::services::hooks`'s
+`HookVisit`, `Services::visit_now` and `Services::sites_note`; `ScriptHost::hook_filter` and `fault_mod`, the
+`script` crate's `bind::hook_filter`; `api::services::host::InPlace`, `longshot-game::hosts::InPlaceVisits`). As
+designed, but:
+
+- **`InPlace::visit(&self, row, visit: &mut HookVisit) -> Option<Answer>`**: `HookVisit` is the slot's `Visit` with
+  the answer passed along (`answer`, `given`: the row that gave it, `wrote`). The hooks look at the thread first
+  (`phase::on_thread(Phase::Acquire)`) and record a visit made elsewhere, so `None` means missed (inside the phase's
+  run, inside another visit, or the runtime held further up the thread): counted, logged at the frame (debug), not
+  told, the site answering 0, as the C's `script_running`. A host with no `InPlace` records every visit, as before.
+- **A filter's fault for a field of the wrong type** is the API's: the engine gives the draft back as a record
+  (`hook_filter`), `hooks::draft_back` checks each argument against its type, and a wrong one is a fault through
+  `ScriptHost::fault_mod` (`at` "longshot/hooks listener of site <name>", the C's) with nothing written.
+- **An engine row on an outcome site, or on a site this Longshot does not have,** is refused when the list is read, not
+  at its first listener: the row is not built, its note the chain's `SiteError::Outcome` text (or "this Longshot has no
+  hook site X"), so the mod is held back as "not available for your game version" as a row the build left out is.
+  `chain::add`'s refusal at a listen is kept as well.
+- **Clashes** at one of the game's sites go through `chain::report_clash` (once a pair, then the `ClashFn`, which
+  `game_init` sets to `hosts::log_clash`); two mods' rows sharing a slot are said once by the hooks themselves. Each
+  mod's first clash is its Mods tab row's (`Services::sites_note`, after "Running.").
+- *Changed from the C:* **64-bit integers cross as their decimal text**, a string, not a `BigInt` (the value model has
+  no BigInt): in a told record and in a filter's draft, which must give one back as a string of digits in range.
+  `unsafe.md`, the schema's doc of `listen` and the fake game (`mod-tools`' `prelude.js`) say so.
+- An in-place event's record is a plain object, not frozen (`call_kept` makes its arguments unfrozen, as the told
+  visits' have been).
+
 ### 6. Audio streaming and Ogg
 
 Ported (`api::services::audio_mix`, `longshot-game::hosts::Ogg`); what it is, for whoever changes it.
@@ -836,6 +862,27 @@ int hos_switch_set(const char *name, const char *value);
    ExitProcess(code). The main thread, outside the game side's runtime; it does not return */
 void hos_quit(int code);
 ```
+
+*Built* (`longshot-game::mod_tests`: `game_start_args`, `plan`, `frame`, `take_exit`; `script::testing::Batch` and
+`Finished`; `QuickJsHost::start_batch_tests` and `poll_report`; `Loader::tests_on` and `test_row`; `host_sys::paths::
+switch_set` and `quit`). As designed, but:
+
+- **`hos_quit` returns at once**: the close waits for work of the main thread's, so (as the C's test mode did) the
+  close and `ExitProcess(code)` run on a thread of the host's own, and the game runs on until the exit. Once: a later
+  call does nothing. `runtime::frame` calls it once the runtime is let go (`mod_tests::take_exit`).
+- **The batch's report** is `script::testing::Batch` (each mod's `Report`, or `keep_error`'s one error): `finish`
+  gives the exit code and both files' texts, written by `host_sys::files::atomic_write`, `junit.xml` first. The C's
+  "results lost to memory" case is gone (an allocation that fails aborts the game).
+- **The switches** keep the mod API branch's rows (`diag`, not `tune`): `HOS_MOD_TESTS_ONLY` (read by the loader),
+  `HOS_MOD_TESTS_OUT`, `HOS_MOD_TESTS_PLAYER_LIST` (read by the loader for the trust file's list) and
+  `HOS_MOD_TESTS_TIMEOUT`. *Changed from the C:* `HOS_MOD_TESTS=0` is no test run, as `runtime::dev_mode` already read
+  it; the C took any value that was not empty.
+- **The trust file's list** with no `HOS_MOD_TESTS_PLAYER_LIST` is the player's list as the runtime names it
+  (`loader::list_path` beside `HOS_OPTIONS_FILE`, else the game folder's `mods.json`), not the host's chosen settings
+  file's folder, which the game side does not see.
+- The game's test mode's step runs after the loader's frame, before the workers and the services' frame (the C's
+  `modrt_tests_frame` ran at the loader's frame too). A live `mod_test` in the test mode is refused ("the game runs its
+  test mode").
 
 ### 8. The controller
 
@@ -1214,7 +1261,7 @@ hooks generic names (`hos_oot_state` is `game_state`). The Rust exports those na
 | `host/modapi/items.c`, `actors.c`, `attach.c`, `spawn.c` | `api::services::{items,actors}` |
 | `host/modapi/rules.c` | `api::services::rules` |
 | `host/modapi/game_events.c`, `text_shown.c`, `worldstate.c`, `world.c`, `travel.c`, `reload.c` | `api::services::{game,world}` |
-| `host/modapi/memory.c`, `hooks.c` | `api::services::{memory,hooks}` |
+| `host/modapi/memory.c`, `hooks.c` | `api::services::{memory,hooks}`; the in-place visits through `longshot-game::hosts::InPlaceVisits` and `game_sites::phase::in_place`; `host/game/sites.c`'s `hos_modsite_engine_*` are `chain::add` and `chain::remove_retired` |
 | `host/modapi/gfx.c`, `gfx_world.c`, `recipes.c` | `api::services::gfx` (post-process passes, the world layer, recipes); the renderer's lists in `longshot-game::{post,world}` (`game_post_passes`, `game_post_report`, `game_world_draws`) |
 | `gpu/vk/fx_spirv.h` (`fx_spirv_check`, `fx_spirv_source`), as the host's check | `longshot-game::spirv` (the renderer keeps its header for its own check) |
 | `host/modapi/audio.c`, `audio_mix.c/h`, `audio_groups.c/h` | `api::services::audio`, `api::services::audio_mix` (`decode`: the WAV reader; `ring`: a streamed voice's ring; `groups`) (ported from untested C) |
@@ -1227,7 +1274,7 @@ hooks generic names (`hos_oot_state` is `game_state`). The Rust exports those na
 | `host/modapi/control_mods.c` | `longshot-game::control_mods` (`game_control_mods`, one JSON request and answer) |
 | `host/modapi/files.c`, `content.c`, `content_read.c` | `api::services::{files,content}` over `content`; `content_read.c`'s reader thread's reads in `longshot-game::reader` |
 | `host/modapi/audio_mix.c`'s `modaudio_mix` call in `nn_audio.c` | `game_audio_mix` (`longshot-game::hosts`) over `api::services::audio_mix::Mixer` |
-| `host/modapi/testing.c` | `script::testing`, `longshot-game::mod_tests` (Still to port, 7) |
+| `host/modapi/testing.c` | `script::testing` (the runner, `Batch`), `longshot-game::mod_tests` (the start's switches, the batch run, the end); `hos_main.c`'s `mod_tests_args` and quit thread are `game_start_args` and `hos_quit` |
 | `host/romfs_layers.c/h`, `mod_read.c/h`, `mod_assets.c/h` | `content::{layers,read,assets}` |
 | `host/mod_text.c/h` (`336075ba`, the named tags) | `content::text` |
 | `host/mod_content.c/h`, `mod_content_pack.c`, `mod_archive.c/h`, `mod_patch.c/h` | `content::{plan,pack,archive,patch}` |

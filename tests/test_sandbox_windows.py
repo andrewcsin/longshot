@@ -30,7 +30,8 @@ sources read.
 - in the sources: the AppContainer has no capability (PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES with CapabilityCount 0,
   no capability SID anywhere), the game is started suspended, put in a KILL_ON_JOB_CLOSE job and then let go, only its
   standard handles are inherited; the broker serves only a client in its job and its container, impersonates only to open
-  the crash report and reverts at once, makes its pipe the first instance and local only; Windows' main() calls the
+  the crash report and reverts at once, makes its pipe the first instance and local only; the client reads each reply into
+  a buffer of the call's own (the game's channel and the side channel hold different locks); Windows' main() calls the
   sandbox after the settings file is chosen and before the log, the game run's start and the crash window's helper;
   LONGSHOT_BROKER_PIPE and LONGSHOT_SANDBOX_NOTE are refused from longshot_env.txt and have their rows;
 - with LONGSHOT_MINGW set (llvm-mingw's folder), every Windows file of the sandbox and the broker syntax-checked for
@@ -438,7 +439,7 @@ def check(ok, what):
 def test_source():
     sbx = (ROOT / "host/sandbox_windows.c").read_text(encoding="utf-8")
     broker = (ROOT / "host/broker_windows.c").read_text(encoding="utf-8")
-    start = block(sbx, "static HANDLE start_confined(PSID sid, const char *temp, const char *pipe_name, HANDLE *job, const char **why) {")
+    start = block(sbx, "static HANDLE start_confined(PSID sid, const char *temp, const char *user, const char *pipe_name, HANDLE *job,")
     check("PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, &caps" in start and "caps.CapabilityCount = 0" in start and
           "caps.Capabilities = NULL" in start, "the AppContainer is given no capability")
     code = re.sub(r"/\*.*?\*/|//[^\n]*", "", sbx + broker, flags=re.S)
@@ -476,6 +477,14 @@ def test_source():
           "FILE_FLAG_OPEN_REPARSE_POINT" in save and save.index("DeleteFileW(wpart)") < save.index("CreateFileW(wpart") <
           save.index("MoveFileExW(wpart, wpath") and "BROKER_DOWNLOADS_MAX" in save,
           "a download: a name of Longshot's, read as the client, <name>.new made fresh (never through a link), renamed over")
+    # (the reply's buffer is the call's own: the game's channel and the side channel each hold only their own lock, so a
+    # buffer both shared would let a summary's send on the renderer's thread overwrite a reply the game's thread reads)
+    req = block(broker, "static int request_in(HANDLE *cp, SRWLOCK *lk, uint16_t type,")
+    req_code = re.sub(r"/\*.*?\*/|//[^\n]*", "", req[req.index("{"):], flags=re.S)   # (the body, its comments out)
+    check(not re.search(r"\bstatic\b", req_code), "request_in keeps nothing static: each call reads its reply into a buffer of its own")
+    send = block(broker, "int hos_broker_crash_send(const char *path, char **body) {")
+    send_code = re.sub(r"/\*.*?\*/|//[^\n]*", "", send[send.index("{"):], flags=re.S)
+    check(not re.search(r"\bstatic\b", send_code), "hos_broker_crash_send keeps nothing static: two sends never share a reply")
     client = block(broker, "int hos_broker_perf_send(const char *path) {")
     check("side_request(BROKER_PERF_SEND" in client, "a summary's send waits on the side channel, never the game's")
     dbus = block(broker, "int hos_broker_dbus_proxy(char *out, size_t cap) {")

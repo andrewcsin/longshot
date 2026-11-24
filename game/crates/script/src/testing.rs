@@ -475,7 +475,7 @@ mod tests {
         let e = entry_source(&["test/a.test.ts".into(), "test/b.test.js".into()]);
         assert!(e.starts_with("import run from \"longshot/testing\";\n"));
         assert!(e.contains("import * as t0 from \"./test/a.test.ts\";\n"));
-        assert!(e.contains("run([\"test/a.test.ts\", t0], [\"test/b.test.js\", t1]], { longshot, game,"));
+        assert!(e.contains("run([[\"test/a.test.ts\", t0], [\"test/b.test.js\", t1]], { longshot, game,"));
         assert!(is_test_file("x.test.mts") && !is_test_file("x.ts") && !is_test_file(".test.ts"));
     }
 

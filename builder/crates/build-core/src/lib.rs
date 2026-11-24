@@ -22,6 +22,7 @@ pub mod lock;
 pub mod memory;
 pub mod report;
 pub mod res;
+pub mod vulkan;
 
 mod error;
 mod sys;

@@ -18,6 +18,8 @@ keys and the work folder's lock. It sits under every builder crate and holds no 
 - [`src/lock.rs`](src/lock.rs): one build at a time in a work folder, and in a game folder; one game per profile
   (`ProfileLock`, play's).
 - [`src/res.rs`](src/res.rs): Windows `.res` and `.ico` files, as the builder writes them.
+- [`src/vulkan.rs`](src/vulkan.rs): the Vulkan loader asked for its GPUs as the game asks at its start (`doctor`'s,
+  in a process of its own); with `sys.rs`, the one other module that allows `unsafe`.
 - [`src/sys.rs`](src/sys.rs): what only the system can tell (the memory free, a process tree, the registry, the
   programs running), `stay_awake`, and a game's window brought to the front.
 

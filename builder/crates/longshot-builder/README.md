@@ -20,6 +20,7 @@ with. It parses the command line and hands the work to `build-driver`.
                                                              Longshot.exe or Longshot.x86_64 with no command: src/play.rs;
                                                              one game per profile: src/single.rs)
   longshot-builder steam-shortcut [--profile <dir>] [--name <text>] [--remove]   (a Steam tile: src/steam_cmd.rs)
+  longshot-builder doctor [--profile <dir>]                  (what could stop Longshot here, with fixes: src/doctor.rs)
   longshot-builder dev discover | sites | lift | profile | site-hooks | words | decode ...   (the lifter's own)
   longshot-builder dev tools check | install | add | missing | publish | make  (tools.lock: developers, CI, the release)
   longshot-builder dev release sources | unpack | dry-run | fetch-bases | deltas | files | recomplauncher   (the release's)
@@ -61,7 +62,7 @@ with. It parses the command line and hands the work to `build-driver`.
 
 Used by nothing in the workspace (it is the program); `tests/test_lifter_semantics.py` runs `dev words`, the site tests
 (`tests/sitehooks.py`) `dev site-hooks`; CI's release jobs run `dev tools` and `dev release`. Uses `build-driver`,
-`build-core`, `build-assets` (`share`) and `steam` (`steam-shortcut`); `dev` uses `a64`, `cfg`, `edits`, `image`, `lift`, `llvm`, `mir`, `passes`,
+`build-core`, `build-assets` (`share`), `steam` (`steam-shortcut`) and `game-files` (`doctor`'s disk); `dev` uses `a64`, `cfg`, `edits`, `image`, `lift`, `llvm`, `mir`, `passes`,
 `profile` and `sites`, and `dev release` serde_json (the manifest) and crc32fast (the zip).
 
 ## Rules it keeps

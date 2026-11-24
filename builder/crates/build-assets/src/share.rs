@@ -253,8 +253,8 @@ fn version_text(folder: &Path, log: &[String]) -> String {
         .unwrap_or_default()
 }
 
-/// A Vulkan driver version as its vendor numbers it.
-fn driver_number(name: &str, v: u64) -> String {
+/// A Vulkan driver version as its vendor numbers it (`name`: the GPU's or its driver's, which says the vendor).
+pub fn driver_number(name: &str, v: u64) -> String {
     let n = name.to_lowercase();
     if n.contains("nvidia") {
         format!("{}.{}.{}", v >> 22, v >> 14 & 0xFF, v >> 6 & 0xFF)

@@ -11,6 +11,11 @@ fits, or the fix didn't work? [Still stuck?](#still-stuck) says where the log is
 - [Downloads and antivirus](#downloads-and-antivirus)
 - [Still stuck?](#still-stuck)
 
+Not sure where to start? Run Longshot's own check in a terminal, in its folder: `./Longshot.x86_64 doctor` on Linux,
+`Longshot.exe doctor` on Windows (add `--profile <folder>` for a profile of your own). It looks at your graphics driver,
+free space, game files, folders, Windows' long paths and Defender, and whether Longshot is already running, and says a
+fix for anything in the way. It changes nothing.
+
 ## Installing and building
 
 ### The launcher says "This version isn't supported"

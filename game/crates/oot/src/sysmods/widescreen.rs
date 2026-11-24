@@ -355,8 +355,9 @@ pub fn bubble(g: &mut GuestCtx<'_>, qx: f32, qy: f32) {
 }
 
 /// `wide.movie`: the movie layer's viewport (min x, max x below x29) narrowed by `margin` of its width on each side,
-/// to the middle 16:9.
-pub fn movie(g: &mut GuestCtx<'_>, margin: f32) {
+/// to the middle 16:9. `ratio`: the picture's (0 at 16:9).
+pub fn movie(g: &mut GuestCtx<'_>, margin: f32, ratio: f32) {
+    let _ = ratio;
     if margin.is_nan() || margin <= 0.0 {
         return;
     }
@@ -1009,6 +1010,40 @@ mod tests {
         save_picture(&mut g, 4.0 / 3.0);
         assert_eq!(g.w(4), 408);
         assert_eq!(g.w(3), 543);
+    }
+
+    /// The movie layer's viewport after `wide.movie` at that margin and ratio, from 0..1920 x 0..1080: (min x, min
+    /// y, max x, max y).
+    fn movie_viewport(margin: f32, ratio: f32) -> [f32; 4] {
+        const FRAME: u64 = 0x9000_0100;
+        fake::reset();
+        fake::map(0x9000_0000, 0x1000);
+        let vp = FRAME - layout::MOVIE_VIEWPORT_BELOW;
+        for (k, v) in [0.0f32, 0.0, 1920.0, 1080.0].into_iter().enumerate() {
+            fake::write_u32(vp + 8 + 4 * k as u64, v.to_bits());
+        }
+        let mut raw = guest::Ctx::zeroed();
+        raw.x[layout::MOVIE_FRAME_REG] = FRAME;
+        movie(&mut GuestCtx::new(&mut raw), margin, ratio);
+        [0u64, 1, 2, 3].map(|k| f32::from_bits(u32::from_le_bytes(fake::read(vp + 8 + 4 * k, 4).try_into().unwrap())))
+    }
+
+    #[test]
+    fn a_movie_is_letterboxed_or_pillarboxed_to_16_9() {
+        assert_eq!(movie_viewport(0.0, 0.0), [0.0, 0.0, 1920.0, 1080.0], "16:9: the game's own");
+        // (21:9: the middle 16:9 of the width, the margin each side its share)
+        let wide = movie_viewport(0.125, 21.0 / 9.0);
+        assert_eq!((wide[0], wide[2]), (240.0, 1680.0));
+        assert_eq!((wide[1], wide[3]), (0.0, 1080.0), "the height kept");
+        // (4:3: bars above and below, a quarter of the height in all)
+        let tall = movie_viewport(0.0, 4.0 / 3.0);
+        assert_eq!((tall[0], tall[2]), (0.0, 1920.0), "the width kept");
+        assert!((tall[1] - 135.0).abs() < 1e-3 && (tall[3] - 945.0).abs() < 1e-3, "{tall:?}");
+        // (16:10, the Steam Deck)
+        let deck = movie_viewport(0.0, 1.6);
+        assert!((deck[1] - 54.0).abs() < 1e-3 && (deck[3] - 1026.0).abs() < 1e-3, "{deck:?}");
+        // (within 1% of 16:9: left alone, as the C did)
+        assert_eq!(movie_viewport(0.0, 16.0 / 9.0 * 0.995), [0.0, 0.0, 1920.0, 1080.0]);
     }
 
     #[test]

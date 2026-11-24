@@ -201,6 +201,8 @@ pub struct SettingDecl {
     pub preset_exempt: bool,
     pub store: Store,               // Options (longshot_options.ini) or Mod(scope): global, profile or save
     pub legacy_id: Option<u16>,     // the old HOS_OPT_* number, for input movies recorded before
+    pub shown_if: Option<Cow<str>>, // shown only while this other setting is on
+    pub format: Format,             // a slider's text: its unit ("%"), the default's own text ("100% (original)")
 }
 ```
 
@@ -211,7 +213,8 @@ pub struct SettingDecl {
   `legacy_id` is kept only so an input movie that recorded an option change by number still replays.
 - **The menu.** The "Game settings" system mod lays out the tabs, sections and order of every game row; each row's
   data (key, label, help, kind, range or choices, section, `after`/`before`) goes to the renderer through `game.h`
-  (`GameSettingRow`, `game_setting_row`), with a getter, a setter and the value's text. (#2411's `GameMenuRow`s,
+  (`GameSettingRow`, `game_setting_row`, its default included for the bug report's changes), with a getter, a setter
+  and the value's text in the setting's `Format`. (#2411's `GameMenuRow`s,
   `game/menu/rows.c`'s static rows with an option id, are gone: those rows are the system mods' settings.) The renderer
   only draws, through `MkwVkHost`'s game entries (version 49). A row that needs ImGui of
   its own (the Mods page's list) stays drawn by the renderer, its data through `game.h`.

@@ -8,7 +8,7 @@
 
 use std::borrow::Cow;
 
-use api::settings::{Section, SettingDecl, SettingKind, SettingValue, Store};
+use api::settings::{Format, Section, SettingDecl, SettingKind, SettingValue, Store};
 
 /// Sprint's key (the Controls tab's Sprint row).
 pub const SPRINT: &str = "sprint";
@@ -74,6 +74,7 @@ fn row(
         store: Store::Options,
         legacy_id: None,
         shown_if: None,
+        format: Format::PLAIN,
     }
 }
 
@@ -99,6 +100,7 @@ pub fn settings() -> Vec<SettingDecl> {
         SettingDecl {
             section: controls(230),
             legacy_id: Some(legacy::WALK_SPEED),
+            format: Format::PERCENT,
             ..row(
                 WALK_SPEED,
                 SettingKind::Slider { lo: WALK_SPEED_LO, hi: WALK_SPEED_HI, step: WALK_SPEED_STEP },
@@ -160,6 +162,7 @@ mod tests {
         let s = settings();
         assert_eq!(s[0].default, SettingValue::Int(0), "Walk mode: Hold");
         assert_eq!(s[1].default, SettingValue::Int(45));
+        assert_eq!(s[1].format, Format::PERCENT, "Walk speed reads in percent, as the menu showed it");
         assert_eq!(s[2].default, SettingValue::Bool(false), "Sprint off");
     }
 }

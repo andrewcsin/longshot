@@ -84,6 +84,44 @@ pub enum Store {
     Run,
 }
 
+/// How a slider's or a number's value reads on its row: `"50%"`, or the default's own text (`"100% (original)"`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Format {
+    /// Its unit, right after the number (`"%"`), or empty.
+    pub unit: Cow<'static, str>,
+    /// The default value's own text, over the number and its unit, when given.
+    pub default_text: Option<Cow<'static, str>>,
+}
+
+impl Format {
+    /// The number alone.
+    pub const PLAIN: Self = Self { unit: Cow::Borrowed(""), default_text: None };
+    /// The number and `%`.
+    pub const PERCENT: Self = Self { unit: Cow::Borrowed("%"), default_text: None };
+
+    /// A percentage whose default reads `text` (`"100% (original)"`).
+    #[must_use]
+    pub const fn percent_with_default(text: &'static str) -> Self {
+        Self { unit: Cow::Borrowed("%"), default_text: Some(Cow::Borrowed(text)) }
+    }
+
+    /// The row's text for a number already written out (`"50"`): with its unit, or the default's own text when it is
+    /// the default.
+    #[must_use]
+    pub fn text(&self, number: &str, is_default: bool) -> String {
+        match &self.default_text {
+            Some(t) if is_default => t.to_string(),
+            _ => format!("{number}{}", self.unit),
+        }
+    }
+}
+
+impl Default for Format {
+    fn default() -> Self {
+        Self::PLAIN
+    }
+}
+
 /// Where a setting's row goes in the menu: its tab and its section (a heading), and its place among the rows there.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Section {
@@ -126,4 +164,20 @@ pub struct SettingDecl {
     /// The row is shown only while this other setting is not 0 / off: one of the mod's own by its key, or another
     /// system mod's as `system/<name>:<key>`.
     pub shown_if: Option<Cow<'static, str>>,
+    /// How a slider's or a number's value reads on its row (no effect on other kinds).
+    pub format: Format,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_format_writes_the_unit_or_the_defaults_own_text() {
+        assert_eq!(Format::PLAIN.text("40", true), "40");
+        assert_eq!(Format::PERCENT.text("40", false), "40%");
+        let fov = Format::percent_with_default("100% (original)");
+        assert_eq!(fov.text("100", true), "100% (original)");
+        assert_eq!(fov.text("120", false), "120%");
+    }
 }

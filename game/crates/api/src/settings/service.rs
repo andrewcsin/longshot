@@ -28,7 +28,7 @@ use std::sync::{Arc, Mutex};
 use game_sites::MainThread;
 use serde_json::Value as J;
 
-use super::decl::{Section, SettingDecl, SettingKind, SettingValue, Store};
+use super::decl::{Format, Section, SettingDecl, SettingKind, SettingValue, Store};
 use super::options::OptionsFile;
 use crate::error::{ApiError, ApiResult, ErrorClass};
 use crate::json;
@@ -95,6 +95,22 @@ fn debug_key() -> SettingSpec {
     }
 }
 
+/// A native setting's unit as its spec holds it (`None`: none).
+fn unit_of(d: &SettingDecl) -> Option<String> {
+    (!d.format.unit.is_empty()).then(|| d.format.unit.to_string())
+}
+
+/// A native setting's value as its row shows it: [`value_text`], or its format's default text at the default.
+fn row_text(d: &SettingDecl, s: &SettingSpec, v: &J) -> String {
+    let text = value_text(s, v);
+    match (&d.kind, &d.format.default_text) {
+        (SettingKind::Slider { .. } | SettingKind::Number { .. }, Some(t)) if from_json(s, v) == d.default => {
+            t.to_string()
+        }
+        _ => text,
+    }
+}
+
 /// A native setting as the checks and the JSON forms see it.
 #[must_use]
 pub fn spec_of(d: &SettingDecl) -> SettingSpec {
@@ -104,10 +120,10 @@ pub fn spec_of(d: &SettingDecl) -> SettingSpec {
             SettingType::Choice { options: choices.iter().map(|c| (*c).to_owned()).collect() }
         }
         SettingKind::Slider { lo, hi, step } => {
-            SettingType::Slider { min: *lo as f64, max: *hi as f64, step: (*step).max(1) as f64, unit: None }
+            SettingType::Slider { min: *lo as f64, max: *hi as f64, step: (*step).max(1) as f64, unit: unit_of(d) }
         }
         SettingKind::Number { lo, hi, step } => {
-            SettingType::Number { min: Some(*lo), max: Some(*hi), step: *step, unit: None }
+            SettingType::Number { min: Some(*lo), max: Some(*hi), step: *step, unit: unit_of(d) }
         }
         SettingKind::Text { max } => SettingType::Text { max_length: *max, secret: false },
         SettingKind::Color => SettingType::Color,
@@ -330,6 +346,10 @@ pub struct MenuRow {
     pub value: SettingValue,
     /// Its value's text, as the row shows it.
     pub text: String,
+    /// How a slider's or a number's value reads.
+    pub format: Format,
+    /// Its default (the format's default text is for it).
+    pub default: SettingValue,
     /// Shown now (its `shown_if` setting is on).
     pub shown: bool,
 }
@@ -927,7 +947,9 @@ impl Settings {
                     restart: d.restart,
                     preset_exempt: d.preset_exempt,
                     value: from_json(s, &v),
-                    text: value_text(s, &v),
+                    text: row_text(d, s, &v),
+                    format: d.format.clone(),
+                    default: d.default.clone(),
                     shown,
                 });
             }
@@ -1041,6 +1063,7 @@ mod tests {
                 store: Store::Options,
                 legacy_id: Some(41),
                 shown_if: None,
+                format: Format::PLAIN,
             },
             SettingDecl {
                 key: "sprint_speed".into(),
@@ -1054,6 +1077,7 @@ mod tests {
                 store: Store::Options,
                 legacy_id: None,
                 shown_if: Some("sprint".into()),
+                format: Format::PLAIN,
             },
         ]
     }

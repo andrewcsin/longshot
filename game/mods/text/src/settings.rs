@@ -4,7 +4,7 @@
 
 use std::borrow::Cow;
 
-use api::settings::{Section, SettingDecl, SettingKind, SettingValue, Store};
+use api::settings::{Format, Section, SettingDecl, SettingKind, SettingValue, Store};
 
 /// Text speed's key (`longshot_options.ini`).
 pub const TEXT_SPEED: &str = "text_speed";
@@ -80,6 +80,7 @@ fn row(
         store: Store::Options,
         legacy_id: Some(legacy),
         shown_if: None,
+        format: Format::PLAIN,
     }
 }
 

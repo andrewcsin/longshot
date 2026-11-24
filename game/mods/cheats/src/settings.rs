@@ -18,7 +18,7 @@
 
 use std::borrow::Cow;
 
-use api::settings::{Section, SettingDecl, SettingKind, SettingValue, Store};
+use api::settings::{Format, Section, SettingDecl, SettingKind, SettingValue, Store};
 
 /// The Debug tools row's key: the cheat rows are shown, and work, while it is on.
 pub const DEBUG_TOOLS: &str = "debug_tools";
@@ -94,6 +94,7 @@ const fn row(
         store: Store::Run,
         legacy_id: Some(legacy_id),
         shown_if: Some(Cow::Borrowed(DEBUG_TOOLS)),
+        format: Format::PLAIN,
     }
 }
 
@@ -122,6 +123,7 @@ pub fn debug_tools() -> SettingDecl {
         store: Store::Options,
         legacy_id: None,
         shown_if: None,
+        format: Format::PLAIN,
     }
 }
 

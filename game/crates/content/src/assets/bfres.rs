@@ -524,11 +524,16 @@ pub fn rename_textures(b: &[u8], renames: &[(&str, &str)], file_name: Option<&st
     if room {
         // the pool: its count of strings, its size, its section
         let grow = (at + add - f.pool_end) as u32;
-        let strings = r32(b, f.str_at + 0x10) + added.len() as u32;
+        // (the pool's count and section 0's size are the file's: checked, a crafted one is refused)
+        let strings = u32::try_from(added.len())
+            .ok()
+            .and_then(|n| r32(b, f.str_at + 0x10).checked_add(n))
+            .ok_or(BfresError::NoStringPool)?;
         put_u32(&mut o, (f.str_at + 0x10) as usize, strings);
         put_u32(&mut o, 0xD8, r32(b, 0xD8) + grow);
         let s0 = (new_rlt + 0x10 + 0xC) as usize;
-        put_u32(&mut o, s0, r32(b, f.rlt + 0x10 + 0xC) + grow);
+        let s0_size = r32(b, f.rlt + 0x10 + 0xC).checked_add(grow).ok_or(BfresError::RelocationsPastEnd)?;
+        put_u32(&mut o, s0, s0_size);
     } else {
         // the table moved: the header's offsets of it and of the end, its own, the sections after the end
         put_u32(&mut o, 0x18, new_rlt as u32);

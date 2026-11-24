@@ -9,6 +9,7 @@
 //!   are given of the host and the renderer;
 //! - [`options`], [`menu`]: the options file's game lines and the Insert menu's game rows;
 //! - [`mods_page`]: the Insert menu's Mods tab (the loader's rows as C, the menu's edits);
+//! - [`net`]: the build's system mods' IPC endpoints, for the network engine (`game_system_ipc`);
 //! - [`control`], [`control_mods`]: the control bridge's game commands and mod commands;
 //! - [`cheats`]: the Debug tab's actions, the live input's `!cheat`, the Mods tab's cheats;
 //! - [`input`]: the flight shortcut, the frame's numbers, the input movie's hooks;
@@ -29,6 +30,7 @@ pub mod layout;
 pub mod menu;
 pub mod mods_page;
 pub mod modtool;
+pub mod net;
 pub mod options;
 pub mod packages;
 pub mod perf;

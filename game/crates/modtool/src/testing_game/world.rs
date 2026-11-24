@@ -126,6 +126,10 @@ pub struct World {
     serial: u32,
     /// The writes the game made to the actors (`game.actorWrites`): each its key and the fields written.
     pub actor_writes: Vec<serde_json::Value>,
+    /// Scratch for the pouch's site calls (the name's pointer, a name).
+    cell: u64,
+    /// The pickups a test made, added at the game's next update: each its item, count and reason.
+    pickups: Vec<(String, i32, oot::items::Reason)>,
 }
 
 /// An actor a test placed, in the game's memory.
@@ -165,6 +169,50 @@ pub struct ActorSpec {
     pub movable: Option<bool>,
 }
 
+thread_local! {
+    /// The pouch's counts by item name (this thread's fake game).
+    static POUCH: std::cell::RefCell<HashMap<String, i32>> = std::cell::RefCell::new(HashMap::new());
+}
+
+fn held(name: &str) -> i32 {
+    POUCH.with_borrow(|p| p.get(name).copied().unwrap_or(0))
+}
+
+fn read_u64(at: u64) -> u64 {
+    let b = host_sys::fake::read(at, 8);
+    u64::from_le_bytes(b.try_into().unwrap_or_default())
+}
+
+/// A NUL-ended text in the fake game's memory.
+fn mem_text(at: u64) -> String {
+    let b = host_sys::fake::read(at, oot::layout::items::POUCH_NAME_MAX);
+    let n = b.iter().position(|&c| c == 0).unwrap_or(b.len());
+    String::from_utf8_lossy(&b[..n]).into_owned()
+}
+
+/// The pouch's add (`delta` > 0, its sites hit: x1 the cell holding the name's pointer, w3 the count, w4 the game's
+/// reason) or remove (down to none).
+fn pouch_add(cell: u64, text: u64, name: &str, delta: i32, reason: oot::items::Reason) {
+    let n = held(name);
+    POUCH.with_borrow_mut(|p| p.insert(name.to_owned(), (n + delta).clamp(0, oot::layout::items::COUNT_MAX)));
+    if delta <= 0 {
+        return;
+    }
+    host_sys::fake::write_u64(cell, text);
+    let mut c = host_sys::Ctx::zeroed();
+    c.x[1] = cell;
+    c.x[3] = u64::from(delta as u32);
+    c.x[4] = u64::from(reason.game_value().unwrap_or(0));
+    if let Some(s) = game_sites::SiteId::by_name("items.pouchAdd") {
+        game_sites::chain::fake_hit(s, &mut c);
+    }
+    let mut c = host_sys::Ctx::zeroed();
+    c.x[0] = 1;
+    if let Some(s) = game_sites::SiteId::by_name("items.pouchAdded") {
+        game_sites::chain::fake_hit(s, &mut c);
+    }
+}
+
 /// Each new world's clock starts here, a day later than the one before in this process: oot keeps Link's last update
 /// in a global, which must never read as recent in a new world.
 static CLOCK: AtomicI64 = AtomicI64::new(1_000_000_000_000);
@@ -194,6 +242,8 @@ impl World {
             actor_writes: Vec::new(),
             bool64: 0,
             bool64_used: 0,
+            cell: 0,
+            pickups: Vec::new(),
         };
         // (every hook site of the game's build placed, so a feature is here when the fake game has what it reads)
         host_sys::fake::set_build("fake", oot::layout::queries::BUILD);
@@ -201,6 +251,7 @@ impl World {
         w.make_link();
         w.make_clock();
         w.make_events();
+        w.make_items();
         w.set_mode(Mode::Title);
         w
     }
@@ -335,6 +386,75 @@ impl World {
         host_sys::fake::write_u64(holder, events);
         self.global(Location::state_eventMgr, holder);
         self.events = events;
+    }
+
+    /// The pouch: its slots (non-null singletons, as `oot::items::pouch_change` checks them), the pouch's count and the
+    /// event action that adds or removes a content as fake functions over `POUCH`, and a guest stack for the calls.
+    /// An add hits the items.pouchAdd and items.pouchAdded sites, as the game's add does. (The pouch is recorded at
+    /// oot's game-call boundary: its counts by name, not the game's pouch in memory.)
+    fn make_items(&mut self) {
+        POUCH.with_borrow_mut(HashMap::clear);
+        for loc in [Location::items_pouch, Location::items_pouchState] {
+            let inner = self.alloc(8);
+            host_sys::fake::write_u64(inner, inner);
+            self.global(loc, inner);
+        }
+        for loc in [Location::items_actorDb, Location::items_actorInfo, Location::items_pouchManager] {
+            let thing = self.alloc(8);
+            self.global(loc, thing);
+        }
+        let script = self.alloc(8);
+        host_sys::fake::write(script, b"Script\0");
+        locations::set(Location::items_reasonScript, script);
+        self.function(Location::items_pouchAdd);
+        let cell = self.alloc(0x1000);
+        let count = self.alloc(8);
+        host_sys::fake::add_function(count, |a| {
+            let name = mem_text(read_u64(a[1]));
+            host_sys::call::CallResult { x0: u64::from(held(&name) as u32), ..Default::default() }
+        });
+        locations::set(Location::items_pouchCount, count);
+        let change = self.alloc(8);
+        host_sys::fake::add_function(change, move |a| {
+            use oot::layout::items as li;
+            let event = a[0];
+            let name = mem_text(event + li::EVENT_NAME);
+            let delta = read_u64(event + li::EVENT_DELTA.offset()) as u32 as i32;
+            pouch_add(cell, event + li::EVENT_NAME, &name, delta, oot::items::Reason::Script);
+            let s = event + li::EVENT_STATUS.offset();
+            host_sys::fake::write_u32(s, (li::STATUS_DONE as u32) << li::EVENT_STATUS_SHIFT);
+            host_sys::call::CallResult::default()
+        });
+        locations::set(Location::items_addOrRemove, change);
+        self.cell = cell;
+        let stack = self.alloc(0x10000);
+        host_sys::fake::set_own_sp(Some(stack + 0x10000 - 0x100));
+    }
+
+    /// Link picks up `count` of an item for `reason` (`game.takeItem`): the game's add at its next update, its sites
+    /// hit.
+    pub fn take_item(&mut self, name: &str, count: i32, reason: oot::items::Reason) {
+        self.pickups.push((name.to_owned(), count, reason));
+    }
+
+    /// The pickups waiting, added now.
+    fn pick_up(&mut self) {
+        for (name, count, reason) in std::mem::take(&mut self.pickups) {
+            self.add_item(&name, count, reason);
+        }
+    }
+
+    fn add_item(&mut self, name: &str, count: i32, reason: oot::items::Reason) {
+        let text = self.cell + 0x800;
+        let mut b = name.as_bytes().to_vec();
+        b.push(0);
+        host_sys::fake::write(text, &b);
+        pouch_add(self.cell, text, name, count, reason);
+    }
+
+    /// How many of an item Link holds, set without an event (`game.setHeld`).
+    pub fn set_held(name: &str, count: i32) {
+        POUCH.with_borrow_mut(|p| p.insert(name.to_owned(), count));
     }
 
     fn container(&mut self, kind: FlagKind) -> Option<&mut Container> {
@@ -738,6 +858,7 @@ impl World {
     /// The rest of the frame, after the mods' phase: each actor's update in play makes the writes published for it
     /// (the site actors.write, played here), seen at the next frame's poll.
     pub fn after_phase(&mut self) {
+        self.pick_up();
         if matches!(self.mode, Mode::Play | Mode::Movie) {
             // (each actor's update makes the writes published for it: the site actors.write, played here)
             let actors: Vec<(String, Actor)> = self.actors.iter().filter(|(_, a)| a.here).cloned().collect();
@@ -762,6 +883,11 @@ impl World {
         host_sys::fake::advance(ns as i64);
         if self.link_here && self.mode != Mode::Paused {
             oot::player::seen(self.link);
+        }
+        // (a pickup made between frames is the game's update's: seen at this frame's poll once the items are watched;
+        // before then, added after the mods' phase, as the watch starts at the first poll)
+        if oot::items::watching() {
+            self.pick_up();
         }
         // (each actor's update, while the game plays: what the site `actors.update` records)
         if matches!(self.mode, Mode::Play | Mode::Movie) {

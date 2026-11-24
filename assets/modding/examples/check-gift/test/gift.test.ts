@@ -9,6 +9,9 @@ const B = "0123456789abcdef";
 export default {
   "a check gives a bomb, reported the frame after it is given": async (game, assert) => {
     game.enterMap("test-field");
+    // (the game's watch of the checked places takes its first copy at the mod's first frame: a place checked before
+    // then is in that copy, never told, so the places are checked after it)
+    await game.frames(1);
     game.checkPlace(A);
     await game.frames(1);   // (the check is seen and granted; the grant is given after this frame's events)
     assert.deepEqual(gifts(game), []);
@@ -21,6 +24,9 @@ export default {
 
   "the same place checked again gives nothing more": async (game, assert) => {
     game.enterMap("test-field");
+    // (the game's watch of the checked places takes its first copy at the mod's first frame: a place checked before
+    // then is in that copy, never told, so the places are checked after it)
+    await game.frames(1);
     game.checkPlace(A);
     await game.frames(2);
     game.checkPlace(A);
@@ -31,6 +37,9 @@ export default {
 
   "nothing is given outside play, and it waits": async (game, assert) => {
     game.enterMap("test-field");
+    // (the game's watch of the checked places takes its first copy at the mod's first frame: a place checked before
+    // then is in that copy, never told, so the places are checked after it)
+    await game.frames(1);
     game.checkPlace(A).checkPlace(B);
     game.setState({ mode: "movie" });
     await game.frames(3);
@@ -43,6 +52,9 @@ export default {
 
   "a save loaded before the game saved gives it again; after a save it does not": async (game, assert) => {
     game.enterMap("test-field");
+    // (the game's watch of the checked places takes its first copy at the mod's first frame: a place checked before
+    // then is in that copy, never told, so the places are checked after it)
+    await game.frames(1);
     game.checkPlace(A);
     await game.frames(2);
     game.loadSlot(0);   // (the save does not have the bomb)
@@ -55,6 +67,9 @@ export default {
 
   "a place the game resets gives nothing": async (game, assert) => {
     game.enterMap("test-field");
+    // (the game's watch of the checked places takes its first copy at the mod's first frame: a place checked before
+    // then is in that copy, never told, so the places are checked after it)
+    await game.frames(1);
     game.checkPlace(B, { resets: true });
     await game.frames(3);
     assert.deepEqual(game.grants, []);
@@ -64,6 +79,9 @@ export default {
     game.revoke("items.grant");
     await game.start();   // (subscribing needs items.read only)
     game.enterMap("test-field");
+    // (the game's watch of the checked places takes its first copy at the mod's first frame: a place checked before
+    // then is in that copy, never told, so the places are checked after it)
+    await game.frames(1);
     game.checkPlace(A);
     await assert.rejects(game.frames(1), /PermissionError: .*items\.grant/);
   },

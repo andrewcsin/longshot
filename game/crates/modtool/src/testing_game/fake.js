@@ -634,8 +634,17 @@
         return self();
       },
       get actorWrites() { return call("actorWrites"); },
+      get grants() { return call("grants"); },
       checkPlace(id, { resets = false } = {}) {
         call("checkPlace", { id, resets });
+        return self();
+      },
+      takeItem(item, count = 1, reason = "pickedUp") {
+        call("takeItem", { item, count, reason });
+        return self();
+      },
+      setHeld(item, count) {
+        call("setHeld", { item, count });
         return self();
       },
       removeActor(key) {

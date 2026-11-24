@@ -65,6 +65,26 @@ fn f32_of(v: Option<&J>, or: f32) -> f32 {
     v.and_then(J::as_f64).map_or(or, |f| f as f32)
 }
 
+/// An item reason by the schema's name (`ItemReason`).
+fn item_reason(name: &str) -> Option<oot::items::Reason> {
+    use oot::items::Reason as R;
+    Some(match name {
+        "pickedUp" => R::PickedUp,
+        "bought" => R::Bought,
+        "sold" => R::Sold,
+        "borrowed" => R::Borrowed,
+        "used" => R::Used,
+        "putBack" => R::PutBack,
+        "broke" => R::Broke,
+        "event" => R::Event,
+        "script" => R::Script,
+        "sequence" => R::Sequence,
+        "museumTrade" => R::MuseumTrade,
+        "museumReturn" => R::MuseumReturn,
+        _ => return None,
+    })
+}
+
 /// One call of the fake game's.
 fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op: &str, a: &J) -> Result<J, String> {
     let started = matches!(g.started, Some(Ok(())));
@@ -298,6 +318,19 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
             Ok(J::Null)
         }
         "actorWrites" => Ok(J::Array(g.world.actor_writes.clone())),
+        "grants" => {
+            let grants = services.map(|s| s.grants_of(g.id.as_str())).unwrap_or_default();
+            let state = |c| match c {
+                'g' => "given",
+                's' => "saved",
+                _ => "queued",
+            };
+            let list = grants.into_iter().map(|(item, count, key, c)| {
+                let key = if key.is_empty() { J::Null } else { J::String(key) };
+                json!({ "item": item, "count": count, "key": key, "state": state(c) })
+            });
+            Ok(J::Array(list.collect()))
+        }
         "checkPlace" => {
             let id = str_of(&a["id"], "checkPlace(id): the placement id")?;
             let n = u64::from_str_radix(id, 16)
@@ -307,6 +340,26 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
             if !g.world.check_place(n, a["resets"].as_bool().unwrap_or(false)) {
                 return Err("checkPlace: the fake game holds 256 checked places".into());
             }
+            Ok(J::Null)
+        }
+        "takeItem" | "setHeld" => {
+            let item = str_of(&a["item"], "takeItem(item): the item's name")?;
+            if !oot::items::name_ok(item) {
+                return Err(format!("{op}(item): \"{item}\" is no item name (1 to 63 of A-Z, a-z, 0-9, _)"));
+            }
+            let count = a["count"].as_i64().unwrap_or(1);
+            if op == "setHeld" {
+                let count = i32::try_from(count).ok().filter(|c| (0..=999).contains(c));
+                World::set_held(item, count.ok_or("setHeld(item, count): count is a whole number of 0 to 999")?);
+                return Ok(J::Null);
+            }
+            let count = i32::try_from(count)
+                .ok()
+                .filter(|c| (1..=999).contains(c))
+                .ok_or("takeItem(item, count): count is a whole number of 1 or more")?;
+            let reason = item_reason(a["reason"].as_str().unwrap_or("pickedUp"))
+                .ok_or("takeItem(item, count, reason): no such item reason")?;
+            g.world.take_item(item, count, reason);
             Ok(J::Null)
         }
         "removeActor" => {

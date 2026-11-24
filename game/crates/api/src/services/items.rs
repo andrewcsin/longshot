@@ -499,6 +499,14 @@ impl Services {
         }
     }
 
+    /// A mod's grants as the queue keeps them, in order: each its item, count, key ("" none) and state's letter (q
+    /// queued, g given, s saved). For a fake game's `game.grants` (`Longshot.exe mod test`).
+    pub fn grants_of(&self, id: &str) -> Vec<(String, i32, String, char)> {
+        let items = self.items.borrow();
+        let mine = items.grants.iter().filter(|g| g.owner == id);
+        mine.map(|g| (g.item.clone(), g.count, g.key.clone(), g.state.char())).collect()
+    }
+
     /// A stopped mod's Promises let go; its grants wait for its next start.
     pub(crate) fn items_gone(&self, id: &ModId) {
         for g in self.items.borrow_mut().grants.iter_mut().filter(|g| g.owner == id.as_str()) {

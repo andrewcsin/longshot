@@ -415,7 +415,7 @@ jobs:
           for p in linux-x64 windows-x64; do
             exe=; [ "$p" = windows-x64 ] && exe=.exe
             for f in "longshot-builder-$TAG-$p$exe" "longshot-builder-$TAG-$p.json" "longshot-builder-$TAG-$p-recomplauncher.zip"; do
-              test -f "files/$f" || { echo "::error::the builds made no $f"; exit 1; }
+              test -s "files/$f" || { echo "::error::the builds made no $f (or an empty one)"; exit 1; }
             done
           done
       - name: SHA256SUMS, signed

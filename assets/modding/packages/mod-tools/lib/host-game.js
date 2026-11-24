@@ -225,6 +225,11 @@ export default {
   manifest: (text) => H.manifest(text),
   /** longshot mod format: the game binary's formatter over a mod's folder (game.h game_mod_format): its exit code */
   format: (dir, check) => H.format(dir, check),
+  /** The command confined to these folders ({write, read}: lib/fence.js's), once, before the mod's code runs: the game's
+   *  file calls refuse any other path from then on (ERR_ACCESS_DENIED; game/crates/script/src/modtool/fence.rs) */
+  confine: ({ write = [], read = [] } = {}) => N.confine(write, read),
+  /** The folders the command is confined to, [[path, writable]], or null while it is not */
+  confined: () => N.confined(),
   compiler,
   helperSource: (specifier) => H.helper(specifier),
   linkModules,

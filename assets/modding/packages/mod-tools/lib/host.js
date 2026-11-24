@@ -10,6 +10,7 @@
 //   pidAlive(pid)  sleep(ms)  manifest(text)
 //   isTTY(fd)  readLine()     whether fd is a terminal; a line typed at the standard input (null at its end)
 //   vm()                    node:vm's subset the fake game uses (lib/vm.js): Node's own, or the game's realms
+//   confine({write, read})  the command confined to these folders, once (lib/fence.js; nothing in Node); confined()
 //   gameData                the game's data readers (zstd, byml, sarc, msbt, bars, archiveCode: longshot mod data's), null
 //                           in Node
 //

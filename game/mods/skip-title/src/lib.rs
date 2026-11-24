@@ -288,12 +288,18 @@ mod tests {
     fn the_row_keeps_its_key_and_number() {
         let m = manifest();
         assert_eq!(m.id, "system/skip-title");
-        assert_eq!(m.settings.len(), 1);
+        // (Skip title screen, then Skip opening, which this mod carries too)
+        assert_eq!(m.settings.len(), 2);
         let s = &m.settings[0];
         assert_eq!(s.key, "skip_title_screen");
         assert_eq!(s.legacy_id, Some(44));
         assert_eq!(s.store, Store::Options);
         assert!(s.restart);
+        let o = &m.settings[1];
+        assert_eq!(o.key, "skip_opening");
+        assert_eq!(o.legacy_id, Some(52));
+        assert_eq!(o.store, Store::Options);
+        assert!(!o.restart);
         assert_eq!(m.sites.as_ref(), &SITES);
         assert!(m.permissions.contains(&"hooks.unsafe"));
     }

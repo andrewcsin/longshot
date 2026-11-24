@@ -1633,6 +1633,7 @@ bool draw_engine(VkCommandBuffer cmd, State& s, int mode, const Camera& cam, uin
     const bool rgba = pre ? in->format == VK_FORMAT_R16G16B16A16_SFLOAT
                           : psycho && in->format == VK_FORMAT_R16G16B16A16_SFLOAT &&
                                 out->format == VK_FORMAT_R16G16B16A16_SFLOAT;
+    const uint64_t drawn = s.last_frame;   // (longshot: the engine's frame before, ahead of this frame's changes: moved)
     if (s.psycho_last != psycho || s.history_input != in->format) {
         if (psycho || s.psycho_last || s.history_input == VK_FORMAT_R16G16B16A16_SFLOAT)
             logf("vk: PsychoV35 %s: %s route; scene format %u, network input %u, output %u",
@@ -1643,9 +1644,13 @@ bool draw_engine(VkCommandBuffer cmd, State& s, int mode, const Camera& cam, uin
         s.last_frame = 0;
     }
     // (longshot) before the bloom or at the network: the scene's linear light or the tone-mapped picture, a history of each
-    // of its own. A frame that moves it from one to the other starts a new one
-    if (s.pre_last != pre) s.pre_last = pre, s.last_frame = 0;
-    if (ready == 2) s.engines_made++, s.last_frame = 0;   // (made just now: a new history)
+    // of its own. A frame that moves it from one to the other starts a new one: the engine's, not the motion's. The
+    // camera and the actors' poses are the same either side of the bloom: moved keeps the engine's frame before for the
+    // motion: that frame's motion vectors are the camera's and the actors', not zeros. NGX's frame generation still
+    // starts a new one with the engine's (vk_dlss.cpp dlss_fg_inputs: f.reset)
+    uint64_t moved = 0;
+    if (s.pre_last != pre) s.pre_last = pre, s.last_frame = 0, moved = drawn;
+    if (ready == 2) s.engines_made++, s.last_frame = 0, moved = 0;   // (made just now: a new history)
     // (NVIDIA DLSS Frame Generation through NGX copies the depth and the motion each frame, vk_dlss.cpp dlss_fg_inputs: a
     // transfer's source too, always, so the Frame generation by row can turn it on at any time)
     const VkImageUsageFlags copied = VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
@@ -1682,7 +1687,9 @@ bool draw_engine(VkCommandBuffer cmd, State& s, int mode, const Camera& cam, uin
     float previous[16];
     std::memcpy(previous, s.last_vp, sizeof previous);
     dlss_math::unjitter(previous, s.last_jitter);
-    const bool motion = !reset && dlss_math::reprojection(cam.current, previous, pc.reproject);
+    // (the frame the camera before was drawn at: the engine's last, or across a change of place its frame before, moved)
+    const uint64_t seen = last ? last : moved;
+    const bool motion = seen && now - seen <= 2 && dlss_math::reprojection(cam.current, previous, pc.reproject);
     if (!motion) reset = true;   // (without a valid reprojection, prior history has no mapping to this camera)
     pc.jitter[0] = cam.jitter[0], pc.jitter[1] = cam.jitter[1];
     pc.size[0] = (int32_t)rw, pc.size[1] = (int32_t)rh;
@@ -1728,7 +1735,7 @@ bool draw_engine(VkCommandBuffer cmd, State& s, int mode, const Camera& cam, uin
                       VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT |
                       VK_ACCESS_2_TRANSFER_READ_BIT);
     // (what moves by itself: the skinned draws drawn again over the camera's motion, with their own)
-    const int actors = actor_motion(cmd, cam, previous, rw, rh, dview, motion, s.last_frame);
+    const int actors = actor_motion(cmd, cam, previous, rw, rh, dview, motion, seen);
     if (actors)
         stage_barrier(cmd, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
                       VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_TRANSFER_BIT,

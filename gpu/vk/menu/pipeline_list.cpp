@@ -389,7 +389,7 @@ void share_pipeline_list() {
     // (both systems: Linux's broker takes the bytes as a memory file, Windows' as a file of the game's own temp folder)
     int brokered = -1;
     bool written = false;
-    if (host && host->version >= 50 && host->broker_save_download && host->broker_open) {
+    if (host && host->version >= 51 && host->broker_save_download && host->broker_open) {
         char d[4096] = "";
         int wh = 0;
         brokered = host->broker_save_download(name.c_str(), zip.data(), zip.size(), env_on("HOS_HEADLESS") ? 0 : 1, d, sizeof d, &wh);

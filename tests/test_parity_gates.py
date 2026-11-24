@@ -565,9 +565,16 @@ class Scenario(unittest.TestCase):
         # the 60 cap: at any other the game's rate follows the frames' own, and a frame under 60 fps steps more than a
         # 60th (two runs of main walked 0.3 m and 4.7 m on the same presses, Uncapped on a busy PC)
         self.assertEqual(pg.BASE_ENV["HOS_FPS_MAX"], "60")
-        vi = (ROOT / "host" / "nn_vi.c").read_text(encoding="utf-8")
-        self.assertIn("if (!rx_option(0, 1) && fps_max() == 60) {", vi)   # (Per frame at the 60 cap: a 60th, then return)
-        self.assertIn("const int timed = fps_max() != 60 && timed_step && hos_step_probe;", vi)   # (the self-check's B)
+        # (the real-time step is the game side's now: game/crates/oot video.rs, handed the host's cap by game_presented)
+        self.assertIn("game_presented(now, (uint32_t)fps_max());", (ROOT / "host" / "nn_vi.c").read_text(encoding="utf-8"))
+        video = (ROOT / "game" / "crates" / "oot" / "src" / "video.rs").read_text(encoding="utf-8")
+        self.assertIn("REAL_TIME.store(host_sys::options::renderer(REAL_TIME_OPTION, 1) != 0", video)   # (Game speed, option 0)
+        self.assertIn("pub const REAL_TIME_OPTION: i32 = 0;", video)
+        self.assertIn("per_frame: !real_time()", video)
+        self.assertIn("if p.per_frame && p.cap == CAP_CONSOLE {", video)   # (Per frame at the 60 cap: a 60th, then return)
+        self.assertIn("pub const CAP_CONSOLE: u32 = 60;", video)
+        # (the self-check's B: HOS_FPS_STEP's timed step only off the 60 cap)
+        self.assertIn("let timed = p.cap != CAP_CONSOLE && sw.fps_step && p.step_object.is_some();", video)
 
     def test_the_lines_relied_on_are_the_sources(self):
         loader = (ROOT / "game" / "crates" / "api" / "src" / "loader" / "mod.rs").read_text(encoding="utf-8")

@@ -18,3 +18,8 @@ void hos_sandbox_log(void);
    tells the game side so (game/game.h game_set_confined) */
 int hos_sandbox_confined(void);
 int hos_sandbox_network_closed(void);
+#ifdef _WIN32
+/* (Windows, any time: before hos_sandbox_start too) whether this process runs inside an AppContainer: the confined game the
+   broker started, or one a host such as the Test Farm's put there */
+int hos_sandbox_in_container(void);
+#endif

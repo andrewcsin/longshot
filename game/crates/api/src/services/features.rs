@@ -100,6 +100,7 @@ fn sites_of(name: &str) -> &'static [&'static str] {
         "items.checked" | "items.grant" | "items.pending" | "items.remove" => &["items.pouchAdd"],
         "items.granted" => &["items.pouchAdded"],
         "camera.override.near" => &["camera.lens"],
+        "camera.override.drivePlayerFacing" => &["camera.update"],
         _ => &[],
     }
 }
@@ -186,6 +187,8 @@ fn named(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn) -> boo
         "camera" | "camera.state" | "camera.state.fov" | "camera.override" => state_has(st::MODE),
         // (a rig's options: each through its site, above)
         "camera.override.near" => state_has(st::MODE),
+        // (and the view site, where the game's own view shows how its camera's yaw turns the view)
+        "camera.override.drivePlayerFacing" => state_has(st::MODE) && game_sites::placed("camera.view"),
         "audio.setGroupVolume" | "audio.duck" => audio_groups,
         "net" | "net.connect" | "net.fetch" => host_sys::net::available(host_sys::net::Kind::WebSocket),
         "ipc" | "ipc.connect" => host_sys::net::available(host_sys::net::Kind::Ipc),

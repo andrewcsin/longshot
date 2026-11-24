@@ -343,7 +343,8 @@ export class FakeCamera {
     if (o.rig.attach === "player") {
       const p = this._game._player;
       if (!p?.position)
-        return { ...structuredClone(this._view), fov: o.fov ?? this._view.fov, overridden: true, near: o.rig.near };
+        return { ...structuredClone(this._view), fov: o.fov ?? this._view.fov, overridden: true, near: o.rig.near,
+          drivesPlayerFacing: o.rig.drivePlayerFacing };
       const f = ((p.facing ?? 0) * Math.PI) / 180, ahead = { x: Math.sin(f), z: Math.cos(f) };
       const { x, y, z } = o.rig.offset;
       position = { x: p.position.x - ahead.z * x + ahead.x * z, y: p.position.y + y, z: p.position.z + ahead.x * x + ahead.z * z };
@@ -353,7 +354,8 @@ export class FakeCamera {
       const y = (o.rig.yaw * Math.PI) / 180, pt = (o.rig.pitch * Math.PI) / 180;
       target = { x: position.x + Math.sin(y) * Math.cos(pt), y: position.y + Math.sin(pt), z: position.z + Math.cos(y) * Math.cos(pt) };
     }
-    return { position, target, fov: o.fov ?? this._view.fov, overridden: true, near: o.rig.near };
+    return { position, target, fov: o.fov ?? this._view.fov, overridden: true, near: o.rig.near,
+      drivesPlayerFacing: o.rig.drivePlayerFacing };
   }
 
   /** A rig looking by the right stick turned for one frame of dt seconds by the player's pad (lib/fake-game.js's step) */
@@ -411,12 +413,13 @@ export class FakeCamera {
     const dx = t.x - e.x, dy = t.y - e.y, dz = t.z - e.z;
     const yaw = wrap180((Math.atan2(dx, dz) * 180) / Math.PI);
     const pitch = Math.max(limits[0], Math.min(limits[1], (Math.atan2(dy, Math.hypot(dx, dz)) * 180) / Math.PI));
-    return { attach, look, offset, pitchLimits: [limits[0], limits[1]], yaw, pitch, blendSeconds: blend, near };
+    return { attach, look, offset, pitchLimits: [limits[0], limits[1]], yaw, pitch, blendSeconds: blend, near,
+      drivePlayerFacing: rig.drivePlayerFacing === true };
   }
 
   /** A rig's options the game build does not have refused, as api's camera service does (rig_features) */
   _rigFeatures(rig, where) {
-    for (const [field, feature] of [["near", "camera.override.near"]])
+    for (const [field, feature] of [["near", "camera.override.near"], ["drivePlayerFacing", "camera.override.drivePlayerFacing"]])
       if (rig[field] !== undefined && this._game.removed.has(feature))
         throw new ApiError("NotAvailableError", `${where}: ${feature} is not available in this game build`);
   }

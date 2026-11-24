@@ -1,6 +1,7 @@
 // longshot/camera's rig options in the fake game (lib/fake-input.js's FakeCamera, as api's camera service checks them):
 // small mods written to a temporary folder and run in the fake game. near: checked at the call, the view's, and a
-// NotAvailableError on a game build without it. The game's side over a fake guest is game/crates/oot's camera tests.
+// NotAvailableError on a game build without it; drivePlayerFacing the same. The game's side over a fake guest is
+// game/crates/oot's camera tests.
 //   node --experimental-vm-modules --test assets/modding/packages/mod-tools/test/   (tests/test_mod_tools.py runs it.) Nothing here
 //   comes from the game.
 
@@ -66,3 +67,18 @@ run("near: NotAvailableError on a game build without it", mod(tries([{ near: 0.2
   assert.deepEqual(texts(game), ["NotAvailableError", "has "]);
   assert.equal(game.camera.view.near, null, "no near plane: the game's");
 });
+
+run("drivePlayerFacing: the view's while the override is on", mod(tries([{ drivePlayerFacing: false }],
+  { drivePlayerFacing: true })), async (game) => {
+  await game.frames(2);
+  assert.deepEqual(texts(game), ["took", "has true"]);
+  assert.equal(game.camera.view.drivesPlayerFacing, true);
+});
+
+run("drivePlayerFacing: NotAvailableError on a game build without it", mod(tries([{ drivePlayerFacing: true }], {})),
+  async (game) => {
+    game.removed.add("camera.override.drivePlayerFacing");
+    await game.frames(2);
+    assert.deepEqual(texts(game), ["NotAvailableError", "has "]);
+    assert.equal(game.camera.view.drivesPlayerFacing, false);
+  });

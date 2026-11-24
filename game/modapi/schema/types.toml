@@ -1089,6 +1089,7 @@ fields = [
   { name = "pitchMax", type = "Degrees", doc = "With `look` `input` or `fixed`, the highest pitch, -89 to 89. Left out, 80." },
   { name = "blendSeconds", type = "Seconds", doc = "How long the view takes to move from the game's to the rig's when the override begins, 0 to 5 (smoothly, eased at both ends); left out, 0: at once." },
   { name = "near", type = "Metres", doc = "The near plane: nothing closer to the eye than this is drawn, 0.01 to 10. A view inside Link's head wants it a little beyond the head (about 0.2); left out, the game's. The game's is back once the override ends. Feature `camera.override.near`; Preview: read from the game's code, not confirmed by a run yet." },
+  { name = "drivePlayerFacing", type = "bool", doc = "True: the game's own camera turns with the view (its yaw set to the view's each time it updates), so the left stick walks Link where the view looks and the game's camera is behind him when the override ends. The mouse look leaves the game's camera alone meanwhile. It takes hold once the game has built one view of its own while the mod's camera is on (the first frames). Left out, false: the game's camera turns by itself and Link walks by its direction. Feature `camera.override.drivePlayerFacing`; Preview: read from the game's code, not confirmed by a run yet." },
 ]
 
 [[record]]

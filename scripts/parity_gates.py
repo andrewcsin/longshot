@@ -93,11 +93,13 @@ BASE_ENV = {
     "HOS_FPS_STEP": "0",              # (no frame-time step: it is off at the 60 cap anyway, and kept off for --env HOS_FPS_MAX)
     "HOS_OUTPUT_RES": "640x360",
     "HOS_RT_POOL_MB": "320",
-    "HOS_TEXT_SPEED": "3",
     "HOS_DISCORD": "0",
     "HOS_OOT_TRACE_SAVES": "1",       # (save trace: a line each save request)
     "RX_VK_FRAMEGEN": "0",
 }
+# The game's settings a run sets in its own options file (HOS_OPTIONS_FILE), where no switch sets them any more: text at
+# once (the Text speed system mod's row, which HOS_TEXT_SPEED=3 set before the mods' port)
+BASE_OPTIONS = "text_speed=3\n"
 # (the caller's own switches of these families never reach the game: only BASE_ENV, --env and what the run sets)
 SWITCH_PREFIXES = ("HOS_", "RX_", "A64_", "OOT_")
 SAVE = "kokiri-start"
@@ -218,7 +220,8 @@ def ctl():
 
 
 def scenario_hash():
-    text = json.dumps({"version": SCENARIO_VERSION, "steps": SCENARIO, "env": BASE_ENV}, sort_keys=True)
+    text = json.dumps({"version": SCENARIO_VERSION, "steps": SCENARIO, "env": BASE_ENV, "options": BASE_OPTIONS},
+                      sort_keys=True)
     return hashlib.sha256(text.encode()).hexdigest()[:16]
 
 
@@ -624,6 +627,10 @@ def run(args):
     no_mods = os.path.join(run_dir, "no-mods")
     os.makedirs(no_mods, exist_ok=True)
     env["HOS_MODS"] = no_mods
+    options = os.path.join(run_dir, "longshot_options.ini")
+    with open(options, "w", encoding="utf-8", newline="\n") as f:
+        f.write(BASE_OPTIONS)
+    env["HOS_OPTIONS_FILE"] = options
     result = {"schema": SCHEMA, "scenario": SCENARIO_VERSION, "scenario_hash": scenario_hash(), "name": args.name,
               "game": game, "save": args.save, "boot_save": bool(args.boot_save), "environment": env,
               "dropped_switches": drop_callers_switches(env), "steps": len(SCENARIO),

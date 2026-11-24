@@ -424,10 +424,28 @@ pub(crate) fn handle_data(h: Handle) -> HandleData {
 }
 
 /// What a filter left in its draft, read back as a record: only a plain object's own data properties (a getter, a
-/// Proxy or an array is the mod's code or not a record), nested records the same; why not.
+/// Proxy or an array is the mod's code or not a record), nested records the same, at most [`VALUE_DEPTH`] deep and
+/// [`VALUE_BYTES`] of names and strings in all (a draft that holds itself, or one object many times, is refused, not
+/// followed: no JavaScript runs here, so no deadline would stop it); why not.
 pub(crate) fn draft_back(cx: &Context, obj: &Val, path: &str) -> JsResult<Result<Value, String>> {
+    let mut left = VALUE_BYTES;
+    draft_record(cx, obj, path, 0, &mut left)
+}
+
+fn draft_record(
+    cx: &Context,
+    obj: &Val,
+    path: &str,
+    depth: usize,
+    left: &mut usize,
+) -> JsResult<Result<Value, String>> {
     if cx.is_proxy(obj) || cx.is_array(obj) {
         return Ok(Err(format!("its draft's {} is not a plain object", if path.is_empty() { "draft" } else { path })));
+    }
+    if depth >= VALUE_DEPTH {
+        return Ok(Err(format!(
+            "its draft's {path} is nested deeper than {VALUE_DEPTH} records (does it hold itself?)"
+        )));
     }
     let mut out = Vec::new();
     for k in cx.own_keys(obj)? {
@@ -435,6 +453,11 @@ pub(crate) fn draft_back(cx: &Context, obj: &Val, path: &str) -> JsResult<Result
         if name == "cancel" && path.is_empty() {
             continue;
         }
+        // (each field counted, its name and a few bytes, so a draft of many empty records ends too)
+        let Some(l) = left.checked_sub(name.len() + 8) else {
+            return Ok(Err(format!("its draft is more than {VALUE_BYTES} bytes")));
+        };
+        *left = l;
         let at = if path.is_empty() { name.clone() } else { format!("{path}.{name}") };
         let v = match cx.own_property(obj, &k.atom)? {
             None => return Ok(Err(format!("its draft's {at} is missing"))),
@@ -451,19 +474,25 @@ pub(crate) fn draft_back(cx: &Context, obj: &Val, path: &str) -> JsResult<Result
             Value::Number(cx.to_f64(&v)?)
         } else if cx.is_string(&v) {
             match cx.to_text(&v)? {
-                Ok(s) if s.len() <= crate::limits::DRAFT_STRING_MAX => Value::String(s),
-                Ok(_) => {
+                Ok(s) if s.len() > crate::limits::DRAFT_STRING_MAX => {
                     return Ok(Err(format!(
                         "its draft's {at} is longer than {} bytes",
                         crate::limits::DRAFT_STRING_MAX
                     )));
                 }
+                Ok(s) => match left.checked_sub(s.len()) {
+                    Some(l) => {
+                        *left = l;
+                        Value::String(s)
+                    }
+                    None => return Ok(Err(format!("its draft is more than {VALUE_BYTES} bytes"))),
+                },
                 Err(_) => {
                     return Ok(Err(format!("its draft's {at} was given a value of another type (or not finite)")));
                 }
             }
         } else if cx.is_object(&v) && !cx.is_function(&v) {
-            match draft_back(cx, &v, &at)? {
+            match draft_record(cx, &v, &at, depth + 1, left)? {
                 Ok(r) => r,
                 Err(why) => return Ok(Err(why)),
             }

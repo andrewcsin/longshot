@@ -15,7 +15,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves this folder off the path)
-from sitecheck import site, callback, hooks  # noqa: E402
+from sitecheck import site, callback  # noqa: E402
 
 SITES = (("player.speedMove", "f_809552f0", "after", 0x134, 0), ("player.speedMoveOther", "f_809552f0", "after", 0x1ec, 0),
          ("player.speedSet", "f_80559df0", "entry", None, 1), ("player.speedSetComponent", "f_80964bf0", "after", 0x0, 1))
@@ -31,7 +31,7 @@ def main():
     for name, function, at, offset, per_second in SITES:
         x = site(name, function, at, offset)
         check("x0:ptr:controller" in x.args and "s0:f32:speed" in x.args, "%s does not name the controller and the speed" % name)
-        check("return;" not in hooks.line(x), "%s's hook leaves the function" % name)
+        check(not x.can_return, "%s's hook leaves the function" % name)
         fn = "hos_site_speed_per_second" if per_second else "hos_site_speed_per_frame"
         check('"%s", %s)' % (name, fn) in defs, "%s does not call %s" % (name, fn))
     check("hos_oot_cct_speed(c, c->x[0], 0);" in callback("int hos_site_speed_per_frame("), "a frame's speed is not 0")

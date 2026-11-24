@@ -22,7 +22,7 @@ from menu_model_fixture import menu_text  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
-import sitetable as hooks  # noqa: E402
+import sitecheck  # noqa: E402
 
 
 def block(text, marker):
@@ -207,7 +207,7 @@ def main():
          "Link updating during the opening drops the skip before the flowchart finishes")
 
     # (the three places are hook sites now: host/game/sites.toml, host/oot_sites.c; the lift places them)
-    sites = {x.name: x for x in hooks.load("e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348")}
+    sites = {x.name: x for x in sitecheck.load(sitecheck.BUILD)}
     calls = (ROOT / "host" / "oot_sites.c").read_text(encoding="utf-8")
     for name, function, can_return, body in (
             ("opening.request", "f_80d9a820", False, "hos_oot_opening(c, 0);\n    return 0;"),
@@ -216,9 +216,9 @@ def main():
         x = sites.get(name)
         need(x is not None and (x.at, x.function, bool(x.can_return)) == ("entry", function, can_return),
              "%s is not the entry of %s%s" % (name, function, " that can return" if can_return else ""))
-        need(hooks.host_sites().get(hooks.ident(name)) == name, "host/game/sites.def has no slot for " + name)
+        need(sitecheck.host_sites().get(sitecheck.ident(name)) == name, "host/game/sites.def has no slot for " + name)
         need(body in calls, "%s's callback is not hos_oot_opening as the text patch called it" % name)
-    need(hooks.line(sites["opening.timeline"]).count("return;") == 1 and "return;" not in hooks.line(sites["opening.request"]),
+    need(sites["opening.timeline"].can_return and not sites["opening.request"].can_return,
          "the timeline's hook does not return when told to, or the request's swallows the request")
     # (Skip title screen's own sites, the button waits' enter, are its alone: the opening's callback names none of them, and
     # theirs reads Skip title's state, not Skip opening's)

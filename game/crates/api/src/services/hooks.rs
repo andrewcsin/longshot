@@ -473,7 +473,8 @@ fn parse_arg(s: &str) -> Option<(Arg, String)> {
     if it.next().is_some() {
         return None;
     }
-    let r = reg.as_bytes().first().copied()?;
+    let r = reg.as_bytes().first().copied().filter(u8::is_ascii)?;
+    // (after an ASCII first byte: a slice at 1 is on a character's edge)
     let num = &reg[1..];
     if !b"xwsd".contains(&r) || num.is_empty() || num.len() > 2 || !num.bytes().all(|c| c.is_ascii_digit()) {
         return None;

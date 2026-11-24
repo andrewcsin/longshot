@@ -7,7 +7,8 @@
 # docs/dev/reference/releases.md, "Windows tester". Caches are read by every run and written only by a push to main, so a
 # pull request never writes what another reads (docs/dev/reference/ci.md, Caches). Main's tree is one: the jobs on a
 # runner outside the server seed their checkout with it (scripts/ci_git_base.sh), since git.magicbean.dev's whole tree
-# took them minutes to fetch.
+# took them minutes to fetch; the registry crates' builds, without the workspace's own (scripts/ci_cargo_prune.py); the
+# downloads.
 name: CI
 
 on:
@@ -23,6 +24,13 @@ permissions:
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # (CI builds each crate once: no incremental state, which would only be written, never read. No debug info in the
+  # checks' dev builds: they link faster and the dependencies' cache is smaller, and a failing test still names its file
+  # and line. The end-to-end test's --release keeps the release profile's line tables)
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
 
 jobs:
   # (a squash-merged pull request's title is its commit on main, a line of the next release's notes, and what decides the next
@@ -111,14 +119,18 @@ jobs:
           if [ -z "$mc" ] || ! "$mc" --version > /dev/null; then echo "::error::no llvm-mc"; exit 1; fi
           clang --version && ld.lld --version
           echo "LLVM_MC=$mc" >> "$GITHUB_ENV"
+      # (the registry crates, downloaded and built, for Cargo.lock and mise.toml's Rust: a checkout's new times make cargo
+      # build the workspace's own crates again whatever a cache holds, so only the dependencies are kept
+      # (scripts/ci_cargo_prune.py), one entry per lock. Read by every run, written only by a push to main; host-windows
+      # reads it too)
       - id: cache-restore
         uses: https://github.com/actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/.cargo/registry
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
             target
-          key: rust-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('**/*.rs') }}
-          restore-keys: rust-${{ hashFiles('Cargo.lock') }}-
+          key: rust-deps-${{ hashFiles('Cargo.lock', 'mise.toml') }}
       - name: rustfmt
         run: cargo fmt --all --check
       - name: clippy
@@ -127,13 +139,17 @@ jobs:
       - name: cargo test
         if: ${{ !cancelled() }}
         run: cargo test --workspace --locked
-      - if: ${{ !cancelled() && github.event_name == 'push' && steps.cache-restore.outputs.cache-hit != 'true' }}
+      - name: The dependencies alone, for the cache
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache-restore.outputs.cache-hit != 'true' }}
+        run: python3 -I scripts/ci_cargo_prune.py
+      - if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache-restore.outputs.cache-hit != 'true' }}
         uses: https://github.com/actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/.cargo/registry
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
             target
-          key: rust-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('**/*.rs') }}
+          key: rust-deps-${{ hashFiles('Cargo.lock', 'mise.toml') }}
 
   # (the builder end to end on a synthetic game (builder/crates/synthetic-game): a made-up AArch64 program packed as a game,
   # lifted, compiled and linked by longshot-builder's stages, and run; no game data. clang and lld from the distribution:
@@ -184,25 +200,30 @@ jobs:
       # (mise.toml's pinned Rust, through a checksum-pinned rustup: scripts/ci_rust.sh)
       - name: Rust (mise.toml's)
         run: scripts/ci_rust.sh
+      # (the registry crates' release builds, as the rust job's cache: scripts/ci_cargo_prune.py)
       - id: cache-restore
         uses: https://github.com/actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/.cargo/registry
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
             target
-          key: rust-e2e-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('**/*.rs') }}
-          restore-keys: rust-e2e-${{ hashFiles('Cargo.lock') }}-
+          key: rust-e2e-deps-${{ hashFiles('Cargo.lock', 'mise.toml') }}
       - name: The synthetic game, end to end
         env:
           LONGSHOT_E2E: '1'
         run: cargo test --locked --release -p synthetic-game -- --ignored --nocapture
-      - if: ${{ !cancelled() && github.event_name == 'push' && steps.cache-restore.outputs.cache-hit != 'true' }}
+      - name: The dependencies alone, for the cache
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache-restore.outputs.cache-hit != 'true' }}
+        run: python3 -I scripts/ci_cargo_prune.py
+      - if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache-restore.outputs.cache-hit != 'true' }}
         uses: https://github.com/actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/.cargo/registry
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
             target
-          key: rust-e2e-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('**/*.rs') }}
+          key: rust-e2e-deps-${{ hashFiles('Cargo.lock', 'mise.toml') }}
 
   # (the host's C as a player's Windows build compiles it, with llvm-mingw's Linux build of tools.lock's release: every
   # host unit build-compile plans, with its flags, compiled -fsyntax-only against a synthetic gen/rt (the lift's runtime
@@ -251,15 +272,25 @@ jobs:
         id: llvm
         run: echo "name=$(python3 -I scripts/longshot_builder.py llvm-mingw --name --host linux)" >> "$GITHUB_OUTPUT"
       # (the downloads only, llvm-mingw's archive and tools.lock's, each checked by its size and SHA-256 when taken: read by
-      # every run, written only by a push to main)
-      - uses: https://github.com/actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # every run, written only by a push to main, when missing)
+      - id: llvm-cache
+        uses: https://github.com/actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/llvm/.cache
           key: ${{ steps.llvm.outputs.name }}-archive
-      - uses: https://github.com/actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - id: tools-cache
+        uses: https://github.com/actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/tools-cache
           key: windows-tools-downloads-${{ hashFiles('tools.lock') }}
+      # (the rust job's cache, read only: the builder below is built with most of the same registry crates)
+      - uses: https://github.com/actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: rust-deps-${{ hashFiles('Cargo.lock', 'mise.toml') }}
       - name: llvm-mingw
         run: echo "LONGSHOT_MINGW=$(python3 -I scripts/longshot_builder.py llvm-mingw "$RUNNER_TEMP/llvm" --host linux)" >> "$GITHUB_ENV"
       # (tools.lock's windows-x64 CPM cache, what a player's Windows build compiles with: the Vulkan, SPIR-V and VMA
@@ -275,12 +306,12 @@ jobs:
         run: >-
           RX_CPM="$RUNNER_TEMP/win-tools/tools/cpm" python3 -I scripts/check_host_compile.py
           --work "$RUNNER_TEMP/host-windows" --jobs "$(nproc)"
-      - if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      - if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.llvm-cache.outputs.cache-hit != 'true' }}
         uses: https://github.com/actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/llvm/.cache
           key: ${{ steps.llvm.outputs.name }}-archive
-      - if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      - if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.tools-cache.outputs.cache-hit != 'true' }}
         uses: https://github.com/actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/tools-cache

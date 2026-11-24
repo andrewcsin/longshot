@@ -9,6 +9,7 @@ members = [
     "builder/crates/build-core",
     "builder/crates/build-compile",
     "builder/crates/build-driver",
+    "builder/crates/crash",
     "builder/crates/game-files",
     "builder/crates/cfg",
     "builder/crates/image",
@@ -40,6 +41,7 @@ build-assets = { path = "builder/crates/build-assets" }
 build-core = { path = "builder/crates/build-core" }
 build-compile = { path = "builder/crates/build-compile" }
 build-driver = { path = "builder/crates/build-driver" }
+crash = { path = "builder/crates/crash" }
 game-files = { path = "builder/crates/game-files" }
 cfg = { path = "builder/crates/cfg" }
 image = { path = "builder/crates/image" }

@@ -11,7 +11,8 @@ running:
   escape, a lone surrogate, a control character, a leading zero, nesting too deep);
 - the type 3, a relay of one program's local socket until 2026-11-20 (mods' local IPC replaced it), reserved: named in no
   enum, served by neither broker, never reused;
-- what the broker opens: https links under its prefixes only; folders and .txt/.json/.log files under its roots only;
+- what the broker opens: https links under its prefixes only (no dot segment, plain or encoded, and no encoded separator
+  after the prefix); folders and .txt/.json/.log files under its roots only;
 - whom it serves: a pid in the game's tree only; a crash report only a plain file under 8 MiB, three a run, one at a time;
 - host/broker.c itself, built with HOS_BROKER_TEST (the programs it would start only recorded): open_thing on links, paths,
   a link out of the roots and the rate limit; crash_send's file checks and its curl to the stamp's address only; own_scope
@@ -273,6 +274,20 @@ static void policy(void) {
     CHECK("a quote", !URL("https://pages.example.org/Longshot/a\"b"));
     CHECK("a newline", !URL("https://pages.example.org/Longshot/a\nb"));
     CHECK("file", !URL("file:///etc/passwd"));
+    /* (a path a browser resolves above the prefix: dot segments, plain or encoded, and encoded separators after it) */
+    CHECK("dot segments after the prefix", !URL("https://pages.example.org/Longshot/../../evil") &&
+                                           !URL("https://pages.example.org/Longshot/a/../../evil") &&
+                                           !URL("https://pages.example.org/Longshot/./x") &&
+                                           !URL("https://git.example.org/Org/Repo/issues/12/../../../../evil") &&
+                                           !URL("https://pages.example.org/Longshot/.."));
+    CHECK("encoded dots and separators after the prefix", !URL("https://pages.example.org/Longshot/%2e%2e/evil") &&
+                                                          !URL("https://pages.example.org/Longshot/%2E%2E/evil") &&
+                                                          !URL("https://pages.example.org/Longshot/.%2e/evil") &&
+                                                          !URL("https://pages.example.org/Longshot/a%2f..%2fevil") &&
+                                                          !URL("https://pages.example.org/Longshot/a%5C..%5Cevil"));
+    CHECK("dots in a name, and anything in the query", URL("https://pages.example.org/Longshot/a..b/.c/x.html") &&
+                                                       URL("https://git.example.org/Org/Repo/issues/12?body=../%2e%2e/x") &&
+                                                       URL("https://pages.example.org/Longshot/a#../x"));
     const char *none[] = {NULL, ""};
     CHECK("no prefix", !broker_url_allowed("https://x.org/", 14, none, 2));
     const char *roots[] = {"/g/logs", "/g/bug-reports"};

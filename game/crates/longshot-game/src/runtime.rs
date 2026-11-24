@@ -296,20 +296,22 @@ fn services_config() -> ServicesConfig {
 /// mod's content module run in a runtime of its own, on services of the stage's own (`Loader::content_stage`). The
 /// declarations reach the runtime's services through the loader at its start. Nothing is made when no mod has a
 /// content module.
-pub fn content_stage(loader: &mut Loader, rom: &dyn content::merge::Rom) {
+pub fn content_stage(loader: &mut Loader, rom: &dyn content::merge::Rom, saves: &profiles::Run) {
     if !loader.has_content_modules() {
         return;
     }
-    let mut services = stage_services();
+    let mut services = stage_services(saves);
     let mut runner = script::ContentModules::new(script::NATIVES);
     let n = loader.content_stage(&mut services, &mut runner, rom);
     host_sys::log::info(&format!("game: the content stage ran ({n} mods' content added)"));
 }
 
-/// The content stage's services: its own, with the Ogg Vorbis decoder (for a `bwav:` recipe's sound) and nothing else
-/// of the host.
-fn stage_services() -> Services {
+/// The content stage's services: its own, with the Ogg Vorbis decoder (for a `bwav:` recipe's sound), and the run's
+/// save profile (a `save.flags` mod declares saved flags only into its own profile that is not vanilla-compatible),
+/// nothing else of the host.
+fn stage_services(saves: &profiles::Run) -> Services {
     let services = Services::new(services_config());
+    services.set_saves(saves.clone());
     services.set_dev_mode(dev_mode());
     services.set_hosts(api::services::host::Hosts {
         decode: Some(std::sync::Arc::new(crate::hosts::Ogg)),
@@ -324,6 +326,8 @@ fn stage_services() -> Services {
 pub struct HotLayers {
     /// The player's game and the host's files, as `game_init` read them.
     pub rom: content::merge::HostRom,
+    /// The run's save profile, as `game_init` chose it.
+    pub saves: profiles::Run,
 }
 
 impl api::loader::LayersHost for HotLayers {
@@ -340,7 +344,7 @@ impl api::loader::LayersHost for HotLayers {
         dev_mode()
     }
     fn stage(&self, loader: &mut Loader, id: &str) -> bool {
-        let mut services = stage_services();
+        let mut services = stage_services(&self.saves);
         let mut runner = script::ContentModules::new(script::NATIVES);
         loader.content_stage_one(&mut services, &mut runner, &self.rom, id)
     }

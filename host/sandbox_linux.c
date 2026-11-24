@@ -713,6 +713,16 @@ int hos_sandbox_start(int argc, char **argv) {
         make_dirs(keep("%s/mesa_shader_cache_db", in.xdg_cache_home));
     }
     if (!in.nv_cache_dir && in.nvidia && in.xdg_cache_home && is_dir(in.xdg_cache_home)) make_dirs(keep("%s/nvidia", in.xdg_cache_home));
+    /* (the renderer's shader store, as gpu/vk/spirv_pack.h default_dir finds it: LONGSHOT_SHADER_STORE (0: none), else
+       $XDG_CACHE_HOME/longshot/shaders, else ~/.cache/longshot/shaders; made first, a folder the switch names only when it
+       is narrow) */
+    const char *store = env("LONGSHOT_SHADER_STORE");
+    if (store && !strcmp(store, "0")) store = NULL;
+    else if (store) store = whole(store, NULL);
+    else if (env("XDG_CACHE_HOME") && env("XDG_CACHE_HOME")[0] == '/') store = keep("%s/longshot/shaders", env("XDG_CACHE_HOME"));
+    else if (in.home) store = keep("%s/.cache/longshot/shaders", in.home);
+    if (store && sbx_folder_narrow(store, in.home)) make_dirs(store), in.shader_store = store;
+    else if (store) say("sandbox: LONGSHOT_SHADER_STORE=%s is not written: the home, the root or a system folder", store);
     static char vk[8192];
     static const char *const vk_vars[] = {"VK_ICD_FILENAMES", "VK_DRIVER_FILES", "VK_ADD_DRIVER_FILES", "VK_LAYER_PATH",
                                           "VK_ADD_LAYER_PATH", "VK_IMPLICIT_LAYER_PATH", "VK_ADD_IMPLICIT_LAYER_PATH"};

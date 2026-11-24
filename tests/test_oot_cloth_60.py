@@ -11,7 +11,7 @@ whole 60th since the frame before: about 60 solves a second, each a 60th, and ev
 frame the gate holds returns from the job at once with the job's own result (0), before the job saves anything.
 
 The job is lifted as the game has it at its head (its first line, the prologue's first store), then a stand-in for its work that
-counts the solves, with the entry hook the lifted code runs for the site (and its callback cut from host/oot_sites.c), compiled
+counts the solves, with the site's entry hook as the lift lowers it (tests/sitehooks.py; and its callback cut from host/oot_sites.c), compiled
 with stand-ins for guest memory, the repository's switch rule (gpu/vk/
 compat/longshot_env.h) and the host's hos_oot_cloth_solve (cut from host/oot_high_fps.c, when there), and run for 240 frames of
 3 jobs each at frame steps 0.25 (240 fps), 60/144 (144 fps), 0.5 (120 fps), 1 (60 fps) and 2 (30 fps), at a cap of 60 (no frame
@@ -21,10 +21,10 @@ and with the switch unset or 0, every frame; a clock that went back solves at on
 job leaves the stack pointer as it was and returns 0. The site is the job's entry and can return; the text patch it replaced
 (OLD below, as main had it) and the hook give the same frames in every case.
 
-python -I -B tests/test_oot_cloth_60.py
+python -I -B tests/test_oot_cloth_60.py [--cc clang] [--cargo cargo]
 """
+import argparse
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -32,11 +32,14 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "tests"))
-import sitetable as hooks  # noqa: E402
 sys.path.insert(0, str(ROOT / "tests"))   # (python -I leaves the check's own folder off the path)
 from srccut import between, block  # noqa: E402
 from sitecheck import site, callback as sitecheck_callback  # noqa: E402
+import sitehooks  # noqa: E402
+
+RUN_ALL_ARGS = ["--cc", "{clang}", "--cargo", "{cargo}"]
+
+CC = "clang"
 
 # (f_81b47080's head as the lift writes it, its prologue's first store, then a stand-in for the solve: it counts, and returns as
 # the job does, 0 in x0 and the stack pointer given back)
@@ -143,14 +146,14 @@ def hos_solve(source):
 
 
 def compiler():
-    return shutil.which("gcc") or shutil.which("clang")
+    return CC
 
 
 def hooked():
-    """the job with the site's entry hook as the lifted code runs it (tests/sitetable.py), its flag on and its slot host/oot_sites.c's callback"""
+    """the job with the site's entry hook as the lift lowers it (tests/sitehooks.py), its flag on and its slot host/oot_sites.c's callback"""
     x = site("cloth.solve", "f_81b47080", can_return=True)
     callback = sitecheck_callback("int hos_site_cloth_solve(")   # (with the build's address names it uses)
-    job = hooks.splice_entry(LIFTED_SOLVE.replace('#include "a64.h"\n', ""), 0x81b47080, hooks.line(x))
+    job = sitehooks.splice_entry(LIFTED_SOLVE.replace('#include "a64.h"\n', ""), 0x81b47080, sitehooks.line(x))
     return (callback + "\nvolatile uint8_t hos_site_on_cloth_solve = 1;\n"
             "int (*volatile hos_site_fn_cloth_solve)(Ctx *) = hos_site_cloth_solve;\n" + job)
 
@@ -167,9 +170,11 @@ class ClothSolveTests(unittest.TestCase):
         cls.binary, cls.old = tmp / "cloth60.exe", tmp / "cloth60-old.exe"
         old = LIFTED_SOLVE.replace('#include "a64.h"\n', "").replace(HEAD, HEAD + OLD, 1)
         for binary, job in ((cls.binary, hooked()), (cls.old, old)):
-            (tmp / "cloth60.c").write_text(RUNTIME + hos_solve(host) + job + FRAMES, encoding="utf-8")
+            text = RUNTIME + hos_solve(host) + job + FRAMES
+            (tmp / "cloth60.c").write_text(text, encoding="utf-8")
             cls.build = subprocess.run([compiler(), "-std=gnu11", "-Wall", "-Wno-unused-function", "-O1", "-I", str(ROOT / "host"),
-                                        str(tmp / "cloth60.c"), "-o", str(binary), "-lm"], text=True, capture_output=True)
+                                        str(tmp / "cloth60.c"), *sitehooks.objects(tmp, text), "-o", str(binary), "-lm"],
+                                       text=True, capture_output=True)
             if cls.build.returncode:
                 return
 
@@ -234,8 +239,14 @@ class ClothSolveTests(unittest.TestCase):
 
     def test_site(self):
         x = site("cloth.solve", "f_81b47080", can_return=True)
-        self.assertEqual(hooks.line(x).count("return;"), 1)
+        self.assertEqual(sitehooks.line(x).count("return;"), 1)
 
 
 if __name__ == "__main__":
-    raise SystemExit(unittest.main(verbosity=1))
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--cc", default="clang")
+    ap.add_argument("--cargo")
+    args, rest = ap.parse_known_args()
+    CC = args.cc
+    sitehooks.use(args.cc, args.cargo)
+    raise SystemExit(unittest.main(argv=[sys.argv[0]] + rest, verbosity=1))

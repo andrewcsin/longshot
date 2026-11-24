@@ -211,7 +211,7 @@ def main():
          "Link updating during the opening drops the skip before the flowchart finishes")
 
     # (the three places are hook sites now: game/sites/sites.toml, game/oot_sites.c; the lift places them)
-    sites = {x.name: x for x in hooks.load("e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348")}
+    sites = {x.name: x for x in sitecheck.load(sitecheck.BUILD)}
     calls = (ROOT / "game" / "oot_sites.c").read_text(encoding="utf-8")
     for name, function, can_return, body in (
             ("opening.request", "f_80d9a820", False, "hos_oot_opening(c, 0);\n    return 0;"),

@@ -380,8 +380,8 @@ def check_sites(cc, tmp, extra):
     """The two sites: entries of the button waits' enter in the supported build's table, engine sites calling the one callback,
     which only looks (the function goes on), on every user of the skip (the row, the A/B bench, the game tests: one entry)"""
     sys.path.insert(0, str(ROOT / "tests"))
-    import sitetable as hooks
-    table = {x.name: x for x in hooks.load(BUILD)}
+    import sitecheck
+    table = {x.name: x for x in sitecheck.load(BUILD)}
     sites_def = (ROOT / "game" / "sites.def").read_text(encoding="utf-8")
     for name, function in SITES:
         x = table.get(name)

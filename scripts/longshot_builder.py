@@ -279,10 +279,11 @@ def cmd_game_rust(a):
         "RUSTC": os.path.join(bin_dir, "rustc" + exe),
         "CARGO_HOME": home,
         "CARGO_TARGET_DIR": os.path.join(work, "target"),
-        # (no path of this machine in it: the tree's folder by a name of its own)
-        "RUSTFLAGS": "--remap-path-prefix=%s=longshot" % ROOT,
+        # (no path of this machine in it: the tree's folder by a name of its own. Encoded, one flag: RUSTFLAGS would
+        # split a tree path with a space in it)
+        "CARGO_ENCODED_RUSTFLAGS": "--remap-path-prefix=%s=longshot" % ROOT,
     })
-    for k in ("RUSTUP_TOOLCHAIN", "CARGO_BUILD_TARGET", "CARGO_ENCODED_RUSTFLAGS"):
+    for k in ("RUSTUP_TOOLCHAIN", "CARGO_BUILD_TARGET", "RUSTFLAGS"):
         env.pop(k, None)
     cmd = [os.path.join(bin_dir, "cargo" + exe), "build", "--profile", "game", "--locked", "--offline",
            "-p", "longshot-rs", "--target", triple] + (["--jobs", str(a.jobs)] if a.jobs else [])

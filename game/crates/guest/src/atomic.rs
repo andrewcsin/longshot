@@ -35,9 +35,10 @@ macro_rules! guest_atomic {
                 if p.is_null() {
                     return None;
                 }
-                // SAFETY: the host gave the address of an aligned word inside the guest window, which is mapped for the
-                // whole run and never moves; every access to it is atomic (here, and the guest's own exclusive and
-                // atomic instructions), so sharing it between threads is sound.
+                // SAFETY: the host gave the address of an aligned word inside the guest window, which never moves and
+                // outlives every caller, and is as mapped as the lifted code's own reads need it to be. Other threads
+                // use it at the same time: the guest's exclusive and atomic instructions, and its plain aligned loads
+                // and stores, which the hardware keeps single-copy atomic beside these.
                 let word = unsafe { <$atomic>::from_ptr(p) };
                 Some($name { addr: self.addr(), word })
             }

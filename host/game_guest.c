@@ -45,12 +45,12 @@ void hos_guest_mark(uint64_t a, unsigned size) {
     A64_MARK(a, size);
 }
 
-/* Sleeps while the 32-bit word at a holds expected, at most ms milliseconds (UINT32_MAX: no limit): 1 when woken or the
+/* Sleeps while the 32-bit word at a holds expected, at most ms milliseconds (UINT32_MAX, INFINITE: no limit): 1 when woken or the
    word changed, 0 when the time ran out or a is no word of the window. A wake may be spurious: the caller reads again. */
 int hos_guest_wait32(uint64_t a, uint32_t expected, uint32_t ms) {
     volatile uint32_t *w = hos_guest_word(a, 4);
     if (!w) return 0;
-    return WaitOnAddress(w, &expected, sizeof expected, ms == UINT32_MAX ? INFINITE : ms) ? 1 : 0;
+    return WaitOnAddress(w, &expected, sizeof expected, ms) ? 1 : 0;
 }
 
 /* Wakes one sleeper on the 32-bit word at a, or all of them */

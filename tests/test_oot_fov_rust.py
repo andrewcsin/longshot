@@ -5,11 +5,13 @@ tests/oot_fov_parity.c is linked with the fixture (renamed c_hos_oot_fov) and li
 --profile game: the library the game links), and runs both over the same made-up guest memory on every case: each
 percentage from 49 to 151 and some no row has, angles of 0, pi, NaN, the infinities and the extremes, and each way the
 camera can be refused (a null camera, no views, the wrong vtable, another camera than the main one, CameraMgr with no
-camera or none, an event running). V0's two halves and guest memory must be the same after each.
+camera or none, each of its pointers null, an event running) or applied with no EventMgr. V0's two halves and guest
+memory must be the same after each, and the Rust may read nothing outside the made-up memory (a null it followed, where
+the C would crash).
 
-Then the check must fail where the Rust is wrong: three changes planted in a copy of the Rust (its clamp's upper bound,
-the event check left out, the 100 % shortcut gone), each built and run in a workspace of its own, must each give a
-mismatch. And the Rust's option id is game/options.h's.
+Then the check must fail where the Rust is wrong: five changes planted in a copy of the Rust (its clamp's upper bound,
+the event check left out, the 100 % shortcut gone, no EventMgr taken as an event, a null first camera followed), each
+built and run in a workspace of its own, must each give a mismatch. And the Rust's option id is game/options.h's.
 
 python -I -B tests/test_oot_fov_rust.py [--cc gcc] [--cargo cargo]
 """
@@ -52,6 +54,10 @@ PLANTED = (
     ("const LENS_MAX: f32 = 2.443_461;", "const LENS_MAX: f32 = 2.44;", "the clamp's upper bound"),
     ("if !is_main_camera_view(g, view) || event_running(g) {", "if !is_main_camera_view(g, view) {", "the event check"),
     ("if percent == 100 || !PERCENT.contains(&percent)", "if !PERCENT.contains(&percent)", "the 100 % shortcut"),
+    ("let events = if holder.is_null() { return Some(false) }", "let events = if holder.is_null() { return Some(true) }",
+     "no EventMgr taken as an event"),
+    ("if main.is_null() { None } else { g.read_ptr(main.field::<GuestPtr<View>>(MGR_CAMERA_VIEW)) }",
+     "g.read_ptr(main.field::<GuestPtr<View>>(MGR_CAMERA_VIEW))", "a null first camera followed"),
 )
 
 

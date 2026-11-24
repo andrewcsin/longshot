@@ -73,7 +73,7 @@ def source_checks():
     check(len(ids) == len(set(ids)), "vk_replay.cpp: an option id is read twice: %s" % sorted(ids))
     check("if (id == HOS_OPT_CAMERA_SPEED) return opts.camera_speed;" in table, "the host cannot see the menu's row")
     users = []
-    for folder in ("host", "gpu"):
+    for folder in ("host", "gpu", "game"):
         for path in (ROOT / folder).rglob("*.c*"):
             text = path.read_text(encoding="utf-8", errors="replace")
             if re.search(r"\brx_option(_set)?\(\s*(HOS_OPT_CAMERA_SPEED|%d)\s*," % value["HOS_OPT_CAMERA_SPEED"], text):

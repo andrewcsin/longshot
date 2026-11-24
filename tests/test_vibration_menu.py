@@ -236,7 +236,7 @@ def option_ids():
     check("if (id == HOS_OPT_VIBRATION_STATUS) return menu_vibration_status_option();" in table,
           "vk_replay.cpp: t.option does not give back what the host reported")
     users = []
-    for folder in ("host", "gpu"):
+    for folder in ("host", "gpu", "game"):
         for path in (ROOT / folder).rglob("*.c*"):
             text = path.read_text(encoding="utf-8", errors="replace")
             if re.search(r"\brx_option(_set)?\(\s*HOS_OPT_VIBRATION", text):

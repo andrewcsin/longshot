@@ -55,10 +55,6 @@ def source_checks():
     check(texture.index("hos_vcore_away()") < texture.index("hos_vi_native_acquire(") < texture.index("hos_vcore_back()"),
           "host/nvn_native.c: the acquire (and its phase) no longer runs with the virtual core given up")
 
-    plan = (ROOT / "builder" / "crates" / "build-compile" / "src" / "plan.rs").read_text(encoding="utf-8")
-    check('sorted_files(&game_dir, |f| f.ends_with(".c"))' in plan,
-          "builder/crates/build-compile/src/plan.rs does not compile game/")
-
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)

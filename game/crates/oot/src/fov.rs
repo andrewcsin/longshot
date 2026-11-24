@@ -1,4 +1,4 @@
-//! The Insert menu's Field of view, as a percentage of the game's current vertical angle (it was game/oot_fov.c). The
+//! The Insert menu's Field of view, as a percentage of the game's current vertical angle (it was host/oot_fov.c). The
 //! hook site `camera.lens` calls it after the angle load, before the game builds its projection (including the cached
 //! half-angle tangent used by CPU culling): x19 the camera, s0 the angle.
 //!

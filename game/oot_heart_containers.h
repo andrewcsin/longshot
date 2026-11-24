@@ -17,6 +17,6 @@ int heart_pieces_total(int max_life, int containers, int held);
 /* Reads the containers' ids from the RomFS once (a few map files: on the Discord status's thread, not the game's) */
 void hos_oot_heart_containers_load(void);
 
-/* (on the game's thread, host/hos_main.c) how many of the containers Link has taken, -1 not known (not loaded, or a flag
+/* (on the game's thread, game/oot_tools.c) how many of the containers Link has taken, -1 not known (not loaded, or a flag
    that cannot be read) */
 int hos_oot_heart_containers_taken(void);

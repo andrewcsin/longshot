@@ -116,7 +116,7 @@ def main():
     # (asked only whether it is set, on purpose, where the value is read by the rule elsewhere)
     set_at_all = {"HOS_FULLSCREEN": "gpu/vk/vk_menu.cpp: a run that names it at all keeps the menu's Fullscreen row out of it"}
     reads, presence = {}, {}
-    for path in sorted(p for d in ("host", "gpu") for p in (ROOT / d).rglob("*") if p.suffix in (".c", ".cpp", ".h")):
+    for path in sorted(p for d in ("host", "gpu", "game") for p in (ROOT / d).rglob("*") if p.suffix in (".c", ".cpp", ".h")):
         rel = path.relative_to(ROOT).as_posix()
         if "gpu/render" in rel or "third_party" in rel or "/tests/" in rel or "sirit" in rel:
             continue

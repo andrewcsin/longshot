@@ -45,10 +45,10 @@
 void hos_log(const char *fmt, ...);
 int rx_option(int id, int otherwise);
 const char *hos_version(void);   /* host/version.c */
-int game_current_map(char *out, size_t cap);   /* (hos_main.c: the map Link was last seen in) */
+int game_current_map(char *out, size_t cap);   /* (game/oot_tools.c: the map Link was last seen in) */
 int game_state(int *event, int *loading, int *child);
-int hos_oot_stats(int *life, int *max_life, int *rupees, int *tokens, int *pieces);   /* (hos_main.c: -1 each when not known) */
-int64_t hos_oot_player_seen_ns(void);   /* (hos_main.c: when Link's update last ran, 0 never) */
+int hos_oot_stats(int *life, int *max_life, int *rupees, int *tokens, int *pieces);   /* (game/oot_tools.c: -1 each when not known) */
+int64_t hos_oot_player_seen_ns(void);   /* (game/oot_tools.c: when Link's update last ran, 0 never) */
 int64_t hos_now_ns(void);
 
 enum { OP_HANDSHAKE = 0, OP_FRAME = 1, OP_CLOSE = 2, OP_PING = 3, OP_PONG = 4 };

@@ -27,7 +27,7 @@
 extern volatile LONG64 hos_present_count;   /* (host/nvn_native.c: the game's presents) */
 
 #define STATE_EVENTMGR_SLOT 0x84c9e090ULL   /* EventMgr's (OOT_EVENTMGR_SLOT) */
-#define STATE_CAMERAS_SLOT 0x84ca6bc0ULL    /* the camera manager's (host/hos_main.c oot_gameplay_view) */
+#define STATE_CAMERAS_SLOT 0x84ca6bc0ULL    /* the camera manager's (game/oot_tools.c oot_gameplay_view) */
 #define STATE_VIEW_VTABLE 0x84c18a88ULL     /* a camera's view (hos_oot_free_view) */
 #define STATE_LINK_POS 0x31c                /* Link's position in the actor hos_oot_lift_player is given */
 

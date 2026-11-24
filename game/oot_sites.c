@@ -12,7 +12,7 @@
 #define OOT_BUTTON_WAIT_SCREEN 0xe8   /* (a screen button wait node's ScreenName input: [[node + 0xe8] & ~3] its name) */
 /* ---- end of the build's addresses */
 
-int hos_oot_opening(Ctx *c, int mode);   /* (host/hos_main.c: Skip opening) */
+int hos_oot_opening(Ctx *c, int mode);   /* (game/oot_tools.c: Skip opening) */
 
 /* opening.request (entry): mode 0 observes the request; the function goes on */
 int hos_site_opening_request(Ctx *A64_NOESC c) {
@@ -53,7 +53,7 @@ int hos_oot_button_wait_sites(void) {
     return !strcmp(hos_main_build_id, OOT_SITES_BUILD);
 }
 
-int hos_oot_trace_save(Ctx *c);   /* (host/hos_main.c) */
+int hos_oot_trace_save(Ctx *c);   /* (game/oot_tools.c) */
 
 /* save.request (entry, can_return): non-zero drops the request, x0 = 0 set by hos_oot_trace_save */
 int hos_site_save_request(Ctx *A64_NOESC c) { return hos_oot_trace_save(c); }
@@ -156,7 +156,7 @@ int hos_site_scene_format(Ctx *A64_NOESC c) {
 }
 
 uint32_t hos_oot_damage(uint32_t old, uint32_t next, uint32_t hit);   /* (game/oot_damage.c) */
-int hos_oot_is_player(Ctx *c, uint64_t actor);   /* (host/hos_main.c) */
+int hos_oot_is_player(Ctx *c, uint64_t actor);   /* (game/oot_tools.c) */
 
 /* A life write that lowers the player's own life (x19 the actor, x13 its life field: the pointer at +7184, plus 8) takes the
    host's new life in w12: Damage taken's scale, or the old life under heart protection */
@@ -178,7 +178,7 @@ int hos_site_life_write(Ctx *A64_NOESC c) {
     return 0;
 }
 
-void hos_oot_lift_player(Ctx *c, uint64_t actor);   /* (host/hos_main.c: Link's update, the debug tools' flight) */
+void hos_oot_lift_player(Ctx *c, uint64_t actor);   /* (game/oot_tools.c: Link's update, the debug tools' flight) */
 void hos_oot_flight_pose(Ctx *c, uint64_t actor, uint64_t matrix);
 void hos_oot_flight_rotation(Ctx *c, uint64_t controller, uint64_t matrix);
 
@@ -200,7 +200,7 @@ int hos_site_flight_rotation(Ctx *A64_NOESC c) {
     return 0;
 }
 
-void hos_oot_free_view(Ctx *c, uint64_t view);   /* (host/hos_main.c: the free camera) */
+void hos_oot_free_view(Ctx *c, uint64_t view);   /* (game/oot_tools.c: the free camera) */
 
 /* camera.view (before the head of the views' loop): the view, each time round */
 int hos_site_camera_view(Ctx *A64_NOESC c) {
@@ -208,7 +208,7 @@ int hos_site_camera_view(Ctx *A64_NOESC c) {
     return 0;
 }
 
-void hos_oot_cct_speed(Ctx *c, uint64_t controller, int per_second);   /* (host/hos_main.c: Movement speed) */
+void hos_oot_cct_speed(Ctx *c, uint64_t controller, int per_second);   /* (game/oot_tools.c: Movement speed) */
 
 /* player.speedMove and player.speedMoveOther (after Link's move takes the controller): s0 in metres a frame */
 int hos_site_speed_per_frame(Ctx *A64_NOESC c) {

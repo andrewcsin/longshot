@@ -2,7 +2,10 @@
 
 Everything of Longshot's that is about the game, rather than the Switch it ran on. The host (`host/`) is the generic
 Horizon OS layer: memory, threads, files, input, audio, video. The renderer (`gpu/`) is the generic NVN-to-Vulkan
-replay. Neither knows which game runs. This folder is the one that does.
+replay. Neither names the game's code: they reach it through `game/game.h`. This folder is the one that knows which
+game runs. (Some of the game's settings are still carried out host-side, by generic hooks the game sets: Text speed's
+scale and Camera speed in `host/nn_vi.c`, the ocarina's note controls in `host/nn_hid.c`, the wide screen's
+sizes in `host/hos_main.c`.)
 
 The line is two headers, one each way. `tests/test_game_boundary.py` checks it.
 
@@ -57,4 +60,5 @@ Ported code keeps the C's symbol, so the site and the lift do not change. The pa
   made-up guest memory, case for case, and must fail on a change planted in the Rust.
 
 A player's build compiles no Rust: the release builds `liblongshot_rs.a` for each platform and carries it, keyed by
-these sources (`builder/crates/build-compile/src/rust.rs`). A developer's build runs cargo when the sources changed.
+these sources (`builder/crates/build-compile/src/rust.rs`). A developer's build, whose checkout has no prebuilt library,
+runs cargo every time (quick once built): mise.toml's Rust, with its Windows target (`x86_64-pc-windows-gnullvm`).

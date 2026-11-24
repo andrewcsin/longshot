@@ -19,8 +19,11 @@ export default {
 
   "a place the game resets is not logged": async (game, assert) => {
     game.enterMap("test-field");
+    // (the game's watch of the checked places takes its first copy at the mod's first frame: a place checked before
+    // then is in that copy, never told, so the places are checked after it)
+    await game.frames(1);
     game.checkPlace(POT, { resets: true }).checkPlace(CHEST);
-    await game.frames(2);
+    await game.frames(1);
     assert.deepEqual(lines(game).filter((l) => l.startsWith("check")), [`check 1: test-field/${CHEST}`]);
   },
 

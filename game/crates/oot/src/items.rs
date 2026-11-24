@@ -487,7 +487,7 @@ impl Scan {
         let mut ups = 0;
         for (a, b) in copy.chunks_exact(stride).zip(now.chunks_exact(stride)) {
             // (another id in the place: the container was written anew)
-            if a[..8] != b[..8] {
+            if a[..8] != b[..8] && !Self::fake_filled(&a[..8]) {
                 return None;
             }
             let (was, is) = (a[value] != 0, b[value] != 0);
@@ -498,6 +498,13 @@ impl Scan {
             ups += u32::from(!was && is);
         }
         Some(ups)
+    }
+
+    /// Whether an entry's id was empty and the fake game filled it. The game's container holds every place from the
+    /// save's load; the fake game (`modtool mod test`) adds a place's entry when a test first checks it, so an empty
+    /// id taking one is not a container written anew there. Never true in the game's build.
+    fn fake_filled(was_id: &[u8]) -> bool {
+        cfg!(feature = "fake") && was_id.iter().all(|&b| b == 0)
     }
 
     /// Each entry that went from 0 to 1, to `checked`.

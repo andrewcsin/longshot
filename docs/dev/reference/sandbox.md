@@ -14,10 +14,11 @@ window's helper before it is handed its channel. A step the system refuses (a ke
 with no permissions to grant) leaves the run unconfined, and the log says which.
 
 The game side does not take the host's word for more than it said: `host/hos_main.c` tells it, once the log is open,
-whether files and the network were both confined and, on Linux, the local services too (Landlock ABI 9, kernel 7.1:
-`host/sandbox.h` `hos_sandbox_lets_scripts`, `game/game.h` `game_set_confined`), and the loader starts a player's script
-mod (or content module) only then, or when `HOS_SANDBOX=0` turned the sandbox off; otherwise it leaves it unstarted and
-says why in the Mods tab and the log. Mods of files alone (textures, content packs, cheats) and the system
+whether files and the network were both confined and, on Linux, the local services too (Landlock ABI 9, kernel 7.1, or
+below it [the private folders](#the-private-folders): `host/sandbox.h` `hos_sandbox_lets_scripts`, `game/game.h`
+`game_set_confined`), and the loader starts a player's script mod (or content module) only then, or when `HOS_SANDBOX=0`
+turned the sandbox off; otherwise it leaves it unstarted and says why in the Mods tab and the log (the log's line, and
+`hos_sandbox_held_why`, name what to change). Mods of files alone (textures, content packs, cheats) and the system
 mods in the game folder's `system_mods/` load either way.
 
 
@@ -28,7 +29,7 @@ a run the sandbox confined must not be able to turn the next run's sandbox off b
 
 | Value | What the game does |
 |---|---|
-| unset, `1` (or `on`, `true`, `yes`) | Confines itself as far as the system allows, every run, and starts anyway when it cannot (the log says what was not confined). A player's script mods start only when both files and the network were confined (Linux: Landlock and seccomp, and Landlock ABI 9 for the local services; Windows: an AppContainer with no capability): a kernel with no Landlock or one older than 7.1, or a container that refuses seccomp, holds them, and the log says which part failed. |
+| unset, `1` (or `on`, `true`, `yes`) | Confines itself as far as the system allows, every run, and starts anyway when it cannot (the log says what was not confined). A player's script mods start only when both files and the network were confined (Linux: Landlock and seccomp, and the local services out of reach: Landlock ABI 9, or below it the private folders; Windows: an AppContainer with no capability): a kernel with no Landlock, one older than 7.1 that refuses user namespaces, or a container that refuses seccomp, holds them, and the log says which part failed and what lets them. |
 | `0` (or `off`, `false`, `no`) | Never confines itself, and a player's script mods run with everything your user can do. For debugging: a tool that must reach the game's process, a `LONGSHOT_TRACY` build's profiler (which also leaves the network open on its own). |
 | `strict` | Confines every run, and refuses to start unless both files and the network could be confined. |
 
@@ -65,16 +66,18 @@ controllers (`/dev/input`; the `/dev/hidraw*` there at the start), sound (`/dev/
 never `/dev/uinput` (a keyboard of the game's own). A hidraw controller plugged in after the start is reached through
 `/dev/input` instead.
 
-**Sockets** (Landlock ABI 9): the Wayland, X11, PipeWire and PulseAudio sockets (also where `PULSE_SERVER` or
-`PIPEWIRE_REMOTE` names one, as in Steam's runtime), the system log, nvidia-persistenced, and the broker's filter of the
-session bus ([below](#the-session-bus)). Not the session bus itself or the system bus, not another program's (a mod's local IPC is the broker's), not
-ssh-agent's or gpg-agent's, not anything else in `$XDG_RUNTIME_DIR`.
+**Sockets** (Landlock ABI 9; below it, the same list through [the private folders](#the-private-folders)): the Wayland,
+X11, PipeWire and PulseAudio sockets (also where `PULSE_SERVER` or `PIPEWIRE_REMOTE` names one, as in Steam's runtime),
+the system log, nvidia-persistenced, and the broker's filter of the session bus ([below](#the-session-bus)). Not the
+session bus itself or the system bus, not another program's (a mod's local IPC is the broker's), not ssh-agent's or
+gpg-agent's, not anything else in `$XDG_RUNTIME_DIR`.
 
 **The network** (seccomp, on every kernel): a socket can be made for local connections (`AF_UNIX`) and udev's events
 (`AF_NETLINK`), nothing else: no IPv4, no IPv6, no raw packets, and no `io_uring` (whose sockets would get past the
 filter). From ABI 4 Landlock also refuses TCP through a socket the game was handed already open.
 
-**The kernel's riskier corners** (the same filter): no namespaces (`clone` and `unshare` with a namespace flag, `setns`;
+**The kernel's riskier corners** (the same filter, applied after the private folders' namespace is made): no namespaces
+(`clone` and `unshare` with a namespace flag, `setns`;
 `clone3`, whose flags the filter cannot read, answers "not there", and the C library falls back to `clone`). A user
 namespace would make the game root of a network of its own, and so reach netlink's nf_tables and the rest of the kernel's
 root-only code. Nor `userfaultfd`, the keyrings (`keyctl`, `add_key`, `request_key`), `perf_event_open` or `bpf`, which the
@@ -95,14 +98,16 @@ that apply):
 | 5 (6.10) | device ioctls | ioctls on the devices above go unchecked |
 | 6 (6.12) | signals scoped | signals to your other processes |
 | 8 (7.0) | every thread at once | (the game confines itself before its first thread, so nothing is missed) |
-| 9 (7.1) | pathname sockets, and abstract ones scoped | **the session bus and every local service of yours**: a confined game could ask one that is not confined (a file manager, `systemd --user`) to act for it. So a player's script mods are held below 9 (`HOS_SANDBOX=0` runs them unconfined, the player's own choice); the game itself, its system mods and mods of files alone run |
+| 9 (7.1) | pathname sockets, and abstract ones scoped | **the session bus and every local service of yours**: a confined game could ask one that is not confined (a file manager, `systemd --user`) to act for it. Below 9 the game hides them behind [the private folders](#the-private-folders) instead, and a player's script mods run. Only where the system refuses the user namespace those need are they held (the log and the Mods tab say why and what lets it; `HOS_SANDBOX=0` runs them unconfined, the player's own choice); the game itself, its system mods and mods of files alone run either way |
 
-Abstract sockets are scoped from ABI 9 only, though the kernel can from ABI 6: below 9 every pathname socket is open
-anyway, and the scope would break obs-vkcapture (which captures through an abstract socket) for little. From ABI 9
-obs-vkcapture does not reach OBS from a confined game.
+Abstract sockets are scoped from ABI 9, or from ABI 6 when the private folders are in place: with every pathname socket
+open (below 9, no private folders) the scope would break obs-vkcapture (which captures through an abstract socket) for
+little. Where it is scoped, obs-vkcapture does not reach OBS from a confined game, and X11 is reached through
+`/tmp/.X11-unix`'s socket rather than its abstract address (Xlib and xcb fall back on their own).
 
-SteamOS 3.8 runs 6.16 (ABI 7): files, devices, signals and TCP are confined there; the session bus is not, and a player's
-script mods are held.
+SteamOS 3.8 runs 6.16 (ABI 7): files, devices, signals and TCP are confined there, and the private folders hide the session
+bus and the other local services (SteamOS lets a user make a user namespace, and Steam's pressure-vessel lets the game
+make one inside its own), so a player's script mods run; abstract sockets are scoped too (ABI 6 and later).
 
 **Open on every kernel**, because the window and the sound need a way into a server that is not confined:
 
@@ -217,11 +222,91 @@ connection, and four connections at once.
 What this keeps: SDL's screensaver inhibit through D-Bus and gamemode work again from inside the sandbox (Wayland's
 idle-inhibit and X11's own worked without it). What stays lost: an input method through IBus or Fcitx, the portals'
 other calls (the file chooser, settings such as the dark theme), the system tray, and anything else on the bus. Below
-Landlock ABI 9 the real bus is still reachable by a game that connects to it on purpose ([what stays open](#what-stays-open));
-the libraries the game uses find the filter first either way.
+Landlock ABI 9 the real bus is out of reach only behind [the private folders](#the-private-folders), which bind the
+filter's socket back and not the bus's; where they could not be made, a game that connects to the real bus on purpose
+still reaches it (and a player's script mods are held for it). The libraries the game uses find the filter first either
+way.
 
 With no session bus (no `DBUS_SESSION_BUS_ADDRESS` naming a UNIX socket, or no `XDG_RUNTIME_DIR`) there is no filter, and
-the log says so.
+the log says so. With the private folders and no filter, `DBUS_SESSION_BUS_ADDRESS` is unset: the address it named is
+hidden.
+
+## The private folders
+
+Below Landlock ABI 9 (kernels before 7.1) Landlock has no right for a pathname socket, so the game would reach every
+socket of yours: the session bus (and through it `systemd --user`, which runs any program it is asked to), the system bus,
+tmux's and screen's, ssh-agent's, an emacs server's, a container engine's. As Flatpak and bubblewrap do, the game then
+hides them before it confines itself (`host/sandbox_private.h`, `host/sandbox_plan.h` `sbx_private_*`):
+
+1. after the broker has started (it stays outside, with the real folders), while the game has one thread, a helper process
+   (`fork`) makes a user and mount namespace (`unshare(CLONE_NEWUSER | CLONE_NEWNS)`), maps your user and group to
+   themselves alone (`setgroups` is `deny`), and makes `/` recursively private;
+2. it mounts a private tmpfs (`longshot-private` in `/proc/self/mountinfo`) over **`/run`**, **`/tmp`** and
+   **`$XDG_RUNTIME_DIR`** when that is under neither, each with its folder's mode;
+3. it binds back into them only what the rules name there, the folders on the way made again with their modes and the
+   links on the way made again: the Wayland socket (`$WAYLAND_DISPLAY`, `wayland-*`, gamescope's), PipeWire's
+   (`pipewire-0`, or `$PIPEWIRE_REMOTE`'s), PulseAudio's folder (`pulse/`, or `$PULSE_SERVER`'s socket), X11's folder
+   (`/tmp/.X11-unix`) and its cookie when it is there (`$XAUTHORITY`, as KDE's and GNOME's put it in the runtime
+   folder), the broker's filter of the session bus, the game's own `TMPDIR` (`/tmp/longshot-<uid>`), udev's database
+   (`/run/udev`), the system log (`/dev/log`'s socket in `/run/systemd/journal`), nvidia-persistenced, Steam's runtime
+   (`/run/host`, `/run/pressure-vessel`), NixOS's and Guix's `/run` links, the control bridge's folder, any folder a
+   switch names there, and the working folder;
+4. the game joins that namespace (`setns`, the user one then the mount one), drops every capability it gave (so a game
+   taken over cannot unmount a tmpfs to see under it), and goes back to its working folder;
+5. Landlock and seccomp follow as on any kernel; seccomp then refuses every namespace call for good.
+
+What the rules name is all Landlock lets the game read in those folders anyway (from ABI 1), so the game sees no less of
+them than before: only no socket it was not given. The session bus, the system bus and every other socket there are gone
+from its view, and `DBUS_SESSION_BUS_ADDRESS` names the broker's filter (or is unset). With ABI 6 or later the abstract
+sockets are scoped too ([above](#what-stays-open)). A socket bound back is the server's at the start: a sound server
+restarted while the game runs is reached again at the game's next start.
+
+**Whole or not at all.** The helper does every step; one that fails leaves the game as it was (the helper's namespace ends
+with it), and the log names the step. Only joining can fail half way, which a working kernel does not do: the game is
+then in a user namespace of your own ids alone, which reaches nothing more, and the log says so.
+
+**A restart** from the Insert menu keeps the namespace (it comes through `execve`, its capabilities do not): the new run
+reads `/proc/self/mountinfo` for the private tmpfs on each folder and does not make it again.
+
+**What stays open with them**: a socket outside `/run`, `/tmp` and the runtime folder (in your home folder: an ssh
+ControlMaster's, gpg-agent's when there is no runtime folder), and below ABI 6 the abstract sockets (X11's, an old
+session's IBus). A session bus whose address names a path outside those folders, or an abstract one below ABI 6, holds a
+player's script mods as before.
+
+**When they cannot be made**, a player's script mods are held, and the log's `sandbox: a player's script mod is held`
+line (the same text as `hos_sandbox_held_why`, for the Mods tab) says why and what lets them:
+
+| Why | What lets them |
+|---|---|
+| Ubuntu's AppArmor restriction (`kernel.apparmor_restrict_unprivileged_userns=1`, Ubuntu 23.10 and later): the namespace is made but has no capability, and its first mount fails | an AppArmor profile that lets Longshot make one, as Ubuntu ships for other programs that need it (below), or the restriction turned off: `sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0` |
+| `kernel.unprivileged_userns_clone=0` (Debian's older kernels, some hardened ones) | `sudo sysctl kernel.unprivileged_userns_clone=1`, and the line in `/etc/sysctl.d/` to keep it |
+| `user.max_user_namespaces=0` | `sudo sysctl user.max_user_namespaces=10000`, and the line in `/etc/sysctl.d/` |
+| inside a Flatpak, whose own sandbox refuses user namespaces | Longshot run outside it |
+| a thread already running at the start (a library in `LD_PRELOAD` that starts one when it loads): a user namespace takes a process alone | that library left out of `LD_PRELOAD` |
+| the game run as root | the game run as your user |
+| a container or a policy that refuses user namespaces otherwise | the container's own setting |
+
+Or a kernel 7.1 or newer, where Landlock closes the sockets without a namespace. `HOS_SANDBOX=0` runs script mods
+unconfined, the player's own choice. No switch turns the private folders off on their own: where they can be made they
+are, every run below ABI 9.
+
+The AppArmor profile, in `/etc/apparmor.d/longshot` (with the path of your `longshot` executable; the log's line names it),
+then `sudo apparmor_parser -r /etc/apparmor.d/longshot`:
+
+```
+abi <abi/4.0>,
+include <tunables/global>
+
+profile longshot /home/you/Games/Longshot/bin/longshot flags=(unconfined) {
+  userns,
+}
+```
+
+**Under Steam** the game runs in pressure-vessel's own container (bubblewrap), where it can make a user namespace inside
+Steam's, as it does on SteamOS; `/run/pressure-vessel` and `/run/host` are bound back whole.
+
+The log, near its top: `sandbox: the private folders: /run, /tmp hidden ...`, then one `sandbox: bound back <path>` line
+a path; or the held line saying why not.
 
 ## Windows
 
@@ -309,7 +394,10 @@ and leaves something broken (a pad, a driver's cache) is what `HOS_SANDBOX=0` is
   permissions, the confined game's environment); `host/sandbox_windows.c` applies them; `host/broker_windows.c` is the
   broker there and the client's side; `tests/test_sandbox_windows.py` builds the plan on any host and reads the sources.
 - `host/sandbox_linux.c`: finds the folders and files, makes the ones the rules name, applies the plan, keeps the log
-  lines. `tests/test_sandbox_linux.py` builds it over a stand-in kernel; `tests/test_sandbox_save_folders.py` holds the
+  lines. `host/sandbox_private.h`: the private folders below ABI 9 (the namespace, made by a helper process and joined);
+  their decisions (the folders hidden, the paths bound back, the session bus's address, the gate, the held reason) are
+  `host/sandbox_plan.h`'s `sbx_private_*`, and `tests/test_sandbox_linux.py` runs the real namespace in a child process
+  over folders of its own where the system allows one. `tests/test_sandbox_linux.py` builds it over a stand-in kernel; `tests/test_sandbox_save_folders.py` holds the
   user folder's list to what `host/nn_fs.c` and `host/input_movie.c` write.
 - `host/hos_main.c`: where the sandbox starts (`main()`), where the user folder is chosen before it (`user_dir_early`),
   and where the game side is told (`game_set_confined`).

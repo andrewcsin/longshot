@@ -220,12 +220,15 @@ impl Profile {
     }
 }
 
-/// The Mod API's stamp of the mods that need a build (code mods) in profile `profile` (its profile.json's mods and its
-/// trust.json's accepted code), for the version folder at `version`: it names the game folder ([`game_folder`]), and
-/// the check compares it with the one the last update recorded. The extension point of the Mod API stack (its layer
-/// over the `launcher-profile` crate computes it); none here: every profile plays `builds/default`.
-pub fn mods_stamp(_profile: &Path, _version: &Path) -> Option<String> {
-    None
+/// The Mod API's stamp of the mods that need a build (code mods) in profile `profile` (its `mods/`, its profile.json's
+/// mods and its trust.json's accepted code: `profile_mods::stamp`): it names the version's game folder
+/// ([`game_folder`]), and the check compares it with the one the last update recorded. None when no mod's code is
+/// taken: the profile plays `builds/default`.
+pub fn mods_stamp(profile: &Path) -> Option<String> {
+    let layout = profile_mods::Layout::new(profile);
+    let stamp = profile_mods::stamp(&layout, &game_files::code_mods::found(Some(profile)), &[]);
+    // (a folder's name: the list's hash, short; the build record keeps the whole stamp)
+    (!stamp.mods.is_empty()).then(|| stamp.hash.get(..16).unwrap_or(&stamp.hash).to_owned())
 }
 
 /// The game folder of the version folder at `version` for the code mods' stamp `mods`: `builds/<stamp>`, or
@@ -348,14 +351,14 @@ pub fn game_stamp(game: &Path) -> String {
     parts.iter().map(|p| one(p)).collect::<Option<Vec<_>>>().map(|v| v.join("; ")).unwrap_or_default()
 }
 
-/// The stamp a build of profile `p` (at `profile`) in the version folder at `version` by builder `builder` (its version
+/// The stamp a build of profile `p` (at `profile`) by builder `builder` (its version
 /// and source: [`check`]'s) records.
-pub fn stamp(version: &Path, profile: &Path, p: &Profile, builder: &str) -> Stamp {
+pub fn stamp(profile: &Path, p: &Profile, builder: &str) -> Stamp {
     Stamp {
         builder: builder.to_string(),
         profile: p.key(profile),
         game: p.game_in(profile).map(|g| game_stamp(&g)).unwrap_or_default(),
-        mods: mods_stamp(profile, version),
+        mods: mods_stamp(profile),
     }
 }
 
@@ -414,7 +417,7 @@ pub fn check(
     builder: &str,
     get: impl Fn(&str) -> Option<String>,
 ) -> Option<Stale> {
-    let now = stamp(version, profile, p, builder);
+    let now = stamp(profile, p, builder);
     let folder = game_folder(version, now.mods.as_deref());
     let program = game_program(&folder);
     let Ok(rec) = Record::read(&folder) else { return Some(Stale::NotBuilt) };
@@ -448,7 +451,7 @@ pub fn check(
 /// takes (BuildOptions::profile); the licences the profile accepted ([`Profile::licenses`]); its language (an update,
 /// when it was built before: crate::build::update_options); the stamp it records.
 pub fn options(version: &Path, profile: &Path, p: &Profile, builder: &str) -> Result<BuildOptions> {
-    let stamp = stamp(version, profile, p, builder);
+    let stamp = stamp(profile, p, builder);
     let folder = game_folder(version, stamp.mods.as_deref());
     let Some(game) = p.game_in(profile) else {
         return Err(Error::player(
@@ -572,7 +575,7 @@ pub fn play(
         let stale = if asked { Some(Stale::Asked) } else { check(version, &profile, p, builder, get) };
         checked(stale, t.elapsed());
         // (the profile's game folder, as the Mod API's stamp names it now)
-        let folder = game_folder(version, mods_stamp(&profile, version).as_deref());
+        let folder = game_folder(version, mods_stamp(&profile).as_deref());
         if let Some(why) = stale {
             let done =
                 options(version, &profile, p, builder).map_err(|e| e.to_string()).and_then(|o| host.update(&o, why));
@@ -691,7 +694,31 @@ mod tests {
         assert_eq!(default_profile(v), Path::new("/v/profile"));
         assert_eq!(saves(&default_profile(v)), Path::new("/v/profile/saves"));
         assert_eq!(settings(&default_profile(v)), Path::new("/v/profile/settings.ini"));
-        assert_eq!(mods_stamp(&default_profile(v), v), None, "none in this builder: the Mod API's to make");
+        assert_eq!(mods_stamp(&default_profile(v)), None, "no mods: the default build");
+    }
+
+    #[test]
+    fn a_profiles_code_mods_name_its_build() {
+        let d = std::env::temp_dir().join(format!("play-mods-stamp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let prof = default_profile(&d);
+        let m = prof.join("mods/code");
+        std::fs::create_dir_all(m.join("exefs")).unwrap();
+        std::fs::write(m.join("mod.json"), br#"{"id":"x/code","permissions":["exefs"]}"#).unwrap();
+        assert_eq!(mods_stamp(&prof), None, "a mods folder with no code");
+        std::fs::write(m.join("exefs/E0.ips"), b"PATCHEOF").unwrap();
+        assert_eq!(mods_stamp(&prof), None, "its code not accepted: not taken");
+        let (id, permissions) = game_files::code_mods::manifest(&m).unwrap();
+        let mm = game_files::code_mods::ManifestMod { rel: "code".into(), path: m.clone(), id, permissions };
+        let hash = game_files::code_mods::code_hash(&m, &game_files::code_mods::code_files(&mm)).unwrap();
+        let trust = format!(r#"{{"mods": [{{"id": "x/code", "accepted": "{hash}"}}]}}"#);
+        std::fs::write(prof.join("trust.json"), trust).unwrap();
+        let on = mods_stamp(&prof).expect("an accepted manifest mod's patch: a build of its own");
+        assert_eq!(on.len(), 16);
+        assert_eq!(mods_stamp(&prof).as_deref(), Some(on.as_str()), "the same mods: the same build");
+        std::fs::write(prof.join("profile.json"), r#"{"v": 1, "mods": [{"id": "x/code", "on": false}]}"#).unwrap();
+        assert_eq!(mods_stamp(&prof), None, "switched off in the profile: no patch taken");
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     /// A version folder at `d` with its default profile of a stand-in .nup, its default game folder made by hand as a
@@ -706,7 +733,7 @@ mod tests {
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(game_program(&folder), b"game").unwrap();
         let mut rec = Record::new("v1", &GameSource::Nup(d.join("g.nup")), &[]);
-        rec.stamp = Some(stamp(d, &prof, &p, b));
+        rec.stamp = Some(stamp(&prof, &p, b));
         rec.write(&folder).unwrap();
         (prof, p)
     }
@@ -785,7 +812,7 @@ mod tests {
         assert_eq!(o.out, crate::layout::game_folder(&d.join("builds/default")));
         assert_eq!((o.upscalers.as_slice(), o.update), (&[Upscaler::Fsr4][..], false));
         assert_eq!(o.profile, Some(std::path::absolute(&prof).unwrap()), "the profile's mods");
-        assert_eq!(o.stamp, Some(stamp(&d, &prof, &p, "b1")));
+        assert_eq!(o.stamp, Some(stamp(&prof, &p, "b1")));
         // (built before: an update of it, a record's older keys (a user folder, a launcher) ignored)
         let folder = game_folder(&d, None);
         std::fs::create_dir_all(&folder).unwrap();

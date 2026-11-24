@@ -44,6 +44,7 @@
 #include "vk_progress.h"   // (StartupView, version_text: the start-up screen)
 #include "vk_imgui.h"   // (the renderer's side of the overlay: begin, fonts, logo, record)
 #include "vk_modui.h"   // (the mods' UI: its HUD and windows, under the menu)
+#include "vk_effects.h"   // (the mods' screen effects: a mod's page lists them, each with the player's switch)
 #include "vk_ui.h"
 #include "vk_menu_keys.h"   // (which gamepad buttons confirm and go back: those A and B are bound to)         // (how it looks: Dear ImGui, vk_imgui.h)
 #include "vk_dlss.h"
@@ -2527,7 +2528,8 @@ struct ModLine {
                  // A mod's page (index: its row): 't' its title, 'e' its switch, 'p' its Permissions line (opens them), 'g'
                  // the heading over its settings, 'v' a setting (sub: its place, or kModDebugKey), 'P' its own settings
                  // page, 'a' the heading over what it has, 'i' a line of that (sub: MOD_INFO_*), 'x' Start again, 'M' Move
-                 // in the list, 'D' Debug (its debug page: opens it), the last.
+                 // in the list, 'D' Debug (its debug page: opens it), the last. 'F' the heading over its screen effects
+                 // and 'f' one of them (sub: its place), before 'a', when it has any.
                  // Its Permissions (index: its row): 't' the title, 'q' a permission (sub: its place)
     int index;
     int sub = 0;
@@ -2543,6 +2545,8 @@ constexpr int kModDebugKey = -2;   // ('v''s sub for the row's debug page key: t
 bool mods_has_page(const char* id);    // (below: vk_modui.h's modui_has_settings)
 bool mods_has_debug(const char* id);   // (below: vk_modui.h's modui_has_debug)
 void mods_open_debug(const GameModRow& r);   // (below: its debug page opened, over the game, the menu closed)
+int mods_effect_count(const GameModRow& r);   // (below: its screen effects now, vk_effects.h fx_effects_of)
+void mods_effect_switch(const GameModRow& r, int k, int op);   // (below: effect k's player switch, op 0 off, 1 on, 2 the other)
 void mods_page_tick(const GameModsSnapshot* m, const ModLine& l, const bool* press, bool& used);   // (below: a page line's keys)
 int64_t mods_now_ns();   // (below: prof_now, the menu's clock)
 /// The row of the mod id, or -1
@@ -2614,6 +2618,10 @@ std::vector<ModLine> mod_lines(const GameModsSnapshot* m) {
             if (debug_page && r.has_debug_key) out.push_back({'v', i, kModDebugKey});
             if (own_page) out.push_back({'P', i});
         }
+        if (const int nfx = r.has_page ? mods_effect_count(r) : 0) {   // (its screen effects, each with the player's switch)
+            out.push_back({'F', i});
+            for (int k = 0; k < nfx; k++) out.push_back({'f', i, k});
+        }
         out.push_back({'a', i});
         std::string label, text;
         for (int s = 0; s < MOD_INFO_N; s++)
@@ -2632,7 +2640,7 @@ std::vector<ModLine> mod_lines(const GameModsSnapshot* m) {
     }
     return out;
 }
-bool mod_line_chosen(const ModLine& l) { return l.kind && strchr("mcepvPixMDq", l.kind) != nullptr; }
+bool mod_line_chosen(const ModLine& l) { return l.kind && strchr("mcepvPixMDqf", l.kind) != nullptr; }
 int mods_sel = 0;           // (the selected line of the page shown)
 int mods_grab = -1;         // (the mod picked up to move: its place as the menu's edits leave it; -1 none)
 std::string mods_grab_id;   // (and its id: what its moves name)
@@ -2772,6 +2780,9 @@ void mods_tick(const bool* press, bool& changed) {
     case 'D':   // (Debug: its debug page, over the game; Back comes back to this line)
         if (press[7] || press[4]) mods_open_debug(*r), changed = true;
         return;
+    case 'f':   // (a screen effect: Left Off, Right On, Enter the other; for the session)
+        if (press[3] || press[4] || press[7]) mods_effect_switch(*r, l.sub, press[7] ? 2 : press[4] ? 1 : 0), changed = true;
+        return;
     case 'c':
         if (host->cheat_info(l.index, &n, &d, &o, &kind, &on) && kind == MKWVK_CHEAT_DATA && (press[3] || press[4] || press[7]))
             host->cheat_set(l.index, press[7] ? !on : press[4] ? 1 : 0), changed = true;
@@ -2782,6 +2793,36 @@ void mods_tick(const bool* press, bool& changed) {
 // ---- (end of the Mods tab's lines and keys: tests/test_mods_menu.py cuts them from can_mods to here) ----
 
 int64_t mods_now_ns() { return prof_now(); }
+
+/// A mod's screen effects, as the renderer runs them (vk_effects.h): their count, effect k's summary, and the player's switch
+int mods_effect_count(const GameModRow& r) { return (int)fx_effects_of(mod_ui_id(r)).size(); }
+bool mods_effect(const GameModRow& r, int k, FxSummary* out) {
+    const std::vector<FxSummary> all = fx_effects_of(mod_ui_id(r));
+    if (k < 0 || k >= (int)all.size()) return false;
+    *out = all[(size_t)k];
+    return true;
+}
+void mods_effect_switch(const GameModRow& r, int k, int op) {
+    FxSummary f;
+    if (mods_effect(r, k, &f)) fx_player_set(f.id, op == 2 ? !f.player_on : op == 1);
+}
+/// What a mod's screen effects cost the GPU a frame together (ms; 0: none measured)
+double mods_effects_gpu_ms(const GameModRow& r) {
+    double ms = 0;
+    for (const FxSummary& f : fx_effects_of(mod_ui_id(r))) ms += f.state == MKWVK_FX_RUNNING ? f.gpu_ms : 0.0;
+    return ms;
+}
+/// A screen effect's state in words, for its line and its help
+const char* mods_effect_state(const FxSummary& f) {
+    if (!f.player_on) return "Off (you)";
+    if (!f.on) return "Off (the mod)";
+    switch (f.state) {
+    case MKWVK_FX_RUNNING: return "Running";
+    case MKWVK_FX_STOPPED: return "Stopped";
+    case MKWVK_FX_UNSUPPORTED: return "Not drawn here";
+    default: return "Waiting";
+    }
+}
 
 // ---- (longshot) the permission prompt's keys: a rule of their own, std only (tests/test_mod_prompt_keys.py cuts it from
 // here to its end marker). A new prompt (its serial) starts at Not now and takes nothing for kPromptQuietNs, then not until
@@ -3243,6 +3284,10 @@ void draw_mods(ui::Ctx& c, float cx0, float cx1, float hx0, float hx1, bool narr
             char t[96];
             snprintf(t, sizeof t, " Its script: %.2f ms a frame (%.2f on average).", r.page.frame_ms, r.page.frame_avg_ms);
             help += t;
+            if (const double gpu = mods_effects_gpu_ms(r); gpu > 0) {   // (its screen effects' GPU time, beside its script's)
+                snprintf(t, sizeof t, " Its screen effects: %.2f ms of GPU time a frame.", gpu);
+                help += t;
+            }
         }
         hint = r.note && *r.note ? std::string(r.note) + " " : "";
         if (mods_off_confirm == r.id && mods_now_ns() < mods_off_until) {
@@ -3274,6 +3319,22 @@ void draw_mods(ui::Ctx& c, float cx0, float cx1, float hx0, float hx1, bool narr
         title = "Move in the list";
         help = "Its place in the load order: a mod lower in the list wins a file two mods have.";
         hint = "Enter takes you to the list with it picked up: Up or Down moves it, Enter puts it down. Its place applies at the next start.";
+    } else if (sel_kind == 'f' && sr) {
+        FxSummary f;
+        title = "Screen effect " + std::to_string(sel.sub + 1);
+        if (mods_effect(*sr, sel.sub, &f)) {
+            static const char* const points[MKWVK_FX_POINTS] = {"on the scene, before the upscale", "on the picture, after the upscale",
+                                                                 "on the picture, before the HUD"};
+            help = std::string("A shader of ") + mod_name(*sr) + "'s, drawn over the whole picture " +
+                   (f.point >= 0 && f.point < MKWVK_FX_POINTS ? points[f.point] : "") + ". " + mods_effect_state(f) + ".";
+            if (f.state == MKWVK_FX_RUNNING && f.gpu_ms > 0) {
+                char t[80];
+                snprintf(t, sizeof t, " It takes %.2f ms of GPU time a frame.", f.gpu_ms);
+                help += t;
+            }
+            if (!f.why.empty()) help += " " + f.why + ".";
+        }
+        hint = "Left and Right switch it, until the game closes: off, the game is drawn without it.";
     } else if (sel_kind == 'D') {
         title = "Debug";
         help = "Its debug page: a page of the mod's own, over the whole screen, for what it shows while you test it.";
@@ -3301,7 +3362,7 @@ void draw_mods(ui::Ctx& c, float cx0, float cx1, float hx0, float hx1, bool narr
         const GameModPermission* pm = sel_kind == 'q' && sr ? mod_permission_of(*sr, sel.sub) : nullptr;
         const bool perm_switch = pm && pm->optional && !sr->system;
         const bool cheat_switch = sel_kind == 'c' && kind == MKWVK_CHEAT_DATA;
-        const bool own_switch = sel_kind == 'e' || (sel_kind == 'm' && mods_grab < 0);
+        const bool own_switch = sel_kind == 'e' || sel_kind == 'f' || (sel_kind == 'm' && mods_grab < 0);
         if (own_switch || perm_switch || cheat_switch) prompt_list[prompts_n++] = {ui::kLeftRight, "On / Off"};
         else if (sel_kind == 'v') prompt_list[prompts_n++] = {ui::kLeftRight, "Change"};
         const char* verb = sel_kind == 'm' || sel_kind == 'p' || sel_kind == 'P' || sel_kind == 'D' ? "Open"
@@ -3344,11 +3405,12 @@ void draw_mods(ui::Ctx& c, float cx0, float cx1, float hx0, float hx1, bool narr
         const bool cheat_line = l.kind == 'h' || l.kind == 's' || l.kind == 'c';
         if (cheat_line) host->cheat_info(l.index, &n, &cm, &o, &k, &e);
         const GameModRow* r = !cheat_line && l.index >= 0 && l.index < m->count ? &m->rows[l.index] : nullptr;
-        if (l.kind == 't' || l.kind == 'g' || l.kind == 'a' || l.kind == 'h' || l.kind == 's') {
+        if (l.kind == 't' || l.kind == 'g' || l.kind == 'F' || l.kind == 'a' || l.kind == 'h' || l.kind == 's') {
             // (a heading: the page's title, its settings' and what it has, a mod's cheats in gold; a cheat file's own
             // quieter. A mod's page and its Permissions are titled by its name, its id beside it in small type)
             const std::string head = l.kind == 't' ? std::string(r ? mod_name(*r) : "?") + (mods_view == MODS_PERMS ? ": Permissions" : "")
-                                   : l.kind == 'g' ? std::string("Settings") : l.kind == 'a' ? std::string("About")
+                                   : l.kind == 'g' ? std::string("Settings") : l.kind == 'F' ? std::string("Screen effects")
+                                   : l.kind == 'a' ? std::string("About")
                                    : l.kind == 'h' ? std::string("Cheats: ") + cm : std::string(n);
             const bool gold_head = l.kind != 's';
             const float ty = y + rh * 0.62f, px = (l.kind == 't' ? 22 : gold_head ? 19 : 17) * s;
@@ -3425,6 +3487,13 @@ void draw_mods(ui::Ctx& c, float cx0, float cx1, float hx0, float hx1, bool narr
             if (k == MKWVK_CHEAT_DATA) halves_cell(c, va, vb, "Off", "On", e != 0, selected, false);
             else choice_cell(c, va, vb, k == MKWVK_CHEAT_MASTER ? "Always on" : "Not supported", selected, false, false, true);
             break;
+        case 'f': {   // (a screen effect: its state, and the player's switch)
+            FxSummary f;
+            if (!mods_effect(*r, l.sub, &f)) break;
+            name_cell(c, na, nb, ("Screen effect " + std::to_string(l.sub + 1) + ": " + mods_effect_state(f)).c_str(), selected);
+            halves_cell(c, va, vb, "Off", "On", f.player_on, selected, false);
+            break;
+        }
         case 'i': {   // (what it has: the whole text in the help)
             std::string label, text;
             mod_info_line(*r, l.sub, label, text);

@@ -302,7 +302,8 @@ enum { GAME_PASS_WAITING = 0, GAME_PASS_RUNNING = 1, GAME_PASS_STOPPED = 2, GAME
    (NULL none). The renderer's thread */
 void game_post_report(uint64_t id, int state, uint32_t gpu_us, const char *why);
 
-/* ---- the mods' world layer (gfx.world): shapes the renderer draws in the scene */
+/* ---- the mods' world layer (gfx.world): shapes the renderer draws in the scene (gpu/vk/world_list.h makes them its
+   primitives, gpu/vk/vk_world_layer.cpp draws them; MkwVkHost version 55) */
 enum { GAME_WORLD_LINE = 1, GAME_WORLD_BOX = 2, GAME_WORLD_CIRCLE = 3, GAME_WORLD_BILLBOARD = 4 };
 typedef struct {
     uint64_t id;                 /* stable while the shape lives */
@@ -316,6 +317,7 @@ typedef struct {
     const char *text;            /* a billboard's text, else NULL */
     const uint8_t *image;        /* a billboard's RGBA8 image, image_w x image_h, else NULL */
     uint32_t image_w, image_h;
+    uint64_t image_id;           /* its image's id, never another image's in a run (the renderer's texture of it); 0 none */
 } GameWorldDraw;
 typedef struct {
     uint64_t generation;

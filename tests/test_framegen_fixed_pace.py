@@ -534,8 +534,9 @@ def check_slots(replay, internal, imgui):
                  "frame_index = (slot + 1) % slots;", "for (uint32_t k = slots; k < slots_was; k++)"):
         assert part in image, "present_image: " + part
     assert "std::atomic<uint32_t> swap_slots{3};" in internal, "vk_internal.h: the swapchain's frame slots, 3 to start"
-    assert "ii.ImageCount = kPresentSlotsMax + 1;" in imgui, \
-        "vk_imgui.cpp: ImGui's vertex buffers, one more than the presents in flight"
+    # (a frame draws ImGui up to twice, its offscreen list and the window's, each draw taking the next buffer)
+    assert "ii.ImageCount = 2 * (kPresentSlotsMax + 1);" in imgui, \
+        "vk_imgui.cpp: ImGui's vertex buffers, one more than the presents in flight, for each of a frame's two draws"
     return int(m.group(1))
 
 

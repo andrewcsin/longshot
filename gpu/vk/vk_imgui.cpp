@@ -440,7 +440,9 @@ bool init() {
     ii.Queue = dev.queue;   // (for the backend's own uploads, never used here: update_texture)
     ii.DescriptorPoolSize = 16 + kUserTextures;   // (the backend's own pool: the textures' descriptor sets, the mods' images' too)
     ii.MinImageCount = 2;
-    ii.ImageCount = kPresentSlotsMax + 1;   // (its vertex buffers in turn: one more than present_image's frame slots)
+    // (its vertex buffers in turn: one more than present_image's frame slots, twice: a frame may draw twice, its offscreen
+    // list and the window's, and each draw takes the next buffer)
+    ii.ImageCount = 2 * (kPresentSlotsMax + 1);
     ii.UseDynamicRendering = true;
     ii.PipelineInfoMain.PipelineRenderingCreateInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
     ii.PipelineInfoMain.PipelineRenderingCreateInfo.colorAttachmentCount = 1;
@@ -495,7 +497,54 @@ void bake_some() {
     for (const auto& [font, px] : kept) font->GetFontBaked(px);
 }
 
+// (longshot) The frame's offscreen list (offscreen): drawn by record_to before the window's pass, or not at all
+struct Offscreen {
+    ImDrawList* list = nullptr;
+    VkImage image = VK_NULL_HANDLE;
+    VkImageView view = VK_NULL_HANDLE;
+    uint32_t w = 0, h = 0;
+    bool fresh = false;
+};
+Offscreen offscreen_next;
+bool offscreen_was_drawn = false;
+void draw_offscreen(VkCommandBuffer cmd, const Offscreen& o) {
+    static ImDrawData dd;   // (kept: its list of lists has its room from the first frame on)
+    dd.Clear();
+    dd.Valid = true;
+    dd.DisplayPos = ImVec2(0, 0), dd.DisplaySize = ImVec2((float)o.w, (float)o.h), dd.FramebufferScale = ImVec2(1, 1);
+    dd.AddDrawList(o.list);
+    dd.Textures = nullptr;   // (the frame's own, uploaded above)
+    if (srgb_target) linearize(&dd);   // (an sRGB image of the window's format: its colours encoded again as it is drawn)
+    // (after what read it: the world layer's draws, earlier on this queue, and the copy's barrier at the command buffer's start)
+    layout(cmd, o.image, o.fresh ? VK_IMAGE_LAYOUT_UNDEFINED : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+           VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, 0,
+           VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+    VkRenderingAttachmentInfo ca{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+    ca.imageView = o.view;
+    ca.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    ca.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;   // (all of it, each frame: a cell not drawn now is nothing, never an old label)
+    ca.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    ca.clearValue.color = VkClearColorValue{{0.0f, 0.0f, 0.0f, 0.0f}};
+    VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
+    ri.renderArea = {{0, 0}, {o.w, o.h}};
+    ri.layerCount = 1;
+    ri.colorAttachmentCount = 1;
+    ri.pColorAttachments = &ca;
+    vkCmdBeginRendering(cmd, &ri);
+    ImGui_ImplVulkan_RenderDrawData(&dd, cmd);
+    vkCmdEndRendering(cmd);
+    layout(cmd, o.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+           VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+           VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+}
+
 } // namespace
+
+VkFormat overlay_format() { return ready ? pipeline_format : VK_FORMAT_UNDEFINED; }
+void offscreen(ImDrawList* list, VkImage image, VkImageView view, uint32_t w, uint32_t h, bool fresh) {
+    offscreen_next = Offscreen{list, image, view, w, h, fresh};
+}
+bool offscreen_drawn() { return offscreen_was_drawn; }
 
 bool begin(uint32_t w, uint32_t h) {
     if (!tried) ready = init();
@@ -567,6 +616,9 @@ void idle() {
 }
 
 void record_to(VkCommandBuffer cmd, VkImage image, VkImageView view, uint32_t w, uint32_t h, int mode) {
+    const Offscreen off = offscreen_next;   // (asked for in this frame: drawn below, or not at all)
+    offscreen_next = Offscreen{};
+    offscreen_was_drawn = false;
     ImGui::Render();
     ImDrawData* dd = ImGui::GetDrawData();
     presents++;
@@ -608,6 +660,10 @@ void record_to(VkCommandBuffer cmd, VkImage image, VkImageView view, uint32_t w,
         static bool told = false;
         if (!told) told = true, logf("vk: ui: a texture could not be made (out of memory?): the overlays wait for it");
         return;
+    }
+    if (off.list && off.image && off.view && off.w && off.h && off.list->CmdBuffer.Size) {   // (its glyphs and images are up)
+        draw_offscreen(cmd, off);
+        offscreen_was_drawn = true;
     }
     layout(cmd, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
            VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,

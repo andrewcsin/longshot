@@ -27,6 +27,9 @@ longshot-builder verify --out <game folder> [--repair]           # its files che
 longshot-builder steam-shortcut [--profile <dir>] [--name <text>] [--remove] [--quit-steam]   # a Steam tile (below)
 longshot-builder doctor [--profile <dir>]                        # what could stop Longshot here, each with its fix (below)
 longshot-builder from-source --commit <40 hex> --out <version>   # a version folder from any commit's source (below)
+longshot-builder fetch <tag|stable|nightly> --out <version folder> [--from <version folder> ...]   # a release installed (below)
+longshot-builder self-update [--channel stable|nightly]          # a copy no launcher manages updates itself (below)
+longshot-builder info [--profile <dir>]                          # what a launcher reads instead of game files (below)
 longshot-builder --version                                       # the release it carries and its tree's hash
 longshot-builder --help                                          # the usage (also -h, help)
 ```
@@ -302,6 +305,71 @@ failed, 1 when one did.
 
 On this PC (Ryzen 9 7900X, RTX 3090, Linux) every check is `ok` with a profile naming the supported .nup, and the
 `game_copy` check `warn`s with none.
+
+### Fetch a version
+
+`longshot-builder fetch <tag | stable | nightly> --out <version folder> [--from <version folder> ...] [--platform
+linux-x64|windows-x64] [--output json|text|user]` installs a release's `longshot-builder` into a version folder, as
+`<out>/Longshot.x86_64` (Linux) or `<out>/Longshot.exe` (Windows, made a windowed program: play's names), with
+`longshot_release.json` beside it (the release, its channel and platform, the full file's name, size and SHA-256, the
+manifest's stamps). The launcher calls it for every version it installs; the steps and the delta rules are
+[releases](releases.md#deltas-applied)'s:
+
+1. The forge's published releases listed (`https://git.magicbean.dev/api/v1/repos/MagicBeanDev/Longshot/releases`,
+   50 a page), asked of `git-cdn.magicbean.dev` first, then of git.magicbean.dev itself; `stable` and `nightly` are
+   their channel's newest, a tag not in the list is asked for by its tag.
+2. Its `SHA256SUMS` checked against `SHA256SUMS.sig` with the release key the builder carries
+   (`scripts/release_keys.json`; `LONGSHOT_LAUNCHER_TRUST` or `LONGSHOT_TRUST` naming one more PEM key, for a test
+   release).
+3. Its manifest for the platform read, checked by `SHA256SUMS`. None: `no_builder_in_release`.
+4. A delta from a `--from` folder's program, or a chain of up to 5 through the releases between, else the full file;
+   every file checked by its size and SHA-256, each step deleted once used. A delta or chain that fails falls back to
+   the full file.
+5. Put in place atomically (written beside, then renamed), executable on Linux. The intermediate files are in
+   `<out>/.fetch/`, deleted whatever happens. A folder that has the release already (its record, and its program's
+   bytes) is left as it is (`present`).
+
+Every download is an anonymous `GET` over https by the system's curl (Windows' own `System32\curl.exe`), redirects
+followed over https only; no token or cookie is sent, so none can follow a redirect to the forge's storage.
+`LONGSHOT_NO_CDN=1` (or `LONGSHOT_LAUNCHER_NO_CDN=1`) asks git.magicbean.dev alone. It is cancellable (the progress
+window's Cancel with `--output user`; a launcher ends the process, and the next fetch clears what was left). With
+`--output json` it says `fetch_progress` events, its `log` lines (which delta, why a fall back), then `fetched` or an
+`error` ([events](build-events.md#the-events)). Exit status 0 done, 1 stopped.
+
+### Self-update
+
+`longshot-builder self-update [--channel stable|nightly] [--output json|text|user]` updates a copy no launcher manages
+(RecompLauncher's zip, a version folder of the player's own) to its channel's newest (`--channel`, else its own
+version's channel): only a newer version of its channel, or another channel's newest when one is asked. The new
+version is fetched as `fetch` does it, into `.self-update/` beside this program, with this program as the delta's base,
+started once with `--version` (it must name its version), then put in this program's place keeping its name: on Linux
+renamed over it; on Windows this program renamed aside as `<name>.old` (a running program can't be overwritten), the
+new one in its place, the old one back if that fails. The `.old` is deleted at the next start, or put back when a start
+finds only it. The answer is a `self_update` event (`updated`, `up_to_date`, `declined`, `not_asked`, `not_a_release`).
+
+With `--output user` it asks the player once, in the builder's window, and keeps the answer in
+`longshot_self_update.json` beside the program (`"self_update": "yes" | "no"`, `last_check`, `offered`); run by hand
+with `--output text` or `json`, running it is the yes. **Play** checks at most once a day, on a thread of its own: the
+game starts as always, and an update the player agreed to is downloaded beside it and used from the next start. A
+check that finds one the player was not asked about yet asks at the next start, once. Play never checks given
+`--no-self-update` (what a launcher passes: it updates its versions itself) or `LONGSHOT_NO_SELF_UPDATE=1`, and a
+developer's build (no release carried) never updates itself.
+
+### Info
+
+`longshot-builder info [--profile <dir>] [--output json|text]` says what a launcher wanted to read from game files, so
+it reads none, in one `info` event; a few file reads, no hashing, no network:
+
+| Field | What it holds |
+|---|---|
+| `version` | `tag` (the release carried, `null` for a developer's build), `channel`, `source` (the sources' hash), `stamp` (the builder stamp play's fast check compares) |
+| `program`, `platform` | this program, and `linux-x64` or `windows-x64` |
+| `capabilities` | `builder`: what this builder can do (`play`, `profiles`, `fetch`, `self_update`, `from_source`, `info`, `verify`, `steam_shortcut`, `doctor`); `game`: what the game in the profile's game folder can do, from the sources it was built from (the build record's `features`, `game/features.txt`'s names: `save_dir`, `profile`; for a folder built before, `longshot_version.txt`'s `features=` line). A launcher asks for a name, never a version |
+| `profile` | `dir`, `exists`, `readable`, the keys the builder knows (`name`, `color`, `version`, `game`, `last_played`, `copy_of`, `start_slot` as a number, `upscalers`) and `keys`, every key in the file |
+| `build` | the profile's game folder: `folder`, `present`, `up_to_date` (the fast check's answer), `stale` (why not, in its words), the record's `builder`, `stamp`, `game` and `upscalers` |
+| `features` | the game's capabilities again (`capabilities.game`), for a launcher that read `features=` |
+| `game` | the profile's copy, resolved (`path`), and whether it is there (`exists`) |
+| `upscalers` | the profile's |
 
 ### The rebuild exit code
 

@@ -24,6 +24,7 @@ lzma-rs.workspace = true
 mir.workspace = true
 passes.workspace = true
 profile.workspace = true
+release.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

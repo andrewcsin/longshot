@@ -647,12 +647,19 @@ pub fn version_text(
 /// The builder writes it for the game it built from that tree, so a launcher knows (a profile's saves folder:
 /// `save_dir`, `profile`) without running the game.
 pub fn features_line(tree_list: &str) -> String {
-    let names: Vec<&str> = tree_list
+    let names = features(tree_list);
+    if names.is_empty() { String::new() } else { format!("features={}\n", names.join(",")) }
+}
+
+/// The tree's list of what the game can do (`game/features.txt`: one name a line, `#` comments), as names: what the
+/// build records ([`Record::features`]) and `longshot-builder info` says as the game's capabilities.
+pub fn features(tree_list: &str) -> Vec<String> {
+    tree_list
         .lines()
         .map(|l| l.split('#').next().unwrap_or("").trim())
         .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'))
-        .collect();
-    if names.is_empty() { String::new() } else { format!("features={}\n", names.join(",")) }
+        .map(str::to_string)
+        .collect()
 }
 
 /// The `[addresses]` of an ini file (the tree's addresses.ini): `key = value` lines.
@@ -704,6 +711,11 @@ pub struct Record {
     /// (play, `build`/`update --profile`); none from one without, which the next play updates again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stamp: Option<Stamp>,
+    /// What the game built here can do that a launcher may ask of it, from the sources it was built from
+    /// (`game/features.txt`, [`features`]): `longshot-builder info`'s game capabilities. Empty in a record of an
+    /// earlier builder (`longshot_version.txt`'s `features=` line says the same, for now).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub features: Vec<String>,
 }
 
 /// The stamp of a game folder's last build for a profile (the record's `stamp`): each part a string compared whole.
@@ -867,6 +879,7 @@ impl Record {
             accepted: Vec::new(),
             id: String::new(),
             stamp: None,
+            features: Vec::new(),
         }
     }
 

@@ -19,8 +19,12 @@
 //! longshot-builder from-source (--archive <file> | --commit <40 hex> [--url <base>]) --out <version folder>
 //!                              [--name <version>] [--jobs N]
 //!                                                     (a version folder made from a commit's source: from_source/)
-//! longshot-builder play [--profile <dir>] [--game <file.nup | dump folder>] [--upscaler ..] [--] [game arguments]
-//!                                                     (the profile's game folder updated when needed, the game started)
+//! longshot-builder play [--profile <dir>] [--game <file.nup | dump folder>] [--upscaler ..] [--no-self-update] [--]
+//!                       [game arguments]              (the profile's game folder updated when needed, the game started)
+//! longshot-builder fetch <tag | stable | nightly> --out <version folder> [--from <version folder> ...]
+//!                                                     (a release's builder into a version folder: fetch_cmd.rs)
+//! longshot-builder self-update [--channel stable|nightly]   (a portable copy updates itself: self_update.rs)
+//! longshot-builder info [--profile <dir>]             (what a launcher reads instead of game files: info.rs)
 //! ```
 //!
 //! In a version folder (a `builds/` or `profile/` beside it, build_driver::play) and given no arguments, or named
@@ -46,10 +50,13 @@ use std::process::ExitCode;
 mod after;
 mod dev;
 mod doctor;
+mod fetch_cmd;
 mod from_source;
+mod info;
 mod output;
 mod play;
 mod progress;
+mod self_update;
 mod single;
 mod steam_cmd;
 
@@ -91,6 +98,14 @@ const USAGE: &str =
                             fast check says so, then the game started with the profile (default: profile/ beside this
                             program); in a version folder with no arguments, or by the name Longshot.exe or
                             Longshot.x86_64 with no command, it plays)
+       longshot-builder fetch <tag | stable | nightly> --out <version folder> [--from <version folder> ...]
+                            [--platform linux-x64|windows-x64]
+                            (a release's builder installed into a version folder: by a delta or a chain of them from a
+                            --from folder's when the release has one, else the full file; its signature checked)
+       longshot-builder self-update [--channel stable|nightly]
+                            (this copy updated to its channel's newest, asked once with --output user)
+       longshot-builder info [--profile <dir>]
+                            (this builder's version and capabilities, the profile and its game folder)
        longshot-builder --version
 Every command also takes --cache <folder> (the per-user cache), --ngx-sdk <folder> (NVIDIA's NGX SDK, for DLSS) and
 --builder-exe <file> (the builder longshot_version.txt names: a launcher's), and every command that builds or plays
@@ -824,6 +839,10 @@ fn main() -> ExitCode {
     if let Some(cache) = portable_cache(&exe, &args, !carried::SOURCES.is_empty(), |k| std::env::var_os(k)) {
         build_driver::set_flag("LONGSHOT_CACHE", &cache.to_string_lossy());
     }
+    // (what the last self-update left: the program before it deleted, or put back after an update cut short)
+    if let Some(done) = release::swap::tidy(&exe) {
+        eprintln!("longshot-builder: {done}");
+    }
     if let Some(game_args) = play::wanted(&exe, &args) {
         let release = build_driver::sources::carried_release(carried::SOURCES).map(|(release, _)| release);
         let builder = builder_stamp(&exe, carried::SOURCES);
@@ -833,6 +852,22 @@ fn main() -> ExitCode {
     match args.first().map(String::as_str) {
         Some("dev") => return dev::run(&args[1..]),
         Some("diagnostics") => return ExitCode::from(after::diagnostics(&exe, &args[1..]) as u8),
+        Some("fetch") => return fetch_cmd::run(&args[1..]),
+        Some("self-update") => {
+            let release = build_driver::sources::carried_release(carried::SOURCES).map(|(release, _)| release);
+            return self_update::run(&args[1..], release.as_deref());
+        }
+        Some("info") => {
+            let carries = build_driver::sources::carried_release(carried::SOURCES);
+            let stamp = builder_stamp(&exe, carried::SOURCES);
+            let me = info::Me {
+                exe: &exe,
+                release: carries.as_ref().map(|(r, _)| r.as_str()),
+                source: carries.as_ref().map(|(_, h)| h.as_str()),
+                stamp: &stamp,
+            };
+            return info::run(&args[1..], &me);
+        }
         Some("--version") => {
             println!("{}", version_line(carried::SOURCES));
             return ExitCode::SUCCESS;
@@ -1035,7 +1070,7 @@ mod tests {
             .flat_map(|l| l[..l.find("=>").unwrap_or(l.len())].split('"').skip(1).step_by(2))
             .filter(|c| !c.is_empty())
             .collect();
-        taken.extend(["dev", "diagnostics", "--version", "--help", "-h", "help"]);
+        taken.extend(["dev", "diagnostics", "fetch", "self-update", "info", "--version", "--help", "-h", "help"]);
         assert!(taken.len() > 15, "{taken:?}");
         for c in &taken {
             assert!(play::COMMANDS.contains(c), "{c} is a command, missing from play.rs's COMMANDS");

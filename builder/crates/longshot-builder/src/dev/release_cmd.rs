@@ -380,19 +380,7 @@ pub fn stored_zip(files: &[(&str, &[u8], u32)]) -> Vec<u8> {
 /// (build-core's `hidden_console`); its output still reaches whoever reads its stdout (RecompLauncher's prepare). That
 /// one field changes: the image carries no signature, and Windows checks no checksum of a program.
 pub(crate) fn windowed(mut exe: Vec<u8>) -> Result<Vec<u8>, String> {
-    let u16_at = |b: &[u8], i: usize| b.get(i..i + 2).map(|s| u16::from_le_bytes([s[0], s[1]]));
-    let pe = exe.get(0x3c..0x40).map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]) as usize);
-    let pe = pe.filter(|&pe| exe.starts_with(b"MZ") && exe.get(pe..pe + 4) == Some(b"PE\0\0".as_slice()));
-    let Some(pe) = pe else { return Err("the Windows program is not a PE image".into()) };
-    // (the optional header after the 24 bytes of signature and file header; its subsystem at 68, PE32 or PE32+)
-    let (optional, subsystem) = (pe + 24, pe + 24 + 68);
-    if !matches!(u16_at(&exe, optional), Some(0x10b | 0x20b)) {
-        return Err("the Windows program has no optional header".into());
-    }
-    match u16_at(&exe, subsystem) {
-        Some(2 | 3) => exe[subsystem..subsystem + 2].copy_from_slice(&2u16.to_le_bytes()),
-        other => return Err(format!("the Windows program's subsystem is {other:?}, not a console's or a window's")),
-    }
+    release::swap::set_subsystem(&mut exe, 2)?;
     Ok(exe)
 }
 

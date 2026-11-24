@@ -55,6 +55,7 @@ pub mod input;
 pub mod items;
 pub mod longshot;
 pub mod memory;
+pub mod net;
 pub mod rules;
 mod slots;
 mod store;
@@ -135,6 +136,7 @@ pub struct Services {
     content: RefCell<content::ContentService>,
     audio: RefCell<audio::AudioService>,
     together: RefCell<together::TogetherService>,
+    net: RefCell<net::NetService>,
     pub(crate) start: RefCell<Option<native::StartInfo>>,
     /// Each native mod's manifest's sites (the only ones its handlers may use), set at its start.
     pub(crate) native_sites: RefCell<BTreeMap<ModId, Vec<&'static str>>>,
@@ -181,6 +183,7 @@ impl Services {
             content: RefCell::default(),
             audio: RefCell::default(),
             together: RefCell::default(),
+            net: RefCell::default(),
             start: RefCell::default(),
             native_sites: RefCell::default(),
             disk: Arc::clone(&cfg.disk),
@@ -293,6 +296,7 @@ impl Services {
         self.hooks_gone(id);
         self.audio_gone(main, id);
         self.together_gone(id);
+        self.net_gone(id);
     }
 
     /// At the acquire phase, before the mods' frame event: the save's moments (the journal follows them), and the
@@ -325,10 +329,15 @@ impl Services {
             .into_iter()
             .map(|(id, payload)| Outgoing { path: "settings.changed", to: Some(ModId::new(id)), payload })
             .collect();
+        let changed = self.perms.get_mut().fire(main);
+        // (a mod whose grants changed has its network grant sent again: game/DESIGN.md "Still to port", 2)
+        let mut regrant: Vec<ModId> = changed.iter().map(|(id, _)| ModId::new(id.as_str())).collect();
+        regrant.dedup();
+        for id in &regrant {
+            self.net_regrant(id);
+        }
         out.extend(
-            self.perms
-                .get_mut()
-                .fire(main)
+            changed
                 .into_iter()
                 .map(|(id, payload)| Outgoing { path: "permissions.changed", to: Some(ModId::new(id)), payload }),
         );

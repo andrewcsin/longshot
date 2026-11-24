@@ -677,10 +677,11 @@ impl Services {
 
     // ---- the step
 
-    /// The together step (after the game's events, before the UI's flushes and the writes): the workers' messages,
-    /// then at most [`ROUNDS`] rounds while anything waits, each delivering the emits in
+    /// The together step (after the game's events, before the UI's flushes and the writes): the network's events,
+    /// the workers' messages, then at most [`ROUNDS`] rounds while anything waits, each delivering the emits in
     /// order, telling the watchers of each registry that changed, and running the queue.
     pub(crate) fn together_step(&mut self, main: &MainThread, scripts: &mut dyn ScriptHost) {
+        self.net_step(main, scripts);
         scripts.workers(main, self);
         for _ in 0..ROUNDS {
             let (emits, dirty, batch) = {

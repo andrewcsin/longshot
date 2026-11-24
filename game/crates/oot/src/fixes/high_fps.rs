@@ -51,7 +51,7 @@
 //!   notes came two or three at a time; a set flag read again before the job has run again is the same note.
 //! - **The saved steering rate** (steer.rate*): the game's multiply, or a divide while the step is under 1.
 //!
-//! `HOS_FPS_LOG` (on unless set off, the switches' rule): what they do, every 600 calls.
+//! `HOS_FPS_LOG` (off unless set on, the switches' rule): what they do, every 600 calls.
 //!
 //! The sites' callbacks run on the game's job workers, at high rates: nothing here allocates on their paths, and
 //! state shared between them is atomics, the few rules that read and write several words at once taking a

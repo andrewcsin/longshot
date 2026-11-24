@@ -29,6 +29,26 @@ static const struct { const char *code, *name; } languages[] = {
     {"pt-BR", "Portuguese (Brazil)"}, {"nl", "Dutch"},                {"pl", "Polish"},              {"ru", "Russian"},
     {"ja", "Japanese"},              {"ko", "Korean"},                {"zh-Hans", "Chinese (Simplified)"}, {"zh-Hant", "Chinese (Traditional)"},
 };
+/* language.txt's first text: the line to change and the codes to choose from (its length; cap or more when it did not fit) */
+static size_t language_template(char *text, size_t cap) {
+    size_t n = (size_t)snprintf(text, cap, "# The game's language. Change the line below to one of the codes listed here, save, and start the game again.\n\nen-US\n\n");
+    for (size_t i = 0; i < sizeof languages / sizeof *languages && n < cap; i++)
+        n += (size_t)snprintf(text + n, cap - n, "# %-8s %s\n", languages[i].code, languages[i].name);
+    return n;
+}
+/* (host/sandbox_linux.c, host/sandbox_windows.c) language.txt made now when it is not there, as the first start would: the
+   sandbox gives the game folder's language.txt alone to be written, which must be there when its rule is made (the Game
+   language row writes it in place then, gpu/vk/vk_menu_i18n.cpp) */
+void hos_language_txt_ensure(void) {
+    char path[300];
+    DWORD n = hos_game_path_a(path, 260);
+    while (n > 0 && path[n - 1] != 92 && path[n - 1] != 47) n--;
+    snprintf(path + n, sizeof path - n, "language.txt");
+    if (GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES) return;
+    char text[2048];
+    const size_t len = language_template(text, sizeof text);
+    if (len < sizeof text) hos_atomic_write(path, text, len);
+}
 static const char *desired_language(void) {
     static char lang[8];
     if (lang[0]) return lang;
@@ -71,9 +91,7 @@ static const char *desired_language(void) {
             fclose(f);
         } else {   /* (written whole or not at all: half a template has no language line) */
             char text[2048];
-            size_t n = (size_t)snprintf(text, sizeof text, "# The game's language. Change the line below to one of the codes listed here, save, and start the game again.\n\nen-US\n\n");
-            for (size_t i = 0; i < sizeof languages / sizeof *languages && n < sizeof text; i++)
-                n += (size_t)snprintf(text + n, sizeof text - n, "# %-8s %s\n", languages[i].code, languages[i].name);
+            const size_t n = language_template(text, sizeof text);
             if (n < sizeof text) hos_atomic_write(path, text, n);
         }
     }

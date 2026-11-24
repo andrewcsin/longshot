@@ -1,7 +1,6 @@
 /* (longshot) A strict JSON check that also says what a document's top-level object holds: each key as it means (escapes
    decoded, so "cmd" is "cmd"), and its value's kind and text. For the checks that must not be fooled by a second key
-   or another spelling of one: the sandbox's look at a mod's mod.json (host/sandbox_plan.h; host/broker_frame.h includes it
-   for its tests). Plain C, no allocation: tests/test_broker_frame.py gives it hostile documents.
+   or another spelling of one: the broker's messages (host/broker_frame.h includes it, with its tests). Plain C, no allocation: tests/test_broker_frame.py gives it hostile documents.
 
    json_top(text, n, keys, cap): the number of top-level keys (keys[] the first cap of them), or -1 when the text is not one
    JSON object (RFC 8259: anything after it but white space, a control character in a string, a bad escape, a lone

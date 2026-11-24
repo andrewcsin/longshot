@@ -261,6 +261,19 @@ void hos_romfs_index_close(HosRomfsIndex *ix) {
 }
 
 const char *hos_romfs_index_nup(const HosRomfsIndex *ix) { return ix->nup; }
+
+int hos_romfs_index_nup_of(const char *index_path, char *out, size_t cap) {
+    RomfsFile f = romfs_os_open(index_path);
+    if (f == ROMFS_NO_FILE) return 0;
+    uint8_t head[HEADER];
+    int ok = romfs_os_read(f, 0, head, HEADER) == HEADER && !memcmp(head, "LSRI", 4) && rd32(head + 4) == 1;
+    const uint32_t path_n = ok ? rd32(head + 0x38) : 0;
+    ok = ok && path_n && path_n < cap && path_n < PATH_CAP && romfs_os_read(f, HEADER, out, path_n) == (int64_t)path_n;
+    romfs_os_close(f);
+    if (!ok) return 0;
+    out[path_n] = 0;
+    return strlen(out) == path_n;   /* (a 0 in the path: not one) */
+}
 uint32_t hos_romfs_index_count(const HosRomfsIndex *ix) { return ix->count; }
 
 /* rel as the index spells it: '/' between parts, no leading, trailing or doubled separator. Its length, or -1 */

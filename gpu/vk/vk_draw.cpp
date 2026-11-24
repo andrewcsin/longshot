@@ -6139,13 +6139,22 @@ void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, Vk
         }
         // (amd-fix, 11-07) the sun's shadow cascades (square, depth only, past 768): RX_VK_CASCADE_BIAS=<units>,<slope> added;
         // RX_VK_LOG_CASCADE_BIAS=1: what the game asks for them
+        // (issue 2274) Unset, 3,4 once a sun map past 4096 has been drawn (host/shadow_res.h: Highest on a picture wider than
+        // 16:9, 4096 at 16:9 keeping none; or HOS_SHADOW_RES), on every map here from then on, as tested at 32:9; set (0,0
+        // too), as it says
         if (at.n == 0 && at.width == at.height && at.width > 768 && at.depth) {
             static float cu = 0, cs = 0;
+            static bool cascade_set = false;
             static const bool parsed = [] {
-                if (const char* e = getenv("RX_VK_CASCADE_BIAS")) sscanf(e, "%f,%f", &cu, &cs);
+                if (const char* e = getenv("RX_VK_CASCADE_BIAS")) cascade_set = true, sscanf(e, "%f,%f", &cu, &cs);
                 return true;
             }();
             (void)parsed;
+            static std::atomic<bool> wide_sun{false};
+            if (!cascade_set && at.width > 4096 && !wide_sun.load(std::memory_order_relaxed) && !wide_sun.exchange(true))
+                logf("vk: cascade bias 3,4: a sun shadow map %u texels a side, past 4096 (RX_VK_CASCADE_BIAS)", at.width);
+            const bool wide_bias = !cascade_set && wide_sun.load(std::memory_order_relaxed);
+            const float bu = wide_bias ? 3.0f : cu, bs = wide_bias ? 4.0f : cs;
             static const bool log_on = env_on("RX_VK_LOG_CASCADE_BIAS");
             static int logged;
             if (log_on && logged < 40) {
@@ -6153,7 +6162,7 @@ void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, Vk
                 logf("vk: cascade %ux%u bias: enabled %d units %g clamp %g slope %g", at.width, at.height, (int)d.bias_en,
                      d.bias[0], d.bias[1], d.bias[2]);
             }
-            if (cu != 0 || cs != 0) d.bias[0] += cu, d.bias[2] += cs, d.bias_en = true;
+            if (bu != 0 || bs != 0) d.bias[0] += bu, d.bias[2] += bs, d.bias_en = true;
         }
     }
     d.cull = sw().no_cull ? VK_CULL_MODE_NONE

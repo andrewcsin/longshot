@@ -166,6 +166,65 @@ pub fn code_hash(files: &[(String, Vec<u8>)]) -> String {
     format!("sha256:{}", system::hex(&digest))
 }
 
+/// The patch files (`.ips`, `.pchtxt`) of an `exefs` folder, by name.
+fn exefs_names(disk: &dyn Disk, dir: &Path) -> Vec<String> {
+    let mut files: Vec<String> = disk
+        .list(dir)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|e| e.kind == EntryKind::File)
+        .filter_map(|e| e.name)
+        .filter(|n| patch_name(n))
+        .collect();
+    files.sort();
+    files
+}
+
+/// A folder mod's code files, by name from its folder in the order of their bytes: its `sites.toml`, and when its
+/// `mod.json` asks for `exefs` (`exefs` true) its `exefs/*.ips` and `*.pchtxt` and its code modules (`subsdk0` to
+/// `subsdk9`) (the builder's `game_files::code_mods::code_files`). [`code_hash`] of them is what the player's
+/// acceptance (the trust file's `"accepted"`) is of: the loader and `Longshot.exe mod` both read them here. A file
+/// that cannot be read is left out, so the hash differs from any the player accepted.
+#[must_use]
+pub fn folder_code_files(disk: &dyn Disk, dir: &Path, exefs: bool) -> Vec<(String, Vec<u8>)> {
+    let mut out = Vec::new();
+    if disk.kind(&dir.join("sites.toml")) == Some(EntryKind::File)
+        && let Ok(bytes) = disk.read_inside(dir, "sites.toml", SITES_MAX)
+    {
+        out.push(("sites.toml".to_owned(), bytes));
+    }
+    if exefs {
+        let exefs_dir = dir.join("exefs");
+        let mut names = exefs_names(disk, &exefs_dir);
+        names.extend(
+            MODULE_NAMES
+                .iter()
+                .filter(|n| disk.kind(&exefs_dir.join(n)) == Some(EntryKind::File))
+                .map(|n| (*n).to_owned()),
+        );
+        for name in names {
+            if let Ok(bytes) = disk.read(&exefs_dir.join(&name), EXEFS_FILE_MAX) {
+                out.push((format!("exefs/{name}"), bytes));
+            }
+        }
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
+/// Whether the file at `rel` (a path in a mod, `/` between parts) is one of its code files, by
+/// [`folder_code_files`]' rule: `sites.toml`, and when its `mod.json` asks for `exefs` (`exefs` true) a patch file
+/// (`.ips`, `.pchtxt`) or a code module (`subsdk0` to `subsdk9`) directly in `exefs/`. For a reader that has a mod's
+/// file list rather than a folder (the mod store's records).
+#[must_use]
+pub fn is_code_file(rel: &str, exefs: bool) -> bool {
+    rel == "sites.toml"
+        || (exefs
+            && rel
+                .strip_prefix("exefs/")
+                .is_some_and(|n| !n.contains('/') && (patch_name(n) || MODULE_NAMES.contains(&n))))
+}
+
 /// A patch file's name: `.ips` or `.pchtxt`, in any case.
 fn patch_name(name: &str) -> bool {
     let l = name.to_ascii_lowercase();
@@ -1003,44 +1062,15 @@ impl Loader {
         }
     }
 
-    /// A manifest mod's code files, by name from its folder in the order of their bytes: its `sites.toml` (from its
-    /// folder or its package), and when its `mod.json` asks for `exefs`, its folder's `exefs/*.ips` and `*.pchtxt`
-    /// (the builder's `game_files::code_mods::code_files`). A file that cannot be read is left out, so the hash
-    /// differs from any the player accepted.
+    /// A manifest mod's code files: a folder mod's [`folder_code_files`]; a package's its `sites.toml` alone (its
+    /// ExeFS patches are never read from a package).
     fn code_files(&self, i: usize) -> Vec<(String, Vec<u8>)> {
-        let mut out = Vec::new();
-        if let Some(bytes) = self.sites_toml(i) {
-            out.push(("sites.toml".to_owned(), bytes));
-        }
         let r = &self.rows[i];
-        let exefs = self.manifest(&r.id).is_some_and(|m| m.permissions.iter().any(|p| p == "exefs"));
-        if exefs && r.kind == (RowKind::Manifest { package: false }) {
-            let dir = r.path.join("exefs");
-            let modules = MODULE_NAMES.iter().filter(|n| self.cfg.disk.kind(&dir.join(n)) == Some(EntryKind::File));
-            for name in self.exefs_names(&dir).into_iter().chain(modules.map(|n| (*n).to_owned())) {
-                if let Ok(bytes) = self.cfg.disk.read(&dir.join(&name), EXEFS_FILE_MAX) {
-                    out.push((format!("exefs/{name}"), bytes));
-                }
-            }
+        if r.kind == (RowKind::Manifest { package: false }) {
+            let exefs = self.manifest(&r.id).is_some_and(|m| m.permissions.iter().any(|p| p == "exefs"));
+            return folder_code_files(&*self.cfg.disk, &r.path, exefs);
         }
-        out.sort_by(|a, b| a.0.cmp(&b.0));
-        out
-    }
-
-    /// The patch files (`.ips`, `.pchtxt`) of an `exefs` folder, by name.
-    fn exefs_names(&self, dir: &Path) -> Vec<String> {
-        let mut files: Vec<String> = self
-            .cfg
-            .disk
-            .list(dir)
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|e| e.kind == EntryKind::File)
-            .filter_map(|e| e.name)
-            .filter(|n| patch_name(n))
-            .collect();
-        files.sort();
-        files
+        self.sites_toml(i).map(|b| vec![("sites.toml".to_owned(), b)]).unwrap_or_default()
     }
 
     /// A manifest mod's `sites.toml`, from its folder or its package; `None` when it has none.

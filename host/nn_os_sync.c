@@ -436,6 +436,15 @@ static void mw_watch_remove_locked(uint64_t key) {
         __atomic_sub_fetch(&mw_watch_buckets[mw_watch_bucket(key)], 1, __ATOMIC_SEQ_CST);
     }
 }
+/* A link or a move whose holder array cannot grow is refused, as a failed watch registration is: both SDK calls are void,
+   so there is no error to return, and without this line a holder would just be missing from its wait. One line per
+   process (an OOM here is rare), logged with mw_lock released: logging takes the log's own lock. */
+static int mw_alloc_refused;
+static void mw_refused(const char *what) {
+    if (!__atomic_exchange_n(&mw_alloc_refused, 1, __ATOMIC_RELAXED))
+        hos_log("multi-wait: %s refused, no memory for its holder list: the holder is not linked or stays in its old wait",
+                what);
+}
 /* o: the object that changed. Only an object some holder links into a multi-wait can make a WaitAny ready, so the
    others no longer wake every WaitAny: each event, semaphore or queue change anywhere woke them all, and OoT's three
    nn.npln threads (offline: their own events never set) woke ~8,500 times a second each to sleep again, 57% of the game's
@@ -1455,8 +1464,11 @@ HLE(_ZN2nn2os19LinkMultiWaitHolderEPNS0_13MultiWaitTypeEPNS0_19MultiWaitHolderTy
     Obj *mw = obj(ARG(0), K_MULTIWAIT), *h = obj(ARG(1), K_HOLDER);
     AcquireSRWLockExclusive(&mw_lock);
     if (mw->nlinks == mw->caplinks) {
-        mw->caplinks = mw->caplinks ? mw->caplinks * 2 : 8;
-        mw->links = (Obj **)realloc(mw->links, mw->caplinks * sizeof *mw->links);
+        const int cap = mw->caplinks ? mw->caplinks * 2 : 8;
+        Obj **links = (Obj **)realloc(mw->links, cap * sizeof *links);
+        if (!links) { ReleaseSRWLockExclusive(&mw_lock); mw_refused("link"); return; }   /* (refused: the holder is not linked) */
+        mw->links = links;
+        mw->caplinks = cap;
     }
     mw->links[mw->nlinks++] = h;
     h->mw = mw;
@@ -1523,12 +1535,18 @@ HLE(_ZN2nn2os24UnlinkAllMultiWaitHolderEPNS0_13MultiWaitTypeE) {
 }
 HLE(_ZN2nn2os22MoveAllMultiWaitHolderEPNS0_13MultiWaitTypeES2_) {
     Obj *to = obj(ARG(0), K_MULTIWAIT), *from = obj(ARG(1), K_MULTIWAIT);
+    if (to == from) return;   /* (onto itself: appending while iterating the same list would double it until growth failed) */
     AcquireSRWLockExclusive(&mw_lock);
+    const int need = to->nlinks + from->nlinks;
+    if (need > to->caplinks) {
+        int cap = to->caplinks ? to->caplinks : 8;
+        while (cap < need) cap *= 2;
+        Obj **links = (Obj **)realloc(to->links, (size_t)cap * sizeof *links);
+        if (!links) { ReleaseSRWLockExclusive(&mw_lock); mw_refused("move all"); return; }   /* (refused whole: from keeps its holders) */
+        to->links = links;
+        to->caplinks = cap;
+    }
     for (int i = 0; i < from->nlinks; i++) {
-        if (to->nlinks == to->caplinks) {
-            to->caplinks = to->caplinks ? to->caplinks * 2 : 8;
-            to->links = (Obj **)realloc(to->links, to->caplinks * sizeof *to->links);
-        }
         to->links[to->nlinks++] = from->links[i];
         from->links[i]->mw = to;
     }

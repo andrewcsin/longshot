@@ -49,6 +49,9 @@ static MENU_ACTION: AtomicI32 = AtomicI32::new(0);
 /// The live input file's `!cheat <action>` waiting (test runs: `hos_oot_live_action`), 0 none.
 static LIVE_ACTION: AtomicI32 = AtomicI32::new(0);
 
+/// The Debug tools are on: the Cheats mod's row (or HOS_OOT_CHEATS), the mod itself on. Off by default.
+static TOOLS_ON: AtomicBool = AtomicBool::new(false);
+
 /// Sets the flight (default off). While an event plays Link is let go whatever this says.
 pub fn set_flight(on: bool) {
     FLIGHT.store(on, Ordering::Relaxed);
@@ -76,6 +79,13 @@ pub fn set_speed_percent(percent: i32) {
     SPEED_PERCENT.store(percent, Ordering::Relaxed);
 }
 
+/// Movement speed in percent as Link's update takes it (100 to 400; anything else 100).
+#[must_use]
+pub fn speed_percent() -> i32 {
+    let percent = SPEED_PERCENT.load(Ordering::Relaxed);
+    if (100..=400).contains(&percent) { percent } else { 100 }
+}
+
 /// Sets heart protection (default off): Link takes no damage (read by the damage's site, `hos_oot_hearts_enabled`).
 pub fn set_heart_protection(on: bool) {
     HEART_PROTECTION.store(on, Ordering::Relaxed);
@@ -86,6 +96,18 @@ pub fn set_heart_protection(on: bool) {
 pub fn hearts_protected() -> bool {
     HEART_PROTECTION.load(Ordering::Relaxed)
 }
+
+/// Sets whether the Debug tools are on (the Cheats mod, as its rows and HOS_OOT_CHEATS say; off when it stops).
+pub fn set_tools_on(on: bool) {
+    TOOLS_ON.store(on, Ordering::Relaxed);
+}
+
+/// Whether the Debug tools are on, which the rows under them (Damage taken's too) need.
+#[must_use]
+pub fn tools_on() -> bool {
+    TOOLS_ON.load(Ordering::Relaxed)
+}
+
 
 /// The Debug tab's action, taken at Link's next update (an [`Action`]'s [`Action::code`]); one waiting is replaced.
 pub fn give_action(code: i32) {
@@ -410,10 +432,7 @@ impl Tools {
     /// forward speed the game sets on it. (The controller's speed rate beside it, +476, is no use: the game sets it
     /// again before each step.)
     fn player_speed(&mut self, components: u64) {
-        let mut percent = SPEED_PERCENT.load(Ordering::Relaxed);
-        if !(100..=400).contains(&percent) {
-            percent = 100;
-        }
+        let percent = speed_percent();
         let controller = if percent > 100 { player_controller(components).unwrap_or(0) } else { 0 };
         SPEED_CONTROLLER.store(controller, Ordering::Relaxed);
         SPEED_NOW.store(percent, Ordering::Relaxed);

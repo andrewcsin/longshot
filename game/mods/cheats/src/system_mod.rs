@@ -109,8 +109,8 @@ pub struct Rows {
 pub struct Knobs {
     /// Link takes no damage.
     pub hearts: bool,
-    /// Flight may be on: off puts it away (the double-tap shortcut takes off and lands while it may).
-    pub flight_allowed: bool,
+    /// No-clip flight: its row (which the double-tap shortcut flips, host/nn_hid.c), while the tools are on.
+    pub flight: bool,
     /// The free camera.
     pub camera: bool,
     /// Link's speed in percent.
@@ -121,7 +121,7 @@ pub struct Knobs {
 
 impl Knobs {
     /// The game as shipped: what the mod's stop leaves.
-    pub const OFF: Knobs = Knobs { hearts: false, flight_allowed: false, camera: false, speed: 100, actions: false };
+    pub const OFF: Knobs = Knobs { hearts: false, flight: false, camera: false, speed: 100, actions: false };
 
     /// The knobs of `rows`. Heart protection, until the player touched its row this run, is the test runs' switch
     /// (`env_hearts`), as the C's -1 ("the menu has none") read it; once touched, the row while the tools are on.
@@ -129,7 +129,7 @@ impl Knobs {
     pub fn of(rows: Rows, hearts_touched: bool, env_hearts: bool) -> Self {
         Knobs {
             hearts: if hearts_touched { rows.tools && rows.hearts } else { env_hearts },
-            flight_allowed: rows.tools && rows.flight,
+            flight: rows.tools && rows.flight,
             camera: rows.tools && rows.camera,
             speed: if rows.tools { settings::speed_percent(rows.speed) } else { 100 },
             actions: rows.tools,
@@ -138,10 +138,9 @@ impl Knobs {
 
     /// Sets them in the game.
     pub fn apply(self) {
+        oot::debug::set_tools_on(self.actions);
         oot::debug::set_heart_protection(self.hearts);
-        if !self.flight_allowed {
-            oot::debug::set_flight(false);
-        }
+        oot::debug::set_flight(self.flight);
         oot::debug::set_free_camera(self.camera);
         oot::debug::set_speed_percent(i32::from(self.speed));
         command::set_open(self.actions);
@@ -445,9 +444,23 @@ mod tests {
     #[test]
     fn the_knobs_need_the_tools() {
         let k = Knobs::of(ON, true, false);
-        assert_eq!(k, Knobs { hearts: true, flight_allowed: true, camera: true, speed: 200, actions: true });
+        assert_eq!(k, Knobs { hearts: true, flight: true, camera: true, speed: 200, actions: true });
         let off = Knobs::of(Rows { tools: false, ..ON }, true, false);
         assert_eq!(off, Knobs::OFF, "the tools off put everything away");
+    }
+
+    /// (one test sets the game's knobs: they are the process's)
+    #[test]
+    fn the_knobs_reach_the_game_flight_and_the_tools_too() {
+        Knobs::of(ON, true, false).apply();
+        assert!(oot::debug::flight(), "the flight row on, the tools on: Link flies");
+        assert!(oot::debug::tools_on() && oot::debug::free_camera() && oot::debug::hearts_protected());
+        assert_eq!(oot::debug::speed_percent(), 200);
+        Knobs::of(Rows { flight: false, ..ON }, true, false).apply();
+        assert!(!oot::debug::flight(), "the row off (the shortcut's landing): he lands");
+        Knobs::OFF.apply();
+        assert!(!oot::debug::flight() && !oot::debug::tools_on() && !oot::debug::free_camera());
+        assert_eq!(oot::debug::speed_percent(), 100);
     }
 
     #[test]

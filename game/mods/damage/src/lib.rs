@@ -24,21 +24,21 @@ use oot::sysmods::damage::{life_hit, life_written};
 
 /// The mod's id.
 pub const ID: &str = "system/damage";
-/// The mod that owns the Debug tools row.
-pub const DEBUG_TOOLS_MOD: &str = "system/cheats";
-/// The Debug tools row's key.
-pub const DEBUG_TOOLS: &str = "debug_tools";
-
-/// The row's value as the handlers read it: Normal (1) while the Debug tools are off.
+/// The row's value as the handlers read it: Normal (1) while the Debug tools are off (`oot::debug::tools_on`, which
+/// the Cheats mod sets from its row and HOS_OOT_CHEATS, and puts off when it stops or is not there).
 struct Gated {
     row: Arc<Published<i64>>,
-    tools: Option<Arc<Published<bool>>>,
 }
 
 impl Gated {
     fn get(&self) -> i64 {
-        if self.tools.as_ref().is_some_and(|t| t.get()) { self.row.get() } else { settings::NORMAL }
+        gated(self.row.get(), oot::debug::tools_on())
     }
+}
+
+/// The row's value `row` as the game takes it while the tools are `tools`.
+fn gated(row: i64, tools: bool) -> i64 {
+    if tools { row } else { settings::NORMAL }
 }
 /// The site of a hit: the life write with the whole hit in hand.
 pub const LIFE_HIT: &str = "player.lifeHit";
@@ -98,9 +98,8 @@ impl Mod for DamageMod {
     fn start(&mut self, cx: &mut ModCx<'_>) -> Result<(), ModError> {
         let row: Arc<Published<i64>> = cx.settings().published(settings::DAMAGE_TAKEN)?;
         // (Damage taken works while the Debug tools are on, as the C had it: Normal otherwise, or when the Cheats mod,
-        // which owns that row, is not there)
-        let tools: Option<Arc<Published<bool>>> = cx.settings().published_of(DEBUG_TOOLS_MOD, DEBUG_TOOLS).ok();
-        let row = Arc::new(Gated { row, tools });
+        // which owns them, is off or not there)
+        let row = Arc::new(Gated { row });
         let hit_row = Arc::clone(&row);
         let _on = cx.api.site_handler(
             LIFE_HIT,
@@ -137,6 +136,12 @@ const _: api::mods::ModCtor = ctor;
 mod tests {
     use super::*;
     use game_sites::SiteId;
+
+    #[test]
+    fn the_row_holds_only_while_the_tools_are_on() {
+        assert_eq!(gated(3, true), 3);
+        assert_eq!(gated(3, false), settings::NORMAL, "the tools off (the row, HOS_OOT_CHEATS or the mod): Normal");
+    }
 
     #[test]
     fn its_sites_are_the_games_and_no_outcome_sites() {

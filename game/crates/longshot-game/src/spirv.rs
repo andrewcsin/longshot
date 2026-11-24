@@ -1064,6 +1064,46 @@ mod tests {
         vec![0x0723_0203, 0x0001_0000, 0, 100, 0]
     }
 
+    /// The least module the template takes: a fragment main that returns, `out vec4` at location 0 (word 25 its
+    /// location), a params block of one float `a` at byte `offset` (word 30).
+    fn least(offset: u32) -> Vec<u32> {
+        let mut m = header();
+        let word = |t: &[u8; 4]| u32::from_ne_bytes(*t);
+        m.extend([(2 << 16) | op::CAPABILITY, 1]);
+        m.extend([(3 << 16) | op::MEMORY_MODEL, 0, 1]);
+        m.extend([(5 << 16) | op::ENTRY_POINT, 4, 10, word(b"main"), 0]);
+        m.extend([(3 << 16) | op::EXECUTION_MODE, 10, 7]);
+        m.extend([(4 << 16) | op::MEMBER_NAME, 7, 0, word(b"a\0\0\0")]);
+        m.extend([(4 << 16) | op::DECORATE, 6, dec::LOCATION, 0]);
+        m.extend([(5 << 16) | op::MEMBER_DECORATE, 7, 0, dec::OFFSET, offset]);
+        m.extend([(3 << 16) | op::DECORATE, 7, dec::BLOCK]);
+        m.extend([(2 << 16) | op::TYPE_VOID, 1]);
+        m.extend([(3 << 16) | op::TYPE_FUNCTION, 2, 1]);
+        m.extend([(3 << 16) | op::TYPE_FLOAT, 3, 32]);
+        m.extend([(4 << 16) | op::TYPE_VECTOR, 4, 3, 4]);
+        m.extend([(4 << 16) | op::TYPE_POINTER, 5, u32::from(sc::OUTPUT), 4]);
+        m.extend([(4 << 16) | op::VARIABLE, 5, 6, u32::from(sc::OUTPUT)]);
+        m.extend([(3 << 16) | op::TYPE_STRUCT, 7, 3]);
+        m.extend([(4 << 16) | op::TYPE_POINTER, 8, u32::from(sc::PUSH_CONSTANT), 7]);
+        m.extend([(4 << 16) | op::VARIABLE, 8, 9, u32::from(sc::PUSH_CONSTANT)]);
+        m.extend([(5 << 16) | op::FUNCTION, 1, 10, 0, 2]);
+        m.extend([(2 << 16) | op::LABEL, 11]);
+        m.extend([(1 << 16) | op::RETURN, (1 << 16) | op::FUNCTION_END]);
+        assert_eq!((m[25], m[30]), (0, offset));
+        m
+    }
+
+    #[test]
+    fn a_mods_large_decorations_and_offsets_are_refused() {
+        let info = check(&least(4)).expect("the least module");
+        assert_eq!((info.params.len(), info.params[0].offset, info.block_bytes), (1, 4, 8));
+        // (the C wrapped these silently; overflow checks make a plain + abort the game)
+        assert!(check(&least(0xFFFF_FFFC)).unwrap_err().contains("passes 128 bytes"));
+        let mut m = least(0);
+        m[25] = u32::MAX;
+        assert!(check(&m).is_err());
+    }
+
     #[test]
     fn not_spirv_and_bad_versions_are_refused() {
         assert_eq!(check(&[1, 2, 3]).unwrap_err(), "not SPIR-V");

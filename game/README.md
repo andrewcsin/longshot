@@ -138,8 +138,7 @@ What stands in for something not in this tree yet, or binds what will move:
   image is its code and, after it, data (the host's map does not tell read-only data apart); the heap's and regions'
   extents are not listed. Its reads go through `hos_mem_copy_out` (`host/game_guest.c`), which refuses a page with
   nothing behind it on Windows instead of faulting it in.
-- No sound decoder is given to the audio service: WAV plays, Ogg is refused (the C's stb_vorbis is not in
-  `third_party/`). The game's sub mixes are not known as groups.
+- The game's sub mixes are not known as groups (`has("audio.setGroupVolume")` and `has("audio.duck")` are false).
 - The renderer reads `game_post_passes` and `game_world_draws` once its effects and world layer join this tree (they
   are on the mod API's branch); the reports come back through `game_post_report`.
 - The mods are found in `game_init` (the loader's scan, which needs no main thread), but the mod runtime is made at the

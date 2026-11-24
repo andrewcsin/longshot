@@ -507,6 +507,7 @@ dependencies = [
  "launcher-profile",
  "lift",
  "mods-stamp",
+ "profile-mods",
  "ruzstd",
  "schema",
  "serde",
@@ -4275,6 +4276,16 @@ version = "0.1.0"
 dependencies = [
  "lzma-rs",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "profile-mods"
+version = "0.1.0"
+dependencies = [
+ "launcher-profile",
+ "mods-stamp",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

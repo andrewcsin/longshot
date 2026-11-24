@@ -84,7 +84,7 @@ pub fn answer(me: &Me<'_>, profile: &Path, get: &dyn Fn(&str) -> Option<String>)
         "upscalers": file.map(|f| f.upscaler_names()).unwrap_or_default(),
         "keys": file.map(|f| f.keys().map(str::to_string).collect::<Vec<_>>()).unwrap_or_default(),
     });
-    let mods = play::mods_stamp(profile, &version);
+    let mods = play::mods_stamp(profile);
     let folder = play::game_folder(&version, mods.as_deref());
     let rec = Record::read(&folder).ok();
     let stale = p.as_ref().map_or(Some(play::Stale::NotBuilt), |p| play::check(&version, profile, p, me.stamp, get));

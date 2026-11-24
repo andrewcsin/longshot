@@ -336,6 +336,9 @@ int main() {
     CHECK(last_set == "local/a $command {\"id\":\"spawn\",\"args\":{\"kind\":\"Keese\",\"count\":4,\"say\":\"go\"}}");
     back();
     CHECK(mods_view == MODS_LIST && mods_sel_line.kind == 'C');
+    mods_view = MODS_COMMANDS, mods_palette_overlay = true;   /* (opened by the palette's key in play: Back closes the menu) */
+    CHECK(!mods_back() && mods_view == MODS_LIST && !mods_palette_overlay);
+    mods_select({'C', 0});
     key(DOWN), key(ENTER), key(UP);
     CHECK(mods_view == MODS_HUD && kinds_now() == "Tu" && sel_kind() == 'u');
     key(RIGHT);

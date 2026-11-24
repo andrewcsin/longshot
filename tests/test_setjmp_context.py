@@ -2,8 +2,8 @@
 
 A guest fiber that pushed a setjmp owner on one host thread may be resumed on another (host/hos_thread.c fiber_switch)
 and pop it, or longjmp to it, there: the slots must be found from the context on any thread. And a push past the
-slots' depth is refused (its buffer matches no return address), never made room for by moving the live slots that
-the frames below still hold.
+slots' depth is refused (its buffer matches no return address, and is the host thread's own), never made room for by
+moving the live slots that the frames below still hold.
 
 The slots' code (from `#define DEPTH` to the assembly, and recomp_sj_push to recomp_sj_pop) is production code; only
 the host's lock and log are made up.
@@ -70,6 +70,14 @@ static void *pop_on_b(void *arg) {
     return NULL;
 }
 
+typedef struct { Ctx c; void **over; } Deep;
+static Deep deep_a, deep_b;
+static void *refuse(void *arg) {
+    Deep *d = (Deep *)arg;
+    for (int i = 0; i <= DEPTH; i++) d->over = recomp_sj_push(&d->c, 0x1000 + (uint64_t)i, 0, 0, 0);
+    return NULL;
+}
+
 static SjSlot *slot_of(void **buf) { return (SjSlot *)((char *)buf - offsetof(SjSlot, buf)); }
 
 int main(int argc, char **argv) {
@@ -102,6 +110,15 @@ int main(int argc, char **argv) {
         CHECK(hos_setjmp_depth(&c) == DEPTH, "a refused push's pop dropped slots");
         recomp_sj_pop(bufs[DEPTH - 1]);
         CHECK(hos_setjmp_depth(&c) == DEPTH - 1, "the newest slot's pop");
+        return 0;
+    }
+    if (!strcmp(argv[1], "refused")) {   /* (two threads refused at once: a buffer each; one popped on another thread) */
+        pthread_t a, b;
+        CHECK(!pthread_create(&a, NULL, refuse, &deep_a) && !pthread_create(&b, NULL, refuse, &deep_b) &&
+              !pthread_join(a, NULL) && !pthread_join(b, NULL), "the refusing threads");
+        CHECK(deep_a.over && deep_b.over && deep_a.over != deep_b.over, "two threads' refused pushes share one buffer");
+        recomp_sj_pop(deep_a.over);   /* (a fiber's refused push, popped where it was resumed) */
+        CHECK(hos_setjmp_depth(&deep_a.c) == DEPTH, "a refused push's pop on another thread dropped slots");
         return 0;
     }
     return 2;
@@ -139,6 +156,9 @@ class SetjmpContextTests(unittest.TestCase):
 
     def test_a_push_past_the_depth_is_refused_and_moves_no_live_slot(self):
         self.run_case("deep")
+
+    def test_two_threads_refused_at_once_have_a_buffer_each(self):
+        self.run_case("refused")
 
 
 if __name__ == "__main__":

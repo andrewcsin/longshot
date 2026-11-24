@@ -49,8 +49,8 @@ type, and no host code runs from a mod.
   only their units ([the builder](builder.md#the-lifts-cache)). A write outside `main`'s image or into the dynamic
   linker's tables makes the whole file unsupported; bytes into a relocated word are left out and counted in the file's
   line. Where two files write the same byte, the later one in the list wins.
-- **Cheats** (`cheats/<build id>.txt`, the first 8 bytes of the code's build id in hex, any case) are listed on the Mods
-  tab under their mod and switched there. Data cheats run every presented frame in a VM after Atmosphere's (opcodes 0 to
+- **Cheats** (`cheats/<build id>.txt`, the first 8 bytes of the code's build id in hex, any case) are listed on their
+  mod's page in the Mods tab and switched there. Data cheats run every presented frame in a VM after Atmosphere's (opcodes 0 to
   A and C0 to C3); `{Master}` cheats are always on. A cheat that writes the game's code is listed as not supported.
 
 ## Discovery and order

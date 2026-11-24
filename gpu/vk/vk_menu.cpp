@@ -2486,12 +2486,12 @@ void row_value_cell(ui::Ctx& c, const Row& r, ImVec2 va, ImVec2 vb, bool selecte
 }
 
 // ---- the Mods tab: the game side's one list of mods (game/game.h game_mods_snapshot: the loader's rows, system mods
-// first, then the mods folder's in their order), each on or off, and the cheats of those that were on at the start (the
-// cheats system mod), and a page for each mod, which its line opens (Enter, or a click on its name). Shown only when there
-// are mods.
+// first, then the mods folder's in their order), each on or off, and a page for each mod, which its line opens (Enter, or a
+// click on its name). Shown only when there are mods.
 // - The list: Left and Right (or a click on a half) switch the selected mod; Enter opens its page. A mod picked up from its
-//   page's Move in the list is moved here: Up and Down a place, Enter or Esc put it down. A data cheat switches with Left,
-//   Right and Enter.
+//   page's Move in the list is moved here: Up and Down a place, Enter or Esc put it down.
+// - A folder's cheats (the cheats system mod's, of the mods that were on at the start: GameModRow.cheats_folder names the
+//   folder they came from) are on its page, under Cheats, before About; a data cheat switches with Left, Right and Enter.
 // - A mod's page (Modding API spec 11.5): its switch first (Enter accepts the warning of a mod whose code asks), then its
 //   Permissions line, which opens a page of its own, then its declared settings (the menu's own rows: the game side's
 //   GameModSetting, set by game_mod_setting_set), its debug page's key, its own settings page (a mounted SettingsPage,
@@ -2528,13 +2528,14 @@ const char* mod_name(const GameModRow& r) {
 /// The id the mods' UI knows a row's mod by (its manifest's: vk_modui.h)
 const char* mod_ui_id(const GameModRow& r) { return r.has_page && r.page.id && *r.page.id ? r.page.id : r.id; }
 struct ModLine {
-    char kind;   // the list: 'm' a mod (index: its row), 'h' the heading over a mod's cheats, 's' a cheat file's own heading,
-                 // 'c' a cheat (index: the cheat's).
+    char kind;   // the list: 'm' a mod (index: its row), and the cheats of no row's: 'h' the heading over a mod's cheats, 's' a
+                 // cheat file's own heading, 'c' a cheat (index: the cheat's).
                  // A mod's page (index: its row): 't' its title, 'e' its switch, 'p' its Permissions line (opens them), 'g'
                  // the heading over its settings, 'v' a setting (sub: its place, or kModDebugKey), 'P' its own settings
                  // page, 'a' the heading over what it has, 'i' a line of that (sub: MOD_INFO_*), 'x' Start again, 'M' Move
                  // in the list, 'D' Debug (its debug page: opens it), the last. 'F' the heading over its screen effects
-                 // and 'f' one of them (sub: its place), before 'a', when it has any.
+                 // and 'f' one of them (sub: its place), before 'a', when it has any; then a folder's cheats, 'h' their
+                 // heading (sub 1), 's' and 'c' as on the list.
                  // Its Permissions (index: its row): 't' the title, 'q' a permission (sub: its place).
                  // Across mods: on the list, 'T' their heading (index 0), 'K' Keybinds, 'C' Commands, 'U' HUD layout; their
                  // pages: 'T' the title (index: the page), 'b' a binding (index: its place in keybinds), 'k' a command
@@ -2621,6 +2622,23 @@ ModLine mod_binding_setting(const GameModsSnapshot* m, const GameModKeybind& k) 
         if (r.settings[s].id && !strcmp(r.settings[s].id, k.action)) return {'v', i, s};
     return {0, 0};
 }
+/// The row whose folder brings the cheats of mod (hos_cheat_info's: a folder's name), or -1: its page lists them
+int mod_row_of_cheats(const GameModsSnapshot* m, const char* mod) {
+    for (int i = 0; m && mod && *mod && i < m->count; i++)
+        if (m->rows[i].cheats_folder && !strcmp(m->rows[i].cheats_folder, mod)) return i;
+    return -1;
+}
+/// Row i's cheats as lines ('h' their heading, then each a 's' heading of its file or a 'c' cheat, index: the cheat's), on
+/// its page; with i -1, those of no row's, on the list, under a heading each mod
+void mod_cheat_lines(const GameModsSnapshot* m, int i, std::vector<ModLine>& out) {
+    const char *n, *mod, *o, *last = nullptr;
+    int kind, on;
+    for (int j = 0; host->cheat_info(j, &n, &mod, &o, &kind, &on); j++) {
+        if (mod_row_of_cheats(m, mod) != i) continue;
+        if (!last || strcmp(last, mod)) out.push_back({'h', j, i >= 0}), last = mod;
+        out.push_back({kind == MKWVK_CHEAT_HEADING ? 's' : 'c', j});
+    }
+}
 /// The page that is open still has its mod; the list when it went
 bool mods_view_valid(const GameModsSnapshot* m) {
     if (mods_view == MODS_LIST) return false;
@@ -2668,6 +2686,7 @@ std::vector<ModLine> mod_lines(const GameModsSnapshot* m) {
             out.push_back({'F', i});
             for (int k = 0; k < nfx; k++) out.push_back({'f', i, k});
         }
+        mod_cheat_lines(m, i, out);   // (its cheats, a folder's that brings them)
         out.push_back({'a', i});
         std::string label, text;
         for (int s = 0; s < MOD_INFO_N; s++)
@@ -2677,8 +2696,6 @@ std::vector<ModLine> mod_lines(const GameModsSnapshot* m) {
         if (debug_page) out.push_back({'D', i});
         return out;
     }
-    const char *n, *mod, *o, *last = nullptr;
-    int kind, on;
     for (int i = 0; i < m->count; i++) out.push_back({'m', i});
     if (m->nkeybinds > 0 || m->ncommands > 0 || m->nhud > 0) {   // (across mods: what they share)
         out.push_back({'T', 0});
@@ -2686,10 +2703,7 @@ std::vector<ModLine> mod_lines(const GameModsSnapshot* m) {
         if (m->ncommands > 0) out.push_back({'C', 0});
         if (m->nhud > 0) out.push_back({'U', 0});
     }
-    for (int j = 0; host->cheat_info(j, &n, &mod, &o, &kind, &on); j++) {
-        if (!last || strcmp(last, mod)) out.push_back({'h', j}), last = mod;
-        out.push_back({kind == MKWVK_CHEAT_HEADING ? 's' : 'c', j});
-    }
+    mod_cheat_lines(m, -1, out);   // (cheats of no row's: under the mods, a heading each)
     return out;
 }
 bool mod_line_chosen(const ModLine& l) { return l.kind && strchr("mcepvPixMDqfKCUbkru", l.kind) != nullptr; }
@@ -3609,6 +3623,7 @@ void draw_mods(ui::Ctx& c, float cx0, float cx1, float hx0, float hx1, bool narr
         if (sel_kind == 'm')
             hint += mods_grab >= 0 ? "Up or Down moves it; Enter puts it down."
                   : r.system      ? "A mod of Longshot's own: it stays first. Enter opens its page."
+                  : r.cheats_folder && *r.cheats_folder ? "Left and Right switch it; Enter opens its page: its switch and its cheats."
                                   : "Left and Right switch it; Enter opens its page: its switch, permissions and settings.";
         else
             hint += r.live ? "On and Off take effect at once, while you play." : "Its switch takes effect at the next start.";
@@ -3736,7 +3751,7 @@ void draw_mods(ui::Ctx& c, float cx0, float cx1, float hx0, float hx1, bool narr
             const std::string head = l.kind == 't' ? std::string(r ? mod_name(*r) : "?") + (mods_view == MODS_PERMS ? ": Permissions" : "")
                                    : l.kind == 'g' ? std::string("Settings") : l.kind == 'F' ? std::string("Screen effects")
                                    : l.kind == 'a' ? std::string("About")
-                                   : l.kind == 'h' ? std::string("Cheats: ") + cm : std::string(n);
+                                   : l.kind == 'h' ? (l.sub ? std::string("Cheats") : std::string("Cheats: ") + cm) : std::string(n);
             const bool gold_head = l.kind != 's';
             const float ty = y + rh * 0.62f, px = (l.kind == 't' ? 22 : gold_head ? 19 : 17) * s;
             const bool with_id = l.kind == 't' && r && strcmp(mod_name(*r), r->id);

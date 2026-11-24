@@ -1381,3 +1381,22 @@ fn the_mods_tab_asks_for_a_restart_through_the_builder_only_for_code_that_waits_
     assert_eq!(l.rebuild_needed(), ["a/ask"], "{} {} {}", ask.enabled, ask.asks, ask.waits_build);
     assert_ne!(l.changed(), 0);
 }
+
+/// A folder that brings cheats names its folder in the tab (what the cheats system mod lists its cheats under), so its
+/// page lists them; a folder without, and a manifest mod, name none.
+#[test]
+fn a_folder_with_cheats_names_its_folder_for_its_page() {
+    let disk = Arc::new(MemDisk::new());
+    disk.put("/g/mods/infinite/cheats/0123456789abcdef.txt", "[Rupees]\n");
+    disk.put("/g/mods/grass/romfs/x.bin", "x");
+    disk.put("/g/mods/a/hud/mod.json", script_mod("a/hud", ""));
+    let main = MainThread::for_tests();
+    let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+    let mut l = Loader::new(config(&disk, Vec::new()));
+    l.start(&main, &mut services);
+    let snap = l.tab().snapshot(false);
+    let folder = |id: &str| snap.rows.iter().find(|r| r.id == id).map(|r| r.cheats_folder.clone());
+    assert_eq!(folder("local/infinite").as_deref(), Some("infinite"));
+    assert_eq!(folder("local/grass").as_deref(), Some(""));
+    assert_eq!(folder("a/hud").as_deref(), Some(""));
+}

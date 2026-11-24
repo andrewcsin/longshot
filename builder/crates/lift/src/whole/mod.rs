@@ -215,11 +215,14 @@ fn whole_key(o: &LiftOptions, image: &image::Image, host: &Host, base: &str) -> 
     Ok(k.hex())
 }
 
-/// The key every unit's starts from: the lifter and the options that change every function's IR (not the image:
-/// each function's key holds what of it the function reads).
+/// The key every unit's starts from: the lifter, the options that change every function's IR and whether the units
+/// are instrumented (not the image: each function's key holds what of it the function reads; nor a profile used:
+/// each function's key holds its counts).
 fn base_key(o: &LiftOptions) -> String {
     let mut k = Key::new();
     k.text("lifter", LIFTER).text("options", &codegen_text(o));
+    // (an instrumented unit counts into `@lsp.counts`: a plain lift into this gen/ keeps neither it nor its object)
+    k.text("instrumented", if matches!(o.profiling, Profiling::Generate) { "yes" } else { "no" });
     k.hex()
 }
 

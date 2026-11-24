@@ -1114,6 +1114,10 @@ pub fn heal(nup: &Nup, t: &Title, out: &Path) -> Result<Vec<(String, usize)>> {
 }
 
 #[cfg(test)]
+#[path = "nup_tests.rs"]
+mod out_of_space_tests;
+
+#[cfg(test)]
 pub(crate) mod tests {
     use super::*;
 

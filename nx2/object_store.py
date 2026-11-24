@@ -17,12 +17,14 @@ make_game.py build): an object only the store holds (one link, or every object w
 used for LONGSHOT_OBJ_STORE_DAYS (14), and the oldest go first while those come to more than LONGSHOT_OBJ_STORE_GB (8). An
 object used in the last hour is never taken, so a build that is fetching it keeps it.
 """
+import json
 import os
 import shutil
 import time
 
 STORE_ENV = "LONGSHOT_OBJ_STORE"
 NOTE = "system_headers.txt"
+DEPFILE_DIR = "depfiles"
 KEEP_DAYS, KEEP_GB = 14.0, 8.0
 RECENT_S = 3600
 
@@ -79,6 +81,66 @@ def _touch(path):
         os.utime(path)
     except OSError:
         pass
+
+
+def has(store, key):
+    """Whether store holds an object for key"""
+    return bool(store and key) and os.path.isfile(os.path.join(store, key + ".o"))
+
+
+def share_depfile(store, sidecar_key, entries):
+    """Write normalized depfile entries [(root_idx, rel_posix), ...] for sidecar_key into store/depfiles/"""
+    if not store or not sidecar_key or not entries:
+        return False
+    d = os.path.join(store, DEPFILE_DIR)
+    dst = os.path.join(d, sidecar_key + ".json")
+    payload = json.dumps([[int(i), str(rel)] for i, rel in entries], separators=(",", ":")).encode("utf-8")
+    try:
+        if os.path.isfile(dst):
+            with open(dst, "rb") as f:
+                if f.read() == payload:
+                    _touch(dst)
+                    return True
+    except OSError:
+        pass
+    tmp = "%s.%d.tmp" % (dst, os.getpid())
+    try:
+        os.makedirs(d, exist_ok=True)
+        with open(tmp, "wb") as f:
+            f.write(payload)
+        os.replace(tmp, dst)
+        return True
+    except OSError:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        return False
+
+
+def fetch_depfile(store, sidecar_key):
+    """Read normalized depfile entries [(root_idx, rel_posix), ...] for sidecar_key from store/depfiles/, or None"""
+    if not store or not sidecar_key:
+        return None
+    path = os.path.join(store, DEPFILE_DIR, sidecar_key + ".json")
+    try:
+        with open(path, encoding="utf-8") as f:
+            raw = json.load(f)
+    except (OSError, ValueError, UnicodeDecodeError):
+        return None
+    if not isinstance(raw, list) or not raw:
+        return None
+    out = []
+    for item in raw:
+        if not (isinstance(item, list) and len(item) == 2 and type(item[0]) is int and isinstance(item[1], str)):
+            return None
+        out.append((item[0], item[1]))
+    return out
+
+
+def touch_depfile(store, sidecar_key):
+    if store and sidecar_key:
+        _touch(os.path.join(store, DEPFILE_DIR, sidecar_key + ".json"))
 
 
 def fetch(store, cache, keys):
@@ -164,6 +226,24 @@ def prune(store_root=None, now=None):
                 alone.append((0.0, st.st_size, p))
             elif f.endswith(".o") and st.st_nlink <= 1:
                 alone.append((st.st_mtime, st.st_size, p))
+        dp = os.path.join(d, DEPFILE_DIR)
+        if os.path.isdir(dp):
+            try:
+                dnames = os.listdir(dp)
+            except OSError:
+                dnames = ()
+            for f in dnames:
+                p = os.path.join(dp, f)
+                try:
+                    st = os.stat(p)
+                except OSError:
+                    continue
+                age = now - st.st_mtime
+                if (f.endswith(".tmp") and age > RECENT_S) or (f.endswith(".json") and age >= max(RECENT_S, days * 86400)):
+                    try:
+                        os.remove(p)
+                    except OSError:
+                        pass
     alone.sort()
     total = sum(size for _, size, _ in alone)
     removed = freed = 0

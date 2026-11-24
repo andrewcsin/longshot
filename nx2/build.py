@@ -541,19 +541,8 @@ def depfile_of(obj):
     return obj[:-2] + ".d" if obj.endswith(".o") else obj + ".d"
 
 
-def renderer_deps(blob, roots, obj):
-    """The headers under roots that obj's last compile read (its depfile), by name and content; blob, the whole folders', when
-    there is no depfile or it names nothing under them. The back end's own objects and the host's"""
-    try:
-        with open(depfile_of(obj), encoding="utf-8", errors="replace") as f:
-            paths = depfile_paths(f.read())
-    except OSError:
-        return blob
-    tops = [os.path.normcase(os.path.abspath(r)) + os.sep for r in roots]
-    picked = sorted({os.path.normcase(os.path.abspath(p)) for p in paths if p.endswith(HEADER_EXTS)
-                     and os.path.normcase(os.path.abspath(p)).startswith(tuple(tops))})
-    if not picked:
-        return blob
+def _depfile_digest(picked):
+    """Hash a sorted list of header paths (basename + content) into a DEPFILE_DEPS digest"""
     h = hashlib.sha1(b"depfile 1\0", usedforsecurity=False)
     for path in picked:
         if path not in _HEADER_DIGESTS:
@@ -564,6 +553,114 @@ def renderer_deps(blob, roots, obj):
                 _HEADER_DIGESTS[path] = os.path.basename(path).encode() + b"\0gone"
         h.update(_HEADER_DIGESTS[path])
     return DEPFILE_DEPS + h.hexdigest().encode()
+
+
+def renderer_deps(blob, roots, obj):
+    """The headers under roots that obj's last compile read (its depfile), by name and content; blob, the whole folders', when
+    there is no depfile or it names nothing under them. The back end's own objects and the host's"""
+    entries = depfile_rel_entries(obj, roots)
+    picked = resolve_depfile_entries(entries, roots) if entries else None
+    if not picked:
+        return blob
+    return _depfile_digest(picked)
+
+
+def depfile_sidecar_key(src, fl, extras):
+    """Path-free key identifying a DEPFILE_JOBS entry across worktrees (source content, normalized flags, non-depfile extras)"""
+    return hashlib.sha1(b"depfile-sidecar 1\0" + content_sha1(src).encode() + b"\0" +
+                        flag_text(fl).encode() + b"\0" + extras, usedforsecurity=False).hexdigest()
+
+
+def depfile_rel_entries(obj, roots):
+    """Headers from obj's depfile under roots, normalized as sorted [(root_index, posix_relpath), ...] with no host paths"""
+    try:
+        with open(depfile_of(obj), encoding="utf-8", errors="replace") as f:
+            paths = depfile_paths(f.read())
+    except OSError:
+        return []
+    norm_roots = [(i, os.path.abspath(r), os.path.normcase(os.path.abspath(r)) + os.sep) for i, r in enumerate(roots)]
+    seen = {}
+    for p in paths:
+        if not p.endswith(HEADER_EXTS):
+            continue
+        ap = os.path.abspath(p)
+        np = os.path.normcase(ap)
+        for idx, ar, top in norm_roots:
+            if np.startswith(top):
+                rel = os.path.relpath(ap, ar).replace(os.sep, "/")
+                if not rel.startswith("../") and rel != "..":
+                    seen.setdefault((idx, os.path.normcase(rel)), (idx, rel))
+                break
+    return [seen[k] for k in sorted(seen)]
+
+
+def resolve_depfile_entries(entries, roots):
+    """Resolve [(root_index, posix_relpath), ...] strictly inside roots -> normalized paths in canonical (root_index, rel) order,
+    or None if invalid"""
+    if not entries:
+        return None
+    norm_roots = [(os.path.abspath(r), os.path.normcase(os.path.abspath(r)) + os.sep) for r in roots]
+    ordered = {}
+    for idx, rel in entries:
+        if type(idx) is not int or idx < 0 or idx >= len(norm_roots):
+            return None
+        if not isinstance(rel, str) or not rel or rel.startswith(("/", "\\")) or ":" in rel or "\\" in rel:
+            return None
+        parts = rel.split("/")
+        if any(seg in ("", ".", "..") for seg in parts) or not rel.endswith(HEADER_EXTS):
+            return None
+        ar, top = norm_roots[idx]
+        resolved = os.path.normcase(os.path.abspath(os.path.join(ar, *parts)))
+        if not resolved.startswith(top):
+            return None
+        ordered[(idx, os.path.normcase(rel))] = resolved
+    return [ordered[k] for k in sorted(ordered)] if ordered else None
+
+
+def _write_depfile(obj, src, headers):
+    """Materialize a local Makefile .d depfile for a store-fetched object so rekey_depfiles and later builds track its headers"""
+    esc = lambda p: str(p).replace("\\", "/").replace("$", "$$").replace(" ", "\\ ").replace("#", "\\#")
+    dst = depfile_of(obj)
+    tmp = "%s.%d.tmp" % (dst, os.getpid())
+    try:
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+            f.write("%s: %s\n" % (esc(obj), " ".join(esc(p) for p in [src] + list(headers))))
+        os.replace(tmp, dst)
+    except OSError:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+
+
+def apply_store_depfiles(jobs, store):
+    """For fresh-worktree DEPFILE_JOBS lacking local .d files: resolve store depfile sidecars against this worktree's own
+    headers on disk, re-hash every header, and adopt the depfile key only when the matching object is in store"""
+    if not store:
+        return 0
+    matched = 0
+    for i, (cc, src, obj, fl, deps) in enumerate(jobs):
+        if obj not in DEPFILE_JOBS or os.path.exists(depfile_of(obj)) or not os.path.exists(src):
+            continue
+        blob, roots, extras = DEPFILE_JOBS[obj]
+        skey = depfile_sidecar_key(src, fl, extras)
+        entries = object_store.fetch_depfile(store, skey)
+        if not entries:
+            continue
+        picked = resolve_depfile_entries(entries, roots)
+        if not picked:
+            continue
+        cand_deps = _depfile_digest(picked) + extras
+        cand_key = key_of(src, fl, cand_deps)
+        if not object_store.has(store, cand_key):
+            continue
+        jobs[i] = (cc, src, obj, fl, cand_deps)
+        PLANNED[(src, obj)] = cand_key
+        _write_depfile(obj, src, picked)
+        object_store.touch_depfile(store, skey)
+        matched += 1
+    return matched
 
 
 def ngx_library(sdk, linux):
@@ -1651,6 +1748,10 @@ def rekey_depfiles(jobs):
         if key != old:
             with open(stamp, "w") as f:
                 f.write(key)
+        if OBJ_STORE:
+            entries = depfile_rel_entries(obj, roots)
+            if entries:
+                object_store.share_depfile(OBJ_STORE, depfile_sidecar_key(src, fl, extras), entries)
 
 
 # (longshot) the order of the compile: the longest first (LPT), so no long one starts late and runs alone at the end. The lift's
@@ -2211,6 +2312,7 @@ def main():
     counted, expected, pending = os.environ.get("LONGSHOT_TIMES"), {}, []
     if OBJ_STORE:   # (the objects this build needs that another work folder built: in the folder's cache before the plan counts them)
         object_store.share(OBJ_CACHE, OBJ_STORE)   # (the folder's own first, those of a build that stopped before it shared them too)
+        apply_store_depfiles(jobs, OBJ_STORE)
         for _, src, obj, fl, deps in jobs:
             if (src, obj) not in PLANNED and os.path.exists(src):
                 PLANNED[(src, obj)] = key_of(src, fl, deps)

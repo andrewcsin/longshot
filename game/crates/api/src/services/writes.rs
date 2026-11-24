@@ -2,8 +2,9 @@
 //! made after the frame's `update` listeners, in the order asked, each recorded in the undo journal.
 //!
 //! The rules are `game/modapi/schema/game.flags.toml`'s `[[writable]]`, `[[deny]]` and `[[range]]`, copied here as
-//! tables ([`DENY`], [`RANGES`], the kinds' bounds) since the generated bindings do not carry them (the schema stays
-//! their one source: a change there changes these tables in the same commit). Every write is checked in this order:
+//! consts ([`DENY`], [`RANGES`], the kinds' bounds); a test holds them to the generated bindings' `FLAG_DENY` and
+//! `FLAG_RANGES` (the schema stays their one source: a change there changes these tables in the same commit). Every
+//! write is checked in this order:
 //!
 //! | check | refused with |
 //! |---|---|
@@ -492,6 +493,23 @@ impl UndoGame for OotUndo<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_hand_tables_are_the_generated_ones() {
+        // (the deny list and the ranges are kept here as consts; the schema's own are generated into the bindings:
+        //  the two must say the same)
+        let mut deny: Vec<&str> = DENY.to_vec();
+        let mut gen: Vec<&str> = crate::bindings::FLAG_DENY.to_vec();
+        deny.sort_unstable();
+        gen.sort_unstable();
+        assert_eq!(deny, gen);
+        assert_eq!(RANGES.len(), crate::bindings::FLAG_RANGES.len());
+        for g in &crate::bindings::FLAG_RANGES {
+            let r = range_of(g.flag).unwrap_or_else(|| panic!("{} has no range here", g.flag));
+            assert_eq!((r.min, r.max, r.max_flag), (g.min, g.max, g.max_flag), "{}", g.flag);
+            assert_eq!(Some(r.field), g.field, "{}", g.flag);
+        }
+    }
 
     #[test]
     fn the_tables_are_the_schemas() {

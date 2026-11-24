@@ -291,8 +291,12 @@ fn realm_synthetic(tool: &Rc<Tool>, cx: &Context, args: &[Val]) -> JsResult<Val>
     Ok(push_module(tool, cx, m))
 }
 
+/// A module's record as [`record_arg`] reads it: its index, its realm, its compiled value, whether it is linked and its
+/// evaluated value.
+type RecordParts = (usize, usize, Option<Val>, bool, Option<Val>);
+
 /// The record `v` names: its realm, its compiled value (a source module's) and whether it is linked and evaluated.
-fn record_arg(tool: &Tool, cx: &Context, v: &Val) -> JsResult<(usize, usize, Option<Val>, bool, Option<Val>)> {
+fn record_arg(tool: &Tool, cx: &Context, v: &Val) -> JsResult<RecordParts> {
     let mid = record_index(cx, v)?;
     let modules = tool.modules.borrow();
     let Some(m) = modules.get(mid).and_then(Option::as_ref) else {

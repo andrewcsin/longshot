@@ -14,7 +14,6 @@
 //! An allocation of the interpreter is charged to a [`HeapCounter`] (our allocator: [`alloc`]), so a mod's heap and
 //! its workers' are one budget. Every function here is for the thread that holds the context; [`Detached`] moves a
 //! worker's runtime between the pool's threads, one at a time.
-#![allow(unsafe_code)]
 
 mod alloc;
 pub(crate) mod lend;

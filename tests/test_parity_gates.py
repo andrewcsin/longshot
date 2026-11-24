@@ -570,9 +570,9 @@ class Scenario(unittest.TestCase):
         self.assertIn("const int timed = fps_max() != 60 && timed_step && hos_step_probe;", vi)   # (the self-check's B)
 
     def test_the_lines_relied_on_are_the_sources(self):
-        mods = (ROOT / "game" / "mods.c").read_text(encoding="utf-8")
-        self.assertIn('hos_log("mods: none in %s', mods)
-        self.assertIn('hos_log("mods: %d mods from %s', mods)
+        loader = (ROOT / "game" / "crates" / "api" / "src" / "loader" / "mod.rs").read_text(encoding="utf-8")
+        self.assertIn('"mods: none in {}', loader)
+        self.assertIn('"mods: {} mods from {}"', loader)
         self.assertIn('"save trace: reason=', (ROOT / "game" / "crates" / "oot" / "src" / "session.rs").read_text(encoding="utf-8"))
 
 

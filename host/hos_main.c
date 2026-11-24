@@ -1280,10 +1280,10 @@ static int game_main(int argc, char **argv) {
 #ifndef A64_MEM_ZERO
     memory_notice();
 #endif
-    hos_mods_init(image);   /* mods.c: <exe folder>\mods (RomFS files) */
-    /* (longshot) the game side (game/game.h, liblongshot_rs.a): the core's engine sites installed, the mod runtime's step
-       added to the acquire phase (it finds the system mods, the cheats among them, and the player's mods at its first
-       run). After the RomFS index (hos_mods_init), before the guest's first instruction */
+    /* (longshot) the game side (game/game.h, liblongshot_rs.a): the core's engine sites installed, the mods found (the
+       mods folder, mods.json, the system mods: the loader's scan) and their RomFS files published, and the mod runtime's
+       step added to the acquire phase (it starts the mods at its first run). After the RomFS index, before the guest's
+       first instruction */
     game_init();
 
     Ctx *c = hos_boot_main_thread(hos_main_stack_size);

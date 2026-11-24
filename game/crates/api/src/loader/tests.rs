@@ -523,3 +523,21 @@ fn no_romfs_publishes_nothing() {
     assert_eq!(l.publish_layers(&layers), 0);
     assert!(layers.live().is_empty());
 }
+
+#[test]
+fn safe_start_finds_no_players_mod_and_writes_nothing() {
+    let disk = Arc::new(MemDisk::new());
+    files_mod(&disk, "grass");
+    disk.make_dirs(Path::new("/u"));
+    disk.put("/g/longshot_mods.txt", "off grass\n");
+    let mut cfg = config(&disk, vec![clock as ModCtor]);
+    cfg.options = Arc::new(MemOptions::with(&[("clock_on", "0")]));
+    cfg.safe_start = true;
+    let mut l = Loader::new(cfg);
+    l.scan();
+    let ids: Vec<&str> = l.rows().iter().map(|r| r.id.as_str()).collect();
+    assert_eq!(ids, ["system/clock"], "an always system mod alone");
+    assert!(!l.rows()[0].enabled, "its legacy switch read");
+    assert!(disk.get("/u/mods.json").is_none(), "read again at the next start, never written");
+    assert!(disk.get("/g/longshot_mods.txt").is_some(), "nor imported");
+}

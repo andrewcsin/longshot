@@ -452,7 +452,8 @@ static int host_take_text(int focus, uint32_t *out, int max) {
     return n;
 }
 
-/* (hookshot) the Mods tab: game/mods.c, game/cheats.c */
+/* (hookshot) the Mods tab: game/game.h's game_mods_snapshot and its edits (the game side's loader), the cheats system mod's
+   hos_cheat_info and hos_cheat_set */
 
 int nvn_output_preview_request(uint32_t width, uint32_t height);
 /* (longshot, issue 1113) MkwVkHost's input recordings (version 42): host/input_movie.c's start, stop and status, for the

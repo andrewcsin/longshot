@@ -216,19 +216,35 @@ fn make(main: &MainThread, start: Start) -> Option<Runtime> {
     crate::menu::set_handle(services.settings.borrow().menu());
     let _ = FLUSH.set(services.storage.borrow().flush_handle());
     let loader = start.loader;
+    // (the mods' last lines: one set of rings, fed by the main thread's log, the workers' and the engine's faults)
+    let rings = api::services::inspect::LogRings::new(switch_on("HOS_MOD_TESTS"));
+    let mut services = services;
+    services.set_log_rings(rings.clone());
+    let worker_rings = rings.clone();
     let worker_root = user.join("modstore");
     let worker_services: script::worker::WorkerServices = Arc::new(move || {
         // (a worker reaches longshot/log and longshot/files only: services of its own over the same places)
-        Box::new(Services::new(ServicesConfig {
+        let mut s = Services::new(ServicesConfig {
             disk: Arc::new(api::disk::OsDisk),
             storage_root: worker_root.clone(),
             mods_list: None,
             save_user: Box::new(|| None),
             options: Arc::new(api::settings::options::MemOptions::default()),
             setting_switch: Box::new(|_, _| None),
-        })) as Box<dyn api::bindings::ApiServices>
+        });
+        s.set_log_rings(worker_rings.clone());
+        Box::new(s) as Box<dyn api::bindings::ApiServices>
     });
     let scripts = QuickJsHost::new(script::NATIVES, Box::new(script::ServiceHooks), worker_services);
+    scripts.set_inspect_log(Box::new(move |id, level, line| {
+        let level = match level {
+            host_sys::log::Level::Error => api::services::LogLevel::Error,
+            host_sys::log::Level::Warn => api::services::LogLevel::Warn,
+            host_sys::log::Level::Debug => api::services::LogLevel::Debug,
+            host_sys::log::Level::Info => api::services::LogLevel::Info,
+        };
+        rings.push(id, level, line);
+    }));
     let mut rt = Runtime { services, loader, scripts, control: crate::control_mods::Jobs::default(), last_ns: 0 };
     rt.loader.start(main, &mut rt.services);
     host_sys::log::info(&format!(
@@ -267,8 +283,17 @@ pub fn frame(main: &MainThread, frame: u64) {
         resolved(&rt.loader, &rt.services);
         rt.loader.frame(main, &mut rt.services, &mut rt.scripts);
         crate::mod_tests::frame(main, rt);
+        // (what inspect() reads, made only while a mod that may read it runs)
+        if rt.services.inspect_wanted() {
+            let view = crate::inspect::view(&rt.loader, &rt.scripts);
+            rt.services.inspect_set_view(view);
+        }
         // (the workers' messages are delivered at the services' together step)
         rt.services.frame(main, Phase::Acquire, frame, dt, &mut rt.scripts);
+        // (what a system mod asked of the loader: restart, setEnabled, reload)
+        for ask in rt.services.inspect_take_asks() {
+            crate::inspect::apply(main, ask, &mut rt.loader, &mut rt.services);
+        }
         let Runtime { services, loader, scripts, control, .. } = rt;
         control.frame(main, frame, services, loader, scripts);
         // (the Debug tab's Inventory page and Switch age row: what the game side read)

@@ -326,6 +326,18 @@ const GameWorldList *game_world_draws(void);
    opens: pattern i (static), 0 past the last. Any thread, any process */
 int game_system_ipc(int i, const char **pattern);
 
+/* ---- the mods' UI (game/crates/longshot-game ui.rs over api::services::ui; the block's layout is gpu/vk/modui_snapshot.h,
+   MKWVK_UI_SNAPSHOT_VERSION 10) */
+struct MkwVkUiSnapshot;   /* (gpu/vk/modui_snapshot.h) */
+struct MkwVkUiEvent;
+/* The mods' UI to draw: the newest snapshot, the one returned before until a newer one is published (the older one
+   then goes back to the game side, freed at its next build on the main thread). NULL while no mod has mounted
+   anything; one relaxed load while nothing changed. The renderer's thread that presents, one caller */
+const struct MkwVkUiSnapshot *game_ui_snapshot(void);
+/* An event of the renderer's for the mod that owns a node, copied (its text too) for the next frame: at most 256
+   waiting, the rest dropped and counted. Any thread */
+void game_ui_post(const struct MkwVkUiEvent *event);
+
 /* ---- memory the game side hands over */
 void game_free(void *p);
 

@@ -71,7 +71,7 @@ struct Job {
     waited: u32,
     t0: i64,
     /// (eval) the mod's lines before it ran.
-    lines_before: usize,
+    lines_before: u64,
 }
 
 #[derive(Default)]
@@ -406,7 +406,7 @@ fn run(main: &MainThread, j: &mut Job, services: &mut Services, loader: &mut Loa
                 return None;
             }
             Kind::Eval => {
-                j.lines_before = services.log_lines(&id).len();
+                j.lines_before = services.log_rings().count(&id);
                 match scripts.eval_start(main, services, &id, j.arg.as_deref().unwrap_or("")) {
                     Ok(serial) => {
                         j.serial = serial;
@@ -472,8 +472,10 @@ fn run(main: &MainThread, j: &mut Job, services: &mut Services, loader: &mut Loa
 
 /// An eval's reply: its value or its error, and the mod's lines while it ran.
 fn eval_reply(j: &Job, services: &Services, id: &ModId, value: Option<String>, error: Option<(String, String)>) -> J {
-    let lines = services.log_lines(id);
-    let after = lines.get(j.lines_before.min(lines.len())..).unwrap_or(&[]);
+    // (the lines pushed since the eval began, counted past what the ring keeps)
+    let lines: Vec<(LogLevel, String)> =
+        services.log_rings().lines_since(id, j.lines_before).into_iter().map(|l| (l.level, l.text)).collect();
+    let after = &lines[..];
     let cut = after.len().saturating_sub(EVAL_LINES);
     let shown: Vec<J> = after[cut..].iter().map(|(l, t)| json!({ "level": level_name(*l), "text": t })).collect();
     let value: J = value.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or(J::Null);

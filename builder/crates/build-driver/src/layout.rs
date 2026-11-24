@@ -101,16 +101,27 @@ pub fn game_folder(out: &Path) -> PathBuf {
 /// The work folder of game folder `out` in the cache: named by a hash of its absolute path, so each game folder keeps
 /// its own lift and objects, and finds them at its next build.
 pub fn default_work(cache: &Path, out: &Path) -> PathBuf {
+    work_of(cache, out, cfg!(windows))
+}
+
+/// [`default_work`], on Windows (`windows`) one name however the game folder's case is typed: its hash and its
+/// readable part both in lower case. The name is in every link's command, so a readable part as typed
+/// (`LONGSHOT-<hash>` for `c:\games\LONGSHOT`, `Longshot-<hash>` for `C:\Games\Longshot`: one folder there) changed
+/// the link's key: both links ran again, the renderer came out with other bytes, and the shaders were prepared again.
+fn work_of(cache: &Path, out: &Path, windows: bool) -> PathBuf {
     let abs = std::path::absolute(out).unwrap_or_else(|_| out.to_path_buf());
     let mut text = abs.to_string_lossy().replace('\\', "/");
-    if cfg!(windows) {
+    if windows {
         text = text.to_lowercase(); // (one folder, however its case is typed)
     }
     let id = build_core::key::fingerprint(text.trim_end_matches('/').as_bytes());
-    let name: String = abs
+    let mut name: String = abs
         .file_name()
         .map(|n| n.to_string_lossy().chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').take(24).collect())
         .unwrap_or_default();
+    if windows {
+        name.make_ascii_lowercase();
+    }
     cache.join("work").join(if name.is_empty() { id } else { format!("{name}-{id}") })
 }
 
@@ -416,7 +427,13 @@ mod tests {
         let b = default_work(&cache, Path::new("/games/Longshot2"));
         assert_ne!(a, b);
         assert_eq!(a, default_work(&cache, Path::new("/games/Longshot/")));
-        assert!(a.starts_with(cache.join("work")) && a.file_name().unwrap().to_string_lossy().starts_with("Longshot-"));
+        let name = a.file_name().unwrap().to_string_lossy().to_lowercase();
+        assert!(a.starts_with(cache.join("work")) && name.starts_with("longshot-"));
+        // (Windows: one folder however its case is typed, so the links' commands, which name it, are the same)
+        let typed = |p: &str| work_of(&cache, Path::new(p), true);
+        assert_eq!(typed(r"C:\Games\Jösé\Longshot"), typed(r"c:\GAMES\Jösé\LONGSHOT"));
+        let unix = |p: &str| work_of(&cache, Path::new(p), false);
+        assert_ne!(unix("/games/Longshot"), unix("/games/LONGSHOT"), "two folders elsewhere");
         assert_eq!(store_root(None, &cache, |_| None), cache.join("store"));
         assert_eq!(store_root(None, &cache, |_| Some("/s".into())), Path::new("/s"));
         assert_eq!(cache_root(|k| (k == "LONGSHOT_CACHE").then(|| "/c".to_string())), Path::new("/c"));

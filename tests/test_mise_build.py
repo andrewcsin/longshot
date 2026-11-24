@@ -34,14 +34,16 @@ class MiseBuildTest(unittest.TestCase):
             self.assertNotIn("build-deps", t[name].get("depends", []), name)   # (no Python packages for a build)
         self.assertNotIn("build-deps", t)
         self.assertEqual(t["setup"]["run"], "python3 -I scripts/setup.py")
+        self.assertIn("dev tools install . --system", t["tools"]["run"])
         for check in ("cargo fmt --all --check", "cargo clippy --workspace --all-targets --locked -- -D warnings",
                       "cargo test --workspace --locked"):
             self.assertIn(check, t["rust"]["run"])
         # (a non-Linux setup goes on without the checks' Linux tools)
         self.assertIn("exit 0", t["test-deps"]["run"].split("fi", 1)[0])
         shown = sorted(n for n, task in t.items() if not task.get("hide"))
+        # (tools: setup's step that puts tools.lock's build tools in the checkout, as a player's build has them; setup.md)
         self.assertEqual(shown, ["build", "build-dev", "ci", "ci:smoke", "dev", "lint", "rust", "setup", "test", "test-changed",
-                                 "tracy-tools"],
+                                 "tools", "tracy-tools"],
                          "a new task is one more thing to learn: fold it into one of these, or hide a helper")
 
     def test_rust_is_pinned(self):

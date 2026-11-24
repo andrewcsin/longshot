@@ -1,13 +1,17 @@
 """The Insert menu's Mods tab (gpu/vk/vk_menu.cpp) and what the host gives it (gpu/vk/vk_api.h, host/rx_backend.c).
 
-Builds the tab's lines and keys (mod_lines, mods_step, mods_tick: from the source as it is) against a fake host whose
-rows are a GameModsSnapshot (game/game.h, version 50: the game side's loader), and checks: the mods in their order, then
-each mod's cheats under a heading (a file's own headings shown, never chosen); Up and Down step over headings and stop
-at the ends; Left and Right switch a mod off and on, by its id; a required system mod is not switched off nor picked up;
-Enter picks a mod up, Up and Down move it a place by its id (not past the ends, never above a system mod), Enter puts it
-down; Enter on a mod whose code asks accepts its warning (op 4); a data cheat switches with Left, Right and Enter, a
-master code or an unsupported cheat does not; a host without the Mods tab's functions shows no Mods tab. And by text:
-the API's version and functions, the host's table, the tab strip's title, the restart question's slot for the mods.
+Builds the tab's lines and keys (mod_lines, mods_step, mods_tick, mods_back and a page line's keys, mods_page_tick: from
+the source as it is) against a fake host whose rows are a GameModsSnapshot (game/game.h, version 50: the game side's
+loader), and checks: the list, the mods in their order, then each mod's cheats under a heading (a file's own headings
+shown, never chosen); Up and Down step over headings and stop at the ends; Left and Right switch a mod off and on, by its
+id; a required system mod is not switched off; Enter opens a mod's page: its switch (Enter accepts the warning of a mod
+whose code asks, op 4), its Permissions line, its declared settings (a toggle, a slider's steps and its default again,
+sent by the mod's id and the setting's: game_mod_setting_set), what it has, and Move in the list, which picks it up on
+the list: Up and Down move it a place by its id (not past the ends, never above a system mod), Enter puts it down; its
+Permissions page switches an optional permission, asked twice to grant (game_mod_permission_set); Back goes up a page to
+the line that opened it; a data cheat switches with Left, Right and Enter, a master code or an unsupported cheat does
+not; a host without the Mods tab's functions shows no Mods tab. And by text: the API's version and functions, the host's
+table, the tab strip's title, the restart question's slot for the mods.
 
 Ported from the version over game/mods.c's hos_mod_info, hos_mod_edit and hos_mods_changed (by index), which are gone.
 
@@ -25,6 +29,7 @@ RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 FIXTURE = r'''#include <algorithm>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <cstddef>
@@ -33,6 +38,10 @@ FIXTURE = r'''#include <algorithm>
 #define _Static_assert static_assert   /* (rx_nvn.h is C) */
 #endif
 #include "vk_api.h"
+#ifndef VK_ESCAPE
+enum { VK_BACK = 0x08, VK_TAB = 0x09, VK_RETURN = 0x0D, VK_ESCAPE = 0x1B, VK_LEFT = 0x25, VK_UP = 0x26, VK_RIGHT = 0x27,
+       VK_DOWN = 0x28, VK_INSERT = 0x2D, VK_DELETE = 0x2E, VK_F1 = 0x70 };
+#endif
 enum MenuTab { TAB_GRAPHICS = 0, TAB_MODS = 4 };
 const MkwVkHost* host;
 struct FakeMod { std::string id; int on, system, required, asks; };
@@ -45,11 +54,33 @@ static int nmods = 4, accepted;
 static uint64_t edits;
 static GameModRow frows[8];
 static GameModsSnapshot fsnap;
+// (local/a's page: a toggle and a slider, a required permission granted and an optional one not)
+static GameModSetting fsettings[2];
+static GameModPermission fperms[2];
+static int toggle_on, slider_at = 3, net_granted;
+static std::string last_set;   // (the last game_mod_setting_set: "id key json", json "null" for its default)
+static std::string last_perm;  // (the last game_mod_permission_set: "id name on")
 static const GameModsSnapshot* mods_snapshot(int) {
     for (int i = 0; i < nmods; i++) {
         GameModRow r{};
         r.id = fmods[i].id.c_str(), r.detail = "", r.note = "", r.warning = fmods[i].asks ? "It changes the game's code." : "";
         r.enabled = fmods[i].on, r.system = fmods[i].system, r.required = fmods[i].required, r.asks = fmods[i].asks;
+        if (fmods[i].id == "local/a") {
+            r.has_page = 1;
+            r.page.id = "local/a", r.page.name = "Alpha", r.page.version = "1.0", r.page.author = "", r.page.state = "Running.";
+            r.page.status = GAME_MOD_RUNNING, r.page.running = 1, r.page.live = 1;
+            GameModSetting t{};
+            t.id = "on", t.label = "On", t.help = "", t.type = GAME_MOD_SETTING_TOGGLE, t.editable = 1, t.on = toggle_on;
+            t.text = t.key = t.pad = t.unit = "";
+            GameModSetting s = t;
+            s.id = "speed", s.label = "Speed", s.type = GAME_MOD_SETTING_SLIDER, s.min = 1, s.max = 5, s.step = 1;
+            s.has_min = s.has_max = 1, s.number = slider_at;
+            fsettings[0] = t, fsettings[1] = s;
+            r.nsettings = 2, r.settings = fsettings, r.page.settings = 2;
+            fperms[0] = GameModPermission{"storage", "keeps its own files", 0, 0, 1};
+            fperms[1] = GameModPermission{"net:example.org", "talks to example.org", 2, 1, net_granted};
+            r.npermissions = 2, r.permissions = fperms, r.page.permissions = 2;
+        }
         frows[i] = r;
     }
     fsnap = GameModsSnapshot{};
@@ -62,11 +93,19 @@ static void mod_edit_id(const char* id, int op) {
     while (i < nmods && fmods[i].id != id) i++;
     if (i == nmods) return;
     if (op <= 1) fmods[i].on = op;
-    else if (op == 4) accepted++;
+    else if (op == 4) accepted++, fmods[i].on = 1;
     else if (op <= 3) std::swap(fmods[i], fmods[op == 2 ? i - 1 : i + 1]);
 }
-static int mod_setting_set(const char*, const char*, const char*) { return 0; }
-static void mod_permission_set(const char*, const char*, int) {}
+static int mod_setting_set(const char* id, const char* key, const char* json) {
+    last_set = std::string(id) + " " + key + " " + (json ? json : "null");
+    if (!strcmp(key, "on") && json) toggle_on = !strcmp(json, "true");
+    if (!strcmp(key, "speed")) slider_at = json ? atoi(json) : 3;
+    return 1;
+}
+static void mod_permission_set(const char* id, const char* name, int on) {
+    last_perm = std::string(id) + " " + name + " " + (on ? "1" : "0");
+    if (!strcmp(name, "net:example.org")) net_granted = on;
+}
 static void mod_prompt_answer(uint32_t, int) {}
 static int cheat_info(int i, const char** name, const char** mod, const char** note, int* kind, int* on) {
     if (i < 0 || i >= 3) return 0;
@@ -74,18 +113,39 @@ static int cheat_info(int i, const char** name, const char** mod, const char** n
     return 1;
 }
 static void cheat_set(int i, int on) { fcheats[i].on = on; }
+// (what a page line's keys use of the rest of the menu and of the mods' UI)
+struct TextField { char text[64]; int len = 0, caret = 0, max = 63; bool (*allow)(char) = nullptr;
+                   const char* (*pad_chars)(const TextField&) = nullptr; };
+static TextField* editing;
+static void text_set(TextField& f, const char* t) { snprintf(f.text, sizeof f.text, "%s", t), f.len = (int)strlen(f.text); }
+static void edit_start(TextField& f, const char* (*)()) { editing = &f; }
+static const char* modui_key_name(int vk) { return vk == 'K' ? "K" : nullptr; }
 namespace {
 ''' + "%BODY%" + r'''
+bool mods_has_page(const char*) { return false; }
+bool mods_has_debug(const char*) { return false; }
+void mods_open_debug(const GameModRow&) {}
+int64_t mods_now_ns() { return 1; }
+''' + "%PAGE%" + r'''
 }
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); return 1; } } while (0)
-static bool press[17];
+static bool press[18];
 static void key(int k) {
-    std::fill(press, press + 17, false);
+    std::fill(press, press + 18, false);
     press[k] = true;
     bool changed = false;
     mods_tick(press, changed);
 }
-enum { UP = 1, DOWN = 2, LEFT = 3, RIGHT = 4, ESC = 5, ENTER = 7 };
+static void back() {   /* (Esc, as menu_tick gives it to the tab first) */
+    mods_back();
+}
+static std::string kinds_now() {
+    std::string kinds;
+    for (const ModLine& l : mod_lines(mods_now(false))) kinds += l.kind;
+    return kinds;
+}
+static char sel_kind() { return mod_lines(mods_now(false))[mods_sel].kind; }
+enum { UP = 1, DOWN = 2, LEFT = 3, RIGHT = 4, ESC = 5, ENTER = 7, DEL = 8 };
 int main() {
     MkwVkHost h{};
     h.version = MKWVK_API_VERSION, h.mods_snapshot = mods_snapshot, h.mod_edit_id = mod_edit_id,
@@ -93,17 +153,26 @@ int main() {
     h.cheat_info = cheat_info, h.cheat_set = cheat_set;
     host = &h;
     CHECK(tab_shown(TAB_MODS) && tab_shown(TAB_GRAPHICS));
-    const std::vector<ModLine> lines = mod_lines(mods_now(false));
-    std::string kinds;
-    for (const ModLine& l : lines) kinds += l.kind;
-    CHECK(kinds == "mmmmhscc");
-    CHECK(!strcmp(mod_name(mods_now(false)->rows[1]), "a"));
+    CHECK(kinds_now() == "mmmmhscc");
+    CHECK(!strcmp(mod_name(mods_now(false)->rows[1]), "Alpha") && !strcmp(mod_name(mods_now(false)->rows[2]), "b"));
+    /* (the list: Left and Right switch a mod by its id) */
     key(DOWN), key(DOWN), key(RIGHT);
     CHECK(mods_sel == 2 && fmods[2].on == 1);
     key(LEFT);
     CHECK(fmods[2].on == 0);
+    /* (Enter opens its page: its switch, what it has, Move in the list) */
     key(ENTER);
-    CHECK(mods_grab == 2 && mods_grab_id == "local/b");
+    CHECK(mods_view == MODS_PAGE && mods_view_id == "local/b" && kinds_now() == "teaiM");
+    key(UP);   /* (the title is never chosen) */
+    CHECK(sel_kind() == 'e');
+    key(RIGHT);
+    CHECK(fmods[2].on == 1);
+    key(ENTER);
+    CHECK(fmods[2].on == 0);
+    key(DOWN), key(DOWN);
+    CHECK(sel_kind() == 'M');
+    key(ENTER);   /* (Move in the list: back on the list, the mod picked up) */
+    CHECK(mods_view == MODS_LIST && mods_grab == 2 && mods_grab_id == "local/b");
     key(DOWN);
     CHECK(mods_grab == 3 && mods_sel == 3 && fmods[3].id == "local/b" && fmods[2].id == "local/c");
     const uint64_t before = edits;
@@ -115,10 +184,54 @@ int main() {
     CHECK(mods_grab == 1 && edits == before + 2 && fmods[0].id == "system/x");
     key(ENTER);
     CHECK(mods_grab == -1);
-    key(UP), key(LEFT), key(ENTER);   /* (the system mod: required, never picked up) */
-    CHECK(mods_sel == 0 && fmods[0].on == 1 && mods_grab == -1 && edits == before + 2);
-    key(DOWN), key(DOWN), key(DOWN), key(ENTER);   /* (local/c asks: Enter accepts its code's warning) */
-    CHECK(mods_sel == 3 && fmods[3].id == "local/c" && accepted == 1 && mods_grab == -1);
+    key(UP), key(LEFT);   /* (the system mod: required, never switched off) */
+    CHECK(mods_sel == 0 && fmods[0].on == 1 && edits == before + 2);
+    key(ENTER);   /* (a system mod's page has no Move) */
+    CHECK(mods_view == MODS_PAGE && kinds_now() == "teai");
+    back();
+    CHECK(mods_view == MODS_LIST && mods_sel_line.kind == 'm' && mods_sel_line.index == 0);
+    /* (local/c asks: its page's switch, Enter, accepts its code's warning) */
+    for (int i = 0; i < 3; i++) key(DOWN);
+    CHECK(mods_sel == 3 && fmods[3].id == "local/c");
+    key(ENTER), key(ENTER);
+    CHECK(accepted == 1 && mods_view == MODS_PAGE);
+    back();
+    /* (local/a's page: its permissions, its settings, what it has) */
+    key(UP);
+    CHECK(fmods[mods_sel].id == "local/a");
+    key(ENTER), key(UP);   /* (its page: the title is never chosen) */
+    CHECK(kinds_now() == "tepgvvaiiiM" && sel_kind() == 'e');
+    key(DOWN), key(DOWN);
+    CHECK(sel_kind() == 'v');
+    key(RIGHT);
+    CHECK(last_set == "local/a on true" && toggle_on == 1);
+    key(ENTER);
+    CHECK(last_set == "local/a on false");
+    key(DOWN), key(RIGHT);
+    CHECK(last_set == "local/a speed 4" && slider_at == 4);
+    key(LEFT), key(LEFT);
+    CHECK(slider_at == 2);
+    key(DEL);
+    CHECK(last_set == "local/a speed null");
+    key(UP), key(UP);
+    CHECK(sel_kind() == 'p');
+    key(ENTER);   /* (its Permissions) */
+    CHECK(mods_view == MODS_PERMS && kinds_now() == "tqq" && sel_kind() == 'q');
+    key(ENTER);   /* (a required one: not switched here) */
+    CHECK(last_perm.empty());
+    key(DOWN), key(ENTER);   /* (an optional one: asked once, then granted) */
+    CHECK(last_perm.empty());
+    key(ENTER);
+    CHECK(last_perm == "local/a net:example.org 1" && net_granted == 1);
+    key(LEFT);   /* (taken back at once) */
+    CHECK(last_perm == "local/a net:example.org 0");
+    back();
+    CHECK(mods_view == MODS_PAGE && mods_sel_line.kind == 'p');
+    back();
+    CHECK(mods_view == MODS_LIST && mods_sel_line.kind == 'm' && mods_sel_line.index == 2);
+    CHECK(!mods_back());   /* (on the list: the menu closes) */
+    /* (the cheats, under the mods) */
+    key(DOWN);
     key(DOWN);   /* (over the headings to the first cheat) */
     CHECK(mods_sel == 6);
     key(RIGHT);
@@ -138,11 +251,11 @@ int main() {
     h.mods_snapshot = nullptr;
     nmods = 4;
     CHECK(!tab_shown(TAB_MODS));
-    printf("PASS: the Mods tab: its lines, the switches and moves by id, a code's acceptance, the cheats; hidden without mods\n");
+    printf("PASS: the Mods tab: its lines, the switches and moves by id, a mod's page (its switch, a code's acceptance, its "
+           "settings, its permissions, Move), Back, the cheats; hidden without mods\n");
     return 0;
 }
 '''
-
 
 def need(ok, what):
     if not ok:
@@ -170,10 +283,11 @@ def main():
          "the Mods tab is not drawn or not given its keys")
     need('restart_names[mods_slot] = "the mods"' in menu and "m ? m->changed : 0" in menu,
          "the restart question does not count the mods' order and switches")
-    body = menu[menu.index("bool can_mods() {"):menu.index("/// The Mods tab's rows and help")]
+    body = menu[menu.index("bool can_mods() {"):menu.index("// ---- (end of the Mods tab's lines and keys")]
+    page = menu[menu.index("int64_t mods_listen_end = 0;"):menu.index("/// The page's lines' help")]
     with tempfile.TemporaryDirectory(prefix="mods-menu-") as tmp:
         tmp = Path(tmp)
-        (tmp / "fixture.cpp").write_text(FIXTURE.replace("%BODY%", body), encoding="utf-8")
+        (tmp / "fixture.cpp").write_text(FIXTURE.replace("%BODY%", body).replace("%PAGE%", page), encoding="utf-8")
         exe = tmp / "fixture"
         subprocess.run([a.cxx, "-std=c++20", "-I", str(ROOT / "gpu/vk"), str(tmp / "fixture.cpp"), "-o", str(exe)], check=True)
         r = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60)

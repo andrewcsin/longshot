@@ -329,6 +329,9 @@ unsafe extern "C" {
 
     /// A file written whole or not at all (`<path>.hosnew` written, flushed and moved over `path`): 1, or 0.
     pub fn hos_write_whole(path: *const c_char, data: *const c_void, size: usize) -> c_int;
+    /// A change of the trust file asked of the process sandbox's broker (a confined game cannot write it): 1 kept, 0
+    /// refused or failed, -1 no broker.
+    pub fn hos_trust_set(id: *const c_char, key: *const c_char, value: *const c_char) -> c_int;
     /// A host path's part under the RomFS folder (a pointer into `path`), null when it is not in it.
     pub fn hos_fs_romfs_rel(path: *const c_char) -> *const c_char;
     /// The host path a game path (`content:/...`) is read from, with the mods', the overlay's and the mounted game

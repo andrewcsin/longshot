@@ -1411,13 +1411,17 @@ impl Loader {
         true
     }
 
-    /// A yes kept in the trust file (an unconfined game writes it in place; a confined one cannot, and its yes lasts
-    /// this run). `true` kept.
+    /// A yes kept in the trust file (an unconfined game writes it in place; a confined one cannot, and asks the
+    /// sandbox's broker, which keeps a grant taken back and nothing else: its yes to the rest lasts this run). `true`
+    /// kept.
     fn trust_keep(&mut self, id: &str, key: &str, value: &str) -> bool {
         let Some(p) = self.trust_path.clone().filter(|_| !self.cfg.safe_start) else { return false };
         let text = self.cfg.disk.read(&p, list::LIST_MAX - 1).ok();
         let kept = match trust::edit(text.as_deref(), id, key, value) {
-            Ok(out) => self.cfg.disk.write_in_place(&p, out.as_bytes()),
+            Ok(out) => {
+                self.cfg.disk.write_in_place(&p, out.as_bytes())
+                    || host_sys::files::trust_set(id, key, value).unwrap_or(false)
+            }
             Err(why) => {
                 log(&format!("mods: {id}: {key} not kept in {} ({why})", p.display()));
                 false

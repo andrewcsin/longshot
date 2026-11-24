@@ -100,7 +100,7 @@ def source_contract():
         "posix/win32_posix.c": ["_exit((int)code);", "ExitProcess(code);"],  # platform implementations
         # the sandbox's broker (the game's executable started again, not the game): a failed RevertToSelf is fatal; the
         # others end a child process it or the sandbox started, not this one
-        "broker_windows.c": ["ExitProcess(3);", "TerminateProcess(pi.hProcess, 1), got = 0;"],
+        "broker_windows.c": ["ExitProcess(3);"],
         "sandbox_windows.c": ["TerminateProcess(pi.hProcess, 1);"],
     }
     observed = {}

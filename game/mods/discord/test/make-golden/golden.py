@@ -1,7 +1,10 @@
 """Builds the table of states and the texts the engine's own Discord logic gave for them, before it became
-system/discord: harness.c over that C (host/discord_activity.c, at mods/final f155c262), as JSON,
-test/golden.json. Kept to show how the table was made; it needs the old sources, which are no longer in the tree:
+system/discord: a C harness over that C (host/discord_activity.c, at mods/final f155c262), as JSON,
+test/golden.json. Kept to show how the table was made; it needs the old sources and the harness, which are no longer in
+the tree (the harness is C of the old engine's, not the game side's, so it stays in the history: the mod API branch's
+assets/modding/system/discord/test/make-golden/harness.c, at mod-api 8da9fe53):
 
+    jj file show -r 8da9fe53 assets/modding/system/discord/test/make-golden/harness.c > harness.c
     jj file show -r f155c262 host/discord_activity.c > discord_activity.c   (and .h, oot_area_names.c and .h)
     cc -std=c11 -I. harness.c discord_activity.c oot_area_names.c -o harness
     python3 -I golden.py ./harness ../golden.json

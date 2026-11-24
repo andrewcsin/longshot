@@ -11,7 +11,9 @@
 //! ([`ModsList`]) without the switches. Written in place (never a new file moved over it), so the sandbox's read rule,
 //! made on the file at the start, holds for the whole run.
 //!
-//! The broker's side (a confined game's request to take a grant back) stays with the host's broker.
+//! A confined game cannot write the file: it asks the sandbox's broker (`host/broker.c`, `docs/dev/reference/sandbox.md`),
+//! which keeps only a change that narrows the file, a grant taken back ([`record`], which the broker calls through
+//! `game/game.h`'s `game_trust_record`).
 
 use super::list::{ListError, ListMod, ModsList};
 use crate::json::{self, Kind, Rules};
@@ -189,9 +191,151 @@ pub fn names(json: &str) -> Vec<String> {
     }
 }
 
+/// The records the broker keeps for a confined game in a run, at most.
+pub const RECORDS_MAX: usize = 256;
+
+/// Why the sandbox's broker refuses a confined game's change of the trust file. Its code is stable.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum RecordError {
+    /// The request is not three strings, each ended by its 0, with nothing after them.
+    #[error("not three strings")]
+    Frame,
+    /// The id is not one the file may name.
+    #[error("not a mod's id")]
+    Id,
+    /// The key and value are not ones the file takes.
+    #[error("not a key and value the trust file takes")]
+    Value,
+    /// The change would widen what the file holds: code accepted, or an unsafe permission granted.
+    #[error(
+        "{id}: {key} refused: a confined game takes a grant back, and never accepts code or grants the unsafe tier \
+         (the launcher, or a start the sandbox does not confine, keeps those)"
+    )]
+    Widens {
+        /// The mod's id.
+        id: String,
+        /// The key the game asked to change.
+        key: String,
+    },
+    /// The file's text is not a list (it is left as it is).
+    #[error("{0}")]
+    NotAList(#[from] ListError),
+}
+
+impl RecordError {
+    /// The stable code: 1 the frame, 2 the id, 3 the value, 4 a widening, 5 the file.
+    #[must_use]
+    pub fn code(&self) -> u16 {
+        match self {
+            RecordError::Frame => 1,
+            RecordError::Id => 2,
+            RecordError::Value => 3,
+            RecordError::Widens { .. } => 4,
+            RecordError::NotAList(_) => 5,
+        }
+    }
+}
+
+/// A broker's request (`"<id>\0<key>\0<value>\0"`) made of its three strings.
+#[must_use]
+pub fn request(id: &str, key: &str, value: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(id.len() + key.len() + value.len() + 3);
+    for part in [id, key, value] {
+        out.extend_from_slice(part.as_bytes());
+        out.push(0);
+    }
+    out
+}
+
+/// A broker's request split into its id, key and value: three UTF-8 strings, each ended by its 0, nothing after.
+pub fn request_parts(payload: &[u8]) -> Result<(&str, &str, &str), RecordError> {
+    let body = payload.strip_suffix(&[0u8]).ok_or(RecordError::Frame)?;
+    let mut parts = body.split(|&b| b == 0).map(core::str::from_utf8);
+    match (parts.next(), parts.next(), parts.next(), parts.next()) {
+        (Some(Ok(id)), Some(Ok(key)), Some(Ok(value)), None) => Ok((id, key, value)),
+        _ => Err(RecordError::Frame),
+    }
+}
+
+/// Whether setting `id`'s `key` to `value` in the file's text (`None` or empty: none yet) only narrows what it holds:
+/// `"accepted"` the hash it has already; `"granted"` names it grants `id` already, each. Anything else widens it, and
+/// so does any change of a file that is not a list.
+#[must_use]
+pub fn narrows(text: Option<&[u8]>, id: &str, key: &str, value: &str) -> bool {
+    let list = match text {
+        Some(t) if !t.is_empty() => match ModsList::parse(t) {
+            Ok(l) => l,
+            Err(_) => return false,
+        },
+        _ => ModsList::default(),
+    };
+    // (an id twice: its first entry counts, as `edit` edits it)
+    let entry = list.entry(id);
+    match key {
+        "accepted" => entry.and_then(|e| e.string("accepted")).flatten().is_some_and(|had| had == value),
+        "granted" => {
+            let had = entry.and_then(|e| e.raw("granted")).map(names).unwrap_or_default();
+            matches!(json::parse(value, Rules::LIST).map(|v| v.kind), Ok(Kind::Array(_)))
+                && names(value).iter().all(|w| had.contains(w))
+        }
+        _ => false,
+    }
+}
+
+/// A confined game's request to the broker (`payload`, as [`request`] makes it) against the trust file's text
+/// (`None` or empty: none yet): the id, the key, and the file's new text when the change only narrows what it holds
+/// (a grant taken back). The game may have been taken over, so it never accepts code or grants the unsafe tier for a
+/// later start: those the launcher writes, or a start the sandbox does not confine.
+pub fn record(text: Option<&[u8]>, payload: &[u8]) -> Result<(String, String, String), RecordError> {
+    let (id, key, value) = request_parts(payload)?;
+    if !id_ok(id) {
+        return Err(RecordError::Id);
+    }
+    if !value_ok(key, value) {
+        return Err(RecordError::Value);
+    }
+    if !narrows(text, id, key, value) {
+        return Err(RecordError::Widens { id: id.to_owned(), key: key.to_owned() });
+    }
+    let out = edit(text, id, key, value).map_err(|e| match e {
+        TrustError::Id => RecordError::Id,
+        TrustError::Value => RecordError::Value,
+        TrustError::NotAList(l) => RecordError::NotAList(l),
+    })?;
+    Ok((id.to_owned(), key.to_owned(), out))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_broker_keeps_a_narrowing_and_nothing_else() {
+        let hash = format!("sha256:{}", "b".repeat(64));
+        let file = edit(None, "mooki/x", "granted", "[\"memory.read\",\"memory.write\"]").unwrap();
+        let file = edit(Some(file.as_bytes()), "mooki/x", "accepted", &hash).unwrap();
+        let t = Some(file.as_bytes());
+        // (a grant taken back: kept)
+        let (id, key, out) = record(t, &request("mooki/x", "granted", "[\"memory.read\"]")).unwrap();
+        assert_eq!((id.as_str(), key.as_str()), ("mooki/x", "granted"));
+        let kept = ModsList::parse(out.as_bytes()).unwrap();
+        assert_eq!(kept.entry("mooki/x").unwrap().raw("granted"), Some("[\"memory.read\"]"));
+        assert!(record(t, &request("mooki/x", "granted", "[]")).is_ok(), "every grant taken back");
+        assert!(record(t, &request("mooki/x", "accepted", &hash)).is_ok(), "the hash it holds already");
+        // (a widening: refused)
+        let other = format!("sha256:{}", "c".repeat(64));
+        assert_eq!(record(t, &request("mooki/x", "accepted", &other)).unwrap_err().code(), 4);
+        assert_eq!(record(t, &request("mooki/x", "granted", "[\"hooks.unsafe\"]")).unwrap_err().code(), 4);
+        assert_eq!(record(None, &request("mooki/new", "granted", "[\"memory.read\"]")).unwrap_err().code(), 4);
+        assert_eq!(record(None, &request("mooki/new", "accepted", &hash)).unwrap_err().code(), 4);
+        assert_eq!(record(Some(b"not json"), &request("mooki/x", "granted", "[]")).unwrap_err().code(), 4);
+        // (a request that is not one)
+        assert_eq!(record(t, b"mooki/x\0granted\0[]").unwrap_err(), RecordError::Frame);
+        assert_eq!(record(t, b"mooki/x\0granted\0[]\0more\0").unwrap_err(), RecordError::Frame);
+        assert_eq!(record(t, &request("mooki/x", "enabled", "true")).unwrap_err(), RecordError::Value);
+        assert_eq!(record(t, &request("mooki/x", "granted", "[\"storage\"]")).unwrap_err(), RecordError::Value);
+        assert_eq!(record(t, &request("", "granted", "[]")).unwrap_err(), RecordError::Id);
+    }
 
     #[test]
     fn its_place() {

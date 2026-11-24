@@ -1487,3 +1487,58 @@ data = 0x84c07b30
 [[location]]
 name = "wide.keepSystemOverlay"
 data = 0x84c0f4a0
+
+# ---- the mod API's sites that hand registers to the game side, as the C era's table placed them
+
+[[site]]
+name = "text.opened"
+function = "f_80a8c460"
+offset = 0x50
+signature_offset = 0x3c
+signature = "910c6261 aa0203f5 aa1403e2 aa1503e3 94000000/fc000000 35000000/ff00001f"   # (add x1, x19, #0x318; mov x21, x2; mov x2, x20; mov x3, x21; bl *; cbnz w0, *)
+
+[[site]]
+name = "text.set"
+function = "f_80795090"
+offset = 0x4d0
+signature_offset = 0x4b4
+signature = "aa1f03e4 f9401408 f9000909 f9400008 f9418e61 b9432262 f9401d08 d63f0100"   # (mov x4, xzr; ...; ldr x1, [x19, #0x318]; ldr w2, [x19, #0x320]; ldr x8, [x8, #0x38]; blr x8)
+
+[[site]]
+name = "physics.stepped"
+function = "f_838cffb0"
+offset = 0x9c
+signature_offset = 0x8c
+signature = "aa1303e0 aa1503e1 aa1403e2 94000000/fc000000 910222c0 94000000/fc000000"   # (mov x0, x19; mov x1, x21; mov x2, x20; bl *; add x0, x22, #0x88; bl *)
+
+[[site]]
+name = "physics.steppedOther"
+function = "f_838d0080"
+offset = 0xa4
+signature_offset = 0x94
+signature = "aa1303e0 aa1503e1 aa1603e2 94000000/fc000000 91022280 94000000/fc000000"   # (mov x0, x19; mov x1, x21; mov x2, x22; bl *; add x0, x20, #0x88; bl *)
+
+[[site]]
+name = "items.pouchAdd"
+function = "f_8112d570"
+signature_offset = 0x20
+signature = "d11083ff b90073e7 2a0503f7 aa0403f8"   # (sub sp, sp, #0x420; str w7, [sp, #0x70]; mov w23, w5; mov x24, x4)
+
+[[site]]
+name = "items.pouchAdded"
+function = "f_8112d570"
+signature_offset = 0x20
+signature = "d11083ff b90073e7 2a0503f7 aa0403f8"
+
+[[site]]
+name = "save.load"
+function = "f_832518e0"
+offset = 0x10                      # (pacibsp, past ldr w8, [x0, #0x388]; tst w8, #0xff; b.ne; ret)
+signature_offset = 0x3c
+signature = "d13203ff 5284c308"   # (sub sp, sp, #0xc80; mov w8, #0x2618)
+
+[[site]]
+name = "actors.update"
+function = "f_82c3d740"
+signature_offset = 0x24
+signature = "d10f83ff aa0103f4 aa0003f3 94000000/fc000000 b946a668"   # (sub sp, sp, #0x3e0; mov x20, x1; mov x19, x0; bl *; ldr w8, [x19, #0x6a4])

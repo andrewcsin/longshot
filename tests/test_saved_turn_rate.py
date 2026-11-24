@@ -2,7 +2,7 @@
 
 The two bounds' multiplies are the replace sites steer.rateLower and steer.rateUpper
 (host/game/sites.toml, host/oot_sites.c). An authored update with the two
-multiplies is built with the sites' hooks as the lifted code runs them (tests/sitetable.py) and, side by
+multiplies is built with the sites' hooks as the lift lowers them (tests/sitehooks.py) and, side by
 side, with the text patch's arithmetic they replaced (OLD_ANCHOR, as main had it),
 then compiled and its saved rate checked. Both signs, rate-limited and
 target-limited turns, and the unchanged step >= 1 path are covered. No game files
@@ -11,7 +11,7 @@ finite arithmetic and helper selection, not guest exception flags (the hooks cal
 the runtime's exact helpers, recomp_fpe_*, the patch the lift's fast ones, which
 fall back to those: here both are the same stand-ins).
 
-python -I -B tests/test_saved_turn_rate.py [--cc gcc]
+python -I -B tests/test_saved_turn_rate.py [--cc clang] [--cargo cargo]
 """
 import argparse
 import subprocess
@@ -19,11 +19,12 @@ import sys
 import tempfile
 from pathlib import Path
 
-RUN_ALL_ARGS = ["--cc", "gcc"]
+RUN_ALL_ARGS = ["--cc", "{clang}", "--cargo", "{cargo}"]
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves this folder off the path)
-from sitecheck import site, callback, hooks, slot  # noqa: E402
+from sitecheck import site, callback, slot  # noqa: E402
+import sitehooks  # noqa: E402
 
 ANCHOR = """    {uint64_t _a=0,_b=0,_z,_v;memcpy(&_a,c->vreg[0],4);memcpy(&_b,c->vreg[1],4);_z=(_a^_b)&0x80000000ULL;
     _v=a64_fpx_mul32_fma32(c,_a,_b,_z);
@@ -142,7 +143,7 @@ def hooked(on=1):
     """LIFTED with the two multiplies as the replace sites' hooks around them, the callbacks and slots ahead"""
     lower = site("steer.rateLower", "f_8263e8e0", "replace", 0x238)
     upper = site("steer.rateUpper", "f_8263e8e0", "replace", 0x23c)
-    new = "".join(hooks.line(x) + "\n    {uint64_t" + text + hooks.REPLACE_END + "\n" for x, text in zip((lower, upper), FMULS))
+    new = "".join(sitehooks.line(x) + "\n    {uint64_t" + text + sitehooks.REPLACE_END + "\n" for x, text in zip((lower, upper), FMULS))
     calls = (callback("static void turn_bound(") + "\n" + callback("int hos_site_turn_rate_lower(") + "\n"
              + callback("int hos_site_turn_rate_upper(") + "\n" + slot(lower, on) + slot(upper, on))
     return calls + LIFTED.replace(HEAD + ANCHOR, HEAD + new, 1)
@@ -150,18 +151,23 @@ def hooked(on=1):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cc", default="gcc")
+    parser.add_argument("--cc", default="clang")
+    parser.add_argument("--cargo")
     args = parser.parse_args()
+    sitehooks.use(args.cc, args.cargo)
     with tempfile.TemporaryDirectory(prefix="saved-turn-rate-") as directory:
         source, binary = Path(directory) / "fixture.c", Path(directory) / "fixture.exe"
-        command = [args.cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", str(source), "-o", str(binary)]
+
+        def build(update):
+            text = FIXTURE.replace("@UPDATE@", update)
+            source.write_text(text, encoding="utf-8")
+            subprocess.run([args.cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", str(source),
+                            *sitehooks.objects(directory, text), "-o", str(binary)], check=True)
         for update in (hooked(), LIFTED.replace(HEAD + ANCHOR, HEAD + OLD_ANCHOR, 1)):   # (the hooks; the text patch)
-            source.write_text(FIXTURE.replace("@UPDATE@", update), encoding="utf-8")
-            subprocess.run(command, check=True)
+            build(update)
             subprocess.run([str(binary)], check=True, timeout=30)
         for what, update in (("the original arithmetic", LIFTED), ("the hooks off", hooked(0))):
-            source.write_text(FIXTURE.replace("@UPDATE@", update), encoding="utf-8")
-            subprocess.run(command, check=True)
+            build(update)
             native = subprocess.run([str(binary)], text=True, capture_output=True, timeout=30)
             if native.returncode == 0 or "FAIL: saved rate step=0.25" not in native.stdout:
                 raise SystemExit("FAIL: %s did not fail the short-step check" % what)

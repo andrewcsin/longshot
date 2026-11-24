@@ -7,10 +7,10 @@ host's measured frame time (hos_frame_seconds_bits, sites.def's frame.seconds) i
 host/nn_vi.c realtime_step publishes it while the cap is above 60 and the hook is in the build (frame.stepProbe's note_u64
 sets hos_step_probe); Uncapped (frame_rate_cap=6) is a cap of 1000, whose frames step by their own time down to
 1 ms, so the game keeps real time past 240 fps. The row applies in play (HOS_OPT_FPS_CAP): a cap brought down gives the game
-back its own limiter, rate and step. At a cap of 60 the bits stay 0 and the lifted code runs as shipped. The rule's C, as the lifted code runs it (tests/sitetable.py), runs here after a divide
+back its own limiter, rate and step. At a cap of 60 the bits stay 0 and the lifted code runs as shipped. The rule as the lift lowers it (tests/sitehooks.py) runs here after a divide
 as the lift writes it, and against the text patch it replaced (kept below as main had it).
 
-python -I -B tests/test_frame_rate_cap_step.py [--cc gcc]
+python -I -B tests/test_frame_rate_cap_step.py [--cc clang] [--cargo cargo]
 """
 import argparse
 import os
@@ -23,11 +23,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
 from menu_model_fixture import menu_text  # noqa: E402
 
-RUN_ALL_ARGS = ["--cc", "gcc"]
+RUN_ALL_ARGS = ["--cc", "{clang}", "--cargo", "{cargo}"]
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
-import sitetable as hooks  # noqa: E402
+from sitecheck import host_sites, host_values, load  # noqa: E402
+import sitehooks  # noqa: E402
 
 # (env_on, the switches' rule, before the code cut out of the sources: gpu/vk/compat/longshot_env.h)
 ENV_ON_H = str(Path(__file__).resolve().parents[1] / "gpu" / "vk" / "compat" / "longshot_env.h")
@@ -55,6 +56,7 @@ FIXTURE = r'''#define _CRT_SECURE_NO_WARNINGS
 #include <stdlib.h>
 #include <string.h>
 #include <stdarg.h>
+#include <stddef.h>
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); exit(1); } } while (0)
 typedef void Ctx;
 static int present_interval = 1;
@@ -95,10 +97,11 @@ static uint64_t a64_fpx_div32_div32(void *c, uint64_t a, uint64_t b) {
     (void)c; memcpy(&x, &a, 4); memcpy(&y, &b, 4); x /= y; memcpy(&w, &x, 4);
     return w;
 }
-/* (the lifted divide, fdiv s8, s1, s0, then the site's rule as the lifted code runs it (tests/sitetable.py): base / nominal, or base * the frame's
-   seconds; and the text patch's divide on main, which must give the same) */
+/* (the lifted divide, fdiv s8, s1, s0, then the site's rule as the lift lowers it (tests/sitehooks.py): base / nominal, or base * the frame's
+   seconds, in a context of the lifted code's layout (the vector registers at 272); and the text patch's divide on main, which must give the same) */
 static float lifted_step(float base, float nominal) {
-    struct { uint64_t x[32]; uint64_t vreg[32][2]; } ctx, *c = &ctx;
+    struct { uint64_t x[32], pc; uint8_t n, z, c, v; int halted; uint64_t vreg[32][2]; uint8_t rest[80]; } ctx, *c = &ctx;
+    _Static_assert(offsetof(__typeof__(ctx), vreg) == 272, "the lifted code's context");
     float r, was;
     memset(&ctx, 0, sizeof ctx);
     memcpy(&c->vreg[1][0], &base, 4), memcpy(&c->vreg[0][0], &nominal, 4);
@@ -224,11 +227,13 @@ int main(int argc, char **argv) {
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--cc", default="gcc")
+    p.add_argument("--cc", default="clang")
+    p.add_argument("--cargo")
     a = p.parse_args()
+    sitehooks.use(a.cc, a.cargo)
 
-    sites = {x.name: x for x in hooks.load(BUILD)}
-    values = hooks.host_values()
+    sites = {x.name: x for x in load(BUILD)}
+    values = host_values()
     for name, function, offset, out_reg in (("frame.stepDivide", "f_80706be0", 0xe4, "s8"),
                                             ("frame.globalStepDivide", "f_83b6ea90", 0x68, "s0")):
         x = sites.get(name)
@@ -244,8 +249,9 @@ def main():
     check(values.get("frame.seconds", (None, None, None))[1:] == ("uint32_t", "hos_frame_seconds_bits") and
           values.get("frame.stepObject", (None, None, None))[1:] == ("uint64_t", "hos_step_probe"),
           "host/game/sites.def does not give the rules host/nn_vi.c's values")
-    rule = hooks.line(sites["frame.stepDivide"], values)
-    check("hos_site_" not in rule and "hos_frame_seconds_bits" in rule, "the step's rule is not inline, or reads another value")
+    step = sites["frame.stepDivide"]
+    check(step.ident not in host_sites(), "the step's rule is not inline: sites.def gives it a callback slot")
+    rule = sitehooks.line(step)
 
     # (the menu's row: Uncapped is its 6, after the six caps, so a saved 0 to 5 means what it did)
     menu = menu_text()   # (vk_menu.cpp and its modules' rows, #1633)
@@ -267,7 +273,8 @@ def main():
         c = Path(tmp) / "fixture.c"
         exe = Path(tmp) / "fixture.exe"
         c.write_text(fixture, encoding="utf-8")
-        subprocess.run([a.cc, "-std=c11", "-include", ENV_ON_H, "-Wall", "-Wextra", "-Werror", str(c), "-o", str(exe)], check=True)
+        subprocess.run([a.cc, "-std=c11", "-include", ENV_ON_H, "-Wall", "-Wextra", "-Werror", str(c),
+                        *sitehooks.objects(tmp, fixture), "-o", str(exe)], check=True)
         for mode, cap, step, index in (("cap 30 per frame", None, None, "-1"), ("cap 30", "30", None, None), ("cap 30", None, None, "-1"), ("cap 120", "120", None, None), ("cap 60", None, None, None), ("step off", "120", "0", None),
                                        ("no hook", "120", None, None), ("uncapped", None, None, "6"), ("uncapped", "1000", None, None),
                                        ("unknown index", None, None, "7"), ("cap 120", None, None, "2"), ("clock log", "60", None, None),

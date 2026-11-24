@@ -46,18 +46,18 @@ export function gameExecutable(game) {
   return null;
 }
 
-/** The Longshot checkout a folder is in (its scripts/dev.py), or null. What it finds is only a name: gameCommand runs a
+/** The Longshot checkout a folder is in (its scripts/dev.py and game/modapi/), or null. What it finds is only a name: gameCommand runs a
     checkout's dev.py only when it is a trusted one (trustedCheckout) */
 export function longshotCheckout(from) {
   for (let d = path.resolve(from); ; d = path.dirname(d)) {
-    if (fs.existsSync(path.join(d, "scripts", "dev.py")) && fs.existsSync(path.join(d, "host", "modapi")))
+    if (fs.existsSync(path.join(d, "scripts", "dev.py")) && fs.existsSync(path.join(d, "game", "modapi")))
       return d;
     if (path.dirname(d) === d)
       return null;
   }
 }
 
-const isCheckout = (d) => !!d && fs.existsSync(path.join(d, "scripts", "dev.py")) && fs.existsSync(path.join(d, "host", "modapi"));
+const isCheckout = (d) => !!d && fs.existsSync(path.join(d, "scripts", "dev.py")) && fs.existsSync(path.join(d, "game", "modapi"));
 const real = (d) => {
   try {
     return fs.realpathSync(d);

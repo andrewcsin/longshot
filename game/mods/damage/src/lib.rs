@@ -32,7 +32,9 @@ struct Gated {
 
 impl Gated {
     fn get(&self) -> i64 {
-        gated(self.row.get(), oot::debug::tools_on())
+        // (an input movie's replay holds its own, the old renderer's answer: whatever this run's tools)
+        oot::debug::movie::get(oot::debug::movie::Knob::Damage)
+            .map_or_else(|| gated(self.row.get(), oot::debug::tools_on()), i64::from)
     }
 }
 

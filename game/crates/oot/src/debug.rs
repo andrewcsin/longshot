@@ -57,10 +57,10 @@ pub fn set_flight(on: bool) {
     FLIGHT.store(on, Ordering::Relaxed);
 }
 
-/// Whether the flight is on.
+/// Whether the flight is on: an input movie's, while one plays and holds it, else the row's.
 #[must_use]
 pub fn flight() -> bool {
-    FLIGHT.load(Ordering::Relaxed)
+    movie::get(movie::Knob::Flight).map_or_else(|| FLIGHT.load(Ordering::Relaxed), |v| v > 0)
 }
 
 /// Sets the free camera (default off).
@@ -68,10 +68,10 @@ pub fn set_free_camera(on: bool) {
     FREE_CAMERA.store(on, Ordering::Relaxed);
 }
 
-/// Whether the free camera is on.
+/// Whether the free camera is on: an input movie's, while one plays and holds it, else the row's.
 #[must_use]
 pub fn free_camera() -> bool {
-    FREE_CAMERA.load(Ordering::Relaxed)
+    movie::get(movie::Knob::Camera).map_or_else(|| FREE_CAMERA.load(Ordering::Relaxed), |v| v != 0)
 }
 
 /// Sets Movement speed in percent (default 100). A value outside 100 to 400 is read as 100.
@@ -79,10 +79,11 @@ pub fn set_speed_percent(percent: i32) {
     SPEED_PERCENT.store(percent, Ordering::Relaxed);
 }
 
-/// Movement speed in percent as Link's update takes it (100 to 400; anything else 100).
+/// Movement speed in percent as Link's update takes it (100 to 400; anything else 100): an input movie's, while one
+/// plays and holds it, else the row's.
 #[must_use]
 pub fn speed_percent() -> i32 {
-    let percent = SPEED_PERCENT.load(Ordering::Relaxed);
+    let percent = movie::get(movie::Knob::Speed).unwrap_or_else(|| SPEED_PERCENT.load(Ordering::Relaxed));
     if (100..=400).contains(&percent) { percent } else { 100 }
 }
 
@@ -91,10 +92,14 @@ pub fn set_heart_protection(on: bool) {
     HEART_PROTECTION.store(on, Ordering::Relaxed);
 }
 
-/// Whether heart protection is on (`hos_oot_hearts_enabled`).
+/// Whether heart protection is on (`hos_oot_hearts_enabled`): an input movie's, while one plays and holds it, else
+/// the row's.
 #[must_use]
 pub fn hearts_protected() -> bool {
-    HEART_PROTECTION.load(Ordering::Relaxed)
+    match movie::get(movie::Knob::Hearts) {
+        Some(v) if v >= 0 => v != 0,
+        _ => HEART_PROTECTION.load(Ordering::Relaxed), // (-1: the recording left it untouched)
+    }
 }
 
 /// Sets whether the Debug tools are on (the Cheats mod, as its rows and HOS_OOT_CHEATS say; off when it stops).
@@ -108,6 +113,59 @@ pub fn tools_on() -> bool {
     TOOLS_ON.load(Ordering::Relaxed)
 }
 
+/// An input movie's Debug knobs: a recording holds the values the knobs had (the old renderer's answers to the
+/// `HOS_OPT_*` numbers 32, 33, 35, 36 and 55: heart protection, flight, the free camera, Link's speed in percent and
+/// Damage taken's choice), and its replay gives them to the game over the rows, for the rest of the run, without
+/// touching the player's settings or asking whether the replaying run has the Debug tools on (host/input_movie.c;
+/// `longshot-game`'s `game_movie_setting` decodes the numbers).
+pub mod movie {
+    use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
+
+    /// A knob a movie may hold.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Knob {
+        /// Heart protection: non-zero on; -1 the run's own (untouched when it was recorded).
+        Hearts,
+        /// Flight: above 0 on.
+        Flight,
+        /// The free camera: non-zero on.
+        Camera,
+        /// Link's speed in percent.
+        Speed,
+        /// Damage taken's choice (the row's: 1 Normal).
+        Damage,
+    }
+
+    const KNOBS: usize = 5;
+    static HELD: AtomicU32 = AtomicU32::new(0);
+    static VALUES: [AtomicI32; KNOBS] = [const { AtomicI32::new(0) }; KNOBS];
+
+    /// The movie's value of `knob`, `None` when it holds none.
+    #[must_use]
+    pub fn get(knob: Knob) -> Option<i32> {
+        let k = knob as usize;
+        (HELD.load(Ordering::Acquire) >> k & 1 != 0).then(|| VALUES[k].load(Ordering::Relaxed))
+    }
+
+    /// The movie holds `knob` at `value`; `None`: it no longer does (the row's again).
+    pub fn set(knob: Knob, value: Option<i32>) {
+        let k = knob as usize;
+        match value {
+            Some(v) => {
+                VALUES[k].store(v, Ordering::Relaxed);
+                HELD.fetch_or(1 << k, Ordering::Release);
+            }
+            None => {
+                HELD.fetch_and(!(1 << k), Ordering::Release);
+            }
+        }
+    }
+
+    /// Every knob the row's again.
+    pub fn clear() {
+        HELD.store(0, Ordering::Release);
+    }
+}
 
 /// The Debug tab's action, taken at Link's next update (an [`Action`]'s [`Action::code`]); one waiting is replaced.
 pub fn give_action(code: i32) {

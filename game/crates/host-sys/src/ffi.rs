@@ -424,3 +424,80 @@ unsafe extern "C" {
     /// A mod's rumble, strength 0 to 1 for `ms` (0 ends it), over the game's own.
     pub fn hos_rumble_mod(strength: c_double, ms: c_int);
 }
+
+/// One event of the mods' network engine (`HosNetEvent` of `host/game_host.h`): its strings and bytes are the host's,
+/// copied out and given back with `hos_net_event_free`.
+#[repr(C)]
+#[derive(Debug)]
+pub struct HosNetEvent {
+    /// `HOS_NET_EV_*`: 1 opened, 2 data, 3 closed.
+    pub kind: c_int,
+    /// The game's number of the connection.
+    pub conn: u32,
+    /// `HOS_NET_OK` (0) or `HOS_NET_E_*`.
+    pub result: c_int,
+    /// (opened, a fetch) the HTTP status.
+    pub status: c_int,
+    /// (closed, a WebSocket) the close code, 1006 when not closed cleanly.
+    pub code: c_int,
+    /// (data) a binary message.
+    pub binary: c_int,
+    /// (opened) the URL after redirects, or null.
+    pub url: *mut c_char,
+    /// (opened, a fetch) `"name: value\n"` lines, names lower case, or null.
+    pub headers: *mut c_char,
+    /// (opened, a WebSocket) the protocol the server chose, or null.
+    pub protocol: *mut c_char,
+    /// (closed) the close reason, or what failed, or null.
+    pub reason: *mut c_char,
+    /// (data) the bytes.
+    pub data: *mut u8,
+    /// Their length.
+    pub len: usize,
+}
+
+/// The run's switches, the quit and background threads, and the mods' network and local IPC (`host/game_host.h`:
+/// `host/game_host.c`, `host/hos_relaunch.c`, `host/hos_thread.c`, `host/net_link.c`).
+unsafe extern "C" {
+    /// An environment switch set for the rest of the run: the host's main thread at the start. 1 set, 0 refused.
+    pub fn hos_switch_set(name: *const c_char, value: *const c_char) -> c_int;
+    /// The game quits with `code` (the close's own path, then the process's exit): the main thread; never returns.
+    pub fn hos_quit(code: c_int) -> !;
+    /// The calling thread runs below the game's priority.
+    pub fn hos_thread_background();
+
+    /// Whether that kind (`HOS_NET_FETCH` 0, `HOS_NET_WEBSOCKET` 1, `HOS_NET_IPC` 2) can be had here: 1 or 0.
+    pub fn hos_net_available(kind: c_int) -> c_int;
+    /// What mod `mod_` may reach (nothing: withdrawn): 1 sent, 0 no engine. The acquire phase, one call at a time.
+    pub fn hos_net_grant(
+        mod_: u32,
+        id: *const c_char,
+        any: c_int,
+        lan: c_int,
+        origins: *const *const c_char,
+        norigins: c_int,
+        ipc: *const *const c_char,
+        nipc: c_int,
+    ) -> c_int;
+    /// A connection opened: 1 sent (an opened event answers), 0 no engine.
+    pub fn hos_net_open(
+        mod_: u32,
+        conn: u32,
+        kind: c_int,
+        url: *const c_char,
+        method: *const c_char,
+        headers: *const c_char,
+        protocols: *const c_char,
+        body: *const u8,
+        body_len: usize,
+        timeout_ms: u32,
+    ) -> c_int;
+    /// A message or bytes sent, queued in order: 1, 0 no engine.
+    pub fn hos_net_send(conn: u32, binary: c_int, data: *const u8, n: usize) -> c_int;
+    /// A connection closed (a closed event follows): 1, 0 no engine.
+    pub fn hos_net_close(conn: u32, code: c_int, reason: *const c_char) -> c_int;
+    /// The next event without waiting: 1 (`*ev` filled), 0 none, -1 the engine went.
+    pub fn hos_net_poll(ev: *mut HosNetEvent) -> c_int;
+    /// An event's strings and bytes given back.
+    pub fn hos_net_event_free(ev: *mut HosNetEvent);
+}

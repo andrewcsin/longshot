@@ -69,9 +69,16 @@ fn with<R>(f: impl FnOnce(&mut Host) -> R) -> R {
     HOST.with(|h| f(&mut h.borrow_mut()))
 }
 
-/// Empties this thread's stand-in: no memory, no log, the clock at 0.
+pub mod net;
+mod run;
+pub(crate) use run::{set_quit, switch_set};
+pub use run::quit_code;
+
+/// Empties this thread's stand-in: no memory, no log, the clock at 0, no network engine, no quit asked.
 pub fn reset() {
     with(|h| *h = Host::default());
+    net::reset();
+    run::reset();
 }
 
 /// Maps `len` bytes of guest memory at `addr`, zeroed.

@@ -51,6 +51,28 @@ pub struct Arrival {
     pub boot: &'static str,
 }
 
+/// `HrlField_isFirstNightTime_Adult`: holds the clock at 20:00 while set and the quest that ends the first adult night
+/// is not Ready (Longshot #1064).
+const FIRST_NIGHT_FLAG: u32 = 0x8592_aa82;
+
+/// The first adult night's time lock (Longshot #1064): the flag belongs to Hyrule Field's first night only. A save in
+/// any other map that still holds it can never leave night, so it is cleared there with the game's own Bool, once,
+/// and said, never while an event (the escape's cutscene) plays. `HOS_OOT_FIRST_NIGHT_FIX=0` leaves it for a run.
+/// Whether it cleared the flag.
+fn first_night_fix(mgr: Option<GameData>, map: &str) -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let on = *ON.get_or_init(|| !matches!(host_sys::paths::switch("HOS_OOT_FIRST_NIGHT_FIX").as_deref(), Some("0" | "off" | "false" | "no")));
+    if !on || map.is_empty() || map.starts_with("HyruleField") || event_playing() {
+        return false;
+    }
+    let Some(mgr) = mgr else { return false };
+    if mgr.bool(FIRST_NIGHT_FLAG) != Some(true) || mgr.set_bool(FIRST_NIGHT_FLAG, false).is_err() {
+        return false;
+    }
+    log::info(&format!("oot: cleared the first adult night's time lock (the save was in {map}, outside Hyrule Field)"));
+    true
+}
+
 /// One of the Debug tab's destinations: where it takes the child and the adult (`None`: no map for that age).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Destination {
@@ -703,6 +725,7 @@ impl Traveller {
                 Some(false) => "adult",
                 None => "age not known",
             };
+            first_night_fix(mgr, &map);
             let line = format!("{map} ({age})");
             if line != self.logged {
                 log::info(&format!("map: {line}"));

@@ -738,6 +738,14 @@
       get grants() { return call("grants"); },
       get content() { return call("content"); },
       get net() { return net; },
+      get gfx() {
+        return {
+          world: {
+            get shapes() { return call("gfxShapes"); },
+            items() { return call("gfxItems"); },
+          },
+        };
+      },
       checkPlace(id, { resets = false } = {}) {
         call("checkPlace", { id, resets });
         return self();

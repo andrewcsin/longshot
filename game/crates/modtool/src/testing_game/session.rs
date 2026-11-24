@@ -73,6 +73,8 @@ pub struct Game {
     pub content: Option<serde_json::Value>,
     /// The network's servers (`game.net`).
     pub net: super::net::Net,
+    /// What the fake renderer was given of the world layer.
+    pub drawn: Arc<super::gfx::FakeWorld>,
 }
 
 /// The runner's report of one test: its JSON (runner.js's result, with `total`, the tests the filter keeps).
@@ -110,8 +112,11 @@ impl Session {
         let rings = LogRings::new(true);
         services.set_log_rings(rings.clone());
         let renderer = Arc::new(FakeRenderer::default());
+        let drawn = Arc::new(super::gfx::FakeWorld::default());
         services.set_hosts(api::services::host::Hosts {
             ui: Some(Arc::clone(&renderer) as Arc<dyn api::services::host::UiSink>),
+            world: Some(Arc::clone(&drawn) as Arc<dyn api::services::host::WorldSink>),
+            drawn: api::services::host::Drawn { prompts: false, effects: false, world: true, models: true },
             ..Default::default()
         });
         let worker_disk = Arc::clone(&disk);
@@ -152,6 +157,7 @@ impl Session {
             renderer,
             content: None,
             net: super::net::Net::default(),
+            drawn,
         };
         Self { main, services, scripts, game: Rc::new(RefCell::new(game)), rings, echoed: 0 }
     }

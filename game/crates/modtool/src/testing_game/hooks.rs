@@ -325,6 +325,8 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
             Ok(J::Null)
         }
         "netTake" => Ok(g.net.take()),
+        "gfxShapes" => Ok(services.map_or(J::Array(Vec::new()), |s| s.world_shapes_of(&ModId::new(g.id.as_str())))),
+        "gfxItems" => Ok(g.drawn.items()),
         "netPush" => super::net::Net::push(a).map(|()| J::Null),
         "grants" => {
             let grants = services.map(|s| s.grants_of(g.id.as_str())).unwrap_or_default();

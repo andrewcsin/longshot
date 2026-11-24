@@ -16,6 +16,7 @@
 mod camera;
 mod content;
 mod disk;
+mod gfx;
 mod hooks;
 mod input;
 mod net;

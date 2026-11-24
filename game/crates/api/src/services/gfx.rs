@@ -378,6 +378,49 @@ fn point_of(p: EffectPoint) -> PostPoint {
 }
 
 impl Services {
+    /// A mod's world shapes as it set them, in their order (a shape that follows an actor with its points as offsets
+    /// from it): for a fake game's `game.gfx.world.shapes` (`Longshot.exe mod test`). Each `{ id, kind, a, b, radius,
+    /// color, width, occlude, maxDistance, fade, image, text, background, size, pixels, visible, follow }`; `id` is
+    /// the handle's number, which the drawn shape's id carries in its high 32 bits.
+    pub fn world_shapes_of(&self, id: &ModId) -> serde_json::Value {
+        use serde_json::json;
+        let v3 = |p: [f64; 3]| json!({ "x": p[0], "y": p[1], "z": p[2] });
+        let g = self.gfx.borrow();
+        let list = g.shapes.iter().filter(|(_, o, _)| *o == id).map(|(h, _, s)| {
+            let two = matches!(s.kind, Kind::Line | Kind::Box);
+            json!({
+                "id": h.id,
+                "kind": match s.kind {
+                    Kind::Line => "line",
+                    Kind::Box => "box",
+                    Kind::Circle => "circle",
+                    Kind::Billboard => "billboard",
+                    Kind::Model => "model",
+                },
+                "a": v3(s.a),
+                "b": if two { v3(s.b) } else { serde_json::Value::Null },
+                "radius": (s.kind == Kind::Circle).then_some(s.radius),
+                "color": s.color,
+                "width": s.width,
+                "occlude": match s.occlude {
+                    WorldOcclude::Hide => "hide",
+                    WorldOcclude::Fade => "fade",
+                    WorldOcclude::None => "none",
+                },
+                "maxDistance": s.far,
+                "fade": s.fade,
+                "image": s.image.as_ref().map(|i| i.id),
+                "text": s.text,
+                "background": s.background,
+                "size": s.size,
+                "pixels": (s.kind == Kind::Billboard && s.pixels).then_some(s.size),
+                "visible": s.visible,
+                "follow": s.follow.map(|f| json!({ "id": f.id, "generation": f.generation })),
+            })
+        });
+        serde_json::Value::Array(list.collect())
+    }
+
     /// A mod's folder, its files read from it (the loader sets it as the mod starts).
     pub fn set_mod_root(&self, id: &ModId, root: Option<std::path::PathBuf>) {
         let mut g = self.gfx.borrow_mut();

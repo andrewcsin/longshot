@@ -1,0 +1,92 @@
+//! The fake game's renderer of the mods' world shapes (`gfx.world`): it takes the lists the gfx service publishes, as
+//! the game's renderer does (`longshot-game::world`), and gives a test what it would draw this frame
+//! (`game.gfx.world.items()`): a line as itself, a box as its 12 edges, a circle as its segments, a billboard as its
+//! text or its image's quad.
+
+use std::sync::{Mutex, PoisonError};
+
+use api::services::gfx::WORLD_CIRCLE_SEGMENTS;
+use api::services::host::{WorldDraw, WorldDrawShape, WorldSink};
+use serde_json::{Value as J, json};
+
+/// The last list published.
+#[derive(Default)]
+pub struct FakeWorld {
+    shapes: Mutex<Vec<WorldDraw>>,
+}
+
+impl WorldSink for FakeWorld {
+    fn publish(&self, shapes: &[WorldDraw]) {
+        *self.shapes.lock().unwrap_or_else(PoisonError::into_inner) = shapes.to_vec();
+    }
+}
+
+fn v3(p: [f32; 3]) -> J {
+    json!({ "x": f64::from(p[0]), "y": f64::from(p[1]), "z": f64::from(p[2]) })
+}
+
+/// RGBA 0 to 1 packed in a number (0xff5040ff).
+fn packed(c: [f32; 4]) -> u32 {
+    c.iter().fold(0, |n, v| (n << 8) | (v.clamp(0.0, 1.0) * 255.0).round() as u32)
+}
+
+impl FakeWorld {
+    /// What the renderer draws now: `[{ kind: "line" | "quad" | "text", a, b?, color, size, occlude, maxDistance,
+    /// fade, text?, image?, background?, pixels?, shape }]`.
+    pub fn items(&self) -> J {
+        let shapes = self.shapes.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut out = Vec::new();
+        for d in shapes.iter() {
+            let occlude = ["hide", "fade", "none"].get(usize::from(d.occlude)).copied().unwrap_or("none");
+            let base = json!({ "color": packed(d.color), "size": d.width, "occlude": occlude,
+                "maxDistance": d.max_distance, "fade": d.fade, "shape": d.id >> 32 });
+            let mut line = |a: [f32; 3], b: [f32; 3]| {
+                let mut i = base.clone();
+                i["kind"] = json!("line");
+                i["a"] = v3(a);
+                i["b"] = v3(b);
+                out.push(i);
+            };
+            match &d.shape {
+                WorldDrawShape::Line(a, b) => line(*a, *b),
+                WorldDrawShape::Box(lo, hi) => {
+                    let c = |k: usize| [[lo, hi][k & 1][0], [lo, hi][(k >> 1) & 1][1], [lo, hi][(k >> 2) & 1][2]];
+                    for k in 0..8 {
+                        for bit in [1, 2, 4] {
+                            if k & bit == 0 {
+                                line(c(k), c(k | bit));
+                            }
+                        }
+                    }
+                }
+                WorldDrawShape::Circle { center, radius } => {
+                    let at = |i: usize| {
+                        let t = std::f32::consts::TAU * i as f32 / WORLD_CIRCLE_SEGMENTS as f32;
+                        [center[0] + radius * t.cos(), center[1], center[2] + radius * t.sin()]
+                    };
+                    for i in 0..WORLD_CIRCLE_SEGMENTS {
+                        line(at(i), at(i + 1));
+                    }
+                }
+                WorldDrawShape::Billboard { at, text, image, background, size, pixels } => {
+                    let mut i = base.clone();
+                    i["kind"] = json!(if text.is_some() { "text" } else { "quad" });
+                    i["a"] = v3(*at);
+                    i["size"] = json!(size);
+                    i["text"] = json!(text);
+                    i["image"] = json!(image.as_ref().map(|m| m.id));
+                    i["background"] = if background[3] > 0.0 { json!(packed(*background)) } else { J::Null };
+                    i["pixels"] = json!(pixels);
+                    out.push(i);
+                }
+                WorldDrawShape::Model { transform, .. } => {
+                    let mut i = base.clone();
+                    i["kind"] = json!("model");
+                    i["a"] = v3([transform[3], transform[7], transform[11]]);
+                    out.push(i);
+                }
+            }
+        }
+        J::Array(out)
+    }
+}

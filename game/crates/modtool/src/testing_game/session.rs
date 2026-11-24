@@ -246,8 +246,11 @@ impl Session {
         if let Some(module) = manifest.content.clone()
             && self.game.borrow().content.is_none()
         {
-            let missing: Vec<&str> =
-                manifest.all_permissions().filter(|(p, optional)| !optional && !names.contains(p)).map(|(p, _)| p).collect();
+            let missing: Vec<&str> = manifest
+                .all_permissions()
+                .filter(|(p, optional)| !optional && !names.contains(p))
+                .map(|(p, _)| p)
+                .collect();
             let report = if missing.is_empty() {
                 self.services.perms.get_mut().started(id.as_str(), grants.clone());
                 let lang = manifest.default_language.clone().unwrap_or_default();

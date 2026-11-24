@@ -90,7 +90,11 @@ fn report(c: &Content) -> J {
             OutputFile::Copy { from } => json!({ "from": from }),
             OutputFile::Bytes(b) => {
                 let text = String::from_utf8_lossy(&b).into_owned();
-                if o.path.ends_with(".json") { serde_json::from_str(&text).unwrap_or(J::String(text)) } else { J::String(text) }
+                if o.path.ends_with(".json") {
+                    serde_json::from_str(&text).unwrap_or(J::String(text))
+                } else {
+                    J::String(text)
+                }
             }
         };
         out.insert(o.path, v);

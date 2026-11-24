@@ -140,13 +140,15 @@ What stands in for something not in this tree yet, or binds what will move:
   `hos_fs_save_root`, `hos_fs_save_end`, `hos_mem_region`, `hos_game_language`); `hos_game_language` is a new export of
   `host/nn_applet.c` (the language it already worked out). They move into `host-sys` with the boundary.
 - The content stage runs at `game_init` (`Loader::content_stage`, `script::ContentModules`) and the merged-file step
-  at the layers' publish (`content::merge`): typed patches, member files and the stage's new packs are made into
-  `modcache/files/`. Not ported with them: several mods' whole copies of one archive are not made one (the last
-  layer's is served whole, `host/mods.c`'s `merge_archives`); a new actor's skin and the checks of a mod's model and
-  animations (the C's `RomfsAssets` makers) are not made, a pack spec's `skin` lines are passed over; the game's
-  behaviour-tree schema (`modcache/ainb-schema.txt`) is not made, so a tree that adds nodes is refused;
-  `modcache/files/` is not swept. The output recipes are made (`bntx:` a texture, `bwav:` a `content.sound` made the
-  game's stream, `zs:`). None of it has run in the game yet.
+  at the layers' publish (`content::merge`): several mods' whole copies of one archive made one, typed patches, member
+  files and the stage's new packs (their models and animations checked, their skins made) are made into
+  `modcache/files/`, which is swept to about 1 GiB at each start; a tree that adds nodes is checked against the game's
+  tree schema, made into `modcache/ainb-schema.txt` the first time a mod needs it. The output recipes are made
+  (`bntx:` a texture, `bwav:` a `content.sound` made the game's stream, `zs:`). Changed from the C: the cache's keys
+  take the game's files by their size alone (the `Rom` gives no time of writing), and a new pack's checks are said
+  again from a record beside it rather than `modcache/hashes.txt`. Not ported: two mods' `content.changeActor` of one
+  actor are not said as a conflict (`content::pack::clashes` has no caller), and a new pack that copies another new
+  pack made later is refused (the C made them in rounds). None of it has run in the game yet.
 - The rule sites (`rules.lifeHit`, `rules.lifeInit*`, `rules.heal`/`fall`/`rupees`, `rewards.*`, `rules.price*`,
   `rules.bottle`, `actors.write`, `actors.bind`, `actors.answers.*`, `actors.lights`) are placed for the supported
   build, with the C era's rules over a table in the lifter (`builder/crates/edits`' rules), but no game run of this
@@ -168,10 +170,16 @@ What stands in for something not in this tree yet, or binds what will move:
   takes are refused, watched events are not checked by the service). The workers' messages are delivered at the
   services' together step.
 - `game_control_mods`'s list is made every 15 frames.
-- Hot reload (`api::watch`) reloads folder script mods only. What else the watch finds while the game runs (a served
-  folder's files, a mod added, removed or changed in what a start makes, `mods.json` changed, a package replaced) is
-  logged and applies at the next start: the layers' rebuild, the loader's rescan, the list read again and the map's
-  reload (`api::services::reload`) are not ported, nor is the Mods tab's "Changed while the game runs" note.
+- Hot reload (`api::watch`) reloads folder script mods, and rebuilds the layers when a folder mod's served files
+  change (`Loader::hot_layers`: its content stage run again, the merged files made again where they changed, a path
+  needing a larger size-table entry held to the next start), offering the map's reload when the map loaded a changed
+  path (`api::services::reload`, made at once in dev mode). The offer is in `RELOAD.offer()`/`now()`, but the Mods
+  tab does not draw its line yet (the Mods tab's page is another change's). Not ported: a mod added, removed or
+  changed in what a start makes, `mods.json` changed and a package replaced are logged and apply at the next start
+  (the loader's rescan and the list read again), and the Mods tab's "Changed while the game runs" note. A rebuild
+  needs the start's order and switches; one changed in the Mods tab waits for the next start (the C still rebuilt
+  when only a live script mod was switched). The map's reload is Preview: Link's move back is an actor write of his
+  position and facing, not tried in a game run.
 - `NATIVE_MODS` (`longshot-game/src/lib.rs`) lists every native system mod's `ctor`; a new one joins it with its crate.
 - `longshot mod` (`script::modtool`): the game folder carries the SDK's tools alone (`sdk/tools/`, which the builder
   copies from `assets/modding/packages/mod-tools`); `sdk/sdk.json`, the docs, the types, the templates and the

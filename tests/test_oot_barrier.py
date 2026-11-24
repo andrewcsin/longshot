@@ -18,14 +18,14 @@ no timeout, a wake for another job ending the wait, the core not given up, the s
 
 And the hook sites that put the calls in (host/game/sites.toml barrier.*, host/oot_sites.c; the text patch they
 replaced, nx2/oot_patches.py patch_barrier_wait, is deleted): five replace sites on the sleeps and seven after sites on the
-ORs into polled words, each where the patch put its text. Each place is built with the site's hook as the lifted code runs it (tests/sitetable.py)
+ORs into polled words, each where the patch put its text. Each place is built with the site's hook as the lift lowers it (tests/sitehooks.py)
 and, side by side, with the patch's text there (OLD_PLACES, made-up places of the lift's form), and run over stand-ins that log every call
 (the switch on or off, the wait answering yes or no): the same calls with the same arguments in the same order, and the
 same registers and memory. A wait told the wrong word, or a wake told the wrong block, is caught (the side-by-side run of
 a broken callback must fail). Each sleep site has guards elsewhere in its function (the loop head's loads and the masks'
 slot its wait is told), so a build that moved them does not resolve.
 
-python -I -B tests/test_oot_barrier.py [--cc gcc]
+python -I -B tests/test_oot_barrier.py [--cc clang] [--cargo cargo]
 """
 import argparse
 import os
@@ -34,11 +34,12 @@ import sys
 import tempfile
 from pathlib import Path
 
-RUN_ALL_ARGS = ["--cc", "gcc"]
+RUN_ALL_ARGS = ["--cc", "{clang}", "--cargo", "{cargo}"]
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves this folder off the path)
-from sitecheck import check, site, callback, hooks, slot, engine_fn  # noqa: E402
+from sitecheck import check, site, callback, slot, engine_fn  # noqa: E402
+import sitehooks  # noqa: E402
 
 
 # (the glue's hos.h: the guest memory as a 64 KB arena at 0x80000000; the rest it calls, defined by the fixture)
@@ -520,12 +521,12 @@ def side_by_side(callbacks_text=None):
                   "signature, each with a whole word)" % x.name)
             pc = int(call.split("0x")[1].split("ULL")[0], 16) - 4
             check(pc == int(x.function[2:], 16) + x.offset, "%s is not at the call whose return address the patch named" % x.name)
-            hook = (hooks.call_replaced(hooks.line(x), pc, 0x85106220) + "\n" + call + "\n" + hooks.REPLACE_END + "\n"
+            hook = (sitehooks.line(x, pc, 0x85106220) + "\n" + call + "\n" + sitehooks.REPLACE_END + "\n"
                     + lifted[len(call) + 1:])
             old = old.replace("\n{ A64_POLL(c); goto", "\n{ goto")
             hook = hook.replace("\n{ A64_POLL(c); goto", "\n{ goto")
         else:
-            hook = lifted + hooks.line(x) + "\n"
+            hook = lifted + sitehooks.line(x) + "\n"
         # (the loops' back-edges go nowhere here: each place is one run of its text)
         hook = "".join(line for line in hook.splitlines(True) if "goto L_" not in line)
         old = "".join(line for line in old.splitlines(True) if "goto L_" not in line)
@@ -547,7 +548,7 @@ def run_side(cc, tmp, code, name):
     d.mkdir()
     (d / "side.c").write_text(code, encoding="utf-8", newline="\n")
     r = subprocess.run([cc, "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", str(d / "side.c"),
-                        "-o", str(d / "side.exe")], capture_output=True, text=True)
+                        *sitehooks.objects(d, code), "-o", str(d / "side.exe")], capture_output=True, text=True)
     check(r.returncode == 0, "the side-by-side run (%s) does not compile:\n%s%s" % (name, r.stdout, r.stderr))
     return subprocess.run([str(d / "side.exe")], capture_output=True, text=True, timeout=60)
 
@@ -579,8 +580,10 @@ def sites_checks(cc, tmp):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    p.add_argument("--cc", default="gcc")
+    p.add_argument("--cc", default="clang")
+    p.add_argument("--cargo")
     a = p.parse_args()
+    sitehooks.use(a.cc, a.cargo)
     header = (ROOT / "host" / "oot_barrier.h").read_text(encoding="utf-8")
     glue = (ROOT / "host" / "oot_barrier.c").read_text(encoding="utf-8")
     env = {k: v for k, v in os.environ.items() if not k.startswith("HOS_")}

@@ -503,7 +503,7 @@ fn the_starts_layers_follow_the_list_and_leave_out_links() {
     let mut l = Loader::new(config(&disk, Vec::new()));
     l.scan();
     let layers = content::layers::Layers::new();
-    assert_eq!(l.publish_layers(&layers), 3, "a's two and b's one; not the link, not the mod that is off");
+    assert_eq!(l.publish_layers(&layers, None), 3, "a's two and b's one; not the link, not the mod that is off");
     let table = layers.live();
     let x = table.find(&content::layers::key("UI/x.bin")).unwrap();
     assert_eq!(x.served(), Some(Path::new("/g/mods/a/romfs/UI/x.bin")), "the mod lower in the list wins");
@@ -520,7 +520,7 @@ fn no_romfs_publishes_nothing() {
     let mut l = Loader::new(config(&disk, Vec::new()));
     l.scan();
     let layers = content::layers::Layers::new();
-    assert_eq!(l.publish_layers(&layers), 0);
+    assert_eq!(l.publish_layers(&layers, None), 0);
     assert!(layers.live().is_empty());
 }
 

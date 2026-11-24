@@ -88,7 +88,7 @@ pub extern "C" fn game_init() -> c_int {
     }
     let mut loader = api::loader::Loader::new(runtime::loader_config(&game_dir, &hosts));
     loader.scan();
-    loader.publish_layers(&content::layers::LAYERS);
+    loader.publish_layers(&content::layers::LAYERS, Some((&content::restbl::HostSizes, &game_dir.join("modcache"))));
     mods_page::set_tab(loader.tab());
     runtime::prepare(runtime::Start { hosts, game_dir, loader });
     game_sites::phase::add(

@@ -195,6 +195,113 @@ class RendererDepsTests(unittest.TestCase):
         self.assertLess(main.index("    if still:\n        return 1"), main.index("rekey_depfiles(jobs)"))
         # (the objects rekey_depfiles caches by their depfile's key go to the object store with the rest)
         self.assertLess(main.index("rekey_depfiles(jobs)"), main.index('"object store: %d new objects to it" % object_store.share('))
+        # (fresh worktrees resolve depfile sidecars from the store before planning keys and fetching objects)
+        self.assertLess(main.index("apply_store_depfiles(jobs, OBJ_STORE)"),
+                        main.index("got = object_store.fetch(OBJ_STORE, OBJ_CACHE"))
+
+    def test_fresh_worktree_fetches_depfile_keyed_object_from_store_and_misses_on_header_edit(self):
+        """A fresh worktree without local .d depfiles resolves depfile sidecars from OBJ_STORE against its own headers,
+        reusing unchanged objects (0 compiles) while immediately missing when any listed header is edited or removed."""
+        d = Path(self.temporary.name)
+        store = d / "obj-store" / "0123456789abcdef"
+        store.mkdir(parents=True)
+        cc_script = d / "fake_cc.py"
+        cc_script.write_text(FAKE_CC)
+        fl = [str(cc_script), "-MD"]
+
+        def make_worktree(name, header_a=b"/* a v1 */\n", header_unused=b"/* u v1 */\n"):
+            wt = d / name
+            vk = wt / "gpu" / "vk"
+            obj_dir = wt / "work" / "obj"
+            cache = wt / "work" / "objcache"
+            for p in (vk, obj_dir, cache):
+                p.mkdir(parents=True)
+            (vk / "vk_api.h").write_bytes(header_a)
+            (vk / "vk_unused.h").write_bytes(header_unused)
+            src = vk / "vk_draw.cpp"
+            src.write_bytes(b'#include "vk_api.h"\n')
+            return wt, (str(vk),), src, str(obj_dir / "vk_draw.o"), cache
+
+        # 1. Worktree 1 compiles vk_draw.cpp, rekeys its depfile, and shares both the .o and depfile sidecar to OBJ_STORE
+        _, roots1, src1, obj1, cache1 = make_worktree("wt1")
+        with mock.patch.object(build, "OBJ_CACHE", str(cache1)), mock.patch.object(build, "OBJ_STORE", str(store)), \
+                mock.patch.object(build, "GATE", None), mock.patch.dict(build.DEPFILE_JOBS, {}, clear=True), \
+                mock.patch.dict(build.PLANNED, {}, clear=True):
+            build._HEADER_DIGESTS.clear()
+            blob1 = build.tree_headers(*roots1)
+            deps1 = build.renderer_deps(blob1, roots1, obj1)
+            job1 = (sys.executable, str(src1), obj1, fl, deps1)
+            build.DEPFILE_JOBS[obj1] = (blob1, roots1, b"")
+            build.PLANNED[(str(src1), obj1)] = build.object_key(str(src1), fl, deps1)
+            _, _, err = build.compile_one(job1)
+            self.assertIsNone(err)
+            build.rekey_depfiles([job1])
+            build.object_store.share(str(cache1), str(store))
+
+        # 2. Fresh Worktree 2 (no local .d, different unrelated vk_unused.h!) fetches from OBJ_STORE without compiling
+        _, roots2, src2, obj2, cache2 = make_worktree("wt2", header_a=b"/* a v1 */\n", header_unused=b"/* u v2 */\n")
+        self.assertFalse(os.path.exists(build.depfile_of(obj2)))
+        with mock.patch.object(build, "OBJ_CACHE", str(cache2)), mock.patch.object(build, "OBJ_STORE", str(store)), \
+                mock.patch.object(build, "GATE", None), mock.patch.dict(build.DEPFILE_JOBS, {}, clear=True), \
+                mock.patch.dict(build.PLANNED, {}, clear=True):
+            build._HEADER_DIGESTS.clear()
+            blob2 = build.tree_headers(*roots2)
+            self.assertNotEqual(blob2, blob1)   # (blob alone would miss because vk_unused.h differs)
+            deps2 = build.renderer_deps(blob2, roots2, obj2)
+            self.assertEqual(deps2, blob2)      # (no local .d yet)
+            jobs2 = [(sys.executable, str(src2), obj2, fl, deps2)]
+            build.DEPFILE_JOBS[obj2] = (blob2, roots2, b"")
+            build.apply_store_depfiles(jobs2, str(store))
+            self.assertTrue(jobs2[0][4].startswith(build.DEPFILE_DEPS))
+            got = build.object_store.fetch(str(store), str(cache2), [build.PLANNED[(str(src2), obj2)]])
+            self.assertEqual(got, 1)
+            # (compile_one must link from cache without starting the compiler)
+            with mock.patch.object(build.subprocess, "Popen", side_effect=AssertionError("should not compile")):
+                _, secs, err = build.compile_one(jobs2[0])
+            self.assertEqual((secs, err), (0.0, None))
+            self.assertIn(b"a v1", Path(obj2).read_bytes())
+            self.assertTrue(os.path.exists(build.depfile_of(obj2)))   # (local .d materialized for subsequent builds)
+
+        # 3. Fresh Worktree 3 edits vk_api.h (even a comment!): sidecar re-hashes local disk -> immediate MISS & recompile
+        _, roots3, src3, obj3, cache3 = make_worktree("wt3", header_a=b"/* a v1 + comment */\n")
+        with mock.patch.object(build, "OBJ_CACHE", str(cache3)), mock.patch.object(build, "OBJ_STORE", str(store)), \
+                mock.patch.object(build, "GATE", None), mock.patch.dict(build.DEPFILE_JOBS, {}, clear=True), \
+                mock.patch.dict(build.PLANNED, {}, clear=True):
+            build._HEADER_DIGESTS.clear()
+            blob3 = build.tree_headers(*roots3)
+            deps3 = build.renderer_deps(blob3, roots3, obj3)
+            jobs3 = [(sys.executable, str(src3), obj3, fl, deps3)]
+            build.DEPFILE_JOBS[obj3] = (blob3, roots3, b"")
+            build.apply_store_depfiles(jobs3, str(store))
+            self.assertEqual(jobs3[0][4], blob3)   # (header edit did not match store -> stays on blob, compiles fresh)
+            self.assertFalse(os.path.exists(build.depfile_of(obj3)))
+            _, _, err = build.compile_one(jobs3[0])
+            self.assertIsNone(err)
+            self.assertIn(b"a v1 + comment", Path(obj3).read_bytes())
+
+        # 4. Path-traversal sidecar entries (e.g. "../outside.h") are rejected safely
+        self.assertIsNone(build.resolve_depfile_entries([(0, "../escape.h")], roots3))
+        self.assertIsNone(build.resolve_depfile_entries([(99, "vk_api.h")], roots3))
+        self.assertIsNone(build.resolve_depfile_entries([(0, "/abs/vk_api.h")], roots3))
+
+        # 5. Canonical (root_index, relpath) ordering: depfile digest matches across worktrees even when roots'
+        # filesystem paths sort in opposite alphabetical order (e.g. host under C:\... vs work/gen under D:\...)
+        r1a, r1b = d / "order1" / "a_host", d / "order1" / "z_gen"
+        r2a, r2b = d / "order2" / "z_host", d / "order2" / "a_gen"
+        for p in (r1a, r1b, r2a, r2b):
+            p.mkdir(parents=True)
+        for p in (r1a, r2a):
+            (p / "hos.h").write_bytes(b"int hos;\n")
+        for p in (r1b, r2b):
+            (p / "a64.h").write_bytes(b"int a64;\n")
+        o1, o2 = str(d / "order1" / "x.o"), str(d / "order2" / "x.o")
+        esc = lambda p: str(p).replace("\\", "/").replace(" ", "\\ ")
+        Path(build.depfile_of(o1)).write_text("%s: x.c %s %s\n" % (esc(o1), esc(r1a / "hos.h"), esc(r1b / "a64.h")))
+        Path(build.depfile_of(o2)).write_text("%s: x.c %s %s\n" % (esc(o2), esc(r2a / "hos.h"), esc(r2b / "a64.h")))
+        build._HEADER_DIGESTS.clear()
+        d1 = build.renderer_deps(BLOB, (str(r1a), str(r1b)), o1)
+        d2 = build.renderer_deps(BLOB, (str(r2a), str(r2b)), o2)
+        self.assertEqual(d1, d2)
 
 
 if __name__ == "__main__":

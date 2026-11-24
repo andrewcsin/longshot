@@ -148,4 +148,32 @@ with tempfile.TemporaryDirectory() as top:
     not_dir = Path(top, "store-file")
     not_dir.write_bytes(b"")
     assert object_store.prune(str(not_dir)) == (0, 0)
+
+    # (depfile sidecars: stored under <store>/depfiles/, checked with has(), and pruned past days)
+    dstore = store_root / "abcdef0123456789"
+    dstore.mkdir(parents=True)
+    (dstore / (A + ".o")).write_bytes(b"obj a")
+    assert object_store.has(str(dstore), A) and not object_store.has(str(dstore), B)
+    entries = [[0, "vk_draw.h"], [1, "render/rx.h"]]
+    assert object_store.share_depfile(str(dstore), "s" * 40, entries)
+    with mock.patch.object(object_store.os, "replace", side_effect=AssertionError("identical sidecar should not be rewritten")):
+        assert object_store.share_depfile(str(dstore), "s" * 40, entries)
+    assert object_store.fetch_depfile(str(dstore), "s" * 40) == [(0, "vk_draw.h"), (1, "render/rx.h")]
+    assert object_store.fetch_depfile(str(dstore), "missing") is None
+    # (corrupt sidecar JSON returns None rather than raising)
+    sidecar_dir = dstore / object_store.DEPFILE_DIR
+    (sidecar_dir / ("bad" + ".json")).write_text("{not json", encoding="utf-8")
+    assert object_store.fetch_depfile(str(dstore), "bad") is None
+    # (stale sidecars older than KEEP_DAYS are pruned, while recently touched sidecars stay)
+    now = time.time()
+    assert object_store.share_depfile(str(dstore), "f" * 40, entries)
+    old_sidecar = sidecar_dir / ("s" * 40 + ".json")
+    fresh_sidecar = sidecar_dir / ("f" * 40 + ".json")
+    os.utime(old_sidecar, (now - 20 * 86400, now - 20 * 86400))
+    os.utime(fresh_sidecar, (now - 60, now - 60))
+    os.utime(dstore / (A + ".o"), (now - 60, now - 60))
+    with mock.patch.dict(os.environ, {"LONGSHOT_OBJ_STORE": str(store_root), "LONGSHOT_OBJ_STORE_GB": "100",
+                                      "LONGSHOT_OBJ_STORE_DAYS": "14"}):
+        object_store.prune(str(store_root), now=now)
+    assert not old_sidecar.exists() and fresh_sidecar.exists()
 print("ok: one object store for every work folder, and its clean-up, also past a folder it cannot read")

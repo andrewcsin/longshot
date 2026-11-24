@@ -18,7 +18,8 @@ gen/ the compile builds, with a key that skips an unchanged lift.
 - [`src/whole/files.rs`](src/whole/files.rs): the other gen/ files: the function table, the boot constants, the import
   stubs, the runtime (`builder/rt`, embedded) and `rt/a64_config.h`.
 - [`src/whole/host.rs`](src/whole/host.rs): what the lift reads of `host/`: the HLE functions and the entry hooks.
-- [`src/whole/store.rs`](src/whole/store.rs): the lifts' store, whole lifts hard-linked by key for other work folders.
+- [`src/whole/store.rs`](src/whole/store.rs): the lifts' store, whole lifts hard-linked by key for other work folders,
+  kept by last use (two weeks, within 1 GB), never the newest nor one in use.
 - [`build.rs`](build.rs), [`key_crates.rs`](key_crates.rs): the lifter's own key (`LIFTER_SOURCES`) and `EDITS_SOURCES`.
 
 ## Used by / uses

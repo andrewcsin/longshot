@@ -333,9 +333,11 @@ static void call_guest(Ctx *c, uint64_t addr, uint64_t sp, const char *what) {
    every build as --user (LongshotLauncher Core/Saves.cs LongshotRoot), so a game started by itself (RecompLauncher, a shortcut)
    keeps the same saves. The settings stay where options_path.c puts them (the game folder's longshot_options.ini, which
    RecompLauncher writes, when there is no --user).
-   A user/ folder beside the executable from before is moved there the first time, entry by entry. Anything that
-   cannot be moved keeps the old place, and so does an entry the new place has already (a launcher's saves there: the two
-   are never mixed). --user still wins.
+   A user/ folder beside the executable from before is moved there the first time, entry by entry: each copied whole into the
+   new place, then all renamed to their names, then the move committed, and only then the old entries deleted, so a start cut
+   at any point (the PC lost power, the game killed) leaves every save in the place the next start uses (see SAVES_MOVING).
+   Anything that cannot be moved keeps the old place, and so does any entry of the same name the new place has already (a
+   launcher's saves there: the two are never mixed). --user still wins.
    (linux) A symbolic link in it, to saves the player keeps elsewhere (a synced folder, another drive), is made again in the
    new place, to the same folder, and never entered. It was moved as it stood, and one written from where it stood
    ("../../saves") then named nothing; from another drive it was copied as the folder it names and delete_tree emptied
@@ -382,6 +384,7 @@ static int copy_link(const char *from, const char *to) {   /* (to what it names,
     return symlink(target, to) == 0;
 }
 #endif
+#ifdef _WIN32   /* (an entry with a link in it: not moved on Windows, see saves_dir) */
 static int has_link(const char *p) {
     if (is_link(p)) return 1;
     if (!is_dir(p)) return 0;
@@ -401,6 +404,7 @@ static int has_link(const char *p) {
     }
     return found;
 }
+#endif
 static int copy_tree(const char *from, const char *to) {
     if (is_link(from)) return copy_link(from, to);
     if (!is_dir(from)) {
@@ -453,6 +457,71 @@ static int save_work_pending(const char *beside) {
     const DWORD e = GetLastError();
     return e != ERROR_FILE_NOT_FOUND && e != ERROR_PATH_NOT_FOUND;
 }
+/* (longshot) The move's own names in the new place: an entry copied under ".moving-<name>" until it is whole, then renamed to
+   its name; the names of one move (".moving-names") while it renames them in, renamed ".moved-names" once all are in: the
+   move's commit, after which the old place's entries of those names are deleted. A start that finds ".moved-names" finishes
+   that deletion and uses the new place; one that finds ".moving-names" takes the copies it names out of the new place (the
+   old place still has every entry), and every ".moving-*" left by a cut copy goes. A cut start never leaves the saves in
+   neither place, nor in both with the old place used. */
+#define SAVES_MOVING ".moving-"
+#define SAVES_MOVING_LIST ".moving-names"
+#define SAVES_MOVED_LIST ".moved-names"
+static int saves_list_path(char *out, size_t cap, const char *dir, const char *name) {
+    return snprintf(out, cap, "%s" SEP_S "%s", dir, name) < (int)cap;
+}
+/* (the names of a list, each on its line: fn(arg, name) for each; 0 when it cannot be read) */
+static int saves_each_listed(const char *list, void (*fn)(void *, const char *), void *arg) {
+    FILE *f = fopen(list, "rb");
+    if (!f) return 0;
+    char line[HOS_PATH_CAP];
+    while (fgets(line, sizeof line, f)) {
+        line[strcspn(line, "\r\n")] = 0;
+        if (line[0] && strcmp(line, ".") && strcmp(line, "..") && !strchr(line, '/') && !strchr(line, '\\')) fn(arg, line);
+    }
+    fclose(f);
+    return 1;
+}
+struct saves_pair { const char *old_place, *new_place; int left; };
+static void saves_delete_old(void *arg, const char *name) {   /* (committed: the old place's entry goes) */
+    struct saves_pair *p = (struct saves_pair *)arg;
+    char a[HOS_PATH_CAP];
+    if (snprintf(a, sizeof a, "%s" SEP_S "%s", p->old_place, name) >= (int)sizeof a) return;
+    delete_tree(a);
+    HOS_AF_STEP("saves: an old entry deleted");
+    p->left += GetFileAttributesA(a) != INVALID_FILE_ATTRIBUTES || is_link(a);
+}
+static void saves_undo_copy(void *arg, const char *name) {   /* (not committed: the copy goes, where the old place still has it) */
+    struct saves_pair *p = (struct saves_pair *)arg;
+    char a[HOS_PATH_CAP], b[HOS_PATH_CAP];
+    if (snprintf(a, sizeof a, "%s" SEP_S "%s", p->old_place, name) >= (int)sizeof a ||
+        snprintf(b, sizeof b, "%s" SEP_S "%s", p->new_place, name) >= (int)sizeof b)
+        return;
+    if (GetFileAttributesA(a) != INVALID_FILE_ATTRIBUTES || is_link(a)) delete_tree(b);
+}
+static void saves_clear_moving(const char *dir) {   /* (every .moving-* a cut copy left) */
+    char pattern[HOS_PATH_CAP];
+    if (snprintf(pattern, sizeof pattern, "%s" SEP_S SAVES_MOVING "*", dir) >= (int)sizeof pattern) return;
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA(pattern, &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        char a[HOS_PATH_CAP];
+        if (strncmp(fd.cFileName, SAVES_MOVING, strlen(SAVES_MOVING))) continue;   /* (the posix layer's pattern is loose) */
+        if (snprintf(a, sizeof a, "%s" SEP_S "%s", dir, fd.cFileName) < (int)sizeof a) delete_tree(a);
+    } while (FindNextFileA(h, &fd));
+    FindClose(h);
+}
+/* (an entry, a folder most often, renamed to its name in the new place, on the disk once done: hos_af_move's
+   MOVEFILE_REPLACE_EXISTING is a file's alone on Windows, and none is there to replace) */
+static int saves_rename(const char *from, const char *to) {
+    HOS_AF_STEP("saves: an entry renamed: before");
+    if (!MoveFileExA(from, to, MOVEFILE_WRITE_THROUGH)) return 0;
+#ifndef _WIN32
+    hos_af_sync_folder(to);
+#endif
+    HOS_AF_STEP("saves: an entry renamed: after");
+    return 1;
+}
 static const char *saves_dir(const char *beside) {
     static char dir[HOS_PATH_CAP];
     if (is_link(beside)) return beside;
@@ -478,63 +547,100 @@ static const char *saves_dir(const char *beside) {
     CreateDirectoryA(dir, NULL);
 #endif
     if (GetFileAttributesA(dir) == INVALID_FILE_ATTRIBUTES) return beside;
+    char moving[HOS_PATH_CAP], moved_list[HOS_PATH_CAP];
+    if (!saves_list_path(moving, sizeof moving, dir, SAVES_MOVING_LIST) || !saves_list_path(moved_list, sizeof moved_list, dir, SAVES_MOVED_LIST))
+        return beside;
+    struct saves_pair pair = {beside, dir, 0};
+    /* (a move that committed, cut before the old place's entries were all deleted: the new place is the saves' place) */
+    if (GetFileAttributesA(moved_list) != INVALID_FILE_ATTRIBUTES) {
+        saves_each_listed(moved_list, saves_delete_old, &pair);
+        if (!pair.left) DeleteFileA(moved_list), RemoveDirectoryA(beside);
+        else hos_log("saves: %d of %s's moved entries could not be deleted yet: tried again at the next start", pair.left, beside);
+        saves_clear_moving(dir);
+        return dir;
+    }
+    /* (a move cut before its commit: its copies out of the new place, the old place has every entry) */
+    if (saves_each_listed(moving, saves_undo_copy, &pair)) DeleteFileA(moving);
+    saves_clear_moving(dir);
     char pattern[HOS_PATH_CAP];
     snprintf(pattern, sizeof pattern, "%s" SEP_S "*", beside);
-    int moved = 0, kept = 0;
 #ifndef _WIN32   /* (copy_link's: Linux only) */
     char real[HOS_PATH_CAP];
     move_old = realpath(beside, real), move_from = beside, move_new = dir;
 #endif
-    /* (looked at first, then moved: with an entry the new place has already, the old place is kept, and it keeps them all.
-       The others used to go all the same, and the game then ran here without them. So does one that cannot go, a copy that
-       fails (a full disk): the entries that went before it come back, and a copied one's old place goes only once all are
-       there. They used to stay in the new place, and the next start found them there and kept the old place without them) */
-    struct { char *name; int copied; } *went = NULL;
-    size_t n_went = 0;
-    for (int move = 0; move < 2 && !kept; move++) {
+    /* (looked at first, then copied: with an entry the new place has already, the old place is kept, and it keeps them all.
+       Each entry is copied whole under ".moving-<name>"; none is renamed out of the old place, which keeps every entry until
+       the commit. One that cannot go (a copy that fails: a full disk) keeps the old place, and the copies go) */
+    char **names = NULL;
+    size_t n_names = 0, renamed = 0, text_len = 0;
+    int kept = 0;
+    for (int copy = 0; copy < 2 && !kept; copy++) {
         WIN32_FIND_DATAA fd;
         HANDLE h = FindFirstFileA(pattern, &fd);
         if (h == INVALID_HANDLE_VALUE) return dir;
         do {
-            if (!strcmp(fd.cFileName, ".") || !strcmp(fd.cFileName, "..") || !strcmp(fd.cFileName, "save-work") || (move && kept)) continue;
+            if (!strcmp(fd.cFileName, ".") || !strcmp(fd.cFileName, "..") || !strcmp(fd.cFileName, "save-work") || kept) continue;
             char from[HOS_PATH_CAP], to[HOS_PATH_CAP];
-            snprintf(from, sizeof from, "%s" SEP_S "%s", beside, fd.cFileName);
-            snprintf(to, sizeof to, "%s" SEP_S "%s", dir, fd.cFileName);
-            if (!move) {
-                kept += GetFileAttributesA(to) != INVALID_FILE_ATTRIBUTES;
+            if (snprintf(from, sizeof from, "%s" SEP_S "%s", beside, fd.cFileName) >= (int)sizeof from ||
+                snprintf(to, sizeof to, "%s" SEP_S SAVES_MOVING "%s", dir, fd.cFileName) >= (int)sizeof to ||
+                strchr(fd.cFileName, '\n') || strchr(fd.cFileName, '\r')) {
+                kept++;
                 continue;
             }
-            void *more = realloc(went, (n_went + 1) * sizeof *went);
+            if (!copy) {
+                char there[HOS_PATH_CAP];
+                snprintf(there, sizeof there, "%s" SEP_S "%s", dir, fd.cFileName);
+                kept += GetFileAttributesA(there) != INVALID_FILE_ATTRIBUTES || is_link(there);
+                continue;
+            }
+            void *more = realloc(names, (n_names + 1) * sizeof *names);
             char *name = more ? _strdup(fd.cFileName) : NULL;
-            if (more) went = more;
+            if (more) names = (char **)more;
             if (!name) kept++;
 #ifdef _WIN32
             else if (has_link(from)) free(name), kept++;   /* (a link is not made again on Windows: the old place keeps all) */
 #endif
-            else if (!has_link(from) && MoveFileExA(from, to, 0)) went[n_went].name = name, went[n_went++].copied = 0;
-            else if (copy_tree(from, to)) went[n_went].name = name, went[n_went++].copied = 1;
+            else if (copy_tree(from, to)) names[n_names++] = name, text_len += strlen(name) + 1;
             else delete_tree(to), free(name), kept++;
+            HOS_AF_STEP("saves: an entry copied");
         } while (FindNextFileA(h, &fd));
         FindClose(h);
     }
-    for (size_t i = 0; i < n_went; i++) {
-        char from[HOS_PATH_CAP], to[HOS_PATH_CAP];
-        snprintf(from, sizeof from, "%s" SEP_S "%s", beside, went[i].name);
-        snprintf(to, sizeof to, "%s" SEP_S "%s", dir, went[i].name);
-        if (!kept) {
-            moved++;
-            if (went[i].copied) delete_tree(from);
-        } else if (went[i].copied) delete_tree(to);
-        else if (!MoveFileExA(to, from, 0)) hos_log("saves: %s could not come back to %s", to, from);
-        free(went[i].name);
+    /* (the names of this move, then each copy renamed to its name, then the commit) */
+    if (!kept) {
+        char *text = (char *)malloc(text_len + 1);
+        size_t at = 0;
+        for (size_t i = 0; text && i < n_names; i++) at += (size_t)sprintf(text + at, "%s\n", names[i]);
+        if (!text || !hos_atomic_write(moving, text ? text : "", at)) kept++;
+        free(text);
     }
-    free(went);
+    for (size_t i = 0; i < n_names && !kept; i++) {
+        char from[HOS_PATH_CAP], to[HOS_PATH_CAP];
+        snprintf(from, sizeof from, "%s" SEP_S SAVES_MOVING "%s", dir, names[i]);
+        snprintf(to, sizeof to, "%s" SEP_S "%s", dir, names[i]);
+        if (saves_rename(from, to)) renamed++;
+        else kept++;
+    }
+    if (!kept && !hos_af_move(moving, moved_list)) kept++;
+    if (kept) {
+        for (size_t i = 0; i < n_names; i++) {
+            char a[HOS_PATH_CAP];
+            snprintf(a, sizeof a, "%s" SEP_S "%s%s", dir, i < renamed ? "" : SAVES_MOVING, names[i]);
+            delete_tree(a);
+        }
+        DeleteFileA(moving);
+    }
+    for (size_t i = 0; i < n_names; i++) free(names[i]);
+    free(names);
     if (kept) {
         hos_log("saves: %d of %s's entries could not go to %s: the saves stay in %s", kept, beside, dir, beside);
         return beside;
     }
+    /* (committed: the old place's entries go; one that cannot is deleted at the next start) */
+    saves_each_listed(moved_list, saves_delete_old, &pair);
+    if (!pair.left) DeleteFileA(moved_list);
     RemoveDirectoryA(beside);
-    if (moved) {
+    if (n_names) {
         char note[HOS_PATH_CAP];
         const char *sep = strrchr(beside, SEP);
         snprintf(note, sizeof note, "%.*s" SEP_S "saves-moved.txt", sep ? (int)(sep - beside) : 0, beside);

@@ -15,8 +15,8 @@ use super::host::Drawn;
 use super::Services;
 
 /// Features that are here, but Preview: built and tested without the game, absent until a game run shows them
-/// (services_game.c kept them false the same way).
-const PREVIEW_ABSENT: [&str; 2] = ["world.ray", "game.textShown"];
+/// (services_game.c kept them false the same way). A camera rig's `collide` casts its rays as `world.ray` does.
+const PREVIEW_ABSENT: [&str; 3] = ["world.ray", "game.textShown", "camera.override.collide"];
 
 fn state_has(bit: u32) -> bool {
     oot::state::features() & bit == bit
@@ -101,6 +101,7 @@ fn sites_of(name: &str) -> &'static [&'static str] {
         "items.granted" => &["items.pouchAdded"],
         "camera.override.near" => &["camera.lens"],
         "camera.override.drivePlayerFacing" => &["camera.update"],
+        "camera.override.collide" => &["physics.stepped", "physics.steppedOther"],
         _ => &[],
     }
 }
@@ -189,6 +190,7 @@ fn named(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn) -> boo
         "camera.override.near" => state_has(st::MODE),
         // (and the view site, where the game's own view shows how its camera's yaw turns the view)
         "camera.override.drivePlayerFacing" => state_has(st::MODE) && game_sites::placed("camera.view"),
+        "camera.override.collide" => state_has(st::MODE) && oot::rays::features() & oot::rays::ON != 0,
         "audio.setGroupVolume" | "audio.duck" => audio_groups,
         "net" | "net.connect" | "net.fetch" => host_sys::net::available(host_sys::net::Kind::WebSocket),
         "ipc" | "ipc.connect" => host_sys::net::available(host_sys::net::Kind::Ipc),

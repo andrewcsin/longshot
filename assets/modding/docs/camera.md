@@ -85,6 +85,7 @@ mouse.moved.on(({ dx, dy }) => {        // mouse look: a pointer capture's movem
 | `fov` | 5 to 140 degrees | the game's |
 | `blendSeconds` | How long the view eases from the game's to the rig's when the override begins, 0 to 5. Releasing is at once | 0 |
 | `drivePlayerFacing` | `true`: the game's own camera turns with the view, so the left stick walks Link where you look and his camera is behind him when you release. The mouse look leaves the game's camera alone meanwhile. It takes hold after the first frames (once the game has built a view of its own). `has("camera.override.drivePlayerFacing")`; Preview: read from the game's code, not seen in a run yet | `false` |
+| `collide` | `true`: the eye is kept out of the walls between it and its pivot (Link at the offset's height on a rig on Link; the target on a `"target"` rig in the world; another rig is an `ArgumentError`), 0.2 m in front of what a ray from the pivot hits. The ray is cast each frame as `world.ray` casts it, and its answer used from the next, so a wall is felt a frame or two after the eye reaches it. `has("camera.override.collide")` is false while `has("world.ray")` is (no run has shown the game's rays yet) | `false` |
 | `near` | The near plane in metres, 0.01 to 10: nothing closer to the eye is drawn. An eye inside Link's head wants it just past the head (about 0.2), so the inside of his face is not drawn. The game's is back once the override ends. `has("camera.override.near")`; Preview: read from the game's code, not seen in a run yet | the game's |
 
 - Angles are degrees: the yaw about the world's up from +z toward +x (an actor's yaw), the pitch up from level. A rig
@@ -98,10 +99,11 @@ mouse.moved.on(({ dx, dy }) => {        // mouse look: a pointer capture's movem
 - An option this game build does not have is a `NotAvailableError`: each has its own feature,
   `has("camera.override.near")` and so on, for a mod that can do without it.
 - In the fake game a rig is drawn at once (no blend), on `game.player`'s position and facing; `game.camera.view.near`
-  is the rig's near plane (null: the game's) and `game.camera.view.drivesPlayerFacing` its `drivePlayerFacing`, and `game.removed.add("camera.override.near")` makes a build without it.
+  is the rig's near plane (null: the game's) and `game.camera.view.drivesPlayerFacing` its `drivePlayerFacing`, and `game.removed.add("camera.override.near")` makes a build without it. `collide` is there once the test gives
+  `game.allowRay(cast)` a world to cast against (the fake casts at once, with no frame of delay).
 
-Not in this version (spec 9.10): `bone` (an eye on a bone of Link's model, as his head), `collide`, and hiding a
-part of Link's model. Each needs something of the game Longshot cannot reach yet; `offset` above Link's feet stands in
+Not in this version (spec 9.10): `bone` (an eye on a bone of Link's model, as his head) and hiding a part of Link's
+model. Each needs something of the game Longshot cannot reach yet; `offset` above Link's feet stands in
 for his head, and `near` keeps the inside of it from being drawn.
 
 ## Pausing the game and hiding the HUD

@@ -229,6 +229,8 @@ export class FakeGame {
     // to cast against, options.ray or allowRay)
     this._ray = options.ray ?? null;
     if (!this._ray) this.removed.add("world.ray");
+    // (a camera rig's collide casts as world.ray does: absent with it)
+    if (!this._ray) this.removed.add("camera.override.collide");
     // (content.flag's saved flags: built, Preview until a game run shows a save keeping them, as the host's has() says:
     // docs/dev/reference/content.md#new-flags-in-the-games-list)
     this.removed.add("content.flag.saved");
@@ -593,6 +595,7 @@ export class FakeGame {
   allowRay(cast) {
     this._ray = cast;
     this.removed.delete("world.ray");
+    this.removed.delete("camera.override.collide");
     return this;
   }
 

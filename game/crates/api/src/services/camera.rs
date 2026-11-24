@@ -61,7 +61,20 @@ struct Rig {
     near: f64,
     /// The player camera's yaw follows the view's.
     drive_facing: bool,
+    /// The eye is kept out of the walls between it and its pivot ...
+    collide: bool,
+    /// ... within this many metres of the pivot (infinite: as far as the rig puts it), as the last ray found ...
+    reach: f64,
+    /// ... and the ray asked for the next (its slot and the frame it was asked in).
+    ray: Option<(usize, i64)>,
 }
+
+/// A colliding rig's eye is kept this far (metres) in front of what its ray hit ...
+pub const COLLIDE_CLEARANCE: f64 = 0.2;
+/// ... and at least this far from its pivot.
+pub const COLLIDE_MIN: f64 = 0.1;
+/// A colliding rig's ray not cast in this many frames is given up and asked again.
+pub const COLLIDE_FRAMES: i64 = 4;
 
 /// A rig's pitch at most, either way: straight up or down has no yaw.
 pub const PITCH_MAX: f64 = 89.0;
@@ -105,6 +118,12 @@ fn rig_of(r: &CameraRig, start: ([f64; 3], [f64; 3]), now_ns: i64) -> ApiResult<
             pitch_limits[0], pitch_limits[1]
         )));
     }
+    let collide = r.collide.unwrap_or(false);
+    if collide && attach == CameraAttach::World && look != CameraLook::Target {
+        return Err(ApiError::argument(
+            "collide keeps the eye out of the walls between it and Link (attach \"player\") or its target (look \"target\"): this rig has neither",
+        ));
+    }
     let near = r.near.unwrap_or(0.0);
     if r.near.is_some() && !oot::camera::NEAR_RANGE.contains(&near) {
         let (lo, hi) = (oot::camera::NEAR_RANGE.start(), oot::camera::NEAR_RANGE.end());
@@ -128,6 +147,9 @@ fn rig_of(r: &CameraRig, start: ([f64; 3], [f64; 3]), now_ns: i64) -> ApiResult<
         blend_ns,
         near,
         drive_facing: r.drive_player_facing.unwrap_or(false),
+        collide,
+        reach: f64::INFINITY,
+        ray: None,
     })
 }
 
@@ -156,6 +178,8 @@ impl Override {
             blend_ns: r.blend_ns,
             near: r.near,
             drive_facing: r.drive_facing,
+            collide: r.collide,
+            reach: r.reach,
         }
     }
 
@@ -235,6 +259,24 @@ pub struct Projected {
     pub on_screen: bool,
 }
 
+/// How far from its pivot a colliding rig's eye may be, by its ray's answer: in front of what it hit, else anywhere.
+fn reach_of(a: &oot::rays::Answer) -> f64 {
+    if a.hit == Some(true) && a.distance.is_finite() {
+        (f64::from(a.distance) - COLLIDE_CLEARANCE).max(COLLIDE_MIN)
+    } else {
+        f64::INFINITY
+    }
+}
+
+/// The point `by` metres past `to` on the line from `from`.
+fn beyond(from: [f64; 3], to: [f64; 3], by: f64) -> [f64; 3] {
+    let d = (0..3).map(|i| (to[i] - from[i]).powi(2)).sum::<f64>().sqrt();
+    if d <= 1e-9 {
+        return to;
+    }
+    core::array::from_fn(|i| to[i] + (to[i] - from[i]) * by / d)
+}
+
 fn far_off(v: &Vec3) -> bool {
     !(v.x.abs() <= CAMERA_FAR && v.y.abs() <= CAMERA_FAR && v.z.abs() <= CAMERA_FAR)
 }
@@ -310,6 +352,40 @@ impl CameraService {
         let mut moved = false;
         for (_, _, o) in self.over.iter_mut() {
             moved |= o.turn(stick, dt);
+        }
+        if moved {
+            self.publish();
+        }
+    }
+
+    /// The frame's rays of a colliding rig (the main thread, each frame): the answer of the last taken as its reach,
+    /// and the next asked from its pivot to its eye, a clearance beyond. The view site keeps the eye within the reach,
+    /// so a wall is felt a frame or two after the eye reaches it.
+    pub(crate) fn collide_step(&mut self, main: &MainThread, frame: i64) {
+        let mut moved = false;
+        for (_, _, o) in self.over.iter_mut() {
+            if !o.rig.collide {
+                continue;
+            }
+            if let Some((slot, asked)) = o.rig.ray {
+                if let Some(a) = oot::rays::take(main, slot) {
+                    o.rig.ray = None;
+                    let reach = reach_of(&a);
+                    moved |= reach.to_bits() != o.rig.reach.to_bits();
+                    o.rig.reach = reach;
+                } else if frame.saturating_sub(asked) >= COLLIDE_FRAMES {
+                    oot::rays::cancel(main, slot);
+                    o.rig.ray = None;
+                }
+            }
+            if o.rig.ray.is_none()
+                && let Some((pivot, eye)) = oot::camera::reach_ray(&o.view())
+            {
+                let to = beyond(pivot, eye, COLLIDE_CLEARANCE);
+                #[allow(clippy::cast_possible_truncation, reason = "a place in a map, within 100 km: a float's")]
+                let ask = oot::rays::Ask { from: pivot.map(|v| v as f32), to: to.map(|v| v as f32) };
+                o.rig.ray = oot::rays::ask(main, &ask).map(|slot| (slot, frame));
+            }
         }
         if moved {
             self.publish();
@@ -516,6 +592,7 @@ impl Services {
         for (given, name) in [
             (rig.near.is_some(), "camera.override.near"),
             (rig.drive_player_facing.is_some(), "camera.override.drivePlayerFacing"),
+            (rig.collide.is_some(), "camera.override.collide"),
         ] {
             if given && !Feature::by_name(name).is_some_and(|f| self.feature(f)) {
                 return Err(ApiError::not_available(name));
@@ -527,6 +604,10 @@ impl Services {
     fn override_release(&self, main: &MainThread, id: &ModId, h: Handle) -> Option<LiveKey> {
         let mut c = self.camera.borrow_mut();
         let o = c.over.remove(id, h)?;
+        if let Some((slot, _)) = o.rig.ray {
+            oot::rays::cancel(main, slot);
+            oot::rays::idle(main);
+        }
         c.publish();
         drop(c);
         self.claims.borrow_mut().release(main, id.as_str(), "camera");
@@ -754,6 +835,9 @@ mod tests {
         assert!(!r.drive_facing, "left out: the game's camera keeps its own yaw");
         let facing = CameraRig { drive_player_facing: Some(true), ..CameraRig::default() };
         assert!(rig_of(&facing, START, 0).expect("a rig").drive_facing);
+        let collide = CameraRig { collide: Some(true), attach: Some(CameraAttach::Player), ..CameraRig::default() };
+        let c = rig_of(&collide, START, 0).expect("a rig");
+        assert!(c.collide && c.reach == f64::INFINITY && c.ray.is_none(), "no ray yet: as far as the rig puts it");
         let low = CameraRig { pitch_min: Some(-10.0), pitch_max: Some(10.0), ..CameraRig::default() };
         assert_eq!(rig_of(&low, START, 0).expect("a rig").pitch, 10.0, "the start held to the limits");
     }
@@ -770,6 +854,7 @@ mod tests {
             CameraRig { near: Some(0.0), ..CameraRig::default() },
             CameraRig { near: Some(10.5), ..CameraRig::default() },
             CameraRig { near: Some(f64::NAN), ..CameraRig::default() },
+            CameraRig { collide: Some(true), look: Some(CameraLook::Fixed), ..CameraRig::default() },
             CameraRig {
                 offset: Some(CameraOffset { y: Some(101.0), ..CameraOffset::default() }),
                 ..CameraRig::default()
@@ -810,6 +895,18 @@ mod tests {
         let v = o.view();
         assert_eq!(v.look, oot::camera::Look::Angles);
         assert!(!v.attach_player);
+    }
+
+    #[test]
+    fn a_colliding_rigs_reach_is_in_front_of_what_its_ray_hit() {
+        let hit = |distance| oot::rays::Answer { hit: Some(true), distance, ..oot::rays::Answer::default() };
+        assert!((reach_of(&hit(3.0)) - 2.8).abs() < 1e-9, "the clearance in front of the wall");
+        assert_eq!(reach_of(&hit(0.05)), COLLIDE_MIN, "never into the pivot");
+        assert_eq!(reach_of(&hit(f32::NAN)), f64::INFINITY);
+        assert_eq!(reach_of(&oot::rays::Answer { hit: Some(false), ..hit(3.0) }), f64::INFINITY, "nothing between");
+        assert_eq!(reach_of(&oot::rays::Answer { hit: None, ..hit(3.0) }), f64::INFINITY, "not cast");
+        assert_eq!(beyond([0.0; 3], [0.0, 0.0, 2.0], 0.5), [0.0, 0.0, 2.5]);
+        assert_eq!(beyond([1.0; 3], [1.0; 3], 0.5), [1.0; 3]);
     }
 
     #[test]

@@ -1,6 +1,7 @@
 // longshot/camera's rig options in the fake game (lib/fake-input.js's FakeCamera, as api's camera service checks them):
 // small mods written to a temporary folder and run in the fake game. near: checked at the call, the view's, and a
-// NotAvailableError on a game build without it; drivePlayerFacing the same. The game's side over a fake guest is
+// NotAvailableError on a game build without it; drivePlayerFacing the same; collide only with a world to cast against
+// (allowRay), the eye kept in front of the first hit. The game's side over a fake guest is
 // game/crates/oot's camera tests.
 //   node --experimental-vm-modules --test assets/modding/packages/mod-tools/test/   (tests/test_mod_tools.py runs it.) Nothing here
 //   comes from the game.
@@ -36,6 +37,8 @@ function run(name, dir, body, options = {}) {
 }
 const texts = (game) => game.logs.map((l) => l.text);
 
+// (the rig options with a feature of their own)
+const OPTIONS = ["near", "drivePlayerFacing", "collide"];
 // (the first frame: each rig tried and released, its outcome logged; then the last one kept)
 const tries = (rigs, keep) => `
   import camera from "longshot/camera";
@@ -49,7 +52,7 @@ const tries = (rigs, keep) => `
       try { camera.override(r).release(); return "took"; } catch (e) { return e.name; }
     });
     log.info(out.join(","));
-    log.info("has " + ${JSON.stringify(Object.keys(keep))}.map((k) => has("camera.override." + k)).join(","));
+    log.info("has " + ${JSON.stringify(Object.keys(keep).filter((k) => OPTIONS.includes(k)))}.map((k) => has("camera.override." + k)).join(","));
     camera.override(${JSON.stringify(keep)});
   });
 `;
@@ -82,3 +85,21 @@ run("drivePlayerFacing: NotAvailableError on a game build without it", mod(tries
     assert.deepEqual(texts(game), ["NotAvailableError", "has "]);
     assert.equal(game.camera.view.drivesPlayerFacing, false);
   });
+
+// (a wall 2 m in front of the pivot along -z: the eye 4 m behind Link pulled to 1.8 m)
+const wall = (from, to) => (to.z < from.z - 2 ? { position: { x: from.x, y: from.y, z: from.z - 2 }, normal: { x: 0, y: 0, z: 1 },
+  distance: 2 } : null);
+run("collide: the eye in front of the wall between it and Link; refused without a pivot",
+  mod(tries([{ collide: true, look: "fixed" }, { collide: true }], { attach: "player", offset: { x: 0, y: 1.5, z: -4 },
+    collide: true })), async (game) => {
+    game.allowRay(wall).setPlayer({ position: { x: 0, y: 0, z: 0 } });
+    await game.frames(2);
+    assert.deepEqual(texts(game), ["ArgumentError,took", "has true"]);
+    const p = game.camera.view.position;
+    assert.ok(Math.abs(p.z + 1.8) < 1e-9 && Math.abs(p.y - 1.5) < 1e-9, JSON.stringify(p));
+  });
+
+run("collide: absent while world.ray is", mod(tries([{ collide: true, attach: "player" }], {})), async (game) => {
+  await game.frames(2);
+  assert.deepEqual(texts(game), ["NotAvailableError", "has "]);
+});

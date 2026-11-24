@@ -1,6 +1,6 @@
 {
  "generated": "game/tools/schema-gen from game/modapi/schema/*.toml; do not edit",
- "schemaSha256": "266349c508b0c6444471eb5ffd2f0692af2cbc34a07ebcadeeeb5b4098aef806",
+ "schemaSha256": "ccbc8a671c2f47f30bf54f83c72cb9a47d5b8f3f15d1a43ca3cc5d922a058dc1",
  "version": "0.1",
  "modules": [
   {
@@ -807,6 +807,10 @@
   {
    "name": "camera.override",
    "kind": "function"
+  },
+  {
+   "name": "camera.override.collide",
+   "kind": "option"
   },
   {
    "name": "camera.override.drivePlayerFacing",
@@ -5629,6 +5633,13 @@
     },
     {
      "name": "drivePlayerFacing",
+     "type": {
+      "kind": "bool"
+     },
+     "feature": null
+    },
+    {
+     "name": "collide",
      "type": {
       "kind": "bool"
      },

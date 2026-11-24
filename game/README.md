@@ -155,9 +155,12 @@ What stands in for something not in this tree yet, or binds what will move:
   not record the mod-owned ids' table the spec names (mod-owned ids are derived the same on every PC, `content.md`),
   and the items' grant queue is still one a mod, not one a slot. `storage.profile` stays the mod list's
   (`HOS_MODS_LIST`), not the save profile's.
-- Camera rigs (`oot::camera::View`) have no `bone` or `collide`: a bone's place needs the model's bone matrices (no
-  layout for them, and no site after the skeleton's update), and `collide` a ray at the view site (`world.ray` is the
-  main thread's). `drivePlayerFacing` writes the player camera's yaw (+0x1a4, the field `host/mouse_native.c` turns)
+- Camera rigs (`oot::camera::View`) have no `bone`, and no part of Link's model hidden: a bone's place needs the
+  model's bone matrices (no layout for them, and no site after the skeleton's update), and a part's visibility the
+  model's parts (only the whole model's shown byte is known). `collide` cannot cast at the view site (the query takes
+  the physics world's lock, which the step holds while it waits on job batches, `oot::rays`): the main thread asks a
+  ray from the pivot to the eye each frame through `oot::rays` and the view site keeps the eye within the last
+  answer's reach, a frame or two late; absent while `world.ray` is (Preview). `drivePlayerFacing` writes the player camera's yaw (+0x1a4, the field `host/mouse_native.c` turns)
   at `camera.update`, in place of the mouse look that frame; the view's yaw less the camera's is taken from the
   game's own views (a multiple of 90 degrees), not assumed. A view on Link is his feet plus an offset turned by his facing. A rig's `near` is written into the
   gameplay projection at `camera.lens` (x20 there, sead's `PerspectiveProjection`: `oot::layout::camera`), read from

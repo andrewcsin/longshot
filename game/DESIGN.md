@@ -1040,6 +1040,13 @@ port departs from the design below:
   own SettingsPage, Start again, Move in the list) and the permission prompt, over the snapshot's rows by id, as the
   branch's `modpage` drawing did over its index calls. A folder's cheats are on its page (`GameModRow.cheats_folder`
   names the folder the cheats system mod lists them under); a cheat of a folder with no row would stay on the list.
+- The list has lines of its own: **Reload the map to see the change** first, while `services::reload` offers it
+  (`TabSnapshot::reload`, `GameModsSnapshot.reload_*`; `game_mod_edit` op 6 calls `MapReload::now` at once, from the
+  menu's thread); **Restart now** while the order or a switch waits for the next start (`changed`; the restart
+  question's own Restart now, so a mod whose code waits for a build goes through the builder, `nrebuild` says so);
+  **Safe start** last (op 7 leaves `safe_start_once` in the user folder, then the menu restarts the game; the next
+  start's loader config takes the file: `longshot-game::safe_start`. `GameModsSnapshot.safe_start` is 2 in that
+  start, whose line restarts the game with its mods, and 1 for `HOS_NO_MODS`, which a restart keeps).
 - `GameModPage.frame_ms` and `frame_avg_ms` come from the script engine's stats (`script::ModStats`), which the
   runtime publishes to `mods_page` each frame while the tab is read; the loader has none. A native mod's button
   setting has no row on its page (no `GAME_MOD_SETTING_*` kind for it; the game's settings draw it).

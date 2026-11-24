@@ -10,7 +10,9 @@ cheats (a file's own headings shown, never chosen), what it has, and Move in the
 the list: Up and Down move it a place by its id (not past the ends, never above a system mod), Enter puts it down; its
 Permissions page switches an optional permission, asked twice to grant (game_mod_permission_set); Back goes up a page to
 the line that opened it; a data cheat switches with Left, Right and Enter, a master code does not; a host without the Mods tab's functions shows no Mods tab. And by text: the API's version and functions, the host's
-table, the tab strip's title, the restart question's slot for the mods.
+table, the tab strip's title, the restart question's slot for the mods. The list's own lines: Reload the map first while
+one is offered (op 6), Restart now while the order or a switch waits for the next start, Safe start last (op 7, then the
+restart; in the tab's Safe start a restart alone; set for the game, nothing).
 
 Ported from the version over game/mods.c's hos_mod_info, hos_mod_edit and hos_mods_changed (by index), which are gone.
 
@@ -69,6 +71,10 @@ static const GameModCommand fcmds[1] = {{"local/a", "spawn", "Spawn", "", 2, far
 static const GameModHudRoot fhud[1] = {{"local/a", "#1", "HUD", 1, -1, 0}};
 static std::string last_set;   // (the last game_mod_setting_set: "id key json", json "null" for its default)
 static std::string last_perm;  // (the last game_mod_permission_set: "id name on")
+// (the list's own lines: the reload offered, a change waiting for the next start, the Safe start mode; the tab's ops sent)
+static uint32_t reload_paths;
+static int changed_now, safe_mode, restarts;
+static std::string tab_ops;
 static const GameModsSnapshot* mods_snapshot(int) {
     for (int i = 0; i < nmods; i++) {
         GameModRow r{};
@@ -97,10 +103,15 @@ static const GameModsSnapshot* mods_snapshot(int) {
     }
     fsnap = GameModsSnapshot{};
     fsnap.count = nmods, fsnap.rows = frows, fsnap.edits = edits;
+    fsnap.reload_paths = reload_paths, fsnap.changed = (uint64_t)changed_now, fsnap.safe_start = safe_mode, fsnap.reload_why = "";
     if (shared_on) fsnap.nkeybinds = 2, fsnap.keybinds = fkeys, fsnap.ncommands = 1, fsnap.commands = fcmds, fsnap.nhud = 1, fsnap.hud = fhud;
     return &fsnap;
 }
 static void mod_edit_id(const char* id, int op) {
+    if (!*id) {   /* (the tab's own: no row's edit) */
+        tab_ops += std::to_string(op) + ";";
+        return;
+    }
     edits++;
     int i = 0;
     while (i < nmods && fmods[i].id != id) i++;
@@ -143,6 +154,7 @@ static std::string fx_switched;
 int mods_effect_count(const GameModRow& r) { return r.id && !strcmp(r.id, "local/a") ? 1 : 0; }
 void mods_effect_switch(const GameModRow& r, int k, int op) { fx_switched += std::string(r.id) + " " + std::to_string(k) + " " + std::to_string(op) + ";"; }
 int64_t mods_now_ns() { return 1; }
+void mods_restart_now() { restarts++; }
 ''' + "%PAGE%" + r'''
 }
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); return 1; } } while (0)
@@ -170,7 +182,7 @@ int main() {
     h.cheat_info = cheat_info, h.cheat_set = cheat_set;
     host = &h;
     CHECK(tab_shown(TAB_MODS) && tab_shown(TAB_GRAPHICS));
-    CHECK(kinds_now() == "mmmmhc");
+    CHECK(kinds_now() == "mmmmhcS");
     CHECK(!strcmp(mod_name(mods_now(false)->rows[1]), "Alpha") && !strcmp(mod_name(mods_now(false)->rows[2]), "b"));
     /* (the list: Left and Right switch a mod by its id) */
     key(DOWN), key(DOWN), key(RIGHT);
@@ -272,13 +284,13 @@ int main() {
     CHECK(fcheats[3].on == 1);
     key(ENTER);
     CHECK(fcheats[3].on == 0);
-    key(DOWN);
-    CHECK(mods_sel == 5);
+    key(DOWN), key(DOWN);   /* (Safe start, the last) */
+    CHECK(mods_sel == 6 && sel_kind() == 'S');
     for (int i = 0; i < 10; i++) key(UP);
     CHECK(mods_sel == 0);
     /* (across mods: Keybinds, Commands, HUD layout under the mods, each a page) */
     shared_on = 1;
-    CHECK(kinds_now() == "mmmmTKCUhc");
+    CHECK(kinds_now() == "mmmmTKCUhcS");
     for (int i = 0; i < 4; i++) key(DOWN);
     CHECK(sel_kind() == 'K');
     key(ENTER), key(UP);
@@ -309,13 +321,35 @@ int main() {
     back();
     CHECK(mods_view == MODS_LIST && mods_sel_line.kind == 'U');
     shared_on = 0;
+    /* (the list's own: Reload the map first while offered, Restart now while a change waits for the next start, Safe start
+       last) */
+    reload_paths = 2, changed_now = 1;
+    CHECK(kinds_now() == "LRmmmmhcS");
+    for (int i = 0; i < 12; i++) key(UP);
+    CHECK(sel_kind() == 'L');
+    key(ENTER);
+    CHECK(tab_ops == "6;");
+    key(DOWN), key(ENTER);
+    CHECK(sel_kind() == 'R' && restarts == 1 && tab_ops == "6;");
+    for (int i = 0; i < 12; i++) key(DOWN);
+    CHECK(sel_kind() == 'S');
+    key(ENTER);   /* (Safe start: asked for the next start, then the restart) */
+    CHECK(tab_ops == "6;7;" && restarts == 2);
+    safe_mode = 2;
+    key(ENTER);   /* (in the Safe start the tab asked for: a restart, with the mods) */
+    CHECK(tab_ops == "6;7;" && restarts == 3);
+    safe_mode = 1;
+    key(ENTER);   /* (Safe start set for the game: nothing here) */
+    CHECK(restarts == 3);
+    reload_paths = 0, changed_now = 0, safe_mode = 0;
+    CHECK(kinds_now() == "mmmmhcS");
     nmods = 0;
     CHECK(!tab_shown(TAB_MODS));
     h.mods_snapshot = nullptr;
     nmods = 4;
     CHECK(!tab_shown(TAB_MODS));
     printf("PASS: the Mods tab: its lines, the switches and moves by id, a mod's page (its switch, a code's acceptance, its "
-           "settings, its permissions, its cheats, Move), Back, a cheat of no mod's, the pages across mods (Keybinds, Commands, HUD layout); hidden "
+           "settings, its permissions, its cheats, Move), Back, a cheat of no mod's, Reload the map, Restart now, Safe start, the pages across mods (Keybinds, Commands, HUD layout); hidden "
            "without mods\n");
     return 0;
 }

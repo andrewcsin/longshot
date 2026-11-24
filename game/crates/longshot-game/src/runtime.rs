@@ -234,7 +234,7 @@ fn confined() -> bool {
 }
 
 /// What the loader is given, at `game_init` (on the host's main thread, before the services are made): the folders,
-/// the list's place (beside the player's settings file), this Longshot's release and API, the game's build and
+/// the list's place (`HOS_MODS_LIST`, a launcher profile's, else the game folder's), this Longshot's release and API, the game's build and
 /// features, the system mods, the switches.
 #[must_use]
 pub fn loader_config(game_dir: &Path, hosts: &Hosts) -> LoaderConfig {
@@ -243,8 +243,8 @@ pub fn loader_config(game_dir: &Path, hosts: &Hosts) -> LoaderConfig {
     let groups = hosts.audio.as_ref().is_some_and(|a| a.groups_known());
     let mods_dir = paths::dir(Dir::Mods).unwrap_or_else(|| game_dir.join("mods"));
     let named = paths::switch("HOS_MODS_LIST").filter(|s| !s.is_empty());
-    let own_options = paths::switch("HOS_OPTIONS_FILE").is_some_and(|s| !s.is_empty());
-    let list_path = api::loader::list_path(game_dir, paths::options_file().as_deref(), named.as_deref());
+    let no_mods = switch_on("HOS_NO_MODS");
+    let list_path = api::loader::list_path(game_dir, named.as_deref());
     LoaderConfig {
         disk: Arc::new(api::disk::OsDisk),
         packages: Arc::new(crate::packages::ArchivePackages),
@@ -259,15 +259,16 @@ pub fn loader_config(game_dir: &Path, hosts: &Hosts) -> LoaderConfig {
         features: api::services::features::present(groups, crate::hosts::drawn()),
         system_table: system_table(),
         native: crate::NATIVE_MODS.iter().map(|&(_, ctor)| ctor).collect(),
-        safe_start: switch_on("HOS_NO_MODS"),
-        own_list: own_options || named.is_some(),
+        // (the switch, or the Mods tab's Safe start asked for this start: taken, so the next start has its mods)
+        safe_start: crate::safe_start::take(no_mods) || no_mods,
+        own_list: named.is_some(),
         switch: paths::switch,
         confined,
         held_why: crate::host::held_why,
     }
 }
 
-/// The mods' per-save stores' root when the run keeps its saves in `HOS_SAVE_DIR` (a launcher profile's folder, the
+/// The mods' per-save stores' root when the run keeps its saves in a launcher profile's `saves/` (`LONGSHOT_PROFILE`, the
 /// host's `hos_saves_root`, not the user folder): `<saves>/modstore`, so they follow the saves; `None` otherwise.
 fn save_storage_root() -> Option<PathBuf> {
     let saves = paths::dir(Dir::Saves)?;
@@ -516,7 +517,7 @@ mod tests {
     fn the_mods_save_data_follows_the_save_folder() {
         host_sys::fake::reset();
         host_sys::fake::set_dir(Dir::User, std::path::Path::new("/u"));
-        assert_eq!(save_storage_root(), None, "HOS_SAVE_DIR unset: the user folder's modstore, as before");
+        assert_eq!(save_storage_root(), None, "no profile: the user folder's modstore, as before");
         host_sys::fake::set_dir(Dir::Saves, std::path::Path::new("/profiles/two"));
         assert_eq!(save_storage_root(), Some(PathBuf::from("/profiles/two/modstore")));
     }
@@ -554,8 +555,8 @@ mod tests {
         assert_eq!(mods.get("b/shared").map(String::as_str), Some("1.0.0"));
     }
 
-    /// A launcher's profile (`HOS_SAVE_DIR`: the run's saves folder) and a mod's own profile compose: the mod's is a
-    /// folder inside the launcher's `save/`, the subtree the sandbox grants for `HOS_SAVE_DIR`
+    /// A launcher's profile (its `saves/`: the run's saves folder) and a mod's own profile compose: the mod's is a
+    /// folder inside the launcher's `save/`, the subtree the sandbox grants for the profile's saves
     /// (`host/sandbox_plan.h`: its `save`, `save-work` and `modstore`), never the user folder's.
     #[test]
     fn a_mods_profile_sits_inside_the_launchers_save_folder() {

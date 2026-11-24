@@ -113,7 +113,9 @@ Discord status off in a game with no mods had it on again at the next start).
 Safe start (`HOS_NO_MODS=1`) is a game with no mods: it loads the `"always"` system mods, and no other and none of the
 player's (today that is `system/discord`, which kept the Discord status there as it was before it was a mod).
 `mods.json` is read for their switches only, so a status the player switched off stays off there, and it is never
-written.
+written. The Mods tab's **Safe start** line asks for one such start: it leaves `safe_start_once` in the user folder and
+restarts the game, and the next start takes the file (deletes it) and is a Safe start; the one after it has the mods
+again (`game/crates/longshot-game/src/safe_start.rs`).
 
 `HOS_SYSTEM_MODS_OFF=<name>[,<name>...]` (or `*`, every one) keeps those system mods from being looked at in this run
 ([switches](../../../docs/dev/reference/switches.md)). The parity gates set `*`. A switch a system mod was off by before it was a mod

@@ -361,7 +361,8 @@ typedef struct MkwVkHost {
        game/game.h's game_mods_snapshot, game_mod_edit, game_mod_setting_set, game_mod_permission_set,
        game_mod_prompt_answer.) mods_snapshot: the newest rows (reading 1 while the tab is open), valid until the next call;
        mod_edit_id: a row's edit by its id (op 0 off, 1 on, 2 up a place, 3 down a place, 4 accept its code's warning, 5
-       start again), made at the game's next frame; mod_setting_set, mod_permission_set: a mod page's setting (JSON) and
+       start again), made at the game's next frame, or the tab's own (id "": 6 the reload of the map, 7 Safe start at the
+       next start, once: game.h); mod_setting_set, mod_permission_set: a mod page's setting (JSON) and
        optional permission; mod_prompt_answer: the permission prompt's answer by its serial. The snapshot's changed is 0
        while the order and the switches are the start's, else a number for them (the restart question). cheat_info: cheat i
        of the mods that were on at the start, 0 past the end (kind: MKWVK_CHEAT_*); cheat_set: a data cheat on or off, at

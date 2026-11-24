@@ -3258,6 +3258,8 @@ impl Loader {
             rebuild: self.rebuild_needed(),
             list_bad: self.list_bad,
             unsaved: self.unsaved,
+            reload: crate::services::reload::RELOAD.offer(),
+            safe_start: self.cfg.safe_start,
         });
         self.tab_dirty = false;
     }

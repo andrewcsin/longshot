@@ -2537,6 +2537,8 @@ struct ModLine {
                  // and 'f' one of them (sub: its place), before 'a', when it has any; then a folder's cheats, 'h' their
                  // heading (sub 1), 's' and 'c' as on the list.
                  // Its Permissions (index: its row): 't' the title, 'q' a permission (sub: its place).
+                 // The tab's own, on the list: 'L' Reload the map (first, while one is offered), 'R' Restart now (while the
+                 // order or a switch waits for the next start), 'S' Safe start (the last).
                  // Across mods: on the list, 'T' their heading (index 0), 'K' Keybinds, 'C' Commands, 'U' HUD layout; their
                  // pages: 'T' the title (index: the page), 'b' a binding (index: its place in keybinds), 'k' a command
                  // (index: its place in commands), 'r' its argument (sub: its place), 'u' a HUD root (index: its place)
@@ -2560,6 +2562,7 @@ void mods_effect_switch(const GameModRow& r, int k, int op);   // (below: effect
 void mods_page_tick(const GameModsSnapshot* m, const ModLine& l, const bool* press, bool& used);   // (below: a page line's keys)
 void mods_shared_tick(const GameModsSnapshot* m, const ModLine& l, const bool* press, bool& used);   // (below: the pages across mods)
 int64_t mods_now_ns();   // (below: prof_now, the menu's clock)
+void mods_restart_now();   // (below: as the restart question's Restart now, everything saved, the window closed)
 /// The row of the mod id, or -1
 int mod_row_of(const GameModsSnapshot* m, const std::string& id) {
     for (int i = 0; m && i < m->count; i++)
@@ -2639,6 +2642,10 @@ void mod_cheat_lines(const GameModsSnapshot* m, int i, std::vector<ModLine>& out
         out.push_back({kind == MKWVK_CHEAT_HEADING ? 's' : 'c', j});
     }
 }
+/// The list offers the reload of the map (changed files the map loaded), or says how the last one went
+bool mods_reload_shown(const GameModsSnapshot* m) {
+    return m && (m->reload_paths > 0 || m->reload_busy || (m->reload_why && *m->reload_why));
+}
 /// The page that is open still has its mod; the list when it went
 bool mods_view_valid(const GameModsSnapshot* m) {
     if (mods_view == MODS_LIST) return false;
@@ -2696,6 +2703,8 @@ std::vector<ModLine> mod_lines(const GameModsSnapshot* m) {
         if (debug_page) out.push_back({'D', i});
         return out;
     }
+    if (mods_reload_shown(m)) out.push_back({'L', 0});   // (the reload of the map: the first line)
+    if (m->changed) out.push_back({'R', 0});
     for (int i = 0; i < m->count; i++) out.push_back({'m', i});
     if (m->nkeybinds > 0 || m->ncommands > 0 || m->nhud > 0) {   // (across mods: what they share)
         out.push_back({'T', 0});
@@ -2704,9 +2713,10 @@ std::vector<ModLine> mod_lines(const GameModsSnapshot* m) {
         if (m->nhud > 0) out.push_back({'U', 0});
     }
     mod_cheat_lines(m, -1, out);   // (cheats of no row's: under the mods, a heading each)
+    out.push_back({'S', 0});
     return out;
 }
-bool mod_line_chosen(const ModLine& l) { return l.kind && strchr("mcepvPixMDqfKCUbkru", l.kind) != nullptr; }
+bool mod_line_chosen(const ModLine& l) { return l.kind && strchr("mcepvPixMDqfKCUbkruLRS", l.kind) != nullptr; }
 int mods_sel = 0;           // (the selected line of the page shown)
 int mods_grab = -1;         // (the mod picked up to move: its place as the menu's edits leave it; -1 none)
 std::string mods_grab_id;   // (and its id: what its moves name)
@@ -2781,7 +2791,7 @@ int mods_click_press(int line, int side) {
     if (line < 0 || line >= (int)lines.size()) return -1;
     const ModLine& l = lines[line];
     if (l.kind == 'm' && mods_grab < 0) return side ? (side < 0 ? 3 : 4) : 7;
-    if (strchr("pPxMDKCUbk", l.kind)) return 7;
+    if (strchr("pPxMDKCUbkLRS", l.kind)) return 7;
     return side ? (side < 0 ? 3 : 4) : -1;
 }
 /// The Mods tab's keys (menu_tick): the selection, the switches, the order, a code's acceptance and the pages
@@ -2824,8 +2834,21 @@ void mods_tick(const bool* press, bool& changed) {
     if (press[1] || press[2]) return;
     const char *n, *d, *o;
     int on = 0, kind = 0;
-    const GameModRow* r = l.kind != 'c' && l.index >= 0 && l.index < m->count ? &m->rows[l.index] : nullptr;
+    const GameModRow* r = !strchr("cLRS", l.kind) && l.index >= 0 && l.index < m->count ? &m->rows[l.index] : nullptr;
     switch (l.kind) {
+    case 'L':   // (the reload of the map: at the game's next frame; nothing while one is under way)
+        if ((press[7] || press[4]) && m->reload_paths > 0 && !m->reload_busy) host->mod_edit_id("", 6), changed = true;
+        return;
+    case 'R':   // (Restart now: the order and the switches applied, as the restart question's Restart now)
+        if (press[7]) mods_restart_now(), changed = true;
+        return;
+    case 'S':   // (Safe start: the next start loads no mods, once, and the game restarts now; in a Safe start the tab asked
+                // for, a restart with the mods again. A Safe start set for the game (HOS_NO_MODS) is its own: nothing here)
+        if (press[7] && m->safe_start != 1) {
+            if (!m->safe_start) host->mod_edit_id("", 7);
+            mods_restart_now(), changed = true;
+        }
+        return;
     case 'm':   // (the list: Left and Right its switch, Enter its page)
         if ((press[3] && r->enabled && !r->required) || (press[4] && !r->enabled)) mod_edit(r->id, press[4] ? 1 : 0), changed = true;
         if (press[7]) mods_go(MODS_PAGE, r->id), changed = true;
@@ -2874,6 +2897,13 @@ void mods_tick(const bool* press, bool& changed) {
 // ---- (end of the Mods tab's lines and keys: tests/test_mods_menu.py cuts them from can_mods to here) ----
 
 int64_t mods_now_ns() { return prof_now(); }
+void mods_restart_now() {
+    logf("menu: restart now, from the Mods tab");
+    save();
+    pipeline_cache_save(true);
+    open_now = false, page = 0, tune_mode = false;
+    if (const HWND window = app_window()) PostMessageA(window, WM_APP + 9, 0, 0);
+}
 
 /// A mod's screen effects, as the renderer runs them (vk_effects.h): their count, effect k's summary, and the player's switch
 int mods_effect_count(const GameModRow& r) { return (int)fx_effects_of(mod_ui_id(r)).size(); }
@@ -3575,6 +3605,66 @@ void draw_shared_line(ui::Ctx& c, const GameModsSnapshot* m, const ModLine& l, I
     }
 }
 
+/// The list's own lines (Reload the map, Restart now, Safe start): their name and their value
+void draw_mods_action_line(ui::Ctx& c, const GameModsSnapshot* m, char kind, ImVec2 na, ImVec2 nb, ImVec2 va, ImVec2 vb, bool selected) {
+    switch (kind) {
+    case 'L': {
+        const bool offered = m->reload_paths > 0 && !m->reload_busy;
+        name_cell(c, na, nb, "Reload the map to see the change", selected, offered);
+        choice_cell(c, va, vb, m->reload_busy ? "Reloading..." : offered ? "Reload" : "Not reloaded", selected, false, offered, !offered);
+        return;
+    }
+    case 'R':
+        name_cell(c, na, nb, "Restart now", selected, true);
+        choice_cell(c, va, vb, m->nrebuild > 0 ? "Build, then start" : "To apply", selected, false, true);
+        return;
+    case 'S':
+        name_cell(c, na, nb, m->safe_start ? "Safe start: no mods now" : "Safe start", selected, m->safe_start != 0);
+        choice_cell(c, va, vb, m->safe_start == 1 ? "Set for this game" : m->safe_start ? "Restart with mods" : "Restart",
+                    selected, false, m->safe_start != 1, m->safe_start == 1);
+        return;
+    default: return;
+    }
+}
+/// The help of the list's own lines (title, help, hint)
+void mods_action_help(const GameModsSnapshot* m, char kind, std::string& title, std::string& help, std::string& hint) {
+    switch (kind) {
+    case 'L':
+        title = "Reload the map";
+        help = m->reload_paths > 0 ? std::to_string(m->reload_paths) + (m->reload_paths == 1 ? " changed file was" : " changed files were") +
+                                         " loaded by the map you are in: the game keeps the old bytes until it loads them again."
+                                   : "";
+        if (m->reload_why && *m->reload_why) help += std::string(help.empty() ? "" : " ") + "The last reload: " + m->reload_why + ".";
+        hint = m->reload_busy ? "The map is being reloaded."
+             : m->reload_paths > 0 ? "Enter takes Link back into this map through the game's own map change, then puts him back where he stood."
+                                   : "The change shows when you next enter the map.";
+        return;
+    case 'R':
+        title = "Restart now";
+        help = "The mods' order or switches changed: they apply at the next start.";
+        if (m->nrebuild > 0)
+            help += " " + std::to_string(m->nrebuild) + (m->nrebuild == 1 ? " mod has" : " mods have") +
+                    " code that waits for a build: started by Longshot Builder, the game is built first, then started again.";
+        hint = "Enter saves the settings and starts the game again now. Progress since your last save is lost.";
+        return;
+    case 'S':
+        title = "Safe start";
+        if (m->safe_start == 1) {
+            help = "This game was started with Safe start (HOS_NO_MODS, the launcher's Safe start): no mods but Longshot's own.";
+            hint = "Start the game without it to have your mods again.";
+        } else if (m->safe_start) {
+            help = "This start is the Safe start you asked for: no mods but Longshot's own, and the list is kept as it was.";
+            hint = "Enter saves the settings and starts the game again, with your mods. Progress since your last save is lost.";
+        } else {
+            help = "Starts the game again with no mods but Longshot's own, once: for a mod that keeps the game from starting or "
+                   "playing. The list and your mods are kept, and the start after it has them again.";
+            hint = "Enter saves the settings and starts the game again now. Progress since your last save is lost.";
+        }
+        return;
+    default: return;
+    }
+}
+
 /// The Mods tab's rows and help, under the tab strip (draw_options): the page shown (the list, a mod's page, its Permissions)
 /// in the tab's rows, its help box beside them
 void draw_mods(ui::Ctx& c, float cx0, float cx1, float hx0, float hx1, bool narrow, float hh) {
@@ -3590,7 +3680,7 @@ void draw_mods(ui::Ctx& c, float cx0, float cx1, float hx0, float hx1, bool narr
     // (the help: what the selected line is, and what its keys do)
     const ModLine sel = count ? lines[mods_sel] : ModLine{0, 0};
     const char sel_kind = sel.kind;
-    const GameModRow* sr = sel_kind && !strchr("chsTKCUbkru", sel_kind) && m && sel.index >= 0 && sel.index < m->count
+    const GameModRow* sr = sel_kind && !strchr("chsTKCUbkruLRS", sel_kind) && m && sel.index >= 0 && sel.index < m->count
                                ? &m->rows[sel.index] : nullptr;
     const GameModRow* page_row = mods_view != MODS_LIST && m ? (mod_row_of(m, mods_view_id) >= 0 ? &m->rows[mod_row_of(m, mods_view_id)] : nullptr) : nullptr;
     const char *name = "", *mod = "", *note = "";
@@ -3668,6 +3758,8 @@ void draw_mods(ui::Ctx& c, float cx0, float cx1, float hx0, float hx1, bool narr
         mod_page_help(*sr, sel, title, help, hint);
     } else if (strchr("KCUbkru", sel_kind) && sel_kind) {
         mods_shared_help(m, sel, title, help, hint);
+    } else if (strchr("LRS", sel_kind) && sel_kind) {
+        mods_action_help(m, sel_kind, title, help, hint);
     } else if (sel_kind == 'c' && host->cheat_info(sel.index, &name, &mod, &note, &kind, &on)) {
         title = name;
         help = std::string("A cheat of ") + mod + ".";
@@ -3689,7 +3781,9 @@ void draw_mods(ui::Ctx& c, float cx0, float cx1, float hx0, float hx1, bool narr
         const bool own_switch = sel_kind == 'e' || sel_kind == 'f' || (sel_kind == 'm' && mods_grab < 0);
         if (own_switch || perm_switch || cheat_switch) prompt_list[prompts_n++] = {ui::kLeftRight, "On / Off"};
         else if (sel_kind == 'v' || sel_kind == 'r' || sel_kind == 'u') prompt_list[prompts_n++] = {ui::kLeftRight, "Change"};
-        const char* verb = sel_kind == 'm' || sel_kind == 'p' || sel_kind == 'P' || sel_kind == 'D' || (sel_kind && strchr("KCU", sel_kind)) ? "Open"
+        const char* verb = sel_kind == 'L' ? (m->reload_paths > 0 && !m->reload_busy ? "Reload" : nullptr)
+                         : sel_kind == 'R' ? "Restart" : sel_kind == 'S' ? (m->safe_start == 1 ? nullptr : "Restart")
+                         : sel_kind == 'm' || sel_kind == 'p' || sel_kind == 'P' || sel_kind == 'D' || (sel_kind && strchr("KCU", sel_kind)) ? "Open"
                          : sel_kind == 'k' ? "Run" : sel_kind == 'b' ? "Change"
                          : sel_kind == 'v' ? "Select" : sel_kind == 'x' ? "Start again" : sel_kind == 'M' ? "Move"
                          : sel_kind == 'e' && sr && sr->asks ? "Accept" : nullptr;
@@ -3731,6 +3825,11 @@ void draw_mods(ui::Ctx& c, float cx0, float cx1, float hx0, float hx1, bool narr
         if (cheat_line) host->cheat_info(l.index, &n, &cm, &o, &k, &e);
         const bool shared_line = strchr("TKCUbkru", l.kind) != nullptr;
         const GameModRow* r = !cheat_line && !shared_line && l.index >= 0 && l.index < m->count ? &m->rows[l.index] : nullptr;
+        if (strchr("LRS", l.kind)) {   // (the list's own: Reload the map, Restart now, Safe start)
+            draw_mods_action_line(c, m, l.kind, na, nb, va, vb, selected);
+            hits.add(rx0, std::max(y, top - 8 * s), rx1, std::min(y + rh, bottom + 8 * s), menu_hit::kRow, i, va.x, vb.x);
+            continue;
+        }
         if (shared_line && l.kind != 'T') {   // (across mods: the list's lines, and their pages')
             draw_shared_line(c, m, l, na, nb, va, vb, selected);
             hits.add(rx0, std::max(y, top - 8 * s), rx1, std::min(y + rh, bottom + 8 * s), menu_hit::kRow, i, va.x, vb.x);

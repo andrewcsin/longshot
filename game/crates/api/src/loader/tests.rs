@@ -64,6 +64,7 @@ fn config(disk: &Arc<MemDisk>, native: Vec<ModCtor>) -> LoaderConfig {
         system_table: SystemTable::default(),
         native,
         safe_start: false,
+        own_list: false,
         switch: no_switch,
         confined,
     }
@@ -226,4 +227,168 @@ fn folders_and_their_ids() {
     assert!(!folder_matches("xmooki/hd-grass", "mooki/hd-grass"));
     assert_eq!(list_path(Path::new("/g"), Some(Path::new("/u/longshot_options.ini")), None), Path::new("/u/mods.json"));
     assert_eq!(list_path(Path::new("/g"), None, Some("/l/inst.json")), Path::new("/l/inst.json"));
+}
+
+fn files_mod(disk: &MemDisk, name: &str) {
+    disk.put(format!("/g/mods/{name}/romfs/x.bin"), "x");
+}
+
+#[test]
+fn the_scan_needs_no_services_and_the_start_prepares_what_it_chose() {
+    let disk = Arc::new(MemDisk::new());
+    disk.put("/g/mods/a/hud/mod.json", script_mod("a/hud", "\"storage\""));
+    files_mod(&disk, "grass");
+    disk.put("/u/mods.json", "{\"mods\":[{\"id\":\"a/hud\",\"enabled\":true,\"granted\":[\"storage\"]}]}");
+    let mut l = Loader::new(config(&disk, Vec::new()));
+    l.scan();
+    let snap = l.tab().snapshot(false);
+    assert_eq!(snap.rows.len(), 2, "the tab has rows before the first frame");
+    assert_eq!(snap.rows[0].id, "a/hud");
+    assert_eq!(snap.changed, 0);
+    assert!(snap.rows[0].page.as_ref().is_some_and(|p| p.permissions.is_empty()), "no service yet: no permission rows");
+    assert_eq!(l.rows()[0].state, State::Pending);
+    assert!(l.loads("local/grass"));
+    l.scan(); // (once: a second call does nothing)
+    assert_eq!(l.rows().len(), 2);
+    let main = MainThread::for_tests();
+    let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+    l.start(&main, &mut services);
+    assert_eq!(l.rows()[0].state, State::Pending, "granted: it starts at the next frames");
+    let mut s = Scripts::default();
+    l.frame(&main, &mut services, &mut s);
+    assert_eq!(s.started, ["a/hud"]);
+}
+
+#[test]
+fn the_game_folders_list_is_carried_into_the_user_folder_once() {
+    let disk = Arc::new(MemDisk::new());
+    files_mod(&disk, "grass");
+    disk.make_dirs(Path::new("/u"));
+    let text = "{\"mods\":[{\"id\":\"local/grass\",\"enabled\":false}]}";
+    disk.put("/g/mods.json", text);
+    let mut l = Loader::new(config(&disk, Vec::new()));
+    l.scan();
+    assert_eq!(disk.text("/u/mods.json").as_deref(), Some(text));
+    assert_eq!(disk.text("/g/mods.json").as_deref(), Some(text), "the game folder's copy is left as it is");
+    assert!(!l.rows()[0].enabled, "and its switches are read");
+    // (the note tells a build where the list is now)
+    assert_eq!(disk.text("/g/modcache/mods_json.txt").as_deref(), Some("/u/mods.json\n"));
+}
+
+#[test]
+fn a_list_of_the_runs_own_carries_nothing_and_leaves_the_note() {
+    let disk = Arc::new(MemDisk::new());
+    files_mod(&disk, "grass");
+    disk.make_dirs(Path::new("/u"));
+    disk.put("/g/mods.json", "{\"mods\":[]}");
+    disk.put("/g/modcache/mods_json.txt", "/elsewhere/mods.json\n");
+    let mut cfg = config(&disk, Vec::new());
+    cfg.own_list = true;
+    let mut l = Loader::new(cfg);
+    l.scan();
+    assert!(disk.get("/u/mods.json").is_none());
+    assert_eq!(disk.text("/g/modcache/mods_json.txt").as_deref(), Some("/elsewhere/mods.json\n"));
+}
+
+#[test]
+fn a_game_folder_that_is_not_a_list_is_not_carried() {
+    let disk = Arc::new(MemDisk::new());
+    files_mod(&disk, "grass");
+    disk.make_dirs(Path::new("/u"));
+    disk.put("/g/mods.json", "not json");
+    let mut l = Loader::new(config(&disk, Vec::new()));
+    l.scan();
+    assert!(disk.get("/u/mods.json").is_none());
+}
+
+#[test]
+fn the_note_goes_when_the_list_is_the_game_folders_or_not_there() {
+    let disk = Arc::new(MemDisk::new());
+    disk.make_dirs(Path::new("/g/mods"));
+    disk.put("/g/modcache/mods_json.txt", "/u/mods.json\n");
+    let mut l = Loader::new(config(&disk, Vec::new()));
+    l.scan();
+    assert!(disk.get("/g/modcache/mods_json.txt").is_none(), "no list yet: nothing to name");
+    let disk = Arc::new(MemDisk::new());
+    files_mod(&disk, "grass");
+    disk.put("/g/mods.json", "{\"mods\":[]}");
+    disk.put("/g/modcache/mods_json.txt", "/u/mods.json\n");
+    let mut cfg = config(&disk, Vec::new());
+    cfg.list_path = "/g/mods.json".into();
+    let mut l = Loader::new(cfg);
+    l.scan();
+    assert!(disk.get("/g/modcache/mods_json.txt").is_none(), "the list is beside the game");
+}
+
+#[test]
+fn the_old_list_is_imported_once_and_put_aside() {
+    let disk = Arc::new(MemDisk::new());
+    files_mod(&disk, "a");
+    files_mod(&disk, "b");
+    disk.make_dirs(Path::new("/u"));
+    disk.put("/g/longshot_mods.txt", "on b\r\noff a\ncheat infinite_rupees on\nnonsense\n");
+    let mut l = Loader::new(config(&disk, Vec::new()));
+    l.scan();
+    let ids: Vec<&str> = l.rows().iter().map(|r| r.id.as_str()).collect();
+    assert_eq!(ids, ["local/b", "local/a"]);
+    assert!(!l.rows()[1].enabled);
+    let text = disk.text("/u/mods.json").expect("written");
+    let list = ModsList::parse(text.as_bytes()).unwrap();
+    assert!(list.cheat("infinite_rupees", false));
+    assert_eq!(list.mods.len(), 2);
+    assert!(disk.get("/g/longshot_mods.txt").is_none());
+    assert!(disk.get("/g/longshot_mods.txt.imported").is_some(), "kept aside, never read again");
+}
+
+#[test]
+fn the_old_list_is_not_imported_beside_a_list() {
+    let disk = Arc::new(MemDisk::new());
+    files_mod(&disk, "a");
+    disk.put("/u/mods.json", "{\"mods\":[]}");
+    disk.put("/g/longshot_mods.txt", "off a\n");
+    let mut l = Loader::new(config(&disk, Vec::new()));
+    l.scan();
+    assert!(l.rows()[0].enabled);
+    assert!(disk.get("/g/longshot_mods.txt").is_some());
+}
+
+#[test]
+fn old_list_lines() {
+    let (mods, cheats) = parse_old_list("on x y\noff z\ncheat k off\ncheat\nother\n");
+    assert_eq!(mods, [ListMod::new("local/x y", true), ListMod::new("local/z", false)]);
+    assert_eq!(cheats, [("k".to_owned(), false)]);
+}
+
+#[test]
+fn a_change_of_the_order_or_a_switch_asks_for_a_restart_until_it_is_undone() {
+    let disk = Arc::new(MemDisk::new());
+    files_mod(&disk, "a");
+    files_mod(&disk, "b");
+    disk.make_dirs(Path::new("/u"));
+    let main = MainThread::for_tests();
+    let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+    let mut l = Loader::new(config(&disk, Vec::new()));
+    l.start(&main, &mut services);
+    let mut s = Scripts::default();
+    assert_eq!(l.changed(), 0);
+    l.tab().edit(Edit::Switch { id: "local/a".into(), on: false });
+    l.frame(&main, &mut services, &mut s);
+    assert_ne!(l.tab().snapshot(false).changed, 0);
+    l.tab().edit(Edit::Switch { id: "local/a".into(), on: true });
+    l.frame(&main, &mut services, &mut s);
+    assert_eq!(l.tab().snapshot(false).changed, 0);
+    l.tab().edit(Edit::Move { id: "local/b".into(), up: true });
+    l.frame(&main, &mut services, &mut s);
+    assert_ne!(l.changed(), 0);
+}
+
+#[test]
+fn no_mods_folder_publishes_an_empty_tab() {
+    let disk = Arc::new(MemDisk::new());
+    let mut l = Loader::new(config(&disk, Vec::new()));
+    l.scan();
+    let snap = l.tab().snapshot(false);
+    assert!(snap.rows.is_empty());
+    assert_eq!(snap.changed, 0);
+    assert!(disk.get("/g/modcache/mods_json.txt").is_none(), "nothing written into the game folder");
 }

@@ -92,6 +92,12 @@ pub struct TabSnapshot {
     pub edits: u64,
     /// The permission prompt waiting, the first.
     pub prompt: Option<PromptView>,
+    /// 0 while the order and the switches are the start's, else a number for them (the restart question).
+    pub changed: u64,
+    /// `mods.json` is not a list (every mod is on until the tab changes something).
+    pub list_bad: bool,
+    /// The last change could not be written (it is kept for the next write).
+    pub unsaved: bool,
 }
 
 /// One edit from the menu, by its row's id (and a setting by its id, a permission by its name).
@@ -207,7 +213,9 @@ pub struct ControlRow {
     pub granted: Grants,
 }
 
-pub(super) fn row_of(l: &Loader, i: usize, services: &Services) -> TabRow {
+/// Row `i` as the tab shows it; a page's settings and permissions only once the services are made (`None`: the scan's
+/// snapshot, before the first frame).
+pub(super) fn row_of(l: &Loader, i: usize, services: Option<&Services>) -> TabRow {
     let r = &l.rows[i];
     let (detail, note) = l.texts(i, services);
     let page = l.found_of(i).filter(|_| r.is_manifest()).map(|(m, _package)| {
@@ -241,9 +249,13 @@ pub(super) fn row_of(l: &Loader, i: usize, services: &Services) -> TabRow {
             status,
             live: r.live,
             can_restart: r.chosen.is_some() && matches!(r.state, State::Stopped | State::Failed),
-            settings: services.settings.borrow().rows(&r.id, m, running, services.storage.borrow().save_open(), &services.storage.borrow()),
-            debug_key: services.settings.borrow().debug_key_row(&r.id, m, &services.storage.borrow()),
-            permissions: services.perms.borrow().rows(&r.id, m, r.system || matches!(r.kind, RowKind::NativeSystem(_))),
+            settings: services.map_or_else(Vec::new, |s| {
+                s.settings.borrow().rows(&r.id, m, running, s.storage.borrow().save_open(), &s.storage.borrow())
+            }),
+            debug_key: services.and_then(|s| s.settings.borrow().debug_key_row(&r.id, m, &s.storage.borrow())),
+            permissions: services.map_or_else(Vec::new, |s| {
+                s.perms.borrow().rows(&r.id, m, r.system || matches!(r.kind, RowKind::NativeSystem(_)))
+            }),
         }
     });
     TabRow {

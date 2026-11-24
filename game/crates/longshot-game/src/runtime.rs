@@ -201,6 +201,7 @@ fn make(main: &MainThread, start: Start) -> Option<Runtime> {
         system_table: table,
         native: crate::NATIVE_MODS.iter().map(|&(_, ctor)| ctor).collect(),
         safe_start: switch_on("HOS_NO_MODS"),
+        own_list: options_path.is_some() || paths::switch("HOS_MODS_LIST").is_some_and(|s| !s.is_empty()),
         switch: paths::switch,
         confined,
     });

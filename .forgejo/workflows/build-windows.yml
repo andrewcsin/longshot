@@ -172,6 +172,18 @@ jobs:
           python -I scripts/builder_package.py package "$RUNNER_TEMP/package"
           --publish "$RUNNER_TEMP/publish" --setup "$RUNNER_TEMP/LongshotBuilder-Setup.exe"
           --third-party-objects "$RUNNER_TEMP/third_party_objects" --renhdrum "$RUNNER_TEMP/renhdrum/renhdrum.dll"
+      # (mirrors scripts/linux/check_player_build.sh: verify the packaged tools/ tree matches every prebuilt third-party object)
+      - name: Check packaged third-party objects
+        run: |
+          set -o pipefail
+          W="$RUNNER_TEMP/win-tools/LongshotBuilder/tools"
+          WORK="$RUNNER_TEMP/tp-check-work"
+          mkdir -p "$WORK"
+          (cd "$RUNNER_TEMP/package/tools" && OOT_WORK="$WORK" RX_TARGET=windows LONGSHOT_MINGW="$LLVM_MINGW" \
+            RX_CPM="$W/cpm" RX_RELEASE=1 A64_HOT_CHUNK=1 RX_MARCH=x86-64-v3 PYTHONIOENCODING=utf-8 \
+            python -I -B -u -X utf8 nx2/build.py --standalone --jobs 1 --dry-run) | tee "$RUNNER_TEMP/tp-check.txt"
+          grep -qE '^dry run: the third-party objects: ([1-9][0-9]*) of \1 in ' "$RUNNER_TEMP/tp-check.txt" || \
+            { echo "::error::packaged tools/ did not match the prebuilt third_party_objects"; exit 1; }
       # (the release's file: the setup as LongshotBuilder.exe, the package, tools.lock, VERSION and recomplauncher.json)
       - name: The zip
         run: |

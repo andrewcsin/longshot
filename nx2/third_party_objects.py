@@ -30,6 +30,7 @@ LONGSHOT_THIRD_PARTY_OBJECTS=0: not used (compiled as before); =<folder>: that s
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -89,9 +90,19 @@ def _version(cc):
     return (r.stdout.splitlines() or [""])[0].strip() if r.returncode == 0 else ""
 
 
+# (-cc1 flags whose next argument is a host path or the probe's dummy filename: dropped as flag+value pairs so a Linux
+# cross-build and a native Windows build do not disagree on -main-file-name null vs nul or the count of -internal-isystem
+# directories; header contents are hashed separately by _preprocessed)
+_DRIVER_PATH_FLAGS = frozenset((
+    "-main-file-name", "-o", "-resource-dir", "-isysroot",
+    "-internal-isystem", "-internal-externc-isystem", "-internal-iframework",
+    "-c-isystem", "-cxx-isystem", "-isystem", "-I",
+))
+
+
 def _driver(cc, flags, lang):
     """What the driver passes its compiler for these flags (`-###`: the target CPU and features, PIE, the stack protector, the
-    C++ library, and every other default a clang build chose), without the words that name a path"""
+    C++ library, and every other default a clang build chose), without host paths or the probe's dummy input name"""
     quiet = {"creationflags": 0x08000000} if os.name == "nt" else {}
     r = subprocess.run([cc] + flags + ["-###", "-x", lang, "-c", os.devnull, "-o", os.devnull], capture_output=True, text=True,
                        encoding="utf-8", errors="replace", timeout=60, **quiet)
@@ -100,8 +111,20 @@ def _driver(cc, flags, lang):
     line = next((l for l in r.stderr.splitlines() if '"-cc1"' in l), None)
     if line is None:
         return None
-    words = [w.strip('"') for w in line.split()][1:]   # (the first is the compiler's own path)
-    return " ".join(w for w in words if not any(c in w for c in "/\\:") and w != os.devnull).encode()
+    # (parse quoted -### tokens whole so spaces and trailing escaped backslashes inside paths do not desync or leak bare words)
+    words = [re.sub(r'\\(["\\])', r'\1', q) if u == "" else u for q, u in re.findall(r'"((?:\\.|[^"\\])*)"|(\S+)', line)][1:]
+    kept = []
+    i = 0
+    while i < len(words):
+        w = words[i]
+        if w in _DRIVER_PATH_FLAGS:
+            i += 2
+            continue
+        if not any(c in w for c in "/\\:") and w.lower() not in (os.devnull.lower(), "/dev/null", "nul") \
+                and not w.startswith("-main-file-name="):
+            kept.append(w)
+        i += 1
+    return " ".join(kept).encode()
 
 
 def _preprocessed(cc, flags, lang, text):
@@ -110,7 +133,7 @@ def _preprocessed(cc, flags, lang, text):
     quiet = {"creationflags": 0x08000000} if os.name == "nt" else {}
     r = subprocess.run([cc] + flags + ["-E", "-P", "-dD", "-x", lang, "-"], input=text.encode(), capture_output=True, timeout=120,
                        **quiet)
-    return r.stdout if r.returncode == 0 else None
+    return r.stdout.replace(b"\r\n", b"\n") if r.returncode == 0 else None
 
 
 def stamp(cc, cxx, target, cpu, header_roots=()):
@@ -139,7 +162,7 @@ def stamp(cc, cxx, target, cpu, header_roots=()):
             p = os.path.join(root or "", "include", *rel.split("/"))
             if root and os.path.isfile(p):
                 with open(p, "rb") as f:
-                    data = f.read()
+                    data = f.read().replace(b"\r\n", b"\n")
                 h.update(rel.encode() + b"%d:" % len(data) + data)
     return h.hexdigest()
 

@@ -3791,7 +3791,7 @@ void draw_mods_action_line(ui::Ctx& c, const GameModsSnapshot* m, char kind, ImV
     }
     case 'R':
         name_cell(c, na, nb, "Restart now", selected, true);
-        choice_cell(c, va, vb, m->nrebuild > 0 ? "Build, then start" : "To apply", selected, false, true);
+        choice_cell(c, va, vb, m->nrebuild > 0 && m->builder ? "Build, then start" : "To apply", selected, false, true);
         return;
     case 'S':
         name_cell(c, na, nb, m->safe_start ? "Safe start: no mods now" : "Safe start", selected, m->safe_start != 0);
@@ -3819,7 +3819,9 @@ void mods_action_help(const GameModsSnapshot* m, char kind, std::string& title, 
         help = "The mods' order or switches changed: they apply at the next start.";
         if (m->nrebuild > 0)
             help += " " + std::to_string(m->nrebuild) + (m->nrebuild == 1 ? " mod has" : " mods have") +
-                    " code that waits for a build: started by Longshot Builder, the game is built first, then started again.";
+                    (m->builder ? " code that waits for a build: Longshot Builder builds the game first, then starts it again."
+                                : " code that waits for a build, and only Longshot Builder can build it: this game was not started by "
+                                  "it, so the code applies once you start the game from Longshot Builder.");
         hint = "Enter saves the settings and starts the game again now. Progress since your last save is lost.";
         return;
     case 'S':
@@ -6376,6 +6378,223 @@ int menu_setting_set(const char* key, int value, MkwVkSetting* out) {
     return 1;
 }
 
+// ---- (longshot, version 57) the menu's settings as declarations (vk_api.h MkwVkSettingDecl; the contract:
+// docs/dev/reference/settings-declarations.md): every page's headings and rows as the menu draws them, in its order, for the
+// Settings system mod (game/mods/settings), which draws them with the mods' UI. The renderer keeps each row's effect: a set
+// goes through menu_setting_set as the control bridge's does, a press and a typed text through menu_tick (settings_decl_tick)
+namespace {
+struct DeclList {
+    uint64_t generation = 0;
+    int lang = -1;
+    std::deque<std::string> strings;                   // (every text a declaration points at: a deque keeps them where they are)
+    std::deque<std::vector<const char*>> choices;      // (likewise, the choices' arrays)
+    std::vector<MkwVkSettingDecl> decls;
+    std::vector<int> row;                              // (each declaration's index in rows; -1 a tab, a page or the bindings)
+    std::unordered_map<std::string, int> by_key;       // (a row's key: its declaration)
+    const char* keep(std::string t) { return strings.emplace_back(std::move(t)).c_str(); }
+};
+std::deque<DeclList> decl_lists;   // (the newest last; the one before kept: valid until the generation moves on twice)
+std::atomic<uint64_t> decl_generation{0};
+struct DeclAsk {
+    std::string key, text;
+    bool typed = false;   // (a TEXT row's text; else a BUTTON's press)
+};
+std::vector<DeclAsk> decl_asks;   // (made at menu_tick: settings_decl_tick)
+/// A row's default: Options' own for a row of opts, the game side's for a game row, else its lo
+int decl_default(const Row& r) {
+    static const Options fresh{};
+    int now = 0, fallback = 0;
+    if (r.value && menu_game_row_values(r.value, &now, &fallback)) return fallback;
+    const char* v = (const char*)r.value;
+    const char* o = (const char*)&opts;
+    if (v >= o && v + sizeof(int) <= o + sizeof opts) return *(const int*)((const char*)&fresh + (v - o));
+    return r.lo;
+}
+int decl_kind(const Row& r) {
+    if (r.heading) return MKWVK_SETTING_HEADING;
+    if (r.cheat >= 0) return MKWVK_SETTING_CUSTOM;
+    if (field_row(r)) return MKWVK_SETTING_TEXT;
+    if (!r.setting) return r.value ? MKWVK_SETTING_CHOICE : MKWVK_SETTING_LINK;   // (the Controls row: its page)
+    switch (r.setting->kind) {
+    case menu::Kind::Toggle: return MKWVK_SETTING_TOGGLE;
+    case menu::Kind::Slider: return MKWVK_SETTING_SLIDER;
+    case menu::Kind::Action: return MKWVK_SETTING_BUTTON;
+    case menu::Kind::Page: return MKWVK_SETTING_LINK;
+    case menu::Kind::Line: return MKWVK_SETTING_LINE;
+    case menu::Kind::Custom: return MKWVK_SETTING_CUSTOM;
+    default: return MKWVK_SETTING_CHOICE;
+    }
+}
+void decl_build(DeclList& l) {
+    const auto add = [&l](MkwVkSettingDecl d, int row) {
+        l.decls.push_back(d);
+        l.row.push_back(row);
+        if (row >= 0 && d.kind != MKWVK_SETTING_HEADING) l.by_key.emplace(d.key, (int)l.decls.size() - 1);   // (a row's key)
+    };
+    for (int t = 0; t <= TAB_PAGE; t++) {
+        MkwVkSettingDecl d{};
+        d.key = kTabIds[t], d.page = "", d.section = "", d.label = l.keep(i18n::tr(kTabLabels[t])), d.help = "";
+        d.kind = t < TAB_COUNT ? MKWVK_SETTING_TAB : MKWVK_SETTING_PAGE;
+        add(d, -1);
+    }
+    for (int t = 0; t <= TAB_PAGE; t++) {
+        std::unordered_map<std::string, std::string> heading_id;   // (a heading's label: its section's id)
+        for (const menu::LayoutItem& it : menu::layout(kTabIds[t]))
+            if (it.heading && it.label && it.key) heading_id.emplace(it.label, it.key);
+        const char* section = "";
+        for (int i : row_order(t)) {
+            const Row& r = rows[i];
+            MkwVkSettingDecl d{};
+            d.page = kTabIds[t];
+            d.kind = decl_kind(r);
+            d.label = l.keep(i18n::tr(r.name ? r.name : ""));
+            d.help = l.keep(r.help ? i18n::tr(r.help) : "");
+            if (r.heading) {
+                const auto found = heading_id.find(r.name ? r.name : "");
+                d.key = section = l.keep(found != heading_id.end() ? found->second : core_key(r));
+                d.section = "";
+                add(d, i);
+                continue;
+            }
+            d.section = section;
+            d.key = l.keep(r.value ? ini_key(r) : r.setting && r.setting->key ? r.setting->key : "@" + std::string(r.name));
+            d.lo = r.lo, d.hi = r.hi, d.step = r.step, d.default_value = decl_default(r);
+            if (d.kind == MKWVK_SETTING_CUSTOM && r.cheat >= 0) d.widget = "debug_tool";
+            if (d.kind == MKWVK_SETTING_LINK)
+                d.opens = r.setting && r.setting->opens ? r.setting->opens : kTabIds[TAB_PAGE];   // (the Controls row)
+            const menu::Setting* st = r.setting;
+            if (st && !st->text && (!st->choices.empty() || st->kind == menu::Kind::Toggle)) {
+                std::vector<const char*>& c = l.choices.emplace_back();
+                if (st->choices.empty()) c = {l.keep(i18n::tr("Off")), l.keep(i18n::tr("On"))};
+                for (const char* name : st->choices) c.push_back(l.keep(i18n::tr(name ? name : "")));
+                d.choices = c.data(), d.nchoices = (int)c.size();
+            }
+            if (st && st->verb) d.verb = l.keep(i18n::tr(st->verb));
+            int now = 0, fallback = 0;
+            d.flags = (r.restart ? MKWVK_SETTING_RESTART : 0) | (r.preset_exempt ? MKWVK_SETTING_PRESET_EXEMPT : 0) |
+                      (stops_at_ends(r) ? MKWVK_SETTING_STOPS_AT_ENDS : 0) | (st && st->wraps ? MKWVK_SETTING_WRAPS : 0) |
+                      (st && st->confirm ? MKWVK_SETTING_CONFIRM : 0) |
+                      (st && st->commit_on_release ? MKWVK_SETTING_COMMIT_ON_RELEASE : 0) | (r.hint ? MKWVK_SETTING_HINTS : 0) |
+                      (r.value && menu_game_row_values(r.value, &now, &fallback) ? MKWVK_SETTING_GAME : 0);
+            add(d, i);
+        }
+        if (t == TAB_PAGE) {   // (the Controls page's grid, under its rows: the host's bindings, drawn by the mod)
+            MkwVkSettingDecl d{};
+            d.key = "@bindings", d.page = kTabIds[t], d.section = "", d.kind = MKWVK_SETTING_CUSTOM, d.widget = "bindings";
+            d.label = l.keep(i18n::tr("Controls")), d.help = "";
+            add(d, -1);
+        }
+    }
+}
+/// The newest list, built again when the menu's language changed (menu_mu held)
+DeclList& decl_now() {
+    const int lang = i18n::lang_now();
+    if (decl_lists.empty() || decl_lists.back().lang != lang) {
+        DeclList& l = decl_lists.emplace_back();
+        l.lang = lang;
+        l.generation = decl_generation.load(std::memory_order_relaxed) + 1;
+        decl_build(l);
+        decl_generation.store(l.generation, std::memory_order_release);
+        while (decl_lists.size() > 2) decl_lists.pop_front();
+    }
+    return decl_lists.back();
+}
+/// A row by its declaration's key (menu_mu held): its index in rows, -1 none
+int decl_row(const char* key) {
+    if (!key) return -1;
+    DeclList& l = decl_now();
+    const auto found = l.by_key.find(key);
+    return found == l.by_key.end() ? -1 : l.row[(size_t)found->second];
+}
+void copy_text(char* out, size_t cap, const char* t) {
+    if (cap) snprintf(out, cap, "%s", t ? t : "");
+}
+/// The presses and texts asked since the last tick, made as the menu's own Activate and Enter make them (menu_mu held)
+void settings_decl_tick() {
+    std::vector<DeclAsk> asks;
+    asks.swap(decl_asks);
+    for (const DeclAsk& a : asks) {
+        const int i = decl_row(a.key.c_str());
+        if (i < 0) continue;
+        Row& r = rows[i];
+        if (a.typed) {
+            const FieldRow* f = field_row(r);
+            if (!f) continue;
+            TextField& field = *f->field;
+            snprintf(field.text, sizeof field.text, "%.*s", std::clamp(field.max, 0, (int)sizeof field.text - 1), a.text.c_str());
+            field.len = field.caret = (int)strlen(field.text);
+            if (const char* why = f->apply()) logf("menu: %s: %s", a.key.c_str(), why);
+            menu_refresh = true;
+            continue;
+        }
+        const menu::Setting* st = r.setting;
+        if (!st || !st->on_activate || (st->locked && st->locked())) continue;
+        if (st->confirm) save(), pipeline_cache_save(true);   // (Restart, Quit: as the menu's second press, saved first)
+        st->on_activate();
+        menu_refresh = true;
+    }
+}
+} // namespace
+
+uint64_t menu_decl_generation() {
+    std::lock_guard lk(menu_mu);
+    decl_now();
+    return decl_generation.load(std::memory_order_acquire);
+}
+int menu_decl_count() {
+    bridge_probe_first();
+    std::lock_guard lk(menu_mu);
+    return (int)decl_now().decls.size();
+}
+const MkwVkSettingDecl* menu_decl(int i) {
+    std::lock_guard lk(menu_mu);
+    const DeclList& l = decl_now();
+    return i >= 0 && i < (int)l.decls.size() ? &l.decls[(size_t)i] : nullptr;
+}
+int menu_decl_state(const char* key, MkwVkSettingState* out) {
+    bridge_probe_first();
+    std::lock_guard lk(menu_mu);
+    const int i = decl_row(key);
+    if (i < 0 || !out) return 0;
+    const Row& r = rows[i];
+    row_sync(r);
+    *out = MkwVkSettingState{};
+    out->value = r.value ? *r.value : 0;
+    out->shown = row_shown(i);
+    out->fixed = row_fixed(r.value);
+    if (const FieldRow* f = field_row(r)) copy_text(out->text, sizeof out->text, f->field->text);
+    else if (r.value) copy_text(out->text, sizeof out->text, r.text ? i18n::tr(r.text(out->value)) : std::to_string(out->value).c_str());
+    if (r.hint && r.value) copy_text(out->hint, sizeof out->hint, i18n::tr(r.hint(out->value, -1)));
+    if (r.setting && r.setting->locked)
+        if (const char* why = r.setting->locked()) copy_text(out->locked, sizeof out->locked, i18n::tr(why));
+    return 1;
+}
+void menu_decl_text(const char* key, int value, char* out, size_t cap) {
+    std::lock_guard lk(menu_mu);
+    copy_text(out, cap, "");
+    const int i = decl_row(key);
+    if (i < 0 || !rows[i].value) return;
+    copy_text(out, cap, rows[i].text ? i18n::tr(rows[i].text(value)) : std::to_string(value).c_str());
+}
+int menu_decl_set(const char* key, int value) {
+    MkwVkSetting s{};
+    return key ? menu_setting_set(key, value, &s) : 0;
+}
+int menu_decl_press(const char* key) {
+    std::lock_guard lk(menu_mu);
+    const int i = decl_row(key);
+    if (i < 0 || !rows[i].setting || !rows[i].setting->on_activate) return 0;
+    decl_asks.push_back({key, "", false});
+    return 1;
+}
+int menu_decl_put_text(const char* key, const char* utf8) {
+    std::lock_guard lk(menu_mu);
+    const int i = decl_row(key);
+    if (i < 0 || !field_row(rows[i])) return 0;
+    decl_asks.push_back({key, utf8 ? utf8 : "", true});
+    return 1;
+}
+
 /// (longshot) the mouse on the inventory: a section tab chooses it, a card the item (a click selects it, it does not edit),
 /// the page arrows turn the page with the choice, the action button and the amount's halves act; the wheel turns the page
 /// shown and leaves the choice where it is; a right click goes back
@@ -6539,6 +6758,7 @@ void menu_tick() {
     if (!mods_debug_return.empty()) mods_debug_reopen();   // (a debug page closed: the menu on its mod's page, vk_modui.cpp)
     modui_tick();   // (script mods' UI first: a focused window's keys are taken before the menu reads them, vk_modui.h)
     std::lock_guard lk(menu_mu);   // (the control bridge's settings: menu_setting_set)
+    settings_decl_tick();   // (the Settings system mod's presses and typed texts: menu_decl_press, menu_decl_put_text)
     share_finish();   // (Save my pipeline list's worker, done)
     fullscreen_tick();
     game_lang_tick();

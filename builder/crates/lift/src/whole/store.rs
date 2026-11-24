@@ -236,7 +236,7 @@ mod tests {
     #[test]
     fn they_are_listed_by_last_use_and_one_in_use_is_not_let_go() {
         let d = scratch("let-go");
-        let store = store_of(&d, &[("old", 30), ("held", 20), ("new", 0)]);
+        let store = store_of(&d, &[("old", 30), ("held", 20), ("new", 1)]);
         let gen_dir = d.join("gen-restore");
         std::fs::create_dir_all(&gen_dir).unwrap();
         let keys = |store: &Path| listed(store).unwrap().into_iter().map(|k| k.key).collect::<Vec<_>>();

@@ -12,7 +12,8 @@
 //! - [`perms`] and [`claims`]: what the player granted each mod and the prompt that asks; what one mod may own;
 //! - [`storage`]: each mod's own data in three scopes, and the save's moments;
 //! - [`mods`]: the [`mods::Mod`] trait of native system mods;
-//! - [`script`]: the loader's view of the script engine.
+//! - [`script`]: the loader's view of the script engine;
+//! - [`watch`]: hot reload's watch of the mods folder and `mods.json`.
 
 pub mod bindings;
 pub mod call;
@@ -31,6 +32,7 @@ pub mod settings;
 pub mod storage;
 pub mod system;
 pub mod value;
+pub mod watch;
 
 pub use call::{CallCx, Context, ModId, Promise};
 pub use error::{ApiError, ApiResult, ErrorClass};

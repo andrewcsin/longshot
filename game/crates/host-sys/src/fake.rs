@@ -19,11 +19,31 @@ use crate::log::Level;
 /// A function of the fake game: its arguments in, its x0 (and s0, s1) out.
 pub type FakeFn = Rc<dyn Fn(&[u64]) -> CallResult>;
 
+/// A mapped range of the stand-in's guest memory: its guest start and length, over 8-byte words placed so that a guest
+/// address aligned to 8 is a host address aligned to 8 too (`GuestPtr`'s accesses assume the guest's alignment is the
+/// host's, as on the real host's window).
+struct Region {
+    at: u64,
+    len: usize,
+    words: Box<[u64]>,
+}
+
+impl Region {
+    fn new(at: u64, len: usize) -> Self {
+        let skew = (at % 8) as usize;
+        Region { at, len, words: vec![0u64; (skew + len).div_ceil(8)].into_boxed_slice() }
+    }
+
+    /// The host address of guest `at + off`.
+    fn ptr(&mut self, off: usize) -> *mut u8 {
+        self.words.as_mut_ptr().cast::<u8>().wrapping_add((self.at % 8) as usize + off)
+    }
+}
+
 #[derive(Default)]
 struct Host {
-    /// Guest memory: each mapped range's start and bytes (never moved once made, so pointers into it stay valid
-    /// until the next reset).
-    regions: Vec<(u64, Box<[u8]>)>,
+    /// Guest memory: each mapped range (never moved once made, so pointers into it stay valid until the next reset).
+    regions: Vec<Region>,
     marks: Vec<(u64, u64)>,
     log: Vec<(Level, String)>,
     now: i64,
@@ -90,10 +110,10 @@ pub fn map(addr: u64, len: usize) {
     with(|h| {
         let end = addr + len as u64;
         assert!(
-            h.regions.iter().all(|(a, b)| end <= *a || addr >= *a + b.len() as u64),
+            h.regions.iter().all(|r| end <= r.at || addr >= r.at + r.len as u64),
             "fake guest memory: {addr:#x}+{len:#x} overlaps a mapped range"
         );
-        h.regions.push((addr, vec![0u8; len].into_boxed_slice()));
+        h.regions.push(Region::new(addr, len));
     });
 }
 
@@ -132,11 +152,10 @@ pub fn write_u32(addr: u64, v: u32) {
 
 pub(crate) fn range(addr: u64, len: u64) -> Option<NonNull<u8>> {
     with(|h| {
-        for (a, b) in &mut h.regions {
-            let n = b.len() as u64;
-            if addr >= *a && addr.checked_add(len)? <= *a + n {
-                let at = (addr - *a) as usize;
-                return NonNull::new(b.as_mut_ptr().wrapping_add(at));
+        for r in &mut h.regions {
+            if addr >= r.at && addr.checked_add(len)? <= r.at + r.len as u64 {
+                let off = (addr - r.at) as usize;
+                return NonNull::new(r.ptr(off));
             }
         }
         None

@@ -2,9 +2,8 @@
 //! `input_movie.h`, `control.h`, `mod_watch.h`, and the lift's `a64.h`) that the game side calls, by their own names
 //! and signatures.
 //!
-//! Each declaration here is a function or a global the host defines; nothing is a stand-in. What the header has no
-//! function for (the mod API's network engine) has no declaration either: the safe wrappers in the crate's root say so
-//! and answer as a host without it would.
+//! Each declaration here is a function or a global the host defines; nothing is a stand-in (the mods' network engine
+//! too: `hos_net_*`, `host/net_link.c`).
 //!
 //! Every function here may be called from any thread unless its comment says otherwise. None of them unwinds.
 

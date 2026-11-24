@@ -728,7 +728,14 @@ impl Loader {
     /// walk endless). A package that loads with RomFS files is unpacked into the cache first (its folder is the one its
     /// start uses then). Nothing is published when no mod has RomFS files. How many files were added. After
     /// [`Loader::scan`]; `game_init` publishes [`content::layers::LAYERS`], tests a table of their own.
-    pub fn publish_layers(&mut self, layers: &content::layers::Layers) -> usize {
+    ///
+    /// With `sizes` (the host's sizes and the cache folder), the resource size table is fitted to the files served
+    /// ([`content::layers::Builder::fit_sizes`]) before the table is published.
+    pub fn publish_layers(
+        &mut self,
+        layers: &content::layers::Layers,
+        sizes: Option<(&dyn content::restbl::SizeHost, &std::path::Path)>,
+    ) -> usize {
         let mut b = layers.builder();
         let disk = Arc::clone(&self.cfg.disk);
         let (mut files, mut layer) = (0, 0);
@@ -743,6 +750,9 @@ impl Loader {
             files += n;
         }
         if layer > 0 {
+            if let Some((host, cache_dir)) = sizes {
+                b.fit_sizes(host, cache_dir);
+            }
             b.publish();
         }
         files

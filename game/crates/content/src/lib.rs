@@ -17,6 +17,7 @@
 //!
 //! - [`texts`]: the game's text archives with the console's wording made the PC's.
 //! - [`layers`]: the RomFS layers over the host's index: what the game's opens are served.
+//! - [`restbl`]: the resource size table, fitted to the files the layers serve.
 //! - [`archive`]: mods' zip packages checked whole, read and unpacked once into the cache; SHA-256.
 //! - [`patch`]: typed patches (keys, rows, placements, texts, flags) read and applied to BYML documents.
 //! - [`assets`]: a mod's skins, models and animations checked and made into the game's files (BFRES, BNTX, PNG).
@@ -37,6 +38,7 @@ pub mod pack;
 pub mod patch;
 pub mod plan;
 pub mod read;
+pub mod restbl;
 pub mod sarc;
 pub mod text;
 pub mod texts;

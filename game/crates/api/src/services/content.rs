@@ -147,6 +147,14 @@ impl Services {
         self.content.borrow_mut().running = Some((id.clone(), c));
     }
 
+    /// Whether a content stage has begun this session (one runs now, or one ended): the stage's declarations are
+    /// features from then on.
+    #[must_use]
+    pub fn content_staged(&self) -> bool {
+        let s = self.content.borrow();
+        s.running.is_some() || !s.added.is_empty()
+    }
+
     /// The stage of the running mod ends: its declarations, for the loader to make the outputs of (they are kept for
     /// the session's names too).
     pub fn content_end(&self) -> Option<content::plan::Content> {

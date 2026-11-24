@@ -210,18 +210,20 @@ test("a library's guarded export (mods-together's guard()) is a function in its 
 });
 
 test("a library example's committed mod.d.ts is what longshot-mod types writes from its exports now", (t) => {
-  const examples = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..", "..", "..");
+  // (the examples, assets/modding/examples, and the system mods, game/mods)
+  const modding = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..", "..", "..");
   const libs = [];
-  for (const top of ["examples", "system"])
-    for (const f of fs.readdirSync(path.join(examples, top), { recursive: true }))
+  for (const top of [path.join(modding, "examples"), path.join(modding, "..", "..", "game", "mods")])
+    for (const f of fs.readdirSync(top, { recursive: true }))
       if (path.basename(String(f)) === "mod.json" && !String(f).includes("node_modules")
         && !String(f).includes("variants")) {
-        const dir = path.join(examples, top, path.dirname(String(f)));
+        const dir = path.join(top, path.dirname(String(f)));
         const manifest = JSON.parse(fs.readFileSync(path.join(dir, "mod.json"), "utf8"));
         if (Array.isArray(manifest.exports) && manifest.exports.length)
           libs.push({ dir, manifest });
       }
   assert.ok(libs.some((l) => l.manifest.id === "local/example-lib"), "lib-and-dependent's lib is found");
+  assert.ok(libs.some((l) => path.basename(l.dir) === "discord"), "the Discord system mod's exports are found");
   for (const { dir, manifest } of libs) {
     const file = path.join(dir, "mod.d.ts");
     assert.ok(fs.existsSync(file), `${dir}: a library commits its mod.d.ts (longshot-mod types)`);

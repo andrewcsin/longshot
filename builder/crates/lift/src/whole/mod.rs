@@ -17,6 +17,7 @@ pub mod files;
 pub mod host;
 pub mod mod_sites;
 pub mod store;
+pub mod switches;
 pub mod units;
 
 use crate::{Program, Skip};
@@ -73,6 +74,9 @@ pub struct LiftOptions {
     /// The mods' own sites the build took (their `sites.toml`s, in the list's order): placed after the game's own,
     /// and gen/'s `mod_sites.txt` written ([`mod_sites`]). Empty: none, and nothing of the lift changes.
     pub mod_sites: Vec<sites::modsites::ModTable>,
+    /// The mods' switches (the read stage's `exefs_switch.txt`): each function whose code a switch writes is lifted
+    /// for every state of its switches ([`switches`]). Empty: none.
+    pub switches: switches::Switches,
     /// `main.npdm`, for the boot constants (`image.c`). None: no `image.c`.
     pub npdm: Option<PathBuf>,
     /// More entries (addresses a log said the game reached, say).
@@ -112,6 +116,7 @@ impl LiftOptions {
             host: None,
             tables: None,
             mod_sites: Vec::new(),
+            switches: switches::Switches::default(),
             npdm: None,
             entries: BTreeSet::new(),
             devirt: BTreeMap::new(),
@@ -207,6 +212,9 @@ fn whole_key(o: &LiftOptions, image: &image::Image, host: &Host, base: &str) -> 
         tables_key(&mut k, t, &build)?;
     }
     mod_sites::key(&mut k, &o.mod_sites);
+    if !o.switches.is_empty() {
+        k.text("switches", &o.switches.key_text());
+    }
     match &o.npdm {
         Some(p) => k.part("npdm", &std::fs::read(p).at(p)?),
         None => k.text("npdm", "none"),
@@ -313,13 +321,57 @@ pub fn read_pairs(path: &Path) -> Result<BTreeMap<u64, u64>> {
 
 /// The discovery of `image`, with the extra entries and devirtualised calls of `o`.
 pub fn discover(o: &LiftOptions, image: &image::Image) -> Result<cfg::plan::Plan> {
+    discover_with(o, image, &BTreeSet::new()).map(|(plan, _)| plan)
+}
+
+/// [`discover`] with the entries `more` too, and the unwind starts it searched jump tables by.
+fn discover_with(o: &LiftOptions, image: &image::Image, more: &BTreeSet<u64>) -> Result<(cfg::plan::Plan, Vec<u64>)> {
     let mut inputs = cfg::entries::inputs(image).map_err(|e| Error::format("the image's modules", e.to_string()))?;
-    inputs.entries.extend(o.entries.iter().copied().filter(|&e| image.in_code(e)));
+    inputs.entries.extend(o.entries.iter().chain(more).copied().filter(|&e| image.in_code(e)));
+    let eh_starts = inputs.eh_starts.clone();
     let mut d = cfg::Discovery::new(image, inputs);
     d.run();
     let mut plan = d.plan(&o.image.join("image.bin"));
     plan.devirt = o.devirt.clone();
-    Ok(plan)
+    Ok((plan, eh_starts))
+}
+
+/// The most times the discovery is done again for places the switched functions' versions call.
+const SWITCH_ROUNDS: usize = 3;
+
+/// The discovery of `image` with the mods' switches of `o` ([`switches`]): the plan, and the functions the switches
+/// change with their versions. With no switch, [`discover`]'s plan.
+fn discover_switched(
+    o: &LiftOptions,
+    image: &image::Image,
+    r: &Reporter,
+) -> Result<(cfg::plan::Plan, BTreeMap<u64, switches::Switched>)> {
+    if o.switches.is_empty() {
+        return Ok((discover(o, image)?, BTreeMap::new()));
+    }
+    let mut more = switches::entries(image, &o.switches);
+    for round in 0.. {
+        let (plan, eh_starts) = discover_with(o, image, &more)?;
+        let planned = switches::plan(image, &plan, &eh_starts, &o.switches)
+            .map_err(|e| Error::format("the mods' switches", e))?;
+        let new: BTreeSet<u64> = planned.entries.difference(&more).copied().collect();
+        if new.is_empty() || round + 1 >= SWITCH_ROUNDS {
+            let versions: usize = planned.functions.values().map(|f| f.versions.len()).sum();
+            r.log(format!(
+                "lift: the mods' switches change {} functions: {versions} more versions of them lifted (one a state \
+                 of their switches){}",
+                planned.functions.len(),
+                if new.is_empty() {
+                    String::new()
+                } else {
+                    format!("; {} places a version calls are no function (a trap there)", new.len())
+                }
+            ));
+            return Ok((plan, planned.functions));
+        }
+        more.extend(new);
+    }
+    unreachable!("the rounds end")
 }
 
 /// The lift stops, before anything is lifted, at a setjmp owner with more setjmp calls than a host setjmp slot holds
@@ -385,6 +437,8 @@ pub struct Session {
     image: image::Image,
     plan: cfg::plan::Plan,
     edits: Edits,
+    /// The functions the mods' switches change, by entry, with their versions.
+    switched: BTreeMap<u64, switches::Switched>,
     /// The game's main module's build (the profile's never-run functions are only said for it).
     build: String,
     profile: Option<profile::Profile>,
@@ -405,7 +459,7 @@ impl Session {
         r: &Reporter,
     ) -> Result<Session> {
         let t0 = Instant::now();
-        let plan = discover(o, &image)?;
+        let (plan, switched) = discover_switched(o, &image, r)?;
         check_setjmp_owners(&plan)?;
         r.log(format!(
             "lift: {} functions, {} instructions, {} jump tables ({:.1} s)",
@@ -436,11 +490,20 @@ impl Session {
             }
             _ => (None, BTreeSet::new()),
         };
-        let mut s = Session { o: o.clone(), image, plan, edits, build, profile, hashes, planned: Vec::new(), key };
+        let mut s =
+            Session { o: o.clone(), image, plan, edits, switched, build, profile, hashes, planned: Vec::new(), key };
         let program = s.program();
         let key_of = |entry: u64| -> String {
             let r = s.runs(entry);
-            let text = format!("{}\n{}\n{} {:?}", program.inputs(entry), s.edits.key(entry), r.cold, r.counts);
+            let mut text = format!("{}\n{}\n{} {:?}", program.inputs(entry), s.edits.key(entry), r.cold, r.counts);
+            // (a switched function's key holds its switches and each version's inputs)
+            if let Some(sw) = s.switched.get(&entry) {
+                text.push_str(&format!("\nswitches {:?}", sw.switches));
+                for v in &sw.versions {
+                    text.push('\n');
+                    text.push_str(&program.version(v).inputs(entry));
+                }
+            }
             build_core::key::sha1_hex(text.as_bytes())
         };
         let list: Vec<(u64, u64)> = s.plan.functions.iter().map(|(&e, f)| (e, f.len() as u64)).collect();
@@ -499,21 +562,35 @@ impl Session {
         let (mut marks, mut simplified) = (passes::MarkStats::default(), passes::SimplifyStats::default());
         let (mut split, mut pieces) = (0usize, 0usize);
         let mut unsupported: BTreeMap<&'static str, usize> = BTreeMap::new();
+        let lift = |p: &Program<'_>, entry: u64| -> Result<crate::Lifted> {
+            p.lift(entry).map_err(|e| match e {
+                Skip::NoFunction => unreachable!("a discovered function"),
+                Skip::Edit { pc, what } => {
+                    Error::format(format!("f_{entry:08x}"), format!("an edit at {pc:#x}: {what}"))
+                }
+                Skip::SetjmpReturns { owner, count } => {
+                    Error::format(format!("f_{entry:08x}"), Skip::setjmp_returns_text(owner, count))
+                }
+            })
+        };
         for &entry in &unit.functions {
-            let mut lifted = match program.lift(entry) {
-                Ok(l) => l,
-                Err(Skip::NoFunction) => unreachable!("a discovered function"),
-                Err(Skip::Edit { pc, what }) => {
-                    return Err(Error::format(format!("f_{entry:08x}"), format!("an edit at {pc:#x}: {what}")));
+            let mut lifted = lift(&program, entry)?;
+            // (a function the mods' switches change: its test of them first, and its other versions beside it)
+            let mut versions = Vec::new();
+            if let Some(sw) = self.switched.get(&entry) {
+                crate::switch::dispatch(&mut lifted.body, &sw.switches, &sw.states());
+                for v in &sw.versions {
+                    let mut l = lift(&program.version(v), entry)?;
+                    lifted.unsupported.append(&mut l.unsupported);
+                    // (a version counts nothing in an instrumented build: the profile is of the code every switch on)
+                    l.body.wrapper = true;
+                    versions.push(l.body);
                 }
-                Err(Skip::SetjmpReturns { owner, count }) => {
-                    return Err(Error::format(format!("f_{entry:08x}"), Skip::setjmp_returns_text(owner, count)));
-                }
-            };
+            }
             for &form in &lifted.unsupported {
                 *unsupported.entry(form).or_default() += 1;
             }
-            for f in lifted.functions_mut() {
+            for f in lifted.functions_mut().chain(&mut versions) {
                 if !self.o.mark_each {
                     marks += passes::share_marks(f);
                 }
@@ -524,20 +601,24 @@ impl Session {
             }
             let before = m.size();
             let runs = self.runs(entry);
-            let mut body = passes::split(lifted.body, self.o.split);
-            if body.len() > 1 {
-                split += 1;
-                pieces += body.len() - 1;
-                for p in &body {
-                    p.verify().map_err(|e| Error::format(format!("the IR of {}", p.name()), e.to_string()))?;
+            for (i, f) in std::iter::once(lifted.body).chain(versions).enumerate() {
+                let mut body = passes::split(f, self.o.split);
+                if body.len() > 1 {
+                    split += 1;
+                    pieces += body.len() - 1;
+                    for p in &body {
+                        p.verify().map_err(|e| Error::format(format!("the IR of {}", p.name()), e.to_string()))?;
+                    }
+                    mir::verify_pieces(&body)
+                        .map_err(|e| Error::format(format!("the pieces of {}", e.function), e.to_string()))?;
                 }
-                mir::verify_pieces(&body)
-                    .map_err(|e| Error::format(format!("the pieces of {}", e.function), e.to_string()))?;
-            }
-            // (a split function: its pieces first, then the trampoline of its name)
-            body.rotate_left(1);
-            for f in &body {
-                m.add(f, runs);
+                // (a split function: its pieces first, then the trampoline of its name)
+                body.rotate_left(1);
+                // (a version: no profile counts, which are the function's)
+                let runs = if i == 0 { runs } else { llvm::Runs { hash: runs.hash, ..llvm::Runs::default() } };
+                for f in &body {
+                    m.add(f, runs);
+                }
             }
             if let Some(w) = &lifted.wrapper {
                 // (the wrapper of a body: f_<entry>, in the body's unit; a profile counts the body)

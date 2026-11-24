@@ -84,6 +84,7 @@ pub extern "C" fn game_init() -> c_int {
         return 0;
     }
     oot::engine::install();
+    game_sites::chain::set_clash_handler(Some(hosts::log_clash));
     let game_dir = host_sys::paths::dir(host_sys::paths::Dir::Game).unwrap_or_else(|| std::path::PathBuf::from("."));
     let hosts = hosts::hosts();
     // (the renderer, which hands the options file's lines over, starts after this: its lines are read here first)

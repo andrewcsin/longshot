@@ -6,13 +6,17 @@
 //! - [`crate::post::Sink`], [`crate::world::Sink`]: the post-process passes and the world layer, for the renderer;
 //! - [`Audio`]: the mods' mix goes out through `game_audio_mix`, which the host's mixer calls after its own frame;
 //! - [`Ogg`]: Ogg Vorbis decoded whole and streamed, over lewton (WAV the audio service reads itself);
-//! - [`crate::reader::RomfsReader`]: `content.read`.
+//! - [`crate::reader::RomfsReader`]: `content.read`;
+//! - [`InPlaceVisits`]: a mod's serial hook site's listeners told where the game reached it.
 
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
 use api::services::audio_mix::Mixer;
-use api::services::host::{AudioOut, GameMemory, Hosts, MemPart, ServedFiles};
+use api::services::hooks::HookVisit;
+use api::services::host::{AudioOut, GameMemory, Hosts, InPlace, MemPart, ServedFiles};
+use game_sites::SiteId;
+use game_sites::modsite::Answer;
 use host_sys::paths::{self, Dir};
 
 use crate::host::region;
@@ -121,6 +125,30 @@ impl AudioOut for Audio {
     fn set_group_gain(&self, _group: u8, _gain: f32, _fade_s: f32) {}
 }
 
+/// A mod's serial hook site reached on the game's main thread between two phases, told there and then: the main
+/// thread's token from `phase::in_place`, the runtime taken without waiting (`runtime::with`'s `try_lock`: held further
+/// up this thread, a script's host call reached the game's code, and the visit is missed).
+#[derive(Debug, Default, Clone, Copy)]
+pub struct InPlaceVisits;
+
+impl InPlace for InPlaceVisits {
+    fn visit(&self, row: usize, visit: &mut HookVisit) -> Option<Answer> {
+        game_sites::phase::in_place(|main| {
+            crate::runtime::with(main, |main, rt| rt.services.visit_now(main, &mut rt.scripts, row, visit))
+        })
+        .flatten()
+    }
+}
+
+/// A clash at one of the game's sites, said once a pair in the log (`chain::ClashFn`): `holder`'s answer is used,
+/// `refused`'s is not (a mod's, or the game's own).
+pub fn log_clash(site: SiteId, holder: &str, refused: &str) {
+    host_sys::log::warn(&format!(
+        "mods: at the game's site {}, both {refused} and {holder} answer: {holder}'s answer is used",
+        site.name()
+    ));
+}
+
 /// Every host part, for `Services::set_hosts`.
 #[must_use]
 pub fn hosts() -> Hosts {
@@ -133,6 +161,7 @@ pub fn hosts() -> Hosts {
         decode: Some(Arc::new(Ogg)),
         streams: Some(Arc::new(Ogg)),
         reader: Some(Arc::new(crate::reader::RomfsReader::default())),
+        in_place: Some(Arc::new(InPlaceVisits)),
     }
 }
 

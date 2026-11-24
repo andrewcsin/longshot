@@ -580,7 +580,8 @@ pub extern "C" fn game_mods_snapshot(reading: c_int) -> *const GameModsSnapshot 
     if !fresh {
         b.serial += 1;
         let block = Block::build(source, b.serial);
-        b.before = b.now.replace(block);
+        let was = b.now.replace(block);
+        b.before = was;
     }
     b.now.as_ref().map_or(core::ptr::null(), |n| core::ptr::from_ref(&n.snapshot))
 }
@@ -790,7 +791,8 @@ mod tests {
         assert_eq!((page.status, page.running, page.settings, page.permissions), (2, 1, 3, 1));
         // SAFETY: nsettings rows.
         let settings = unsafe { core::slice::from_raw_parts(rows[0].settings, 3) };
-        assert_eq!((settings[0].kind, settings[0].number, settings[0].has_max), (2, 3.0, 1));
+        assert_eq!((settings[0].kind, settings[0].has_max), (2, 1));
+        assert!((settings[0].number - 3.0).abs() < 1e-9);
         assert_eq!(s(settings[0].unit), "x");
         assert_eq!((settings[1].kind, s(settings[1].key), s(settings[1].pad)), (5, "F2".into(), String::new()));
         assert_eq!((settings[2].on, settings[2].editable), (1, 0));

@@ -890,25 +890,23 @@ def process_cases(libpath, tmp):
 
 
 def save_dir_worker(libpath, user, save_dir, want):
-    """One process (the save folder is chosen once a run): the game's saves in HOS_SAVE_DIR's folder, or else a profile's
-    saves/ (LONGSHOT_PROFILE), or its refusal; with T_USER_NAMED (a --user on the command line) the profile's is not
-    taken"""
+    """One process (the save folder is chosen once a run): the game's saves in the profile's saves/ (LONGSHOT_PROFILE), or
+    its refusal; with no profile, the user folder's ("none"). A HOS_SAVE_DIR the environment brings (a switch that is gone)
+    changes nothing"""
     lib = ctypes.CDLL(libpath)
     lib.hos_save_dir_choose.restype = ctypes.c_int
     lib.hos_save_dir_refused.restype = ctypes.c_char_p
     lib.hos_save_dir_source.restype = ctypes.c_char_p
-    source = "HOS_SAVE_DIR" if os.environ.get("HOS_SAVE_DIR") else "LONGSHOT_PROFILE"
-    label = "HOS_SAVE_DIR=" if source == "HOS_SAVE_DIR" else "the profile's saves folder "
-    if os.environ.get("T_USER_NAMED"):
-        ctypes.c_int.in_dll(lib, "hos_user_named").value = 1
+    label = "the profile's saves folder "
+    if want == "none":
         f = Fs(lib, Path(user))
-        assert lib.hos_save_dir_choose() == 1 and lib.hos_save_dir_source() is None, "--user named: the user folder's"
-        assert not Path(save_dir).exists(), "the profile's saves/ not made"
-        print("PASS (save dir): a --user named keeps the saves in the user folder, the profile's left alone", flush=True)
+        assert lib.hos_save_dir_choose() == 1 and lib.hos_save_dir_source() is None, "no profile: the user folder's"
+        assert not Path(save_dir).exists(), "HOS_SAVE_DIR's folder was made"
+        print("PASS (save dir): no profile keeps the saves in the user folder, HOS_SAVE_DIR's folder left alone", flush=True)
         return
     if want != "ok":
         f = Fs(lib, Path(user))
-        assert lib.hos_save_dir_choose() == 0, "%s %s (%s) was taken" % (source, save_dir, want)
+        assert lib.hos_save_dir_choose() == 0, "%s (%s) was taken" % (save_dir, want)
         why = lib.hos_save_dir_refused().decode()
         assert label in why and want in why, why
         print("PASS (save dir, %s): refused: %s" % (want, why), flush=True)
@@ -916,8 +914,8 @@ def save_dir_worker(libpath, user, save_dir, want):
     saves = Path(save_dir)
     f = Fs(lib, Path(user))
     assert lib.hos_save_dir_choose() == 1
-    assert lib.hos_save_dir_source().decode() == source
-    assert (saves / "save").is_dir() and (saves / "save-work").is_dir(), "HOS_SAVE_DIR's folders made"
+    assert lib.hos_save_dir_source().decode() == "LONGSHOT_PROFILE"
+    assert (saves / "save").is_dir() and (saves / "save-work").is_dir(), "the profile's saves folders made"
     assert not list((saves / "save").iterdir()), "the write test left nothing"
     f.mount()
     f.replace("slot_00/progress.sav", b"profile two")
@@ -926,6 +924,8 @@ def save_dir_worker(libpath, user, save_dir, want):
     assert (saves / "save-work" / UID).is_dir(), "the work copy beside it"
     assert not (Path(user) / "save" / UID / "slot_00").exists(), "nothing in the user folder's saves"
     assert not (Path(user) / "save-work" / UID).exists(), "nor its work copies"
+    other = os.environ.get("HOS_SAVE_DIR")
+    assert not other or not Path(other).exists(), "HOS_SAVE_DIR's folder was made"
     # (the control bridge's save folder, host/control.c: where the saves are)
     lib.hos_fs_save_root.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
     lib.hos_fs_save_root.restype = ctypes.c_int
@@ -934,46 +934,40 @@ def save_dir_worker(libpath, user, save_dir, want):
     lib.hos_fs_save_end()
     assert root.value.decode().replace("\\", "/") == "%s/save/%s" % (save_dir, UID), root.value
     f.unmount()
-    print("PASS (save dir, %s): saves and work copies in its folder, none in the user folder; the bridge's root follows"
-          % source, flush=True)
+    print("PASS (save dir): saves and work copies in the profile's saves/, none in the user folder%s; the bridge's root "
+          "follows" % (", HOS_SAVE_DIR ignored" if other else ""), flush=True)
 
 
 def save_dir_cases(libpath, tmp):
     base = tmp / "profiles"
     base.mkdir()
-    cases = [(str(base / "two/saves/"), "ok"), ("saves", "not a whole path")]
-    # (a profile's saves/, LONGSHOT_PROFILE with no HOS_SAVE_DIR: (profile, its saves/, want, a --user named))
-    profiles = [(base / "three", "ok", False), (base / "four", "ok", True)]
+    # ((profile or None, the folder the worker checks, want, HOS_SAVE_DIR or None))
+    cases = [(str(base / "two/"), str(base / "two/saves"), "ok", None),
+             (str(base / "three"), str(base / "three/saves"), "ok", str(base / "elsewhere")),
+             (None, str(base / "gone"), "none", str(base / "gone")),
+             ("profile", "profile/saves", "not a whole path", None)]
     if os.geteuid() != 0:
         locked = base / "locked"
         locked.mkdir()
-        (base / "readonly/save").mkdir(parents=True)
-        (base / "readonly/save-work").mkdir()
-        cases += [(str(locked / "inner"), "could not be made"), (str(base / "readonly"), "cannot write")]
         (base / "five/saves/save").mkdir(parents=True)
         (base / "five/saves/save-work").mkdir()
         (base / "five/saves/save").chmod(0o500)
-        profiles.append((base / "five", "cannot write", False))
+        cases += [(str(locked / "inner"), str(locked / "inner/saves"), "could not be made", None),
+                  (str(base / "five"), str(base / "five/saves"), "cannot write", None)]
         locked.chmod(0o500)
-        (base / "readonly/save").chmod(0o500)
     try:
-        for save_dir, want in cases:
-            env = dict(os.environ, HOS_SAVE_DIR=save_dir)
-            user = tmp / ("user-" + want.replace(" ", "-"))
+        for i, (profile, saves, want, other) in enumerate(cases):
+            env = {k: v for k, v in os.environ.items() if k not in ("HOS_SAVE_DIR", "LONGSHOT_PROFILE")}
+            if profile is not None:
+                env["LONGSHOT_PROFILE"] = profile
+            if other is not None:
+                env["HOS_SAVE_DIR"] = other
+            user = tmp / ("user-%d-%s" % (i, want.replace(" ", "-")))
             subprocess.run([sys.executable, "-I", "-B", str(Path(__file__).resolve()), "--save-dir-worker", str(libpath), str(user),
-                            save_dir.rstrip("/"), want], env=env, check=True)
-        for profile, want, named in profiles:
-            env = {k: v for k, v in os.environ.items() if k != "HOS_SAVE_DIR"}
-            env["LONGSHOT_PROFILE"] = str(profile)
-            if named:
-                env["T_USER_NAMED"] = "1"
-            user = tmp / ("user-profile-" + profile.name)
-            subprocess.run([sys.executable, "-I", "-B", str(Path(__file__).resolve()), "--save-dir-worker", str(libpath), str(user),
-                            str(profile / "saves"), want], env=env, check=True)
+                            saves.rstrip("/"), want], env=env, check=True)
     finally:
         if os.geteuid() != 0:
             (base / "locked").chmod(0o700)
-            (base / "readonly/save").chmod(0o700)
             (base / "five/saves/save").chmod(0o700)
 
 

@@ -212,14 +212,14 @@ def cmd_record(a):
     opts = os.path.join(d, "options.ini")
     ab.pin_options(None, opts, False, True)
     env = {"HOS_INPUT_RECORD": rec, "HOS_INPUT_ROUTE": "1", "HOS_INPUT_SAVE": a.save, "HOS_REALTIME_STEP": "0",
-           "HOS_FIXED_TIME": "1767225600", "HOS_OPTIONS_FILE": opts, "HOS_FPS_MAX": "60"}
+           "HOS_FIXED_TIME": "1767225600", "HOS_FPS_MAX": "60"}
     wrapper = [sys.executable, "-I", os.path.join(common.SCRIPTS, "dev.py"), "queue", "run", "route-" + a.name, "--mode",
                "shared", "--desc", "recording the route %s" % a.name, "--"]
     print("%s: the game starts from %s; play the route, then close the game (its window, or the menu's Quit)" % (WHO, a.save),
           flush=True)
     session = longshot_bridge.start_session(rt, run=os.path.join(d, "game"),
-                                            user=os.path.join(d, "user"), repo_save=a.save, env=env, ready="present",
-                                            timeout=1800, wrapper=wrapper)
+                                            user=os.path.join(d, "user"), repo_save=a.save, options=opts, env=env,
+                                            ready="present", timeout=1800, wrapper=wrapper)
     while session.info()["state"] == "running":
         time.sleep(1)
     if not os.path.isfile(rec):

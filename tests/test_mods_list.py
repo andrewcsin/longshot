@@ -7,10 +7,10 @@ the game's manifest, so its file names are UTF-8 as the game's are; Linux with t
 a made-up game folder, starts the mods as the game does, takes the Mods tab's changes from its command line and prints the
 list before and after. Checked:
 
-- where the file is: beside the settings file (the game folder when the game is started by itself, the user folder with
-  --user, the folder of HOS_OPTIONS_FILE), and the build names the same file (given --user, the same environment, or neither:
-  the game's note in the game folder says where it read its list, with or without mods, and is taken away when that is the
-  game folder again); the build follows a note only to a whole path that is there, and says so;
+- where the file is: beside the settings file (the game folder when the game is started without a profile, the profile
+  with LONGSHOT_PROFILE; --user moves nothing), and the build names the same file (given the profile's folder as --user,
+  or not: the game's note in the game folder says where it read its list, with or without mods, and is taken away when
+  that is the game folder again); the build follows a note only to a whole path that is there, and says so;
 - the order and the switches written at a change and read at the next start, the cheats' switches with them; the file is
   replaced whole (a new file moved over it);
 - what the game does not know is kept when it writes the file: keys beside "mods" and "cheats", keys in a mod's entry (they
@@ -18,8 +18,8 @@ list before and after. Checked:
   there (in its place); a mod the file does not name is on, after the named ones, and gets an entry;
 - what the launcher wrote while the game ran stays: the game writes only what the Mods tab changed in this run (a switch the
   tab changed, the whole order when the tab moved a mod) onto the file as it is then; a mod both changed takes the tab's;
-- the game folder's list is copied into the user folder once when that has none, as the settings are (not a file that is no
-  list, not with HOS_OPTIONS_FILE), and the build reads the game folder's until then;
+- the game folder's list is copied into the profile once when that has none, as the settings are (not a file that is no
+  list), and the build reads the game folder's until then;
 - mods.json is the only list: a longshot_mods.txt (the list of builds before mods.json) is read by neither the game nor
   the build, and left as it is;
 - a mods.json that is not a list: every mod on, by name, in the game and in the build, and the Mods tab's note says so; the
@@ -170,7 +170,7 @@ int main(int argc, char **argv) {
 #else
     printf("names utf-8\n");
 #endif
-    hos_options_choose(split, argv);
+    hos_options_choose();   /* (the game's arguments, --user among them, name no settings file) */
     hos_options_carry();
     hos_mods_init(NULL);
     show("start");
@@ -273,7 +273,7 @@ class Game:
 
     def run(self, *args, ops=(), **env):
         """The game started with args, the Mods tab's changes ops: ([(name, on)] at the start, the same at the end, the log)"""
-        e = {k: v for k, v in os.environ.items() if k not in ("HOS_OPTIONS_FILE", "HOS_MODS", "T_PARSE")}
+        e = {k: v for k, v in os.environ.items() if k not in ("LONGSHOT_PROFILE", "HOS_MODS", "T_PARSE")}
         e.update(env)
         r = subprocess.run([str(self.dir / EXE), *args, "--", *map(str, ops)], cwd=self.cwd, env=e, capture_output=True, timeout=60)
         self.names = "mbcs" if b"names mbcs" in r.stdout else "utf-8"   # (how the program's file names and log are text)
@@ -289,7 +289,7 @@ class Game:
     def build_order(self, user=None, log=None, **env):
         """What a build of this game folder reads (builder/crates/game-files patches.rs mod_order, through its mods example):
         [(name, on)] and the file it names"""
-        e = {k: v for k, v in os.environ.items() if k not in ("HOS_OPTIONS_FILE", "HOS_MODS")}
+        e = {k: v for k, v in os.environ.items() if k not in ("LONGSHOT_PROFILE", "HOS_MODS")}
         e.update(env)
         out = BUILDER.run(["order", str(self.dir)] + (["--user", user] if user else []), env=e)
         got = json.loads(out)
@@ -371,54 +371,46 @@ def where_and_round_trip(built, tmp):
     need(read(path)["mods"][0] == entry("a", True) and os.stat(path).st_ino != was and not (g.dir / "mods.json.new").exists(),
          "mods.json was written in place, or its new file was left behind")
 
-    # --user: the list in the user folder, as the settings file; the build is told, or reads the game's note
+    # a profile: the list in it, beside its settings.ini; the build is told (the profile's folder as its --user, as
+    # longshot-builder's play gives it), or reads the game's note. --user moves nothing
     g = Game(built, tmp / "user", ["a", "b"])
-    user = g.top / "user-folder"
+    user = g.top / "profile"
     user.mkdir()
-    start, end, log = g.run("--user", str(user), ops=["edit", 0, 3, "edit", 1, 0])
-    need(end == [("b", True), ("a", False)], "--user: the changes: %r" % end)
-    need(read(user / "mods.json") == {"mods": [entry("b", True), entry("a", False)]} and not (g.dir / "mods.json").exists(),
-         "--user: mods.json is not in the user folder alone")
+    start, end, log = g.run("--user", str(g.top / "elsewhere"), ops=["edit", 0, 3, "edit", 1, 0], LONGSHOT_PROFILE=str(user))
+    need(end == [("b", True), ("a", False)], "a profile: the changes: %r" % end)
+    need(read(user / "mods.json") == {"mods": [entry("b", True), entry("a", False)]} and not (g.dir / "mods.json").exists()
+         and not (g.top / "elsewhere").exists(), "a profile: mods.json is not in the profile alone")
     order, named = g.build_order(user=str(user))
-    need(order == end and same_file(named, user / "mods.json"), "the build, given --user, reads %r from %s" % (order, named))
+    need(order == end and same_file(named, user / "mods.json"), "the build, given the profile, reads %r from %s" % (order, named))
     note = g.dir / "modcache" / "mods_json.txt"
     need(note.exists() and same_file(note.read_text(encoding="utf-8").strip(), user / "mods.json"), "the game's note for the build")
     order, named = g.build_order()
     need(order == end and same_file(named, user / "mods.json"), "the build, not told, reads %r from %s" % (order, named))
-    # (a relative --user: the game folder's, started with nothing; the build's is whole against the game folder too)
-    (g.dir / "rel").mkdir()   # (the game makes its user folder: host/hos_main.c)
-    start, end, log = g.run("--user", "rel", ops=["edit", 1, 0])
-    need(read(g.dir / "rel" / "mods.json") == {"mods": [entry("a", True), entry("b", False)]}, "--user relative")
-    order, named = g.build_order(user="rel")
-    need(order == end and same_file(named, g.dir / "rel" / "mods.json"), "the build with a relative --user: %s" % named)
-    order, named = g.build_order(user=str(user))   # (what the build is told counts before the game's note, now rel's)
-    need(order == [("b", True), ("a", False)] and same_file(named, user / "mods.json"), "the build, told another folder: %s" % named)
-    # (a settings file of the run's own: the list beside it, the note left as it is; the build with the same environment)
+    # (HOS_OPTIONS_FILE, a switch that is gone, names no list)
     own = g.top / "own"
     own.mkdir()
-    start, end, log = g.run("--user", str(user), ops=["edit", 0, 0], HOS_OPTIONS_FILE=str(own / "own.ini"))
-    need(read(own / "mods.json") == {"mods": [entry("a", False), entry("b", True)]}, "HOS_OPTIONS_FILE: the list beside it")
-    need(same_file(note.read_text(encoding="utf-8").strip(), g.dir / "rel" / "mods.json"), "HOS_OPTIONS_FILE changed the note")
-    order, named = g.build_order(user=str(user), HOS_OPTIONS_FILE=str(own / "own.ini"))
-    need(order == end and same_file(named, own / "mods.json"), "the build with HOS_OPTIONS_FILE: %s" % named)
+    start, end, log = g.run(ops=["edit", 0, 0], LONGSHOT_PROFILE=str(user), HOS_OPTIONS_FILE=str(own / "own.ini"))
+    need(read(user / "mods.json") == {"mods": [entry("b", False), entry("a", False)]} and not (own / "mods.json").exists(),
+         "HOS_OPTIONS_FILE moved the list")
     # (by itself again: the game folder's list, and the note is gone)
     start, end, log = g.run(ops=["edit", 1, 0])
-    need(start == [("a", True), ("b", True)] and not note.exists(), "started by itself after --user: %r" % start)
+    need(start == [("a", True), ("b", True)] and not note.exists(), "started by itself after a profile: %r" % start)
     order, named = g.build_order()
     need(order == end == [("a", True), ("b", False)] and same_file(named, g.dir / "mods.json"), "the build after: %s" % named)
-    # (no mods and no list in the user folder: no note is written into the game folder; the build reads the game folder's
+    # (no mods and no list in the profile: no note is written into the game folder; the build reads the game folder's
     # list, as it does when a note names a file that is not there)
     g = Game(built, tmp / "no-mods", [])
-    user = g.top / "user-folder"
+    user = g.top / "profile"
     user.mkdir()
     note = g.dir / "modcache" / "mods_json.txt"
-    g.run("--user", str(user))
+    g.run(LONGSHOT_PROFILE=str(user))
     need(not note.exists(), "no mods: a note was written with no list to name")
     order, named = g.build_order()
     need(order == [] and same_file(named, g.dir / "mods.json"), "no mods: the build after: %r %s" % (order, named))
     g.run()
     need(not note.exists(), "no mods: the note stays when the game is started by itself")
-    print("ok: mods.json beside the settings file (the game folder, --user, HOS_OPTIONS_FILE); the build names the same file")
+    print("ok: mods.json beside the settings file (the game folder, the profile; not --user, not HOS_OPTIONS_FILE); the build "
+          "names the same file")
 
 
 LAUNCHER = '''{ "profile": "randomizer",
@@ -510,9 +502,9 @@ def old_list_not_read(built, tmp):
 
 
 def carried(built, tmp):
-    """The game folder's list goes to the user folder once, as the settings do; the build reads the game folder's until then"""
+    """The game folder's list goes to the profile once, as the settings do; the build reads the game folder's until then"""
     g = Game(built, tmp / "carried", ["a", "b", "c"])
-    user = g.top / "user-folder"
+    user = g.top / "profile"
     user.mkdir()
     mine = [("a", False), ("c", True), ("b", True)]
     start, end, log = g.run(ops=["edit", 0, 0, "edit", 2, 2])   # (by itself: a off, c up)
@@ -521,35 +513,28 @@ def carried(built, tmp):
     order, named = g.build_order(user=str(user), log=said.append)
     need(order == mine and not (user / "mods.json").exists() and (any(str(g.dir / "mods.json") in line for line in said)),
          "the build before the launcher's first start reads %r (%r)" % (order, said))
-    start, end, log = g.run("--user", str(user), ops=["edit", 0, 1])   # (through the launcher: the same list; a on there)
-    need(start == mine and log.count("was copied to") == 1, "the first start with --user: %r\n%s" % (start, log))
+    start, end, log = g.run(ops=["edit", 0, 1], LONGSHOT_PROFILE=str(user))   # (a profile: the same list; a on there)
+    need(start == mine and log.count("was copied to") == 1, "the first start with a profile: %r\n%s" % (start, log))
     theirs = [("a", True), ("c", True), ("b", True)]
     need(read(g.dir / "mods.json") == {"mods": [entry(n, on) for n, on in mine]} and
          read(user / "mods.json") == {"mods": [entry(n, on) for n, on in theirs]},
          "the copy does not leave the game folder's list as it is")
     start, end, log = g.run()
     need(start == mine and "copied" not in log, "by itself again, the game folder's: %r" % start)
-    start, end, log = g.run("--user", str(user))
+    start, end, log = g.run(LONGSHOT_PROFILE=str(user))
     order, _ = g.build_order(user=str(user))
-    need(start == order == theirs and "copied" not in log, "with --user again, the user folder's, not copied twice: %r" % start)
-    # (a settings file of the run's own: nothing is copied, in the game or for the build)
-    own = g.top / "own"
-    own.mkdir()
-    by_name = [("a", True), ("b", True), ("c", True)]
-    start, end, log = g.run(HOS_OPTIONS_FILE=str(own / "own.ini"))
-    order, _ = g.build_order(HOS_OPTIONS_FILE=str(own / "own.ini"))
-    need(start == order == by_name and not (own / "mods.json").exists() and "copied" not in log, "HOS_OPTIONS_FILE: %r" % start)
+    need(start == order == theirs and "copied" not in log, "with the profile again, the profile's, not copied twice: %r" % start)
     # (a game folder's file that is not a list is not copied; the build does not read it either)
     g = Game(built, tmp / "carried-bad", ["a", "b"])
-    user = g.top / "user-folder"
+    user = g.top / "profile"
     user.mkdir()
     (g.dir / "mods.json").write_text('{"mods": [{"id": "local/b", "enabled": 0}]}', encoding="utf-8")
     said = []
     order, _ = g.build_order(user=str(user), log=said.append)
-    start, end, log = g.run("--user", str(user))
+    start, end, log = g.run(LONGSHOT_PROFILE=str(user))
     need(start == order == [("a", True), ("b", True)] and not (user / "mods.json").exists() and "not copied" in log
          and (any("not read" in line for line in said)), "a file that is not a list was carried: %r\n%s" % (start, log))
-    print("ok: the game folder's list is copied into the user folder once, as the settings are; the build reads it until then")
+    print("ok: the game folder's list is copied into the profile once, as the settings are; the build reads it until then")
 
 
 def not_a_list(built, tmp):

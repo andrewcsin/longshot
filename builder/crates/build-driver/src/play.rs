@@ -12,8 +12,8 @@
 //! <profile>/saves/                           the saves alone: save/, save-work/ ([`saves`])
 //! ```
 //!
-//! The game takes the last three from `LONGSHOT_PROFILE` (host/longshot_profile.h), unless it is given `--user` (a
-//! developer's run). Its logs and caches stay in the game folder (`builds/<build>/logs/`, `cache/`), made again by
+//! The game takes the last three from `LONGSHOT_PROFILE` (host/longshot_profile.h), and from nowhere else (a
+//! developer's run plays a profile of its own). Its logs and caches stay in the game folder (`builds/<build>/logs/`, `cache/`), made again by
 //! any build; the rest of its user folder (recordings, the mouse's sensitivity) stays in the per-user place, as a game
 //! started by itself has it.
 //!
@@ -477,8 +477,8 @@ pub enum Played {
 
 /// Plays profile `p` (at `profile`) in the version folder at `version` for builder `builder` with the game's arguments
 /// `args`: the fast check, the update only when it says so, the game (given the profile in [`PROFILE_VAR`] alone: the
-/// game keeps its saves in `<profile>/saves` and its settings in `<profile>/settings.ini` unless `args` name a user
-/// folder with `--user`; the player's earlier saves copied in first, [`carry_saves`]);
+/// game keeps its saves in `<profile>/saves` and its settings in `<profile>/settings.ini`; the player's earlier saves
+/// copied in first, [`carry_saves`]);
 /// after the game exits with [`REBUILD_EXIT`], an update and the game again with the same arguments, at most
 /// [`MAX_RESTARTS`] times in a row. `get`: the environment, for the shaders' key and the earlier saves. `checked`: told
 /// each fast check's answer and how long it took.
@@ -497,12 +497,10 @@ pub fn play(
     let profile = std::path::absolute(profile).unwrap_or_else(|_| profile.to_path_buf());
     // (the profile's saves (host/longshot_profile.h, longshot_profile_saves): made, as the game makes only its last
     // folder; a player's earlier saves copied in, once)
-    if !args.iter().any(|a| a == "--user") {
-        if let Some(from) = carry_saves(&profile, &earlier_saves(version, get)) {
-            eprintln!("longshot: your saves in {} copied into the profile (kept there too)", from.display());
-        }
-        let _ = std::fs::create_dir_all(saves(&profile));
+    if let Some(from) = carry_saves(&profile, &earlier_saves(version, get)) {
+        eprintln!("longshot: your saves in {} copied into the profile (kept there too)", from.display());
     }
+    let _ = std::fs::create_dir_all(saves(&profile));
     let game_args = args.to_vec();
     loop {
         let t = std::time::Instant::now();
@@ -863,11 +861,14 @@ mod tests {
         assert_eq!(h.starts.len() as u32, MAX_RESTARTS + 1);
         assert!(h.too_many);
         assert_eq!(said[..2], [Some(Stale::NotBuilt), None]);
-        // (a user folder of the player's own: passed on, the game's override of the profile's)
+        // (a user folder of the player's own: passed on as it is, the profile's saves made all the same: the game
+        // takes them from the profile alone)
         let mut h = fake(&[]);
         let own = vec!["--user".to_string(), "/mine".into()];
+        std::fs::remove_dir_all(saves(&prof)).unwrap();
         play(&d, &prof, &p, "b1", &own, &no_prepare, &mut h, &mut |_, _| {});
         assert_eq!(h.starts[0].0, own);
+        assert!(saves(&prof).is_dir());
         // (an update that stops: the game there is played; none there, the error)
         let mut h = fake(&[]);
         h.fail_update = true;

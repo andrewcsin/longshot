@@ -44,13 +44,14 @@ from a mod.
 - **Order.** The order is `mods.json`'s: the Mods tab's, the last to supply a path wins. A mod the file does not name is
   on and goes after the named ones, by its path below the root, ignoring case. With no `mods.json` the order is the
   paths', so numbering mods (`01-...`, `02-...`) at one level still sets it.
-- **The list.** `mods.json` sits beside `longshot_options.ini` (the user folder, else the game folder):
+- **The list.** `mods.json` sits beside the settings file (the profile's `settings.ini`, else the game folder's
+  `longshot_options.ini`):
   `{ "mods": [ { "id": "local/<path under mods>", "enabled": true }, ... ], "cheats": { "<key>": true } }`. The game
   writes only what the tab changed, onto the file as it is then; keys it doesn't know and entries of mods that aren't
   there are kept. A file that isn't a list leaves every mod on for that start and is kept as `mods.json.bad` once the
   player changes something; files of 1 MB or more are refused. It is the only list: `longshot_mods.txt`, the list of
   builds before it, is not read. The build reads the same list by the same rules (`longshot-builder --user
-  <folder>`, `HOS_OPTIONS_FILE`, or the note the game leaves in `modcache/mods_json.txt`).
+  <folder>`, the profile's folder play gives it, or the note the game leaves in `modcache/mods_json.txt`).
 - **Lookup.** Paths are matched with `/` and lower case. Two files in one mod that differ only by case: which wins is
   not defined.
 - **Links.** Inside a mod, links to folders (including a linked `romfs`) are not followed; links to files are. Finding

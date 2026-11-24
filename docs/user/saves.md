@@ -111,14 +111,14 @@ Started from Longshot's own folder (`Longshot.exe`, RecompLauncher's way), your 
 (`profile\saves\save\` beside `Longshot.exe`, or `%APPDATA%\Longshot\saves\save\` for RecompLauncher's), and your
 settings in its `settings.ini`: its first start copies the saves you had (a game folder's `user`, or
 `%APPDATA%\Longshot\save\`) there, and your settings when the profile has none, and keeps them where they were ([the folder you start Longshot from](updates-and-saves.md#the-folder-you-start-longshot-from)). Starting a
-game folder's `longshot.exe` directly without `--user`, outside such a folder, uses `%APPDATA%\Longshot\save\` too: the first such start moves a
+game folder's `longshot.exe` directly, outside such a folder and with no profile, uses `%APPDATA%\Longshot\save\` too: the first such start moves a
 `user` folder from the game folder there. When `%APPDATA%\Longshot` already has anything of the same name as something
 in the game folder's `user` (`save`, `temp`, a settings file, not only saves), or something in `user` can't be copied,
 it leaves the game folder's `user` where it is and keeps using it, so the two are never mixed. A start stopped part way
 through the move (the PC lost power) leaves the saves whole: the next start finishes the move or starts it again.
 
 **Profiles:** each profile keeps its saves in a folder of its own, its `saves` (`save/` and `save-work/`, nothing
-else), which the game is given for that run (`LONGSHOT_PROFILE`, or a launcher's `HOS_SAVE_DIR`). Your recordings and
+else), which the game is given for that run (`LONGSHOT_PROFILE`). Your recordings and
 the mouse's sensitivity stay in the user folder above, the caches and logs in the game folder. If the saves folder
 cannot be made or written, the game does not start and says why, rather than play on another profile's saves.
 

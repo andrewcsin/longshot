@@ -54,7 +54,7 @@ One JSON object, UTF-8 (a byte order mark before it is read and not written):
 | `name` | The profile's name, as the launcher shows it |
 | `color` | Its colour, `"#rrggbb"` |
 | `version` | The Longshot version it plays (the launcher's name for it); none, the launcher's default |
-| `start_slot` | The save it starts on: a slot folder's name, `"slot_00"` to `"slot_99"` (its number alone, `"2"` or `2`, is read too). The game hands it on as `HOS_START_SLOT` ([below](#playing-a-profile-longshot_profile)) |
+| `start_slot` | The save it starts on: a slot folder's name, `"slot_00"` to `"slot_99"` (its number alone, `"2"` or `2`, is read too). The game hands it to its own side as `HOS_START_SLOT` ([below](#playing-a-profile-longshot_profile)) |
 | `last_played` | When it last played, ISO 8601 |
 | `copy_of` | The profile it was copied from |
 | `game` | The game copy its builds are made from: a `.nup`, or a dump folder (its `romfs` and `exefs`). A relative path is the profile folder's |
@@ -69,30 +69,35 @@ key twice, `v` not 1) is not read: the builder says so (`profile_unreadable`) an
 ## Playing a profile: `LONGSHOT_PROFILE`
 
 `LONGSHOT_PROFILE=<folder>` (absolute; `launcher_profile::SWITCH`) is the one thing the builder gives the game about
-the profile. The game takes from it:
+the profile. The game takes from it, and from nowhere else:
 
-| What | From the profile | Unless |
-|---|---|---|
-| The saves | `<folder>/saves/`, made with its `save/` and `save-work/` (`host/save_dir.h`, `host/nn_fs.c`) | `HOS_SAVE_DIR` is set, or `--user <folder>` is named (its saves in that folder) |
-| The settings | `<folder>/settings.ini` (`host/options_path.c`); a game folder's `longshot_options.ini` from before is copied there once when it has none | `HOS_OPTIONS_FILE` is set, or `--user <folder>` is named |
-| The start slot | `profile.json`'s `start_slot`, set as `HOS_START_SLOT=<0-99>` at the start, right after `longshot_env.txt` is read, before anything reads the switches. A value that is no slot, or a file it can't read, is a log line and no slot | `HOS_START_SLOT` is set already (the environment or `longshot_env.txt`) |
+| What | From the profile |
+|---|---|
+| The saves | `<folder>/saves/`, made with its `save/` and `save-work/` (`host/save_dir.h`, `host/nn_fs.c`) |
+| The settings | `<folder>/settings.ini` (`host/options_path.c`); a game folder's `longshot_options.ini` from before is copied there once when it has none |
+| The start slot | `profile.json`'s `start_slot`, handed to the game's side as `HOS_START_SLOT=<0-99>` at the start, right after `longshot_env.txt` is read, before anything reads the switches. A `HOS_START_SLOT` the environment or `longshot_env.txt` brought is taken away first. A value that is no slot, or a file it can't read, is a log line and no slot |
 
-`--user` is a developer's or a test's override: everything goes to that folder, as without a profile. The start's log
-says what it took: `fs: the saves are kept in <folder> (LONGSHOT_PROFILE)` and a `profile:` line for the start slot.
-The game hands the slot on; the Mod API's Skip title mod presses through the title to it.
+No switch and no command line names another place for these three: a run is started with a profile, the way it
+plays. A developer's or a test's run plays a throwaway profile of its own, made per run (`scripts/longshot_bridge.py`
+`start_session`: `settings.ini` from the run's options, `saves/` from the save given, a `profile.json`; [developing](../developing.md)).
+`--user <folder>` moves only the user folder (the recordings, the mouse's sensitivity, the game's cache storage),
+never the profile's saves or settings. A game started with no profile at all (a developer's game folder) keeps its
+saves in the user folder and its settings beside the game, as before. The start's log says what it took: `fs: the
+saves are kept in <folder> (LONGSHOT_PROFILE)` and a `profile:` line for the start slot. The Mod API's Skip title mod
+presses through the title to the slot.
 
 The switch comes from the real environment: `longshot_env.txt` cannot set it (it names a folder). (Not
 `HOS_PROFILE`: `HOS_PROFILE=1` is the [profiling mode](profiling.md).) The game folder says it plays profiles and
-keeps saves where it is told: `longshot_version.txt`'s `features=` lists `profile` and `save_dir` (`game/features.txt`,
-[the game folder](builder.md#the-game-folder)).
+keeps saves where it is told: `longshot_version.txt`'s `features=` lists `profile` (`game/features.txt`, [the game
+folder](builder.md#the-game-folder)). `save_dir`, which said the game took `HOS_SAVE_DIR`, is gone with that switch.
 
 ## A refused start
 
-A saves folder the game cannot use (`HOS_SAVE_DIR`'s, or the profile's: not a whole path, it cannot be made, or the
+A saves folder the game cannot use (the profile's: not a whole path, it cannot be made, or the
 game cannot write there) refuses the start rather than play on other saves (`host/hos_main.c` `refuse_start`):
 
-- the log's line `start refused: save_dir_unusable: <why>`, where `<why>` names the folder (`HOS_SAVE_DIR=<folder>:
-  ...` or `the profile's saves folder <folder>: ...`, then `is not a whole path ...`, `the folder could not be made`,
+- the log's line `start refused: save_dir_unusable: <why>`, where `<why>` names the folder (`the profile's saves
+  folder <folder>: ...`, then `is not a whole path ...`, `the folder could not be made`,
   `its save folder could not be made`, `the game cannot write there`);
 - `longshot: save_dir_unusable: <why>` on stderr;
 - a plain message, unless `HOS_HEADLESS`;

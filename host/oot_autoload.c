@@ -45,7 +45,7 @@
 #endif
 #endif
 
-extern const char *hos_saves_root(void);   /* (host/nn_fs.c: HOS_SAVE_DIR's folder, else the user folder) */
+extern const char *hos_saves_root(void);   /* (host/nn_fs.c: the profile's saves/, else the user folder) */
 extern void hos_log(const char *fmt, ...);
 extern int64_t hos_now_ns(void);   /* (host/hos_main.c) */
 extern int rx_option(int id, int otherwise);   /* (host/rx_backend.c) */

@@ -306,8 +306,10 @@ the queue (`--mode shared`, or `--mode timing` for numbers). Ways to drive a run
 - **`scripts/run-vk.ps1 -Window -Graceful`** (Windows, through PowerShell): a muted windowed run with a screenshot every 300 presents in
   `work/runs/<name>/shots`, closed gracefully at the end. Parameters: `-Seconds`, `-Name`, `-BuildName "what this tests"`,
   `-Sound`, `-ShotEvery`.
-- **Switches** in the environment, or in a test's own file named by `HOS_ENV_FILE` with its settings in
-  `HOS_OPTIONS_FILE`, so the player's files stay as they are. The switches for test runs (headless, window size, build
+- **Switches** in the environment, or in a test's own file named by `HOS_ENV_FILE`, with its settings in its own
+  profile's `settings.ini` (the control bridge makes one per run: `longshot_ctl.py launch --options FILE`), so the
+  player's files stay as they are. The game takes its settings, saves and start slot from a profile alone
+  ([profiles](reference/profiles.md#playing-a-profile-longshot_profile)): a run of your own plays one of its own. The switches for test runs (headless, window size, build
   name, fixed time, no sound) are in [switches](reference/switches.md#switches-for-test-runs).
 
 Screenshots and dumps reach gigabytes: look at them on your PC, then delete them.
@@ -476,7 +478,7 @@ A route that moves: `dev.py ab --route <route>` plays a route of `assets/routes/
 
 What it can't do, by hand: frame pacing on the screen (PresentMon during the same route), a profiled run first ([profile](#profile)), and an older base (build the merge base
 as a pack and compare the two packs). Run each side as `dev.py queue run NAME --mode timing -- <your run>`, with
-`HOS_OPTIONS_FILE` pinned and each log's `vk: switches set` line read back.
+the settings pinned (`--options`, the run's profile's `settings.ini`) and each log's `vk: switches set` line read back.
 
 ### An A/B within one run
 

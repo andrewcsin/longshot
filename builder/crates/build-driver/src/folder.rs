@@ -1369,10 +1369,10 @@ mod tests {
             "features=start_slot,other_one\n"
         );
         assert_eq!(features_line("# none yet\n"), "");
-        // (the tree's own list: the save folder and the profile are there)
+        // (the tree's own list: the profile is there, and the save folder switch it replaced is gone)
         let tree = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../game/features.txt")).unwrap();
         let line = features_line(&tree);
         let names: Vec<&str> = line.trim_end().split('=').nth(1).unwrap().split(',').collect();
-        assert!(names.contains(&"save_dir") && names.contains(&"profile"), "{line}");
+        assert!(!names.contains(&"save_dir") && names.contains(&"profile"), "{line}");
     }
 }

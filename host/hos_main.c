@@ -31,7 +31,7 @@ void hos_tracy_start(void) {
 #include "game/flags.h"   /* (the game's flags: Link's age, the map, the songs, the Discord status's numbers) */
 #include "game_layout.h"
 #include "options_path.h"
-#include "save_dir.h"       /* (HOS_SAVE_DIR: the run's save folder, refused at the start when unusable) */
+#include "save_dir.h"       /* (the profile's saves/: the run's save folder, refused at the start when unusable) */
 #include "longshot_exit.h"   /* (the rebuild exit code and the hand-over to a version folder's builder) */
 #include "prepare_args.h"   /* (the supervised --prepare-shaders run's arguments) */
 #include "hos_wide_size.h"   /* (the widescreen picture's size, shared with the Insert menu) */
@@ -656,8 +656,8 @@ static const char *saves_dir(const char *beside) {
 
 /* (longshot) What a write of a setting that a kill cut left (host/hos_atomic_file.h), at the start, before the game reads any
    setting: a "<name>.hosnew" beside the setting. language.txt is the game folder's; mouse_sens.txt is the user folder's; the
-   settings file is where options_path.c chose it (the user folder's with --user, HOS_OPTIONS_FILE's, else the game folder's):
-   the options' one-time copy into the user folder leaves its stand-in there. */
+   settings file is where options_path.c chose it (the profile's settings.ini, else the game folder's): the options'
+   one-time copy into the profile leaves its stand-in there. */
 static void recover_writes(void) {
     char path[HOS_PATH_CAP];
     const DWORD len = hos_game_path_a(path, HOS_PATH_CAP);
@@ -2195,19 +2195,21 @@ static void refuse_start(const char *code, const char *why) {
 }
 
 /* (longshot) The profile's start slot (host/longshot_profile.h): with LONGSHOT_PROFILE, its profile.json's start_slot
-   handed on as HOS_START_SLOT (0-99), the slot the run starts on, unless the environment or longshot_env.txt set
-   HOS_START_SLOT already (a slot chosen for one run). Set before anything reads the switches (after longshot_env.txt);
-   the log says what it did once it is open (profile_note_log). The pressing is the Skip title mod's (the Mod API's) */
+   handed on to the game's side as HOS_START_SLOT (0-99), the slot the run starts on. The profile is its one source: a
+   HOS_START_SLOT the environment or longshot_env.txt brought is taken away first, so the run starts on the profile's slot
+   or on none. Set before anything reads it (after longshot_env.txt); the log says what it did once it is open
+   (profile_note_log). The pressing is the Skip title mod's (the Mod API's) */
 static char profile_note[512];
 static void profile_start_slot(void) {
-    const char *profile = getenv(LONGSHOT_PROFILE), *have = getenv("HOS_START_SLOT");
+    const char *profile = getenv(LONGSHOT_PROFILE);
     char path[HOS_PATH_CAP];
+#ifdef _WIN32
+    SetEnvironmentVariableA("HOS_START_SLOT", NULL);
+    _putenv("HOS_START_SLOT=");
+#else
+    unsetenv("HOS_START_SLOT");
+#endif
     if (!longshot_profile_file(profile, SEP, path, sizeof path)) return;
-    if (have && *have) {
-        snprintf(profile_note, sizeof profile_note, "profile: %s; HOS_START_SLOT=%s set already, the profile's start slot "
-                 "not read", profile, have);
-        return;
-    }
     FILE *f = fopen(path, "rb");
     if (!f) {
         snprintf(profile_note, sizeof profile_note, "profile: %s (no %s: no start slot)", profile, LONGSHOT_PROFILE_FILE);
@@ -2350,8 +2352,8 @@ static int game_main(int argc, char **argv) {
     profile_start_slot();   /* (the profile's start_slot as HOS_START_SLOT, after the file, which may set it) */
     hos_profiling_env();   /* (HOS_PROFILE=1, host/profiling.c: after the file, which may set it) */
 #endif
-    /* (the settings file, in the user folder: chosen before the Discord status and the renderer read it, and after longshot_env.txt, which may set HOS_OPTIONS_FILE; Linux's main chose it already: host/options_path.c) */
-    hos_options_choose(argc, argv);
+    /* (the settings file, the profile's: chosen before the Discord status and the renderer read it; Linux's main chose it already: host/options_path.c) */
+    hos_options_choose();
     {
         const char *protect_hearts = getenv("HOS_OOT_PROTECT_HEARTS");
         hos_oot_protect_hearts = protect_hearts && !strcmp(protect_hearts, "1");
@@ -2475,7 +2477,7 @@ static int game_main(int argc, char **argv) {
         if (!strcmp(argv[i], "--romfs") && i + 1 < argc) hos_romfs_dir = argv[++i];
         else if (!strcmp(argv[i], "--compile-shaders") && i + 1 < argc) i++;   /* (taken above) */
         else if (hos_prepare_arg_switch(argv[i]) && i + 1 < argc) i++;         /* (taken above) */
-        else if (!strcmp(argv[i], "--user") && i + 1 < argc) hos_user_dir = argv[++i], hos_user_named = 1;
+        else if (!strcmp(argv[i], "--user") && i + 1 < argc) hos_user_dir = argv[++i];
         else if (!strcmp(argv[i], "--trace")) hos_trace = 1;
         else if (!strcmp(argv[i], "--prepare-shaders")) {   /* (longshot) a build's last step: no game */
 #ifdef _WIN32
@@ -2546,15 +2548,14 @@ static int game_main(int argc, char **argv) {
         hos_hle_stats_start();
     }
     if (!hos_user_dir) hos_user_dir = "user";
-    /* (longshot) The run's save folder (host/save_dir.h): HOS_SAVE_DIR's, else a profile's saves/ (LONGSHOT_PROFILE, no
-       --user). An unusable folder refuses the start, and never falls back to the user folder's saves, which may be another
-       profile's */
+    /* (longshot) The run's save folder (host/save_dir.h): the profile's saves/ (LONGSHOT_PROFILE). An unusable folder
+       refuses the start, and never falls back to the user folder's saves, which may be another profile's */
     if (!hos_save_dir_choose()) refuse_start("save_dir_unusable", hos_save_dir_refused());
     if (hos_save_dir_chosen()) hos_log("fs: the saves are kept in %s (%s)", hos_save_dir_chosen(), hos_save_dir_source());
     profile_note_log();
     recover_writes();   /* (what a write of a setting that a kill cut left: before anything reads the settings) */
     CreateDirectoryA(hos_user_dir, NULL);
-    hos_options_carry();   /* (a game folder's settings from before into the user folder, once: host/options_path.c) */
+    hos_options_carry();   /* (a game folder's settings from before into the profile, once: host/options_path.c) */
     if (!reserve_guest()) {
         fprintf(stderr, "cannot reserve the guest window\n");
         return 1;
@@ -2809,7 +2810,7 @@ int main(int argc, char **argv) {
     load_longshot_env();
     profile_start_slot();   /* (the profile's start_slot as HOS_START_SLOT, after the file, which may set it) */
     hos_profiling_env();   /* (HOS_PROFILE=1, host/profiling.c: after the file, which may set it) */
-    hos_options_choose(argc, argv);   /* (before the Discord status reads it, below: host/options_path.c) */
+    hos_options_choose();   /* (before the Discord status reads it, below: host/options_path.c) */
     driver_cache_room();
     driver_cache_folder();
     driver_env_choose();

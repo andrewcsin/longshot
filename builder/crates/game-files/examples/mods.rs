@@ -1,7 +1,7 @@
 //! How a build reads a game folder's mods, for tests/test_mods_list.py to compare with the game's own reading:
 //!
 //! ```text
-//! cargo run -p game-files --example mods -- order <game folder> [--user <folder>]   (HOS_MODS, HOS_OPTIONS_FILE read)
+//! cargo run -p game-files --example mods -- order <game folder> [--user <folder>]   (HOS_MODS read)
 //! cargo run -p game-files --example mods -- parse <file> ...
 //! cargo run -p game-files --example mods -- exefs-list <mod> <patch file> <kind> <note> ...
 //! ```

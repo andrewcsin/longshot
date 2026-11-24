@@ -151,19 +151,24 @@ def sources():
         raise SystemExit("hos_main.c: Linux's start hands over after it lays the folder out")
     if "execv(builder, v)" not in main or "CreateProcessW(wbuilder, cmd" not in main:
         raise SystemExit("hos_main.c: the hand-over starts no builder")
-    # (the profile: its saves/ the save folder unless --user names a folder (nn_fs.c; hos_main.c says so), never the user
-    # folder; its settings.ini the settings file unless --user names one; its start slot handed on in both starts, after
-    # longshot_env.txt)
+    # (the profile: its saves/ the save folder, never the user folder, whatever --user names; its settings.ini the
+    # settings file, nothing else naming one; its start slot handed on in both starts, after longshot_env.txt, one the
+    # environment brought taken away first)
     nn_fs = (ROOT / "host" / "nn_fs.c").read_text(encoding="utf-8")
-    if not re.search(r"!hos_user_named &&\s+longshot_profile_saves\(getenv\(LONGSHOT_PROFILE\)", nn_fs):
-        raise SystemExit("nn_fs.c: the profile's saves/ is not the save folder when no --user is named")
-    if 'hos_user_dir = argv[++i], hos_user_named = 1;' not in main or "longshot_profile_saves" in main:
-        raise SystemExit("hos_main.c: --user does not say it was named, or the profile is still the user folder")
+    if not re.search(r"if \(longshot_profile_saves\(getenv\(LONGSHOT_PROFILE\)", nn_fs) or "hos_user_named" in nn_fs:
+        raise SystemExit("nn_fs.c: the profile's saves/ is not the save folder, or --user still changes it")
+    if "hos_user_named" in main or "longshot_profile_saves" in main:
+        raise SystemExit("hos_main.c: --user still says it was named, or the profile is still the user folder")
     if main.count("    load_longshot_env();\n    profile_start_slot();") != 2:
         raise SystemExit("hos_main.c: the profile's start slot is not handed on right after longshot_env.txt in both starts")
+    slot = main[main.index("static void profile_start_slot(void) {"):]
+    slot = slot[:slot.index("\n}\n")]
+    if not slot.index('unsetenv("HOS_START_SLOT")') < slot.index("longshot_profile_file(profile"):
+        raise SystemExit("hos_main.c: a HOS_START_SLOT the environment brought is not taken away before the profile's")
     options = (ROOT / "host" / "options_path.c").read_text(encoding="utf-8")
-    if not re.search(r"if \(!user && longshot_profile_settings\(getenv\(LONGSHOT_PROFILE\)", options):
-        raise SystemExit("options_path.c: the settings are not the profile's settings.ini")
+    if not re.search(r"if \(longshot_profile_settings\(getenv\(LONGSHOT_PROFILE\)", options) or \
+            "HOS_OPTIONS_FILE" in options or '"--user"' in options:
+        raise SystemExit("options_path.c: the settings are not the profile's settings.ini alone")
     profile_h = (ROOT / "host" / "longshot_profile.h").read_text(encoding="utf-8")
     crate = (ROOT / "builder" / "crates" / "launcher-profile" / "src" / "lib.rs").read_text(encoding="utf-8")
     for c, rust in (("LONGSHOT_PROFILE", "SWITCH"), ("LONGSHOT_PROFILE_FILE", "FILE"),

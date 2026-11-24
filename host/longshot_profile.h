@@ -4,10 +4,10 @@
      <profile>/profile.json   which profile it is; the game reads its start_slot alone (longshot_profile_start_slot)
      <profile>/settings.ini   the game's settings (longshot_options.ini's lines: host/options_path.c)
      <profile>/saves/         the saves alone, save/<uid>/ and save-work/ (host/save_dir.h, host/nn_fs.c)
-   Everything else of the game's stays where it is without a profile: the user folder (the recordings, the mouse's
-   sensitivity, the game's cache storage), the game folder's logs/ and cache/ (host/game_layout.c). A --user named on
-   the command line wins over the profile (a developer's run), and so does each explicit switch: HOS_SAVE_DIR for the
-   saves, HOS_OPTIONS_FILE for the settings, HOS_START_SLOT for the slot.
+   These three come from the profile alone: no switch and no command line names another place (a developer's or a
+   test's run plays a profile of its own, scripts/longshot_bridge.py). Everything else of the game's stays where it is
+   without a profile: the user folder (the recordings, the mouse's sensitivity, the game's cache storage; --user names
+   another), the game folder's logs/ and cache/ (host/game_layout.c).
    Plain C, no system call: tests/test_longshot_exit.py builds it alone. The Mod API's sandbox takes the same paths from
    here. */
 #pragma once

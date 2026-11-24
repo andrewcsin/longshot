@@ -3,8 +3,6 @@
 # launcher reads them without running the game. A name is never reused for something else; a line is removed only when
 # the game no longer does it.
 #
-# save_dir: HOS_SAVE_DIR=<folder> keeps the run's saves (save/, save-work/) in that folder (host/save_dir.h).
-save_dir
 # profile: LONGSHOT_PROFILE=<folder> plays that profile: its saves/, settings.ini and profile.json's start_slot
 # (host/longshot_profile.h, docs/dev/reference/profiles.md).
 profile

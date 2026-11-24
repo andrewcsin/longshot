@@ -127,6 +127,16 @@ public:
         if (!good) return fail();
         return true;
     }
+    /// f() run under the store's lock (this process's threads and the other Longshots'), for files kept beside the store's
+    /// own that two of them must not write and read at once (vk_progcache.cpp's copy of a prepared program cache). false,
+    /// f not run: the lock not had within a minute
+    template <class F>
+    bool with_lock(F&& f) {
+        Held held(*this);
+        if (!held.ok) return false;
+        f();
+        return true;
+    }
     void close() {
         for (FILE** f : {&pack_out, &pack_in, &idx_out, &idx_in})
             if (*f) std::fclose(*f), *f = nullptr;

@@ -3,6 +3,8 @@
 // as another process would).
 #include "spirv_pack.h"
 
+#include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -302,6 +304,26 @@ int main(int argc, char** argv) {
         later.close();
     }
 #endif
+
+    // (with_lock: another Longshot's f waits for this one's to end, so the program cache's copy beside the store and its
+    // index are read and written as one: vk_progcache.cpp)
+    {
+        spirv_pack::Store first, second;
+        CHECK(first.open(dir) && second.open(dir));
+        std::atomic<int> step{0};
+        std::thread holder([&] {
+            first.with_lock([&] {
+                step = 1;
+                std::this_thread::sleep_for(std::chrono::milliseconds(200));
+                step = 2;
+            });
+        });
+        while (step == 0) std::this_thread::yield();
+        int seen = -1;
+        CHECK(second.with_lock([&] { seen = step; }));
+        holder.join();
+        CHECK(seen == 2);
+    }
 
     // (no folder: none)
     spirv_pack::Store none;

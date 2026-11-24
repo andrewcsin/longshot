@@ -31,7 +31,9 @@ defaults:
 jobs:
   make:
     name: The tools, made twice
-    runs-on: release  # (a release's build: only the runners kept for them take it, docs/dev/reference/ci.md)
+    # (main's tools on the runners kept for releases (docs/dev/reference/ci.md); any other branch's recipes, which anyone with
+    # write access may dispatch, on a check runner: never on the host that builds the signed release files)
+    runs-on: ${{ github.ref == 'refs/heads/main' && 'release' || 'ubuntu-24.04' }}
     container: ubuntu:22.04
     # (llvm and the Windows cpm, each twice, are the long ones: about an hour together)
     timeout-minutes: 240

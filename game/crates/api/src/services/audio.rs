@@ -49,6 +49,17 @@ pub(crate) struct AudioService {
     view: Option<([f64; 3], [f64; 3])>,
 }
 
+impl AudioService {
+    /// The handles of voices that ended (on their own, or stopped and faded) given back: one look at the mixer.
+    fn voices_sweep(&mut self) {
+        if self.voices.len() == 0 {
+            return;
+        }
+        let heard = self.mixer.heard_voices();
+        self.voices.retain(|v| heard.binary_search(v).is_ok());
+    }
+}
+
 impl Default for AudioService {
     fn default() -> Self {
         Self {
@@ -181,7 +192,15 @@ impl Services {
         let mut a = self.audio.borrow_mut();
         let sid = a.sounds.get(cx.mod_id, sound).map(|(s, _)| *s).ok_or_else(|| ApiError::stale("sound"))?;
         let vid = a.mixer.play(sid, p).map_err(ApiError::limit)?;
-        let h = a.voices.insert(cx.mod_id, vid).ok_or_else(|| ApiError::limit("the mods' voices are full"))?;
+        if a.voices.len() >= audio_mix::VOICES * 4 {
+            // (handles of voices that ended since the frame's sweep: given back first)
+            a.voices_sweep();
+        }
+        let Some(h) = a.voices.insert(cx.mod_id, vid) else {
+            // (started already: stopped, or it would play on with no handle to stop it)
+            a.mixer.stop(vid);
+            return Err(ApiError::limit("the mods' voices are full"));
+        };
         if let (Some(place), Some((near, far))) = (place, range) {
             let at = match place {
                 Place::At(at) => at,
@@ -197,9 +216,11 @@ impl Services {
         Ok(h)
     }
 
-    /// Each frame: every placed voice's gain and side from where it is (its actor's position when it is on one).
+    /// Each frame: the handles of voices that ended given back, and every placed voice's gain and side from where it
+    /// is (its actor's position when it is on one).
     pub(crate) fn audio_place(&self, main: &MainThread) {
         let mut a = self.audio.borrow_mut();
+        a.voices_sweep();
         if a.placed.is_empty() {
             return;
         }
@@ -433,8 +454,11 @@ impl VoiceApi for Services {
     }
 
     fn stop(&self, cx: &mut CallCx<'_>, this: Handle) -> ApiResult<()> {
-        if let Some(v) = self.voice_id(cx, this) {
-            self.audio.borrow().mixer.stop(v);
+        let mut a = self.audio.borrow_mut();
+        // (its handle given back: a stopped voice is not heard again)
+        if let Some(v) = a.voices.remove(cx.mod_id, this) {
+            a.mixer.stop(v);
+            a.placed.remove(&v);
         }
         Ok(())
     }

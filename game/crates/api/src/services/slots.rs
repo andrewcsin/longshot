@@ -86,6 +86,15 @@ impl<T> Slots<T> {
         out
     }
 
+    /// Every object `keep` refuses taken out (whoever holds it).
+    pub(crate) fn retain(&mut self, mut keep: impl FnMut(&T) -> bool) {
+        for slot in &mut self.items {
+            if slot.as_ref().is_some_and(|s| !keep(&s.value)) {
+                *slot = None;
+            }
+        }
+    }
+
     /// How many objects `owner` holds.
     pub(crate) fn count_of(&self, owner: &ModId) -> usize {
         self.items.iter().flatten().filter(|s| &s.owner == owner).count()

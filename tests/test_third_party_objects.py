@@ -235,14 +235,88 @@ class Stamp(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             p = os.path.join(d, "vk", "include", "vulkan")
             os.makedirs(p)
-            with open(os.path.join(p, "vulkan_core.h"), "w") as f:
-                f.write("#define VK_HEADER_VERSION 345\n")
+            with open(os.path.join(p, "vulkan_core.h"), "wb") as f:
+                f.write(b"#define VK_HEADER_VERSION 345\n")
             with mock.patch.object(tpo.subprocess, "run", self.answers()):
                 one = tpo.stamp("clang", "clang++", [], [], [os.path.join(d, "vk"), None])
-                with open(os.path.join(p, "vulkan_core.h"), "w") as f:
-                    f.write("#define VK_HEADER_VERSION 346\n")
+                with open(os.path.join(p, "vulkan_core.h"), "wb") as f:
+                    f.write(b"#define VK_HEADER_VERSION 345\r\n")
+                crlf = tpo.stamp("clang", "clang++", [], [], [os.path.join(d, "vk"), None])
+                with open(os.path.join(p, "vulkan_core.h"), "wb") as f:
+                    f.write(b"#define VK_HEADER_VERSION 346\n")
                 two = tpo.stamp("clang", "clang++", [], [], [os.path.join(d, "vk"), None])
+            self.assertEqual(one, crlf)
             self.assertNotEqual(one, two)
+
+    def test_linux_cross_and_windows_native_driver_match(self):
+        # (Linux CI cross-compiles Windows third_party_objects with llvm-mingw's Linux build, while players run its Windows
+        # build. Both target x86_64-w64-windows-gnu with the same headers, but their -### -cc1 lines differ in host-only ways:
+        # -main-file-name null vs nul, an extra native-Windows -internal-isystem <root>/include, and paths with spaces.)
+        ver = "clang version 23.1.5 (https://github.com/llvm/llvm-project.git 392dfff97d29b59d77e5cac6d4b6ef2585fe7117)\n"
+        c_out = b"typedef int size_t;\n#define __MINGW64_VERSION_MAJOR 12\n"
+        cxx_out = b"namespace std { inline namespace __1 {} }\n#define _LIBCPP_VERSION 230105\n"
+
+        def mingw_run(devnull, root, cwd, extra_isystem, tail_flags="", version=ver,
+                      triple="x86_64-w64-windows-gnu", cpu="x86-64-v3", c_bytes=c_out, cxx_bytes=cxx_out):
+            exe = "clang-23.exe" if devnull == "nul" else "clang-23"
+            main_name = "nul" if devnull == "nul" else "null"
+
+            def run(cmd, **kw):
+                if "--version" in cmd:
+                    return subprocess.CompletedProcess(cmd, 0, version, "")
+                lang = cmd[cmd.index("-x") + 1]
+                if "-###" in cmd:
+                    isys = [root + "/lib/clang/23/include", root + "/x86_64-w64-mingw32/include",
+                            root + "/x86_64-w64-mingw32/usr/include"]
+                    if lang == "c++":
+                        isys = [root + "/x86_64-w64-mingw32/include/c++/v1", root + "/include/c++/v1"] + isys
+                    if extra_isystem:
+                        isys.append(root + "/include")
+                    isys_args = " ".join('"-internal-isystem" "%s"' % d for d in isys)
+                    std = '"-std=c++20" "-fcxx-exceptions" "-fexceptions"' if lang == "c++" else ""
+                    cc1 = ('"%s/bin/%s" "-cc1" "-triple" "%s" "-emit-obj" "-main-file-name" "%s" "-mrelocation-model" "pic" '
+                           '"-pic-level" "2" "-ffp-contract=off" "-target-cpu" "%s" "-fdebug-compilation-dir=%s" '
+                           '"-fcoverage-compilation-dir=%s" "-resource-dir" "%s/lib/clang/23" "-D" "_CRT_SECURE_NO_WARNINGS" '
+                           '%s %s %s "-exception-model=seh" "-o" "%s" "-x" "%s" "%s"' % (
+                               root, exe, triple, main_name, cpu, cwd, cwd, root, isys_args, std, tail_flags,
+                               devnull, lang, devnull))
+                    return subprocess.CompletedProcess(cmd, 0, "", "clang version 23.1.5\n %s\n" % cc1)
+                return subprocess.CompletedProcess(cmd, 0, c_bytes if lang == "c" else cxx_bytes, b"")
+            return run
+
+        def stamped(devnull, **kw):
+            with mock.patch.object(tpo.os, "devnull", devnull), \
+                    mock.patch.object(tpo.subprocess, "run", mingw_run(devnull, **kw)):
+                return tpo.stamp("clang", "clang++", ["--target=x86_64-w64-mingw32"], ["-march=x86-64-v3"])
+
+        linux = stamped("/dev/null", root="/tmp/llvm-mingw", cwd="/work/longshot", extra_isystem=False)
+        windows = stamped("nul", root="C:/Users/Player One/LongshotBuilder/tools/llvm-mingw",
+                          cwd="C:/Users/Player One/My Games/Longshot", extra_isystem=True)
+        self.assertEqual(linux, windows)
+        # (each individual host difference must also normalize on its own)
+        self.assertEqual(linux, stamped("nul", root="/tmp/llvm-mingw", cwd="/work/longshot", extra_isystem=False))
+        self.assertEqual(linux, stamped("/dev/null", root="/tmp/llvm-mingw", cwd="/work/longshot", extra_isystem=True))
+        self.assertEqual(linux, stamped("/dev/null", root="/tmp/my llvm mingw", cwd="/work/my game dir", extra_isystem=False))
+        # (quoted paths ending in escaped backslashes, as Windows clang -### emits for trailing-\ paths, must not eat the closing quote)
+        self.assertEqual(linux, stamped("nul", root="C:/tools/llvm-mingw", cwd="C:/work", extra_isystem=True,
+                                        tail_flags='"-I" "C:\\\\Program Files\\\\Foo\\\\\\\\"'))
+        self.assertNotEqual(linux, stamped("nul", root="C:/tools/llvm-mingw", cwd="C:/work", extra_isystem=True,
+                                           tail_flags='"-I" "C:\\\\Program Files\\\\Foo\\\\\\\\" "-fstack-protector" "2"'))
+        # (CRLF vs LF in preprocessed system headers must match; real header, version, target, CPU or flag changes must not)
+        self.assertEqual(linux, stamped("nul", root="C:/tools/llvm-mingw", cwd="C:/work", extra_isystem=True,
+                                        c_bytes=c_out.replace(b"\n", b"\r\n"), cxx_bytes=cxx_out.replace(b"\n", b"\r\n")))
+        self.assertNotEqual(linux, stamped("nul", root="C:/tools/llvm-mingw", cwd="C:/work", extra_isystem=True,
+                                           version=ver.replace("23.1.5", "23.1.6")))
+        self.assertNotEqual(linux, stamped("nul", root="C:/tools/llvm-mingw", cwd="C:/work", extra_isystem=True,
+                                           cpu="x86-64-v2"))
+        self.assertNotEqual(linux, stamped("nul", root="C:/tools/llvm-mingw", cwd="C:/work", extra_isystem=True,
+                                           triple="x86_64-pc-windows-msvc"))
+        self.assertNotEqual(linux, stamped("nul", root="C:/tools/llvm-mingw", cwd="C:/work", extra_isystem=True,
+                                           tail_flags='"-fstack-protector" "2"'))
+        self.assertNotEqual(linux, stamped("nul", root="C:/tools/llvm-mingw", cwd="C:/work", extra_isystem=True,
+                                           c_bytes=c_out.replace(b"12", b"13")))
+        self.assertNotEqual(linux, stamped("nul", root="C:/tools/llvm-mingw", cwd="C:/work", extra_isystem=True,
+                                           cxx_bytes=cxx_out.replace(b"230105", b"230106")))
 
 
 class BuildScript(unittest.TestCase):
@@ -309,6 +383,11 @@ class Release(unittest.TestCase):
             self.assertIn(want, step)
         self.assertNotIn("wgpu", step.lower())   # (no WebGPU renderer: tests/test_no_webgpu.py)
         self.assertIn('--third-party-objects "$RUNNER_TEMP/third_party_objects"', package)
+        # (mirrors scripts/linux/check_player_build.sh: after packaging tools/, verify build.py --dry-run matches every
+        # prebuilt third-party object)
+        pkg_check = package[package.index("- name: Package folder"):]
+        self.assertIn("nx2/build.py --standalone --jobs 1 --dry-run", pkg_check)
+        self.assertIn("^dry run: the third-party objects: ([1-9][0-9]*) of \\1 in ", pkg_check)
         bp = load("builder_package_under_test", ROOT / "scripts" / "builder_package.py")
         with tempfile.TemporaryDirectory() as d:
             publish, out, objs = os.path.join(d, "publish"), os.path.join(d, "out"), os.path.join(d, "objs")

@@ -533,6 +533,9 @@ fn version_line(pack: &[u8]) -> String {
 fn main() -> ExitCode {
     // (Windows: RecompLauncher's Longshot.exe is a windowed program, release_cmd.rs: what it starts opens no window)
     build_core::hidden_console();
+    // (Windows: the builder in its own job, so all it starts is from its creation and ends with it; the game breaks
+    // away, play.rs)
+    build_core::join_job();
     build_driver::sources::set_embedded(carried::SOURCES);
     let args: Vec<String> = match unicode_args(std::env::args_os().skip(1)) {
         Ok(a) => a,

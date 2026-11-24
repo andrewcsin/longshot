@@ -35,9 +35,27 @@ pub(crate) fn tie(cmd: &mut std::process::Command) {
     imp::tie(cmd);
 }
 
-/// A child just started put in the builder's job (Windows: ended with the builder). Nothing to do elsewhere.
+/// A child just started put in the builder's job (Windows: ended with the builder), when the builder itself could not
+/// be put in it at its start ([`join_job`]); nothing to do otherwise, or elsewhere.
 pub(crate) fn adopt(child: &std::process::Child) {
     imp::adopt(child);
+}
+
+/// Windows: the builder put in its own job at its start (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`), so every process it
+/// starts is in the job from its creation, with every process that one starts: whatever ends the builder ends them.
+/// The job lets a child break away when it asks ([`detached`]: the game the player keeps). Whether the builder is in
+/// it (false: Windows refused, a builder in a job that takes none inside it, before Windows 8; each child is then put
+/// in once started, [`adopt`]). Nothing to do elsewhere (false).
+pub fn join_job() -> bool {
+    imp::join_job()
+}
+
+/// A command for a program the player keeps (the game), started outside the builder's job on Windows
+/// (`CREATE_BREAKAWAY_FROM_JOB`), so it outlives the builder: its status once ended. Where Windows refuses the break
+/// away (a job around the builder's that allows none: a launcher's, Steam's), it is started in the job as it is.
+/// Elsewhere, [`std::process::Command::status`].
+pub fn detached(cmd: &mut std::process::Command) -> std::io::Result<std::process::ExitStatus> {
+    imp::detached(cmd)
 }
 
 /// A key of the registry's HKEY_LOCAL_MACHINE (`path`, its parts split by `\\`): its values, each a name and its text
@@ -108,12 +126,18 @@ mod imp {
     #[allow(unsafe_code)]
     pub(super) fn tie(cmd: &mut std::process::Command) {
         use std::os::unix::process::CommandExt;
-        // SAFETY: the closure runs in the child between fork and exec and makes one system call (prctl), which is
-        // async-signal-safe; it touches no memory of the parent's.
+        // (the builder's pid, before the fork: a parent that ended between the fork and the prctl left the child
+        // to another parent already, and the death signal asked for after would never come)
+        let parent = std::process::id() as libc::pid_t;
+        // SAFETY: the closure runs in the child between fork and exec and makes three system calls (prctl, getppid,
+        // _exit), each async-signal-safe; it reads a copied pid and touches no memory of the parent's.
         unsafe {
-            cmd.pre_exec(|| {
+            cmd.pre_exec(move || {
                 if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong, 0, 0, 0) != 0 {
                     return Err(std::io::Error::last_os_error());
+                }
+                if libc::getppid() != parent {
+                    libc::_exit(1);
                 }
                 Ok(())
             });
@@ -124,6 +148,14 @@ mod imp {
     pub(super) fn tie(_cmd: &mut std::process::Command) {}
 
     pub(super) fn adopt(_child: &std::process::Child) {}
+
+    pub(super) fn join_job() -> bool {
+        false
+    }
+
+    pub(super) fn detached(cmd: &mut std::process::Command) -> std::io::Result<std::process::ExitStatus> {
+        cmd.status()
+    }
 }
 
 #[cfg(windows)]
@@ -323,12 +355,13 @@ mod imp {
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
 
-    /// The builder's job: made at the first child, its handle never closed (the process's end closes it, and with it
-    /// ends every process in it). `None` when Windows refused one.
+    /// The builder's job: made at its start ([`join_job`]) or its first child, its handle never closed (the process's
+    /// end closes it, and with it ends every process in it). A child may leave it when it asks (the game).
+    /// `None` when Windows refused one.
     fn job() -> Option<windows_sys::Win32::Foundation::HANDLE> {
         use windows_sys::Win32::System::JobObjects::{
-            CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-            JobObjectExtendedLimitInformation, SetInformationJobObject,
+            CreateJobObjectW, JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation, SetInformationJobObject,
         };
         // (kept as a number: a HANDLE is a pointer, which a static can't hold)
         static JOB: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
@@ -340,7 +373,8 @@ mod imp {
             }
             // SAFETY: a zeroed limit structure is a valid one (no limits); its size is the one given.
             let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
-            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            limits.BasicLimitInformation.LimitFlags =
+                JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
             // SAFETY: `limits` lives across the call; the job is the one just made.
             let set = unsafe {
                 SetInformationJobObject(
@@ -355,8 +389,38 @@ mod imp {
         made.map(|j| j as windows_sys::Win32::Foundation::HANDLE)
     }
 
+    /// Whether the builder itself is in its job ([`join_job`]): its children are then from their creation.
+    static IN_JOB: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    pub(super) fn join_job() -> bool {
+        let Some(job) = job() else { return false };
+        // SAFETY: the job is the builder's own, open for the process; GetCurrentProcess's pseudo handle needs no close.
+        let joined =
+            unsafe { windows_sys::Win32::System::JobObjects::AssignProcessToJobObject(job, GetCurrentProcess()) } != 0;
+        if joined {
+            IN_JOB.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        joined
+    }
+
+    /// CREATE_BREAKAWAY_FROM_JOB: a process started outside its parent's job (the job allows it).
+    const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+
+    pub(super) fn detached(cmd: &mut std::process::Command) -> std::io::Result<std::process::ExitStatus> {
+        use std::os::windows::process::CommandExt;
+        // (ERROR_ACCESS_DENIED: a job around the builder's allows no break away; the game then starts in the job, and
+        // the builder waits on it as before)
+        match cmd.creation_flags(CREATE_BREAKAWAY_FROM_JOB).status() {
+            Err(e) if e.raw_os_error() == Some(5) => cmd.creation_flags(0).status(),
+            done => done,
+        }
+    }
+
     pub(super) fn adopt(child: &std::process::Child) {
         use std::os::windows::io::AsRawHandle;
+        if IN_JOB.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
         let Some(job) = job() else { return };
         // SAFETY: the job is the builder's own, open for the process; the child's handle is open while `child` lives.
         // (refused, the child is not tied: a builder already in a job that takes none inside it, before Windows 8)

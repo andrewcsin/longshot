@@ -8,15 +8,19 @@
 //! - **Linux**: the child asks the kernel for SIGKILL when the thread that started it ends (`PR_SET_PDEATHSIG`, set
 //!   between the fork and the exec). It is the thread, not the process: every caller here waits on its child on the
 //!   thread that started it, and must keep doing so.
-//! - **Windows**: the child is put in a job object the builder opens once and never closes
-//!   (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`): when the builder ends, however it ends, Windows closes the job's last
-//!   handle and ends what is in it, the child's own children too (those it starts after it is put in). A child that
-//!   starts one in the moment before it is put in leaves that one out: a compiler driver's first act is not that. Its
-//!   children also open no console window (`CREATE_NO_WINDOW`), a safety net beside [`crate::hidden_console`].
+//! - **Windows**: the builder puts itself, at its start ([`crate::join_job`]), in a job object it opens once and never
+//!   closes (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`): every process it starts is in the job from its creation, and every
+//!   process those start, atomically; when the builder ends, however it ends, Windows closes the job's last handle and
+//!   ends what is in it. That matters for llvm-mingw's toolchain, whose `clang` and `ld.lld` are small wrapper
+//!   programs that start the real tool as their first act: a child put in the job only once started could leave that
+//!   one out. Where Windows refuses the builder a job (one around it that takes none inside it, before Windows 8),
+//!   each child is put in the job once started instead, and a wrapper's own child may then escape it. Its children
+//!   also open no console window (`CREATE_NO_WINDOW`), a safety net beside [`crate::hidden_console`].
 //! - Elsewhere nothing ties them.
 //!
 //! What the builder starts for the player to keep (the game itself, `longshot-builder play`) is started with
-//! [`std::process::Command`] as it is, not with these.
+//! [`std::process::Command`], not with these, and on Windows breaks away from the job ([`crate::detached`]; the job
+//! allows it, `JOB_OBJECT_LIMIT_BREAKAWAY_OK`).
 
 use std::ffi::OsStr;
 use std::io;

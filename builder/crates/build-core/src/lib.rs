@@ -38,4 +38,4 @@ pub fn switch(value: &str) -> Option<bool> {
         _ => None,
     }
 }
-pub use sys::{hidden_console, machine_registry, message_box, stay_awake};
+pub use sys::{detached, hidden_console, join_job, machine_registry, message_box, stay_awake};

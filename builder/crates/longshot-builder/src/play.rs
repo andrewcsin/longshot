@@ -220,7 +220,8 @@ fn shaders_to_prepare(folder: &Path, o: &BuildOptions) -> bool {
     o.prepare_shaders && build_driver::shaders::would_prepare(dir, windows, level, build_driver::env)
 }
 
-/// Starts the game at `program` in its folder with `args`: its exit status (on Linux this process becomes the game).
+/// Starts the game at `program` in its folder with `args`: its exit status (on Linux this process becomes the game; on
+/// Windows it is started out of the builder's job, [`build_core::detached`]).
 fn start(program: &Path, args: &[String]) -> i32 {
     let mut c = std::process::Command::new(program);
     c.args(args).current_dir(program.parent().unwrap_or(Path::new(".")));
@@ -229,8 +230,9 @@ fn start(program: &Path, args: &[String]) -> i32 {
         use std::os::unix::process::CommandExt;
         c.exec()
     };
+    // (Windows: out of the builder's job, which ends what is in it with the builder)
     #[cfg(not(unix))]
-    let e = match c.status() {
+    let e = match build_core::detached(&mut c) {
         Ok(s) => return s.code().unwrap_or(FAILED),
         Err(e) => e,
     };

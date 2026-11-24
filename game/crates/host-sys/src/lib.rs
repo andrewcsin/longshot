@@ -801,6 +801,21 @@ pub mod paths {
         }
     }
 
+    /// The player's settings file (`longshot_options.ini`: `HOS_OPTIONS_FILE`, else the user folder's, else the game
+    /// folder's, as host/options_path.c chose it), `None` when none was chosen. `mods.json` sits beside it.
+    #[must_use]
+    pub fn options_file() -> Option<PathBuf> {
+        #[cfg(not(feature = "fake"))]
+        {
+            // SAFETY: a value call; the host's string is chosen once at the start of main and never freed.
+            crate::host_str(unsafe { crate::ffi::hos_options_file() }).filter(|p| !p.is_empty()).map(PathBuf::from)
+        }
+        #[cfg(feature = "fake")]
+        {
+            crate::fake::switch("HOS_OPTIONS_FILE").filter(|p| !p.is_empty()).map(PathBuf::from)
+        }
+    }
+
     /// A switch's value under the A/B within a run (`HOS_AB`): `normal` (the switch as read) unless the A/B names this
     /// switch and its side 1 runs now. One relaxed load when no A/B runs. `name` is the switch's name, a literal: the
     /// host keeps it by its address.

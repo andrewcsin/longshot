@@ -231,6 +231,9 @@ unsafe extern "C" {
     pub static hos_user_dir: *const c_char;
     /// An environment switch's value, null when it is not set (`getenv`, as `env_on` reads it).
     pub fn hos_switch(name: *const c_char) -> *const c_char;
+    /// The player's settings file, `longshot_options.ini` (host/options_path.c), UTF-8: `""` when none was chosen.
+    /// Chosen at the very start of main, before the game side starts.
+    pub fn hos_options_file() -> *const c_char;
 
     // ---- options (host/rx_backend.c, host/game_host.c) ----
 

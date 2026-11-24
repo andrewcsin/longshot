@@ -191,6 +191,9 @@ pub struct LiftAsk {
     pub store: Option<PathBuf>,
     /// The mods' own hook sites the build took ([`crate::modsites`]): placed after the game's, listed in gen/.
     pub mod_sites: Vec<sites::modsites::ModTable>,
+    /// The mods' switches (the read stage's `exefs_switch.txt`): the functions their code changes lifted for each state
+    /// of them.
+    pub switches: lift::whole::switches::Switches,
 }
 
 /// What a lift did, as the driver needs it.
@@ -277,6 +280,7 @@ pub fn lift_options(ask: &LiftAsk) -> lift::whole::LiftOptions {
     o.store = ask.store.clone();
     o.profiling = ask.profiling.clone();
     o.mod_sites = ask.mod_sites.clone();
+    o.switches = ask.switches.clone();
     // (the units' texts, 5.7 GB on the game, are made as the compile needs them and not kept; LONGSHOT_KEEP_IR=1 keeps
     // them in gen/ to read or compare)
     o.keep_text = crate::env("LONGSHOT_KEEP_IR").is_some_and(|v| v == "1");

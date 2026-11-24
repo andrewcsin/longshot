@@ -122,9 +122,12 @@ builder started the game and you turn on, or accept, a mod in the Mods tab whose
 the menu asks for ("Restart to apply the mods?") hands over to the builder: the game closes, the builder builds the
 mod in, and starts the game again. A restart after switching only mods that need no build starts the game as before.
 
-One kind needs no build to switch: a mod whose patches change only the game's data (a value, a table), not its code.
-The build puts those in whether the mod is on or off, and the game sets them as the mod is at each start. The Mods tab
-says "built into the game behind a switch" for them.
+Most patch mods need no build to switch: the build puts their patches in whether the mod is on or off, and the game
+sets them as the mod is at each start. For a mod whose patches change the game's code, the build translates the code
+it changes both ways, with the mod and without. The Mods tab says "built into the game behind a switch" for them.
+Up to eight mods that change code are built this way, the first in your list. The others switch at the next build: a
+mod past those eight, one that brings a code module (`exefs/subsdk*`), and one that changes a byte such a mod changes
+too.
 
 A mod made for Longshot (a folder with `mod.json`) may bring an `exefs` folder too. Its patches are its own code: they
 go in only when its `mod.json` asks for the `exefs` permission and you accepted its warning in the Mods tab, and again

@@ -456,7 +456,7 @@ pub struct PatchFile {
     pub on: bool,
     /// Its writes, (offset in main's image, byte), by offset.
     pub writes: Vec<(u64, u8)>,
-    /// Its mod's switch, when the build takes it behind one ([`crate::switches`]: data only): applied whether its mod
+    /// Its mod's switch, when the build takes it behind one ([`crate::switches`]): applied whether its mod
     /// is on or off, the game setting its bytes at its start.
     #[serde(default)]
     pub switch: Option<u8>,
@@ -485,7 +485,7 @@ pub fn collect(main: &Nso, mods: &[Mod], log: &mut dyn FnMut(String)) -> Result<
         let p = path.join("exefs").join(&f);
         let len = std::fs::metadata(&p).at(&p)?.len();
         let raw = if len > MAX_PATCH_FILE { Vec::new() } else { std::fs::read(&p).at(&p)? };
-        // (an off mod's files are read too: one of data only is switched at the game's start, crate::switches)
+        // (an off mod's files are read too: one may be switched at the game's start, crate::switches)
         let (kind, note, writes) = if len > MAX_PATCH_FILE {
             (Kind::Unsupported, format!("{} MB: larger than any patch file", len >> 20), Writes::new())
         } else {
@@ -669,11 +669,16 @@ mod tests {
             [("b", true), ("a", false), ("c", true)].map(|(m, on)| (format!("owner/{m}"), d.join(m), on)).to_vec();
         let mut said = Vec::new();
         let files = collect(&n, &mods, &mut |l| said.push(l)).unwrap();
-        let got: Vec<(&str, &str, Kind)> =
-            files.iter().map(|f| (f.mod_name.as_str(), f.file.as_str(), f.kind)).collect();
+        // (an off mod's file is read and classified too, its on false: one may be switched at the game's start)
+        let got: Vec<(&str, &str, Kind, bool)> =
+            files.iter().map(|f| (f.mod_name.as_str(), f.file.as_str(), f.kind, f.on)).collect();
         assert_eq!(
             got,
-            [("owner/b", "E0.ips", Kind::Code), ("owner/a", "E0.ips", Kind::Off), ("owner/c", "E0.ips", Kind::Code)]
+            [
+                ("owner/b", "E0.ips", Kind::Code, true),
+                ("owner/a", "E0.ips", Kind::Code, false),
+                ("owner/c", "E0.ips", Kind::Code, true),
+            ]
         );
         assert_eq!(said.len(), 3, "{said:?}");
         assert!(collect(&n, &[], &mut |_| unreachable!()).unwrap().is_empty());

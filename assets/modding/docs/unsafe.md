@@ -233,9 +233,13 @@ The other unsafe code route is the one emulator mods already use, and it needs n
   over every code file: its `sites.toml` (if any) and its patch files, each as its name from the mod's folder
   (`exefs/<file>`), a 0 byte, its size (8 bytes, little-endian) and its bytes, in the order of the names' bytes, all
   through one SHA-256. Without the permission its `exefs/` is not read. `exefs_patches.txt` lists its files under its id.
-- **Switching without a build.** A mod whose patches write only the game's data (no instruction) is built in behind a
-  switch, whether it is on or off: the game sets its bytes at each start as the mod is then (`exefs_switch.txt` in the
-  game folder). A mod whose patches write code is translated as the build found it: switching it needs a build.
+- **Switching without a build.** A mod's patches are built in behind a switch, whether it is on or off: the game sets
+  its bytes at each start as the mod is then (`exefs_switch.txt` in the game folder). Where they write code, the build
+  translates each function they change once for every state of the switches that change it, and the function picks
+  its version at its entry from the switches' bytes, so turning such a mod on or off needs only a restart. At most
+  eight mods with code are switches (the first in the list: each costs the build its functions once more); a mod
+  with a code module, one that writes an import stub, or one sharing a byte with a mod that is no switch is translated
+  as the build found it, and switching it needs a build.
 - **Two mods writing the same bytes**: the one lower in the list wins each byte. Two patch mods that put their new code
   in the same free space after the game's code cannot both be had: the later wins (placing each mod's new code itself
   is not built).
@@ -278,7 +282,7 @@ The examples: [memory-viewer](../examples/memory-viewer) (a window that shows me
 | The schema | `game/modapi/schema/memory.toml`, `romfs.toml`, `hooks.toml`; the permissions and `MemoryError` in `api.toml`; the generator's `bytes` parameters and results (a frozen `ArrayBuffer` out, a `Uint8Array` or `ArrayBuffer` in) |
 | The services | `api::services::memory` (memory over the host's map, `longshot-game::hosts::Memory`: `host/hos_mem.c`'s `hos_mem_region` and the main module's image; the RomFS over the files the game is served, `longshot-game::hosts::Served` over `content::layers`), `api::services::hooks` (`mod_sites.txt`, the listeners, the handler) |
 | The slots the lifted code reads | `game_sites::modsite` (`game/crates/game-sites/src/modsite.rs`): slot `k`'s `hos_site_on_modsite_s<k>`, `hos_site_fn_modsite_s<k>` (its trampoline into `hos_modsite_call`), `hos_modsite_value_<k>` |
-| The build | `build-driver`'s `modsites.rs` (which mods' sites are taken: `game_files::code_mods`, their permission, hash and acceptance), `sites::modsites` (the mods' rules, resolve, place each mod whole, `mod_sites.txt`), called by the lift (`lift::whole::mod_sites`, in its key); a manifest mod's `exefs/`: `game_files::code_mods::with_manifest_exefs`; the switches: `game_files::switches` |
+| The build | `build-driver`'s `modsites.rs` (which mods' sites are taken: `game_files::code_mods`, their permission, hash and acceptance), `sites::modsites` (the mods' rules, resolve, place each mod whole, `mod_sites.txt`), called by the lift (`lift::whole::mod_sites`, in its key); a manifest mod's `exefs/`: `game_files::code_mods::with_manifest_exefs`; the switches: `game_files::switches`, the functions their code changes lifted for each state (`lift::whole::switches`, `lift::switch`) |
 | The Mods tab | `api::loader` (a manifest mod's code, its `sites.toml` and with `exefs` its patch files, hashed (`code_hash`), accepted and held back until the build has it, or held with the build's reason; the "Unsafe" line); the switches set at the start: `api::loader::switch`, `longshot-game`'s `switches.rs` |
 | The fake game | `assets/modding/packages/mod-tools/lib/fake-unsafe.js` |
 | The checks | the crates' own tests (`sites` (`modsites`, `tests/modsites.rs`), `lift` (`whole`), `game-files` (`code_mods`, `switches`), `build-driver` (`modsites`), `api::loader`, `api::services::memory`, `api::services::hooks`, `game_sites::modsite`), the examples' tests |

@@ -229,9 +229,11 @@ def environment(quiet=False, tree=ROOT):
             env[k] = str(v)
     env.setdefault("LONGSHOT_STORE", packs.store())
     not_on_ram(env["LONGSHOT_STORE"], "the store")
-    # (longshot-builder's per-user cache, its runtimes and licence notes: the development folder's, never the player's
-    # ~/.cache/longshot-builder or %LOCALAPPDATA%\Longshot\Builder that the launcher's builds use)
+    # (longshot-builder's per-user cache, its runtimes, and its data folder, the licence notes: the development folder's,
+    # never the player's ~/.cache/longshot-builder or %LOCALAPPDATA%\Longshot\Builder, nor ~/.local/share/longshot-builder
+    # or %LOCALAPPDATA%\Longshot\Builder-data, that the launcher's builds use)
     env.setdefault("LONGSHOT_CACHE", common.dev_path("builder-cache"))
+    env.setdefault("LONGSHOT_DATA", common.dev_path("builder-data"))
     return env
 
 

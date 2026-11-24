@@ -367,7 +367,8 @@ part; `dev.py paths <part>` prints one, for scripts.
 | `cargo/` | The cargo target folder `longshot-builder` is compiled in, for every checkout | |
 | `queue/` | The job queue's `history.jsonl`, jobs' `tmp/`, `nvcache/` | `LONGSHOT_QUEUE_STATE` |
 | `config/` | `dev_build.json`, `job_queue.json` | |
-| `builder-cache/` | `longshot-builder`'s per-user cache for every dev build (runtimes, licence notes): `dev.py` sets it, so a dev build never fills the player's `~/.cache/longshot-builder` | `LONGSHOT_CACHE` |
+| `builder-cache/` | `longshot-builder`'s per-user cache for every dev build (runtimes, sources, tools): `dev.py` sets it, so a dev build never fills the player's `~/.cache/longshot-builder` | `LONGSHOT_CACHE` |
+| `builder-data/` | `longshot-builder`'s per-user data for every dev build (the licence notes, `licenses/<id>.json`): `dev.py` sets it, so a dev build never writes the player's `~/.local/share/longshot-builder` | `LONGSHOT_DATA` |
 | `work/` | `mise run build`'s work folders, one per checkout (`work/<checkout>-<hash>`; `work-windows/`: `RX_TARGET=windows`), for a build, an update, a lift or a compile | `--work` |
 | `sdk/` | `scripts/fetch.py`'s SDKs: `ngx-linux/`, `ngx-windows/`, `ffx/`, `xess/` | `LONGSHOT_NGX_SDK` |
 | `runs/` | Game runs: `control/` (`longshot_ctl.py`), `memtour-*`, `cover-*` | `--root`, `--out` |

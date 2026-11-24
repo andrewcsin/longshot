@@ -11,6 +11,7 @@
 //! game frame), which the machine's timings (300 ms and more) do not notice.
 
 pub mod machine;
+pub mod slot;
 pub mod told;
 
 use std::borrow::Cow;
@@ -201,6 +202,11 @@ impl Env for GameEnv<'_, '_> {
         self.cx.settings().get_bool(KEY).unwrap_or(false)
     }
 
+    fn start(&mut self) -> slot::Start {
+        let newest = game::newest_save_here();
+        slot::resolve(host_sys::paths::switch(slot::SWITCH).as_deref(), newest.as_ref().map(|s| s.path.as_path()))
+    }
+
     fn menu_open(&mut self) -> bool {
         // (the Insert menu alone: a mod's window that has the input, the mod inspector opened on the title, holds the
         // player's keys and pads, and these presses are the mod's)
@@ -228,8 +234,15 @@ impl Env for GameEnv<'_, '_> {
     }
 
     fn tap(&mut self, presses: &str) {
-        debug_assert_eq!(presses, machine::PRESS, "the machine presses A alone");
-        oot::pad::press(oot::pad::Button::A, host_sys::time::now_ns() + PRESS_HOLD_NS);
+        let button = match presses {
+            machine::PRESS_DOWN => oot::pad::Button::DpadDown,
+            machine::PRESS_UP => oot::pad::Button::DpadUp,
+            _ => {
+                debug_assert_eq!(presses, machine::PRESS, "A, or a move on the file list");
+                oot::pad::Button::A
+            }
+        };
+        oot::pad::press(button, host_sys::time::now_ns() + PRESS_HOLD_NS);
     }
 
     fn log(&mut self, line: &str) {
@@ -252,7 +265,8 @@ impl Mod for SkipTitle {
         });
         // (the row applies after a restart: off at the start, the sites are never hooked, and the machine ends at its
         // first frame)
-        if cx.settings().get_bool(KEY)? {
+        // (and with a slot the launcher chose, HOS_START_SLOT, for this run alone: the row is left as it is)
+        if cx.settings().get_bool(KEY)? || host_sys::paths::switch(slot::SWITCH).is_some_and(|v| !v.trim().is_empty()) {
             self.shared.watching.store(true, Ordering::Release);
             self.hook(cx)?;
         }

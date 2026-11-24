@@ -27,6 +27,8 @@
 //! grace and the timed path's first 20 s count only the time the menu is closed. The C counted the wall clock from the
 //! first read, so a menu left open on the title for more than 120 s made the skip give up as soon as it closed.
 
+use crate::slot::{SWITCH, Start};
+
 /// The screens whose button waits get A on the hook path, in the order the game shows them.
 pub const PRESS_ON: [&str; 3] = ["Title_00", "SystemLoadList_00", "SystemSaveLoad_00"];
 
@@ -53,11 +55,20 @@ pub const TAKEN_MS: i64 = RELEASED_MS + SETTLE_MS;
 
 /// The press, as the input movie's text writes it: pad 0's A held 200 ms.
 pub const PRESS: &str = "0:A/200";
+/// A move down the file list (a later slot).
+pub const PRESS_DOWN: &str = "0:DOWN/200";
+/// A move up the file list (an earlier slot).
+pub const PRESS_UP: &str = "0:UP/200";
+/// With a slot chosen, the title's A again only after this long with the title still the latest wait: a repeat that
+/// landed as the file list opened would be the list's A, on the newest save.
+pub const SLOT_TITLE_AGAIN_MS: i64 = 8_000;
 
 /// What the machine asks of the game and the host.
 pub trait Env {
     /// Whether the Skip title screen setting is on.
     fn setting_on(&mut self) -> bool;
+    /// The run's start: the launcher's slot (`HOS_START_SLOT`), else the newest save ([`Start::Newest`]).
+    fn start(&mut self) -> Start;
     /// Whether the Insert menu is open (its presses are its own: the skip holds still meanwhile).
     fn menu_open(&mut self) -> bool;
     /// Whether the player is running (the game is loaded).
@@ -113,6 +124,12 @@ pub struct Machine {
     last_press_ms: Option<i64>,
     save: Option<String>,
     first_ms: i64,
+    /// The launcher chose the start (`HOS_START_SLOT`): followed with the row off, and no blind presses.
+    explicit: bool,
+    /// The chosen slot cannot be followed: the file list is left for the player.
+    list_only: bool,
+    /// The file list's cursor moves still to make before its A (down when positive).
+    moves_left: i32,
 }
 
 impl Machine {
@@ -148,7 +165,9 @@ impl Machine {
             self.started = true;
             self.first_ms = now;
             self.next_own = FIRST_MS;
-            if !env.setting_on() {
+            let start = env.start();
+            self.explicit = start.explicit();
+            if !self.explicit && !env.setting_on() {
                 self.finish();
                 return;
             }
@@ -160,12 +179,43 @@ impl Machine {
             self.active = true;
             self.hooked = env.has_wait_sites();
             let frame = env.frame();
-            if self.hooked {
+            if self.explicit && !self.hooked {
+                env.log(&format!(
+                    "skip title: {SWITCH} is set, but this build has no menu.buttonWait sites, so no slot can be \
+                     chosen: the title screen stays"
+                ));
+                self.finish();
+                return;
+            }
+            match start {
+                Start::Slot { slot, moves } => {
+                    self.moves_left = moves;
+                    env.log(&format!(
+                        "skip title: {SWITCH}={slot}: the launcher's slot_{slot:02}, {} on the file list from the \
+                         newest save ({save}): pressing A on the title, moving on its list and A on its check, as the \
+                         game waits on each, from frame {frame}",
+                        match moves {
+                            0 => "no move".to_owned(),
+                            m if m > 0 => format!("{m} down"),
+                            m => format!("{} up", -m),
+                        }
+                    ));
+                }
+                Start::List { asked, why } => {
+                    self.list_only = true;
+                    env.log(&format!(
+                        "skip title: {SWITCH}={asked}: {why}: pressing A on the title only; its file list is left for \
+                         you to choose, from frame {frame}"
+                    ));
+                }
+                Start::Newest => {}
+            }
+            if !self.explicit && self.hooked {
                 env.log(&format!(
                     "skip title: {save} is the most recent save: pressing A on the title, its file list and its check as \
                      the game waits on each (menu.buttonWait), from frame {frame}"
                 ));
-            } else {
+            } else if !self.explicit {
                 env.log(&format!(
                     "skip title: {save} is the most recent save: this build has no menu.buttonWait sites: pressing A from \
                      {} s, every {} s",
@@ -178,7 +228,7 @@ impl Machine {
         if !self.active {
             return;
         }
-        if !env.setting_on() {
+        if !self.explicit && !env.setting_on() {
             env.log("skip title: the row was turned off while waiting");
             self.finish();
             return;
@@ -234,6 +284,13 @@ impl Machine {
         }
         self.pressable = true;
         let frame = env.frame();
+        if self.list_only && screen == 1 {
+            env.log(&format!(
+                "skip title: the file list is open at frame {frame}: it is yours to choose a save on (no press)"
+            ));
+            self.finish();
+            return false;
+        }
         if self.blind {
             self.blind = false;
             env.log(&format!(
@@ -247,6 +304,16 @@ impl Machine {
             && w.begun_ms >= p
             && w.begun_ms - p <= TAKEN_MS
         {
+            if self.explicit && screen == 1 && self.moves_left != 0 {
+                // (an A the list took as it opened chose the newest save, not the launcher's: its check is left for
+                // the player, who can go back)
+                env.log(&format!(
+                    "skip title: the file list opened at frame {frame} as an A was pressed: it may have taken the \
+                     newest save, not the chosen slot: no more presses"
+                ));
+                self.finish();
+                return false;
+            }
             self.wait_presses = 1;
             self.next_own = self.own_ms + AGAIN_MS;
             env.log(&format!(
@@ -293,6 +360,15 @@ impl Machine {
             if self.own_ms < HOOK_GRACE_MS {
                 return;
             }
+            if self.explicit {
+                env.log(&format!(
+                    "skip title: the game told no button wait on the title, its list or its check in {} s: with a slot \
+                     chosen nothing is pressed blind: the title screen stays",
+                    HOOK_GRACE_MS / 1000
+                ));
+                self.finish();
+                return;
+            }
             self.blind = true;
             self.next_own = self.own_ms;
             env.log(&format!(
@@ -314,6 +390,22 @@ impl Machine {
         if now < begun_ms + SETTLE_MS || self.own_ms < self.next_own {
             return;
         }
+        if self.explicit && screen == 1 && self.moves_left != 0 {
+            // (the chosen slot: the list's cursor moved first, one slot a press; not an A, so not a press a next
+            // screen could take)
+            let down = self.moves_left > 0;
+            env.tap(if down { PRESS_DOWN } else { PRESS_UP });
+            self.moves_left -= if down { 1 } else { -1 };
+            let frame = env.frame();
+            env.log(&format!(
+                "skip title: {} on {} at frame {frame}{}",
+                if down { "down" } else { "up" },
+                PRESS_ON[screen],
+                if self.moves_left == 0 { " (the chosen slot)" } else { "" }
+            ));
+            self.next_own = self.own_ms + AGAIN_MS;
+            return;
+        }
         self.press(now, env);
         if self.wait_presses == 0 {
             let frame = env.frame();
@@ -321,7 +413,14 @@ impl Machine {
         }
         self.wait_presses += 1;
         self.note_check(screen, now, env);
-        self.next_own = self.own_ms + if self.wait_presses < PRESSES_PER_WAIT { AGAIN_MS } else { EVERY_MS };
+        self.next_own = self.own_ms
+            + if self.explicit && screen == 0 {
+                SLOT_TITLE_AGAIN_MS
+            } else if self.wait_presses < PRESSES_PER_WAIT {
+                AGAIN_MS
+            } else {
+                EVERY_MS
+            };
     }
 }
 
@@ -339,11 +438,16 @@ mod tests {
         taps: Vec<i64>,
         lines: Vec<String>,
         now: i64,
+        start: Start,
+        pressed: Vec<&'static str>,
     }
 
     impl Env for Fake {
         fn setting_on(&mut self) -> bool {
             self.on
+        }
+        fn start(&mut self) -> Start {
+            self.start.clone()
         }
         fn menu_open(&mut self) -> bool {
             self.menu
@@ -363,8 +467,14 @@ mod tests {
         fn frame(&mut self) -> i64 {
             self.now / 16
         }
-        fn tap(&mut self, _: &str) {
+        fn tap(&mut self, presses: &str) {
             self.taps.push(self.now);
+            self.pressed.push(match presses {
+                PRESS => "A",
+                PRESS_DOWN => "down",
+                PRESS_UP => "up",
+                _ => "?",
+            });
         }
         fn log(&mut self, line: &str) {
             self.lines.push(line.to_owned());
@@ -451,5 +561,71 @@ mod tests {
         run(&mut m, &mut f, 0, 25_000, &[]);
         assert_eq!(f.taps.len(), 3, "20, 22 and 24 s");
         assert!(f.taps[0] >= 20_000);
+    }
+
+    #[test]
+    fn a_chosen_slot_is_followed_with_the_row_off_and_moves_before_the_lists_a() {
+        let mut m = Machine::new();
+        let mut f = Fake { on: false, sites: true, start: Start::Slot { slot: 5, moves: 2 }, ..Fake::default() };
+        // the title waits at 1 s: one A, and no repeat before SLOT_TITLE_AGAIN_MS
+        run(&mut m, &mut f, 0, 5_000, &[(1_000, Some(0))]);
+        assert_eq!(f.pressed, ["A"], "{:?}", f.lines);
+        // the list opens at 5 s: two moves down, then its A; the check at 8 s: its A
+        run(&mut m, &mut f, 5_000, 6_600, &[(5_000, Some(1))]);
+        assert_eq!(f.pressed, ["A", "down", "down", "A"], "{:?}", f.lines);
+        // (the check opens 200 ms after the list's A, which it took: its own press, then its repeat)
+        run(&mut m, &mut f, 6_600, 7_400, &[(6_700, Some(2))]);
+        assert_eq!(f.pressed, ["A", "down", "down", "A", "A"], "the check's A: {:?}", f.lines);
+        assert!(f.lines.iter().any(|l| l.contains("SystemSaveLoad_00")));
+        assert!(f.lines.iter().any(|l| l.contains("HOS_START_SLOT=5") && l.contains("2 down")));
+        assert!(!m.finished(), "on until the load");
+    }
+
+    #[test]
+    fn an_earlier_slot_moves_up() {
+        let mut m = Machine::new();
+        let mut f = Fake { on: true, sites: true, start: Start::Slot { slot: 0, moves: -1 }, ..Fake::default() };
+        run(&mut m, &mut f, 0, 2_000, &[(1_000, Some(0))]);
+        run(&mut m, &mut f, 2_000, 4_000, &[(2_000, Some(1))]);
+        assert_eq!(&f.pressed[..3], ["A", "up", "A"]);
+    }
+
+    #[test]
+    fn a_slot_without_a_save_leaves_the_file_list() {
+        let mut m = Machine::new();
+        let mut f = Fake {
+            on: false,
+            sites: true,
+            start: Start::List { asked: "3".into(), why: "slot_03 has no save".into() },
+            ..Fake::default()
+        };
+        run(&mut m, &mut f, 0, 4_000, &[(1_000, Some(0))]);
+        run(&mut m, &mut f, 4_000, 10_000, &[(4_000, Some(1))]);
+        assert_eq!(f.pressed, ["A"], "the title's A only: nothing chosen on the list, no new game");
+        assert!(m.finished());
+        assert!(f.lines.iter().any(|l| l.contains("HOS_START_SLOT=3: slot_03 has no save")));
+        assert!(f.lines.iter().any(|l| l.contains("file list is open") && l.contains("no press")));
+    }
+
+    #[test]
+    fn unset_with_the_row_off_presses_nothing_as_before() {
+        let mut m = Machine::new();
+        let mut f = Fake { on: false, sites: true, ..Fake::default() };
+        run(&mut m, &mut f, 0, 30_000, &[(1_000, Some(0))]);
+        assert!(f.taps.is_empty() && m.finished());
+    }
+
+    #[test]
+    fn a_chosen_slot_is_never_pressed_blind() {
+        // (no sites: the timed path cannot choose a slot)
+        let mut m = Machine::new();
+        let mut f = Fake { on: true, sites: false, start: Start::Slot { slot: 2, moves: 1 }, ..Fake::default() };
+        run(&mut m, &mut f, 0, 30_000, &[]);
+        assert!(f.taps.is_empty() && m.finished(), "{:?}", f.lines);
+        // (sites, but no wait told in 45 s: no blind fallback either)
+        let mut m = Machine::new();
+        let mut f = Fake { on: true, sites: true, start: Start::Slot { slot: 2, moves: 1 }, ..Fake::default() };
+        run(&mut m, &mut f, 0, 60_000, &[]);
+        assert!(f.taps.is_empty() && m.finished(), "{:?}", f.lines);
     }
 }

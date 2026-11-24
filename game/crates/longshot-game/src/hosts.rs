@@ -6,7 +6,7 @@
 //! - [`crate::post::Sink`], [`crate::world::Sink`]: the post-process passes and the world layer, for the renderer;
 //! - [`Audio`]: the mods' mix goes out through `game_audio_mix`, which the host's mixer calls after its own frame;
 //! - [`Ogg`]: Ogg Vorbis decoded whole and streamed, over lewton (WAV the audio service reads itself);
-//! - [`crate::reader::RomfsReader`]: `content.read`;
+//! - [`crate::reader::RomfsReader`]: for `content.read`;
 //! - [`InPlaceVisits`]: a mod's serial hook site's listeners told where the game reached it;
 //! - [`crate::ui::Sink`]: the mods' UI, for the renderer.
 

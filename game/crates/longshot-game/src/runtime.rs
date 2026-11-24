@@ -97,7 +97,7 @@ pub fn with<R>(main: &MainThread, f: impl FnOnce(&MainThread, &mut Runtime) -> R
         Err(TryLockError::WouldBlock) => return None,
     };
     if g.0.is_none() {
-        let Some(start) = START.lock().unwrap_or_else(PoisonError::into_inner).take() else { return None };
+        let start = START.lock().unwrap_or_else(PoisonError::into_inner).take()?;
         match make(main, start) {
             Some(rt) => g.0 = Some(rt),
             None => {

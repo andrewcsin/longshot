@@ -71,10 +71,14 @@ pub fn sha256_file(path: &std::path::Path) -> std::result::Result<(String, u64),
     Ok((build_core::key::to_hex(&h.finalize()), n))
 }
 
-/// A test's own empty folder (`<temp>/build-driver-<name>-<pid>`).
+/// A test's own empty folder (`<target>/test-scratch/build-driver-<name>-<pid>`).
 #[cfg(test)]
 pub(crate) fn scratch(name: &str) -> std::path::PathBuf {
-    let d = std::env::temp_dir().join(format!("build-driver-{name}-{}", std::process::id()));
+    // (under the target folder, on the disk: the system's temporary folder may be memory, and these hold game-folder
+    // sized trees and stand-in games)
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let target = std::env::var_os("CARGO_TARGET_DIR").map_or_else(|| root.join("target"), |t| root.join(t));
+    let d = target.join("test-scratch").join(format!("build-driver-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
     d

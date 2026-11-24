@@ -3,8 +3,7 @@
 //! A cache hit is right only if the key holds every input that changes the output, and fast only if it holds nothing
 //! else. A [`Key`] is fed named parts in a fixed order, so two builds' keys differ exactly where their inputs do, and
 //! [`fingerprint`] gives the short form the log prints for each part (two builds' logs side by side then say which part
-//! changed when an update compiled everything again). SHA-1, as the Python builder's keys: the object store's entries
-//! stay valid across the move.
+//! changed when an update compiled everything again). SHA-1: the object store's keys are 40 hex digits.
 
 use sha1_smol::Sha1;
 use std::path::Path;
@@ -48,7 +47,7 @@ impl Key {
     }
 }
 
-/// The SHA-1 of `bytes`, 40 hex digits (the Python builder's `hashlib.sha1(...).hexdigest()`).
+/// The SHA-1 of `bytes`, 40 hex digits.
 pub fn sha1_hex(bytes: &[u8]) -> String {
     Sha1::from(bytes).digest().to_string()
 }

@@ -89,7 +89,7 @@ fn have_curl() -> bool {
 }
 
 fn scratch(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("build-driver-perf-{name}-{}", std::process::id()));
+    let d = crate::scratch(&format!("perf-{name}"));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(d.join(PENDING)).unwrap();
     d

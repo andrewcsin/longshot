@@ -309,7 +309,7 @@ mod tests {
     }
 
     #[test]
-    fn the_switches_read_as_build_py_reads_them() {
+    fn the_switches_read_from_the_environment() {
         let s = settings(&[]);
         assert!(s.a64_rt_o2 && s.mem_gate);
         assert_eq!((s.hot_level, s.ir_level, s.cold_level), (Level::O2, Level::O1, Level::O0));

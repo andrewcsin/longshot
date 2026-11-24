@@ -1,4 +1,4 @@
-//! The tools the compile runs and what it builds for (`a64-kit/tools/toolchain.py`, `nx2/host_cpu.py`): clang and
+//! The tools the compile runs and what it builds for: clang and
 //! clang++ (llvm-mingw's for a Windows game when `LONGSHOT_MINGW` names it; else `LONGSHOT_LLVM`'s, the builder's
 //! tools/llvm; else an emsdk checkout's, `EMSDK`; else the PATH's), the target and the link's flags, the Linux sysroot,
 //! and the CPU the game is built for. A player's build gets the compiler, the sysroot and the libraries from the
@@ -269,7 +269,7 @@ fn place_lld_link(lld: &Path, dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The CPU flags (`build.py`'s `CPU` and `THIRD_PARTY_CPU`). x86-64-v3 or better builds for this PC's own CPU
+/// The CPU flags, the game's and the third-party code's. x86-64-v3 or better builds for this PC's own CPU
 /// (`-march=native`, its name in `LONGSHOT_NATIVE_CPU`, which the crash window shows and the key holds); a CPU without
 /// v3's features gets x86-64-v2 or x86-64 (a CPU without AVX2 would stop at the first AVX2 instruction). `RX_MARCH`
 /// chooses instead. No contraction: a C expression is rounded as written (the exact bodies and FPX1's proofs assume it).

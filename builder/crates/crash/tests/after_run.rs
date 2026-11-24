@@ -201,15 +201,12 @@ fn a_marker_left_is_an_unclean_end_and_a_quit_is_none() {
 }
 
 #[test]
-fn a_rebuild_or_a_refused_start_says_nothing() {
+fn a_normal_exit_says_nothing() {
     let game = folder("quiet");
     let started = store::now() - 60;
-    log(&game, &["[hos host] start refused: the saves folder can't be written"]);
     let paths = Paths::of_game(&game);
     marker(&game, 11, started, false);
-    assert!(crash::after_run(&paths, &Run { pid: 11, started, exit: Exit { code: Some(3) }, oom: false }).is_none());
-    marker(&game, 12, started, false);
-    assert!(crash::after_run(&paths, &Run { pid: 12, started, exit: Exit { code: Some(122) }, oom: false }).is_none());
+    assert!(crash::after_run(&paths, &Run { pid: 11, started, exit: Exit { code: Some(0) }, oom: false }).is_none());
     // (a start that failed and ended cleanly: no record, its log says why)
     std::fs::write(
         game.join("logs/longshot_log.txt"),

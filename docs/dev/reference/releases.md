@@ -69,7 +69,7 @@ The public surface is the command line of `longshot-builder`, `longshot-builder 
 error codes ([builder events](build-events.md)), the `RX_` and `HOS_` switches, `longshot_options.ini`,
 `longshot_env.txt`, the files a build writes into a game folder (`language.txt`, `longshot_version.txt`,
 `longshot_build.json`, `longshot_romfs.idx`), the version folder's layout (`builds/`, `cache/`, `profile/`), the keys of
-`profile.json` the builder reads (`game`, `upscalers`), the game's exit status 122 (a build asked for), saves, the release files' names, the manifest's format, `SHA256SUMS` and the format of
+`profile.json` the builder reads (`game`, `upscalers`), the game's channel to its builder (`LONGSHOT_BUILDER_CHANNEL`), saves, the release files' names, the manifest's format, `SHA256SUMS` and the format of
 `longshot_log.txt`. C sources and internal headers are not an API.
 
 ### Where the version shows
@@ -416,8 +416,7 @@ Linux, and `start` and `prepare` both run it. The install folder is a version fo
 - **Play** (`start`: `Longshot.exe --profile {config}/Longshot`): longshot-builder plays (`src/play.rs`,
   `build_driver::play`): the fast check, `update` only when it says so (the log in
   `builds/default/logs/longshot_update.log`), then `builds/default/longshot` with every other argument and
-  `LONGSHOT_PROFILE` in its environment (the game's saves are the profile's `saves/`, its settings its `settings.ini`). It waits for the game and its exit status is the game's; the game's
-  122 (it needs a build) is an update and a new start. A profile with no copy and none chosen exits 120; a build or a
+  `LONGSHOT_PROFILE` in its environment (the game's saves are the profile's `saves/`, its settings its `settings.ini`). It waits for the game and its exit status is the game's; a game that asked to be built again over its channel and exited 0 is an update and a new start. A profile with no copy and none chosen exits 120; a build or a
   start that failed exits 121; a second start of a profile whose game runs (or is being built) exits 123 with
   `--output text` (the profile's lock, [one copy per profile](build.md#one-copy-per-profile)). An update that failed of a folder that has its game says why and then starts the game it
   had (the swap puts in all of a build or none, so that game is whole). Both are said in a message box (Windows; zenity

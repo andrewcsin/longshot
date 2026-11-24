@@ -27,8 +27,8 @@ started without the builder writes its records with no window. Crash records and
    is found by the record's `run_id`. It also reads `longshot_options.ini`, `longshot_defaults.ini` and
    `longshot_version.txt`. It never reads the game's process.
 3. The verdict, the cause and the stage are decided as the game's own crash window decided them before, rule for rule.
-   These are not crashes, and the builder says nothing for them: exit code 122 (a rebuild is needed), exit code 3 with
-   a `start refused:` line in the log, and a quit (the record's `quit_asked: yes`).
+   These are not crashes, and the builder says nothing for them: a normal exit (0) and a quit (the record's
+   `quit_asked: yes`).
 4. What it shows depends on `--output`:
    - `user`: the crash window.
    - `text`: what happened, and the record's path.

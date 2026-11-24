@@ -17,7 +17,7 @@
 //!
 //! Then the program players start, as `build_driver::play` plays it: a version folder whose profile names the .nup,
 //! built through the fast check's update into `builds/default/`, the game started with its profile; a stand-in for the
-//! Mods tab's exit (122, the game asking for a build) built again and started again; then a second play that the fast
+//! Mods tab's ask (`restart_to_apply` over its channel, then a normal exit) built again and started again; then a second play that the fast
 //! check lets start at once. The profile's mods are the manifest mods alone: one left in the emulators' layout in its
 //! `mods/` is said by the update (`mod_needs_import`) and not built in.
 //!
@@ -286,7 +286,7 @@ fn build_with(
 }
 
 /// play's host for the synthetic game: the update is the synthetic build, the game the real one, run; the first
-/// `asks` starts stand in for the Mods tab's exit, the game run, then 122.
+/// `asks` starts stand in for the Mods tab's ask, the game run, then its restart_to_apply.
 struct Synthetic<'a> {
     d: &'a Path,
     events: Events,
@@ -303,11 +303,15 @@ impl build_driver::play::Host for Synthetic<'_> {
     fn play_anyway(&mut self, text: &str) -> bool {
         panic!("an update stopped: {text}")
     }
-    fn start(&mut self, program: &Path, args: &[String], profile: &Path) -> std::io::Result<i32> {
+    fn start(
+        &mut self,
+        program: &Path,
+        args: &[String],
+        profile: &Path,
+    ) -> std::io::Result<build_driver::play::Started> {
         let out = Command::new(program)
             .args(args)
             .current_dir(program.parent().unwrap())
-            .env(build_driver::play::STARTED_BY, build_driver::play::STARTED_BY_BUILDER)
             .env(build_driver::play::PROFILE_VAR, profile)
             .output()?;
         let text = String::from_utf8_lossy(&out.stdout);
@@ -315,9 +319,9 @@ impl build_driver::play::Host for Synthetic<'_> {
         self.results.push(result.and_then(|h| u64::from_str_radix(h.trim(), 16).ok()).expect("a result line"));
         if self.asks > 0 {
             self.asks -= 1;
-            return Ok(build_driver::play::REBUILD_EXIT);
+            return Ok(build_driver::play::Started { status: 0, restart: true });
         }
-        Ok(out.status.code().unwrap_or(-1))
+        Ok(build_driver::play::Started { status: out.status.code().unwrap_or(-1), restart: false })
     }
     fn too_many_restarts(&mut self) {
         panic!("one ask is no loop")

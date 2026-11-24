@@ -21,7 +21,7 @@
 //! Playing ([`play`]): the profile's profile.json read, then the fast check ([`check`], a stamp the last build for a
 //! profile left in the game folder's record against now), an update only when that says so, then the game, given the
 //! profile (`LONGSHOT_PROFILE`: the game takes its saves, settings and start slot from it, and the Mod API's its mods), started
-//! again after an update whenever it exits with [`REBUILD_EXIT`] (a few times in a row at most). The licences are never
+//! again after an update whenever it asked for one over its channel and exited normally (a few times in a row at most). The licences are never
 //! the profile's: they stay this PC's note ([`crate::folder::Accepted`]).
 
 use crate::folder::{Record, Stamp};
@@ -49,16 +49,8 @@ pub const PROFILE_VAR: &str = launcher_profile::SWITCH;
 /// folders joined by the OS's path separator (`:`, `;` on Windows), each a mod's folder to link in beside the profile's
 /// mods. The Mod API's game side reads it (host/longshot_profile.h's `LONGSHOT_DEV_MODS`).
 pub const DEV_MODS_VAR: &str = "LONGSHOT_DEV_MODS";
-/// The game's exit status when it needs building again (the Mods tab turned on a mod with code): the builder that
-/// started it updates the game folder and starts it again with the same arguments. host/longshot_exit.h's
-/// `LONGSHOT_EXIT_REBUILD`, the same number.
-pub const REBUILD_EXIT: i32 = 122;
-/// The variable the builder sets in the game's environment (to [`STARTED_BY_BUILDER`]): a game started by it never
-/// hands over to it again (host/longshot_exit.h).
-pub const STARTED_BY: &str = "LONGSHOT_STARTED_BY";
-/// [`STARTED_BY`]'s value.
-pub const STARTED_BY_BUILDER: &str = "builder";
-/// How many times in a row the game is built and started again after it exits with [`REBUILD_EXIT`].
+/// How many times in a row the game is built and started again after it asked for it over its channel
+/// (`restart_to_apply`, [`crate::channel`]) and exited normally.
 pub const MAX_RESTARTS: u32 = 3;
 
 /// profile.json, as far as this builder plays it: the copy and the upscalers. Read and written by the one reader and
@@ -362,7 +354,7 @@ pub enum Stale {
     Mods,
     /// The shaders are to be prepared again (a new driver, another GPU: crate::shaders::would_prepare).
     Shaders,
-    /// The game asked for it ([`REBUILD_EXIT`]).
+    /// The game asked for it (`restart_to_apply` over its channel, [`crate::channel`]) and exited normally.
     Asked,
 }
 
@@ -469,11 +461,43 @@ pub trait Host {
     fn update(&mut self, o: &BuildOptions, why: Stale) -> std::result::Result<(), String>;
     /// An update that stopped, the game folder's game still there: whether to start it anyway (said to the player).
     fn play_anyway(&mut self, text: &str) -> bool;
-    /// The game's program started with `args`, its environment with [`STARTED_BY`] and [`PROFILE_VAR`] (`profile`,
-    /// absolute), waited for: its exit status.
-    fn start(&mut self, program: &Path, args: &[String], profile: &Path) -> std::io::Result<i32>;
+    /// The game's program started with `args`, its environment with [`PROFILE_VAR`] (`profile`, absolute) and its
+    /// channel to this builder ([`crate::channel`]), waited for: how it ended.
+    fn start(&mut self, program: &Path, args: &[String], profile: &Path) -> std::io::Result<Started>;
     /// Said to the player: the game asked for a build [`MAX_RESTARTS`] times in a row, and is not started again.
     fn too_many_restarts(&mut self);
+}
+
+/// The profile's folders the game writes in, made when missing and tried for writing: the profile itself (its
+/// `settings.ini`), `mods/`, `saves/save` and `saves/save-work`. The sentence for the player when one can't be used
+/// (`profile_unwritable`: which folder, and why).
+pub fn prepare_profile(profile: &Path) -> std::result::Result<(), String> {
+    let folders =
+        [profile.to_path_buf(), profile.join("mods"), saves(profile).join("save"), saves(profile).join("save-work")];
+    for d in folders {
+        let tried = std::fs::create_dir_all(&d).and_then(|()| {
+            let probe = d.join(".longshot-write-test");
+            std::fs::write(&probe, b"")?;
+            std::fs::remove_file(&probe)
+        });
+        if let Err(e) = tried {
+            return Err(format!(
+                "Longshot can't write in {} ({e}): the profile keeps its saves, settings and mods there. Fix the folder's \
+                 permissions or choose another profile folder.",
+                d.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// How a game ended ([`Host::start`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Started {
+    /// Its exit status.
+    pub status: i32,
+    /// It asked over its channel to be built again (`restart_to_apply`).
+    pub restart: bool,
 }
 
 /// How a [`play`] ended.
@@ -485,14 +509,16 @@ pub enum Played {
     UpdateFailed(String),
     /// The game could not be started: why.
     StartFailed(String),
+    /// A folder of the profile the game writes in can't be used (`profile_unwritable`): its text.
+    ProfileUnusable(String),
 }
 
 /// Plays profile `p` (at `profile`) in the version folder at `version` for builder `builder` with the game's arguments
 /// `args`: the fast check, the update only when it says so, the game (given the profile in [`PROFILE_VAR`] alone: the
 /// game keeps its saves in `<profile>/saves` and its settings in `<profile>/settings.ini`; the player's earlier saves
 /// copied in first, [`carry_saves`]);
-/// after the game exits with [`REBUILD_EXIT`], an update and the game again with the same arguments, at most
-/// [`MAX_RESTARTS`] times in a row. `get`: the environment, for the shaders' key and the earlier saves. `checked`: told
+/// after the game asked for a build (`restart_to_apply`) and exited normally (0), an update and the game again with the
+/// same arguments, at most [`MAX_RESTARTS`] times in a row. `get`: the environment, for the shaders' key and the earlier saves. `checked`: told
 /// each fast check's answer and how long it took.
 #[allow(clippy::too_many_arguments)]
 pub fn play(
@@ -512,7 +538,11 @@ pub fn play(
     if let Some(from) = carry_saves(&profile, &earlier_saves(version, get)) {
         eprintln!("longshot: your saves in {} copied into the profile (kept there too)", from.display());
     }
-    let _ = std::fs::create_dir_all(saves(&profile));
+    // (the profile's folders made and tried before the game starts, not the game's to find: it treats a missing or
+    // unwritable one as a plain fatal error)
+    if let Err(text) = prepare_profile(&profile) {
+        return Played::ProfileUnusable(text);
+    }
     let game_args = args.to_vec();
     loop {
         let t = std::time::Instant::now();
@@ -533,11 +563,12 @@ pub fn play(
             }
         }
         let program = game_program(&folder);
-        let status = match host.start(&program, &game_args, &profile) {
+        let Started { status, restart } = match host.start(&program, &game_args, &profile) {
             Ok(s) => s,
             Err(e) => return Played::StartFailed(format!("{}: {e}", program.display())),
         };
-        if status != REBUILD_EXIT {
+        // (a game that asked and then crashed is not started again)
+        if !(restart && status == 0) {
             return Played::Exited(status);
         }
         if restarts == MAX_RESTARTS {
@@ -800,7 +831,7 @@ mod tests {
     /// A host that records what it was asked, the game's statuses given in turn.
     #[derive(Default)]
     struct Fake {
-        statuses: Vec<i32>,
+        statuses: Vec<(i32, bool)>,
         updates: Vec<Stale>,
         starts: Vec<(Vec<String>, PathBuf)>,
         fail_update: bool,
@@ -824,17 +855,36 @@ mod tests {
         fn play_anyway(&mut self, _: &str) -> bool {
             true
         }
-        fn start(&mut self, _: &Path, args: &[String], profile: &Path) -> std::io::Result<i32> {
+        fn start(&mut self, _: &Path, args: &[String], profile: &Path) -> std::io::Result<Started> {
             self.starts.push((args.to_vec(), profile.to_path_buf()));
-            Ok(if self.statuses.is_empty() { 0 } else { self.statuses.remove(0) })
+            let (status, restart) = if self.statuses.is_empty() { (0, false) } else { self.statuses.remove(0) };
+            Ok(Started { status, restart })
         }
         fn too_many_restarts(&mut self) {
             self.too_many = true;
         }
     }
 
-    fn fake(statuses: &[i32]) -> Fake {
+    fn fake(statuses: &[(i32, bool)]) -> Fake {
         Fake { statuses: statuses.to_vec(), ..Fake::default() }
+    }
+
+    #[test]
+    fn the_profile_s_folders_are_made_and_one_that_cannot_be_used_is_said() {
+        let d = scratch("play-prepare");
+        let prof = d.join("p");
+        prepare_profile(&prof).unwrap();
+        for f in ["saves/save", "saves/save-work", "mods"] {
+            assert!(prof.join(f).is_dir(), "{f}");
+        }
+        assert!(!prof.join("mods/.longshot-write-test").exists(), "the probe is gone");
+        // (a file where a folder goes: said, with the folder)
+        let bad = d.join("r");
+        std::fs::create_dir_all(&bad).unwrap();
+        std::fs::write(bad.join("mods"), b"a file").unwrap();
+        let text = prepare_profile(&bad).unwrap_err();
+        assert!(text.contains(&bad.join("mods").display().to_string()) && text.contains("can't write"), "{text}");
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
@@ -855,24 +905,32 @@ mod tests {
         assert_eq!(h.starts[0], (game_args.clone(), prof.clone()));
         assert!(saves(&prof).is_dir());
         // (again: up to date, started at once)
-        let mut h = fake(&[3]);
+        let mut h = fake(&[(3, false)]);
         let r = play(&d, &prof, &p, "b1", &args, &no_prepare, &mut h, &mut |s, _| said.push(s));
         assert_eq!((r, h.updates.len()), (Played::Exited(3), 0), "its status, nothing built");
         // (the game asks for a build twice: built and started again with the same arguments each time)
-        let mut h = fake(&[REBUILD_EXIT, REBUILD_EXIT, 0]);
+        let mut h = fake(&[(0, true), (0, true), (0, false)]);
         let r = play(&d, &prof, &p, "b1", &args, &no_prepare, &mut h, &mut |s, _| said.push(s));
         assert_eq!(r, Played::Exited(0));
         assert_eq!(h.updates, [Stale::Asked, Stale::Asked]);
         assert!(h.starts.iter().all(|(a, _)| *a == game_args) && h.starts.len() == 3);
         assert!(!h.too_many);
         // (the guard: three in a row, then the game's status is the end)
-        let mut h = fake(&[REBUILD_EXIT; 10]);
+        let mut h = fake(&[(0, true); 10]);
         let r = play(&d, &prof, &p, "b1", &args, &no_prepare, &mut h, &mut |s, _| said.push(s));
-        assert_eq!(r, Played::Exited(REBUILD_EXIT));
+        assert_eq!(r, Played::Exited(0));
         assert_eq!(h.updates.len() as u32, MAX_RESTARTS);
         assert_eq!(h.starts.len() as u32, MAX_RESTARTS + 1);
         assert!(h.too_many);
         assert_eq!(said[..2], [Some(Stale::NotBuilt), None]);
+        // (a game that asked and then crashed is not started again)
+        let mut h = fake(&[(139, true)]);
+        let r = play(&d, &prof, &p, "b1", &args, &no_prepare, &mut h, &mut |_, _| {});
+        assert_eq!((r, h.starts.len(), h.updates.len()), (Played::Exited(139), 1, 0));
+        // (the profile's folders are made before the game starts: its saves, mods and settings' folder)
+        assert!(
+            saves(&prof).join("save").is_dir() && saves(&prof).join("save-work").is_dir() && prof.join("mods").is_dir()
+        );
         // (a user folder of the player's own: passed on as it is, the profile's saves made all the same: the game
         // takes them from the profile alone)
         let mut h = fake(&[]);

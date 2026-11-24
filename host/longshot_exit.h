@@ -1,23 +1,21 @@
-/* (longshot) What the game and longshot-builder agree on about starting and ending the game in an instance
-   (docs/dev/reference/build.md, "The instance"; builder/crates/build-driver/src/instance.rs):
-   - LONGSHOT_EXIT_REBUILD: the game's exit status when it needs a build (the Mods tab turned on a mod with code): the
-     builder that started it updates the game folder and starts it again with the same arguments (a few times in a row
-     at most). The same number as instance.rs's REBUILD_EXIT.
+/* (longshot) What the game does when it is started by itself in a version folder (docs/dev/reference/build.md, "The game
+   started by itself"):
    - The hand-over: the game started by itself in a version folder's game folder (<version>/builds/<build>/, the version
      folder holding the builder) hands over to the builder, `<builder> play -- <its arguments>`, so the folder is checked
-     and the game started with the default profile. The builder sets LONGSHOT_STARTED_BY in
-     the game's environment: a game it started never hands over. Anywhere else (a developer's folder, dev.py's, the Test
-     Farm's), and for a --prepare-shaders run, the game runs as it always did.
+     and the game started with the default profile. The builder gives a game it starts its channel,
+     LONGSHOT_BUILDER_CHANNEL (host/builder_channel.h): a game with one never hands over. Anywhere else (a developer's
+     folder, dev.py's, the Test Farm's), and for a --prepare-shaders run, the game runs as it always did.
+   (How the game asks the builder for a build, restart_to_apply, is over that channel: build.md, "The game's channel to
+   its builder".)
    Plain C, no system call but the one given: tests/test_longshot_exit.py builds it alone. */
 #pragma once
 
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
+#include "builder_channel.h"
 #include "longshot_profile.h"
 
-#define LONGSHOT_EXIT_REBUILD 122
-#define LONGSHOT_STARTED_BY "LONGSHOT_STARTED_BY"
 /* (LONGSHOT_PROFILE, the profile the builder gives the game, and its paths: host/longshot_profile.h) */
 #define LONGSHOT_BUILDS "builds"
 #ifdef _WIN32
@@ -35,11 +33,11 @@ static inline size_t longshot_dir_len(const char *path, size_t n) {
 }
 
 /* Whether the game should hand over to its version folder's builder. game_path: the game's program (hos_game_path_a's:
-   the game folder's, a bin/ one left out); started_by: getenv(LONGSHOT_STARTED_BY); is_file: whether a path is a file;
+   the game folder's, a bin/ one left out); channel: getenv(LONGSHOT_BUILDER_CHANNEL); is_file: whether a path is a file;
    builder_name: LONGSHOT_BUILDER_NAME. On 1, builder holds the builder's program */
-static inline int longshot_handover(const char *game_path, const char *started_by, int argc, char **argv,
+static inline int longshot_handover(const char *game_path, const char *channel, int argc, char **argv,
                                     int (*is_file)(const char *), const char *builder_name, char *builder, size_t bcap) {
-    if (started_by && started_by[0]) return 0;
+    if (channel && channel[0]) return 0;
     for (int i = 1; i < argc; i++)
         if (!strcmp(argv[i], "--prepare-shaders")) return 0;   /* (the build's own run of the game) */
     if (!game_path) return 0;

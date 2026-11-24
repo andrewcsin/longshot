@@ -55,10 +55,9 @@ tab since is not there, and one they granted is.
 A mod whose entry failed, or that stopped (its faults, or a reload's new code that throws), stays watched: its next
 change starts it again (or the inspector's Reload does), with `script runtime: <id>: starting again (...)` in the log.
 
-A script mod turned on, or added, while the game runs starts at once only in a game that is confined (the sandbox
-confines it at the start when a script mod in the mods folder is on, not for a built-in one, or always with
-`HOS_SANDBOX=1`): in one started with no script mod on its row says "restart the game to start it (it runs confined)".
-For your own loop, start the game with your mod on.
+A script mod turned on, or added, while the game runs starts at once: every game is confined at its start (the
+sandbox's default). In one the system could not confine its row says "the game is not confined: a script mod waits",
+and the log's `sandbox:` lines say why.
 
 A **packed** mod (`.lsmod`) the launcher replaces while the game runs is unpacked again and reloaded the same way, when
 its switch takes effect at once (a script and nothing else) and its `mod.json` is the same; otherwise its line in the

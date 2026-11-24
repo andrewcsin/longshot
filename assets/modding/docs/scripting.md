@@ -843,8 +843,10 @@ Insert menu's Mods tab under its id. Then:
 
 1. **It is off until you turn it on.** A mod found for the first time stays off until the player has seen what it asks
    for. Turn it on in the Mods tab (or in `mods.json`): a script mod with nothing else
-   starts at once, any other at the next start. A game that started with no script mod on runs outside the sandbox, so
-   in it every script mod waits for the next start too ([lifecycle](lifecycle.md#which-mods-switch-at-once)).
+   starts at once, any other at the next start. The game confines itself at every start ([the
+   sandbox](../../../docs/dev/reference/sandbox.md)), and a player's script mod runs only in a confined game: in one the
+   system could not confine (the log's `sandbox:` lines say why), every script mod waits
+   ([lifecycle](lifecycle.md#which-mods-switch-at-once)).
 2. **Its dependencies are resolved** as [the manifest guide](manifest.md#how-the-resolver-decides) says: a mod that
    does not load is named in the log (`mods: <id>: not loaded: ...`) and in its Mods tab row, with the reason code.
    A mod written for another API version is one of them (`api`): it never gets as far as an import.

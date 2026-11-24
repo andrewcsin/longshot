@@ -1,7 +1,7 @@
 //! A drive that cannot read its own files is said as the drive's fault, with its repair, not as a builder error to
 //! report (issue 2063: listing an unpacked romfs folder raised "the file or directory is corrupted and unreadable").
-//! Any other error stays as it is. (The mapping as it is now: a change to which codes it takes, a full drive among
-//! them, updates this file.)
+//! A full drive is `disk_full`; any other error stays as it is. (The mapping as it is now: a change to which codes it
+//! takes updates this file.)
 
 use super::drive_error;
 use build_core::Error;
@@ -49,14 +49,16 @@ fn a_drive_fault_is_the_drive_s_with_its_repair() {
 
 #[test]
 fn other_errors_stay_as_they_are() {
-    // (not found, access denied, a full drive: ENOENT, EACCES, ENOSPC and ERROR_DISK_FULL)
-    for code in [2, 13, 28, 112] {
+    // (not found, access denied: ENOENT, EACCES; a full drive, ENOSPC or ERROR_DISK_FULL, is `disk_full`: main.rs's
+    // a_full_drive_is_disk_full_from_any_file_s_error)
+    for code in [2, 13] {
         if faults().iter().any(|&(c, _)| c == code) {
             continue;
         }
         let e = drive_error(io("/x", code));
         assert_eq!(e.code(), "io", "{code}");
     }
+    assert_eq!(drive_error(io("/x", if cfg!(windows) { 112 } else { 28 })).code(), "disk_full");
     assert_eq!(drive_error(Error::player("disk_full", "No room.")).to_string(), "No room.");
     assert_eq!(drive_error(Error::tool("clang", "exit 1")).code(), "tool_failed");
 }

@@ -321,22 +321,31 @@ class MarkChecks(unittest.TestCase):
         self.assertFalse(game_hero.brand(self.part, game_hero.FRAME_H - game_hero.HERO_H + 1))
         self.assertFalse(game_hero.brand(self.part, -1))
 
-    def test_the_flourish_blends_instead_of_replacing(self):
-        # (the gold's alpha over the still, as the approved samples have it: drawing straight
-        #  onto the image replaced pixels and sent the mark out opaque)
+    def test_the_mark_blends_at_its_edges_and_holds_no_rule_under_it(self):
+        # (two rules off one pass. blending: drawing straight onto the image replaced pixels at
+        #  full stroke value and the mark sat on the still like a sticker. no accent line: the
+        #  review took the gold rule out from under the word, and it is gone as a whole, line,
+        #  curls and diamond together. A colour test cannot guard that (the glyph master is warm
+        #  itself, gold and green), so the geometry does: the rule, its curls and its diamond
+        #  all hung below the word's own box, and with them gone the mark's ink stops there)
         self.assertTrue(game_hero.brand(self.part, self.top))
-        from PIL import Image
+        from PIL import Image, ImageFont
         marked = Image.open(self.part).convert("RGB").load()
-        partial = opaque = 0
+        cream = game_hero.CREAM
+        edges = 0
         for j in range(game_hero.MARK_Y, game_hero.MARK_SAFE_BOTTOM, 2):
             for i in range(240, 500, 2):
                 v = marked[i, j]
-                if v == game_hero.GOLD:
-                    opaque += 1                    # (a replaced pixel: exactly the fill, alpha never read)
-                elif v != (128, 128, 128) and v[0] > v[2]:
-                    partial += 1                   # (gold blended over grey: warmer than it is blue)
-        self.assertGreater(partial, 200, "gold over stone at partial alpha, not opaque gold")
-        self.assertEqual(opaque, 0, "not one mark pixel kept the fill's own value: every stroke blended")
+                if v != (128, 128, 128) and v != cream and sum(abs(c - 128) for c in v) < 300:
+                    edges += 1                   # (part-blended ink edge, not a replacement)
+        self.assertGreater(edges, 200, "ink edges blend into the still, not replace it")
+        ink = game_hero.draw_mark(Image.new("RGBA", (game_hero.HERO_W, game_hero.HERO_H),
+                                            (128, 128, 128, 255)))
+        _, em = game_hero.mark_size(game_hero.MARK_GLYPH_H)
+        a, d = ImageFont.truetype(game_hero.WORD_FONT, em).getmetrics()
+        word_bottom = game_hero.MARK_Y + game_hero.MARK_GLYPH_H + int(em * 0.30) + a + d
+        self.assertLessEqual(ink[3], word_bottom + 2,
+                             "nothing of the mark hangs under the word: the rule lived there")
 
     def test_missing_inputs_are_no_hero(self):
         keep = (game_hero.GLYPH_PNG, game_hero.WORD_FONT)

@@ -59,16 +59,15 @@ FRAME_W, FRAME_H = 1920, 1080     # (every movie in this dump's romfs decodes at
 #  composed is committed anywhere: the mark exists only in the player's own folder, and only
 #  ever over their own game's still. The proportions follow the emulator's start-up screen
 #  (gpu/vk/vk_menu.cpp draw_startup) and the launcher's capsule recipe (LongshotLauncher
-#  scripts/make_artwork.py): the word cream, spaced 0.14 of its size, the gold flourish under
-#  it. Those three live in both repos on purpose; keep them in step by hand.)
+#  scripts/make_artwork.py): the word cream, spaced 0.14 of its size. The start-up screen's
+#  gold flourish is deliberately left out of the banner mark: the line under the word was asked
+#  for removal on review, and the mark reads as glyph over word without it.)
 GLYPH_PNG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "assets", "longshot.png")
 WORD_FONT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..",
                          "third_party", "fonts", "libertinus", "LibertinusSerif-Semibold.ttf")
 WORD = "LONGSHOT"
 CREAM = (246, 232, 204)           # ui::kBannerInk's heading colour on the start-up screen
-GOLD = (214, 170, 96)             # ui::kAccent
 GAP_RATIO = 0.14                  # ui::spaced's gap as a share of the letter size
-K_PER_EM = 42.0 * 0.86            # the start-up screen's own scale: 42*k of word per 0.86*s
 GLYPH_HAZE = 60                   # (the master's soft edge: below this alpha it's glow haze, not mark)
 
 # where the mark sits on the 1920x620 hero, and how big: set on the Deck's own screen, in Steam's
@@ -152,44 +151,6 @@ def glyph_cut():
     return g.crop(a.getbbox())
 
 
-def bez(pts, n=40):
-    """ui::flourish's cubic through four points, sampled: scripts/make_artwork.py's same helper"""
-    out = []
-    for i in range(n + 1):
-        t = i / n
-        u = 1.0 - t
-        (x0, y0), (x1, y1), (x2, y2), (x3, y3) = pts
-        out.append((u*u*u*x0 + 3*u*u*t*x1 + 3*u*t*t*x2 + t*t*t*x3,
-                    u*u*u*y0 + 3*u*u*t*y1 + 3*u*t*t*y2 + t*t*t*y3))
-    return out
-
-
-def flourish(d, x0, x1, y, em):
-    """ui::flourish (gpu/vk/vk_ui.h): a line, two mirrored curls, a diamond at the middle, under
-    the word only (x0..x1 is the word's own width, not the capsule's span). Its faint connector
-    is stronger than the start-up screen's 0.35: over the game's own stone wall a 0.35 line goes
-    invisible and the flourish reads as two disconnected curls instead of one rule"""
-    s = em / K_PER_EM
-    m = (x0 + x1) / 2.0
-    t = max(1.0, 0.8 * s)
-    line = [(int(round(x0)), int(round(y))), (int(round(x1)), int(round(y)))]
-    d.line(line, fill=tuple(GOLD) + (120,), width=int(round(t)))
-    curl = tuple(GOLD) + (int(0.8 * 255),)
-    for side in (-1, 1):
-        k = float(side)
-        d.line([(int(round(px)), int(round(py))) for px, py in
-                bez([(m + k * 4 * s, y), (m + k * 11 * s, y - 7 * s),
-                     (m + k * 21 * s, y - 6 * s), (m + k * 19 * s, y)])],
-               fill=curl, width=max(1, int(round(1.3 * s))))
-        d.line([(int(round(px)), int(round(py))) for px, py in
-                bez([(m + k * 19 * s, y), (m + k * 17 * s, y + 5 * s),
-                     (m + k * 11 * s, y + 4 * s), (m + k * 12 * s, y + 1 * s)])],
-               fill=curl, width=max(1, int(round(1.3 * s))))
-    r = int(round(2.2 * s))
-    mi, yi = int(round(m)), int(round(y))
-    d.polygon([(mi, yi - r), (mi + r, yi), (mi, yi + r), (mi - r, yi)], fill=curl)
-
-
 _GLYPH = []
 
 
@@ -217,9 +178,9 @@ def mark_size(gh):
 
 def draw_mark(canvas):
     """the mark drawn onto the hero's RGBA image at the recipe's place through its own transparent
-    layer, then composited: the gold's alphas then mean what they say (the curls 0.8, the
-    connector 120/255 over the game's stone, as the review samples had them), where drawing
-    straight onto the image would replace pixels instead of blending them. It returns the box the
+    layer, then composited: the glyph's own alphas and the word's anti-aliasing then mean what
+    they say, where drawing straight onto the image would replace those edge pixels instead of
+    blending them. It returns the box the
     ink really covers, (x0, y0, x1, y1) exclusive, from the layer's own alpha: nothing has to
     trust arithmetic about where a pen landed. The block is pulled up when the ink would cross
     the band Steam paints clean, at any glyph size, and that guarantee is on the ink, not on the
@@ -243,9 +204,6 @@ def draw_mark(canvas):
     for ch in WORD:
         d.text((px, wy), ch, font=font, fill=tuple(CREAM) + (255,))
         px += font.getlength(ch) + gap
-    ascent, descent = font.getmetrics()
-    flourish(d, x + (bw - total) / 2.0, x + (bw + total) / 2.0,
-             wy + ascent + descent + int(em * 0.18), em)
     ink = layer.getchannel("A").getbbox()               # (the honest box: where ink is)
     if ink is None:                                     # (no ink at all: an empty master, which
         return (0, 0, 0, 0)                             #  glyph_cut's own checks are for)

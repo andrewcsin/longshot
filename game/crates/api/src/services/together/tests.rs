@@ -121,8 +121,14 @@ fn two_mods(main: &MainThread) -> Services {
         r#"{"id":"app/main","name":"Main","version":"1.0.0","dependencies":["app/lib","? system/x"]}"#,
         Reader::Player,
     );
-    let lib = manifest(r#"{"id":"app/lib","name":"Lib","version":"1.0.0","exports":["add","slow"]}"#, Reader::Player);
-    let sys = manifest(r#"{"id":"system/x","name":"X","version":"1.0.0","exports":["hello"]}"#, Reader::System);
+    let lib = manifest(
+        r#"{"id":"app/lib","name":"Lib","version":"1.0.0","api":"0.3","runtime":"js","entry":"main.js","exports":["add","slow"]}"#,
+        Reader::Player,
+    );
+    let sys = manifest(
+        r#"{"id":"system/x","name":"X","version":"1.0.0","api":"0.3","runtime":"js","entry":"main.js","exports":["hello"]}"#,
+        Reader::System,
+    );
     for (id, m) in [("app/main", &app), ("app/lib", &lib)] {
         s.mod_starting(main, &ModId::new(id), m, &Grants::default(), false);
     }
@@ -376,7 +382,7 @@ fn nothing_crosses_from_a_raw_mod_to_one_with_the_network() {
         Reader::Player,
     );
     let net = manifest(
-        r#"{"id":"app/net","name":"Net","version":"1.0.0","permissions":["net:*"],"exports":["f"]}"#,
+        r#"{"id":"app/net","name":"Net","version":"1.0.0","api":"0.3","runtime":"js","entry":"main.js","permissions":["net:*"],"exports":["f"]}"#,
         Reader::Player,
     );
     s.mod_starting(&main, &ModId::new("app/raw"), &raw, &Grants::from_names(["romfs.read"]), false);

@@ -1480,7 +1480,10 @@ mod tests {
         assert_eq!(slot_of("slot_100/progress.sav", true), None);
         assert_eq!(slot_of("slot_07/", false), Some(7));
         assert_eq!(slot_of("slot_07/x", false), None);
-        assert_eq!(file_name("con/x"), "_con~x.json");
+        // (a device's name is the part before the first '.': "con.x~y.json" opens CON on Windows, "con~x.json" does not)
+        assert_eq!(file_name("con.x/y"), "_con.x~y.json");
+        assert_eq!(file_name("lpt1.a/b"), "_lpt1.a~b.json");
+        assert_eq!(file_name("con/x"), "con~x.json");
         assert_eq!(file_name("a/b"), "a~b.json");
     }
 }

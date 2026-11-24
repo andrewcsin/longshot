@@ -39,8 +39,8 @@ HARNESS = r"""
 #include "game.h"
 
 static int64_t fake_now_ns;
-static int option, player, pick_result;
-static int option_sets, picks, picked_slot, patches, unpatches, notices, restarts;
+static int option, pick_result;
+static int option_sets, picks, picked_slot, patches, notices, restarts;
 static const char *saves_root = "";
 
 const char *hos_saves_root(void) { return saves_root; }
@@ -51,7 +51,6 @@ int rx_option(int id, int otherwise) {
 void rx_option_set(int id, int value) {
     if (id == HOS_OPT_SKIP_TITLE) option = value, option_sets++;
 }
-int hos_oot_player_seen(void) { return player; }
 int hos_oot_autoload_pick(unsigned slot) {
     picks++;
     picked_slot = (int)slot;
@@ -61,8 +60,7 @@ void hos_oot_autoload_no_save(void) { notices++; }
 void hos_oot_autoload_restart(void) { restarts++; }
 void hos_log(const char *fmt, ...) { (void)fmt; }
 
-int hos_oot_title_graph_patch(uint8_t *data, size_t size, char *why, size_t why_size,
-                              uint32_t old_nodes[2]) {
+int hos_oot_title_graph_patch(uint8_t *data, size_t size, char *why, size_t why_size) {
     (void)size;
     patches++;
     if (data[0] == 0xff) {
@@ -70,16 +68,7 @@ int hos_oot_title_graph_patch(uint8_t *data, size_t size, char *why, size_t why_
         return 0;
     }
     if (data[1]) return 2;
-    old_nodes[0] = 4;
-    old_nodes[1] = 5;
     data[1] = 1;
-    return 1;
-}
-int hos_oot_title_graph_unpatch(uint8_t *data, size_t size, const uint32_t old_nodes[2]) {
-    (void)size;
-    if (!data[1] || old_nodes[0] != 4 || old_nodes[1] != 5) return 0;
-    data[1] = 0;
-    unpatches++;
     return 1;
 }
 
@@ -89,7 +78,7 @@ static int failures;
 static void at(int64_t ms) { fake_now_ns = ms * 1000000; }
 static void fresh(void) {
     hos_oot_autoload_reset();
-    player = pick_result = option_sets = picks = picked_slot = patches = unpatches = notices = restarts = 0;
+    pick_result = option_sets = picks = picked_slot = patches = notices = restarts = 0;
 }
 
 int main(int argc, char **argv) {
@@ -132,25 +121,19 @@ int main(int argc, char **argv) {
     game_autoload_input();
     CHECK(picks == 2 && picked_slot == 123);
 
-    /* Back to title remains usable, but the live title graph is left alone until gameplay has settled. */
-    player = 1;
+    /* The copies stay changed: restoring a live graph can make its still-running selector retake picture and input. */
     at(100);
     game_autoload_input();
-    CHECK(unpatches == 0 && graph_a[1] == 1 && graph_b[1] == 1);
-    at(5099);
-    game_autoload_input();
-    CHECK(unpatches == 0);
-    at(5100);
-    game_autoload_input();
-    CHECK(unpatches == 2 && graph_a[1] == 0 && graph_b[1] == 0);
+    CHECK(graph_a[1] == 1 && graph_b[1] == 1);
     at(7000);
     game_autoload_input();
-    CHECK(unpatches == 2);
+    CHECK(graph_a[1] == 1 && graph_b[1] == 1);
 
     /* A progress file without its caption is not eligible: turn the persisted row Off and keep the normal title. */
     saves_root = argv[2];
     option = 1;
     fresh();
+    memset(graph_a, 0, sizeof graph_a);
     at(0);
     game_autoload_file(title, graph_a, sizeof graph_a, sizeof graph_a);
     CHECK(option == 0 && option_sets == 1 && notices == 1 && patches == 0 && graph_a[1] == 0);
@@ -170,7 +153,7 @@ int main(int argc, char **argv) {
     CHECK(option == 0 && option_sets == 1 && restarts == 1 && graph_a[1] == 1);
     at(20);
     game_autoload_input();
-    CHECK(restarts == 1 && unpatches == 0);
+    CHECK(restarts == 1);
 
     /* A slow start expires without changing a graph that appears afterward. */
     saves_root = argv[1];
@@ -190,7 +173,7 @@ int main(int argc, char **argv) {
     at(0);
     game_autoload_file(title, refused, sizeof refused, sizeof refused);
     game_autoload_input();
-    CHECK(patches == 1 && picks == 0 && unpatches == 0 && refused[1] == 0);
+    CHECK(patches == 1 && picks == 0 && refused[1] == 0);
 
     return failures ? 1 : 0;
 }

@@ -2,7 +2,7 @@
 
 This builds small synthetic AIB graphs in the layout read by oot_title_graph.c.  No
 game data is copied into the test.  It proves that the stock route changes only its
-wait and result targets, can be restored exactly, and refuses ambiguous shapes.
+wait and result targets, recognizes an already changed copy, and refuses ambiguous shapes.
 
     python -I -B tests/test_title_skip_graph.py [--cc gcc]
 """
@@ -133,28 +133,20 @@ int main(int argc, char **argv) {
     uint8_t *data = load(path, &size), *before = malloc(size), *changed = malloc(size);
     memcpy(before, data, size);
     CHECK(u32(data, wait_at) == 4 && u32(data, result_at) == 5);
-    uint32_t old_nodes[2] = {99, 99};
-    CHECK(hos_oot_title_graph_patch(data, size, why, sizeof why, old_nodes) == 1);
-    CHECK(old_nodes[0] == 4 && old_nodes[1] == 5);
+    CHECK(hos_oot_title_graph_patch(data, size, why, sizeof why) == 1);
     CHECK(u32(data, wait_at) == 8 && u32(data, result_at) == 6);
     memcpy(changed, data, size);
     size_t differences = 0;
     for (size_t i = 0; i < size; i++) differences += before[i] != data[i];
     CHECK(differences == 2);
-    CHECK(hos_oot_title_graph_patch(data, size, why, sizeof why, NULL) == 2);
+    CHECK(hos_oot_title_graph_patch(data, size, why, sizeof why) == 2);
     CHECK(strstr(why, "already") != NULL && !memcmp(data, changed, size));
-
-    uint32_t wrong[2] = {4, 4};
-    CHECK(!hos_oot_title_graph_unpatch(data, size, wrong) && !memcmp(data, changed, size));
-    CHECK(hos_oot_title_graph_unpatch(data, size, old_nodes) == 1);
-    CHECK(!memcmp(data, before, size));
-    CHECK(!hos_oot_title_graph_unpatch(data, size, old_nodes) && !memcmp(data, before, size));
 
     /* Every exact-length prefix is either refused untouched or is the same valid rewrite. */
     for (size_t cut = 0; cut < size; cut++) {
         uint8_t *part = malloc(cut ? cut : 1);
         memcpy(part, before, cut);
-        int result = hos_oot_title_graph_patch(part, cut, why, sizeof why, NULL);
+        int result = hos_oot_title_graph_patch(part, cut, why, sizeof why);
         int untouched = !memcmp(part, before, cut);
         int as_changed = !memcmp(part, changed, cut);
         CHECK((result == 0 && untouched) || ((result == 1 || result == 2) && as_changed));
@@ -169,7 +161,7 @@ int main(int argc, char **argv) {
         size_t other_size;
         uint8_t *other = load(path, &other_size), *copy = malloc(other_size);
         memcpy(copy, other, other_size);
-        CHECK(!hos_oot_title_graph_patch(other, other_size, why, sizeof why, NULL));
+        CHECK(!hos_oot_title_graph_patch(other, other_size, why, sizeof why));
         CHECK(!memcmp(other, copy, other_size));
         free(copy);
         free(other);
@@ -219,7 +211,7 @@ def main():
         print(run.stderr, end="")
         if run.returncode:
             raise SystemExit("the title-graph rewrite check failed")
-    print("PASS: the true title skip rewrites and restores only its two verified links")
+    print("PASS: the true title skip rewrites only its two verified links")
 
 
 if __name__ == "__main__":

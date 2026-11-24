@@ -291,6 +291,7 @@ helper asks you to.
 - **Skip title screen** loads your most recent compatible save (including autosaves) directly at startup. If no
   compatible save is found, Longshot turns the setting Off, shows a notice and opens the normal title screen. If the
   game later rejects the selected save, Longshot turns the setting Off and asks you to confirm a restart to the title.
+  While enabled, Back to title also loads the selected save again.
 - **Game language** writes `language.txt` in the game folder, read at the next start. **Menu language** is this
   menu's: its translations are machine-made, and corrections are welcome.
 - **Bug report** saves what a report needs in a new folder ([what is in it](reporting-and-contributing.md#report-a-bug)).

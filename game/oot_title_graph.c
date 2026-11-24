@@ -168,7 +168,7 @@ static int graph_locate(uint8_t *data, size_t size, Graph *g, uint32_t *title, u
     return 1;
 }
 
-int hos_oot_title_graph_patch(uint8_t *data, size_t size, char *why, size_t why_size, uint32_t old_nodes[2]) {
+int hos_oot_title_graph_patch(uint8_t *data, size_t size, char *why, size_t why_size) {
     if (why && why_size) why[0] = 0;
     Graph graph;
     uint32_t title = 0, destination = 0, close = 0;
@@ -184,32 +184,8 @@ int hos_oot_title_graph_patch(uint8_t *data, size_t size, char *why, size_t why_
         if (why) snprintf(why, why_size, "already changed");
         return 2;
     }
-    if (old_nodes) old_nodes[0] = targets[0], old_nodes[1] = targets[1];
     write_u32(data + records[0], close);
     write_u32(data + records[1], destination);
     if (why) snprintf(why, why_size, "the title teardown now leads directly to the saved-game load");
-    return 1;
-}
-
-int hos_oot_title_graph_unpatch(uint8_t *data, size_t size, const uint32_t old_nodes[2]) {
-    if (!old_nodes) return 0;
-    Graph graph;
-    uint32_t title = 0, destination = 0, close = 0;
-    uint64_t records[2];
-    uint32_t targets[2];
-    if (!graph_locate(data, size, &graph, &title, &destination, NULL, 0) ||
-        title_route(&graph, title, destination, records, targets, &close) != 2 ||
-        old_nodes[0] >= graph.nodes || old_nodes[1] >= graph.nodes ||
-        !same(node_name(&graph, old_nodes[0]), "SeqExecuteWaitScreenButtonInput") ||
-        node_kind(&graph, old_nodes[1]) != KIND_RESULT)
-        return 0;
-    uint64_t input_record;
-    uint32_t input_target;
-    const char *name;
-    if (!graph_link(&graph, old_nodes[1], LINK_RESULT_INPUT, 0, &input_record, &input_target, &name) ||
-        input_target != old_nodes[0] || graph_link(&graph, old_nodes[1], LINK_RESULT_INPUT, 1, &input_record, &input_target, &name))
-        return 0;
-    write_u32(data + records[0], old_nodes[0]);
-    write_u32(data + records[1], old_nodes[1]);
     return 1;
 }

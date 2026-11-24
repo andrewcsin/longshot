@@ -3,9 +3,10 @@
 
    The game's title is Sequence/NormalTitle.module.ainb. As the game reads it, oot_title_graph.c keeps the title setup and
    UI teardown but points its button wait and result directly to the saved-game load. Once the title's game data is
-   ready, oot_autoload_runtime.c selects the newest eligible slot the same way the save list does. The game then performs its own
-   load. Every changed copy of the graph is restored once gameplay has remained active briefly, so the title sequence has
-   finished releasing its readers and Back to title remains a title screen.
+   ready, oot_autoload_runtime.c selects the newest eligible slot the same way the save list does. The game performs its own
+   load. Every changed copy stays changed for the run. Restoring a graph while its title selector is still alive can send
+   that selector back into the title screen, taking the gameplay picture and input; Back to title therefore loads the
+   newest save again while this option is enabled.
 
    With no save and caption, a partial or changed graph, or the option off, the file is untouched and the title
    behaves normally. The file hook runs on loader threads and this tick runs on controller-reading threads: the state and
@@ -28,9 +29,7 @@
 #endif
 #endif
 
-extern int hos_oot_player_seen(void);   /* (game/oot_tools.c) */
-
-enum { kGiveUpMs = 120000, kRestoreDelayMs = 5000 };
+enum { kGiveUpMs = 120000 };
 
 static uint64_t file_time(const char *path) {
     struct stat st;
@@ -196,18 +195,10 @@ uint64_t hos_oot_newest_save(const char *user_dir, char *path, size_t size) {
 }
 #endif
 
-enum { ST_OFF, ST_WAIT_GRAPH, ST_GRAPH_CHANGED, ST_SAVE_PICKED, ST_FAILED, ST_PLAYER_SEEN, ST_DONE };
-enum { MAX_GRAPHS = 4 };
+enum { ST_OFF, ST_WAIT_GRAPH, ST_GRAPH_CHANGED, ST_SAVE_PICKED, ST_FAILED };
 
-typedef struct {
-    uint8_t *data;
-    size_t size;
-    uint32_t old_nodes[2];
-} ChangedGraph;
-
-static int initialized, state, slot, graph_lock, graph_count, restored;
-static int64_t first_ms, player_ms;
-static ChangedGraph changed[MAX_GRAPHS];
+static int initialized, state, slot, graph_lock;
+static int64_t first_ms;
 
 static int slot_from_path(const char *path) {
     const char *found = NULL;
@@ -270,9 +261,8 @@ static int initialize(void) {
 }
 
 void hos_oot_autoload_reset(void) {
-    initialized = state = slot = graph_lock = graph_count = restored = 0;
-    first_ms = player_ms = 0;
-    memset(changed, 0, sizeof changed);
+    initialized = state = slot = graph_lock = 0;
+    first_ms = 0;
 }
 
 int game_autoload_wants_file(const char *path) {
@@ -284,47 +274,22 @@ void game_autoload_file(const char *path, uint8_t *data, uint64_t got, uint64_t 
         return;
     int first = 0;
     char why[160];
-    uint32_t old_nodes[2] = {0, 0};
     graphs_take();
     const int at = __atomic_load_n(&state, __ATOMIC_ACQUIRE);
     if (at != ST_WAIT_GRAPH && at != ST_GRAPH_CHANGED) {
         graphs_give();
         return;
     }
-    const int result = hos_oot_title_graph_patch(data, (size_t)got, why, sizeof why, old_nodes);
+    const int result = hos_oot_title_graph_patch(data, (size_t)got, why, sizeof why);
     if (!result) {
         const int stopped = at == ST_WAIT_GRAPH && move(ST_WAIT_GRAPH, ST_OFF);
         graphs_give();
         if (stopped) hos_log("skip title: %s; the title screen stays", why);
         return;
     }
-    if (result == 1) {
-        if (graph_count >= MAX_GRAPHS) {
-            hos_oot_title_graph_unpatch(data, (size_t)got, old_nodes);
-            graphs_give();
-            return;
-        }
-        changed[graph_count].data = data;
-        changed[graph_count].size = (size_t)got;
-        changed[graph_count].old_nodes[0] = old_nodes[0];
-        changed[graph_count].old_nodes[1] = old_nodes[1];
-        graph_count++;
-    }
     if (at == ST_WAIT_GRAPH) first = move(ST_WAIT_GRAPH, ST_GRAPH_CHANGED);
     graphs_give();
     if (first) hos_log("skip title: the title UI teardown now leads directly to the saved-game load");
-}
-
-static void restore_graphs(void) {
-    int expected = 0;
-    if (!__atomic_compare_exchange_n(&restored, &expected, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return;
-    graphs_take();
-    const int count = graph_count;
-    int undone = 0;
-    for (int i = 0; i < count; i++)
-        undone += hos_oot_title_graph_unpatch(changed[i].data, changed[i].size, changed[i].old_nodes);
-    graphs_give();
-    hos_log("skip title: gameplay settled; restored %d of %d title graph copies", undone, count);
 }
 
 void game_autoload_input(void) {
@@ -362,21 +327,5 @@ void game_autoload_input(void) {
             }
         }
         return;
-    }
-    if (at == ST_SAVE_PICKED && hos_oot_player_seen()) {
-        graphs_take();
-        const int current = __atomic_load_n(&state, __ATOMIC_ACQUIRE);
-        if (current == ST_SAVE_PICKED) {
-            player_ms = now;
-            __atomic_store_n(&state, ST_PLAYER_SEEN, __ATOMIC_RELEASE);
-        }
-        graphs_give();
-        return;
-    }
-    /* Link's first update and the title sequence's final module work can overlap. Do not rewrite the live graph until
-       gameplay has had time to settle; restoring on that first update races ModuleSystemWorker readers. */
-    if (at == ST_PLAYER_SEEN && now - player_ms >= kRestoreDelayMs) {
-        restore_graphs();
-        __atomic_store_n(&state, ST_DONE, __ATOMIC_RELEASE);
     }
 }

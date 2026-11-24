@@ -1,8 +1,9 @@
 """Game-free checks of recomplauncher.json, RecompLauncher's profile of Longshot: it parses, every settings key is a row of
-the in-game menu, and its steps are longshot-builder's: the release's program builds the game folder (build --progress-lines,
-RecompLauncher's progress and error lines), the game reads the player's .nup where it is, and the saves are the save folders.
-That longshot-builder takes the step's command line, every tick at once, is builder/crates/longshot-builder's
-recomplauncher_s_build_step_is_a_command_line_it_takes.
+the in-game menu, and its steps are longshot-builder's: the release's one program, Longshot.exe or Longshot.x86_64, builds the
+game folder (build --progress-lines, RecompLauncher's progress and error lines) and is what players start (play.rs: the
+folder updated, then the game), the game reads the player's .nup where it is, and the saves are the save folders.
+That longshot-builder takes the step's command line, every tick at once, and plays by the names start runs, is
+builder/crates/longshot-builder's recomplauncher_s_build_step_is_a_command_line_it_takes.
 
 Run with: python -I tests/test_recomplauncher_json.py
 """
@@ -41,8 +42,8 @@ class RecompLauncherJsonTests(unittest.TestCase):
         prepare = manifest["prepare"]["args"]
         out = prepare[prepare.index("--out") + 1]
         self.assertEqual(out, "{install}/Longshot")
-        # (Play starts the game the build made in that folder: longshot, longshot.exe on Windows, inside the install)
-        self.assertEqual(manifest["start"]["program"], ["Longshot/longshot", "Longshot/longshot.exe"])
+        # (Play starts the release's program, which updates that folder and starts the game it holds: play.rs)
+        self.assertEqual(manifest["start"]["program"], ["Longshot.exe", "Longshot.x86_64"])
         self.assertNotIn("args", manifest["start"])
         self.assertEqual(manifest["folders"]["game"][0]["path"], out)
         self.assertEqual(manifest["config"][0]["file"][0]["path"], out + "/longshot_options.ini")
@@ -86,7 +87,7 @@ class RecompLauncherJsonTests(unittest.TestCase):
         # progress and error lines on stdout. A build of a folder it built before keeps what did not change, as an update)
         manifest = json.loads((ROOT / "recomplauncher.json").read_text(encoding="utf-8"))
         prepare = manifest["prepare"]
-        self.assertEqual(prepare["program"], ["longshot-builder", "longshot-builder.exe"])
+        self.assertEqual(prepare["program"], ["Longshot.exe", "Longshot.x86_64"])
         self.assertEqual(prepare["args"][0], "build")
         self.assertIn("--progress-lines", prepare["args"])
         self.assertEqual(prepare["args"][prepare["args"].index("--game") + 1], "{input:game}")
@@ -105,6 +106,30 @@ class RecompLauncherJsonTests(unittest.TestCase):
             self.assertEqual(args[0::2], ["--upscaler", "--accept-licenses"], option["id"])
             self.assertIn(args[1], ("dlss", "fsr4", "xess"))
             self.assertIn(args[3], ("nvidia", "amd", "intel"))
+
+    def test_one_program_players_start(self):
+        # (RecompLauncher's "Recomp Standards": ship one program and keep it the one players start; it builds the game
+        # when it must, then runs it; it is never named builder. Easy Setup off, a shortcut or a Steam entry runs the
+        # release's program with no arguments: by these names and no command, longshot-builder plays (play.rs). On Linux
+        # not "Longshot", the game folder's name beside it)
+        manifest = json.loads((ROOT / "recomplauncher.json").read_text(encoding="utf-8"))
+        start, prepare = manifest["start"]["program"], manifest["prepare"]["program"]
+        self.assertEqual(start, prepare)
+        for name in start:
+            self.assertNotIn("/", name)
+            self.assertNotIn("builder", name.lower())
+            self.assertNotEqual(name, manifest["folders"]["game"][0]["path"].rsplit("/", 1)[1])
+        play = (ROOT / "builder" / "crates" / "longshot-builder" / "src" / "play.rs").read_text(encoding="utf-8")
+        self.assertIn('pub const NAMES: [&str; 2] = ["%s", "%s"];' % tuple(start), play)
+        self.assertIn('pub const FOLDER: &str = "Longshot";', play)
+        # (its exit statuses, explained: never built, and a build, update or start that failed, with its log)
+        codes = manifest["exit_codes"]
+        self.assertIn("pub const NOT_BUILT: i32 = 120;", play)
+        self.assertIn("pub const FAILED: i32 = 121;", play)
+        self.assertEqual(set(codes), {"120", "121"})
+        self.assertIn('pub const LOG: &str = "logs/longshot_update.log";', play)
+        self.assertIn("Longshot/logs/longshot_update.log", codes["121"])
+        self.assertEqual(manifest["folders"]["logs"], [{"path": "{install}/Longshot/logs"}])
 
     def test_the_game_reads_the_copy_where_it_is(self):
         # (longshot-builder keeps no copy of the game files in the folder: the game reads the .nup in place, so the step
@@ -129,13 +154,16 @@ class RecompLauncherJsonTests(unittest.TestCase):
         self.assertIn('pub const RECORD_FILE: &str = "longshot_builder.json";', folder)
 
     def test_the_release_zip_carries_it(self):
-        # (longshot-builder dev release recomplauncher: the release's program as longshot-builder, and this file as it is,
-        # beside it, where RecompLauncher reads it; the release workflow makes one a platform, and SHA256SUMS names it.
+        # (longshot-builder dev release recomplauncher: the release's program as Longshot.exe (a windowed program) or
+        # Longshot.x86_64, and this file as it is, beside it, where RecompLauncher reads it; the release workflow makes one a
+        # platform, and SHA256SUMS names it.
         # The zip's contents are checked by release_cmd.rs's the_recomplauncher_zip_carries_the_program_and_recomplauncher_json)
         rust = (ROOT / "builder" / "crates" / "longshot-builder" / "src" / "dev" / "release_cmd.rs").read_text(encoding="utf-8")
         self.assertIn('.join("recomplauncher.json")', rust)
         self.assertIn('const RECOMPLAUNCHER: &str = "longshot-builder-{v}-{p}-recomplauncher.zip";', rust)
         self.assertIn('[(exe, &program, 0o755), ("recomplauncher.json", &json, 0o644)]', rust)
+        self.assertIn("let [windows, linux] = crate::play::NAMES;", rust)
+        self.assertIn("(windows, windowed(program)?)", rust)
         workflow = (ROOT / ".forgejo" / "workflows" / "release.yml").read_text(encoding="utf-8")
         self.assertIn('dev release recomplauncher "files/longshot-builder-$TAG-$p$exe" --out files', workflow)
         self.assertLess(workflow.index("dev release recomplauncher"), workflow.index("sums files/*"))

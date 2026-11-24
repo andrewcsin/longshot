@@ -22,14 +22,14 @@
   ],
   "start": {
     "program": [
-      "Longshot/longshot",
-      "Longshot/longshot.exe"
+      "Longshot.exe",
+      "Longshot.x86_64"
     ]
   },
   "prepare": {
     "program": [
-      "longshot-builder",
-      "longshot-builder.exe"
+      "Longshot.exe",
+      "Longshot.x86_64"
     ],
     "args": [
       "build",
@@ -84,6 +84,10 @@
       }
     ]
   },
+  "exit_codes": {
+    "120": "Longshot isn't built yet. Set it up with Easy Setup on the game's page, which builds it from your copy of the game.",
+    "121": "Longshot couldn't build or update the game, or start it. The reason is in Longshot/logs/longshot_update.log in the game's folder."
+  },
   "config": [
     {
       "id": "main",
@@ -118,6 +122,11 @@
     "game": [
       {
         "path": "{install}/Longshot"
+      }
+    ],
+    "logs": [
+      {
+        "path": "{install}/Longshot/logs"
       }
     ]
   },

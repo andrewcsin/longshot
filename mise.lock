@@ -108,10 +108,27 @@ url = "https://nodejs.org/dist/v22.23.5/node-v22.23.5-linux-x64.tar.gz"
 checksum = "sha256:e7131995759b61a0170b646010d2ad35a5d37b4cb0d471f3e8317eac6f742f3d"
 url = "https://nodejs.org/dist/v22.23.5/node-v22.23.5-darwin-arm64.tar.gz"
 
+[[tools."pypi:pre-commit"]]
+version = "4.0.1"
+backend = "pypi:pre-commit"
+specifiers = ["4.0.1"]
+uv = { path = ".mise/locks/pypi-pre-commit/4.0.1", digest = "sha256:c7b98046cb101d1042bfb3fd25e00c8feb96c6825cf71657587f1dfb8c3ee461" }
+
+[[tools."pypi:ruff"]]
+version = "0.12.0"
+backend = "pypi:ruff"
+specifiers = ["0.12.0"]
+uv = { path = ".mise/locks/pypi-ruff/0.12.0", digest = "sha256:58ce5ba1d082ff945d77f7741c15fea357f8cc8b6879b0ff60f3dd3f7bf2b234" }
+
 [[tools.python]]
 version = "3.12.15"
 backend = "core:python"
 specifiers = ["3.12.15"]
+
+[tools.python."platforms.linux-arm64"]
+checksum = "sha256:b4567aa5a11f51b540c4dfd9e082ebf23e554f8ac17b85caa6cea23e83693394"
+url = "https://github.com/astral-sh/python-build-standalone/releases/download/20261021/cpython-3.12.15+20261021-aarch64-unknown-linux-gnu-install_only_stripped.tar.gz"
+provenance = "github-attestations"
 
 [tools.python."platforms.linux-x64"]
 checksum = "sha256:6d7521138fd33afddc1ccd08abb007d9a2829e38117c2576f9efdc0ec73ce772"

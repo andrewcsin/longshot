@@ -269,9 +269,9 @@ the order of the work is the [fix-with-test skill](../../.claude/skills/fix-with
   without importing the test:
 
   ```python
-  RUN_ALL_ARGS = ["--cxx", "{cxx}", "--headers", "{vulkan_headers}"]   # {cxx}, {vulkan_headers}, {spirv_headers},
-                                                                        # {spirv_val}, {glslang}, {dotnet}, {dav1d},
-                                                                        # {cargo}, {llvm_mc}
+  RUN_ALL_ARGS = ["--cxx", "{cxx}", "--headers", "{vulkan_headers}"]   # {cc}, {cxx}, {clang}, {vulkan_headers},
+                                                                        # {spirv_headers}, {spirv_val}, {glslang},
+                                                                        # {dotnet}, {dav1d}, {cargo}, {llvm_mc}
   RUN_ALL_MODULES = ["zstandard"]                                       # packages it imports
   RUN_ALL_SKIP = {"windows": "POSIX signals: the Linux guard"}          # OS -> why it can't run there
   ```
@@ -287,6 +287,9 @@ the order of the work is the [fix-with-test skill](../../.claude/skills/fix-with
   part = between(text, "// begin", "// end")                  # start up to, not including, end
   ```
 
+- **A hook site's callback** is run behind the hook as the lift lowers it: `tests/sitehooks.py`'s `line(x)` in the
+  fixture, its `objects()` linked, `RUN_ALL_ARGS = ["--cc", "{clang}", "--cargo", "{cargo}"]`; the site itself from
+  `tests/sitecheck.py` (`site()`, `callback()`, `slot()`). `tests/test_oot_shadow.py` is a short one to start from.
 - **Check the behaviour**, not the text of the new line: what the function returns, writes or calls. A fix behind a
   switch is tested both ways. Keep it to seconds, on Linux and Windows where it can run.
 

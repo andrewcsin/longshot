@@ -26,7 +26,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import sitehooks  # noqa: E402
-import sitetable as hooks  # noqa: E402,F401  (the site tests not yet on sitehooks)
 from srccut import block, between  # noqa: E402
 
 BUILD = sitehooks.BUILD   # (the supported dump's build: the one table)

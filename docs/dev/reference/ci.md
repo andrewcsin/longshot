@@ -46,9 +46,12 @@ The checks, in `.circleci/shared.yml`:
 What CircleCI does not do yet: make and publish tools.lock's archives (Forgejo's `tools-make` and `tools-publish`,
 which need `PACKAGES_TOKEN_SEALED` and the deploy runner's `seal.key`). Its release only checks that every line's
 archive is published (`release-version`); until those jobs are ported, a tools bump is released by Forgejo's
-`release.yml` first.
+`release.yml` first. Nor does its `release-stage` make RecompLauncher's zips yet, which Forgejo's build jobs make
+(`longshot-builder dev release recomplauncher`, after `dev release files`): a TODO there says so for the cutover.
 
-`mapping.conf` turns on areas by path (`tests`, `gpu`, `linux`, `windows`, `website`, or `full` for everything);
+`mapping.conf` turns on areas by path (`tests`, `gpu`, `linux`, `windows`, `website`, or `full` for everything: the
+workspace's `Cargo.toml` and `Cargo.lock` among them; `longshot-rs/` turns on `tests`, `third_party/renhdrum/` both
+builder builds);
 `lint`, `third-party`, `guide-screenshots` and `website` (the site's checks) always run, and a docs-only change runs
 nothing else; `website` turns on the site's preview (pull requests) and deploy (`main`). `main`, tags and API
 runs run everything.
@@ -142,6 +145,17 @@ What sealing doesn't cover:
 - A job's own token (`forgejo.token`) comes with every job, whichever runner takes it, and on a push it may write to
   the repository (releases, tags).
 - A runner that takes `release` builds the files publish signs.
+
+What the `deploy` jobs run is kept to what they need, since every step of such a job can read what it mounts:
+
+- `publish` and `tools-publish` compile no Rust and run no program the checkout builds (a build script or a proc
+  macro would run where `seal.key` is). The build jobs make every file publish signs, RecompLauncher's zips too;
+  `tools-publish` uploads with `scripts/ci_tools_publish.py`, Python's standard library, after checking each archive's
+  size and SHA-256 against its `tools.lock` line. The version job compiles the builder that reads `tools.lock`, with
+  no secret and no `seal.key` mounted, and only when there is a version to build.
+- A secret, sealed or the job's token, is given in the `env:` of the steps that use it, never the job's.
+- The jobs that make a release's files (`build-linux.yml`, `build-windows.yml`) restore no cache: a cache's key is
+  anyone's to save first. Their build checks compile into an object store of the run's own, after `dist/` is uploaded.
 
 Lend runners only to people you'd trust that far.
 

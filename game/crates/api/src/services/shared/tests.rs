@@ -176,6 +176,40 @@ fn the_keybinds_page_lists_every_mods_keys_and_their_clashes() {
     assert_eq!(v.refused, 1);
 }
 
+/// A native system mod's keybind setting (the game's settings menu's row) is on the Keybinds page with the mods' keys,
+/// and clashes with theirs; the page does not rebind it (`setting` false: the game's settings menu does).
+#[test]
+fn a_native_system_mods_keybinds_are_on_the_keybinds_page() {
+    use crate::settings::decl::{Format, Section, SettingDecl, SettingKind, SettingValue, Store};
+    let main = MainThread::for_tests();
+    let mut s = two_mods(&main);
+    let native = manifest(r#"{"id":"system/photo","name":"Photo","version":"1.0.0"}"#, Reader::System);
+    let decl = SettingDecl {
+        key: "photo_key".into(),
+        kind: SettingKind::Keybind,
+        default: SettingValue::Keybind { key: Some("F6".into()), pad: None },
+        label: "Take a photo".into(),
+        help: "".into(),
+        section: Section { tab: "controls".into(), heading: "".into(), order: 0, after: None, before: None },
+        restart: false,
+        preset_exempt: true,
+        store: Store::Run,
+        legacy_id: None,
+        shown_if: None,
+        format: Format::PLAIN,
+    };
+    s.settings.get_mut().declare_native("system/photo", native.version, &[decl]);
+    s.mod_starting(&main, &ModId::new("system/photo"), &native, &Grants::default(), true);
+    let v = s.shared_view();
+    let photo = v.keybinds.iter().position(|b| b.mod_id == "system/photo").expect("listed");
+    let b = &v.keybinds[photo];
+    assert_eq!(
+        (b.action.as_str(), b.label.as_str(), b.key.as_deref(), b.setting),
+        ("photo_key", "Take a photo", Some("F6"), false)
+    );
+    assert_eq!(b.clashes.len(), 2, "F6, as app/one's Go and app/two's Jump");
+}
+
 #[test]
 fn a_command_run_from_the_palette_reaches_its_mod_with_its_arguments() {
     let main = MainThread::for_tests();

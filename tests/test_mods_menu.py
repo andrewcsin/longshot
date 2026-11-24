@@ -156,6 +156,14 @@ int mods_effect_count(const GameModRow& r) { return r.id && !strcmp(r.id, "local
 void mods_effect_switch(const GameModRow& r, int k, int op) { fx_switched += std::string(r.id) + " " + std::to_string(k) + " " + std::to_string(op) + ";"; }
 int64_t mods_now_ns() { return 1; }
 void mods_restart_now() { restarts++; }
+// (Longshot's own keys: the menu's F1, and a game control on F6, which local/a's and local/b's keybinds share)
+int longshot_key_count() { return 2; }
+bool longshot_key(int i, std::string& label, std::string& key, std::string& where) {
+    if (i < 0 || i > 1) return false;
+    label = i ? "A" : "Open the menu", key = i ? "F6" : "F1", where = "the Controls page";
+    return true;
+}
+int longshot_key_of(const char* key) { return key && !strcmp(key, "F1") ? 0 : key && !strcmp(key, "F6") ? 1 : -1; }
 ''' + "%PAGE%" + r'''
 }
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); return 1; } } while (0)
@@ -295,7 +303,14 @@ int main() {
     for (int i = 0; i < 4; i++) key(DOWN);
     CHECK(sel_kind() == 'K');
     key(ENTER), key(UP);
-    CHECK(mods_view == MODS_KEYS && kinds_now() == "Tbb" && sel_kind() == 'b');
+    CHECK(mods_view == MODS_KEYS && kinds_now() == "TbbToo" && sel_kind() == 'b');   /* (then Longshot's own keys) */
+    {
+        std::string title, help, hint;
+        mods_shared_help(mods_now(false), ModLine{'b', 0}, title, help, hint);
+        CHECK(help.find("Longshot: A") != std::string::npos);   /* (a mod's key that is one of Longshot's) */
+        mods_shared_help(mods_now(false), ModLine{'o', 1}, title, help, hint);
+        CHECK(title == "Longshot: A" && help.find("Alpha: Go") != std::string::npos);
+    }
     key(ENTER);   /* (a keybind setting: waits for a key, as on its mod's page) */
     CHECK(mods_listening && mods_listen_mod == "local/a" && mods_listen_k == 2);
     key(ESC);

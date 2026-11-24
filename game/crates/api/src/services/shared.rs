@@ -1,8 +1,9 @@
 //! The engine's side of Longshot's own registries (Modding API spec 9.8, "Built-in registry"): the lists mods share
 //! through `longshot/mods` (`together.rs`), read and resolved by the game.
 //!
-//! - `keybinds`: every running mod's keybind settings (and its debug page's key), with the entries mods add for keys
-//!   bound another way, are one list; two that share a key or a controller chord clash, and the Mods tab's Keybinds
+//! - `keybinds`: every running mod's keybind settings (and its debug page's key, and a native system mod's keybind
+//!   settings, which the game's settings menu sets), with the entries mods add for keys bound another way, are one list
+//!   (the renderer adds Longshot's own keys to the page, and their clashes with these); two that share a key or a controller chord clash, and the Mods tab's Keybinds
 //!   page shows them, each rebound in place when it is a setting ([`KeyBinding`]).
 //! - `commands`: named commands with typed arguments, one command palette (the Mods tab's Commands page): the player's
 //!   choice is checked against the command's arguments and delivered to its mod at the next together step, as
@@ -528,19 +529,18 @@ impl Services {
         let entries = self.builtin_entries("keybinds");
         let mut out = Vec::new();
         for id in order.iter().filter(|id| self.runs(id)) {
-            let Some(m) = self.manifest(id.as_str()) else { continue };
             let mut own = Vec::new();
-            let mut keys: Vec<(String, String)> = m
-                .settings
-                .iter()
-                .filter(|s| s.kind == SettingType::Keybind)
-                .map(|s| (s.id.clone(), s.label.clone()))
-                .collect();
-            if m.asks("ui.settings") {
-                keys.push((DEBUG_KEY.to_owned(), "Open debug page".to_owned()));
-            }
-            {
-                let (settings, storage) = (self.settings.borrow(), self.storage.borrow());
+            let (settings, storage) = (self.settings.borrow(), self.storage.borrow());
+            if let Some(m) = self.manifest(id.as_str()) {
+                let mut keys: Vec<(String, String)> = m
+                    .settings
+                    .iter()
+                    .filter(|s| s.kind == SettingType::Keybind)
+                    .map(|s| (s.id.clone(), s.label.clone()))
+                    .collect();
+                if m.asks("ui.settings") {
+                    keys.push((DEBUG_KEY.to_owned(), "Open debug page".to_owned()));
+                }
                 for (key, label) in keys {
                     if let Ok(Some((k, p))) = settings.keybind(&storage, id.as_str(), &m, &key) {
                         own.push(key.clone());
@@ -555,6 +555,22 @@ impl Services {
                         });
                     }
                 }
+            }
+            // (a native system mod's keybind settings: the game's settings menu's rows, set there, not on the page)
+            for (key, label, (k, p)) in settings.native_keybinds(&storage, id.as_str()) {
+                if own.contains(&key) {
+                    continue;
+                }
+                own.push(key.clone());
+                out.push(KeyBinding {
+                    mod_id: id.to_string(),
+                    action: key,
+                    label,
+                    key: k,
+                    pad: p,
+                    setting: false,
+                    clashes: Vec::new(),
+                });
             }
             for (_, _, e) in entries.iter().filter(|(o, _, _)| o == id.as_str()) {
                 match binding_of(id.as_str(), e) {

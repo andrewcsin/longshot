@@ -816,6 +816,23 @@ impl Settings {
 
     // ---- native mods ----
 
+    /// A native mod's keybind settings, in its declaration's order: each one's key, its label and its value now (the
+    /// Keybinds page's; none for a mod that is not native or has none).
+    #[must_use]
+    pub fn native_keybinds(&self, storage: &Storage, id: &str) -> Vec<(String, String, Keybind)> {
+        let Some(n) = self.native.get(id) else { return Vec::new() };
+        n.decls
+            .iter()
+            .zip(&n.specs)
+            .filter(|(_, s)| s.kind == SettingType::Keybind)
+            .map(|(d, s)| {
+                let v = self.run_value(storage, id, n.ver, s, Kept::of(d.store));
+                let part = |k: &str| v.get(k).and_then(J::as_str).map(str::to_owned);
+                (s.id.clone(), s.label.clone(), (part("key"), part("pad")))
+            })
+            .collect()
+    }
+
     fn native_spec(&self, id: &str, key: &str) -> Option<(usize, &Native)> {
         let n = self.native.get(id)?;
         n.decls.iter().position(|d| d.key == key).map(|i| (i, n))

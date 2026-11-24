@@ -15,9 +15,10 @@ sources read.
   image and a RomFS from elsewhere read, one under another with as much left out, nothing at or above the player's own folders
   (the profile, %APPDATA%, %LOCALAPPDATA%, the Windows and Program Files folders), no drive's root, no share; the access
   masks (a file written in place has no DELETE, a folder's write has) and inheritance (a folder's, not a file's);
-- the record of the grants written and read back, and every hostile record refused whole (CRLF, a second SID, a SID that is
-  not an AppContainer's, an unknown access, a relative path, a "..", a drive's root, a path not in the plan's form, a tab
-  too many, a NUL, a last line cut, too many grants);
+- the record of the grants written and read back, and every hostile record refused whole (a SID of its own: the container's
+  is derived from its name; CRLF, an unknown access, a relative path, a "..", a drive's root, a path not in the plan's
+  form, a tab too many, a NUL, a last line cut, too many grants); a record's paths at or above the never list's folders
+  dropped; the record's folder (%LOCALAPPDATA%\\Longshot\\sandbox) never granted, nor anything above it;
 - the broker's pipe: its name made and checked (only the form the outer process makes is taken from the environment); its
   SDDL: the user all, the container read and write without FILE_CREATE_PIPE_INSTANCE, a low label, nothing inherited;
 - the confined game's environment: LONGSHOT_BROKER_PIPE, LONGSHOT_SANDBOX_NOTE, TMP and TEMP replaced (any case of their
@@ -139,6 +140,7 @@ static SbxwInput layout(void) {
     in.nup = "C:\\Users\\p\\Downloads\\game.nup";
     in.never[0] = "C:\\Users\\p", in.never[1] = "C:\\Users\\p\\AppData\\Roaming", in.never[2] = "C:\\Users\\p\\AppData\\Local";
     in.never[3] = "C:\\Windows", in.never[4] = "C:\\Program Files", in.never[5] = "C:\\ProgramData";
+    in.record_dir = "C:\\Users\\p\\AppData\\Local\\Longshot\\sandbox";
     return in;
 }
 static void plan(void) {
@@ -187,6 +189,17 @@ static void plan(void) {
         for (int k = 0; k < 8 && in.never[k]; k++) above |= sbxw_under(in.never[k], p.g[i].path);
     CHECK("plan: nothing at or above the player's folders", !above);
     CHECK("plan: nothing dropped", p.ndropped == 0);
+    above = 0;
+    for (int i = 0; i < p.n; i++) above |= sbxw_under(in.record_dir, p.g[i].path);
+    CHECK("plan: nothing at or above the grants' record's folder", !above);
+    in = layout();
+    in.shader_store = "C:\\Users\\p\\AppData\\Local\\Longshot";
+    sbxw_plan(&in, &p);
+    CHECK("plan: a shader store above the grants' record: not granted", !find(&p, in.shader_store) && p.ndropped > 0);
+    in = layout();
+    in.nfc_dir = "C:\\Users\\p\\AppData\\Local\\Longshot\\sandbox";
+    sbxw_plan(&in, &p);
+    CHECK("plan: the grants' record's folder itself: not granted", !find(&p, in.nfc_dir) && p.ndropped > 0);
 
     /* HOS_SAVE_DIR (host/save_dir.h): a launcher profile's saves, its save\\ and save-work\\ written (made first), itself
        listed; another profile's not granted */
@@ -283,45 +296,65 @@ static int record_ok(const char *text) {
 static void record(void) {
     static SbxwRecord r, back;
     memset(&r, 0, sizeof r);
-    snprintf(r.sid, sizeof r.sid, "S-1-15-2-1-2-3-4-5-6-7");
     snprintf(r.g[0].path, SBXW_PATH_MAX, "C:\\Games\\Longshot"), r.g[0].access = SBXW_READ;
     snprintf(r.g[1].path, SBXW_PATH_MAX, "C:\\Users\\p\\AppData\\Roaming\\Longshot\\save"), r.g[1].access = SBXW_WRITE;
     snprintf(r.g[2].path, SBXW_PATH_MAX, "C:\\Games\\Longshot\\language.txt"), r.g[2].access = SBXW_FILE_RW;
     r.n = 3;
     static char text[1 << 16];
     const size_t n = sbxw_record_write(&r, text, sizeof text);
-    CHECK("record written", n > 0 && !strncmp(text, SBXW_RECORD_HEAD, strlen(SBXW_RECORD_HEAD)));
-    CHECK("record read back", sbxw_record_read(text, n, &back) && back.n == 3 && !strcmp(back.sid, r.sid) &&
-                              back.g[2].access == SBXW_FILE_RW && !strcmp(back.g[1].path, r.g[1].path));
+    CHECK("record written", n > 0 && !strncmp(text, SBXW_RECORD_HEAD, strlen(SBXW_RECORD_HEAD)) && !strstr(text, "sid"));
+    CHECK("record read back", sbxw_record_read(text, n, &back) && back.n == 3 && back.g[2].access == SBXW_FILE_RW &&
+                              !strcmp(back.g[1].path, r.g[1].path));
     CHECK("record: too small a buffer", !sbxw_record_write(&r, text, 40));
     const char *head = SBXW_RECORD_HEAD;
     char bad[2048];
 #define BAD(name, body) do { snprintf(bad, sizeof bad, "%s%s", head, body); CHECK(name, !record_ok(bad)); } while (0)
-    snprintf(bad, sizeof bad, "%ssid\tS-1-15-2-9\ngrant\tread\tC:\\G\n", head);
+    snprintf(bad, sizeof bad, "%sgrant\tread\tC:\\G\n", head);
     CHECK("record: a small good one", record_ok(bad));
-    BAD("record: no sid", "grant\tread\tC:\\G\n");
-    BAD("record: two sids", "sid\tS-1-15-2-9\nsid\tS-1-15-2-8\n");
-    BAD("record: a user's sid", "sid\tS-1-5-21-1-2-3-1001\n");
-    BAD("record: a sid with letters", "sid\tS-1-15-2-9x\n");
-    BAD("record: a sid ending in a dash", "sid\tS-1-15-2-9-\n");
-    BAD("record: CRLF", "sid\tS-1-15-2-9\r\ngrant\tread\tC:\\G\r\n");
-    BAD("record: an unknown access", "sid\tS-1-15-2-9\ngrant\tall\tC:\\G\n");
-    BAD("record: a relative path", "sid\tS-1-15-2-9\ngrant\tread\tGames\n");
-    BAD("record: a ..", "sid\tS-1-15-2-9\ngrant\twrite\tC:\\G\\..\\Windows\n");
-    BAD("record: a drive's root", "sid\tS-1-15-2-9\ngrant\twrite\tC:\\\n");
-    BAD("record: not the plan's form", "sid\tS-1-15-2-9\ngrant\tread\tc:/G\n");
-    BAD("record: a tab too many", "sid\tS-1-15-2-9\ngrant\tread\tC:\\G\tx\n");
-    BAD("record: a share", "sid\tS-1-15-2-9\ngrant\tread\t\\\\nas\\G\n");
-    BAD("record: an unknown line", "sid\tS-1-15-2-9\nrevoke\tC:\\G\n");
-    BAD("record: the last line cut", "sid\tS-1-15-2-9\ngrant\tread\tC:\\G");
-    CHECK("record: another head", !record_ok("# longshot sandbox grants 2\nsid\tS-1-15-2-9\n"));
-    snprintf(bad, sizeof bad, "%ssid\tS-1-15-2-9\ngrant\tread\tC:\\G\n", head);
+    CHECK("record: none yet", record_ok(head));
+    /* (the SID is the container's, derived from its name: a record cannot name another, ALL APPLICATION PACKAGES' among them) */
+    BAD("record: a SID of its own", "sid\tS-1-15-2-1\ngrant\tread\tC:\\G\n");
+    CHECK("record: the first form's (a SID of its own)", !record_ok("# longshot sandbox grants 1\nsid\tS-1-15-2-9\ngrant\tread\tC:\\G\n"));
+    BAD("record: CRLF", "grant\tread\tC:\\G\r\n");
+    BAD("record: an unknown access", "grant\tall\tC:\\G\n");
+    BAD("record: a relative path", "grant\tread\tGames\n");
+    BAD("record: a ..", "grant\twrite\tC:\\G\\..\\Windows\n");
+    BAD("record: a drive's root", "grant\twrite\tC:\\\n");
+    BAD("record: not the plan's form", "grant\tread\tc:/G\n");
+    BAD("record: a tab too many", "grant\tread\tC:\\G\tx\n");
+    BAD("record: a share", "grant\tread\t\\\\nas\\G\n");
+    BAD("record: an unknown line", "revoke\tC:\\G\n");
+    BAD("record: the last line cut", "grant\tread\tC:\\G");
+    CHECK("record: another head", !record_ok("# longshot sandbox grants 3\ngrant\tread\tC:\\G\n"));
+    snprintf(bad, sizeof bad, "%sgrant\tread\tC:\\G\n", head);
     bad[strlen(head) + 3] = 0;
-    CHECK("record: a NUL", !sbxw_record_read(bad, strlen(head) + 30, &back));
+    CHECK("record: a NUL", !sbxw_record_read(bad, strlen(head) + 15, &back));
     static char many[1 << 20];
-    size_t k = (size_t)snprintf(many, sizeof many, "%ssid\tS-1-15-2-9\n", head);
+    size_t k = (size_t)snprintf(many, sizeof many, "%s", head);
     for (int i = 0; i <= SBXW_RECORD_MAX; i++) k += (size_t)snprintf(many + k, sizeof many - k, "grant\tread\tC:\\G%d\n", i);
     CHECK("record: too many grants", !sbxw_record_read(many, k, &back));
+
+    /* the never list holds for what a record names as it does for the plan: nothing at or above the player's own folders or
+       the record's own is taken back (a DACL rewritten there would reach the player's other files) */
+    snprintf(bad, sizeof bad, "%sgrant\tread\tC:\\Users\ngrant\twrite\tC:\\Users\\p\n"
+                              "grant\tread\tC:\\Users\\p\\AppData\\Local\\Packages\\other.app\ngrant\tread\tC:\\Games\\Longshot\n"
+                              "grant\twrite\tC:\\Users\\p\\AppData\\Local\\Longshot\n", head);
+    const char *never[] = {"C:\\Users\\p", "C:\\Users\\p\\AppData\\Local", "C:\\Users\\p\\AppData\\Local\\Longshot\\sandbox", NULL};
+    CHECK("record kept: the never list", sbxw_record_read(bad, strlen(bad), &back) && back.n == 5 &&
+                                         sbxw_record_keep(&back, never) == 3 && back.n == 2 &&
+                                         !strcmp(back.g[0].path, "C:\\Users\\p\\AppData\\Local\\Packages\\other.app") &&
+                                         !strcmp(back.g[1].path, "C:\\Games\\Longshot"));
+    const char *none[] = {NULL};
+    CHECK("record kept: no never list, all", sbxw_record_read(bad, strlen(bad), &back) && sbxw_record_keep(&back, none) == 0 &&
+                                             back.n == 5);
+    char dir[SBXW_PATH_MAX];
+    CHECK("record's folder: Longshot's own under %LOCALAPPDATA%",
+          sbxw_record_dir("C:\\Users\\p\\AppData\\Local", dir, sizeof dir) && !strcmp(dir, "C:\\Users\\p\\AppData\\Local\\Longshot\\sandbox"));
+    CHECK("record's folder: in the plan's form", sbxw_record_dir("c:/Users/p/AppData/Local/", dir, sizeof dir) &&
+                                                 !strcmp(dir, "C:\\Users\\p\\AppData\\Local\\Longshot\\sandbox"));
+    CHECK("record's folder: none without %LOCALAPPDATA%, or on a share", !sbxw_record_dir(NULL, dir, sizeof dir) &&
+                                                                        !sbxw_record_dir("", dir, sizeof dir) &&
+                                                                        !sbxw_record_dir("\\\\nas\\p", dir, sizeof dir));
 }
 
 static void pipe_and_env(void) {
@@ -485,6 +518,15 @@ def test_source():
     send = block(broker, "int hos_broker_crash_send(const char *path, char **body) {")
     send_code = re.sub(r"/\*.*?\*/|//[^\n]*", "", send[send.index("{"):], flags=re.S)
     check(not re.search(r"\bstatic\b", send_code), "hos_broker_crash_send keeps nothing static: two sends never share a reply")
+    # (the grants' record: where the container is never granted, its SID never the record's, its paths held to the never list)
+    revoke_all = block(sbx, "static int revoke_all(")
+    check("r.sid" not in revoke_all and "derive(CONTAINER_NAME" in revoke_all and "sbxw_record_keep(" in revoke_all,
+          "--sandbox-revoke takes the container's SID from its name, never the record's, and drops what the never list holds")
+    check("sbxw_record_dir(" in sbx and 'keep("%s\\\\" RECORD_NAME, user)' not in sbx,
+          "the grants' record is in %LOCALAPPDATA%\\Longshot\\sandbox, not the user folder the container may write")
+    taken = block(sbx, "static int revoke(const char *path, PSID sid) {")
+    check("EqualSid(" in taken and taken.index("EqualSid(") < taken.index("SetNamedSecurityInfoW("),
+          "a folder's DACL is rewritten only when it holds an ACE of the container's")
     client = block(broker, "int hos_broker_perf_send(const char *path) {")
     check("side_request(BROKER_PERF_SEND" in client, "a summary's send waits on the side channel, never the game's")
     dbus = block(broker, "int hos_broker_dbus_proxy(char *out, size_t cap) {")

@@ -294,6 +294,21 @@ mod tests {
     }
 
     #[test]
+    fn a_preparation_whose_game_is_given_its_ticket_is_not_counted_twice() {
+        // (6000 MB free once the game holds its 3000 of a 3000 need, 500 kept: the room is 5500. Its ticket not told
+        // the game's pid, its whole need would come off the free again, which already lacks it: 2500)
+        let gate = Gate::with_probes(500, None, 1, || Some(6_000), |pid| (pid == 42).then_some(3_000));
+        let prep = gate.enter_beside(3_000, &|| false).expect("in");
+        {
+            let r = gate.running.lock().unwrap();
+            assert_eq!(gate.room(&r), Some(2_500), "not started yet: its need still owed");
+        }
+        prep.started(42);
+        let r = gate.running.lock().unwrap();
+        assert_eq!(gate.room(&r), Some(5_500), "what it holds is in the free already: nothing owed on top");
+    }
+
+    #[test]
     fn a_job_beside_the_step_counts_in_the_room_not_the_floor() {
         // (a 16 GB limit: the preparation's 9.5 GB goes in beside 6 GB of compiles, and the compile then has what is left)
         let gate = Gate::with_probes(0, Some(16_000), 1, || None, |_| None);

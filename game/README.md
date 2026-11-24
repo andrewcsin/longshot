@@ -145,9 +145,10 @@ What stands in for something not in this tree yet, or binds what will move:
   `romfs/` alone (`Loader::publish_layers`); `content::patch` is the library, and the C's `host/romfs_merge.c` has no
   port.
 - The rule sites (`rules.lifeHit`, `rules.lifeInit*`, `rules.heal`/`fall`/`rupees`, `rewards.*`, `rules.price*`,
-  `rules.bottle`, `actors.write`, `actors.bind`, `actors.answers.*`, `actors.lights`) are not placed: their sites need
-  rules the Rust lifter does not have yet (`builder/crates/sites` knows `mul_f32`, `scale_f32` and `note_u64`). Their
-  features are absent (`has()` false) until a build's site table places them (`game_sites::placed`).
+  `rules.bottle`, `actors.write`, `actors.bind`, `actors.answers.*`, `actors.lights`) are placed for the supported
+  build, with the C era's rules over a table in the lifter (`builder/crates/edits`' rules), but no game run of this
+  tree has shown them at work yet. In a build whose table does not place them their features are absent (`has()`
+  false: `game_sites::placed`).
 - Texture packs and upscale recipes (the C's `host/texture_packs.c`, `host/modapi/recipes.c`) and the BWAV writer
   (`host/bwav_write.c`) are not ported.
 - The unsafe tier's build side: nothing in the builder places a mod's `sites.toml`, `loader::switch::apply` has no

@@ -1485,3 +1485,156 @@ name = "actors.update"
 function = "f_82c3d740"
 signature_offset = 0x24
 signature = "d10f83ff aa0103f4 aa0003f3 94000000/fc000000 b946a668"   # (sub sp, sp, #0x3e0; mov x20, x1; mov x19, x0; bl *; ldr w8, [x19, #0x6a4])
+
+# ---- the mod API's rule sites (inline rules over the game side's tables), as the C era's table placed them
+
+[[site]]
+name = "rules.lifeHit"
+function = "f_804bd8c0"
+offset = 0x438
+signature_offset = 0x42c
+signature = "7201019f 1a8b13ec 2a0a03eb 88ab7dac 6b0a017f"   # (tst w12, #0x80000000; csel w12, wzr, w11, ne; mov w11, w10; cas w11, w12, [x13]; cmp w11, w10)
+
+[[site]]
+name = "rules.lifeInitMax"
+function = "f_808f8c50"
+offset = 0x19c
+signature_offset = 0x198
+signature = "f94e0e69 b9000928 f94e0a60 b4000000/ff00001f"   # (ldr x9, [x19, #0x1c18]; str w8, [x9, #8]; ldr x0, [x19, #0x1c10]; cbz x0, *)
+
+[[site]]
+name = "rules.lifeInit"
+function = "f_808f8c50"
+offset = 0x35c
+signature_offset = 0x358
+signature = "f94e0a69 b9000928 5283a308"   # (ldr x9, [x19, #0x1c10]; str w8, [x9, #8]; mov w8, #0x1d18)
+
+[[site]]
+name = "rules.heal"
+function = "f_833c84f0"
+offset = 0x5c
+signature_offset = 0x58
+signature = "1b147ec8 f901967f f9418e60"   # (mul w8, w22, w20; str xzr, [x19, #0x328]; ldr x0, [x19, #0x318])
+
+[[site]]
+name = "rules.fall"
+function = "f_804a2740"
+offset = 0x1f4
+signature_offset = 0x1ec
+signature = "b9400e68 52808009 b9000be8 b9002be9"   # (ldr w8, [x19, #0xc]; mov w9, #0x400; str w8, [sp, #8]; str w9, [sp, #0x28])
+
+[[site]]
+name = "rules.rupees"
+function = "f_8112d570"
+offset = 0x8b0
+signature_offset = 0x8b0
+signature = "52877a88 8b0802c8 b83c0108 b93bdad8"   # (mov w8, #0x3bd4; add x8, x22, x8; ldadd w28, w8, [x8]; str w24, [x22, #0x3bd8])
+
+[[site]]
+name = "rewards.drop"
+function = "f_82f145e0"
+offset = 0x2ac
+signature_offset = 0x298
+signature = "39413028 910a8274 aa1803e0 390ac268 94000000/fc000000 f9400308"   # (ldrb w8, [x1, #0x4c]; add x20, x19, #0x2a0; mov x0, x24; strb w8, [x19, #0x2b0]; bl *; ldr x8, [x24])
+
+[[site]]
+name = "rewards.dropOther"
+function = "f_82f162f0"
+offset = 0x274
+signature_offset = 0x260
+signature = "39413048 aa1603e0 aa0203e1 390ac268 94000000/fc000000 f94026c8"   # (ldrb w8, [x2, #0x4c]; mov x0, x22; mov x1, x2; strb w8, [x19, #0x2b0]; bl *; ldr x8, [x22, #0x48])
+
+[[site]]
+name = "rewards.gift"
+function = "f_828d4a70"
+offset = 0x254
+signature_offset = 0x254
+signature = "f9400be8 b9801be9 8b090108 381ff11f f9400be8 39400108 34000008/ff00001f f85683a8 b89703a9"
+
+[[site]]
+name = "rewards.giftCount"
+function = "f_828d4a70"
+offset = 0x5fc
+signature_offset = 0x5f0
+signature = "f9401a69 927ef529 b9400123 7100047f 5400000b/ff00001f f85683a8"   # (ldr x9, [x19, #0x30]; and x9, x9, #~3; ldr w3, [x9]; cmp w3, #1; b.lt *; ldur x8, [x29, #-0x98])
+
+[[site]]
+name = "rules.price"
+function = "f_828a9d40"
+offset = 0x120
+signature_offset = 0x110
+signature = "aa1703fc 8b190100 2a1f03e1 94000000/fc000000 f100235f 91028339"   # (mov x28, x23; add x0, x8, x25; mov w1, wzr; bl *; cmp x26, #8; add x25, x25, #0xa0)
+
+[[site]]
+name = "rules.priceOther"
+function = "f_828a9d40"
+offset = 0x200
+signature_offset = 0x1f0
+signature = "f94016c8 2a1f03e1 8b170100 94000000/fc000000 f100231f 910282f7"   # (ldr x8, [x22, #0x28]; mov w1, wzr; add x0, x8, x23; bl *; cmp x24, #8; add x23, x23, #0xa0)
+args = ["x21:ptr:node", "x22:ptr:shop", "x23:u64:at", "w0:u32:price"]
+
+[[site]]
+name = "rules.bottle"
+function = "f_829364c0"
+offset = 0x160
+signature_offset = 0x14c
+signature = "927ef508 b9400102 f9401a68 927ef508 b9400105 94000000/fc000000"   # (and x8, x8, #~3; ldr w2, [x8]; ldr x8, [x19, #0x30]; and x8, x8, #~3; ldr w5, [x8]; bl *)
+
+[[site]]
+name = "actors.write"
+function = "f_82c3d740"
+signature_offset = 0x24
+signature = "d10f83ff aa0103f4 aa0003f3 94000000/fc000000 b946a668"   # (as actors.update's)
+
+[[site]]
+name = "actors.bind"
+function = "f_82c3d740"
+signature_offset = 0x24
+signature = "d10f83ff aa0103f4 aa0003f3 94000000/fc000000 b946a668"   # (as actors.update's)
+
+[[site]]
+name = "actors.answers.isDead"
+function = "f_808541b0"
+offset = 0x74
+signature_offset = 0x64
+signature = "6b15011f 540004e1 f9400268 927ef508 39000115"   # (cmp w8, w21; b.ne; ldr x8, [x19]; and x8, x8, #~3; strb w21, [x8])
+guards = [
+    { offset = 0x18, signature = "f9400408 f9400508 f940f908" },   # (ldr x8, [x0, #8]; ldr x8, [x8, #8]; ldr x8, [x8, #0x1f0])
+    { offset = 0x124, signature = "aa1603e0" },   # (mov x0, x22: the node back, after the notifier)
+    { offset = 0x13c, signature = "aa1603e0" },   # (mov x0, x22)
+]
+
+[[site]]
+name = "actors.answers.isThrown"
+function = "f_82a6b220"
+offset = 0x8c
+signature_offset = 0x5c
+signature = "7100191f 1a9f17e8 0a080133 f9401008 360800c8 f27ef508 54000080 39400108 6b13011f 54000301 f9401008 927ef508 39000113"   # (cmp w8, #6; cset w8, eq; and w19, w9, w8; ldr x8, [x0, #0x20]; tbz; ands; b.eq; ldrb; cmp w8, w19; b.ne; ldr x8, [x0, #0x20]; and x8, x8, #~3; strb w19, [x8]: the shortest run found once)
+guards = [
+    { offset = 0x38, signature = "f9400408 f9400508 f940f908" },   # (the node's actor chain)
+    { offset = 0x100, signature = "aa1403e0" },   # (mov x0, x20: the node back, after the notifier)
+    { offset = 0x118, signature = "aa1403e0" },   # (mov x0, x20)
+]
+
+[[site]]
+name = "actors.answers.isPutAway"
+function = "f_82a6aeb0"
+offset = 0x40
+signature_offset = 0x30
+signature = "54000121 52800021 14000002 2a1f03e1 91008260"   # (b.ne; mov w1, #1; b +8; mov w1, wzr; add x0, x19, #0x20)
+guards = [
+    { offset = 0x10, signature = "aa0003f3 94000000/fc000000 94000000/fc000000" },   # (mov x19, x0; bl (the actor); bl (its liftable))
+    { offset = 0x5c, signature = "0a090101 17fffff8" },   # (and w1, w8, w9; b +0x40)
+]
+
+[[site]]
+name = "actors.lights"
+function = "f_82b03400"
+offset = 0xa4
+signature_offset = 0x94
+signature = "2a1f03f3 f9400008 a9417bfd 927ef508 b9000113"   # (mov w19, wzr; ldr x8, [x0]; ldp x29, x30, [sp, #0x10]; and x8, x8, #~3; str w19, [x8])
+guards = [
+    { offset = 0x14, signature = "f9400408 f9400508 f940f908" },   # (ldr x8, [x0, #8]; ldr x8, [x8, #8]; ldr x8, [x8, #0x1f0])
+    { offset = 0x34, signature = "f8420c08" },   # (ldr x8, [x0, #0x20]!)
+    { offset = 0x8c, signature = "f8420c08" },   # (ldr x8, [x0, #0x20]!)
+]

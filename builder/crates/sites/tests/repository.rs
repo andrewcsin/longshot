@@ -42,11 +42,19 @@ fn every_table_reads_and_has_its_host_lines() {
         let sites = load(&tables, b, Some(&host)).unwrap().unwrap_or_else(|| panic!("{b} has no locations.toml"));
         for s in &sites {
             placed.insert(s.name.clone());
-            match s.code().and_then(|c| c.rule.as_ref()) {
-                // (an inline rule has no flag or slot: the value it reads has its line)
-                Some(r) => assert!(host.values.contains_key(&r.value), "{}: no HOS_VALUE line for {}", s.name, r.value),
-                None => assert_eq!(host.sites.get(&s.ident()), Some(&s.name), "{}: no HOS_SITE line", s.name),
+            if let Some(r) = s.code().and_then(|c| c.rule.as_ref()) {
+                // (an inline rule has no flag or slot: the value or table it reads has its line, of the rule's type;
+                // its signature is the C era's table's, which held the rules to no word count)
+                let v = host.values.get(&r.value);
+                assert!(
+                    v.is_some_and(|v| v.ctype == r.rule.host_type()),
+                    "{}: no HOS_VALUE (or HOS_TABLE) line of its rule's type for {}",
+                    s.name,
+                    r.value
+                );
+                continue;
             }
+            assert_eq!(host.sites.get(&s.ident()), Some(&s.name), "{}: no HOS_SITE line", s.name);
             // (as few words as find it: docs/dev/reference/hooks.md, what the repository may hold)
             if let Some(sig) = s.code().and_then(|c| c.signature.as_ref()) {
                 assert!(sig.len() <= 8, "{}: a signature of {} words", s.name, sig.len());

@@ -81,22 +81,22 @@ At most 256 events wait for the next frame, all mods together; more are dropped 
 
 ### The host's entry points
 
-- `modui_commit_json(m, text, len, why, cap)` (`host/modapi/ui.h`): a batch as JSON text. The script's side is
+- `Services::ui_commit_text(main, id, grants, text)` (`api::services::ui`): a batch as JSON text. The script's side is
   `modui_js_define(m, obj)`, which puts three functions on an object of the mod's context (the native part of
   `longshot/ui`, [Modules implemented in JavaScript](api-schema.md#modules-implemented-in-javascript)):
   - `commit(ops)`: ops an array (or its JSON text); `true` when applied, `false` when refused (a fault; the log says why).
     The array is turned into JSON text by the engine's own `JSON.stringify` and read by the host's strict reader
-    (`host/mod_json.c`: UTF-8 checked, no key twice, 64 deep): one reader the host already trusts for untrusted text, one
+    (`api::json`, `mod.json`'s rules: UTF-8 checked, no key twice, 64 deep): one reader the host already trusts for untrusted text, one
     size that bounds everything (1 MiB a batch), and the script's getters (`toJSON`) run once, inside the callback's
     budget, not at arbitrary points of a walk in C.
   - `onEvents(fn)`: `fn([[nodeId, eventName, payload], ...])` once a frame with the frame's events, under the callback
-    budget (a throw is a fault, as any callback's).
+    budget (a throw is a fault, as any callback's); `onEvents(null)` lets it go.
   - `requestFlush(fn)`: `fn()` once, at the end of this frame's update round (`modui_update_end`, after the `update`
     event's listeners and before the frame's writes are made and `modui_frame_end` builds the snapshot), under the
     callback budget. Asked again before then, the newest `fn` is called, still once; asked while `fn` runs (an effect
     that sets state), it is the next frame's. The reconciler commits one batch a frame this way; the fake game does the
     same (`lib/prelude.js`).
-- `modrt_ui_set_event_sink(m, sink, user)`: the C callback that gets a mod's events, for a JS side written in C.
+- `ModApi::ui_commit(ops)`: the same batch from a native system mod, checked against its grants.
 
 `host/modapi/ui_module.c` also gives the reconciler `native.settings` (`longshot/settings`' `get` and `set`, and
 `onChange` over its `changed` event), which `useSetting` reads; a build without it makes `useSetting` throw
@@ -373,19 +373,23 @@ frame to the mod that owns the node (by its UI's serial: a mod gone meanwhile ge
 
 | Where | What |
 |---|---|
-| `host/modapi/runtime.c` `modrt_destroy` | the mod's UI given back first (`modui_mod_gone`) |
-| `host/modapi/loader.c` `on_frame`, `on_update` | the events delivered before the frame event; the mods' `requestFlush` functions after the update event's listeners (`modui_update_end`); the snapshot built after the reap |
-| `host/rx_backend.c` `vk_host` | `modui_host_snapshot`, `modui_host_post` (version 45's additions to MkwVkHost, after the Mods tab's, version 36's `ab_value` and the code mods'; the script mods' pages and the texture packs follow them) |
+| `game/crates/api/src/services/ui/` | the channel: a mod's arena (`tree.rs`), a batch checked and applied whole (`ops.rs`), the elements and props (`props.rs`), draw lists (`canvas.rs`), images and their decoding thread `lsmod-images` (`images.rs`), the snapshot (`snapshot.rs`) |
+| `Services::frame` (`services/frame.rs`) | `ui_frame_begin` before the `frame` event (the events to each mod's `onEvents`); `ui_update_end` after the together step (each mod's `requestFlush`); `ui_frame_end` at the frame's end (the snapshot, when anything changed) |
+| `Services::mod_stopped` | the mod's UI given back (`ui_gone`); its journal entry does the same |
+| `script::NATIVES` (`game/crates/script/src/natives.rs`) | `commit`, `onEvents`, `requestFlush`: an array crosses as its `JSON.stringify` text |
+| `game/crates/longshot-game/src/ui.rs` | `game_ui_snapshot`, `game_ui_post` (`game/game.h`): the snapshot written as `gpu/vk/modui_snapshot.h`'s block, the events kept |
+| `host/rx_backend.c` `vk_host` | `game_ui_snapshot`, `game_ui_post` as `MkwVkHost.ui_snapshot`, `ui_post` (version 52) |
 | `gpu/vk/vk_menu.cpp` `menu_tick` | `modui_tick()` first: the snapshot, a focused window's input |
 | `gpu/vk/vk_menu.cpp` `menu_record` | `modui_draw` under the menu; no ImGui frame for it when nothing is shown |
 | `gpu/vk/vk_replay.cpp` option 1 | the game's input held back while a mod window has the focus |
 
-The checks: `tests/test_modui.py` (the host's side, built alone, and the wiring in the source),
-`tests/test_modui_layout.py` (the layout on synthetic trees).
+A native system mod draws through the same batches: `ModApi::ui_commit(ops)` (the Area names banner is one).
 
 ## Not yet
 
 - A Canvas draws in its own box only.
+- This build has no world layer in the renderer yet: a `World` root is drawn over the picture, never hidden by the
+  scene's depth, and `occlude="depth"` draws it over the picture too.
 - `d.measure` is an estimate in JavaScript (the renderer's fonts are not the mod's to read); a text's `align` places it
   exactly.
 - `World` is UI over the picture, depth-tested at its point (`occlude`), scaled to its `metres` when it has them; with

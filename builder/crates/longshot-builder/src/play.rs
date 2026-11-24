@@ -614,6 +614,7 @@ pub fn run_with(
     let said = build_core::report::Reporter::to(Format::Text, Box::new(std::io::stderr()));
     build_driver::storage::prune_here(None, &said);
     crate::after::wait_sent();
+    crate::self_update::wait_swap();
     status
 }
 

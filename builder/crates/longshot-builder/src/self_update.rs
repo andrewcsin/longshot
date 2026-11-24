@@ -154,6 +154,11 @@ pub fn install_staged(exe: &Path, staged: &Path, windows: bool) -> Result<(), St
             std::fs::write(&program, new).map_err(|e| e.to_string())?;
         }
     }
+    // (held while the program is swapped: play's end waits for it, so the process never ends between the renames)
+    let _swapping = SWAPPING.lock().unwrap_or_else(|e| e.into_inner());
+    if CLOSING.load(std::sync::atomic::Ordering::SeqCst) {
+        return Err("Longshot is closing: the update is done at the next start".into());
+    }
     release::swap::swap(exe, &program, windows, &std::thread::sleep).map_err(|e| format!("{}: {e}", exe.display()))?;
     let dir = exe.parent().unwrap_or(Path::new("."));
     let text = std::fs::read_to_string(staged.join(release::install::RECORD)).map_err(|e| e.to_string())?;
@@ -267,6 +272,19 @@ pub fn run(args: &[String], own: Option<&str>) -> ExitCode {
         }
         Err(e) => failed(e),
     }
+}
+
+/// Held while the program is swapped for the new one ([`release::swap::swap`]): on Windows the program is moved aside
+/// first, then the new one put in (waiting out a scan that holds it, up to ten seconds).
+static SWAPPING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// Set when the process is about to end: no swap starts after it.
+static CLOSING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Waits for a swap going on ([`in_background`]'s), and lets no other start, so the process does not end with no
+/// program in place. A download or a check is not waited for: the next start does it again.
+pub fn wait_swap() {
+    let _held = SWAPPING.lock().unwrap_or_else(|e| e.into_inner());
+    CLOSING.store(true, std::sync::atomic::Ordering::SeqCst);
 }
 
 /// Play's daily check, for the program at `exe` carrying `own`: `--no-self-update` taken out of `args` first (a

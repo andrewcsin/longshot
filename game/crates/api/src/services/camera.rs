@@ -59,6 +59,8 @@ struct Rig {
     blend_ns: i64,
     /// Metres; 0: the game's.
     near: f64,
+    /// The player camera's yaw follows the view's.
+    drive_facing: bool,
 }
 
 /// A rig's pitch at most, either way: straight up or down has no yaw.
@@ -125,6 +127,7 @@ fn rig_of(r: &CameraRig, start: ([f64; 3], [f64; 3]), now_ns: i64) -> ApiResult<
         blend_start_ns: now_ns,
         blend_ns,
         near,
+        drive_facing: r.drive_player_facing.unwrap_or(false),
     })
 }
 
@@ -152,6 +155,7 @@ impl Override {
             blend_start_ns: r.blend_start_ns,
             blend_ns: r.blend_ns,
             near: r.near,
+            drive_facing: r.drive_facing,
         }
     }
 
@@ -509,7 +513,10 @@ impl Services {
 
     /// A rig's options this game build does not have refused (`NotAvailableError`), each by its feature.
     fn rig_features(&self, rig: &CameraRig) -> ApiResult<()> {
-        for (given, name) in [(rig.near.is_some(), "camera.override.near")] {
+        for (given, name) in [
+            (rig.near.is_some(), "camera.override.near"),
+            (rig.drive_player_facing.is_some(), "camera.override.drivePlayerFacing"),
+        ] {
             if given && !Feature::by_name(name).is_some_and(|f| self.feature(f)) {
                 return Err(ApiError::not_available(name));
             }
@@ -744,6 +751,9 @@ mod tests {
             Override { eye: START.0, target: START.1, fov: 0.0, rig: r, key: LiveKey::default() }.view().near,
             0.05
         );
+        assert!(!r.drive_facing, "left out: the game's camera keeps its own yaw");
+        let facing = CameraRig { drive_player_facing: Some(true), ..CameraRig::default() };
+        assert!(rig_of(&facing, START, 0).expect("a rig").drive_facing);
         let low = CameraRig { pitch_min: Some(-10.0), pitch_max: Some(10.0), ..CameraRig::default() };
         assert_eq!(rig_of(&low, START, 0).expect("a rig").pitch, 10.0, "the start held to the limits");
     }

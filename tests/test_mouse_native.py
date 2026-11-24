@@ -233,7 +233,10 @@ class MouseNativeTests(unittest.TestCase):
         on_update = engine[engine.index("fn on_camera_update("):]
         on_update = on_update[:on_update.index("\n}\n")]
         self.assertIn('rust("camera.update", on_camera_update)', engine)
-        self.assertIn("host_sys::features::mouse_camera(cx.guest().x(layout::MOUSE_CAMERA_REG));\n    0", on_update)
+        # (x0 to the mouse look, unless a camera rig drives the player's facing that frame: one or the other, never both)
+        self.assertIn("let camera = cx.guest().x(layout::MOUSE_CAMERA_REG);", on_update)
+        self.assertIn("if !crate::camera::facing_hook(camera) {\n        host_sys::features::mouse_camera(camera);\n    }\n    0",
+                      on_update)
         self.assertIn("pub const MOUSE_CAMERA_REG: usize = 0;",
                       (root / "game" / "crates" / "oot" / "src" / "layout" / "engine.rs").read_text(encoding="utf-8"))
         self.assertFalse(x.can_return)   # (the update runs on: the hook only looks)

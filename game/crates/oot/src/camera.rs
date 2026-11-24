@@ -22,7 +22,7 @@
 //!
 //! With nothing watched or overridden (no mod uses the camera), each hook costs two loads ([`active`]).
 
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering, fence};
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering, fence};
 
 use crate::layout::camera as layout;
 
@@ -77,7 +77,7 @@ pub enum Last {
 // ---- the records ----
 
 const LAST_WORDS: usize = 15;
-const SET_WORDS: usize = 18;
+const SET_WORDS: usize = 19;
 
 /// A record of `N` 8-byte words under a sequence count (odd while written).
 struct Seq<const N: usize> {
@@ -200,6 +200,8 @@ pub struct View {
     pub blend_ns: i64,
     /// The projection's near plane, in metres; 0: the game's own.
     pub near: f64,
+    /// The player camera's yaw follows this view's, so the left stick walks Link where it looks ([`facing_hook`]).
+    pub drive_facing: bool,
 }
 
 /// The view a mod set in the game's place, as the hooks read it.
@@ -277,7 +279,7 @@ impl View {
 }
 
 // (an override's words: on 0, the eye 1-3, the target 4-6, the fov 7, attached 8, the offset 9-11, look 12, yaw 13,
-// pitch 14, the blend's start 15 and length 16, near 17)
+// pitch 14, the blend's start 15 and length 16, near 17, drive_facing 18)
 fn override_to_words(o: &Override) -> [u64; SET_WORDS] {
     let v = &o.v;
     let mut w = [0u64; SET_WORDS];
@@ -295,6 +297,7 @@ fn override_to_words(o: &Override) -> [u64; SET_WORDS] {
     w[15] = v.blend_start_ns as u64;
     w[16] = v.blend_ns as u64;
     w[17] = v.near.to_bits();
+    w[18] = u64::from(v.drive_facing);
     w
 }
 
@@ -314,6 +317,7 @@ fn override_from_words(w: &[u64; SET_WORDS]) -> Override {
             blend_start_ns: w[15] as i64,
             blend_ns: w[16] as i64,
             near: f(17),
+            drive_facing: w[18] & 1 != 0,
         },
     }
 }
@@ -332,7 +336,21 @@ struct Service {
     /// put back once no override sets one. Only the lens site writes them (one camera update at a time).
     near_projection: AtomicU64,
     near_game: AtomicU32,
+    /// The player camera's yaw at its last update (f32 bits, degrees; NaN: not the view then), as the game had it or
+    /// as a rig wrote it.
+    facing_game: AtomicU32,
+    /// The yaw of the last view an override built (f64 bits, degrees, the actors' way; NaN: none).
+    facing_view: AtomicU64,
+    /// The view's yaw less the player camera's, in degrees (a multiple of 90), as the game's own views showed it;
+    /// [`FACING_UNKNOWN`] until one did.
+    facing_offset: AtomicI32,
 }
+
+/// [`Service::facing_offset`] before the game's views have shown it.
+const FACING_UNKNOWN: i32 = i32::MIN;
+/// How far (degrees) the view's yaw less the player camera's may be from a multiple of 90 to be taken as one: the
+/// camera's update turns it a little between its entry, where the yaw is read, and the view.
+const FACING_SLACK: f64 = 20.0;
 
 static CAMERA: Service = Service::new();
 
@@ -349,6 +367,9 @@ impl Service {
             set: Seq::new(),
             near_projection: AtomicU64::new(0),
             near_game: AtomicU32::new(0),
+            facing_game: AtomicU32::new(f32::NAN.to_bits()),
+            facing_view: AtomicU64::new(f64::NAN.to_bits()),
+            facing_offset: AtomicI32::new(FACING_UNKNOWN),
         }
     }
 
@@ -446,7 +467,10 @@ impl Service {
         if !self.active() {
             return None;
         }
+        self.calibrate_facing(eye, target);
         let over = self.get_set().and_then(|o| o.v.now((eye, target), host_sys::time::now_ns(), link_now));
+        let view_yaw = over.and_then(|(e, t)| yaw_of(e, t)).unwrap_or(f64::NAN);
+        self.facing_view.store(view_yaw.to_bits(), Ordering::Relaxed);
         if let Some(w) = self.watched() {
             // (with an override on, what the camera is now is the override's: the mods' camera state says so)
             self.record(w, Some(over.unwrap_or((eye, target))), None);
@@ -475,6 +499,48 @@ impl Service {
             self.record(w, None, Some(replaced.unwrap_or(angle)));
         }
         replaced
+    }
+
+    /// The game's own view (`eye`, `target`) against the player camera's yaw at its update: their difference, when
+    /// it is near a multiple of 90 degrees.
+    fn calibrate_facing(&self, eye: [f64; 3], target: [f64; 3]) {
+        let game = f32::from_bits(self.facing_game.load(Ordering::Relaxed));
+        let Some(view) = yaw_of(eye, target).filter(|_| game.is_finite()) else { return };
+        let d = wrap180(view - f64::from(game));
+        let k = (d / 90.0).round();
+        if (d - k * 90.0).abs() <= FACING_SLACK {
+            // (k is -2 to 2: exact)
+            self.facing_offset.store(wrap180(k * 90.0) as i32, Ordering::Relaxed);
+        }
+    }
+
+    fn facing_hook(&self, camera: u64) -> bool {
+        if camera == 0 || !self.active() {
+            return false;
+        }
+        let Some(yaw) = player_camera_yaw(camera) else {
+            self.facing_game.store(f32::NAN.to_bits(), Ordering::Relaxed);
+            return false;
+        };
+        let offset = self.facing_offset.load(Ordering::Relaxed);
+        let want = self.get_set().filter(|o| o.v.drive_facing && offset != FACING_UNKNOWN).and_then(|o| {
+            // (a rig looking by its angles has its yaw now; one looking at a point, the last view's)
+            let view = if o.v.look == Look::Angles {
+                o.v.yaw
+            } else {
+                f64::from_bits(self.facing_view.load(Ordering::Relaxed))
+            };
+            view.is_finite().then(|| wrap180(view - f64::from(offset)) as f32)
+        });
+        let Some(want) = want else {
+            self.facing_game.store(yaw.to_bits(), Ordering::Relaxed);
+            return false;
+        };
+        if !layout::PLAYER_CAMERA_YAW.write(camera, want) {
+            return false;
+        }
+        self.facing_game.store(want.to_bits(), Ordering::Relaxed);
+        true
     }
 
     fn near_hook(&self, projection: u64) {
@@ -508,6 +574,41 @@ impl Service {
         };
         put_near(projection, near);
     }
+}
+
+/// An angle in degrees kept from -180 up to (not including) 180.
+fn wrap180(d: f64) -> f64 {
+    let d = (d + 180.0) % 360.0;
+    (if d < 0.0 { d + 360.0 } else { d }) - 180.0
+}
+
+/// The yaw (degrees, the actors' way: about +y from +z toward +x) of the view from `eye` to `target`; `None` looking
+/// straight up or down.
+fn yaw_of(eye: [f64; 3], target: [f64; 3]) -> Option<f64> {
+    let (x, z) = (target[0] - eye[0], target[2] - eye[2]);
+    (x.hypot(z) > 1e-6 && x.is_finite() && z.is_finite()).then(|| x.atan2(z).to_degrees())
+}
+
+/// The player camera's yaw (degrees) while it is the view (its state free, its angles a camera's, as
+/// host/mouse_native.c's `looks_like_camera` checks them), else `None`.
+fn player_camera_yaw(camera: u64) -> Option<f32> {
+    let state = layout::PLAYER_CAMERA_STATE.read(camera)?;
+    if !layout::PLAYER_CAMERA_FREE.contains(&state) {
+        return None;
+    }
+    let lo = crate::mem::read::<f32>(camera, layout::PLAYER_CAMERA_LIMITS)?;
+    let hi = crate::mem::read::<f32>(camera, layout::PLAYER_CAMERA_LIMITS + 4)?;
+    let yaw = layout::PLAYER_CAMERA_YAW.read(camera)?;
+    let pitch = layout::PLAYER_CAMERA_PITCH.read(camera)?;
+    (lo.is_finite()
+        && hi.is_finite()
+        && lo < hi
+        && lo >= -90.0
+        && hi <= 90.0
+        && pitch.is_finite()
+        && yaw.is_finite()
+        && yaw.abs() <= 360.0)
+        .then_some(yaw)
 }
 
 /// The near plane of a projection set to `near` (metres), and the projection made to build its matrix again, when it
@@ -551,6 +652,16 @@ pub fn view_hook(eye: [f64; 3], target: [f64; 3]) -> Option<([f64; 3], [f64; 3])
 #[must_use]
 pub fn fov_hook(angle: f32) -> Option<f32> {
     CAMERA.fov_hook(angle)
+}
+
+/// `camera.update`'s call, at the player camera's update's entry (`camera` its x0), before the host's mouse look: with
+/// an override that drives the player's facing on, the camera's yaw is set to the view's (less the difference the
+/// game's own views showed between the two), so the left stick walks Link where the view looks, and `true` (the
+/// mouse look then leaves the camera alone; host/mouse_native.c starts again from its angles when it is back).
+/// `false` while none does, or the camera is not the view (another camera draws, or its yaw is not known yet).
+#[must_use]
+pub fn facing_hook(camera: u64) -> bool {
+    CAMERA.facing_hook(camera)
 }
 
 /// The lens site's call for camera zero's projection outside events (`camera.lens`, after [`fov_hook`]),
@@ -601,6 +712,7 @@ mod tests {
             blend_start_ns: 99,
             blend_ns: 150_000_000,
             near: 0.2,
+            drive_facing: true,
         };
         let o = Override { on: true, v };
         assert_eq!(override_from_words(&override_to_words(&o)), o);
@@ -796,6 +908,43 @@ mod tests {
         s.set(Some(&View { near: 50.0, ..view(EYE, TARGET, 0.0) }));
         s.near_hook(other);
         assert_eq!(near_of(other), 0.5, "a near plane out of range is none");
+    }
+
+    #[test]
+    fn a_rig_drives_the_player_cameras_yaw_once_the_games_view_showed_how() {
+        fake::reset();
+        let cam = 0x9000_0000;
+        fake::map(cam, 0x300);
+        let put = |off: u64, v: f32| fake::write(cam + off, &v.to_le_bytes());
+        put(layout::PLAYER_CAMERA_LIMITS, -85.0);
+        put(layout::PLAYER_CAMERA_LIMITS + 4, 89.0);
+        put(layout::PLAYER_CAMERA_YAW.offset(), 10.0);
+        fake::write_u32(cam + layout::PLAYER_CAMERA_STATE.offset(), 3);
+        let yaw = || {
+            let b = fake::read(cam + layout::PLAYER_CAMERA_YAW.offset(), 4);
+            f32::from_le_bytes([b[0], b[1], b[2], b[3]])
+        };
+        let s = Service::new();
+        assert!(!s.facing_hook(cam), "no override: the mouse look's");
+        let rig = View { drive_facing: true, look: Look::Angles, yaw: 30.0, ..view(EYE, TARGET, 0.0) };
+        s.set(Some(&rig));
+        assert!(!s.facing_hook(cam), "the game's view has not shown the difference yet");
+        assert_eq!(yaw(), 10.0);
+        // (the game's view at yaw -170: the camera's 10 plus a half turn)
+        let d = -170f64.to_radians();
+        s.set(None);
+        s.watch(true);
+        let _ = s.view_hook([0.0; 3], [d.sin(), 0.0, d.cos()]);
+        s.watch(false);
+        s.set(Some(&rig));
+        assert!(s.facing_hook(cam));
+        assert!((yaw() - -150.0).abs() < 1e-3, "30 less a half turn: {}", yaw());
+        fake::write_u32(cam + layout::PLAYER_CAMERA_STATE.offset(), 0);
+        assert!(!s.facing_hook(cam), "another camera draws: left alone");
+        fake::write_u32(cam + layout::PLAYER_CAMERA_STATE.offset(), 4);
+        s.set(Some(&View { drive_facing: false, ..rig }));
+        assert!(!s.facing_hook(cam), "a rig that does not drive the facing");
+        assert!((yaw() - -150.0).abs() < 1e-3);
     }
 
     #[test]

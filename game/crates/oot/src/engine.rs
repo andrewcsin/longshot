@@ -135,9 +135,14 @@ fn features() -> Vec<EngineCallback> {
 
 // ---- the host's features ----
 
-/// `camera.update` (entry): the player camera, before its update reads anything, to the native mouse look.
+/// `camera.update` (entry): the player camera, before its update reads anything, to a mod's camera rig that drives
+/// the player's facing (its yaw set to the view's), else to the native mouse look. One of the two turns it, never
+/// both.
 fn on_camera_update(cx: &mut SiteCx<'_, '_>) -> i32 {
-    host_sys::features::mouse_camera(cx.guest().x(layout::MOUSE_CAMERA_REG));
+    let camera = cx.guest().x(layout::MOUSE_CAMERA_REG);
+    if !crate::camera::facing_hook(camera) {
+        host_sys::features::mouse_camera(camera);
+    }
     0
 }
 

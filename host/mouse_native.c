@@ -173,6 +173,10 @@ void hos_mouse_camera(uint64_t cam) {
         if (movie >= 0) hos_input_movie_cam_end(&mc);
         return;
     }
+    /* (an update this missed for a while: a mod's camera rig drove the yaw meanwhile (game/crates/oot's camera,
+       facing_hook, which calls this only when it does not). The angles start again from the camera's, not from where
+       the mouse left them) */
+    if (hos_now_ns() - InterlockedCompareExchange64(&last_hook_ns, 0, 0) >= LIVE_NS) target_ok = 0;
     InterlockedExchange64(&last_hook_ns, hos_now_ns());
     InterlockedExchange(&last_state, geti(cam + STATE_AT));
     const int free = movie == 1 ? mc.free : free_look(), held = movie == 1 ? mc.held : stick_held != 0;

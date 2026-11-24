@@ -98,6 +98,17 @@ MagicBeanDev's *Settings > Actions > Runners*, and run `forgejo-runner daemon`. 
 organization variable `RELEASE_UPLOAD_API` gives a release runner the server's direct address ([one-time
 setup](releases.md#one-time-setup)).
 
+### Caches
+
+Each runner keeps its own cache (forgejo-runner's, on its disk): `ci.yml`'s jobs read it on every run and write it only
+on a push to `main`. forgejo-runner 13 keeps a pull request's writes to that pull request (its write isolation key), so a
+pull request can't put anything there that another run reads. The jobs that make, sign or publish a release, and the
+website's deploy, read no cache at all ([below](#secrets-only-our-runners-can-open)).
+
+| Cache (key) | What it holds | Who reads it |
+|---|---|---|
+| `git-base` | main's tree, a bare repository at depth 1 ([scripts/ci_git_base.sh](../../../scripts/ci_git_base.sh)) | `rust`, `e2e`, `host-windows`, `website`: before `actions/checkout`, the workspace borrows its objects, so the fetch takes only what the commit adds (a lent runner fetched the whole tree, 26 MB, through Cloudflare in 2 to 4.5 minutes: now seconds). After the checkout every object is copied in and checked against its name (`git fsck`) |
+
 ### Secrets only our runners can open
 
 A label only routes a job: a runner says its own labels each time it starts, so anyone's runner can ask for `deploy`

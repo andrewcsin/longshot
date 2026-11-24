@@ -29,9 +29,9 @@ engine site on from the start; its callback puts the host's choice in x21 from t
 the update shaped as the lift writes it with the site's hook (the function keeps its registers in the context), compiled with
 a stand-in for the rule.
 
-python -I -B tests/test_ocb_hold.py
+python -I -B tests/test_ocb_hold.py [--cc clang] [--cargo cargo]
 """
-import shutil
+import argparse
 import subprocess
 import sys
 import tempfile
@@ -40,7 +40,12 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves this folder off the path)
-from sitecheck import BUILD, hooks, site, callback, slot  # noqa: E402
+from sitecheck import BUILD, site, callback, slot  # noqa: E402
+import sitehooks  # noqa: E402
+
+RUN_ALL_ARGS = ["--cc", "{clang}", "--cargo", "{cargo}"]
+
+CC = "clang"
 
 FIXTURE = r"""
 #include "oot_ocb_hold.h"
@@ -411,7 +416,7 @@ int main(void) {
 }
 """
 
-# (the update as the lift writes it around its choice with the site's hook, tests/sitetable.py line(): the registers in the
+# (the update as the lift writes it around its choice with the site's hook as the lift lowers it (tests/sitehooks.py): the registers in the
 # context. pick() stands for host/oot_ocb_hold.c's rule: the held unit 7 while the game chose another)
 LIFTED = r'''
 #include <stdint.h>
@@ -454,9 +459,7 @@ int main(void) {
 
 class OcbHoldTests(unittest.TestCase):
     def test_rule(self):
-        compiler = shutil.which("gcc") or shutil.which("clang")
-        if not compiler:
-            self.skipTest("no C compiler")
+        compiler = CC
         with tempfile.TemporaryDirectory(prefix="longshot-ocb-hold-") as tmp:
             tmp = Path(tmp)
             (tmp / "rule.c").write_text(FIXTURE, encoding="utf-8")
@@ -475,18 +478,16 @@ class OcbHoldTests(unittest.TestCase):
         self.assertIn("w21:u32:unit", x.args)
 
     def test_callback_in_the_update(self):
-        compiler = shutil.which("gcc") or shutil.which("clang")
-        if not compiler:
-            self.skipTest("no C compiler")
+        compiler = CC
         x = site("preload.choice", "f_832b9880", "before", 0x548)
-        hook = hooks.line(x).replace("extern volatile uint8_t hos_site_on_preload_choice; extern int (*volatile "
-                                     "hos_site_fn_preload_choice)(Ctx *A64_NOESC);", "")
+        hook = sitehooks.line(x)
         src = LIFTED % {"callback": callback("int hos_site_preload_choice("), "slot": slot(x), "hook": hook}
         with tempfile.TemporaryDirectory(prefix="longshot-ocb-site-") as tmp:
             tmp = Path(tmp)
             (tmp / "site.c").write_text(src, encoding="utf-8")
             binary = tmp / "site.exe"
-            build = subprocess.run([compiler, "-std=gnu11", "-Wall", "-Werror", "-Wno-unused-label", "-O1", str(tmp / "site.c"), "-o", str(binary)],
+            build = subprocess.run([compiler, "-std=gnu11", "-Wall", "-Werror", "-Wno-unused-label", "-O1", str(tmp / "site.c"),
+                                    *sitehooks.objects(tmp, src), "-o", str(binary)],
                                    text=True, capture_output=True)
             self.assertEqual(build.returncode, 0, build.stderr + src)
             run = subprocess.run([str(binary)], text=True, capture_output=True, timeout=30)
@@ -515,4 +516,10 @@ class OcbHoldTests(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--cc", default="clang")
+    ap.add_argument("--cargo")
+    args, rest = ap.parse_known_args()
+    CC = args.cc
+    sitehooks.use(args.cc, args.cargo)
+    unittest.main(argv=[sys.argv[0]] + rest)

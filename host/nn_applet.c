@@ -236,7 +236,7 @@ uint64_t hos_rt_pool_size(uint64_t game) {
     const int forced = hos_shadow_res_switch(getenv("HOS_SHADOW_RES"), NULL);
     uint32_t sun = forced > 0 ? (uint32_t)forced : forced < 0 ? 0 : hos_shadow_res_wide((uint32_t)wide, (uint32_t)(wide >> 32));
     uint64_t extra = e || !sun ? 0 : hos_shadow_res_extra(sun);
-    if (forced == 0 && extra && pool + extra > most) sun = 0, extra = 0;
+    if (forced == 0 && (e || (extra && pool + extra > most))) sun = 0, extra = 0;
     hos_shadow_res_granted = sun > HOS_SHADOW_RES_GAME ? sun : 0;
     const uint64_t v = pool + extra;
     static int logged;

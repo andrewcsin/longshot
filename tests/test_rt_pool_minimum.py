@@ -63,20 +63,21 @@ static const struct {
     {2560, 1440, WIDE(5120, 1440), 305, NULL, 610 + 192, NULL, 5120},   /* (32:9) */
     {2560, 1440, WIDE(5120, 1440), 305, NULL, 610, "0", 0},             /* (HOS_SHADOW_RES=0: none) */
     {2560, 1440, WIDE(5120, 1440), 305, NULL, 610 + 84, "4096", 4096},  /* (forced) */
-    {2560, 1440, WIDE(5120, 1440), 305, "700", 700, NULL, 5120},        /* (an explicit pool as it is: the size its own to fit) */
+    {2560, 1440, WIDE(5120, 1440), 305, "700", 700, NULL, 0},           /* (explicit pool: no automatic enlargement) */
+    {2560, 1440, 0, 305, "512", 512, "4096", 4096},                   /* (explicit shadow size remains forced) */
     {3840, 2160, WIDE(7680, 2160), 305, NULL, 1373, NULL, 0},           /* (past 900 MB already: none) */
     {3840, 2160, WIDE(5120, 2160), 305, NULL, 915, NULL, 0},   /* (a 21:9 screen's native picture at the 4K output: host/hos_wide_size.h) */
     {3840, 2160, WIDE(7680, 1440), 305, NULL, 915, NULL, 0},   /* (48:9 at the 4K output: kept to 7680 x 1440, as many pixels) */
     {2560, 1440, WIDE(1920, 1080), 305, NULL, 512 + 84, NULL, 4096},
-    {2560, 1440, 0, 305, "256", 256, NULL, 4096},
-    {3840, 2160, WIDE(7680, 2160), 305, "768", 768, NULL, 5120},
-    {2560, 1440, 0, 305, "0x200", 512, NULL, 4096},
-    {2560, 1440, 0, 305, "0", 0, NULL, 4096},
+    {2560, 1440, 0, 305, "256", 256, NULL, 0},
+    {3840, 2160, WIDE(7680, 2160), 305, "768", 768, NULL, 0},
+    {2560, 1440, 0, 305, "0x200", 512, NULL, 0},
+    {2560, 1440, 0, 305, "0", 0, NULL, 0},
     {2560, 1440, 0, 768, NULL, 768 + 84, NULL, 4096},
     {3840, 2160, 0, 768, NULL, 1728, NULL, 0},
     {5120, 2880, 0, 305, NULL, 900, NULL, 0},
     {7680, 4320, 0, 305, NULL, 900, NULL, 0},
-    {5120, 2880, 0, 305, "1220", 1220, NULL, 4096},
+    {5120, 2880, 0, 305, "1220", 1220, NULL, 0},
 };
 int main(void) {
     int failed = 0;
@@ -103,7 +104,7 @@ int main(void) {
         source.write_text(fixture)
         subprocess.run([compiler, "-std=c11", "-O2", "-I", str(ROOT), str(source), "-o", str(binary), "-lm"], check=True)
         subprocess.run([str(binary)], check=True, timeout=5)
-    print("PASS: 512 MiB floor, 4K/ultrawide growth and explicit overrides, 900 MiB above 4K's pixels, the sun's shadow room (20 cases)")
+    print("PASS: 512 MiB floor, 4K/ultrawide growth and explicit overrides, 900 MiB above 4K's pixels, the sun's shadow room (21 cases)")
 
 
 if __name__ == "__main__":

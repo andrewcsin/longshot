@@ -652,6 +652,10 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
     // (what the game built from this tree can do that a launcher may ask: game/features.txt, in the record, which
     // `longshot-builder info` says)
     let features = std::fs::read_to_string(p.root.join("game/features.txt")).unwrap_or_default();
+    // (and the mods API's version, which longshot-mod checks a mod's "api" against)
+    version.push_str(&folder::mods_api_line(
+        &std::fs::read_to_string(p.root.join("game/modapi/schema/api.toml")).unwrap_or_default(),
+    ));
     fsx::write_if_changed(&p.out.join("longshot_version.txt"), version.as_bytes())?;
     // (the two the finish wrote itself, in the note beside what the swap put in: `verify` checks them too)
     if let Err(why) = folder::note_written(&p.out, &folder::WRITTEN) {

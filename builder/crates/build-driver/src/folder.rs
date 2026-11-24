@@ -697,6 +697,26 @@ pub fn features(tree_list: &str) -> Vec<String> {
         .collect()
 }
 
+/// The mods API's version of the tree (`game/modapi/schema/api.toml`'s `[api]` `version`), as
+/// `longshot_version.txt`'s line: `mods_api=<major.minor>\n`, or nothing when the schema is not there. `longshot-mod`
+/// reads it to warn of a mod whose `"api"` the game would keep off.
+pub fn mods_api_line(api_toml: &str) -> String {
+    let mut in_api = false;
+    for line in api_toml.lines().map(str::trim) {
+        if line.starts_with('[') {
+            in_api = line == "[api]";
+            continue;
+        }
+        let Some(rest) = line.strip_prefix("version").filter(|_| in_api) else { continue };
+        let Some(v) = rest.trim_start().strip_prefix('=') else { continue };
+        let v = v.split('#').next().unwrap_or("").trim().trim_matches('"');
+        if !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+            return format!("mods_api={v}\n");
+        }
+    }
+    String::new()
+}
+
 /// The `[addresses]` of an ini file (the tree's addresses.ini): `key = value` lines.
 pub fn read_addresses(path: &Path) -> BTreeMap<String, String> {
     let text = std::fs::read_to_string(path).unwrap_or_default();
@@ -1194,5 +1214,15 @@ mod tests {
         let tree = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../game/features.txt")).unwrap();
         let names = features(&tree);
         assert!(!names.iter().any(|n| n == "save_dir") && names.iter().any(|n| n == "profile"), "{names:?}");
+    }
+
+    #[test]
+    fn the_mods_api_line_is_the_schemas_version() {
+        assert_eq!(mods_api_line("[other]\nversion = \"9\"\n[api]\n# x\nversion = \"0.1\"  # why\n"), "mods_api=0.1\n");
+        assert_eq!(mods_api_line(""), "");
+        let tree =
+            std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../game/modapi/schema/api.toml"))
+                .unwrap();
+        assert!(mods_api_line(&tree).starts_with("mods_api=0."), "the tree's schema");
     }
 }

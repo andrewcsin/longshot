@@ -23,7 +23,8 @@ Longshot, Hookshot and the emulators that run the game keep the same files, so a
     caption.sav         the Load screen's header and picture
 ```
 
-The save folder is `save/<user id>/` under the user folder. The user id is `5a3c9e1f0b7d24680000000000000001` in every
+The save folder is `save/<user id>/` under the user folder, or under the run's save folder when it has one
+(`HOS_SAVE_DIR`'s, or a [profile](profiles.md)'s `saves/`). The user id is `5a3c9e1f0b7d24680000000000000001` in every
 Longshot and Hookshot build (`user_uid` in `host/nn_applet.c`; `host/nn_fs.c` mounts `save/<id>`).
 
 | Where | User folder |

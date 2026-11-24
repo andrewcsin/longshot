@@ -5,15 +5,21 @@
 //! <version>/builds/<build>/                  a game folder it builds (its record, crate::folder::RECORD_FILE, inside):
 //!                                            `default`, or the Mod API's stamp of a profile's code mods ([`mods_stamp`])
 //! <version>/profile/                         the default profile (`--profile <dir>` names another, anywhere)
-//! <profile>/profile.json                     the profile (the Mod API's schema): this builder reads and writes its
-//!                                            `game` and `upscalers` alone ([`Profile`]), every other key kept
-//! <profile>/saves/                           the game's user folder (save/, save-work/, its settings), from
-//!                                            LONGSHOT_PROFILE
+//! <profile>/profile.json                     the profile (docs/dev/reference/profiles.md): this builder reads and
+//!                                            writes its `game` and `upscalers` alone ([`Profile`]), every other key
+//!                                            kept; the game reads its `start_slot`
+//! <profile>/settings.ini                     the game's settings ([`settings`])
+//! <profile>/saves/                           the saves alone: save/, save-work/ ([`saves`])
 //! ```
+//!
+//! The game takes the last three from `LONGSHOT_PROFILE` (host/longshot_profile.h), unless it is given `--user` (a
+//! developer's run). Its logs and caches stay in the game folder (`builds/<build>/logs/`, `cache/`), made again by
+//! any build; the rest of its user folder (recordings, the mouse's sensitivity) stays in the per-user place, as a game
+//! started by itself has it.
 //!
 //! Playing ([`play`]): the profile's profile.json read, then the fast check ([`check`], a stamp the last build for a
 //! profile left in the game folder's record against now), an update only when that says so, then the game, given the
-//! profile (`LONGSHOT_PROFILE`: the game takes its saves folder from it, and the Mod API's its mods and settings), started
+//! profile (`LONGSHOT_PROFILE`: the game takes its saves, settings and start slot from it, and the Mod API's its mods), started
 //! again after an update whenever it exits with [`REBUILD_EXIT`] (a few times in a row at most). The licences are never
 //! the profile's: they stay this PC's note ([`crate::folder::Accepted`]).
 
@@ -30,8 +36,10 @@ pub const BUILDS: &str = "builds";
 pub const DEFAULT_BUILD: &str = "default";
 /// The default profile's folder in a version folder.
 pub const PROFILE: &str = "profile";
-/// The profile's saves folder: the game's user folder (host/longshot_exit.h's `longshot_profile_saves`).
-pub const SAVES: &str = "saves";
+/// The profile's saves folder, save/ and save-work/ alone (host/longshot_profile.h's `longshot_profile_saves`).
+pub const SAVES: &str = launcher_profile::SAVES;
+/// The profile's settings file (host/longshot_profile.h's `longshot_profile_settings`).
+pub const SETTINGS: &str = launcher_profile::SETTINGS;
 /// The variable the game is given its profile in (absolute).
 pub const PROFILE_VAR: &str = launcher_profile::SWITCH;
 /// The game's exit status when it needs building again (the Mods tab turned on a mod with code): the builder that
@@ -210,9 +218,14 @@ pub fn default_profile(version: &Path) -> PathBuf {
     version.join(PROFILE)
 }
 
-/// The game's user folder for profile `profile`: its `saves/`.
+/// The saves folder of profile `profile`: its `saves/`.
 pub fn saves(profile: &Path) -> PathBuf {
     profile.join(SAVES)
+}
+
+/// The settings file of profile `profile`: its `settings.ini`.
+pub fn settings(profile: &Path) -> PathBuf {
+    profile.join(SETTINGS)
 }
 
 /// Whether folder `dir` has a save: a `save/` folder with something in it.
@@ -220,13 +233,14 @@ fn has_save(dir: &Path) -> bool {
     std::fs::read_dir(dir.join("save")).is_ok_and(|mut d| d.next().is_some())
 }
 
-/// The files of a user folder that go with its saves ([`carry_saves`]).
-const SAVES_FILES: [&str; 2] = ["mouse_sens.txt", "longshot_options.ini"];
+/// A user folder's settings file ([`carry_saves`]: the profile's [`settings`] when it has none).
+const OPTIONS_FILE: &str = "longshot_options.ini";
 
 /// Copies a player's earlier saves into profile `profile`'s empty `saves/`, once, keeping them where they were: from
 /// the first of `from` that has a save (a game folder's `user/` an earlier play made, the per-user place a game moved
-/// them to). Its `save/`, the mouse's sensitivity and the settings; never `save-work/` (a write cut halfway, which the
-/// game in the old place finishes), nor anything else. Where they came from, when they did.
+/// them to). Its `save/` into `saves/save/`, and its settings (`longshot_options.ini`) as the profile's `settings.ini`
+/// when the profile has none; never `save-work/` (a write cut halfway, which the game in the old place finishes), nor
+/// anything else. Where they came from, when they did.
 pub fn carry_saves(profile: &Path, from: &[PathBuf]) -> Option<PathBuf> {
     let to = saves(profile);
     if std::fs::read_dir(&to).is_ok_and(|mut d| d.next().is_some()) {
@@ -250,11 +264,15 @@ pub fn carry_saves(profile: &Path, from: &[PathBuf]) -> Option<PathBuf> {
         Ok(())
     }
     let done = copy_tree(&old.join("save"), &part.join("save")).and_then(|_| {
-        for f in SAVES_FILES {
-            if old.join(f).is_file() {
-                std::fs::copy(old.join(f), part.join(f))?;
-            }
+        // (the settings first, whole: the saves' folder renamed in is what says the copy was done)
+        let (from, to) = (old.join(OPTIONS_FILE), settings(profile));
+        if from.is_file() && !to.exists() {
+            let bytes = std::fs::read(&from)?;
+            build_core::fsx::write_atomic(&to, &bytes).map_err(|e| std::io::Error::other(e.to_string()))?;
         }
+        Ok(())
+    });
+    let done = done.and_then(|_| {
         let _ = std::fs::remove_dir(&to);
         std::fs::rename(&part, &to)
     });
@@ -400,8 +418,8 @@ pub fn check(
 }
 
 /// The options of the build of profile `p` (at `profile`) in the version folder at `version` by builder `builder`:
-/// the profile's copy and upscalers; its game folder ([`game_folder`]) and its saves as the user folder (the game's
-/// `--user`); the licences this PC accepted for the folder, its language and launcher (an update, when it was built
+/// the profile's copy and upscalers; its game folder ([`game_folder`]); the profile's folder as where the mods' list
+/// is (`mods.json`, beside the game's settings file, its `settings.ini`); the licences this PC accepted for the folder, its language and launcher (an update, when it was built
 /// before: crate::build::update_options); the stamp it records.
 pub fn options(version: &Path, profile: &Path, p: &Profile, builder: &str) -> Result<BuildOptions> {
     let stamp = stamp(version, profile, p, builder);
@@ -425,7 +443,7 @@ pub fn options(version: &Path, profile: &Path, p: &Profile, builder: &str) -> Re
         Err(_) => BuildOptions::new(game, crate::layout::game_folder(&folder)),
     };
     o.upscalers = p.upscalers.clone();
-    o.user = Some(saves(&std::path::absolute(profile).unwrap_or_else(|_| profile.to_path_buf())));
+    o.user = Some(std::path::absolute(profile).unwrap_or_else(|_| profile.to_path_buf()));
     o.stamp = Some(stamp);
     Ok(o)
 }
@@ -459,8 +477,8 @@ pub enum Played {
 
 /// Plays profile `p` (at `profile`) in the version folder at `version` for builder `builder` with the game's arguments
 /// `args`: the fast check, the update only when it says so, the game (given the profile in [`PROFILE_VAR`] alone: the
-/// game takes `<profile>/saves` for its user folder unless `args` name one with `--user`; the player's earlier saves
-/// copied in first, [`carry_saves`]);
+/// game keeps its saves in `<profile>/saves` and its settings in `<profile>/settings.ini` unless `args` name a user
+/// folder with `--user`; the player's earlier saves copied in first, [`carry_saves`]);
 /// after the game exits with [`REBUILD_EXIT`], an update and the game again with the same arguments, at most
 /// [`MAX_RESTARTS`] times in a row. `get`: the environment, for the shaders' key and the earlier saves. `checked`: told
 /// each fast check's answer and how long it took.
@@ -477,8 +495,8 @@ pub fn play(
 ) -> Played {
     let (mut asked, mut restarts) = (false, 0);
     let profile = std::path::absolute(profile).unwrap_or_else(|_| profile.to_path_buf());
-    // (the profile's saves, the game's user folder (host/longshot_exit.h, longshot_profile_saves): made, as the game
-    // makes only its last folder; a player's earlier saves copied in, once)
+    // (the profile's saves (host/longshot_profile.h, longshot_profile_saves): made, as the game makes only its last
+    // folder; a player's earlier saves copied in, once)
     if !args.iter().any(|a| a == "--user") {
         if let Some(from) = carry_saves(&profile, &earlier_saves(version, get)) {
             eprintln!("longshot: your saves in {} copied into the profile (kept there too)", from.display());
@@ -600,6 +618,7 @@ mod tests {
         assert_eq!(game_folder(v, Some("ab12")), Path::new("/v/builds/ab12"));
         assert_eq!(default_profile(v), Path::new("/v/profile"));
         assert_eq!(saves(&default_profile(v)), Path::new("/v/profile/saves"));
+        assert_eq!(settings(&default_profile(v)), Path::new("/v/profile/settings.ini"));
         assert_eq!(mods_stamp(&default_profile(v), v), None, "none in this builder: the Mod API's to make");
     }
 
@@ -693,7 +712,7 @@ mod tests {
         );
         assert_eq!(o.out, crate::layout::game_folder(&d.join("builds/default")));
         assert_eq!((o.upscalers.as_slice(), o.update), (&[Upscaler::Fsr4][..], false));
-        assert_eq!(o.user, Some(saves(&std::path::absolute(&prof).unwrap())), "the game's user folder");
+        assert_eq!(o.user, Some(std::path::absolute(&prof).unwrap()), "the mods' list beside the profile's settings");
         assert_eq!(o.stamp, Some(stamp(&d, &prof, &p, "b1")));
         // (built before: an update of it, its launcher kept)
         let folder = game_folder(&d, None);
@@ -723,12 +742,17 @@ mod tests {
         std::fs::create_dir_all(appdata.join("save/1111")).unwrap();
         std::fs::write(old.join("save/0000/file"), b"slot").unwrap();
         std::fs::write(old.join("mouse_sens.txt"), b"1.5").unwrap();
+        std::fs::write(old.join("longshot_options.ini"), b"dlss=1\n").unwrap();
         // (the first place that has a save: copied, the original kept, the journal of a cut write left)
         assert_eq!(carry_saves(&profile, &[old.clone(), appdata.clone()]), Some(old.clone()));
         let to = saves(&profile);
         assert_eq!(std::fs::read(to.join("save/0000/file")).unwrap(), b"slot");
-        assert_eq!(std::fs::read(to.join("mouse_sens.txt")).unwrap(), b"1.5");
-        assert!(!to.join("save-work").exists() && !to.join("recordings").exists() && !to.join("save/1111").exists());
+        assert_eq!(std::fs::read(settings(&profile)).unwrap(), b"dlss=1\n", "the settings: the profile's settings.ini");
+        // (the saves alone in saves/: the rest stays in the user folder the game keeps)
+        let mut names: Vec<_> = std::fs::read_dir(&to).unwrap().map(|e| e.unwrap().file_name()).collect();
+        names.sort();
+        assert_eq!(names, ["save"]);
+        assert!(!to.join("save/1111").exists());
         assert!(old.join("save/0000/file").is_file(), "kept where it was");
         assert!(!profile.join(".saves-copying").exists());
         // (once: the profile has saves now)
@@ -741,6 +765,12 @@ mod tests {
         std::fs::create_dir_all(own.join("save/2222")).unwrap();
         assert_eq!(carry_saves(&own, std::slice::from_ref(&own)), Some(own.clone()));
         assert!(saves(&own).join("save/2222").is_dir() && own.join("save/2222").is_dir());
+        // (a profile with settings of its own keeps them)
+        let kept = d.join("kept");
+        std::fs::create_dir_all(&kept).unwrap();
+        std::fs::write(settings(&kept), b"dlss=4\n").unwrap();
+        assert_eq!(carry_saves(&kept, std::slice::from_ref(&old)), Some(old.clone()));
+        assert_eq!(std::fs::read(settings(&kept)).unwrap(), b"dlss=4\n");
         // (the places looked in)
         let env = |k: &str| match k {
             "HOME" => Some("/home/p".to_string()),

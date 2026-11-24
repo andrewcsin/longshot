@@ -8,7 +8,8 @@
 #include "hos.h"
 #include "romfs.h"
 #include "romfs_index.h"
-#include "save_dir.h"   /* (hos_saves_root: HOS_SAVE_DIR's folder, else the user folder) */
+#include "save_dir.h"   /* (hos_saves_root: HOS_SAVE_DIR's folder or the profile's saves/, else the user folder) */
+#include "longshot_profile.h"   /* (LONGSHOT_PROFILE: the profile's saves/) */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -96,14 +97,24 @@ static BOOL fs_FindNextFile(HANDLE h, WIN32_FIND_DATAA *fd) {
 
 const char *hos_romfs_dir, *hos_user_dir;
 
-/* (longshot) HOS_SAVE_DIR's choice for the run (host/save_dir.h): chosen once, before the sandbox (hos_main.c) */
+/* (longshot) The run's save folder (host/save_dir.h): HOS_SAVE_DIR's, else the profile's saves/ when no --user is named;
+   chosen once, at the start (hos_main.c) */
+int hos_user_named;
 static char save_dir_chosen[SAVE_DIR_MAX];
 static int save_dir_state;   /* (0 not chosen yet, 1 chosen: save_dir_chosen the folder, or empty for the user folder's; -1 refused) */
+static const char *save_dir_from;
 static char save_dir_why[SAVE_DIR_MAX + 256];
 int hos_save_dir_choose(void) {
-    if (!save_dir_state)
-        save_dir_state = hos_save_dir_check(getenv(SAVE_DIR_SWITCH), save_dir_chosen, sizeof save_dir_chosen, save_dir_why,
-                                            sizeof save_dir_why) ? 1 : -1;
+    if (!save_dir_state) {
+        const char *value = getenv(SAVE_DIR_SWITCH), *label = SAVE_DIR_SWITCH "=";
+        static char profile_saves[SAVE_DIR_MAX];
+        if (value && *value) save_dir_from = SAVE_DIR_SWITCH;
+        else if (!hos_user_named &&
+                 longshot_profile_saves(getenv(LONGSHOT_PROFILE), SAVE_DIR_SEP[0], profile_saves, sizeof profile_saves))
+            value = profile_saves, label = "the profile's saves folder ", save_dir_from = LONGSHOT_PROFILE;
+        save_dir_state = hos_save_dir_check_from(value, label, save_dir_chosen, sizeof save_dir_chosen, save_dir_why,
+                                                 sizeof save_dir_why) ? 1 : -1;
+    }
     return save_dir_state > 0;
 }
 const char *hos_save_dir_refused(void) { return save_dir_state < 0 ? save_dir_why : NULL; }
@@ -111,6 +122,7 @@ const char *hos_save_dir_chosen(void) {
     hos_save_dir_choose();
     return save_dir_state > 0 && save_dir_chosen[0] ? save_dir_chosen : NULL;
 }
+const char *hos_save_dir_source(void) { return hos_save_dir_chosen() ? save_dir_from : NULL; }
 const char *hos_saves_root(void) {
     const char *c = hos_save_dir_chosen();
     return c ? c : hos_user_dir;

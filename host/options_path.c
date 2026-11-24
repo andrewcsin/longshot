@@ -4,10 +4,11 @@
    build in its own folder kept its own before, and an update into a new folder started from the defaults. Where it is:
    - HOS_OPTIONS_FILE=<path>: that file (a scripted or test run brings its own and leaves the player's as it is, as HOS_ENV_FILE
      does for longshot_env.txt);
-   - --user <folder>, else the profile's saves/ (LONGSHOT_PROFILE, which longshot-builder's play sets: host/longshot_exit.h):
-     in that folder. A relative folder is made whole against the folder the game will run in (the game folder
+   - --user <folder>: in that folder. A relative folder is made whole against the folder the game will run in (the game folder
      when it is started with nothing: hos_main.c goes there), so the crash window's helper, started before that, reads the same
      file;
+   - else the profile's settings.ini (LONGSHOT_PROFILE, which longshot-builder's play sets: host/longshot_profile.h), the
+     file every build the profile plays reads;
    - else beside the game, as before: a game started by itself (RecompLauncher, which sets its rows in that file and updates in
      place, a shortcut, the tools) keeps its folder's.
    Chosen with no side effect, before anything reads it. The build's own choice stays in the game folder's file: compile_shaders=,
@@ -21,7 +22,7 @@
 #include "options_path.h"
 #include "prepare_args.h"
 #include "hos_atomic_file.h"
-#include "longshot_exit.h"   /* (LONGSHOT_PROFILE: the profile's saves/ is the user folder when --user names none) */
+#include "longshot_profile.h"   /* (LONGSHOT_PROFILE: the profile's settings.ini when --user names no folder) */
 
 #ifdef _WIN32
 #define SEP '\\'
@@ -95,9 +96,11 @@ void hos_options_choose(int argc, char **argv) {
         else if (!strcmp(argv[i], "--trace") || !strcmp(argv[i], "--prepare-shaders")) continue;
         else if (!image) image = argv[i];
     }
-    static char profile_saves[HOS_PATH_CAP];
-    if (!user && longshot_profile_saves(getenv(LONGSHOT_PROFILE), SEP, profile_saves, sizeof profile_saves))
-        user = profile_saves;   /* (absolute: the builder gives it so) */
+    char settings[HOS_PATH_CAP];
+    if (!user && longshot_profile_settings(getenv(LONGSHOT_PROFILE), SEP, settings, sizeof settings)) {
+        put("", settings, NULL);   /* (absolute: the builder gives it so) */
+        return;
+    }
     char game[HOS_PATH_CAP], probe[HOS_PATH_CAP];
     const size_t g = game_folder(game, sizeof game);
     if (!user) {

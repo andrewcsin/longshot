@@ -51,7 +51,7 @@ from (`not_the_same_nup` otherwise: build again). See [the romfs, read in place]
 | `--no-prepare-shaders` | Leave the shader preparation to the game's first start |
 | `--user <folder>` | The user folder the game is started with: its `mods.json` says which mods' ExeFS patches go in |
 | `--log <file>` | A second copy of the log, beside the work folder's `build.log` |
-| `--profile <dir>` | (`build`, `update`) The [profile](#play-the-version-folder-and-the-profile) at `<dir>` in place of `--out` or a game folder and `--user`: its `profile.json` written from `--game` and `--upscaler` (each kept from the file when not given; a new one needs `--game`), then its game folder beside the program (`builds/default/`) built or updated, its saves the user folder, the stamp the fast check compares recorded |
+| `--profile <dir>` | (`build`, `update`) The [profile](#play-the-version-folder-and-the-profile) at `<dir>` in place of `--out` or a game folder and `--user`: its `profile.json` written from `--game` and `--upscaler` (each kept from the file when not given; a new one needs `--game`), then its game folder beside the program (`builds/default/`) built or updated, the mods' list beside its `settings.ini`, the stamp the fast check compares recorded |
 | `--launcher <kind>=<program>` | The launcher running the build, kept in the folder's record (an update keeps it unless given): `longshot-launcher` or `recomplauncher`, and its program (made absolute) |
 | `--guest-profile <file>\|generate` | (developers; `build` only) Lift with this [guest profile](#the-guest-profile) instead of the tree's, or `generate`: an instrumented build to record one. An `update` lifts with the tree's again |
 
@@ -140,8 +140,8 @@ The developers' own commands are `longshot-builder dev`: the lifter's parts alon
 ## Play: the version folder and the profile
 
 The program players start is the builder itself, in a **version folder** (a launcher's folder for one release, or any
-folder of the player's), given a **profile** (the player's folder: their copy of the game, their saves, later their
-mods and settings).
+folder of the player's), given a **profile** (the player's folder: their copy of the game, their settings and saves,
+later their mods: [profiles](profiles.md)).
 
 ```text
 <version>/Longshot.exe | Longshot.x86_64   the builder (a release's longshot-builder): the program players start
@@ -149,7 +149,8 @@ mods and settings).
 <version>/builds/<stamp>/                  (the Mod API) the game folder of a profile's code mods, by their stamp
 <version>/profile/                         the default profile (--profile <dir> names another, anywhere)
 <profile>/profile.json                     the profile (below)
-<profile>/saves/                           the game's user folder: save/, save-work/, longshot_options.ini
+<profile>/settings.ini                     the game's settings (longshot_options.ini's lines)
+<profile>/saves/                           the saves alone: save/, save-work/
 ```
 
 The game folder's name is `default` unless the Mod API gives the profile's code mods a stamp
@@ -157,8 +158,9 @@ The game folder's name is `default` unless the Mod API gives the profile's code 
 in the name, so a launcher's paths (RecompLauncher's `done`, its logs) stay the same, and a changed copy updates the
 folder in place rather than leaving a new one of gigabytes beside it.
 
-`profile.json` is the Mod API's file (`{"v":1,"name":...,"mods":[...],...}`, its stack's
-`docs/dev/reference/profiles.md`). The builder reads and writes two keys of it, and keeps every other key as it was:
+`profile.json` is the profile's file ([profiles](profiles.md), read and written by
+`builder/crates/launcher-profile` alone). The builder reads and writes two keys of it, and keeps every other key as it
+was written, in its place:
 
 | Key | What it is |
 |---|---|
@@ -190,14 +192,22 @@ command first, the builder plays:
    `LONGSHOT_PROFILE=<profile>` (absolute) in its environment, nothing else. The builder waits for it (on Linux SIGTERM
    and SIGINT another program sends the builder are passed on) and exits with its status.
 
-The game takes its user folder from `LONGSHOT_PROFILE`: `<profile>/saves/` (its saves in `saves/save/`, its settings in
-`saves/longshot_options.ini`; `host/longshot_exit.h`'s `longshot_profile_saves`), unless `--user` names another (a
-test's override); the Mod API's game takes its `profile.json`, `mods/` and `settings.ini` from it too. The profile and
-its `saves/` are made when missing. The first play of a profile whose `saves/` is empty copies the player's earlier
-saves into it, once, and keeps them where they were: `save/`, `mouse_sens.txt` and `longshot_options.ini` of the first that has a save
-of an earlier game folder's `user/` in the version folder (`Longshot/`, `game/`, `builds/default/`), then of the
-per-user place the game moved them to on its own (`%APPDATA%\Longshot`, `~/.local/share/longshot`). A game started
-without `--user` (a developer's, the Test Farm's) keeps its saves as before, moved once to the per-user place.
+The game takes three things from `LONGSHOT_PROFILE` (`host/longshot_profile.h`, [profiles](profiles.md#playing-a-profile-longshot_profile)):
+its saves in `<profile>/saves/` (`save/`, `save-work/`), its settings in `<profile>/settings.ini`, and the save slot it
+starts on, `profile.json`'s `start_slot`, handed on as `HOS_START_SLOT`. `--user <folder>` (a developer's or a test's
+override) keeps the saves and the settings in that folder instead; `HOS_SAVE_DIR`, `HOS_OPTIONS_FILE` and
+`HOS_START_SLOT` set explicitly win too. A saves folder the game cannot make or write refuses the start: exit 3 with
+`start refused: save_dir_unusable: ...` in the log, no crash ([a refused start](profiles.md#a-refused-start)). The rest
+stays where it is without a profile: the logs and the caches in the game folder (`builds/<build>/logs/`, `cache/`,
+made again by any build), the recordings and the mouse's sensitivity in the per-user place (`%APPDATA%\Longshot`,
+`~/.local/share/longshot`).
+
+The profile and its `saves/` are made when missing. The first play of a profile whose `saves/` is empty copies the
+player's earlier saves into it, once, and keeps them where they were: `save/` of the first that has a save of an
+earlier game folder's `user/` in the version folder (`Longshot/`, `game/`, `builds/default/`), then of the per-user
+place the game moved them to on its own (`%APPDATA%\Longshot`, `~/.local/share/longshot`), and its
+`longshot_options.ini` as the profile's `settings.ini` when the profile has none. A game started without a profile
+nor `--user` (a developer's, the Test Farm's) keeps its saves as before, moved once to the per-user place.
 
 `--game <copy>` and `--upscaler <list>` write `profile.json` (a new one, or those keys changed) before the check; so do
 `build --profile <dir>` and `update --profile <dir>`, which then build or update the profile's game folder beside the

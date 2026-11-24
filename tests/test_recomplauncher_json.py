@@ -41,27 +41,32 @@ class RecompLauncherJsonTests(unittest.TestCase):
         # (RecompLauncher issue 215: without --out the build went to ~/Games/Longshot, not the drive the player
         # installed to. The install folder is the version folder (build_driver::play): the program and the game folder
         # builds/default it plays, beside it. The profile is {config}/Longshot (on Windows %APPDATA%\Longshot, where the
-        # game kept its saves before): its saves/ is the game's user folder (--user), with the settings and the saves.)
+        # game kept its saves before): the game keeps its saves in its saves/ and its settings in its settings.ini
+        # (LONGSHOT_PROFILE, host/longshot_profile.h).)
         manifest = json.loads((ROOT / "recomplauncher.json").read_text(encoding="utf-8"))
         prepare = manifest["prepare"]["args"]
         self.assertEqual(prepare[prepare.index("--profile") + 1], "{config}/Longshot")
         self.assertNotIn("--out", prepare)
-        out, user = "{install}/builds/default", "{config}/Longshot/saves"
+        out, profile = "{install}/builds/default", "{config}/Longshot"
         play = (ROOT / "builder" / "crates" / "build-driver" / "src" / "play.rs").read_text(encoding="utf-8")
-        for const in ('BUILDS: &str = "builds"', 'DEFAULT_BUILD: &str = "default"', 'SAVES: &str = "saves"'):
+        crate = (ROOT / "builder" / "crates" / "launcher-profile" / "src" / "lib.rs").read_text(encoding="utf-8")
+        for const in ('BUILDS: &str = "builds"', 'DEFAULT_BUILD: &str = "default"'):
             self.assertIn(const, play)
+        for const in ('SAVES: &str = "saves"', 'SETTINGS: &str = "settings.ini"'):
+            self.assertIn(const, crate)
         # (Play starts the release's program for the same profile, which updates that folder and starts the game it
         # holds: play.rs)
         self.assertEqual(manifest["start"]["program"], ["Longshot.exe", "Longshot.x86_64"])
         self.assertEqual(manifest["start"]["args"], ["--profile", "{config}/Longshot"])
         self.assertEqual(manifest["folders"]["game"][0]["path"], out)
-        self.assertEqual(manifest["config"][0]["file"][0]["path"], user + "/longshot_options.ini")
-        self.assertIn(user + "/save", manifest["saves"])
+        self.assertEqual(manifest["config"][0]["file"][0]["path"], profile + "/settings.ini")
+        self.assertIn(profile + "/saves/save", manifest["saves"])
         self.assertNotIn("{home}/Games", json.dumps(manifest))
 
     def test_saves_are_the_save_folders_on_both_systems(self):
         # (RecompLauncher's backups and cloud saves copy what "saves" names. Started by the launcher's Play, the game keeps
-        # its saves in the profile's saves/save (play.rs gives it --user <profile>/saves). Started by itself, before the
+        # its saves in the profile's saves/save (LONGSHOT_PROFILE), and its mouse's sensitivity in its user folder, the
+        # per-user place below, as a game started by itself has it. Started by itself, before the
         # instance, it kept them in <user>/save: on Windows %APPDATA%\Longshot ({config}/Longshot, RecompLauncher's AppData\Roaming), where
         # hos_main.c's saves_dir moves <game folder>/user once, or <game folder>/user when that could not move;
         # $XDG_DATA_HOME/longshot ({local}/longshot) on Linux. That
@@ -70,7 +75,7 @@ class RecompLauncherJsonTests(unittest.TestCase):
         # (save-work beside it holds a save while it is being written: the game moves it into save at Commit, host/nn_fs.c)
         manifest = json.loads((ROOT / "recomplauncher.json").read_text(encoding="utf-8"))
         profile, linux, roaming = "{config}/Longshot/saves", "{local}/longshot", "{config}/Longshot"
-        self.assertEqual(manifest["saves"], [profile + "/save", profile + "/mouse_sens.txt",
+        self.assertEqual(manifest["saves"], [profile + "/save",
                                              linux + "/save", linux + "/mouse_sens.txt",
                                              roaming + "/save", roaming + "/mouse_sens.txt"])
         self.assertIn('"%s\\\\save\\\\%016llx%016llx"', (ROOT / "host" / "nn_fs.c").read_text(encoding="utf-8"))

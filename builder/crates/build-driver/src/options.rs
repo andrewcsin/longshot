@@ -246,7 +246,8 @@ pub struct BuildOptions {
     pub compile_shaders: Option<CompileShaders>,
     /// Prepare the shaders after the build (the built game, `--prepare-shaders`).
     pub prepare_shaders: bool,
-    /// The user folder the game is started with: its mods.json says which mods' ExeFS patches go in.
+    /// The folder of the mods' list the game reads (mods.json, beside its settings file): the user folder it is
+    /// started with, or a profile's folder (crate::play::options). Its mods.json says which mods' ExeFS patches go in.
     pub user: Option<PathBuf>,
     /// A second log file, besides the work folder's.
     pub log: Option<PathBuf>,

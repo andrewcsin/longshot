@@ -890,20 +890,33 @@ def process_cases(libpath, tmp):
 
 
 def save_dir_worker(libpath, user, save_dir, want):
-    """One process (HOS_SAVE_DIR is chosen once a run): the game's saves in HOS_SAVE_DIR's folder, or its refusal"""
+    """One process (the save folder is chosen once a run): the game's saves in HOS_SAVE_DIR's folder, or else a profile's
+    saves/ (LONGSHOT_PROFILE), or its refusal; with T_USER_NAMED (a --user on the command line) the profile's is not
+    taken"""
     lib = ctypes.CDLL(libpath)
     lib.hos_save_dir_choose.restype = ctypes.c_int
     lib.hos_save_dir_refused.restype = ctypes.c_char_p
+    lib.hos_save_dir_source.restype = ctypes.c_char_p
+    source = "HOS_SAVE_DIR" if os.environ.get("HOS_SAVE_DIR") else "LONGSHOT_PROFILE"
+    label = "HOS_SAVE_DIR=" if source == "HOS_SAVE_DIR" else "the profile's saves folder "
+    if os.environ.get("T_USER_NAMED"):
+        ctypes.c_int.in_dll(lib, "hos_user_named").value = 1
+        f = Fs(lib, Path(user))
+        assert lib.hos_save_dir_choose() == 1 and lib.hos_save_dir_source() is None, "--user named: the user folder's"
+        assert not Path(save_dir).exists(), "the profile's saves/ not made"
+        print("PASS (save dir): a --user named keeps the saves in the user folder, the profile's left alone", flush=True)
+        return
     if want != "ok":
         f = Fs(lib, Path(user))
-        assert lib.hos_save_dir_choose() == 0, "HOS_SAVE_DIR=%s (%s) was taken" % (save_dir, want)
+        assert lib.hos_save_dir_choose() == 0, "%s %s (%s) was taken" % (source, save_dir, want)
         why = lib.hos_save_dir_refused().decode()
-        assert "HOS_SAVE_DIR=" in why and want in why, why
+        assert label in why and want in why, why
         print("PASS (save dir, %s): refused: %s" % (want, why), flush=True)
         return
     saves = Path(save_dir)
     f = Fs(lib, Path(user))
     assert lib.hos_save_dir_choose() == 1
+    assert lib.hos_save_dir_source().decode() == source
     assert (saves / "save").is_dir() and (saves / "save-work").is_dir(), "HOS_SAVE_DIR's folders made"
     assert not list((saves / "save").iterdir()), "the write test left nothing"
     f.mount()
@@ -921,20 +934,26 @@ def save_dir_worker(libpath, user, save_dir, want):
     lib.hos_fs_save_end()
     assert root.value.decode().replace("\\", "/") == "%s/save/%s" % (save_dir, UID), root.value
     f.unmount()
-    print("PASS (save dir): saves and work copies in HOS_SAVE_DIR's folder, none in the user folder; the bridge's root follows",
-          flush=True)
+    print("PASS (save dir, %s): saves and work copies in its folder, none in the user folder; the bridge's root follows"
+          % source, flush=True)
 
 
 def save_dir_cases(libpath, tmp):
     base = tmp / "profiles"
     base.mkdir()
     cases = [(str(base / "two/saves/"), "ok"), ("saves", "not a whole path")]
+    # (a profile's saves/, LONGSHOT_PROFILE with no HOS_SAVE_DIR: (profile, its saves/, want, a --user named))
+    profiles = [(base / "three", "ok", False), (base / "four", "ok", True)]
     if os.geteuid() != 0:
         locked = base / "locked"
         locked.mkdir()
         (base / "readonly/save").mkdir(parents=True)
         (base / "readonly/save-work").mkdir()
         cases += [(str(locked / "inner"), "could not be made"), (str(base / "readonly"), "cannot write")]
+        (base / "five/saves/save").mkdir(parents=True)
+        (base / "five/saves/save-work").mkdir()
+        (base / "five/saves/save").chmod(0o500)
+        profiles.append((base / "five", "cannot write", False))
         locked.chmod(0o500)
         (base / "readonly/save").chmod(0o500)
     try:
@@ -943,10 +962,19 @@ def save_dir_cases(libpath, tmp):
             user = tmp / ("user-" + want.replace(" ", "-"))
             subprocess.run([sys.executable, "-I", "-B", str(Path(__file__).resolve()), "--save-dir-worker", str(libpath), str(user),
                             save_dir.rstrip("/"), want], env=env, check=True)
+        for profile, want, named in profiles:
+            env = {k: v for k, v in os.environ.items() if k != "HOS_SAVE_DIR"}
+            env["LONGSHOT_PROFILE"] = str(profile)
+            if named:
+                env["T_USER_NAMED"] = "1"
+            user = tmp / ("user-profile-" + profile.name)
+            subprocess.run([sys.executable, "-I", "-B", str(Path(__file__).resolve()), "--save-dir-worker", str(libpath), str(user),
+                            str(profile / "saves"), want], env=env, check=True)
     finally:
         if os.geteuid() != 0:
             (base / "locked").chmod(0o700)
             (base / "readonly/save").chmod(0o700)
+            (base / "five/saves/save").chmod(0o700)
 
 
 def main():

@@ -704,7 +704,8 @@ static int env_line_allowed(const char *name, const char *value) {
        the file select) */
     static const char *const by_name[] = {
         "HOS_AUDIO_DUMP", "HOS_AUDIO_WB_DUMP", "HOS_SHADER_DUMP", "HOS_FS_OVERLAY", "HOS_MODS", "HOS_INPUT_LIVE",
-        "HOS_INPUT_SCRIPT", "HOS_SAMPLE_ALL", "HOS_SLOW_FRAMES", "HOS_CHAIN", "HOS_WATCH", "HOS_CRASH_TEST", "LONGSHOT_BUILDER_HOME", "RX_VK_SHOTS", "RX_VK_SHOT_GO",
+        "HOS_INPUT_SCRIPT", "HOS_SAMPLE_ALL", "HOS_SLOW_FRAMES", "HOS_CHAIN", "HOS_WATCH", "HOS_CRASH_TEST", "LONGSHOT_BUILDER_HOME",
+        "LONGSHOT_PROFILE", "RX_VK_SHOTS", "RX_VK_SHOT_GO",
         "RX_VK_FRAMELOG", "RX_VK_HANG_DUMP", "RX_VK_DUMP", "RX_VK_DUMP_SPV", "RX_VK_DUMP_MESH_SPV", "RX_VK_DUMP_STAGES",
         "RX_VK_DUMP_FAILED", "RX_VK_IR", "RX_VK_MENU_SCRIPT"};
     for (size_t i = 0; i < sizeof by_name / sizeof *by_name; i++) names_file |= !strcmp(name, by_name[i]);
@@ -2193,6 +2194,54 @@ static void refuse_start(const char *code, const char *why) {
     hos_crash_clean_end();   /* (the run's marker removed, as a quit's: no unclean end either) */
     ExitProcess(HOS_EXIT_REFUSED);
 }
+
+/* (longshot) The profile's start slot (host/longshot_profile.h): with LONGSHOT_PROFILE, its profile.json's start_slot
+   handed on as HOS_START_SLOT (0-99), the slot the run starts on, unless the environment or longshot_env.txt set
+   HOS_START_SLOT already (a slot chosen for one run). Set before anything reads the switches (after longshot_env.txt);
+   the log says what it did once it is open (profile_note_log). The pressing is the Skip title mod's (the Mod API's) */
+static char profile_note[512];
+static void profile_start_slot(void) {
+    const char *profile = getenv(LONGSHOT_PROFILE), *have = getenv("HOS_START_SLOT");
+    char path[HOS_PATH_CAP];
+    if (!longshot_profile_file(profile, SEP, path, sizeof path)) return;
+    if (have && *have) {
+        snprintf(profile_note, sizeof profile_note, "profile: %s; HOS_START_SLOT=%s set already, the profile's start slot "
+                 "not read", profile, have);
+        return;
+    }
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        snprintf(profile_note, sizeof profile_note, "profile: %s (no %s: no start slot)", profile, LONGSHOT_PROFILE_FILE);
+        return;
+    }
+    static char text[LONGSHOT_PROFILE_FILE_MAX];
+    const size_t n = fread(text, 1, sizeof text, f);
+    fclose(f);
+    int slot = -1;
+    const char *why = NULL;
+    const int got = n < sizeof text ? longshot_profile_start_slot(text, n, &slot, &why) : (why = "it is too large", -2);
+    if (got == 1) {
+        char set[32];
+        snprintf(set, sizeof set, "%d", slot);
+#ifdef _WIN32
+        SetEnvironmentVariableA("HOS_START_SLOT", set);
+        char put[64];
+        snprintf(put, sizeof put, "HOS_START_SLOT=%s", set);
+        _putenv(put);
+#else
+        setenv("HOS_START_SLOT", set, 1);
+#endif
+        snprintf(profile_note, sizeof profile_note, "profile: %s; its start slot slot_%02d (HOS_START_SLOT=%d)", profile,
+                 slot, slot);
+    } else if (got == 0)
+        snprintf(profile_note, sizeof profile_note, "profile: %s (no start slot)", profile);
+    else
+        snprintf(profile_note, sizeof profile_note, "profile: %s: %s %s: no start slot taken (the run starts as it would "
+                 "without)", profile, got == -1 ? "its start_slot:" : LONGSHOT_PROFILE_FILE ":", why);
+}
+static void profile_note_log(void) {
+    if (profile_note[0]) hos_log("%s", profile_note);
+}
 #ifdef _WIN32
 /* (longshot) On laptops with two GPUs, the drivers run a program on the dedicated one when it exports these (NVIDIA Optimus, AMD
    PowerXpress): without them a laptop could put the game on its integrated GPU, 5 fps */
@@ -2298,6 +2347,7 @@ static int game_main(int argc, char **argv) {
         hos_relaunch_keep_env();
     }
     load_longshot_env();
+    profile_start_slot();   /* (the profile's start_slot as HOS_START_SLOT, after the file, which may set it) */
     hos_profiling_env();   /* (HOS_PROFILE=1, host/profiling.c: after the file, which may set it) */
 #endif
     /* (the settings file, in the user folder: chosen before the crash window's helper, the Discord status and the renderer read
@@ -2426,7 +2476,7 @@ static int game_main(int argc, char **argv) {
         if (!strcmp(argv[i], "--romfs") && i + 1 < argc) hos_romfs_dir = argv[++i];
         else if (!strcmp(argv[i], "--compile-shaders") && i + 1 < argc) i++;   /* (taken above) */
         else if (hos_prepare_arg_switch(argv[i]) && i + 1 < argc) i++;         /* (taken above) */
-        else if (!strcmp(argv[i], "--user") && i + 1 < argc) hos_user_dir = argv[++i];
+        else if (!strcmp(argv[i], "--user") && i + 1 < argc) hos_user_dir = argv[++i], hos_user_named = 1;
         else if (!strcmp(argv[i], "--trace")) hos_trace = 1;
         else if (!strcmp(argv[i], "--prepare-shaders")) {   /* (longshot) a build's last step: no game */
 #ifdef _WIN32
@@ -2451,12 +2501,6 @@ static int game_main(int argc, char **argv) {
         hos_discord_start();
     }
 #endif
-    {   /* (longshot) started by the builder with a profile: its saves/ is the user folder (no move to the per-user place), unless
-           --user named one (host/longshot_exit.h) */
-        static char profile_saves[HOS_PATH_CAP];
-        if (!hos_user_dir && longshot_profile_saves(getenv(LONGSHOT_PROFILE), SEP, profile_saves, sizeof profile_saves))
-            hos_user_dir = profile_saves;
-    }
     static char beside_image[HOS_PATH_CAP], beside_romfs[HOS_PATH_CAP], beside_user[HOS_PATH_CAP];
     if (!image) {   /* (longshot) started with nothing, as a game is: everything beside the executable (the builder's folder) */
         char dir[HOS_PATH_CAP];
@@ -2503,10 +2547,12 @@ static int game_main(int argc, char **argv) {
         hos_hle_stats_start();
     }
     if (!hos_user_dir) hos_user_dir = "user";
-    /* (longshot) HOS_SAVE_DIR, a launcher profile's own saves (host/save_dir.h): an unusable folder refuses the start,
-       and never falls back to the user folder's saves, which may be another profile's */
+    /* (longshot) The run's save folder (host/save_dir.h): HOS_SAVE_DIR's, else a profile's saves/ (LONGSHOT_PROFILE, no
+       --user). An unusable folder refuses the start, and never falls back to the user folder's saves, which may be another
+       profile's */
     if (!hos_save_dir_choose()) refuse_start("save_dir_unusable", hos_save_dir_refused());
-    if (hos_save_dir_chosen()) hos_log("fs: the saves are kept in %s (HOS_SAVE_DIR)", hos_save_dir_chosen());
+    if (hos_save_dir_chosen()) hos_log("fs: the saves are kept in %s (%s)", hos_save_dir_chosen(), hos_save_dir_source());
+    profile_note_log();
     recover_writes();   /* (what a write of a setting that a kill cut left: before anything reads the settings) */
     CreateDirectoryA(hos_user_dir, NULL);
     hos_options_carry();   /* (a game folder's settings from before into the user folder, once: host/options_path.c) */
@@ -2762,6 +2808,7 @@ int main(int argc, char **argv) {
         hos_relaunch_keep_env();
     }
     load_longshot_env();
+    profile_start_slot();   /* (the profile's start_slot as HOS_START_SLOT, after the file, which may set it) */
     hos_profiling_env();   /* (HOS_PROFILE=1, host/profiling.c: after the file, which may set it) */
     hos_options_choose(argc, argv);   /* (before the Discord status reads it, below: host/options_path.c) */
     driver_cache_room();

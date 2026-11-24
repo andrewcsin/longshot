@@ -168,12 +168,12 @@ pub fn hosts() -> Hosts {
     }
 }
 
-/// What the renderer draws of the mods' asks: nothing yet. The Mods tab's per-mod page with the permission prompt,
-/// a mod's shader passes and the world layer are the renderer's still to come; until then their features are absent
-/// and nothing is asked of the player.
+/// What the renderer draws of the mods' asks: the permission prompt (the Mods tab's page 6, `gpu/vk/vk_menu.cpp`
+/// `draw_prompt`, answered by `game_mod_prompt_answer`). A mod's shader passes and the world layer are the renderer's
+/// still to come; until then their features are absent.
 #[must_use]
 pub fn drawn() -> Drawn {
-    Drawn::default()
+    Drawn { prompts: true, ..Drawn::default() }
 }
 
 static MIXER: OnceLock<Arc<Mixer>> = OnceLock::new();
@@ -206,6 +206,17 @@ pub unsafe extern "C" fn game_audio_mix(pcm: *mut i16, frames: usize, channels: 
 mod tests {
     use super::*;
     use host_sys::info::MainImage;
+
+    /// The renderer draws the permission prompt, so `permissions.request` is there and a mod may be asked; a mod's
+    /// shader effects and the world layer are not drawn yet, so they stay absent.
+    #[test]
+    fn the_renderer_draws_the_prompt_and_not_yet_the_effects_or_the_world() {
+        let d = drawn();
+        assert!(d.prompts && !d.effects && !d.world);
+        let present = api::services::features::present(false, d);
+        assert!(present.iter().any(|n| n == "permissions.request"));
+        assert!(!present.iter().any(|n| n == "gfx.effect" || n == "gfx.world"));
+    }
 
     #[test]
     fn the_image_is_code_then_data() {

@@ -17,6 +17,7 @@ mod cmd;
 pub mod cx;
 pub mod error;
 pub mod files;
+mod handle;
 pub mod hash;
 pub mod modhook;
 pub mod ops;
@@ -51,6 +52,7 @@ pub const USAGE: &str = "usage: Longshot.exe [--profile DIR] [--output text|json
     update [id]
     remove <id>
     show <id>[@version]                 a version in the store: its files, source, hash and dates
+    serve                               the mod operations as JSON lines on stdin and stdout (for a launcher)
 
   folder: the mod's folder, with mod.json (default: here).";
 
@@ -89,6 +91,7 @@ fn dispatch(command: &str, rest: &[OsString], cx: &BuilderCx<'_>, out: &mut Out)
         "pack" => cmd::pack::run(rest, cx, out),
         "publish" => cmd::publish::run(rest, cx, out),
         "data" => cmd::data::run(rest, cx, out),
+        "serve" => cmd::serve::run(rest, cx, out),
         "source" => cmd::source::run(rest, cx, out),
         "show" => cmd::show::run(rest, cx, out),
         "install" => cmd::install::run(Op::Install, rest, cx, out),

@@ -1,0 +1,143 @@
+//! `request_trust` `{id}`: the builder's own confirmation window asks the player to trust a mod of the profile, and
+//! the answer is the player's alone. The game, the launcher and the command line ask this way; none records trust
+//! itself.
+//!
+//! What trust is, exactly as the game's loader reads it (api::loader::trust):
+//!
+//! - its code accepted: `trust.json`'s `"accepted"` set to `api::loader::code_hash` of its code files (its
+//!   `sites.toml`, and with `exefs` its ExeFS patches and code modules: `api::loader::folder_code_files`);
+//! - the unsafe tier's permissions its `mod.json` requires (`memory.read`, `memory.write`, `hooks.unsafe`, `native`,
+//!   `exefs`) granted: `trust.json`'s `"granted"`, the ones it had kept. Optional ones stay the game's prompt's.
+//!
+//! The safe tier's grants (the entry's `"granted"` in `profile.json`) are the game's prompt's, and are shown, never
+//! written. A mod already trusted as it is now is answered `{accepted: true}` without asking. The window shows the
+//! mod's name and id, its version, where it came from, its content hash, its code hash and files, and its permissions:
+//! asked, granted already, granted on Accept. On Accept the files are read again under the profile's edit lock and the
+//! trust is written only if they are what the player was shown; on Decline nothing is written.
+
+use std::path::Path;
+
+use serde_json::{Value, json};
+
+use api::loader::trust::is_unsafe;
+
+use crate::cx::{BuilderCx, Confirmation};
+use crate::modhook::Task;
+use crate::ops::{OpError, TrustArgs};
+use crate::profile::{self, Entry, ModInfo, Pin, Profile, Trust, names_text};
+
+/// What the window asked about, to check again before it is written.
+struct Asked {
+    entry: Entry,
+    info: ModInfo,
+    /// Its source's URL, as the store's record says it (a source mod).
+    source: Option<String>,
+}
+
+pub(crate) fn run(task: &Task<'_>, cx: &BuilderCx<'_>, args: &TrustArgs) -> Result<Value, OpError> {
+    let dir = profile::dir_of(cx)?;
+    let asked = read(cx, &dir, &args.id)?;
+    let id = args.id.as_str();
+    let trust = Trust::read(&dir)?;
+    let code_hash = asked.info.code_hash();
+    let unsafe_asked: Vec<String> = asked.info.manifest.permissions.iter().filter(|p| is_unsafe(p)).cloned().collect();
+    let unsafe_had = trust.granted(id);
+    let to_grant: Vec<String> = unsafe_asked.iter().filter(|p| !unsafe_had.contains(p)).cloned().collect();
+    let code_accepted = code_hash.as_ref().is_none_or(|h| trust.accepted(id).as_ref() == Some(h));
+    if code_accepted && to_grant.is_empty() {
+        return Ok(json!({ "accepted": true }));
+    }
+    task.check()?;
+    let window = confirmation(&asked, code_hash.as_deref(), &unsafe_had, &to_grant);
+    if !(cx.confirm)(&window) {
+        return Ok(json!({ "accepted": false }));
+    }
+    task.check()?;
+    {
+        let _lock = profile::edit_lock(&dir)?;
+        let now = read(cx, &dir, id)?;
+        if now.entry.pin() != asked.entry.pin()
+            || now.info.content_hash != asked.info.content_hash
+            || now.info.code_hash() != code_hash
+        {
+            return Err(OpError::refused(format!("{id}: its files changed while you were asked: nothing was trusted")));
+        }
+        let mut trust = Trust::read(&dir)?;
+        if let Some(h) = &code_hash {
+            trust.set(id, "accepted", h)?;
+        }
+        if !to_grant.is_empty() {
+            let mut all = trust.granted(id);
+            for p in &to_grant {
+                if !all.contains(p) {
+                    all.push(p.clone());
+                }
+            }
+            trust.set(id, "granted", &serde_json::to_string(&all).unwrap_or_else(|_| "[]".into()))?;
+        }
+        trust.write()?;
+    }
+    task.profile_changed(code_hash.is_some());
+    Ok(json!({ "accepted": true }))
+}
+
+/// The profile's entry of `id` and what its files are now. A source mod's files must be its release's (the content
+/// hash its entry pins): a store copy that changed is refused.
+fn read(cx: &BuilderCx<'_>, dir: &Path, id: &str) -> Result<Asked, OpError> {
+    let p = Profile::read(dir)?;
+    let entry =
+        p.entry(id).cloned().ok_or_else(|| OpError::new("not_found", format!("{id} is not a mod of this profile")))?;
+    let files = profile::files_of(cx, dir, &entry)?;
+    let info = profile::inspect(&files)?;
+    let source = files.source_url().map(str::to_owned);
+    if info.manifest.id != id {
+        return Err(OpError::refused(format!("{id}: its mod.json names another mod, {}", info.manifest.id)));
+    }
+    if let Some(Pin::Source { hash, .. }) = entry.pin()
+        && hash != info.content_hash
+    {
+        return Err(OpError::refused(format!("{id}: the store's files are not its release's ({hash})")));
+    }
+    Ok(Asked { entry, info, source })
+}
+
+/// The window: what the player is asked, with the facts.
+fn confirmation(asked: &Asked, code_hash: Option<&str>, unsafe_had: &[String], to_grant: &[String]) -> Confirmation {
+    let m = &asked.info.manifest;
+    let source = match asked.entry.pin() {
+        Some(Pin::Manual { path }) => format!("your own: {path} in this profile (not from a source)"),
+        Some(Pin::Source { .. }) => {
+            asked.source.clone().unwrap_or_else(|| "a mod source (the store's record does not say which)".into())
+        }
+        None => "unknown".into(),
+    };
+    let code_files: Vec<String> = asked.info.code.iter().map(|(n, _)| n.clone()).collect();
+    let optional: Vec<String> = m.optional_permissions.clone();
+    let mut body = format!("{} asks for your trust.", m.name);
+    if code_hash.is_some() {
+        body.push_str(
+            " It changes the game's own code (its hook sites or ExeFS patches), which runs as you, outside the \
+             game's sandbox. Accept only if you trust where it comes from.",
+        );
+    }
+    if !to_grant.is_empty() {
+        body.push_str(" It needs permissions of the unsafe tier, which reach past what a mod is normally allowed.");
+    }
+    body.push_str(" The game asked for this; the answer is yours, in Longshot's own window.");
+    Confirmation {
+        title: format!("Trust {}?", m.name),
+        body,
+        facts: vec![
+            ("Mod".into(), format!("{} ({})", m.name, m.id)),
+            ("Version".into(), m.version.to_string()),
+            ("Source".into(), source),
+            ("Content hash".into(), asked.info.content_hash.clone()),
+            ("Code hash".into(), code_hash.unwrap_or("no code of its own").to_owned()),
+            ("Code files".into(), names_text(&code_files)),
+            ("Permissions it requires".into(), names_text(&m.permissions)),
+            ("Optional permissions".into(), names_text(&optional)),
+            ("Granted already".into(), names_text(&[asked.entry.granted(), unsafe_had.to_vec()].concat())),
+            ("Granted on Accept".into(), names_text(to_grant)),
+        ],
+    }
+}

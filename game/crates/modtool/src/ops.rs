@@ -14,10 +14,11 @@
 
 use serde::{Deserialize, Serialize};
 
-/// Who asks: the CLI (the player at a terminal, or the launcher) or the game over its channel.
+/// Who asks: the player (at a terminal, or through the launcher) or the game over its channel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Caller {
-    /// `Longshot.exe mod ...`: may add and remove sources and name a URL.
+    /// The player's own: `Longshot.exe mod ...`, and the launcher over `mod serve`. May add and remove sources and
+    /// name a URL.
     Cli,
     /// The game over the builder's channel: only what the module doc allows.
     Game,
@@ -42,6 +43,8 @@ pub enum Op {
     Remove(RemoveArgs),
     /// Ask the player, in the builder's own window, to trust a mod's code (its content hash and permissions).
     RequestTrust(TrustArgs),
+    /// The load order of a set of mods and what keeps any of them from loading, by the game loader's own rules.
+    Resolve(ResolveArgs),
 }
 
 /// `set_mods`' arguments.
@@ -116,6 +119,25 @@ pub struct RemoveArgs {
 pub struct TrustArgs {
     /// The mod's id (installed in the profile).
     pub id: String,
+}
+
+/// `resolve`'s arguments.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResolveArgs {
+    /// The mods to load, in the list's order, each on.
+    pub mods: Vec<ResolveMod>,
+}
+
+/// One mod of a set to resolve.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResolveMod {
+    /// The mod's id.
+    pub id: String,
+    /// A pinned version (none: the newest there).
+    #[serde(default)]
+    pub version: Option<String>,
 }
 
 /// What an operation failed with: `{"ok": false, "code": ..., "text": ...}`.

@@ -243,6 +243,8 @@ pub fn frame(main: &MainThread, frame: u64) {
         rt.services.frame(main, Phase::Acquire, frame, dt, &mut rt.scripts);
         let Runtime { services, loader, scripts, control, .. } = rt;
         control.frame(main, frame, services, loader, scripts);
+        // (the Debug tab's Inventory page and Switch age row: what the game side read)
+        crate::debug_tab::publish();
     });
 }
 

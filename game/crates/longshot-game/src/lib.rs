@@ -19,6 +19,7 @@
 
 pub mod cheats;
 pub mod control;
+pub mod debug_tab;
 pub mod control_mods;
 pub mod host;
 pub mod hosts;

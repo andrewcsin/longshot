@@ -62,7 +62,7 @@ fn said(r: &Reporter, line: &str) {
 /// programs that driver is not asked for (`cache/longshot_driver_faults.txt`). Whether the shaders were prepared.
 pub fn prepare(exe: &Path, folder: &Path, level: CompileShaders, jobs: usize, r: &Reporter) -> bool {
     r.stage(Stage::Shaders, "Preparing the shaders");
-    match supervised(exe, folder, level, jobs, &|line| said(r, line), &|| false) {
+    match supervised(exe, folder, level, jobs, &|line| said(r, line), &|_| {}, &|| false) {
         Ok(()) => {
             r.progress(1.0);
             true
@@ -71,20 +71,22 @@ pub fn prepare(exe: &Path, folder: &Path, level: CompileShaders, jobs: usize, r:
     }
 }
 
-/// [`prepare`]'s runs under the supervisor, each line of theirs (and the supervisor's) given to `line`, until `stop`
-/// says the build stopped: `Err` says why the shaders were not prepared.
+/// [`prepare`]'s runs under the supervisor, each line of theirs (and the supervisor's) given to `line`, each run's
+/// game process given to `started` as it starts (the memory gate's ticket then counts what it holds, not its whole
+/// need on top), until `stop` says the build stopped: `Err` says why the shaders were not prepared.
 fn supervised(
     exe: &Path,
     folder: &Path,
     level: CompileShaders,
     jobs: usize,
     line: &dyn Fn(&str),
+    started: &dyn Fn(u32),
     stop: &dyn Fn() -> bool,
 ) -> std::result::Result<(), String> {
     let cache = folder.join("cache");
     let _ = std::fs::create_dir_all(&cache);
     let limit = crate::supervisor::entry_limit(crate::env);
-    let start = |extra: &[String]| run_once(exe, folder, level, jobs, extra, line, stop);
+    let start = |extra: &[String]| run_once(exe, folder, level, jobs, extra, line, started, stop);
     let say = |text: String| line(&text);
     match crate::supervisor::supervise(start, &cache, say, limit, crate::supervisor::Policy::default()) {
         Err(e) => Err(e.to_string()),
@@ -109,7 +111,9 @@ const DRAIN: Duration = Duration::from_secs(2);
 
 /// One run of the game's preparation with `extra` after its own arguments, its lines said as they come: its exit
 /// status (a signal's number negated), or `None` when it printed nothing for [`SILENCE`] and was stopped. Ended when
-/// `stop` says so (an `Interrupted` error): the build it was for has stopped.
+/// `stop` says so (an `Interrupted` error): the build it was for has stopped. The game's process id is given to
+/// `started` once it runs.
+#[allow(clippy::too_many_arguments)]
 fn run_once(
     exe: &Path,
     folder: &Path,
@@ -117,6 +121,7 @@ fn run_once(
     jobs: usize,
     extra: &[String],
     line: &dyn Fn(&str),
+    started: &dyn Fn(u32),
     stop: &dyn Fn() -> bool,
 ) -> std::io::Result<Option<i32>> {
     let mut cmd = build_core::child::command(exe);
@@ -125,6 +130,7 @@ fn run_once(
     cmd.env("LONGSHOT_JOBS", jobs.to_string());
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = build_core::child::spawn(&mut cmd)?;
+    started(child.id());
     let (tx, rx) = mpsc::channel::<String>();
     for pipe in [
         child.stdout.take().map(|p| Box::new(p) as Box<dyn std::io::Read + Send>),
@@ -346,14 +352,17 @@ impl Early {
             }
             let quiet = Reporter::to(build_core::report::Format::Text, Box::new(std::io::sink()));
             let _ = build_assets::seed_pipelines(&me.root, &me.staging, &quiet);
-            let Some(_room) = me.gate.enter_beside(PREPARE_MB, &|| me.stopping()) else { return stopped() };
+            let Some(room) = me.gate.enter_beside(PREPARE_MB, &|| me.stopping()) else { return stopped() };
             let t = std::time::Instant::now();
             let exe = me.staging.join("longshot");
             // (each line kept in the channel for the shader step: none lost if the build never gets there)
             let line = |l: &str| {
                 let _ = tx.send(l.to_string());
             };
-            let result = supervised(&exe, &me.staging, me.level, me.jobs, &line, &|| me.stopping());
+            // (each run's game given to the ticket: the gate then counts what it holds as it grows, and only the rest
+            // of its need on top, not its whole need on top of the memory it already took from the free)
+            let result =
+                supervised(&exe, &me.staging, me.level, me.jobs, &line, &|pid| room.started(pid), &|| me.stopping());
             Prepared { result, seconds: t.elapsed().as_secs_f64() }
         });
         *self.started.lock().unwrap_or_else(|e| e.into_inner()) = Some((handle, rx));

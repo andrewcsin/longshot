@@ -1141,12 +1141,18 @@ fn list_error(key: &str) -> String {
 
 // ---- whole tables
 
-fn parse_toml(text: &str, place: &str) -> Result<Table, TableError> {
+pub(crate) fn parse_toml(text: &str, place: &str) -> Result<Table, TableError> {
     text.parse::<Table>().map_err(|e| whole_file(place, format!("not TOML: {}", e.message())))
 }
 
 /// A table's top level checked: its `[[site]]` tables.
-fn top(doc: &Table, place: &str, keys: &[&str], format: i64, build_id: Option<&str>) -> Result<Vec<Value>, TableError> {
+pub(crate) fn top(
+    doc: &Table,
+    place: &str,
+    keys: &[&str],
+    format: i64,
+    build_id: Option<&str>,
+) -> Result<Vec<Value>, TableError> {
     let mut unknown: Vec<&str> = doc.keys().map(String::as_str).filter(|k| !keys.contains(k)).collect();
     if !unknown.is_empty() {
         unknown.sort_unstable();
@@ -1267,12 +1273,15 @@ pub fn parse_definitions(text: &str, place: &str) -> Result<Vec<Table>, TableErr
     Ok(out)
 }
 
-/// A build's locations (format = 2, its build): each name with its location's table, in the file's order.
+/// The top-level keys of a build's locations file: its sites' `[[site]]` and its named locations' `[[location]]`
+/// ([`crate::named`]).
+pub(crate) const BUILD_KEYS: &[&str] = &["format", "build", "site", "location"];
+
+/// A build's locations (format = 2, its build): each name with its location's table, in the file's order. Its
+/// `[[location]]` tables are the named locations', read by [`crate::parse_named`].
 pub fn parse_locations(text: &str, place: &str, build_id: Option<&str>) -> Result<Vec<(String, Table)>, TableError> {
     let mut out: Vec<(String, Table)> = Vec::new();
-    for (i, raw) in
-        top(&parse_toml(text, place)?, place, &["format", "build", "site"], FORMAT, build_id)?.into_iter().enumerate()
-    {
+    for (i, raw) in top(&parse_toml(text, place)?, place, BUILD_KEYS, FORMAT, build_id)?.into_iter().enumerate() {
         let label = label(&raw, i);
         let err = |what: String| TableError { place: place.into(), site: Some(label.clone()), what };
         let t = match raw {

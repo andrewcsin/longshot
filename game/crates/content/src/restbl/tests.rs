@@ -282,3 +282,13 @@ fn nothing_to_fit_and_no_game_table() {
     h.table = Some(GAME_TABLE.to_owned());
     assert_eq!(fit(&t, &h), Err(FitError::GameTableUnread(GAME_TABLE.to_owned())));
 }
+
+#[test]
+fn a_new_files_crc_clash_with_a_game_entry_gets_a_named_entry() {
+    let mut t = Restbl { version: 1, name_len: 160, hashed: vec![(crc32("a/x.bin"), 100)], named: Vec::new() };
+    assert!(t.has_hash_of("a/x.bin"));
+    assert!(t.raise_named("b/y.bin", 50));
+    assert_eq!(t.get("b/y.bin"), Some(50));
+    assert_eq!(t.get("a/x.bin"), Some(100), "the other file's entry is left");
+    assert!(!t.raise_named("b/y.bin", 40));
+}

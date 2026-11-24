@@ -355,6 +355,29 @@ fn a_site_table_with_no_sites_lifts_the_same_files() {
 }
 
 #[test]
+fn a_setjmp_owner_with_more_calls_than_a_slot_holds_stops_the_lift() {
+    let dir = scratch("setjmp5");
+    let o = options(&dir);
+    let image = image::Image::load(&o.image).unwrap();
+    let mut plan = discover(&o, &image).unwrap();
+    // (four: each a return address of the slot)
+    let four: Vec<u64> = (0..4).map(|i| F1 + 4 * i).collect();
+    plan.setjmp_owners.insert(F1, four.clone());
+    check_setjmp_owners(&plan).unwrap();
+    let f = Program::new(&image, &plan, &::edits::Edits::new()).lift(F0).unwrap().body;
+    assert!(
+        f.to_string().contains(&format!("with setjmp ({:x}, {:x}, {:x}, {:x})", four[0], four[1], four[2], four[3]))
+    );
+    // (a synthetic owner of five: refused, by its name, not cut to four)
+    plan.setjmp_owners.insert(F1, (0..5).map(|i| F1 + 4 * i).collect());
+    let e = check_setjmp_owners(&plan).unwrap_err().to_string();
+    assert!(e.contains(&format!("f_{F1:08x}")) && e.contains("5 setjmp calls"), "{e}");
+    let lifted = Program::new(&image, &plan, &::edits::Edits::new()).lift(F0);
+    assert_eq!(lifted.err(), Some(Skip::SetjmpReturns { owner: F1, count: 5 }));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_call_of_a_setjmp_owner_takes_a_host_setjmp() {
     let dir = scratch("setjmp");
     let o = options(&dir);

@@ -155,6 +155,17 @@ pub fn upload_server(upload_api: Option<&str>) -> String {
     base.strip_suffix("/api/v1").unwrap_or(SERVER).to_string()
 }
 
+/// The curl options an upload to `to` starts with: [`CURL_SAFE`](crate::runtimes::CURL_SAFE), HTTPS alone, for the
+/// store; plain HTTP too for an `http://` `FORGEJO_UPLOAD_API` (the server's own address, inside its network), its
+/// redirects still HTTPS alone, as `dev release`'s own asks of it.
+fn put_protocols(to: &str) -> &'static [&'static str] {
+    if to.starts_with("http://") {
+        &["-q", "--globoff", "--proto", "=http,https", "--proto-redir", "=https"]
+    } else {
+        crate::runtimes::CURL_SAFE
+    }
+}
+
 /// The archive at `path` put in the store as `t`'s copy (PUT). A copy there already (409) is kept when it is the same:
 /// its bytes cannot change. Returns the copy's URL.
 pub fn put(path: &Path, t: &Tool) -> Result<String, String> {
@@ -165,7 +176,7 @@ pub fn put(path: &Path, t: &Tool) -> Result<String, String> {
         .ok_or_else(|| format!("RELEASE_TOKEN is needed (a token with write access to {OWNER}'s packages)"))?;
     // (the token by stdin, never on the command line: `-H @-`)
     let mut put = build_core::child::command(curl()?);
-    put.args(crate::runtimes::CURL_SAFE)
+    put.args(put_protocols(&to))
         .args(["-sS", "-X", "PUT", "--max-time", "1800", "-A", "longshot-tools"])
         .args(["-H", "@-", "-H", "Content-Type: application/zstd", "--upload-file"])
         .arg(path)
@@ -225,5 +236,17 @@ mod tests {
         assert_eq!(upload_server(Some("http://forgejo:3000/api/v1/")), "http://forgejo:3000");
         assert_eq!(upload_server(None), SERVER);
         assert_eq!(upload_server(Some("elsewhere")), SERVER, "not an API address: the store's own");
+    }
+
+    #[test]
+    fn an_upload_to_an_http_api_lets_curl_use_http() {
+        // (curl's --proto =https refused the http:// FORGEJO_UPLOAD_API before it asked: "HTTP 000")
+        let http = put_protocols("http://forgejo:3000/api/packages/x");
+        assert_eq!(http[..2], crate::runtimes::CURL_SAFE[..2]);
+        assert!(http.windows(2).any(|w| w == ["--proto", "=http,https"]));
+        assert!(http.windows(2).any(|w| w == ["--proto-redir", "=https"]), "a redirect is still HTTPS alone");
+        let https = put_protocols(&format!("{SERVER}/api/packages/x"));
+        assert_eq!(https, crate::runtimes::CURL_SAFE);
+        assert!(https.windows(2).any(|w| w == ["--proto", "=https"]));
     }
 }

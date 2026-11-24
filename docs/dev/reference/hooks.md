@@ -199,6 +199,11 @@ name: use one only where nothing else finds the site, and never more than the na
 | `allow` | the conditional branch at `offset` taken only when its own test holds and the callback, asked only then, answers non-zero; while the site is off, the branch as the game has it: `if (<its test> && (!on \|\| fn(c))) <its goto>` | `Allow` |
 | `jump` | before the instruction at `offset` (as `before`), a non-zero answer jumps to the instruction at `to`, which starts a block of its own | `Before`, with a goto to `to` |
 
+A `return` site's wrapper calls the body as a plain call, so the hook can run after it: a guest tail call into the
+function is a native call there, its frame kept until the body returns. A loop of tail calls through the function (a
+state machine's `b` back into it) grows the host's stack by the wrapper's frame each time round, where the game's
+does not; put such a site where no tail call cycles through it.
+
 The callback is `int fn(Ctx *A64_NOESC c)` for every form; only `can_return`, `branch`, `allow` and `jump` read the
 answer. A callback is a host call with the context, so at the hook the guest state is synced with the context: the
 registers the callback reads are there, and what it writes is read back after it (`builder/crates/llvm/src/sync.rs`).

@@ -1,6 +1,6 @@
 {
  "generated": "game/tools/schema-gen from game/modapi/schema/*.toml; do not edit",
- "schemaSha256": "ccbc8a671c2f47f30bf54f83c72cb9a47d5b8f3f15d1a43ca3cc5d922a058dc1",
+ "schemaSha256": "148c5762e7dfeafbd58bbbab4b1a3698654488de5a4f3dc36101184027019a35",
  "version": "0.1",
  "modules": [
   {
@@ -1065,6 +1065,10 @@
    "kind": "function"
   },
   {
+   "name": "gfx.model",
+   "kind": "function"
+  },
+  {
    "name": "gfx.world",
    "kind": "namespace"
   },
@@ -1082,6 +1086,10 @@
   },
   {
    "name": "gfx.world.line",
+   "kind": "function"
+  },
+  {
+   "name": "gfx.world.model",
    "kind": "function"
   },
   {
@@ -2551,6 +2559,67 @@
    "dispose": null
   },
   {
+   "name": "Model",
+   "release": "release",
+   "functions": [
+    {
+     "name": "info",
+     "path": "model.info",
+     "permission": "none",
+     "contexts": [
+      "mod"
+     ],
+     "feature": null,
+     "params": [],
+     "returns": {
+      "kind": "record",
+      "name": "ModelInfo"
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "StaleHandleError"
+     ],
+     "interface": null,
+     "handle": "Model",
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "release",
+     "path": "model.release",
+     "permission": "none",
+     "contexts": [
+      "mod"
+     ],
+     "feature": null,
+     "params": [],
+     "returns": null,
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError"
+     ],
+     "interface": null,
+     "handle": "Model",
+     "method": null,
+     "dispose": false
+    }
+   ],
+   "events": [],
+   "methods": [],
+   "dispose": null
+  },
+  {
    "name": "WorldShape",
    "release": "release",
    "functions": [
@@ -2659,6 +2728,81 @@
        "variadic": false,
        "structured": false,
        "record": "WorldStyle",
+       "optional": false
+      }
+     ],
+     "returns": null,
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "StaleHandleError"
+     ],
+     "interface": null,
+     "handle": "WorldShape",
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "setRotation",
+     "path": "worldShape.setRotation",
+     "permission": "gfx.world",
+     "contexts": [
+      "mod"
+     ],
+     "feature": null,
+     "params": [
+      {
+       "name": "rotation",
+       "type": {
+        "kind": "record",
+        "name": "Rotation"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": "Rotation",
+       "optional": false
+      }
+     ],
+     "returns": null,
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "StaleHandleError"
+     ],
+     "interface": null,
+     "handle": "WorldShape",
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "setScale",
+     "path": "worldShape.setScale",
+     "permission": "gfx.world",
+     "contexts": [
+      "mod"
+     ],
+     "feature": null,
+     "params": [
+      {
+       "name": "scale",
+       "type": {
+        "kind": "number"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
        "optional": false
       }
      ],
@@ -5890,6 +6034,139 @@
       "of": {
        "kind": "number"
       }
+     },
+     "feature": null
+    }
+   ]
+  },
+  {
+   "name": "ModelOptions",
+   "options": true,
+   "fields": [
+    {
+     "name": "yaw",
+     "type": {
+      "kind": "unit",
+      "name": "Degrees",
+      "of": {
+       "kind": "number"
+      }
+     },
+     "feature": null
+    },
+    {
+     "name": "pitch",
+     "type": {
+      "kind": "unit",
+      "name": "Degrees",
+      "of": {
+       "kind": "number"
+      }
+     },
+     "feature": null
+    },
+    {
+     "name": "roll",
+     "type": {
+      "kind": "unit",
+      "name": "Degrees",
+      "of": {
+       "kind": "number"
+      }
+     },
+     "feature": null
+    },
+    {
+     "name": "scale",
+     "type": {
+      "kind": "number"
+     },
+     "feature": null
+    },
+    {
+     "name": "color",
+     "type": {
+      "kind": "string"
+     },
+     "feature": null
+    },
+    {
+     "name": "occlude",
+     "type": {
+      "kind": "enum",
+      "name": "WorldOcclude"
+     },
+     "feature": null
+    },
+    {
+     "name": "maxDistance",
+     "type": {
+      "kind": "unit",
+      "name": "Metres",
+      "of": {
+       "kind": "number"
+      }
+     },
+     "feature": null
+    },
+    {
+     "name": "fade",
+     "type": {
+      "kind": "unit",
+      "name": "Metres",
+      "of": {
+       "kind": "number"
+      }
+     },
+     "feature": null
+    }
+   ]
+  },
+  {
+   "name": "ModelInfo",
+   "options": false,
+   "fields": [
+    {
+     "name": "triangles",
+     "type": {
+      "kind": "int"
+     },
+     "feature": null
+    },
+    {
+     "name": "vertices",
+     "type": {
+      "kind": "int"
+     },
+     "feature": null
+    },
+    {
+     "name": "textures",
+     "type": {
+      "kind": "int"
+     },
+     "feature": null
+    },
+    {
+     "name": "bytes",
+     "type": {
+      "kind": "int"
+     },
+     "feature": null
+    },
+    {
+     "name": "min",
+     "type": {
+      "kind": "record",
+      "name": "Vec3"
+     },
+     "feature": null
+    },
+    {
+     "name": "max",
+     "type": {
+      "kind": "record",
+      "name": "Vec3"
      },
      "feature": null
     }
@@ -11340,6 +11617,48 @@
      "handle": null,
      "method": null,
      "dispose": false
+    },
+    {
+     "name": "model",
+     "path": "gfx.model",
+     "permission": "gfx.world",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "gfx.model",
+     "params": [
+      {
+       "name": "path",
+       "type": {
+        "kind": "string"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      }
+     ],
+     "returns": {
+      "kind": "handle",
+      "name": "Model"
+     },
+     "async": true,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError",
+      "LimitError",
+      "NotFoundError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": null,
+     "dispose": false
     }
    ],
    "filters": [],
@@ -11577,6 +11896,70 @@
        "variadic": false,
        "structured": false,
        "record": "BillboardOptions",
+       "optional": true
+      }
+     ],
+     "returns": {
+      "kind": "handle",
+      "name": "WorldShape"
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError",
+      "LimitError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "model",
+     "path": "gfx.world.model",
+     "permission": "gfx.world",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "gfx.world.model",
+     "params": [
+      {
+       "name": "model",
+       "type": {
+        "kind": "handle",
+        "name": "Model"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      },
+      {
+       "name": "at",
+       "type": {
+        "kind": "record",
+        "name": "Vec3"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": "Vec3",
+       "optional": false
+      },
+      {
+       "name": "options",
+       "type": {
+        "kind": "record",
+        "name": "ModelOptions"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": "ModelOptions",
        "optional": true
       }
      ],

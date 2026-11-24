@@ -1171,6 +1171,8 @@ page).
   library or native run stands in: the build leaves such a module out with its reason (`game_files::modules::refusal`,
   "running that start-up when the game is built is not supported yet"), which the build log and the Mods tab's
   "left out" line show. Revisit after #2286 and the new IR settle.
+- **Mods' glTF models are lit by one fixed light from above** (`shaders/model.frag`'s `kLight`) where the spec's 10.1
+  asks for the scene's sun: use the game's sun direction once the renderer exposes it.
 
 ## Errors
 
@@ -1390,7 +1392,7 @@ hooks generic names (`hos_oot_state` is `game_state`). The Rust exports those na
 | `host/modapi/rules.c` | `api::services::rules` |
 | `host/modapi/game_events.c`, `text_shown.c`, `worldstate.c`, `world.c`, `travel.c` | `api::services::{game,world}` (`reload.c`: `api::services::reload`, above) |
 | `host/modapi/memory.c`, `hooks.c` | `api::services::{memory,hooks}`; the in-place visits through `longshot-game::hosts::InPlaceVisits` and `game_sites::phase::in_place`; `host/game/sites.c`'s `hos_modsite_engine_*` are `chain::add` and `chain::remove_retired` |
-| `host/modapi/gfx.c`, `gfx_world.c` | `api::services::gfx` (post-process passes, the world layer); the renderer's lists in `longshot-game::{post,world}` (`game_post_passes`, `game_post_report`, `game_world_draws`) |
+| `host/modapi/gfx.c`, `gfx_world.c` | `api::services::gfx` (post-process passes, the world layer); the renderer's lists in `longshot-game::{post,world}` (`game_post_passes`, `game_post_report`, `game_world_draws`, `game_world_models`); the glTF models (new: `api::services::models`, `content::assets::gltf`) |
 | `host/texture_packs.c/h`, `host/modapi/recipes.c`, `host/ktx2_decode.c/h` | the rules and formats in `content::textures` (the index, the numbers, `recipe.json`, an upscale recipe's job) and `content::assets::ktx2`; the start in `api::textures` (`Loader::texture_packs` lists the packs); the renderer's `game_texture_replacement*` and the upscale job's thread in `longshot-game::textures`; the sun's shadows' recipe in the shadows system mod (`resolution_with`) |
 | `host/bwav_write.c/h`, `host/modapi/content.c`'s `make_bntx`/`make_bwav` | `content::assets::bwav` (the writer, its reader and the mixer's step), `content::assets::recipe` (the output recipes' makers) |
 | `gpu/vk/fx_spirv.h` (`fx_spirv_check`, `fx_spirv_source`), as the host's check | `longshot-game::spirv` (the renderer keeps its header for its own check) |

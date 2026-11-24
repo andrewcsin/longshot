@@ -1,14 +1,16 @@
-# The module "longshot/gfx": the mod's own screen effects (spec 10.3). The game side's half is api::services::gfx
-# (published through longshot-game::post), the renderer's
-# gpu/vk/vk_effects.cpp, and the template a shader keeps gpu/vk/fx_spirv.h; docs/modding/gfx.md is the guide, and
-# docs/dev/reference/architecture.md#screen-effects the renderer's rules.
+# The module "longshot/gfx": the mod's own screen effects (spec 10.3) and glTF models (spec 10.1). The game side's half
+# is api::services::gfx (effects published through longshot-game::post; models read by content::assets::gltf in
+# api::services::models and drawn through the world layer), the renderer's gpu/vk/vk_effects.cpp, and the template a
+# shader keeps gpu/vk/fx_spirv.h; docs/modding/gfx.md is the guide, and docs/dev/reference/architecture.md#screen-effects
+# the renderer's rules.
 
 [namespace]
 name = "gfx"
 since = "0.1"
 doc = """Graphics of the mod's own (spec 10): screen effects, GLSL fragment shaders the renderer runs as a pass over the \
 picture at a point the mod names. A shader sees the picture and its params, nothing else, and nothing reads its output \
-back. Shapes drawn inside the scene are its world layer, `gfx.world`; models come later."""
+back; and the mod's own glTF models (`model`), which its world layer (`gfx.world`) draws inside the scene with its \
+shapes."""
 
 [[function]]
 name = "effect"
@@ -26,3 +28,19 @@ ts = "effect(options: EffectOptions): Effect"
 params = [{ name = "options", type = "value", doc = "`{ shader, at?, params? }`." }]
 returns = { type = "Effect", doc = "The effect, live until it is released or the mod stops." }
 throws = ["LimitError"]
+
+[[function]]
+name = "model"
+since = "0.1"
+permission = "gfx.world"
+contexts = ["mod"]
+doc = """Reads one of the mod's glTF 2.0 models, a `.glb` or a `.gltf` (with its `.bin` and images beside it, in the mod's \
+folder), off the game's thread, for `gfx.world.model` to draw. What is drawn is its default scene's triangles with each \
+node's transform, in each material's base colour (its colour and its PNG texture; alpha opaque, masked or blended); \
+skins, animations, morph targets, the other PBR inputs, vertex colours and JPEG textures are not read (a JPEG is \
+refused: save PNG). A file that requires an extension, or is not glTF, is refused with ArgumentError saying why; a \
+missing one is NotFoundError. Limits: 200,000 triangles and 16 textures of at most 2048 pixels a side a model, its \
+files 64 MB; the mod's models together hold at most 64 MB once read, and 4 load at once (LimitError)."""
+params = [{ name = "path", type = "string", doc = "The model, relative to the mod's folder with `/` between folders: `models/hat.glb`." }]
+returns = { type = "Model", async = true, doc = "The model, read." }
+throws = ["NotFoundError", "LimitError"]

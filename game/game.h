@@ -377,6 +377,45 @@ typedef struct {
 } GameWorldList;
 /* The shapes to draw this frame. Any thread; the list stays valid until the generation changes twice */
 const GameWorldList *game_world_draws(void);
+/* The world layer's models (gfx.world.model): a mod's glTF model (game/crates/content assets::gltf, read by
+   api::services::models) drawn at a transform in its base colours. Each names its mesh, which the renderer copies once
+   by its id (gpu/vk/world_models.h) and draws in the scene with the shapes (MkwVkHost version 56) */
+enum { GAME_MODEL_OPAQUE = 0, GAME_MODEL_MASK = 1, GAME_MODEL_BLEND = 2 };
+typedef struct {
+    uint32_t first, count;       /* its triangles: count indices (a multiple of 3) from first in the mesh's */
+    float color[4];              /* its base colour factor, linear RGBA 0 to 1 */
+    int32_t texture;             /* its base colour texture, an index into the mesh's textures; -1 none */
+    uint32_t alpha;              /* GAME_MODEL_* */
+    float cutoff;                /* MASK: drawn where its alpha is at least this */
+} GameModelPart;
+typedef struct {
+    uint32_t width, height;
+    const uint8_t *rgba;         /* RGBA8 in sRGB, rows top first, width x height */
+} GameModelTexture;
+typedef struct {
+    uint64_t id;                 /* never another mesh's in a run: the renderer keeps its copy and buffers by it */
+    uint32_t vertex_count, index_count, part_count, texture_count;
+    const float *vertices;       /* 8 floats a vertex: position (metres, the model's own space), normal, uv */
+    const uint32_t *indices;     /* three a triangle, counter-clockwise from its front, each below vertex_count */
+    const GameModelPart *parts;
+    const GameModelTexture *textures;
+} GameModelMesh;
+typedef struct {
+    uint64_t id;                 /* its shape's, stable while it lives */
+    const GameModelMesh *mesh;
+    float transform[12];         /* the world from its own space: 3 rows of 4, rotation and scale, then the position */
+    float color[4];              /* a tint its colours are multiplied by, RGBA 0 to 1, sRGB (as GameWorldDraw's) */
+    uint32_t occlude;            /* 0 hidden behind the scene, 1 faded, 2 drawn over it */
+    float max_distance, fade;    /* not drawn past max_distance from the eye, faded over its last fade */
+} GameWorldModel;
+typedef struct {
+    uint64_t generation;         /* the shapes' (game_world_draws'): published with them */
+    uint32_t count;
+    const GameWorldModel *models;
+} GameWorldModelList;
+/* The models to draw this frame. Any thread; the list (and the meshes it names) stays valid until the generation
+   changes twice */
+const GameWorldModelList *game_world_models(void);
 
 /* ---- the mods' network engine (host/broker_net.c; the broker too: it is the same binary, and reads the table, not the
    game's memory) */

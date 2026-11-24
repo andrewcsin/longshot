@@ -2,14 +2,23 @@
 // host checks them, and the list of primitives the host would hand the renderer this frame (gpu/vk/mod_world.h). Nothing
 // is drawn: a test reads game.gfx.world.shapes (each shape as the mod set it) or game.gfx.world.items() (the frame's
 // primitives: a box as its 12 edges, a circle as its 48 segments, a shape that follows an actor at the actor's place).
+// A mod's glTF models (gfx.model, as api::services::models) are looked at, not read: the path and the file's first bytes
+// are checked (a .glb's magic, a .gltf's JSON with asset.version 2.x), and game.gfx.world.models lists them; what the
+// game's reader refuses inside a file (content::assets::gltf) and the triangles' cap are the game's to say.
+
+import fs from "node:fs";
+import path from "node:path";
 
 import { ApiError } from "./services.js";
 import { imagePathProblem } from "./fake-ui.js";
+import { look, pathProblem } from "./fake-files.js";
 
 export const WORLD_CAPS = Object.freeze({ shapes: 2000, items: 16384, text: 128, segments: 48, distance: 2000,
-  origin: 100000, widthMin: 0.5, widthMax: 16, sizeMin: 0.02, sizeMax: 50, pixelsMin: 4, pixelsMax: 540, radius: 1000 });
+  origin: 100000, widthMin: 0.5, widthMax: 16, sizeMin: 0.02, sizeMax: 50, pixelsMin: 4, pixelsMax: 540, radius: 1000,
+  modelFile: 64 << 20, scaleMin: 0.001, scaleMax: 1000, angle: 3600 });
 const OCCLUDE = ["hide", "fade", "none"];
-const KINDS = ["line", "box", "circle", "billboard"];
+const KINDS = ["line", "box", "circle", "billboard", "model"];
+const handleId = (h) => (h !== null && typeof h === "object" ? h.id : h);
 const utf8 = (s) => Buffer.byteLength(s, "utf8");
 
 function point(where, what, v) {
@@ -53,6 +62,113 @@ export class FakeWorld {
     /** The live shapes, in the order they were made: { id, kind, a, b, radius, color, width, occlude, maxDistance, fade,
      *  image, text, background, size, pixels, visible, follow: {id, generation} | null }. */
     this.shapes = [];
+    /** The mod's models: { id, path, ready, released } (read at the call: none waits, as 4 may in the game). */
+    this.models = [];
+  }
+
+  /** gfx.model(path): the path and the file's first bytes checked, the Promise settled with the model's handle */
+  _model(p, promise) {
+    const where = "longshot/gfx model()";
+    const why = pathProblem(p);
+    if (why)
+      throw new ApiError("ArgumentError", `${where}: ${why}`);
+    if (!/\.(glb|gltf)$/i.test(p))
+      throw new ApiError("ArgumentError", `${where}: ${p}: a model is a glTF file, .glb or .gltf`);
+    const l = look(this._game.modDir, p);
+    if (l.kind !== "file") {
+      promise.reject("NotFoundError", `${where}: ${l.kind === "folder" ? `${p} is a folder, not a file` : l.why}`);
+      return;
+    }
+    if (l.size > WORLD_CAPS.modelFile) {
+      promise.reject("ArgumentError", `${where}: ${p}: ${l.size} bytes: a model is at most ${WORLD_CAPS.modelFile} with its files`);
+      return;
+    }
+    const bytes = fs.readFileSync(path.join(this._game.modDir, ...p.split("/")));
+    let ok = bytes.subarray(0, 4).toString("latin1") === "glTF";
+    if (!ok) {
+      try {
+        ok = /^2\./.test(String(JSON.parse(bytes.toString("utf8"))?.asset?.version ?? ""));
+      } catch {
+        ok = false;
+      }
+    }
+    if (!ok) {
+      promise.reject("ArgumentError", `${where}: ${p}: not glTF 2.0`);
+      return;
+    }
+    const m = { id: this._next++, path: p, ready: true, released: false };
+    this.models.push(m);
+    promise.resolve({ $handle: "Model", id: m.id, generation: 1 });
+  }
+
+  _liveModel(h, method) {
+    const m = this.models.find((x) => x.id === handleId(h) && !x.released);
+    if (!m)
+      throw new ApiError("StaleHandleError", `Model.${method}(): the model was released`);
+    return m;
+  }
+
+  _modelInfo(h) {
+    this._liveModel(h, "info");
+    // (the fake does not read the file: its size is the game's to say)
+    return { triangles: 0, vertices: 0, textures: 0, bytes: 0, min: { x: 0, y: 0, z: 0 }, max: { x: 0, y: 0, z: 0 } };
+  }
+
+  _modelRelease(h) {
+    const m = this.models.find((x) => x.id === handleId(h));
+    if (m)
+      m.released = true;
+  }
+
+  _rotation(where, what, r) {
+    const ok = r !== null && typeof r === "object" && ["yaw", "pitch", "roll"].every((k) => typeof r[k] === "number" &&
+      Number.isFinite(r[k]) && Math.abs(r[k]) <= WORLD_CAPS.angle);
+    if (!ok)
+      throw new ApiError("ArgumentError", `${where}: ${what} is {yaw, pitch, roll} in degrees, each a number within ${WORLD_CAPS.angle}`);
+    return { yaw: r.yaw, pitch: r.pitch, roll: r.roll };
+  }
+
+  _scale(where, what, k) {
+    if (typeof k !== "number" || !(k >= WORLD_CAPS.scaleMin && k <= WORLD_CAPS.scaleMax))
+      throw new ApiError("ArgumentError", `${where}: ${what} is from ${WORLD_CAPS.scaleMin} to ${WORLD_CAPS.scaleMax}`);
+    return k;
+  }
+
+  /** gfx.world.model(model, at, options?) */
+  _modelShape(model, at, options) {
+    const where = "gfx.world.model()";
+    const m = this._liveModel(model, "draw");
+    const s = this._new("model");
+    s.model = m.path;
+    s.a = point(where, "at", at);
+    const o = fields(where, "options", options, ["yaw", "pitch", "roll", "scale", "color", "occlude", "maxDistance", "fade"]);
+    s.rotation = this._rotation(where, "options' yaw, pitch and roll", { yaw: o.yaw ?? 0, pitch: o.pitch ?? 0, roll: o.roll ?? 0 });
+    if (o.scale !== undefined)
+      s.scale = this._scale(where, "options.scale", o.scale);
+    if (o.color !== undefined)
+      s.color = color(where, "options.color", o.color);
+    if (o.occlude !== undefined) {
+      if (!OCCLUDE.includes(o.occlude))
+        throw new ApiError("ArgumentError", `${where}: options.occlude is one of ${OCCLUDE.join(", ")}`);
+      s.occlude = o.occlude;
+    }
+    this._distances(where, o, s);
+    this._room(where, true, this._cost(s));
+    return this._add(s);
+  }
+
+  _setRotation(id, rotation) {
+    const s = this._live(id, "setRotation");
+    if (s.kind !== "model")
+      throw new ApiError("ArgumentError", `WorldShape.setRotation(): setRotation is a model's; this is a ${s.kind}`);
+    s.rotation = this._rotation("WorldShape.setRotation()", "rotation", rotation);
+  }
+
+  _setScale(id, scale) {
+    const s = this._live(id, "setScale");
+    if (s.kind !== "model")
+      throw new ApiError("ArgumentError", `WorldShape.setScale(): setScale is a model's; this is a ${s.kind}`);
+    s.scale = this._scale("WorldShape.setScale()", "scale", scale);
   }
 
   _items() {
@@ -60,7 +176,7 @@ export class FakeWorld {
   }
 
   _cost(s) {
-    if (s.kind === "line") return 1;
+    if (s.kind === "line" || s.kind === "model") return 1;
     if (s.kind === "box") return 12;
     if (s.kind === "circle") return WORLD_CAPS.segments;
     return s.text !== null ? utf8(s.text) + (s.background !== null ? 1 : 0) : 1;
@@ -95,8 +211,9 @@ export class FakeWorld {
     if (o.color !== undefined)
       t.color = color(where, "style.color", o.color);
     if (o.width !== undefined) {
-      if (t.kind === "billboard")
-        throw new ApiError("ArgumentError", `${where}: style.width is a line's: a billboard's size is its options' size or pixels`);
+      if (t.kind === "billboard" || t.kind === "model")
+        throw new ApiError("ArgumentError", `${where}: style.width is a line's: a billboard's size is its options' size or `
+          + "pixels, a model's its scale");
       if (typeof o.width !== "number" || !(o.width >= WORLD_CAPS.widthMin && o.width <= WORLD_CAPS.widthMax))
         throw new ApiError("ArgumentError", `${where}: style.width is from ${WORLD_CAPS.widthMin} to ${WORLD_CAPS.widthMax} pixels`);
       t.width = o.width;
@@ -111,9 +228,9 @@ export class FakeWorld {
   }
 
   _new(kind) {
-    return { id: 0, kind, a: null, b: null, radius: null, color: kind === "billboard" ? 0xffffffff : 0xffcc00ff, width: 2,
-      occlude: "hide", maxDistance: 60, fade: null, image: null, text: null, background: null, size: 0.5, pixels: null,
-      visible: true, follow: null };
+    return { id: 0, kind, a: null, b: null, radius: null, color: kind === "billboard" || kind === "model" ? 0xffffffff
+      : 0xffcc00ff, width: 2, occlude: "hide", maxDistance: 60, fade: null, image: null, text: null, background: null,
+      size: 0.5, pixels: null, visible: true, follow: null, model: null, rotation: null, scale: 1 };
   }
 
   _add(s) {
@@ -252,7 +369,10 @@ export class FakeWorld {
 
   _release(id) { this.shapes = this.shapes.filter((x) => x.id !== id); }
 
-  _gone() { this.shapes = []; }
+  _gone() {
+    this.shapes = [];
+    this.models = [];
+  }
 
   /**
    * The primitives the host would hand the renderer this frame, in order: { kind: "line" | "quad" | "text", a, b?, color,
@@ -285,6 +405,9 @@ export class FakeWorld {
           for (let bit = 1; bit < 8; bit <<= 1)
             if (!(i & bit))
               line(c[i], c[i | bit]);
+      } else if (s.kind === "model") {
+        // (following an actor: the offset from the actor's place; the fake does not turn it with the actor's facing)
+        out.push({ kind: "model", a: at(s.a), model: s.model, rotation: s.rotation, scale: s.scale, ...common });
       } else if (s.kind === "circle") {
         const n = WORLD_CAPS.segments;
         for (let i = 0; i < n; i++) {

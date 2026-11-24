@@ -195,6 +195,24 @@ pub struct WorldImage {
     pub height: u32,
 }
 
+/// A mod's glTF model, read (`gfx.model`): what the renderer copies once, by its id, and draws at each
+/// [`WorldDrawShape::Model`].
+#[derive(Debug)]
+pub struct WorldMesh {
+    /// Its id, never another mesh's in a run: the renderer keeps its buffers by it.
+    pub id: u64,
+    /// Its vertices, triangles, parts and textures.
+    pub model: content::assets::gltf::Model,
+    /// Its bytes charged to its mod while anything holds it (none in a test's).
+    pub charge: Option<super::models::Charge>,
+}
+
+impl PartialEq for WorldMesh {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
+}
+
 /// A world shape's geometry, in metres of the game's world.
 #[derive(Debug, Clone, PartialEq)]
 pub enum WorldDrawShape {
@@ -223,6 +241,13 @@ pub enum WorldDrawShape {
         size: f32,
         /// Sized in pixels on the screen, not metres in the world.
         pixels: bool,
+    },
+    /// A model of the mod's.
+    Model {
+        /// Its mesh.
+        mesh: Arc<WorldMesh>,
+        /// The world from its own space: 3 rows of 4, its rotation and scale, then its position.
+        transform: [f32; 12],
     },
 }
 
@@ -438,6 +463,8 @@ pub struct Drawn {
     pub effects: bool,
     /// The renderer draws the world layer (`game_world_draws`): `gfx.world`.
     pub world: bool,
+    /// The renderer draws the world layer's models (`game_world_models`): `gfx.model` and `gfx.world.model`.
+    pub models: bool,
 }
 
 /// The host's parts the services use, each optional.

@@ -418,6 +418,13 @@ export const services = {
   "worldShape.unfollow": (game, id) => game.gfx.world._unfollow(id),
   "worldShape.setVisible": (game, id, visible) => game.gfx.world._setVisible(id, visible),
   "worldShape.release": (game, id) => game.gfx.world._release(id),
+  "worldShape.setRotation": (game, id, rotation) => game.gfx.world._setRotation(id, rotation),
+  "worldShape.setScale": (game, id, scale) => game.gfx.world._setScale(id, scale),
+  // a mod's glTF models (lib/fake-world.js, as api::services::models): a Model crosses as {$handle, id, generation}
+  "gfx.model": (game, p, promise) => game.gfx.world._model(p, promise),
+  "gfx.world.model": (game, model, at, options) => game.gfx.world._modelShape(model, at, options),
+  "model.info": (game, h) => game.gfx.world._modelInfo(h),
+  "model.release": (game, h) => game.gfx.world._modelRelease(h),
 
   // rules (host/modapi/rules.c): checked as the host checks them, given to the game's table after update
   "rules.remove": (game, rule) => game._ruleRemove(rule),

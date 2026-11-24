@@ -56,6 +56,7 @@ pub mod inspect;
 pub mod items;
 pub mod longshot;
 pub mod memory;
+pub mod models;
 pub mod native;
 pub mod net;
 pub mod reload;
@@ -77,7 +78,7 @@ pub struct ServicesConfig {
     pub disk: Arc<dyn Disk>,
     /// `<user>/modstore`.
     pub storage_root: PathBuf,
-    /// `<HOS_SAVE_DIR>/modstore` when the run keeps its saves there: the per-save stores' root (`StorageConfig`'s
+    /// `<profile>/saves/modstore` when the run keeps its saves in a launcher profile: the per-save stores' root (`StorageConfig`'s
     /// `save_root`); `None` under `storage_root`.
     pub save_storage_root: Option<PathBuf>,
     /// `HOS_MODS_LIST`'s path (the storage profile's), when the launcher names one.
@@ -140,6 +141,7 @@ pub struct Services {
     hooks: RefCell<hooks::HooksService>,
     hosts: RefCell<host::Hosts>,
     gfx: RefCell<gfx::GfxService>,
+    models: RefCell<models::ModelsService>,
     files: RefCell<files::FilesService>,
     content: RefCell<content::ContentService>,
     audio: RefCell<audio::AudioService>,
@@ -201,6 +203,7 @@ impl Services {
             hooks: RefCell::default(),
             hosts: RefCell::default(),
             gfx: RefCell::default(),
+            models: RefCell::default(),
             files: RefCell::default(),
             content: RefCell::default(),
             audio: RefCell::default(),

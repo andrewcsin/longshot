@@ -8,7 +8,8 @@ A mod can run **its own GLSL fragment shader over the picture**: a colour grade,
 CRT look, an underwater tint. The renderer draws it as one full-screen pass at the point the mod names, before or after
 the upscaler, and always before the game's HUD. The shader sees the picture and its own params, nothing else, and
 nothing reads its output back into a script. This is `longshot/gfx` (the Modding API spec's 10.3), with the permission
-`gfx.shader`. Shapes drawn inside the scene (lines, boxes, billboards) are its world layer: [World drawing](world.md).
+`gfx.shader`. Shapes and the mod's own glTF models drawn inside the scene (lines, boxes, billboards, `model`) are its
+world layer: [World drawing](world.md).
 
 ```js
 import gfx from "longshot/gfx";

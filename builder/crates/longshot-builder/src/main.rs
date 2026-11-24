@@ -428,10 +428,18 @@ fn build_options(a: &Args, builder: &str, version: &Path) -> Result<BuildOptions
 }
 
 /// A build or an update by the builder of stamp `builder`, in the version folder `version`.
-fn build_cmd(a: &Args, builder: &str, version: &Path) -> ExitCode {
+fn build_cmd(a: &Args, release: Option<&str>, builder: &str, version: &Path) -> ExitCode {
     let done = match build_options(a, builder, version) {
-        // (with --output user: shown to a person as it goes)
-        Ok(o) => play::shown_build(&o, run_build, format(a), Some("Longshot is building the game")),
+        // (with --output user: shown to a person as it goes; its end sent with --send-build-statistics, as play's)
+        Ok(o) => {
+            let kind =
+                if a.command == "build" { crash::build_report::FIRST_BUILD } else { crash::build_report::UPDATE };
+            after::build_began(&o, kind);
+            let done = play::shown_build(&o, run_build, format(a), Some("Longshot is building the game"));
+            after::build_ended(&done, release, builder);
+            after::wait_sent();
+            done
+        }
         Err(e) => Err(say_error(&Reporter::stdout(format(a)), e, None)),
     };
     match done {
@@ -1003,6 +1011,11 @@ fn main() -> ExitCode {
         }
         _ => {}
     }
+    // (the player's yes to build statistics, which a launcher passes to build and update as to play: after.rs)
+    let mut args = args;
+    if matches!(args.first().map(String::as_str), Some("build" | "update")) {
+        after::take_statistics(&mut args);
+    }
     let a = match parse(&args) {
         Ok(a) => a,
         Err(Usage(why)) => return usage_error(why, args.windows(2).any(|w| w[0] == "--output" && w[1] == "json")),
@@ -1019,7 +1032,9 @@ fn main() -> ExitCode {
         Reporter::stdout(format(&a)).stage(Stage::Tools, "Unpacking the builder's tools (once for this release)");
     }
     if matches!(a.command.as_str(), "build" | "update") {
-        return build_cmd(&a, &builder_stamp(&exe, carried::SOURCES), exe.parent().unwrap_or(Path::new(".")));
+        let release = build_driver::sources::carried_release(carried::SOURCES).map(|(release, _)| release);
+        let builder = builder_stamp(&exe, carried::SOURCES);
+        return build_cmd(&a, release.as_deref(), &builder, exe.parent().unwrap_or(Path::new(".")));
     }
     if a.command == "verify" {
         on_panic(format(&a), a.log.iter().cloned().collect());

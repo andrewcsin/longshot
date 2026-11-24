@@ -141,6 +141,8 @@ elements retain their usual placement, including the width limit on very wide sc
 | | Character shadow bias | A depth bias `<units>,<slope>` on the characters' own shadow maps, so Link and the ferns do not shadow themselves black in the shade; units 0 or less: the game's own (for this run only) | `250000,0` |
 | | Sun shadow bias | A depth bias `<units>,<slope>` on the sun's shadow cascades; empty: 3,4 past 4096 texels, none below; `0,0`: the game's own (for this run only) | Empty |
 | | Simulated turf | Game's uses the original simulated turf. Select Longshot to show its presets and live controls. Renderer changes apply live. | Game's |
+| | Turn off fluid simulation | Off, On. Stops the game's fluid simulation, including the fluid effects on the original simulated turf and ground mist. Can improve performance on lower-end systems. | Off |
+| | Hide ground mist | Off, On. Hides low ground mist while its fluid simulation and simulated turf keep running. | Off |
 | | Colour vision correction | Off, Protan (red-green), Deutan (red-green), Tritan (blue-yellow). Changes apply immediately. | Off |
 | | GPU device | Auto, or each graphics card by name (after a restart) | Auto |
 | | Headset | Off, On: the game on a screen in an OpenXR headset (after a restart; [what it needs](advanced.md#headset)) | Off |

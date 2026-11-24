@@ -409,7 +409,8 @@ const PLACED: Record<string, readonly string[]> = {
   ],
   graphics_detail: [
     "anisotropic_filtering", "grass_distance", "shadow_resolution", "shadow_steady_fit", "tree_shadow_smoothing",
-    "tree_shadow_radius", "character_shadow_bias", "sun_shadow_bias", "> sim_turf_settings",
+    "tree_shadow_radius", "character_shadow_bias", "sun_shadow_bias", "> sim_turf_settings", "fluid_simulation_off",
+    "ground_mist_off",
   ],
   graphics_accessibility: [
     "colour_vision",

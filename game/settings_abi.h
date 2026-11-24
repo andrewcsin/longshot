@@ -3,7 +3,7 @@
 #pragma once
 #include <stdint.h>
 
-#define LS_SETTINGS_LAYOUT 0xf27e6e31ed705b3aull   /* the fields' hash: a snapshot of another is refused */
+#define LS_SETTINGS_LAYOUT 0xc26fd260aa1e9b1aull   /* the fields' hash: a snapshot of another is refused */
 #define LS_SETTINGS_ID_BYTES 512
 
 /* The game's settings a native side reads, as the game holds them now: the renderer gets one at its start and at
@@ -158,6 +158,7 @@ typedef struct LsSettings {
     int32_t controller_menu_button;          /* controller_menu_button (interface: renderer, host) */
     int32_t compact_menu_key;                /* compact_menu_key (interface: renderer, host) */
     int32_t command_palette_key;             /* command_palette_key (interface: renderer, host) */
+    int32_t ground_mist_off;                 /* ground_mist_off (fluid-effects: renderer) */
     int32_t hdr;                             /* hdr (hdr: renderer) */
     int32_t hdr_paper_white;                 /* hdr_paper_white (hdr: renderer) */
     int32_t hdr_peak_brightness;             /* hdr_peak_brightness (hdr: renderer) */
@@ -417,6 +418,7 @@ typedef struct LsSettings {
     X(controller_menu_button, "controller_menu_button") \
     X(compact_menu_key, "compact_menu_key") \
     X(command_palette_key, "command_palette_key") \
+    X(ground_mist_off, "ground_mist_off") \
     X(hdr, "hdr") \
     X(hdr_paper_white, "hdr_paper_white") \
     X(hdr_peak_brightness, "hdr_peak_brightness") \

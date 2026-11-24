@@ -92,6 +92,7 @@ FROZEN = {   # (a key: the value its row saves, as players' files hold them)
     "fps_counter_position": "&opts.fps_corner",
     "fps_counter_size": "&opts.fps_size",
     "fps_graph_slowmo": "game:FPS_COUNTER",   # (new: the graph's hidden slow motion, a developer's check)
+    "fluid_simulation_off": "game:FLUID_EFFECTS",
     "frame_generation": "&opts.framegen",
     "frame_generation_by": "&opts.framegen_by",
     "dlss_fg_through": "&opts.dlss_fg_through",   # (main #2926: who runs DLSS FG, NVIDIA Streamline or NGX)
@@ -107,6 +108,7 @@ FROZEN = {   # (a key: the value its row saves, as players' files hold them)
     "game_queue_priority": "&opts.game_queue_priority",
     "game_speed": "&opts.realtime",
     "grass_distance": "&opts.grass_distance",
+    "ground_mist_off": "game:FLUID_EFFECTS",
     "sim_turf_actor_blades": "&turf_density",
     "sim_turf_actor_fade_start": "&turf_fade_start",
     "sim_turf_actor_preset": "&turf_preset",

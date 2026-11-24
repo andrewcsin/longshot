@@ -1,0 +1,20 @@
+[package]
+name = "sysmod-fluid-effects"
+description = "Fluid simulation and ground mist controls"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+name = "sysmod_fluid_effects"
+
+[dependencies]
+api.workspace = true
+
+[dev-dependencies]
+game-sites = { workspace = true, features = ["fake"] }
+
+[lints]
+workspace = true

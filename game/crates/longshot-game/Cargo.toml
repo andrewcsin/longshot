@@ -34,6 +34,7 @@ sysmod-camera-centering.workspace = true
 sysmod-cheats.workspace = true
 sysmod-hdr.workspace = true
 sysmod-grass.workspace = true
+sysmod-fluid-effects.workspace = true
 sysmod-scene.workspace = true
 sysmod-shadows.workspace = true
 sysmod-prompts.workspace = true

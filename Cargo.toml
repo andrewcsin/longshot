@@ -66,6 +66,7 @@ members = [
     "game/mods/cheats",
     "game/mods/hdr",
     "game/mods/grass",
+    "game/mods/fluid-effects",
     "game/mods/scene",
     "game/mods/shadows",
     "game/mods/prompts",
@@ -147,6 +148,7 @@ sysmod-camera-centering = { path = "game/mods/camera-centering" }
 sysmod-cheats = { path = "game/mods/cheats" }
 sysmod-hdr = { path = "game/mods/hdr" }
 sysmod-grass = { path = "game/mods/grass" }
+sysmod-fluid-effects = { path = "game/mods/fluid-effects" }
 sysmod-scene = { path = "game/mods/scene" }
 sysmod-shadows = { path = "game/mods/shadows" }
 sysmod-prompts = { path = "game/mods/prompts" }

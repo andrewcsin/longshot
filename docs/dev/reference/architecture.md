@@ -614,6 +614,98 @@ untouched when no mod has a UI.
    gives it back when no snapshot names the image, and draws a canvas's commands into the draw list of the frame, cut to
    its box (`gpu/vk/vk_modui.cpp` `draw_canvas`). With no mod image there is no decoding thread.
 
+## Texture packs replace at upload
+
+How a texture pack's image takes a game texture's place (the Modding API spec's 6.3, spike S5; a pack's author reads
+[assets/modding/docs/textures.md](../../../assets/modding/docs/textures.md)). The rules live in `gpu/vk/texture_pack.h` (no Vulkan, tested by
+`tests/test_texture_pack.py`); `gpu/vk/vk_texture.cpp`'s `pack_*` functions and the game side's `game/crates/longshot-game`
+`textures.rs` (through `game/game.h`'s `game_texture_replacement*`) follow them.
+
+1. **A texture is known by its bytes, never by its address.** The renderer's texture is a GPU address and a descriptor, and
+   the game moves its textures (the game side's texture compaction), so nothing else names it. For each texture a pack
+   replaces, the game side gives the renderer its data's size, signature and full hash in the file the game is served
+   (`GameTextureReplacement`), worked out by `game_init` before the renderer starts and fixed from then on. The game side
+   (`api::textures::start`, the rules in `content::textures`) names a pack's images from the texture index,
+   `modcache/texture_index.txt`, made once from the player's own RomFS (each `.bntx.zs` file's header, made again when
+   the texture files or their sizes change), and keeps each replaced texture's numbers in `modcache/texture_hashes.txt` by
+   its served file's source, size and time, so a later start reads only what changed.
+2. **Two stages, and the second only on a candidate.** At a texture's first whole upload, for each replaced size equal to the
+   storage's or up to `kSlack` (256 KB) below it, the shape-free `texture_ahead::signature` (eight runs of 64 bytes, read where
+   they are); only when one matches, the full XXH64 over that size as `astc_reuse::Hasher` makes it. An ASTC texture's
+   `blocks_hash`, made at every first whole upload already (`reuse_upload`, through `blocks_hash_memoized`), is that hash when
+   the sizes are equal. Other formats are hashed only while a pack is on.
+3. **The override is a separate image, for sampling only.** The game's image is uploaded as always; the pack's image (any
+   size, its own full chain of levels made by blits, RGBA8 viewed as UNORM or sRGB as the game's view is) is used by
+   `texture_view(..., ViewUse::Sample)` for a view of the whole texture (every level from the first, one 2D layer) in a
+   normalized format of up to 10 bits a channel (the 8-bit ones, the 5-6-5, 5-5-5-1, 4-4-4-4 and 10-10-10-2 packings, BC1 to
+   BC5 and BC7, ASTC). Its swizzle is the game's from the descriptor and the view, before what the game's own image needs for
+   its storage (the 5-5-5 formats' R and B swap): the pack's image is plain RGBA. A channel the game's format lacks reads as
+   it would there (G and B zero, A one: an R8 or BC4 texture's replacement gives red alone). Copies, render passes, storage
+   views and views of some levels keep the game's image, so the game's content is never lost and nothing the game reads back
+   changes. A shader's texel fetch through a sampled view cannot be told from a sample there: it reads the pack's image at
+   the game's coordinates (a limit; textures loaded from `.bntx` files are sampled).
+4. **The override follows the texture's bytes.** `texture_written` (the GPU rendered, copied or stored into it) takes it
+   away. An upload after the first (the CPU wrote the storage, a page it shares was written, the game made a texture again in
+   storage it used before) looks the texture up again: the override stays with the same bytes, goes with others, and comes
+   with another replaced texture's. When it comes or goes, or an image becomes ready, the draws' resolved views go stale by
+   `texture_pack_generation`: `texture_view_of`'s cache checks it on every hit (after `RX_VK_EXACT_STALE`'s path, which keeps
+   a view through another texture's going, never through this), and so does the descriptor reuse (`DescBound::pgen`). Not
+   `destroy_gen`, which the upscalers read as a texture gone. A view still resolved to an image let go would sample freed
+   memory.
+5. **The game's thread never waits for a pack, and a pack's images are in the budget.** Images are decoded by the game side
+   (`game_texture_replacement_image`, size capped at `GAME_TEXTURE_PACK_MAX_SIDE` and the device's largest 2D image) on the
+   renderer's `lsmod-texdec` thread; until one is ready its textures sample their own image. At most `kPackFrameBytes`
+   (64 MB) of them go to the GPU a frame, the rest the next. One image serves every texture with those bytes; while held its
+   bytes count in the texture cache's (`total_bytes`), and the ones no texture uses are kept up to `kPackKeep` (512 MB), then
+   let go oldest first, once the GPU is done with them. The pack image's layout change, copy and blits go on the upload
+   command buffer, submitted before the recording that samples it.
+6. **No pack, nothing runs.** `pack_on()` asks the game side once (`MkwVkHost` version 54: `host->version >= 54` and the three
+   members set, then `game_texture_replacement(0, ...)`); with no replacement nothing is hashed beyond what the ASTC reuse
+   does and no thread is made. `RX_VK_TEX_PACKS=0` draws the game's own textures with packs on, for an A/B.
+7. **Unverified (S5): the uploaded storage is the BRTI's data byte for byte**, including the padding of its levels. The check
+   is one game run, twice: `RX_VK_LOG_TEX_HASH=1` in one area (each first whole upload's L.size, full hash and signature;
+   with a pack on, also over the replaced sizes the slack reaches), written to `logs/longshot_texture_hashes.txt`, never to
+   the log (the lines are hashes of the game's data, and the log goes into crash reports and the Bug report); copy that file
+   aside after each run and compare it with the game files' index. No tool reads the file yet (the C era's `nx2/texture_index.py --check-log` is not in this tree): compare its
+   sizes and hashes with those of `modcache/texture_hashes.txt` by hand.
+
+The renderer also exports `mkwvk_texture_decode` (`gpu/vk/texture_decode.cpp`, looked up by name by `host/rx_backend.c` when
+the back end loads, given to the game side as `hos_texture_decode`): level 0 of a BNTX texture made RGBA8 on the CPU for an
+upscale recipe's job, by texdecode's block-linear and ASTC decoders and its own BC1 to BC5 and BC7 ones (`tests/test_texture_decode.py`).
+
+## Render-target recipes
+
+A mod with `gfx.textures` may size some of the game's render targets with a `recipe.json`, and ask for an upscale of its
+textures ([assets/modding/docs/textures.md](../../../assets/modding/docs/textures.md#recipes)); `api::textures::start`
+reads it at the game side's start (`content::textures::recipe` checks it), before the packs.
+
+1. **Only the game side's own list.** `content::textures::recipe::TARGETS` lists the scalable targets and their sizes;
+   each is a target the game side already sizes for a setting, and a recipe picks one of those sizes (the largest not
+   over the scale asked). `sunShadow` is Shadow resolution's sizes (the shadows system mod: the game's own 1600, 2200,
+   3072). Adding a target means one more setting that sizes it through code already proven, never a new size the
+   game's code was not run with.
+2. **The player's setting wins.** The shadows system mod takes the recipe (`api::textures::target_level`) only where
+   the row is Auto (`resolution_with`).
+3. **No recipe, nothing read**: one file looked for in each `gfx.textures` mod's folder at the start.
+4. **An upscale recipe runs no model in the game.** Its `upscale` part
+   ([textures.md](../../../assets/modding/docs/textures.md#upscale-recipes)) is checked (a `https` address, a
+   SHA-256, a weight-only format: ONNX or safetensors; a scale of 2 to 4; name patterns) and becomes a job number made
+   from the whole recipe. The start writes the launcher's runner its job, `modcache/upscale/<owner>__<name>/<job>/`, the
+   textures the patterns name in the player's index, and, once the runner's `done.json` says that job, walks the job's
+   `textures/` as the mod's pack before the mod's own `textures/` (authored images win). What the runner makes is made
+   from the game: it stays in `modcache/`. The game fetches nothing for a recipe and starts no runner.
+5. **The runner reads the game's own pictures, which the game writes off its start.** For a job not done, the start
+   only collects the textures (`content::textures::upscale::collect`: plain 2D, made at most 8192 a side, 2^28 input
+   pixels a job); a thread of their own (`lsmod-upscale`, `longshot-game::textures`) reads level 0 of each from the
+   file the game is served for it (a mod's file in the game's place is what is upscaled), has the renderer's decoder
+   make it RGBA8 on that thread, and writes `in/<file>/<name>.png`, then `job.json` last, each texture with its `"in"`
+   (`api::textures::write_job`). The decoder is `gpu/vk/texture_decode.cpp`'s `mkwvk_texture_decode`, an export the
+   host looks up by name as `mkwvk_close_asked` is, as soon as it loaded the module, and gives the game side as
+   `hos_texture_decode`. Values as stored (no sRGB conversion), one channel as grey, two as red and green. A format it
+   does not take is left out of the job. `in/sources.txt` holds each picture's served file (path, size, time): a later
+   start makes only what changed, and none without a recipe whose job is not done (gate 5). With no decoder (the
+   renderer did not load) no job is written.
+
 ## The Insert menu
 
 Every row of the Insert (F1) menu belongs to a feature module: one feature's rows in a file of `gpu/vk/menu/`, with the

@@ -608,7 +608,7 @@
    "risk": "low",
    "told": "Can change how the game looks with its own pictures",
    "since": "0.1",
-   "host": "a texture pack's textures/ and recipe.json (the texture packs' and recipes' code, not yet in the Rust game side)",
+   "host": "a texture pack's textures/ and recipe.json (api::textures at the start; the renderer replaces at upload, gpu/vk/texture_pack.h)",
    "system": false
   },
   {

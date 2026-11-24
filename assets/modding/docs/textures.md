@@ -4,13 +4,12 @@ A texture pack replaces the game's textures with your own images, at any resolut
 when the game uploads the texture: the game's files, memory and resource size table are not touched, so a pack cannot cause
 the endless loading screens that oversized RomFS textures do, and your images are decoded by Longshot, never by the game.
 
-> **Where this stands.** Not in this Longshot: the game side that reads texture packs and recipes is not yet in the
-> Rust game side ([How it works](#how-it-works)), so a pack is not applied. What follows is the format, kept for when it
-> is; no game run has confirmed yet that every texture is recognised (spike S5: [below](#if-a-texture-is-not-replaced)). Packs of authored PNG
-> or uncompressed KTX2 images; a pack may also carry a [recipe](#recipes): render targets sized, and an
-> [upscale recipe](#upscale-recipes), a model the launcher applies to the player's own textures. The game's half of
-> upscale recipes is built (the recipe checked, the runner's job written, its results used); the launcher's runner is not
-> yet.
+> **Where this stands.** Built: the game side reads packs and recipes at the start, and the renderer swaps the images
+> in at upload ([How it works](#how-it-works)). Not yet confirmed in a game run: that every texture is recognised (spike
+> S5: [below](#if-a-texture-is-not-replaced)). Packs of authored PNG or uncompressed KTX2 images; a pack may also carry a
+> [recipe](#recipes): render targets sized, and an [upscale recipe](#upscale-recipes), a model the launcher applies to
+> the player's own textures. The game's half of upscale recipes is built (the recipe checked, the runner's job written,
+> its results used); the launcher's runner is not yet.
 
 - [What a pack is](#what-a-pack-is)
 - [Naming the game's textures](#naming-the-games-textures)
@@ -70,19 +69,13 @@ Every texture file of your game is also in its `textures` list ([`longshot mod d
 Game data page). The names come from **your own copy of the game**: the texture index, `modcache/texture_index.txt` in the game folder, a
 list of every texture of every `.bntx.zs` file, made from your RomFS (it stays on your PC; never share it). The game makes
 it at the first start with a texture pack on (the log says how long it took: each texture file's header is read, once),
-and the command below makes it too. To see the names, with both forms and each texture's size:
+and again when the game's texture files change. It is plain text, a line a texture, tab-separated: its file, its name,
+its format (hex), width, height, levels, kind (`2d`, `array`, `3d`, `cube`), and where its data is in the file:
 
 ```
-mise run texture-names <game folder> --match "*Grass*"
-python -I nx2/texture_index.py --list <game folder> --match "*Grass*"     (the same, without mise)
+Tex/Grass_A_Alb/Grass_A_Alb.bntx.zs   Grass_A_Alb   2d06   1024   1024   11   2d   4096   1398128
 ```
 
-```
-textures/Grass_A_Alb.png                       textures/Tex/Grass_A_Alb/Grass_A_Alb.png          1024x1024 format 2d06
-(the name is in 2 files: use the long form)    textures/UI/Other/Shared_Name.png                   32x16   format 0b01
-```
-
-`--match` takes a glob (`*_Alb`, any case) or a part of the path. `--all` lists the textures that cannot be replaced too.
 The name tells you what a texture is for, as the game's own tools named them: `_Alb` is the colour (albedo), `_Nrm` a
 normal map, `_Rgh` roughness, `_AO` ambient occlusion.
 
@@ -137,10 +130,10 @@ and while the game runs, `vk: texture packs: texture #... : <file>:<name> from <
 
 The texture is recognised by its bytes, which is checked against the game's file when it is uploaded. That the two are the
 same, byte for byte, for every texture is the part not yet confirmed in a game run (spike S5); a texture whose upload
-differs from its file stays the game's own. For Longshot's developers, the run that settles it: start the game twice in
-one area with `RX_VK_LOG_TEX_HASH=1`, keeping each run's `logs/longshot_texture_hashes.txt` (the hashes go there, never
-to the log, which crash reports carry), then `python -I nx2/texture_index.py --check-log <file 1> <file 2> --index <game
-folder> --romfs <romfs>` reports how many uploads the index knows and whether their bytes are the file's.
+differs from its file stays the game's own. For Longshot's developers, the run that settles it: start the game twice in one area with `RX_VK_LOG_TEX_HASH=1`,
+keeping each run's `logs/longshot_texture_hashes.txt` (the hashes go there, never to the log, which crash reports
+carry), and compare each upload's size and hash there with the index's textures' (`modcache/texture_hashes.txt` holds
+the numbers of the textures a pack replaces).
 
 `RX_VK_TEX_PACKS=0` draws the game's own textures with packs on, to compare.
 
@@ -226,5 +219,6 @@ The game never runs a model and never fetches anything for a recipe. A recipe is
 
 For Longshot's developers: [the architecture's Texture packs replace at upload](../../../docs/dev/reference/architecture.md#texture-packs-replace-at-upload)
 has the renderer's rules and [architecture: render-target recipes](../../../docs/dev/reference/architecture.md#render-target-recipes)
-the recipes'. The texture packs' and the recipes' game-side code (the C's `host/texture_packs.c` and
-`host/modapi/recipes.c`) is not in the Rust game side yet.
+the recipes'. The game side's code is `game/crates/content`'s `textures` (the index, the numbers, `recipe.json`, an upscale
+job) and `assets::ktx2`, `game/crates/api`'s `textures` (the start) and `game/crates/longshot-game`'s `textures` (what the
+renderer is given, and the upscale job's thread).

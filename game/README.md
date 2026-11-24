@@ -145,15 +145,13 @@ What stands in for something not in this tree yet, or binds what will move:
   layer's is served whole, `host/mods.c`'s `merge_archives`); a new actor's skin and the checks of a mod's model and
   animations (the C's `RomfsAssets` makers) are not made, a pack spec's `skin` lines are passed over; the game's
   behaviour-tree schema (`modcache/ainb-schema.txt`) is not made, so a tree that adds nodes is refused; a
-  `content.sound` is not made (no BWAV writer, below); `modcache/files/` is not swept. None of it has run in the
+  `content.sound` is not made (the writer does not call the BWAV maker yet); `modcache/files/` is not swept. None of it has run in the
   game yet.
 - The rule sites (`rules.lifeHit`, `rules.lifeInit*`, `rules.heal`/`fall`/`rupees`, `rewards.*`, `rules.price*`,
   `rules.bottle`, `actors.write`, `actors.bind`, `actors.answers.*`, `actors.lights`) are placed for the supported
   build, with the C era's rules over a table in the lifter (`builder/crates/edits`' rules), but no game run of this
   tree has shown them at work yet. In a build whose table does not place them their features are absent (`has()`
   false: `game_sites::placed`).
-- Texture packs and upscale recipes (the C's `host/texture_packs.c`, `host/modapi/recipes.c`) and the BWAV writer
-  (`host/bwav_write.c`) are not ported.
 - The unsafe tier's build side: nothing in the builder places a mod's `sites.toml`, `loader::switch::apply` has no
   caller, and a mod's `exefs/` and `vslot` sites are not built.
 - The game's memory for the mod API (`longshot-game::hosts::Memory`) is `hos_mem_region` and the guest window: the

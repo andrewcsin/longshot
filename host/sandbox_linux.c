@@ -35,7 +35,7 @@
 #include "romfs_index.h"   /* (hos_romfs_index_nup_of: the player's .nup the RomFS is read from in place) */
 #ifndef HOS_SANDBOX_TEST
 #include "hos_atomic_file.h"
-#include "save_dir.h"   /* (HOS_SAVE_DIR's folder, chosen and made before the rules: hos_main.c main) */
+#include "save_dir.h"   /* (the profile's saves/, chosen and made before the rules: hos_main.c main) */
 #else
 const char *hos_save_dir_chosen(void);   /* (host/save_dir.h's; the test's own stand-in) */   /* (the test's own: it has no Win32 layer) */
 #define HOS_AF_NEW ".hosnew"
@@ -226,31 +226,31 @@ static char *read_small(const char *path, size_t cap, size_t *len) {
     if (len) *len = n;
     return t;
 }
-/* mods.json's place, as the game side's loader finds it (game/crates/api/src/loader list_path): HOS_MODS_LIST's (the
-   launcher's list for an instance), else beside HOS_OPTIONS_FILE's settings, else the game folder's */
+/* the list of mods' place, as the game side's loader finds it (game/crates/api/src/loader list_path): HOS_MODS_LIST's (a
+   launcher profile's profile.json), else the game folder's mods.json */
 static const char *mods_list_path(const char *game) {
-    if (env("HOS_MODS_LIST")) return whole(env("HOS_MODS_LIST"), NULL);
-    const char *dir = parent_of(whole(env("HOS_OPTIONS_FILE"), NULL));
-    return keep("%s/mods.json", dir ? dir : game);
+    return env("HOS_MODS_LIST") ? whole(env("HOS_MODS_LIST"), NULL) : keep("%s/mods.json", game);
 }
 /* mods-trust.json's place, as the game side has it (game/crates/api/src/loader/trust.rs path): beside the list, named after
-   it (mods.json's is mods-trust.json, x.json's x-trust.json); the game folder's own when the list is in the game folder's
-   user/ folder, which the sandbox lets the game write */
+   it (mods.json's is mods-trust.json, x.json's x-trust.json; but a launcher profile's profile.json has trust.json); the
+   game folder's own when the list is in the game folder's user/ folder, which the sandbox lets the game write */
 static const char *trust_path_of(const char *list, const char *game) {
     if (!list || !*list) return NULL;
     const char *slash = strrchr(list, '/');
     const char *name = slash ? slash + 1 : list;
     size_t stem = strlen(name);
     if (stem > 5 && !strcmp(name + stem - 5, ".json")) stem -= 5;
+    const char *trust = "-trust.json";   /* (after the stem; a profile's is the whole name) */
+    if (!strcmp(name, "profile.json")) stem = 0, trust = "trust.json";
     if (slash && slash > list) {
         const char *part = slash;   /* (the list's folder's own name: list[part, slash)) */
         while (part > list && part[-1] != '/') part--;
         size_t g = strlen(game);
         while (g > 1 && game[g - 1] == '/') g--;
         if (slash - part == 4 && !strncmp(part, "user", 4) && part > list && (size_t)(part - 1 - list) == g && !strncmp(list, game, g))
-            return keep("%.*s/%.*s-trust.json", (int)g, game, (int)stem, name);
+            return keep("%.*s/%.*s%s", (int)g, game, (int)stem, name, trust);
     }
-    return keep("%.*s%.*s-trust.json", (int)(name - list), list, (int)stem, name);
+    return keep("%.*s%.*s%s", (int)(name - list), list, (int)stem, name, trust);
 }
 /* the player's .nup the RomFS is read from in place: named by the game files' index beside the image (host/romfs.c
    hos_romfs_index_beside; the game folder's when started with nothing), read from its header now, before the game opens it */
@@ -300,7 +300,7 @@ static void user_folders(int argc, char **argv, const char *game_dir, SbxInput *
         char *last = strrchr(up, '/');
         if (last && last != up) *last = 0, sync_dir(up);
     }
-    /* (HOS_SAVE_DIR's folder, made by hos_save_dir_choose: synced as the user folder, and given the save tree's rights) */
+    /* (the profile's saves/, made by hos_save_dir_choose: synced as the user folder, and given the save tree's rights) */
     if ((in->save_dir = hos_save_dir_chosen())) {
         sync_dir(in->save_dir);
         char up[PATH_MAX];
@@ -794,8 +794,8 @@ int hos_sandbox_start(int argc, char **argv) {
         say("sandbox: the run before this restart did not confine this process whole (%s): it confines itself, the "
             "broker of the run before kept", why);
     }
-    say(broker ? "sandbox: the broker runs (mods' network and local IPC, crash reports, links and folders opened go through it)"
-               : "sandbox: the broker could not be started: no mods' network or local IPC, crash reports or links from inside the sandbox");
+    say(broker ? "sandbox: the broker runs (mods' network and local IPC, links and folders opened go through it)"
+               : "sandbox: the broker could not be started: no mods' network or local IPC or links from inside the sandbox");
 
     SbxInput in;
     memset(&in, 0, sizeof in);
@@ -826,8 +826,7 @@ int hos_sandbox_start(int argc, char **argv) {
        game/crates/api/src/services/items.rs), language.txt, mouse_sens.txt. Each written in place where no stand-in can be
        made beside it (host/hos_atomic_file.h), so each is made now when it is not there: a rule names a file that is */
     const char *options = hos_options_file()[0] ? hos_options_file() : NULL;
-    const char *game_options = keep("%s/longshot_options.ini", game);
-    prepare_file(options, getenv("HOS_OPTIONS_FILE") ? NULL : game_options, has_settings, "");
+    prepare_file(options, keep("%s/longshot_options.ini", game), has_settings, "");
     writable_file(&in, options);
     const char *mods_list = mods_list_path(game);
     const char *items = in.user_dirs[0] ? keep("%s/longshot_mod_items.txt", in.user_dirs[0]) : NULL;

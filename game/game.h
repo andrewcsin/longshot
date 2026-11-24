@@ -46,7 +46,9 @@ void hos_game_layout_log(void);             /* what it moved or made, once the l
    for mods") */
 int game_mod_tool(int argc, char **argv);
 /* The start's own arguments, after game_mod_tool returned -1 and before the options file, the sandbox and the mods are
-   looked at: --mod-tests <folder> (else HOS_MOD_TESTS) sets the switches the rest of the start follows for the game's
+   looked at: LONGSHOT_PROFILE=<folder>, a launcher profile, sets its mods' switches (HOS_MODS_LIST, HOS_MODS; one set
+   already wins: docs/dev/reference/profiles.md; its settings, saves and start slot are the host's: longshot_profile.h);
+   --mod-tests <folder> (else HOS_MOD_TESTS) sets the switches the rest of the start follows for the game's
    test mode (HOS_MOD_TESTS made whole, HOS_MODS, HOS_MOD_TESTS_ONLY, HOS_MODS_LIST, HOS_MOD_TESTS_PLAYER_LIST; the
    results' folder made and emptied), and --mod-dev dev mode. -1: the game starts; else the run did not start (a path
    too long: said on stderr) and this is the exit code. The host's main thread, before any other thread */
@@ -248,6 +250,8 @@ typedef struct GameModsSnapshot {
     int safe_start;                            /* a Safe start (no mods but Longshot's "always" ones): 0 not, 1 set for the
                                                   game (HOS_NO_MODS: a restart keeps it), 2 the tab's (op 7), this start's */
     int nrebuild;                              /* mods on whose code waits for a build: a restart goes through the builder */
+    int builder;                               /* the game has a channel to the builder that started it: such a restart can
+                                                  build the game (0: the code waits until the game is started by it) */
 } GameModsSnapshot;
 /* The newest rows (reading 1: the tab is open, its rows built again each frame while it is). The renderer's menu
    thread, one caller */
@@ -265,10 +269,11 @@ int game_mod_setting_set(const char *id, const char *key, const char *json);
 void game_mod_permission_set(const char *id, const char *name, int on);
 /* The player's answer to the prompt numbered serial (ignored when it is not the one waiting any more) */
 void game_mod_prompt_answer(uint32_t serial, int allow);
-/* The exit status a restart the menu asked ends the game with: 0 to start it again as before, else the builder's
-   "rebuild needed" status (a mod on whose code waits for a build, and the builder started the game: it updates the game
-   and starts it again; game/crates/longshot-game rebuild.rs). host/hos_relaunch.c, at the window's close for a restart */
-int game_restart_exit(void);
+/* Whether a restart the menu asked goes through the builder: 1 when a mod on waits for a build and the builder that
+   started the game took restart_to_apply over its channel (it builds the game and starts it again: the host exits with
+   0), else 0 (the host starts the game again as before). game/crates/longshot-game rebuild.rs; host/hos_relaunch.c, at
+   the window's close for a restart */
+int game_restart_via_builder(void);
 
 /* ---- files (host/nn_fs.c, host/prompts.c): what the mods replace, and the stand-ins for damaged files. Any thread */
 int hos_mods_romfs(const char *rel, char *out, size_t cap);   /* the mods' file served for a RomFS path: 1, or 0 the game's */

@@ -14,6 +14,7 @@ host-sys.workspace = true
 oot.workspace = true
 game-sites.workspace = true
 api.workspace = true
+profile-mods.workspace = true
 content.workspace = true
 script.workspace = true
 serde_json.workspace = true

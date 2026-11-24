@@ -41,8 +41,8 @@ impl BuildId {
             _ => (d | 0x20) - b'a' + 10,
         };
         let mut out = [0u8; 8];
-        for (byte, pair) in out.iter_mut().zip(digits.chunks_exact(2)) {
-            *byte = (value(pair[0]) << 4) | value(pair[1]);
+        for (byte, &[hi, lo]) in out.iter_mut().zip(digits.as_chunks::<2>().0) {
+            *byte = (value(hi) << 4) | value(lo);
         }
         Ok(Self(out))
     }
@@ -403,10 +403,13 @@ mod tests {
     use super::*;
     use crate::vm::tests::{CODE_LEN, Fake, HEAP};
 
+    /// A mod's `cheats` folder: each file's name and bytes; `None` when it has none.
+    type CheatFolder = Option<Vec<(String, Vec<u8>)>>;
+
     /// Mods and their cheats folders' files, by name.
     #[derive(Default)]
     struct Source {
-        mods: Vec<(String, Option<Vec<(String, Vec<u8>)>>)>,
+        mods: Vec<(String, CheatFolder)>,
     }
 
     impl Source {

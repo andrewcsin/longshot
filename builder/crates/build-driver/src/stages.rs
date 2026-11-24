@@ -44,6 +44,8 @@ pub struct Patches {
     pub list: String,
     /// How many files apply (code or data); 0: the image is the game's own.
     pub applied: usize,
+    /// The switch table the game folder keeps (`exefs_switch.txt`, `game_files::switches`); empty: no switch.
+    pub switches: String,
 }
 
 /// How the romfs was placed for the game.
@@ -185,6 +187,8 @@ pub struct LiftAsk {
     pub jobs: usize,
     /// The lifts' store.
     pub store: Option<PathBuf>,
+    /// The mods' own hook sites the build took ([`crate::modsites`]): placed after the game's, listed in gen/.
+    pub mod_sites: Vec<sites::modsites::ModTable>,
 }
 
 /// What a lift did, as the driver needs it.
@@ -270,6 +274,7 @@ pub fn lift_options(ask: &LiftAsk) -> lift::whole::LiftOptions {
     o.jobs = ask.jobs.max(1);
     o.store = ask.store.clone();
     o.profiling = ask.profiling.clone();
+    o.mod_sites = ask.mod_sites.clone();
     // (the units' texts, 5.7 GB on the game, are made as the compile needs them and not kept; LONGSHOT_KEEP_IR=1 keeps
     // them in gen/ to read or compare)
     o.keep_text = crate::env("LONGSHOT_KEEP_IR").is_some_and(|v| v == "1");

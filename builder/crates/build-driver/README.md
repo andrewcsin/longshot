@@ -14,6 +14,8 @@ folder; `longshot-builder` is a thin command over it.
 - [`src/read.rs`](src/read.rs): `ReadStage`, the read stage over `game-files` and `image`;
   [`src/hle.rs`](src/hle.rs): the symbols the image binds to the host; [`src/clashes.rs`](src/clashes.rs): a mod's
   ExeFS patch that would stop a hook site refused, naming it.
+- [`src/modsites.rs`](src/modsites.rs): the mods' own hook sites the build takes (accepted, with `hooks.unsafe`), handed
+  to the lift, and the game folder's `mod_sites.txt`.
 - [`src/folder.rs`](src/folder.rs): the game folder's checks, the files swapped in, `longshot_build.json` for `update`;
   [`src/verify.rs`](src/verify.rs): `longshot-builder verify`, the folder checked against the installed note, and
   repaired.

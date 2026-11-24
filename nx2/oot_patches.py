@@ -20,8 +20,10 @@ Each is a runtime switch where it can be, so the game's own path stays reachable
   camera each frame by the speeds the right stick's turn functions return in s0; hos_camera_scale multiplies them at each of
   their returns, 1.0 as shipped. Even the fastest of the game's own camera speeds turned slowly for players.
 - The OptimizeChangeBank thread's allocations tried again when their heap is full (host/oot_heap_retry.c): f_804566e0's two
-  calls of f_80522050, its GPU memory (GPU_ALLOC_SITES), and its two tryAllocs of CPU buffers (HEAP_ALLOC_SITES). Otherwise
-  they go on with a null pointer and crash writing through it. The supported build only.
+  calls of f_80522050, its GPU memory (GPU_ALLOC_SITES), its two tryAllocs of CPU buffers (HEAP_ALLOC_SITES), and the
+  tryAlloc of the objects f_8044f420 makes for it further down (OBJECT_ALLOC_SITES). Otherwise they go on with a null
+  pointer and crash writing through it. An object from a parent hands the rest of its build to that parent, until
+  f_804566e0's last read of its heap (REST_END_SITES). The supported build only.
 - The Voice Language option kept after a restart (host/oot_voice.c): the voice resource's update (f_80a9ca30) asks
   GameDataMgr whether the option was written (f_80a9d1c0) and applies it only then; option.sav's value replaces the
   option without a write, so a saved choice would never be applied. The call goes through hos_oot_voice_option,
@@ -1480,24 +1482,48 @@ HEAP_ALLOC_NEW = ("{ const uint64_t _hh = c->x[0], _hn = c->x[1], _ha = c->x[2];
                   "  else { uint64_t _t = c->x[8]; c->x[30] = %#xULL; A64_ICALL(c, _t); }\n"
                   "  if (!c->x[0]) hos_oot_heap_retry(c, _hh, _hn, _ha, %#xULL); }\n")
 HEAP_ALLOC_DECL = "int hos_oot_heap_refuse(void);\nvoid hos_oot_heap_retry(Ctx *c, uint64_t heap, uint64_t size, uint64_t align, uint64_t lr);\n"
+# f_8044f420's tryAlloc of the 0x238-byte object it makes for each entry of its list (0x8044f66c, the same registers):
+# f_804566e0 reaches it through f_8044cb30 and f_8044db80 with the same heap, and the object is cleared at once, so a null
+# one is written through (issue 2437: write guest 0x20, thread OptimizeChangeBanc, lr 0x8044f684). Tried in the heap's
+# parents like the buffers, and hos_oot_heap_retry_object then writes the parent that had room to the heaps' holder (x21
+# there, the function's last argument: its +8 is the heap), so what the build takes afterwards, none of it checked either,
+# comes from that parent. HOS_GPU_ALLOC_TEST_FAIL's third number refuses the object, HOS_GPU_ALLOC_TEST_FILL fills its heap
+# (hos_oot_heap_refuse_object). The call's text is the CPU buffers' (HEAP_ALLOC_OLD)
+OBJECT_ALLOC_SITES = (0x8044f670,)
+OBJECT_ALLOC_NEW = ("{ const uint64_t _hh = c->x[0], _hn = c->x[1], _ha = c->x[2];   /* (nx2/oot_patches.py: host/oot_heap_retry.c) */\n"
+                    "  if (hos_oot_heap_refuse_object(c, _hh, c->x[21])) c->x[0] = 0;\n"
+                    "  else { uint64_t _t = c->x[8]; c->x[30] = %#xULL; A64_ICALL(c, _t); }\n"
+                    "  if (!c->x[0]) hos_oot_heap_retry_object(c, _hh, _hn, _ha, %#xULL, c->x[21]); }\n")
+OBJECT_ALLOC_DECL = ("int hos_oot_heap_refuse_object(Ctx *c, uint64_t heap, uint64_t holder);\n"
+                     "void hos_oot_heap_retry_object(Ctx *c, uint64_t heap, uint64_t size, uint64_t align, uint64_t lr, uint64_t holder);\n")
+# f_804566e0's last read of its heap (0x80457188: the heap's getFreeSize, for the MatBlock's count of the memory the build
+# took; the holder is its second argument, kept at sp+56): hos_oot_heap_rest_end first gives a build that was handed to a
+# parent its own heap back, in the holder and in the two registers just loaded through it. The call's text is
+# HEAP_ALLOC_OLD's again, kept as it is with one line before it
+REST_END_SITES = (0x8045718c,)
+REST_END_NEW = ("    hos_oot_heap_rest_end(c, recomp_load64(c, c->x[31] + 56));   /* (nx2/oot_patches.py: host/oot_heap_retry.c) */\n"
+                + HEAP_ALLOC_OLD)
+REST_END_DECL = "void hos_oot_heap_rest_end(Ctx *c, uint64_t holder);\n"
 
 
 def patch_heap_retry(s):
-    """The four places above in one file's text: (text, [GPU sites, CPU sites] made now or found made). apply() wants
-    [2, 2] over the whole lift and warns otherwise"""
-    found = [0, 0]
+    """The six places above in one file's text: (text, [GPU sites, CPU sites, object sites, the last read] made now or
+    found made). apply() wants [2, 2, 1, 1] over the whole lift and warns otherwise"""
+    found = [0, 0, 0, 0]
     decls = []
-    for kind, sites, old, new, decl in ((0, GPU_ALLOC_SITES, GPU_ALLOC_OLD, GPU_ALLOC_NEW, GPU_ALLOC_DECL),
-                                        (1, HEAP_ALLOC_SITES, HEAP_ALLOC_OLD, HEAP_ALLOC_NEW, HEAP_ALLOC_DECL)):
+    for kind, sites, old, new, wanted in (
+            (0, GPU_ALLOC_SITES, GPU_ALLOC_OLD, GPU_ALLOC_NEW, (GPU_ALLOC_DECL,)),
+            (1, HEAP_ALLOC_SITES, HEAP_ALLOC_OLD, HEAP_ALLOC_NEW, (HEAP_ALLOC_DECL,)),
+            (2, OBJECT_ALLOC_SITES, HEAP_ALLOC_OLD, OBJECT_ALLOC_NEW, (OBJECT_ALLOC_DECL,)),
+            (3, REST_END_SITES, HEAP_ALLOC_OLD, REST_END_NEW, (REST_END_DECL,))):
         for lr in sites:
-            o, n = old % lr, (new % lr if kind == 0 else new % (lr, lr))
+            o, n = old % lr, (new % (lr, lr) if kind in (1, 2) else new % lr)
             if n in s:
                 found[kind] += 1
             elif s.count(o) == 1 and s.count('#include "a64.h"\n') == 1:
                 s = s.replace(o, n, 1)
                 found[kind] += 1
-                if decl not in decls:
-                    decls.append(decl)
+                decls += [decl for decl in wanted if decl not in decls]
     for decl in decls:
         if decl not in s:
             s = s.replace('#include "a64.h"\n', '#include "a64.h"\n' + decl, 1)
@@ -1807,9 +1833,11 @@ def patch_file(s, name, protect_hearts=False):
     counts["step sites"] += out.count(STEP_MARK)   # (made now, or by an earlier run over this file)
     if sites:
         lines.append("oot_patches: the frame's time at %d step divide(s) in %s" % (sites, name))
-    heap, found = patch_heap_retry(out) if protect_hearts else (out, [0, 0])
+    heap, found = patch_heap_retry(out) if protect_hearts else (out, [0, 0, 0, 0])
     counts["heap GPU sites"] += found[0]
     counts["heap CPU sites"] += found[1]
+    counts["heap object sites"] += found[2]
+    counts["heap rest sites"] += found[3]
     if heap != out:
         lines.append("oot_patches: heap-full retries of the OptimizeChangeBank allocations in " + name)
     out = heap
@@ -1935,8 +1963,10 @@ def report(paths, counts, protect_hearts=False):
         done[what] = total[what]
     speed_hooks = total["speed hooks"]   # (SPEED_PLACES', in one file or several)
     camera_speed = total["camera speed"]   # (the turn-speed functions that scale by hos_camera_scale: patch_camera_speed)
-    heap_sites = [total["heap GPU sites"], total["heap CPU sites"]]   # (patch_heap_retry, the supported build only)
-    if protect_hearts and heap_sites != [len(GPU_ALLOC_SITES), len(HEAP_ALLOC_SITES)]:   # (the supported build's functions)
+    # (patch_heap_retry, the supported build only: its functions)
+    heap_sites = [total["heap GPU sites"], total["heap CPU sites"], total["heap object sites"], total["heap rest sites"]]
+    if protect_hearts and heap_sites != [len(GPU_ALLOC_SITES), len(HEAP_ALLOC_SITES), len(OBJECT_ALLOC_SITES),
+                                         len(REST_END_SITES)]:
         print("oot_patches: WARNING: the OptimizeChangeBank allocations were found %s times, not once each: a full heap is "
               "not tried again" % heap_sites)
     step_sites = total["step sites"]   # (the divides with the hook)

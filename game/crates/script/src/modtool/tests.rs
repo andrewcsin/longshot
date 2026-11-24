@@ -271,3 +271,22 @@ fn a_confined_command_touches_its_own_folders_alone() {
     assert_eq!(run(&dir, &[at.as_str()]), 0);
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn a_realm_confines_a_command_that_did_not_and_a_disposed_one_imports_nothing() {
+    let body = r#"
+      const N = globalThis.__longshotNatives.native;
+      check(N.confined() === null, "open");
+      const [id] = H.realmNew("a mod");
+      check(N.confined() !== null, "the mod's code may run: confined to the default");
+      const later = H.realmRun(id, "() => import('longshot:native')", "t.js");
+      H.realmDispose(id);
+      let got = null;
+      try { got = await later(); } catch { /* (refused) */ }
+      check(got === null, "a disposed realm's import() gets nothing (never the tools' natives)");
+      try { H.realmRun(id, "1", "t.js"); check(false, "a disposed realm ran"); }
+      catch (e) { check(e instanceof TypeError, `a disposed realm: ${e}`); }
+    "#;
+    let dir = sdk("realm-confined", &checks(body), &[]);
+    assert_eq!(run(&dir, &[]), 0);
+}

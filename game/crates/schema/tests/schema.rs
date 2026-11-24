@@ -256,6 +256,27 @@ fn a_small_schema_loads() {
     assert_eq!(s.modules[1].ns.as_deref(), Some("game"));
 }
 
+/// A player's fallback build reads the tree the builder copies (build-driver's `TREE`), which has no
+/// `assets/modding/docs`: the schema the game's `build.rs` loads must not need the guides.
+#[test]
+fn a_schema_whose_guides_are_not_there_loads() {
+    let repo = Repo::new("no-guides");
+    repo.edit(
+        "api.toml",
+        "[[module]]\nname = \"longshot/game\"\n",
+        "[[module]]\nname = \"longshot/ui\"\njs = \"modapi/ui/runtime.js\"\ntypes = \"modapi/ui/longshot-ui.d.ts\"\n\
+         guide = \"ui.md\"\ndoc = \"The mod's UI.\"\n\n[[module]]\nname = \"longshot/game\"\n",
+    );
+    for rel in ["game/modapi/ui/runtime.js", "game/modapi/ui/longshot-ui.d.ts"] {
+        let p = repo.root.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, "").unwrap();
+    }
+    assert!(!repo.root.join("assets/modding/docs").exists());
+    let s = repo.load().expect("the schema loads without the modding docs");
+    assert!(s.modules.iter().any(|m| m.guide.as_deref() == Some("ui.md")));
+}
+
 #[test]
 fn the_hash_is_over_each_files_name_and_text_with_crlf_made_lf() {
     let repo = Repo::new("hash");

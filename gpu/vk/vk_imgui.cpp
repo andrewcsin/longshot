@@ -438,7 +438,7 @@ bool init() {
     ii.Device = dev.device;
     ii.QueueFamily = dev.queue_family;
     ii.Queue = dev.queue;   // (for the backend's own uploads, never used here: update_texture)
-    ii.DescriptorPoolSize = 16;   // (the backend's own pool: the textures' descriptor sets)
+    ii.DescriptorPoolSize = 16 + kUserTextures;   // (the backend's own pool: the textures' descriptor sets, the mods' images' too)
     ii.MinImageCount = 2;
     ii.ImageCount = kPresentSlotsMax + 1;   // (its vertex buffers in turn: one more than present_image's frame slots)
     ii.UseDynamicRendering = true;
@@ -461,6 +461,25 @@ bool init() {
     logf("vk: ui: Dear ImGui %s on the window's images (format %d%s)", IMGUI_VERSION, (int)pipeline_format,
          srgb_target ? ", sRGB: colours made linear" : "");
     return true;
+}
+
+// (longshot) the mods' images' textures (user_texture): registered with ImGui as the logo is, so update_texture uploads them;
+// a released one is destroyed through ImGui's own path (WantDestroyNextFrame, then the backend's Destroyed), then let go here
+std::vector<ImTextureData*> users, releasing;
+void sweep_users() {
+    for (ImTextureData* t : users)   // (up: its pixels are the GPU's now; WantDestroyNextFrame keeps a destroyed one gone)
+        if (t->Status == ImTextureStatus_OK && t->Pixels) t->DestroyPixels();
+    for (size_t i = 0; i < releasing.size();) {
+        ImTextureData* t = releasing[i];
+        if (t->Status != ImTextureStatus_Destroyed) {
+            i++;
+            continue;
+        }
+        ImGui::UnregisterUserTexture(t);
+        IM_DELETE(t);
+        releasing[i] = releasing.back();
+        releasing.pop_back();
+    }
 }
 
 std::vector<std::pair<ImFont*, float>> to_bake, kept;
@@ -502,6 +521,7 @@ bool begin(uint32_t w, uint32_t h) {
     ImGui_ImplVulkan_NewFrame();
     ImGui::NewFrame();
     bake_some();
+    if (!users.empty() || !releasing.empty()) sweep_users();
     return true;
 }
 const Fonts& fonts() { return fonts_; }
@@ -518,6 +538,26 @@ void prebake(const float* px, int n) {
 ImTextureData* logo(float* aspect) {
     *aspect = logo_aspect;
     return logo_;
+}
+
+ImTextureData* user_texture(int w, int h, const unsigned char* rgba) {
+    if (!ready || w <= 0 || h <= 0 || !rgba || users.size() + releasing.size() >= (size_t)kUserTextures) return nullptr;
+    ImTextureData* t = IM_NEW(ImTextureData)();
+    t->Create(ImTextureFormat_RGBA32, w, h);
+    memcpy(t->GetPixels(), rgba, (size_t)w * h * 4);
+    t->UseColors = true;
+    ImGui::RegisterUserTexture(t);
+    users.push_back(t);
+    return t;
+}
+
+void user_texture_release(ImTextureData* tex) {
+    if (!tex) return;
+    const auto it = std::find(users.begin(), users.end(), tex);
+    if (it == users.end()) return;
+    users.erase(it);
+    tex->WantDestroyNextFrame = true;   // (the next NewFrame asks the backend: update_texture's WantDestroy, then Destroyed)
+    releasing.push_back(tex);
 }
 
 void idle() {

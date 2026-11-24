@@ -5,6 +5,8 @@
 
 #include "vk_internal.h"
 
+#include <vector>   // (menu_mod_keys)
+
 namespace mkwvk {
 
 // (out of the box every feature is off: what the game does on its own. The ini beside the executable keeps a player's choices)
@@ -183,6 +185,10 @@ bool output_preview_answer(bool keep);
 uint64_t output_preview_take_rebuilt_size();
 void menu_tick();             // (each frame shown: the keys, while the game's window has the focus)
 bool menu_is_open();
+/// (longshot) A mod's debug page was closed: the menu opens again on its page when it was opened from there (vk_modui.cpp)
+void menu_mods_debug_closed(const char* mod_id);
+/// (longshot) The keys mod_id binds in its settings (each closes its focused window), as virtual keys; none for nullptr
+void menu_mod_keys(const char* mod_id, std::vector<int>* out);
 int menu_grass_distance();   // renderer's atomic snapshot of the live row
 /// (longshot) The game's scene tone mapped by PsychoV35: HDR set to Native on an HDR display, and the Tone mapper row so
 bool scene_tonemap_on();

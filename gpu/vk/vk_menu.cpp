@@ -2498,6 +2498,11 @@ void row_value_cell(ui::Ctx& c, const Row& r, ImVec2 va, ImVec2 vb, bool selecte
 //   vk_modui.h modui_draw_settings, shown in the rows' place), then what it has: its version, its state, its files, its
 //   notes, Start again for a mod stopped or failed, Move in the list, and Debug (its debug page, over the game).
 // - Its Permissions: each with what it lets the mod do and its risk, an optional one switched there (asked twice to grant).
+// - Across mods (Longshot's own registries as the game resolves them: game.h GameModKeybind, GameModCommand, GameModHudRoot;
+//   Modding API spec 9.8), lines on the list under the mods, each opening a page: Keybinds, every running mod's keys and
+//   chords, a clash marked and named in the help, a keybind setting rebound in place (as on its mod's page); Commands, the
+//   command palette, each command with its arguments under it (Left and Right choose one's value, Enter on the command runs
+//   it); HUD layout, each mod's HUD roots, moved to another region of the screen or hidden with Left and Right.
 // - Back (Esc, the pad's back button, a right click: mods_back) goes up a page, to the line it was opened from; on the list
 //   it closes the menu, as on every tab.
 // Edits go by the mod's id and are made at the game's next frame; the order and a switch that is not live apply at the next
@@ -2530,11 +2535,15 @@ struct ModLine {
                  // page, 'a' the heading over what it has, 'i' a line of that (sub: MOD_INFO_*), 'x' Start again, 'M' Move
                  // in the list, 'D' Debug (its debug page: opens it), the last. 'F' the heading over its screen effects
                  // and 'f' one of them (sub: its place), before 'a', when it has any.
-                 // Its Permissions (index: its row): 't' the title, 'q' a permission (sub: its place)
+                 // Its Permissions (index: its row): 't' the title, 'q' a permission (sub: its place).
+                 // Across mods: on the list, 'T' their heading (index 0), 'K' Keybinds, 'C' Commands, 'U' HUD layout; their
+                 // pages: 'T' the title (index: the page), 'b' a binding (index: its place in keybinds), 'k' a command
+                 // (index: its place in commands), 'r' its argument (sub: its place), 'u' a HUD root (index: its place)
     int index;
     int sub = 0;
 };
-enum { MODS_LIST, MODS_PAGE, MODS_PERMS };   // (the Mods tab's pages: the list, a mod's page, its Permissions)
+enum { MODS_LIST, MODS_PAGE, MODS_PERMS, MODS_KEYS, MODS_COMMANDS, MODS_HUD };   // (the Mods tab's pages: the list, a mod's
+                                                                              // page, its Permissions, and the pages across mods)
 int mods_view = MODS_LIST;
 std::string mods_view_id;       // (the mod whose page, or Permissions, is open: its row's id)
 bool mods_page_shown = false;   // (its own settings page is shown in the rows' place)
@@ -2548,6 +2557,7 @@ void mods_open_debug(const GameModRow& r);   // (below: its debug page opened, o
 int mods_effect_count(const GameModRow& r);   // (below: its screen effects now, vk_effects.h fx_effects_of)
 void mods_effect_switch(const GameModRow& r, int k, int op);   // (below: effect k's player switch, op 0 off, 1 on, 2 the other)
 void mods_page_tick(const GameModsSnapshot* m, const ModLine& l, const bool* press, bool& used);   // (below: a page line's keys)
+void mods_shared_tick(const GameModsSnapshot* m, const ModLine& l, const bool* press, bool& used);   // (below: the pages across mods)
 int64_t mods_now_ns();   // (below: prof_now, the menu's clock)
 /// The row of the mod id, or -1
 int mod_row_of(const GameModsSnapshot* m, const std::string& id) {
@@ -2589,9 +2599,32 @@ bool mod_info_line(const GameModRow& r, int sub, std::string& label, std::string
     default: return false;
     }
 }
+/// The row of the mod whose manifest id is id (a binding's, a command's, a HUD root's: the mods' UI's id), or -1
+int mod_row_of_ui(const GameModsSnapshot* m, const char* id) {
+    for (int i = 0; m && id && i < m->count; i++)
+        if (!strcmp(mod_ui_id(m->rows[i]), id)) return i;
+    return -1;
+}
+/// A mod's name by its manifest id (its row's, else the id)
+const char* mod_name_of(const GameModsSnapshot* m, const char* id) {
+    const int i = mod_row_of_ui(m, id);
+    return i >= 0 ? mod_name(m->rows[i]) : id ? id : "?";
+}
+/// A binding's keybind setting on its mod's row, as a page line ('v', its row, the setting's place or kModDebugKey); kind 0
+/// when it is not one (a "keybinds" entry, or its mod has no page now)
+ModLine mod_binding_setting(const GameModsSnapshot* m, const GameModKeybind& k) {
+    const int i = k.setting ? mod_row_of_ui(m, k.mod_id) : -1;
+    if (i < 0 || !k.action) return {0, 0};
+    const GameModRow& r = m->rows[i];
+    if (!strcmp(k.action, "$debugKey")) return r.has_debug_key ? ModLine{'v', i, kModDebugKey} : ModLine{0, 0};
+    for (int s = 0; r.has_page && s < r.nsettings; s++)
+        if (r.settings[s].id && !strcmp(r.settings[s].id, k.action)) return {'v', i, s};
+    return {0, 0};
+}
 /// The page that is open still has its mod; the list when it went
 bool mods_view_valid(const GameModsSnapshot* m) {
     if (mods_view == MODS_LIST) return false;
+    if (mods_view >= MODS_KEYS) return true;   // (the pages across mods: no mod of their own)
     if (mod_row_of(m, mods_view_id) >= 0) return true;
     mods_view = MODS_LIST, mods_view_id.clear(), mods_page_shown = false, mods_listening = false;
     return false;
@@ -2600,6 +2633,19 @@ bool mods_view_valid(const GameModsSnapshot* m) {
 std::vector<ModLine> mod_lines(const GameModsSnapshot* m) {
     std::vector<ModLine> out;
     if (!m) return out;
+    if (mods_view_valid(m) && mods_view >= MODS_KEYS) {   // (a page across mods: its title, then its lines)
+        out.push_back({'T', mods_view});
+        if (mods_view == MODS_KEYS)
+            for (int k = 0; k < m->nkeybinds; k++) out.push_back({'b', k});
+        if (mods_view == MODS_COMMANDS)
+            for (int k = 0; k < m->ncommands; k++) {
+                out.push_back({'k', k});
+                for (int a = 0; a < m->commands[k].nargs; a++) out.push_back({'r', k, a});
+            }
+        if (mods_view == MODS_HUD)
+            for (int k = 0; k < m->nhud; k++) out.push_back({'u', k});
+        return out;
+    }
     if (mods_view_valid(m)) {
         const int i = mod_row_of(m, mods_view_id);
         const GameModRow& r = m->rows[i];
@@ -2634,13 +2680,19 @@ std::vector<ModLine> mod_lines(const GameModsSnapshot* m) {
     const char *n, *mod, *o, *last = nullptr;
     int kind, on;
     for (int i = 0; i < m->count; i++) out.push_back({'m', i});
+    if (m->nkeybinds > 0 || m->ncommands > 0 || m->nhud > 0) {   // (across mods: what they share)
+        out.push_back({'T', 0});
+        if (m->nkeybinds > 0) out.push_back({'K', 0});
+        if (m->ncommands > 0) out.push_back({'C', 0});
+        if (m->nhud > 0) out.push_back({'U', 0});
+    }
     for (int j = 0; host->cheat_info(j, &n, &mod, &o, &kind, &on); j++) {
         if (!last || strcmp(last, mod)) out.push_back({'h', j}), last = mod;
         out.push_back({kind == MKWVK_CHEAT_HEADING ? 's' : 'c', j});
     }
     return out;
 }
-bool mod_line_chosen(const ModLine& l) { return l.kind && strchr("mcepvPixMDqf", l.kind) != nullptr; }
+bool mod_line_chosen(const ModLine& l) { return l.kind && strchr("mcepvPixMDqfKCUbkru", l.kind) != nullptr; }
 int mods_sel = 0;           // (the selected line of the page shown)
 int mods_grab = -1;         // (the mod picked up to move: its place as the menu's edits leave it; -1 none)
 std::string mods_grab_id;   // (and its id: what its moves name)
@@ -2700,6 +2752,10 @@ bool mods_back() {
     const std::string id = mods_view_id;
     const int i = mod_row_of(m, id);
     if (mods_view == MODS_PERMS) return mods_go(MODS_PAGE, id), mods_select({'p', i}), true;
+    if (mods_view >= MODS_KEYS) {   // (a page across mods: to the list, on the line that opened it)
+        const char opener = mods_view == MODS_KEYS ? 'K' : mods_view == MODS_COMMANDS ? 'C' : 'U';
+        return mods_go(MODS_LIST, ""), mods_select({opener, 0}), true;
+    }
     if (mods_view == MODS_PAGE) return mods_go(MODS_LIST, ""), mods_select({'m', i}), true;
     return false;
 }
@@ -2711,7 +2767,7 @@ int mods_click_press(int line, int side) {
     if (line < 0 || line >= (int)lines.size()) return -1;
     const ModLine& l = lines[line];
     if (l.kind == 'm' && mods_grab < 0) return side ? (side < 0 ? 3 : 4) : 7;
-    if (strchr("pPxMD", l.kind)) return 7;
+    if (strchr("pPxMDKCUbk", l.kind)) return 7;
     return side ? (side < 0 ? 3 : 4) : -1;
 }
 /// The Mods tab's keys (menu_tick): the selection, the switches, the order, a code's acceptance and the pages
@@ -2739,9 +2795,11 @@ void mods_tick(const bool* press, bool& changed) {
         if (press[7] || press[5]) mods_grab = -1, mods_grab_id.clear(), changed = true;
         return;
     }
-    if (l.kind == 'v' || l.kind == 'P' || l.kind == 'q') {   // (a page's line: its own keys first, a keybind's wait for a key)
+    if (l.kind == 'v' || l.kind == 'P' || l.kind == 'q' || strchr("bkru", l.kind)) {   // (a page's line: its own keys
+                                                                                        // first, a keybind's wait for a key)
         bool used = false;
-        mods_page_tick(m, l, press, used);
+        if (strchr("bkru", l.kind)) mods_shared_tick(m, l, press, used);
+        else mods_page_tick(m, l, press, used);
         if (used) {
             changed = true;
             return;
@@ -2782,6 +2840,15 @@ void mods_tick(const bool* press, bool& changed) {
         return;
     case 'f':   // (a screen effect: Left Off, Right On, Enter the other; for the session)
         if (press[3] || press[4] || press[7]) mods_effect_switch(*r, l.sub, press[7] ? 2 : press[4] ? 1 : 0), changed = true;
+        return;
+    case 'K':   // (the pages across mods: Keybinds, Commands, HUD layout)
+    case 'C':
+    case 'U':
+        if (press[7]) {
+            mods_go(MODS_LIST, "");
+            mods_view = l.kind == 'K' ? MODS_KEYS : l.kind == 'C' ? MODS_COMMANDS : MODS_HUD;
+            changed = true;
+        }
         return;
     case 'c':
         if (host->cheat_info(l.index, &n, &d, &o, &kind, &on) && kind == MKWVK_CHEAT_DATA && (press[3] || press[4] || press[7]))
@@ -3126,6 +3193,180 @@ void mods_page_tick(const GameModsSnapshot* m, const ModLine& l, const bool* pre
     }
 }
 
+// ---- (longshot) the pages across mods: Keybinds, Commands (the palette), HUD layout (game.h GameModKeybind,
+// GameModCommand, GameModHudRoot) ----
+
+/// The regions a HUD root goes to, as <Hud region> names them (MKWVK_UI_REGION_*'s order), and their words
+const char* const kHudRegions[9] = {"top-left", "top", "top-right", "left", "center", "right", "bottom-left", "bottom", "bottom-right"};
+const char* const kHudRegionText[9] = {"Top left", "Top", "Top right", "Left", "Centre", "Right", "Bottom left", "Bottom", "Bottom right"};
+/// A HUD root's place as the HUD page's line steps through it: 0 its own, 1 to 9 a region, 10 hidden
+int hud_place_of(const GameModHudRoot& h) { return h.hidden ? 10 : h.moved_to >= 0 && h.moved_to < 9 ? h.moved_to + 1 : 0; }
+std::string hud_place_text(const GameModHudRoot& h, int place) {
+    if (place == 10) return "Hidden";
+    if (place > 0) return kHudRegionText[place - 1];
+    return std::string("Its own: ") + (h.region >= 0 && h.region < 9 ? kHudRegionText[h.region] : "?");
+}
+/// The palette's arguments as the player set them, JSON by "<mod>\n<command>\n<argument>" (a command's own default until set)
+std::vector<std::pair<std::string, std::string>> cmd_args;
+std::string cmd_arg_key(const GameModCommand& c, const GameModCommandArg& a) {
+    return std::string(c.mod_id ? c.mod_id : "") + "\n" + (c.id ? c.id : "") + "\n" + (a.name ? a.name : "");
+}
+/// An argument's value now, as JSON
+std::string cmd_arg_json(const GameModCommand& c, const GameModCommandArg& a) {
+    const std::string k = cmd_arg_key(c, a);
+    for (const auto& e : cmd_args)
+        if (e.first == k) return e.second;
+    switch (a.kind) {
+    case GAME_ARG_TOGGLE: return a.on ? "true" : "false";
+    case GAME_ARG_CHOICE: {
+        const int i = (int)a.number;
+        return json_string(i >= 0 && i < a.noptions && a.options ? a.options[i] : "");
+    }
+    case GAME_ARG_NUMBER: return json_number(a.number);
+    default: return json_string(a.text);
+    }
+}
+void cmd_arg_put(const GameModCommand& c, const GameModCommandArg& a, const std::string& json) {
+    const std::string k = cmd_arg_key(c, a);
+    for (auto& e : cmd_args)
+        if (e.first == k) return void(e.second = json);
+    cmd_args.push_back({k, json});
+}
+/// Its value as the line shows it
+std::string cmd_arg_text(const GameModCommand& c, const GameModCommandArg& a) {
+    const std::string j = cmd_arg_json(c, a);
+    if (a.kind == GAME_ARG_TOGGLE) return j == "true" ? "On" : "Off";
+    if (a.kind == GAME_ARG_NUMBER) return j;
+    // (a JSON string: its text, the escapes undone well enough for a cell)
+    std::string t;
+    for (size_t i = 1; i + 1 < j.size(); i++) t += j[i] == '\\' && i + 2 < j.size() ? j[++i] : j[i];
+    return t.empty() ? std::string("(empty)") : t;
+}
+/// The command run: its arguments as they are now, sent by its mod's id
+bool cmd_run(const GameModCommand& c) {
+    std::string args = "{";
+    for (int i = 0; i < c.nargs; i++) args += (i ? "," : "") + json_string(c.args[i].name) + ":" + cmd_arg_json(c, c.args[i]);
+    const std::string json = "{\"id\":" + json_string(c.id) + ",\"args\":" + args + "}}";
+    return host->mod_setting_set && host->mod_setting_set(c.mod_id, GAME_MOD_COMMAND_KEY, json.c_str()) != 0;
+}
+std::string mods_shared_note;   // (what the last Enter on a command did: the help's hint, while that line is selected)
+int mods_shared_note_k = -1;
+void mods_shared_tick(const GameModsSnapshot* m, const ModLine& l, const bool* press, bool& used) {
+    used = false;
+    if (!m) return;
+    const int dir = press[4] ? 1 : press[3] ? -1 : 0;
+    if (l.kind == 'b' && l.index >= 0 && l.index < m->nkeybinds) {   // (a binding: its setting's keys, as on its mod's page)
+        const ModLine v = mod_binding_setting(m, m->keybinds[l.index]);
+        if (v.kind) mods_page_tick(m, v, press, used);
+        return;
+    }
+    if ((l.kind == 'k' || l.kind == 'r') && l.index >= 0 && l.index < m->ncommands) {
+        const GameModCommand& c = m->commands[l.index];
+        if (l.kind == 'k') {
+            if (press[7]) {
+                mods_shared_note = cmd_run(c) ? std::string("Run: ") + (c.label ? c.label : "?") + "."
+                                              : "Not run: its mod no longer has it, or not with these values.";
+                mods_shared_note_k = l.index, used = true;
+            }
+            return;
+        }
+        if (l.sub < 0 || l.sub >= c.nargs) return;
+        const GameModCommandArg& a = c.args[l.sub];
+        const std::string now = cmd_arg_json(c, a);
+        switch (a.kind) {
+        case GAME_ARG_TOGGLE:
+            if (dir || press[7]) cmd_arg_put(c, a, (press[7] ? now != "true" : dir > 0) ? "true" : "false"), used = true;
+            break;
+        case GAME_ARG_CHOICE: {
+            int i = 0;
+            for (int k = 0; k < a.noptions; k++)
+                if (json_string(a.options[k]) == now) i = k;
+            const int n = std::max(1, a.noptions), to = press[7] ? (i + 1) % n : std::clamp(i + dir, 0, n - 1);
+            if ((dir || press[7]) && a.options && to < a.noptions) cmd_arg_put(c, a, json_string(a.options[to])), used = true;
+            break;
+        }
+        case GAME_ARG_NUMBER:
+            if (dir) {
+                const double step = a.step > 0 ? a.step : 1, v = std::clamp(strtod(now.c_str(), nullptr) + dir * step, a.min, a.max);
+                cmd_arg_put(c, a, json_number(v)), used = true;
+            }
+            break;
+        default: break;   // (a text: the mod's default; the menu types none)
+        }
+        return;
+    }
+    if (l.kind == 'u' && l.index >= 0 && l.index < m->nhud && (dir || press[7])) {   // (a HUD root: its own place, a region, hidden)
+        const GameModHudRoot& h = m->hud[l.index];
+        const int to = (hud_place_of(h) + (dir ? dir : 1) + 11) % 11;
+        const std::string json = std::string("{\"key\":") + json_string(h.key) + ",\"region\":" +
+                                 (to >= 1 && to <= 9 ? json_string(kHudRegions[to - 1]) : "null") + ",\"hidden\":" +
+                                 (to == 10 ? "true" : "false") + "}";
+        if (host->mod_setting_set) host->mod_setting_set(h.mod_id, GAME_MOD_HUD_KEY, json.c_str());
+        used = true;
+    }
+}
+/// The help of the pages across mods' lines (title, help, hint)
+void mods_shared_help(const GameModsSnapshot* m, const ModLine& l, std::string& title, std::string& help, std::string& hint) {
+    if (!m) return;
+    switch (l.kind) {
+    case 'K':
+        title = "Keybinds", help = "Every key and controller chord the running mods use, side by side.";
+        hint = "Two mods that share one are marked: Enter shows them, and a mod's keybind setting is changed there.";
+        return;
+    case 'C':
+        title = "Commands", help = "The commands mods offer: one place to run them from.";
+        hint = "Enter shows them; Enter on one runs it.";
+        return;
+    case 'U':
+        title = "HUD layout", help = "What each mod shows on the screen while you play, by where it shows it.";
+        hint = "Enter shows them: move each to another place on the screen, or hide it.";
+        return;
+    case 'b': {
+        if (l.index < 0 || l.index >= m->nkeybinds) return;
+        const GameModKeybind& k = m->keybinds[l.index];
+        title = std::string(mod_name_of(m, k.mod_id)) + ": " + (k.label ? k.label : "?");
+        help.clear();
+        for (int i = 0; i < k.nclashes; i++) {
+            const int o = k.clashes[i];
+            if (o < 0 || o >= m->nkeybinds) continue;
+            help += std::string(help.empty() ? "Shared with " : ", ") + mod_name_of(m, m->keybinds[o].mod_id) + ": " +
+                    (m->keybinds[o].label ? m->keybinds[o].label : "?");
+        }
+        help = help.empty() ? "No other mod uses its key or its chord." : help + ". Both act on it: change one of them.";
+        const ModLine v = mod_binding_setting(m, k);
+        if (!v.kind) hint = "The mod binds it itself: its own settings or its author change it.";
+        else if (mods_listening && mods_listen_mod == m->rows[v.index].id && mods_listen_k == v.sub) hint = "Press a key for it (Esc: no change).";
+        else hint = "Enter: a new key; Backspace: none; Delete: its default.";
+        return;
+    }
+    case 'k': {
+        if (l.index < 0 || l.index >= m->ncommands) return;
+        const GameModCommand& c = m->commands[l.index];
+        title = c.label ? c.label : "?";
+        help = c.help && *c.help ? std::string(c.help) : std::string("A command of ") + mod_name_of(m, c.mod_id) + ".";
+        hint = mods_shared_note_k == l.index && !mods_shared_note.empty() ? mods_shared_note
+             : c.nargs ? "Enter runs it with the values under it." : "Enter runs it.";
+        return;
+    }
+    case 'r': {
+        if (l.index < 0 || l.index >= m->ncommands || l.sub < 0 || l.sub >= m->commands[l.index].nargs) return;
+        const GameModCommandArg& a = m->commands[l.index].args[l.sub];
+        title = a.label ? a.label : "?", help = std::string("What ") + (m->commands[l.index].label ? m->commands[l.index].label : "the command") + " is run with.";
+        hint = a.kind == GAME_ARG_TEXT ? "Text: the mod's own; the menu does not type one." : "Left and Right change it.";
+        return;
+    }
+    case 'u': {
+        if (l.index < 0 || l.index >= m->nhud) return;
+        const GameModHudRoot& h = m->hud[l.index];
+        title = std::string(mod_name_of(m, h.mod_id)) + ": " + (h.label ? h.label : "HUD");
+        help = "Where it shows on the screen while you play. Kept with the mod.";
+        hint = "Left and Right: its own place, another, or hidden.";
+        return;
+    }
+    default: return;
+    }
+}
+
 /// The page's lines' help: what the selected setting or permission is (title, help, hint)
 void mod_page_help(const GameModRow& r, const ModLine& l, std::string& title, std::string& help, std::string& hint) {
     if (l.kind == 'P') {
@@ -3254,6 +3495,72 @@ std::string mod_status_text(const GameModRow& r) {
     }
 }
 
+/// A line across mods (the list's Keybinds, Commands and HUD layout, and their pages' lines), its name and its value
+void draw_shared_line(ui::Ctx& c, const GameModsSnapshot* m, const ModLine& l, ImVec2 na, ImVec2 nb, ImVec2 va, ImVec2 vb,
+                      bool selected) {
+    const float s = c.s;
+    switch (l.kind) {
+    case 'K': {
+        int clashes = 0;
+        for (int k = 0; k < m->nkeybinds; k++) clashes += m->keybinds[k].nclashes > 0;
+        name_cell(c, na, nb, "Keybinds", selected);
+        if (clashes) ui::diamond(c, ImVec2(nb.x - 16 * s, (na.y + nb.y) * 0.5f), 5 * s, kModDanger);
+        choice_cell(c, va, vb, clashes ? std::to_string(clashes) + " share a key" : std::to_string(m->nkeybinds) + " keys", selected, false, true);
+        return;
+    }
+    case 'C':
+        name_cell(c, na, nb, "Commands", selected);
+        choice_cell(c, va, vb, std::to_string(m->ncommands) + (m->ncommands == 1 ? " command" : " commands"), selected, false, true);
+        return;
+    case 'U':
+        name_cell(c, na, nb, "HUD layout", selected);
+        choice_cell(c, va, vb, std::to_string(m->nhud) + (m->nhud == 1 ? " part" : " parts"), selected, false, true);
+        return;
+    case 'b': {
+        if (l.index < 0 || l.index >= m->nkeybinds) return;
+        const GameModKeybind& k = m->keybinds[l.index];
+        const std::string label = std::string(mod_name_of(m, k.mod_id)) + ": " + (k.label ? k.label : "?");
+        name_cell(c, na, nb, label.c_str(), selected);
+        if (k.nclashes > 0) ui::diamond(c, ImVec2(nb.x - 16 * s, (na.y + nb.y) * 0.5f), 5 * s, kModDanger);
+        const ModLine v = mod_binding_setting(m, k);
+        if (v.kind && mods_listening && mods_listen_mod == m->rows[v.index].id && mods_listen_k == v.sub) {
+            choice_cell(c, va, vb, "Press a key...", selected, false, false);
+            return;
+        }
+        std::string keys = k.key && *k.key ? k.key : "";
+        if (k.pad && *k.pad) keys += (keys.empty() ? "" : " / ") + std::string(k.pad);
+        choice_cell(c, va, vb, keys.empty() ? "None" : keys, selected, false, false, !v.kind);
+        return;
+    }
+    case 'k': {
+        if (l.index < 0 || l.index >= m->ncommands) return;
+        const GameModCommand& cm = m->commands[l.index];
+        const std::string label = std::string(mod_name_of(m, cm.mod_id)) + ": " + (cm.label ? cm.label : "?");
+        name_cell(c, na, nb, label.c_str(), selected);
+        choice_cell(c, va, vb, "Run", selected, false, true);
+        return;
+    }
+    case 'r': {
+        if (l.index < 0 || l.index >= m->ncommands || l.sub < 0 || l.sub >= m->commands[l.index].nargs) return;
+        const GameModCommand& cm = m->commands[l.index];
+        const GameModCommandArg& a = cm.args[l.sub];
+        name_cell(c, ImVec2(na.x + 28 * s, na.y), nb, a.label ? a.label : "?", selected);
+        if (a.kind == GAME_ARG_TOGGLE) halves_cell(c, va, vb, "Off", "On", cmd_arg_json(cm, a) == "true", selected, false);
+        else choice_cell(c, va, vb, cmd_arg_text(cm, a), selected, a.kind != GAME_ARG_TEXT, a.kind != GAME_ARG_TEXT, a.kind == GAME_ARG_TEXT);
+        return;
+    }
+    case 'u': {
+        if (l.index < 0 || l.index >= m->nhud) return;
+        const GameModHudRoot& h = m->hud[l.index];
+        const std::string label = std::string(mod_name_of(m, h.mod_id)) + ": " + (h.label ? h.label : "HUD");
+        name_cell(c, na, nb, label.c_str(), selected, hud_place_of(h) != 0);
+        choice_cell(c, va, vb, hud_place_text(h, hud_place_of(h)), selected, true, true);
+        return;
+    }
+    default: return;
+    }
+}
+
 /// The Mods tab's rows and help, under the tab strip (draw_options): the page shown (the list, a mod's page, its Permissions)
 /// in the tab's rows, its help box beside them
 void draw_mods(ui::Ctx& c, float cx0, float cx1, float hx0, float hx1, bool narrow, float hh) {
@@ -3269,7 +3576,7 @@ void draw_mods(ui::Ctx& c, float cx0, float cx1, float hx0, float hx1, bool narr
     // (the help: what the selected line is, and what its keys do)
     const ModLine sel = count ? lines[mods_sel] : ModLine{0, 0};
     const char sel_kind = sel.kind;
-    const GameModRow* sr = sel_kind != 'c' && sel_kind != 'h' && sel_kind != 's' && m && sel.index >= 0 && sel.index < m->count
+    const GameModRow* sr = sel_kind && !strchr("chsTKCUbkru", sel_kind) && m && sel.index >= 0 && sel.index < m->count
                                ? &m->rows[sel.index] : nullptr;
     const GameModRow* page_row = mods_view != MODS_LIST && m ? (mod_row_of(m, mods_view_id) >= 0 ? &m->rows[mod_row_of(m, mods_view_id)] : nullptr) : nullptr;
     const char *name = "", *mod = "", *note = "";
@@ -3344,6 +3651,8 @@ void draw_mods(ui::Ctx& c, float cx0, float cx1, float hx0, float hx1, bool narr
         hint = "Enter starts it again at the next frame, its script afresh. Its storage and settings are kept.";
     } else if ((sel_kind == 'v' || sel_kind == 'P' || sel_kind == 'q') && sr) {
         mod_page_help(*sr, sel, title, help, hint);
+    } else if (strchr("KCUbkru", sel_kind) && sel_kind) {
+        mods_shared_help(m, sel, title, help, hint);
     } else if (sel_kind == 'c' && host->cheat_info(sel.index, &name, &mod, &note, &kind, &on)) {
         title = name;
         help = std::string("A cheat of ") + mod + ".";
@@ -3364,8 +3673,9 @@ void draw_mods(ui::Ctx& c, float cx0, float cx1, float hx0, float hx1, bool narr
         const bool cheat_switch = sel_kind == 'c' && kind == MKWVK_CHEAT_DATA;
         const bool own_switch = sel_kind == 'e' || sel_kind == 'f' || (sel_kind == 'm' && mods_grab < 0);
         if (own_switch || perm_switch || cheat_switch) prompt_list[prompts_n++] = {ui::kLeftRight, "On / Off"};
-        else if (sel_kind == 'v') prompt_list[prompts_n++] = {ui::kLeftRight, "Change"};
-        const char* verb = sel_kind == 'm' || sel_kind == 'p' || sel_kind == 'P' || sel_kind == 'D' ? "Open"
+        else if (sel_kind == 'v' || sel_kind == 'r' || sel_kind == 'u') prompt_list[prompts_n++] = {ui::kLeftRight, "Change"};
+        const char* verb = sel_kind == 'm' || sel_kind == 'p' || sel_kind == 'P' || sel_kind == 'D' || (sel_kind && strchr("KCU", sel_kind)) ? "Open"
+                         : sel_kind == 'k' ? "Run" : sel_kind == 'b' ? "Change"
                          : sel_kind == 'v' ? "Select" : sel_kind == 'x' ? "Start again" : sel_kind == 'M' ? "Move"
                          : sel_kind == 'e' && sr && sr->asks ? "Accept" : nullptr;
         if (verb) prompt_list[prompts_n++] = {ui::kConfirm, verb};
@@ -3404,7 +3714,22 @@ void draw_mods(ui::Ctx& c, float cx0, float cx1, float hx0, float hx1, bool narr
         int e = 0, k = 0;
         const bool cheat_line = l.kind == 'h' || l.kind == 's' || l.kind == 'c';
         if (cheat_line) host->cheat_info(l.index, &n, &cm, &o, &k, &e);
-        const GameModRow* r = !cheat_line && l.index >= 0 && l.index < m->count ? &m->rows[l.index] : nullptr;
+        const bool shared_line = strchr("TKCUbkru", l.kind) != nullptr;
+        const GameModRow* r = !cheat_line && !shared_line && l.index >= 0 && l.index < m->count ? &m->rows[l.index] : nullptr;
+        if (shared_line && l.kind != 'T') {   // (across mods: the list's lines, and their pages')
+            draw_shared_line(c, m, l, na, nb, va, vb, selected);
+            hits.add(rx0, std::max(y, top - 8 * s), rx1, std::min(y + rh, bottom + 8 * s), menu_hit::kRow, i, va.x, vb.x);
+            continue;
+        }
+        if (l.kind == 'T') {   // (their heading: on the list, Across mods; a page's, its title)
+            static const char* const titles[] = {"Across mods", "", "", "Keybinds", "Commands", "HUD layout"};
+            const float ty = y + rh * 0.62f, px = (l.index ? 22 : 19) * s;
+            const char* t = l.index >= 0 && l.index < 6 ? titles[l.index] : "";
+            const float tw = ui::size_of(c.f.heading, px, t).x;
+            ui::text_mid(c, c.f.heading, px, rx0 + 2 * s, ty, l.index ? ui::kInkBright : ui::kGoldHi, t);
+            if (!l.index) c.d->AddLine(ImVec2(rx0 + tw + 16 * s, ty), ImVec2(rx1, ty), ui::alpha(ui::kEdge, 0.9f), std::max(1.0f, s));
+            continue;
+        }
         if (l.kind == 't' || l.kind == 'g' || l.kind == 'F' || l.kind == 'a' || l.kind == 'h' || l.kind == 's') {
             // (a heading: the page's title, its settings' and what it has, a mod's cheats in gold; a cheat file's own
             // quieter. A mod's page and its Permissions are titled by its name, its id beside it in small type)

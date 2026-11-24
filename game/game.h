@@ -197,6 +197,38 @@ typedef struct GameModRow {
     int has_debug_key; GameModSetting debug_key;
     int npermissions; const GameModPermission *permissions;   /* required, then optional */
 } GameModRow;
+/* Longshot's own registries as the game resolves them (game/crates/api services/shared.rs; Modding API spec 9.8): the
+   Mods tab's Keybinds, Commands and HUD pages. A binding: a keybind setting of a running mod's (setting 1: rebound by
+   game_mod_setting_set(mod_id, action, ...)) or a "keybinds" entry, and the bindings it shares a key or a chord with */
+typedef struct GameModKeybind {
+    const char *mod_id, *action, *label, *key, *pad;   /* key, pad "" none */
+    int setting;
+    int nclashes; const int *clashes;          /* places in GameModsSnapshot.keybinds */
+} GameModKeybind;
+enum { GAME_ARG_TOGGLE, GAME_ARG_CHOICE, GAME_ARG_NUMBER, GAME_ARG_TEXT };
+typedef struct GameModCommandArg {
+    const char *name, *label;
+    int kind;                                  /* GAME_ARG_* */
+    int noptions; const char *const *options;  /* a choice's */
+    double min, max, step;                     /* a number's (step 0: any) */
+    int on; double number; const char *text;   /* its default: a toggle's, a number (a choice's index), a text */
+} GameModCommandArg;
+/* A command of the palette: run by game_mod_setting_set(mod_id, GAME_MOD_COMMAND_KEY,
+   JSON {"id": <id>, "args": {<name>: <value>, ...}}) (an argument left out is its default) */
+typedef struct GameModCommand {
+    const char *mod_id, *id, *label, *help;    /* help "" none */
+    int nargs; const GameModCommandArg *args;
+} GameModCommand;
+/* One of a mod's HUD roots: moved or hidden by game_mod_setting_set(mod_id, GAME_MOD_HUD_KEY,
+   JSON {"key": <key>, "region": <a Hud region name, or null: its own>, "hidden": <bool>}), kept in the mod's store */
+typedef struct GameModHudRoot {
+    const char *mod_id, *key, *label;
+    int region;                                /* the mod's own, MKWVK_UI_REGION_* */
+    int moved_to;                              /* where the player put it, -1 its own */
+    int hidden;
+} GameModHudRoot;
+#define GAME_MOD_COMMAND_KEY "$command"
+#define GAME_MOD_HUD_KEY "$hud"
 typedef struct GameModsSnapshot {
     uint64_t serial;                           /* one more each one published */
     uint64_t edits;                            /* the menu's edits taken when it was built */
@@ -204,6 +236,10 @@ typedef struct GameModsSnapshot {
     int list_bad, unsaved;                     /* mods.json is not a list; the last change could not be written */
     int count; const GameModRow *rows;         /* the list's order, system mods first */
     int has_prompt; GameModPrompt prompt;      /* the permission prompt waiting, drawn above everything */
+    int nkeybinds; const GameModKeybind *keybinds;   /* the Keybinds page: every running mod's, in load order */
+    int ncommands; const GameModCommand *commands;   /* the Commands page: the palette */
+    int nhud; const GameModHudRoot *hud;             /* the HUD page */
+    int shared_refused;                        /* entries of those registries left out as malformed */
 } GameModsSnapshot;
 /* The newest rows (reading 1: the tab is open, its rows built again each frame while it is). The renderer's menu
    thread, one caller */
@@ -212,7 +248,8 @@ const GameModsSnapshot *game_mods_snapshot(int reading);
    accept its code's warning, 5 start again (a mod stopped or failed) */
 void game_mod_edit(const char *id, int op);
 /* A mod's setting's new value as JSON (NULL: its default again): 1 queued, 0 not one of its values. Its debug key's
-   row is key "$debugKey" */
+   row is key "$debugKey"; GAME_MOD_COMMAND_KEY runs a command of the palette and GAME_MOD_HUD_KEY moves a HUD root (their
+   JSON above) */
 int game_mod_setting_set(const char *id, const char *key, const char *json);
 /* An optional permission switched on its page */
 void game_mod_permission_set(const char *id, const char *name, int on);

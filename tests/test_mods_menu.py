@@ -55,9 +55,18 @@ static uint64_t edits;
 static GameModRow frows[8];
 static GameModsSnapshot fsnap;
 // (local/a's page: a toggle and a slider, a required permission granted and an optional one not)
-static GameModSetting fsettings[2];
+static GameModSetting fsettings[3];
 static GameModPermission fperms[2];
 static int toggle_on, slider_at = 3, net_granted;
+// (across mods, while shared_on: local/a's keybind setting and local/b's entry share F6; local/a's command and HUD root)
+static int shared_on;
+static const int clash0[] = {1}, clash1[] = {0};
+static const GameModKeybind fkeys[2] = {{"local/a", "go", "Go", "F6", "", 1, 1, clash0}, {"local/b", "x", "X", "F6", "", 0, 1, clash1}};
+static const char* const kinds[] = {"Octorok", "Keese"};
+static const GameModCommandArg fargs[2] = {{"kind", "Kind", GAME_ARG_CHOICE, 2, kinds, 0, 0, 0, 0, 0, ""},
+                                           {"count", "Count", GAME_ARG_NUMBER, 0, nullptr, 1, 4, 1, 0, 1, ""}};
+static const GameModCommand fcmds[1] = {{"local/a", "spawn", "Spawn", "", 2, fargs}};
+static const GameModHudRoot fhud[1] = {{"local/a", "#1", "HUD", 1, -1, 0}};
 static std::string last_set;   // (the last game_mod_setting_set: "id key json", json "null" for its default)
 static std::string last_perm;  // (the last game_mod_permission_set: "id name on")
 static const GameModsSnapshot* mods_snapshot(int) {
@@ -75,8 +84,10 @@ static const GameModsSnapshot* mods_snapshot(int) {
             GameModSetting s = t;
             s.id = "speed", s.label = "Speed", s.type = GAME_MOD_SETTING_SLIDER, s.min = 1, s.max = 5, s.step = 1;
             s.has_min = s.has_max = 1, s.number = slider_at;
-            fsettings[0] = t, fsettings[1] = s;
-            r.nsettings = 2, r.settings = fsettings, r.page.settings = 2;
+            GameModSetting g = t;
+            g.id = "go", g.label = "Go", g.type = GAME_MOD_SETTING_KEYBIND, g.key = "F6";
+            fsettings[0] = t, fsettings[1] = s, fsettings[2] = g;
+            r.nsettings = shared_on ? 3 : 2, r.settings = fsettings, r.page.settings = r.nsettings;
             fperms[0] = GameModPermission{"storage", "keeps its own files", 0, 0, 1};
             fperms[1] = GameModPermission{"net:example.org", "talks to example.org", 2, 1, net_granted};
             r.npermissions = 2, r.permissions = fperms, r.page.permissions = 2;
@@ -85,6 +96,7 @@ static const GameModsSnapshot* mods_snapshot(int) {
     }
     fsnap = GameModsSnapshot{};
     fsnap.count = nmods, fsnap.rows = frows, fsnap.edits = edits;
+    if (shared_on) fsnap.nkeybinds = 2, fsnap.keybinds = fkeys, fsnap.ncommands = 1, fsnap.commands = fcmds, fsnap.nhud = 1, fsnap.hud = fhud;
     return &fsnap;
 }
 static void mod_edit_id(const char* id, int op) {
@@ -257,13 +269,47 @@ int main() {
     CHECK(mods_sel == 7);
     for (int i = 0; i < 10; i++) key(UP);
     CHECK(mods_sel == 0);
+    /* (across mods: Keybinds, Commands, HUD layout under the mods, each a page) */
+    shared_on = 1;
+    CHECK(kinds_now() == "mmmmTKCUhscc");
+    for (int i = 0; i < 4; i++) key(DOWN);
+    CHECK(sel_kind() == 'K');
+    key(ENTER), key(UP);
+    CHECK(mods_view == MODS_KEYS && kinds_now() == "Tbb" && sel_kind() == 'b');
+    key(ENTER);   /* (a keybind setting: waits for a key, as on its mod's page) */
+    CHECK(mods_listening && mods_listen_mod == "local/a" && mods_listen_k == 2);
+    key(ESC);
+    CHECK(!mods_listening);
+    key(9);   /* (Backspace: no key) */
+    CHECK(last_set == "local/a go {\"key\":null,\"pad\":null}");
+    key(DOWN), key(ENTER), key(9);   /* (an entry of the registry: its mod binds it, nothing here) */
+    CHECK(!mods_listening && last_set == "local/a go {\"key\":null,\"pad\":null}");
+    back();
+    CHECK(mods_view == MODS_LIST && mods_sel_line.kind == 'K');
+    key(DOWN), key(ENTER), key(UP);
+    CHECK(mods_view == MODS_COMMANDS && kinds_now() == "Tkrr" && sel_kind() == 'k');
+    key(DOWN), key(RIGHT), key(DOWN), key(RIGHT), key(RIGHT), key(RIGHT), key(RIGHT);   /* (Keese; 1 up to 4, held there) */
+    key(UP), key(UP), key(ENTER);
+    CHECK(last_set == "local/a $command {\"id\":\"spawn\",\"args\":{\"kind\":\"Keese\",\"count\":4}}");
+    back();
+    CHECK(mods_view == MODS_LIST && mods_sel_line.kind == 'C');
+    key(DOWN), key(ENTER), key(UP);
+    CHECK(mods_view == MODS_HUD && kinds_now() == "Tu" && sel_kind() == 'u');
+    key(RIGHT);
+    CHECK(last_set == "local/a $hud {\"key\":\"#1\",\"region\":\"top-left\",\"hidden\":false}");
+    key(LEFT);   /* (from its own place, back round: hidden) */
+    CHECK(last_set == "local/a $hud {\"key\":\"#1\",\"region\":null,\"hidden\":true}");
+    back();
+    CHECK(mods_view == MODS_LIST && mods_sel_line.kind == 'U');
+    shared_on = 0;
     nmods = 0;
     CHECK(!tab_shown(TAB_MODS));
     h.mods_snapshot = nullptr;
     nmods = 4;
     CHECK(!tab_shown(TAB_MODS));
     printf("PASS: the Mods tab: its lines, the switches and moves by id, a mod's page (its switch, a code's acceptance, its "
-           "settings, its permissions, Move), Back, the cheats; hidden without mods\n");
+           "settings, its permissions, Move), Back, the cheats, the pages across mods (Keybinds, Commands, HUD layout); hidden "
+           "without mods\n");
     return 0;
 }
 '''

@@ -1109,3 +1109,68 @@ at = "after"
 shape = "data"
 thread = "worker"
 args = ["x19:ptr:layout"]
+
+# ---- the mod API's sites that hand registers to the game side (game/crates/oot: texts, rays, items, actors), placed
+# again from the C era's table; the rule sites (rules.*, rewards.*, actors.write ...) wait for their rules in the lifter
+
+[[site]]
+name = "text.opened"
+doc = "A dialog screen's text lookup has answered (w0 0: found, the text at the screen's +0x318, from the file and label x20 and x21 point at)"
+at = "before"
+shape = "event"
+thread = "worker"
+args = ["w0:u32:result", "x19:ptr:screen", "x20:ptr:file", "x21:ptr:label"]
+
+[[site]]
+name = "text.set"
+doc = "A dialog screen's update is about to set its text on its letter animation (x0 the control, x1 the text, w2 its bytes)"
+at = "before"
+shape = "event"
+thread = "worker"
+args = ["x0:ptr:control", "x1:ptr:text", "w2:u32:length", "x19:ptr:screen"]
+
+[[site]]
+name = "physics.stepped"
+doc = "The physics manager's step has stepped the world (x0 the world's lock, about to be released)"
+at = "after"
+shape = "event"
+thread = "worker"
+args = ["x0:ptr:lock"]
+
+[[site]]
+name = "physics.steppedOther"
+doc = "The same in the manager's other step (x0 the world's lock, about to be released)"
+at = "after"
+shape = "event"
+thread = "worker"
+args = ["x0:ptr:lock"]
+
+[[site]]
+name = "items.pouchAdd"
+doc = "An item is about to be added to the pouch: x1 its name's string, w3 the count, w4 the game's reason"
+shape = "event"
+thread = "worker"
+args = ["x1:ptr:name", "w3:i32:count", "w4:u32:reason"]
+
+[[site]]
+name = "items.pouchAdded"
+doc = "The pouch's add returned: w0 bit 0 whether the item was added"
+at = "return"
+shape = "event"
+thread = "worker"
+args = ["w0:u32:added"]
+
+[[site]]
+name = "save.load"
+doc = "The sequence's load of the save data runs (its request was set): the game's flags are about to be the save's"
+at = "before"
+shape = "event"
+thread = "worker"
+args = ["x0:ptr:sequence"]
+
+[[site]]
+name = "actors.update"
+doc = "A GameActor's frame begins (x0 the actor): the actor service notes that it is live"
+shape = "event"
+thread = "worker"
+args = ["x0:ptr:actor"]

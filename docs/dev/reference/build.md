@@ -380,7 +380,10 @@ part; `dev.py paths <part>` prints one, for scripts.
 (into `cargo/`, or takes `LONGSHOT_BUILD`, a ready-made one), and runs it with the tree, the store and its `work/` folder
 as its `--work` unless you give one. `mise run build-dev` is `packs run -- compile`. Both the compile of
 `longshot-builder` and its build, update, lift or compile are jobs of the PC's queue (mode `build`), run directly when
-they are inside a job already (`dev.py base`, `pack`, `vk`), with `--no-queue` or `LONGSHOT_QUEUE=0`, for the Test Farm
+they are inside a job already (`dev.py base`, `pack`, `vk`, or any script a job runs: a queue's `LONGSHOT_JOB` or
+another of its markers, or a running job's process above this one, whatever environment reached it; a job never
+queues again, since its ticket could wait for a timed run that waits for the job around it), with `--no-queue` or
+`LONGSHOT_QUEUE=0`, for the Test Farm
 (`LONGSHOT_BUILD` with `LONGSHOT_BUILD_JSON=1`) and where the queue can't be written (`why_direct` in
 `scripts/devtools/packs.py`). The compile of `longshot-builder` takes the shared `cargo/` folder's lock only once its job
 runs, never while it waits for a slot. Every `packs run` command, not only a build, gets the development folder's

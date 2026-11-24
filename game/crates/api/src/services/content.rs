@@ -9,19 +9,23 @@
 //!
 //! **Reads.** A call checks its names and queues the read; the reader thread ("lsmod-read", made at the first call)
 //! reads through the host's [`ContentReader`] and settles the Promise, which the script sees at a later frame. At most
-//! [`READ_QUEUE`] reads wait, every mod's together.
+//! [`READ_QUEUE`] reads wait, every mod's together. A read whose answer the reader makes in parts (a map's placements)
+//! settles in parts ([`PartSink`]): the thread waits while more than [`PART_WAIT_BYTES`] wait to be handed to the mods
+//! (woken by each settle that took answers), and stops a read whose promise was let go.
 
 use std::collections::BTreeMap;
 use std::sync::mpsc::{Sender, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::time::Duration;
+
 
 use crate::bindings::{ContentApi, ContentReadApi, PlacementsOptions, ReadTextOptions, resolve};
-use crate::call::{CallCx, ModId, Promise};
+use crate::call::{CallCx, ModId, Promise, Settlements};
 use crate::error::{ApiError, ApiResult, ErrorClass};
 use crate::value::Json;
 
 use super::Services;
-use super::host::ReadJob;
+use super::host::{ContentReader, PART_WAIT_BYTES, PartSink, PartStop, ReadJob};
 
 /// Reads waiting, every mod's together.
 pub const READ_QUEUE: usize = 64;
@@ -35,6 +39,94 @@ pub(crate) struct ContentService {
     added: BTreeMap<ModId, content::plan::Content>,
     reader: Option<Sender<(ReadJob, Promise, fn(Promise, Json))>>,
     waiting: Arc<Mutex<usize>>,
+}
+
+/// What the reader thread waits on while it sends parts: the promises let go, and a settle's wake.
+#[derive(Default)]
+struct PartGate {
+    gone: Mutex<Vec<u64>>,
+    wake: Condvar,
+}
+
+/// The promises let go that the gate remembers, at most (a read looks for its own while it runs).
+const GONE_KEPT: usize = 1024;
+
+impl PartGate {
+    /// The gate told by `settlements` (its hooks set once a queue).
+    fn hook(self: &Arc<Self>, settlements: &Arc<Settlements>, hooked: &mut Option<Arc<Settlements>>) {
+        if hooked.as_ref().is_some_and(|h| Arc::ptr_eq(h, settlements)) {
+            return;
+        }
+        let (on_gone, on_taken) = (Arc::clone(self), Arc::clone(self));
+        settlements.set_hooks(
+            Box::new(move |id| {
+                let mut g = on_gone.gone.lock().unwrap_or_else(PoisonError::into_inner);
+                if g.len() >= GONE_KEPT {
+                    g.remove(0);
+                }
+                g.push(id);
+                on_gone.wake.notify_all();
+            }),
+            Box::new(move || on_taken.wake.notify_all()),
+        );
+        *hooked = Some(Arc::clone(settlements));
+    }
+
+    /// A read over: its promise no longer looked for.
+    fn done(&self, id: u64) {
+        self.gone.lock().unwrap_or_else(PoisonError::into_inner).retain(|g| *g != id);
+    }
+}
+
+/// A promise's answer in parts, as the reader sends them.
+struct PromiseParts<'a> {
+    promise: &'a Promise,
+    gate: &'a PartGate,
+}
+
+impl PartSink for PromiseParts<'_> {
+    fn part(&mut self, json: &str, last: bool) -> Result<(), PartStop> {
+        let id = self.promise.id();
+        let settlements = self.promise.settlements();
+        let mut gone = self.gate.gone.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            if gone.contains(&id) {
+                return Err(PartStop::Gone);
+            }
+            if settlements.pending_bytes() <= PART_WAIT_BYTES {
+                break;
+            }
+            // (woken by a settle that took answers; the timeout only bounds a missed wake)
+            gone = match self.gate.wake.wait_timeout(gone, Duration::from_millis(100)) {
+                Ok((g, _)) => g,
+                Err(p) => p.into_inner().0,
+            };
+        }
+        drop(gone);
+        let j = Json::parse(json)
+            .map_err(|e| PartStop::Refused(format!("content.read: a part of the answer is no value: {}", e.message)))?;
+        self.promise.part(j, last);
+        Ok(())
+    }
+}
+
+/// One read on the reader thread: in parts when the reader makes it so, else whole.
+fn read_one(reader: &dyn ContentReader, gate: &PartGate, job: &ReadJob, promise: Promise, settle: fn(Promise, Json)) {
+    let parted = reader.read_parts(job, &mut PromiseParts { promise: &promise, gate });
+    gate.done(promise.id());
+    match parted {
+        Some(Ok(true)) => {}
+        Some(Ok(false)) => settle(promise, Json::null()),
+        Some(Err((class, why))) => promise.reject(ApiError::new(class, why)),
+        None => match reader.read(job) {
+            Ok(Some(text)) => match Json::parse(&text) {
+                Ok(j) => settle(promise, j),
+                Err(e) => promise.reject(ApiError::host(format!("content.read: the answer is no value: {}", e.message))),
+            },
+            Ok(None) => settle(promise, Json::null()),
+            Err((class, why)) => promise.reject(ApiError::new(class, why)),
+        },
+    }
 }
 
 fn word_ok(s: &str, max: usize, underscore: bool) -> bool {
@@ -119,16 +211,12 @@ impl Services {
             let (tx, rx) = channel::<(ReadJob, Promise, fn(Promise, Json))>();
             let waiting = Arc::clone(&s.waiting);
             let made = std::thread::Builder::new().name("lsmod-read".into()).stack_size(1 << 20).spawn(move || {
+                let gate = Arc::new(PartGate::default());
+                let mut hooked = None;
                 for (job, promise, settle) in rx {
-                    match reader.read(&job) {
-                        Ok(Some(text)) => match Json::parse(&text) {
-                            Ok(j) => settle(promise, j),
-                            Err(e) => promise.reject(ApiError::host(format!("content.read: the answer is no value: {}", e.message))),
-                        },
-                        Ok(None) => settle(promise, Json::null()),
-                        Err((class, why)) => promise.reject(ApiError::new(class, why)),
-                    }
-                    let mut w = waiting.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    gate.hook(promise.settlements(), &mut hooked);
+                    read_one(reader.as_ref(), &gate, &job, promise, settle);
+                    let mut w = waiting.lock().unwrap_or_else(PoisonError::into_inner);
                     *w = w.saturating_sub(1);
                 }
             });

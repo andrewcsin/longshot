@@ -655,7 +655,7 @@ impl PermsMenu {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::call::Settlements;
+    use crate::call::{Settled, Settlements};
     use crate::manifest::{Reader, parse};
 
     fn man(perms: &str, optional: &str) -> ModManifest {
@@ -688,7 +688,7 @@ mod tests {
         p.menu().answer(view.serial, true);
         let f = p.frame(&main);
         assert_eq!(f.saves, [("a/b".to_owned(), "[\"ui.hud\"]".to_owned())]);
-        assert_eq!(settled.take(&main), [(1, Ok(Value::Bool(true)))]);
+        assert_eq!(settled.take(&main), [(1, Settled::Whole(Ok(Value::Bool(true))))]);
         assert!(p.has("a/b", "ui.hud"));
         assert_eq!(p.fire(&main).len(), 1);
         assert!(p.request(&main, "a/b", &m, "state.write", settled.promise(2)).is_err(), "not in the manifest");
@@ -707,7 +707,10 @@ mod tests {
         p.frame(&main);
         p.request(&main, "a/b", &m, "ui.hud", settled.promise(2)).unwrap();
         assert_eq!(p.menu().waiting(), 0);
-        assert_eq!(settled.take(&main), [(1, Ok(Value::Bool(false))), (2, Ok(Value::Bool(false)))]);
+        assert_eq!(
+            settled.take(&main),
+            [(1, Settled::Whole(Ok(Value::Bool(false)))), (2, Settled::Whole(Ok(Value::Bool(false))))]
+        );
     }
 
     #[test]

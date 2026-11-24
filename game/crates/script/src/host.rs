@@ -10,9 +10,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use api::bindings::ApiServices;
-use api::call::Settlements;
+use api::call::{HeapCharge, Settled, Settlements};
 use api::error::ApiResult;
-use api::call::HeapCharge;
 use api::script::{ExportCall, ExportOutcome, ScriptHost, ScriptMod, StartError};
 use api::services::Services;
 use api::value::Handle;
@@ -34,7 +33,7 @@ pub struct QuickJsHost {
     shared: Rc<Shared>,
     pool: Arc<Pool>,
     running: Vec<Rc<ModState>>,
-    backlog: VecDeque<(u64, ApiResult<Value>)>,
+    backlog: VecDeque<(u64, Settled)>,
     all_warned: i64,
     limits: Limits,
     live: Option<LiveRun>,
@@ -398,6 +397,11 @@ impl QuickJsHost {
 
     fn destroy(m: &Rc<ModState>) {
         m.cx.update_stack_top();
+        // (its promises never settled, let go: a reader still sending one's answer in parts stops)
+        let unsettled: Vec<u64> = m.bind.borrow().promises.iter().map(|p| p.id).collect();
+        for id in unsettled {
+            m.shared.settlements.let_go(id);
+        }
         m.destroy();
     }
 }
@@ -463,15 +467,23 @@ impl ScriptHost for QuickJsHost {
         let shared = Rc::clone(&self.shared);
         lend_to(&shared, main, services, || {
             // (what the settlements of one frame may cost, all mods together; the rest wait, in order)
+            // (a part counts as one settlement)
             let mut done = 0;
             while done < SETTLE_A_FRAME && now_ns() - t0 < SETTLE_NS {
-                let Some((id, result)) = backlog.pop_front() else { break };
+                let Some((id, settled)) = backlog.pop_front() else { break };
                 for m in &mods {
-                    if bind::settle(m, id, &result) {
+                    if bind::settle(m, id, &settled) {
                         break;
                     }
                 }
+                if let Settled::Part { json, .. } = &settled {
+                    // (handed to its mod, or dropped with its promise)
+                    shared.settlements.handed(main, json.as_str().len());
+                }
                 done += 1;
+            }
+            if done > 0 {
+                shared.settlements.taken(main);
             }
         });
     }
@@ -634,7 +646,7 @@ impl ScriptHost for QuickJsHost {
         let Some(m) = self.find_live(id).cloned() else { return false };
         self.lend(main, services, || {
             m.cx.update_stack_top();
-            bind::settle_as(&m, promise, &result, true);
+            bind::settle_as(&m, promise, &Settled::Whole(result), true);
         });
         true
     }

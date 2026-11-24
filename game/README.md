@@ -11,8 +11,8 @@ The line is two headers, one each way. `tests/test_game_boundary.py` checks it.
 
 | Header | What it is | Who includes it |
 |---|---|---|
-| [`host/game_host.h`](../host/game_host.h) | What the host gives the game: guest memory and `Ctx`, calling guest code (`game_call`), the RomFS and the file readers, logging, the options (`rx_option`), input, the frame's clock, the input recordings, the button prompts | `game/` only (with the lift's runtime, `a64.h`) |
-| [`game/game.h`](game.h) | What the game gives the host and the renderer: its start (`game_init`), the frame's hooks, input hooks, the control bridge's game commands, the Mods and Cheats pages, the performance summary, the files mods replace, the game's rows of the Insert menu | `host/` and `gpu/` (with [`game/options.h`](options.h), the game's option ids) |
+| [`host/game_host.h`](../host/game_host.h) | What the host gives the game: guest memory and `Ctx`, calling guest code (`game_call`), the RomFS and the file readers, logging, the options (`rx_option`), input, the frame's clock, the input recordings, the button prompts, the mods' network engine (`hos_net_*`), the run's switches and quit | `game/` only (with the lift's runtime, `a64.h`) |
+| [`game/game.h`](game.h) | What the game gives the host and the renderer: its start (`game_init`), the frame's hooks, input hooks, the control bridge's game commands, the Mods and Cheats pages, the performance summary, the files mods replace, the game's rows of the Insert menu, the system mods' IPC endpoints the network engine opens (`game_system_ipc`) | `host/` and `gpu/` (with [`game/options.h`](options.h), the game's option ids) |
 
 A file of `host/` or `gpu/` names no `oot_` or `hos_oot_` symbol: the game's hooks go by `game.h`'s generic names.
 
@@ -105,8 +105,11 @@ outputs are written with `cargo run -p schema-gen` (`--check` compares).
 
 What stands in for something not in this tree yet, or binds what will move:
 
-- `crates/host-sys/src/ffi.rs` binds `host/game_host.h` by its own names (no stand-in names). What the header has no
-  function for answers as a host without it: the network engine (never available, every open refused).
+- `crates/host-sys/src/ffi.rs` binds `host/game_host.h` by its own names (no stand-in names), and every wrapper is over
+  a function the header declares.
+- The mods' network engine (`host/broker_net.c`, from the mod API branch) includes `broker_grants.h`, which the
+  sandbox's port of the broker brings; in a game the sandbox does not confine, the engine runs on a thread of the
+  game's (`host/net_link.c`).
 - `hos_site_callee` is a C thread-local the lifted code writes, the host's (`host/game_call.c`); the chains read and
   set it through `hos_site_callee_get` and `_set`.
 - `host_sys::sites` binds the host's C callbacks the core installs on sites: the zstd decodes (`host/hos_zstd.c`) and
@@ -123,7 +126,9 @@ What stands in for something not in this tree yet, or binds what will move:
   `hos_wait_on`, `hos_wake_all` (`host/hos_thread.c`, a wait on a word of host memory: the job barriers'), declared in
   `host/hos.h`; `hos_guest_bytes`, `hos_free`, `hos_mem_copy_out` (`host/game_guest.c`), `hos_site_callee_get`/`_set`,
   `hos_thread_cpu_ns`, `hos_thread_major_faults` (`host/hos_thread.c`), and `hos_game_folder`, `hos_switch`,
-  `hos_write_whole`, `hos_options_save`, `hos_input_taken`, `hos_key_down` (`host/game_host.c`).
+  `hos_write_whole`, `hos_options_save`, `hos_input_taken`, `hos_key_down`, `hos_switch_set` (`host/game_host.c`),
+  `hos_quit` (`host/hos_relaunch.c`), `hos_thread_background` (`host/hos_thread.c`), and the mods' network link
+  `hos_net_*` (`host/net_link.c`, over `host/broker_net.c`).
 - `longshot-game/src/host.rs` declares the host calls `host-sys` does not mirror yet (`hos_zs_read`,
   `hos_fs_save_root`, `hos_fs_save_end`, `hos_mem_region`, `hos_game_language`); `hos_game_language` is a new export of
   `host/nn_applet.c` (the language it already worked out). They move into `host-sys` with the boundary.
@@ -141,7 +146,8 @@ What stands in for something not in this tree yet, or binds what will move:
   first acquire phase (it belongs to the main thread), which starts them; `game_shutdown`
   writes the mods' stores but does not tell the mods (no main thread there). Workers get services of their own over
   the same folders (their `longshot/files` sees no mod roots); the script host has no `HostHooks` yet (claims a filter
-  takes are refused, watched events are not checked by the service).
+  takes are refused, watched events are not checked by the service). The workers' messages are delivered at the
+  services' together step.
 - `game_control_mods`'s `mod_reload` is refused (hot reload is not ported); its list is made every 15 frames.
 - `NATIVE_MODS` (`longshot-game/src/lib.rs`) lists every native system mod's `ctor`; a new one joins it with its crate.
 - `longshot mod` (`script::modtool`): the game folder carries the SDK's tools alone (`sdk/tools/`, which the builder

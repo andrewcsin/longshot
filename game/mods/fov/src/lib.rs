@@ -77,10 +77,9 @@ impl Mod for FovMod {
             LENS,
             0,
             Arc::new(move |site: &mut game_sites::SiteCx<'_, '_>| {
-                // (in place of the core's callback, which does the same at 100 %: a mod's camera hears the angle
-                // once, and its override applies, either way; an after site, so the answer is not read)
-                lens(site.guest(), row.get());
-                0
+                // (the core's callback, last in the chain, scales by the row once and tells a mod's camera; the
+                // handlers after this one run too)
+                oot::sysmods::fov::with_row(settings::percent(row.get()), || site.next())
             }),
         )?;
         Ok(())

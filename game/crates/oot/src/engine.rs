@@ -12,7 +12,7 @@
 //! ([`crate::sysmods`]), so a mod never owns the site. The system mods' other sites (Field of view, text speed,
 //! Damage taken, sprint, widescreen, Skip title, shadows) are not installed here: each mod handles its own through
 //! the API. `camera.lens` has both: the core's callback serves the mods' cameras, and the Field of view mod's handler
-//! takes its place while it runs.
+//! hands its row to it while it runs.
 
 use game_sites::{Handler, SiteCx, SiteId, chain};
 use guest::GuestCtx;
@@ -54,8 +54,8 @@ pub fn callbacks() -> Vec<EngineCallback> {
         EngineCallback { site: "zstd.stream", handler: Handler::C(host_sys::sites::zstd_stream()) },
         EngineCallback { site: "zstd.frames", handler: Handler::C(host_sys::sites::zstd_frames()) },
         rust("camera.followYaw", on_camera_follow_yaw),
-        // (the mods' cameras' field of view, at the game's own angle: the Field of view mod takes this site's place
-        // while it runs, scaling first)
+        // (the gameplay angle scaled by the Field of view mod's row, which its handler hands down the chain; the mods'
+        // cameras' field of view)
         rust("camera.lens", on_camera_lens),
         // (heart protection, the Debug tab's, whichever mod set it: the Damage taken mod's handler scales before it)
         rust("player.lifeHit", on_life_hit),
@@ -141,10 +141,11 @@ fn on_camera_update(cx: &mut SiteCx<'_, '_>) -> i32 {
     0
 }
 
-/// `camera.lens`: a mod's camera hears the gameplay view's angle, and a mod's override with a field of view takes
-/// its place (the Field of view mod's scaling is 100 % here).
+/// `camera.lens`: the gameplay view's angle scaled by the Field of view mod's row (100 % without it: its handler hands
+/// the row down the chain, `sysmods::fov::with_row`), a mod's camera told it, and a mod's override with a field of
+/// view in its place.
 fn on_camera_lens(cx: &mut SiteCx<'_, '_>) -> i32 {
-    crate::sysmods::fov::lens(cx.guest(), 100);
+    crate::sysmods::fov::lens(cx.guest(), crate::sysmods::fov::row_now());
     0
 }
 

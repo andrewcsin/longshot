@@ -10,10 +10,33 @@
 //! A script mod's camera (`crate::camera`) is told the angle too, and an override with a field of view puts its own
 //! in its place (the full tip's mod API).
 
+use std::cell::Cell;
+
 use guest::GuestCtx;
 
 use crate::layout::sysmods::fov as layout;
 use crate::mem;
+
+thread_local! {
+    /// The Field of view row's percentage for the `camera.lens` call running on this thread (the mod's handler
+    /// hands it to the core's callback, [`with_row`]); 100 outside one.
+    static ROW: Cell<i32> = const { Cell::new(100) };
+}
+
+/// Runs `f` (the rest of `camera.lens`'s chain) with the Field of view row at `row`: the core's callback, last in the
+/// chain, scales by it ([`row_now`]), so the mod's handler scales once and the handlers after it still run.
+pub fn with_row<R>(row: i32, f: impl FnOnce() -> R) -> R {
+    let was = ROW.replace(row);
+    let r = f();
+    ROW.set(was);
+    r
+}
+
+/// The Field of view row's percentage for the `camera.lens` call running now: its handler's, else 100.
+#[must_use]
+pub fn row_now() -> i32 {
+    ROW.get()
+}
 
 /// The row's percentage as the site takes it: one outside 50 to 150 is 100 (the game's angle).
 #[must_use]
@@ -260,5 +283,12 @@ mod tests {
             fake::write_u64(at, 0);
             assert!((angle_of(v0_after(w.camera, 150, 1.0)) - 1.5).abs() < 1e-6, "{what}: the row's angle");
         }
+    }
+
+    #[test]
+    fn a_row_is_handed_down_the_chain_for_its_call_only() {
+        assert_eq!(row_now(), 100);
+        assert_eq!(with_row(120, || with_row(80, row_now) + row_now()), 200);
+        assert_eq!(row_now(), 100, "the game's again after the call");
     }
 }

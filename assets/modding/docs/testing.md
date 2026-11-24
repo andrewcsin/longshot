@@ -131,8 +131,9 @@ than counting on the one before. They play the game for real: use a save you can
 a Longshot checkout it only tells the game which save you loaded (`HOS_MOD_TESTS_SAVE`); load that save yourself, so
 it is the newest. For a mod inside the Longshot checkout the tools come from (or with `LONGSHOT_CHECKOUT` naming a
 checkout), the run goes through that checkout's `dev.py game-tests` instead, which starts the game from a copy of the
-repository's save ([the repository suite](../../../docs/dev/game-tests.md)). A `scripts/dev.py` the tools merely find above the
-mod's folder is never run: in a mod someone else wrote, it would be their code.
+repository's save, as one job of the PC's queue ([run the game for a test](../../../docs/dev/developing.md#run-the-game-for-a-test)).
+A `scripts/dev.py` the tools merely find above the mod's folder is never run: in a mod someone else wrote, it would be
+their code.
 
 ### In the running game: test --live
 

@@ -1,5 +1,5 @@
 // A mod's tests in the real game (docs/modding/testing.md): the test files the game's test mode runs, and the run itself,
-// the game started in its test mode (`longshot --mod-tests <folder>`, host/modapi/testing.c; through the PC's job queue
+// the game started in its test mode (`longshot --mod-tests <folder>`, game/crates/longshot-game/src/mod_tests.rs; through the PC's job queue
 // inside a Longshot checkout: scripts/dev.py game-tests), its results printed as a fake-game run prints them. No node:vm
 // (lib/game-test.js, the fake game's side, re-exports these): `longshot mod test --game` runs this under the game exe.
 
@@ -12,11 +12,11 @@ import { listFiles } from "./compile.js";
 
 // ---- the test files the game runs ----
 
-/** What the game's test mode takes for a test file (host/modapi/testing.c test_name) */
+/** What the game's test mode takes for a test file (game/crates/script/src/testing.rs is_test_file) */
 const GAME_TEST_FILE = /\.test\.(m?ts|tsx|m?js)$/;
 
 /**
- * The mod's test files as the game's test mode finds them (host/modapi/testing.c find_tests): test/**\/*.test.ts (and
+ * The mod's test files as the game's test mode finds them (game/crates/script/src/testing.rs find_tests): test/**\/*.test.ts (and
  * .mts, .tsx, .js, .mjs), no dot names or node_modules, four folders deep at most, sorted. The game runs them as they
  * are, compiling a TypeScript one as it loads it as it does the mod's src/: nothing is built first.
  * @returns {string[]} the files, relative to the mod ("test/heart.test.ts")

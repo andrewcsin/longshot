@@ -128,8 +128,10 @@ switched there, at once. Cheats that change the game's code are not supported an
 
 ## What doesn't work
 
-- **Code modules.** A mod whose `exefs` folder holds a `subsdk` file brings its own program code. That part is not
-  loaded; the mod's other files still are.
+- **Code modules that hook the game at their start.** A mod whose `exefs` folder holds a `subsdk` file brings its own
+  program code. It is built into the game with the mod's patches (build the game again after adding it), unless it
+  writes into the game's code when it starts (exlaunch and similar): that kind is left out, and the Mods tab says so for
+  each module ("built in", "waits for a build" or "left out").
 - **Installers.** Nothing downloads or unpacks mods for you: you put them in the `mods` folder, and the Mods tab
   switches and orders what is there.
 

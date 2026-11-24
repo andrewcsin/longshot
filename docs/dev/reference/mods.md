@@ -149,5 +149,7 @@ loads nothing. On Windows and macOS the file-system part is skipped.
 
 ## Not part of the contract
 
-No version field, dependencies, catalog, per-mod save profiles or code modules (`exefs/subsdk*`). Removing a mod does
+No version field, dependencies, catalog or per-mod save profiles. Code modules (`exefs/subsdk0` .. `subsdk9`) are
+built in after the game's modules when their mod is on (`builder/crates/game-files/src/modules.rs`, listed in
+`exefs_modules.txt`); one that makes code memory at its start-up is left out. Removing a mod does
 not undo what was saved with it, and an ExeFS patch stays in the game until it is built again.

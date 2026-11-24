@@ -169,8 +169,10 @@ What stands in for something not in this tree yet, or binds what will move:
   (`sites::modsites`, `gen/mod_sites.txt` into the game folder, read at the start), a manifest mod's `exefs/` under
   `exefs`, `vslot` sites (`game_sites::vslot`, a host call's thunk in the slot; no site of the supported build's table
   is one), and switching without a build for mods whose ExeFS patches write data only (`exefs_switch.txt`,
-  `longshot-game`'s `switches.rs` over `loader::switch`). Not built: switching a mod whose patches write code (its
-  functions translated both ways), code modules (`exefs/subsdk*`, the spec's 8.5), reading a package's `sites.toml`
+  `longshot-game`'s `switches.rs` over `loader::switch`). Code modules (`exefs/subsdk*`) are placed after the
+  game's last module and translated (`game_files::modules`, `exefs_modules.txt`); one that makes code memory at its
+  start-up is left out. Not built: switching a mod whose patches write code (its functions translated both ways),
+  running an exlaunch-style start-up at build time in a confined emulator, reading a package's `sites.toml`
   before the game has unpacked it, a table checker without a build and `longshot-mod sites port`.
 - The game's memory for the mod API (`longshot-game::hosts::Memory`) is `hos_mem_region` and the guest window: the
   image is its code and, after it, data (the host's map does not tell read-only data apart); the heap's and regions'

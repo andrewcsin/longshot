@@ -78,6 +78,12 @@ pub fn sha256_file(path: &std::path::Path) -> std::result::Result<(String, u64),
     Ok((build_core::key::to_hex(&h.finalize()), n))
 }
 
+/// The SHA-256 of a text, lower-case hex.
+pub fn sha256_text(text: &str) -> String {
+    use sha2::Digest;
+    build_core::key::to_hex(&sha2::Sha256::digest(text.as_bytes()))
+}
+
 /// A test's own empty folder (`<target>/test-scratch/build-driver-<name>-<pid>`).
 #[cfg(test)]
 pub(crate) fn scratch(name: &str) -> std::path::PathBuf {

@@ -103,7 +103,10 @@ pub fn run(asked: &Asked, r: &Reporter) -> Result<()> {
         (None, Some(c)) => {
             let url = source::archive_url(asked.url.as_deref().unwrap_or(source::DEFAULT_URL), c)
                 .map_err(|e| Error::player("usage", e))?;
-            let to = fs.join("archives").join(format!("{}.tar.gz", c.to_ascii_lowercase()));
+            // (kept by the commit and where it came from: an archive another --url served, whatever commit its comment
+            // names, is never taken for the forge's)
+            let origin = &build_driver::sha256_text(&url)[..16];
+            let to = fs.join("archives").join(format!("{}-{origin}.tar.gz", c.to_ascii_lowercase()));
             let had = to.is_file();
             let n = source::download(&url, &to)?;
             if !had {
@@ -116,8 +119,8 @@ pub fn run(asked: &Asked, r: &Reporter) -> Result<()> {
     };
     r.progress(0.5);
     let src = fs.join("src");
-    let commit = unpack_source(&archive, asked.commit.as_deref(), &src, r)?;
     let archive_sha256 = build_driver::sha256_file(&archive).map(|(s, _)| s).unwrap_or_default();
+    let commit = unpack_source(&archive, &archive_sha256, asked.commit.as_deref(), &src, r)?;
     let version = asked.name.clone().unwrap_or_else(|| format!("source-{}", &commit[..8]));
     r.progress(1.0);
     took("time: the source");
@@ -134,7 +137,7 @@ pub fn run(asked: &Asked, r: &Reporter) -> Result<()> {
         }
     }
     let program = out.join(program_name());
-    if let Some(done) = built_already(&out, &commit, &version) {
+    if let Some(done) = built_already(&out, &commit, &from, &version) {
         r.log(format!("{} is built from commit {} already: nothing to do", program.display(), &commit[..8]));
         return finish(r, &out, &program, &commit, &version, 0, started, done);
     }
@@ -267,28 +270,32 @@ fn finish(
     Ok(())
 }
 
-/// The version folder's program when it is built from `commit` as `version` already and is still the bytes its note
+/// The version folder's program when it is built from `commit` (fetched from `from`) as `version` already and is still the bytes its note
 /// names: the seconds its compile took (0: not known).
-fn built_already(out: &Path, commit: &str, version: &str) -> Option<f64> {
+fn built_already(out: &Path, commit: &str, from: &str, version: &str) -> Option<f64> {
     let note: serde_json::Value = serde_json::from_slice(&std::fs::read(out.join(NOTE)).ok()?).ok()?;
-    let same = note["commit"] == commit && note["version"] == version && note["program"] == program_name();
+    let same = note["commit"] == commit
+        && note["from"] == from
+        && note["version"] == version
+        && note["program"] == program_name();
     let sha = note["program_sha256"].as_str()?;
     (same && build_driver::sha256_file(&out.join(program_name())).ok()?.0 == sha).then_some(0.0)
 }
 
 /// The archive's source at `src` (its commit, checked against `want`): unpacked unless the folder holds that commit's
-/// already, whole (its mark, written last).
-fn unpack_source(archive: &Path, want: Option<&str>, src: &Path, r: &Reporter) -> Result<String> {
+/// already, unpacked from these very bytes (`archive_sha256`), whole (its mark, written last).
+fn unpack_source(archive: &Path, archive_sha256: &str, want: Option<&str>, src: &Path, r: &Reporter) -> Result<String> {
     if let Some(w) = want {
         let mark = std::fs::read_to_string(src.join(SOURCE_MARK)).unwrap_or_default();
-        if mark.trim().eq_ignore_ascii_case(w) {
+        let mut parts = mark.split_whitespace();
+        if parts.next().is_some_and(|c| c.eq_ignore_ascii_case(w)) && parts.next() == Some(archive_sha256) {
             r.log(format!("source: commit {} unpacked already", &w[..8]));
             return Ok(w.to_ascii_lowercase());
         }
     }
     let _ = std::fs::remove_file(src.join(SOURCE_MARK));
     let u = source::unpack(archive, want, src)?;
-    std::fs::write(src.join(SOURCE_MARK), format!("{}\n", u.commit)).map_err(|e| Error::io(src, e))?;
+    std::fs::write(src.join(SOURCE_MARK), format!("{} {archive_sha256}\n", u.commit)).map_err(|e| Error::io(src, e))?;
     r.log(format!("source: commit {}, {} files, {} MB", u.commit, u.files, u.bytes >> 20));
     Ok(u.commit)
 }
@@ -593,20 +600,21 @@ mod tests {
     fn a_folder_built_from_the_commit_already_is_kept() {
         let d = source::tests::scratch("built-already");
         let c = "72beb786419f0123456789abcdef0123456789ab";
-        assert_eq!(built_already(&d, c, "v"), None, "no note");
+        assert_eq!(built_already(&d, c, "f", "v"), None, "no note");
         std::fs::write(d.join(program_name()), b"program").unwrap();
         let sha = build_driver::sha256_file(&d.join(program_name())).unwrap().0;
         let note = |commit: &str, sha: &str| {
-            serde_json::json!({"commit": commit, "version": "v", "program": program_name(), "program_sha256": sha})
+            serde_json::json!({"commit": commit, "from": "f", "version": "v", "program": program_name(), "program_sha256": sha})
                 .to_string()
         };
         std::fs::write(d.join(NOTE), note(c, &sha)).unwrap();
-        assert_eq!(built_already(&d, c, "v"), Some(0.0));
-        assert_eq!(built_already(&d, c, "w"), None, "another name");
+        assert_eq!(built_already(&d, c, "f", "v"), Some(0.0));
+        assert_eq!(built_already(&d, c, "f", "w"), None, "another name");
+        assert_eq!(built_already(&d, c, "elsewhere", "v"), None, "the same commit from another --url");
         std::fs::write(d.join(NOTE), note(&"0".repeat(40), &sha)).unwrap();
-        assert_eq!(built_already(&d, c, "v"), None, "another commit");
+        assert_eq!(built_already(&d, c, "f", "v"), None, "another commit");
         std::fs::write(d.join(NOTE), note(c, &"0".repeat(64))).unwrap();
-        assert_eq!(built_already(&d, c, "v"), None, "the program changed");
+        assert_eq!(built_already(&d, c, "f", "v"), None, "the program changed");
         std::fs::remove_dir_all(&d).unwrap();
     }
 

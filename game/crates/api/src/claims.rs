@@ -78,10 +78,11 @@ impl Claims {
             return Err(ApiError::argument(format!("a claim's name is at most {CLAIM_MAX} bytes")));
         }
         if let Some(h) = self.held.get_mut(claim)
-            && h.holder == id {
-                h.count += 1;
-                return Ok(());
-            }
+            && h.holder == id
+        {
+            h.count += 1;
+            return Ok(());
+        }
         let who =
             self.held.get(claim).map(|h| h.holder.clone()).or_else(|| self.declarer(claim, id).map(str::to_owned));
         if let Some(who) = who {

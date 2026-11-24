@@ -151,7 +151,6 @@ elements retain their usual placement, including the width limit on very wide sc
 | | Skip title screen | Off, On (after a restart) | Off |
 | | Game language | The game's 16 languages, each by its own name (after a restart) | `language.txt`'s, else English (US) |
 | | Menu language | Auto (the game's language), or English, Português (Brasil), Español (Latinoamérica), Español (España), Français, Deutsch, Italiano, Nederlands, Polski, Русский, 日本語, 한국어, 简体中文, 繁體中文 | Auto |
-| | Discord status | Off, On ("Playing Longshot" and the time played in your Discord status, while Discord runs on this PC) | On |
 | | Skip opening | Off, On (skips the new-game opening: the story movie and Navi waking Link; later cutscenes and the title screen stay) | Off |
 | | Bug report | Saves a report into a new folder in `bug-reports` | |
 | Controls | Controller in background | Off, On | Off |
@@ -344,8 +343,9 @@ helper asks you to.
 ### Discord status
 
 **Discord status** shows "Playing Longshot" with where Link is, his age, hearts, Gold Skulltula tokens and pieces of
-heart, and the time played, while the Discord app runs on this PC. You can change what it says in
-`longshot_options.ini`:
+heart, and the time played, while the Discord app runs on this PC. It is a built-in mod: its switch is its row on
+the Mods tab (on unless you turn it off), and its page there has these settings. The lines `longshot_options.ini`
+held before are read once as their first values:
 
 | Line | What it sets | Default |
 |---|---|---|

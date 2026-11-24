@@ -17,8 +17,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
 from srccut import block   # noqa: E402
+from compiler_command import compiler_command, parse_compiler   # noqa: E402
 
-RUN_ALL_ARGS = ["--cc", "gcc"]
+RUN_ALL_ARGS = ["--cc", "{cc}"]
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -121,6 +122,7 @@ int main(void) {
     CHECK(locked == 0);
     /* full, with one no longer there: that one let go, the one seen longest ago (the HUD's button, laid out once) kept */
     nboxes = 0, box_pruned = box_seen = 0;
+    memset(box_buckets, 0, sizeof box_buckets);
     const uint64_t hud = 0x10000;
     for (uint64_t a = hud; nboxes < BOXES && a + 0x300 <= WINDOW; a += 0x300) {
         box_at(a, 0x777, A);
@@ -136,6 +138,7 @@ int main(void) {
     /* full: the one seen longest ago replaced */
     box_pruned = box_seen;
     nboxes = 0;
+    memset(box_buckets, 0, sizeof box_buckets);
     const uint64_t first = 0x10000, second = 0x10300;
     int made = 0;
     for (uint64_t a = first; made < BOXES && a + 0x300 <= WINDOW; a += 0x300, made++) {
@@ -157,8 +160,9 @@ int main(void) {
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--cc", default="gcc")
+    p.add_argument("--cc")
     a = p.parse_args()
+    cc = parse_compiler(a.cc) if a.cc else compiler_command("CC", "gcc", "clang")
     src = (ROOT / "host" / "prompts.c").read_text(encoding="utf-8")
     check("enum { BOXES = " in src, "host/prompts.c keeps no text boxes for a change to rewrite (remember_box, boxes_follow)")
     start = src.index("enum { BOXES = ")
@@ -166,7 +170,9 @@ def main():
         block(src, "static uint64_t fnv("), block(src, "static uint8_t *box_text("), block(src, "static int code_at("), block(src, "static int text_rewrite("),
         block(src, "static void mark_box("),
         src[start:src.index("static uint64_t text_hash(", start)],
-        block(src, "static uint64_t text_hash("), block(src, "static int box_same("), block(src, "static void boxes_prune("),
+        block(src, "static uint64_t text_hash("), block(src, "static unsigned box_bucket("), block(src, "static int box_find("),
+        block(src, "static void box_link("), block(src, "static void box_unlink("), block(src, "static void box_remove("),
+        block(src, "static int box_same("), block(src, "static void boxes_prune("),
         block(src, "static int in_bar("), block(src, "static int has_button_code("),
         block(src, "static void remember_box("), block(src, "static int box_relaid("), block(src, "static void boxes_follow("),
         block(src, "void hos_prompts_text_layout("),
@@ -179,7 +185,7 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         c, exe = Path(tmp) / "boxes.c", Path(tmp) / "boxes"
         c.write_text(text, encoding="utf-8")
-        subprocess.run([a.cc, "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", str(c), "-o", str(exe)],
+        subprocess.run(cc + ["-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", str(c), "-o", str(exe)],
                        check=True)
         out = subprocess.run([str(exe)], capture_output=True, text=True)
     check(out.returncode == 0 and out.stdout.strip() == "ok", (out.stderr or out.stdout).strip())

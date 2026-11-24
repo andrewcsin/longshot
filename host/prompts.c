@@ -1299,12 +1299,43 @@ static void mark_box(uint64_t box, uint32_t bits) {
    Full: the ones no longer there let go (at most every 256 boxes seen), else the one seen longest ago replaced (a box laid
    out once, as the HUD's button, is seen longest ago, but stays while it is there) */
 enum { BOXES = 1024 };
-static struct { uint64_t box, cls, status, text, hash, seen; uint32_t len; int relaid; } boxes[BOXES];
+static struct { uint64_t box, cls, status, text, hash, seen; uint32_t len; int relaid, next; } boxes[BOXES];
 static int nboxes;
+static int box_buckets[BOXES * 2];   /* (index + 1; zero is an empty bucket or link) */
 static uint64_t box_seen, box_pruned;
 static SRWLOCK box_lock = SRWLOCK_INIT;
 
 static uint64_t text_hash(const uint8_t *s, uint32_t n) { return fnv(0xcbf29ce484222325ull, s, n); }
+
+static unsigned box_bucket(uint64_t box) {
+    return (unsigned)((box >> 4) * 11400714819323198485ull >> 53);
+}
+
+static int box_find(uint64_t box) {
+    for (int p = box_buckets[box_bucket(box)]; p; p = boxes[p - 1].next)
+        if (boxes[p - 1].box == box) return p - 1;
+    return -1;
+}
+
+static void box_link(int i) {
+    const unsigned b = box_bucket(boxes[i].box);
+    boxes[i].next = box_buckets[b], box_buckets[b] = i + 1;
+}
+
+static void box_unlink(int i) {
+    int *p = &box_buckets[box_bucket(boxes[i].box)];
+    while (*p && *p != i + 1) p = &boxes[*p - 1].next;
+    if (*p) *p = boxes[i].next;
+}
+
+static void box_remove(int i) {
+    box_unlink(i);
+    if (i != --nboxes) {
+        box_unlink(nboxes);
+        boxes[i] = boxes[nboxes];
+        box_link(i);
+    }
+}
 
 /* boxes[i] still that box: w its words to +0xf8, s its text n bytes long (box_text) */
 static int box_same(int i, const uint64_t *w, const uint8_t *s, uint32_t n) {
@@ -1317,7 +1348,7 @@ static void boxes_prune(void) {   /* (box_lock held) the boxes kept no longer th
         const uint64_t *w = (const uint64_t *)hos_guest_range(boxes[i].box, 0xf8);
         uint32_t n = 0;
         const uint8_t *s = w ? box_text(boxes[i].box, &n) : NULL;
-        if (!box_same(i, w, s, n)) boxes[i--] = boxes[--nboxes];
+        if (!box_same(i, w, s, n)) box_remove(i--);
     }
     box_pruned = box_seen;
 }
@@ -1343,17 +1374,19 @@ static void remember_box(uint64_t box) {
     const uint8_t *s = w ? box_text(box, &n) : NULL;
     const int keep = s && !in_bar(w) && has_button_code(s, n);
     AcquireSRWLockExclusive(&box_lock);
-    int i = 0;
-    while (i < nboxes && boxes[i].box != box) i++;
+    int i = box_find(box);
     if (!keep) {   /* (laid out again with no button's code: let go) */
-        if (i < nboxes) boxes[i] = boxes[--nboxes];
+        if (i >= 0) box_remove(i);
     } else {
-        if (i == nboxes && nboxes == BOXES && box_seen - box_pruned >= 256) boxes_prune(), i = nboxes;
-        if (i == nboxes && nboxes < BOXES) nboxes++;
-        else if (i == nboxes)
+        if (i < 0 && nboxes == BOXES && box_seen - box_pruned >= 256) boxes_prune();
+        if (i < 0 && nboxes < BOXES) i = nboxes++;
+        else if (i < 0) {
             for (int j = i = 0; j < BOXES; j++) if (boxes[j].seen < boxes[i].seen) i = j;
+            box_unlink(i);
+        } else box_unlink(i);
         boxes[i].box = box, boxes[i].cls = w[0], boxes[i].status = w[1], boxes[i].text = w[0xf0 / 8];
         boxes[i].len = n, boxes[i].hash = text_hash(s, n), boxes[i].seen = ++box_seen, boxes[i].relaid = 0;
+        box_link(i);
     }
     ReleaseSRWLockExclusive(&box_lock);
 }
@@ -1362,11 +1395,8 @@ static void remember_box(uint64_t box) {
 static int box_relaid(uint64_t box) {
     int relaid = 0;
     AcquireSRWLockExclusive(&box_lock);
-    for (int i = 0; i < nboxes; i++)
-        if (boxes[i].box == box) {
-            relaid = boxes[i].relaid, boxes[i].relaid = 0;
-            break;
-        }
+    const int i = box_find(box);
+    if (i >= 0) relaid = boxes[i].relaid, boxes[i].relaid = 0;
     ReleaseSRWLockExclusive(&box_lock);
     return relaid;
 }
@@ -1374,19 +1404,17 @@ static int box_relaid(uint64_t box) {
 /* after a change (live_font): every box kept and still there, its codes as they are now, laid out and drawn anew */
 static void boxes_follow(void) {
     AcquireSRWLockExclusive(&box_lock);
-    int kept = 0, laid = 0;
+    int laid = 0;
     for (int i = 0; i < nboxes; i++) {
         const uint64_t *w = (const uint64_t *)hos_guest_range(boxes[i].box, 0xf8);
         uint32_t n = 0;
         const uint8_t *s = w ? box_text(boxes[i].box, &n) : NULL;
-        if (!box_same(i, w, s, n) || in_bar(w)) continue;   /* (gone, or another object or text there, or in a bar now) */
+        if (!box_same(i, w, s, n) || in_bar(w)) { box_remove(i--); continue; }   /* (gone or another object or text) */
         if (text_rewrite(boxes[i].box, 0)) {
             mark_box(boxes[i].box, 0x20000 | 0x100000), laid++;
             boxes[i].hash = text_hash(s, n), boxes[i].relaid = 1;
         }
-        boxes[kept++] = boxes[i];
     }
-    nboxes = kept;
     ReleaseSRWLockExclusive(&box_lock);
     if (laid) hos_log("prompts: %d texts on screen laid out again with the new icons", laid);
 }

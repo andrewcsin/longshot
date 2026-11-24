@@ -23,6 +23,7 @@ profile.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sites.workspace = true
+steam.workspace = true
 
 [lints]
 workspace = true

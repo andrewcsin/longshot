@@ -62,7 +62,18 @@ pub fn detached(cmd: &mut std::process::Command) -> std::io::Result<std::process
 /// (a string's, a list's lines joined by `\n`, a number's digits, "" for another kind), and its subkeys' names.
 /// Nothing where there is no registry or the key can't be read.
 pub fn machine_registry(path: &str) -> (Vec<(String, String)>, Vec<String>) {
-    imp::machine_registry(path)
+    imp::registry(false, path)
+}
+
+/// The same of HKEY_CURRENT_USER: this user's settings (Steam's folder).
+pub fn user_registry(path: &str) -> (Vec<(String, String)>, Vec<String>) {
+    imp::registry(true, path)
+}
+
+/// The file names of the programs running now (`steam.exe`; Linux: each process's first argument's last part,
+/// `steam`), the processes this user may see. Empty where the system can't say.
+pub fn running_programs() -> Vec<String> {
+    imp::running_programs()
 }
 
 /// Windows: for a process that has no console (the version folder's `Longshot.exe`, a windowed program): its parent's,
@@ -152,8 +163,22 @@ mod imp {
         false
     }
 
-    pub(super) fn machine_registry(_path: &str) -> (Vec<(String, String)>, Vec<String>) {
+    pub(super) fn registry(_user: bool, _path: &str) -> (Vec<(String, String)>, Vec<String>) {
         (Vec::new(), Vec::new())
+    }
+
+    pub(super) fn running_programs() -> Vec<String> {
+        let Ok(rd) = fs::read_dir("/proc") else { return Vec::new() };
+        rd.flatten()
+            .filter(|e| e.file_name().to_string_lossy().bytes().all(|b| b.is_ascii_digit()))
+            .filter_map(|e| {
+                // (a process that ended while it was read, or another user's that can't be: left out)
+                let cmdline = fs::read(e.path().join("cmdline")).ok()?;
+                let first = cmdline.split(|&b| b == 0).next()?;
+                let name = String::from_utf8_lossy(first);
+                Some(name.rsplit('/').next().unwrap_or("").to_string()).filter(|n| !n.is_empty())
+            })
+            .collect()
     }
 
     use std::fs;
@@ -228,8 +253,8 @@ mod imp {
 mod imp {
     use windows_sys::Win32::System::Power::{ES_CONTINUOUS, ES_SYSTEM_REQUIRED, SetThreadExecutionState};
     use windows_sys::Win32::System::Registry::{
-        HKEY, HKEY_LOCAL_MACHINE, KEY_READ, REG_DWORD, REG_EXPAND_SZ, REG_MULTI_SZ, REG_SZ, RegCloseKey, RegEnumKeyExW,
-        RegEnumValueW, RegOpenKeyExW,
+        HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, REG_DWORD, REG_EXPAND_SZ, REG_MULTI_SZ, REG_SZ,
+        RegCloseKey, RegEnumKeyExW, RegEnumValueW, RegOpenKeyExW,
     };
     use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
     use windows_sys::Win32::System::Threading::{
@@ -249,11 +274,12 @@ mod imp {
         String::from_utf16_lossy(&w[..w.iter().position(|&c| c == 0).unwrap_or(w.len())])
     }
 
-    pub(super) fn machine_registry(path: &str) -> (Vec<(String, String)>, Vec<String>) {
+    pub(super) fn registry(user: bool, path: &str) -> (Vec<(String, String)>, Vec<String>) {
         let wide: Vec<u16> = path.encode_utf16().chain([0]).collect();
         let mut key: HKEY = std::ptr::null_mut();
+        let root = if user { HKEY_CURRENT_USER } else { HKEY_LOCAL_MACHINE };
         // SAFETY: `wide` is NUL-ended and lives across the call; `key` is written by it, and closed below.
-        if unsafe { RegOpenKeyExW(HKEY_LOCAL_MACHINE, wide.as_ptr(), 0, KEY_READ, &mut key) } != 0 {
+        if unsafe { RegOpenKeyExW(root, wide.as_ptr(), 0, KEY_READ, &mut key) } != 0 {
             return (Vec::new(), Vec::new());
         }
         let (mut values, mut subkeys) = (Vec::new(), Vec::new());
@@ -460,6 +486,10 @@ mod imp {
         // SAFETY: the snapshot opened above, closed once.
         unsafe { CloseHandle(snap) };
         all
+    }
+
+    pub(super) fn running_programs() -> Vec<String> {
+        processes().into_iter().map(|p| p.2).collect()
     }
 
     pub(super) fn raise_window_of_child(parent: u32) -> bool {

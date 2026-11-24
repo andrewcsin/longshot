@@ -13,6 +13,8 @@
 //! longshot-builder perf-report <folder> [--send | --tick on|off [--keep-sent on|off]]  (the performance statistics)
 //! longshot-builder stamps [--root <tools>]                            (what a launcher keys shader caches by)
 //! longshot-builder verify --out <folder> [--repair]                   (its files checked against what the build put there)
+//! longshot-builder steam-shortcut [--profile <dir>] [--name <text>] [--remove] [--quit-steam]
+//!                                                     (Longshot as a non-Steam game in Steam's library: steam_cmd.rs)
 //! longshot-builder play [--profile <dir>] [--game <file.nup | dump folder>] [--upscaler ..] [--] [game arguments]
 //!                                                     (the profile's game folder updated when needed, the game started)
 //! ```
@@ -42,6 +44,7 @@ mod output;
 mod play;
 mod progress;
 mod single;
+mod steam_cmd;
 
 const USAGE: &str =
     "usage: longshot-builder build --game <file.nup | dump folder> --out <folder> [--work <dir>] [--store <dir>]
@@ -69,6 +72,8 @@ const USAGE: &str =
        longshot-builder perf-report <game folder> [--send | --tick on|off [--keep-sent on|off]]
        longshot-builder stamps [--root <tools>]
        longshot-builder verify --out <folder> [--repair] [--work <dir>] [--store <dir>] [--root <tools>] [--jobs N]
+       longshot-builder steam-shortcut [--profile <dir>] [--name <text>] [--remove] [--quit-steam]
+                            (this program added to Steam's library as a non-Steam game that plays the profile)
        longshot-builder play [--profile <dir>] [--game <file.nup | dump folder>] [--upscaler ..] [--] [game args]
                             (the profile's game folder beside this program, builds/default, updated or built when the
                             fast check says so, then the game started with the profile (default: profile/ beside this
@@ -121,6 +126,12 @@ struct Args {
     keep_sent: Option<bool>,
     /// `verify --repair`: the damaged files put back.
     repair: bool,
+    /// `steam-shortcut --name <text>`: the tile's name.
+    name: Option<String>,
+    /// `steam-shortcut --remove`: the tile taken out.
+    remove: bool,
+    /// `steam-shortcut --quit-steam`: Steam asked to quit before the library is written.
+    quit_steam: bool,
     /// The settings once given only as variables (docs/dev/reference/build.md, "Build switches"), by variable:
     /// `--cache` (LONGSHOT_CACHE), `--ngx-sdk` (LONGSHOT_NGX_SDK), `--builder-exe` (LONGSHOT_BUILDER_EXE).
     flags: Vec<(&'static str, String)>,
@@ -187,7 +198,12 @@ fn parse(args: &[String]) -> std::result::Result<Args, Usage> {
                 })
             }
             "--third-party-objects" if a.command == "compile" => a.third_party_objects = Some(value()?.into()),
-            "--profile" if matches!(a.command.as_str(), "build" | "update") => a.profile = Some(value()?.into()),
+            "--profile" if matches!(a.command.as_str(), "build" | "update" | "steam-shortcut") => {
+                a.profile = Some(value()?.into())
+            }
+            "--name" if a.command == "steam-shortcut" => a.name = Some(value()?),
+            "--remove" if a.command == "steam-shortcut" => a.remove = true,
+            "--quit-steam" if a.command == "steam-shortcut" => a.quit_steam = true,
             "--launcher" if matches!(a.command.as_str(), "build" | "update") => {
                 a.launcher = Some(build_driver::folder::Launcher::parse(&value()?).map_err(Usage)?)
             }
@@ -234,6 +250,7 @@ fn parse(args: &[String]) -> std::result::Result<Args, Usage> {
         "lift" | "compile" => need(&a.work, "--work"),
         "sources" => None,
         "stamps" => None,
+        "steam-shortcut" => None,
         #[cfg(debug_assertions)]
         "panic-test" => None,
         "" => Some(Usage("a command is needed".into())),
@@ -426,6 +443,34 @@ fn verify_cmd(a: &Args) -> ExitCode {
         Ok(v.intact())
     })();
     if checked == Ok(true) { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+}
+
+/// `steam-shortcut` (steam_cmd.rs) for the program at `exe`: said as an event, and in a message box with `--output
+/// user`. Exit status 0 done, 1 not.
+fn steam_shortcut_cmd(a: &Args, exe: &Path) -> ExitCode {
+    let r = Reporter::stdout(format(a));
+    let asked = steam_cmd::Asked {
+        profile: a.profile.as_deref(),
+        name: a.name.as_deref(),
+        remove: a.remove,
+        quit_steam: a.quit_steam,
+    };
+    match steam_cmd::run(&asked, exe, &r) {
+        Ok(()) => {
+            if output::chosen().windows() {
+                let what = if a.remove { "taken out of" } else { "in" };
+                play::say(&format!("Longshot is {what} your Steam library."), false, true);
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            let text = say_error(&r, e, None);
+            if output::chosen().windows() {
+                progress::open().error(&text);
+            }
+            ExitCode::FAILURE
+        }
+    }
 }
 
 /// The places of a developer's one-stage command in `--work`.
@@ -740,6 +785,9 @@ fn main() -> ExitCode {
         on_panic(format(&a), a.log.iter().cloned().collect());
         return verify_cmd(&a);
     }
+    if a.command == "steam-shortcut" {
+        return steam_shortcut_cmd(&a, &exe);
+    }
     on_panic(format(&a), a.log.iter().cloned().collect());
     let r = Reporter::stdout(format(&a));
     match run(&a, &r) {
@@ -852,6 +900,11 @@ mod tests {
         assert!(args("verify --out /games/L --repair --output json").ok().unwrap().repair);
         assert!(args("verify --repair").is_err(), "--out is needed");
         assert!(args("update /games/L --repair").is_err(), "verify's alone");
+        let s = args("steam-shortcut --profile /p --name Ann --remove --quit-steam --output json").ok().unwrap();
+        assert_eq!((s.profile.as_deref(), s.name.as_deref()), (Some(Path::new("/p")), Some("Ann")));
+        assert!(s.remove && s.quit_steam);
+        assert!(args("steam-shortcut").is_ok(), "the default profile, the default name");
+        assert!(args("build --game g --out o --name x").is_err(), "steam-shortcut's alone");
     }
 
     #[test]

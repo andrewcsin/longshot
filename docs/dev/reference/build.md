@@ -24,6 +24,7 @@ longshot-builder sources                                         # unpack the pa
 longshot-builder stamps                                          # the compiler's and the shader translator's stamps
 longshot-builder perf-report <game folder> [--send | --tick on|off]   # the performance statistics (profiling.md)
 longshot-builder verify --out <game folder> [--repair]           # its files checked against what the build put there
+longshot-builder steam-shortcut [--profile <dir>] [--name <text>] [--remove] [--quit-steam]   # a Steam tile (below)
 longshot-builder --version                                       # the release it carries and its tree's hash
 longshot-builder --help                                          # the usage (also -h, help)
 ```
@@ -221,6 +222,48 @@ second game writing the same saves (`longshot-builder/src/single.rs`):
 
 Another profile has its own lock: two profiles play at once. A profile folder whose lock can't be made (read-only) is
 said on stderr and played without one. `longshot-builder doctor` says whether a profile is held now.
+
+### Steam
+
+`longshot-builder steam-shortcut [--profile <dir>] [--name <text>] [--remove] [--quit-steam] [--output
+json|text|user]` adds this program (the version folder's builder, which plays) to the signed-in Steam account's
+library as a non-Steam game, the tile Steam's own **Add a Non-Steam Game** writes, so the Steam Deck's Gaming mode
+starts it. Its launch options are `--profile "<dir>"` (absolute) when `--profile` is given; a program that does not play
+with no arguments (a developer's `longshot-builder` out of a version folder) gets `play` first. `--name` names the tile
+(`Longshot` by default): two profiles in one library are two names. `--remove` takes the tile out. It is the Longshot
+Launcher's Steam tile (`Core/SteamShortcuts.cs`), ported to `builder/crates/steam`:
+
+- **Where**: Steam's folder: on Linux `$XDG_DATA_HOME/Steam` (`~/.local/share/Steam`, where the Deck's `~/.steam/steam`
+  points), `~/.steam/steam`, Flatpak's (`~/.var/app/com.valvesoftware.Steam/.local/share/Steam`) and Snap's; on Windows
+  `HKCU\Software\Valve\Steam\SteamPath`, else `%ProgramFiles(x86)%\Steam`. The account is the one Steam last signed in
+  with (`config/loginusers.vdf`'s `MostRecent`), else the newest `userdata/<id>/config`; its `shortcuts.vdf` (Steam's
+  binary VDF) holds the tile. No Steam: `steam_not_found`.
+- **The id**: Steam's own, crc32 of the Exe as written (quoted when it has a space) and the name, the high bit set:
+  the art, the controller layout and the play time key off it.
+- **Its tile only**: the tile whose id its Exe and name make and that still points there, or the one the note beside
+  the library names (`shortcuts.vdf.longshot-builder`: a version folder that moved keeps its tile and id). A tile of
+  that name it did not make (the player's, the Longshot Launcher's, whose note is `shortcuts.vdf.longshot`) is left as
+  it is: `steam_name_taken`. Run again, it adds nothing twice (`unchanged`), or changes its tile in place (`updated`).
+- **Never lost**: a library that doesn't read whole (a write cut short, a type it can't write back) is refused and left
+  byte for byte (`steam_library_unreadable`); the library as it was before the first change is kept once
+  (`shortcuts.vdf.bak-longshot`); a library that is a link is written through it; each write is whole or not at all.
+- **The icon**: Longshot's `assets/longshot.ico`, carried in the program, put in Steam's `grid/` folder beside the
+  library as `<id>_icon.ico` (and under the 64-bit id the old Big Picture reads), only where that slot is empty; the
+  tile's `icon` names it (Gaming mode draws an `.ico` there, and the blank default for a `.png`: the launcher's finding
+  on a Deck). The launcher's capsule art (the landscape and portrait capsules, the hero, the logo) lives in the
+  LongshotLauncher repository alone (`App/Assets/steam/`), so the builder writes none: Steam shows its default capsule.
+  A tile removed keeps its art (the grid folder is the player's library).
+- **Steam running** (`steam`, `steam.exe`, `steamrt`, `gamescope`) holds its library in memory and reads the file at
+  its start: as the launcher does, the tile is written anyway and a `steam_running` warning says it shows once Steam
+  starts again (on a Deck, a restart; Steam may also write its own copy back as it quits: then run it again with Steam
+  closed). `--quit-steam` asks Steam to quit first (`steam.sh -shutdown`, `steam.exe -shutdown`), as the launcher's
+  `takeDownFirst` does, and stops with `steam_still_running` when it doesn't.
+
+The answer is a `steam_shortcut` event ([events](build-events.md#the-events)); with `--output user`, a message box too.
+Exit status 0 done (`absent`: `--remove` with no tile of its own there), 1 not. On a Steam Deck nothing else is needed:
+play shows no window when the game is up to date, so Gaming mode goes straight to the game, and neither the builder nor the
+launcher sets a controller layout (Steam's default for a non-Steam game). A Flatpak Steam runs the tile inside its sandbox, which must
+be allowed to read the version folder.
 
 ### The rebuild exit code
 

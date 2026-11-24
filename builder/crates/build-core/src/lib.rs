@@ -39,5 +39,6 @@ pub fn switch(value: &str) -> Option<bool> {
     }
 }
 pub use sys::{
-    detached, hidden_console, join_job, machine_registry, message_box, raise_window_of_child, run_game, stay_awake,
+    detached, hidden_console, join_job, machine_registry, message_box, raise_window_of_child, run_game,
+    running_programs, stay_awake, user_registry,
 };

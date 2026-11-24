@@ -204,6 +204,23 @@ pub enum Event {
         /// The files put back (`--repair`).
         repaired: Vec<String>,
     },
+    /// Longshot's tile in Steam's library, after `longshot-builder steam-shortcut` added, changed or removed it.
+    SteamShortcut {
+        /// What it did: `added`, `updated`, `unchanged`, `removed` or `absent` (`--remove`, and there was none).
+        action: &'static str,
+        /// The tile's name.
+        name: String,
+        /// Its Steam id, unsigned (its art's file names start with it).
+        app_id: u32,
+        /// The library written: the account's `shortcuts.vdf`.
+        library: String,
+        /// What the tile starts: the program and its launch options.
+        command: String,
+        /// The art's files written now (the grid folder's empty slots).
+        artwork: usize,
+        /// Whether Steam runs: it shows the change once it starts again.
+        steam_running: bool,
+    },
     /// The build stopped.
     Error {
         /// Stable id (see [`crate::Error::code`]).
@@ -463,6 +480,16 @@ fn text_line(event: &Event, shown_percent: &mut i64, shown_eta: &mut u64) -> Opt
                 list("not the builder's (left as they are)", extra),
                 list("the game's and your data (not checked)", excluded)
             )
+        }
+        Event::SteamShortcut { action, name, app_id, library, command, artwork, steam_running } => {
+            let mut line = format!("steam: {name} {action} ({library}, id {app_id}): {command}");
+            if *artwork > 0 {
+                line += &format!("; {artwork} pictures written");
+            }
+            if *steam_running {
+                line += "; Steam is running: it shows the change once it starts again";
+            }
+            line
         }
         Event::Error { text, .. } => format!("error: {text}"),
         Event::Done { folder, seconds, .. } => format!("done in {:.0} min: {folder}", seconds / 60.0),

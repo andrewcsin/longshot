@@ -1855,6 +1855,54 @@ pub mod romfs {
         }
     }
 
+    /// Up to `n` bytes of a file from `offset` (fewer at its end, none past it), `None` when there is none or it
+    /// could not be read. A file the .nup keeps as a zstd frame gives its decoded bytes.
+    #[must_use]
+    pub fn read_at(rel: &str, offset: u64, n: usize) -> Option<Vec<u8>> {
+        #[cfg(not(feature = "fake"))]
+        {
+            let r = crate::c_string(rel);
+            // SAFETY: a NUL-terminated path; the host returns null or a file it owns until it is closed.
+            let f = unsafe { crate::ffi::hos_romfs_open(r.as_ptr()) };
+            if f.is_null() {
+                return None;
+            }
+            let mut out = vec![0u8; n];
+            let mut got = 0usize;
+            let mut ok = true;
+            while got < n {
+                // SAFETY: f is open; the buffer has n - got bytes from got.
+                let k = unsafe {
+                    crate::ffi::hos_romfs_file_read(
+                        f,
+                        offset.saturating_add(got as u64),
+                        out[got..].as_mut_ptr().cast(),
+                        (n - got) as u64,
+                    )
+                };
+                match usize::try_from(k) {
+                    Ok(0) => break,
+                    Ok(k) => got += k.min(n - got),
+                    Err(_) => {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+            // SAFETY: f was opened above and is not used again.
+            unsafe { crate::ffi::hos_romfs_file_close(f) };
+            out.truncate(got);
+            ok.then_some(out)
+        }
+        #[cfg(feature = "fake")]
+        {
+            crate::fake::romfs_get(rel).map(|b| {
+                let from = usize::try_from(offset).unwrap_or(usize::MAX).min(b.len());
+                b[from..from + (b.len() - from).min(n)].to_vec()
+            })
+        }
+    }
+
     /// The first `n` bytes of a file (fewer when it is shorter), `None` when there is none. A file the .nup keeps as a
     /// zstd frame gives its decoded bytes from the frame's first blocks.
     #[must_use]

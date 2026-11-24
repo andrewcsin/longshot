@@ -193,7 +193,7 @@ impl Services {
             }
             return Ok(Some(buf));
         }
-        // (the host's own index, without the mods' layers: a file read whole, up to the most a read may reach)
+        // (the host's own index, without the mods' layers: the part asked read, never the whole file)
         let Some(size) = host_sys::romfs::stat(path) else { return Ok(None) };
         let left = size.saturating_sub(offset);
         if want.is_none() && left > ROMFS_MAX as u64 {
@@ -201,12 +201,10 @@ impl Services {
                 "{path:?} is {size} bytes, more than the {ROMFS_MAX} a read takes: read it in parts (offset, length)"
             )));
         }
-        let end = usize::try_from(size).unwrap_or(usize::MAX);
-        let all = host_sys::romfs::read(path, end)
+        let n = usize::try_from(left).unwrap_or(usize::MAX).min(want.unwrap_or(ROMFS_MAX));
+        let part = host_sys::romfs::read_at(path, offset, n)
             .ok_or_else(|| ApiError::limit(format!("{path:?} could not be read whole")))?;
-        let from = usize::try_from(offset).unwrap_or(usize::MAX).min(all.len());
-        let n = (all.len() - from).min(want.unwrap_or(ROMFS_MAX));
-        Ok(Some(all[from..from + n].to_vec()))
+        Ok(Some(part))
     }
 }
 
@@ -313,5 +311,18 @@ mod tests {
         for bad in ["", "/a", "a/", "a//b", "a/../b", "a\\b", "c:/x", "a/./b"] {
             assert!(!romfs_path_ok(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_ranged_romfs_read_gives_its_part() {
+        host_sys::fake::reset();
+        let bytes: Vec<u8> = (0..100).collect();
+        host_sys::fake::put_romfs("Data/a.bin", &bytes);
+        let s = Services::for_tests(std::sync::Arc::new(crate::disk::MemDisk::new()));
+        assert_eq!(s.romfs_bytes("Data/a.bin", 10, Some(5)).unwrap(), Some(bytes[10..15].to_vec()));
+        assert_eq!(s.romfs_bytes("Data/a.bin", 98, Some(5)).unwrap(), Some(bytes[98..].to_vec()));
+        assert_eq!(s.romfs_bytes("Data/a.bin", 200, Some(5)).unwrap(), Some(Vec::new()));
+        assert_eq!(s.romfs_bytes("Data/a.bin", 0, None).unwrap(), Some(bytes));
+        assert_eq!(s.romfs_bytes("Data/none.bin", 0, None).unwrap(), None);
     }
 }

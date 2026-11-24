@@ -154,9 +154,12 @@ pub fn system_table() -> SystemTable {
     SystemTable { mods: mods.into(), ipc: SYSTEM_IPC.iter().map(|&p| p.into()).collect::<Vec<_>>().into() }
 }
 
-/// A player's script may start: the game is confined, or its sandbox was turned off on purpose (`HOS_SANDBOX=0`).
+/// A player's script may start: the game is confined, or its sandbox was turned off on purpose (`HOS_SANDBOX` 0, off,
+/// false or no, as the host reads it: `host/sandbox_plan.h` `sbx_mode_of`).
 fn confined() -> bool {
-    crate::host::confined() || paths::switch("HOS_SANDBOX").as_deref() == Some("0")
+    crate::host::confined()
+        || paths::switch("HOS_SANDBOX")
+            .is_some_and(|v| ["0", "off", "false", "no"].iter().any(|w| v.eq_ignore_ascii_case(w)))
 }
 
 /// What the loader is given, at `game_init` (on the host's main thread, before the services are made): the folders,

@@ -11,7 +11,7 @@
 #include "hos.h"
 #include "audio_source.h"
 #include "romfs.h"
-uint8_t *hos_zs_read_romfs(const char *rel, size_t *n, size_t limit);   /* zs.c */
+uint8_t *hos_zs_read_romfs_named(const char *rel, size_t *n, size_t limit, const char *named);   /* zs.c */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -72,7 +72,8 @@ void hos_audio_source_load(void) {
         archive[len - 8] = 0;
         snprintf(rel, sizeof rel, "Sound/Resource/%s", name);
         size_t bars_n = 0;
-        uint8_t *bars = hos_zs_read_romfs(rel, &bars_n, AS_MAX_FILE);   /* (with the game's dictionary: zs.c) */
+        /* (with the game's dictionary, by the frame's id: zs.c; a frame of no id, zs.zsdic, as this file named it) */
+        uint8_t *bars = hos_zs_read_romfs_named(rel, &bars_n, AS_MAX_FILE, "zs.zsdic");
         if (!bars || audio_source_add_bars(&as_table, archive, bars, bars_n) < 0) {
             if (failed++ < 4) hos_log("audio: %s is not read as a sound archive (%s): its sounds stay on the game's output", name,
                                       bars ? "its table" : "not unpacked");
@@ -84,12 +85,17 @@ void hos_audio_source_load(void) {
     }
     free(found.names);
     for (int i = 0; i < AUDIO_SOURCE_SLOTS; i++) per[as_table.cls[i]]++;
-    char line[256];
-    int at = 0;
-    for (int cls = 1; cls < AUDIO_SOURCE_CLASSES; cls++)
-        at += snprintf(line + at, sizeof line - (size_t)at, "%s%s %d", cls > 1 ? ", " : "", hos_audio_source_name(cls), per[cls]);
+    char line[512];
+    int at = 0, classes = 0;
+    for (int cls = 1; cls < AUDIO_SOURCE_CLASSES; cls++) {
+        classes += per[cls] > 0;
+        if (at < (int)sizeof line)
+            at += snprintf(line + at, sizeof line - (size_t)at, "%s%s %d", cls > 1 ? ", " : "", hos_audio_source_name(cls), per[cls]);
+    }
     hos_log("audio: %d sounds classed from %d archives (%s)%s", as_table.count, files, line,
             as_table.full ? "; the table is full, some are left out" : "");
+    /* (what a run shows of the archives' dictionary: none read, no class found) */
+    hos_log("audio: %d of %d sound classes found, %d of %d sound archives read", classes, AUDIO_SOURCE_CLASSES - 1, files, found.n);
     InterlockedExchange(&as_ready, 1);
 }
 

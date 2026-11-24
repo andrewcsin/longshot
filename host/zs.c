@@ -24,7 +24,7 @@ void hos_log(const char *fmt, ...);
 #include "zstd.h"
 
 
-typedef struct { unsigned id; ZSTD_DDict *dict; } Dict;
+typedef struct { unsigned id; ZSTD_DDict *dict; char name[48]; } Dict;   /* (id 0: a dictionary of raw content, found by its name only) */
 static Dict dicts[16];
 static int ndicts;
 
@@ -61,41 +61,44 @@ static uint8_t *decode(const uint8_t *z, size_t zn, size_t *n, size_t limit, con
     return d;
 }
 
-/* the dictionaries, out of Pack/ZsDic.pack.zs (SARC: "SARC", u16 header size, u16 BOM, u32 size, u32 data offset; SFAT
-   after the header: "SFAT", u16 header size, u16 node count, u32 hash key, nodes of {u32 hash, u32 attributes, u32 start,
-   u32 end}; then SFNT and the names) */
+/* the dictionaries of a SARC ("SARC", u16 header size, u16 BOM, u32 size, u32 data offset; SFAT after the header:
+   "SFAT", u16 header size, u16 node count, u32 hash key, nodes of {u32 hash, u32 attributes, u32 start, u32 end}; then
+   SFNT, its 8-byte header, and the names, each node's at 4 * the low 24 bits of its attributes, 0-terminated), with
+   their ids and names. 0 when it is no SARC */
+static int dicts_from_sarc(const uint8_t *p, size_t n) {
+    if (n < 0x14 || memcmp(p, "SARC", 4) || rd16(p + 6) != 0xfeff) return 0;
+    const size_t head = rd16(p + 4), data = rd32(p + 12);
+    if (head + 12 > n || memcmp(p + head, "SFAT", 4) || data > n) return 0;
+    const size_t count = rd16(p + head + 6), nodes = head + rd16(p + head + 4), names = nodes + count * 16 + 8;
+    for (size_t i = 0; i < count && nodes + i * 16 + 16 <= n && ndicts < (int)(sizeof dicts / sizeof *dicts); i++) {
+        const uint8_t *e = p + nodes + i * 16;
+        const uint32_t lo = rd32(e + 8), hi = rd32(e + 12);
+        if (lo > hi || hi > n - data) continue;
+        ZSTD_DDict *d = ZSTD_createDDict(p + data + lo, hi - lo);
+        if (!d) continue;
+        Dict *k = &dicts[ndicts++];
+        *k = (Dict){ZSTD_getDictID_fromDict(p + data + lo, hi - lo), d, {0}};
+        const size_t at = names + 4 * (size_t)(rd32(e + 4) & 0xffffff);
+        if (at < n && memchr(p + at, 0, n - at) && strlen((const char *)p + at) < sizeof k->name) strcpy(k->name, (const char *)p + at);
+    }
+    return 1;
+}
+
+/* the dictionaries, out of Pack/ZsDic.pack.zs (a SARC in a plain frame) */
 static void read_dicts(void) {
     const char *path = "Pack/ZsDic.pack.zs";
     if (!hos_romfs_ready()) return;
     size_t zn = 0, n = 0;
     uint8_t *z = hos_romfs_read(path, &zn, 1u << 30), *p = z ? decode(z, zn, &n, 64u << 20, NULL) : NULL;
     free(z);
-    if (!p || n < 0x14 || memcmp(p, "SARC", 4) || rd16(p + 6) != 0xfeff) {
-        hos_log("zs: no dictionaries (%s)", path);
-        free(p);
-        return;
-    }
-    const size_t head = rd16(p + 4), data = rd32(p + 12);
-    if (head + 12 > n || memcmp(p + head, "SFAT", 4) || data > n) {
-        free(p);
-        return;
-    }
-    const size_t count = rd16(p + head + 6), nodes = head + rd16(p + head + 4);
-    for (size_t i = 0; i < count && nodes + i * 16 + 16 <= n && ndicts < (int)(sizeof dicts / sizeof *dicts); i++) {
-        const uint8_t *e = p + nodes + i * 16;
-        const uint32_t lo = rd32(e + 8), hi = rd32(e + 12);
-        if (lo > hi || hi > n - data) continue;
-        const unsigned id = ZSTD_getDictID_fromDict(p + data + lo, hi - lo);
-        ZSTD_DDict *d = id ? ZSTD_createDDict(p + data + lo, hi - lo) : NULL;
-        if (d) dicts[ndicts++] = (Dict){id, d};
-    }
+    if (!p || !dicts_from_sarc(p, n)) hos_log("zs: no dictionaries (%s)", path);
+    else hos_log("zs: %d dictionaries", ndicts);
     free(p);
-    hos_log("zs: %d dictionaries", ndicts);
 }
 
-/* The game's dictionary of this id, the dictionaries read the first time one is asked for; NULL none. Every caller waits
-   for that first read to end (a second one found none while the first was still reading) */
-static const ZSTD_DDict *hos_zs_dict(unsigned id) {
+/* the dictionaries read the first time one is asked for. Every caller waits for that first read to end (a second one
+   found none while the first was still reading) */
+static void dicts_read(void) {
     static SRWLOCK lock = SRWLOCK_INIT;
     static int read;   /* (1 once read_dicts ended: published with release, seen with acquire) */
     if (!__atomic_load_n(&read, __ATOMIC_ACQUIRE)) {
@@ -106,8 +109,21 @@ static const ZSTD_DDict *hos_zs_dict(unsigned id) {
         }
         ReleaseSRWLockExclusive(&lock);
     }
-    for (int i = 0; i < ndicts; i++)
+}
+
+/* The game's dictionary of this id, NULL none */
+static const ZSTD_DDict *hos_zs_dict(unsigned id) {
+    dicts_read();
+    for (int i = 0; id && i < ndicts; i++)
         if (dicts[i].id == id) return dicts[i].dict;
+    return NULL;
+}
+
+/* The game's dictionary of this name (a file of Pack/ZsDic.pack.zs: "zs.zsdic"), NULL none */
+static const ZSTD_DDict *hos_zs_dict_named(const char *name) {
+    dicts_read();
+    for (int i = 0; name && i < ndicts; i++)
+        if (!strcmp(dicts[i].name, name)) return dicts[i].dict;
     return NULL;
 }
 
@@ -115,6 +131,16 @@ uint8_t *hos_zs_decode(const uint8_t *z, size_t zn, size_t *n, size_t limit) {
     const unsigned id = ZSTD_getDictID_fromFrame(z, zn);
     if (!id) return decode(z, zn, n, limit, NULL);
     const ZSTD_DDict *dict = hos_zs_dict(id);
+    return dict ? decode(z, zn, n, limit, dict) : NULL;
+}
+
+/* hos_zs_decode, and for a frame that names no dictionary (id 0: zstd may leave the id out of a frame made with one)
+   and is no plain frame either, the dictionary `named` (a file of Pack/ZsDic.pack.zs), as the host's readers named
+   theirs before frames were matched by id: the sound archives zs.zsdic, the maps bcett.byml.zsdic */
+uint8_t *hos_zs_decode_named(const uint8_t *z, size_t zn, size_t *n, size_t limit, const char *named) {
+    uint8_t *d = hos_zs_decode(z, zn, n, limit);
+    if (d || !named || ZSTD_getDictID_fromFrame(z, zn)) return d;
+    const ZSTD_DDict *dict = hos_zs_dict_named(named);
     return dict ? decode(z, zn, n, limit, dict) : NULL;
 }
 
@@ -155,13 +181,15 @@ size_t hos_zs_frame_head(void *dst, size_t cap, const void *src, size_t n) {
     return ZSTD_isError(r) || (ob.pos < cap && r) ? (size_t)-1 : ob.pos;
 }
 
-/* (longshot) the same for a file of the game's RomFS (romfs.h): rel its path there */
-uint8_t *hos_zs_read_romfs(const char *rel, size_t *n, size_t limit) {
+/* (longshot) the same for a file of the game's RomFS (romfs.h): rel its path there, with hos_zs_decode_named's fallback
+   to the dictionary `named` (NULL: none) */
+uint8_t *hos_zs_read_romfs_named(const char *rel, size_t *n, size_t limit, const char *named) {
     size_t zn = 0;
-    uint8_t *z = hos_romfs_read(rel, &zn, 1u << 30), *d = z ? hos_zs_decode(z, zn, n, limit) : NULL;
+    uint8_t *z = hos_romfs_read(rel, &zn, 1u << 30), *d = z ? hos_zs_decode_named(z, zn, n, limit, named) : NULL;
     free(z);
     return d;
 }
+uint8_t *hos_zs_read_romfs(const char *rel, size_t *n, size_t limit) { return hos_zs_read_romfs_named(rel, n, limit, NULL); }
 
 /* (the decoder of a .zs file as its bytes come: its dictionary by the id in its first bytes) */
 typedef struct {

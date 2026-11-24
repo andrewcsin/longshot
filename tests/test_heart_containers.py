@@ -152,7 +152,7 @@ def check_source():
     containers = (HOST / "oot_heart_containers.c").read_text(encoding="utf-8")
     if "game_flag_bool64(game_flags_mgr(), heart_ids[i], &at[i])" not in containers:
         raise SystemExit("host/oot_heart_containers.c: the containers taken are not read through the flags service")
-    if "hos_zs_read_romfs(path, &map_n" not in containers:
+    if "hos_zs_read_romfs_named(path, &map_n, 1u << 30, \"bcett.byml.zsdic\")" not in containers:
         raise SystemExit("host/oot_heart_containers.c: the map files are not read through host/zs.c (its dictionaries)")
 
 

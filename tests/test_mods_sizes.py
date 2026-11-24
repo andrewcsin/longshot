@@ -172,7 +172,7 @@ def main():
         block(posix, "HANDLE FindFirstFileA(LPCSTR pattern, WIN32_FIND_DATAA *fd) {"),
         block(posix, "BOOL FindNextFileA(HANDLE h, WIN32_FIND_DATAA *fd) {"),
         block(posix, "BOOL FindClose(HANDLE h) {"),
-        zs[zs.index("typedef struct { unsigned id; ZSTD_DDict *dict; } Dict;"):],
+        zs[zs.index("typedef struct { unsigned id; ZSTD_DDict *dict; char name[48]; } Dict;"):],
         mods[mods.index("typedef struct { char *key; char *host; char *rel;"):],
     ]
     fixture = r'''#define _GNU_SOURCE

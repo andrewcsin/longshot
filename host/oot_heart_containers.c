@@ -103,7 +103,7 @@ static uint64_t heart_ids[HEART_CONTAINERS];
 static int heart_ready;   /* (1 once heart_ids holds all eight; published with release, read with acquire) */
 
 
-uint8_t *hos_zs_read_romfs(const char *rel, size_t *n, size_t limit);   /* zs.c: with the game's dictionary */
+uint8_t *hos_zs_read_romfs_named(const char *rel, size_t *n, size_t limit, const char *named);   /* zs.c: with the game's dictionary */
 
 void hos_oot_heart_containers_load(void) {
     static int tried;
@@ -112,10 +112,10 @@ void hos_oot_heart_containers_load(void) {
     char path[1024];
     uint64_t ids[HEART_CONTAINERS];
     int got = 0;
-    for (int i = 0; i < HEART_CONTAINERS; i++) {   /* (each map a frame made with bcett.byml.zsdic: zs.c finds it by its id) */
+    for (int i = 0; i < HEART_CONTAINERS; i++) {   /* (each map a frame made with bcett.byml.zsdic: zs.c finds it by its id, or by that name for a frame of none) */
         snprintf(path, sizeof path, "Banc/%s/%s_Static.bcett.byml.zs", HEART_DUNGEONS[i], HEART_DUNGEONS[i]);
         size_t map_n = 0;
-        uint8_t *map = hos_zs_read_romfs(path, &map_n, 1u << 30);
+        uint8_t *map = hos_zs_read_romfs_named(path, &map_n, 1u << 30, "bcett.byml.zsdic");
         uint64_t one;
         if (map && heart_byml_actor_ids(map, map_n, "Obj_Heart_Container", &one, 1) == 1) ids[got++] = one;
         free(map);

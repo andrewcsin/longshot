@@ -34,7 +34,7 @@ use crate::error::{ApiError, ApiResult, ErrorClass};
 use crate::json;
 use crate::manifest::setting::{self, SettingScope, SettingSpec, SettingType};
 use crate::manifest::{ModManifest, Version};
-use crate::storage::Storage;
+use crate::storage::{Refused, Storage};
 use crate::value::Value;
 
 /// Changes waiting at once; more are dropped (logged): a mod hears of them as its next change.
@@ -390,11 +390,22 @@ struct Native {
     ver: Version,
 }
 
+/// A system mod's setting set by a switch this run (the build's table's `settingSwitches`): (mod, setting) to its
+/// value, `None` when no switch sets it.
+pub type SettingSwitch = Box<dyn Fn(&str, &str) -> Option<String> + Send>;
+
+/// A keybind setting's key and pad button (`None`: none set).
+pub type Keybind = (Option<String>, Option<String>);
+
+/// A setting asked for as a keybind whose type is another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NotKeybind;
+
 /// The settings service.
 pub struct Settings {
     options: Arc<dyn OptionsFile>,
     /// A system mod's setting set by a switch this run (`settingSwitches`): (mod, setting) to its value.
-    setting_switch: Box<dyn Fn(&str, &str) -> Option<String> + Send>,
+    setting_switch: SettingSwitch,
     native: BTreeMap<String, Native>,
     changes: Vec<(String, String, Source)>,
     dropped: usize,
@@ -423,10 +434,7 @@ fn row_spec(m: &ModManifest, key: &str) -> Option<SettingSpec> {
 impl Settings {
     /// A service over the options file. `setting_switch`: the build's table's switches of system mods' settings.
     #[must_use]
-    pub fn new(
-        options: Arc<dyn OptionsFile>,
-        setting_switch: Box<dyn Fn(&str, &str) -> Option<String> + Send>,
-    ) -> Self {
+    pub fn new(options: Arc<dyn OptionsFile>, setting_switch: SettingSwitch) -> Self {
         Settings {
             options,
             setting_switch,
@@ -504,6 +512,10 @@ impl Settings {
     }
 
     /// A new value (`None` or `null`: the default again), checked and kept: whether it changed.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the setting's place as value_of takes it (storage, mod, version, spec, kept), then the value and when"
+    )]
     fn put(
         &mut self,
         storage: &mut Storage,
@@ -536,7 +548,7 @@ impl Settings {
         }
         let text = v.as_ref().map(|v| setting::json_of(s, v));
         match storage.setting_put(id, ver, s.scope, &s.id, text.as_deref(), now) {
-            Err(()) => Err(ApiError::new(
+            Err(Refused) => Err(ApiError::new(
                 ErrorClass::NewerData,
                 format!(
                     "setting \"{}\" (a {}): the {} settings of this mod were written by a newer version (of the mod or of Longshot): they are kept as they are and not changed",
@@ -723,18 +735,18 @@ impl Settings {
         (percent / 100.0) * (percent / 100.0)
     }
 
-    /// A keybind setting's key and button now: `None` when the mod declares no such setting; `Err(())` when it is not
-    /// a keybind.
+    /// A keybind setting's key and button now: `None` when the mod declares no such setting; `Err(NotKeybind)` when it
+    /// is not a keybind.
     pub fn keybind(
         &self,
         storage: &Storage,
         id: &str,
         m: &ModManifest,
         key: &str,
-    ) -> Result<Option<(Option<String>, Option<String>)>, ()> {
+    ) -> Result<Option<Keybind>, NotKeybind> {
         let Some(s) = row_spec(m, key) else { return Ok(None) };
         if s.kind != SettingType::Keybind {
-            return Err(());
+            return Err(NotKeybind);
         }
         let v = self.value_of(storage, id, m.version, &s, Kept::Mod).0;
         let part = |k: &str| v.get(k).and_then(J::as_str).map(str::to_owned);

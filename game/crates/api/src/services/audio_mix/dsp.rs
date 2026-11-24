@@ -145,11 +145,11 @@ impl Reverb {
         let p = self.params;
         let n = input.len().max(1);
         let density = if p.density > 0.0 { p.density / 100.0 } else { 1.0 };
-        for k in 0..4 {
-            let l = (BASE_LEN[k] as f32 * (0.6 + 0.4 * density)) as i64;
-            self.len[k] = l.clamp(64, REV_LINE as i64 - 1) as usize;
-            if self.pos[k] >= self.len[k] {
-                self.pos[k] = 0;
+        for ((&base, len), pos) in BASE_LEN.iter().zip(&mut self.len).zip(&mut self.pos) {
+            let l = (base as f32 * (0.6 + 0.4 * density)) as i64;
+            *len = l.clamp(64, REV_LINE as i64 - 1) as usize;
+            if *pos >= *len {
+                *pos = 0;
             }
         }
         let decay = if p.decay_ns > 0 { p.decay_ns as f32 / 1e9 } else { 1.5 };
@@ -167,10 +167,7 @@ impl Reverb {
         let pre_d = if pre_f > 0.0 { pre_f.min(half) as usize } else { 0 };
         let late_sum = pre_d as f64 + late_f.max(0.0);
         let late_d = late_sum.min((REV_PRE - 1) as f64) as usize;
-        let mut g = [0f32; 4];
-        for k in 0..4 {
-            g[k] = 10f32.powf(-3.0 * self.len[k] as f32 / (RATE as f32 * decay));
-        }
+        let g = self.len.map(|len| 10f32.powf(-3.0 * len as f32 / (RATE as f32 * decay)));
         let diff = if p.diffusion > 0.0 { (p.diffusion / 100.0).min(1.0) } else { 1.0 };
         for i in 0..frames {
             let mut x: f32 = input.iter().map(|c| c.map_or(0.0, |c| c[i])).sum();
@@ -187,10 +184,7 @@ impl Reverb {
             er *= 0.4;
             let into_late = self.pre[(self.pre_pos + REV_PRE - late_d) % REV_PRE];
             self.pre_pos = (self.pre_pos + 1) % REV_PRE;
-            let mut o = [0f32; 4];
-            for k in 0..4 {
-                o[k] = self.line[k][self.pos[k]];
-            }
+            let o: [f32; 4] = core::array::from_fn(|k| self.line[k][self.pos[k]]);
             // (a Hadamard mix, orthonormal; then the damping and the decay)
             let hm = [
                 (o[0] + o[1] + o[2] + o[3]) * 0.5,

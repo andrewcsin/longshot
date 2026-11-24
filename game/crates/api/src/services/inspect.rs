@@ -229,7 +229,7 @@ pub(crate) struct InspectState {
 pub const ASKS: usize = 32;
 
 /// `inspect()`'s key for a frame's frozen value.
-const INSPECT_KEY: u64 = 0x1_5_0000_0000;
+const INSPECT_KEY: u64 = 0x15_0000_0000;
 
 fn ms(ns: i64) -> f64 {
     #[allow(clippy::cast_precision_loss)]

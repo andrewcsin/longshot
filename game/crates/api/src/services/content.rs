@@ -31,12 +31,15 @@ pub const READ_QUEUE: usize = 64;
 /// A row's key or a label, at most.
 pub const LABEL_MAX: usize = 256;
 
+/// A read for the reader thread: the job, its promise and what settles the promise with the answer.
+type ReadRequest = (ReadJob, Promise, fn(Promise, Json));
+
 /// The content service's state: the running stage's declarations, every mod's kept, the reader's queue.
 #[derive(Default)]
 pub(crate) struct ContentService {
     running: Option<(ModId, content::plan::Content)>,
     added: BTreeMap<ModId, content::plan::Content>,
-    reader: Option<Sender<(ReadJob, Promise, fn(Promise, Json))>>,
+    reader: Option<Sender<ReadRequest>>,
     waiting: Arc<Mutex<usize>>,
 }
 

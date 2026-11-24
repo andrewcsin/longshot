@@ -50,6 +50,10 @@ pub fn to16(x: f32) -> i16 {
     x.clamp(-32768.0, 32767.0).round_ties_even() as i16
 }
 
+/// The -3 dB gain of the mix-down: 0.7071, as the C had it (a hair under 1/sqrt(2)).
+#[allow(clippy::approx_constant, reason = "the C's 0.7071; FRAC_1_SQRT_2 would change the mixed samples")]
+const MINUS_3_DB: f32 = 0.7071;
+
 /// A WAV frame of more than two channels down to the two kept, in WAV's order (left, right, centre, LFE, then the
 /// others alternating): even channels to the left, odd to the right, the others past the first two at -3 dB, the
 /// third (a 5.1's centre) to both at -3 dB, the fourth (its LFE) left out when there are 6 or more.
@@ -62,11 +66,11 @@ pub fn wav_down_to_two(frame: &[f32]) -> (f32, f32) {
             continue;
         }
         if c == 2 && n >= 3 {
-            l += x * 0.7071;
-            r += x * 0.7071;
+            l += x * MINUS_3_DB;
+            r += x * MINUS_3_DB;
             continue;
         }
-        let g = if c < 2 { 1.0 } else { 0.7071 };
+        let g = if c < 2 { 1.0 } else { MINUS_3_DB };
         if c & 1 == 1 {
             r += x * g;
         } else {

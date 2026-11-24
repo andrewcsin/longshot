@@ -1173,7 +1173,7 @@ mod tests {
         }
         assert_eq!(prop_by_name("onOpen"), Some(P::OnOpen));
         assert_eq!(prop_by_name("follow"), Some(P::Follow));
-        assert!(P_COUNT <= 64, "a node's has holds a bit a prop");
+        const { assert!(P_COUNT <= 64, "a node's has holds a bit a prop") }
     }
 
     #[test]

@@ -835,8 +835,8 @@ impl WorldShapeApi for Services {
         self.shape_change(cx, this, |s| {
             // (a line or a box moves whole: its second point by as much)
             if matches!(s.kind, Kind::Line | Kind::Box) {
-                for k in 0..3 {
-                    s.b[k] += p[k] - s.a[k];
+                for ((b, to), from) in s.b.iter_mut().zip(p).zip(s.a) {
+                    *b += to - from;
                 }
             }
             s.a = p;

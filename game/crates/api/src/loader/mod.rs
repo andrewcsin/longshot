@@ -2379,8 +2379,7 @@ impl Loader {
                 break;
             }
         }
-        for i in 0..n {
-            let r = &mut self.rows[i];
+        for (r, reason) in self.rows.iter_mut().zip(&why) {
             if !r.live || r.turning_off || r.active() {
                 continue;
             }
@@ -2389,10 +2388,9 @@ impl Loader {
                 if r.state != State::Off {
                     r.set(State::Off, "");
                 }
-            } else if !why[i].is_empty() && (r.state != State::NotLoaded || r.why != why[i]) {
-                warn(&format!("mods: {}: turned on, not loaded: {}", r.id, why[i]));
-                let w = why[i].clone();
-                r.set(State::NotLoaded, w);
+            } else if !reason.is_empty() && (r.state != State::NotLoaded || r.why != *reason) {
+                warn(&format!("mods: {}: turned on, not loaded: {reason}", r.id));
+                r.set(State::NotLoaded, reason.clone());
             }
         }
     }

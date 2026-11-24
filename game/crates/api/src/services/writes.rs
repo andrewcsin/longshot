@@ -227,7 +227,8 @@ enum Checked {
 }
 
 impl Services {
-    /// The checks of one write, without making it.
+    /// The checks of one write, without making it. A refusal is the attempt as recorded and its error (boxed: a refusal
+    /// is rare, and both are large).
     fn write_check(
         &self,
         cx: &CallCx<'_>,
@@ -235,12 +236,12 @@ impl Services {
         name: &str,
         value: i64,
         player: bool,
-    ) -> Result<Checked, (WriteAttempt, ApiError)> {
+    ) -> Result<Checked, Box<(WriteAttempt, ApiError)>> {
         let flag: String = name.chars().take(80).map(|c| if (' '..='~').contains(&c) { c } else { '?' }).collect();
         let mut a = WriteAttempt { mod_id: cx.mod_id.clone(), call, flag, value, before: 0, status: WriteStatus::Ok };
         let fail = |mut a: WriteAttempt, e: ApiError| {
             a.status = WriteStatus::Refused(e.class);
-            Err((a, e))
+            Err(Box::new((a, e)))
         };
         // (the token is made only by the acquire phase's run on the main thread)
         if cx.main().is_err() {
@@ -340,7 +341,8 @@ impl Services {
                 Ok(false)
             }
             Ok(Checked::Take(p)) => self.enqueue(cx, vec![p]),
-            Err((a, e)) => {
+            Err(refused) => {
+                let (a, e) = *refused;
                 self.writes.borrow_mut().record(&a, &e.message);
                 Err(e)
             }
@@ -359,7 +361,8 @@ impl Services {
                     return Ok(false);
                 }
                 Ok(Checked::Take(p)) => ps.push(p),
-                Err((a, e)) => {
+                Err(refused) => {
+                    let (a, e) = *refused;
                     self.writes.borrow_mut().record(&a, &e.message);
                     return Err(e);
                 }

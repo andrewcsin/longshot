@@ -211,7 +211,7 @@ the signature against the public keys the launcher trusts (Longshot's [release_k
 the launcher's `Core/ReleaseTrust.cs`): a key the launcher doesn't trust stops the release in CI. The launcher checks
 the signature, then each file it downloads against `SHA256SUMS`, and a file it made from a delta against the
 manifest's SHA-256 of the full file. `longshot-builder` checks every file of its pack against its SHA-256 as it unpacks it.
-`LONGSHOT_LAUNCHER_TRUST=<public .pem>` makes a launcher trust one more key, for trying a test release.
+`LONGSHOT_LAUNCHER_TRUST=<public .pem>` makes a launcher trust one more key, for trying a test release; `longshot-builder`'s `fetch` and `self-update` read it too, and `LONGSHOT_TRUST` for the builder alone (`release::trust::TRUST_VARIABLES`). Never set either for players.
 
 Who can sign: anyone who can push a branch to this repository can run a workflow on the deploy runner and unseal the
 release key and the packages token ([CI](ci.md#secrets-only-our-runners-can-open)): push access is release-signing

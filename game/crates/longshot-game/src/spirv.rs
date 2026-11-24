@@ -274,7 +274,7 @@ impl Fxs<'_> {
         let mut q = tb.first;
         while q < tb.term {
             let o = self.opw(q);
-            if w[q + 2] == cond && (170..=179).contains(&o) && self.lenw(q) == 5 {
+            if (170..=179).contains(&o) && self.lenw(q) == 5 && w[q + 2] == cond {
                 at = q;
             }
             q += self.lenw(q);
@@ -297,7 +297,7 @@ impl Fxs<'_> {
         let mut var = 0;
         let mut q = tb.first;
         while q < tb.term {
-            if self.opw(q) == op::LOAD && w[q + 2] == x {
+            if self.opw(q) == op::LOAD && self.lenw(q) >= 4 && w[q + 2] == x {
                 var = w[q + 3];
             }
             q += self.lenw(q);
@@ -323,7 +323,7 @@ impl Fxs<'_> {
             let mut q = bb.first;
             while q < bb.end {
                 let (o, len) = (self.opw(q), self.lenw(q));
-                if (o == op::ACCESS_CHAIN || o == op::IN_BOUNDS_ACCESS_CHAIN) && w[q + 3] == var {
+                if (o == op::ACCESS_CHAIN || o == op::IN_BOUNDS_ACCESS_CHAIN) && len >= 4 && w[q + 3] == var {
                     return Err(format!("{SHAPE} (its counter is used through a pointer)"));
                 }
                 if o == op::FUNCTION_CALL && (4..len).any(|k| w[q + k] == var) {
@@ -343,7 +343,7 @@ impl Fxs<'_> {
                         let mut p = bb.first;
                         while p < q {
                             let po = self.opw(p);
-                            if w[p + 2] == last_store && (po == op::IADD || po == op::ISUB) {
+                            if (po == op::IADD || po == op::ISUB) && self.lenw(p) >= 5 && w[p + 2] == last_store {
                                 (sop, l, r) = (po, w[p + 3], w[p + 4]);
                             }
                             p += self.lenw(p);
@@ -359,7 +359,7 @@ impl Fxs<'_> {
                         let mut from_var = false;
                         let mut p = bb.first;
                         while loaded != 0 && p < q {
-                            if self.opw(p) == op::LOAD && w[p + 2] == loaded && w[p + 3] == var {
+                            if self.opw(p) == op::LOAD && self.lenw(p) >= 4 && w[p + 2] == loaded && w[p + 3] == var {
                                 from_var = true;
                             }
                             p += self.lenw(p);
@@ -410,7 +410,7 @@ impl Fxs<'_> {
                 }
                 let (merge, turns) = (hb.merge, hb.turns);
                 if self.block_of(fi, merge).is_some_and(|m| b < m) {
-                    mult *= turns;
+                    mult = mult.saturating_mul(turns);
                 }
                 if mult > LOOP_TURNS {
                     break;
@@ -420,7 +420,7 @@ impl Fxs<'_> {
             let bb = self.blk(fi, b).clone();
             let mut w = bb.first;
             while w < bb.end {
-                if self.opw(w) == op::FUNCTION_CALL {
+                if self.opw(w) == op::FUNCTION_CALL && self.lenw(w) >= 4 {
                     let callee = self.id(self.w[w + 3]).filter(|c| c.op == op::FUNCTION).and_then(|c| c.func);
                     let Some(callee) = callee else { return Err("a call of something that is not a function".into()) };
                     inner = inner.max(self.cost(callee)?);
@@ -485,13 +485,16 @@ fn loop_count(cmp: u32, mut init: i64, bound: &mut i64, step: i64) -> R<u64> {
     if turns < 0 {
         return Err(format!("{SHAPE} (its counter steps away from its bound)"));
     }
-    // (the counter's last value stays a 32-bit number: no wrap-around on the way)
-    let last = init + turns * step;
-    let wraps = if unsigned {
-        !(0..=0xFFFF_FFFF).contains(&last)
-    } else {
-        !(i64::from(i32::MIN)..=i64::from(i32::MAX)).contains(&last)
-    };
+    // (the counter's last value stays a 32-bit number: no wrap-around on the way. Checked: the step is any 32-bit
+    // constant of the mod's)
+    let last = turns.checked_mul(step).and_then(|x| x.checked_add(init));
+    let wraps = last.is_none_or(|last| {
+        if unsigned {
+            !(0..=0xFFFF_FFFF).contains(&last)
+        } else {
+            !(i64::from(i32::MIN)..=i64::from(i32::MAX)).contains(&last)
+        }
+    });
     if wraps {
         return Err(format!("{SHAPE} (its counter would wrap around)"));
     }
@@ -629,13 +632,19 @@ pub fn check(words: &[u32]) -> Result<ShaderInfo, String> {
                 if id == 0 || id >= s.ids.len() {
                     return Err("a decoration of no id".into());
                 }
+                // (kept +1, 0 for none: a mod's 0xFFFFFFFF has no such number, and is refused)
+                let value = || {
+                    words[w + 3]
+                        .checked_add(1)
+                        .ok_or_else(|| format!("a decoration's value is too large ({})", words[w + 3]))
+                };
                 let t = &mut s.ids[id];
                 match d {
                     dec::BLOCK => t.is_block = true,
-                    dec::LOCATION if len >= 4 => t.location = words[w + 3] + 1,
-                    dec::BINDING if len >= 4 => t.binding = words[w + 3] + 1,
-                    dec::SET if len >= 4 => t.set = words[w + 3] + 1,
-                    dec::BUILTIN if len >= 4 => t.builtin = words[w + 3] + 1,
+                    dec::LOCATION if len >= 4 => t.location = value()?,
+                    dec::BINDING if len >= 4 => t.binding = value()?,
+                    dec::SET if len >= 4 => t.set = value()?,
+                    dec::BUILTIN if len >= 4 => t.builtin = value()?,
                     1 | 3 => {
                         return Err(
                             "the shader has a specialization constant or a buffer: neither is in the template".into()
@@ -956,10 +965,12 @@ pub fn check(words: &[u32]) -> Result<ShaderInfo, String> {
             if params.iter().any(|p| p.name == name) {
                 return Err(format!("two params are named {name}"));
             }
+            // (in u64: a mod's offset is any u32)
+            let end = |o: u32| u64::from(o) + 4 * u64::from(n);
             let off = offsets[m]
-                .filter(|o| o % 4 == 0 && o + 4 * n <= PARAM_BYTES)
+                .filter(|&o| o % 4 == 0 && end(o) <= u64::from(PARAM_BYTES))
                 .ok_or_else(|| format!("the params block passes 128 bytes, or a member has no offset ({name})"))?;
-            block_bytes = block_bytes.max((off + 4 * n) as usize);
+            block_bytes = block_bytes.max(end(off) as usize);
             params.push(ShaderParam { name, offset: off as usize, components: n as usize });
         }
     }

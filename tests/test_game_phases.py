@@ -10,6 +10,8 @@ remove returned. Then, in the source:
   empty registry is a provable no-op);
 - the acquire phase is run first in host/nn_vi.c's hos_vi_native_acquire, before the pacing's returns and its sleep.
 
+(That the game compiles host/game/ is build-compile's own test, src/host_sources_tests.rs.)
+
 python -I -B tests/test_game_phases.py [--cc gcc]
 """
 import argparse
@@ -50,10 +52,6 @@ def source_checks():
     texture = block(native, "NV(nvnWindowAcquireTexture) {")
     check(texture.index("hos_vcore_away()") < texture.index("hos_vi_native_acquire(") < texture.index("hos_vcore_back()"),
           "host/nvn_native.c: the acquire (and its phase) no longer runs with the virtual core given up")
-
-    plan = (ROOT / "builder" / "crates" / "build-compile" / "src" / "plan.rs").read_text(encoding="utf-8")
-    check('sorted_files(&host.join("game"), |f| f.ends_with(".c"))' in plan,
-          "builder/crates/build-compile/src/plan.rs does not compile host/game/")
 
 
 def main():

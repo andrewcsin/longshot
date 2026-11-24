@@ -1,12 +1,12 @@
-//! The Windows game's resources (`exe_resources`, which its link takes): the manifest is always among them, as
-//! `longshot_manifest.res` in the build's folder with `res::manifest_res()`'s bytes, beside the icon when the tree has
-//! one (tests/test_utf8_paths.py checks the manifest itself).
+//! The game's executable: its name on each OS, and the Windows game's resources (`exe_resources`, which its link
+//! takes): the manifest is always among them, as `longshot_manifest.res` in the build's folder with
+//! `res::manifest_res()`'s bytes, beside the icon when the tree has one (tests/test_utf8_paths.py checks the manifest
+//! itself).
 
 use super::*;
 
 fn options(name: &str) -> Options {
-    let d = std::env::temp_dir().join(format!("build-compile-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&d);
+    let d = crate::testdir(name);
     for sub in ["root", "work", "gen", "build"] {
         std::fs::create_dir_all(d.join(sub)).unwrap();
     }
@@ -43,4 +43,11 @@ fn the_windows_game_links_the_manifest_with_or_without_an_icon() {
     std::fs::write(o.root.join("assets/longshot.ico"), &ico).unwrap();
     assert_eq!(exe_resources(&o, &l).unwrap(), vec![o.work.join("longshot_brand.res"), manifest]);
     let _ = std::fs::remove_dir_all(o.root.parent().unwrap());
+}
+
+#[test]
+fn the_linux_game_is_named_longshot() {
+    // (NVIDIA's Linux driver files its shader cache by the program's file name alone: tests/test_driver_cache_folder.py)
+    assert_eq!(game_exe_name(true), "longshot");
+    assert_eq!(game_exe_name(false), "longshot.exe");
 }

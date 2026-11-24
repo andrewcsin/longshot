@@ -479,7 +479,8 @@ mod tests {
 
     #[test]
     fn writes_back_what_it_read() {
-        let text = r#"{"a":[1,2.5,-0.125,1e300],"b":"q\"\\\n\u0001é","c":{},"d":[],"e":null,"f":false}"#;
+        // (1e300 is past 2^53, so it is written as serde_json writes a double: "1e+300", as JavaScript's JSON.stringify)
+        let text = r#"{"a":[1,2.5,-0.125,1e+300],"b":"q\"\\\n\u0001é","c":{},"d":[],"e":null,"f":false}"#;
         let v = parse(text.as_bytes()).unwrap();
         assert_eq!(v.to_text(), text);
         assert_eq!(parse(v.to_text().as_bytes()).unwrap(), v);

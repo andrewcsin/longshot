@@ -15,8 +15,8 @@
 //! bool and a null as they are, an int, a uint and a float as numbers (a float to 9 significant digits, a double to 17,
 //! as C's `%.9g` and `%.17g` write them; NaN and the infinities `null`), a 64-bit int or uint as a number while it is
 //! within 2^53 and as its decimal text past it, a hash map an object keyed by the hash's decimal text, and a binary
-//! null. A string that is not UTF-8 has U+FFFD (`�`) for each byte that is not. The output is byte for byte the
-//! C's.
+//! null. A string that is not UTF-8 has U+FFFD (written `\ufffd`) for each byte that is not. The output is byte for
+//! byte the C's.
 //!
 //! **A text** (`Mals/<code>.Product.<n>.sarc.zs`, decompressed: a SARC of message files): the label's text as plain
 //! UTF-8, the game's control tags left out, up to its terminator; or with its tags as a text with tags.
@@ -272,7 +272,7 @@ impl Out {
 }
 
 /// `s` as a JSON string: `"` and `\` escaped, a control character as `\u00xx`, each byte that does not start a UTF-8
-/// sequence as `�`, everything else as it is.
+/// sequence as the escape `\ufffd` (the C's `put_str`), everything else as it is.
 #[must_use]
 pub fn json_string(s: &[u8]) -> String {
     let mut out = String::with_capacity(s.len() + 2);
@@ -1018,7 +1018,7 @@ mod tests {
         let json = doc_json(&doc(Node::Dict(d))).unwrap();
         assert_eq!(
             json,
-            r#"{"b":true,"big":"1152921504606846976","bin":null,"f":0.5,"h":{"9":null},"nan":null,"s":"q\"\u0001�","u":7}"#
+            r#"{"b":true,"big":"1152921504606846976","bin":null,"f":0.5,"h":{"9":null},"nan":null,"s":"q\"\u0001\ufffd","u":7}"#
         );
         assert_eq!(
             doc_json_max(&doc(Node::Array(vec![Node::Int(1); 10])), 5),

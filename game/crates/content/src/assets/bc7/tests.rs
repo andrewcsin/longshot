@@ -345,12 +345,19 @@ fn two_regions_of_two_colours_take_mode_1() {
 
 #[test]
 fn a_cut_out_keeps_its_alpha() {
+    // (the clear pixels stay clear; the solid ones may read 254, as bc7enc writes them: mode 6 shares an endpoint's low
+    // bit between colour and alpha, and 180, 90, 30 exact with alpha 254 is a smaller error than 255 with each colour
+    // one off)
     let src = block(|i| if i % 2 == 0 { [180, 90, 30, 255] } else { [10, 120, 250, 0] });
     for srgb in [false, true] {
         let (mode, out) = decode(super::block(&src, srgb));
         assert!(matches!(mode, 5..=7));
         for i in 0..16 {
-            assert_eq!(out[i][3], src[i * 4 + 3], "pixel {i}'s alpha, srgb {srgb}");
+            if src[i * 4 + 3] == 0 {
+                assert_eq!(out[i][3], 0, "pixel {i}'s alpha, srgb {srgb}");
+            } else {
+                assert!(out[i][3] >= 254, "pixel {i}'s alpha {}, srgb {srgb}", out[i][3]);
+            }
         }
     }
 }

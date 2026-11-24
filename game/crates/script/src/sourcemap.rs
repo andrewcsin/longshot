@@ -148,7 +148,8 @@ fn vlq(b: &[u8], i: &mut usize) -> Option<i32> {
             break;
         }
     }
-    Some(if v & 1 == 1 { -(v >> 1) } else { v >> 1 } as i32)
+    // (a value past i32's range is no map's: refused, not cut)
+    i32::try_from(if v & 1 == 1 { -(v >> 1) } else { v >> 1 }).ok()
 }
 
 fn decode(f: &mut SrcFile) {
@@ -161,7 +162,7 @@ fn decode(f: &mut SrcFile) {
     while i < b.len() {
         match b[i] {
             b';' => {
-                gl += 1;
+                gl = gl.saturating_add(1);
                 gc = 0;
                 i += 1;
                 continue;
@@ -174,25 +175,32 @@ fn decode(f: &mut SrcFile) {
         }
         let mut v = [0i32; 5];
         let mut k = 0;
+        let mut bad = false;
         while k < 5 && i < b.len() && b[i] != b',' && b[i] != b';' {
             match vlq(b, &mut i) {
                 Some(x) => {
                     v[k] = x;
                     k += 1;
                 }
-                None => break,
+                None => {
+                    bad = true;
+                    break;
+                }
             }
         }
-        if i < b.len() && b[i] != b',' && b[i] != b';' {
+        if bad || (i < b.len() && b[i] != b',' && b[i] != b';') {
             break; // (not VLQ: what came before is kept)
         }
-        gc += v[0];
+        // (the sums of a mod's numbers: one past i32's range ends the map there, what came before kept)
+        let Some(c) = gc.checked_add(v[0]) else { break };
+        gc = c;
         if k < 4 {
             continue; // (a segment with no source)
         }
-        src += v[1];
-        sl += v[2];
-        sc += v[3];
+        let (Some(a), Some(l), Some(c)) = (src.checked_add(v[1]), sl.checked_add(v[2]), sc.checked_add(v[3])) else {
+            break;
+        };
+        (src, sl, sc) = (a, l, c);
         if src < 0 || src >= n || sl < 0 || sc < 0 || gc < 0 {
             continue;
         }
@@ -276,7 +284,9 @@ impl SourceMaps {
         let mut url: Option<&str> = None;
         if let Some(s) = &src {
             for (i, _) in s.match_indices("sourceMappingURL=") {
-                if i >= 4 && (&s[i - 4..i] == "//# " || &s[i - 4..i] == "//@ ") {
+                // (bytes: the four before may split a character of the mod's text)
+                let before = i.checked_sub(4).and_then(|k| s.as_bytes().get(k..i));
+                if before == Some(b"//# ") || before == Some(b"//@ ") {
                     let rest = &s[i + 17..];
                     url = Some(&rest[..rest.find([' ', '\t', '\r', '\n']).unwrap_or(rest.len())]);
                 }
@@ -391,9 +401,14 @@ impl SourceMaps {
             let source = f.sources[s.src as usize].as_deref().unwrap_or("");
             let source = crate::budget::cut(source, 400);
             let frame = if f.game {
-                format!("{source}:{}:{}", s.sl + 1, s.sc + 1)
+                format!("{source}:{}:{}", i64::from(s.sl) + 1, i64::from(s.sc) + 1)
             } else {
-                format!("{source}:{}:{} ({}:{line}:{col})", s.sl + 1, s.sc + 1, crate::budget::cut(js, 200))
+                format!(
+                    "{source}:{}:{} ({}:{line}:{col})",
+                    i64::from(s.sl) + 1,
+                    i64::from(s.sc) + 1,
+                    crate::budget::cut(js, 200)
+                )
             };
             if out.len() + (p - copied) + frame.len() >= cap {
                 break;

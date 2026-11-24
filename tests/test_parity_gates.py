@@ -333,7 +333,11 @@ class NothingStarted(unittest.TestCase):
 
     def test_threads_and_children(self):
         self.assertEqual(self.check(NONE, threads=("Game", "lsmod-rt"))[0], "fail")
-        self.assertEqual(self.check(NONE, children=({"pid": 9, "name": "longshot-broker"},))[0], "fail")
+        self.assertEqual(self.check(NONE, children=({"pid": 9, "name": "lsmod-net"},))[0], "fail")
+        # (the sandbox's broker starts in every confined run, mods or none: listed, not a fail)
+        verdict, lines = self.check(NONE, children=({"pid": 9, "name": "longshot-broker"},))
+        self.assertEqual(verdict, "pass")
+        self.assertIn("the sandbox's broker", "\n".join(lines))
         verdict, lines = self.check(NONE, children=({"pid": 9, "name": "something"},))
         self.assertEqual(verdict, "pass")
         self.assertIn("not the mod system's", "\n".join(lines))

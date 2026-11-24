@@ -8,7 +8,7 @@ callback. Checked here, game-free:
 
   - the site is in the supported build's table, after f_80b1e140+0x74, with the arguments the callback reads, and the host
     gives it its slot with that callback (host/game/sites.def);
-  - the site's hook as the lifted code runs it (tests/sitetable.py), with the callback, and the patch's C, each where it ran (the patch after the count's test,
+  - the site's hook as the lift lowers it (tests/sitehooks.py), with the callback, and the patch's C, each where it ran (the patch after the count's test,
     the hook before it), leave the whole guest context and the Text size calls the same, for every count, scale and time
     tried, with other bits in the rest of v0: the patch's C is kept below as main had it;
   - the menu reaches hos_text_scale as before.
@@ -24,11 +24,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
 from menu_model_fixture import menu_text  # noqa: E402
 
-RUN_ALL_ARGS = ["--cc", "gcc"]
+RUN_ALL_ARGS = ["--cc", "{clang}", "--cargo", "{cargo}"]
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (tests/srccut.py: python -I leaves this folder off the path)
-import sitetable as hooks  # noqa: E402
+import sitehooks  # noqa: E402
+from sitecheck import host_sites, load  # noqa: E402
 from srccut import block   # noqa: E402
 
 BUILD = "e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348"
@@ -46,17 +47,19 @@ def check(cond, what):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--cc", default="gcc")
+    p.add_argument("--cc", default="clang")
+    p.add_argument("--cargo")
     a = p.parse_args()
+    sitehooks.use(a.cc, a.cargo)
 
-    sites = {s.name: s for s in hooks.load(BUILD)}
+    sites = {s.name: s for s in load(BUILD)}
     site = sites.get("text.letterStep")
     check(site is not None, "the supported build's table has no text.letterStep")
     check((site.kind, site.function, site.at, site.offset) == ("code", "f_80b1e140", "after", 0x74),
           "text.letterStep is not after f_80b1e140+0x74 (the letter count's load)")
     check({"x19:ptr:anim", "w9:u32:letters", "s0:f32:time"} <= set(site.args), "the site does not name what the callback reads")
     check(site.shape == "data" and site.thread == "worker", "text.letterStep is not a data rule reachable off the serial thread")
-    check(hooks.host_sites().get("text_letterStep") == "text.letterStep", "host/game/sites.def has no slot for text.letterStep")
+    check(host_sites().get("text_letterStep") == "text.letterStep", "host/game/sites.def has no slot for text.letterStep")
     sites_def = (ROOT / "host" / "game" / "sites.def").read_text(encoding="utf-8")
     check('HOS_SITE_ENGINE(text_letterStep, "text.letterStep", hos_text_letter_step)' in sites_def,
           "the engine does not subscribe hos_text_letter_step to the site")
@@ -96,7 +99,7 @@ static void old_block(Ctx *c, uint16_t letters) {
 /* the same with the site: the count loaded, then the site's hook after that instruction, then the count's test */
 static void new_block(Ctx *c, uint16_t letters) {
     c->x[9] = letters;
-''' + hooks.line(hooks.Site({"name": "text.letterStep"})) + r'''
+''' + sitehooks.line(site) + r'''
     if ((uint32_t)c->x[9] == 0) { goto L_return; }
 L_return:;
 }
@@ -153,7 +156,8 @@ int main(void) {
         c = Path(tmp) / "fixture.c"
         exe = Path(tmp) / "fixture"
         c.write_text(fixture, encoding="utf-8")
-        subprocess.run([a.cc, "-std=c11", "-Wall", "-Wextra", "-Werror", str(c), "-o", str(exe)], check=True)
+        subprocess.run([a.cc, "-std=c11", "-Wall", "-Wextra", "-Werror", str(c), *sitehooks.objects(tmp, fixture), "-o", str(exe)],
+                       check=True)
         subprocess.run([str(exe)], check=True)
 
 

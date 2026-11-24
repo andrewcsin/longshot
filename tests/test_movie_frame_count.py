@@ -5,7 +5,7 @@ rumble and its end by that count. The movie's picture and sound follow the clock
 narration lines started over each other. The hook site movie.frameCount (host/game/sites.toml, a replace site on the
 count's add) makes the count's step hos_movie_frames(player) (host/oot_sites.c), and host/nn_vi.c answers 1 while the host
 gives no frame time (a cap of 60: as shipped) and the frames' time in 60ths, the rest carried to the player's next update,
-while it does (HOS_FPS_MOVIE=0: 1 then too, for comparisons). The update is built with the hook as the lifted code runs it (tests/sitetable.py) and,
+while it does (HOS_FPS_MOVIE=0: 1 then too, for comparisons). The update is built with the hook as the lift lowers it (tests/sitehooks.py) and,
 side by side, with the text patch it replaced (OLD, as main had it): both pass the same checks, and the game's own count fails
 them. A game version with no site table keeps its own code.
 
@@ -19,14 +19,15 @@ import sys
 import tempfile
 from pathlib import Path
 
-RUN_ALL_ARGS = ["--cc", "gcc"]
+RUN_ALL_ARGS = ["--cc", "{clang}", "--cargo", "{cargo}"]
 
 ROOT = Path(__file__).resolve().parents[1]
 
 # (env_on, the switches' rule, before the code cut out of the sources: gpu/vk/compat/longshot_env.h)
 ENV_ON_H = str(Path(__file__).resolve().parents[1] / "gpu" / "vk" / "compat" / "longshot_env.h")
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves this folder off the path)
-from sitecheck import site, callback, hooks  # noqa: E402
+from sitecheck import site, callback  # noqa: E402
+import sitehooks  # noqa: E402
 
 # (the lifted update's three instructions: the count loaded, one added, stored; OLD_ADD the text patch's add on main)
 LOAD = "    c->x[8]=recomp_load32(c,c->x[20] + 760);\n"
@@ -184,14 +185,16 @@ int main(int argc, char **argv) {
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--cc", default="gcc")
+    p.add_argument("--cc", default="clang")
+    p.add_argument("--cargo")
     a = p.parse_args()
+    sitehooks.use(a.cc, a.cargo)
 
     x = site("movie.frameCount", "f_83b7c710", "replace", 0xb8)
     check(("x20:ptr:player" in x.args) and ("w8:u32:count" in x.args), "the site does not name the player and the count")
-    hooked = LOAD + hooks.line(x) + "\n" + ADD + hooks.REPLACE_END + "\n" + STORE
-    slot = (callback("int hos_site_movie_frame_count(") + "\nstatic volatile uint8_t hos_site_on_movie_frameCount = 1;\n"
-            "static int (*volatile hos_site_fn_movie_frameCount)(Ctx *) = hos_site_movie_frame_count;\n")
+    hooked = LOAD + sitehooks.line(x) + "\n" + ADD + sitehooks.REPLACE_END + "\n" + STORE
+    slot = (callback("int hos_site_movie_frame_count(") + "\nvolatile uint8_t hos_site_on_movie_frameCount = 1;\n"
+            "int (*volatile hos_site_fn_movie_frameCount)(Ctx *) = hos_site_movie_frame_count;\n")
 
     vi = (ROOT / "host" / "nn_vi.c").read_text(encoding="utf-8")
     host = block(vi, HOST_ANCHOR)
@@ -203,10 +206,10 @@ def main():
         for what, callback_c, lifted, works in (("the hook", slot, hooked, True),
                                                 ("the hook off", slot.replace("_frameCount = 1;", "_frameCount = 0;"), hooked, False),
                                                 ("the text patch", "uint32_t hos_movie_frames(uint64_t player);\n", LOAD + OLD_ADD + STORE, True)):
-            c.write_text(FIXTURE.replace("@HOST@", host).replace("@CALLBACK@", callback_c).replace("@LIFTED@", lifted),
-                         encoding="utf-8")
+            text = FIXTURE.replace("@HOST@", host).replace("@CALLBACK@", callback_c).replace("@LIFTED@", lifted)
+            c.write_text(text, encoding="utf-8")
             subprocess.run([a.cc, "-std=c11", "-include", ENV_ON_H, "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
-                            "-Wno-unused-variable", str(c), "-o", str(exe)], check=True)
+                            "-Wno-unused-variable", str(c), *sitehooks.objects(tmp, text), "-o", str(exe)], check=True)
             r = subprocess.run([str(exe)], env=env, capture_output=True, text=True)
             if not works:   # (the negative control: the game's own step of one an update fails the same checks at 120 fps)
                 check(r.returncode != 0 and "FAIL:" in r.stderr, "%s passes the checks: they prove nothing" % what)

@@ -2,7 +2,7 @@
 sun's cascade 0 only, a world-fixed basis, a steady square on whole texels that holds the game's box, the switch, and by
 default the steady fit on Shadow resolution Highest's 3072 texels only, the game's below.
 
-The host helper is compiled with the sites' callbacks (host/oot_sites.c) and their hooks as the lifted code runs them (tests/sitetable.py) against
+The host helper is compiled with the sites' callbacks (host/oot_sites.c) and their hooks as the lift lowers them (tests/sitehooks.py) against
 authored game objects: a camera turning and walking
 over a slice like Hyrule Field's (0.1 to about 10 m, an ultrawide view). No dump, lifted code or game assets are needed.
 
@@ -16,11 +16,12 @@ import sys
 import tempfile
 import unittest
 
-RUN_ALL_ARGS = ["--cc", "gcc"]
+RUN_ALL_ARGS = ["--cc", "{clang}", "--cargo", "{cargo}"]
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
 from sitecheck import hooked, site  # noqa: E402
+import sitehooks  # noqa: E402
 
 MAIN_BASE = 0x80020000
 
@@ -353,8 +354,10 @@ int main(void) {
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cc", default="gcc")
+    parser.add_argument("--cc", default="clang")
+    parser.add_argument("--cargo")
     args = parser.parse_args()
+    sitehooks.use(args.cc, args.cargo)
     result = unittest.TextTestRunner().run(unittest.defaultTestLoader.loadTestsFromTestCase(InstallTests))
     if not result.wasSuccessful():
         raise SystemExit(1)
@@ -365,10 +368,11 @@ def main():
         executable = Path(temporary) / "fixture.exe"
         basis_defs, basis_line = hooked(basis(), "int hos_site_shadow_fit_basis(")
         box_defs, box_line = hooked(box(), "int hos_site_shadow_fit_box(")
-        source.write_text(HEAD + body + basis_defs + box_defs.replace("#ifndef A64_NOESC\n#define A64_NOESC\n#endif\n", "")
-                          + MAIN.replace("BASIS_C", basis_line).replace("BOX_C", box_line), encoding="utf-8")
-        subprocess.run([args.cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", str(source), "-o", str(executable),
-                        "-lm"], check=True)
+        text = (HEAD + body + basis_defs + box_defs.replace("#ifndef A64_NOESC\n#define A64_NOESC\n#endif\n", "")
+                + MAIN.replace("BASIS_C", basis_line).replace("BOX_C", box_line))
+        source.write_text(text, encoding="utf-8")
+        subprocess.run([args.cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", str(source),
+                        *sitehooks.objects(temporary, text), "-o", str(executable), "-lm"], check=True)
         subprocess.run([str(executable)], check=True, env=dict(os.environ, HOS_SHADOW_STABLE="1"))
         subprocess.run([str(executable)], check=True,
                        env=dict({k: v for k, v in os.environ.items() if k != "HOS_SHADOW_STABLE"}, FIXTURE_GATE="1"))

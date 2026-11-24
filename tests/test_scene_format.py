@@ -3,7 +3,7 @@
 The hook site render.sceneFormat (host/game/sites.toml, a replace site on f_80672260's mov w9, #0x1a; host/oot_sites.c)
 makes the R11G11B10F choice (26) RGBA16F (44) while hos_scene_rgba16f is set, which host/nn_vi.c sets from the tone mapper row
 (HOS_OPT_HDR_TONEMAP: Native HDR with PsychoV35) at each present. Only the supported build has a table. The pick is built with
-the hook as the lifted code runs it (tests/sitetable.py) and, side by side, with the text patch it replaced (as main had it): the same formats for
+the hook as the lift lowers it (tests/sitehooks.py) and, side by side, with the text patch it replaced (as main had it): the same formats for
 every flag and setting. The lifted text here is made up in the lift's shape, not the game's.
 
 python -I -B tests/test_scene_format.py [--cc gcc]
@@ -14,12 +14,13 @@ import sys
 import tempfile
 from pathlib import Path
 
-RUN_ALL_ARGS = ["--cc", "gcc"]
+RUN_ALL_ARGS = ["--cc", "{clang}", "--cargo", "{cargo}"]
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (tests/srccut.py: python -I leaves this folder off the path)
 from srccut import block   # noqa: E402
-from sitecheck import site, callback, hooks   # noqa: E402
+from sitecheck import site, callback   # noqa: E402
+import sitehooks  # noqa: E402
 
 MOV = "    c->x[9] = 0x1aULL;\n    c->x[9] &= 0xFFFFFFFFULL;\n"   # (mov w9, #0x1a as the lift writes it)
 PICK = '''    { uint64_t _r = c->x[9] & 0x8ULL; _r &= 0xFFFFFFFFULL; c->x[9] = _r; }
@@ -57,7 +58,7 @@ def source_checks():
 
 
 def fixture_checks(cc, x):
-    hooked = PICK.replace(MOV, hooks.line(x) + "\n" + MOV + hooks.REPLACE_END + "\n")
+    hooked = PICK.replace(MOV, sitehooks.line(x) + "\n" + MOV + sitehooks.REPLACE_END + "\n")
     fixture = r'''#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -95,14 +96,17 @@ int main(void) {
         c = Path(tmp) / "fixture.c"
         exe = Path(tmp) / "fixture"
         c.write_text(fixture, encoding="utf-8")
-        subprocess.run([cc, "-std=c11", "-Wall", "-Wextra", "-Werror", str(c), "-o", str(exe)], check=True)
+        subprocess.run([cc, "-std=c11", "-Wall", "-Wextra", "-Werror", str(c), *sitehooks.objects(tmp, fixture), "-o", str(exe)],
+                       check=True)
         subprocess.run([str(exe)], check=True)
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--cc", default="gcc")
+    p.add_argument("--cc", default="clang")
+    p.add_argument("--cargo")
     a = p.parse_args()
+    sitehooks.use(a.cc, a.cargo)
     x = site_checks()
     source_checks()
     fixture_checks(a.cc, x)

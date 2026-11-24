@@ -13,15 +13,15 @@ its pad_ line and lays them out again as it resets.
 host/oot_sprint.c is compiled alone against a fake game (Link's state chain, the actor and event managers): the dash input
 while held or toggled, ended by Link's state, ZL, standing still (by the frames' time) or the host's reset, kept through
 a roll; A never added; in a conversation the left stick's press handed to the game as LS. The fake game reaches it through
-the hook sites sprint.link and sprint.stance (after the loads of Link's input flags) as the lifted code runs them (tests/sitetable.py).
+the hook sites sprint.link and sprint.stance (after the loads of Link's input flags) as the lift lowers them (tests/sitehooks.py).
 
 Physical review: compare ae8e78b0910d with the updated head using an Xbox controller and keyboard on Windows and a
 controller on Linux or Steam Deck. With Sprint Off and On, release Sprint while steering, press A during Sprint and press the left stick in a conversation;
 capture menu screenshots before and after. Report the Linux build, applicable Tier 1 coverage, lint and CI, and name
 any suite failures also present on the baseline. This fixture does not exercise physical L3 or either platform's input.
-python -I -B tests/test_sprint.py   (needs a C and a C++ compiler)
+python -I -B tests/test_sprint.py [--cc clang] [--cargo cargo]   (needs a C and a C++ compiler; the fake game, clang and cargo)
 """
-import os
+import argparse
 import re
 import subprocess
 import sys
@@ -33,6 +33,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
 from compiler_command import compiler_command, windows_arguments  # noqa: E402
 import test_bound_keys  # noqa: E402  (its PRELUDE and the helpers that cut code out of a source)
+import sitehooks  # noqa: E402
+
+RUN_ALL_ARGS = ["--cc", "{clang}", "--cargo", "{cargo}"]
+CC = "clang"   # (the fake game's compiler: --cc)
 
 
 
@@ -677,18 +681,18 @@ def sprint_sites():
 
 
 def engine_source():
-    from sitecheck import callback, hooks, slot
+    from sitecheck import callback, slot
     text = (ROOT / "host" / "oot_sprint.c").read_text(encoding="utf-8")
     text = re.sub(r"^#include.*$", "", text, flags=re.M)
     text = text.replace("extern volatile uint32_t hos_frame_seconds_bits;", "")
     text = text.replace("int hos_mem_region(uint64_t addr, uint64_t size);", "")
-    # (the sites' callbacks from host/oot_sites.c, their slots, and each site's hook as the lifted code runs it (tests/sitetable.py): Link's two
+    # (the sites' callbacks from host/oot_sites.c, their slots, and each site's hook as the lift lowers it (tests/sitehooks.py): Link's two
     # updates are the hooks after the loads, so the fake game reaches host/oot_sprint.c the way the lifted game does)
     link, stance = sprint_sites()
     sites = ("#define A64_NOESC\n" + callback("int hos_site_sprint_link(") + "\n" + callback("int hos_site_sprint_stance(") + "\n"
              + slot(link) + slot(stance)
-             + "static void link_update(Ctx *c) {\n" + hooks.line(link) + "\n}\n"
-             + "static void stance_update(Ctx *c) {\n" + hooks.line(stance) + "\n}\n")
+             + "static void link_update(Ctx *c) {\n" + sitehooks.line(link) + "\n}\n"
+             + "static void stance_update(Ctx *c) {\n" + sitehooks.line(stance) + "\n}\n")
     return ENGINE_PRELUDE + text + sites + ENGINE_GAME
 
 
@@ -696,15 +700,14 @@ class SprintEngineTests(unittest.TestCase):
     """host/oot_sprint.c: the game's dash input while Sprint runs, held or toggled, against a fake game"""
 
     def test_engine(self):
-        compiler = compiler_command("CC", "gcc", "clang")
-        if not compiler or not compiler[0]:
-            self.skipTest("no C compiler")
         with tempfile.TemporaryDirectory(prefix="longshot-sprint-engine-") as tmp:
             tmp = Path(tmp)
-            (tmp / "t.c").write_text(engine_source(), encoding="utf-8")
+            source = engine_source()
+            (tmp / "t.c").write_text(source, encoding="utf-8")
             binary = tmp / ("t.exe" if sys.platform == "win32" else "t")
-            build = subprocess.run([*compiler, "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
-                                    str(tmp / "t.c"), "-o", str(binary)], text=True, capture_output=True)
+            build = subprocess.run([CC, "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
+                                    str(tmp / "t.c"), *sitehooks.objects(tmp, source), "-o", str(binary)],
+                                   text=True, capture_output=True)
             self.assertEqual(build.returncode, 0, build.stderr)
             run = subprocess.run([str(binary)], text=True, capture_output=True, timeout=30)
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
@@ -752,4 +755,10 @@ class SprintSiteTests(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    raise SystemExit(unittest.main(verbosity=1))
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--cc", default="clang")
+    ap.add_argument("--cargo")
+    args, rest = ap.parse_known_args()
+    CC = args.cc
+    sitehooks.use(args.cc, args.cargo)
+    raise SystemExit(unittest.main(argv=[sys.argv[0]] + rest, verbosity=1))

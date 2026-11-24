@@ -9,11 +9,12 @@ yes at the first ask and then only once the gap has passed since the last yes. T
 default, a whole number its milliseconds, "off" or "never" or a negative number never, anything else the default.
 
 The site: a branch site on the request's second test (tbz w8, #1 past the ask) whose callback (host/oot_sites.c) asks the host
-only when the flag is set. The step is built with the emitted hook and, side by side, with the text patch it replaced (OLD, as
+only when the flag is set. The step is built with the hook as the lift lowers it (tests/sitehooks.py) and, side by side, with the text patch it replaced (OLD, as
 main had it): for every flag and answer the same way out and the same asks of the host.
 
-python -I -B tests/test_tex_compact.py
+python -I -B tests/test_tex_compact.py [--cc clang] [--cargo cargo]
 """
+import argparse
 import shutil
 import subprocess
 import sys
@@ -23,7 +24,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves this folder off the path)
-from sitecheck import site, callback, hooks  # noqa: E402
+from sitecheck import site, callback  # noqa: E402
+import sitehooks  # noqa: E402
+
+RUN_ALL_ARGS = ["--cc", "{clang}", "--cargo", "{cargo}"]
+CC = "clang"
 
 TEST = "if (!((c->x[8] >> 1) & 1)) { goto L_80001000; }\n"   # (a tbz in the lift's form; the label made up)
 OLD = ("if (!((c->x[8] >> 1) & 1) || !hos_oot_tex_compact_due()) { goto L_80001000; }"   # (the text patch's, on main)
@@ -36,8 +41,8 @@ typedef struct { uint64_t x[32]; } Ctx;
 static int due, asks;
 int hos_oot_tex_compact_due(void) { asks++; return due; }
 @CALLBACK@
-static volatile uint8_t hos_site_on_texture_compactAsk = 1;
-static int (*volatile hos_site_fn_texture_compactAsk)(Ctx *) = hos_site_tex_compact_ask;
+volatile uint8_t hos_site_on_texture_compactAsk = 1;
+int (*volatile hos_site_fn_texture_compactAsk)(Ctx *) = hos_site_tex_compact_ask;
 static int hooked(Ctx *c) {
 @HOOK@
     return 1;   /* (asks) */
@@ -145,18 +150,18 @@ class TexCompactTests(unittest.TestCase):
         self.assertIn("w8:u32:flags", x.args)
 
     def test_as_the_text_patch(self):
-        compiler = shutil.which("gcc") or shutil.which("clang")
+        compiler = shutil.which(CC)
         if not compiler:
             self.skipTest("no C compiler")
         x = site("texture.compactAsk", "f_80797240", "branch", 0x38)
         code = (SIDE.replace("@CALLBACK@", callback("int hos_site_tex_compact_ask("))
-                .replace("@HOOK@", hooks.line(x).replace(hooks.GOTO, "goto L_80001000;") + "\n" + TEST).replace("@OLD@", OLD))
+                .replace("@HOOK@", sitehooks.line(x).replace(sitehooks.GOTO, "goto L_80001000;") + "\n" + TEST).replace("@OLD@", OLD))
         with tempfile.TemporaryDirectory(prefix="longshot-tex-compact-") as tmp:
             tmp = Path(tmp)
             (tmp / "side.c").write_text(code, encoding="utf-8")
             binary = tmp / "side.exe"
-            build = subprocess.run([compiler, "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-O1", str(tmp / "side.c"), "-o",
-                                    str(binary)], text=True, capture_output=True)
+            build = subprocess.run([compiler, "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-O1", str(tmp / "side.c"),
+                                    *sitehooks.objects(tmp, code), "-o", str(binary)], text=True, capture_output=True)
             self.assertEqual(build.returncode, 0, build.stderr)
             run = subprocess.run([str(binary)], text=True, capture_output=True, timeout=30)
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
@@ -170,4 +175,10 @@ class TexCompactTests(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--cc", default="clang")
+    ap.add_argument("--cargo")
+    args, rest = ap.parse_known_args()
+    CC = args.cc
+    sitehooks.use(args.cc, args.cargo)
+    unittest.main(argv=[sys.argv[0]] + rest)

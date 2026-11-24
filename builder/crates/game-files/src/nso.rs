@@ -254,6 +254,15 @@ impl Nso {
             segments.push(Segment { name: seg_name, offset: moff as u64, size: size as u64 });
             datas.push((moff, data));
         }
+        // (the whole image, the segments' end plus the header's bss size, is bounded before it is allocated: a
+        // damaged header asking for gigabytes is refused, not aborted)
+        let bss_size = u64::from(u32_at(raw, 0x3C).unwrap_or(0));
+        if (end as u64).checked_add(bss_size).is_none_or(|whole| whole > MAX_MODULE as u64) {
+            return Err(Error::format(
+                &name,
+                format!("the bss of {bss_size} bytes after {end:#x}: larger than any module"),
+            ));
+        }
         let mut image = vec![0u8; end];
         for (moff, data) in datas {
             image[moff..moff + data.len()].copy_from_slice(&data);
@@ -265,7 +274,7 @@ impl Nso {
         let mut nso = Nso {
             name,
             build_id,
-            bss_size: u64::from(u32_at(raw, 0x3C).unwrap_or(0)),
+            bss_size,
             segments,
             image,
             mod0: 0,
@@ -291,9 +300,15 @@ impl Nso {
     }
 
     /// The offsets of DT_INIT_ARRAY's entries.
-    pub fn init_array_offsets(&self) -> Vec<u64> {
+    pub fn init_array_offsets(&self) -> Result<Vec<u64>> {
         let start = self.dyn_value(DT_INIT_ARRAY);
-        (0..self.dyn_value(DT_INIT_ARRAYSZ) / 8).map(|i| start + 8 * i).collect()
+        let size = self.dyn_value(DT_INIT_ARRAYSZ);
+        // (the array's end inside the module bounds both its count and every offset, which stays below that end)
+        let end = start.checked_add(size).filter(|&end| end <= self.image.len() as u64).ok_or_else(|| {
+            Error::format(&self.name, format!("the init array {start:#x} for {size:#x} bytes is outside the module"))
+        })?;
+        let count = (end - start) / 8;
+        Ok((0..count).map(|i| start + 8 * i).collect())
     }
 
     /// The symbol a relocation names.
@@ -352,9 +367,12 @@ impl Nso {
                 size,
             });
         }
-        for (start_tag, size_tag) in [(DT_RELA, DT_RELASZ), (DT_JMPREL, DT_PLTRELSZ)] {
+        for (start_tag, size_tag, what) in [(DT_RELA, DT_RELASZ, "RELA"), (DT_JMPREL, DT_PLTRELSZ, "JMPREL")] {
             let (start, size) = (self.dyn_value(start_tag), self.dyn_value(size_tag));
-            for at in (start..start + size).step_by(24) {
+            let end = start.checked_add(size).filter(|&end| end <= self.image.len() as u64).ok_or_else(|| {
+                format!("the {what} relocations {start:#x} for {size:#x} bytes are outside the module")
+            })?;
+            for at in (start..end).step_by(24) {
                 let (offset, info, addend) = (self.u64(at)?, self.u64(at + 8)?, self.u64(at + 16)? as i64);
                 let sym = (info >> 32) as usize;
                 if sym >= self.symbols.len() && sym != 0 {
@@ -391,22 +409,31 @@ impl Nso {
     fn relr_offsets(&self, start: u64, size: u64) -> std::result::Result<Vec<u64>, String> {
         let mut out = Vec::new();
         let mut cursor = 0u64;
-        for at in (start..start + size).step_by(8) {
+        let end = start
+            .checked_add(size)
+            .filter(|&end| end <= self.image.len() as u64)
+            .ok_or_else(|| format!("the RELR relocations {start:#x} for {size:#x} bytes are outside the module"))?;
+        for at in (start..end).step_by(8) {
             let e = self.u64(at)?;
             if e & 1 == 0 {
                 out.push(e);
-                cursor = e + 8;
+                cursor = e.checked_add(8).ok_or_else(|| format!("a RELR entry {e:#x} overflows its next address"))?;
             } else {
                 let mut bits = e >> 1;
                 let mut i = 0;
                 while bits != 0 {
                     if bits & 1 != 0 {
-                        out.push(cursor + 8 * i);
+                        let offset = cursor
+                            .checked_add(8 * i)
+                            .ok_or_else(|| format!("a RELR bitmap at {e:#x} overflows its address"))?;
+                        out.push(offset);
                     }
                     bits >>= 1;
                     i += 1;
                 }
-                cursor += 63 * 8;
+                cursor = cursor
+                    .checked_add(63 * 8)
+                    .ok_or_else(|| format!("a RELR bitmap at {e:#x} overflows its cursor"))?;
             }
         }
         Ok(out)
@@ -682,8 +709,7 @@ pub(crate) mod tests {
         }
         raw[0xC] &= !(8 << 1); // (.rodata's hash not checked: the edit is to be read, not refused as damage)
         let n = Nso::parse("m".into(), &raw).unwrap();
-        let offsets = n.init_array_offsets();
-        assert!(offsets.iter().all(|&off| off < n.image.len() as u64), "DT_INIT_ARRAY {:#x}", u64::MAX - 8);
+        assert!(n.init_array_offsets().is_err(), "DT_INIT_ARRAY {:#x}", u64::MAX - 8);
     }
 
     #[test]

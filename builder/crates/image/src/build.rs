@@ -158,7 +158,7 @@ impl Image {
         for mi in 0..img.modules.len() {
             let p = &img.modules[mi];
             let words: Vec<u64> =
-                p.nso.init_array_offsets().iter().map(|&off| img.u64_at(p.base + off)).collect::<Result<_>>()?;
+                p.nso.init_array_offsets()?.iter().map(|&off| img.u64_at(p.base + off)).collect::<Result<_>>()?;
             img.init_arrays.push((p.nso.name.clone(), words));
         }
         Ok(img)

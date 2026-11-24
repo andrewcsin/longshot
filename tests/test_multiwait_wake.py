@@ -30,6 +30,12 @@ def block(source, marker):
     return source[start:end]
 
 
+def maybe_block(source, marker):
+    """(the block, or nothing on a tree that does not have this helper yet: the timer-holder fix split it out, and a
+       regression test has to run on the tree without the fix too, failing on the timer assertions, not on extraction)"""
+    return [block(source, marker)] if marker in source else []
+
+
 HARNESS = r"""
 #include <stdint.h>
 #include <stdio.h>
@@ -250,8 +256,8 @@ def fixture(source):
         defines.append("#define %s %s" % (alias, marker.group(1)))
     parts.append(block(source, "static int event_peek(Obj *e) {"))
     parts.append(block(source, "static int event_wait(Obj *e, int64_t timeout_ns, int try_only) {"))
-    parts += [block(source, "static void timer_consumed_locked("),
-              block(source, "static int holder_ready("), block(source, "static uint64_t wait_any(")]
+    parts += maybe_block(source, "static void timer_consumed_locked(") + [
+        block(source, "static int holder_ready("), block(source, "static uint64_t wait_any(")]
     enum = re.search(r"enum \{ H_EVENT[^}]*\};", source).group(0)
     return HARNESS.replace("HOLDER_ENUM", enum).replace("FUNCTIONS", "\n".join(parts + defines))
 
@@ -316,9 +322,10 @@ int main() {
 
 def concurrent_fixture(source):
     marker = re.search(r"HLE\((_ZN2nn2os\d+TryWaitTimerEventE\w*)\)", source)
-    parts = [block(source, "static void timer_consumed_locked("), block(source, "static int holder_ready("),
-             block(source, "static uint64_t holder_watch("), block(source, "static uint64_t wait_any("),
-             block(source, marker.group(0)), "#define TRY_TIMER " + marker.group(1)]
+    parts = maybe_block(source, "static void timer_consumed_locked(") + [
+        block(source, "static int holder_ready("), block(source, "static uint64_t holder_watch("),
+        block(source, "static uint64_t wait_any("),
+        block(source, marker.group(0)), "#define TRY_TIMER " + marker.group(1)]
     enum = re.search(r"enum \{ H_EVENT[^}]*\};", source).group(0)
     return CONCURRENT.replace("HOLDER_ENUM", enum).replace("FUNCTIONS", "\n".join(parts))
 

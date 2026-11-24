@@ -436,13 +436,13 @@ impl Model {
 
         // The immediate parameters, the inputs and the outputs: a table of offsets, then whole entries.
         if r.bad.is_none() && r.take(hv(h::IMM), 24, "the immediate table") {
-            for t in 0..6 {
+            for (t, &size) in IMM_SIZE.iter().enumerate() {
                 if r.bad.is_some() {
                     break;
                 }
                 let a = r.u32(hv(h::IMM) + 4 * t) as usize;
                 let e = if t < 5 { r.u32(hv(h::IMM) + 4 * (t + 1)) as usize } else { hv(h::IO) };
-                if e < a || !(e - a).is_multiple_of(IMM_SIZE[t]) {
+                if e < a || !(e - a).is_multiple_of(size) {
                     r.fail("an immediate array is not whole entries", a);
                 } else {
                     m.imm[t] = r.blob(a, e - a, "an immediate array");

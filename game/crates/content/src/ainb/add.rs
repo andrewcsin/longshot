@@ -148,12 +148,11 @@ impl AddError {
 fn murmur3(s: &[u8]) -> u32 {
     let mix = |k: u32| k.wrapping_mul(0xcc9e_2d51).rotate_left(15).wrapping_mul(0x1b87_3593);
     let mut h = 0u32;
-    let mut chunks = s.chunks_exact(4);
-    for c in &mut chunks {
-        h ^= mix(u32::from_le_bytes([c[0], c[1], c[2], c[3]]));
+    let (chunks, tail) = s.as_chunks::<4>();
+    for &c in chunks {
+        h ^= mix(u32::from_le_bytes(c));
         h = h.rotate_left(13).wrapping_mul(5).wrapping_add(0xe654_6b64);
     }
-    let tail = chunks.remainder();
     if !tail.is_empty() {
         let k = tail.iter().enumerate().fold(0u32, |k, (i, &b)| k ^ u32::from(b) << (8 * i));
         h ^= mix(k);
@@ -1416,7 +1415,7 @@ pub fn check(src: &[u8], made: &[u8], nadd: usize, touched: &[bool], bb_changed:
     if a.cmds.len() != b.cmds.len() {
         return fail("the tree's commands changed".to_owned());
     }
-    for (c, (p, q)) in a.cmds.as_chunks::<COMMAND>().0.iter().zip(b.cmds.chunks_exact(COMMAND)).enumerate() {
+    for (c, (p, q)) in a.cmds.as_chunks::<COMMAND>().0.iter().zip(b.cmds.as_chunks::<COMMAND>().0).enumerate() {
         if p[..0x14] != q[..0x14] || p[0x16..0x18] != q[0x16..0x18] {
             return fail(format!("command {c} changed"));
         }
@@ -1438,16 +1437,16 @@ pub fn check(src: &[u8], made: &[u8], nadd: usize, touched: &[bool], bb_changed:
                 }
             }
         }
-        for t in 0..TYPES {
+        for (t, &in_size) in IN_SIZE.iter().enumerate() {
             let pp = 0x30 + 16 * t;
             let body = &b.nodes[i].body;
             let (first, count) = (u32_at(body, pp).unwrap_or(0) as usize, u32_at(body, pp + 4).unwrap_or(0) as usize);
             let arr = &b.io[2 * t];
-            if (first + count) * IN_SIZE[t] > arr.len() {
+            if (first + count) * in_size > arr.len() {
                 return fail(format!("node {i}'s inputs are outside their array"));
             }
             for k in 0..count {
-                let e = (first + k) * IN_SIZE[t] + if t == T_PTR { 8 } else { 4 };
+                let e = (first + k) * in_size + if t == T_PTR { 8 } else { 4 };
                 let src_node = u16_at(arr, e).unwrap_or(0) as i16;
                 if src_node >= 0 && src_node as usize >= nb {
                     return fail(format!("node {i}'s input comes from no node"));

@@ -567,7 +567,7 @@ pub fn skeleton_check(
     }
     const BY: [&str; 3] = ["its animations move", "its components name", "its behaviour trees attach to"];
     let mut said = String::new();
-    for g in 0..3 {
+    for (g, by) in BY.iter().enumerate() {
         if k.count[g] == 0 {
             continue;
         }
@@ -579,7 +579,7 @@ pub fn skeleton_check(
             said.push_str(&format!(" and {} more", k.count[g] - k.listed[g]));
         }
         said.push_str(" that ");
-        said.push_str(BY[g]);
+        said.push_str(by);
     }
     Err(AssetsError::SkeletonLacks { plural: total > 1, said })
 }

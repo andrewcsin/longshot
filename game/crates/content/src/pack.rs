@@ -882,9 +882,8 @@ fn patch_doc(b: &mut Build<'_>, doc: &mut Document, p: &Patch, what: &str, depth
         };
         let mut inner = p.clone();
         inner.ops.clear();
-        for j in k..nops {
-            let o = &p.ops[j];
-            if done[j] != 0 || o.parts.len() <= at {
+        for (o, d) in p.ops[k..].iter().zip(&mut done[k..]) {
+            if *d != 0 || o.parts.len() <= at {
                 continue;
             }
             if is_work_gyml(walk_inherited(doc, &parents, &o.parts[..at])).as_deref() != Some(target.as_str()) {
@@ -893,7 +892,7 @@ fn patch_doc(b: &mut Build<'_>, doc: &mut Document, p: &Patch, what: &str, depth
             let mut o = o.clone();
             o.parts.drain(..at);
             inner.ops.push(o);
-            done[j] = 2;
+            *d = 2;
         }
         patch_doc(b, &mut sub, &inner, &m, depth + 1)?;
         match prior {
@@ -902,12 +901,12 @@ fn patch_doc(b: &mut Build<'_>, doc: &mut Document, p: &Patch, what: &str, depth
             None => b.put_doc(&copy, &sub)?,
         }
         // doc's references (each op's path up to the reference) name the copy
-        for j in k..nops {
-            if done[j] != 2 {
+        for (op, d) in p.ops[k..].iter().zip(&mut done[k..]) {
+            if *d != 2 {
                 continue;
             }
-            done[j] = 1;
-            let parts = &p.ops[j].parts;
+            *d = 1;
+            let parts = &op.parts;
             if let Some(Node::String(s)) = walk_mut(doc.root.as_mut(), &parts[..at]) {
                 if s.as_slice() != work.as_bytes() {
                     *s = work.as_bytes().to_vec();
@@ -922,7 +921,7 @@ fn patch_doc(b: &mut Build<'_>, doc: &mut Document, p: &Patch, what: &str, depth
             if !set {
                 return Err(PackError::RefNotSet {
                     what: what.to_owned(),
-                    path: p.ops[j].path.clone(),
+                    path: op.path.clone(),
                     reference: parts[at - 1].clone(),
                 });
             }

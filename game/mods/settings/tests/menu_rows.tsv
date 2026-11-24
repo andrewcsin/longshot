@@ -1,0 +1,199 @@
+# page	kind	key	label	opens (tests/test_settings_decls.py --write makes it)
+	tab	graphics	Graphics	
+	tab	audio	Audio	
+	tab	gameplay	Gameplay	
+	tab	controls	Controls	
+	tab	nfc	NFC	
+	tab	mods	Mods	
+	tab	debug	Debug	
+	page	motion	Motion	
+	page	controller_speaker	Controller speaker	
+	page	fps_details	FPS counter details	
+	page	recordings	Play recording	
+	page	sim_turf_settings	Simulated turf	
+	page	controls_page	Controls	
+graphics	choice	quality_preset	Quality preset	
+graphics	heading	resolution	Resolution and upscaling	
+graphics	choice	ultrawide	Aspect ratio	
+graphics	choice	output_res	Output resolution	
+graphics	text	@Custom output size	Custom output size	
+graphics	choice	handheld_profile	Profile	
+graphics	choice	dlss	Upscaler	
+graphics	choice	dlss_model	DLSS model	
+graphics	choice	fsr4_model	FSR 4 model	
+graphics	toggle	dlss_pre_bloom	DLAA before the bloom	
+graphics	toggle	dynamic_resolution	Dynamic resolution	
+graphics	slider	resolution	Render resolution	
+graphics	slider	sharpness	Sharpness	
+graphics	heading	framegen	Frame generation and latency	
+graphics	choice	frame_generation	Frame generation	
+graphics	slider	frame_generation_multiplier	Frame generation multiplier	
+graphics	choice	frame_generation_by	Frame generation by	
+graphics	choice	frame_rate_cap	Game frame rate cap	
+graphics	choice	nvidia_reflex	NVIDIA Reflex	
+graphics	choice	amd_anti-lag_2	AMD Anti-Lag 2	
+graphics	heading	screen	Screen	
+graphics	toggle	fullscreen	Fullscreen	
+graphics	choice	fullscreen_monitor	Fullscreen monitor	
+graphics	choice	vsync	V-Sync	
+graphics	choice	upscaling	Window scaling filter	
+graphics	heading	hdr	HDR	
+graphics	choice	hdr	HDR	
+graphics	choice	hdr_paper_white	HDR paper white	
+graphics	choice	hdr_peak_brightness	HDR peak brightness	
+graphics	choice	hdr_contrast	HDR contrast	
+graphics	choice	hdr_tone_mapper	HDR tone mapper	
+graphics	heading	post_processing	Post-processing	
+graphics	choice	reshade_preset	ReShade preset	
+graphics	button	reshade_compare	Compare ReShade Preset	
+graphics	choice	reshade_user_pick	User preset file	
+graphics	button	reshade_rescan	Rescan ReShade presets	
+graphics	heading	detail	Detail	
+graphics	choice	anisotropic_filtering	Anisotropic filtering	
+graphics	choice	grass_distance	Grass distance	
+graphics	link	@Simulated turf	Simulated turf	sim_turf_settings
+graphics	heading	gpu	GPU and memory	
+graphics	choice	gpu_device	GPU device	
+audio	slider	volume	Volume	
+audio	toggle	mute_in_background	Mute in background	
+audio	choice	output_device	Output device	
+audio	choice	audio_output	Speaker layout	
+audio	link	@Controller speaker	Controller speaker	controller_speaker
+audio	choice	microphone	Microphone	
+audio	slider	microphone_gain	Microphone gain	
+audio	button	test_microphone	Test microphone	
+gameplay	choice	fps_counter	FPS counter	
+gameplay	choice	fps_counter_position	FPS counter position	
+gameplay	choice	fps_counter_size	FPS counter size	
+gameplay	link	@FPS counter details	FPS counter details	fps_details
+gameplay	choice	menu_size	Menu size	
+gameplay	choice	menu_theme	Menu theme	
+gameplay	choice	game_speed	Game speed	
+gameplay	choice	game_language	Game language	
+gameplay	choice	menu_language	Menu language	
+gameplay	button	bug_report	Bug report	
+gameplay	button	restart	Restart	
+gameplay	button	quit	Quit	
+controls	toggle	controller_in_background	Controller in background	
+controls	choice	mouse_camera	Mouse camera	
+controls	toggle	disable_camera_centering	Disable camera centering	
+controls	slider	mouse_sensitivity	Mouse sensitivity	
+controls	toggle	invert_mouse_vertical	Invert mouse vertical	
+controls	toggle	invert_mouse_horizontal	Invert mouse horizontal	
+controls	toggle	invert_camera_x	Invert camera X	
+controls	toggle	invert_camera_y	Invert camera Y	
+controls	slider	camera_speed	Camera speed	
+controls	choice	stick_dead_zone	Stick dead zone	
+controls	choice	vibration	Vibration	
+controls	choice	rumble_strength	Vibration strength	
+controls	button	test_vibration	Test vibration	
+controls	toggle	dualsense_hd_haptics	DualSense HD Haptics	
+controls	link	@Motion	Motion	motion
+controls	link	@Controls	Controls	controls_page
+controls	choice	menu_shortcut	Menu shortcut	
+controls	choice	controller_menu_button	Controller menu button	
+controls	choice	compact_menu_key	Compact menu key	
+controls	choice	command_palette_key	Command palette key	
+nfc	choice	nfc_tag	NFC tag	
+nfc	button	tap_tag	Tap tag	
+nfc	button	remove_tag	Remove tag	
+nfc	button	scan_tag	Scan tag on controller	
+debug	toggle	debug_tools	Debug tools	
+debug	custom	@Heart protection	Heart protection	
+debug	toggle	autosave:	Autosave:	
+debug	choice	damage_taken	Damage taken	
+debug	custom	@No-clip flight	No-clip flight	
+debug	custom	@Mark position	Mark position	
+debug	custom	@Return to mark	Return to mark	
+debug	custom	@Set time	Set time	
+debug	custom	@Inventory item	Inventory item	
+debug	custom	@Change quantity	Change quantity	
+debug	custom	@Free camera	Free camera	
+debug	custom	@Teleport	Teleport	
+debug	custom	@Switch age	Switch age	
+debug	custom	@Inventory	Inventory	
+debug	custom	@Movement speed	Movement speed	
+debug	heading	developer	Developer	
+debug	button	save_pipeline_list	Save my pipeline list	
+debug	toggle	frame_pacing	Frame pacing	
+debug	choice	threaded_rendering	Threaded rendering	
+debug	toggle	descriptor_reuse	Descriptor reuse	
+debug	toggle	sampler_cache	Sampler cache	
+debug	choice	robust_buffers	Robust buffers	
+debug	toggle	present_queue	Present queue	
+debug	toggle	astc_as_rgba8	ASTC as RGBA8	
+debug	choice	intel_shader_compiles	Intel shader compiles	
+debug	toggle	intel_quick_compute_builds	Intel quick compute builds	
+debug	button	weak_laptop	Set up for a weak laptop	
+debug	heading	input_recording	Input recording	
+debug	button	record_input	Record input	
+debug	link	play_recording	Play recording	recordings
+debug	choice	drift_correction	Drift correction	
+motion	choice	motion_controls	Motion controls	
+motion	slider	motion_sensitivity_x	Motion sensitivity X	
+motion	slider	motion_sensitivity_y	Motion sensitivity Y	
+motion	toggle	invert_motion_x	Invert motion X	
+motion	toggle	invert_motion_y	Invert motion Y	
+motion	choice	motion_deadzone	Motion deadzone	
+controller_speaker	choice	pad_speaker_volume	Speaker volume	
+controller_speaker	choice	pad_speaker_sync	Controller sync	
+controller_speaker	choice	pad_speaker_headphones	Headphones on the controller	
+controller_speaker	choice	pad_speaker_headphone_volume	Headphone volume	
+controller_speaker	choice	pad_speaker_navi_voice	Navi's voice	
+controller_speaker	choice	pad_speaker_navi_sound	Navi's flight sounds	
+controller_speaker	choice	pad_speaker_target	Z-targeting	
+controller_speaker	choice	pad_speaker_ocarina	Ocarina	
+controller_speaker	choice	pad_speaker_pickup	Pick-ups	
+controller_speaker	choice	pad_speaker_item	Items	
+controller_speaker	choice	pad_speaker_fairy	Fairies	
+controller_speaker	choice	pad_speaker_ui	Menu sounds	
+controller_speaker	choice	pad_speaker_agony	Stone of Agony	
+controller_speaker	choice	pad_speaker_low_health	Low health alarm	
+controller_speaker	choice	pad_speaker_fishing	Fishing	
+controller_speaker	choice	pad_speaker_bottle	Bottles	
+fps_details	toggle	version_and_hardware_at_every_level	Version and hardware at every level	
+fps_details	toggle	vram_line	VRAM line	
+fps_details	toggle	textures_line	Textures line	
+fps_details	toggle	draws_line	Draws line	
+fps_details	toggle	dispatches_line	Dispatches line	
+fps_details	toggle	render_passes_line	Render passes line	
+fps_details	toggle	draws_skipped_line	Draws skipped line	
+fps_details	toggle	texture_uploads_line	Texture uploads line	
+fps_details	toggle	pipelines_built_line	Pipelines built line	
+fps_details	toggle	gpu_slot_waits_line	GPU slot waits line	
+fps_details	toggle	queue_submits_line	Queue submits line	
+fps_details	toggle	write-backs_line	Write-backs line	
+fps_details	toggle	cpu_and_gpu_lines	CPU and GPU lines	
+fps_details	toggle	render_lines	Render lines	
+recordings	button	stop_playback	Stop playback	
+recordings	button	last_recording	Last recording	
+recordings	button	no_recordings	No recordings yet	
+recordings	button	recording_1	Recording	
+recordings	button	recording_2	Recording	
+recordings	button	recording_3	Recording	
+recordings	button	recording_4	Recording	
+recordings	button	recording_5	Recording	
+recordings	button	recording_6	Recording	
+recordings	button	recording_7	Recording	
+recordings	button	recording_8	Recording	
+recordings	button	recording_9	Recording	
+recordings	button	recording_10	Recording	
+recordings	button	recording_11	Recording	
+recordings	button	recording_12	Recording	
+recordings	button	recording_13	Recording	
+recordings	button	recording_14	Recording	
+recordings	button	recording_15	Recording	
+recordings	button	recording_16	Recording	
+sim_turf_settings	toggle	sim_turf_global_multipliers	Use global multipliers	
+sim_turf_settings	slider	sim_turf_fade_start_multiplier	Fade start multiplier	
+sim_turf_settings	slider	sim_turf_fade_start	Fade start	
+sim_turf_settings	slider	sim_turf_density_multiplier	Turf density multiplier	
+sim_turf_settings	slider	sim_turf_density	Turf density	
+sim_turf_settings	slider	sim_turf_minimum_blades_multiplier	Minimum blades multiplier	
+sim_turf_settings	slider	sim_turf_minimum_blades	Minimum blades	
+sim_turf_settings	slider	sim_turf_far_power_multiplier	Far power multiplier	
+sim_turf_settings	slider	sim_turf_far_power	Far power	
+sim_turf_settings	button	@Reset current simulated-turf area	Reset current area	
+controls_page	choice	layout_preset	Layout preset	
+controls_page	choice	button_prompts	Button prompts	
+controls_page	custom	@bindings	Controls	

@@ -387,6 +387,17 @@ impl Services {
                 taken[i].kind = 0;
             }
         }
+        // a native mod's (no onEvents): kept for it to take at its frame, at most EVENTS
+        {
+            let mut g = self.ui.borrow_mut();
+            for u in g.mods.values_mut().filter(|u| u.on_events.is_none()) {
+                for e in taken.iter().filter(|e| e.mod_serial == u.serial && e.kind != 0) {
+                    if u.native_events.len() < EVENTS {
+                        u.native_events.push(e.clone());
+                    }
+                }
+            }
+        }
         // each mod's events, in load order
         let order = self.load_order.borrow().clone();
         let calls: Vec<(ModId, CallbackId, Vec<Value>)> = {
@@ -964,6 +975,19 @@ impl Build<'_> {
 }
 
 impl crate::services::ModApi<'_> {
+    /// The renderer's events for the mod's own nodes since it last took them, in the order they came: a native mod's
+    /// way to hear its UI, as a script's `onEvents` (at most [`EVENTS`] wait; none for a mod with no UI).
+    pub fn ui_take_events(&mut self) -> Vec<UiEvent> {
+        let id = self.id.clone();
+        self.services
+            .ui
+            .borrow_mut()
+            .mods
+            .get_mut(&id)
+            .map(|u| std::mem::take(&mut u.native_events))
+            .unwrap_or_default()
+    }
+
     /// A batch of `longshot/ui` ops (JSON text, as `commit` takes it) applied to the mod's own tree, checked against
     /// its grants exactly as a script's is: `Err` (an `ArgumentError` saying which op and why) when it was refused,
     /// nothing changed.

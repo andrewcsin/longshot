@@ -123,7 +123,7 @@ dependencies = [
  "schema",
  "serde",
  "serde_json",
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -368,7 +368,7 @@ dependencies = [
  "quote",
  "regex",
  "rustc-hash 2.1.3",
- "shlex 1.3.0",
+ "shlex",
  "syn 2.0.119",
 ]
 
@@ -504,7 +504,6 @@ dependencies = [
  "build-core",
  "game-files",
  "image 0.1.0",
- "image",
  "launcher-profile",
  "lift",
  "mods-stamp",
@@ -628,19 +627,9 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ac9fe6cdbb24b6ade63616c0a0688e45bb56732262c158df3c0c4bea4ca47cb7"
 dependencies = [
  "find-msvc-tools",
- "shlex",
-]
-
-[[package]]
-name = "cc"
-version = "1.11.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "02f0e023adb368345ce0ca6cdfc0f24a06554468d0e8503e14a0841de79bfa69"
-dependencies = [
- "find-msvc-tools",
  "jobserver",
  "libc",
- "shlex 2.0.1",
+ "shlex",
 ]
 
 [[package]]
@@ -730,7 +719,7 @@ version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0fa961b519f0b462e3a3b4a34b64d119eeaca1d59af726fe450bbba07a9fc0a1"
 dependencies = [
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -815,7 +804,7 @@ dependencies = [
  "miniz_oxide 0.8.9",
  "serde",
  "serde_json",
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -1583,8 +1572,13 @@ version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0d50a92467f8ba5dd6e3ee5d4bd04d73ab2e4e1c44474a0674821dfce14b79bc"
 dependencies = [
+ "futures-channel",
  "futures-core",
+ "futures-io",
+ "futures-macro",
+ "futures-sink",
  "futures-task",
+ "memchr",
  "pin-project-lite",
  "slab",
 ]
@@ -1597,12 +1591,12 @@ dependencies = [
  "libc",
  "lz4_flex",
  "mods-stamp",
+ "profile-mods",
  "ruzstd",
  "serde",
  "serde_json",
  "sha2",
  "windows-sys 0.59.0",
- "windows-sys",
 ]
 
 [[package]]
@@ -1611,7 +1605,7 @@ version = "0.1.0"
 dependencies = [
  "guest",
  "host-sys",
- "thiserror",
+ "thiserror 2.0.21",
  "toml",
 ]
 
@@ -1801,7 +1795,7 @@ name = "guest"
 version = "0.1.0"
 dependencies = [
  "host-sys",
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -2546,17 +2540,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "js-sys"
-version = "0.3.107"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8dc09d2154098bbf4ef54eab6b117a3c24cbbffe94046b16ee6d6d4510584d3a"
-dependencies = [
- "cfg-if",
- "futures-util",
- "wasm-bindgen",
-]
-
-[[package]]
 name = "json-escape-simd"
 version = "3.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2783,13 +2766,14 @@ dependencies = [
  "sysmod-fov",
  "sysmod-game-settings",
  "sysmod-heart-containers",
+ "sysmod-settings",
  "sysmod-shadows",
  "sysmod-skip-title",
  "sysmod-sprint-walk",
  "sysmod-text",
  "sysmod-voice-language",
  "sysmod-widescreen",
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -2932,7 +2916,7 @@ dependencies = [
  "oxc_formatter_core",
  "oxc_span",
  "serde_json",
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -3115,6 +3099,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "071dfc062690e90b734c0b2273ce72ad0ffa95f0c74596bc250dcfd960262841"
 dependencies = [
  "autocfg",
+ "libm",
 ]
 
 [[package]]
@@ -3489,7 +3474,7 @@ dependencies = [
  "game-sites",
  "guest",
  "host-sys",
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -3556,9 +3541,9 @@ dependencies = [
  "libc",
  "miniz_oxide 0.9.1",
  "postcard",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -3567,9 +3552,9 @@ version = "0.157.0"
 source = "git+https://github.com/oxc-project/oxc?tag=crates_v0.157.0#f799f174b5db10f1fa9e136594e53de82d4f4f83"
 dependencies = [
  "allocator-api2",
- "hashbrown",
+ "hashbrown 0.17.2",
  "oxc_data_structures",
- "rustc-hash",
+ "rustc-hash 2.1.3",
 ]
 
 [[package]]
@@ -3577,7 +3562,7 @@ name = "oxc_ast"
 version = "0.157.0"
 source = "git+https://github.com/oxc-project/oxc?tag=crates_v0.157.0#f799f174b5db10f1fa9e136594e53de82d4f4f83"
 dependencies = [
- "bitflags",
+ "bitflags 2.13.2",
  "oxc_allocator",
  "oxc_ast_macros",
  "oxc_data_structures",
@@ -3616,7 +3601,7 @@ name = "oxc_codegen"
 version = "0.157.0"
 source = "git+https://github.com/oxc-project/oxc?tag=crates_v0.157.0#f799f174b5db10f1fa9e136594e53de82d4f4f83"
 dependencies = [
- "bitflags",
+ "bitflags 2.13.2",
  "cow-utils",
  "oxc_allocator",
  "oxc_ast",
@@ -3628,7 +3613,7 @@ dependencies = [
  "oxc_span",
  "oxc_str",
  "oxc_syntax",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "smallvec",
 ]
 
@@ -3640,7 +3625,7 @@ dependencies = [
  "cow-utils",
  "oxc-browserslist",
  "oxc_syntax",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
 ]
 
@@ -3714,7 +3699,7 @@ dependencies = [
  "oxc_str",
  "oxc_syntax",
  "phf",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "smallvec",
  "unicode-width",
 ]
@@ -3729,7 +3714,7 @@ dependencies = [
  "oxc_allocator",
  "oxc_data_structures",
  "oxc_span",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "unicode-width",
 ]
 
@@ -3759,7 +3744,7 @@ source = "git+https://github.com/oxc-project/oxc?tag=crates_v0.157.0#f799f174b5d
 dependencies = [
  "oxc_ast",
  "oxc_span",
- "rustc-hash",
+ "rustc-hash 2.1.3",
 ]
 
 [[package]]
@@ -3767,7 +3752,7 @@ name = "oxc_parser"
 version = "0.157.0"
 source = "git+https://github.com/oxc-project/oxc?tag=crates_v0.157.0#f799f174b5db10f1fa9e136594e53de82d4f4f83"
 dependencies = [
- "bitflags",
+ "bitflags 2.13.2",
  "cow-utils",
  "memchr",
  "num-bigint",
@@ -3781,7 +3766,7 @@ dependencies = [
  "oxc_span",
  "oxc_str",
  "oxc_syntax",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "seq-macro",
 ]
 
@@ -3790,14 +3775,14 @@ name = "oxc_regular_expression"
 version = "0.157.0"
 source = "git+https://github.com/oxc-project/oxc?tag=crates_v0.157.0#f799f174b5db10f1fa9e136594e53de82d4f4f83"
 dependencies = [
- "bitflags",
+ "bitflags 2.13.2",
  "oxc_allocator",
  "oxc_ast_macros",
  "oxc_diagnostics",
  "oxc_span",
  "oxc_str",
  "phf",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "unicode-id-start",
 ]
 
@@ -3806,7 +3791,7 @@ name = "oxc_semantic"
 version = "0.157.0"
 source = "git+https://github.com/oxc-project/oxc?tag=crates_v0.157.0#f799f174b5db10f1fa9e136594e53de82d4f4f83"
 dependencies = [
- "itertools",
+ "itertools 0.15.0",
  "memchr",
  "oxc_allocator",
  "oxc_ast",
@@ -3818,7 +3803,7 @@ dependencies = [
  "oxc_span",
  "oxc_str",
  "oxc_syntax",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "self_cell",
  "smallvec",
 ]
@@ -3831,7 +3816,7 @@ checksum = "1133371a5fadc14b9f66a8fec14be3564a77647c7ab21b1ef0ec973bd82613ce"
 dependencies = [
  "base64-simd",
  "json-escape-simd",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
 ]
@@ -3854,7 +3839,7 @@ version = "0.157.0"
 source = "git+https://github.com/oxc-project/oxc?tag=crates_v0.157.0#f799f174b5db10f1fa9e136594e53de82d4f4f83"
 dependencies = [
  "compact_str",
- "hashbrown",
+ "hashbrown 0.17.2",
  "memchr",
  "oxc_allocator",
  "oxc_estree",
@@ -3865,7 +3850,7 @@ name = "oxc_syntax"
 version = "0.157.0"
 source = "git+https://github.com/oxc-project/oxc?tag=crates_v0.157.0#f799f174b5db10f1fa9e136594e53de82d4f4f83"
 dependencies = [
- "bitflags",
+ "bitflags 2.13.2",
  "cow-utils",
  "nonmax",
  "oxc_allocator",
@@ -3903,7 +3888,7 @@ dependencies = [
  "oxc_str",
  "oxc_syntax",
  "oxc_traverse",
- "rustc-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
 ]
@@ -3923,7 +3908,7 @@ dependencies = [
  "oxc_span",
  "oxc_str",
  "oxc_syntax",
- "rustc-hash",
+ "rustc-hash 2.1.3",
 ]
 
 [[package]]
@@ -4663,7 +4648,7 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
- "thiserror",
+ "thiserror 2.0.21",
  "toml",
 ]
 
@@ -4709,7 +4694,7 @@ dependencies = [
  "oxc_span",
  "oxc_transformer",
  "serde_json",
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -4850,12 +4835,6 @@ name = "shlex"
 version = "1.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0fda2ff0d084019ba4d7c6f371c95d8fd75ce3524c3cb8fb653a3023f6323e64"
-
-[[package]]
-name = "shlex"
-version = "2.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
 name = "signal-hook-registry"
@@ -5317,7 +5296,7 @@ dependencies = [
  "api",
  "host-sys",
  "oot",
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -5343,7 +5322,7 @@ dependencies = [
  "guest",
  "host-sys",
  "oot",
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -5355,7 +5334,7 @@ dependencies = [
  "guest",
  "host-sys",
  "oot",
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -5377,6 +5356,14 @@ version = "0.1.0"
 dependencies = [
  "api",
  "oot",
+]
+
+[[package]]
+name = "sysmod-settings"
+version = "0.1.0"
+dependencies = [
+ "api",
+ "host-sys",
 ]
 
 [[package]]
@@ -5409,7 +5396,7 @@ dependencies = [
  "guest",
  "host-sys",
  "oot",
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -5421,7 +5408,7 @@ dependencies = [
  "guest",
  "host-sys",
  "oot",
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -5444,7 +5431,7 @@ dependencies = [
  "guest",
  "host-sys",
  "oot",
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -5978,18 +5965,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "wasm-bindgen"
-version = "0.2.130"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a0181c14ddd6c7b8b0b0132a5f1ea2f32be0d893cd3ea97b6e3b28886b8a3d1c"
-dependencies = [
- "cfg-if",
- "rustversion",
- "wasm-bindgen-macro",
- "wasm-bindgen-shared",
-]
-
-[[package]]
 name = "wasm-bindgen-futures"
 version = "0.4.79"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6011,16 +5986,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "wasm-bindgen-macro"
-version = "0.2.130"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6e931a02a39abdbf66966fc35902b5ed58344750a70885bed4ebb3d8eaf28ed9"
-dependencies = [
- "quote",
- "wasm-bindgen-macro-support",
-]
-
-[[package]]
 name = "wasm-bindgen-macro-support"
 version = "0.2.129"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6034,32 +5999,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "wasm-bindgen-macro-support"
-version = "0.2.130"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2ca4b54280e455bd831e33a6b8e734baf432fe63fbc35c42ac14ce67a043a53a"
-dependencies = [
- "bumpalo",
- "proc-macro2",
- "quote",
- "syn 3.0.10",
- "wasm-bindgen-shared",
-]
-
-[[package]]
 name = "wasm-bindgen-shared"
 version = "0.2.129"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "23f0c9c52aa7cd7d77769a4cfe2a9adb1b331f489a41d912ce14513d5ab995c6"
-dependencies = [
- "unicode-ident",
-]
-
-[[package]]
-name = "wasm-bindgen-shared"
-version = "0.2.130"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3b1f9c3798725016c6ee5f2f57869ec0831e8bbc0ab0310a86e787e97f41389e"
 dependencies = [
  "unicode-ident",
 ]

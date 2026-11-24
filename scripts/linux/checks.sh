@@ -51,7 +51,7 @@ RUN=(run --rm --init --network none -v "$ROOT:$ROOT" -w "$ROOT")
 if git=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) && [[ $git/ != "$ROOT"/* ]]; then
     RUN+=(-v "$git:$git:ro")
 fi
-# (the user: as docker.sh, beside this, says)
+# (the user: as builder/tools/docker.sh says)
 if "$DOCKER" --version 2>/dev/null | grep -qi podman; then
     RUN+=(--userns=keep-id)
 elif "$DOCKER" info --format '{{.SecurityOptions}}' 2>/dev/null | grep -q rootless; then

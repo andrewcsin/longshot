@@ -319,19 +319,25 @@ impl Msbt {
         put_u32(&mut o, l + 4, labels as u32);
         let ld = l + 16;
         put_u32(&mut o, ld, self.slots);
+        // (each label's slot hashed once: a slot's labels in their texts' order)
+        let mut by_slot: Vec<Vec<(usize, &[u8])>> = vec![Vec::new(); slots];
+        for (i, e) in self.entries.iter().enumerate() {
+            if let Some(name) = e.label.as_deref() {
+                by_slot[slot(name, self.slots) as usize].push((i, name));
+            }
+        }
         let mut p = 4 + 8 * slots;
-        for s in 0..self.slots {
+        for (s, names) in by_slot.iter().enumerate() {
             let mut k = 0u32;
-            put_u32(&mut o, ld + 8 + 8 * s as usize, p as u32);
-            for (i, e) in self.entries.iter().enumerate() {
-                let Some(name) = e.label.as_deref().filter(|name| slot(name, self.slots) == s) else { continue };
+            put_u32(&mut o, ld + 8 + 8 * s, p as u32);
+            for &(i, name) in names {
                 o[ld + p] = name.len() as u8;
                 o[ld + p + 1..ld + p + 1 + name.len()].copy_from_slice(name);
                 put_u32(&mut o, ld + p + 1 + name.len(), i as u32);
                 p += 1 + name.len() + 4;
                 k += 1;
             }
-            put_u32(&mut o, ld + 4 + 8 * s as usize, k);
+            put_u32(&mut o, ld + 4 + 8 * s, k);
         }
         o[ld + labels..ld + align_up(labels, 16)].fill(0xAB);
         let t = ld + align_up(labels, 16);

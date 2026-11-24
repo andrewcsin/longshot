@@ -90,8 +90,10 @@ int hos_setjmp_depth(const Ctx *c) {
     return s ? s->depth : 0;
 }
 
-/* a push refused (more than DEPTH owners nested): its setjmp still runs, but no return address matches it */
-static SjSlot refused;
+/* a push refused (more than DEPTH owners nested): its setjmp still runs, but no return address matches it. A host
+   thread's own (two threads refused at once would write one buffer's registers together); its stack stays NULL, which is
+   how recomp_sj_pop knows one, on whichever thread a fiber pops it */
+static _Thread_local SjSlot refused;
 
 #ifdef _WIN32
 /* buf: rbx rbp rdi rsi r12 r13 r14 r15 at 0-56, rsp (after the return) at 64, the return address at 72, xmm6-15 at
@@ -216,7 +218,7 @@ uint64_t recomp_sj_target(void **buf) { return ((SjSlot *)((char *)buf - offseto
 
 void recomp_sj_pop(void **buf) {
     SjSlot *const s = (SjSlot *)((char *)buf - offsetof(SjSlot, buf));
-    SjStack *const stack = s == &refused ? NULL : s->stack;
+    SjStack *const stack = s->stack;   /* (NULL: a refused push's) */
     if (!stack) return;
     const int i = (int)(s - stack->slot);
     if (i >= 0 && i < DEPTH && i < stack->depth) stack->depth = i;

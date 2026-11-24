@@ -1,7 +1,7 @@
 """Game-free FOV hook, camera ownership, live changes and menu wiring.
 
 Compile the actual host helper with the hook site camera.lens (after the camera update's load of its vertical angle,
-host/game/sites.toml), its callback from host/oot_sites.c and its hook as the lifted code runs it (tests/sitetable.py), against
+host/game/sites.toml), its callback from host/oot_sites.c and its hook as the lift lowers it (tests/sitehooks.py), against
 authored camera objects. No dump, lifted code or game assets are needed.
 """
 import argparse
@@ -12,12 +12,13 @@ import sys
 import tempfile
 import unittest
 
-RUN_ALL_ARGS = ["--cc", "gcc"]
+RUN_ALL_ARGS = ["--cc", "{clang}", "--cargo", "{cargo}"]
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
 from menu_model_fixture import menu_text  # noqa: E402
 from sitecheck import hooked, site  # noqa: E402
+import sitehooks  # noqa: E402
 
 
 # (the angle load, the half-angle's multiply and the projection angle's store, as main's nx2/oot_fov.py checked them)
@@ -164,8 +165,10 @@ int main(void) {
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cc", default="gcc")
+    parser.add_argument("--cc", default="clang")
+    parser.add_argument("--cargo")
     args = parser.parse_args()
+    sitehooks.use(args.cc, args.cargo)
     result = unittest.TextTestRunner().run(unittest.defaultTestLoader.loadTestsFromTestCase(InstallTests))
     if not result.wasSuccessful():
         raise SystemExit(1)
@@ -175,8 +178,10 @@ def main():
         source = Path(temporary) / "fixture.c"
         executable = Path(temporary) / "fixture.exe"
         defs, line = hooked(lens(), "int hos_site_camera_lens(")
-        source.write_text(HEAD + body + defs + MAIN.replace("SITE_C", line), encoding="utf-8")
-        subprocess.run([args.cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", str(source), "-lm", "-o", str(executable)], check=True)
+        text = HEAD + body + defs + MAIN.replace("SITE_C", line)
+        source.write_text(text, encoding="utf-8")
+        subprocess.run([args.cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", str(source),
+                        *sitehooks.objects(temporary, text), "-lm", "-o", str(executable)], check=True)
         subprocess.run([str(executable)], check=True)
 
 

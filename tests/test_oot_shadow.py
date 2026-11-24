@@ -1,7 +1,7 @@
 """Game-free Shadow resolution hook: the site, the sun's object only, raise-only, live changes, menu wiring.
 
 Compile the actual host helper (host/oot_shadow.c) with the hook site shadow.cascadeSize's callback (host/oot_sites.c) and
-its hook as the lifted code runs it (tests/sitetable.py), against an authored shadow object.
+its hook as the lift lowers it (tests/sitehooks.py), against an authored shadow object.
 No dump, lifted code or game assets are needed.
 
     python -I -B tests/test_oot_shadow.py
@@ -13,11 +13,12 @@ import sys
 import tempfile
 import unittest
 
-RUN_ALL_ARGS = ["--cc", "gcc"]
+RUN_ALL_ARGS = ["--cc", "{clang}", "--cargo", "{cargo}"]
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
 from sitecheck import hooked, site  # noqa: E402
+import sitehooks  # noqa: E402
 
 # (the rounding to a multiple of 8, the size packed into the width and height pair, and its store at the object's +0xe0, as
 # main's nx2/oot_shadow.py checked them)
@@ -136,8 +137,10 @@ int main(void) {
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cc", default="gcc")
+    parser.add_argument("--cc", default="clang")
+    parser.add_argument("--cargo")
     args = parser.parse_args()
+    sitehooks.use(args.cc, args.cargo)
     result = unittest.TextTestRunner().run(unittest.defaultTestLoader.loadTestsFromTestCase(InstallTests))
     if not result.wasSuccessful():
         raise SystemExit(1)
@@ -147,8 +150,10 @@ def main():
         source = Path(temporary) / "fixture.c"
         executable = Path(temporary) / "fixture.exe"
         defs, line = hooked(cascade_size(), "int hos_site_shadow_cascade_size(")
-        source.write_text(HEAD + body + defs + MAIN.replace("SITE_C", line), encoding="utf-8")
-        subprocess.run([args.cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", str(source), "-o", str(executable)], check=True)
+        text = HEAD + body + defs + MAIN.replace("SITE_C", line)
+        source.write_text(text, encoding="utf-8")
+        subprocess.run([args.cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", str(source),
+                        *sitehooks.objects(temporary, text), "-o", str(executable)], check=True)
         subprocess.run([str(executable)], check=True)
 
 

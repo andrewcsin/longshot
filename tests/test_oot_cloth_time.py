@@ -10,7 +10,7 @@ float f_83b6ea90 writes at 0x84d61fc8) while that step is over 1; at 60 fps and 
 number, infinite or over 8, the game's time stays. HOS_FPS_CLOTH=0 (or off, false, no) keeps the game's.
 
 The setup is lifted as the game has it (the lines of f_81b3aa48 that make the frame data, and a stand-in for the operator's own
-count), with the site's hook after the time's load as the lifted code runs it (tests/sitetable.py), compiled with stand-ins for guest memory, the repository's switch rule (gpu/vk/compat/
+count), with the site's hook after the time's load as the lift lowers it (tests/sitehooks.py), compiled with stand-ins for guest memory, the repository's switch rule (gpu/vk/compat/
 longshot_env.h) and the host's hos_oot_cloth_seconds (cut from host/oot_high_fps.c), and run with the context's 60th at frame
 steps from 0.06 (1000 fps) to 4.0 (15 fps, the longest the host gives) and the bad ones, with instance scales of 1 and 2, each
 setup twice from the same context, for HOS_FPS_CLOTH unset, 1, yes, 0 and off. Each frame data must cover the frame's time over
@@ -18,8 +18,9 @@ setup twice from the same context, for HOS_FPS_CLOTH unset, 1, yes, 0 and off. E
 context left as it was and the second setup the same as the first. The setup with the text patch the site replaced (OLD_LOAD,
 as main had it in place of the load) gives the same frame data in every case.
 
-python -I -B tests/test_oot_cloth_time.py
+python -I -B tests/test_oot_cloth_time.py [--cc clang] [--cargo cargo]
 """
+import argparse
 import math
 import os
 import shutil
@@ -32,7 +33,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))   # (python -I leaves the check's own folder off the path)
 from srccut import block  # noqa: E402
-from sitecheck import site, callback, hooks, slot  # noqa: E402
+from sitecheck import site, callback, slot  # noqa: E402
+import sitehooks  # noqa: E402
+
+RUN_ALL_ARGS = ["--cc", "{clang}", "--cargo", "{cargo}"]
+CC = "clang"
 
 LOAD = "    { { uint64_t _v=recomp_load64(c,(c->x[22]+8ULL)); a64_vset64(c->vreg[0],_v); } }\n"   # (ldr d0, [x22, #8])
 # (the text patch's load on main)
@@ -169,7 +174,7 @@ def hos_cloth(source):
 
 
 def compiler():
-    return shutil.which("gcc") or shutil.which("clang")
+    return shutil.which(CC)
 
 
 def setup(old=False):
@@ -178,7 +183,7 @@ def setup(old=False):
         return LIFTED_CLOTH.replace(LOAD, OLD_LOAD, 1).replace('#include "a64.h"\n', "")
     x = site("cloth.time", "f_81b3aa48", "after", 0x220)
     return (callback("int hos_site_cloth_time(") + "\n" + slot(x)
-            + LIFTED_CLOTH.replace(LOAD, LOAD + hooks.line(x) + "\n", 1).replace('#include "a64.h"\n', ""))
+            + LIFTED_CLOTH.replace(LOAD, LOAD + sitehooks.line(x) + "\n", 1).replace('#include "a64.h"\n', ""))
 
 
 class ClothTimeTests(unittest.TestCase):
@@ -191,7 +196,8 @@ class ClothTimeTests(unittest.TestCase):
             (tmp / "cloth.c").write_text(program, encoding="utf-8")
             binary = tmp / "cloth.exe"
             build = subprocess.run([compiler(), "-std=gnu11", "-Wall", "-Wno-unused-function", "-O1", "-I",
-                                    str(ROOT / "host"), str(tmp / "cloth.c"), "-o", str(binary), "-lm"],
+                                    str(ROOT / "host"), str(tmp / "cloth.c"), *sitehooks.objects(tmp, program), "-o",
+                                    str(binary), "-lm"],
                                    text=True, capture_output=True)
             self.assertEqual(build.returncode, 0, build.stderr)
             env = dict(os.environ)
@@ -240,4 +246,10 @@ class ClothTimeTests(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    raise SystemExit(unittest.main(verbosity=1))
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--cc", default="clang")
+    ap.add_argument("--cargo")
+    args, rest = ap.parse_known_args()
+    CC = args.cc
+    sitehooks.use(args.cc, args.cargo)
+    raise SystemExit(unittest.main(argv=[sys.argv[0]] + rest, verbosity=1))

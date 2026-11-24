@@ -5,11 +5,12 @@ where the text patch it replaced (nx2/oot_patches.py patch_camera_centering, del
 override's b.ne (L_8064720c).
 
 Checked here, game-free: the site is the jump at f_80644c80+0x2590 (the b.ne's fall-through, which no other way reaches: no
-label) to +0xe58 (L_80645ad8), and a block with the emitted hook and one with the patch's line, run side by side with the row
+label) to +0xe58 (L_80645ad8), and a block with the hook as the lift lowers it (tests/sitehooks.py) and one with the patch's line, run side by side with the row
 off and on, take the same way and leave the same registers.
 
-python -I -B tests/test_camera_centering.py
+python -I -B tests/test_camera_centering.py [--cc clang] [--cargo cargo]
 """
+import argparse
 import shutil
 import subprocess
 import sys
@@ -17,10 +18,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
-RUN_ALL_ARGS = []
+RUN_ALL_ARGS = ["--cc", "{clang}", "--cargo", "{cargo}"]
+CC = "clang"
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves this folder off the path)
-from sitecheck import site, callback, hooks, slot  # noqa: E402
+from sitecheck import site, callback, slot  # noqa: E402
+import sitehooks  # noqa: E402
 
 OLD = ("    if (hos_disable_camera_centering()) { c->x[25] = c->x[26]; goto L_80001100; }"
        "   /* (nx2/oot_patches.py: disable camera centering) */\n")
@@ -84,21 +87,28 @@ class CameraCenteringSiteTests(unittest.TestCase):
         self.assertIn("x26:ptr:base", x.args)
 
     def test_as_the_text_patch(self):
-        compiler = shutil.which("gcc") or shutil.which("clang")
+        compiler = shutil.which(CC)
         if not compiler:
             self.skipTest("no C compiler")
         x = site("camera.followYaw", "f_80644c80", "jump", 0x2590)
         code = (SIDE.replace("@CALLBACK@", callback("int hos_site_camera_follow_yaw(") + "\n" + slot(x))
-                .replace("@HOOK@", hooks.line(x).replace(hooks.GOTO, "goto L_80001100;")).replace("@OLD@", OLD))
+                .replace("@HOOK@", sitehooks.line(x).replace(sitehooks.GOTO, "goto L_80001100;")).replace("@OLD@", OLD))
         with tempfile.TemporaryDirectory(prefix="longshot-centering-") as tmp:
             tmp = Path(tmp)
             (tmp / "side.c").write_text(code, encoding="utf-8")
             build = subprocess.run([compiler, "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-label",
-                                    str(tmp / "side.c"), "-o", str(tmp / "side.exe")], text=True, capture_output=True)
+                                    str(tmp / "side.c"), *sitehooks.objects(tmp, code), "-o", str(tmp / "side.exe")],
+                                   text=True, capture_output=True)
             self.assertEqual(build.returncode, 0, build.stderr)
             run = subprocess.run([str(tmp / "side.exe")], text=True, capture_output=True, timeout=30)
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
 
 
 if __name__ == "__main__":
-    unittest.main()
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--cc", default="clang")
+    ap.add_argument("--cargo")
+    args, rest = ap.parse_known_args()
+    CC = args.cc
+    sitehooks.use(args.cc, args.cargo)
+    unittest.main(argv=[sys.argv[0]] + rest)

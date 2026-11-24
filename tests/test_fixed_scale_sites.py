@@ -18,10 +18,11 @@ import sys
 import tempfile
 from pathlib import Path
 
-RUN_ALL_ARGS = ["--cc", "gcc"]
+RUN_ALL_ARGS = ["--cc", "{clang}", "--cargo", "{cargo}"]
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves this folder off the path)
-from sitecheck import site, callback, hooks, slot  # noqa: E402
+from sitecheck import site, callback, slot  # noqa: E402
+import sitehooks  # noqa: E402
 
 # (a made-up block in the lift's form, from the label of the update of +0xe2c to the test of the flags: w8 ORed into +0xe2c
 # through a scratch register, a line of filler, then the flags' load into x8, the registers the callbacks read; APPLY and FLAGS
@@ -102,19 +103,22 @@ int main(void) {
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--cc", default="gcc")
+    p.add_argument("--cc", default="clang")
+    p.add_argument("--cargo")
     a = p.parse_args()
+    sitehooks.use(a.cc, a.cargo)
     apply = site("render.fixedScaleApply", "f_831f3200", "before", 0xcfc)
     flags = site("render.fixedScaleFlags", "f_831f3200", "after", 0xd08)
     callbacks = (callback("int hos_site_fixed_scale_apply(") + "\n" + callback("int hos_site_fixed_scale_flags(") + "\n"
                  + slot(apply) + slot(flags))
-    hooked = hooks.line(apply) + "\n" + LOAD_E2C + REST_E2C + LOAD_E20 + hooks.line(flags) + "\n"
+    hooked = sitehooks.line(apply) + "\n" + LOAD_E2C + REST_E2C + LOAD_E20 + sitehooks.line(flags) + "\n"
     patched = APPLY + LOAD_E2C + REST_E2C + LOAD_E20 + FLAGS
     fixture = FIXTURE.replace("@CALLBACKS@", callbacks).replace("@HOOKED@", hooked).replace("@PATCHED@", patched)
     with tempfile.TemporaryDirectory(prefix="fixed-scale-sites-") as tmp:
         c, exe = Path(tmp) / "fixture.c", Path(tmp) / "fixture.exe"
         c.write_text(fixture, encoding="utf-8")
-        subprocess.run([a.cc, "-std=c11", "-Wall", "-Wextra", "-Werror", str(c), "-o", str(exe)], check=True)
+        subprocess.run([a.cc, "-std=c11", "-Wall", "-Wextra", "-Werror", str(c), *sitehooks.objects(tmp, fixture), "-o", str(exe)],
+                       check=True)
         subprocess.run([str(exe)], check=True)
 
 

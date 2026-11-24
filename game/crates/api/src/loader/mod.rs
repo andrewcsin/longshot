@@ -178,6 +178,29 @@ pub fn list_path(game_dir: &Path, options_file: Option<&Path>, named: Option<&st
     }
 }
 
+/// Where the game's test mode's next tested mod is ([`Loader::test_row`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TestRow {
+    /// It is still starting (its entry runs at a frame of its own).
+    Starting,
+    /// It runs (or loaded its files alone): its id, and the folder its tests are read from.
+    Started {
+        /// Its id.
+        id: String,
+        /// Its folder (a package's unpacked one).
+        root: PathBuf,
+    },
+    /// It did not start: its id, and why.
+    Failed {
+        /// Its id.
+        id: String,
+        /// Why.
+        why: String,
+    },
+    /// Past the last tested mod.
+    End,
+}
+
 /// A row's state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum State {
@@ -509,6 +532,42 @@ impl Loader {
         })
     }
 
+    /// Whether the game runs its test mode (`--mod-tests`, `HOS_MOD_TESTS` set and not 0): every mod of the mods
+    /// folder is tested, on, and granted what its manifest lists (of the unsafe tier only what the player's trust
+    /// file grants it); the list is the run's own (`HOS_MODS_LIST`), and the player's trust file is read, never
+    /// written.
+    #[must_use]
+    pub fn tests_on(&self) -> bool {
+        (self.cfg.switch)("HOS_MOD_TESTS").is_some_and(|v| !v.is_empty() && v != "0")
+    }
+
+    /// The one folder of the mods folder a test run of one mod looks at (`HOS_MOD_TESTS_ONLY`), `None`: every one.
+    fn tests_only(&self) -> Option<String> {
+        if !self.tests_on() {
+            return None;
+        }
+        (self.cfg.switch)("HOS_MOD_TESTS_ONLY").filter(|v| !v.is_empty())
+    }
+
+    /// The game's test mode's `k`-th tested mod (each mod that is not a system mod, in the list's order) and where it
+    /// is: still starting, running (or its files loaded, with no script) with its folder, not started with why, or
+    /// past the last.
+    #[must_use]
+    pub fn test_row(&self, k: usize) -> TestRow {
+        let Some(r) = self.rows.iter().filter(|r| !r.system).nth(k) else { return TestRow::End };
+        match r.state {
+            State::Running | State::Content => TestRow::Started {
+                id: r.id.clone(),
+                root: r.root.clone().or_else(|| r.chosen.map(|c| self.found[c].path.clone())).unwrap_or_else(|| r.path.clone()),
+            },
+            State::Pending => TestRow::Starting,
+            _ => TestRow::Failed {
+                id: r.id.clone(),
+                why: if r.why.is_empty() { "(no reason given)".into() } else { r.why.clone() },
+            },
+        }
+    }
+
     /// The mods that load, in the list's order (the RomFS layers' order: a lower one wins a file).
     #[must_use]
     pub fn loading(&self) -> Vec<(&str, &Path)> {
@@ -552,6 +611,13 @@ impl Loader {
         }
         self.read_trust();
         self.read_state();
+        if self.tests_on() {
+            // (the game's test mode: every mod tested is on, its files and content module too, in a list of the
+            // run's own; the system mods are put first after this, as configured)
+            for r in &mut self.rows {
+                r.enabled = true;
+            }
+        }
         self.put_systems();
         self.code_status();
         self.resolve_scan();
@@ -861,9 +927,17 @@ impl Loader {
         }
         let Some(mut entries) = disk.list(dir) else { return };
         entries.sort_by(|a, b| a.name.cmp(&b.name));
+        let only = self.tests_only();
         for e in entries {
             let Some(name) = e.name else { continue };
             if name.starts_with('.') {
+                continue;
+            }
+            // (a test run of one mod: its folder alone)
+            if depth == 0
+                && let Some(only) = &only
+                && &name != only
+            {
                 continue;
             }
             let folder = e.kind == EntryKind::Dir;
@@ -1092,7 +1166,17 @@ impl Loader {
     /// `mods-trust.json`, read again (at the start, and after a yes is kept): nothing of a file that is not a list.
     fn read_trust(&mut self) {
         self.trust = ModsList::default();
-        let list = self.cfg.list_path.to_string_lossy().into_owned();
+        // (the game's test mode: its list is the run's own, but the trust file is the player's, beside the list the run
+        // was started with (HOS_MOD_TESTS_PLAYER_LIST, else beside the settings file, else the game folder's), read
+        // and never written: an unsafe permission is granted a tested mod only when the player granted it there)
+        let list = if self.tests_on() {
+            let options = (self.cfg.switch)("HOS_OPTIONS_FILE").filter(|s| !s.is_empty()).map(PathBuf::from);
+            list_path(&self.cfg.game_dir, options.as_deref(), (self.cfg.switch)("HOS_MOD_TESTS_PLAYER_LIST").as_deref())
+                .to_string_lossy()
+                .into_owned()
+        } else {
+            self.cfg.list_path.to_string_lossy().into_owned()
+        };
         let game = self.cfg.game_dir.to_string_lossy().into_owned();
         self.trust_path = trust::path(&list, Some(&game)).map(PathBuf::from);
         let Some(p) = &self.trust_path else { return };
@@ -1415,7 +1499,7 @@ impl Loader {
     /// sandbox's broker, which keeps a grant taken back and nothing else: its yes to the rest lasts this run). `true`
     /// kept.
     fn trust_keep(&mut self, id: &str, key: &str, value: &str) -> bool {
-        let Some(p) = self.trust_path.clone().filter(|_| !self.cfg.safe_start) else { return false };
+        let Some(p) = self.trust_path.clone().filter(|_| !self.cfg.safe_start && !self.tests_on()) else { return false };
         let text = self.cfg.disk.read(&p, list::LIST_MAX - 1).ok();
         let kept = match trust::edit(text.as_deref(), id, key, value) {
             Ok(out) => {
@@ -1556,6 +1640,19 @@ impl Loader {
                 r.version = None;
                 granted = self.manifest(&id).map(|m| {
                     let names: Vec<String> = m.all_permissions().map(|(p, _)| format!("\"{p}\"")).collect();
+                    format!("[{}]", names.join(","))
+                });
+            }
+            if self.tests_on() && !self.rows[i].system {
+                // (a mod tested is granted what its manifest lists, as the run asks; of the unsafe tier only what the
+                // player's trust file grants it)
+                let trusted = trust::names(&trust::granted(None, self.trust.entry(&id).and_then(|e| e.raw("granted"))).unwrap_or_default());
+                granted = self.manifest(&id).map(|m| {
+                    let names: Vec<String> = m
+                        .all_permissions()
+                        .filter(|(p, _)| !trust::is_unsafe(p) || trusted.iter().any(|t| t == p))
+                        .map(|(p, _)| format!("\"{p}\""))
+                        .collect();
                     format!("[{}]", names.join(","))
                 });
             }

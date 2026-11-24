@@ -541,3 +541,31 @@ fn safe_start_finds_no_players_mod_and_writes_nothing() {
     assert!(disk.get("/u/mods.json").is_none(), "read again at the next start, never written");
     assert!(disk.get("/g/longshot_mods.txt").is_some(), "nor imported");
 }
+
+fn one_mod_tested(name: &str) -> Option<String> {
+    match name {
+        "HOS_MOD_TESTS" => Some("/g/mods/hud".into()),
+        "HOS_MOD_TESTS_ONLY" => Some("hud".into()),
+        _ => None,
+    }
+}
+
+#[test]
+fn a_test_run_of_one_mod_tests_its_folder_alone_on_and_granted() {
+    let disk = Arc::new(MemDisk::new());
+    disk.put("/g/mods/hud/mod.json", script_mod("a/hud", "\"storage\""));
+    disk.put("/g/mods/other/mod.json", script_mod("b/other", ""));
+    disk.put("/u/mods.json", "{\"mods\":[]}");
+    let main = MainThread::for_tests();
+    let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+    let mut l = Loader::new(LoaderConfig { switch: one_mod_tested, ..config(&disk, Vec::new()) });
+    assert!(l.tests_on());
+    l.start(&main, &mut services);
+    let ids: Vec<&str> = l.rows().iter().map(|r| r.id.as_str()).collect();
+    assert_eq!(ids, ["a/hud"], "only the folder tested is looked at");
+    assert_eq!(l.test_row(0), TestRow::Starting, "on, though the list does not name it, and granted storage");
+    let mut s = Scripts::default();
+    l.frame(&main, &mut services, &mut s);
+    assert_eq!(l.test_row(0), TestRow::Started { id: "a/hud".into(), root: "/g/mods/hud".into() });
+    assert_eq!(l.test_row(1), TestRow::End);
+}

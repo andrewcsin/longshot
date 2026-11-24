@@ -287,6 +287,9 @@ helper asks you to.
   title screen, its file list and its Yes, each as soon as the game waits there; the game itself loads the save. Where
   the game does not tell its screens (another version of it, or none told by 45 s), it presses A every couple of
   seconds instead. With no save yet the title screen stays, so a new game can start. It waits while this menu is open.
+  When the launcher starts the game on a save you picked, the game goes to that save the same way, whether this row
+  is on or off, and the row stays as you set it. If that save is not there, the title screen's file list is left for
+  you to choose from.
 - **Game language** writes `language.txt` in the game folder, read at the next start. **Menu language** is this
   menu's: its translations are machine-made, and corrections are welcome.
 - **Bug report** saves what a report needs in a new folder ([what is in it](reporting-and-contributing.md#report-a-bug)).

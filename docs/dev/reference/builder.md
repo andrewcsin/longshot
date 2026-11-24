@@ -67,8 +67,10 @@ flowchart TD
 2. **Read** (`read`): the exefs from the .nup (game-files), the mods' ExeFS patches (`mods.json`'s order, clashes with
    hook sites refused), the image (`image::build`). Once the exefs is read, the romfs's index is written on a thread of
    its own, beside the patches, the image, the lift and the compile: it reads the .nup, they compute. Then, on that
-   thread, the assets (texts, prompts, shader list, pipeline lists, icon), into the work folder's `finish/`: nothing of
-   the game folder changes before the finish.
+   thread, the assets (texts, prompts, shader list, pipeline lists, icon), into the work folder's `finish/`. The
+   romfs's index, its note and the damaged files' list are written there too, and so are the game's name and icon:
+   nothing of the game folder changes before the finish (but a dump's `romfs/`, linked into it: its 26 GB is not
+   staged).
 3. **Lift** (`lift`, `lift::whole`): unchanged units kept by their keys, a whole lift taken from the lifts' store by
    its key. The units' texts are not written ([below](#the-units-texts)).
 4. **Compile** (`compile`, `build_compile`): every object by its key from the object store, the rest compiled (a lifted
@@ -82,7 +84,13 @@ flowchart TD
    `finish/`) copied in as `<name>.new`, then swapped in together: each old file moved aside as `<name>.old`, the new
    one renamed in, and on the first that fails (a running game's file on Windows: `game_running`) every step undone, so
    the folder holds the old build or the new one. The builder's own files it no longer makes (an upscaler not asked
-   for any more, a language not reworded) are taken out in the same swap. A file still as the last finish put it, with
+   for any more, a language not reworded) are taken out in the same swap. Once the swap is in, what the builder put
+   there that this build has none of goes: a damaged files' list, a dump's build's index (and, for a .nup's build, the
+   dump's `romfs/`), and what old builders left (`bin/`'s game files, `.longshot_exefs/`, `.longshot_romfs*` but the
+   index's note). A `romfs/` goes only when it is the builder's: the installed note names it (`romfs/`, written when a
+   build linked it), or every file in it is a hard link of the dump the folder's record names. The game reads a
+   `romfs/` before the .nup's index (`host/hos_main.c`), so a stale dump's folder would win; one of the player's own
+   stays, said (`romfs_folder_kept`). A file still as the last finish put it, with
    the same bytes, is not copied again (`.longshot_installed.json`). An asset that could not be made is an
    `asset_not_made` warning (the game does without). Then the seed pipeline list, `language.txt`, `longshot_version.txt`, `exefs_patches.txt` and `longshot_builder.json`,
    what `update` builds the folder again from. The object store's clean-up, the times (`build_times.json`).
@@ -140,7 +148,7 @@ upscalers and its user folder; its language is kept. A folder this builder did n
 | `language.txt`, `longshot_options.ini` | The game's language; the shader preparation's level (`compile_shaders=`) when `--compile-shaders` was given |
 | `longshot_version.txt` | The release (`version=`), the sources' fingerprint (`source=`), the report addresses |
 | `exefs_patches.txt` | The mods' ExeFS patches applied, and those refused (the Mods tab reads it) |
-| `longshot_builder.json`, `.longshot_installed.json` | What `update` rebuilds from; what the last finish copied in (each file's SHA-1 and stat: a file the builder put there and nobody changed is its own to replace or remove) |
+| `longshot_builder.json`, `.longshot_installed.json` | What `update` rebuilds from; what the last finish copied in (each file's SHA-1 and stat: a file the builder put there and nobody changed is its own to replace or remove; `romfs/` when a build linked a dump's in). A name in the note outside the folder (absolute, `..`) is not read |
 | `.longshot-builder.lock`, `.longshot_romfs.json` | One build at a time into this folder; the rules and the .nup the romfs index was made by |
 | `licenses/` | The licences of the vendored code the game folder carries |
 

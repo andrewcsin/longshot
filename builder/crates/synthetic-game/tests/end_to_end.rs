@@ -177,8 +177,8 @@ impl GameFiles for SyntheticRead {
     fn check_writable(&self, out: &Path) -> Result<()> {
         ReadStage.check_writable(out)
     }
-    fn read_exefs(&self, game: &GameSource, exefs: &Path, out: &Path, r: &Reporter) -> Result<GameRead> {
-        build_driver::read::read_exefs_of(game, exefs, out, r, &[&build_id_hex()])
+    fn read_exefs(&self, game: &GameSource, exefs: &Path, staging: &Path, r: &Reporter) -> Result<GameRead> {
+        build_driver::read::read_exefs_of(game, exefs, staging, r, &[&build_id_hex()])
     }
     fn patches(&self, exefs: &Path, out: &Path, user: Option<&Path>, tables: &Path, r: &Reporter) -> Result<Patches> {
         ReadStage.patches(exefs, out, user, tables, r)
@@ -186,8 +186,8 @@ impl GameFiles for SyntheticRead {
     fn image(&self, exefs: &Path, p: &Patches, hle: &BTreeSet<String>, image: &Path, r: &Reporter) -> Result<()> {
         ReadStage.image(exefs, p, hle, image, r)
     }
-    fn romfs(&self, game: &GameSource, out: &Path, r: &Reporter) -> Result<RomfsPlaced> {
-        ReadStage.romfs(game, out, r)
+    fn romfs(&self, game: &GameSource, out: &Path, staging: &Path, r: &Reporter) -> Result<RomfsPlaced> {
+        ReadStage.romfs(game, out, staging, r)
     }
 }
 

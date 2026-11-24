@@ -1,6 +1,6 @@
 //! The finish's assets, over the build-assets crate ([`build_assets::Finish`]), reading the game's files the way the
-//! game reads them: through the game folder's romfs index (the player's .nup), or the romfs folder linked in it (an
-//! unpacked dump).
+//! game reads them: through the romfs index the read stage staged beside them (the player's .nup), or the romfs
+//! folder linked in the game folder (an unpacked dump).
 
 use crate::stages::{AssetPlaces, Assets};
 use build_assets::romfs::{Folder, Romfs};
@@ -40,9 +40,9 @@ impl Romfs for Indexed {
 pub const MADE: [&str; 5] =
     ["texts", "prompts", build_assets::census::FILE, build_assets::pipelines::SHIPPED, build_assets::icon::WINDOW_ICON];
 
-/// The game folder's romfs: its index, else its linked folder.
+/// The game's romfs: the staged index, else the game folder's linked folder.
 fn open(at: &AssetPlaces<'_>) -> Result<Box<dyn Romfs>> {
-    let idx = at.out.join(INDEX_FILE);
+    let idx = at.into.join(INDEX_FILE);
     if idx.is_file() {
         let head = std::fs::read(&idx).map_err(|e| Error::io(&idx, e))?;
         let identity = build_core::key::sha1_hex(&head[..head.len().min(0x40)]);
@@ -81,7 +81,7 @@ impl Assets for FinishAssets {
     }
 
     fn window_icon(&self, at: &AssetPlaces<'_>, _: &Reporter) -> Result<()> {
-        let (_, icon) = game_files::title::kept(at.out);
+        let (_, icon) = crate::read::title_of(at.into, at.out);
         let none = build_assets::romfs::Folder::empty();
         build_assets::Finish::new(&none, at.into, at.work, at.root, at.jobs).window_icon(icon.as_deref())
     }

@@ -125,8 +125,101 @@ fn with_suffix(p: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(s)
 }
 
+/// The installed note's entry for a folder the builder made whole (`romfs/`, a dump's linked or copied in): a name
+/// ending in `/`, no file's hash or stat.
+const TREE: &str = "tree";
+
+/// The installed note, each name checked to be a file inside the game folder ([`fsx::relative_ok`]; a folder's entry
+/// ends in `/`): a note written by hand or copied in names nothing outside it for a sweep or a removal to touch.
 fn read_note(out: &Path) -> BTreeMap<String, Installed> {
-    std::fs::read(out.join(INSTALLED_NOTE)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    let note: BTreeMap<String, Installed> =
+        std::fs::read(out.join(INSTALLED_NOTE)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    note.into_iter().filter(|(rel, _)| fsx::relative_ok(rel.strip_suffix('/').unwrap_or(rel))).collect()
+}
+
+/// The game folder's `romfs/`, linked or copied in from a dump by this build, noted as the builder's (best effort: a
+/// note not written leaves the folder taken for the player's, kept, unless every file is a link of the dump's).
+pub fn note_romfs_made(out: &Path) {
+    let mut note = read_note(out);
+    note.insert("romfs/".into(), Installed { sha1: TREE.into(), stat: (0, 0, 0) });
+    let _ = write_note(out, &note);
+}
+
+/// Whether the game folder's `romfs/` is the builder's to remove: the installed note says a build made it, or (a
+/// build before the note said so) every file in it is a hard link of the file of the same place in the dump the
+/// folder's record says it was last built from. Never a folder of the player's own.
+pub fn romfs_made_here(out: &Path) -> bool {
+    if read_note(out).get("romfs/").is_some_and(|i| i.sha1 == TREE) {
+        return true;
+    }
+    let Ok(Record { game: GameSource::Folder { romfs: from, .. }, .. }) = Record::read(out) else { return false };
+    let dir = out.join("romfs");
+    let Ok(files) = fsx::files_under(&dir) else { return false };
+    !files.is_empty() && files.iter().all(|rel| fsx::same_file(&dir.join(rel), &from.join(rel)))
+}
+
+/// What old builders left in a game folder that nothing reads now, by name (make_game's: the game in `bin/`, its
+/// exefs and romfs copies): `bin/`'s files of those names (and `bin/` once empty), `.longshot_exefs/`, and every
+/// `.longshot_romfs*` but the index's note.
+const BIN_FILES: [&str; 12] = [
+    "longshot",
+    "longshot.exe",
+    "longshot_vk.so",
+    "longshot_vk.dll",
+    "libSDL2-2.0.so.0",
+    "SDL2.dll",
+    "SDL3.dll",
+    "renhdrum.so",
+    "renhdrum.dll",
+    "longshot.pdb",
+    "longshot_vk.pdb",
+    "image.bin",
+];
+
+/// After a swap that went in: the builder's own files this build has none of (`remove`, by name), the `romfs/`
+/// folder when `romfs_dir` is [`RomfsDir::Remove`](crate::stages::RomfsDir::Remove) (the stale dump's folder the
+/// game would read before the .nup), and what old builders left. Each removal best effort: what it removed, by name.
+pub fn after_swap(out: &Path, remove: &[String], romfs_dir: crate::stages::RomfsDir) -> Vec<String> {
+    let mut gone = Vec::new();
+    for rel in remove.iter().filter(|r| fsx::relative_ok(r)) {
+        let p = out.join(rel);
+        if p.is_file() && std::fs::remove_file(&p).is_ok() {
+            gone.push(rel.clone());
+        }
+    }
+    if romfs_dir == crate::stages::RomfsDir::Remove && fsx::remove_tree(&out.join("romfs")).is_ok() {
+        let mut note = read_note(out);
+        if note.remove("romfs/").is_some() {
+            let _ = write_note(out, &note);
+        }
+        gone.push("romfs/".into());
+    }
+    let bin = out.join("bin");
+    if bin.is_dir() && !bin.is_symlink() {
+        for name in BIN_FILES {
+            if bin.join(name).is_file() && std::fs::remove_file(bin.join(name)).is_ok() {
+                gone.push(format!("bin/{name}"));
+            }
+        }
+        if std::fs::remove_dir(&bin).is_ok() {
+            gone.push("bin/".into());
+        }
+    }
+    for e in std::fs::read_dir(out).into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let old =
+            name == ".longshot_exefs" || (name.starts_with(".longshot_romfs") && name != game_files::romfs::INDEX_NOTE);
+        if !old {
+            continue;
+        }
+        let p = e.path();
+        let done =
+            if p.is_dir() && !p.is_symlink() { fsx::remove_tree(&p).is_ok() } else { fsx::remove_file(&p).is_ok() };
+        if done {
+            gone.push(name);
+        }
+    }
+    gone
 }
 
 fn write_note(out: &Path, note: &BTreeMap<String, Installed>) -> std::result::Result<(), String> {
@@ -191,10 +284,7 @@ pub struct InstallCount {
 }
 
 fn sha256_file(path: &Path) -> Option<String> {
-    use sha2::Digest;
-    let mut h = sha2::Sha256::new();
-    std::io::copy(&mut std::fs::File::open(path).ok()?, &mut h).ok()?;
-    Some(build_core::key::to_hex(&h.finalize()))
+    crate::sha256_file(path).ok().map(|(sha, _)| sha)
 }
 
 fn locked(dst: &Path, e: &std::io::Error) -> Error {
@@ -221,7 +311,7 @@ pub fn install(
     remove: &[PathBuf],
 ) -> Result<InstallCount> {
     let mut note = read_note(out);
-    for rel in note.keys() {
+    for rel in note.keys().filter(|r| !r.ends_with('/')) {
         sweep(&out.join(rel));
     }
     for dst in files.iter().map(|f| &f.1).chain(remove) {
@@ -665,6 +755,93 @@ mod tests {
         assert_eq!((c.copied, c.kept), (0, 2), "b is back as it was");
         assert_eq!(std::fs::read_to_string(out.join("b")).unwrap(), "b1");
         assert!(!out.join("a.new").exists() && !out.join("b.old").exists());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_romfs_folder_is_the_builder_s_only_when_it_made_it() {
+        let d = scratch("romfs-ours");
+        let (dump, out) = (d.join("dump/romfs"), d.join("out"));
+        std::fs::create_dir_all(dump.join("a")).unwrap();
+        std::fs::write(dump.join("a/f.bin"), b"game").unwrap();
+        std::fs::create_dir_all(&out).unwrap();
+        // (a player's own romfs folder, copied there by hand: not the builder's, and stays)
+        fsx::copy_tree(&dump, &out.join("romfs")).unwrap();
+        assert!(!romfs_made_here(&out));
+        let keep = after_swap(&out, &[], crate::stages::RomfsDir::Theirs);
+        assert!(keep.is_empty() && out.join("romfs/a/f.bin").is_file());
+        // (an older build's links of the dump its record names: the builder's)
+        let rec =
+            Record::new("v1", &GameSource::Folder { romfs: dump.clone(), exefs: d.join("dump/exefs") }, &[], None);
+        rec.write(&out).unwrap();
+        assert!(!romfs_made_here(&out), "copies, not links");
+        fsx::remove_tree(&out.join("romfs")).unwrap();
+        fsx::link_tree(&dump, &out.join("romfs")).unwrap();
+        assert!(romfs_made_here(&out));
+        // (this builder's: noted, links or not)
+        std::fs::remove_file(out.join(RECORD_FILE)).unwrap();
+        assert!(!romfs_made_here(&out));
+        note_romfs_made(&out);
+        assert!(romfs_made_here(&out));
+        // (the note's folder entry is no file a sweep touches: an install keeps it)
+        install(&out, &[], &[], &[]).unwrap();
+        assert!(romfs_made_here(&out) && out.join("romfs/a/f.bin").is_file());
+        assert_eq!(after_swap(&out, &[], crate::stages::RomfsDir::Remove), ["romfs/"]);
+        assert!(!out.join("romfs").exists() && std::fs::read(dump.join("a/f.bin")).unwrap() == b"game");
+        assert!(!read_note(&out).contains_key("romfs/"));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn the_swap_takes_out_what_old_builds_left_and_this_one_has_none_of() {
+        let d = scratch("after-swap");
+        let out = d.join("out");
+        std::fs::create_dir_all(out.join("bin")).unwrap();
+        std::fs::create_dir_all(out.join(".longshot_exefs/main")).unwrap();
+        for f in [
+            "bin/longshot.exe",
+            "bin/SDL2.dll",
+            "longshot_damaged_files.txt",
+            ".longshot_romfs.idx",
+            ".longshot_romfs.json",
+        ] {
+            std::fs::write(out.join(f), b"old").unwrap();
+        }
+        let mut gone = after_swap(&out, &["longshot_damaged_files.txt".into(), "../escape".into()], Default::default());
+        gone.sort();
+        assert_eq!(
+            gone,
+            [
+                ".longshot_exefs",
+                ".longshot_romfs.idx",
+                "bin/",
+                "bin/SDL2.dll",
+                "bin/longshot.exe",
+                "longshot_damaged_files.txt"
+            ]
+        );
+        assert!(out.join(".longshot_romfs.json").is_file(), "the index's own note stays");
+        // (a player's file in bin/ keeps it)
+        std::fs::create_dir_all(out.join("bin")).unwrap();
+        std::fs::write(out.join("bin/mine.txt"), b"mine").unwrap();
+        std::fs::write(out.join("bin/longshot"), b"old").unwrap();
+        assert_eq!(after_swap(&out, &[], Default::default()), ["bin/longshot"]);
+        assert!(out.join("bin/mine.txt").is_file());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn an_installed_note_naming_a_place_outside_the_folder_is_not_read() {
+        let d = scratch("note-keys");
+        let out = d.join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::write(d.join("victim.old"), b"theirs").unwrap();
+        let entry = r#"{"sha1":"x","stat":[0,0,0]}"#;
+        let note = format!(r#"{{"../victim":{entry},"/etc/x":{entry},"a/./b":{entry},"ok/file":{entry}}}"#);
+        std::fs::write(out.join(INSTALLED_NOTE), note).unwrap();
+        assert_eq!(installed(&out), ["ok/file"]);
+        install(&out, &[], &[], &[]).unwrap();
+        assert!(d.join("victim.old").is_file(), "a sweep outside the game folder");
         std::fs::remove_dir_all(&d).unwrap();
     }
 

@@ -340,6 +340,16 @@ pub fn reuse(from: &Path, game: &Path, nup: &Nup) -> Result<bool> {
     Ok(true)
 }
 
+/// The .nup an index at `path` was made from, as its header names it: its size and its TOC's SHA-256 (the .nup itself
+/// not opened: it may have moved). `None`: no index of this builder there.
+pub fn identity(path: &Path) -> Option<(u64, [u8; 32])> {
+    let raw = std::fs::read(path).ok()?;
+    if raw.len() < HEADER || &raw[..4] != MAGIC || le32(&raw, 4) != VERSION {
+        return None;
+    }
+    Some((le64(&raw, 0x10), raw[0x18..0x38].try_into().ok()?))
+}
+
 /// An index read back: the builder's later stages read the romfs through it.
 #[derive(Debug)]
 pub struct Index {
@@ -385,7 +395,9 @@ impl Index {
             Error::player(
                 "nup_moved",
                 format!(
-                    "The game reads its files from your .nup {}, which {why}. Build again from the .nup where it is now.",
+                    "The game reads its files from your .nup {}, which {why}. Build again from the .nup where it is now, \
+                     or, for the same .nup moved, point the game folder at it: longshot-builder index --game <the .nup> \
+                     --out <the game folder>.",
                     nup.display()
                 ),
             )

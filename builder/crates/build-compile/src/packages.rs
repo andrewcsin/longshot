@@ -217,3 +217,7 @@ mod tests {
         assert_eq!(header_package(&VK_HEADERS[0], Some(&own.join("include")), &[]), Some(own));
     }
 }
+
+#[cfg(test)]
+#[path = "packages_tests.rs"]
+mod packages_tests;

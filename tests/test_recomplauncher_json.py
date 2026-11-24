@@ -163,13 +163,9 @@ class RecompLauncherJsonTests(unittest.TestCase):
         # (longshot-builder dev release recomplauncher: the release's program as Longshot.exe (a windowed program) or
         # Longshot.x86_64, and this file as it is, beside it, where RecompLauncher reads it; the release workflow makes one a
         # platform, and SHA256SUMS names it.
-        # The zip's contents are checked by release_cmd.rs's the_recomplauncher_zip_carries_the_program_and_recomplauncher_json)
-        rust = (ROOT / "builder" / "crates" / "longshot-builder" / "src" / "dev" / "release_cmd.rs").read_text(encoding="utf-8")
-        self.assertIn('.join("recomplauncher.json")', rust)
-        self.assertIn('const RECOMPLAUNCHER: &str = "longshot-builder-{v}-{p}-recomplauncher.zip";', rust)
-        self.assertIn('[(exe, &program, 0o755), ("recomplauncher.json", &json, 0o644)]', rust)
-        self.assertIn("let [windows, linux] = crate::play::NAMES;", rust)
-        self.assertIn("(windows, windowed(program)?)", rust)
+        # The zip's name and contents are longshot-builder's tests: release_cmd.rs's
+        # the_recomplauncher_zip_carries_the_program_and_recomplauncher_json, and tests/release_recomplauncher.rs, the
+        # command as the build jobs run it)
         # (made by each build job's own longshot-builder into dist/, before dist/ is uploaded: it travels with the other
         # files, and publish, which signs them, names it in SHA256SUMS and builds nothing)
         workflows = ROOT / ".forgejo" / "workflows"

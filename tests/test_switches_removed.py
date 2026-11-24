@@ -33,8 +33,7 @@ class SwitchesRemoved(unittest.TestCase):
                 self.assertNotIn(switch, text, "%s: %s" % (path.relative_to(ROOT), switch))
 
     def test_the_defaults_stay(self):
-        config = (ROOT / "builder" / "crates" / "lift" / "src" / "whole" / "files.rs").read_text(encoding="utf-8")
-        self.assertIn("#define A64_WRITE_TRACK 1   /* (stores mark their pages: always) */", config)
+        # (the lift's a64_config.h always sets A64_WRITE_TRACK 1: lift's tests/config_h.rs)
         self.assertNotIn("MEM_WRITE_WATCH", (ROOT / "host" / "hos_main.c").read_text(encoding="utf-8"))
 
 

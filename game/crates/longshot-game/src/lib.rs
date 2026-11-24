@@ -9,7 +9,8 @@
 //!   are given of the host and the renderer;
 //! - [`ui`]: the mods' UI for the renderer (`game_ui_snapshot`, `game_ui_post`);
 //! - [`options`], [`menu`]: the options file's game lines and the Insert menu's game rows;
-//! - [`mods_page`]: the Insert menu's Mods tab (the loader's rows as C, the menu's edits);
+//! - [`mods_page`]: the Insert menu's Mods tab (the loader's rows as C, the menu's edits); [`rebuild`]: a restart
+//!   that needs the builder (`game_restart_exit`);
 //! - [`net`]: the build's system mods' IPC endpoints, for the network engine (`game_system_ipc`);
 //! - [`control`], [`control_mods`]: the control bridge's game commands and mod commands;
 //! - [`cheats`]: the Debug tab's actions, the live input's `!cheat`, the Mods tab's cheats;
@@ -43,6 +44,7 @@ pub mod packages;
 pub mod perf;
 pub mod post;
 pub mod reader;
+pub mod rebuild;
 pub mod romfs;
 pub mod runtime;
 pub mod spirv;

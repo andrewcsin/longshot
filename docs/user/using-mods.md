@@ -113,6 +113,11 @@ Longshot.exe mod import <the mod's folder>
 A mod's patches in a game folder's `mods` folder are never built in: their files and cheats load, their code does
 not, so such a mod can look half there (a menu page that does nothing). Import it.
 
+The build notes which mods' code it built in, so the builder can tell when your mods need another build. When the
+builder started the game and you turn on, or accept, a mod in the Mods tab whose code waits for a build, the restart
+the menu asks for ("Restart to apply the mods?") hands over to the builder: the game closes, the builder builds the
+mod in, and starts the game again. A restart after switching only mods that need no build starts the game as before.
+
 One kind needs no build to switch: a mod whose patches change only the game's data (a value, a table), not its code.
 The build puts those in whether the mod is on or off, and the game sets them as the mod is at each start. The Mods tab
 says "built into the game behind a switch" for them.

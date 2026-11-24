@@ -527,6 +527,16 @@ const KEY_NONE: u64 = 0xcbf2_9ce4_8422_2325;
 /// FNV-1a's 64-bit prime.
 const KEY_PRIME: u64 = 0x0000_0100_0000_01b3;
 
+/// Whether a row is on and its code waits for a build: its own sites or patches accepted and not built in as they are
+/// ([`Row::waits_build`]), ExeFS patch files of it not in the build's list, or a code module of it the build has not
+/// taken (a mod built in behind a switch, or with its patches built in, waits for nothing).
+fn waits_for_build(r: &Row) -> bool {
+    r.enabled
+        && (r.waits_build
+            || r.exefs.as_ref().is_some_and(|e| e.waiting > 0)
+            || r.modules.iter().any(|m| m.state == ModuleBuilt::Waits))
+}
+
 /// Whether two host paths name the same file, as the C compared them (any case on Windows).
 fn same_path(a: &Path, b: &Path) -> bool {
     if cfg!(windows) { a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy()) } else { a == b }
@@ -3245,6 +3255,7 @@ impl Loader {
             edits: self.edits_done,
             prompt,
             changed: self.changed(),
+            rebuild: self.rebuild_needed(),
             list_bad: self.list_bad,
             unsaved: self.unsaved,
         });
@@ -3253,7 +3264,8 @@ impl Loader {
 
     /// The order and the switches that take effect at the next start as one number (FNV-1a over each row's id and
     /// switch, `game/mods.c`'s `state_key`): what the restart question compares with the start's. A live row's switch
-    /// takes effect at once, so it counts as neither on nor off.
+    /// takes effect at once, so it counts as neither on nor off. A row whose code waits for a build ([`waits_for_build`])
+    /// counts apart, so accepting a mod's code asks for the restart too (the one that builds it in).
     fn state_key(&self) -> u64 {
         let mut h = KEY_NONE;
         for r in &self.rows {
@@ -3267,9 +3279,18 @@ impl Loader {
             } else {
                 0x100
             };
-            h = (h ^ switch).wrapping_mul(KEY_PRIME);
+            let build = if waits_for_build(r) { 0x10 } else { 0 };
+            h = (h ^ (switch | build)).wrapping_mul(KEY_PRIME);
         }
         h
+    }
+
+    /// The mods that are on and whose code waits for a build, by id in the list's order: a restart that applies the
+    /// Mods tab's changes needs the builder to update the game first. Empty when only switches, mods' own sites, files
+    /// or scripts changed (those need no build).
+    #[must_use]
+    pub fn rebuild_needed(&self) -> Vec<String> {
+        self.rows.iter().filter(|r| waits_for_build(r)).map(|r| r.id.clone()).collect()
     }
 
     /// 0 while the order and the switches are the start's, else a number for them (the menu's restart question).

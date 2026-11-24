@@ -255,6 +255,10 @@ int game_mod_setting_set(const char *id, const char *key, const char *json);
 void game_mod_permission_set(const char *id, const char *name, int on);
 /* The player's answer to the prompt numbered serial (ignored when it is not the one waiting any more) */
 void game_mod_prompt_answer(uint32_t serial, int allow);
+/* The exit status a restart the menu asked ends the game with: 0 to start it again as before, else the builder's
+   "rebuild needed" status (a mod on whose code waits for a build, and the builder started the game: it updates the game
+   and starts it again; game/crates/longshot-game rebuild.rs). host/hos_relaunch.c, at the window's close for a restart */
+int game_restart_exit(void);
 
 /* ---- files (host/nn_fs.c, host/prompts.c): what the mods replace, and the stand-ins for damaged files. Any thread */
 int hos_mods_romfs(const char *rel, char *out, size_t cap);   /* the mods' file served for a RomFS path: 1, or 0 the game's */

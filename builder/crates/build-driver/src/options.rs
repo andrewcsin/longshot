@@ -246,10 +246,10 @@ pub struct BuildOptions {
     pub compile_shaders: Option<CompileShaders>,
     /// Prepare the shaders after the build (the built game, `--prepare-shaders`).
     pub prepare_shaders: bool,
-    /// The folder of the mods' list the game reads (mods.json, beside its settings file): `--user`'s, or a profile's
-    /// folder (crate::play::options). Its mods.json says which mods' ExeFS patches go in. Not kept in the record: an
-    /// update names it again (a play's is the profile), else the game folder's note says where the game last read it.
-    pub user: Option<PathBuf>,
+    /// The profile whose mods the build takes (crate::play::options: play's, `build --profile`'s): its manifest mods,
+    /// the Mod API's layer's to read, and the mods in the emulators' layout in its `mods/`, said (`mod_needs_import`).
+    /// Not kept in the record: an update names it again.
+    pub profile: Option<PathBuf>,
     /// A second log file, besides the work folder's.
     pub log: Option<PathBuf>,
     /// A rebuild of a folder built before (`longshot-builder update`): its language is kept, its times recorded as an
@@ -277,7 +277,7 @@ impl BuildOptions {
             licenses: Vec::new(),
             compile_shaders: None,
             prepare_shaders: true,
-            user: None,
+            profile: None,
             log: None,
             update: false,
             guest_profile: GuestProfile::Shipped,

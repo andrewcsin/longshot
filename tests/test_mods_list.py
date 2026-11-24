@@ -1,6 +1,7 @@
-"""mods.json, the one list of which mods are on and in which order: the game (host/mods.c, host/mods_list.c) and the build
-(builder/crates/game-files patches.rs, through its mods example, run with cargo: both halves always) read one file by one
-rule. No game: made-up game folders with empty mods and authored texts.
+"""mods.json, the one list of which mods in the game folder's mods/ (the emulators' layout, host/mods.c) are on and in
+which order: the game (host/mods.c, host/mods_list.c) reads and writes it. The builder reads no mods.json: it builds in
+manifest mods alone (docs/dev/reference/mods.md, "One mod format"). No game: made-up game folders with empty mods and
+authored texts.
 
 host/mods.c, host/mods_list.c and host/options_path.c are built as the game builds them (Windows with its own headers and
 the game's manifest, so its file names are UTF-8 as the game's are; Linux with the POSIX shim) into a program that stands in
@@ -8,9 +9,7 @@ a made-up game folder, starts the mods as the game does, takes the Mods tab's ch
 list before and after. Checked:
 
 - where the file is: beside the settings file (the game folder when the game is started without a profile, the profile
-  with LONGSHOT_PROFILE; --user moves nothing), and the build names the same file (given the profile's folder as --user,
-  or not: the game's note in the game folder says where it read its list, with or without mods, and is taken away when
-  that is the game folder again); the build follows a note only to a whole path that is there, and says so;
+  with LONGSHOT_PROFILE; --user moves nothing); no note for a build is written in the game folder;
 - the order and the switches written at a change and read at the next start, the cheats' switches with them; the file is
   replaced whole (a new file moved over it);
 - what the game does not know is kept when it writes the file: keys beside "mods" and "cheats", keys in a mod's entry (they
@@ -19,22 +18,19 @@ list before and after. Checked:
 - what the launcher wrote while the game ran stays: the game writes only what the Mods tab changed in this run (a switch the
   tab changed, the whole order when the tab moved a mod) onto the file as it is then; a mod both changed takes the tab's;
 - the game folder's list is copied into the profile once when that has none, as the settings are (not a file that is no
-  list), and the build reads the game folder's until then;
-- mods.json is the only list: a longshot_mods.txt (the list of builds before mods.json) is read by neither the game nor
-  the build, and left as it is;
-- a mods.json that is not a list: every mod on, by name, in the game and in the build, and the Mods tab's note says so; the
-  file is left as it is until the Mods tab changes something, and is then kept as mods.json.bad beside the new one; a file
-  of 1 MB or more is not a list, on both sides;
-- the mods no list names are in the same order in the game and in the build (capitals, letters outside ASCII); an id is a
-  folder's name byte for byte; an id twice: its first entry counts, the second stays in the file;
-- a folder name outside ASCII is the same id in the game and in the build (UTF-8 in the file); a name that is not UTF-8
-  (Windows: the program built without the manifest) is never written, the file stays a list, and the mod is on after the
-  named ones in the game and in the build;
+  list);
+- mods.json is the only list: a longshot_mods.txt (the list of builds before mods.json) is not read, and left as it is;
+- a mods.json that is not a list: every mod on, by name, and the Mods tab's note says so; the file is left as it is until
+  the Mods tab changes something, and is then kept as mods.json.bad beside the new one; a file of 1 MB or more is not a
+  list;
+- the mods no list names in their order (capitals, letters outside ASCII); an id is a folder's name byte for byte; an id
+  twice: its first entry counts, the second stays in the file;
+- a folder name outside ASCII is its id (UTF-8 in the file); a name that is not UTF-8 (Windows: the program built without
+  the manifest) is never written, the file stays a list, and the mod is on after the named ones;
 - (Windows) another program has mods.json open: the write is tried again for a moment; when it still fails the change is
   kept, the Mods tab's note says so, and the next change writes both; a file that cannot be opened is not moved aside;
-- host/mods_list.c and the build's parse_list take and refuse the same texts, with the same mods and switches: authored
-  texts for each rule, and a few hundred texts made from valid ones by changing bytes; what the game writes is a list
-  again, and writing that changes nothing.
+- host/mods_list.c over authored texts for each rule and a few hundred texts made from valid ones by changing bytes: what
+  it takes and refuses, and what it writes is a list again, and writing that changes nothing.
 
 python -I -B tests/test_mods_list.py [--cc gcc] --cargo cargo
 """
@@ -60,7 +56,7 @@ LIST_MAX = 1 << int(re.search(r"MODS_LIST_MAX = 1 << (\d+)", (ROOT / "host" / "m
 
 def manifest_res(path):
     """The game's manifest as the .res the builder links into the exe (build-compile's manifest_res example), at path"""
-    subprocess.run([BUILDER.cargo, "run", "-q", "-p", "build-compile", "--example", "manifest_res", "--", str(path)],
+    subprocess.run([CARGO, "run", "-q", "-p", "build-compile", "--example", "manifest_res", "--", str(path)],
                    cwd=ROOT / "builder", check=True, timeout=1800)
     return str(path)
 
@@ -286,45 +282,8 @@ class Game:
                 lists[word[0]].append((bytes.fromhex(word[2]).decode(self.names, "replace"), word[1] == "on"))
         return lists["start"], lists["end"], out
 
-    def build_order(self, user=None, log=None, **env):
-        """What a build of this game folder reads (builder/crates/game-files patches.rs mod_order, through its mods example):
-        [(name, on)] and the file it names"""
-        e = {k: v for k, v in os.environ.items() if k not in ("LONGSHOT_PROFILE", "HOS_MODS")}
-        e.update(env)
-        out = BUILDER.run(["order", str(self.dir)] + (["--user", user] if user else []), env=e)
-        got = json.loads(out)
-        for line in got["log"]:
-            if log:
-                log(line)
-        return [(name, on) for name, on in got["mods"]], Path(got["list"])
 
-
-class Builder:
-    """The build's reading of mods.json: game-files' mods example, run with cargo (built once, then quick)"""
-
-    def __init__(self, cargo):
-        self.cargo = cargo
-
-    def run(self, args, env=None):
-        r = subprocess.run([self.cargo, "run", "-q", "--release", "-p", "game-files", "--example", "mods", "--", *args],
-                           cwd=ROOT / "builder", env=env, capture_output=True, timeout=1800)
-        need(r.returncode == 0, "the mods example failed: %s" % r.stderr.decode("utf-8", "replace"))
-        return r.stdout.decode("utf-8")
-
-    def parse(self, paths):
-        """parse_list of each file: [(id, on)], or None and why"""
-        out = []
-        for line in self.run(["parse", *map(str, paths)]).splitlines():
-            got = json.loads(line)
-            out.append(([tuple(m) for m in got["mods"]], "") if "mods" in got else (None, got["error"]))
-        return out
-
-
-BUILDER = None   # (main: the Builder of --cargo)
-
-
-def same_file(a, b):
-    return os.path.normcase(os.path.normpath(str(a))) == os.path.normcase(os.path.normpath(str(b)))
+CARGO = "cargo"   # (main: --cargo, for the game's manifest on Windows)
 
 
 def read(path):
@@ -349,7 +308,7 @@ def no_mods(built, tmp):
 
 
 def where_and_round_trip(built, tmp):
-    # started by itself: the list beside the game, written at a change, read at the next start; the build reads the same
+    # started by itself: the list beside the game, written at a change, read at the next start
     g = Game(built, tmp / "beside", ["b", "a", "c"])
     start, end, log = g.run(ops=["edit", 2, 2, "edit", 0, 0, "cheat", "cheat_0badf00d", 1, "switch", "cheat_0badf00d"])
     need(start == [("a", True), ("b", True), ("c", True)], "no list: the mods by name, on: %r" % start)
@@ -364,15 +323,12 @@ def where_and_round_trip(built, tmp):
     need(start == end == [("a", False), ("c", True), ("b", True)] and "changed 0" in log, "the next start: %r" % start)
     need("switch cheat_0badf00d 1" in log and "switch cheat_other -1" in log and "the list (the order and the switches) is" in log,
          "the next start's cheats or log:\n" + log)
-    order, named = g.build_order()
-    need(order == start and same_file(named, path), "the build reads %r from %s" % (order, named))
     was = os.stat(path).st_ino   # (written whole: a new file moved over the old one, never the old one written into)
     g.run(ops=["edit", 0, 1])
     need(read(path)["mods"][0] == entry("a", True) and os.stat(path).st_ino != was and not (g.dir / "mods.json.new").exists(),
          "mods.json was written in place, or its new file was left behind")
 
-    # a profile: the list in it, beside its settings.ini; the build is told (the profile's folder as its --user, as
-    # longshot-builder's play gives it), or reads the game's note. --user moves nothing
+    # a profile: the list in it, beside its settings.ini, and no note for a build in the game folder. --user moves nothing
     g = Game(built, tmp / "user", ["a", "b"])
     user = g.top / "profile"
     user.mkdir()
@@ -380,37 +336,20 @@ def where_and_round_trip(built, tmp):
     need(end == [("b", True), ("a", False)], "a profile: the changes: %r" % end)
     need(read(user / "mods.json") == {"mods": [entry("b", True), entry("a", False)]} and not (g.dir / "mods.json").exists()
          and not (g.top / "elsewhere").exists(), "a profile: mods.json is not in the profile alone")
-    order, named = g.build_order(user=str(user))
-    need(order == end and same_file(named, user / "mods.json"), "the build, given the profile, reads %r from %s" % (order, named))
     note = g.dir / "modcache" / "mods_json.txt"
-    need(note.exists() and same_file(note.read_text(encoding="utf-8").strip(), user / "mods.json"), "the game's note for the build")
-    order, named = g.build_order()
-    need(order == end and same_file(named, user / "mods.json"), "the build, not told, reads %r from %s" % (order, named))
+    need(not note.exists(), "a note for a build was written in the game folder")
     # (HOS_OPTIONS_FILE, a switch that is gone, names no list)
     own = g.top / "own"
     own.mkdir()
     start, end, log = g.run(ops=["edit", 0, 0], LONGSHOT_PROFILE=str(user), HOS_OPTIONS_FILE=str(own / "own.ini"))
     need(read(user / "mods.json") == {"mods": [entry("b", False), entry("a", False)]} and not (own / "mods.json").exists(),
          "HOS_OPTIONS_FILE moved the list")
-    # (by itself again: the game folder's list, and the note is gone)
+    # (by itself again: the game folder's list)
     start, end, log = g.run(ops=["edit", 1, 0])
-    need(start == [("a", True), ("b", True)] and not note.exists(), "started by itself after a profile: %r" % start)
-    order, named = g.build_order()
-    need(order == end == [("a", True), ("b", False)] and same_file(named, g.dir / "mods.json"), "the build after: %s" % named)
-    # (no mods and no list in the profile: no note is written into the game folder; the build reads the game folder's
-    # list, as it does when a note names a file that is not there)
-    g = Game(built, tmp / "no-mods", [])
-    user = g.top / "profile"
-    user.mkdir()
-    note = g.dir / "modcache" / "mods_json.txt"
-    g.run(LONGSHOT_PROFILE=str(user))
-    need(not note.exists(), "no mods: a note was written with no list to name")
-    order, named = g.build_order()
-    need(order == [] and same_file(named, g.dir / "mods.json"), "no mods: the build after: %r %s" % (order, named))
-    g.run()
-    need(not note.exists(), "no mods: the note stays when the game is started by itself")
-    print("ok: mods.json beside the settings file (the game folder, the profile; not --user, not HOS_OPTIONS_FILE); the build "
-          "names the same file")
+    need(start == [("a", True), ("b", True)] and end == [("a", True), ("b", False)] and not note.exists()
+         and read(g.dir / "mods.json") == {"mods": [entry("a", True), entry("b", False)]},
+         "started by itself after a profile: %r" % start)
+    print("ok: mods.json beside the settings file (the game folder, the profile; not --user, not HOS_OPTIONS_FILE)")
 
 
 LAUNCHER = '''{ "profile": "randomizer",
@@ -442,8 +381,6 @@ def unknown_kept(built, tmp):
                  entry("new", False)],
         "cheats": {"cheat_00000001": True, "cheat_00000002": "later"}}, "what the game wrote:\n" + text)
     need('{"a":[1,2.50,"x"]}' in text and '{ "sync": [true, null] }' in text, "a value is not kept as it was written:\n" + text)
-    order, _ = g.build_order()
-    need(order == end, "the build reads %r" % order)
     # (the launcher writes the file while the game runs: its keys, its order and its switches are in what the game writes after it)
     later = g.top / "later.json"
     later.write_text(json.dumps({"profile": "vanilla", "mods": [entry("new", False, version="3.0.0"), entry("a", False)]}),
@@ -486,33 +423,28 @@ def launcher_meanwhile(built, tmp):
 
 
 def old_list_not_read(built, tmp):
-    """longshot_mods.txt, the list of builds before mods.json, is read by neither the game nor the build, nor touched"""
+    """longshot_mods.txt, the list of builds before mods.json, is not read by the game, nor touched"""
     g = Game(built, tmp / "old", ["a", "b", "c"])
     old = g.dir / "longshot_mods.txt"
     old_text = "off b\non c\ncheat cheat_0badf00d on\n"
     old.write_text(old_text, encoding="utf-8")
     by_name = [("a", True), ("b", True), ("c", True)]
-    order, _ = g.build_order()
     start, end, log = g.run(ops=["switch", "cheat_0badf00d"])
-    need(order == start == by_name and "switch cheat_0badf00d -1" in log and "longshot_mods.txt" not in log,
-         "the old list was read: the build %r, the game %r\n%s" % (order, start, log))
+    need(start == by_name and "switch cheat_0badf00d -1" in log and "longshot_mods.txt" not in log,
+         "the old list was read: the game %r\n%s" % (start, log))
     need(old.read_text(encoding="utf-8") == old_text and not (g.dir / "longshot_mods.txt.imported").exists()
          and not (g.dir / "mods.json").exists(), "the old list was moved, or a list written from it")
-    print("ok: longshot_mods.txt is read by neither the game nor the build, and left as it is")
+    print("ok: longshot_mods.txt is not read, and left as it is")
 
 
 def carried(built, tmp):
-    """The game folder's list goes to the profile once, as the settings do; the build reads the game folder's until then"""
+    """The game folder's list goes to the profile once, as the settings do"""
     g = Game(built, tmp / "carried", ["a", "b", "c"])
     user = g.top / "profile"
     user.mkdir()
     mine = [("a", False), ("c", True), ("b", True)]
     start, end, log = g.run(ops=["edit", 0, 0, "edit", 2, 2])   # (by itself: a off, c up)
     need(end == mine and "copied" not in log, "by itself: %r" % end)
-    said = []
-    order, named = g.build_order(user=str(user), log=said.append)
-    need(order == mine and not (user / "mods.json").exists() and (any(str(g.dir / "mods.json") in line for line in said)),
-         "the build before the launcher's first start reads %r (%r)" % (order, said))
     start, end, log = g.run(ops=["edit", 0, 1], LONGSHOT_PROFILE=str(user))   # (a profile: the same list; a on there)
     need(start == mine and log.count("was copied to") == 1, "the first start with a profile: %r\n%s" % (start, log))
     theirs = [("a", True), ("c", True), ("b", True)]
@@ -522,19 +454,16 @@ def carried(built, tmp):
     start, end, log = g.run()
     need(start == mine and "copied" not in log, "by itself again, the game folder's: %r" % start)
     start, end, log = g.run(LONGSHOT_PROFILE=str(user))
-    order, _ = g.build_order(user=str(user))
-    need(start == order == theirs and "copied" not in log, "with the profile again, the profile's, not copied twice: %r" % start)
-    # (a game folder's file that is not a list is not copied; the build does not read it either)
+    need(start == theirs and "copied" not in log, "with the profile again, the profile's, not copied twice: %r" % start)
+    # (a game folder's file that is not a list is not copied)
     g = Game(built, tmp / "carried-bad", ["a", "b"])
     user = g.top / "profile"
     user.mkdir()
     (g.dir / "mods.json").write_text('{"mods": [{"id": "local/b", "enabled": 0}]}', encoding="utf-8")
-    said = []
-    order, _ = g.build_order(user=str(user), log=said.append)
     start, end, log = g.run(LONGSHOT_PROFILE=str(user))
-    need(start == order == [("a", True), ("b", True)] and not (user / "mods.json").exists() and "not copied" in log
-         and (any("not read" in line for line in said)), "a file that is not a list was carried: %r\n%s" % (start, log))
-    print("ok: the game folder's list is copied into the profile once, as the settings are; the build reads it until then")
+    need(start == [("a", True), ("b", True)] and not (user / "mods.json").exists() and "not copied" in log,
+         "a file that is not a list was carried: %r\n%s" % (start, log))
+    print("ok: the game folder's list is copied into the profile once, as the settings are")
 
 
 def not_a_list(built, tmp):
@@ -548,9 +477,6 @@ def not_a_list(built, tmp):
     start, end, log = g.run(ops=["note", 0])
     need("note mods.json is not a list of mods, so every mod is on" in log, "the Mods tab's note does not say it:\n" + log)
     need(path.read_text(encoding="utf-8") == bad and not (g.dir / "mods.json.bad").exists(), "the file was touched at a start")
-    said = []
-    order, _ = g.build_order(log=said.append)
-    need(order == by_name and (sum("is not a list of mods" in line for line in said) == 1), "the build: %r, %r" % (order, said))
     start, end, log = g.run(ops=["edit", 1, 0, "note", 0])
     need("note mods.json is not" not in log, "the note stays after a new list is written:\n" + log)
     need((g.dir / "mods.json.bad").read_text(encoding="utf-8") == bad and "was not a list of mods" in log and "kept as" in log,
@@ -558,27 +484,25 @@ def not_a_list(built, tmp):
     need(read(path) == {"mods": [entry("a", True), entry("b", False), entry("c", True)]}, "the new list")
     start, end, log = g.run()
     need(start == [("a", True), ("b", False), ("c", True)] and "is not a list" not in log, "the start after: %r" % start)
-    # (the size: a file one byte under the limit is a list, a file of the limit is not, in the game and in the build)
+    # (the size: a file one byte under the limit is a list, a file of the limit is not)
     g = Game(built, tmp / "size", ["a", "b"])
     text = json.dumps({"mods": [entry("b", False)]}).encode()
     for size, want in ((LIST_MAX - 1, [("b", False), ("a", True)]), (LIST_MAX, [("a", True), ("b", True)])):
         (g.dir / "mods.json").write_bytes(text + b" " * (size - len(text)))
         start, end, log = g.run()
-        order, _ = g.build_order()
-        need(start == order == want and ("too large" in log) == (size == LIST_MAX),
-             "a file of %d bytes: the game %r, the build %r" % (size, start, order))
+        need(start == want and ("too large" in log) == (size == LIST_MAX), "a file of %d bytes: the game %r" % (size, start))
     # (a file under the limit that the game's own way of writing, a line a mod and a cheat, would take past it: not written)
     near = ('{"cheats":{%s}}' % ",".join('"k%d":true' % i for i in range(74000))).encode()
     (g.dir / "mods.json").write_bytes(near)
     start, end, log = g.run(ops=["edit", 0, 0, "note", 0])
     need(len(near) < LIST_MAX and "too large to be read again" in log and "not saved yet" in log
-         and (g.dir / "mods.json").read_bytes() == near and BUILDER.parse([g.dir / "mods.json"])[0][0] == [],
+         and (g.dir / "mods.json").read_bytes() == near,
          "the game wrote a file too large to be read again, or does not say that it did not")
     print("ok: a mods.json that is not a list: every mod on by name, left as it is, then kept as mods.json.bad at a change")
 
 
 def odd_lists(built, tmp):
-    """Folder sets and lists where the two readers could part: the order of what no list names, ids, the note"""
+    """Folder sets and lists: the order of what no list names, ids"""
     names = ["B", "a", "Zeta", "alpha"]
     g = Game(built, tmp / "sorted", names)
     if g.run()[0] and g.names == "utf-8":   # (letters outside ASCII where the program's file names are UTF-8)
@@ -591,51 +515,22 @@ def odd_lists(built, tmp):
             pass
     want = sorted(names, key=lambda n: bytes(c + 32 if 65 <= c <= 90 else c for c in n.encode("utf-8")))
     start, end, log = g.run()
-    order, _ = g.build_order()
-    need([n for n, _ in start] == want and [n for n, _ in order] == want and want[:2] == ["a", "alpha"],
-         "the mods no list names: the game %r, the build %r" % (start, order))
-    # (an id is the folder's name byte for byte: another case is another mod, in both)
+    need([n for n, _ in start] == want and want[:2] == ["a", "alpha"], "the mods no list names: the game %r" % start)
+    # (an id is the folder's name byte for byte: another case is another mod)
     g = Game(built, tmp / "case", ["a", "b"])
     path = g.dir / "mods.json"
     path.write_text(json.dumps({"mods": [{"id": "local/A", "enabled": False}, entry("b", False)]}), encoding="utf-8")
     start, end, log = g.run()
-    order, _ = g.build_order()
-    need(start == order == [("b", False), ("a", True)], "an id in another case: the game %r, the build %r" % (start, order))
-    # (an id twice: its first entry counts, in both; the second stays in the file. A cheat's key twice: the later one counts,
+    need(start == [("b", False), ("a", True)], "an id in another case: the game %r" % start)
+    # (an id twice: its first entry counts; the second stays in the file. A cheat's key twice: the later one counts,
     # and both stay)
     twice = [entry("a", False), entry("b", True), entry("a", True, note="second")]
     path.write_text('{"mods": %s, "cheats": {"cheat_1": false, "cheat_1": true}}' % json.dumps(twice), encoding="utf-8")
     start, end, log = g.run(ops=["switch", "cheat_1", "edit", 1, 0])
-    order, _ = g.build_order()
-    need(start == [("a", False), ("b", True)] and order == end == [("a", False), ("b", False)], "an id twice: %r, %r" % (start, order))
+    need(start == [("a", False), ("b", True)] and end == [("a", False), ("b", False)], "an id twice: %r, %r" % (start, end))
     need(read(path) == {"mods": [entry("a", False), entry("b", False), entry("a", True, note="second")], "cheats": {"cheat_1": True}}
          and "switch cheat_1 1" in log and path.read_text(encoding="utf-8").count('"cheat_1"') == 2, "an id or a cheat's key twice, written")
-    # (the note: followed only to a whole path that is there, and the build says what it did)
-    g = Game(built, tmp / "noted", ["a", "b"])
-    (g.dir / "modcache").mkdir()
-    note, beside = g.dir / "modcache" / "mods_json.txt", g.dir / "mods.json"
-    beside.write_text(json.dumps({"mods": [entry("b", False)]}), encoding="utf-8")
-    elsewhere = g.top / "elsewhere"
-    (elsewhere / "rel").mkdir(parents=True)
-    (elsewhere / "rel" / "mods.json").write_text(json.dumps({"mods": [entry("b", True), entry("a", False)]}), encoding="utf-8")
-    here = os.getcwd()
-    os.chdir(elsewhere)   # (a path that is not whole would be found from here)
-    try:
-        for text, word in (("rel/mods.json\n", "does not hold a whole path"), ("\n", "does not hold a whole path"),
-                           (str(g.top / "gone" / "mods.json") + "\n", "which is not there")):
-            note.write_text(text, encoding="utf-8")
-            said = []
-            order, named = g.build_order(log=said.append)
-            need(order == [("b", False), ("a", True)] and same_file(named, beside) and (any("warning" in line and word in line for line in said)),
-                 "a note of %r: the build reads %s and says %r" % (text, named, said))
-        note.write_text(str(elsewhere / "rel" / "mods.json") + "\n", encoding="utf-8")
-        said = []
-        order, named = g.build_order(log=said.append)
-        need(order == [("b", True), ("a", False)] and (any("where the game last read it" in line for line in said)),
-             "a note to a list that is there: %r, %r" % (order, said))
-    finally:
-        os.chdir(here)
-    print("ok: the same order for what no list names; ids byte for byte, the first of two; a note followed only to a file that is there")
+    print("ok: the order of what no list names; ids byte for byte, the first of two")
 
 
 def held_open(built, tmp):
@@ -681,10 +576,9 @@ def other_names(built, plain, tmp):
     else:
         need(end == [(name, True), ("a", False)], "a name outside ASCII: %r" % end)
         need(read(g.dir / "mods.json") == {"mods": [entry(name, True), entry("a", False)]}, "its id in mods.json is not its name")
-        order, _ = g.build_order()
         start, end, log = g.run()
-        need(order == start == [(name, True), ("a", False)], "the build reads %r, the game %r" % (order, start))
-        print("ok: a folder name outside ASCII is one id in the game and in the build")
+        need(start == [(name, True), ("a", False)], "the next start reads %r" % start)
+        print("ok: a folder name outside ASCII is its id")
     # a name that is not UTF-8 in the program (its file names in the system's code page): never in the file
     name = "caf\u00e9"
     try:
@@ -700,12 +594,11 @@ def other_names(built, plain, tmp):
     need(end == [("b", False), ("z", True), (name, True)], "the changes: %r" % end)
     need(read(g.dir / "mods.json") == {"mods": [entry("b", False), entry("z", True)]}, "the file with a name it cannot hold")
     start, end, log = g.run()
-    order, _ = g.build_order()
-    need(start == order == [("b", False), ("z", True), (name, True)], "the next start reads %r, the build %r" % (start, order))
+    need(start == [("b", False), ("z", True), (name, True)], "the next start reads %r" % start)
     print("ok: a folder name that is not UTF-8 is never written: the file stays a list, the mod is on after the named ones")
 
 
-# ---- one reader's rules, two readers: texts for each rule (True: a list), then texts made by changing bytes
+# ---- the reader's rules: texts for each rule (True: a list), then texts made by changing bytes
 DEEP = b"[" * 63 + b"]" * 63   # (as a value in the list's object: 64 deep, the most)
 TEXTS = [
     (True, b"{}"), (True, b" \t\r\n{ } \n"), (True, b'{"mods":[]}'), (True, b'{"cheats":{}}'),
@@ -766,7 +659,7 @@ def changed_texts(count):
     return out
 
 
-def both_readers(built, tmp):
+def the_reader(built, tmp):
     folder = tmp / "texts"
     folder.mkdir()
     texts = TEXTS + [(None, text) for text in changed_texts(600)]
@@ -786,24 +679,13 @@ def both_readers(built, tmp):
         elif word[0] == "again":
             at["again"] = " ".join(word[1:])
     lists = 0
-    builds = BUILDER.parse([folder / ("%d.json" % i) for i in range(len(texts))])
-    # (what the game wrote, read by the build)
-    written = [i for i in range(len(texts)) if host[i]["ok"]]
-    for i in written:
-        (folder / ("again-%d.json" % i)).write_bytes(host[i]["text"])
-    agains = dict(zip(written, (b for b, _ in BUILDER.parse([folder / ("again-%d.json" % i) for i in written]))))
     for i, (want, text) in enumerate(texts):
         got = host[i]
-        build, why = builds[i]
-        need(got["ok"] == (build is not None), "the game and the build differ on %r: the game %s, the build %s"
-             % (text[:200], got["why"] or "takes it", why or "takes it"))
-        need(want is None or got["ok"] == want, "%r is %sa list for both" % (text[:200], "" if got["ok"] else "not "))
+        need(want is None or got["ok"] == want, "%r is %sa list (%s)" % (text[:200], "" if got["ok"] else "not ", got["why"]))
         if not got["ok"]:
             continue
         lists += 1
-        need(got["mods"] == build, "the mods of %r: the game %r, the build %r" % (text[:200], got["mods"], build))
-        need(got["again"] == "same" and agains[i] == build, "written again, %r is %s: %r"
-             % (text[:200], got["again"], got["text"][:300]))
+        need(got["again"] == "same", "written again, %r is %s: %r" % (text[:200], got["again"], got["text"][:300]))
         # (what the game does not know is what it writes: the other keys, their numbers by their digits)
         whole = json.loads(text.decode("utf-8-sig"), parse_int=str, parse_float=str)
         again = json.loads(got["text"].decode("utf-8"), parse_int=str, parse_float=str)
@@ -811,17 +693,16 @@ def both_readers(built, tmp):
             whole.pop(known, None), again.pop(known, None)
         need(whole == again, "the other keys of %r are not kept: %r" % (text[:200], got["text"][:300]))
     need(lists >= 40, "only %d of the texts are lists: the changed ones do not test much" % lists)
-    print("ok: the game %s %d texts (%d lists%s; written again, the same)"
-          % ("and the build take and refuse the same", len(texts), lists, ", with the same mods"))
+    print("ok: the game read %d texts (%d lists; written again, the same)" % (len(texts), lists))
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--cc", default="gcc")
-    p.add_argument("--cargo", required=True, help="the build's half (game-files' mods example)")
+    p.add_argument("--cargo", default="cargo", help="for the game's manifest on Windows (build-compile's manifest_res example)")
     a = p.parse_args()
-    global BUILDER
-    BUILDER = Builder(a.cargo)
+    global CARGO
+    CARGO = a.cargo
     cc = shutil.which(a.cc) or shutil.which("clang") or a.cc
     with tempfile.TemporaryDirectory(prefix="longshot-mods-list-") as tmp:
         tmp = Path(tmp)
@@ -836,8 +717,8 @@ def main():
         odd_lists(built, tmp)
         held_open(built, tmp)
         other_names(built, plain, tmp)
-        both_readers(built, tmp)
-    print("PASS: mods.json: where it is, what is kept, no old file read, a file that is not a list; the game and the build agree")
+        the_reader(built, tmp)
+    print("PASS: mods.json: where it is, what is kept, no old file read, a file that is not a list, what the reader takes")
 
 
 if __name__ == "__main__":

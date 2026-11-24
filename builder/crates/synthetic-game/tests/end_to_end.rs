@@ -18,7 +18,8 @@
 //! Then the program players start, as `build_driver::play` plays it: a version folder whose profile names the .nup,
 //! built through the fast check's update into `builds/default/`, the game started with its profile; a stand-in for the
 //! Mods tab's exit (122, the game asking for a build) built again and started again; then a second play that the fast
-//! check lets start at once.
+//! check lets start at once. The profile's mods are the manifest mods alone: one left in the emulators' layout in its
+//! `mods/` is said by the update (`mod_needs_import`) and not built in.
 //!
 //! It needs the pinned clang (the checkout's tools.lock tools at tools/, `mise run tools`, `longshot-builder dev tools install .
 //! --system linux-x64`, which the synthetic tree takes as its own; else LONGSHOT_LLVM, EMSDK or the PATH, as
@@ -185,8 +186,8 @@ impl GameFiles for SyntheticRead {
     fn read_exefs(&self, game: &GameSource, exefs: &Path, staging: &Path, r: &Reporter) -> Result<GameRead> {
         build_driver::read::read_exefs_of(game, exefs, staging, r, &[&build_id_hex()])
     }
-    fn patches(&self, exefs: &Path, out: &Path, user: Option<&Path>, tables: &Path, r: &Reporter) -> Result<Patches> {
-        ReadStage.patches(exefs, out, user, tables, r)
+    fn patches(&self, exefs: &Path, profile: Option<&Path>, tables: &Path, r: &Reporter) -> Result<Patches> {
+        ReadStage.patches(exefs, profile, tables, r)
     }
     fn image(&self, exefs: &Path, p: &Patches, hle: &BTreeSet<String>, image: &Path, r: &Reporter) -> Result<()> {
         ReadStage.image(exefs, p, hle, image, r)
@@ -415,13 +416,30 @@ fn the_synthetic_game_builds_runs_and_builds_again_one_unit() {
     std::fs::create_dir_all(&profile).unwrap();
     Profile::new(d.join("synthetic.nup")).write(&profile).unwrap();
     let p = Profile::read(&profile).unwrap().unwrap();
+    // (a mod in the emulators' layout, an IPS for the game's build id among it, and a manifest mod: the first needs an
+    // import and is never built in; the second is the Mod API's layer's to read)
+    let old = profile.join("mods/old-mod/exefs");
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::write(old.join(format!("{}.ips", build_id_hex())), b"PATCH\x00\x01\x40\x00\x01\x00EOF").unwrap();
+    std::fs::create_dir_all(profile.join("mods/owner.new/romfs")).unwrap();
+    std::fs::write(profile.join("mods/owner.new/mod.json"), b"{}").unwrap();
     // (no shader preparation: the synthetic game has no renderer)
     let env = |k: &str| (k == "LONGSHOT_NO_PREPARE").then(|| "1".to_string());
     let mut host = Synthetic { d: &d, events: Events::default(), updates: vec![], results: vec![], asks: 1 };
     let mut checks = vec![];
     let args = ["--fullscreen".to_string()];
     let played = bp::play(&version, &profile, &p, "e2e", &args, &env, &mut host, &mut |s, t| checks.push((s, t)));
-    assert_eq!(played, bp::Played::Exited(0), "{:#?}", host.events.take());
+    let said = host.events.take();
+    assert_eq!(played, bp::Played::Exited(0), "{said:#?}");
+    let import: Vec<&serde_json::Value> =
+        said.iter().filter(|e| e["type"] == "warning" && e["code"] == "mod_needs_import").collect();
+    assert_eq!(import.len(), 2, "said by each update: {said:#?}");
+    let text = import[0]["text"].as_str().unwrap();
+    assert!(text.contains("old-mod") && !text.contains("owner.new") && text.contains("mod import"), "{text}");
+    assert!(
+        said.iter().all(|e| !e["text"].as_str().is_some_and(|t| t.contains("ExeFS patches:"))),
+        "the old mod's patch built in: {said:#?}"
+    );
     assert_eq!(host.updates, [Stale::NotBuilt, Stale::Asked], "built, then built again when the game asked");
     assert_eq!(host.results, [expected_result(7, 16400); 2], "the game run twice");
     let folder = bp::game_folder(&version, None);

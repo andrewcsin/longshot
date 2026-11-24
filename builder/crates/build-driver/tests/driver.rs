@@ -80,7 +80,7 @@ impl GameFiles for FakeGame {
         build_core::fsx::write_if_changed(&exefs.join("main.npdm"), &npdm)?;
         Ok(GameRead { build_id: "00ff".into(), title: None })
     }
-    fn patches(&self, _: &Path, _: &Path, _: Option<&Path>, _: &Path, _: &Reporter) -> Result<Patches> {
+    fn patches(&self, _: &Path, _: Option<&Path>, _: &Path, _: &Reporter) -> Result<Patches> {
         Ok(Patches::default())
     }
     fn image(&self, _: &Path, _: &Patches, _: &BTreeSet<String>, image: &Path, _: &Reporter) -> Result<()> {

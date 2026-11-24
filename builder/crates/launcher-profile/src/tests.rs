@@ -124,5 +124,6 @@ fn the_layout() {
     assert_eq!(l.file(), l.dir().join("profile.json"));
     assert_eq!(l.settings(), l.dir().join("settings.ini"));
     assert_eq!(l.saves(), l.dir().join("saves"));
+    assert_eq!(l.mods(), l.dir().join("mods"));
     assert!(Layout::new("rel").dir().is_absolute(), "made whole");
 }

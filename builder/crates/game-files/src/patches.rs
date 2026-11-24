@@ -7,10 +7,11 @@
 //! is then translated from the patched instructions, and the image holds the patched data. The game lists what was
 //! applied in the Insert menu's Mods tab (host/mods.c reads `exefs_patches.txt`: [`write_list`]).
 //!
-//! The mods are those host/mods.c finds: `<mods>/<name>/exefs/*.ips` and `*.pchtxt`, `<mods>` the game folder's `mods`
-//! (or `HOS_MODS`), a mod any folder up to four deep holding `romfs`, `exefs` or `cheats`, folders starting with `.`,
-//! `-` or `_` left out; in the order and with the switches of `mods.json` ([`list_file`]), the rest after them by name
-//! and on. Where two files write one byte the later wins. A file is for the game when its build id is main's: an IPS
+//! The mods are manifest mods, the one mod format (a folder with `mod.json` in a profile's `mods/`): the Mod API's
+//! layer finds them, with their order and switches, and hands [`collect`] their folders; a mod's patch files are its
+//! `exefs/*.ips` and `*.pchtxt`. A mod in the emulators' layout (bare `romfs/`, `exefs/` and `cheats/` folders) is
+//! never read here: `Longshot.exe mod import` turns it into a manifest mod once ([`crate::mod_layout`]). Where two files
+//! write one byte the later wins. A file is for the game when its build id is main's: an IPS
 //! file's name, a pchtxt's `@nsobid` (trailing zeros may be left out). IPS offsets count the NSO header (0x100 bytes)
 //! before main's image; a pchtxt offset adds its `@flag offset_shift` first; a pchtxt line applies between `@enabled`
 //! and `@disabled`, and `@stop` ends the file.
@@ -38,351 +39,11 @@ pub fn fnv32(data: &[u8]) -> u32 {
     data.iter().fold(0x811C_9DC5u32, |h, &b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193))
 }
 
-// ---- the mods, as host/mods.c finds and orders them
+// ---- the mods
 
-/// Where the mods are, and how the game is started: what decides which list of mods is read.
-#[derive(Clone, Debug, Default)]
-pub struct Context {
-    /// The game folder.
-    pub game: PathBuf,
-    /// `HOS_MODS`: the mods' folder instead of the game folder's `mods`.
-    pub mods: Option<PathBuf>,
-    /// The folder of the game's settings file, which has mods.json: the profile's (longshot-builder's play gives it;
-    /// relative: to the game folder).
-    pub user: Option<PathBuf>,
-}
-
-impl Context {
-    /// The game folder's, and the game's `HOS_MODS` as `get` gives it (the caller's environment: the driver reads it,
-    /// this crate reads none).
-    pub fn new(game: &Path, user: Option<&Path>, get: impl Fn(&str) -> Option<String>) -> Context {
-        let var = |k| get(k).filter(|v| !v.is_empty()).map(PathBuf::from);
-        Context {
-            game: game.to_path_buf(),
-            mods: var("HOS_MODS"),
-            user: user.map(Path::to_path_buf),
-        }
-    }
-
-    fn mods_root(&self) -> PathBuf {
-        self.mods.clone().unwrap_or_else(|| self.game.join("mods"))
-    }
-}
-
-/// The mod folders under `root` as (name, path): a folder holding `romfs`, `exefs` or `cheats`, up to four deep; those
-/// starting with `.`, `-` or `_` left out. Names are the folders from `root`, "/" between.
-pub fn find_mods(root: &Path) -> Vec<(String, PathBuf)> {
-    fn walk(d: &Path, name: &str, depth: usize, out: &mut Vec<(String, PathBuf)>) {
-        if depth > 0 && ["romfs", "exefs", "cheats"].iter().any(|p| d.join(p).is_dir()) {
-            out.push((name.to_string(), d.to_path_buf()));
-            return;
-        }
-        if depth >= 4 {
-            return;
-        }
-        let Ok(listing) = std::fs::read_dir(d) else { return };
-        let mut entries: Vec<String> =
-            listing.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
-        entries.sort();
-        for e in entries {
-            if e.starts_with(['.', '-', '_']) || !d.join(&e).is_dir() {
-                continue;
-            }
-            let n = if name.is_empty() { e.clone() } else { format!("{name}/{e}") };
-            walk(&d.join(&e), &n, depth + 1, out);
-        }
-    }
-    let mut out = Vec::new();
-    if root.is_dir() {
-        walk(root, "", 0, &mut out);
-    }
-    out
-}
-
-/// The list's name.
-pub const LIST_NAME: &str = "mods.json";
-/// Where the game noted it last read its list (host/mods.c note_state_file), in the game folder.
-pub const LIST_NOTE: &str = "modcache/mods_json.txt";
-/// A file of this many bytes or more is no list (host/mods_list.h MODS_LIST_MAX).
-pub const LIST_MAX: usize = 1 << 20;
-/// Arrays and objects at most this deep (host/mods_list.h MODS_LIST_DEPTH).
-pub const LIST_DEPTH: usize = 64;
-
-fn absolute(p: &str) -> bool {
-    if cfg!(windows) { p.starts_with(['/', '\\']) || p.as_bytes().get(1) == Some(&b':') } else { p.starts_with('/') }
-}
-
-/// Where mods.json is, by the game's rule (beside the player's settings file): the folder of the profile the game
-/// plays; else where the game itself last read it (its note, followed only when it holds a whole path to a file that is
-/// there); else the game folder. What a note says, and why it is not followed, goes to `log`.
-pub fn list_file(cx: &Context, log: &mut dyn FnMut(String)) -> PathBuf {
-    if let Some(user) = &cx.user {
-        return std::path::absolute(cx.game.join(user)).unwrap_or_else(|_| cx.game.join(user)).join(LIST_NAME);
-    }
-    let (beside, note) = (cx.game.join(LIST_NAME), cx.game.join(LIST_NOTE));
-    let Ok(raw) = std::fs::read(&note) else { return beside };
-    let raw = &raw[..raw.len().min(1 << 16)];
-    let noted = std::str::from_utf8(raw).ok().and_then(|t| t.lines().next()).map(str::trim).unwrap_or_default();
-    if !absolute(noted) {
-        log(format!(
-            "exefs: warning: {} does not hold a whole path ({:?}): not followed, the mods' list is the game folder's",
-            note.display(),
-            noted.chars().take(200).collect::<String>()
-        ));
-        return beside;
-    }
-    if !Path::new(noted).exists() {
-        log(format!(
-            "exefs: warning: {} names {noted}, which is not there: not followed, the mods' list is the game folder's (start \
-             the game once, or tell the build the user folder)",
-            note.display()
-        ));
-        return beside;
-    }
-    log(format!("exefs: the mods' list is where the game last read it ({} names it)", note.display()));
-    PathBuf::from(noted)
-}
-
-/// JSON as host/mods_list.c reads it: an object's members in their order, a key twice seen.
-#[derive(Debug, Clone)]
-enum Json {
-    Null,
-    Bool(bool),
-    Number,
-    Str(String),
-    Array(Vec<Json>),
-    Object(Vec<(String, Json)>),
-}
-
-impl<'de> Deserialize<'de> for Json {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Json, D::Error> {
-        struct V;
-        impl<'de> serde::de::Visitor<'de> for V {
-            type Value = Json;
-            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-                f.write_str("JSON")
-            }
-            fn visit_unit<E>(self) -> std::result::Result<Json, E> {
-                Ok(Json::Null)
-            }
-            fn visit_bool<E>(self, b: bool) -> std::result::Result<Json, E> {
-                Ok(Json::Bool(b))
-            }
-            fn visit_i64<E>(self, _: i64) -> std::result::Result<Json, E> {
-                Ok(Json::Number)
-            }
-            fn visit_u64<E>(self, _: u64) -> std::result::Result<Json, E> {
-                Ok(Json::Number)
-            }
-            fn visit_f64<E>(self, _: f64) -> std::result::Result<Json, E> {
-                Ok(Json::Number)
-            }
-            fn visit_str<E>(self, s: &str) -> std::result::Result<Json, E> {
-                Ok(Json::Str(s.to_string()))
-            }
-            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut a: A) -> std::result::Result<Json, A::Error> {
-                let mut v = Vec::new();
-                while let Some(x) = a.next_element()? {
-                    v.push(x);
-                }
-                Ok(Json::Array(v))
-            }
-            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut a: A) -> std::result::Result<Json, A::Error> {
-                let mut v = Vec::new();
-                while let Some(kv) = a.next_entry()? {
-                    v.push(kv);
-                }
-                Ok(Json::Object(v))
-            }
-        }
-        d.deserialize_any(V)
-    }
-}
-
-/// What the game's parser refuses that serde's takes: a NUL in a string, arrays and objects nested past the limit.
-/// Whether `s` is a JSON number, by the grammar alone (RFC 8259: `-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?`).
-fn json_number(s: &[u8]) -> bool {
-    let digits = |s: &[u8], at: usize| at + s[at..].iter().take_while(|c| c.is_ascii_digit()).count();
-    let mut i = usize::from(s.first() == Some(&b'-'));
-    match s.get(i) {
-        Some(b'0') => i += 1,
-        Some(b'1'..=b'9') => i = digits(s, i),
-        _ => return false,
-    }
-    if s.get(i) == Some(&b'.') {
-        let j = digits(s, i + 1);
-        if j == i + 1 {
-            return false;
-        }
-        i = j;
-    }
-    if matches!(s.get(i), Some(b'e' | b'E')) {
-        i += 1;
-        if matches!(s.get(i), Some(b'+' | b'-')) {
-            i += 1;
-        }
-        let j = digits(s, i);
-        if j == i {
-            return false;
-        }
-        i = j;
-    }
-    i == s.len()
-}
-
-/// `text` with every number outside a string that the grammar takes written `0`: the game takes a number of any size
-/// (host/mods_list.c keeps its digits), serde_json refuses one past f64's range, and a list's numbers say nothing of
-/// its mods. What the grammar refuses is left as it is, for the parse to refuse.
-fn numbers_as_zero(text: &str) -> std::borrow::Cow<'_, str> {
-    let b = text.as_bytes();
-    let number_byte = |c: u8| c.is_ascii_digit() || matches!(c, b'-' | b'+' | b'.' | b'e' | b'E');
-    let (mut out, mut last, mut i, mut in_string) = (String::new(), 0, 0, false);
-    while i < b.len() {
-        let c = b[i];
-        if in_string {
-            match c {
-                b'\\' => i += 1,
-                b'"' => in_string = false,
-                _ => {}
-            }
-            i += 1;
-        } else if c == b'"' {
-            in_string = true;
-            i += 1;
-        } else if c == b'-' || c.is_ascii_digit() {
-            let end = i + b[i..].iter().take_while(|&&c| number_byte(c)).count();
-            if json_number(&b[i..end]) && end - i > 1 {
-                out.push_str(&text[last..i]);
-                out.push('0');
-                last = end;
-            }
-            i = end;
-        } else {
-            i += 1;
-        }
-    }
-    if last == 0 {
-        return std::borrow::Cow::Borrowed(text);
-    }
-    out.push_str(&text[last..]);
-    std::borrow::Cow::Owned(out)
-}
-
-fn strict(v: &Json, depth: usize) -> std::result::Result<(), String> {
-    match v {
-        Json::Str(s) if s.contains('\0') => Err("a NUL in a string".into()),
-        Json::Array(_) | Json::Object(_) if depth > LIST_DEPTH => {
-            Err("arrays and objects too deep inside each other".into())
-        }
-        Json::Array(items) => items.iter().try_for_each(|x| strict(x, depth + 1)),
-        Json::Object(m) => {
-            m.iter().try_for_each(|(k, x)| strict(&Json::Str(k.clone()), depth).and_then(|()| strict(x, depth + 1)))
-        }
-        _ => Ok(()),
-    }
-}
-
-/// (id, on) of mods.json's bytes, in the list's order; why not, when it is not a list (host/mods_list.c: one JSON
-/// object in UTF-8, "mods" an array of objects with one "id", a string, and at most one "enabled", true or false;
-/// "cheats" an object; each of the two at most once).
-pub fn parse_list(raw: &[u8]) -> std::result::Result<Vec<(String, bool)>, String> {
-    if raw.len() >= LIST_MAX {
-        return Err("it is too large".into());
-    }
-    let text = std::str::from_utf8(raw).map_err(|_| "it is not UTF-8".to_string())?;
-    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let text = numbers_as_zero(text);
-    let mut de = serde_json::Deserializer::from_str(&text);
-    // (serde_json stops past 128 levels itself; the game's limit is checked below)
-    let top = Json::deserialize(&mut de).map_err(|e| e.to_string())?;
-    de.end().map_err(|e| e.to_string())?;
-    strict(&top, 1)?;
-    let Json::Object(members) = top else { return Err("it is not a JSON object".into()) };
-    let count = |m: &[(String, Json)], k: &str| m.iter().filter(|(n, _)| n == k).count();
-    if count(&members, "mods") > 1 || count(&members, "cheats") > 1 {
-        return Err("\"mods\" or \"cheats\" twice".into());
-    }
-    let get = |m: &'_ [(String, Json)], k: &str| m.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
-    if get(&members, "cheats").is_some_and(|c| !matches!(c, Json::Object(_))) {
-        return Err("\"cheats\" is not an object".into());
-    }
-    let mods = match get(&members, "mods") {
-        None => Vec::new(),
-        Some(Json::Array(a)) => a,
-        Some(_) => return Err("\"mods\" is not an array".into()),
-    };
-    let mut out = Vec::new();
-    for entry in mods {
-        let Json::Object(fields) = entry else { return Err("an entry of \"mods\" is not an object".into()) };
-        let Some(Json::Str(id)) = get(&fields, "id").filter(|_| count(&fields, "id") == 1) else {
-            return Err("an entry of \"mods\" without one \"id\" that is a string".into());
-        };
-        let on = match get(&fields, "enabled") {
-            None => true,
-            Some(Json::Bool(b)) if count(&fields, "enabled") == 1 => b,
-            _ => return Err("a mod's \"enabled\" is not true or false, once".into()),
-        };
-        out.push((id, on));
-    }
-    Ok(out)
-}
-
-/// A mod's name as host/mods.c sorts the mods no list names (by bytes, A to Z as a to z, nothing else changed).
-pub fn name_key(name: &str) -> Vec<u8> {
-    name.bytes().map(|c| c.to_ascii_lowercase()).collect()
-}
-
-/// (name, path, on) in the list's order: those the list names, with its switches, then the rest by name, on (an id
-/// twice: its first entry counts). With no list at `state`: the game folder's (`beside`, which the game copies to the
-/// user folder at its next start), when it is a list. What was read goes to `log`.
-pub fn ordered(
-    mods: Vec<(String, PathBuf)>,
-    state: &Path,
-    beside: Option<&Path>,
-    log: &mut dyn FnMut(String),
-) -> Vec<(String, PathBuf, bool)> {
-    let mut mods = mods;
-    mods.sort_by_key(|m| name_key(&m.0));
-    let read = |p: &Path| -> std::result::Result<Vec<(String, bool)>, String> {
-        let raw = std::fs::read(p).map_err(|e| e.to_string())?;
-        parse_list(&raw)
-    };
-    let (mut named, mut source) = (Vec::new(), None);
-    if state.exists() {
-        source = Some(state.to_path_buf());
-        match read(state) {
-            Ok(n) => named = n,
-            Err(e) => log(format!(
-                "exefs: {} is not a list of mods ({e}): every mod is on, in the order of the folders' names, as in the game",
-                state.display()
-            )),
-        }
-    } else if let Some(b) = beside.filter(|b| b.exists()) {
-        match read(b) {
-            Ok(n) => (named, source) = (n, Some(b.to_path_buf())),
-            Err(e) => log(format!(
-                "exefs: {} is not a list of mods ({e}): not read, as the game does not copy it to {}",
-                b.display(),
-                state.display()
-            )),
-        }
-    }
-    log(format!(
-        "exefs: the mods' order and switches: {}",
-        source.map_or("no list (every mod on, by name)".to_string(), |s| s.display().to_string())
-    ));
-    let mut out = Vec::new();
-    let mut placed = std::collections::HashSet::new();
-    for (id, on) in named {
-        if let Some((n, p)) = mods.iter().find(|(n, _)| format!("local/{n}") == id)
-            && placed.insert(id.clone())
-        {
-            out.push((n.clone(), p.clone(), on));
-        }
-    }
-    out.extend(mods.into_iter().filter(|(n, _)| !placed.contains(&format!("local/{n}"))).map(|(n, p)| (n, p, true)));
-    out
-}
+/// A mod whose patch files the build reads: its name (in the list the game reads, `exefs_patches.txt`), its folder,
+/// and whether it is on. The Mod API's layer makes them, from a profile's manifest mods.
+pub type Mod = (String, PathBuf, bool);
 
 /// The `.ips` and `.pchtxt` files of a mod's exefs folder, by name.
 pub fn patch_files(mod_path: &Path) -> Vec<String> {
@@ -797,31 +458,16 @@ pub struct PatchFile {
     pub writes: Vec<(u64, u8)>,
 }
 
-/// The game folder's mods as the build reads them, by the game's rule: the list file it reads ([`list_file`]), and
-/// (name, path, on) in that list's order ([`ordered`]: the game folder's list while the user folder has none). Every line said goes to `log`.
-pub fn mod_order(cx: &Context, log: &mut dyn FnMut(String)) -> (PathBuf, Vec<(String, PathBuf, bool)>) {
-    let listed = list_file(cx, log);
-    let mut beside = Some(cx.game.join(LIST_NAME));
-    if beside.as_ref().map(|b| std::path::absolute(b).ok()) == Some(std::path::absolute(&listed).ok()) {
-        beside = None;
-    }
-    let mods = ordered(find_mods(&cx.mods_root()), &listed, beside.as_deref(), log);
-    (listed, mods)
-}
-
-/// The patch files of the mods, each classified, in the list's order (the clash check with the hook sites is the
-/// read stage's, build-driver's clashes.rs). Every line said goes to `log`.
-pub fn collect(main: &Nso, cx: &Context, log: &mut dyn FnMut(String)) -> Result<Vec<PatchFile>> {
-    let mut said = Vec::new();
-    let (_, mods) = mod_order(cx, &mut |l| said.push(l));
+/// The patch files of `mods`, each classified, in their order (the clash check with the hook sites is the read stage's,
+/// build-driver's clashes.rs). Every line said goes to `log`.
+pub fn collect(main: &Nso, mods: &[Mod], log: &mut dyn FnMut(String)) -> Result<Vec<PatchFile>> {
     let files: Vec<(String, PathBuf, bool, String)> = mods
-        .into_iter()
-        .flat_map(|(n, p, on)| patch_files(&p).into_iter().map(move |f| (n.clone(), p.clone(), on, f)))
+        .iter()
+        .flat_map(|(n, p, on)| patch_files(p).into_iter().map(move |f| (n.clone(), p.clone(), *on, f)))
         .collect();
     if files.is_empty() {
         return Ok(Vec::new());
     }
-    said.into_iter().for_each(&mut *log);
     let m = Main::new(main);
     let mut out = Vec::new();
     for (name, path, on, f) in files {
@@ -996,53 +642,26 @@ mod tests {
     }
 
     #[test]
-    fn the_list_s_rules() {
-        assert_eq!(
-            parse_list(br#"{"mods":[{"id":"local/a","enabled":false},{"id":"local/b"}],"cheats":{}}"#).unwrap(),
-            [("local/a".to_string(), false), ("local/b".to_string(), true)]
-        );
-        for bad in [
-            &br#"{"mods":[],"mods":[]}"#[..],
-            br#"{"mods":[{"id":"a","id":"b"}]}"#,
-            br#"{"mods":[{"id":1}]}"#,
-            br#"{"mods":[{"id":"a","enabled":1}]}"#,
-            br#"{"cheats":[]}"#,
-            br#"[1]"#,
-            br#"{"mods":[{"id":"a\u0000"}]}"#,
-            br#"{"mods":{}}"#,
-        ] {
-            assert!(parse_list(bad).is_err(), "{}", String::from_utf8_lossy(bad));
-        }
-        let deep = format!("{{\"x\":{}{}}}", "[".repeat(70), "]".repeat(70));
-        assert!(parse_list(deep.as_bytes()).is_err());
-        // (a number of any size is a number, as in the game; the grammar's refusals stay refused, in a string or not)
-        let big =
-            format!(r#"{{"n":[{}, 1e999, -0.5E+3],"mods":[{{"id":"local/a","enabled":false}}]}}"#, "9".repeat(5000));
-        assert_eq!(parse_list(big.as_bytes()).unwrap(), [("local/a".to_string(), false)]);
-        for bad in ["01", "1.", ".5", "+1", "1e", "-", "1-2", "0x10"] {
-            assert!(parse_list(format!(r#"{{"n":{bad}}}"#).as_bytes()).is_err(), "{bad}");
-        }
-        assert_eq!(parse_list(br#"{"mods":[{"id":"local/12345"}],"s":"9\"99 1e999"}"#).unwrap()[0].0, "local/12345");
-    }
-
-    #[test]
-    fn mods_are_found_and_ordered() {
+    fn the_mods_given_are_read_in_their_order_an_off_one_left_out() {
         let d = crate::nup::tests::scratch("patches-mods");
-        for m in ["mods/Zed/exefs", "mods/alpha/romfs", "mods/pack/inner/exefs", "mods/_off/exefs", "mods/Beta/cheats"]
-        {
-            std::fs::create_dir_all(d.join(m)).unwrap();
+        let n = Nso::parse("main".into(), &crate::nso::tests::synthetic(0xe0, false)).unwrap();
+        for m in ["b", "a", "c"] {
+            std::fs::create_dir_all(d.join(m).join("exefs")).unwrap();
+            std::fs::write(d.join(m).join("exefs/E0.ips"), ips(&[(0x140, &[0])])).unwrap();
         }
-        let found = find_mods(&d.join("mods"));
-        let names: Vec<&str> = found.iter().map(|f| f.0.as_str()).collect();
-        assert_eq!(names, ["Beta", "Zed", "alpha", "pack/inner"]);
-        std::fs::write(
-            d.join(LIST_NAME),
-            br#"{"mods":[{"id":"local/pack/inner","enabled":false},{"id":"local/Zed"}]}"#,
-        )
-        .unwrap();
-        let order = ordered(found, &d.join(LIST_NAME), None, &mut |_| {});
-        let got: Vec<(&str, bool)> = order.iter().map(|o| (o.0.as_str(), o.2)).collect();
-        assert_eq!(got, [("pack/inner", false), ("Zed", true), ("alpha", true), ("Beta", true)]);
+        std::fs::write(d.join("a/exefs/notes.txt"), b"not a patch file").unwrap();
+        let mods: Vec<Mod> =
+            [("b", true), ("a", false), ("c", true)].map(|(m, on)| (format!("owner/{m}"), d.join(m), on)).to_vec();
+        let mut said = Vec::new();
+        let files = collect(&n, &mods, &mut |l| said.push(l)).unwrap();
+        let got: Vec<(&str, &str, Kind)> =
+            files.iter().map(|f| (f.mod_name.as_str(), f.file.as_str(), f.kind)).collect();
+        assert_eq!(
+            got,
+            [("owner/b", "E0.ips", Kind::Code), ("owner/a", "E0.ips", Kind::Off), ("owner/c", "E0.ips", Kind::Code)]
+        );
+        assert_eq!(said.len(), 3, "{said:?}");
+        assert!(collect(&n, &[], &mut |_| unreachable!()).unwrap().is_empty());
         std::fs::remove_dir_all(&d).unwrap();
     }
 

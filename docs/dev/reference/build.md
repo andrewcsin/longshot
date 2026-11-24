@@ -53,9 +53,8 @@ from (`not_the_same_nup` otherwise: build again). See [the romfs, read in place]
 | `--accept-licenses nvidia,amd,intel` | The vendors' licenses the player accepted: a runtime is downloaded only with its vendor's (`license_not_accepted` otherwise). Noted for `update` on this PC (`<data>/licenses/<the record's id>.json`, in the per-user data folder: [where things are](#where-things-are)) and in `longshot_build.json`; an update takes a license only when both say so and its pin is the builder's, so a record copied or edited accepts nothing, and leaves out (`upscaler_dropped`, a warning) an upscaler whose license it can't take, rather than stop. The launcher passes it on `update` too |
 | `--compile-shaders most\|all` | What the shader preparation builds, written to `longshot_options.ini` (`compile_shaders=`): `most` (default), or `all`, the predicted pipelines too (about 40 % more time) |
 | `--no-prepare-shaders` | Leave the shader preparation to the game's first start |
-| `--user <folder>` | The user folder the game is started with: its `mods.json` says which mods' ExeFS patches go in |
 | `--log <file>` | A second copy of the log, beside the work folder's `build.log` |
-| `--profile <dir>` | (`build`, `update`) The [profile](#play-the-version-folder-and-the-profile) at `<dir>` in place of `--out` or a game folder and `--user`: its `profile.json` written from `--game` and `--upscaler` (each kept from the file when not given; a new one needs `--game`), then its game folder beside the program (`builds/default/`) built or updated, the mods' list beside its `settings.ini`, the stamp the fast check compares recorded |
+| `--profile <dir>` | (`build`, `update`) The [profile](#play-the-version-folder-and-the-profile) at `<dir>` in place of `--out` or a game folder: its `profile.json` written from `--game` and `--upscaler` (each kept from the file when not given; a new one needs `--game`), then its game folder beside the program (`builds/default/`) built or updated with its mods (its manifest mods; one in an emulator's layout in its `mods/` said, `mod_needs_import`, and left out), the stamp the fast check compares recorded |
 | `--guest-profile <file>\|generate` | (developers; `build` only) Lift with this [guest profile](#the-guest-profile) instead of the tree's, or `generate`: an instrumented build to record one. An `update` lifts with the tree's again |
 
 Exit status: 0 done, 1 stopped (the `error` event says why), 2 a command line it does not take (said on stderr with the
@@ -128,7 +127,7 @@ For developers, to run and time a stage alone. Each takes `--output json`.
 
 | Command | What it does |
 |---|---|
-| `longshot-builder image --game <...> --work <dir> [--out <folder>] [--user <folder>]` | The read stage: `<dir>/exefs/` and `<dir>/image/` (the mods read from `--out`'s, default `<dir>/folder`) |
+| `longshot-builder image --game <...> --work <dir> [--out <folder>]` | The read stage: `<dir>/exefs/` and `<dir>/image/`, with no mod |
 | `longshot-builder index --game <file.nup> --out <folder>` | The romfs's index alone, into `<folder>`; for a built folder, the same .nup at a new place pointed at (above) |
 | `longshot-builder lift --work <dir> [--store <dir>] [--jobs N]` | The lift, from `<dir>/image/` to `<dir>/gen/`, with the tree's tables and guest profile |
 | `longshot-builder compile --work <dir> [--store <dir>] [--jobs N] [--upscaler ..]` | The compile of `<dir>/gen/` and the tree into `<dir>/build/`, with the environment's switches (a release build only with `RX_RELEASE=1`) |
@@ -172,7 +171,7 @@ was written, in its place:
 
 A new profile the builder writes is `{"v":1,"name":"Default","game":...}`. A `v` above 1 is refused
 (`profile_unreadable`: update Longshot). The record (`longshot_build.json`) keeps no launcher and no user folder: the builder knows no
-launcher, and the mods' list is the profile's (`--user` for a build or an update without one). A record an earlier builder wrote, with a `user` or a
+launcher, and the mods are the profile's (a build or an update without one takes none). A record an earlier builder wrote, with a `user` or a
 `launcher` key, still reads: the keys are ignored.
 
 ### Play
@@ -607,7 +606,8 @@ no such tool (a checkout without `tools/`), or for a developer who sets `LONGSHO
 | `LONGSHOT_SDL_DIR=<dir>` | `SDL2.dll` and `SDL3.dll` to put beside a Windows game (`tools/sdl`; else the tree's `third_party/sdl2`) |
 | `--builder-exe <path>` (`LONGSHOT_BUILDER_EXE`, for one release) | Given by a launcher: `longshot_version.txt` names the builder that made the folder |
 
-**The read stage** takes `HOS_MODS` as the game does, to find the same mods' ExeFS patches. The
+**The read stage** takes the profile's manifest mods' ExeFS patches (the Mod API's layer gives them; [mods](mods.md#one-mod-format)), and
+says a mod left in an emulator's layout in its `mods/` (`mod_needs_import`), never reading it. The
 shader preparation runs the game without the builder's own environment (its `LONGSHOT_*` switches, the tools'
 libraries on the search path), but with `LONGSHOT_SHADER_STORE`, so it prepares in the store the game plays with.
 

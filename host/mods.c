@@ -20,8 +20,10 @@
    and the entry of every file a mod serves raised to what its size needs: two mods that each grow files load together. Written to
    modcache/rsizetable.zs in the game folder at each start that needs it (merge_sizes).
    (hookshot) ExeFS patches are applied when the game is built (builder/crates/game-files/src/patches.rs: the code is compiled ahead of time from
-   the patched instructions, their data writes are in image.bin). The build lists what it applied in exefs_patches.txt in the
-   game folder; a patch file the list does not have with the same contents waits for the next build, and the menu says so.
+   the patched instructions, their data writes are in image.bin), and only a manifest mod's: the builder reads no mod in this
+   layout (docs/dev/reference/mods.md, "One mod format": `Longshot.exe mod import` makes one a manifest mod). The build lists
+   what it applied in exefs_patches.txt in the game folder; a patch file the list does not have with the same contents is not
+   in the game, and the menu says so.
    From Skybound's loader (NotRexed/SkyboundTotk a64-kit/hos/mods.c, MIT): its RomFS part. The list, its order and switches and
    the size table's merge after valentderah/totk-pc-recomp runtime/mods.c and romfs.c (MIT, Copyright (c) 2026 Valiantsin
    Dzerakh; the notice is in restbl.h). */
@@ -255,8 +257,6 @@ typedef struct { char *name; int enabled; } Synced;
 static Synced *synced;   /* the Mods tab's order and switches when the list was last read or written: what differs is this run's change */
 static int nsynced;
 static int list_bad, unsaved;           /* mods.json is not a list; the last change could not be written: the Mods tab says so (mod_text) */
-static char state_game_dir[HOS_PATH_CAP];   /* the game folder state_file was given: note_state_file's, after a write too */
-static char state_note[HOS_PATH_CAP];       /* modcache/mods_json.txt: where the list is, for the build (note_state_file) */
 
 /* A file under limit bytes, a NUL after it, *len its length. NULL with *why: it cannot be opened or held (which may pass), or
    is too large (which does not) */
@@ -312,8 +312,6 @@ static void state_file(const char *game_dir) {
     const char *options = hos_options_file(), *sep = options[0] ? last_sep(options) : NULL;
     const int n = sep ? snprintf(state_path, sizeof state_path, "%.*smods.json", (int)(sep + 1 - options), options) : -1;
     if (n < 0 || n >= (int)sizeof state_path) snprintf(state_path, sizeof state_path, "%smods.json", game_dir);
-    snprintf(state_note, sizeof state_note, "%smodcache/mods_json.txt", game_dir);
-    snprintf(state_game_dir, sizeof state_game_dir, "%s", game_dir);
 }
 
 /* The game folder's list into the profile, once: a player who started the game by itself and plays a profile now keeps their order and switches, as they keep their settings (host/options_path.c hos_options_carry, and by its
@@ -351,32 +349,6 @@ static int mod_id(const char *name, char *out, size_t cap) {
     if (mods_list_utf8(name) && snprintf(out, cap, "local/%s", name) < (int)cap) return 1;
     out[0] = 0;
     return 0;
-}
-
-/* The build (builder/crates/game-files/src/patches.rs list_file) is given the game folder only, so a list that is not there is named there:
-   modcache/mods_json.txt holds its path, and is taken away when the list is beside the game or not there at all. With or
-   without mods, once the list exists: a build may come after mods are added */
-static void note_state_file(const char *game_dir) {
-    char beside[HOS_PATH_CAP], path[HOS_PATH_CAP + 2];
-    snprintf(beside, sizeof beside, "%smods.json", game_dir);
-    if (same_path(beside, state_path) || !mods_list_utf8(state_path)) {   /* (the note is UTF-8, as the game's paths are) */
-        remove(state_note);
-        return;
-    }
-    /* No list there yet (no mods, none switched): nothing to name. The build follows a note only to a file that is there,
-       so it reads the game folder's list either way; this keeps a start with no mods from writing into the game folder */
-    if (GetFileAttributesA(state_path) == INVALID_FILE_ATTRIBUTES) {
-        remove(state_note);
-        return;
-    }
-    snprintf(path, sizeof path, "%s\n", state_path);
-    char *now = read_text(state_note);
-    const int same = now && !strcmp(now, path);
-    free(now);
-    if (same) return;
-    CreateDirectoryA(cache_dir, NULL);
-    if (!write_file(state_note, path, strlen(path)))
-        hos_log("mods: cannot write %s: a build of the game that is not told the user folder does not find %s", state_note, state_path);
 }
 
 /* The Mods tab's order and switches as the list has them now: from here on, what differs is a change of this run */
@@ -549,7 +521,6 @@ static int write_state(void) {
     if (ok) {
         sync_tab();
         list_bad = unsaved = 0;
-        note_state_file(state_game_dir);   /* (a list this write made first: the build is told now, not at the next start) */
         return 1;
     }
     hos_log("mods: cannot write %s: the change is kept and written at the next one", state_path);
@@ -789,7 +760,6 @@ void hos_mods_init(const char *image_path) {
     state_file(game_dir);
     snprintf(cache_dir, sizeof cache_dir, "%smodcache/", game_dir);
     carry_state(game_dir);
-    note_state_file(game_dir);   /* (with or without mods: the build reads it) */
     if (GetFileAttributesA(root_dir) == INVALID_FILE_ATTRIBUTES) return;
     find_mods(root_dir, "", 0);
     if (!nmods) {

@@ -214,6 +214,26 @@ fn a_build_an_update_and_a_failed_link() {
     assert!(ev.last().unwrap()["previous_seconds"].is_number());
     assert_eq!(build_driver::folder::folder_language(&out), Some("de"));
 
+    // ---- verify: every file the finish put there checked; damaged, put back from the work folder or by an update
+    use build_driver::verify;
+    let v = verify::verify(&out, 2).unwrap();
+    assert!(v.intact() && v.extra.is_empty(), "{v:?}");
+    assert!(v.checked >= 5 && v.excluded.contains(&"language.txt".to_string()), "{v:?}");
+    std::fs::create_dir_all(out.join("user")).unwrap();
+    std::fs::write(out.join("user/save.bin"), b"the player's").unwrap();
+    std::fs::write(out.join("image.bin"), b"damaged").unwrap();
+    std::fs::write(out.join("licenses/stb_image/LICENSE"), b"MIT, changed\n").unwrap();
+    std::fs::remove_file(out.join("longshot_version.txt")).unwrap();
+    let v = verify::verify(&out, 2).unwrap();
+    assert_eq!(v.missing, ["longshot_version.txt"]);
+    assert_eq!(v.changed, ["image.bin", "licenses/stb_image/LICENSE"]);
+    assert_eq!(verify::repair(&out, &p.work.dir, &v, &r).unwrap(), ["image.bin"], "the work folder's image");
+    build::build(&u, &p, &st, &r).unwrap();
+    let ev = events(&buf);
+    assert!(ev.iter().any(|e| e["type"] == "log" && e["text"].as_str().unwrap().contains("1 files copied in")));
+    assert!(verify::verify(&out, 2).unwrap().intact(), "the update put back the rest");
+    assert_eq!(std::fs::read(out.join("user/save.bin")).unwrap(), b"the player's");
+
     // ---- a failed link: said with its code, and the lift's key let go for the next build
     compile.fail.store(true, Ordering::SeqCst);
     let e = build::build(&o, &p, &st, &r).unwrap_err();

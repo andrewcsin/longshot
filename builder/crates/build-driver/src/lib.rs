@@ -9,6 +9,7 @@
 //! - [`options`]: what a build is asked (the game, the folder, the player's choices);
 //! - [`layout`]: the per-user cache, a work folder per game folder, the stores every work folder shares;
 //! - [`folder`]: the game folder's checks, the files swapped in, its own files and its record for `update`;
+//! - [`verify`]: a game folder checked against what the builder put there, and repaired;
 //! - [`times`], [`log`]: the builds' times and the run log.
 //!
 //! Everything it says goes through build-core's [`build_core::report::Reporter`]: JSON Lines with `--json`, text for
@@ -32,6 +33,7 @@ pub mod stages;
 pub mod supervisor;
 pub mod times;
 pub mod tools;
+pub mod verify;
 
 pub use build::{Built, Places};
 /// What a compile makes (`longshot-builder compile`'s modes).

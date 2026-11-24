@@ -185,6 +185,25 @@ pub enum Event {
         /// While the relay asked to be left alone: until when (Unix seconds).
         busy_until: Option<u64>,
     },
+    /// A game folder checked against what the builder put there (`longshot-builder verify`).
+    Verify {
+        /// Whether every file the builder put there is as it put it (after the repair, with `--repair`).
+        ok: bool,
+        /// The files checked.
+        checked: usize,
+        /// The builder's files that are not there.
+        missing: Vec<String>,
+        /// The builder's files whose size or SHA-256 is not the one it put there.
+        changed: Vec<String>,
+        /// The builder's files noted without a SHA-256 (a builder before): not checked until an update notes them.
+        unchecked: Vec<String>,
+        /// Files of neither the builder nor the game's own data (left as they are).
+        extra: Vec<String>,
+        /// The game's and the player's data there, never checked nor touched (a folder's name ends in `/`).
+        excluded: Vec<String>,
+        /// The files put back (`--repair`).
+        repaired: Vec<String>,
+    },
     /// The build stopped.
     Error {
         /// Stable id (see [`crate::Error::code`]).
@@ -413,6 +432,21 @@ fn text_line(event: &Event, shown_percent: &mut i64, shown_eta: &mut u64) -> Opt
                 line += &format!("; the relay was busy: not asked before {at} (Unix time)");
             }
             line
+        }
+        Event::Verify { ok, checked, missing, changed, unchecked, extra, excluded, repaired } => {
+            let list = |what: &str, names: &[String]| {
+                if names.is_empty() { String::new() } else { format!("\n{what}: {}", names.join(", ")) }
+            };
+            format!(
+                "{}: {checked} files checked{}{}{}{}{}{}",
+                if *ok { "intact" } else { "damaged" },
+                list("missing", missing),
+                list("changed", changed),
+                list("not checked (an update notes their hashes)", unchecked),
+                list("repaired", repaired),
+                list("not the builder's (left as they are)", extra),
+                list("the game's and your data (not checked)", excluded)
+            )
         }
         Event::Error { text, .. } => format!("error: {text}"),
         Event::Done { folder, seconds, .. } => format!("done in {:.0} min: {folder}", seconds / 60.0),

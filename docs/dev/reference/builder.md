@@ -152,7 +152,7 @@ upscalers and its user folder; its language is kept. A folder this builder did n
 | `language.txt`, `longshot_options.ini` | The game's language; the shader preparation's level (`compile_shaders=`) when `--compile-shaders` was given |
 | `longshot_version.txt` | The release (`version=`), the sources' fingerprint (`source=`), the report addresses |
 | `exefs_patches.txt` | The mods' ExeFS patches applied, and those refused (the Mods tab reads it) |
-| `longshot_builder.json`, `.longshot_installed.json` | What `update` rebuilds from; what the last finish copied in (each file's SHA-1 and stat: a file the builder put there and nobody changed is its own to replace or remove; `romfs/` when a build linked a dump's in). A name in the note outside the folder (absolute, `..`) is not read |
+| `longshot_builder.json`, `.longshot_installed.json` | What `update` rebuilds from; what the last finish copied in (each file's SHA-256 and stat, written at the swap, then `longshot_version.txt`'s and `exefs_patches.txt`'s: a file the builder put there and nobody changed is its own to replace or remove, and what `longshot-builder verify` checks the folder against, [the build](build.md#verify-a-game-folder); `romfs/` when a build linked a dump's in). A name in the note outside the folder (absolute, `..`) is not read |
 | `.longshot-builder.lock`, `.longshot_romfs.json` | One build at a time into this folder; the rules and the .nup the romfs index was made by |
 | `licenses/` | The licences of the vendored code the game folder carries |
 

@@ -586,6 +586,9 @@ fn main() -> ExitCode {
 }
 
 #[cfg(test)]
+mod drive_error_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

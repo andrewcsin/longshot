@@ -306,6 +306,35 @@ fn a_replaced_call_gets_its_return_address_and_callee() {
 }
 
 #[test]
+fn a_devirtualised_blr_compares_the_address_it_was_seen_with_and_calls_the_function_it_leads_to() {
+    // (f0: blr x8; its usual target a PLT stub at +12, whose slot holds f1 at +16)
+    let img = image(&[BLR_X8, RET, RET, RET, RET]);
+    let mut p = plan(&[(BASE, 2), (BASE + 12, 1), (BASE + 16, 1)]);
+    let (stub, f1) = (BASE + 12, BASE + 16);
+    p.plt.insert(stub, cfg::plan::Plt { target: f1, slot: BASE + 8 });
+    p.devirt.insert(BASE, stub);
+    let l = lifted(&img, &p, &NONE, BASE);
+    assert!(l.body.to_string().contains(&format!("usually {stub:#x}: f_{f1:08x}")), "{}", l.body);
+    let mut m = llvm::Module::new(llvm::Options::default());
+    m.add(&l.body, llvm::Runs::default());
+    let text = m.finish();
+    assert!(
+        text.contains(&format!(", {stub}\n")) && text.contains(&format!("call void @f_{f1:08x}(ptr %c)")),
+        "{text}"
+    );
+    assert!(!text.contains(&format!(", {f1}\n")), "compared with the stub's function: {text}");
+    // (a usual target that is a function: compared and called as it is)
+    p.devirt.insert(BASE, f1);
+    let f = lifted(&img, &p, &NONE, BASE).body;
+    assert!(f.to_string().contains(&format!("usually f_{f1:08x}")), "{f}");
+    // (one whose function is not lifted: no direct call)
+    p.plt.insert(stub, cfg::plan::Plt { target: BASE + 0x1000, slot: BASE + 8 });
+    p.devirt.insert(BASE, stub);
+    let f = lifted(&img, &p, &NONE, BASE).body;
+    assert!(!f.to_string().contains("usually"), "{f}");
+}
+
+#[test]
 fn a_replaced_blr_sets_its_return_address() {
     let img = image(&[BLR_X8, RET]);
     let p = plan(&[(BASE, 2)]);

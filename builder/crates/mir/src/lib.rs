@@ -631,6 +631,16 @@ pub enum HostArg {
     Function(String),
 }
 
+/// A BLR's usual target ([`Op::CallIndirect`]): the address its register holds when it goes there, and the function
+/// called directly for it, that address followed through PLT stubs (the two differ when the address is a stub's).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Usual {
+    /// The address the register is compared with.
+    pub address: u64,
+    /// The function called when it is that address.
+    pub callee: u64,
+}
+
 /// An instruction.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Op {
@@ -810,7 +820,7 @@ pub enum Op {
         /// The target address (an `i64`).
         target: Value,
         /// A known usual target, called directly when it is the one.
-        usual: Option<u64>,
+        usual: Option<Usual>,
     },
     /// SVC #imm: the host's supervisor call, with the guest state in the context.
     Svc {
@@ -1475,7 +1485,12 @@ impl Display for Op {
                 )
             }
             Op::CallIndirect { target, usual: None } => write!(f, "call [{target}]"),
-            Op::CallIndirect { target, usual: Some(u) } => write!(f, "call [{target}] usually f_{u:08x}"),
+            Op::CallIndirect { target, usual: Some(u) } if u.address == u.callee => {
+                write!(f, "call [{target}] usually f_{:08x}", u.callee)
+            }
+            Op::CallIndirect { target, usual: Some(u) } => {
+                write!(f, "call [{target}] usually {:#x}: f_{:08x}", u.address, u.callee)
+            }
             Op::Svc { imm } => write!(f, "svc {imm:#x}"),
             Op::HostLoad { global, ty } => write!(f, "host load {ty} @{}", global.symbol),
             Op::HostStore { global, value } => write!(f, "host store @{}, {value}", global.symbol),

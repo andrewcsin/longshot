@@ -77,7 +77,8 @@ impl Surf {
     #[must_use]
     pub fn permission(self) -> Option<&'static str> {
         match self {
-            Surf::Hud | Surf::World => Some("ui.hud"),
+            Surf::Hud => Some("ui.hud"),
+            Surf::World => Some("gfx.world"),
             Surf::Window => Some("ui.window"),
             Surf::Settings | Surf::Debug => Some("ui.settings"),
             Surf::Slot => None,

@@ -610,7 +610,7 @@ export class FakeUi {
     const opts = a.length === 4 ? a[3] : null;
     refuseIf(opts !== null && (typeof opts !== "object" || Array.isArray(opts)), "opts are an object");
     refuseIf(n.parent, `node ${n.id} is in a tree: a root is mounted, not a child`);
-    const need = { hud: ["ui.hud"], window: ["ui.window"], settings: ["ui.settings"], debug: ["ui.settings"], world: ["ui.hud"],
+    const need = { hud: ["ui.hud"], window: ["ui.window"], settings: ["ui.settings"], debug: ["ui.settings"], world: ["gfx.world"],
       slot: ["ui.hud", "ui.window", "ui.settings"] }[sname];
     refuseIf(!need.some((p) => this._granted(p)), `mounting on "${sname}" needs the permission ${need.join(" or ")}`
       + " (mod.json's permissions)");

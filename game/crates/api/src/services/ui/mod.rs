@@ -161,6 +161,7 @@ impl Services {
             hud: self.holds(id, "ui.hud"),
             window: self.holds(id, "ui.window"),
             settings: self.holds(id, "ui.settings"),
+            world: self.holds(id, "gfx.world"),
         }
     }
 
@@ -893,6 +894,7 @@ impl crate::services::ModApi<'_> {
             hud: self.has_permission("ui.hud"),
             window: self.has_permission("ui.window"),
             settings: self.has_permission("ui.settings"),
+            world: self.has_permission("gfx.world"),
         };
         let (main, id) = (self.main, self.id.clone());
         match self.services.ui_commit_text(main, &id, grants, ops) {

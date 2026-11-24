@@ -24,7 +24,7 @@ fn setup(perms: &[&str]) -> (MainThread, Services, ModId) {
 }
 
 fn all() -> UiGrants {
-    UiGrants { hud: true, window: true, settings: true }
+    UiGrants { hud: true, window: true, settings: true, world: true }
 }
 
 fn commit(s: &Services, main: &MainThread, id: &ModId, text: &str) -> Result<usize, String> {
@@ -106,6 +106,17 @@ fn a_mount_needs_its_surfaces_permission() {
         r#"[["create",1,"Window",{"id":"w"}],["mount",1,"window"]]"#,
     );
     assert!(e.unwrap_err().contains("needs the permission ui.window"));
+}
+
+/// A World root is drawn in the scene by the world layer, tested against its depth: `gfx.world`'s (spec 10.2), not the
+/// HUD's.
+#[test]
+fn a_world_root_needs_gfx_world_not_ui_hud() {
+    let (main, s, id) = setup(&[]);
+    let world = r#"[["create",1,"World",{"at":{"x":1,"y":2,"z":3}}],["mount",1,"world"]]"#;
+    let e = s.ui_commit_text(&main, &id, UiGrants { hud: true, ..UiGrants::default() }, world).unwrap_err();
+    assert!(e.contains("needs the permission gfx.world"), "{e}");
+    s.ui_commit_text(&main, &id, UiGrants { world: true, ..UiGrants::default() }, world).expect("gfx.world mounts it");
 }
 
 #[test]

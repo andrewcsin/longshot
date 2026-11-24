@@ -26,8 +26,9 @@ What it shows:
   first, with their distance, health and whether they have a label, and a toggle for those without one (too far from
   Link, or defeated). Its table is rendered only between `onOpen` and `onClose`, so it costs nothing while closed.
 
-Its permissions: `actors.read` for the actors, `state.read` for Link's position (and the `update` event), `ui.hud` for
-the labels (a World is drawn with the HUD, over the picture), `ui.settings` for the debug page.
+Its permissions: `actors.read` for the actors, `state.read` for Link's position (and the `update` event), `gfx.world`
+for the labels (a World is drawn in the scene, hidden behind walls with `occlude="depth"`), `ui.settings` for the debug
+page.
 
 Its tests ([test/names.test.ts](test/names.test.ts)) place enemies with the fake game's `setActor`, move and hit them,
 and read each label's place with `game.ui.worlds()` (the fake camera's projection). Run them from the root of a Longshot

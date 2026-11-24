@@ -14,13 +14,14 @@
 extern "C" {
 #endif
 
-#define MKWVK_API_VERSION 56   /* (45: Windows Vulkan loader resolver; 46: romfs_read; 47: no romfs_dir; 48: game_menu_rows; 49: the game side's
+#define MKWVK_API_VERSION 57   /* (45: Windows Vulkan loader resolver; 46: romfs_read; 47: no romfs_dir; 48: game_menu_rows; 49: the game side's
                                   settings, options lines, Debug actions and post-process passes in its place; 50: the Mods
                                   tab's snapshot; 51: the sandbox broker's members; 52: the mods' UI, ui_snapshot and ui_post,
                                   after the mods_* and cheat_* members; 53: GameSettingRow's default_value; 54: texture packs,
                                   the game side's game_texture_replacement*; 55: the mods' screen effects' reports and the
                                   world layer, game_post_report and game_world_draws; 56: the world layer's models,
-                                  game_world_models) */
+                                  game_world_models; 57: the Insert menu's settings as declarations, MkwVkRenderer's
+                                  renderer_setting_*) */
 
 enum { OUTPUT_TRIAL_EXPIRED, OUTPUT_TRIAL_PREPARING, OUTPUT_TRIAL_READY, OUTPUT_TRIAL_ACTIVE, OUTPUT_TRIAL_SHOWN };
 enum { HOS_MONITOR_CURRENT = 1, HOS_MONITOR_PRIMARY = 2 };
@@ -185,6 +186,59 @@ typedef struct MkwVkSetting {
     int value, lo, hi, step;
     int restart, fixed;   /* the change applies at the next start; nothing to choose on this PC (the menu shows it greyed) */
 } MkwVkSetting;
+
+/* (version 57, longshot) the Insert menu's settings as declarations (docs/dev/reference/settings-declarations.md): what the
+   Settings system mod (game/mods/settings) draws with the mods' UI, the renderer keeping each row's effect. One list in the
+   menu's order: each tab and page first (TAB, PAGE), then every page's headings and rows as the menu has them */
+enum {
+    MKWVK_SETTING_TAB = 1,   /* a tab of the strip: key its id, label its title */
+    MKWVK_SETTING_PAGE,      /* a page a LINK row opens (Motion, Controls...): key its id, label its title */
+    MKWVK_SETTING_HEADING,   /* a section's title: key the section's id */
+    MKWVK_SETTING_TOGGLE,    /* off (0) or on (1) */
+    MKWVK_SETTING_CHOICE,    /* one of lo..hi, its text choices[v - lo] or renderer_setting_text */
+    MKWVK_SETTING_SLIDER,    /* lo..hi in steps of step, its text renderer_setting_text (the row's own format) */
+    MKWVK_SETTING_BUTTON,    /* no value: renderer_setting_press acts (Restart, Bug report...) */
+    MKWVK_SETTING_LINK,      /* opens the page opens */
+    MKWVK_SETTING_TEXT,      /* typed text, renderer_setting_put_text (state.text its text now) */
+    MKWVK_SETTING_LINE,      /* a line of text, never selected */
+    MKWVK_SETTING_CUSTOM     /* drawn by the mod from data of another channel, named by widget */
+};
+enum {
+    MKWVK_SETTING_RESTART = 1,            /* a change applies at the next start */
+    MKWVK_SETTING_PRESET_EXEMPT = 2,      /* the Quality preset leaves it alone */
+    MKWVK_SETTING_STOPS_AT_ENDS = 4,      /* the arrows stop at lo and hi (else a CHOICE goes round) */
+    MKWVK_SETTING_WRAPS = 8,              /* a SLIDER that goes round past its ends */
+    MKWVK_SETTING_CONFIRM = 16,           /* a BUTTON asks for a second press before it acts */
+    MKWVK_SETTING_COMMIT_ON_RELEASE = 32, /* a heavy SLIDER: set once the drag ends */
+    MKWVK_SETTING_HINTS = 64,             /* the row has hints (state.hint): a presenter keeps room for one */
+    MKWVK_SETTING_GAME = 128              /* a system mod's setting the menu shows in place (game.h GameSettingRow) */
+};
+typedef struct MkwVkSettingDecl {
+    const char *key;       /* TAB, PAGE: the page's id; HEADING: the section's id; a row: its longshot_options.ini key (never
+                              changed: tests/test_menu_ini_keys.py FROZEN), "@" and its English label for one with no value */
+    const char *page;      /* the tab or page it is on ("" for TAB and PAGE) */
+    const char *section;   /* the section it is in, by its heading's key ("" the page's top) */
+    int kind;              /* MKWVK_SETTING_* */
+    const char *label, *help;   /* in the menu's language now ("" none); help is the row's help line and tooltip */
+    int lo, hi, step;
+    int default_value;     /* a fresh options file's */
+    const char *const *choices;   /* CHOICE, TOGGLE: the texts of lo .. lo + nchoices - 1 when they never change, else NULL */
+    int nchoices;
+    const char *opens;     /* LINK: the page's id; else NULL */
+    const char *verb;      /* BUTTON: what a press does, for a prompt ("Save"), or NULL */
+    const char *widget;    /* CUSTOM: "bindings" (the Controls page's grid: the host's bindings), "debug_tool" (a row of the
+                              Debug tools' panel: the game side's cheats); NULL for every other kind */
+    int flags;             /* MKWVK_SETTING_RESTART ... */
+} MkwVkSettingDecl;
+/* A row as it is now (renderer_setting_state) */
+typedef struct MkwVkSettingState {
+    int value;             /* its value (TOGGLE 0 or 1, CHOICE and SLIDER lo..hi) */
+    int shown;             /* shown on its page now (the rows of what this PC cannot run, of a feature switched off, are not) */
+    int fixed;             /* nothing to choose on this PC: drawn greyed, its value as it is */
+    char text[256];        /* the value's text; TEXT: the text typed */
+    char hint[512];        /* the line about the value now ("" none) */
+    char locked[256];      /* why it cannot change now ("" it can) */
+} MkwVkSettingState;
 
 /* (longshot, version 22) typed text for the Insert menu's text fields (MkwVkHost.take_text, host/rx_backend.c): a character
    comes as its Unicode code point, an editing key as HOS_TEXT_KEY | its Windows key code (VK_LEFT, VK_RIGHT, VK_HOME, VK_END,
@@ -560,6 +614,20 @@ typedef struct MkwVkRenderer {
     int (*output_trial_phase)(uint64_t serial, int cancel);
     int (*output_trial_publish)(uint64_t serial, void (*apply)(void *state, uint64_t generation), void *state);
     void (*nvn_present_trial)(const nvn_tex *t, const int crop[4], uint64_t generation);
+    /* (version 57, longshot) the Insert menu's settings as declarations (MkwVkSettingDecl above; the contract:
+       docs/dev/reference/settings-declarations.md). renderer_settings_generation moves on when the list changes (built, the
+       menu's language changed); a declaration stays valid until it has moved on twice. renderer_setting_decl: the i-th, NULL
+       past the last. By key: a row's state now (1, 0 no such row), a value's text (into out, cap bytes; "" none), its value
+       set as the menu's arrows set it (1 set, 0 no such row, -1 fixed here, -2 no step reaches it: as setting_set), a
+       BUTTON's press, a TEXT's text (1 taken, 0 not). Applying a value stays the renderer's. Any thread: the menu's lock */
+    uint64_t (*renderer_settings_generation)(void);
+    int (*renderer_setting_count)(void);
+    const MkwVkSettingDecl *(*renderer_setting_decl)(int i);
+    int (*renderer_setting_state)(const char *key, MkwVkSettingState *out);
+    void (*renderer_setting_text)(const char *key, int value, char *out, size_t cap);
+    int (*renderer_setting_set)(const char *key, int value);
+    int (*renderer_setting_press)(const char *key);
+    int (*renderer_setting_put_text)(const char *key, const char *utf8);
 } MkwVkRenderer;
 
 /* the DLL's one export: null when Vulkan is not usable (the executable then draws nothing) */

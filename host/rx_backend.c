@@ -953,6 +953,22 @@ int rx_option(int id, int otherwise) {
     return vk && vk->option ? vk->option(id) : otherwise;
 }
 void rx_option_set(int id, int value) { if (vk && vk->option_set) vk->option_set(id, value); }
+/* (version 57) the Insert menu's settings as declarations, for the Settings system mod (game/mods/settings) */
+uint64_t rx_settings_generation(void) { return vk && vk->renderer_settings_generation ? vk->renderer_settings_generation() : 0; }
+int rx_setting_count(void) { return vk && vk->renderer_setting_count ? vk->renderer_setting_count() : 0; }
+const MkwVkSettingDecl *rx_setting_decl(int i) { return vk && vk->renderer_setting_decl ? vk->renderer_setting_decl(i) : NULL; }
+int rx_setting_state(const char *key, MkwVkSettingState *out) {
+    return vk && vk->renderer_setting_state ? vk->renderer_setting_state(key, out) : 0;
+}
+void rx_setting_text(const char *key, int value, char *out, size_t cap) {
+    if (cap) out[0] = 0;
+    if (vk && vk->renderer_setting_text) vk->renderer_setting_text(key, value, out, cap);
+}
+int rx_setting_set(const char *key, int value) { return vk && vk->renderer_setting_set ? vk->renderer_setting_set(key, value) : 0; }
+int rx_setting_press(const char *key) { return vk && vk->renderer_setting_press ? vk->renderer_setting_press(key) : 0; }
+int rx_setting_put_text(const char *key, const char *utf8) {
+    return vk && vk->renderer_setting_put_text ? vk->renderer_setting_put_text(key, utf8) : 0;
+}
 /* (longshot) the control bridge (host/control.c): the Vulkan back end's, none without it (0) */
 int rx_control_frame_info(int64_t *presents, int64_t *draws, int *width, int *height) {
     if (!vk || !vk->frame_info) return 0;

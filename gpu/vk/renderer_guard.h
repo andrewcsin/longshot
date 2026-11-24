@@ -51,6 +51,14 @@ inline void guard_renderer(MkwVkRenderer& t) {
     MKWVK_GUARD(output_trial_phase);
     MKWVK_GUARD(output_trial_publish);
     MKWVK_GUARD(nvn_present_trial);
+    MKWVK_GUARD(renderer_settings_generation);
+    MKWVK_GUARD(renderer_setting_count);
+    MKWVK_GUARD(renderer_setting_decl);
+    MKWVK_GUARD(renderer_setting_state);
+    MKWVK_GUARD(renderer_setting_text);
+    MKWVK_GUARD(renderer_setting_set);
+    MKWVK_GUARD(renderer_setting_press);
+    MKWVK_GUARD(renderer_setting_put_text);
 #undef MKWVK_GUARD
 }
 

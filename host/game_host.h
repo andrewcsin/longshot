@@ -48,6 +48,16 @@ extern "C" {
 /* ---- the options (host/rx_backend.c) */
 int rx_option(int id, int otherwise);   /* an option's value as the Insert menu has it, else otherwise */
 void rx_option_set(int id, int value);  /* the game's change of one, which the menu shows */
+/* (version 57) the Insert menu's settings as declarations (vk_api.h MkwVkRenderer renderer_setting_*): the renderer's, 0,
+   NULL or "" without one (docs/dev/reference/settings-declarations.md) */
+uint64_t rx_settings_generation(void);
+int rx_setting_count(void);
+const MkwVkSettingDecl *rx_setting_decl(int i);
+int rx_setting_state(const char *key, MkwVkSettingState *out);
+void rx_setting_text(const char *key, int value, char *out, size_t cap);
+int rx_setting_set(const char *key, int value);
+int rx_setting_press(const char *key);
+int rx_setting_put_text(const char *key, const char *utf8);
 int hos_dlss_jitter_clip(uint64_t projection, float out[2]);   /* the temporal upscalers' jitter, in the game's projection */
 
 /* ---- the frame's clock and the picture (host/nn_vi.c, host/display.c, host/hos_main.c, host/hos_thread.c) */
@@ -99,7 +109,7 @@ int hos_input_movie_link(const float pos[3], float to[3]);
 int64_t hos_input_movie_time(HosMovieTime *t, int64_t wall_ns);   /* a clock that keeps a recording's time */
 
 /* ---- files, the zstd streams and the button prompts (host/nn_fs.c, host/zs.c, host/hos_zstd.c, host/prompts.c, host/hos_mem.c) */
-const char *hos_saves_root(void);   /* where the saves are kept: a mod's save profile's, else HOS_SAVE_DIR's folder, else the
+const char *hos_saves_root(void);   /* where the saves are kept: a mod's save profile's, else the launcher profile's saves/, else the
                                        player's (host/save_dir.h) */
 HANDLE hos_fs_open_read(const char *path);
 const char *hos_fs_romfs_rel(const char *path);
@@ -149,6 +159,10 @@ int hos_mem_copy_out(uint64_t a, void *dst, uint64_t n);
 int hos_guest_wait32(uint64_t a, uint32_t expected, uint32_t ms);
 void hos_guest_wake32(uint64_t a, int all);
 void hos_free(void *p);   /* frees what the host allocated and handed the game (hos_romfs_read's, hos_zs_read_romfs's) */
+/* asks the builder that started the game, over its channel, to build it again and start it (restart_to_apply): 1 it
+   answered yes (the game then exits normally), 0 no channel, -1 not (host/builder_channel.c) */
+int bc_restart_to_apply(void);
+int bc_has_channel(void);   /* 1 when the game holds a channel to its builder (host/builder_channel.c) */
 /* ---- what the game's Rust (game/crates/host-sys) needs besides (host/game_call.c) */
 /* The game build's named locations (game/crates/oot's Location): their names, NULL-terminated, and in *at their guest
    addresses, one each; both live for the whole run. gen/locations.c, which the lift writes for every build, defines it
@@ -168,7 +182,7 @@ int64_t hos_thread_major_faults(void);
 const char *hos_game_folder(void);
 extern const char *hos_romfs_dir, *hos_user_dir;
 /* (host/nn_fs.c) A mod's save profile: folder (a whole path, <saves>/save/.profiles/<name>) keeps the run's saves from now
-   on, made and checked as HOS_SAVE_DIR's is. game_init, before the guest's first instruction; a folder that cannot be used
+   on, made and checked as the launcher profile's saves/ is. game_init, before the guest's first instruction; a folder that cannot be used
    ends the start (never the player's own saves instead) */
 void hos_saves_profile(const char *folder);
 /* Main's place in guest memory (the lift's gen/image.c): its address (0 when the build has none), its size, and the end of

@@ -167,6 +167,14 @@ pub struct ActorSpec {
     /// It has a character controller (moved, turned and pushed by the game's methods); a new actor has one unless
     /// `Some(false)`.
     pub movable: Option<bool>,
+    /// It has a main rigid body (an actor without a character controller is moved through it).
+    pub body: Option<bool>,
+    /// Its main rigid body's linear velocity, metres a second.
+    pub velocity: Option<[f32; 3]>,
+    /// What it is doing as a liftable (`"free"`, `"carried"`...: the schema's LiftState); a liftable from then on.
+    pub lift: Option<oot::actors::Lift>,
+    /// The velocity it was last thrown with.
+    pub thrown_velocity: Option<[f32; 3]>,
 }
 
 thread_local! {
@@ -355,6 +363,7 @@ impl World {
         self.function(Location::actors_cctChangePosition);
         self.function(Location::actors_cctChangeRotation);
         self.function(Location::actors_cctSetVelocity);
+        self.function(Location::actors_bodySetVelocity);
         let link = self.alloc(0x1000);
         let components = self.alloc(0x400);
         let movement = self.alloc(0x100);
@@ -730,6 +739,40 @@ impl World {
         }
         if spec.movable == Some(false) {
             host_sys::fake::write_u64(a.components + la::CONTROLLER_CHAIN[0], 0);
+        }
+        if spec.body == Some(true) && oot::actors::body(a.address).is_none() {
+            // (its physics' rigid bodies, the main one among them; with no controller down the chain when it has none)
+            let mut physics = read_u64(a.components + la::PHYSICS.offset());
+            if physics == 0 {
+                physics = self.alloc(0x100);
+                host_sys::fake::write_u64(a.components + la::PHYSICS.offset(), physics);
+            }
+            let mut bodies = read_u64(physics + la::PHYSICS_BODIES.offset());
+            if bodies == 0 {
+                bodies = self.alloc(0x200);
+                host_sys::fake::write_u64(physics + la::PHYSICS_BODIES.offset(), bodies);
+            }
+            let body = self.alloc(0x200);
+            host_sys::fake::write_u64(bodies + la::BODIES_MAIN.offset(), body);
+        }
+        if let (Some(v), Some(body)) = (spec.velocity, oot::actors::body(a.address)) {
+            host_sys::fake::write(body + la::BODY_LINEAR_VELOCITY.offset(), &floats(&v));
+        }
+        if spec.lift.is_some() || spec.thrown_velocity.is_some() {
+            let mut l = read_u64(a.components + la::LIFTABLE.offset());
+            if l == 0 {
+                l = self.alloc(0x200);
+                host_sys::fake::write_u64(a.components + la::LIFTABLE.offset(), l);
+            }
+            if let Some(lift) = spec.lift {
+                // (free: the state not valid, as the game's own when nothing holds it)
+                let state = lift.game_value();
+                host_sys::fake::write(l + la::LIFTABLE_ACTIVE.offset(), &[u8::from(state.is_some())]);
+                host_sys::fake::write_u32(l + la::LIFTABLE_STATE.offset(), state.unwrap_or(0));
+            }
+            if let Some(v) = spec.thrown_velocity {
+                host_sys::fake::write(l + la::LIFTABLE_THROWN.offset(), &floats(&v));
+            }
         }
     }
 

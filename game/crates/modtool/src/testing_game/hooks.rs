@@ -65,6 +65,23 @@ fn f32_of(v: Option<&J>, or: f32) -> f32 {
     v.and_then(J::as_f64).map_or(or, |f| f as f32)
 }
 
+/// A lift state by the schema's name (`LiftState`).
+fn lift_of(name: &str) -> Option<oot::actors::Lift> {
+    use oot::actors::Lift as L;
+    Some(match name {
+        "free" => L::Free,
+        "lifting" => L::Lifting,
+        "carried" => L::Carried,
+        "thrown" => L::Thrown,
+        "fell" => L::Fell,
+        "puttingDown" => L::PuttingDown,
+        "putDown" => L::PutDown,
+        "puttingAway" => L::PuttingAway,
+        "putAway" => L::PutAway,
+        _ => return None,
+    })
+}
+
 /// An item reason by the schema's name (`ItemReason`).
 fn item_reason(name: &str) -> Option<oot::items::Reason> {
     use oot::items::Reason as R;
@@ -303,6 +320,10 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
             });
             let visible = s.get("visible").map(J::as_bool);
             let movable = s.get("movable").and_then(J::as_bool);
+            let lift = match s.get("lift").and_then(J::as_str) {
+                None => None,
+                Some(name) => Some(lift_of(name).ok_or_else(|| format!("setActor: \"{name}\" is no lift state"))?),
+            };
             let spec = ActorSpec {
                 visible,
                 movable,
@@ -313,6 +334,10 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
                 position: vec3("position"),
                 rotation,
                 scale: vec3("scale"),
+                body: s.get("body").and_then(J::as_bool),
+                velocity: vec3("velocity"),
+                lift,
+                thrown_velocity: vec3("thrownVelocity"),
             };
             g.world.set_actor(key, &spec);
             Ok(J::Null)

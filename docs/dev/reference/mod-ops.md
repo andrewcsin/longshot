@@ -93,7 +93,7 @@ local paths. The game draws them as opaque images and never fetches anything its
 | `request_trust` | `id` | `{accepted}` | yes |
 | `add_file` | `path`: a local `.lsmod`, zip or mod folder | `{id, version, path}`: copied into the profile's `mods/` | no |
 | `import` | `path`: a mod in the emulators' layout (bare `romfs/`, `exefs/`) | `{id, path}`: converted once into a manifest mod `local.<name>` in the profile's `mods/` | no |
-| `store_gc` | *`dry_run`* (bool) | `{removed: [{id, version}], freed}` | no |
+| `store_gc` | *`dry_run`* (bool) | `{removed: [{id, version, hash}], in_grace: [{id, version, hash}], blobs: [sha256], freed}`: versions no profile pins and the blobs only they named ([the collection's rules](mod-store.md#the-collection-store_gc)); `freed` in bytes | no |
 
 `mod show <id>[@version]` (the command line) lists a stored version's files, its source, hash and dates: the store's
 blobs have no names.

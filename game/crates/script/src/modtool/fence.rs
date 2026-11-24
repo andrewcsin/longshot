@@ -18,6 +18,12 @@
 //! when they were given. So a path that leaves the roots through `..` or a link is refused, and one that comes back
 //! inside through them is not.
 //!
+//! **It stops accidents, not a hostile mod.** The mod's own test code runs in the tools' context, beside the tools:
+//! that context keeps `eval` and `Function`, shares its objects with the realms it makes, and holds the natives
+//! (`globalThis.__longshotNatives`), so the mod's code can reach `longshot:native` and `node:child_process` too, and
+//! a program it starts runs with the user's rights, outside the fence. The fence keeps a test file's or a fake game's
+//! `fs` calls inside the mod's folder; a command is run only on a mod whose code its user trusts, as `npm test` is.
+//!
 //! Two reaches beyond the roots, which tell or make no more than the way to them: a look (`stat`) at a folder on the
 //! way to any root, and making a folder on the way to a root the command may write (`mkdirSync`'s `recursive`, which
 //! looks at and makes each folder down to the one asked for).

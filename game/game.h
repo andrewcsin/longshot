@@ -196,6 +196,7 @@ typedef struct GameModRow {
     int nsettings; const GameModSetting *settings;
     int has_debug_key; GameModSetting debug_key;
     int npermissions; const GameModPermission *permissions;   /* required, then optional */
+    const char *cheats_folder;                 /* its folder's name when it brings cheats (hos_cheat_info's mod), "" none */
 } GameModRow;
 /* Longshot's own registries as the game resolves them (game/crates/api services/shared.rs; Modding API spec 9.8): the
    Mods tab's Keybinds, Commands and HUD pages. A binding: a keybind setting of a running mod's (setting 1: rebound by

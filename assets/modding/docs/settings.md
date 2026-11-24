@@ -158,7 +158,8 @@ more, the game's too: **Open debug page**, a keybind with no key until the playe
 store as `$debugKey` (not longshot_options.ini; for a mod that asks for `ui.settings`), which opens the page in play; the
 mod cannot read it either. Then its own settings page, when it mounts one, and "About": its version and author, its
 state, its files and notes, **Start again** for a mod stopped by its faults or whose start failed, **Move in the list**,
-and last, while it has a debug page mounted, **Debug**, which opens it. A mod's cheats are on the list, under the mods.
+and last, while it has a debug page mounted, **Debug**, which opens it. A mod's cheats are on its page, under Cheats, before About (a folder of the emulators' layout: a mod with
+`mod.json` brings none).
 Its help box shows who made it and what its script costs a frame (the last frame's and the average). The Permissions page lists each permission in its words with its risk; an optional
 one is switched there ([Permissions](scripting.md#permissions)).
 

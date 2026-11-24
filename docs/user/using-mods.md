@@ -128,8 +128,8 @@ after its patches change.
 
 A patch made for another version of the game is left out, and the tab says so.
 
-**Cheats** in a mod's `cheats` folder (Atmosphere's text format) are listed under the mod on the Mods tab and
-switched there, at once. Cheats that change the game's code are not supported and are listed as such.
+**Cheats** in a mod's `cheats` folder (Atmosphere's text format) are listed on the mod's page in the Mods tab (Enter on
+its line), under **Cheats**, and switched there, at once. Cheats that change the game's code are not supported and are listed as such.
 
 ## What doesn't work
 

@@ -88,6 +88,9 @@ pub struct TabRow {
     pub dependents: Vec<String>,
     /// Its page, for a manifest mod.
     pub page: Option<Page>,
+    /// The name of its folder when it brings cheats (what the cheats system mod names it by: its page lists them), `""`
+    /// for a mod without.
+    pub cheats_folder: String,
 }
 
 /// The Mods tab, whole.
@@ -340,5 +343,11 @@ pub(super) fn row_of(l: &Loader, i: usize, services: Option<&Services>) -> TabRo
         build: r.waits_build || exefs_waits,
         dependents: l.dependents(&r.id),
         page,
+        cheats_folder: match r.kind {
+            RowKind::Files { cheats: true, .. } => {
+                r.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+            }
+            _ => String::new(),
+        },
     }
 }

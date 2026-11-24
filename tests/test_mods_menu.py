@@ -2,15 +2,14 @@
 
 Builds the tab's lines and keys (mod_lines, mods_step, mods_tick, mods_back and a page line's keys, mods_page_tick: from
 the source as it is) against a fake host whose rows are a GameModsSnapshot (game/game.h, version 50: the game side's
-loader), and checks: the list, the mods in their order, then each mod's cheats under a heading (a file's own headings
-shown, never chosen); Up and Down step over headings and stop at the ends; Left and Right switch a mod off and on, by its
+loader), and checks: the list, the mods in their order, then the cheats of a folder that has no row under a heading; Up and Down step over headings and stop at the ends; Left and Right switch a mod off and on, by its
 id; a required system mod is not switched off; Enter opens a mod's page: its switch (Enter accepts the warning of a mod
 whose code asks, op 4), its Permissions line, its declared settings (a toggle, a slider's steps and its default again,
-sent by the mod's id and the setting's: game_mod_setting_set), its screen effects with the player's switch, what it has, and Move in the list, which picks it up on
+sent by the mod's id and the setting's: game_mod_setting_set), its screen effects with the player's switch, a folder's
+cheats (a file's own headings shown, never chosen), what it has, and Move in the list, which picks it up on
 the list: Up and Down move it a place by its id (not past the ends, never above a system mod), Enter puts it down; its
 Permissions page switches an optional permission, asked twice to grant (game_mod_permission_set); Back goes up a page to
-the line that opened it; a data cheat switches with Left, Right and Enter, a master code or an unsupported cheat does
-not; a host without the Mods tab's functions shows no Mods tab. And by text: the API's version and functions, the host's
+the line that opened it; a data cheat switches with Left, Right and Enter, a master code does not; a host without the Mods tab's functions shows no Mods tab. And by text: the API's version and functions, the host's
 table, the tab strip's title, the restart question's slot for the mods.
 
 Ported from the version over game/mods.c's hos_mod_info, hos_mod_edit and hos_mods_changed (by index), which are gone.
@@ -48,8 +47,9 @@ struct FakeMod { std::string id; int on, system, required, asks; };
 static std::vector<FakeMod> fmods = {{"system/x", 1, 1, 1, 0}, {"local/a", 1, 0, 0, 0}, {"local/b", 0, 0, 0, 0},
                                      {"local/c", 1, 0, 0, 1}};
 struct FakeCheat { const char* name; const char* mod; int kind, on; };
-static FakeCheat fcheats[3] = {{"Section", "a", MKWVK_CHEAT_HEADING, 0}, {"Rupees", "a", MKWVK_CHEAT_DATA, 0},
-                               {"Master", "a", MKWVK_CHEAT_MASTER, 1}};
+// (local/b's folder brings three; one of a folder that has no row stays on the list)
+static FakeCheat fcheats[4] = {{"Section", "b", MKWVK_CHEAT_HEADING, 0}, {"Rupees", "b", MKWVK_CHEAT_DATA, 0},
+                               {"Master", "b", MKWVK_CHEAT_MASTER, 1}, {"Orphan", "z", MKWVK_CHEAT_DATA, 0}};
 static int nmods = 4, accepted;
 static uint64_t edits;
 static GameModRow frows[8];
@@ -74,6 +74,7 @@ static const GameModsSnapshot* mods_snapshot(int) {
         GameModRow r{};
         r.id = fmods[i].id.c_str(), r.detail = "", r.note = "", r.warning = fmods[i].asks ? "It changes the game's code." : "";
         r.enabled = fmods[i].on, r.system = fmods[i].system, r.required = fmods[i].required, r.asks = fmods[i].asks;
+        r.cheats_folder = fmods[i].id == "local/b" ? "b" : "";
         if (fmods[i].id == "local/a") {
             r.has_page = 1;
             r.page.id = "local/a", r.page.name = "Alpha", r.page.version = "1.0", r.page.author = "", r.page.state = "Running.";
@@ -120,7 +121,7 @@ static void mod_permission_set(const char* id, const char* name, int on) {
 }
 static void mod_prompt_answer(uint32_t, int) {}
 static int cheat_info(int i, const char** name, const char** mod, const char** note, int* kind, int* on) {
-    if (i < 0 || i >= 3) return 0;
+    if (i < 0 || i >= 4) return 0;
     *name = fcheats[i].name, *mod = fcheats[i].mod, *note = "", *kind = fcheats[i].kind, *on = fcheats[i].on;
     return 1;
 }
@@ -169,22 +170,32 @@ int main() {
     h.cheat_info = cheat_info, h.cheat_set = cheat_set;
     host = &h;
     CHECK(tab_shown(TAB_MODS) && tab_shown(TAB_GRAPHICS));
-    CHECK(kinds_now() == "mmmmhscc");
+    CHECK(kinds_now() == "mmmmhc");
     CHECK(!strcmp(mod_name(mods_now(false)->rows[1]), "Alpha") && !strcmp(mod_name(mods_now(false)->rows[2]), "b"));
     /* (the list: Left and Right switch a mod by its id) */
     key(DOWN), key(DOWN), key(RIGHT);
     CHECK(mods_sel == 2 && fmods[2].on == 1);
     key(LEFT);
     CHECK(fmods[2].on == 0);
-    /* (Enter opens its page: its switch, what it has, Move in the list) */
+    /* (Enter opens its page: its switch, its folder's cheats, what it has, Move in the list) */
     key(ENTER);
-    CHECK(mods_view == MODS_PAGE && mods_view_id == "local/b" && kinds_now() == "teaiM");
+    CHECK(mods_view == MODS_PAGE && mods_view_id == "local/b" && kinds_now() == "tehsccaiM");
     key(UP);   /* (the title is never chosen) */
     CHECK(sel_kind() == 'e');
     key(RIGHT);
     CHECK(fmods[2].on == 1);
     key(ENTER);
     CHECK(fmods[2].on == 0);
+    key(DOWN);   /* (over the headings to the first cheat: a data cheat switches) */
+    CHECK(mods_sel == 4 && sel_kind() == 'c');
+    key(RIGHT);
+    CHECK(fcheats[1].on == 1);
+    key(ENTER);
+    CHECK(fcheats[1].on == 0);
+    key(DOWN), key(RIGHT);
+    CHECK(mods_sel == 5 && fcheats[2].on == 1);
+    key(LEFT);
+    CHECK(fcheats[2].on == 1);   /* (a master code: always on) */
     key(DOWN), key(DOWN);
     CHECK(sel_kind() == 'M');
     key(ENTER);   /* (Move in the list: back on the list, the mod picked up) */
@@ -253,25 +264,21 @@ int main() {
     back();
     CHECK(mods_view == MODS_LIST && mods_sel_line.kind == 'm' && mods_sel_line.index == 2);
     CHECK(!mods_back());   /* (on the list: the menu closes) */
-    /* (the cheats, under the mods) */
+    /* (a cheat of no row's folder, under the mods) */
     key(DOWN);
-    key(DOWN);   /* (over the headings to the first cheat) */
-    CHECK(mods_sel == 6);
+    key(DOWN);   /* (over its heading) */
+    CHECK(mods_sel == 5);
     key(RIGHT);
-    CHECK(fcheats[1].on == 1);
+    CHECK(fcheats[3].on == 1);
     key(ENTER);
-    CHECK(fcheats[1].on == 0);
-    key(DOWN), key(RIGHT);
-    CHECK(mods_sel == 7 && fcheats[2].on == 1);
-    key(LEFT);
-    CHECK(fcheats[2].on == 1);   /* (a master code: always on) */
+    CHECK(fcheats[3].on == 0);
     key(DOWN);
-    CHECK(mods_sel == 7);
+    CHECK(mods_sel == 5);
     for (int i = 0; i < 10; i++) key(UP);
     CHECK(mods_sel == 0);
     /* (across mods: Keybinds, Commands, HUD layout under the mods, each a page) */
     shared_on = 1;
-    CHECK(kinds_now() == "mmmmTKCUhscc");
+    CHECK(kinds_now() == "mmmmTKCUhc");
     for (int i = 0; i < 4; i++) key(DOWN);
     CHECK(sel_kind() == 'K');
     key(ENTER), key(UP);
@@ -308,7 +315,7 @@ int main() {
     nmods = 4;
     CHECK(!tab_shown(TAB_MODS));
     printf("PASS: the Mods tab: its lines, the switches and moves by id, a mod's page (its switch, a code's acceptance, its "
-           "settings, its permissions, Move), Back, the cheats, the pages across mods (Keybinds, Commands, HUD layout); hidden "
+           "settings, its permissions, its cheats, Move), Back, a cheat of no mod's, the pages across mods (Keybinds, Commands, HUD layout); hidden "
            "without mods\n");
     return 0;
 }

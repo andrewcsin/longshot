@@ -1038,7 +1038,8 @@ port departs from the design below:
 - `gpu/vk/vk_menu.cpp` draws the list (a mod's switch with Left and Right, Enter its page), a manifest mod's page (its
   switch, a code's acceptance on it, its Permissions page, its declared settings, its debug key and Debug line, its
   own SettingsPage, Start again, Move in the list) and the permission prompt, over the snapshot's rows by id, as the
-  branch's `modpage` drawing did over its index calls. The cheats stay on the list.
+  branch's `modpage` drawing did over its index calls. A folder's cheats are on its page (`GameModRow.cheats_folder`
+  names the folder the cheats system mod lists them under); a cheat of a folder with no row would stay on the list.
 - `GameModPage.frame_ms` and `frame_avg_ms` come from the script engine's stats (`script::ModStats`), which the
   runtime publishes to `mods_page` each frame while the tab is read; the loader has none. A native mod's button
   setting has no row on its page (no `GAME_MOD_SETTING_*` kind for it; the game's settings draw it).

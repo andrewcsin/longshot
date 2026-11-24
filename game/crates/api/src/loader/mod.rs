@@ -3140,7 +3140,7 @@ impl Loader {
                 None => {}
             }
             if cheats {
-                has.push("cheats (the Cheats page)".into());
+                has.push("cheats (on its page)".into());
             }
             let mut note = self.list_note();
             if let Some(e) = &r.exefs {

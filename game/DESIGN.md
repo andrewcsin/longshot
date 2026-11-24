@@ -38,7 +38,7 @@ runtime is `game-sites`, since the builder has a crate `sites` already: the tabl
 | Crate | Path | Owns | `unsafe` |
 |---|---|---|---|
 | `guest` | `game/crates/guest` | `GuestCtx` (a guest thread's registers, borrowed for one call), `GuestPtr<T>` (a checked guest address of a `Pod` type), `GuestAddr`, vector registers. The only crate that touches guest memory. | yes, each block with `// SAFETY:` |
-| `host-sys` | `game/crates/host-sys` | The FFI to `host/game_host.h`: raw `extern "C"` declarations by the header's names, the `Ctx` layout, and thin safe wrappers (log, options, clocks, input, keys and input movies, the menus' mouse, RomFS and `.zs` reads, named locations, the host's features and C site callbacks on game sites, guest ranges, words and marks, system-region allocations, word waits and virtual cores, folders and switches), each with a `fake` branch for tests. What the header has no function for yet (the network engine, the folder watch, the controller watch, rumble, the pointer capture: "Still to port" below) answers as a host without it. | yes, FFI only |
+| `host-sys` | `game/crates/host-sys` | The FFI to `host/game_host.h`: raw `extern "C"` declarations by the header's names, the `Ctx` layout, and thin safe wrappers (log, options, clocks, input, keys and input movies, the menus' mouse, RomFS and `.zs` reads, named locations, the host's features and C site callbacks on game sites, guest ranges, words and marks, system-region allocations, word waits and virtual cores, folders and switches), each with a `fake` branch for tests. The mods' controller (its watch, presses, rumble and pointer capture: `hos_pad_*`, `hos_pointer_*`, `hos_rumble_mod`). What the header has no function for yet (the network engine, the folder watch: "Still to port" below) answers as a host without it. | yes, FFI only |
 | `oot` | `game/crates/oot` | The game itself, typed: named addresses and field offsets, `#[repr(C)]` mirrors of the game's structs, `game_call` bindings, and the game services the API reads through (flags, actors, items, camera, pad, player, state, texts, pause, spawn, attach, rays, rewards, watch). Also the core fixes. No raw offset outside `oot::layout`. | no |
 | `game-sites` | `game/crates/game-sites` | The hook-site runtime: each site's flag and slot (exported to the lifted code), handler chains, data-rule values and tables, outcome sites, retiring and reclaiming, the frame phases and the `MainThread` token. | yes: exports read by the lifted code |
 | `api` | `game/crates/api` | The mod API: the `Mod` trait, the value model, the bindings generated from the schema, every service, permissions, the undo journal, storage, settings, events, claims, the mod registry and loader. | no |
@@ -834,6 +834,11 @@ these. The input service's rules are the C's (`input.c`): 64 actions (16 a mod),
 mod a frame (`LimitError`), 10 rumbles a mod a second (more dropped, not refused), one pointer capture a mod (64 in
 all), applied only while its mod has an open window or holds the camera; a stopped mod's presses are let go
 (`press_set(b, 0)`), its rumble ended, its capture released.
+
+*Built:* `host/pad_mods.c` has the hook (`host/pad_mods.h`: `hos_pad_hook`, `hos_pointer_held`, host-internal) and
+`hos_pointer_take` too, not `host/display.c`, whose `display_pointer.h` has a `static inline hos_pointer_take` of its own
+(the free pointer's); `hos_rumble_mod` is in `host/pad_sdl.c`, played on the motors and not on the pads RenHDrum plays,
+as the C's was. A stopped mod's presses are held to the other mods' latest end rather than let go outright.
 
 ### 9. The Mods page in Rust
 

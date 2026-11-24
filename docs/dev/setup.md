@@ -201,6 +201,7 @@ above; it needs nothing else, and unpacks what it carries into its cache at the 
 | Path | What |
 |---|---|
 | `builder/` | The builder: `longshot-builder`, which the launcher runs, and its lifter's commands for developers, `longshot-builder dev` ([the builder](reference/builder.md), [the build](reference/build.md)); `builder/rt/`, the runtime the lifted code and the host share |
+| `longshot-rs/` | The one Rust staticlib the game links (`liblongshot_rs.a`), over the game's crates as they come; built with the workspace's `game` profile (the root `Cargo.toml`) |
 | `host/` | The Horizon OS runtime and the native NVN2 layer (`nvn_native.c`); `host/posix/` has the Win32 calls on Linux |
 | `host/game/` | The game services, frame phases and hook sites: `game_call` (`game.h`), the one way host code calls the game's functions, taking a virtual core back for a thread that gave its own up; the game's flags (`flags.h`), the one reader of GameDataMgr; the frame phases (`phases.h`), host callbacks run in order on the main thread at the window acquire, once a frame in every state; and the hook sites' flags and callbacks (`sites.h`, `sites.def`, [hooks.md](reference/hooks.md)) |
 | `host/game/sites.toml` | The hook sites' definitions: what each is and its callback's contract, the same in every game build ([hooks.md](reference/hooks.md)) |

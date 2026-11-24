@@ -65,9 +65,9 @@ candidate tag (`vX.Y.Z-rc.N`) is on no channel.
 ### What the version protects
 
 The public surface is the command line of `longshot-builder`, `longshot-builder --json`'s events and
-error codes ([builder events](build-events.md)), the `RX_` and `HOS_` switches, `longshot_options.ini`, the files a
-build writes into a game folder (`longshot_env.txt`, `language.txt`, `longshot_version.txt`, `longshot_builder.json`,
-`longshot_romfs.idx`), saves, the release files' names, the manifest's format, `SHA256SUMS` and the format of
+error codes ([builder events](build-events.md)), the `RX_` and `HOS_` switches, `longshot_options.ini`,
+`longshot_env.txt`, the files a build writes into a game folder (`language.txt`, `longshot_version.txt`,
+`longshot_builder.json`, `longshot_romfs.idx`), saves, the release files' names, the manifest's format, `SHA256SUMS` and the format of
 `longshot_log.txt`. C sources and internal headers are not an API.
 
 ### Where the version shows

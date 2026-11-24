@@ -14,8 +14,8 @@ This page has the rules that keep the project out of trouble and where to go nex
 will. That includes:
 
 - the `.nup`, `romfs`, `exefs`, `.nso`, `.nca`, `.nsp`, `.xci` or `.nsz`/`.xcz` files, and any title keys;
-- the builder's work folders and stores (`~/.cache/longshot-builder`, `%LOCALAPPDATA%\Longshot\Builder`, or
-  `LONGSHOT_CACHE`: the game's code modules, `image.bin`, the lifted IR in `gen/`, the objects), `longshot_romfs.idx`,
+- the builder's work folders and stores (`~/.cache/longshot-builder`, `%LOCALAPPDATA%\Longshot\Builder`, or the
+  folder `--cache` names: the game's code modules, `image.bin`, the lifted IR in `gen/`, the objects), `longshot_romfs.idx`,
   `work/` and everything in it, and the development folder (`python -I scripts/dev.py paths`: bases, stores, runs and
   screenshots);
 - `longshot.exe`, `longshot_vk.dll` and other build output, development bases, packs and runtimes, run profiles

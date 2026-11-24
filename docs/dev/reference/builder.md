@@ -413,7 +413,7 @@ program is in (a developer's build, under `target/`, carries no pack). A program
                                build; one no release used for a week goes, the last two kept
   runtimes/                    the upscalers' downloaded runtimes, by SHA-256; a file no pin of this builder names goes
                                after a build
-  work/<folder name>-<hash>/   a game folder's work folder (--work names another); <hash>: of the game folder's real path
+  work/<folder name>-<hash>/   a game folder's work folder (--work names another); <hash>: of the game folder's absolute path
     longshot-builder.lock        one build at a time
     game_folder.txt            the game folder it builds: a work folder whose game folder is gone (no longshot_builder.json,
                                its parent there) and that no build used for a day, or whose game folder's parent has
@@ -422,13 +422,14 @@ program is in (a developer's build, under `target/`, carries no pack). A program
                                (the finish puts them in)
     prepare/                   the early shader preparation's staging folder, while it runs
     exefs/                     the game's code modules as read (every build reads them again)
-    image/                     image.bin, image.json, exefs_patches.json
+    image/                     image.bin, image.json
     gen/                       the lift's (above)
     build/                     the compile's: obj/, the game, the renderer, compile_state.json (each unit's time)
     build_times.json           the last 20 builds' times
     build.log                  the last build's log
   store/                       shared by every work folder (--store or LONGSHOT_STORE names another)
-    compile/v1/objects/, manifests/   the object store, by key (an earlier layout beside it goes after a build)
+    compile/v1/objects/, manifests/   the object store, by key (v1: its layout's version; an earlier layout beside it goes
+                               after a build)
     lifts/<key>/               whole lifts, hard-linked; .lock while one is saved, pruned or taken
 <data>/                        LONGSHOT_DATA, else %LOCALAPPDATA%\Longshot\Builder-data, else $XDG_DATA_HOME/longshot-builder
                                or ~/.local/share/longshot-builder: what a clean-up of the cache must not take
@@ -509,7 +510,7 @@ branch weighted unlikely) the exact semantics run instead, in a helper written o
 
 ## Building and checking the builder
 
-Rust 1.99.1, as `scripts/renhdrum.py` pins it.
+Rust 1.99.1, as `mise.toml` pins it (`scripts/renhdrum.py`'s `RUST_VERSION` pins the same for the release's builds).
 
 ```
 cargo build --release -p longshot-builder                                   # target/release/longshot-builder

@@ -66,13 +66,6 @@ int game_run(Ctx *c, uint64_t fn) {
     return 1;
 }
 
-/* (game_host.h) the build's named locations: none until the lift writes the build's table of them, so every location
-   is 0 and what needs one is off. Weak: the lift's table, when it has one, is the definition that counts */
-__attribute__((weak)) const char *const *hos_locations_resolved(const uint64_t **at) {
-    if (at) *at = NULL;
-    return NULL;
-}
-
 /* The replace sites' callee: a replaced call's hook stores the function the lifted code calls there before the site's
    callback (builder/crates/edits' site.rs), so the callback can call the game's function by what this build's code calls.
    A C thread-local, the host's: the lifted code names it. Read and put back for the game's Rust (game_host.h), which

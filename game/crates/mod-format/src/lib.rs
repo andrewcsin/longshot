@@ -213,13 +213,34 @@ pub fn format_dir(dir: &Path, check: bool) -> Result<Report, FormatError> {
         if code == text {
             continue;
         }
-        if !check && let Err(source) = std::fs::write(&path, &code) {
+        if !check && let Err(source) = replace_file(&path, code.as_bytes()) {
             report.failed.push(FormatError::Io { rel, source });
             continue;
         }
         report.changed.push(rel);
     }
     Ok(report)
+}
+
+/// `path` replaced by `data` whole: written beside it, synced, then moved over it, so a crash or a full disk never
+/// leaves a source file half written (its permissions kept).
+fn replace_file(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let tmp = path.with_file_name(format!(".{name}.longshot-format.tmp"));
+    let written = (|| {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(data)?;
+        f.sync_all()?;
+        if let Ok(m) = std::fs::metadata(path) {
+            std::fs::set_permissions(&tmp, m.permissions())?;
+        }
+        std::fs::rename(&tmp, path)
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written
 }
 
 /// The command, as the game binary's `mod format` runs it: its lines printed, its exit code returned.

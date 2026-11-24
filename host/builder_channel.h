@@ -5,8 +5,9 @@
    "<read>,<write>", the descriptors (Linux) or the handle values (Windows) of the builder's replies and of this process's
    requests. Lines of JSON, a request {"id":N,"op":"name","args":{...}}, a reply {"id":N,"ok":true,"result":...} or
    {"id":N,"ok":false,"code":"...","text":"..."}, and events {"event":"..."} unasked. The first request is hello.
-   bc_open makes both ends close-on-exec (non-inheritable on Windows) and takes the variable out of the environment at
-   once, so nothing this process starts has them. The builder answers what it is typed to answer and nothing else; every
+   bc_claim, at the game's start (hos_main.c, right after the hand-over has read the variable), makes both ends
+   close-on-exec (non-inheritable on Windows) and takes the variable out of the environment, so nothing this process
+   starts has them; bc_open later opens the ends it kept. The builder answers what it is typed to answer and nothing else; every
    reply and event is data from another program, checked by what reads it.
 
    No game feature uses it yet. The pure parts below are plain C: tests/test_builder_channel.py builds them with
@@ -99,10 +100,14 @@ typedef struct {
 } bc_channel;
 
 /* The channel from LONGSHOT_BUILDER_CHANNEL, hello sent and answered: 1 open; 0 when the game was not started with one
-   (nothing is changed); -1 when it is there and not usable (closed, or the builder does not answer hello). Takes the
-   variable out of the environment, makes both ends non-inheritable first, and (Linux) ignores SIGPIPE when nothing
+   (nothing is changed); -1 when it is there and not usable (closed, or the builder does not answer hello). Claims the
+   ends first (bc_claim) when the start did not, and (Linux) ignores SIGPIPE when nothing
    handles it, so a builder that ended is a write error and not the game's end. */
 int bc_open(bc_channel *c);
+/* The ends from LONGSHOT_BUILDER_CHANNEL made non-inheritable and kept for bc_open, the variable taken out of the
+   environment: 1 claimed, 0 none, -1 not a usable pair (the variable taken out all the same). With the variable gone,
+   what the last call claimed and bc_open has not yet taken. */
+int bc_claim(void);
 /* One request line (the text of bc_format_request's): 1 sent, -1 not */
 int bc_send(bc_channel *c, const char *line);
 /* A request with the next id (in *id when not NULL), formatted and sent: 1, or -1 (and for a bad op or too long args) */

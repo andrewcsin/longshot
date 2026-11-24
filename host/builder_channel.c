@@ -54,22 +54,39 @@ static int bc_private(long long fd) {
 #endif
 }
 
-int bc_open(bc_channel *c) {
+/* What bc_claim found and bc_open has not taken yet: 0 none, 1 the ends below (private), -1 a variable that was no
+   usable pair */
+static int bc_claimed;
+static long long bc_claimed_rd = -1, bc_claimed_wr = -1;
+
+int bc_claim(void) {
     const char *value = getenv(LONGSHOT_BUILDER_CHANNEL);
     long long rd, wr;
-    char line[4096];
-    c->rd = c->wr = -1;
-    c->len = 0;
-    c->id = 0;
-    if (!value || !value[0]) return 0;
-    if (!bc_parse_env(value, &rd, &wr)) goto unusable;
-    if (!bc_private(rd) || !bc_private(wr)) goto unusable;
-    c->rd = rd;
-    c->wr = wr;
+    if (!value || !value[0]) return bc_claimed;
+    bc_claimed = bc_parse_env(value, &rd, &wr) && bc_private(rd) && bc_private(wr) ? 1 : -1;
+    if (bc_claimed == 1) bc_claimed_rd = rd, bc_claimed_wr = wr;
 #ifdef _WIN32
     _putenv_s(LONGSHOT_BUILDER_CHANNEL, "");
 #else
     unsetenv(LONGSHOT_BUILDER_CHANNEL);
+#endif
+    return bc_claimed;
+}
+
+int bc_open(bc_channel *c) {
+    char line[4096];
+    c->rd = c->wr = -1;
+    c->len = 0;
+    c->id = 0;
+    {
+        const int claimed = bc_claim();
+        bc_claimed = 0;   /* (taken: a later bc_open with no new variable has no channel) */
+        if (claimed != 1) return claimed;
+    }
+    c->rd = bc_claimed_rd;
+    c->wr = bc_claimed_wr;
+    bc_claimed_rd = bc_claimed_wr = -1;
+#ifndef _WIN32
     {
         struct sigaction old;
         if (sigaction(SIGPIPE, NULL, &old) == 0 && old.sa_handler == SIG_DFL) signal(SIGPIPE, SIG_IGN);
@@ -81,14 +98,14 @@ int bc_open(bc_channel *c) {
         c->id = 1;
         if (bc_send(c, hello) != 1) goto closed;
     }
-    if (bc_read_line(c, line, sizeof line) != 1) goto closed;
-    /* (the builder's answer to hello: ok, and the version this speaks) */
-    if (!strstr(line, "\"ok\":true") || !strstr(line, "\"v\":1")) goto closed;
+    /* (the builder's answer to hello: ok, and the version this speaks. An event may come before it: skipped) */
+    do {
+        if (bc_read_line(c, line, sizeof line) != 1) goto closed;
+    } while (!strncmp(line, "{\"event\"", 8));
+    if (!strstr(line, "\"id\":1") || !strstr(line, "\"ok\":true") || !strstr(line, "\"v\":1")) goto closed;
     return 1;
 closed:
     bc_close(c);
-    return -1;
-unusable:
     return -1;
 }
 

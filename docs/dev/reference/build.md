@@ -417,11 +417,15 @@ side reads it and links each folder's mod in beside the profile's, for that run 
 Play gives the game it starts **one channel back to the builder** that started it: two anonymous pipes (one each way) whose
 game ends only that child inherits (`build_core::channel`: Linux, close-on-exec in the builder and cleared in the child
 after the fork alone; Windows, inheritable only while the game is started, because std's `Command` has no handle list on
-a stable compiler: the builder starts nothing else then). `LONGSHOT_BUILDER_CHANNEL=<read>,<write>` names the game's
-two ends (descriptors, or handle values on Windows). The game's side is `host/builder_channel.{h,c}`: it makes both ends
-non-inheritable at once (so nothing the game starts has them), takes the variable out of its environment and says
-`hello`. No game feature uses it yet. The builder serves it on a thread while the game runs
-(`build_driver::channel`) and closes its end when the game exits; it serves nothing else and nobody else.
+a stable compiler: the builder starts nothing else then, and drops its copies of the game's ends as soon as the game
+has started). `LONGSHOT_BUILDER_CHANNEL=<read>,<write>` names the game's two ends (descriptors, or handle values on
+Windows). The game's side is `host/builder_channel.{h,c}`: at its start, right after the hand-over has read the
+variable, `bc_claim` makes both ends non-inheritable (so nothing the game starts has them, its own restart included)
+and takes the variable out of its environment; `bc_open` later says `hello` on them, skipping an event that comes before
+the answer. No game feature opens it yet. The builder serves it on a thread while the game runs
+(`build_driver::channel`); when the game exits, it reads whether the game asked for `restart_to_apply` at once, and
+waits at most half a second for the thread (a process the game started that kept an end would hold it). It serves
+nothing else and nobody else.
 
 **Everything on it may be forged**: the game runs mod code, some native. So only typed ops, nothing generic (no
 fetching a URL, no adding a source), and trust is never granted over it: an op that needs the player's yes asks in a

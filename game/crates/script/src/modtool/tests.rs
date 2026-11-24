@@ -252,7 +252,9 @@ fn a_confined_command_touches_its_own_folders_alone() {
       fs.mkdirSync(path.join(mod, "deep", "er"), { recursive: true });
       check(fs.statSync(path.join(mod, "deep", "er")).isDirectory(), "mkdir -p in it");
       refused(() => fs.readFileSync(path.join(out, "secret")), "modtool.fence.outside");
-      refused(() => fs.writeFileSync(path.join(mod, "..", "outside", "x"), "x"), "modtool.fence.dotdot");
+      // (written with its "..": path.join would take it out, as Node's does)
+      const up = [mod, "..", "outside", "x"].join(path.sep);
+      refused(() => fs.writeFileSync(up, "x"), "modtool.fence.dotdot");
       refused(() => fs.readdirSync(out), "modtool.fence.outside");
       check(!fs.existsSync(path.join(out, "secret")), "existsSync: false for what it may not see");
       if (fs.lstatSync(path.join(mod, "link"), { throwIfNoEntry: false }))

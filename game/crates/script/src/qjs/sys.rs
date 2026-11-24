@@ -391,6 +391,8 @@ mod tests {
             let cx = JS_NewContextRaw(rt);
             assert!(!cx.is_null());
             assert_eq!(JS_AddIntrinsicBaseObjects(cx), 0);
+            // (a raw context has no eval until it is added: JS_Eval would throw "eval is not supported")
+            assert_eq!(JS_AddIntrinsicEval(cx), 0);
             let src = c"1 + 2";
             let v = JS_Eval(cx, src.as_ptr(), 5, c"<test>".as_ptr(), JS_EVAL_TYPE_GLOBAL);
             assert_eq!(lsq_is_int(v), 1);

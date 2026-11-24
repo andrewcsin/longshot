@@ -298,14 +298,19 @@ mod tests {
         let mut s = Services::for_tests(Arc::new(MemDisk::new()));
         let lib = Arc::new(
             parse(
-                br#"{"id":"app/lib","name":"Lib","version":"1.0.0","exports":["add","slow","finish","boom"]}"#,
+                br#"{"id":"app/lib","name":"Lib","version":"1.0.0","api":"0.3","runtime":"js","entry":"main.js",
+                    "exports":["add","slow","finish","boom"]}"#,
                 Reader::Player,
             )
             .expect("a manifest"),
         );
         let app = Arc::new(
-            parse(br#"{"id":"app/main","name":"Main","version":"1.0.0","dependencies":["app/lib"]}"#, Reader::Player)
-                .expect("a manifest"),
+            parse(
+                br#"{"id":"app/main","name":"Main","version":"1.0.0","api":"0.3","runtime":"js","entry":"main.js",
+                    "dependencies":["app/lib"]}"#,
+                Reader::Player,
+            )
+            .expect("a manifest"),
         );
         let (lib_id, app_id) = (ModId::new("app/lib"), ModId::new("app/main"));
         s.mod_starting(&main, &lib_id, &lib, &Grants::default(), false);

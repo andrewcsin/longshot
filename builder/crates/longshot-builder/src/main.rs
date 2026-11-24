@@ -939,6 +939,32 @@ mod tests {
         assert!(args("build --game g --out o --vulkan-probe").is_err());
     }
 
+    /// Every command `parse` takes (its `missing` match's arms) and `main` answers itself is in play.rs's `COMMANDS`,
+    /// so under a play name (`Longshot.exe verify`) it runs the command and doesn't start the game with it.
+    #[test]
+    fn every_command_it_takes_is_one_play_leaves_alone() {
+        let src = include_str!("main.rs");
+        let start = src.find("let missing = match a.command.as_str() {").expect("parse's command match");
+        let block = &src[start..start + src[start..].find("\n    };").expect("its end")];
+        let mut taken: Vec<&str> = block
+            .lines()
+            .map(str::trim_start)
+            .filter(|l| l.starts_with('"'))
+            .flat_map(|l| l[..l.find("=>").unwrap_or(l.len())].split('"').skip(1).step_by(2))
+            .filter(|c| !c.is_empty())
+            .collect();
+        taken.extend(["dev", "--version", "--help", "-h", "help"]);
+        assert!(taken.len() > 15, "{taken:?}");
+        for c in &taken {
+            assert!(play::COMMANDS.contains(c), "{c} is a command, missing from play.rs's COMMANDS");
+            let exe = Path::new("/v/Longshot.exe");
+            assert_eq!(play::wanted(exe, &[c.to_string()]), None, "{c}: run, not played");
+        }
+        for c in play::COMMANDS.iter().filter(|c| !c.starts_with('-') && **c != "help" && **c != "play") {
+            assert!(taken.contains(c), "{c} in COMMANDS is no command parse takes");
+        }
+    }
+
     #[test]
     fn a_release_s_cache_is_beside_it_unless_one_is_named() {
         let d = Path::new(env!("CARGO_MANIFEST_DIR"))

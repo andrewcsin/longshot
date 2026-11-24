@@ -808,8 +808,9 @@ A file hard-linked elsewhere counts its share (a work folder's objects are links
 over the budget the least recently used entry goes, whatever its kind, but never one used in the last hour, one held
 (a work folder a build holds, a lift a build uses, a shader cache folder a running game holds, and while any build
 runs, the tools, sources and vendors' files) nor the most recently used of each kind. What a stopped write left (a
-`.part`, a `.tmp`, a work folder's `.gone-`) goes once it is a day old, whatever the budget. Builds and play prune at
-their end (`the cache: ... let go` in the log); the stores are the build's own (`--store`, `LONGSHOT_STORE`: a
+`.part`, a `.tmp`, a work folder's `.gone-`) goes once it is a day old, whatever the budget. A build prunes at
+its end, and play at its end at most once an hour (`<cache>/.pruned`: measuring the whole cache is slow on a hard
+drive); `the cache: ... let go` in the log; the stores are the build's own (`--store`, `LONGSHOT_STORE`: a
 developer's shared store is under the same budget).
 
 `longshot-builder storage [--output json|text]` says each kind's size and how many entries it has, against the

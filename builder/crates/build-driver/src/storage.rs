@@ -251,6 +251,28 @@ pub fn prune_here(store: Option<&Path>, r: &build_core::report::Reporter) -> Rep
     report
 }
 
+/// The file whose write time is the cache's last prune by play ([`prune_if_due`]).
+pub const PRUNED: &str = ".pruned";
+
+/// Whether a prune by play is due now, with `last` its last one's time: none yet, over [`MIN_AGE`] ago, or a time ahead
+/// of `now` (a clock set back).
+fn prune_due(last: Option<SystemTime>, now: SystemTime) -> bool {
+    last.is_none_or(|t| now.duration_since(t).map_or(true, |a| a >= MIN_AGE))
+}
+
+/// [`prune_here`] at play's end, at most once in [`MIN_AGE`] (measuring the whole cache is slow on a hard drive, and play
+/// adds little to it: a build's end prunes every time). None when it was not due.
+pub fn prune_if_due(r: &build_core::report::Reporter) -> Option<Report> {
+    let cache = crate::layout::cache_root(crate::env_os);
+    let mark = cache.join(PRUNED);
+    if !prune_due(time_of(&mark), SystemTime::now()) {
+        return None;
+    }
+    let _ = std::fs::create_dir_all(&cache);
+    let _ = std::fs::write(&mark, b"");
+    Some(prune_here(None, r))
+}
+
 /// The kinds of what was let go, with how many of each.
 fn summary(removed: &[(String, PathBuf, u64)]) -> String {
     let mut by: Vec<(String, usize)> = Vec::new();
@@ -616,6 +638,15 @@ mod tests {
                 Usage { kind: "shaders".into(), bytes: 6 << 20, entries: 2 }
             ]
         );
+    }
+
+    #[test]
+    fn play_prunes_at_most_once_an_hour() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(10 * 86_400);
+        assert!(prune_due(None, now), "never pruned yet");
+        assert!(!prune_due(Some(now - Duration::from_secs(59 * 60)), now));
+        assert!(prune_due(Some(now - Duration::from_secs(61 * 60)), now));
+        assert!(prune_due(Some(now + Duration::from_secs(3600)), now), "a clock set back");
     }
 
     #[test]

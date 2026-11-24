@@ -629,7 +629,17 @@ static void pipe_unref(Pipe *p) {
 }
 
 static void pipe_close(Pipe *p) {
+#ifdef _WIN32
+    /* (a write to a peer that stopped reading waits in WriteFile holding the lock, which has no time limit: it is ended
+       until the lock is had, so a close is never held behind it) */
+    flag_set(&p->gone, 1);
+    if (p->h)
+        while (!TryAcquireSRWLockExclusive(&p->lk)) CancelIoEx(p->h, NULL), Sleep(1);
+    else
+        lock(&p->lk);
+#else
     lock(&p->lk);
+#endif
     flag_set(&p->gone, 1);
     cond_wake(&p->cv);
     unlock(&p->lk);
@@ -715,7 +725,7 @@ static int pipe_put(Pipe *p, int to_engine, const uint8_t *frame, size_t n) {
         if (flag_get(&p->gone)) return 0;
         lock(&p->lk);
         DWORD w = 0;
-        const BOOL ok = WriteFile(p->h, frame, (DWORD)n, &w, NULL);
+        const BOOL ok = !flag_get(&p->gone) && WriteFile(p->h, frame, (DWORD)n, &w, NULL);   /* (pipe_close ends a wait) */
         unlock(&p->lk);
         return ok && w == n;
     }
@@ -819,14 +829,21 @@ static int send_message(Pipe *p, int to_engine, uint16_t type, uint32_t conn, BN
     return ok;
 }
 
-/* The assemblers of one side, one per connection with a message in progress */
+/* The assemblers of one side, one per connection with a message in progress: at most ASMS_MAX of them and ASMS_BYTES_MAX
+   bytes in all, so a peer that starts messages it never ends (the game's side is not trusted) cannot grow the broker
+   without end; past either the link ends. A sender finishes one message's frames before the next's, so a side has a few
+   in progress at most */
+#define ASMS_MAX 64
+#define ASMS_BYTES_MAX (16u << 20)
 typedef struct {
     BNetAsm *a;
     int n, cap;
+    size_t bytes;   /* (the messages in progress, together) */
 } Asms;
 static BNetAsm *asm_of(Asms *s, uint32_t conn) {
     for (int i = 0; i < s->n; i++)
         if (s->a[i].conn == conn) return &s->a[i];
+    if (s->n >= ASMS_MAX) return NULL;
     if (s->n == s->cap) {
         const int cap = s->cap ? s->cap * 2 : 16;
         BNetAsm *g = (BNetAsm *)realloc(s->a, sizeof *g * (size_t)cap);
@@ -839,6 +856,7 @@ static BNetAsm *asm_of(Asms *s, uint32_t conn) {
     return a;
 }
 static void asm_drop(Asms *s, BNetAsm *a) {
+    s->bytes -= a->len <= s->bytes ? a->len : s->bytes;
     bnet_asm_free(a);
     *a = s->a[--s->n];
 }
@@ -858,14 +876,17 @@ static int read_message(Pipe *p, Asms *s, uint8_t *buf, int from_engine, unsigne
         BNetFrame f;
         if (bnet_frame_parse(buf, (size_t)n, from_engine, &f) != BNET_PARSE_OK) return -1;
         BNetAsm *a = asm_of(s, f.conn);
-        if (!a) return -1;
+        if (!a || f.n > ASMS_BYTES_MAX - s->bytes) return -1;
+        const size_t had = a->len;
         const int r = bnet_asm_feed(a, &f);
         if (r < 0) return -1;
+        s->bytes += a->len - had;
         if (!r) {
             wait_ms = 0;
             continue;
         }
         *type = f.type, *conn = f.conn;
+        s->bytes -= a->len <= s->bytes ? a->len : s->bytes;
         *msg = bnet_asm_take(a, len);
         asm_drop(s, a);
         return 1;

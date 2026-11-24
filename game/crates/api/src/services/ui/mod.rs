@@ -460,7 +460,7 @@ impl Services {
         let ids: Vec<ModId> = self.ui.borrow().mods.keys().cloned().collect();
         for id in &ids {
             let root = self.mod_root(id);
-            let captured = |_: &str| images::Captured::Failed("this game takes no thumbnails".into());
+            let captured = |src: &str| self.capture_pixels(id, src);
             let from = images::Sources { root: root.as_ref(), disk: &disk, icons: icons.as_ref(), captured: &captured };
             let mut g = self.ui.borrow_mut();
             let changed = g.mods.get_mut(id).is_some_and(|u| u.images.frame(id.as_str(), &from));
@@ -666,7 +666,9 @@ impl Services {
             ));
         }
         let deep = b.deep;
-        let snap = b.snap;
+        let mut snap = b.snap;
+        // (the thumbnails asked of the picture, until the renderer answers: longshot/capture)
+        snap.captures = self.capture_asks();
         g.told_deep |= deep;
         snap
     }

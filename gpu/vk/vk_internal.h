@@ -612,6 +612,13 @@ std::string device_report_text();
 /// (longshot, the Insert menu's Bug report: its picture) A PNG of the next present, as the control bridge's shots are taken
 /// (vk_replay.cpp shot_ask: an image and a buffer of their own, copied from the game's frame, read back once the GPU is past it)
 int shot_ask_next(const char* path, void (*done)(void* ctx, int64_t present, int ok), void* ctx);
+/// (longshot/capture) A thumbnail of the picture for the mods' UI (vk_replay.cpp): the part x, y, cw, ch (fractions of the
+/// picture shown, from its top left) scaled to w x h (each 1 to kThumbSide), copied at a later present without the overlays
+/// (as the control bridge's shots), read back once the GPU is past it and handed to done with its RGBA8 rows (nullptr: it
+/// could not), on the presenting thread. 0 when it was not taken (more than 8 wait)
+constexpr uint32_t kThumbSide = 256;
+int thumb_ask(uint32_t id, float x, float y, float cw, float ch, uint32_t w, uint32_t h,
+              void (*done)(uint32_t id, const uint8_t* rgba, uint32_t w, uint32_t h));
 
 bool create_swapchain(uint32_t width, uint32_t height);
 bool present_thread_drain();   // (vk_replay.cpp: the presenter thread's present made, RX_VK_PRESENT_THREAD. true: the presenter is idle, nothing mid-flight; false: gave up after 5 s — the close must not destroy under a present still running)

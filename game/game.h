@@ -371,7 +371,7 @@ const GameWorldList *game_world_draws(void);
 int game_system_ipc(int i, const char **pattern);
 
 /* ---- the mods' UI (game/crates/longshot-game ui.rs over api::services::ui; the block's layout is gpu/vk/modui_snapshot.h,
-   MKWVK_UI_SNAPSHOT_VERSION 10) */
+   MKWVK_UI_SNAPSHOT_VERSION 11) */
 struct MkwVkUiSnapshot;   /* (gpu/vk/modui_snapshot.h) */
 struct MkwVkUiEvent;
 /* The mods' UI to draw: the newest snapshot, the one returned before until a newer one is published (the older one

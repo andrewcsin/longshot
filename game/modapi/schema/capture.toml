@@ -1,0 +1,54 @@
+# The module "longshot/capture": a thumbnail of the game's picture as an opaque image (spec 9's longshot/capture, 18's
+# enemy editor). The renderer copies a part of the picture the player sees (the scene, under the HUD's overlays, the
+# Insert menu and every mod's UI) into a small image at a later present (vk_replay.cpp thumb_ask), and the game side
+# hands it to the mod's own images (api::services::capture): an `<Image>` shows it by its `src`, and `save` keeps it as
+# a file of the game's. No pixel of it ever reaches a script (spec 12.5): a Thumbnail has no read, and its file is
+# outside every folder a mod reads.
+
+[namespace]
+name = "capture"
+since = "0.1"
+doc = """A thumbnail of the game's picture, as an image the mod shows (an `<Image>` of its `src`) and keeps, but never \
+reads."""
+
+[[function]]
+name = "thumbnail"
+since = "0.1"
+permission = "ui.window"
+contexts = ["mod"]
+doc = """Takes a thumbnail of the picture: the part `rect` names (fractions of the picture's width and height; left out, \
+all of it), scaled to `size` (16 to 256 pixels a side; left out, 128 by 128). The renderer copies it at a later present, \
+without the game's overlays above the scene, the Insert menu or any mod's UI: until then it is `pending` and an `<Image>` \
+of its `src` shows its place. At most 16 a mod at once, 4 of them pending: a LimitError past either."""
+params = [{ name = "options", type = "ThumbnailOptions", optional = true, doc = "The part of the picture and the size; left out, all of it at 128 by 128." }]
+returns = { type = "Thumbnail", doc = "The thumbnail, live until it is released or the mod stops." }
+throws = ["LimitError", "ArgumentError"]
+
+[[function]]
+name = "load"
+since = "0.1"
+permission = "ui.window"
+contexts = ["mod"]
+doc = """A thumbnail this mod saved (`Thumbnail.save`), read back from the game's files: ready at once, its pixels still \
+the game's alone. A NotFoundError when it saved none of that name (`saved()` lists them)."""
+params = [{ name = "name", type = "string", doc = "The name it was saved as." }]
+returns = { type = "Thumbnail", doc = "The thumbnail, live until it is released or the mod stops." }
+throws = ["LimitError", "ArgumentError", "NotFoundError"]
+
+[[function]]
+name = "saved"
+since = "0.1"
+permission = "ui.window"
+contexts = ["mod"]
+doc = "The names of the thumbnails this mod saved, in order."
+returns = { type = "list<string>", doc = "The names." }
+
+[[function]]
+name = "remove"
+since = "0.1"
+permission = "ui.window"
+contexts = ["mod"]
+doc = "Deletes a thumbnail this mod saved. A live Thumbnail loaded from it is not changed."
+params = [{ name = "name", type = "string", doc = "The name it was saved as." }]
+returns = { type = "bool", doc = "Whether there was one of that name." }
+throws = ["ArgumentError"]

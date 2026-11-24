@@ -1899,3 +1899,100 @@ doc = """An event skipped: data the game applies where it starts an event's time
 fields = [
   { name = "event", type = "string", doc = "The one-shot event, by the game's own name (as a sequence asks for it: `Opening_Introduction`); 1 to 79 bytes of letters, digits and `_`." },
 ]
+
+# ---- longshot/capture (capture.toml): a thumbnail of the picture, an image the mod shows but never reads ----
+
+[[record]]
+name = "CaptureRect"
+since = "0.1"
+options = true
+doc = """A part of the picture, in fractions of its width and height from its top left: each 0 to 1, the part within \
+the picture and at least a hundredth of it each way. A field left out: 0 for `x` and `y`, the rest of the picture for \
+`width` and `height`."""
+fields = [
+  { name = "x", type = "number", doc = "Its left edge." },
+  { name = "y", type = "number", doc = "Its top edge." },
+  { name = "width", type = "number", doc = "Its width." },
+  { name = "height", type = "number", doc = "Its height." },
+]
+
+[[record]]
+name = "ThumbnailSize"
+since = "0.1"
+options = true
+doc = "A thumbnail's size in pixels, 16 to 256 each; left out, 128."
+fields = [
+  { name = "width", type = "int", doc = "Its width." },
+  { name = "height", type = "int", doc = "Its height." },
+]
+
+[[record]]
+name = "ThumbnailOptions"
+since = "0.1"
+options = true
+doc = "What `capture.thumbnail` takes of the picture. A field this version does not have is an ArgumentError."
+fields = [
+  { name = "rect", type = "CaptureRect", doc = "The part of the picture; left out, all of it." },
+  { name = "size", type = "ThumbnailSize", doc = "Its size in pixels; left out, 128 by 128. The part is scaled to it (not kept in proportion)." },
+]
+
+[[enum]]
+name = "ThumbnailState"
+since = "0.1"
+doc = "Where a thumbnail is: the renderer copies the picture at a later present."
+values = [
+  { name = "pending", doc = "Asked for: an `<Image>` of its `src` shows its place until it is taken." },
+  { name = "ready", doc = "Taken: an `<Image>` of its `src` shows it." },
+  { name = "failed", doc = "Not taken (the renderer did not copy the picture within 4 seconds, the game was closing): `failure()` says why." },
+]
+
+[[handle]]
+name = "Thumbnail"
+since = "0.1"
+release = "release"
+doc = """A thumbnail of the game's picture (`capture.thumbnail`, `capture.load`): an image the mod shows in its UI by its \
+`src` and keeps with `save`, but never reads, since its pixels are the game's (spec 12.5). Released (its `release()`, a \
+`using` block's end, the mod's stop), an `<Image>` of its `src` shows its place again."""
+
+[[handle.function]]
+name = "src"
+since = "0.1"
+permission = "ui.window"
+contexts = ["mod"]
+doc = """What an `<Image>`'s `src` (or a Canvas's image command) takes to show it: a text of this mod's that names the \
+thumbnail and nothing else (another mod's `src` of it shows nothing)."""
+returns = { type = "string", doc = "Its `src`." }
+
+[[handle.function]]
+name = "state"
+since = "0.1"
+permission = "ui.window"
+contexts = ["mod"]
+doc = "Whether it is taken yet, or failed."
+returns = { type = "ThumbnailState", doc = "`pending`, `ready` or `failed`." }
+
+[[handle.function]]
+name = "failure"
+since = "0.1"
+permission = "ui.window"
+contexts = ["mod"]
+doc = "Why it failed."
+returns = { type = "string", doc = "The reason, in words; \"\" while it is pending or ready." }
+
+[[handle.function]]
+name = "save"
+since = "0.1"
+permission = "ui.window"
+contexts = ["mod"]
+doc = """Keeps it among the game's files for this mod, by a name (1 to 64 of a-z, 0-9, `_` and `-`), in place of one of \
+that name: `capture.load(name)` shows it again in a later session. A ContextError while it is not ready; at most 64 \
+saved a mod (a LimitError past them)."""
+params = [{ name = "name", type = "string", doc = "Its name among this mod's saved thumbnails." }]
+throws = ["ContextError", "ArgumentError", "LimitError"]
+
+[[handle.function]]
+name = "release"
+since = "0.1"
+permission = "none"
+contexts = ["mod"]
+doc = "Lets it go (a saved copy stays). A second release does nothing."

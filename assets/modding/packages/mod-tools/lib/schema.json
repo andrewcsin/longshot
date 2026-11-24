@@ -1,6 +1,6 @@
 {
  "generated": "game/tools/schema-gen from game/modapi/schema/*.toml; do not edit",
- "schemaSha256": "5d2bc4d5f7323718dd1d2280a3451c5a7c906c7c4575f617ca49bb68b279b20a",
+ "schemaSha256": "6f8810dc5f0758e779cdd9091384e0132fbede3824799440a288289b75d1521a",
  "version": "0.1",
  "modules": [
   {
@@ -125,6 +125,13 @@
   {
    "name": "longshot/world",
    "namespace": "world",
+   "reserved": false,
+   "js": false,
+   "source": null
+  },
+  {
+   "name": "longshot/capture",
+   "namespace": "capture",
    "reserved": false,
    "js": false,
    "source": null
@@ -488,7 +495,7 @@
    "risk": "low",
    "told": "Can open its own windows",
    "since": "0.1",
-   "host": "longshot/ui's mount() of a Window (api::services::ui)",
+   "host": null,
    "system": false
   },
   {
@@ -808,6 +815,26 @@
   {
    "name": "camera.state.fov",
    "kind": "field"
+  },
+  {
+   "name": "capture",
+   "kind": "namespace"
+  },
+  {
+   "name": "capture.load",
+   "kind": "function"
+  },
+  {
+   "name": "capture.remove",
+   "kind": "function"
+  },
+  {
+   "name": "capture.saved",
+   "kind": "function"
+  },
+  {
+   "name": "capture.thumbnail",
+   "kind": "function"
   },
   {
    "name": "content",
@@ -1836,6 +1863,14 @@
     "music",
     "effects",
     "voices"
+   ]
+  },
+  {
+   "name": "ThumbnailState",
+   "values": [
+    "pending",
+    "ready",
+    "failed"
    ]
   }
  ],
@@ -3216,6 +3251,162 @@
      ],
      "interface": null,
      "handle": "Duck",
+     "method": null,
+     "dispose": false
+    }
+   ],
+   "events": [],
+   "methods": [],
+   "dispose": null
+  },
+  {
+   "name": "Thumbnail",
+   "release": "release",
+   "functions": [
+    {
+     "name": "src",
+     "path": "thumbnail.src",
+     "permission": "ui.window",
+     "contexts": [
+      "mod"
+     ],
+     "feature": null,
+     "params": [],
+     "returns": {
+      "kind": "string"
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "StaleHandleError"
+     ],
+     "interface": null,
+     "handle": "Thumbnail",
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "state",
+     "path": "thumbnail.state",
+     "permission": "ui.window",
+     "contexts": [
+      "mod"
+     ],
+     "feature": null,
+     "params": [],
+     "returns": {
+      "kind": "enum",
+      "name": "ThumbnailState"
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "StaleHandleError"
+     ],
+     "interface": null,
+     "handle": "Thumbnail",
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "failure",
+     "path": "thumbnail.failure",
+     "permission": "ui.window",
+     "contexts": [
+      "mod"
+     ],
+     "feature": null,
+     "params": [],
+     "returns": {
+      "kind": "string"
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "StaleHandleError"
+     ],
+     "interface": null,
+     "handle": "Thumbnail",
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "save",
+     "path": "thumbnail.save",
+     "permission": "ui.window",
+     "contexts": [
+      "mod"
+     ],
+     "feature": null,
+     "params": [
+      {
+       "name": "name",
+       "type": {
+        "kind": "string"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      }
+     ],
+     "returns": null,
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "StaleHandleError",
+      "LimitError"
+     ],
+     "interface": null,
+     "handle": "Thumbnail",
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "release",
+     "path": "thumbnail.release",
+     "permission": "none",
+     "contexts": [
+      "mod"
+     ],
+     "feature": null,
+     "params": [],
+     "returns": null,
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError"
+     ],
+     "interface": null,
+     "handle": "Thumbnail",
      "method": null,
      "dispose": false
     }
@@ -6165,6 +6356,82 @@
      "name": "event",
      "type": {
       "kind": "string"
+     },
+     "feature": null
+    }
+   ]
+  },
+  {
+   "name": "CaptureRect",
+   "options": true,
+   "fields": [
+    {
+     "name": "x",
+     "type": {
+      "kind": "number"
+     },
+     "feature": null
+    },
+    {
+     "name": "y",
+     "type": {
+      "kind": "number"
+     },
+     "feature": null
+    },
+    {
+     "name": "width",
+     "type": {
+      "kind": "number"
+     },
+     "feature": null
+    },
+    {
+     "name": "height",
+     "type": {
+      "kind": "number"
+     },
+     "feature": null
+    }
+   ]
+  },
+  {
+   "name": "ThumbnailSize",
+   "options": true,
+   "fields": [
+    {
+     "name": "width",
+     "type": {
+      "kind": "int"
+     },
+     "feature": null
+    },
+    {
+     "name": "height",
+     "type": {
+      "kind": "int"
+     },
+     "feature": null
+    }
+   ]
+  },
+  {
+   "name": "ThumbnailOptions",
+   "options": true,
+   "fields": [
+    {
+     "name": "rect",
+     "type": {
+      "kind": "record",
+      "name": "CaptureRect"
+     },
+     "feature": null
+    },
+    {
+     "name": "size",
+     "type": {
+      "kind": "record",
+      "name": "ThumbnailSize"
      },
      "feature": null
     }
@@ -13259,6 +13526,172 @@
      "filterRequired": false
     }
    ]
+  },
+  {
+   "name": "capture",
+   "module": "longshot/capture",
+   "parent": null,
+   "member": "capture",
+   "implements": null,
+   "constants": [],
+   "functions": [
+    {
+     "name": "thumbnail",
+     "path": "capture.thumbnail",
+     "permission": "ui.window",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "capture.thumbnail",
+     "params": [
+      {
+       "name": "options",
+       "type": {
+        "kind": "record",
+        "name": "ThumbnailOptions"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": "ThumbnailOptions",
+       "optional": true
+      }
+     ],
+     "returns": {
+      "kind": "handle",
+      "name": "Thumbnail"
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError",
+      "LimitError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "load",
+     "path": "capture.load",
+     "permission": "ui.window",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "capture.load",
+     "params": [
+      {
+       "name": "name",
+       "type": {
+        "kind": "string"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      }
+     ],
+     "returns": {
+      "kind": "handle",
+      "name": "Thumbnail"
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError",
+      "LimitError",
+      "NotFoundError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "saved",
+     "path": "capture.saved",
+     "permission": "ui.window",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "capture.saved",
+     "params": [],
+     "returns": {
+      "kind": "list",
+      "of": {
+       "kind": "string"
+      }
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "remove",
+     "path": "capture.remove",
+     "permission": "ui.window",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "capture.remove",
+     "params": [
+      {
+       "name": "name",
+       "type": {
+        "kind": "string"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      }
+     ],
+     "returns": {
+      "kind": "bool"
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": null,
+     "dispose": false
+    }
+   ],
+   "filters": [],
+   "events": []
   }
  ],
  "writes": {

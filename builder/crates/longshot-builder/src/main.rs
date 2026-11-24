@@ -970,7 +970,19 @@ fn main() -> ExitCode {
     };
     let exe = std::env::current_exe().unwrap_or_default();
     if let Some(cache) = portable_cache(&exe, &args, !carried::SOURCES.is_empty(), |k| std::env::var_os(k)) {
-        build_driver::set_flag("LONGSHOT_CACHE", &cache.to_string_lossy());
+        // (a folder whose name is not Unicode: said, not changed into another folder's name)
+        match cache.to_str() {
+            Some(c) => build_driver::set_flag("LONGSHOT_CACHE", c),
+            None => {
+                return usage_error(
+                    format!(
+                        "the folder {} is not named in Unicode: move Longshot to a folder that is",
+                        cache.display()
+                    ),
+                    false,
+                );
+            }
+        }
     }
     // (what the last self-update left: the program before it deleted, or put back after an update cut short)
     if let Some(done) = release::swap::tidy(&exe) {

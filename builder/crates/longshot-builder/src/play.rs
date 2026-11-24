@@ -419,7 +419,11 @@ fn mods_need_import(profile: &Path) {
 /// a `--` (the builder reads none of them), and [`play::DEV_MODS_VAR`] for the extra mod folders. The reason when a
 /// folder or an argument can't be said.
 pub fn request(req: PlayRequest) -> Result<(Vec<String>, modhook::Env), String> {
-    let mut args = vec!["--profile".to_string(), req.profile.to_string_lossy().into_owned(), "--".to_string()];
+    let profile = req
+        .profile
+        .to_str()
+        .ok_or_else(|| format!("the profile folder {} is not named in Unicode", req.profile.display()))?;
+    let mut args = vec!["--profile".to_string(), profile.to_string(), "--".to_string()];
     for a in req.game_args {
         args.push(a.into_string().map_err(|a| format!("the game's argument {a:?} is not Unicode"))?);
     }

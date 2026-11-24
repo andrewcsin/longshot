@@ -12,7 +12,7 @@ game asks no vertical speed there. The sites (host/game/sites.toml) are where th
 replaced put their calls: after f_80b97d10's last store of the vector, and before f_804f5030's set-velocity call.
 
 An authored f_80b97d10 (its last store of the vector as the lift writes it) and an authored f_804f5030 (the velocity built
-on the stack and the set-velocity call as the lift writes them) get each site's hook as the lifted code runs it (tests/sitetable.py) and are
+on the stack and the set-velocity call as the lift writes them) get each site's hook as the lift lowers it (tests/sitehooks.py) and are
 compiled with the sites' callbacks (host/oot_sites.c) and the host's part cut from host/oot_high_fps.c; guest memory, the time object, the host clock, the switches and
 Havok's call (it keeps the velocity it is handed) are stand-ins. Each case takes off at a frame rate and plays the takeoff's
 update, 0.2 ms after f_80b97d10 as in the game, and the update after it, a frame later:
@@ -33,7 +33,7 @@ update, 0.2 ms after f_80b97d10 as in the game, and the update after it, a frame
   point: a third, or one gone, stops the lift).
 No game files or lifted function body are used.
 
-python -I -B tests/test_jump_takeoff_step.py [--cc gcc]
+python -I -B tests/test_jump_takeoff_step.py [--cc clang] [--cargo cargo]
 """
 import argparse
 import os
@@ -42,12 +42,13 @@ import sys
 import tempfile
 from pathlib import Path
 
-RUN_ALL_ARGS = ["--cc", "gcc"]
+RUN_ALL_ARGS = ["--cc", "{clang}", "--cargo", "{cargo}"]
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))   # (python -I leaves the check's own folder off the path)
 from srccut import between  # noqa: E402
-from sitecheck import callback, hooks, site, slot  # noqa: E402
+from sitecheck import callback, site, slot  # noqa: E402
+import sitehooks  # noqa: E402
 
 # (the set-velocity call as the lift writes it at 0x804f6694: through x8, its return address 0x804f6698)
 CALL = "{ uint64_t _t = c->x[8]; c->x[30] = 0x804f6698ULL; A64_ICALL(c, _t); }\n"
@@ -84,10 +85,10 @@ def lifted(speed=None, velocity=None):
     """the two functions (and two unrelated ones), with the hook of each site given after the store / before the call"""
     text = takeoff()
     if speed is not None:
-        text = text.replace(STORE, STORE + hooks.line(speed) + "\n", 1)
+        text = text.replace(STORE, STORE + sitehooks.line(speed) + "\n", 1)
     call = setter()
     if velocity is not None:
-        call = call.replace(CALL, hooks.line(velocity) + "\n" + CALL, 1)
+        call = call.replace(CALL, sitehooks.line(velocity) + "\n" + CALL, 1)
     return text + call + UNRELATED
 
 
@@ -243,9 +244,10 @@ int main(int argc, char **argv) {
 
 def build(cc, lifted_text, host, directory, tag):
     source, binary = Path(directory) / ("fixture-%s.c" % tag), Path(directory) / ("fixture-%s.exe" % tag)
-    source.write_text(FIXTURE.replace("@HOST@", host).replace("@LIFTED@", lifted_text), encoding="utf-8")
+    text = FIXTURE.replace("@HOST@", host).replace("@LIFTED@", lifted_text)
+    source.write_text(text, encoding="utf-8")
     subprocess.run([cc, "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-Wno-unused-const-variable",
-                    "-I", str(ROOT / "host"), str(source), "-o", str(binary)]
+                    "-I", str(ROOT / "host"), str(source), *sitehooks.objects(directory, text), "-o", str(binary)]
                    + ([] if os.name == "nt" else ["-lm"]), check=True)   # (Windows: no separate maths library)
     return binary
 
@@ -256,8 +258,10 @@ def run(binary, *args, env=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cc", default="gcc")
+    parser.add_argument("--cc", default="clang")
+    parser.add_argument("--cargo")
     args = parser.parse_args()
+    sitehooks.use(args.cc, args.cargo)
     speed = site("jump.takeoffSpeed", "f_80b97d10", "after", 0x94)
     velocity = site("jump.takeoffVelocity", "f_804f5030", "before")
     assert speed.signature[-1] == (0xbd000a62, 0xffffffff), "jump.takeoffSpeed is not after str s2, [x19, #8]"

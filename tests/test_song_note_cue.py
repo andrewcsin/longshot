@@ -10,7 +10,7 @@ which nothing else jumps to; host/game/sites.toml, host/oot_sites.c) pass the fl
 sound job has run again, a set flag is the same note.
 
 An authored update for each playback (the call's lift text, the game's branch on its result, a stand-in for going on a note)
-is built with the sites' hooks after the calls as the lifted code runs them (tests/sitetable.py) and, side by side, with the text patch's lines they
+is built with the sites' hooks after the calls as the lift lowers them (tests/sitehooks.py) and, side by side, with the text patch's lines they
 replaced (OLD, as main had them), each compiled with host/oot_high_fps.c whole (guest memory, its lock and the switches as stand-ins)
 and a stand-in sound engine that sets the flag for one run at each note of a six-note melody (Zelda's Lullaby's spacing, as
 the game played it at 60 fps). Frames run as the game runs them: the sound job's phases through the host's gate, then both
@@ -27,7 +27,7 @@ playbacks:
   without the fix).
 No game files or lifted function body are used.
 
-python -I -B tests/test_song_note_cue.py [--cc gcc]
+python -I -B tests/test_song_note_cue.py [--cc clang] [--cargo cargo]
 """
 import argparse
 import subprocess
@@ -35,11 +35,12 @@ import sys
 import tempfile
 from pathlib import Path
 
-RUN_ALL_ARGS = ["--cc", "gcc"]
+RUN_ALL_ARGS = ["--cc", "{clang}", "--cargo", "{cargo}"]
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves this folder off the path)
-from sitecheck import site, callback, hooks, slot  # noqa: E402
+from sitecheck import site, callback, slot  # noqa: E402
+import sitehooks  # noqa: E402
 
 OLD = "    c->x[0] = hos_oot_song_cue(%d, c->x[0]);   /* (nx2/oot_patches.py: the note flag once a note above 60 fps) */\n"
 
@@ -65,7 +66,7 @@ def hooked(on=1):
     sites = (site("song.noteCue", "f_832b2af0", "before", 0x194), site("song.noteCueOther", "f_832b2dc0", "before", 0x114))
     text = LIFTED
     for x, call in zip(sites, (PLAYED_CALL, OTHER_CALL)):
-        text = text.replace(call, call + hooks.line(x) + "\n", 1)
+        text = text.replace(call, call + sitehooks.line(x) + "\n", 1)
     return (callback("int hos_site_song_cue_played(") + "\n" + callback("int hos_site_song_cue_other(") + "\n"
             + "".join(slot(x, on) for x in sites) + text)
 
@@ -234,16 +235,19 @@ def host_file(source):
 def build_and_run(cc, update, directory):
     host = host_file((ROOT / "host" / "oot_high_fps.c").read_text(encoding="utf-8"))
     source, binary = Path(directory) / "fixture.c", Path(directory) / "fixture.exe"
-    source.write_text(RUNTIME + host + "\n" + update.replace('#include "a64.h"\n', "") + FRAMES, encoding="utf-8")
+    text = RUNTIME + host + "\n" + update.replace('#include "a64.h"\n', "") + FRAMES
+    source.write_text(text, encoding="utf-8")
     subprocess.run([cc, "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-I", str(ROOT / "host"),
-                    str(source), "-o", str(binary), "-lm"], check=True)
+                    str(source), *sitehooks.objects(directory, text), "-o", str(binary), "-lm"], check=True)
     return subprocess.run([str(binary)], text=True, capture_output=True, timeout=60)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cc", default="gcc")
+    parser.add_argument("--cc", default="clang")
+    parser.add_argument("--cargo")
     args = parser.parse_args()
+    sitehooks.use(args.cc, args.cargo)
     old = LIFTED.replace(PLAYED_CALL, PLAYED_CALL + OLD % 0, 1).replace(OTHER_CALL, OTHER_CALL + OLD % 1, 1)
     with tempfile.TemporaryDirectory(prefix="song-note-cue-") as directory:
         for what, update in (("the hooks", hooked()), ("the text patch", old)):

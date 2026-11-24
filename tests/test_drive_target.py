@@ -9,7 +9,7 @@ the pull-up fell 0.3 m short and Link slid back on the lip (issue 1494). The sit
 copy's load of the body; host/oot_sites.c) have the host add last update's shortfall to the target before it is read.
 
 An authored f_804f5030 (the game's gate to the path, the controller's flags +0x100 bit 0x80, then both copies of the path's
-load of the body and reads of the target as the lift writes them) is built with the sites' hooks as the lifted code runs them (tests/sitetable.py)
+load of the body and reads of the target as the lift writes them) is built with the sites' hooks as the lift lowers them (tests/sitehooks.py)
 and, side by side, with the text patch's lines they replaced (OLD_CALL, as main had them), each compiled with the host's
 part cut from host/oot_high_fps.c (Link's body and his update count from his components, the target's carry); guest memory,
 the time object and the switches are stand-ins. Each update calls hos_oot_note_link (Link's update, host/hos_main.c), then
@@ -39,7 +39,7 @@ the body update; a stand-in physics moves the body by the measured share of the 
   (the_drive_target_sites_are_each_found_once_at_their_copy).
 No game files or lifted function body are used.
 
-python -I -B tests/test_drive_target.py [--cc gcc]
+python -I -B tests/test_drive_target.py [--cc clang] [--cargo cargo]
 """
 import argparse
 import subprocess
@@ -47,12 +47,13 @@ import sys
 import tempfile
 from pathlib import Path
 
-RUN_ALL_ARGS = ["--cc", "gcc"]
+RUN_ALL_ARGS = ["--cc", "{clang}", "--cargo", "{cargo}"]
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))   # (python -I leaves the check's own folder off the path)
 from srccut import between, block  # noqa: E402
-from sitecheck import BUILD, site, callback, hooks, slot  # noqa: E402
+from sitecheck import BUILD, site, callback, load, slot  # noqa: E402
+import sitehooks  # noqa: E402
 
 
 def ldr_x(rt, rn, imm):
@@ -90,7 +91,7 @@ def placed(sites):
         if x.point is not None or x.fingerprint is not None or x.guards or x.inside is not None:
             raise SystemExit("FAIL: %s is found by more than its signature (jump.takeoffVelocity is found from "
                              "physics.driveTargetOther's place, which the resolver gives without the lift)" % x.name)
-    velocity = {s.name: s for s in hooks.load(BUILD)}["jump.takeoffVelocity"]
+    velocity = {s.name: s for s in load(BUILD)}["jump.takeoffVelocity"]
     if velocity.inside != sites[1].name or velocity.point is None or velocity.point.start != sites[1].name:
         raise SystemExit("FAIL: jump.takeoffVelocity is no longer found from physics.driveTargetOther: this check's reason "
                          "for keeping that site's signature alone is gone")
@@ -124,7 +125,7 @@ def hooked(sites):
     """UPDATE with each site's hook after its copy's load of the body (x23, then x24)"""
     out = UPDATE
     for reg, x in zip((23, 24), sites):
-        out = out.replace(load_line(reg), load_line(reg) + hooks.line(x) + "\n", 1)
+        out = out.replace(load_line(reg), load_line(reg) + sitehooks.line(x) + "\n", 1)
     return out
 
 FIXTURE = r'''#include <stdarg.h>
@@ -377,16 +378,20 @@ int main(void) {
 def build_and_run(cc, update, host, directory):
     source, binary = Path(directory) / "fixture.c", Path(directory) / "fixture.exe"
     stubs = "" if host else "static void hos_oot_note_link(uint64_t components) { (void)components; }\n"
-    source.write_text(FIXTURE.replace("@HOST@", host + stubs).replace("@UPDATE@", update), encoding="utf-8")
+    text = FIXTURE.replace("@HOST@", host + stubs).replace("@UPDATE@", update)
+    source.write_text(text, encoding="utf-8")
     subprocess.run([cc, "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-Wno-unused-const-variable",
-                    "-Wno-unused-label", "-I", str(ROOT / "host"), str(source), "-o", str(binary), "-lm"], check=True)
+                    "-Wno-unused-label", "-I", str(ROOT / "host"), str(source), *sitehooks.objects(directory, text),
+                    "-o", str(binary), "-lm"], check=True)
     return subprocess.run([str(binary)], text=True, capture_output=True, timeout=30)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cc", default="gcc")
+    parser.add_argument("--cc", default="clang")
+    parser.add_argument("--cargo")
     args = parser.parse_args()
+    sitehooks.use(args.cc, args.cargo)
     sites = (site("physics.driveTarget", "f_804f5030", "after", 0x1b4),
              site("physics.driveTargetOther", "f_804f5030", "after", 0xe6c))
     placed(sites)

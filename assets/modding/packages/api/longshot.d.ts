@@ -8589,8 +8589,15 @@ declare module "longshot/ui" {
   export type IconName = "heart" | "heart-empty" | "rupee" | "arrow-up" | "arrow-down" | "arrow-left" | "arrow-right" |
     "check" | "cross" | "plus" | "minus" | "gear" | "star" | "map-pin" | "info" | "warning" | "clock" | "eye" | "lock" |
     "bell" | "home" | "search" | "person" | "flag" | "sword" | "shield" | "key" | "dot" | "circle" | "square";
-  /** A built-in icon, size a text's (default "body", 27 virtual px), in color (default the text's). */
-  export function Icon(props: LayoutProps & { name: IconName; color?: Color; size?: TextSize }): UiNode;
+  /**
+   * A built-in icon (`name`), size a text's (default "body", 27 virtual px), in color (default the text's); or the game's
+   * own icon of an item (`item`, the item's name as `items.held()` and `content.read` give it: "Item_Bomb", a mod's new
+   * item's too), drawn as the game's picture in that square, tinted only when color is given. The game reads it from
+   * its own files and the mod never sees its pixels; one that cannot be read is drawn as an empty place.
+   */
+  export function Icon(
+    props: LayoutProps & ({ name: IconName; item?: never } | { item: string; name?: never }) & { color?: Color; size?: TextSize },
+  ): UiNode;
   export interface BadgeProps extends LayoutProps, ChildrenProps {
     color?: Color;
     padding?: Padding;
@@ -8738,8 +8745,13 @@ declare module "longshot/ui" {
   export type HudRegion = "top-left" | "top" | "top-right" | "left" | "center" | "right" | "bottom-left" | "bottom"
     | "bottom-right";
   export interface HudProps extends BoxProps, ChildrenProps {
-    /** Its cell of the screen's 3x3 grid (default top-left). */
+    /** Its cell of the screen's 3x3 grid (default top-left). The player may move it to another, or hide it. */
     region?: HudRegion;
+    /** Its name among this mod's HUD roots, which the player's place for it (the Mods tab's HUD layout) is kept by
+     *  across starts; without one, its place among them in the order mounted. */
+    id?: string;
+    /** What the Mods tab's HUD layout calls it (an entry of the registry "hud" for its id names it too). */
+    title?: string;
     /** Its place across the region. */
     anchor?: "start" | "center" | "end";
     /** From the screen's edges (default 32). */

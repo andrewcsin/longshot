@@ -75,7 +75,7 @@ const P = {
   size: ["size", 0, 4096, set("Text", "Icon", "Spacer")],
   weight: ["enum", 0, WEIGHT, set("Text")],
   outline: ["bool", 0, 0, set("Text", "Badge", "Row", "Column", "Stack", "Grid", "Scroll", "Section", "Hud", "World")],
-  title: ["str", 0, 256, set("Section", "Tab", "Window", "DebugPage")],
+  title: ["str", 0, 256, set("Section", "Tab", "Window", "DebugPage", "Hud")],
   label: ["str", 0, 256, set("Toggle", "Choice", "Slider", "TextInput", "Keybind")],
   help: ["str", 0, 1024, INPUTS],
   placeholder: ["str", 0, 256, set("TextInput")],
@@ -97,7 +97,7 @@ const P = {
   region: ["enum", 0, REGION, set("Hud")],
   anchor: ["enum", 0, ANCHOR, set("Hud")],
   margin: ["num", 0, 512, set("Hud")],
-  id: ["str", 1, 64, set("Window")],
+  id: ["str", 1, 64, set("Window", "Hud")],
   at: ["at", 0, 0, set("World")],
   offset: ["vec", -100, 100, set("World")],
   maxDistance: ["num", 0.5, WORLD_FAR, set("World")],
@@ -124,6 +124,7 @@ const P = {
   onPointer: ["event", 0, 0, set("Canvas")],
   textAlign: ["enum", 0, ANCHOR, set("Text")],
   follow: ["enum", 0, FOLLOW, set("Scroll", "List")],
+  item: ["item", 1, 63, set("Icon")],
 };
 
 const bytes = (s) => Buffer.byteLength(s, "utf8");
@@ -191,6 +192,11 @@ function checkProp(type, name, v) {
     case "icon":
       refuseIf(!ICONS.includes(v), `Icon's "name" is one of the built-in icons ("heart", "rupee", "star"...: `
         + `docs/modding/ui.md lists them), not "${typeof v === "string" ? v.slice(0, 40) : "?"}"`);
+      break;
+    case "item":   // (the game's icon of an item: shown by the game, never here)
+      refuseIf(typeof v !== "string" || !/^[A-Za-z0-9_]{1,63}$/.test(v),
+        `Icon's "item": "${typeof v === "string" ? v.slice(0, 40) : "?"}" is not an item's name (the game's, as `
+        + `items.held() and content.read name it: "Item_Bomb")`);
       break;
     case "pad":
       refuseIf(!((isNum(v) && v >= lo && v <= hi) || (Array.isArray(v) && (v.length === 2 || v.length === 4)

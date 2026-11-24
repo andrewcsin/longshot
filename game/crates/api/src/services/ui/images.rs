@@ -2,6 +2,11 @@
 //! of the game side's (`lsmod-images`, made at the first image any mod shows, below the game's threads), capped by
 //! image and by mod (`ui_images.c`). assets/modding/docs/ui-channel.md, Images.
 //!
+//! Two more sources share the set and its caps: the game's icon of an item (`<Icon item>`), read from the game's own
+//! UI textures through the host's [`ItemIcons`] on the same thread, and a thumbnail of the picture the mod captured
+//! (`longshot/capture`, an `Image`'s `src` of its token), whose pixels the capture service holds. Neither ever reaches
+//! a script: their pixels go to the renderer alone.
+//!
 //! The decoding thread only reads a job's folder and path and writes its answer under the job's lock; every state a
 //! snapshot can see is changed on the main thread ([`ImageSet::frame`], at the frame's end), so a snapshot's view of an
 //! image never changes. An image is one file of one mod: the nodes and draw lists naming it share it. The mod's set
@@ -14,6 +19,7 @@ use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use crate::disk::Disk;
+use crate::services::host::ItemIcons;
 
 use super::snapshot::{Image as SnapImage, image_state};
 
@@ -58,21 +64,98 @@ pub fn path_ok(p: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// A thumbnail's `src`: this, then its number (no path of a mod's file has a ':').
+pub const CAPTURE_PREFIX: &str = "capture:";
+
+/// Whether `name` is an item's name as `<Icon item>` takes it (an actor's of the game's: letters, digits and '_', 1 to
+/// 63 bytes); `Err` says why not.
+pub fn item_ok(name: &str) -> Result<(), String> {
+    if name.is_empty() || name.len() > 63 || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
+        let shown: String = name.chars().take(40).collect();
+        return Err(format!(
+            "\"{shown}\" is not an item's name (the game's, as items.held() and content.read name it: \"Item_Bomb\")"
+        ));
+    }
+    Ok(())
+}
+
+/// Where an image's pixels come from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Source {
+    /// A PNG of the mod's folder, by its path.
+    File(String),
+    /// The game's icon of an item, by the item's name.
+    Item(String),
+    /// A thumbnail the mod captured, by its `src`.
+    Capture(String),
+}
+
+impl std::fmt::Display for Source {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Source::File(p) => f.write_str(p),
+            Source::Item(n) => write!(f, "(the icon of {n})"),
+            Source::Capture(t) => write!(f, "(the thumbnail {t})"),
+        }
+    }
+}
+
+/// A thumbnail's pixels as the capture service has them.
+#[derive(Debug, Clone)]
+pub enum Captured {
+    /// Not taken yet.
+    Waiting,
+    /// Its pixels: width, height, RGBA8.
+    Ready(u32, u32, Arc<[u8]>),
+    /// It failed, or the mod has no thumbnail of that `src`.
+    Failed(String),
+}
+
+/// What a set's frame reads its images from.
+pub struct Sources<'a> {
+    /// The mod's folder.
+    pub root: Option<&'a PathBuf>,
+    /// The files.
+    pub disk: &'a Arc<dyn Disk>,
+    /// The game's item icons (none: an item's icon fails).
+    pub icons: Option<&'a Arc<dyn ItemIcons>>,
+    /// The mod's thumbnails, by their `src`.
+    pub captured: &'a dyn Fn(&str) -> Captured,
+}
+
 /// The decoding thread's answer: the pixels, or why not.
 type Answer = Result<(u32, u32, Vec<u8>), String>;
 
+/// What the thread does for one image.
+enum Work {
+    /// A PNG of the mod's folder.
+    File { root: Option<PathBuf>, path: String, disk: Arc<dyn Disk> },
+    /// The game's icon of an item.
+    Item { name: String, icons: Option<Arc<dyn ItemIcons>> },
+}
+
 /// One image to decode: what the thread reads, and where it puts its answer.
 struct Job {
-    root: Option<PathBuf>,
-    path: String,
-    disk: Arc<dyn Disk>,
+    work: Work,
+    label: String,
     answer: Mutex<Option<Answer>>,
 }
 
 impl Job {
     fn run(&self) -> Answer {
-        let Some(root) = &self.root else { return Err("the mod has no folder to read it from".into()) };
-        let bytes = self.disk.read_inside(root, &self.path, IMAGE_FILE_BYTES).map_err(|e| e.to_string())?;
+        let (root, path, disk) = match &self.work {
+            Work::Item { name, icons } => {
+                let Some(icons) = icons else { return Err("this game has no reader of its item icons".into()) };
+                let (w, h, px) = icons.icon(name)?;
+                if w == 0 || h == 0 || w > IMAGE_SIDE || h > IMAGE_SIDE || px.len() != (w as usize) * (h as usize) * 4 {
+                    return Err(format!("its icon is {w} x {h} pixels: not one the mods' UI shows"));
+                }
+                return Ok((w, h, px));
+            }
+            Work::File { root, path, disk } => (root, path, disk),
+        };
+        let Some(root) = root else { return Err("the mod has no folder to read it from".into()) };
+        let bytes = disk.read_inside(root, path, IMAGE_FILE_BYTES).map_err(|e| e.to_string())?;
         let img = content::assets::png::decode_rgba(&bytes, IMAGE_SIDE).map_err(|e| e.to_string())?;
         if (img.width as usize) * (img.height as usize) * 4 > IMAGE_BYTES {
             return Err(format!(
@@ -122,7 +205,7 @@ struct JobRef(Arc<Job>);
 
 impl std::fmt::Debug for JobRef {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0.path)
+        f.write_str(&self.0.label)
     }
 }
 
@@ -130,7 +213,7 @@ impl std::fmt::Debug for JobRef {
 #[derive(Debug, Clone)]
 struct Entry {
     id: u32,
-    path: String,
+    source: Source,
     state: State,
     why: String,
     told: bool,
@@ -144,20 +227,37 @@ pub struct ImageSet {
 }
 
 impl ImageSet {
-    /// The mod's image of `path`, made (its decoding queued at the frame's end) when it has none: its id. `Err`: a
-    /// path [`path_ok`] refuses, or a new image past [`IMAGES`].
-    pub fn get(&mut self, path: &str) -> Result<u32, String> {
-        path_ok(path)?;
-        if let Some(e) = self.entries.iter().find(|e| e.path == path) {
+    /// The mod's image of `src`, made (its decoding queued at the frame's end) when it has none: its id. A `src` is
+    /// a path of the mod's folder, or a thumbnail's ([`CAPTURE_PREFIX`]). `Err`: a path [`path_ok`] refuses, or a new
+    /// image past [`IMAGES`].
+    pub fn get(&mut self, src: &str) -> Result<u32, String> {
+        if let Some(n) = src.strip_prefix(CAPTURE_PREFIX) {
+            if n.is_empty() || n.len() > 20 || !n.bytes().all(|c| c.is_ascii_digit()) {
+                return Err(format!("\"{}\" is not a thumbnail's src", src.chars().take(40).collect::<String>()));
+            }
+            return self.of(Source::Capture(src.to_owned()));
+        }
+        path_ok(src)?;
+        self.of(Source::File(src.to_owned()))
+    }
+
+    /// The game's icon of the item `name` (`<Icon item>`): its id, as [`ImageSet::get`]'s.
+    pub fn item(&mut self, name: &str) -> Result<u32, String> {
+        item_ok(name)?;
+        self.of(Source::Item(name.to_owned()))
+    }
+
+    fn of(&mut self, source: Source) -> Result<u32, String> {
+        if let Some(e) = self.entries.iter().find(|e| e.source == source) {
             return Ok(e.id);
         }
         if self.entries.len() >= IMAGES {
-            let shown: String = path.chars().take(80).collect();
-            return Err(format!("a mod may show {IMAGES} image files at once (\"{shown}\" would be one more)"));
+            let shown: String = source.to_string().chars().take(80).collect();
+            return Err(format!("a mod may show {IMAGES} images at once (\"{shown}\" would be one more)"));
         }
         // (wrapping: ids are never given back, and every mod's batches count; 0 is no image's)
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed).wrapping_add(1).max(1);
-        self.entries.push(Entry { id, path: path.to_owned(), state: State::New, why: String::new(), told: false });
+        self.entries.push(Entry { id, source, state: State::New, why: String::new(), told: false });
         Ok(id)
     }
 
@@ -207,19 +307,46 @@ impl ImageSet {
     }
 
     /// The main thread, once a frame: the new images' decoding queued, the decoded ones taken (counted against the
-    /// mod: past [`IMAGES_BYTES`] one fails), each failure logged once. `true` when an image a snapshot lists changed.
-    pub fn frame(&mut self, mod_id: &str, root: Option<&PathBuf>, disk: &Arc<dyn Disk>) -> bool {
+    /// mod: past [`IMAGES_BYTES`] one fails), a thumbnail taken once the capture service has it, each failure logged
+    /// once. `true` when an image a snapshot lists changed.
+    pub fn frame(&mut self, mod_id: &str, from: &Sources<'_>) -> bool {
         let mut changed = false;
         let mut bytes = self.bytes;
         for e in &mut self.entries {
+            if let (State::New, Source::Capture(src)) = (&e.state, &e.source) {
+                match (from.captured)(src) {
+                    Captured::Waiting => {}
+                    Captured::Ready(_, _, px) if bytes + px.len() > IMAGES_BYTES => {
+                        e.why = format!(
+                            "the mod's images would come to {} bytes, over the {IMAGES_BYTES} a mod's may",
+                            bytes + px.len()
+                        );
+                        e.state = State::Failed;
+                        changed = true;
+                    }
+                    Captured::Ready(w, h, px) => {
+                        bytes += px.len();
+                        e.state = State::Ready { w, h, rgba: px };
+                        changed = true;
+                    }
+                    Captured::Failed(why) => {
+                        e.why = why;
+                        e.state = State::Failed;
+                        changed = true;
+                    }
+                }
+            }
             match &e.state {
-                State::New => {
-                    let job = Arc::new(Job {
-                        root: root.cloned(),
-                        path: e.path.clone(),
-                        disk: Arc::clone(disk),
-                        answer: Mutex::new(None),
-                    });
+                State::New if !matches!(e.source, Source::Capture(_)) => {
+                    let work = match &e.source {
+                        Source::Item(name) => Work::Item { name: name.clone(), icons: from.icons.cloned() },
+                        _ => Work::File {
+                            root: from.root.cloned(),
+                            path: e.source.to_string(),
+                            disk: Arc::clone(from.disk),
+                        },
+                    };
+                    let job = Arc::new(Job { work, label: e.source.to_string(), answer: Mutex::new(None) });
                     let sent = decoder().is_some_and(|tx| {
                         tx.lock().unwrap_or_else(PoisonError::into_inner).send(Arc::clone(&job)).is_ok()
                     });
@@ -253,11 +380,14 @@ impl ImageSet {
                         }
                     }
                 }
-                State::Ready { .. } | State::Failed => {}
+                State::New | State::Ready { .. } | State::Failed => {}
             }
             if matches!(e.state, State::Failed) && !e.told {
                 e.told = true;
-                host_sys::log::warn(&format!("script runtime: {mod_id}: its image {} is not shown: {}", e.path, e.why));
+                host_sys::log::warn(&format!(
+                    "script runtime: {mod_id}: its image {} is not shown: {}",
+                    e.source, e.why
+                ));
             }
         }
         self.bytes = bytes;
@@ -306,7 +436,7 @@ mod tests {
         for i in 1..IMAGES {
             s.get(&format!("i{i}.png")).unwrap();
         }
-        assert!(s.get("one-more.png").unwrap_err().contains("64 image files"));
+        assert!(s.get("one-more.png").unwrap_err().contains("64 images"));
         s.retain(&[a].into_iter().collect());
         assert_eq!(s.len(), 1);
         assert_eq!(s.view(a).map(|v| v.state), Some(image_state::LOADING));
@@ -319,10 +449,70 @@ mod tests {
         let mut s = ImageSet::default();
         let id = s.get("none.png").unwrap();
         let root = PathBuf::from("/m");
-        s.frame("me/a", Some(&root), &disk);
+        let from = Sources { root: Some(&root), disk: &disk, icons: None, captured: &|_| Captured::Waiting };
+        s.frame("me/a", &from);
         s.settle();
-        assert!(s.frame("me/a", Some(&root), &disk));
+        assert!(s.frame("me/a", &from));
         assert_eq!(s.view(id).map(|v| v.state), Some(image_state::FAILED));
         assert_eq!(s.bytes(), 0);
+    }
+}
+
+#[cfg(test)]
+mod more_tests {
+    use super::*;
+    use crate::disk::MemDisk;
+
+    /// The game's icons, made up: a 2 x 1 icon for `Item_Bomb`, none for anything else.
+    struct Icons;
+    impl ItemIcons for Icons {
+        fn icon(&self, item: &str) -> Result<(u32, u32, Vec<u8>), String> {
+            if item == "Item_Bomb" { Ok((2, 1, vec![9; 8])) } else { Err("the game has no icon of that name".into()) }
+        }
+    }
+
+    #[test]
+    fn an_items_icon_is_read_through_the_games_reader() {
+        host_sys::fake::reset();
+        let disk: Arc<dyn Disk> = Arc::new(MemDisk::new());
+        let icons: Arc<dyn ItemIcons> = Arc::new(Icons);
+        let mut s = ImageSet::default();
+        assert!(s.item("Item Bomb").is_err() && s.item("").is_err());
+        let bomb = s.item("Item_Bomb").unwrap();
+        assert_eq!(s.item("Item_Bomb").unwrap(), bomb, "one image an item");
+        assert_ne!(s.get("Item_Bomb.png").unwrap(), bomb, "a file of that name is another image");
+        let none = s.item("Item_Nothing").unwrap();
+        let from = Sources { root: None, disk: &disk, icons: Some(&icons), captured: &|_| Captured::Waiting };
+        s.frame("me/a", &from);
+        s.settle();
+        assert!(s.frame("me/a", &from));
+        let v = s.view(bomb).unwrap();
+        assert_eq!((v.state, v.w, v.h), (image_state::READY, 2, 1));
+        assert_eq!(s.view(none).map(|v| v.state), Some(image_state::FAILED));
+        assert_eq!(s.bytes(), 8);
+    }
+
+    #[test]
+    fn a_thumbnail_is_shown_once_the_capture_service_has_it() {
+        host_sys::fake::reset();
+        let disk: Arc<dyn Disk> = Arc::new(MemDisk::new());
+        let mut s = ImageSet::default();
+        assert!(s.get("capture:x").is_err() && s.get("capture:").is_err());
+        let t = s.get("capture:7").unwrap();
+        let other = s.get("capture:8").unwrap();
+        let ready = std::cell::Cell::new(false);
+        let captured = |src: &str| match src {
+            "capture:7" if ready.get() => Captured::Ready(1, 1, Arc::from(vec![1u8, 2, 3, 4])),
+            "capture:7" => Captured::Waiting,
+            _ => Captured::Failed("the mod has no such thumbnail".into()),
+        };
+        let from = Sources { root: None, disk: &disk, icons: None, captured: &captured };
+        assert!(s.frame("me/a", &from), "the unknown one failed");
+        assert_eq!(s.view(t).map(|v| v.state), Some(image_state::LOADING));
+        assert_eq!(s.view(other).map(|v| v.state), Some(image_state::FAILED));
+        ready.set(true);
+        assert!(s.frame("me/a", &from));
+        assert_eq!(s.view(t).map(|v| (v.state, v.w)), Some((image_state::READY, 1)));
+        assert!(!s.frame("me/a", &from), "nothing more");
     }
 }

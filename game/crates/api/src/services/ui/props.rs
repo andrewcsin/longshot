@@ -283,9 +283,10 @@ pub enum P {
     TextAlign,
     OnOpen,
     Follow,
+    Item,
 }
 
-const P_COUNT: usize = 62;
+const P_COUNT: usize = 63;
 
 struct Prop {
     name: &'static str,
@@ -457,6 +458,8 @@ static PROPS: [Prop; P_COUNT] = [
     ev("onOpen", want::OPEN, e(El::DebugPage)),
     // (a Scroll or a List kept at its end while it is at its end)
     pr("follow", K::Enum, None, 0.0, 0.0, FOLLOW_NAMES, e(El::Scroll) | e(El::List)),
+    // (an Icon of the game's own: the item's icon, by its name)
+    pr("item", K::Str, None, 1.0, 63.0, &[], e(El::Icon)),
 ];
 
 /// A Choice's options, at most.
@@ -645,7 +648,7 @@ fn clear_prop(p: &mut Props, k: P) {
     let n = &mut p.look;
     p.has &= !(1u64 << k as u32);
     let d = &PROPS[k as usize];
-    if k == P::Src {
+    if k == P::Src || k == P::Item {
         p.image = None;
     }
     if k == P::Name {
@@ -801,6 +804,7 @@ const P_ALL: [P; P_COUNT] = {
         TextAlign,
         OnOpen,
         Follow,
+        Item,
     ]
 };
 
@@ -917,6 +921,11 @@ fn apply_prop(images: &mut ImageSet, p: &mut Props, t: Element, name: &str, v: &
             if k == P::Src {
                 // (the mod's image of that file: shared with its other nodes that show it, decoded once)
                 let id = images.get(s).map_err(|why| format!("Image's \"src\": {why}"))?;
+                p.image = Some(id);
+            }
+            if k == P::Item {
+                // (the game's icon of that item, read from its own textures: drawn in the Icon's place)
+                let id = images.item(s).map_err(|why| format!("Icon's \"item\": {why}"))?;
                 p.image = Some(id);
             }
             if let Some(slot) = d.s {

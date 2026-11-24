@@ -403,6 +403,15 @@ pub trait UiSink: Send + Sync {
     }
 }
 
+/// The game's own item icons, for `<Icon item>` (`ui/images.rs`): an item's icon in the pause menu's textures, a mod's
+/// new item's too (the file the game is served), made RGBA8 by the renderer's decoder. Called on the images' thread;
+/// the pixels go to the renderer alone, never to a script.
+pub trait ItemIcons: Send + Sync {
+    /// The icon of the item `item` (an actor's name, checked by the caller): its width, height and RGBA8 pixels, or
+    /// why there is none.
+    fn icon(&self, item: &str) -> Result<(u32, u32, Vec<u8>), String>;
+}
+
 /// What the renderer draws of what mods ask of it. A feature it does not draw is absent (`has()` false, its calls
 /// NotAvailableError) and a prompt is not asked, rather than a mod waiting for ever for what no one shows.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -440,6 +449,8 @@ pub struct Hosts {
     pub in_place: Option<Arc<dyn InPlace>>,
     /// Where the mods' UI goes.
     pub ui: Option<Arc<dyn UiSink>>,
+    /// The game's item icons, for `<Icon item>`.
+    pub icons: Option<Arc<dyn ItemIcons>>,
     /// What the renderer draws of the mods' asks (nothing: [`Drawn::default`]).
     pub drawn: Drawn,
 }

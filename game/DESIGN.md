@@ -1040,6 +1040,9 @@ port departs from the design below:
   own SettingsPage, Start again, Move in the list) and the permission prompt, over the snapshot's rows by id, as the
   branch's `modpage` drawing did over its index calls. A folder's cheats are on its page (`GameModRow.cheats_folder`
   names the folder the cheats system mod lists them under); a cheat of a folder with no row would stay on the list.
+- A mod's code modules (`exefs/subsdk*`) are a line of their own on its page, **Code modules** (`TabRow::modules`,
+  `GameModRow.modules`: `modules_note`), each built in, waiting for a build or left out and why; its note no longer
+  carries them, and what it has counts them.
 - The list has lines of its own: **Reload the map to see the change** first, while `services::reload` offers it
   (`TabSnapshot::reload`, `GameModsSnapshot.reload_*`; `game_mod_edit` op 6 calls `MapReload::now` at once, from the
   menu's thread); **Restart now** while the order or a switch waits for the next start (`changed`; the restart

@@ -225,6 +225,8 @@ pub struct GameModRow {
     pub permissions: *const GameModPermission,
     /// The name of its folder when it brings cheats (`hos_cheat_info`'s mod: its page lists them), `""` none.
     pub cheats_folder: *const c_char,
+    /// What the build did with its code modules (its page's Code modules line), `""` none.
+    pub modules: *const c_char,
 }
 
 /// `game.h`'s `GameModKeybind`: one binding of the Keybinds page.
@@ -576,6 +578,7 @@ impl Arena {
             npermissions: 0,
             permissions: core::ptr::null(),
             cheats_folder: self.s(&r.cheats_folder),
+            modules: self.s(&r.modules),
         };
         let Some(p) = &r.page else { return out };
         let settings: Vec<GameModSetting> = p.settings.iter().filter_map(|s| self.setting(s)).collect();
@@ -1067,6 +1070,7 @@ mod tests {
             dependents: vec!["Map".into()],
             page,
             cheats_folder: if id == "local/fps" { "fps".into() } else { String::new() },
+            modules: if id == "local/fps" { "Code module subsdk0: built in.".into() } else { String::new() },
         };
         TabSnapshot {
             rows: vec![row("a/hud", Some(page)), row("local/fps", None)],
@@ -1148,6 +1152,7 @@ mod tests {
             (String::new(), "fps".into()),
             "its cheats' folder"
         );
+        assert_eq!(s(rows[1].modules), "Code module subsdk0: built in.");
         assert_eq!(rows[0].ndependents, 1);
         // SAFETY: ndependents strings.
         assert_eq!(s(unsafe { *rows[0].dependents }), "Map");

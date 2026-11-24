@@ -245,8 +245,9 @@ The other unsafe code route is the one emulator mods already use, and it needs n
   started after the game's modules. A module is **left out**, with why, when it is not a module the loader reads, is
   larger than 64 MB, or makes or maps code memory at its start-up (exlaunch and the like write branches into the game's
   code then, and translated code has none to write into; running that start-up at build time in a confined emulator
-  is not built). A replacement `main`, `sdk` or `rtld` is never loaded. The Mods tab says for each module "built in",
-  "waits for a build" or "left out" (`exefs_modules.txt` in the game folder).
+  is not built). A replacement `main`, `sdk` or `rtld` is never loaded. The mod's page in the Mods tab says for each
+  module, on its Code modules line, "built in", "waits for a build" or "left out" (`exefs_modules.txt` in the game
+  folder).
 
 The game presents them as it presents a mod's own sites: the same warning, the same acceptance by hash, the same
 "Waits for a build" and Rebuild for mods ([the loader's contract](../../../docs/dev/reference/mods.md)). A mod that

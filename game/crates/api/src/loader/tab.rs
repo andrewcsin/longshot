@@ -89,6 +89,9 @@ pub struct TabRow {
     pub dependents: Vec<String>,
     /// Its page, for a manifest mod.
     pub page: Option<Page>,
+    /// What the build did with its code modules (`exefs/subsdk*`): each built in, waiting for a build or left out and
+    /// why ([`super::modules_note`]), `""` for a mod without (its page's Code modules line).
+    pub modules: String,
     /// The name of its folder when it brings cheats (what the cheats system mod names it by: its page lists them), `""`
     /// for a mod without.
     pub cheats_folder: String,
@@ -349,6 +352,7 @@ pub(super) fn row_of(l: &Loader, i: usize, services: Option<&Services>) -> TabRo
         build: r.waits_build || exefs_waits,
         dependents: l.dependents(&r.id),
         page,
+        modules: super::modules_note(&r.modules, r.enabled).trim_end().to_owned(),
         cheats_folder: match r.kind {
             RowKind::Files { cheats: true, .. } => {
                 r.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()

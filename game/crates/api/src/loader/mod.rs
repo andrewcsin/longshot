@@ -18,7 +18,10 @@
 //!
 //! What a row's files are served as (the RomFS layers, archives, the size table) is the content layer's: the loader
 //! publishes the start's layers from the mods that load ([`Loader::publish_layers`]), in the list's order. Cheats are
-//! the cheats system mod's; hot reload is not ported.
+//! the cheats system mod's.
+//!
+//! Hot reload: the loader owns the watch ([`crate::watch`], started at the end of [`Loader::start`]) and reloads a
+//! folder script mod when its files change or a reload is asked for ([`Loader::reload`], at the frame's end).
 //!
 //! Script mods start through [`ScriptHost`]; native system mods through [`Mod`]. After the scan everything here runs
 //! on the main thread; the Mods tab's thread reads a published snapshot ([`TabHandle`]) and queues its edits there.
@@ -43,6 +46,7 @@ use crate::script::{ScriptHost, ScriptMod};
 use crate::services::Services;
 use crate::settings::options::{self, OptionsFile};
 use crate::system::{self, SystemTable};
+use crate::watch::{Due, Mode, Reason, Watch};
 use list::{ListMod, ModsList};
 use resolve::{ListEntry, OffReason, Resolution};
 pub use tab::{ControlRow, Edit, PageStatus, TabHandle, TabRow, TabSnapshot};
@@ -331,6 +335,8 @@ pub struct Row {
     confine_wait: bool,
     restart_asked: bool,
     gone: bool,
+    /// Stopped for a reload: starts again at the next frame (a reap of the old instance is not its stop).
+    reloading: bool,
 }
 
 impl Row {
@@ -368,6 +374,7 @@ impl Row {
             confine_wait: false,
             restart_asked: false,
             gone: false,
+            reloading: false,
         }
     }
 
@@ -415,6 +422,10 @@ pub struct Loader {
     edits_done: u64,
     /// The system mods found, before the list puts them first (with their `legacySwitch`).
     pending_systems: Vec<(Row, Option<String>)>,
+    /// Hot reload's watch of the mods folder and `mods.json`.
+    watch: Arc<Watch>,
+    /// Shift+F8 was down at the last frame.
+    reload_key_was: bool,
     /// [`Loader::scan`] ran.
     scanned: bool,
     /// The order and the switches at the start ([`Loader::changed`] compares with it).
@@ -469,6 +480,7 @@ impl Loader {
     #[must_use]
     pub fn new(cfg: LoaderConfig) -> Self {
         let natives = cfg.native.iter().map(|&ctor| Native { ctor, instance: None }).collect();
+        let watch = Watch::new(Mode::from_switch((cfg.switch)("HOS_MODS_WATCH").as_deref()));
         Loader {
             cfg,
             found: Vec::new(),
@@ -487,9 +499,18 @@ impl Loader {
             tab_dirty: true,
             edits_done: 0,
             pending_systems: Vec::new(),
+            watch,
+            reload_key_was: false,
             scanned: false,
             start_key: KEY_NONE,
         }
+    }
+
+    /// Hot reload's watch: what the inspector's Reload and the control bridge's `mod_reload` ask through
+    /// ([`Watch::request`], any thread).
+    #[must_use]
+    pub fn watch(&self) -> Arc<Watch> {
+        Arc::clone(&self.watch)
     }
 
     /// The Mods tab's handle: its snapshot and its edits, for the menu's thread.
@@ -885,6 +906,7 @@ impl Loader {
             self.prepare(main, services, i);
         }
         self.publish(services);
+        self.watch_begin();
     }
 
     fn find_mods(&mut self, dir: &Path, rel: &str, depth: usize) {
@@ -1932,6 +1954,8 @@ impl Loader {
             self.tab_dirty = true;
         }
         self.native_frames(main, services);
+        // (dev.reloading, order 17, and the reloads, before lifecycle.stopping, 18: stopped here, started next frame)
+        self.watch_frame(main, services, scripts);
         if std::mem::take(&mut self.switch_dirty) {
             self.switch_frame(main, services, scripts);
             self.tab_dirty = true;
@@ -1999,8 +2023,14 @@ impl Loader {
             let root = self.rows[i].root.clone().unwrap_or_else(|| self.found[c].path.clone());
             services.set_mod_root(&id, Some(root.clone()));
             let sm = ScriptMod { id: id.clone(), root, entry: m.entry.clone().unwrap_or_default(), system };
-            scripts.start(main, services, &sm).map_err(|e| e.0)
+            let started = scripts.start(main, services, &sm).map_err(|e| e.0);
+            // (a folder reloads when it changes, even after its entry failed: not a package's or a system mod's)
+            if !self.found[c].package && !system {
+                self.watch.script(id.as_str(), Some(sm.root.as_path()), m.entry.as_deref());
+            }
+            started
         };
+        self.rows[i].reloading = false;
         match started {
             Ok(()) => {
                 self.rows[i].running = true;
@@ -2054,13 +2084,20 @@ impl Loader {
 
     /// A mod that stopped (its faults, a switch, its stop): what it made undone, its row's state as why.
     fn gone(&mut self, main: &MainThread, services: &mut Services, id: &ModId, why: &str) {
+        if let Some(i) = self.row(id.as_str())
+            && self.rows[i].reloading
+            && !self.rows[i].running
+        {
+            return; // (stopped for a reload, and handled then: it starts again at the next frame)
+        }
         services.mod_stopped(main, id);
         services.claims.get_mut().undeclare(id.as_str());
         let Some(i) = self.row(id.as_str()) else { return };
         let r = &mut self.rows[i];
         r.running = false;
         if std::mem::take(&mut r.turning_off) {
-            // (switched off, or a mod it needs was: off, not "stopped")
+            // (switched off, or a mod it needs was: off, not "stopped"; its folder no longer watched)
+            self.watch.script(id.as_str(), None, None);
             if r.switch_on && !r.off_why.is_empty() {
                 let w = r.off_why.clone();
                 r.set(State::NotLoaded, w);
@@ -2286,6 +2323,138 @@ impl Loader {
         }
         r.set(State::Pending, "");
         self.want_start = true;
+        true
+    }
+
+    // ---- hot reload (api::watch) ----
+
+    /// The watch started at the end of the start, with no mods too (one the launcher adds is found): the mods folder,
+    /// `mods.json` and each loaded folder whose files are served. Not in the game's test mode (it runs the files it
+    /// started with), at a safe start, or with `HOS_MODS_WATCH=0`; a folder script mod is still known to the watch, so
+    /// the inspector's Reload and Shift+F8 reload it.
+    fn watch_begin(&mut self) {
+        let tests = (self.cfg.switch)("HOS_MOD_TESTS").is_some_and(|v| !v.is_empty() && v != "0");
+        if !self.watch.mode().on() || tests || self.cfg.safe_start {
+            return;
+        }
+        for r in &self.rows {
+            if r.system || !self.loads(&r.id) {
+                continue;
+            }
+            let package = r.chosen.is_some_and(|c| self.found[c].package);
+            let module = self.manifest(&r.id).is_some_and(|m| m.content.is_some());
+            if !package && (r.files || module) {
+                self.watch.content(&r.path, module);
+            }
+        }
+        let (mods, list) = (self.cfg.mods_dir.clone(), self.cfg.list_path.clone());
+        self.watch.start(&mods, Some(&list));
+    }
+
+    /// The watch's step, at the frame's end (before the switches' stops): Shift+F8, then what is due.
+    fn watch_frame(&mut self, main: &MainThread, services: &mut Services, scripts: &mut dyn ScriptHost) {
+        self.reload_key();
+        let due = self.watch.frame(main);
+        if due.is_empty() {
+            return;
+        }
+        self.files_changed(&due);
+        for (id, reason) in &due.reloads {
+            self.reload(main, services, scripts, id, *reason);
+        }
+    }
+
+    /// Shift+F8, every player's: a reload of every watched folder mod (running, failed or stopped), at the press.
+    /// Every key reads up while the player's input is not the game's.
+    fn reload_key(&mut self) {
+        let down = host_sys::input::key_down("F8") == Some(true) && host_sys::input::key_down("Shift") == Some(true);
+        if down && !self.reload_key_was {
+            self.watch.all();
+        }
+        self.reload_key_was = down;
+    }
+
+    /// What changed in the mods folder besides scripts. The file layers' rebuild, the mods folder looked at again and
+    /// `mods.json` read again while the game runs are not in this build: the log says it applies at the next start.
+    fn files_changed(&self, due: &Due) {
+        let mut what = Vec::new();
+        if due.rescan {
+            what.push("the mods folder".to_owned());
+        }
+        if due.list {
+            what.push(self.cfg.list_path.display().to_string());
+        }
+        for c in &due.content {
+            what.push(format!("the files of {}", c.display()));
+        }
+        if !what.is_empty() {
+            log(&format!(
+                "mods: {} changed: it applies at the next start (while the game runs, this build reloads folder script mods only)",
+                what.join(", ")
+            ));
+        }
+    }
+
+    /// A reload of the folder script mod `id` (its files changed, or it was asked for), at the end of a frame: its
+    /// `dev.reloading` (order 17, to it alone, `{reason}`); its `dev.keep` values taken as JSON as the instance holds
+    /// them now (one that cannot be keeps its last copy, logged); its stop, without `lifecycle.stopping`, what the
+    /// listener asked to write dropped and everything it made undone; then a start from its files in a new runtime at
+    /// the next frame, its manifest not read again, with the grants of now. One that does not run (its entry failed,
+    /// it stopped) starts again. `false` when `id` has no row, or is neither running nor startable again.
+    pub fn reload(
+        &mut self,
+        main: &MainThread,
+        services: &mut Services,
+        scripts: &mut dyn ScriptHost,
+        id: &str,
+        reason: Reason,
+    ) -> bool {
+        let why = reason.why();
+        let Some(i) = self.row(id) else { return false };
+        if !self.rows[i].running {
+            // (no instance runs: its entry failed, or it stopped or faulted out; it starts again)
+            let again = self.rows_restart(i);
+            if again {
+                log(&format!("script runtime: {id}: starting again ({why})"));
+                self.tab_dirty = true;
+            }
+            return again;
+        }
+        let mid = ModId::new(id);
+        if let Some(n) = crate::services::event_number("dev.reloading") {
+            let payload = crate::value::Value::Record(vec![(
+                "reason".into(),
+                crate::value::Value::String(reason.name().into()),
+            )]);
+            scripts.fire(main, services, n, &payload, Some(&mid));
+        }
+        services.writes_drop(&mid); // (what that listener asked to write goes with it, as at a stop)
+        if scripts.stopped(&mid) {
+            // (it faulted its way out: it stays stopped, reaped at the frame's end, and starts again at its next change)
+            return true;
+        }
+        let mut kept = Vec::new();
+        for (key, value) in scripts.take_kept(&mid) {
+            match value {
+                Ok(j) => kept.push((key, j)),
+                Err(e) => warn(&format!(
+                    "script runtime: {id}: dev.keep(\"{key}\") is not kept across the reload ({e}): the next instance gets its last copy, or init's"
+                )),
+            }
+        }
+        services.dev_kept_at_stop(&mid, kept);
+        let stop_why = format!("reloading ({why})");
+        log(&format!("script runtime: {id}: {stop_why}"));
+        self.rows[i].reloading = true;
+        self.rows[i].running = false;
+        scripts.stop(main, &mid, &stop_why);
+        // (what it made undone now, as at any stop; its claims declared again for its start)
+        services.mod_stopped(main, &mid);
+        let m = self.manifest_of(i);
+        services.claims.get_mut().declare(id, &m.claims);
+        self.rows[i].set(State::Pending, "");
+        self.want_start = true;
+        self.tab_dirty = true;
         true
     }
 

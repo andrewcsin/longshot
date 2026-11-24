@@ -80,6 +80,8 @@ pub(crate) struct CallFrame {
     pub kept: bool,
     /// The exception of a callback the service called now (`call_now`): thrown again by the call.
     pub threw: Option<Val>,
+    /// The result is `dev.keep`'s value under this key (`CallHost::kept_as`).
+    pub kept_as: Option<String>,
 }
 
 /// The adapter's state of one runtime.
@@ -111,6 +113,8 @@ pub(crate) struct BindState {
     pub js_groups: Vec<(&'static str, Val)>,
     /// The function the together source gave `native.onDeliver`.
     pub deliver: Option<Val>,
+    /// The objects `dev.keep` handed out, by key: the same one each call, read back as JSON at a reload.
+    pub kept: Vec<(String, Val)>,
 }
 
 impl BindState {
@@ -798,6 +802,49 @@ pub(crate) fn hook_filter(m: &ModState, cb: u32, draft: &Value, answer: bool, at
             None
         }
     }
+
+    fn kept_as(&mut self, key: &str) {
+        self.m.bind.borrow_mut().call.kept_as = Some(key.to_owned());
+    }
+}
+
+// ---- dev.keep's values: held by the instance, read back at a reload
+
+/// `dev.keep`'s result: the object this instance holds under `key` when it holds one (the same object each call, as
+/// the mod last changed it), else `v`, held from now.
+fn held_value(m: &ModState, key: String, v: Val) -> Val {
+    let mut b = m.bind.borrow_mut();
+    if let Some((_, held)) = b.kept.iter().find(|(k, _)| *k == key) {
+        return held.clone();
+    }
+    b.kept.push((key, v.clone()));
+    v
+}
+
+/// The values this instance holds for `dev.keep`, each read back as JSON as it is now (a getter is the mod's code: under
+/// the callback budget): `Err` with why for one that is no value, threw or ran out of time.
+pub(crate) fn take_kept(m: &ModState) -> Vec<(String, Result<Json, String>)> {
+    let kept = m.bind.borrow().kept.clone();
+    let mut out = Vec::with_capacity(kept.len());
+    for (key, v) in kept {
+        m.cx.update_stack_top();
+        let saved = m.deadline_in(CALLBACK_NS);
+        m.depth.set(m.depth.get() + 1);
+        let r = values::json_of(m, &v, "the value", 0);
+        m.depth.set(m.depth.get() - 1);
+        m.deadline_restore(saved);
+        m.interrupted.set(Interrupt::No);
+        let r = match r {
+            Ok(Ok(text)) => Json::parse(&text).map_err(|e| e.message),
+            Ok(Err(why)) => Err(why),
+            Err(Thrown) => {
+                m.cx.clear_exception();
+                Err("it threw or ran out of time while it was read".to_owned())
+            }
+        };
+        out.push((key, r));
+    }
+    out
 }
 
 // ---- asynchronous calls: their promises, settled at the acquire phase
@@ -1134,6 +1181,7 @@ pub(crate) fn api_call(m: &ModState, fi: usize, this_handle: Option<Handle>, arg
         }
     }
     let promise = frame_state.promise;
+    let kept_as = frame_state.kept_as;
     let out: JsResult<Val> = if let Some(exc) = frame_state.threw {
         // (a callback the service called threw: its exception stands)
         Err(cx.throw(exc))
@@ -1164,6 +1212,11 @@ pub(crate) fn api_call(m: &ModState, fi: usize, this_handle: Option<Handle>, arg
             Ok(v @ Value::List(_)) if key != 0 => keyed_result(m, key, frame, &v),
             Ok(v) => values::to_js(m, &v, f.cache_frame),
         }
+    };
+    // (dev.keep: this instance's own object for the key, the same each call)
+    let out = match (out, kept_as) {
+        (Ok(v), Some(key)) => Ok(held_value(m, key, v)),
+        (out, _) => out,
     };
     if let Some((_, id)) = promise.as_ref().filter(|_| out.is_err()) {
         // (never handed out)

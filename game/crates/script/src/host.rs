@@ -38,6 +38,9 @@ pub struct QuickJsHost {
     all_warned: i64,
     limits: Limits,
     live: Option<LiveRun>,
+    /// The mods stopped by the loader since the last reap: the reap tells it of them, as of the mods that stopped
+    /// themselves.
+    stopped_now: Vec<(ModId, String)>,
 }
 
 /// A run of one mod's tests: a live one (the control bridge's `mod_test`), or one of the game's test mode
@@ -84,7 +87,16 @@ impl QuickJsHost {
         let shared = Shared::new(tables, natives, hooks, Arc::new(Settlements::default()));
         let pool = Pool::new(tables, natives, worker_services);
         *shared.pool.borrow_mut() = Some(Arc::clone(&pool));
-        Self { shared, pool, running: Vec::new(), backlog: VecDeque::new(), all_warned: 0, limits: Limits::default(), live: None }
+        Self {
+            shared,
+            pool,
+            running: Vec::new(),
+            backlog: VecDeque::new(),
+            all_warned: 0,
+            limits: Limits::default(),
+            live: None,
+            stopped_now: Vec::new(),
+        }
     }
 
     /// Where the API's promises are settled, from any thread: the services make their promises' answers there.
@@ -489,12 +501,14 @@ impl ScriptHost for QuickJsHost {
             m.stopped.set(true);
             *m.stop_why.borrow_mut() = why.to_string();
         }
+        // (told at the next reap, as the trait says: the loader undoes what it made there)
+        self.stopped_now.push((m.id.clone(), m.stop_why.borrow().clone()));
         Self::destroy(&m);
     }
 
     fn reap(&mut self, _main: &MainThread) -> Vec<(ModId, String)> {
         self.tests_frame();
-        let mut gone = Vec::new();
+        let mut gone = std::mem::take(&mut self.stopped_now);
         let mut keep = Vec::with_capacity(self.running.len());
         for m in self.running.drain(..) {
             if m.stopped.get() && m.depth.get() == 0 {
@@ -565,6 +579,17 @@ impl ScriptHost for QuickJsHost {
         if let Some(m) = self.find(id) {
             m.fault(crate::error::FaultKind::Threw, at, what);
         }
+    }
+
+    fn take_kept(&mut self, id: &ModId) -> Vec<(String, Result<api::Json, String>)> {
+        match self.find(id).cloned() {
+            Some(m) if !m.stopped.get() => bind::take_kept(&m),
+            _ => Vec::new(),
+        }
+    }
+
+    fn stopped(&self, id: &ModId) -> bool {
+        self.find(id).is_none_or(|m| m.stopped.get())
     }
 
     fn deliver(&mut self, main: &MainThread, services: &mut Services, id: &ModId, kind: &str, args: &[Value]) {

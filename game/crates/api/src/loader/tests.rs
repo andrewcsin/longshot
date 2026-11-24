@@ -15,6 +15,14 @@ struct Scripts {
     fired: Vec<(u16, Option<String>)>,
     reap: Vec<(ModId, String)>,
     fail: Option<String>,
+    /// What the loader asked, in order: `fire <path> <to>`, `take <id>`, `stop <id>`, `start <id>`.
+    calls: Vec<String>,
+    /// What `take_kept` gives.
+    kept: Vec<(String, Result<crate::value::Json, String>)>,
+    /// A mod whose `dev.reloading` listener faults it out.
+    faults_on_reloading: Option<String>,
+    /// Mods stopped by their faults, waiting for the reap.
+    faulted: Vec<String>,
 }
 
 impl ScriptHost for Scripts {
@@ -23,20 +31,39 @@ impl ScriptHost for Scripts {
             return Err(StartError("its entry threw".into()));
         }
         self.started.push(m.id.to_string());
+        self.calls.push(format!("start {}", m.id));
+        self.faulted.retain(|f| f != m.id.as_str());
         Ok(())
     }
     fn frame_begin(&mut self, _: &MainThread, _: u64) {}
     fn fire(&mut self, _: &MainThread, _: &mut Services, event: u16, _: &Value, to: Option<&ModId>) {
         self.fired.push((event, to.map(ToString::to_string)));
+        let path = crate::bindings::EVENTS[usize::from(event)].path;
+        if matches!(path, "dev.reloading" | "lifecycle.stopping") {
+            let to = to.map_or("all", ModId::as_str);
+            self.calls.push(format!("fire {path} {to}"));
+            if path == "dev.reloading" && self.faults_on_reloading.as_deref() == Some(to) {
+                self.faulted.push(to.to_owned());
+                self.reap.push((ModId::new(to), "its listener threw 3 times".to_owned()));
+            }
+        }
     }
     fn settle(&mut self, _: &MainThread, _: &mut Services) {}
     fn frame_end(&mut self, _: &MainThread) {}
     fn stop(&mut self, _: &MainThread, id: &ModId, why: &str) {
         self.stopped.push(id.to_string());
+        self.calls.push(format!("stop {id}"));
         self.reap.push((id.clone(), why.to_owned()));
     }
     fn reap(&mut self, _: &MainThread) -> Vec<(ModId, String)> {
         std::mem::take(&mut self.reap)
+    }
+    fn take_kept(&mut self, id: &ModId) -> Vec<(String, Result<crate::value::Json, String>)> {
+        self.calls.push(format!("take {id}"));
+        std::mem::take(&mut self.kept)
+    }
+    fn stopped(&self, id: &ModId) -> bool {
+        self.faulted.iter().any(|f| f == id.as_str())
     }
 }
 
@@ -568,4 +595,99 @@ fn a_test_run_of_one_mod_tests_its_folder_alone_on_and_granted() {
     l.frame(&main, &mut services, &mut s);
     assert_eq!(l.test_row(0), TestRow::Started { id: "a/hud".into(), root: "/g/mods/hud".into() });
     assert_eq!(l.test_row(1), TestRow::End);
+}
+
+// ---- hot reload
+
+/// A folder script mod `a/hud` running after two frames, with the services and the script host.
+fn running_hud(disk: &Arc<MemDisk>) -> (MainThread, Services, Loader, Scripts) {
+    disk.put("/g/mods/a/hud/mod.json", script_mod("a/hud", ""));
+    disk.put("/g/mods/grass/romfs/x.bin", "x");
+    disk.put("/u/mods.json", "{\"mods\":[{\"id\":\"a/hud\",\"enabled\":true},{\"id\":\"local/grass\",\"enabled\":true}]}");
+    let main = MainThread::for_tests();
+    let mut services = Services::for_tests(Arc::clone(disk) as Arc<dyn Disk>);
+    let mut l = Loader::new(config(disk, Vec::new()));
+    l.start(&main, &mut services);
+    let mut s = Scripts::default();
+    l.frame(&main, &mut services, &mut s);
+    assert_eq!(l.rows()[l.row("a/hud").unwrap()].state, State::Running);
+    s.calls.clear();
+    (main, services, l, s)
+}
+
+#[test]
+fn a_reload_tells_the_mod_takes_its_values_stops_it_and_starts_it_next_frame() {
+    host_sys::fake::reset();
+    let disk = Arc::new(MemDisk::new());
+    let (main, mut services, mut l, mut s) = running_hud(&disk);
+    s.kept = vec![
+        ("count".into(), Ok(crate::value::Json::parse("{\"n\":3}").unwrap())),
+        ("socket".into(), Err("the value.s is a function".into())),
+    ];
+    assert_eq!(l.watch().request("a/hud"), Ok(()));
+    l.frame(&main, &mut services, &mut s);
+    assert_eq!(s.calls, ["fire dev.reloading a/hud", "take a/hud", "stop a/hud"], "no lifecycle.stopping at a reload");
+    let i = l.row("a/hud").unwrap();
+    assert_eq!(l.rows()[i].state, State::Pending, "the reap of the old instance is not a stop");
+    l.frame(&main, &mut services, &mut s);
+    assert_eq!(s.calls.last().map(String::as_str), Some("start a/hud"), "a new instance at the next frame");
+    assert_eq!(l.rows()[i].state, State::Running);
+    assert_eq!(s.started, ["a/hud", "a/hud"]);
+    let lines: Vec<String> = host_sys::fake::log_lines().into_iter().map(|(_, t)| t).collect();
+    assert!(lines.iter().any(|t| t == "script runtime: a/hud: reloading (asked for)"), "{lines:?}");
+    assert!(lines.iter().any(|t| t.contains("dev.keep(\"socket\") is not kept across the reload")), "{lines:?}");
+}
+
+#[test]
+fn a_mod_that_faults_in_its_reloading_listener_stays_stopped_until_asked_again() {
+    let disk = Arc::new(MemDisk::new());
+    let (main, mut services, mut l, mut s) = running_hud(&disk);
+    s.faults_on_reloading = Some("a/hud".into());
+    l.watch().request("a/hud").unwrap();
+    l.frame(&main, &mut services, &mut s);
+    assert_eq!(s.calls, ["fire dev.reloading a/hud"], "neither its values taken nor stopped again");
+    let i = l.row("a/hud").unwrap();
+    assert_eq!(l.rows()[i].state, State::Stopped);
+    // (its folder is still watched: the next reload starts it again)
+    s.faults_on_reloading = None;
+    l.watch().request("a/hud").unwrap();
+    l.frame(&main, &mut services, &mut s);
+    l.frame(&main, &mut services, &mut s);
+    assert_eq!(l.rows()[i].state, State::Running);
+    assert_eq!(s.started, ["a/hud", "a/hud"]);
+}
+
+#[test]
+fn only_a_folder_script_mod_can_be_reloaded() {
+    let disk = Arc::new(MemDisk::new());
+    let (_main, _services, l, _s) = running_hud(&disk);
+    let w = l.watch();
+    assert!(w.has("a/hud"));
+    assert_eq!(w.request("local/grass"), Err(crate::watch::RequestError::NotWatched("local/grass".into())));
+    assert!(w.request("no/such").is_err());
+}
+
+#[test]
+fn a_mod_turned_off_is_watched_no_more() {
+    let disk = Arc::new(MemDisk::new());
+    let (main, mut services, mut l, mut s) = running_hud(&disk);
+    l.tab().edit(Edit::Switch { id: "a/hud".into(), on: false });
+    l.frame(&main, &mut services, &mut s);
+    l.frame(&main, &mut services, &mut s);
+    assert_eq!(l.rows()[l.row("a/hud").unwrap()].state, State::Off);
+    assert!(!l.watch().has("a/hud"));
+}
+
+#[test]
+fn shift_f8_reloads_every_watched_folder_mod_once_a_press() {
+    host_sys::fake::reset();
+    let disk = Arc::new(MemDisk::new());
+    let (main, mut services, mut l, mut s) = running_hud(&disk);
+    host_sys::fake::set_key("F8", true);
+    host_sys::fake::set_key("Shift", true);
+    l.frame(&main, &mut services, &mut s);
+    l.frame(&main, &mut services, &mut s);
+    l.frame(&main, &mut services, &mut s);
+    assert_eq!(s.calls.iter().filter(|c| *c == "stop a/hud").count(), 1, "held down: one press");
+    assert_eq!(s.started, ["a/hud", "a/hud"]);
 }

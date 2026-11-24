@@ -38,6 +38,9 @@ impl Services {
     /// Whether this game build has the feature (the generated thunks' `has`).
     #[must_use]
     pub fn feature(&self, f: Feature) -> bool {
+        if is_stage_declaration(f.name()) && !self.content_staged() {
+            return false;
+        }
         named(f.name(), f.kind(), self.audio_groups_known(), self.hosts().drawn)
     }
 }
@@ -49,9 +52,16 @@ impl Services {
 pub fn present(audio_groups: bool, drawn: Drawn) -> Vec<String> {
     Feature::ALL
         .iter()
-        .filter(|f| named(f.name(), f.kind(), audio_groups, drawn))
+        .filter(|f| !is_stage_declaration(f.name()) && named(f.name(), f.kind(), audio_groups, drawn))
         .map(|f| f.name().to_owned())
         .collect()
+}
+
+/// A content stage's declaration (`content.item`, `content.patch`, ...; not `content.read`, the game's data, read
+/// without a stage). Present once a content stage has begun this session: the game does not run mods' content modules
+/// yet (game/README.md, Stand-ins), so a manifest's `requires` of one is not met and `has()` answers no.
+fn is_stage_declaration(name: &str) -> bool {
+    name.starts_with("content.") && name != "content.read" && !name.starts_with("content.read.")
 }
 
 /// Whether the renderer draws what the feature of that name asks of it (true for one that asks nothing of it).
@@ -240,6 +250,10 @@ fn host_own(name: &str) -> Option<bool> {
     if name == "content.flag.saved" {
         return Some(false);
     }
+    // (texture packs and recipes: not ported)
+    if name == "gfx.textures" {
+        return Some(false);
+    }
     OWN_PREFIXES.iter().any(|p| name.starts_with(p)).then_some(true)
 }
 
@@ -252,6 +266,7 @@ mod tests {
         assert_eq!(host_own("log.info"), Some(true));
         assert_eq!(host_own("files.textSync"), Some(true));
         assert_eq!(host_own("content.flag.saved"), Some(false));
+        assert_eq!(host_own("gfx.textures"), Some(false), "no texture packs");
         assert_eq!(host_own("audio.duck"), None);
         assert_eq!(host_own("actors.list"), None);
         assert!(PREVIEW_ABSENT.contains(&"world.ray"));
@@ -271,6 +286,13 @@ mod tests {
         for name in ["rules.heals", "rules.damageTaken.add", "actors.setLife", "actors.list", "items.grant"] {
             assert!(!named(name, FeatureKind::Function, false, Drawn::default()), "{name}");
         }
+    }
+
+    #[test]
+    fn a_content_declaration_is_absent_until_a_stage_begins() {
+        assert!(is_stage_declaration("content.item") && is_stage_declaration("content.patch"));
+        assert!(!is_stage_declaration("content.read") && !is_stage_declaration("content.read.row"));
+        assert!(!present(false, Drawn::default()).iter().any(|n| n == "content.item"), "not at the loader's resolve");
     }
 
     #[test]

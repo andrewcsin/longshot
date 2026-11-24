@@ -46,7 +46,7 @@ build-linux/
 /build-tools-cache/
 *.so
 
-# ---- the lifter's cargo builds (builder/README.md) ----
+# ---- the lifter's cargo builds (docs/dev/reference/builder.md) ----
 /target/
 # (the builder's crates' own target folder from before the root workspace: a stale one, or a test that still writes there)
 /builder/target/

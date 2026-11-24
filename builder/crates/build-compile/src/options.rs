@@ -211,8 +211,8 @@ pub struct Options {
     pub root: PathBuf,
     /// The work folder: the Windows resources the driver writes (`longshot_game.res`), the toolchain's probes.
     pub work: PathBuf,
-    /// The lift's output (builder/README.md, "The gen/ folder"): `units.txt` and its units, `table.c`, `imports.c`,
-    /// `image.c`, `rt/`.
+    /// The lift's output (docs/dev/reference/builder.md, "The gen/ folder"): `units.txt` and its units, `table.c`,
+    /// `imports.c`, `image.c`, `rt/`.
     pub gen_dir: PathBuf,
     /// The build's folder: the objects, the executable and the renderer's module, the compile's state.
     pub build_dir: PathBuf,

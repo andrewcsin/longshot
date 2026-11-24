@@ -1,6 +1,6 @@
-"""longshot-builder, the builder players' builders run (builder/README.md, "longshot-builder"), built from builder/ as one program
-per system with the pinned Rust (scripts/renhdrum.py's RUST: each part's SHA-256 checked, kept in --cache) and the
-crates Cargo.lock pins (each checked by its SHA-256; nothing else is asked of the network). Python's standard
+"""longshot-builder, the builder players' builders run (docs/dev/reference/builder.md), built from builder/ as one
+program per system with the pinned Rust (scripts/renhdrum.py's RUST: each part's SHA-256 checked, kept in --cache) and
+the crates Cargo.lock pins (each checked by its SHA-256; nothing else is asked of the network). Python's standard
 library only.
 
     python -I scripts/longshot_builder.py build [--target linux|windows] [--profile dist|release] [--llvm-mingw <folder>]

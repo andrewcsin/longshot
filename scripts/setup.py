@@ -107,7 +107,7 @@ def plugin(done, todo):
                     "      /plugin install %s" % (PLUGIN, TOOLING_URL, PLUGIN))
 
 
-RUST = "1.99"   # (mise.toml's, builder/README.md's: longshot-builder and the lifter)
+RUST = "1.99"   # (mise.toml's: longshot-builder and the lifter, docs/dev/reference/builder.md)
 
 
 def toolchain(done, todo):

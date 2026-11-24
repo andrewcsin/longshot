@@ -1,6 +1,6 @@
 [package]
 name = "longshot-builder"
-description = "The builder's command: a player's own dump to a game folder (builder/README.md, \"longshot-builder\")"
+description = "The builder's command: a player's own dump to a game folder (docs/dev/reference/builder.md)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

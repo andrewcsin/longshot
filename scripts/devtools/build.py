@@ -1,6 +1,7 @@
 """This checkout's development builds on a PC that several agents share: one shared base per commit of main, this checkout
 as a pack over it, a runtime to play, every step through the job queue (jobqueue.py) in the build environment a player's
-build has: longshot-builder (builder/README.md) and tools.lock's build tools. Linux and Windows; Python's standard library only.
+build has: longshot-builder (docs/dev/reference/builder.md) and tools.lock's build tools. Linux and Windows; Python's
+standard library only.
 docs/dev/developing.md, *Test a change against a base*.
 
     dev.py base [REV]           the shared base of REV (default: where this checkout left main), built once by whoever

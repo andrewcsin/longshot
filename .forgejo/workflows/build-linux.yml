@@ -1,4 +1,4 @@
-# longshot-builder for Linux (builder/README.md, "longshot-builder"): longshot-builder-<version>-linux-x64, one static program
+# longshot-builder for Linux (docs/dev/reference/builder.md, "What a release carries"): longshot-builder-<version>-linux-x64, one static program
 # (musl, the dist profile: scripts/longshot_builder.py) that carries everything a player's PC builds the game with: the
 # sources, the release's third-party objects, RenHDrum's library and the build tools (tools.lock's linux-x64 bundle),
 # unpacked into its cache at the first use (build-driver's sources.rs). Built in Ubuntu 22.04, the oldest system the game

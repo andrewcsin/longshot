@@ -1,7 +1,8 @@
 /* The guest model every lifted function and the host share: the CPU context, guest memory, the page marks, and the
-   runtime's entry points (a64_rt.c). Written into gen/rt/ by `longshot-builder dev lift` (builder/README.md, "The gen/ folder"),
-   with a64_config.h beside it: the choices the lift made (polls, the GPU page bitmap, the window's base and size), so the
-   host is compiled against the same model as the IR it links with.
+   runtime's entry points (a64_rt.c). Written into gen/rt/ by `longshot-builder dev lift`
+   (docs/dev/reference/builder.md, "The gen/ folder"), with a64_config.h beside it: the choices the lift made (polls,
+   the GPU page bitmap, the window's base and size), so the host is compiled against the same model as the IR it links
+   with.
 
    The lifted code is LLVM IR (builder/crates/llvm): it does not include this header, it has the same layout and calls the
    same symbols (builder/crates/llvm/src/lib.rs `ctx` and `RUNTIME`). The host's C (host/, gpu/) includes it.

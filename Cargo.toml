@@ -1,6 +1,6 @@
-# Longshot's Rust, one Cargo workspace with one Cargo.lock: the builder (builder/README.md: longshot-builder and its
-# lifter) and the game's crates (game/crates, game/README.md), linked into the game through longshot-rs, the one
-# staticlib. Its dependencies are few and pinned by checksum in Cargo.lock.
+# Longshot's Rust, one Cargo workspace with one Cargo.lock: the builder (docs/dev/reference/builder.md: longshot-builder
+# and its lifter) and longshot-rs, the one staticlib the game links (the game's crates join it as they come).
+# Its dependencies are few and pinned by checksum in Cargo.lock.
 [workspace]
 resolver = "3"
 members = [

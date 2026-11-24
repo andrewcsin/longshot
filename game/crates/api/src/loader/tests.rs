@@ -608,7 +608,7 @@ fn the_starts_layers_follow_the_list_and_leave_out_links() {
     let mut l = Loader::new(config(&disk, Vec::new()));
     l.scan();
     let layers = content::layers::Layers::new();
-    assert_eq!(l.publish_layers(&layers, None), 3, "a's two and b's one; not the link, not the mod that is off");
+    assert_eq!(l.publish_layers(&layers, None, None), 3, "a's two and b's one; not the link, not the mod that is off");
     let table = layers.live();
     let x = table.find(&content::layers::key("UI/x.bin")).unwrap();
     assert_eq!(x.served(), Some(Path::new("/g/mods/a/romfs/UI/x.bin")), "the mod lower in the list wins");
@@ -625,7 +625,7 @@ fn no_romfs_publishes_nothing() {
     let mut l = Loader::new(config(&disk, Vec::new()));
     l.scan();
     let layers = content::layers::Layers::new();
-    assert_eq!(l.publish_layers(&layers, None), 0);
+    assert_eq!(l.publish_layers(&layers, None, None), 0);
     assert!(layers.live().is_empty());
 }
 
@@ -769,4 +769,245 @@ fn shift_f8_reloads_every_watched_folder_mod_once_a_press() {
     l.frame(&main, &mut services, &mut s);
     assert_eq!(s.calls.iter().filter(|c| *c == "stop a/hud").count(), 1, "held down: one press");
     assert_eq!(s.started, ["a/hud", "a/hud"]);
+}
+
+// ---- the content stage and the merged files
+
+/// The game's files in memory, the host's on the test's disk (a `.zs` kept decoded).
+struct DiskRom {
+    disk: Arc<MemDisk>,
+    game: std::collections::BTreeMap<String, Vec<u8>>,
+}
+
+impl content::merge::Rom for DiskRom {
+    fn game(&self, rel: &str) -> Option<Vec<u8>> {
+        self.game.iter().find(|(k, _)| k.eq_ignore_ascii_case(rel)).map(|(_, v)| v.clone())
+    }
+    fn game_list(&self, rel: &str) -> Option<Vec<(String, bool)>> {
+        let prefix = format!("{rel}/");
+        let mut out: Vec<(String, bool)> = Vec::new();
+        for k in self.game.keys() {
+            let Some(rest) = k.strip_prefix(&prefix) else { continue };
+            let (name, is_dir) = rest.split_once('/').map_or((rest, false), |(d, _)| (d, true));
+            if !out.iter().any(|(n, _)| n == name) {
+                out.push((name.to_owned(), is_dir));
+            }
+        }
+        (!out.is_empty()).then_some(out)
+    }
+    fn game_size(&self, rel: &str) -> Option<u64> {
+        self.game(rel).map(|d| d.len() as u64)
+    }
+    fn host(&self, path: &Path, _zs: bool) -> Option<Vec<u8>> {
+        self.disk.get(path)
+    }
+    fn exists(&self, path: &Path) -> bool {
+        self.disk.get(path).is_some()
+    }
+    fn write(&self, path: &Path, data: &[u8], _zs: bool) -> bool {
+        path.parent().is_some_and(|p| self.disk.make_dirs(p)) && self.disk.write_atomic(path, data)
+    }
+}
+
+/// A call host for the stand-in content module's calls.
+struct StageHost;
+
+impl crate::call::CallHost for StageHost {
+    fn promise(&mut self) -> crate::call::Promise {
+        Arc::new(crate::call::Settlements::default()).promise(1)
+    }
+    fn call_now(&mut self, _cb: crate::value::CallbackId) -> crate::error::ApiResult<Value> {
+        Err(crate::error::ApiError::host("none"))
+    }
+    fn keep(&mut self, _cb: crate::value::CallbackId) {}
+    fn release(&mut self, _cb: crate::value::CallbackId) {}
+    fn charge(&mut self, _bytes: usize) -> Option<crate::call::HeapCharge> {
+        None
+    }
+    fn fault(&mut self, _at: &str, _what: &str) {}
+}
+
+/// A stand-in engine: a content module is lines of `<kind> <declaration's JSON>`, each declared as the module's call
+/// would (`throw <why>` fails it).
+struct Declares {
+    disk: Arc<MemDisk>,
+    ran: Vec<String>,
+}
+
+impl crate::script::ContentRunner for Declares {
+    fn run(&mut self, services: &Services, m: &crate::script::ContentModule<'_>) -> Result<(), String> {
+        use crate::bindings::ContentApi;
+        self.ran.push(m.id.to_string());
+        let text = self.disk.text(m.root.join(m.module)).ok_or("no module")?;
+        for line in text.lines() {
+            let (kind, def) = line.split_once(' ').unwrap_or((line, ""));
+            if kind == "throw" {
+                return Err(def.to_owned());
+            }
+            let mut host = StageHost;
+            let mut cx = crate::call::CallCx::elsewhere(crate::call::Context::Content, m.id, &mut host);
+            let def = crate::value::Json::parse(def).map_err(|e| e.message)?;
+            let r = match kind {
+                "item" => ContentApi::item(services, &mut cx, &def).map(drop),
+                "patch" => ContentApi::patch(services, &mut cx, &def),
+                _ => return Err(format!("no kind {kind}")),
+            };
+            r.map_err(|e| e.message)?;
+        }
+        Ok(())
+    }
+}
+
+fn content_mod(disk: &MemDisk, id: &str, module: &str, perms: &str) {
+    let dir = format!("/g/mods/{id}");
+    disk.put(
+        format!("{dir}/mod.json"),
+        format!(
+            "{{\"id\":\"{id}\",\"name\":\"{id}\",\"version\":\"1.0.0\",\"api\":\"0.3\",\"runtime\":\"js\",\"multiplayer\":\"all\",\"content\":\"content.js\",\
+             \"permissions\":[{perms}]}}"
+        ),
+    );
+    disk.put(format!("{dir}/content.js"), module);
+}
+
+fn table(rows: &[&str]) -> Vec<u8> {
+    use content::byml::{Dict, Document, Node};
+    let rows = rows
+        .iter()
+        .map(|r| {
+            let mut d = Dict::new();
+            d.insert("__RowId", Node::string(r));
+            d.insert("Size", Node::Int(1));
+            Node::Dict(d)
+        })
+        .collect();
+    Document { big_endian: false, version: 7, root: Some(Node::Array(rows)) }.write().unwrap()
+}
+
+fn actor_pack(actor: &str) -> Vec<u8> {
+    use content::byml::{Dict, Document, Node};
+    let mut comps = Dict::new();
+    comps.insert("ModelInfoRef", Node::string("?Component/ModelInfo/X.game__component__ModelInfo.bgyml"));
+    let mut root = Dict::new();
+    root.insert("Components", Node::Dict(comps));
+    let param = Document { big_endian: false, version: 7, root: Some(Node::Dict(root)) }.write().unwrap();
+    content::sarc::build(&[(&format!("Actor/{actor}.engine__actor__ActorParam.bgyml"), &param)]).unwrap()
+}
+
+const ACTOR_INFO: &str = "RSDB/ActorInfo.Product.100.rstbl.byml.zs";
+
+fn boots_game(disk: &Arc<MemDisk>) -> DiskRom {
+    let mut game = std::collections::BTreeMap::new();
+    game.insert(ACTOR_INFO.to_owned(), table(&["Enemy_Octorok", "Item_Boots_Iron"]));
+    game.insert("Pack/Actor/Item_Boots_Iron.pack.zs".to_owned(), actor_pack("Item_Boots_Iron"));
+    DiskRom { disk: Arc::clone(disk), game }
+}
+
+/// The bytes the layers serve at a path, `None` the game's own.
+fn served(layers: &content::layers::Layers, disk: &MemDisk, rel: &str) -> Option<Vec<u8>> {
+    layers.live().find(&content::layers::key(rel))?.served().and_then(|p| disk.get(p))
+}
+
+#[test]
+fn a_content_mod_s_item_is_declared_its_outputs_served_and_its_name_resolves() {
+    let disk = Arc::new(MemDisk::new());
+    content_mod(&disk, "mooki/boots", "item {\"id\": \"boots\", \"from\": \"Item_Boots_Iron\"}", "\"content.add\"");
+    disk.put("/u/mods.json", "{\"mods\":[{\"id\":\"mooki/boots\",\"granted\":[\"content.add\"]}]}");
+    let rom = boots_game(&disk);
+    let mut stage = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+    let mut run = Declares { disk: Arc::clone(&disk), ran: Vec::new() };
+    let mut l = Loader::new(config(&disk, Vec::new()));
+    l.scan();
+    assert!(l.has_content_modules());
+    assert_eq!(l.content_stage(&mut stage, &mut run, &rom), 1);
+    assert_eq!(run.ran, ["mooki/boots"]);
+    let id = ModId::new("mooki/boots");
+    let name = stage.content_resolve(&id, ":boots").expect("the stage's name");
+    assert!(name.starts_with("Item_M") && name.ends_with("_boots"), "{name}");
+    // (its outputs served: the new actor's pack, its row in the actor table)
+    let layers = content::layers::Layers::new();
+    l.publish_layers(&layers, Some(&rom), None);
+    let pack = served(&layers, &disk, &format!("Pack/Actor/{name}.pack.zs")).expect("its pack is served");
+    let param = format!("Actor/{name}.engine__actor__ActorParam.bgyml");
+    assert!(!content::sarc::find(&pack, param.as_bytes()).unwrap().is_empty(), "its own ActorParam");
+    let rows = served(&layers, &disk, ACTOR_INFO).expect("the table is served patched");
+    let doc = content::byml::Document::read(&rows).unwrap();
+    let keys: Vec<&str> = (0..3).filter_map(|i| doc.root.as_ref()?.child(i)?.get("__RowId")?.text()).collect();
+    assert_eq!(keys.len(), 3, "{keys:?}");
+    assert!(keys.contains(&name.as_str()));
+    // (the runtime's services are given the declarations at the start: the name resolves there too)
+    let main = MainThread::for_tests();
+    let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+    l.start(&main, &mut services);
+    assert_eq!(services.content_resolve(&ModId::new("other/mod"), "mooki/boots:boots"), Some(name));
+    assert_eq!(l.rows()[l.row("mooki/boots").unwrap()].state, State::Content);
+}
+
+#[test]
+fn the_plan_is_kept_and_a_start_with_the_same_files_runs_no_module() {
+    let disk = Arc::new(MemDisk::new());
+    content_mod(&disk, "mooki/boots", "item {\"id\": \"boots\", \"from\": \"Item_Boots_Iron\"}", "\"content.add\"");
+    disk.put("/u/mods.json", "{\"mods\":[{\"id\":\"mooki/boots\",\"granted\":[\"content.add\"]}]}");
+    let rom = boots_game(&disk);
+    let mut run = Declares { disk: Arc::clone(&disk), ran: Vec::new() };
+    let start = |run: &mut Declares| {
+        let mut stage = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+        let mut l = Loader::new(config(&disk, Vec::new()));
+        assert_eq!(l.content_stage(&mut stage, run, &rom), 1);
+        let out = l.rows()[l.row("mooki/boots").unwrap()].content_out.clone().unwrap();
+        (stage.content_resolve(&ModId::new("mooki/boots"), ":boots"), out)
+    };
+    let (first, out) = start(&mut run);
+    let plan = disk.get(out.join("plan.json")).expect("the outputs end with the plan");
+    let (again, out2) = start(&mut run);
+    assert_eq!(run.ran.len(), 1, "the kept plan is used: the module is not run again");
+    assert_eq!(first, again, "a kept plan's names resolve as the module's own");
+    assert_eq!(out, out2);
+    assert_eq!(disk.get(out2.join("plan.json")), Some(plan));
+    // (a changed module runs again)
+    disk.put("/g/mods/mooki/boots/content.js", "item {\"id\": \"shoes\", \"from\": \"Item_Boots_Iron\"}");
+    start(&mut run);
+    assert_eq!(run.ran.len(), 2);
+}
+
+#[test]
+fn a_content_module_that_fails_or_lacks_its_grant_adds_nothing() {
+    let disk = Arc::new(MemDisk::new());
+    content_mod(&disk, "a/fails", "throw it broke", "\"content.add\"");
+    content_mod(&disk, "a/ungranted", "item {\"id\": \"x\", \"from\": \"Item_Boots_Iron\"}", "\"content.add\"");
+    disk.put(
+        "/u/mods.json",
+        "{\"mods\":[{\"id\":\"a/fails\",\"granted\":[\"content.add\"]},{\"id\":\"a/ungranted\"}]}",
+    );
+    let rom = boots_game(&disk);
+    let mut stage = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+    let mut run = Declares { disk: Arc::clone(&disk), ran: Vec::new() };
+    let mut l = Loader::new(config(&disk, Vec::new()));
+    assert_eq!(l.content_stage(&mut stage, &mut run, &rom), 0);
+    assert_eq!(run.ran, ["a/fails"], "a module whose permissions are not granted is not run");
+    assert!(!stage.content_staged(), "nothing of a failed module is kept");
+    assert!(l.rows().iter().all(|r| r.content_out.is_none()));
+}
+
+#[test]
+fn a_mods_patches_folder_rebalances_a_served_file() {
+    let disk = Arc::new(MemDisk::new());
+    files_mod(&disk, "tougher");
+    disk.put(
+        "/g/mods/tougher/patches/octorok.json",
+        "{\"target\": \"RSDB/ActorInfo.Product.100.rstbl.byml.zs\", \"rows\": [{\"op\": \"set\", \"key\": \"Enemy_Octorok\", \"path\": \"Size\", \"value\": 3}]}",
+    );
+    let rom = boots_game(&disk);
+    let mut l = Loader::new(config(&disk, Vec::new()));
+    l.scan();
+    let layers = content::layers::Layers::new();
+    l.publish_layers(&layers, Some(&rom), None);
+    let rows = served(&layers, &disk, ACTOR_INFO).expect("the table is served patched");
+    let doc = content::byml::Document::read(&rows).unwrap();
+    let octorok = doc.root.as_ref().unwrap().child(0).unwrap();
+    assert_eq!(octorok.get("Size"), Some(&content::byml::Node::Int(3)));
+    // (without the game's files, nothing is applied)
+    let layers = content::layers::Layers::new();
+    l.publish_layers(&layers, None, None);
+    assert_eq!(served(&layers, &disk, ACTOR_INFO), None);
 }

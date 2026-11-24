@@ -1199,3 +1199,7 @@ echo '@@done shaders'
         let _ = std::fs::remove_dir_all(&folder);
     }
 }
+
+#[cfg(all(test, unix))] // (its stand-in game is a shell script)
+#[path = "shaders_outcome_tests.rs"]
+mod outcome_tests;

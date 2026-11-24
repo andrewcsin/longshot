@@ -392,6 +392,12 @@ impl Batch {
         host_sys::log::warn(&format!("mod tests: {id}: {why}"));
     }
 
+    /// The tests passed, failed and skipped so far, over every mod.
+    #[must_use]
+    pub fn counts(&self) -> (i64, i64, i64) {
+        (self.passed, self.failed, self.skipped)
+    }
+
     /// How many mods' results are kept.
     #[must_use]
     pub fn kept(&self) -> usize {

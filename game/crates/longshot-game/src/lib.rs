@@ -17,7 +17,9 @@
 //! - [`sysmods`]: Sprint and Walk's reads, the widescreen picture, its present tick and the HUD's toggle and screens;
 //! - [`romfs`], [`tables`], [`layout`], [`modtool`]: the RomFS layers and the damaged files, the inline sites' tables,
 //!   the game folder's layout, `longshot mod`;
-//! - [`broker`]: what the sandbox's broker process asks of the game side (manifests, packages, the trust file).
+//! - [`broker`]: what the sandbox's broker process asks of the game side (manifests, packages, the trust file);
+//! - [`mod_tests`]: the game's test mode (`--mod-tests`): its start's switches, each mod's tests, the results and the
+//!   exit.
 #![allow(unsafe_code)]
 
 pub mod broker;
@@ -30,6 +32,7 @@ pub mod hosts;
 pub mod input;
 pub mod layout;
 pub mod menu;
+pub mod mod_tests;
 pub mod mods_page;
 pub mod modtool;
 pub mod net;

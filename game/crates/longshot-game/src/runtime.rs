@@ -206,7 +206,9 @@ fn make(main: &MainThread, start: Start) -> Option<Runtime> {
         mods_list: paths::switch("HOS_MODS_LIST").filter(|s| !s.is_empty()),
         save_user: Box::new(crate::host::save_user),
         options: Arc::clone(&options) as Arc<dyn api::settings::OptionsFile>,
-        setting_switch: Box::new(move |id, setting| switches.setting_switch(id, setting)),
+        setting_switch: Box::new(move |id, setting| {
+            crate::mod_tests::setting_switch(id, setting).or_else(|| switches.setting_switch(id, setting))
+        }),
     });
     services.set_hosts(start.hosts);
     crate::hosts::set_mixer(services.audio_mixer());
@@ -264,6 +266,7 @@ pub fn frame(main: &MainThread, frame: u64) {
         // (what a mod: import or a call links against, before the loader starts a script this frame)
         resolved(&rt.loader, &rt.services);
         rt.loader.frame(main, &mut rt.services, &mut rt.scripts);
+        crate::mod_tests::frame(main, rt);
         // (the workers' messages are delivered at the services' together step)
         rt.services.frame(main, Phase::Acquire, frame, dt, &mut rt.scripts);
         let Runtime { services, loader, scripts, control, .. } = rt;
@@ -271,6 +274,10 @@ pub fn frame(main: &MainThread, frame: u64) {
         // (the Debug tab's Inventory page and Switch age row: what the game side read)
         crate::debug_tab::publish();
     });
+    // (the game's test mode ended: the game quits with its exit code, the runtime let go)
+    if let Some(code) = crate::mod_tests::take_exit() {
+        host_sys::run::quit(code);
+    }
 }
 
 /// The game's close: the mods' stores written (any thread; the mods themselves are not told: no main thread here).

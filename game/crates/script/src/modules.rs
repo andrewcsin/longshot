@@ -100,9 +100,8 @@ pub(crate) fn normalize(m: &ModState, base: &str, name: &str) -> JsResult<String
         if m.place == Place::Content {
             return Err(cx.throw_reference(&format!("import \"{name}\" in the content module: no other mod runs yet (spec 6.2)")));
         }
-        return Err(cx.throw_reference(&format!(
-            "import \"{name}\": another mod's exports ({id}) are not available in this build of the script runtime"
-        )));
+        mod_exports(m, id).map_err(|why| cx.throw_reference(&why))?;
+        return Ok(name.into());
     }
     if !name.starts_with("./") && !name.starts_with("../") {
         return Err(cx.throw_reference(&format!(
@@ -229,11 +228,36 @@ pub(crate) fn load(m: &ModState, name: &str, attributes: &Val) -> JsResult<Modul
         let v = cx.compile_module(src, name)?;
         return cx.module_def(&v).ok_or_else(|| cx.throw_internal("a helper did not compile to a module"));
     }
+    if let Some(id) = name.strip_prefix("mod:") {
+        return mod_module(m, name, id);
+    }
     if !name.starts_with('/') {
         return api_module(m, name);
     }
     let v = compile_module(m, name)?;
     cx.module_def(&v).ok_or_else(|| cx.throw_internal("a module did not compile to a module"))
+}
+
+/// The exports `import "mod:<id>"` of this mod links against, or why it may not (the services' `import_ok`: a worker
+/// and the content module refused, and any mod its manifest does not name as a dependency).
+fn mod_exports(m: &ModState, id: &str) -> Result<Vec<String>, String> {
+    m.shared.full.with(|svc| match svc {
+        Some(s) => s.import_ok(&m.id, m.place, id),
+        None => Err(format!("import \"mod:{id}\": no mod is reached from here")),
+    })
+}
+
+/// The module `mod:<id>`: each of the callee's exports a function of the import's id and name over the `call` path
+/// (always a promise), and no `default`.
+fn mod_module(m: &ModState, name: &str, id: &str) -> JsResult<ModuleDef> {
+    let cx = &m.cx;
+    let exports = mod_exports(m, id).map_err(|why| cx.throw_reference(&why))?;
+    let obj = cx.new_object()?;
+    for e in &exports {
+        let f = crate::natives::import_function(m, id, e)?;
+        cx.define(&obj, e, f, crate::qjs::sys::JS_PROP_ENUMERABLE)?;
+    }
+    cx.new_module(name, ModuleKind::Own, obj, &exports)
 }
 
 /// The host module of that specifier: its exports the frozen API object's own members, and the object as `default`.

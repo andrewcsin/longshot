@@ -269,10 +269,8 @@ fn a_stopped_mods_connections_close_and_its_grant_is_withdrawn() {
 
 #[test]
 fn the_limits_are_the_guides() {
-    let main = MainThread::for_tests();
-    let s = with_net(&main);
-    let Value::Record(l) = s.net_limits() else { panic!("a record") };
+    let Value::Record(l) = Services::net_limits() else { panic!("a record") };
     assert_eq!(l[0], ("connections".into(), Value::Int(8)));
-    let Value::Record(l) = s.ipc_limits() else { panic!("a record") };
+    let Value::Record(l) = Services::ipc_limits() else { panic!("a record") };
     assert_eq!(l[3], ("connectsPer10s".into(), Value::Int(40)));
 }

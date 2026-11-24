@@ -3,22 +3,32 @@
 //!
 //! The services' members are a table of [`NativeSpec`]s, each a function over the game's set of services
 //! (`api::services::Services`, reached only on the main thread: in a worker's runtime they refuse), its arguments
-//! converted as any API call's. [`NATIVES`] is the game's table, the members whose service side the API has:
+//! converted as any API call's, and an object or a list as a structured value (JSON). [`NATIVES`] is the game's table,
+//! the members whose service side the API has:
 //!
 //! - the together source's `running(id)`, `claimant(claim)` and `claims()`;
+//! - its `load(id)`, `call(id, name, args)`, `listen(name, on)`, `emit(local, data)`, `regAdd`, `regRemove`, `regList`
+//!   and `regWatch` (`api::services::together`: exports, events and registries between mods);
+//! - its `netConnect`, `netFetch`, `netSend`, `netClose`, `ipcConnect`, `ipcSend`, `ipcClose` and `ipcConnected`
+//!   (`api::services::net`, over the host's network engine);
 //! - the UI's `project(x, y, z)` (`state.read`), and `hideGameHud()` (`camera.write`), whose result is a function that
 //!   shows the HUD again once (through `showGameHud`).
 //!
+//! A member that answers with a promise (`load`, `call`, `netConnect`, `netFetch`) makes it through its call host, and
+//! the together step settles it; such a member `rejects`: an error it returns is its promise rejected, never a throw, so
+//! a `mod:` import's function always answers a promise.
+//!
 //! The engine defines its own: the together source's `context`, `self`, `onDeliver` (how the host delivers what
-//! arrives), `checkPermission`, `caller` and `callerHas` (no mod calls another's exports in this build: `mod:` imports
-//! are refused, so a call never has a caller), and the workers' members (crate::worker); the UI's `settings`
-//! (`longshot/settings`' `get`, `set` and `onChange` over its `changed` event) and `actorRef` (an actor's handle object
-//! as `[id, generation]`).
+//! arrives), `checkPermission`, `caller` and `callerHas` (the mod whose call of an export runs now, and what it holds),
+//! `netLimits`, `ipcLimits` and `ipcPid` (any context: a worker's source reads them), and the workers' members
+//! (crate::worker); the UI's `settings` (`longshot/settings`' `get`, `set` and `onChange` over its `changed` event) and
+//! `actorRef` (an actor's handle object as `[id, generation]`).
 //!
 //! Not given yet, as the API has no service side for them: the UI's `commit`, `onEvents` and `requestFlush` (the UI
-//! tree), the together source's `load`, `call`, `listen`, `emit`, `regAdd`, `regRemove`, `regList`, `regWatch` (exports,
-//! events and registries between mods), `inspect`, `logs`, `restart`, `setEnabled`, `reload` (the inspector and the
-//! loader's switches) and `net*` and `ipc*`. The sources say so where they test for a member, or fail at the call.
+//! tree), the together source's `inspect`, `logs`, `restart`, `setEnabled` and `reload` (the inspector and the
+//! loader's switches). The sources say so where they test for a member, or fail at the call.
+
+mod together;
 
 use api::call::{CallCx, ModId};
 use api::error::{ApiError, ApiResult};
@@ -26,6 +36,7 @@ use api::services::Services;
 use api::{Context as Place, ErrorClass, Value};
 
 use crate::bind::{self, values};
+use crate::qjs::Thrown;
 use crate::qjs::sys::JS_PROP_ENUMERABLE;
 use crate::qjs::{JsResult, Val};
 use crate::runtime::ModState;
@@ -66,17 +77,51 @@ pub struct NativeSpec {
     /// When set, the call's result is not given to the script: a function is, which calls that native member of
     /// the same group once with the result (`hideGameHud` gives the function that shows the HUD again).
     pub undo: Option<&'static str>,
+    /// An error the call returns is a promise rejected with it in the caller's runtime (its reactions this callback's
+    /// jobs), not a throw: the members that answer with a promise.
+    pub rejects: bool,
 }
+
+/// A member of the together group (`length`, the service's call), `rejects` as said.
+const fn tg(name: &'static str, length: i32, rejects: bool, call: NativeFn) -> NativeSpec {
+    NativeSpec { group: NativeGroup::Together, name, length, call, undo: None, rejects }
+}
+
+/// A native member's call over the services.
+type NativeFn = fn(&Services, &mut CallCx<'_>, &[Value]) -> ApiResult<Value>;
 
 /// The game's native members: the ones whose service side the API has (the module's documentation lists the rest).
 pub static NATIVES: &[NativeSpec] = &[
-    NativeSpec { group: NativeGroup::Together, name: "running", length: 1, call: running, undo: None },
-    NativeSpec { group: NativeGroup::Together, name: "claimant", length: 1, call: claimant, undo: None },
-    NativeSpec { group: NativeGroup::Together, name: "claims", length: 0, call: claims, undo: None },
-    NativeSpec { group: NativeGroup::Ui, name: "project", length: 3, call: project, undo: None },
-    NativeSpec { group: NativeGroup::Ui, name: "hideGameHud", length: 0, call: hide_game_hud, undo: Some("showGameHud") },
-    NativeSpec { group: NativeGroup::Ui, name: "showGameHud", length: 1, call: show_game_hud, undo: None },
-    NativeSpec { group: NativeGroup::Behaviour, name: "attached", length: 0, call: attached, undo: None },
+    tg("running", 1, false, running),
+    tg("claimant", 1, false, claimant),
+    tg("claims", 0, false, claims),
+    tg("load", 1, true, together::load),
+    tg("call", 3, true, together::call),
+    tg("listen", 2, false, together::listen),
+    tg("emit", 2, false, together::emit),
+    tg("regAdd", 2, false, together::reg_add),
+    tg("regRemove", 2, false, together::reg_remove),
+    tg("regList", 1, false, together::reg_list),
+    tg("regWatch", 2, false, together::reg_watch),
+    tg("netConnect", 2, true, together::net_connect),
+    tg("netFetch", 5, true, together::net_fetch),
+    tg("netSend", 2, false, together::net_send),
+    tg("netClose", 3, false, together::net_close),
+    tg("ipcConnect", 1, false, together::ipc_connect),
+    tg("ipcSend", 2, false, together::ipc_send),
+    tg("ipcClose", 1, false, together::ipc_close),
+    tg("ipcConnected", 1, false, together::ipc_connected),
+    NativeSpec { group: NativeGroup::Ui, name: "project", length: 3, call: project, undo: None, rejects: false },
+    NativeSpec {
+        group: NativeGroup::Ui,
+        name: "hideGameHud",
+        length: 0,
+        call: hide_game_hud,
+        undo: Some("showGameHud"),
+        rejects: false,
+    },
+    NativeSpec { group: NativeGroup::Ui, name: "showGameHud", length: 1, call: show_game_hud, undo: None, rejects: false },
+    NativeSpec { group: NativeGroup::Behaviour, name: "attached", length: 0, call: attached, undo: None, rejects: false },
 ];
 
 /// `attached()`: the `[type, component]` pairs of the mod's content declarations (content.actor's `scripts`).
@@ -166,37 +211,95 @@ fn show_game_hud(s: &Services, cx: &mut CallCx<'_>, args: &[Value]) -> ApiResult
 
 // ---- the calls
 
+/// A list's trailing `undefined`s left out (an optional parameter not given: a call's arguments).
+fn trimmed(m: &ModState, v: &Val) -> JsResult<Val> {
+    let cx = &m.cx;
+    let n = cx.length(v)?;
+    let mut keep = n;
+    while keep > 0 && cx.is_undefined(&cx.get_index(v, keep - 1)?) {
+        keep -= 1;
+    }
+    if keep == n {
+        return Ok(v.clone());
+    }
+    let a = cx.new_array()?;
+    for i in 0..keep {
+        cx.set_index(&a, u32::try_from(i).unwrap_or(u32::MAX), cx.get_index(v, i)?)?;
+    }
+    Ok(a)
+}
+
+/// One argument of a native member: an object or a list as a structured value (a list's trailing `undefined`s left
+/// out), `undefined` as null, a function refused; anything else as an API call's plain argument. A value refused is
+/// `Value::Text` with why, which the member's service refuses in its own words.
+fn native_arg(m: &ModState, v: &Val) -> JsResult<Value> {
+    let cx = &m.cx;
+    if cx.is_undefined(v) {
+        return Ok(Value::Null);
+    }
+    if cx.is_function(v) {
+        return Ok(Value::Text("is a function: only values cross between mods".into()));
+    }
+    let plain = cx.is_object(v) && cx.handle_of(v).is_none() && !cx.is_typed_array(v) && !cx.is_array_buffer(v);
+    if plain {
+        let v = if cx.is_array(v) { trimmed(m, v)? } else { v.clone() };
+        return Ok(match values::json_of(m, &v, "the value", 0)? {
+            Ok(text) => match api::Json::parse(&text) {
+                Ok(j) => Value::Json(j),
+                Err(e) => Value::Text(e.message),
+            },
+            Err(why) => Value::Text(why),
+        });
+    }
+    match values::to_value(m, v)? {
+        values::Arg::Ok(v) => Ok(v),
+        values::Arg::Refused(why) => Ok(Value::Text(why)),
+    }
+}
+
 fn call_native(m: &ModState, spec: &NativeSpec, args: &[Val]) -> JsResult<Val> {
     let what = format!("longshot/{} {}()", spec.group.name(), spec.name);
     let mut vals = Vec::with_capacity(args.len());
     for a in args {
-        match values::to_value(m, a)? {
-            values::Arg::Ok(v) => vals.push(v),
-            values::Arg::Refused(why) => {
-                return Err(bind::throw_error(m, ErrorClass::Argument, &format!("{what}: an argument {why}"), &[]));
-            }
-        }
+        vals.push(native_arg(m, a)?);
     }
     call_spec(m, spec, &what, &vals)
 }
 
-/// A member called with values: its result made the script's (or, for one with an `undo`, the function that undoes it).
+/// A member's error as the script's: the together source's members say it in their own words (the C's), the others
+/// as an API call's.
+fn error_of(m: &ModState, spec: &NativeSpec, what: &str, e: &ApiError) -> Thrown {
+    if spec.group == NativeGroup::Together {
+        bind::throw_error(m, e.class, &e.message, &e.fields)
+    } else {
+        bind::throw_api(m, what, e)
+    }
+}
+
+/// A member called with values: its result made the script's (its promise, for a member that made one; or, for one
+/// with an `undo`, the function that undoes it).
 fn call_spec(m: &ModState, spec: &NativeSpec, what: &str, vals: &[Value]) -> JsResult<Val> {
     let cx = &m.cx;
-    let r = m.shared.full.with(|svc| {
-        let Some(svc) = svc else {
-            return Err(ApiError::context("only a mod's own runtime on the game's thread reaches this, not a worker"));
-        };
-        let mut host = NoHost { settlements: &m.shared.settlements };
-        m.shared.main.with(|main| {
-            let mut c = match (main, m.place) {
-                (Some(main), Place::Mod) => CallCx::on_main(main, &m.id, &mut host),
-                (_, place) => CallCx::elsewhere(place, &m.id, &mut host),
-            };
-            (spec.call)(svc, &mut c, vals)
-        })
-    });
-    let v = r.map_err(|e| bind::throw_api(m, what, &e))?;
+    let out = bind::native_call(m, |svc, c| (spec.call)(svc, c, vals));
+    let v = match out.result {
+        Err(e) => {
+            if let Some((_, id)) = out.promise {
+                bind::promise_drop(m, id); // (never handed out)
+            }
+            if spec.rejects {
+                return bind::rejected(m, &e);
+            }
+            return Err(error_of(m, spec, what, &e));
+        }
+        Ok(v) => v,
+    };
+    if let Some((p, _)) = out.promise {
+        return Ok(p);
+    }
+    if let Some(why) = out.refused {
+        let e = ApiError::limit(format!("{what}: {why}"));
+        return if spec.rejects { bind::rejected(m, &e) } else { Err(error_of(m, spec, what, &e)) };
+    }
     let Some(undo) = spec.undo else { return values::to_js(m, &v, false) };
     let Some(back) = m.shared.natives.iter().find(|n| n.group == spec.group && n.name == undo).copied() else {
         return values::to_js(m, &v, false);
@@ -215,11 +318,39 @@ fn call_spec(m: &ModState, spec: &NativeSpec, what: &str, vals: &[Value]) -> JsR
     })
 }
 
-/// A native call has no callback, and no promise the script is given (one asked for settles nothing: id 0).
+/// The function a `mod:<id>` import gives for export `name`: a call of it over `call`'s path, always a promise.
+pub(crate) fn import_function(m: &ModState, id: &str, name: &str) -> JsResult<Val> {
+    let w = m.weak();
+    let (id, export) = (id.to_owned(), name.to_owned());
+    let natives = m.shared.natives;
+    m.cx.new_function(name, 0, move |cx, _this, args| {
+        let Some(m) = w.upgrade() else { return Err(cx.throw_internal("the mod is gone")) };
+        let Some(spec) = natives.iter().find(|n| n.group == NativeGroup::Together && n.name == "call") else {
+            return Err(bind::throw_error(&m, ErrorClass::Host, "a call to another mod: no call member (a bug in Longshot)", &[]));
+        };
+        if args.len() > api::services::together::ARGS {
+            let e = ApiError::argument(format!(
+                "a call to {id}'s {export}: at most {} arguments",
+                api::services::together::ARGS
+            ));
+            return bind::rejected(&m, &e);
+        }
+        let list = cx.new_array()?;
+        for (i, a) in args.iter().enumerate() {
+            cx.set_index(&list, u32::try_from(i).unwrap_or(u32::MAX), a.clone())?;
+        }
+        let vals = [Value::String(id.clone()), Value::String(export.clone()), native_arg(&m, &list)?];
+        call_spec(&m, spec, "a call to another mod", &vals)
+    })
+}
+
+/// A native call that is not a script's: no callback, no promise handed out (one asked for settles nothing: id 0).
+#[cfg(test)]
 struct NoHost<'a> {
     settlements: &'a std::sync::Arc<api::call::Settlements>,
 }
 
+#[cfg(test)]
 impl api::call::CallHost for NoHost<'_> {
     fn promise(&mut self) -> api::Promise {
         self.settlements.promise(0)
@@ -306,11 +437,41 @@ fn define_together_own(m: &ModState, native: &Val) -> JsResult<()> {
         }
     })?;
     cx_define(m, native, "checkPermission", check)?;
-    // (no call between mods is made in this build: none has a caller)
-    let caller = cx.new_function("caller", 0, |cx, _this, _args| Ok(cx.null()))?;
+    // (the mod whose call of an export runs now, for its synchronous part; null outside one)
+    let w = m.weak();
+    let caller = cx.new_function("caller", 0, move |cx, _this, _args| {
+        match w.upgrade().and_then(|m| m.caller.borrow().clone()) {
+            Some(id) => cx.string(id.as_str()),
+            None => Ok(cx.null()),
+        }
+    })?;
     cx_define(m, native, "caller", caller)?;
-    let caller_has = cx.new_function("callerHas", 1, |cx, _this, _args| Ok(cx.bool(false)))?;
-    cx_define(m, native, "callerHas", caller_has)
+    let w = m.weak();
+    let caller_has = cx.new_function("callerHas", 1, move |cx, _this, args| {
+        let Some(m) = w.upgrade() else { return Ok(cx.bool(false)) };
+        let Some(caller) = m.caller.borrow().clone() else { return Ok(cx.bool(false)) };
+        let perm = match args.first().filter(|a| cx.is_string(a)) {
+            Some(a) => cx.to_text(a)?.ok(),
+            None => None,
+        };
+        let holds = perm.is_some_and(|p| m.shared.full.with(|s| s.is_some_and(|s| s.holds_by_name(&caller, &p))));
+        Ok(cx.bool(holds))
+    })?;
+    cx_define(m, native, "callerHas", caller_has)?;
+    // (any context: a worker's longshot/net and longshot/ipc objects read them when they are made)
+    for (name, v) in [
+        ("netLimits", Services::net_limits()),
+        ("ipcLimits", Services::ipc_limits()),
+        ("ipcPid", Services::ipc_pid()),
+    ] {
+        let w = m.weak();
+        let f = cx.new_function(name, 0, move |cx, _this, _args| match w.upgrade() {
+            Some(m) => values::to_js(&m, &v, false),
+            None => Ok(cx.undefined()),
+        })?;
+        cx_define(m, native, name, f)?;
+    }
+    Ok(())
 }
 
 /// The together source's `context`, `onDeliver` and its other engine members, and the workers'.

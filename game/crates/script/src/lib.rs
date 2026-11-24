@@ -8,6 +8,7 @@
 //! - [`runtime`]: QuickJS-ng's runtime of one mod, its budgets and faults ([`QuickJs`], [`QjsRuntime`]);
 //! - `bind`: the adapter between a script and the API's generated tables (values, calls, events, filters, promises,
 //!   the prelude); [`modules`]: what a script imports; [`natives`]: the native parts of Longshot's own JavaScript;
+//! - `export`: one mod's call of another's export, in the callee's runtime (the together step's);
 //! - [`limits`], [`budget`], [`error`]: every limit of the sandbox, the accounting of budgets and faults, the errors;
 //! - [`watchdog`]: the one thread that has a runtime whose call is past its budget look at its deadline;
 //! - [`heap`]: a mod's heap counter, which its interpreter and its workers' charge;
@@ -26,6 +27,7 @@ pub mod budget;
 pub mod engine;
 pub mod error;
 pub mod eval;
+pub(crate) mod export;
 pub mod files;
 pub mod heap;
 pub mod host;

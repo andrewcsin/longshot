@@ -427,9 +427,9 @@ impl Services {
         Ok(Value::Null)
     }
 
-    /// `netLimits()`.
+    /// `netLimits()` (any context: a worker's `longshot/net` object reads it too).
     #[must_use]
-    pub fn net_limits(&self) -> Value {
+    pub fn net_limits() -> Value {
         let n = |v: usize| Value::Int(i64::try_from(v).unwrap_or(i64::MAX));
         Value::Record(vec![
             ("connections".into(), n(CONNECTIONS)),
@@ -572,9 +572,9 @@ impl Services {
         ))
     }
 
-    /// `ipcLimits()`.
+    /// `ipcLimits()` (any context).
     #[must_use]
-    pub fn ipc_limits(&self) -> Value {
+    pub fn ipc_limits() -> Value {
         let n = |v: usize| Value::Int(i64::try_from(v).unwrap_or(i64::MAX));
         Value::Record(vec![
             ("connections".into(), n(IPC_CONNECTIONS)),
@@ -584,9 +584,9 @@ impl Services {
         ])
     }
 
-    /// `ipcPid()`: this process's id.
+    /// `ipcPid()`: this process's id (any context).
     #[must_use]
-    pub fn ipc_pid(&self) -> Value {
+    pub fn ipc_pid() -> Value {
         Value::Int(i64::from(std::process::id()))
     }
 

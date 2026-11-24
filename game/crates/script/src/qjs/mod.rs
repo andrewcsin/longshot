@@ -808,6 +808,12 @@ impl Context {
         self.wrap(unsafe { sys::JS_NewArrayBufferCopy(self.inner.cx, b.as_ptr(), b.len()) })
     }
 
+    /// A new `Uint8Array` over a new buffer holding a copy of `b`.
+    pub fn uint8_array(&self, b: &[u8]) -> JsResult<Val> {
+        // SAFETY: the slice's bytes, copied by QuickJS.
+        self.wrap(unsafe { sys::JS_NewUint8ArrayCopy(self.inner.cx, b.as_ptr(), b.len()) })
+    }
+
     /// A new plain `Error`.
     pub fn new_error(&self) -> JsResult<Val> {
         // SAFETY: a live context.

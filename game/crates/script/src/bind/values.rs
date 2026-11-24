@@ -403,6 +403,16 @@ pub(crate) fn to_js(m: &ModState, v: &Value, frozen: bool) -> JsResult<Val> {
     })
 }
 
+/// A value handed to a mod's together source (a delivery, a promise the together step settles): as [`to_js`], but
+/// bytes at the top are a `Uint8Array` (a socket's binary message, an IPC connection's data), as the source hands them
+/// on.
+pub(crate) fn to_js_delivered(m: &ModState, v: &Value) -> JsResult<Val> {
+    match v {
+        Value::Bytes(b) => m.cx.uint8_array(b),
+        other => to_js(m, other, false),
+    }
+}
+
 /// A handle's data as the script's handle carries it.
 pub(crate) fn handle_data(h: Handle) -> HandleData {
     HandleData { ty: u32::from(h.ty), id: h.id, generation: h.generation }

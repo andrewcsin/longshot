@@ -94,9 +94,13 @@ pub fn check_places(out: &Path, work: &Path, builder: &[(&str, &Path)], game: &G
 
 // ---- installing
 
-/// What the last finish copied in, each file's hash and stat (`<out>/.longshot_installed.json`): what `verify` checks
-/// the folder against.
+/// Where an earlier builder kept the installed note, apart from the record: read when the record has no `files`
+/// section ([`RECORD_FILE`]), and gone once the record is next written (its `files` then hold it).
 pub const INSTALLED_NOTE: &str = ".longshot_installed.json";
+
+/// The installed note's key in the record ([`RECORD_FILE`]): what the last finish copied in, each file's hash and stat,
+/// what `verify` checks the folder against. The record and the note are one file, written whole together.
+pub const FILES_KEY: &str = "files";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Installed {
@@ -139,12 +143,49 @@ fn with_suffix(p: &Path, suffix: &str) -> PathBuf {
 /// ending in `/`, no file's hash or stat.
 const TREE: &str = "tree";
 
-/// The installed note, each name checked to be a file inside the game folder ([`fsx::relative_ok`]; a folder's entry
+/// The installed note: the record's `files` ([`FILES_KEY`]), else (a folder an earlier builder made) its own file
+/// ([`INSTALLED_NOTE`]); each name checked to be a file inside the game folder ([`fsx::relative_ok`]; a folder's entry
 /// ends in `/`): a note written by hand or copied in names nothing outside it for a sweep or a removal to touch.
 fn read_note(out: &Path) -> BTreeMap<String, Installed> {
-    let note: BTreeMap<String, Installed> =
-        std::fs::read(out.join(INSTALLED_NOTE)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let note: BTreeMap<String, Installed> = match record_object(out).remove(FILES_KEY) {
+        Some(files) => serde_json::from_value(files).unwrap_or_default(),
+        None => std::fs::read(out.join(INSTALLED_NOTE))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default(),
+    };
     note.into_iter().filter(|(rel, _)| fsx::relative_ok(rel.strip_suffix('/').unwrap_or(rel))).collect()
+}
+
+/// The record's file as a JSON object, every key in it (the current name's, else an earlier name's: the record and
+/// its note are written back under the current one); empty when there is none or it is not an object.
+fn record_object(out: &Path) -> serde_json::Map<String, serde_json::Value> {
+    RECORD_FILES
+        .iter()
+        .find_map(|n| std::fs::read(out.join(n)).ok())
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+        .and_then(|v| match v {
+            serde_json::Value::Object(m) => Some(m),
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
+/// The record's object `m` written whole as [`RECORD_FILE`] (beside it, then renamed over it: a reader sees the record
+/// and its note of one write), then what it replaces removed: an earlier builder's separate note ([`INSTALLED_NOTE`])
+/// and a record of an old name ([`OLD_RECORD_FILES`]: only one that is a record).
+fn write_record_object(out: &Path, m: serde_json::Map<String, serde_json::Value>) -> Result<()> {
+    let bytes = serde_json::to_vec_pretty(&serde_json::Value::Object(m))
+        .map_err(|e| Error::format("the build record", e.to_string()))?;
+    fsx::write_if_changed(&out.join(RECORD_FILE), &bytes)?;
+    let _ = fsx::remove_file(&out.join(INSTALLED_NOTE));
+    for old in OLD_RECORD_FILES {
+        let path = out.join(old);
+        if std::fs::read(&path).ok().and_then(|b| Record::parse(&b)).is_some() {
+            fsx::remove_file(&path)?;
+        }
+    }
+    Ok(())
 }
 
 /// The game folder's `romfs/`, linked or copied in from a dump by this build, noted as the builder's (best effort: a
@@ -248,9 +289,12 @@ pub fn sweep_old_builders(out: &Path) -> Vec<String> {
     gone
 }
 
+/// The installed note written as the record's `files`, the rest of the record as it is, in one write
+/// ([`write_record_object`]).
 fn write_note(out: &Path, note: &BTreeMap<String, Installed>) -> std::result::Result<(), String> {
-    let bytes = serde_json::to_vec(note).map_err(|e| e.to_string())?;
-    fsx::write_atomic(&out.join(INSTALLED_NOTE), &bytes).map_err(|e| e.to_string())
+    let mut m = record_object(out);
+    m.insert(FILES_KEY.into(), serde_json::to_value(note).map_err(|e| e.to_string())?);
+    write_record_object(out, m).map_err(|e| e.to_string())
 }
 
 /// Whether the file at `dst` in the game folder is one the builder put there and nobody changed since (the installed
@@ -351,7 +395,7 @@ pub fn put_back(out: &Path, rel: &str, src: &Path) -> Result<()> {
     let mut note = read_note(out);
     if let (Some(i), Some(stat)) = (note.get_mut(rel), stat_of(&dst)) {
         i.stat = stat;
-        write_note(out, &note).map_err(|e| Error::format(out.join(INSTALLED_NOTE).display().to_string(), e))?;
+        write_note(out, &note).map_err(|e| Error::format(out.join(RECORD_FILE).display().to_string(), e))?;
     }
     Ok(())
 }
@@ -758,18 +802,23 @@ impl Record {
         serde_json::from_slice::<Record>(bytes).ok().filter(|r| r.format == RECORD_FORMAT)
     }
 
-    /// The record written into `out` (one of an old name, [`OLD_RECORD_FILES`], removed once it is: only a record,
-    /// never another file of that name).
+    /// The record written into `out`, with the installed note the folder has ([`FILES_KEY`]: the record's own, else
+    /// an earlier builder's separate file, merged in now) in the same write; one of an old name ([`OLD_RECORD_FILES`])
+    /// and the separate note removed once it is (only a record, never another file of that name).
     pub fn write(&self, out: &Path) -> Result<()> {
-        let bytes = serde_json::to_vec_pretty(self).map_err(|e| Error::format("the build record", e.to_string()))?;
-        fsx::write_if_changed(&out.join(RECORD_FILE), &bytes)?;
-        for old in OLD_RECORD_FILES {
-            let path = out.join(old);
-            if std::fs::read(&path).ok().and_then(|b| Self::parse(&b)).is_some() {
-                fsx::remove_file(&path)?;
-            }
+        let mut m = match serde_json::to_value(self) {
+            Ok(serde_json::Value::Object(m)) => m,
+            Ok(_) => return Err(Error::format("the build record", "not an object")),
+            Err(e) => return Err(Error::format("the build record", e.to_string())),
+        };
+        let note = read_note(out);
+        if !note.is_empty() {
+            m.insert(
+                FILES_KEY.into(),
+                serde_json::to_value(&note).map_err(|e| Error::format("the build record", e.to_string()))?,
+            );
         }
-        Ok(())
+        write_record_object(out, m)
     }
 }
 
@@ -1019,6 +1068,40 @@ mod tests {
         std::fs::write(out.join("bin/longshot"), b"old").unwrap();
         assert_eq!(after_swap(&out, &[], Default::default()), ["bin/longshot"]);
         assert!(out.join("bin/mine.txt").is_file());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn the_installed_note_is_the_record_s_files_and_an_earlier_builder_s_own_file_is_merged_in() {
+        let d = scratch("note-merged");
+        let (src, out) = (d.join("src"), d.join("out"));
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::write(src.join("longshot"), b"game").unwrap();
+        install(&out, &[(src.join("longshot"), out.join("longshot"))], &[], &[]).unwrap();
+        let rec = Record::new("v1", &GameSource::Nup("/g/x.nup".into()), &[]);
+        rec.write(&out).unwrap();
+        let text = std::fs::read_to_string(out.join(RECORD_FILE)).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert!(v[FILES_KEY]["longshot"]["sha256"].is_string(), "one file, the record and its note: {text}");
+        assert_eq!(Record::read(&out).unwrap(), rec);
+        assert!(!out.join(INSTALLED_NOTE).exists());
+        assert!(ours(&out, &out.join("longshot")));
+        // (the record written again keeps its note; a note written again keeps the record)
+        rec.write(&out).unwrap();
+        assert_eq!(installed(&out), ["longshot"]);
+        note_written(&out, &["longshot"]).unwrap();
+        assert_eq!(Record::read(&out).unwrap(), rec);
+        // (a folder an earlier builder made: its note apart, read; merged at the next write, the file gone)
+        let mut m: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&text).unwrap();
+        let files = m.remove(FILES_KEY).unwrap();
+        std::fs::write(out.join(RECORD_FILE), serde_json::to_vec(&m).unwrap()).unwrap();
+        std::fs::write(out.join(INSTALLED_NOTE), serde_json::to_vec(&files).unwrap()).unwrap();
+        assert_eq!(installed(&out), ["longshot"]);
+        assert!(ours(&out, &out.join("longshot")));
+        rec.write(&out).unwrap();
+        assert!(!out.join(INSTALLED_NOTE).exists(), "merged into the record");
+        assert_eq!(installed(&out), ["longshot"]);
         std::fs::remove_dir_all(&d).unwrap();
     }
 

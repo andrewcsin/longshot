@@ -263,7 +263,7 @@ mod tests {
         ReadStage.romfs(&game, &out, &staging, &r).unwrap();
         // (an empty one, as a stopped build or the player's mkdir leaves it: nothing to lose, made the builder's)
         fsx::remove_tree(&out.join("romfs")).unwrap();
-        std::fs::remove_file(out.join(crate::folder::INSTALLED_NOTE)).unwrap();
+        std::fs::remove_file(out.join(crate::folder::RECORD_FILE)).unwrap(); // (its note: the record's files)
         std::fs::create_dir_all(out.join("romfs")).unwrap();
         ReadStage.romfs(&game, &out, &staging, &r).unwrap();
         assert!(crate::folder::romfs_made_here(&out));

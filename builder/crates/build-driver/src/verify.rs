@@ -1,8 +1,9 @@
 //! `longshot-builder verify`: a game folder checked against what the builder put there, and with `--repair` the
 //! damaged files put back.
 //!
-//! The installed note (`.longshot_installed.json`, [`folder::INSTALLED_NOTE`]) lists every file the finish put in the
-//! folder with its size and SHA-256, written at the swap; [`verify`] checks each against it: missing, changed (another
+//! The installed note (the record's `files`, `longshot_build.json`: [`folder::FILES_KEY`]; an earlier builder's own
+//! `.longshot_installed.json`, [`folder::INSTALLED_NOTE`], until the next write merges it) lists every file the finish
+//! put in the folder with its size and SHA-256, written at the swap; [`verify`] checks each against it: missing, changed (another
 //! size, else another SHA-256), or as put there. Every other file is the game's or the player's ([`USER_DATA`]: the
 //! saves, the settings, the mods, the logs, the caches the game writes), never read nor touched, or one of neither
 //! (an `extra`, said and left as it is). [`repair`] puts each damaged file back from the work folder when a copy
@@ -367,10 +368,13 @@ mod tests {
     #[test]
     fn an_older_builder_s_note_is_unchecked_not_damaged() {
         let (out, _) = built("verify-old-note");
-        let note = std::fs::read_to_string(out.join(folder::INSTALLED_NOTE)).unwrap();
-        let v: serde_json::Value = serde_json::from_str(&note).unwrap();
+        // (an older builder's: its own file beside a record with no files, SHA-1s in it)
+        let record = std::fs::read_to_string(out.join(folder::RECORD_FILE)).unwrap();
+        let mut rec: serde_json::Value = serde_json::from_str(&record).unwrap();
+        let files = rec.as_object_mut().unwrap().remove(folder::FILES_KEY).unwrap();
+        std::fs::write(out.join(folder::RECORD_FILE), serde_json::to_vec(&rec).unwrap()).unwrap();
         let mut old = serde_json::Map::new();
-        for (k, e) in v.as_object().unwrap() {
+        for (k, e) in files.as_object().unwrap() {
             old.insert(k.clone(), serde_json::json!({"sha1": "0".repeat(40), "stat": e["stat"]}));
         }
         std::fs::write(out.join(folder::INSTALLED_NOTE), serde_json::to_vec(&old).unwrap()).unwrap();

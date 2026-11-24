@@ -20,7 +20,8 @@
      the options' changes, the frame's clock, input, the recordings, files, the zstd streams and the button prompts;
    - and what the game's Rust needs besides (game/crates/host-sys binds this header by its names): guest memory as
      ranges, words and marks (host/game_guest.c), the replace sites' callee, the thread's CPU time, the game's folders,
-     switches, whole-file writes, the options file's write, keys (host/game_call.c, host/hos_thread.c, host/game_host.c).
+     switches, whole-file writes, the options file's write, keys, the renderer's CPU texture decoder (host/game_call.c,
+     host/hos_thread.c, host/game_host.c, host/rx_backend.c).
    The hook sites' flags and slots and the frame's phases (game/phases.h) are the game's own (game/crates/game-sites);
    the replace sites' callee is the host's thread-local, which the lifted code writes (host/game_call.c). */
 #ifndef LONGSHOT_GAME_HOST_H
@@ -107,6 +108,8 @@ uint64_t hos_zs_content_size(const char *path);
 uint8_t *hos_zs_read_romfs(const char *rel, size_t *n, size_t limit);
 uint8_t *hos_zs_read_romfs_named(const char *rel, size_t *n, size_t limit, const char *named);
 uint64_t hos_zs_romfs_content_size(const char *rel);
+/* a .zs file of the RomFS decoded as it streams, fn taking each piece (0 stops it): the texture index's headers */
+int hos_zs_romfs_stream(const char *rel, int (*fn)(void *arg, const uint8_t *piece, size_t n), void *arg);
 int hos_zs_write(const char *path, const uint8_t *data, size_t n);
 int hos_zstd_stream(Ctx *c);
 int hos_zstd_frames(Ctx *c);
@@ -182,6 +185,13 @@ void hos_options_save(void);
    whether the key of a Windows key code (VK_*, 1 to 255) is down for the game now: never while the input is not its */
 int hos_input_taken(void);
 int hos_key_down(int vk);
+/* (host/rx_backend.c) Level 0 of a texture of the game's BNTX files (format the BRTI's, width x height pixels, the Switch 2's
+   block-linear layout with 2^block_height_log2 GOBs a block, size bytes at data) made RGBA8 into rgba (width * height * 4
+   bytes, the values as stored) by the renderer's CPU decoder, for an upscale recipe's job: 1 done, 0 a format it does not
+   take, -1 bad data (gpu/vk/vk_api.h's mkwvk_texture_decode_fn); -2 the renderer is not loaded yet (ask again later), -3
+   there will be no decoder (no Vulkan back end, or one without it). Any thread */
+int hos_texture_decode(uint32_t format, uint32_t width, uint32_t height, uint32_t block_height_log2, const void *data,
+                       uint64_t size, uint8_t *rgba);
 
 /* ---- (host/nn_fs.c, host/nn_applet.c) for the game's Rust */
 int hos_fs_save_root(char *out, size_t cap);   /* the save folder's host path, held until hos_fs_save_end: 1, or 0 before it is mounted */

@@ -923,6 +923,45 @@ impl Loader {
         files
     }
 
+    /// The mods that load and list `gfx.textures` (texture packs, recipes), in the Mods tab's order, each with its
+    /// folder (a package's unpacked once, when it holds a `textures/` folder or a `recipe.json`): for
+    /// [`crate::textures::start`].
+    pub fn texture_packs(&mut self) -> Vec<crate::textures::Pack> {
+        let mut out = Vec::new();
+        for i in 0..self.rows.len() {
+            let id = self.rows[i].id.clone();
+            if !self.loads(&id)
+                || !matches!(self.rows[i].kind, RowKind::Manifest { .. })
+                || !self.manifest(&id).is_some_and(|m| m.lists(content::textures::PERMISSION))
+            {
+                continue;
+            }
+            let Some(c) = self.rows[i].chosen else { continue };
+            let root = if !self.found[c].package {
+                self.found[c].path.clone()
+            } else if let Some(root) = self.rows[i].root.clone() {
+                root
+            } else {
+                let Ok(p) = self.cfg.packages.open(&self.found[c].path) else { continue };
+                if !p.names().iter().any(|n| n.starts_with("textures/") || n == content::textures::recipe::FILE) {
+                    continue;
+                }
+                match self.unpack(c) {
+                    Ok(root) => {
+                        self.rows[i].root = Some(root.clone());
+                        root
+                    }
+                    Err(why) => {
+                        warn(&format!("mods: {id}: its textures are not used: {why}"));
+                        continue;
+                    }
+                }
+            };
+            out.push(crate::textures::Pack { id, root });
+        }
+        out
+    }
+
     /// The folder a loading row's files are served from (its `romfs` and `patches` folders are in it), `None` when it
     /// has none. A package with RomFS or patch files is unpacked into the cache.
     fn files_root(&mut self, i: usize) -> Option<PathBuf> {

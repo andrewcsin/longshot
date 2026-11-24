@@ -1,7 +1,7 @@
 """The memory trims keep what they must.
 
 A recording's stream may move to a bigger buffer in the middle of a recording: what was kept as an offset into "the stream" (the
-bank cache, the c1 uploads, the uniform overlay's mapping) has to name its buffer or reserve its room first. The BC3 scratch is made
+bank cache, the c1 uploads, the uniform overlay's mapping) has to name its buffer or reserve its room first. The BC3 output buffer is made
 when an upload needs it: every user asks for it first and stops when it cannot be made. A capture's buffer is sized by class, with
 a floor, and the spare ones are counted out as well as in.
 python -I -B tests/test_mem_trim.py
@@ -37,12 +37,11 @@ def main():
     tex = (ROOT / "gpu/vk/vk_texture.cpp").read_text(encoding="utf-8")
     astc = block(tex, "bool upload_astc_gpu(")
     copy = block(tex, "bool texture_copy_into_bc(")
-    need("if (!bc_scratch_layout(cmd, tex.bc_resized))" in astc,   # (its failure also names the cause: test_bc_upload_retry)
-         "an ASTC upload does not check scratch allocation with its resize mode")
-    need("if (!bc_scratch_layout(cmd, dst->bc_resized)) return false;" in copy,
-         "a BC3 copy does not check scratch allocation with its destination resize mode")
-    guard = "if (!dst->bc_resized && (((w & 3) && dx + w != ow) || ((h & 3) && dy + h != oh))) return false;"
-    need(guard in copy and copy.index(guard) < copy.index("bc_scratch_layout("),
+    need("if (tex.bc && !bc3_out_ready()) {" in astc,   # (its failure also names the cause: test_bc_upload_retry)
+         "an ASTC upload does not check the BC3 output buffer's allocation")
+    need("if (!bc3_out_ready()) return false;" in copy, "a BC3 copy does not check the BC3 output buffer's allocation")
+    guard = "if (((w & 3) && dx + w != ow) || ((h & 3) && dy + h != oh)) return false;"
+    need(guard in copy and copy.index(guard) < copy.index("bc3_out_ready("),
          "a BC3 copy region that is not whole blocks and does not reach the level's edge is copied in")
     need("bc_have = false" in block(tex, "void bc_scratch_idle("), "the scratch given back is still taken for made")
     need("dead.push_back" in block(tex, "void bc_scratch_idle("), "the scratch is freed with no wait for the GPU")

@@ -1,16 +1,17 @@
-"""The copy out of the ASTC-to-BC encoder's buffer: explicit block pitch, and per-layer regions on AMD's Windows driver (gpu/vk/vk_texture.cpp).
+"""The copy out of the ASTC-to-BC3 converter's buffer: explicit block pitch, and per-layer regions on AMD's Windows driver (gpu/vk/vk_texture.cpp).
 
-An ASTC array kept as BC3/BC7 is decoded into a scratch a run of layers at a time, encoded into a buffer
-(host_shaders/bc_encoder.comp: block (z * blocks_y + y) * blocks_x + x, 16 bytes each) and copied into the image by
-bc_encode_into. On AMD's Windows driver (diagnosed on RDNA 2: RX 6700 XT, RX 6600; #2006, #2015), a single multi-layer
+An ASTC array kept as BC3 is converted a run of layers at a time into a buffer (the one-pass converter, astc_decoder.comp built
+with ASTC_TO_BC3, and the image encoder bc3_encoder.comp: block (z * blocks_y + y) * blocks_x + x, 16 bytes each, from the run's
+offset) and copied into the image by the batch's copy (bc3_regions, bc3_copy). On AMD's Windows driver (diagnosed on RDNA 2: RX 6700 XT, RX 6600; #2006, #2015), a single multi-layer
 VkBufferImageCopy (layerCount > 1) targeting a non-4-aligned compressed mip-tail level (such as 5x5 mip 8 on the
 1365 x 1365 x 90 terrain material arrays) truncates the copy to floor(w/4) x floor(h/4) blocks per layer, leaving the
 right and bottom edge blocks zeroed (pure black) even when bufferRowLength and bufferImageHeight are explicit.
 
-When dev.policy.bc_copy_per_layer is on (AMD's Windows driver by default; RX_VK_BC_COPY_PER_LAYER), bc_encode_into splits
-non-4-aligned multi-layer copies into n single-layer VkBufferImageCopy regions (chunked by 8, so 1 call for normal runs
-of up to 8 layers) while keeping 8-layer decode/encode runs intact. When it is off (every other driver) or the level is
-4-aligned or single-layer, it keeps the single VkBufferImageCopy region with explicit whole-block pitch.
+When dev.policy.bc_copy_per_layer is on (AMD's Windows driver by default; RX_VK_BC_COPY_PER_LAYER), bc3_regions splits a
+non-4-aligned multi-layer run's copy into n single-layer VkBufferImageCopy regions, each at its layer's place in the buffer
+(the run's offset plus a layer's blocks a layer), while the run stays one dispatch; bc3_copy copies a batch's regions with one
+call between two barriers. When it is off (every other driver) or the level is 4-aligned or single-layer, a run keeps a single
+region with explicit whole-block pitch.
 
 python -I -B tests/test_bc_copy_layer_pitch.py --headers <Vulkan-Headers/include> [--cxx g++]
 """
@@ -38,44 +39,35 @@ FIXTURE = r"""
 #include <cstdlib>
 #include <cstring>
 #include <vector>
-struct Texture { VkImage image = (VkImage)1; };
 struct { struct { bool bc_copy_per_layer = false; } policy; } dev;
-VkPipeline bc_pipe = (VkPipeline)1, bc7_pipe = (VkPipeline)2;
-VkPipelineLayout bc_layout = (VkPipelineLayout)1;
-VkImageView bc_scratch_view = (VkImageView)1;
-VkBuffer bc_out = (VkBuffer)1;
-bool bc7_enabled() { return false; }
-void full_barrier(VkCommandBuffer) {}
-void descriptors_disturbed() {}
-void vkCmdBindPipeline(VkCommandBuffer, VkPipelineBindPoint, VkPipeline) {}
-void vkCmdPushDescriptorSetKHR(VkCommandBuffer, VkPipelineBindPoint, VkPipelineLayout, uint32_t, uint32_t, const VkWriteDescriptorSet*) {}
-void vkCmdDispatch(VkCommandBuffer, uint32_t, uint32_t, uint32_t) {}
-/*BCPUSH*/
-BcPush pushed{};
+VkBuffer bc3_out = (VkBuffer)1;
+int barriers = 0;
+void full_barrier(VkCommandBuffer) { barriers++; }
 std::vector<VkBufferImageCopy> copied;
-int copy_calls = 0;
-void vkCmdPushConstants(VkCommandBuffer, VkPipelineLayout, VkShaderStageFlags, uint32_t, uint32_t size, const void* p) {
-    if (size == sizeof pushed) std::memcpy(&pushed, p, size);
-}
+int copy_calls = 0, barriers_before_copy = -1;
 void vkCmdCopyBufferToImage(VkCommandBuffer, VkBuffer, VkImage, VkImageLayout, uint32_t count, const VkBufferImageCopy* c) {
     copy_calls++;
+    barriers_before_copy = barriers;
     for (uint32_t i = 0; i < count; ++i) copied.push_back(c[i]);
 }
-/*ENCODE*/
+/*REGIONS*/
+/*COPY*/
 int main(int argc, char** argv) {
     if (argc != 7) return 2;
     const uint32_t w = (uint32_t)atoi(argv[1]), h = (uint32_t)atoi(argv[2]), n = (uint32_t)atoi(argv[3]);
     const int dx = atoi(argv[4]), dy = atoi(argv[5]);
     const bool per_layer = atoi(argv[6]) != 0;
     dev.policy.bc_copy_per_layer = per_layer;
-    Texture t;
     constexpr uint32_t kLevel = 8, kBaseLayer = 3;
-    bc_encode_into((VkCommandBuffer)1, w, h, n, t, kLevel, kBaseLayer, dx, dy);
+    constexpr uint64_t kAt = 37;   // (the run's place in the buffer, in blocks: a run after others in its batch)
+    std::vector<VkBufferImageCopy> regions;
+    bc3_regions(regions, kAt, w, h, kLevel, kBaseLayer, n, dx, dy);
+    bc3_copy((VkCommandBuffer)1, (VkImage)1, regions);
+    if (!regions.empty() || barriers != 2 || barriers_before_copy != 1)
+        return std::puts("FAIL: the batch's copy is not one call between two barriers, its regions consumed"), 1;
     // Independently derive expected block counts and byte layout from (w, h).
     const uint32_t exp_bx = (w + 3u) / 4u, exp_by = (h + 3u) / 4u;
     const uint64_t exp_row = (uint64_t)exp_bx * 16u, exp_layer = exp_row * exp_by;
-    if (pushed.blocks_x != exp_bx || pushed.blocks_y != exp_by)
-        return std::puts("FAIL: encoder push constants do not match ceil(w/4) x ceil(h/4)"), 1;
     const bool expect_split = per_layer && n > 1 && ((w & 3u) || (h & 3u));
     const size_t want_regions = expect_split ? (size_t)n : 1u;
     if (copied.size() != want_regions) {
@@ -83,7 +75,7 @@ int main(int argc, char** argv) {
                     (int)per_layer, w, h, n);
         return 1;
     }
-    const int want_calls = expect_split ? (int)((n + 7u) / 8u) : 1;
+    const int want_calls = 1;
     if (copy_calls != want_calls) {
         std::printf("FAIL: got %d vkCmdCopyBufferToImage calls, want %d\n", copy_calls, want_calls);
         return 1;
@@ -103,10 +95,10 @@ int main(int argc, char** argv) {
         if (expect_split) {
             if (c.imageSubresource.layerCount != 1 || c.imageSubresource.baseArrayLayer != kBaseLayer + (uint32_t)i)
                 return std::puts("FAIL: per-layer region does not target layer base+i with layerCount=1"), 1;
-            if (c.bufferOffset != (uint64_t)i * exp_layer)
-                return std::puts("FAIL: per-layer region bufferOffset does not match i * layer_bytes"), 1;
+            if (c.bufferOffset != kAt * 16 + (uint64_t)i * exp_layer)
+                return std::puts("FAIL: per-layer region bufferOffset does not match the run's offset + i * layer_bytes"), 1;
         } else {
-            if (c.imageSubresource.layerCount != n || c.imageSubresource.baseArrayLayer != kBaseLayer || c.bufferOffset != 0)
+            if (c.imageSubresource.layerCount != n || c.imageSubresource.baseArrayLayer != kBaseLayer || c.bufferOffset != kAt * 16)
                 return std::puts("FAIL: single-region copy does not cover [base, base+n) at offset 0"), 1;
         }
     }
@@ -130,8 +122,8 @@ def main():
     p.add_argument("--cxx", default=default_cxx())
     a = p.parse_args()
     tex = TEX.read_text(encoding="utf-8")
-    fixture = FIXTURE.replace("/*BCPUSH*/", block(tex, "struct BcPush {", where=TEX) + ";")
-    fixture = fixture.replace("/*ENCODE*/", block(tex, "void bc_encode_into(VkCommandBuffer cmd,", where=TEX))
+    fixture = FIXTURE.replace("/*REGIONS*/", block(tex, "void bc3_regions(", where=TEX))
+    fixture = fixture.replace("/*COPY*/", block(tex, "void bc3_copy(", where=TEX))
     with tempfile.TemporaryDirectory(prefix="bc-copy-pitch-") as temp:
         src, exe = Path(temp) / "pitch.cpp", Path(temp) / "pitch.exe"
         src.write_text(fixture, encoding="utf-8")
@@ -139,7 +131,7 @@ def main():
                         "-Wno-unused-parameter", "-I" + str(a.headers), str(src), "-o", str(exe)], check=True)
         # Terrain 1365x1365 mips (including 5x5 mip 8 that triggers the AMD Windows truncation), other
         # non-4-aligned mips (6x6, 9x9, 683x170), 4-aligned 1024x1024, single-layer 1365x1365, non-zero (dx, dy)
-        # sub-region copy (as texture_copy_into_bc), and n > 8 to exercise the chunked vkCmdCopyBufferToImage loop.
+        # sub-region copy (as texture_copy_into_bc), and n > 8 (one call for all of a batch's regions).
         cases = (
             (682, 682, 8, 0, 0), (341, 341, 8, 0, 0), (85, 85, 8, 0, 0), (5, 5, 8, 0, 0), (6, 6, 8, 0, 0),
             (9, 9, 8, 0, 0), (2, 2, 8, 0, 0), (1, 1, 8, 0, 0), (1024, 1024, 8, 0, 0), (1365, 1365, 1, 0, 0),
@@ -150,7 +142,7 @@ def main():
                 r = subprocess.run([str(exe), str(w), str(h), str(n), str(dx), str(dy), str(per_layer)],
                                    text=True, capture_output=True, timeout=20)
                 need(r.returncode == 0, f"{w} x {h}, {n} layers ({dx},{dy}, per_layer={per_layer}): {r.stdout.strip()}")
-    print("PASS: bc_encode_into uses explicit block pitch everywhere and splits non-4-aligned multi-layer copies only when bc_copy_per_layer is on")
+    print("PASS: the batch's copy uses explicit block pitch everywhere and splits non-4-aligned multi-layer copies only when bc_copy_per_layer is on")
 
 
 if __name__ == "__main__":

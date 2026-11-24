@@ -4,9 +4,9 @@ Decoded ASTC is encoded to BC3 through a 2048 x 2048 scratch image and its outpu
 (RX_VK_BC_LAYERS=<n>: up to 8), but the scratch was made with 8 layers whatever the runs used: 160 MB held, 20 of them ever
 written. The scratch, the second one and both users (an upload's runs, a copy into a BC3 texture) now ask bc_layers().
 
-The two loops that fill it are also run, cut out of the source into tests/bc_scratch_batches_test.cpp with a spy in place
-of Vulkan: no run is larger than the scratch, each starts at its first layer, and a request larger than the scratch (a
-copy of 9 layers, an array's dirty layers with gaps) comes out whole and in order as several runs.
+No upload or copy uses the scratch any more (the one-pass converter writes its blocks straight into its output buffer); the
+runs' promises (none larger than the buffer, every layer whole and in order) are tests/test_astc_upload_chunking.py's and
+tests/test_astc_upload_gpu.py's. The scratch goes with the two-pass path's removal, and this check with it.
 
 python -I -B tests/test_bc_scratch_layers.py [--cxx g++]
 """
@@ -63,11 +63,6 @@ def main():
     need("* bc_layers() * 16;" in block(tex, "bool bc_scratch_make() {"), "the scratch's output buffer is sized for more layers than a run")
     layout = block(tex, "bool bc_scratch_layout(")
     need(layout.count("0, 1, 0, bc_layers()};") == 2 and "kBcLayers" not in layout, "a scratch's first layout names layers it does not have")
-    upload = block(tex, "bool upload_astc_gpu(Texture& tex, uint64_t total, const Ranges* dirty) {")
-    need("tex.bc ? bc_run" in upload and "small ? bc_small_layers() : bc_layers()" in upload and "k1 - k0 < run" in upload, "an upload's run is not the scratch's layers")
-    copy = block(tex, "bool texture_copy_into_bc(")
-    need("l0 += bc_layers()" in copy and "std::min(bc_layers(), layers - l0)" in copy and "kBcLayers" not in copy,
-         "a copy into a BC3 texture writes scratch layers that are not there")
     with tempfile.TemporaryDirectory(prefix="bc-layers-") as temp:
         (Path(temp) / "bc_layers.inc").write_text(block(tex, "uint32_t bc_layers() {"), encoding="utf-8")
         src = Path(temp) / "bc_layers.cpp"
@@ -80,19 +75,6 @@ def main():
                 env["RX_VK_BC_LAYERS"] = value
             got = subprocess.run([str(exe)], text=True, capture_output=True, timeout=20, env=env, check=True).stdout.strip()
             need(got == want, f"RX_VK_BC_LAYERS={value}: {got} (layers, MB), wanted {want}")
-        # (the production loops, run: texture_copy_into_bc whole, and the lines of upload_astc_gpu that form a run)
-        a = upload.index("const uint32_t run =")
-        b = upload.index("const uint32_t n = (uint32_t)(k1 - k0);", a) + len("const uint32_t n = (uint32_t)(k1 - k0);")
-        fixture = (ROOT / "tests/bc_scratch_batches_test.cpp").read_text(encoding="utf-8")
-        need(fixture.count("/* COPY */") == 1 and fixture.count("/* RUN */") == 1, "the batches fixture lost a mark")
-        fixture = fixture.replace("/* COPY */", copy).replace("/* RUN */", upload[a:b])
-        src = Path(temp) / "bc_scratch_batches.cpp"
-        exe = Path(temp) / "bc_scratch_batches.exe"
-        src.write_text(fixture, encoding="utf-8")
-        subprocess.run([a_cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", str(src), "-o", str(exe)], check=True)
-        r = subprocess.run([str(exe)], text=True, capture_output=True, timeout=20)
-        print(r.stdout, end="")
-        need(r.returncode == 0, "a run into the BC3 scratch is larger than it, or a larger request does not come out whole: " + r.stderr.strip())
     print("PASS: the BC3 scratch has a run's layers (20 MB at one layer, 160 at 8)")
 
 

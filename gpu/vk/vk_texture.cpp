@@ -60,6 +60,9 @@
 
 #include "vk_builtin_spv.h"   // (RX_VK_SHADER_DIR)
 #include "host_shaders/astc_decoder_comp_spv.h"
+#include "host_shaders/astc_bc3_comp_spv.h"   // (the one-pass ASTC to BC3 converter: astc_decoder.comp built with ASTC_TO_BC3)
+#include "host_shaders/bc3_encoder_comp_spv.h"   // (its encode half on an RGBA8 image region: texture_copy_into_bc)
+#include "astc_convert.h"
 #include "host_shaders/bc_encoder_comp_spv.h"
 #include "host_shaders/bc7_encoder_comp_spv.h"
 #include "bc_levels.h"
@@ -1057,67 +1060,136 @@ bool bc_scratch_make() {   // (bc_mu held)
     return true;
 }
 
+// ---- (longshot) the one-pass converter (host_shaders/astc_decoder.comp built with ASTC_TO_BC3, gpu/vk/astc_convert.h): a
+// workgroup decodes a tile of ASTC blocks into shared memory and encodes its 4x4 blocks to BC3 (bc3_encode.glsl) into bc3_out,
+// which is copied into the texture, a texture's levels and layers together (a batch, upload_astc_gpu). No RGBA8 image between
+// the two halves, no barrier between them but the workgroup's own. bc3_encoder.comp runs the same encode half on an RGBA8 image
+// region (texture_copy_into_bc). Design and the invariants the two-pass path kept: longshot-one-pass-design.md (not in the
+// repository; the PR's description has them)
+VkDescriptorSetLayout conv_set = VK_NULL_HANDLE, enc_set = VK_NULL_HANDLE;
+VkPipelineLayout conv_layout = VK_NULL_HANDLE, enc_layout = VK_NULL_HANDLE;
+VkPipeline conv_pipe[2] = {};   // (the tile classes: [0] astc_convert::kTileSmall texels, [1] kTileLarge; tile_of says which)
+VkPipeline enc_pipe = VK_NULL_HANDLE;
+/// bc3_out: the converter's and the image encoder's output, 16 MB (a million BC3 blocks), made when an upload first needs it and
+/// kept for the run (as the scratch was by default, RX_VK_BC_IDLE_S=0). A batch never holds more than it does
+constexpr uint64_t kBc3OutBytes = 16ull << 20, kBc3OutBlocks = kBc3OutBytes / 16;
+VkBuffer bc3_out = VK_NULL_HANDLE;
+VmaAllocation bc3_out_alloc = nullptr;
+std::mutex bc3_out_mu;
+std::atomic<bool> bc3_out_have{false};
+
 bool bc_ready() {
     static int state = 0;
     if (state) return state > 0;
     state = -1;
-    // (the Developer section's ASTC as RGBA8 row, or RX_VK_ASTC_RGBA8 for a run: no BC3, the AMD texture workaround)
+    // (invariant 17: declined as before. The Developer section's ASTC as RGBA8 row, or RX_VK_ASTC_RGBA8 for a run: no BC3, every
+    // ASTC texture RGBA8 through the decoder; also the way back from the converter for a tester)
     const char* rgba8 = getenv("RX_VK_ASTC_RGBA8");
     if (!astc_ready() || (rgba8 ? !env_value_off(rgba8) : opts.astc_rgba8 != 0) || !dev.features.textureCompressionBC) return false;
-    bool bc7 = bc7_enabled();
-    VkFormat bc_format = bc7 ? VK_FORMAT_BC7_UNORM_BLOCK : VK_FORMAT_BC3_UNORM_BLOCK;
     VkFormatProperties fp{};
-    vkGetPhysicalDeviceFormatProperties(dev.physical, bc_format, &fp);
-    if (bc7 && !(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)) {
-        // (this GPU has BC but not BC7: the texture is BC3, not RGBA8)
-        bc7 = false, bc7_ok = false;
-        bc_format = VK_FORMAT_BC3_UNORM_BLOCK;
-        vkGetPhysicalDeviceFormatProperties(dev.physical, bc_format, &fp);
-    }
+    vkGetPhysicalDeviceFormatProperties(dev.physical, VK_FORMAT_BC3_UNORM_BLOCK, &fp);
     if (!(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)) return false;
-    const VkDescriptorSetLayoutBinding b[2] = {
-        {0, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
-        {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}};
-    VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    li.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
-    li.bindingCount = 2;
-    li.pBindings = b;
-    if (vkCreateDescriptorSetLayout(dev.device, &li, nullptr, &bc_set) != VK_SUCCESS) return false;
-    const VkPushConstantRange pr{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(BcPush)};
-    VkPipelineLayoutCreateInfo pi{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-    pi.setLayoutCount = 1;
-    pi.pSetLayouts = &bc_set;
-    pi.pushConstantRangeCount = 1;
-    pi.pPushConstantRanges = &pr;
-    if (vkCreatePipelineLayout(dev.device, &pi, nullptr, &bc_layout) != VK_SUCCESS) return false;
-    auto make_pipe = [&](const uint32_t* code, size_t bytes, VkPipeline& pipe) {
+    const auto layout = [](VkDescriptorType b0, uint32_t push, VkDescriptorSetLayout& set, VkPipelineLayout& out) {
+        const VkDescriptorSetLayoutBinding b[2] = {{0, b0, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+                                                   {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}};
+        VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+        li.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
+        li.bindingCount = 2;
+        li.pBindings = b;
+        if (vkCreateDescriptorSetLayout(dev.device, &li, nullptr, &set) != VK_SUCCESS) return false;
+        const VkPushConstantRange pr{VK_SHADER_STAGE_COMPUTE_BIT, 0, push};
+        VkPipelineLayoutCreateInfo pi{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+        pi.setLayoutCount = 1;
+        pi.pSetLayouts = &set;
+        pi.pushConstantRangeCount = 1;
+        pi.pPushConstantRanges = &pr;
+        return vkCreatePipelineLayout(dev.device, &pi, nullptr, &out) == VK_SUCCESS;
+    };
+    // (the converter: binding 0 the staged blocks, 1 bc3_out; the image encoder: binding 0 the source's UINT storage view, 1 bc3_out)
+    if (!layout(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, sizeof(astc_convert::Push), conv_set, conv_layout) ||
+        !layout(VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, sizeof(astc_convert::ImagePush), enc_set, enc_layout))
+        return false;
+    auto make_pipe = [&](const uint32_t* code, size_t bytes, VkPipelineLayout pl, const uint32_t* tile, VkPipeline& pipe) {
         VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
         mi.codeSize = bytes;
         mi.pCode = code;
         VkShaderModule m = VK_NULL_HANDLE;
         {
             IntelDriverGate gate;   // (the module's only: texture_compute_pipeline takes the same lock)
-            if (extern_guarded_shader_module(&mi, &m) != VK_SUCCESS) return false;
+            if (extern_guarded_shader_module(&mi, &m) != VK_SUCCESS) return VK_ERROR_INITIALIZATION_FAILED;
         }
+        // (the converter's specialization constant 0: its tile's texels, the size of its shared tile)
+        const VkSpecializationMapEntry entry{0, 0, sizeof(uint32_t)};
+        const VkSpecializationInfo spec{1, &entry, sizeof(uint32_t), tile};
         VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
         ci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
         ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
         ci.stage.module = m;
         ci.stage.pName = "main";
-        ci.layout = bc_layout;
-        const VkResult r = texture_compute_pipeline(ci, pipe);
+        ci.stage.pSpecializationInfo = tile ? &spec : nullptr;
+        ci.layout = pl;
+        const VkResult r = texture_compute_pipeline(ci, pipe);   // (invariant 21: the pipeline cache, the Intel retry)
         vkDestroyShaderModule(dev.device, m, nullptr);
-        return r == VK_SUCCESS;
+        return r;
     };
-    if (!make_pipe(BUILTIN_SPV_ARGS(BC_ENCODER_COMP_SPV), bc_pipe)) return false;
-    if (bc7 && !make_pipe(BUILTIN_SPV_ARGS(BC7_ENCODER_COMP_SPV), bc7_pipe)) {
-        // (the BC7 pipeline could not be made: BC3, not RGBA8. The next bc7_enabled() answers false too, so the encoders
-        // and the textures made from now on take bc_pipe)
-        bc7_ok = false, bc7 = false;
+    static const uint32_t kTiles[2] = {astc_convert::kTileSmall, astc_convert::kTileLarge};
+    const auto conv = BUILTIN_SPV(ASTC_BC3_COMP_SPV);
+    const auto enc = BUILTIN_SPV(BC3_ENCODER_COMP_SPV);
+    VkResult r = VK_SUCCESS;
+    for (int i = 0; i < 2 && r == VK_SUCCESS; i++) r = make_pipe(conv.code, conv.size, conv_layout, &kTiles[i], conv_pipe[i]);
+    if (r == VK_SUCCESS) r = make_pipe(enc.code, enc.size, enc_layout, nullptr, enc_pipe);
+    if (r != VK_SUCCESS) {   // (invariant 17: no texture is made BC3, so every ASTC texture stays drawable, as RGBA8)
+        logf("vk: the one-pass ASTC to BC3 converter's pipelines were not made (%d): big ASTC textures are kept as RGBA8", (int)r);
+        return false;
     }
     state = 1;
-    logf("vk: big ASTC textures are kept as %s (re-encoded on the GPU; ASTC as RGBA8 or RX_VK_ASTC_RGBA8=1: as RGBA8)", bc7 ? "BC7" : "BC3");
+    logf("vk: big ASTC textures are kept as BC3, converted on the GPU in one pass (ASTC as RGBA8 or RX_VK_ASTC_RGBA8=1: as RGBA8)");
     return true;
+}
+
+/// bc3_out, made when first needed and kept (invariant 18: in VRAM, or in system memory when the VRAM is full; false: neither,
+/// the upload fails and is tried again)
+bool bc3_out_ready() {
+    if (bc3_out_have.load(std::memory_order_acquire)) return true;
+    std::lock_guard lk(bc3_out_mu);
+    if (bc3_out_have.load(std::memory_order_relaxed)) return true;
+    const VkBufferUsageFlags usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+    if (!create_device_buffer(kBc3OutBytes, usage, bc3_out, bc3_out_alloc, true)) {
+        // (longshot) VRAM full, the process at its budget (a 4 GB card, the textures evicted after an alt-tab): in system memory,
+        // as the scratch's buffer did. Only in VRAM, it could not be made, and every BC3 texture made again failed
+        if (!create_buffer(kBc3OutBytes, usage, false, bc3_out, bc3_out_alloc, nullptr, true)) return false;
+        static std::atomic<int> told{0};
+        if (told++ < 4) logf("vk: VRAM full: the BC3 converter's output buffer (16 MB) in system memory");
+    }
+    bc3_out_have.store(true, std::memory_order_release);
+    return true;
+}
+
+/// The copy regions of one run's BC3 blocks in bc3_out (from `at`, in blocks: columns x rows x n, layer after layer) into level
+/// `level`, layers [layer, layer + n) at (dx, dy), w x h texels. Invariant 12: the buffer's rows and layers are given in whole blocks
+/// (#2015), and on AMD's Windows driver (dev.policy.bc_copy_per_layer, RX_VK_BC_COPY_PER_LAYER) a multi-layer copy into a level
+/// that is not a multiple of 4 is one region a layer (#2006, #2107: one region of n layers truncates there to floor(w/4) x
+/// floor(h/4) blocks a layer, the edge blocks black)
+void bc3_regions(std::vector<VkBufferImageCopy>& out, uint64_t at, uint32_t w, uint32_t h, uint32_t level, uint32_t layer,
+                 uint32_t n, int32_t dx, int32_t dy) {
+    const uint32_t cols = (w + 3) / 4, rows = (h + 3) / 4;
+    if (dev.policy.bc_copy_per_layer && n > 1 && ((w & 3) || (h & 3))) {
+        for (uint32_t j = 0; j < n; ++j)
+            out.push_back({(at + (uint64_t)j * cols * rows) * 16, cols * 4, rows * 4, {VK_IMAGE_ASPECT_COLOR_BIT, level, layer + j, 1},
+                           {dx, dy, 0}, {w, h, 1}});
+    } else {
+        out.push_back({at * 16, cols * 4, rows * 4, {VK_IMAGE_ASPECT_COLOR_BIT, level, layer, n}, {dx, dy, 0}, {w, h, 1}});
+    }
+}
+
+/// The batch's copy: invariant 3 (the copy after the converter's writes) and 4 (bc3_out written again, and the image read, only
+/// after it), two full barriers a batch
+void bc3_copy(VkCommandBuffer cmd, VkImage image, std::vector<VkBufferImageCopy>& regions) {
+    if (regions.empty()) return;
+    full_barrier(cmd);
+    vkCmdCopyBufferToImage(cmd, bc3_out, image, VK_IMAGE_LAYOUT_GENERAL, (uint32_t)regions.size(), regions.data());
+    full_barrier(cmd);
+    regions.clear();
 }
 
 /// (longshot-amd) the second scratch (see bc_scratch2; bc_mu held)
@@ -1495,60 +1567,32 @@ bool upload_astc_gpu(Texture& tex, uint64_t total, const Ranges* dirty) {
     std::optional<GprofSpan> span;
     span.emplace(cmd, span_label);
     span->bytes = staged;
-    if (tex.bc) {
-        if (!bc_scratch_layout(cmd, tex.bc_resized)) {
-            astc_fail = "no memory for the BC3 scratch";
-            return false;
-        }
+    if (tex.bc && !bc3_out_ready()) {
+        astc_fail = "no memory for the BC3 output buffer";
+        return false;
     }
-    // (RX_VK_BC_LEVELS=0: off) A single-layer BC3 texture's levels the small scratch holds: decoded one into each of
-    // the scratch's layers with nothing between them, then encoded each to its own place in the output buffer, then copied
-    // with one command: three full barriers per group of up to bc_small_layers() small levels and one big level,
-    // also limited by the output buffer's capacity, where each level had three barriers
-    struct GroupLevel { uint32_t level; VkImageView view; uint32_t w, h, off; };   // (off: its blocks' place in bc_out, in 8-byte units)
-    std::vector<GroupLevel> group;
-    uint32_t group_off = 0, group_small = 0;
-    bool group_big = false;
-    // (bc_out's size as bc_scratch_make made it, in the encoder's 8-byte units)
-    const uint64_t group_cap = std::max<uint64_t>((uint64_t)(kBcDim / 4) * (kBcDim / 4) * bc_layers() * 16,
-                                                  (uint64_t)(bc_small_px / 4) * (bc_small_px / 4) * bc_small_layers() * 16) / 8;
-    const bool grouped = bc_levels_on() && tex.bc && !tex.bc_resized && !bc7_enabled() && bc_small && bc_small_layer[0] &&
-                         tex.layers == 1 && layers.size() == 1;
-    const auto group_flush = [&] {
-        if (group.empty()) return;
-        full_barrier(cmd);
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, bc_pipe);
-        std::vector<VkBufferImageCopy> copies;
-        for (const GroupLevel& q : group) {
-            VkDescriptorImageInfo qi{VK_NULL_HANDLE, q.view, VK_IMAGE_LAYOUT_GENERAL};
-            VkDescriptorBufferInfo qb{bc_out, 0, VK_WHOLE_SIZE};
-            VkWriteDescriptorSet wr[2]{{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}, {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}};
-            wr[0].dstBinding = 0, wr[0].descriptorCount = 1, wr[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-            wr[0].pImageInfo = &qi;
-            wr[1].dstBinding = 1, wr[1].descriptorCount = 1, wr[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-            wr[1].pBufferInfo = &qb;
-            vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, bc_layout, 0, 2, wr);
-            const BcPush qp{(q.w + 3) / 4, (q.h + 3) / 4, q.w, q.h, 1, q.off};
-            vkCmdPushConstants(cmd, bc_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof qp, &qp);
-            vkCmdDispatch(cmd, (qp.blocks_x + 7) / 8, (qp.blocks_y + 7) / 8, 1);
-            // (the buffer's rows given in whole blocks, as the encoder wrote them and as bc_encode_into's copy gives them, #2015:
-            // left at 0 a level not a multiple of 4 leaves the pitch to the driver's rounding)
-            copies.push_back(VkBufferImageCopy{(VkDeviceSize)q.off * 8, qp.blocks_x * 4, qp.blocks_y * 4,
-                                               {VK_IMAGE_ASPECT_COLOR_BIT, q.level, 0, 1}, {0, 0, 0}, {q.w, q.h, 1}});
-        }
-        descriptors_disturbed();
-        full_barrier(cmd);
-        vkCmdCopyBufferToImage(cmd, bc_out, tex.image, VK_IMAGE_LAYOUT_GENERAL, (uint32_t)copies.size(), copies.data());
-        full_barrier(cmd);   // (the scratch and the buffer are the next group's)
-        group.clear(), group_off = 0, group_small = 0, group_big = false;
+    // (a BC3 texture: the batch. Each run's converter dispatch writes its blocks into bc3_out from `batch_at` (16-byte blocks) and
+    // adds its copy regions; the batch is copied into the image (bc3_copy: barrier, copy, barrier) when bc3_out would overflow,
+    // before a chunk flush, and at the end. Every level and layer of a texture in one batch while bc3_out holds them: two full
+    // barriers where the two passes had three a run (and three a group of small levels, RX_VK_BC_LEVELS))
+    std::vector<VkBufferImageCopy> batch;
+    uint64_t batch_at = 0;
+    const astc_convert::Tile tile = astc_convert::tile_of(tex.block_w, tex.block_h);
+    if (tex.bc && !tile.gx) {
+        astc_fail = "an ASTC footprint the converter has no tile for";
+        return false;
+    }
+    const auto batch_flush = [&] {
+        bc3_copy(cmd, tex.image, batch);
+        batch_at = 0;
     };
-    // A failed upload may already have recorded decoder writes to the shared scratch.
-    // Order those writes before any subsequent upload can reuse it.
-    struct GroupFailureBarrier {
+    // (invariant 8) A failed upload may already have recorded converter writes into bc3_out that no copy has read: the next
+    // batch's writes (this texture's retry, another texture, a copy into BC3) are ordered after them
+    struct Bc3FailureBarrier {
         VkCommandBuffer& cmd;
-        decltype(group)& pending;
-        ~GroupFailureBarrier() { if (!pending.empty()) { last_barrier_cmd = VK_NULL_HANDLE; full_barrier(cmd); } }
-    } group_failure_barrier{cmd, group};
+        const std::vector<VkBufferImageCopy>& pending;
+        ~Bc3FailureBarrier() { if (!pending.empty()) { last_barrier_cmd = VK_NULL_HANDLE; full_barrier(cmd); } }
+    } bc3_failure_barrier{cmd, batch};
     for (uint32_t level = 0; level < tex.levels; ++level) {
         const LevelGeo g = level_geo(tex, level);
         const uint64_t off = g.offset - tail0;
@@ -1568,13 +1612,12 @@ bool upload_astc_gpu(Texture& tex, uint64_t total, const Ranges* dirty) {
         const bool all = !tex.bc && layers.size() == tex.layers && layers.size() <= max_layers &&
                          (!chunk_texels || (uint64_t)g.w * g.h * tex.layers <= chunk_texels);
         const bool repack = off % dev.props.limits.minStorageBufferOffsetAlignment != 0 || bytes < g.swizzled;
-        // (a level the small scratch holds: bc_small_layers() layers a run through it; a resized one has its own scratch. A
-        // small-VRAM card's 256 x 256 one holds a group's levels only: its layer arrays go as they did, through the first)
-        const bool small = tex.bc && bc_small && !tex.bc_resized && g.w <= bc_small_px && g.h <= bc_small_px &&
-                           (bc_small_px == kBcSmallDim || grouped);
-        // (and no longer than the upload chunk holds: RX_VK_ASTC_CHUNK_MPX set low keeps a run inside one submission)
+        // (a BC3 level's run: as many layers as bc3_out holds, and no longer than the upload chunk holds (invariant 11):
+        // RX_VK_ASTC_CHUNK_MPX set low keeps a run inside one submission)
+        const uint32_t iw = std::max(1u, tex.width >> level), ih = std::max(1u, tex.height >> level);
+        const uint64_t level_blocks = (uint64_t)((iw + 3) / 4) * ((ih + 3) / 4);
         const uint64_t level_texels = std::max<uint64_t>(1, (uint64_t)g.w * g.h);
-        const uint32_t bc_run = (uint32_t)std::min<uint64_t>(small ? bc_small_layers() : bc_layers(),
+        const uint32_t bc_run = (uint32_t)std::min<uint64_t>(std::max<uint64_t>(1, kBc3OutBlocks / level_blocks),
                                                              chunk_texels ? std::max<uint64_t>(1, chunk_texels / level_texels) : ~0ull);
         AstcPush pc{};
         pc.block_dims[0] = tex.block_w;
@@ -1606,25 +1649,14 @@ bool upload_astc_gpu(Texture& tex, uint64_t total, const Ranges* dirty) {
                 flush_mapped_range(mip.allocation, mip.offset, bytes);
                 bi = {mip.buffer, mip.offset, bytes};
             }
-            // (a group's level: into a scratch layer of its own; a level over the small scratch's size into the
-            // big scratch, one a group. Not past what bc_out holds, nor a second big level: the group so far goes first)
-            const bool in_group = grouped && (small || (g.w <= kBcDim && g.h <= kBcDim));
-            if (in_group) {
-                const uint64_t need = (uint64_t)((std::max(1u, tex.width >> level) + 3) / 4) * ((std::max(1u, tex.height >> level) + 3) / 4) * 2;
-                if ((!small && group_big) || (!group.empty() && group_off + need > group_cap)) group_flush();
-            }
             const int64_t view_t0 = step_now();
-            // (a BC texture's scratch: the decoder writes it through its UINT view, `target`; the encoder reads its UNORM one, `view`)
-            VkImageView view = in_group ? (small ? bc_small_layer[group_small] : bc_scratch_view)
-                               : tex.bc ? (small ? bc_small_view : bc_scratch_view)
-                               : astc_level_view(&tex, level, n == tex.layers ? ~0u : layers[k0]);
-            VkImageView target = in_group ? (small ? bc_small_layer_u[group_small] : bc_scratch_uview)
-                                 : tex.bc ? (small ? bc_small_uview : bc_scratch_uview) : view;
+            // (the RGBA8 route's target: the level's UINT storage view, every layer or one; a BC3 level writes bc3_out instead)
+            const VkImageView view = tex.bc ? VK_NULL_HANDLE : astc_level_view(&tex, level, n == tex.layers ? ~0u : layers[k0]);
             if (view_t0) {
                 const int64_t d = step_now() - view_t0;
                 step_ns[4].fetch_add(d, std::memory_order_relaxed), record_out += d;
             }
-            if (!view || !target) {
+            if (!tex.bc && !view) {
                 astc_fail = "no view of a level";
                 return false;
             }
@@ -1633,7 +1665,7 @@ bool upload_astc_gpu(Texture& tex, uint64_t total, const Ranges* dirty) {
             const uint64_t step_texels = std::max<uint64_t>((uint64_t)g.w * g.h * n, 65536ull);
             const bool chunk_full = step_texels > chunk_texels || up_astc_texels > chunk_texels - step_texels;
             if (chunk_texels && up_astc_texels && chunk_full) {
-                group_flush();   // (the scratch's layers are read before the batch goes)
+                batch_flush();   // (invariant 6: a submission holds whole batches, the copy with the dispatches it reads)
                 span.reset();
                 const int64_t flush_t0 = step_now();
                 if (replay_flush_upload(cmd)) {
@@ -1647,37 +1679,46 @@ bool upload_astc_gpu(Texture& tex, uint64_t total, const Ranges* dirty) {
                 span.emplace(cmd, span_label);
                 up_astc_texels = 0;
             }
-            if (in_group) {   // (the hand-over above emptied the group)
-                view = small ? bc_small_layer[group_small] : bc_scratch_view;
-                target = small ? bc_small_layer_u[group_small] : bc_scratch_uview;
-            }
-            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, astc_pipe);
-            VkDescriptorImageInfo ii{VK_NULL_HANDLE, target, VK_IMAGE_LAYOUT_GENERAL};
-            VkWriteDescriptorSet w[2]{{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}, {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}};
-            w[0].dstBinding = 0, w[0].descriptorCount = 1, w[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-            w[0].pBufferInfo = &bi;
-            w[1].dstBinding = 1, w[1].descriptorCount = 1, w[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-            w[1].pImageInfo = &ii;
-            vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, astc_layout, 0, 2, w);
-            vkCmdPushConstants(cmd, astc_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
-            vkCmdDispatch(cmd, (g.tw + 7) / 8, (g.th + 7) / 8, n);
-            if (in_group) {
-                const uint32_t iw = std::max(1u, tex.width >> level), ih = std::max(1u, tex.height >> level);
-                group.push_back({level, view, iw, ih, group_off});
-                group_off += ((iw + 3) / 4) * ((ih + 3) / 4) * 2;
-                if (small) group_small++;
-                else group_big = true;
-                if (group_small >= bc_small_layers()) group_flush();
-            } else if (tex.bc) {
-                const uint32_t iw = std::max(1u, tex.width >> level), ih = std::max(1u, tex.height >> level);
-                if (tex.bc_resized) bc_encode_resized(cmd, g.w, g.h, iw, ih, n, tex, level, layers[k0]);
-                else bc_encode_into(cmd, iw, ih, n, tex, level, layers[k0], 0, 0, small ? bc_small_view : VK_NULL_HANDLE);
+            if (tex.bc) {
+                // (a BC3 run: the converter, its blocks at batch_at in bc3_out, its copy regions on the batch. A batch's first
+                // dispatch is ordered after the last batch's copy by that copy's closing barrier, or by the first barrier of a
+                // command buffer re-begun by a flush (invariants 4, 6); pipeline and descriptors bound for each (invariant 7))
+                if (batch_at + level_blocks * n > kBc3OutBlocks) batch_flush();
+                astc_convert::Push cp{};
+                std::memcpy(&cp, &pc, sizeof pc);   // (the decoder's eleven words first, as the shader's block has them)
+                static_assert(sizeof pc == 11 * sizeof(uint32_t) && offsetof(astc_convert::Push, width) == sizeof pc);
+                cp.width = iw, cp.height = ih, cp.tile_w = tile.gx, cp.tile_h = tile.gy;
+                cp.out_offset = (uint32_t)batch_at, cp.mode = astc_convert::kBc3;
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, conv_pipe[tile.cap == astc_convert::kTileSmall ? 0 : 1]);
+                VkDescriptorBufferInfo ob{bc3_out, 0, VK_WHOLE_SIZE};
+                VkWriteDescriptorSet w[2]{{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}, {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}};
+                w[0].dstBinding = 0, w[0].descriptorCount = 1, w[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+                w[0].pBufferInfo = &bi;
+                w[1].dstBinding = 1, w[1].descriptorCount = 1, w[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+                w[1].pBufferInfo = &ob;
+                vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, conv_layout, 0, 2, w);
+                descriptors_disturbed();   // (as the encoder's pass did: the draw path pushes its own again)
+                vkCmdPushConstants(cmd, conv_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof cp, &cp);
+                vkCmdDispatch(cmd, (g.tw + tile.gx - 1) / tile.gx, (g.th + tile.gy - 1) / tile.gy, n);
+                bc3_regions(batch, batch_at, iw, ih, level, layers[k0], n, 0, 0);
+                batch_at += level_blocks * n;
+            } else {
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, astc_pipe);
+                VkDescriptorImageInfo ii{VK_NULL_HANDLE, view, VK_IMAGE_LAYOUT_GENERAL};
+                VkWriteDescriptorSet w[2]{{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}, {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}};
+                w[0].dstBinding = 0, w[0].descriptorCount = 1, w[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+                w[0].pBufferInfo = &bi;
+                w[1].dstBinding = 1, w[1].descriptorCount = 1, w[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+                w[1].pImageInfo = &ii;
+                vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, astc_layout, 0, 2, w);
+                vkCmdPushConstants(cmd, astc_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
+                vkCmdDispatch(cmd, (g.tw + 7) / 8, (g.th + 7) / 8, n);
             }
             up_astc_texels += step_texels;
             k0 = k1;
         }
     }
-    group_flush();   // (the last group's levels)
+    batch_flush();   // (the last batch: copied before the texture is done, invariant 3)
     st_astc++;
     return true;
 }
@@ -2924,12 +2965,11 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
         // first, which BC3 cannot take; trimmed, it is small)
         // (longshot-amd) AMD's drivers sample BC levels wrong when a level's block grid is not level 0's halved: 1365 texels
         // are 342 blocks, but level 2 (341 texels) is 86 blocks, not 342 >> 2 = 85. Ocarina's terrain material arrays
-        // (1365 x 1365 x 90) then draw a grid of dark lines along the terrain's seams, worse in the distance. On AMD such a texture is encoded at the nearest size whose blocks halve
-        // evenly down to its 16-texel levels (1365 -> 1536, 683 -> 768; 768 and 1536 stay) and keeps only the levels that
-        // halve evenly: the game samples with normalized coordinates, so a resized level covers the same area. Where that
-        // would grow it by more than a quarter, or past the scratch, it stays RGBA8. RX_VK_UNEVEN_RGBA8=1: RGBA8 instead of resizing.
-        // Off by default: with it an RX 6700 XT's GPU time goes from 10-13 ms to 70-100 ms a frame in play, and AMD shows
-        // rainbow ground. RX_VK_UNEVEN_BC=0: on (every card); unset or 1: BC3 without resizing.
+        // (1365 x 1365 x 90) then draw a grid of dark lines along the terrain's seams, worse in the distance. With RX_VK_UNEVEN_BC=0
+        // such a texture keeps BC3 only when its own size halves evenly, with only the levels that do; one that would need
+        // resizing stays RGBA8 (the resize, a blit of a decoded level, went with the two-pass path's scratch).
+        // RX_VK_UNEVEN_RGBA8=1: every uneven one RGBA8. Off by default: with the resize an RX 6700 XT's GPU time went from 10-13 ms
+        // to 70-100 ms a frame in play, and AMD showed rainbow ground. RX_VK_UNEVEN_BC=0: on (every card); unset or 1: BC3 as is.
         using bc_levels::first_uneven;
         using bc_levels::even_size;
         const bool uneven = first_uneven(x.width, x.height, x.levels) < x.levels;
@@ -2937,6 +2977,9 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
             if (const char* e = getenv("RX_VK_UNEVEN_BC")) return e[0] == '0';
             return false;
         }();
+        // (with the one-pass converter a texture is converted at its own size: one that would need resizing stays RGBA8, one
+        // whose block levels halve evenly down to its first uneven level keeps BC3 with those levels. RX_VK_UNEVEN_RGBA8=1:
+        // every uneven one RGBA8)
         static const bool rgba8_instead = env_on("RX_VK_UNEVEN_RGBA8");
         const bool bc_candidate = astc && !(x.skip && x.layers == 1) && x.type == VK_IMAGE_TYPE_2D &&
                                   x.samples == VK_SAMPLE_COUNT_1_BIT && x.width <= kBcDim && x.height <= kBcDim &&
@@ -2945,32 +2988,30 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
             const uint32_t ew = even_size(x.width, x.levels), eh = even_size(x.height, x.levels);
             const uint32_t el = first_uneven(ew, eh, x.levels);
             const bool resize = ew != x.width || eh != x.height;
-            static int n_resized, n_trimmed, n_rgba8;
+            static int n_trimmed, n_rgba8;
             static uint64_t mb_saved;
-            if (!rgba8_instead && ew <= kBcDim && eh <= kBcDim && ew * 4 <= x.width * 5 && eh * 4 <= x.height * 5 &&
-                el >= 1 && bc_ready()) {
+            if (!rgba8_instead && !resize && el >= 1 && bc_ready()) {
                 uint64_t epx = 0;
                 for (uint32_t l = 0; l < el; l++) epx += (uint64_t)std::max(1u, ew >> l) * std::max(1u, eh >> l);
                 mb_saved += (px * x.layers * 4 - epx * x.layers) >> 20;
-                int& n = resize ? n_resized : n_trimmed;
-                n++;
-                if (n <= 4 || (n & (n - 1)) == 0)
-                    logf("vk: texture %#llx %ux%u x%u, %u levels: uneven BC block levels on AMD, as BC3 at %ux%u, %u levels "
-                         "(%d resized, %d with fewer levels, %d as RGBA8; %llu MB less than RGBA8 so far)",
-                         (unsigned long long)t->gpu, x.width, x.height, x.layers, x.levels, ew, eh, el, n_resized, n_trimmed,
-                         n_rgba8, (unsigned long long)mb_saved);
-                x.width = ew, x.height = eh, x.levels = el;
-                x.bc = true, x.bc_resized = resize;
-                x.format = bc7_enabled() ? VK_FORMAT_BC7_UNORM_BLOCK : VK_FORMAT_BC3_UNORM_BLOCK;
+                n_trimmed++;
+                if (n_trimmed <= 4 || (n_trimmed & (n_trimmed - 1)) == 0)
+                    logf("vk: texture %#llx %ux%u x%u, %u levels: uneven BC block levels on AMD, as BC3 with %u levels "
+                         "(%d with fewer levels, %d as RGBA8; %llu MB less than RGBA8 so far)",
+                         (unsigned long long)t->gpu, x.width, x.height, x.layers, x.levels, el, n_trimmed, n_rgba8,
+                         (unsigned long long)mb_saved);
+                x.levels = el;
+                x.bc = true;
+                x.format = VK_FORMAT_BC3_UNORM_BLOCK;
             } else {
                 n_rgba8++;
                 if (n_rgba8 <= 4 || (n_rgba8 & (n_rgba8 - 1)) == 0)
                     logf("vk: texture %#llx %ux%u x%u, %u levels: uneven BC block levels on AMD, kept as RGBA8 (%d so far)",
                          (unsigned long long)t->gpu, x.width, x.height, x.layers, x.levels, n_rgba8);
             }
-        } else if (bc_candidate && bc_ready()) {
+        } else if (bc_candidate && bc_ready()) {   // (invariant 17: BC3 only where the converter's pipelines were made)
             x.bc = true;
-            x.format = bc7_enabled() ? VK_FORMAT_BC7_UNORM_BLOCK : VK_FORMAT_BC3_UNORM_BLOCK;
+            x.format = VK_FORMAT_BC3_UNORM_BLOCK;
         }
     }
     const VkFormatProperties fp = format_props(x.format);
@@ -4229,33 +4270,36 @@ bool texture_copy_into_bc(VkCommandBuffer cmd, Texture* src, uint32_t src_level,
                           uint32_t layers) {
     if (!src || !dst || !dst->bc || !src->astc || src->bc || !bc_ready() || w > kBcDim || h > kBcDim || (dx & 3) || (dy & 3))
         return false;
-    // (longshot-amd) into a resized BC3 image only whole levels, resized as their upload is
-    const uint32_t ow = std::max(1u, dst->width >> dst_level), oh = std::max(1u, dst->height >> dst_level);
-    if (dst->bc_resized) {
-        const uint32_t gl = dst_level + dst->skip;
-        const uint32_t gw = std::max(1u, dst->d.width >> gl), gh = std::max(1u, dst->d.height >> gl);
-        if (dx || dy || w != gw || h != gh) {
-            static int logged;
-            if (logged++ < 8)
-                logf("vk: a copy into part of resized BC3 texture %#llx (level %u, %d,%d %ux%u of %ux%u) left out",
-                     (unsigned long long)dst->gpu, dst_level, dx, dy, w, h, gw, gh);
-            return false;
-        }
-    }
     // (the blocks are copied in with the region's extent: whole 4x4 blocks, or reaching the level's edge. A region of
     // another size, from an ASTC 6x6 or 10x10 source, is left to the copy's other paths)
-    if (!dst->bc_resized && (((w & 3) && dx + w != ow) || ((h & 3) && dy + h != oh))) return false;
-    if (!bc_scratch_layout(cmd, dst->bc_resized)) return false;
-    for (uint32_t l0 = 0; l0 < layers; l0 += bc_layers()) {   // (a run is the scratch's layers: one, as an upload's)
-        const uint32_t n = std::min(bc_layers(), layers - l0);
-        full_barrier(cmd);
-        const VkImageCopy cp{{VK_IMAGE_ASPECT_COLOR_BIT, src_level, src_layer + l0, n}, {sx, sy, 0},
-                             {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, n}, {0, 0, 0}, {w, h, 1}};
-        vkCmdCopyImage(cmd, src->image, VK_IMAGE_LAYOUT_GENERAL, bc_scratch, VK_IMAGE_LAYOUT_GENERAL, 1, &cp);
-        if (dst->bc_resized)
-            bc_encode_resized(cmd, w, h, ow, oh, n, *dst, dst_level, dst_layer + l0);
-        else
-            bc_encode_into(cmd, w, h, n, *dst, dst_level, dst_layer + l0, dx, dy);
+    const uint32_t ow = std::max(1u, dst->width >> dst_level), oh = std::max(1u, dst->height >> dst_level);
+    if (((w & 3) && dx + w != ow) || ((h & 3) && dy + h != oh)) return false;
+    if (!bc3_out_ready()) return false;
+    // (the source, a decoded ASTC texture, read in place through its UINT storage view (every layer of the level) by the image
+    // encoder: the converter's encode half, the region's last column and row repeated as the converter repeats them)
+    const VkImageView source = astc_target_view(src, src_level);
+    if (!source) return false;
+    const uint64_t per_layer = (uint64_t)((w + 3) / 4) * ((h + 3) / 4);
+    const uint32_t step = (uint32_t)std::max<uint64_t>(1, std::min<uint64_t>(layers, kBc3OutBlocks / per_layer));
+    std::vector<VkBufferImageCopy> regions;
+    for (uint32_t l0 = 0; l0 < layers; l0 += step) {   // (a run is what bc3_out holds)
+        const uint32_t n = std::min(step, layers - l0);
+        full_barrier(cmd);   // (invariant 19: the source's writes, and bc3_out's last copy, before the encoder)
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, enc_pipe);
+        VkDescriptorImageInfo ii{VK_NULL_HANDLE, source, VK_IMAGE_LAYOUT_GENERAL};
+        VkDescriptorBufferInfo ob{bc3_out, 0, VK_WHOLE_SIZE};
+        VkWriteDescriptorSet wr[2]{{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}, {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}};
+        wr[0].dstBinding = 0, wr[0].descriptorCount = 1, wr[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+        wr[0].pImageInfo = &ii;
+        wr[1].dstBinding = 1, wr[1].descriptorCount = 1, wr[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        wr[1].pBufferInfo = &ob;
+        vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, enc_layout, 0, 2, wr);
+        descriptors_disturbed();   // (this runs on the replay's command buffer: its draws push their own again)
+        const astc_convert::ImagePush pc{sx, sy, src_layer + l0, w, h, 0};
+        vkCmdPushConstants(cmd, enc_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
+        vkCmdDispatch(cmd, ((w + 3) / 4 + 7) / 8, ((h + 3) / 4 + 7) / 8, n);
+        bc3_regions(regions, 0, w, h, dst_level, dst_layer + l0, n, dx, dy);
+        bc3_copy(cmd, dst->image, regions);   // (invariants 3, 4, 12)
     }
     return true;
 }

@@ -13,6 +13,8 @@ stayed with the copy's layer pitch given (#2015; #2107, #2110 on an RX 6750 XT).
 drivers whose runs of 8 were seen clean, RADV and NVIDIA's (device_policy.h's bc_small_runs), and 1 on every other: no
 small scratch there, so no groups either. The check runs it on both, with and without RX_VK_BC_SMALL_LAYERS. Runs still
 never hold a repacked level (`!repack`), and a run is no longer than the upload chunk holds.
+No upload uses the small scratch any more (the one-pass converter); what is left here is the scratch's own making, which goes
+with the two-pass path's removal, and this check with it.
 
 python -I -B tests/test_bc_small_scratch.py [--cxx g++]
 """
@@ -68,17 +70,6 @@ def main():
     need("uint32_t bc_small_layers() {" in tex, "no small scratch: every ASTC-to-BC run is one layer, whatever its level's size")
     need("constexpr uint32_t kBcSmallDim = 1024;" in tex, "the small scratch's size changed")
 
-    upload = block(tex, "bool upload_astc_gpu(Texture& tex, uint64_t total, const Ranges* dirty) {")
-    small = ("const bool small = tex.bc && bc_small && !tex.bc_resized && g.w <= bc_small_px && g.h <= bc_small_px &&\n"
-             "                           (bc_small_px == kBcSmallDim || grouped);")
-    need(small in upload, "a level the small scratch can't hold (or a resized texture's) may go through it")
-    need("std::min<uint64_t>(small ? bc_small_layers() : bc_layers()," in upload and "tex.bc ? bc_run" in upload,
-         "a level's runs aren't the layers of the scratch they go through")
-    need("(small ? bc_small_view : bc_scratch_view)" in upload, "a small level isn't decoded into the small scratch")
-    need("small ? bc_small_view : VK_NULL_HANDLE);" in upload, "a small level isn't encoded from the small scratch")
-    need("while (!repack && k1 < layers.size()" in upload, "a run may hold a repacked level again (Hyrule Field's grid lines)")
-    need("chunk_texels / level_texels" in upload, "a run may be longer than the upload chunk holds")
-
     make = block(tex, "bool bc_scratch_make() {")
     need("si.extent = {bc_small_px, bc_small_px, 1};" in make and "si.arrayLayers = bc_small_layers();" in make,
          "the small scratch is not made at its size and layers")
@@ -95,10 +86,6 @@ def main():
     idle = block(tex, "void bc_scratch_idle(")
     need("bc_small = VK_NULL_HANDLE" in idle and "bc_small_view, bc_small_uview}" in idle, "the small scratch is kept when the first is given back")
 
-    need("(uint64_t)(bc_small_px / 4) * (bc_small_px / 4) * bc_small_layers() * 16) / 8;" in upload,
-         "a group of levels isn't bounded by the output buffer as it was made")
-    need("copies.push_back(VkBufferImageCopy{(VkDeviceSize)q.off * 8, qp.blocks_x * 4, qp.blocks_y * 4," in upload,
-         "a group's copy leaves the buffer's row length and image height to the driver (#2015)")
     rows = SWITCHES.read_text(encoding="utf-8")
     need("SW(RX_VK_BC_SMALL_LAYERS, tune, int," in rows, "RX_VK_BC_SMALL_LAYERS has no row in switches.def")
     need("SW(RX_VK_BC_LEVELS, kill, bool," in rows, "RX_VK_BC_LEVELS is not a switch that turns the groups off")

@@ -40,7 +40,7 @@ def main():
     at = upload.index(span)
     need(upload.index("const uint64_t limit =") < at, "the span opens inside the staging prefix the staging test compiles")
     need(at < upload.index("vkCmdDispatch("), "a decode's dispatch runs before its span opens")
-    need(at < upload.index("bc_scratch_layout(cmd"), "the BC scratch's layout change runs before the span opens")
+    need(at < upload.index("bc3_regions(") and at < upload.index("batch_flush();"), "a BC3 batch's conversion or copy runs before the span opens")
     # (an upload chunk's flush ends the command buffer and waits on the CPU: the span closes before it, opens after)
     need("span.reset();" in upload and "replay_flush_upload(cmd)" in upload, "the span is not closed around an upload chunk's flush")
     flush = upload.index("replay_flush_upload(cmd)")

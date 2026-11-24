@@ -43,6 +43,11 @@ FIXTURES = (
         r"PASS: BC3 within the stated PSNR of the exact decode on [1-9][0-9]* footprint cases: vectors, gradients, flats, edges, 14 footprints",
         r"PASS: the image encoder within the same floors on [1-9][0-9]* levels, regions of larger images and their layers, and the encode half's promises",
     ), "PASS: the GPU ASTC decoder and the one-pass converter equal astcenc and texdecode on the GPU"),
+    ("test_astc_upload_gpu.py", ("--device",), (
+        r"synchronization validation reports a dispatch's write read by a copy with no barrier between, in a process of its own",
+        r"PASS: upload_astc_gpu ran on the GPU: [1-9][0-9]* textures, [1-9][0-9]* texels, BC3 equal to the converter alone and RGBA8 to texdecode, [1-9][0-9]* chunk flushes",
+        r"PASS: texture_copy_into_bc wrote the image encoder's blocks into the region and nothing else, per-layer regions too",
+    ), "PASS: after a failed upload with blocks not yet copied the next texture came out right, synchronization validation clean"),
 )
 VALIDATION_ERROR = re.compile(r"validation error|\bVUID-|^validation:", re.I | re.M)
 

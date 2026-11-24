@@ -90,6 +90,7 @@ where things are.
 | `crates/content` | What mods add to the game's files: RomFS layers, texts, packs, patches |
 | `crates/api` | The mod API: services, permissions, the undo journal, storage, settings, the loader |
 | `crates/script` | Script mods: QuickJS-ng, budgets, TypeScript |
+| `crates/profile-mods` | A launcher profile's mods over the builder's `launcher-profile`: `profile.json`'s `"mods"`, its trust file and `mods/`, `LONGSHOT_PROFILE`'s mods' switches, its mods' stamp |
 | `crates/schema`, `tools/schema-gen` | The schema read, and everything made from it |
 | `crates/longshot-game` | `game.h`'s functions; wires the crates and lists the native system mods |
 | `mods/<name>` | The system mods: a Rust crate each, or TypeScript (`discord`, `mod-inspector`) |
@@ -149,12 +150,13 @@ What stands in for something not in this tree yet, or binds what will move:
   build, with the C era's rules over a table in the lifter (`builder/crates/edits`' rules), but no game run of this
   tree has shown them at work yet. In a build whose table does not place them their features are absent (`has()`
   false: `game_sites::placed`).
-- Save profiles (`api::profiles`, spec 9.6) are chosen at `game_init` from the mods that load and moved into by the
-  host's `hos_saves_profile` (`host/nn_fs.c`); the content stage takes a `save.flags` mod's saved flags only while
-  the run plays in its own profile that is not vanilla-compatible (`Services::plays_in_flags_profile`). Profiles do
-  not record the mod-owned ids' table the spec names (mod-owned ids are derived the same on every PC, `content.md`),
-  and the items' grant queue is still one a mod, not one a slot. `storage.profile` stays the mod list's
-  (`HOS_MODS_LIST`), not the save profile's.
+- A mod's own save folder (`api::profiles`, spec 9.6's save profiles) is chosen at `game_init` from the mods that
+  load and moved into by the host's `hos_saves_profile` (`host/nn_fs.c`); the content stage takes a `save.flags` mod's
+  saved flags only while the run plays in its own save folder that is not vanilla-compatible
+  (`Services::plays_in_flags_profile`). They do not record the mod-owned ids' table the spec names (mod-owned ids are
+  derived the same on every PC, `content.md`), and the items' grant queue is still one a mod, not one a slot.
+  `storage.profile` is the launcher profile's (its list, `HOS_MODS_LIST`: a profile's `profile.json`), not the mod's
+  own save folder's.
 - Camera rigs (`oot::camera::View`): a view on Link is his feet plus an offset turned by his facing, and
   `camera.follow` puts it on any actor the same way (its address published, checked each update with
   `actors::is_game_actor`; gone once the actors' list drops it). Later: a true bone site. A rig on a bone goes through

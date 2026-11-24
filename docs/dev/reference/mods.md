@@ -53,11 +53,13 @@ type, and no host code runs from a mod.
 - **Cheats** (`cheats/<build id>.txt`, the first 8 bytes of the code's build id in hex, any case) are listed on their
   mod's page in the Mods tab and switched there. Data cheats run every presented frame in a VM after Atmosphere's (opcodes 0 to
   A and C0 to C3); `{Master}` cheats are always on. A cheat that writes the game's code is listed as not supported.
+  Their switches are the cheats mod's own (its global storage, a key a cheat); an older `mods.json`'s `"cheats"` is
+  taken from there for a key the storage has not got yet, and left in the file.
 
 ## Discovery and order
 
-- **Root.** `mods` beside the game executable, or `HOS_MODS=<folder>`. Either names the folder that holds mods, not one
-  mod's `romfs`.
+- **Root.** `mods` beside the game executable, or `HOS_MODS=<folder>` (a launcher profile's `mods/`:
+  [profiles](profiles.md)). Either names the folder that holds mods, not one mod's `romfs`.
 - **Depth.** A mod sits one to four levels below the root, e.g. `mods/<name>/romfs` or
   `mods/contents/<title id>/<name>/romfs`. The search does not go below a folder it took as a mod.
 - **Off.** A folder whose name starts with `-` or `_` is skipped with everything below it (logged as off); one starting
@@ -67,10 +69,12 @@ type, and no host code runs from a mod.
   paths', so numbering mods (`01-...`, `02-...`) at one level still sets it.
 - **The list.** `mods.json` sits beside the settings file (the profile's `settings.ini`, else the game folder's
   `longshot_options.ini`):
-  `{ "mods": [ { "id": "local/<path under mods>", "enabled": true }, ... ], "cheats": { "<key>": true } }`. The game
-  writes only what the tab changed, onto the file as it is then; keys it doesn't know and entries of mods that aren't
-  there are kept. A file that isn't a list leaves every mod on for that start and is kept as `mods.json.bad` once the
-  player changes something; files of 1 MB or more are refused. It is the only list: `longshot_mods.txt`, the list of
+  `{ "mods": [ { "id": "local/<path under mods>", "enabled": true }, ... ], "cheats": { "<key>": true } }` (`"cheats"`
+  is an older build's, kept as it is). The game writes only what the tab changed, onto the file as it is then; keys it
+  doesn't know and entries of mods that aren't there are kept, in their places. A file that isn't a list leaves every
+  mod on for that start and is kept as `mods.json.bad` once the player changes something; files of 1 MB or more are
+  refused. A launcher profile's list is its `profile.json` (`HOS_MODS_LIST`, from `LONGSHOT_PROFILE`): the same list,
+  each mod's switch under `"on"`, the profile's other keys kept, and never put aside ([profiles](profiles.md)). It is the only list: `longshot_mods.txt`, the list of
   builds before it, is not read. The builder reads no `mods.json`: it builds in manifest mods alone.
 - **Lookup.** Paths are matched with `/` and lower case. Two files in one mod that differ only by case: which wins is
   not defined.
@@ -150,7 +154,7 @@ loads nothing. On Windows and macOS the file-system part is skipped.
 
 ## Not part of the contract
 
-No version field, dependencies, catalog or per-mod save profiles. Code modules (`exefs/subsdk0` .. `subsdk9`) are
+No version field, dependencies, catalog or per-mod save folders. Code modules (`exefs/subsdk0` .. `subsdk9`) are
 built in after the game's modules when their mod is on (`builder/crates/game-files/src/modules.rs`, listed in
 `exefs_modules.txt`); one that makes code memory at its start-up is left out. Removing a mod does
 not undo what was saved with it, and an ExeFS patch stays in the game until it is built again.

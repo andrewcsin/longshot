@@ -46,6 +46,7 @@ runtime is `game-sites`, since the builder has a crate `sites` already: the tabl
 | `script` | `game/crates/script` | Script mods: the `Engine` trait, QuickJS-ng behind our own small FFI (`third_party/quickjs-ng`, compiled by the crate's `build.rs`), budgets and faults, the TypeScript compiler (oxc), source maps, workers. | yes: the QuickJS FFI |
 | `schema` | `game/crates/schema` | The API's schema (`game/modapi/schema/*.toml`) read and checked, and every output made from it: the Rust bindings (used by `api`'s `build.rs`), `longshot.d.ts`, `reference.md`, `permissions.md`, `schema.json`, the guide's generated blocks. | no |
 | `mods-stamp` | `game/crates/mods-stamp` | The mods a build took (the build record's `"mods"`): the canonical list, its hashes and what changed since; SHA-256 and hex (`api::system` re-exports them). Shared with the builder (`game_files::code_mods`), so both sides make the stamp by one code. | no |
+| `profile-mods` | `game/crates/profile-mods` | The Mod API's part of a launcher profile (docs/dev/reference/profiles.md's Mods), over the builder's `launcher-profile` (`profile.json` v1 kept whole, the folder's layout): `"mods"` read and written in place, the profile's trust file and `mods/`, the mods' switches `LONGSHOT_PROFILE` stands for, and its mods' stamp (over `mods-stamp`). For the game (`api`'s list, `longshot-game`'s start) and the builder (`play::mods_stamp`). | no |
 | `mod-format` | `game/crates/mod-format` | `longshot mod format`: a mod's JavaScript and TypeScript formatted with oxc's formatter, in the game binary. | no |
 | `schema-gen` | `game/tools/schema-gen` | The dev tool that writes the schema's outputs into the repository (`--check` compares). Replaces `modapi/generate.py`. | no |
 | `longshot-game` | `game/crates/longshot-game` | `game/game.h`'s functions, `extern "C"`: start-up (the loader's scan), the frame, input hooks, the control bridge, the input movie's hooks, menu rows, the Mods tab's rows and edits, the options file's game lines, post-process passes, the world layer, the mods' UI (`game_ui_snapshot`, `game_ui_post`), the mods' audio mix and its Ogg Vorbis decoder, the readers the sandbox's broker process asks for (`broker`: manifests, packages, the trust file). Wires the crates together (the services' host parts, the loader's packages, `content.read`'s reader, the effects' SPIR-V check) and registers the native system mods. | yes: exports |
@@ -62,6 +63,7 @@ api (and guest, for a site handler's registers)  <-  game/mods/*
 everything  <-  longshot-game  <-  longshot-rs
 schema: a build dependency of api, the library of schema-gen
 mods-stamp  <-  api, and the builder's game-files
+mods-stamp, launcher-profile  <-  profile-mods  <-  api, longshot-game, and the builder's build-driver
 ```
 
 The loader in `api` starts script mods through a trait of its own (`api::script::ScriptHost`), which `script`
@@ -1178,6 +1180,8 @@ page).
   the skeleton's update.
 - **Hiding Link's head for a first-person eye.** Only the whole model's shown byte is known, not its parts; a rig's
   `near` around 0.2 m with the eye inside the head stands in.
+- **A game→launcher action (open Mods) is a separate design, later.** The game knows no launcher: no launcher's name
+  or program in the build record or the environment, and no action of the game's opens one.
 
 ## Errors
 

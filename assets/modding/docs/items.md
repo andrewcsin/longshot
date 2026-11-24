@@ -104,8 +104,8 @@ granted.on((e) => {
 A grant waiting from an earlier session (the queue is kept on the PC) has no Promise in this one: `granted` with your
 `key` tells when it arrives. A mod that stops leaves its Promises pending; its grants still wait in the queue.
 
-**Not yet:** the queue is one per mod, not one per save slot: play a multiworld seed in one slot until save profiles
-arrive.
+**Not yet:** the queue is one per mod, not one per save slot: play a multiworld seed in one slot until the queue
+follows a mod's own save folder.
 
 ## In the fake game
 

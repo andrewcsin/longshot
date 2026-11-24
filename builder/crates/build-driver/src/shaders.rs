@@ -457,6 +457,22 @@ fn remove_any(p: &Path) -> std::io::Result<()> {
     }
 }
 
+/// Whether [`prepare_unless_kept`] would run the preparation in game folder `folder` now (its last one's key is not
+/// this one's, or it has none), read with no Vulkan call and nothing run: a launcher says a wait is coming.
+pub fn would_prepare(
+    folder: &Path,
+    windows: bool,
+    level: CompileShaders,
+    get: impl Fn(&str) -> Option<String>,
+) -> bool {
+    if skipped(true, windows, &get).is_some() {
+        return false;
+    }
+    let last = Record::read(folder);
+    let now = driver_id(get).and_then(|d| Record::of(folder, windows, level, &d, &last));
+    !(now.is_some_and(|n| !last.key.is_empty() && n.key == last.key))
+}
+
 /// [`prepare`], unless the game folder's last preparation was made from the same renderer, shader list, pipeline
 /// states, level and drivers ([`Record`], [`driver_id`]): then it would only load and check what it made (13 s on this PC), and the
 /// game's first start does that check itself anyway. Whether the shaders are prepared.
@@ -653,10 +669,11 @@ fn linux_drivers(get: &impl Fn(&str) -> Option<String>) -> String {
         gpus.sort();
         id.push_str(&format!("gpus {}\n", gpus.join(" ")));
     }
-    for var in ["__GL_SHADER_DISK_CACHE_PATH", "MESA_SHADER_CACHE_DIR", "XDG_CACHE_HOME", "LONGSHOT_SHADER_STORE"] {
-        if let Some(v) = get(var) {
-            id.push_str(&format!("{var}={v}\n"));
-        }
+    // (not where the drivers keep their caches (__GL_SHADER_DISK_CACHE_PATH, MESA_SHADER_CACHE_DIR, XDG_CACHE_HOME):
+    // a key of what made the caches, not of their place. A cache moved or emptied, the game's first start finds and
+    // builds again itself. The shader store's switch is what the game reads its pipelines from: it stays)
+    if let Some(v) = get("LONGSHOT_SHADER_STORE") {
+        id.push_str(&format!("LONGSHOT_SHADER_STORE={v}\n"));
     }
     id
 }
@@ -1090,13 +1107,27 @@ mod tests {
     }
 
     #[test]
-    fn the_drivers_are_known_on_linux_and_the_cache_switches_count() {
+    fn the_drivers_are_known_on_linux_and_where_their_caches_are_is_no_part_of_them() {
         let id = driver_id(|_| None);
         assert_eq!(id.is_some(), cfg!(any(windows, target_os = "linux")));
-        if let Some(id) = id {
-            let moved = driver_id(|k| (k == "__GL_SHADER_DISK_CACHE_PATH").then(|| "/elsewhere".into())).unwrap();
-            assert_ne!(id, moved);
+        if let Some(id) = id
+            && cfg!(target_os = "linux")
+        {
+            for var in ["__GL_SHADER_DISK_CACHE_PATH", "MESA_SHADER_CACHE_DIR", "XDG_CACHE_HOME"] {
+                assert_eq!(driver_id(|k| (k == var).then(|| "/elsewhere".into())).unwrap(), id, "{var}");
+            }
+            assert_ne!(driver_id(|k| (k == "LONGSHOT_SHADER_STORE").then(|| "0".into())).unwrap(), id);
         }
+    }
+
+    #[test]
+    fn a_preparation_is_coming_when_its_key_moved() {
+        let d = prepared_folder("shaders-would", false);
+        assert!(would_prepare(&d, false, CompileShaders::Most, |_| None), "no record yet");
+        remember(&d, false, CompileShaders::Most, |_| None);
+        assert_eq!(would_prepare(&d, false, CompileShaders::Most, |_| None), driver_id(|_| None).is_none());
+        assert!(would_prepare(&d, false, CompileShaders::All, |_| None), "another level");
+        assert!(!would_prepare(&d, false, CompileShaders::Most, |k| (k == "LONGSHOT_NO_PREPARE").then(|| "1".into())));
     }
 
     /// A buffer a test's reporter writes to.

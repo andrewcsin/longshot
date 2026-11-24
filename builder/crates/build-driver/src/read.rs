@@ -3,7 +3,7 @@
 use crate::options::GameSource;
 use crate::stages::{Check, Disk, GameFiles, GameRead, Patches, RomfsDir, RomfsPlaced};
 use build_core::report::Reporter;
-use build_core::{IoContext, Result, fsx};
+use build_core::{Error, IoContext, Result, fsx};
 use game_files::nup::{self, Nup, Part};
 use game_files::{checks, disk, nso, patches, romfs, title};
 use std::collections::BTreeSet;
@@ -111,10 +111,32 @@ impl GameFiles for ReadStage {
                 for f in own {
                     fsx::remove_file(&staging.join(f))?;
                 }
+                // (a romfs folder already in the game folder that the builder did not make is the player's own: the
+                // links would write over its files, and the note would then take the whole folder for the builder's)
+                let dir = out.join("romfs");
+                let there = dir.symlink_metadata().is_ok();
+                let empty = std::fs::read_dir(&dir).is_ok_and(|mut e| e.next().is_none()) && !dir.is_symlink();
+                if there && !empty && !crate::folder::romfs_made_here(out) {
+                    return Err(Error::player(
+                        "romfs_folder_theirs",
+                        format!(
+                            "The game folder already has a romfs folder, {}, that the builder did not make: it is \
+                             yours, and a build from your dump would write over it. Move it out of the game folder, \
+                             or choose another game folder, then build again.",
+                            dir.display()
+                        ),
+                    ));
+                }
                 // (hard links, no copy: where a link is refused, another drive, it is a copy of 26 GB. Linked now,
                 // before the swap, as no 26 GB is staged: the player's own files, which the old build reads the same)
-                let how = fsx::link_tree(from, &out.join("romfs"))?;
-                crate::folder::note_romfs_made(out);
+                // (noted before the first link when the builder makes it from nothing: a build stopped half way
+                // leaves a folder still known for the builder's)
+                let made = !there || empty;
+                if made {
+                    std::fs::create_dir_all(out).at(out)?;
+                    crate::folder::note_romfs_made(out);
+                }
+                let how = fsx::link_tree(from, &dir)?;
                 if how == fsx::Placed::Copied {
                     r.warn(
                         "romfs_copied",
@@ -190,4 +212,48 @@ pub fn read_exefs_of(
         if icon.is_some() { "with its icon" } else { "no icon" }
     ));
     Ok(read)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use build_core::report::Format;
+
+    /// A stand-in dump's romfs: the names the check looks for, nothing of the game's.
+    fn stand_in_dump(romfs: &Path) {
+        std::fs::create_dir_all(romfs.join("Pack")).unwrap();
+        std::fs::create_dir_all(romfs.join("System/Resource")).unwrap();
+        std::fs::create_dir_all(romfs.join("System/HeapSize")).unwrap();
+        std::fs::write(romfs.join("Pack/ZsDic.pack.zs"), b"stand-in").unwrap();
+        std::fs::write(romfs.join("System/HeapSize/Default.Nin_Ounce_NVN2.HeapDef.byml.zs"), b"stand-in").unwrap();
+    }
+
+    #[test]
+    fn a_dump_s_build_takes_no_romfs_folder_of_the_player_s() {
+        let d = crate::scratch("romfs-theirs");
+        let (dump, out, staging) = (d.join("dump/romfs"), d.join("out"), d.join("staging"));
+        stand_in_dump(&dump);
+        let game = GameSource::Folder { romfs: dump.clone(), exefs: d.join("dump/exefs") };
+        let r = Reporter::to(Format::Json, Box::new(std::io::sink()));
+        // (the player's own romfs folder, a mod's files in it: refused, and every file of it as it was)
+        std::fs::create_dir_all(out.join("romfs/Pack")).unwrap();
+        std::fs::write(out.join("romfs/Pack/ZsDic.pack.zs"), b"theirs").unwrap();
+        let e = ReadStage.romfs(&game, &out, &staging, &r).unwrap_err();
+        assert!(matches!(e, Error::Player { code: "romfs_folder_theirs", .. }), "{e}");
+        assert_eq!(std::fs::read(out.join("romfs/Pack/ZsDic.pack.zs")).unwrap(), b"theirs");
+        assert!(!crate::folder::romfs_made_here(&out), "not taken for the builder's");
+        // (none there: made, and noted the builder's; a build after links it again)
+        fsx::remove_tree(&out.join("romfs")).unwrap();
+        ReadStage.romfs(&game, &out, &staging, &r).unwrap();
+        assert!(crate::folder::romfs_made_here(&out));
+        assert!(fsx::same_file(&out.join("romfs/Pack/ZsDic.pack.zs"), &dump.join("Pack/ZsDic.pack.zs")));
+        ReadStage.romfs(&game, &out, &staging, &r).unwrap();
+        // (an empty one, as a stopped build or the player's mkdir leaves it: nothing to lose, made the builder's)
+        fsx::remove_tree(&out.join("romfs")).unwrap();
+        std::fs::remove_file(out.join(crate::folder::INSTALLED_NOTE)).unwrap();
+        std::fs::create_dir_all(out.join("romfs")).unwrap();
+        ReadStage.romfs(&game, &out, &staging, &r).unwrap();
+        assert!(crate::folder::romfs_made_here(&out));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
 }

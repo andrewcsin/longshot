@@ -18,7 +18,6 @@ use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
-
 use crate::bindings::{ContentApi, ContentReadApi, PlacementsOptions, ReadTextOptions, resolve};
 use crate::call::{CallCx, ModId, Promise, Settlements};
 use crate::error::{ApiError, ApiResult};
@@ -121,7 +120,9 @@ fn read_one(reader: &dyn ContentReader, gate: &PartGate, job: &ReadJob, promise:
         None => match reader.read(job) {
             Ok(Some(text)) => match Json::parse(&text) {
                 Ok(j) => settle(promise, j),
-                Err(e) => promise.reject(ApiError::host(format!("content.read: the answer is no value: {}", e.message))),
+                Err(e) => {
+                    promise.reject(ApiError::host(format!("content.read: the answer is no value: {}", e.message)))
+                }
             },
             Ok(None) => settle(promise, Json::null()),
             Err((class, why)) => promise.reject(ApiError::new(class, why)),
@@ -203,7 +204,9 @@ impl Services {
         {
             let mut w = s.waiting.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             if *w >= READ_QUEUE {
-                return Err(ApiError::limit(format!("{READ_QUEUE} reads wait already, every mod's together: ask again at a later frame")));
+                return Err(ApiError::limit(format!(
+                    "{READ_QUEUE} reads wait already, every mod's together: ask again at a later frame"
+                )));
             }
             *w += 1;
         }
@@ -269,7 +272,8 @@ impl ContentApi for Services {
     }
     fn model_of(&self, _cx: &mut CallCx<'_>, actor_or_model: &str) -> ApiResult<String> {
         // (a name of more than 63 bytes, or a character a name has not, is refused as one by the declaration)
-        let name: String = actor_or_model.chars().take(64).map(|c| if c == '"' || c == '\\' || c < ' ' { '?' } else { c }).collect();
+        let name: String =
+            actor_or_model.chars().take(64).map(|c| if c == '"' || c == '\\' || c < ' ' { '?' } else { c }).collect();
         let def = serde_json::json!({ "of": name }).to_string();
         self.declare("modelOf", &def)
     }
@@ -312,19 +316,39 @@ impl ContentReadApi for Services {
         self.read_enqueue(ReadJob::Row { table: table.to_owned(), key }, promise, resolve::content_read_row)
     }
 
-    fn text(&self, _cx: &mut CallCx<'_>, file: &str, label: &str, options: &ReadTextOptions, promise: Promise) -> ApiResult<()> {
-        let ok = !file.is_empty() && file.len() <= 128 && file.bytes().all(|c| c.is_ascii_alphanumeric() || b"_-./".contains(&c));
+    fn text(
+        &self,
+        _cx: &mut CallCx<'_>,
+        file: &str,
+        label: &str,
+        options: &ReadTextOptions,
+        promise: Promise,
+    ) -> ApiResult<()> {
+        let ok = !file.is_empty()
+            && file.len() <= 128
+            && file.bytes().all(|c| c.is_ascii_alphanumeric() || b"_-./".contains(&c));
         if !ok {
             return Err(ApiError::argument(
                 "a message file is its path in the text archive, as ActorMsg/Enemy.msbt (letters, digits, _ - . and /)",
             ));
         }
         label_ok("a label", label)?;
-        let job = ReadJob::Text { language: language(options)?, file: file.to_owned(), label: label.to_owned(), tags: options.tags == Some(true) };
+        let job = ReadJob::Text {
+            language: language(options)?,
+            file: file.to_owned(),
+            label: label.to_owned(),
+            tags: options.tags == Some(true),
+        };
         self.read_enqueue(job, promise, resolve::content_read_text)
     }
 
-    fn actor_name(&self, cx: &mut CallCx<'_>, actor: &str, options: &ReadTextOptions, promise: Promise) -> ApiResult<()> {
+    fn actor_name(
+        &self,
+        cx: &mut CallCx<'_>,
+        actor: &str,
+        options: &ReadTextOptions,
+        promise: Promise,
+    ) -> ApiResult<()> {
         let actor = self.named(cx, actor);
         if actor.is_empty() || actor.len() > 63 || actor.contains('\0') {
             return Err(ApiError::argument("an actor's name is 1 to 63 bytes, as Enemy_Octorok"));
@@ -335,9 +359,12 @@ impl ContentReadApi for Services {
 
     fn map_name(&self, _cx: &mut CallCx<'_>, map: &str, options: &ReadTextOptions, promise: Promise) -> ApiResult<()> {
         if !word_ok(map, 63, true) {
-            return Err(ApiError::argument("a map's name is 1 to 63 letters, digits and _, as state().map names it: KokiriForest_Child"));
+            return Err(ApiError::argument(
+                "a map's name is 1 to 63 letters, digits and _, as state().map names it: KokiriForest_Child",
+            ));
         }
-        let job = ReadJob::MapName { language: language(options)?, map: map.to_owned(), tags: options.tags == Some(true) };
+        let job =
+            ReadJob::MapName { language: language(options)?, map: map.to_owned(), tags: options.tags == Some(true) };
         self.read_enqueue(job, promise, resolve::content_read_map_name)
     }
 
@@ -352,9 +379,17 @@ impl ContentReadApi for Services {
         self.read_enqueue(ReadJob::Component { actor, name: name.to_owned() }, promise, resolve::content_read_component)
     }
 
-    fn placements(&self, _cx: &mut CallCx<'_>, map: &str, options: &PlacementsOptions, promise: Promise) -> ApiResult<()> {
+    fn placements(
+        &self,
+        _cx: &mut CallCx<'_>,
+        map: &str,
+        options: &PlacementsOptions,
+        promise: Promise,
+    ) -> ApiResult<()> {
         if !word_ok(map, 63, true) {
-            return Err(ApiError::argument("a map's name is 1 to 63 letters, digits and _, as state().map names it: KokiriForest_Child"));
+            return Err(ApiError::argument(
+                "a map's name is 1 to 63 letters, digits and _, as state().map names it: KokiriForest_Child",
+            ));
         }
         if options.param.as_deref().is_some_and(|p| !word_ok(p, 64, true)) {
             return Err(ApiError::argument("a parameter's key is 1 to 64 letters, digits and _, as Drop__DropActor"));
@@ -362,7 +397,8 @@ impl ContentReadApi for Services {
         if options.actor.as_deref().is_some_and(|a| !word_ok(a, 63, true)) {
             return Err(ApiError::argument("an actor's name is 1 to 63 letters, digits and _, as Obj_TreasureBox"));
         }
-        let job = ReadJob::Placements { map: map.to_owned(), param: options.param.clone(), actor: options.actor.clone() };
+        let job =
+            ReadJob::Placements { map: map.to_owned(), param: options.param.clone(), actor: options.actor.clone() };
         self.read_enqueue(job, promise, resolve::content_read_placements)
     }
 }

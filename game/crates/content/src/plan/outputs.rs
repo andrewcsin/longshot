@@ -3,8 +3,10 @@
 
 use std::f64::consts::PI;
 
-use super::declare::{TABLES, anim_file, anim_last, icon_file, model_texture_file, place_file, ref_stem, skin_file,
-    skin_format, texture_name_of};
+use super::declare::{
+    TABLES, anim_file, anim_last, icon_file, model_texture_file, place_file, ref_stem, skin_file, skin_format,
+    texture_name_of,
+};
 use super::raw::Src;
 use super::{Content, Decl, Kind, count, place_hash, str_field};
 use crate::byml::{Document, Node};
@@ -264,7 +266,10 @@ impl Content {
         }
         self.texts_patches(&mut o, g);
         for (k, e) in self.decls.iter().filter(|e| e.kind == Kind::Patch).enumerate() {
-            o.files.push(Output { path: format!("patches/patch-{k}.json"), file: OutputFile::Bytes(e.def.clone().into()) });
+            o.files.push(Output {
+                path: format!("patches/patch-{k}.json"),
+                file: OutputFile::Bytes(e.def.clone().into()),
+            });
         }
         self.place_patches(&mut o);
         self.change_patches(&mut o);
@@ -545,7 +550,10 @@ impl Content {
                 }
                 for (k, v) in e.json.get("params").and_then(Json::as_object).unwrap_or_default() {
                     b.sep(&mut any, ",");
-                    b.s(&format!("\n  {{\"op\": \"set\", \"hash\": \"{}\", \"path\": \"Dynamic/{k}\", \"value\": ", e.name));
+                    b.s(&format!(
+                        "\n  {{\"op\": \"set\", \"hash\": \"{}\", \"path\": \"Dynamic/{k}\", \"value\": ",
+                        e.name
+                    ));
                     b.s(e.raw(v));
                     b.s("}");
                 }
@@ -612,7 +620,11 @@ impl Content {
     fn pack_specs(&self, o: &mut Out<'_>) {
         for e in self.decls.iter().filter(|e| e.kind.packed()) {
             // (a changed game actor: its name and from the same, the pack builder's sign to change it in place)
-            let from = if e.kind == Kind::ChangeActor { e.name.as_str() } else { str_field(&e.json, "from").unwrap_or_default() };
+            let from = if e.kind == Kind::ChangeActor {
+                e.name.as_str()
+            } else {
+                str_field(&e.json, "from").unwrap_or_default()
+            };
             let mut spec = format!("longshot content pack 1\nname {}\nfrom {from}\n", e.name);
             let model = self.model_of_decl(o, &e.json);
             let skin = e.json.get("skin").and_then(Json::as_object);
@@ -705,7 +717,10 @@ impl Content {
             if let Some(skin) = skin {
                 // (the ModelInfo component's project, the params' changes of it, and each texture's image)
                 let project = format!("{}_{}", self.word, e.id);
-                spec.push_str(&format!("component ModelInfoRef packs/{}/ModelInfoRef.json\nskin-model {project}\n", e.name));
+                spec.push_str(&format!(
+                    "component ModelInfoRef packs/{}/ModelInfoRef.json\nskin-model {project}\n",
+                    e.name
+                ));
                 for (k, (texture, m)) in skin.iter().enumerate() {
                     spec.push_str(&format!("skin {texture} {} skins/{}/{k}.png\n", skin_format(m), e.name));
                 }
@@ -775,7 +790,10 @@ impl Content {
                     if let Some(icon) = e.json.get("icon") {
                         // (the icon and its shadow, each a PNG made a BNTX named as its file)
                         let (main, shadow) = (icon_file(icon, false), icon_file(icon, true));
-                        o.copy(format!("romfs/UI/Tex/Icon/{}.bntx.zs", e.name), format!("bntx:bc7-srgb:{}", main.unwrap_or_default()));
+                        o.copy(
+                            format!("romfs/UI/Tex/Icon/{}.bntx.zs", e.name),
+                            format!("bntx:bc7-srgb:{}", main.unwrap_or_default()),
+                        );
                         o.copy(
                             format!("romfs/UI/Tex/IconSh/{}_Sh.bntx.zs", e.name),
                             format!("bntx:bc7-srgb:{}", shadow.unwrap_or_default()),
@@ -783,7 +801,10 @@ impl Content {
                     }
                 }
                 Kind::Model => {
-                    o.copy(format!("romfs/Model/{0}.{0}.bfres.zs", e.name), str_field(&e.json, "file").unwrap_or_default());
+                    o.copy(
+                        format!("romfs/Model/{0}.{0}.bfres.zs", e.name),
+                        str_field(&e.json, "file").unwrap_or_default(),
+                    );
                     for t in e.json.get("textures").and_then(Json::as_array).unwrap_or_default() {
                         // (a PNG made a BNTX: "bntx:<format>:<file>")
                         let f = model_texture_file(t).unwrap_or_default();
@@ -810,7 +831,8 @@ impl Content {
             let with = str_field(slot, "with").unwrap_or_default();
             if table.is_none() {
                 let bytes = g.pouch_table.zip(g.files).and_then(|(t, f)| f.file(t));
-                let root = bytes.and_then(|b| Document::read(&b).ok()).and_then(|d| d.root).filter(|r| r.as_dict().is_some());
+                let root =
+                    bytes.and_then(|b| Document::read(&b).ok()).and_then(|d| d.root).filter(|r| r.as_dict().is_some());
                 let Some(root) = root else {
                     return Err(OutputError::NoPouchTable {
                         item: e.name.clone(),
@@ -822,10 +844,10 @@ impl Content {
                 out.js(g.pouch_table.unwrap_or_default());
                 out.s(", \"ops\": [");
             }
-            let root = table.as_ref().and_then(Node::as_dict).ok_or_else(|| OutputError::NoSlot {
-                item: e.name.clone(),
-                with: with.to_owned(),
-            })?;
+            let root = table
+                .as_ref()
+                .and_then(Node::as_dict)
+                .ok_or_else(|| OutputError::NoSlot { item: e.name.clone(), with: with.to_owned() })?;
             // (the table's lists in their keys' order, each slot, each alternative)
             let found = root.iter().find_map(|(list, arr)| {
                 arr.as_array()?.iter().enumerate().find_map(|(s, sl)| {
@@ -902,7 +924,9 @@ fn sound_from(e: &Decl) -> String {
 /// The game's SRTHash of a placement is not known (docs/dev/reference/content.md): this is the FNV-1a 32 of its scale,
 /// rotation and position as floats' bytes.
 fn srt_hash(v: &[f64; 9]) -> u32 {
-    v.iter().flat_map(|x| (*x as f32).to_le_bytes()).fold(0x811c_9dc5u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193))
+    v.iter()
+        .flat_map(|x| (*x as f32).to_le_bytes())
+        .fold(0x811c_9dc5u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193))
 }
 
 /// Three numbers of a list (scaled), the missing ones `dflt`.

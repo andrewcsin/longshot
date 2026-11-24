@@ -109,7 +109,11 @@ fn run() {
 /// A runtime watched from now: its target poked when its call is due. The thread starts with the first. `None` when
 /// the thread could not start (the runtime's budgets still hold at each poll; only a long builtin goes unseen).
 pub(crate) fn register(target: PollTarget) -> Arc<Watch> {
-    let w = Arc::new(Watch { watch_at: AtomicI64::new(0), cancel: AtomicBool::new(false), target: Mutex::new(Some(target)) });
+    let w = Arc::new(Watch {
+        watch_at: AtomicI64::new(0),
+        cancel: AtomicBool::new(false),
+        target: Mutex::new(Some(target)),
+    });
     let r = registry();
     r.list.write().unwrap_or_else(PoisonError::into_inner).push(Arc::clone(&w));
     let mut started = r.started.lock().unwrap_or_else(PoisonError::into_inner);

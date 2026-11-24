@@ -340,7 +340,10 @@ mod tests {
     #[test]
     fn its_place() {
         assert_eq!(path("/g/user/mods.json", Some("/g/")).as_deref(), Some("/g/mods-trust.json"));
-        assert_eq!(path("/home/p/.config/l/mods.json", Some("/g")).as_deref(), Some("/home/p/.config/l/mods-trust.json"));
+        assert_eq!(
+            path("/home/p/.config/l/mods.json", Some("/g")).as_deref(),
+            Some("/home/p/.config/l/mods-trust.json")
+        );
         assert_eq!(path("/x/inst.json", None).as_deref(), Some("/x/inst-trust.json"));
         assert_eq!(path("list", None).as_deref(), Some("list-trust.json"));
         assert_eq!(path("", None), None);

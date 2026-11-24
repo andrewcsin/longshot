@@ -218,7 +218,8 @@ pub const RENDERER_ROWS: &[(&str, &str)] = &[
 ];
 
 /// The renderer rows the game's rows are anchored to.
-pub const RENDERER_ANCHORS: &[&str] = &["bug_report", "@Controls", "fullscreen_monitor", "grass_distance", "debug_tools"];
+pub const RENDERER_ANCHORS: &[&str] =
+    &["bug_report", "@Controls", "fullscreen_monitor", "grass_distance", "debug_tools"];
 
 /// Where the row of `key` goes, `None` for a row this mod does not place (a renderer's, or a mod's own page's).
 #[must_use]

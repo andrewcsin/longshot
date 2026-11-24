@@ -93,7 +93,9 @@ pub enum FenceError {
         roots: String,
     },
     /// Written, the path is inside; a link in it leads outside.
-    #[error("longshot mod may not {verb} {path}: a link in it leads outside the folders this command may {verb} ({roots})")]
+    #[error(
+        "longshot mod may not {verb} {path}: a link in it leads outside the folders this command may {verb} ({roots})"
+    )]
     Link {
         /// The path as given.
         path: String,

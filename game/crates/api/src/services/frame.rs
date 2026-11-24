@@ -27,7 +27,13 @@ impl Services {
         }
     }
 
-    fn fire_all(&mut self, main: &MainThread, scripts: &mut dyn ScriptHost, ev: EventId, payload: &crate::value::Value) {
+    fn fire_all(
+        &mut self,
+        main: &MainThread,
+        scripts: &mut dyn ScriptHost,
+        ev: EventId,
+        payload: &crate::value::Value,
+    ) {
         scripts.fire(main, self, ev as u16, payload, None);
     }
 

@@ -170,7 +170,8 @@ pub(crate) fn json_at(path: &str, key: Option<&Result<String, Vec<u8>>>, index: 
             break;
         }
         if len == 3 && b0 == 0xED && bytes[i + 1] >= 0xA0 {
-            let u = (u32::from(b0 & 0x0F) << 12) | (u32::from(bytes[i + 1] & 0x3F) << 6) | u32::from(bytes[i + 2] & 0x3F);
+            let u =
+                (u32::from(b0 & 0x0F) << 12) | (u32::from(bytes[i + 1] & 0x3F) << 6) | u32::from(bytes[i + 2] & 0x3F);
             shown.push_str(&format!("\\u{u:04x}"));
         } else {
             shown.push_str(&String::from_utf8_lossy(&bytes[i..i + len]));
@@ -212,7 +213,9 @@ fn json_value(m: &ModState, v: &Val, j: &mut JsonOut, plain: &Val, path: &str, d
         return Ok(j.put(&t));
     }
     if cx.is_string(v) {
-        let Some(t) = text_of(cx, v)? else { refuse!("{path} is a string with a lone surrogate (it has no UTF-8 form)") };
+        let Some(t) = text_of(cx, v)? else {
+            refuse!("{path} is a string with a lone surrogate (it has no UTF-8 form)")
+        };
         return Ok(j.string(&t));
     }
     if cx.is_undefined(v) {
@@ -264,7 +267,9 @@ fn json_value(m: &ModState, v: &Val, j: &mut JsonOut, plain: &Val, path: &str, d
     let proto = cx.prototype(v)?;
     let is_plain = cx.is_null(&proto) || cx.same_object(&proto, plain);
     if !is_plain {
-        refuse!("{path} is not a plain object (a class's instance, a Map, a Date...): a value's objects are plain ones, {{...}}");
+        refuse!(
+            "{path} is not a plain object (a class's instance, a Map, a Date...): a value's objects are plain ones, {{...}}"
+        );
     }
     if !j.put("{") {
         return Ok(false);
@@ -453,7 +458,9 @@ pub(crate) fn draft_back(cx: &Context, obj: &Val, path: &str) -> JsResult<Result
                         crate::limits::DRAFT_STRING_MAX
                     )));
                 }
-                Err(_) => return Ok(Err(format!("its draft's {at} was given a value of another type (or not finite)"))),
+                Err(_) => {
+                    return Ok(Err(format!("its draft's {at} was given a value of another type (or not finite)")));
+                }
             }
         } else if cx.is_object(&v) && !cx.is_function(&v) {
             match draft_back(cx, &v, &at)? {

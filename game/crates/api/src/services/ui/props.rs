@@ -10,7 +10,7 @@ use crate::json::{Kind as J, Node, printf_g};
 
 use super::images::{IMAGE_PATH, ImageSet};
 use super::snapshot::{ICON_NAMES, Look, align, color, flag, occlude, want};
-use super::{NODES, TEXT_BYTES, PROPS_BYTES, WORLD_FAR, WORLD_METRES_MAX, WORLD_METRES_MIN};
+use super::{NODES, PROPS_BYTES, TEXT_BYTES, WORLD_FAR, WORLD_METRES_MAX, WORLD_METRES_MIN};
 
 /// The closed list of elements (`MKWVK_UI_*`), by their numbers in the snapshot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -52,9 +52,35 @@ pub enum Element {
 pub const ELEMENTS: [Element; 29] = {
     use Element as E;
     [
-        E::Row, E::Column, E::Stack, E::Grid, E::Scroll, E::Spacer, E::Divider, E::Tabs, E::Tab, E::Section, E::Text, E::Image,
-        E::Icon, E::Badge, E::Progress, E::ButtonPrompt, E::Canvas, E::Button, E::Toggle, E::Choice, E::Slider, E::TextInput,
-        E::Keybind, E::List, E::Hud, E::Window, E::SettingsPage, E::World, E::DebugPage,
+        E::Row,
+        E::Column,
+        E::Stack,
+        E::Grid,
+        E::Scroll,
+        E::Spacer,
+        E::Divider,
+        E::Tabs,
+        E::Tab,
+        E::Section,
+        E::Text,
+        E::Image,
+        E::Icon,
+        E::Badge,
+        E::Progress,
+        E::ButtonPrompt,
+        E::Canvas,
+        E::Button,
+        E::Toggle,
+        E::Choice,
+        E::Slider,
+        E::TextInput,
+        E::Keybind,
+        E::List,
+        E::Hud,
+        E::Window,
+        E::SettingsPage,
+        E::World,
+        E::DebugPage,
     ]
 };
 
@@ -285,7 +311,15 @@ const FIT_NAMES: &[&str] = &["contain", "cover", "fill", "none"];
 const FOLLOW_NAMES: &[&str] = &["none", "end"];
 const COLOR_TOKENS: &[&str] = &["accent", "muted", "danger", "ink"];
 
-const fn pr(name: &'static str, kind: K, s: Option<S>, lo: f64, hi: f64, names: &'static [&'static str], elems: u32) -> Prop {
+const fn pr(
+    name: &'static str,
+    kind: K,
+    s: Option<S>,
+    lo: f64,
+    hi: f64,
+    names: &'static [&'static str],
+    elems: u32,
+) -> Prop {
     Prop { name, kind, s, lo, hi, names, elems }
 }
 
@@ -341,7 +375,15 @@ static PROPS: [Prop; P_COUNT] = [
             | e(El::Hud)
             | e(El::World),
     ),
-    pr("title", K::Str, Some(S::Title), 0.0, 256.0, &[], e(El::Section) | e(El::Tab) | e(El::Window) | e(El::DebugPage)),
+    pr(
+        "title",
+        K::Str,
+        Some(S::Title),
+        0.0,
+        256.0,
+        &[],
+        e(El::Section) | e(El::Tab) | e(El::Window) | e(El::DebugPage),
+    ),
     pr(
         "label",
         K::Str,
@@ -697,11 +739,68 @@ fn prop_by_name(name: &str) -> Option<P> {
 const P_ALL: [P; P_COUNT] = {
     use P::*;
     [
-        Width, Height, Grow, Gap, Padding, Align, Justify, Wrap, Columns, Color, Size, Weight, Outline, Title, Label, Help,
-        Placeholder, Value, Min, Max, Step, Unit, Options, Selected, MaxLength, Disabled, FocusKey, AutoFocus, Src, Name,
-        Action, Key, Region, Anchor, Margin, Id, At, Offset, MaxDistance, Fade, Occlude, Billboard, Metres, Fit, Tint,
-        OnPress, OnChange, OnSubmit, OnFocus, OnBlur, OnClose, OnLayout, X, Y, Resizable, Fullscreen, OnMove, OnResize,
-        OnPointer, TextAlign, OnOpen, Follow,
+        Width,
+        Height,
+        Grow,
+        Gap,
+        Padding,
+        Align,
+        Justify,
+        Wrap,
+        Columns,
+        Color,
+        Size,
+        Weight,
+        Outline,
+        Title,
+        Label,
+        Help,
+        Placeholder,
+        Value,
+        Min,
+        Max,
+        Step,
+        Unit,
+        Options,
+        Selected,
+        MaxLength,
+        Disabled,
+        FocusKey,
+        AutoFocus,
+        Src,
+        Name,
+        Action,
+        Key,
+        Region,
+        Anchor,
+        Margin,
+        Id,
+        At,
+        Offset,
+        MaxDistance,
+        Fade,
+        Occlude,
+        Billboard,
+        Metres,
+        Fit,
+        Tint,
+        OnPress,
+        OnChange,
+        OnSubmit,
+        OnFocus,
+        OnBlur,
+        OnClose,
+        OnLayout,
+        X,
+        Y,
+        Resizable,
+        Fullscreen,
+        OnMove,
+        OnResize,
+        OnPointer,
+        TextAlign,
+        OnOpen,
+        Follow,
     ]
 };
 
@@ -763,8 +862,9 @@ fn apply_prop(images: &mut ImageSet, p: &mut Props, t: Element, name: &str, v: &
             })?;
         }
         K::Vec => {
-            p.offset = vec_of(v, d.lo, d.hi)
-                .ok_or_else(|| format!("World's \"offset\" is {{x, y, z}}, metres, each from {} to {}", g(d.lo), g(d.hi)))?;
+            p.offset = vec_of(v, d.lo, d.hi).ok_or_else(|| {
+                format!("World's \"offset\" is {{x, y, z}}, metres, each from {} to {}", g(d.lo), g(d.hi))
+            })?;
         }
         K::Int => {
             let Some(x) = is_int(v, d.lo, d.hi) else {
@@ -876,7 +976,9 @@ fn apply_prop(images: &mut ImageSet, p: &mut Props, t: Element, name: &str, v: &
         }
         K::Pad => {
             let bad = || {
-                format!("{tn}'s \"padding\" is a number, [vertical, horizontal] or [top, right, bottom, left], each 0 to 512")
+                format!(
+                    "{tn}'s \"padding\" is a number, [vertical, horizontal] or [top, right, bottom, left], each 0 to 512"
+                )
             };
             let ok = |x: &Node| x.as_f64().filter(|x| *x >= d.lo && *x <= d.hi).map(|x| x as f32);
             let pad = match &v.kind {
@@ -963,7 +1065,12 @@ fn apply_prop(images: &mut ImageSet, p: &mut Props, t: Element, name: &str, v: &
 }
 
 /// The props of an element from a JSON object (or `null`), over `base` (a copy: `base` is left as it is).
-pub(crate) fn props_from(images: &mut ImageSet, t: Element, base: Option<&Props>, obj: Option<&Node>) -> Result<Props, String> {
+pub(crate) fn props_from(
+    images: &mut ImageSet,
+    t: Element,
+    base: Option<&Props>,
+    obj: Option<&Node>,
+) -> Result<Props, String> {
     let mut p = base.cloned().unwrap_or_default();
     match obj.map(|o| &o.kind) {
         None | Some(J::Null) => {}
@@ -988,7 +1095,9 @@ pub fn fits(p: Element, c: Element) -> Option<&'static str> {
         return Some("takes no children");
     }
     if c.is_surface() {
-        return Some("cannot hold a surface (Hud, Window, SettingsPage, DebugPage and World are mounted, not inserted)");
+        return Some(
+            "cannot hold a surface (Hud, Window, SettingsPage, DebugPage and World are mounted, not inserted)",
+        );
     }
     if p == El::Tabs && c != El::Tab {
         return Some("holds only Tab");
@@ -1092,12 +1201,21 @@ mod tests {
 
     #[test]
     fn a_wrong_prop_is_refused_with_the_cs_words() {
-        assert_eq!(props(Element::Text, r#"{"bogus":1}"#).unwrap_err(), "Text has no prop \"bogus\" (docs/modding/ui-channel.md lists each element's)");
+        assert_eq!(
+            props(Element::Text, r#"{"bogus":1}"#).unwrap_err(),
+            "Text has no prop \"bogus\" (docs/modding/ui-channel.md lists each element's)"
+        );
         assert_eq!(props(Element::Text, r#"{"columns":2}"#).unwrap_err(), "Text takes no \"columns\"");
-        assert_eq!(props(Element::Grid, r#"{"columns":0}"#).unwrap_err(), "Grid's \"columns\" is a whole number from 1 to 32");
+        assert_eq!(
+            props(Element::Grid, r#"{"columns":0}"#).unwrap_err(),
+            "Grid's \"columns\" is a whole number from 1 to 32"
+        );
         assert!(props(Element::Text, r#"{"color":"red"}"#).unwrap_err().contains("style is tokens, not CSS"));
         assert!(props(Element::Button, r#"{"onPress":"f"}"#).unwrap_err().contains("never a function"));
-        assert_eq!(props(Element::Window, r#"{"id":"no spaces"}"#).unwrap_err(), "Window's \"id\" is 1 to 64 of a-z, A-Z, 0-9, '.', '_', ':' and '-'");
+        assert_eq!(
+            props(Element::Window, r#"{"id":"no spaces"}"#).unwrap_err(),
+            "Window's \"id\" is 1 to 64 of a-z, A-Z, 0-9, '.', '_', ':' and '-'"
+        );
     }
 
     #[test]
@@ -1105,7 +1223,8 @@ mod tests {
         let mut images = ImageSet::default();
         let base = props(Element::Row, r#"{"width":100,"onLayout":true}"#).unwrap();
         assert_eq!(base.look.flags & flag::HAS_WIDTH, flag::HAS_WIDTH);
-        let p = props_from(&mut images, Element::Row, Some(&base), Some(&node(r#"{"width":null,"onLayout":null}"#))).unwrap();
+        let p = props_from(&mut images, Element::Row, Some(&base), Some(&node(r#"{"width":null,"onLayout":null}"#)))
+            .unwrap();
         assert_eq!(p.look.flags & flag::HAS_WIDTH, 0);
         assert_eq!(p.look.events, 0);
         assert!(!p.has(P::Width));

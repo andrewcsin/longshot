@@ -156,7 +156,11 @@ fn to_value(s: &Schema, t: &Type, v: &str, has: &str) -> String {
             format!("crate::value::Value::Handle(crate::value::Handle {{ ty: HandleType::{h} as u16, ..*{v} }})")
         }
         Type::Optional(of) => {
-            format!("match {} {{ Some(x) => {}, None => crate::value::Value::Null }}", bare(v), to_value(s, of, "x", has))
+            format!(
+                "match {} {{ Some(x) => {}, None => crate::value::Value::Null }}",
+                bare(v),
+                to_value(s, of, "x", has)
+            )
         }
         Type::List(of) => {
             format!("crate::value::Value::List({v}.iter().map(|x| {}).collect())", to_value(s, of, "x", has))
@@ -322,7 +326,11 @@ pub fn rust(s: &Schema) -> String {
     let _ = writeln!(o, "/// The API's version, `major.minor`.\npub const API_VERSION: &str = {};", lit(&s.version));
     let _ = writeln!(o, "/// The API version's major number.\npub const API_VERSION_MAJOR: u16 = {major};");
     let _ = writeln!(o, "/// The API version's minor number.\npub const API_VERSION_MINOR: u16 = {minor};");
-    let _ = writeln!(o, "/// The SHA-256 of the schema's files, which every output names.\npub const SCHEMA_SHA256: &str = {};\n", lit(&s.hash));
+    let _ = writeln!(
+        o,
+        "/// The SHA-256 of the schema's files, which every output names.\npub const SCHEMA_SHA256: &str = {};\n",
+        lit(&s.hash)
+    );
 
     // ---- the schema's lists checked against the api's own types, at compile time ----
     let _ = writeln!(o, "// ---- the api's hand-written types are the schema's: checked when this compiles ----\n");
@@ -335,16 +343,29 @@ pub fn rust(s: &Schema) -> String {
     let thrown = s.thrown();
     let _ = writeln!(o, "const _: () = assert!(crate::error::ErrorClass::ALL.len() == {});", thrown.len());
     for (i, e) in thrown.iter().enumerate() {
-        let _ = writeln!(o, "const _: () = assert!(crate::error::ErrorClass::{} as u16 == {});", error_variant(&e.name), i + 1);
+        let _ = writeln!(
+            o,
+            "const _: () = assert!(crate::error::ErrorClass::{} as u16 == {});",
+            error_variant(&e.name),
+            i + 1
+        );
     }
-    let _ = writeln!(o, "/// (Every class of the schema is one of `ErrorClass`'s, and every one of these is the schema's.)");
-    let _ = writeln!(o, "#[allow(dead_code)]\nconst fn schema_error_classes(c: crate::error::ErrorClass) -> u16 {{\n    match c {{");
+    let _ = writeln!(
+        o,
+        "/// (Every class of the schema is one of `ErrorClass`'s, and every one of these is the schema's.)"
+    );
+    let _ = writeln!(
+        o,
+        "#[allow(dead_code)]\nconst fn schema_error_classes(c: crate::error::ErrorClass) -> u16 {{\n    match c {{"
+    );
     for (i, e) in thrown.iter().enumerate() {
         let _ = writeln!(o, "        crate::error::ErrorClass::{} => {},", error_variant(&e.name), i + 1);
     }
     let _ = writeln!(o, "    }}\n}}");
-    let _ = writeln!(o, "/// (Every context of the schema is one of `Context`'s, and every one of these is the schema's.)");
-    let _ = writeln!(o, "#[allow(dead_code)]\nconst fn schema_contexts(c: crate::call::Context) -> u8 {{\n    match c {{");
+    let _ =
+        writeln!(o, "/// (Every context of the schema is one of `Context`'s, and every one of these is the schema's.)");
+    let _ =
+        writeln!(o, "#[allow(dead_code)]\nconst fn schema_contexts(c: crate::call::Context) -> u8 {{\n    match c {{");
     for (i, c) in s.contexts.iter().enumerate() {
         let _ = writeln!(o, "        crate::call::Context::{} => {},", camel(&c.name), 1u32 << i);
     }
@@ -362,23 +383,36 @@ pub fn rust(s: &Schema) -> String {
         let _ = writeln!(o, "        assert_eq!(crate::call::Context::{}.bit(), {});", camel(&c.name), 1u32 << i);
     }
     let _ = writeln!(o, "    }}\n}}\n");
-    let _ = writeln!(o, "/// The base error class, which every other extends.\npub const ERROR_BASE: &str = {};\n", lit(&s.error_base().name));
+    let _ = writeln!(
+        o,
+        "/// The base error class, which every other extends.\npub const ERROR_BASE: &str = {};\n",
+        lit(&s.error_base().name)
+    );
     let _ = writeln!(o, "/// An error class's own fields, by name, in the order `ApiError::fields` holds them.");
-    let _ = writeln!(o, "pub const fn error_fields(class: crate::error::ErrorClass) -> &'static [&'static str] {{\n    match class {{");
+    let _ = writeln!(
+        o,
+        "pub const fn error_fields(class: crate::error::ErrorClass) -> &'static [&'static str] {{\n    match class {{"
+    );
     for e in thrown {
         let fields: Vec<String> = e.fields.iter().map(|f| lit(&f.name)).collect();
-        let _ = writeln!(o, "        crate::error::ErrorClass::{} => &[{}],", error_variant(&e.name), fields.join(", "));
+        let _ =
+            writeln!(o, "        crate::error::ErrorClass::{} => &[{}],", error_variant(&e.name), fields.join(", "));
     }
     let _ = writeln!(o, "    }}\n}}\n");
 
     // ---- where code runs ----
-    let threads: Vec<(String, String, String)> = s.threads.iter().map(|t| (camel(&t.name), t.name.clone(), t.doc.clone())).collect();
+    let threads: Vec<(String, String, String)> =
+        s.threads.iter().map(|t| (camel(&t.name), t.name.clone(), t.doc.clone())).collect();
     let _ = writeln!(o, "/// The threads events fire on.");
     simple_enum(&mut o, "Thread", &threads, "");
-    let phases: Vec<(String, String, String)> = s.phases.iter().map(|p| (camel(&p.name), p.name.clone(), p.doc.clone())).collect();
+    let phases: Vec<(String, String, String)> =
+        s.phases.iter().map(|p| (camel(&p.name), p.name.clone(), p.doc.clone())).collect();
     let _ = writeln!(o, "/// The phases of a frame where events fire and filters run, in order.");
     simple_enum(&mut o, "Phase", &phases, "");
-    let _ = writeln!(o, "impl Phase {{\n    /// The thread it runs on.\n    pub const fn thread(self) -> Thread {{\n        match self {{");
+    let _ = writeln!(
+        o,
+        "impl Phase {{\n    /// The thread it runs on.\n    pub const fn thread(self) -> Thread {{\n        match self {{"
+    );
     for p in &s.phases {
         let _ = writeln!(o, "            Phase::{} => Thread::{},", camel(&p.name), camel(&p.thread));
     }
@@ -389,10 +423,16 @@ pub fn rust(s: &Schema) -> String {
     simple_enum(
         &mut o,
         "Risk",
-        &crate::model::Risk::ALL.iter().map(|r| (camel(r.name()), r.name().to_owned(), String::new())).collect::<Vec<_>>(),
+        &crate::model::Risk::ALL
+            .iter()
+            .map(|r| (camel(r.name()), r.name().to_owned(), String::new()))
+            .collect::<Vec<_>>(),
         "",
     );
-    let _ = writeln!(o, "/// A permission a manifest asks for (assets/modding/docs/permissions.md). Its number is its bit in a mod's grants");
+    let _ = writeln!(
+        o,
+        "/// A permission a manifest asks for (assets/modding/docs/permissions.md). Its number is its bit in a mod's grants"
+    );
     let _ = writeln!(o, "/// (bit 0 is none).");
     let _ = writeln!(o, "#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]");
     if !s.permissions.is_empty() {
@@ -406,7 +446,12 @@ pub fn rust(s: &Schema) -> String {
     let _ = writeln!(o, "}}\n");
     let _ = writeln!(o, "impl Permission {{");
     let all: Vec<String> = s.permissions.iter().map(|p| format!("Permission::{}", perm_variant(&p.name))).collect();
-    let _ = writeln!(o, "    /// Every permission, in the schema's order.\n    pub const ALL: [Permission; {}] = [{}];\n", all.len(), all.join(", "));
+    let _ = writeln!(
+        o,
+        "    /// Every permission, in the schema's order.\n    pub const ALL: [Permission; {}] = [{}];\n",
+        all.len(),
+        all.join(", ")
+    );
     let per = |o: &mut String, doc_line: &str, sig: &str, arm: &dyn Fn(&crate::model::Permission) -> String| {
         let _ = writeln!(o, "    /// {doc_line}\n    pub const fn {sig} {{\n        match self {{");
         for p in &s.permissions {
@@ -414,46 +459,90 @@ pub fn rust(s: &Schema) -> String {
         }
         let _ = writeln!(o, "        }}\n    }}\n");
     };
-    per(&mut o, "Its name as a manifest writes it (`net:<origin>` for a pattern).", "name(self) -> &'static str", &|p| lit(&p.name));
+    per(
+        &mut o,
+        "Its name as a manifest writes it (`net:<origin>` for a pattern).",
+        "name(self) -> &'static str",
+        &|p| lit(&p.name),
+    );
     per(&mut o, "Its risk.", "risk(self) -> Risk", &|p| format!("Risk::{}", camel(p.risk.name())));
     per(&mut o, "What the player is told at the grant.", "told(self) -> &'static str", &|p| lit(&p.told));
     per(&mut o, "The API version it arrived in.", "since(self) -> (u16, u16)", &|p| since(&p.since));
-    per(&mut o, "Whether only Longshot's own system mods may hold it.", "system(self) -> bool", &|p| p.system.to_string());
-    per(&mut o, "Whether it is a way off the PC (never held with raw game data).", "off_pc(self) -> bool", &|p| p.off_pc.to_string());
-    per(&mut o, "The host code that checks it, for one no schema member needs.", "host(self) -> Option<&'static str>", &|p| {
-        opt(p.host.as_deref().map(lit))
+    per(&mut o, "Whether only Longshot's own system mods may hold it.", "system(self) -> bool", &|p| {
+        p.system.to_string()
     });
+    per(&mut o, "Whether it is a way off the PC (never held with raw game data).", "off_pc(self) -> bool", &|p| {
+        p.off_pc.to_string()
+    });
+    per(
+        &mut o,
+        "The host code that checks it, for one no schema member needs.",
+        "host(self) -> Option<&'static str>",
+        &|p| opt(p.host.as_deref().map(lit)),
+    );
     let _ = writeln!(o, "    /// The permission of that name, as a manifest writes it.");
-    let _ = writeln!(o, "    pub fn by_name(name: &str) -> Option<Self> {{\n        Self::ALL.into_iter().find(|p| p.name() == name)\n    }}\n");
+    let _ = writeln!(
+        o,
+        "    pub fn by_name(name: &str) -> Option<Self> {{\n        Self::ALL.into_iter().find(|p| p.name() == name)\n    }}\n"
+    );
     let _ = writeln!(o, "    /// Its bit in a mod's grants.");
     let _ = writeln!(o, "    pub const fn bit(self) -> u64 {{\n        1u64 << (self as u8)\n    }}\n}}\n");
     let mask = |pick: &dyn Fn(&crate::model::Permission) -> bool| -> String {
-        let bits: Vec<String> =
-            s.permissions.iter().filter(|p| pick(p)).map(|p| format!("Permission::{}.bit()", perm_variant(&p.name))).collect();
+        let bits: Vec<String> = s
+            .permissions
+            .iter()
+            .filter(|p| pick(p))
+            .map(|p| format!("Permission::{}.bit()", perm_variant(&p.name)))
+            .collect();
         if bits.is_empty() { "0".into() } else { bits.join(" | ") }
     };
-    let _ = writeln!(o, "/// The permissions only a system mod may hold, as bits.\npub const PERM_SYSTEM_MASK: u64 = {};", mask(&|p| p.system));
-    let _ = writeln!(o, "/// The ways off the PC (spec 12.5: never held with raw game data), as bits.\npub const PERM_OFF_PC_MASK: u64 = {};", mask(&|p| p.off_pc));
+    let _ = writeln!(
+        o,
+        "/// The permissions only a system mod may hold, as bits.\npub const PERM_SYSTEM_MASK: u64 = {};",
+        mask(&|p| p.system)
+    );
+    let _ = writeln!(
+        o,
+        "/// The ways off the PC (spec 12.5: never held with raw game data), as bits.\npub const PERM_OFF_PC_MASK: u64 = {};",
+        mask(&|p| p.off_pc)
+    );
     let names: Vec<String> = s.permissions.iter().filter(|p| !p.name.contains('<')).map(|p| lit(&p.name)).collect();
     let _ = writeln!(
         o,
         "/// The names a manifest may ask for (a pattern, `net:<origin>`, by the names it matches instead).\npub const PERMISSION_NAMES: &[&str] = &[{}];",
         names.join(", ")
     );
-    let names: Vec<String> = s.permissions.iter().filter(|p| p.off_pc && !p.name.contains('<')).map(|p| lit(&p.name)).collect();
-    let _ = writeln!(o, "/// The ways off the PC by the names a manifest writes.\npub const OFF_PC_PERMISSION_NAMES: &[&str] = &[{}];\n", names.join(", "));
+    let names: Vec<String> =
+        s.permissions.iter().filter(|p| p.off_pc && !p.name.contains('<')).map(|p| lit(&p.name)).collect();
+    let _ = writeln!(
+        o,
+        "/// The ways off the PC by the names a manifest writes.\npub const OFF_PC_PERMISSION_NAMES: &[&str] = &[{}];\n",
+        names.join(", ")
+    );
 
     // ---- features ----
     let _ = writeln!(o, "/// What a feature names.\n#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]");
-    let _ = writeln!(o, "pub enum FeatureKind {{\n    Namespace,\n    Function,\n    Option,\n    Event,\n    Filter,\n    Module,\n    Field,\n}}\n");
-    let _ = writeln!(o, "/// A feature `has()` and a manifest's `requires` name: the closed list of API {}, sorted by name.", s.version);
+    let _ = writeln!(
+        o,
+        "pub enum FeatureKind {{\n    Namespace,\n    Function,\n    Option,\n    Event,\n    Filter,\n    Module,\n    Field,\n}}\n"
+    );
+    let _ = writeln!(
+        o,
+        "/// A feature `has()` and a manifest's `requires` name: the closed list of API {}, sorted by name.",
+        s.version
+    );
     let _ = writeln!(o, "#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]\npub enum Feature {{");
     for f in &s.features {
         let _ = writeln!(o, "    /// `{}` ({}).\n    {},", f.name, f.kind.name(), camel(&f.name));
     }
     let _ = writeln!(o, "}}\n");
     let all: Vec<String> = s.features.iter().map(|f| format!("Feature::{}", camel(&f.name))).collect();
-    let _ = writeln!(o, "impl Feature {{\n    /// Every feature, by name.\n    pub const ALL: [Feature; {}] = [{}];\n", all.len(), all.join(", "));
+    let _ = writeln!(
+        o,
+        "impl Feature {{\n    /// Every feature, by name.\n    pub const ALL: [Feature; {}] = [{}];\n",
+        all.len(),
+        all.join(", ")
+    );
     let _ = writeln!(o, "    /// Its name.\n    pub const fn name(self) -> &'static str {{\n        match self {{");
     for f in &s.features {
         let _ = writeln!(o, "            Feature::{} => {},", camel(&f.name), lit(&f.name));
@@ -481,14 +570,22 @@ pub fn rust(s: &Schema) -> String {
     );
 
     // ---- modules and namespaces ----
-    let _ = writeln!(o, "/// A namespace: a module's object, or one nested in it.\n#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]\npub enum Namespace {{");
+    let _ = writeln!(
+        o,
+        "/// A namespace: a module's object, or one nested in it.\n#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]\npub enum Namespace {{"
+    );
     for n in &s.namespaces {
         doc(&mut o, &format!("`{}`: {}", n.name, n.doc), "    ");
         let _ = writeln!(o, "    {},", camel(&n.name));
     }
     let _ = writeln!(o, "}}\n");
     let all: Vec<String> = s.namespaces.iter().map(|n| format!("Namespace::{}", camel(&n.name))).collect();
-    let _ = writeln!(o, "impl Namespace {{\n    /// Every namespace, in the schema's order.\n    pub const ALL: [Namespace; {}] = [{}];\n", all.len(), all.join(", "));
+    let _ = writeln!(
+        o,
+        "impl Namespace {{\n    /// Every namespace, in the schema's order.\n    pub const ALL: [Namespace; {}] = [{}];\n",
+        all.len(),
+        all.join(", ")
+    );
     let ns_fn = |o: &mut String, d: &str, sig: &str, arm: &dyn Fn(&Namespace) -> String| {
         let _ = writeln!(o, "    /// {d}\n    pub const fn {sig} {{\n        match self {{");
         for n in &s.namespaces {
@@ -508,7 +605,10 @@ pub fn rust(s: &Schema) -> String {
     let _ = writeln!(o, "}}\n");
 
     // ---- handle types ----
-    let _ = writeln!(o, "/// A handle type: `Handle::ty` is its number.\n#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]");
+    let _ = writeln!(
+        o,
+        "/// A handle type: `Handle::ty` is its number.\n#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]"
+    );
     if !s.handles.is_empty() {
         let _ = writeln!(o, "#[repr(u16)]");
     }
@@ -519,25 +619,46 @@ pub fn rust(s: &Schema) -> String {
     }
     let _ = writeln!(o, "}}\n");
     let all: Vec<String> = s.handles.iter().map(|h| format!("HandleType::{}", h.name)).collect();
-    let _ = writeln!(o, "impl HandleType {{\n    /// Every handle type, by number.\n    pub const ALL: [HandleType; {}] = [{}];\n", all.len(), all.join(", "));
-    let _ = writeln!(o, "    /// Its name (`Actor`).\n    pub const fn name(self) -> &'static str {{\n        match self {{");
+    let _ = writeln!(
+        o,
+        "impl HandleType {{\n    /// Every handle type, by number.\n    pub const ALL: [HandleType; {}] = [{}];\n",
+        all.len(),
+        all.join(", ")
+    );
+    let _ = writeln!(
+        o,
+        "    /// Its name (`Actor`).\n    pub const fn name(self) -> &'static str {{\n        match self {{"
+    );
     for h in &s.handles {
         let _ = writeln!(o, "            HandleType::{} => {},", h.name, lit(&h.name));
     }
     let _ = writeln!(o, "        }}\n    }}\n");
-    let _ = writeln!(o, "    /// The function that ends it (also its `[Symbol.dispose]`); none for a game object's.\n    pub const fn release(self) -> Option<FunctionId> {{\n        match self {{");
+    let _ = writeln!(
+        o,
+        "    /// The function that ends it (also its `[Symbol.dispose]`); none for a game object's.\n    pub const fn release(self) -> Option<FunctionId> {{\n        match self {{"
+    );
     for h in &s.handles {
-        let rel = if h.own_release { h.release.as_ref().map(|r| format!("{}.{r}", h.lower)) } else { h.dispose.clone() };
-        let _ = writeln!(o, "            HandleType::{} => {},", h.name, opt(rel.map(|r| format!("FunctionId::{}", camel(&r)))));
+        let rel =
+            if h.own_release { h.release.as_ref().map(|r| format!("{}.{r}", h.lower)) } else { h.dispose.clone() };
+        let _ = writeln!(
+            o,
+            "            HandleType::{} => {},",
+            h.name,
+            opt(rel.map(|r| format!("FunctionId::{}", camel(&r))))
+        );
     }
     let _ = writeln!(o, "        }}\n    }}\n");
-    let _ = writeln!(o, "    /// The handle type of that number.\n    pub fn from_u16(ty: u16) -> Option<Self> {{\n        Self::ALL.get(usize::from(ty)).copied()\n    }}\n}}\n");
+    let _ = writeln!(
+        o,
+        "    /// The handle type of that number.\n    pub fn from_u16(ty: u16) -> Option<Self> {{\n        Self::ALL.get(usize::from(ty)).copied()\n    }}\n}}\n"
+    );
 
     // ---- enums ----
     let _ = writeln!(o, "// ---- the schema's enums and records (types.toml); a unit is its number type here ----\n");
     for e in &s.enums {
         doc(&mut o, &format!("{} Since {}.", e.doc, e.since), "");
-        let vs: Vec<(String, String, String)> = e.values.iter().map(|v| (camel(&v.name), v.name.clone(), v.doc.clone())).collect();
+        let vs: Vec<(String, String, String)> =
+            e.values.iter().map(|v| (camel(&v.name), v.name.clone(), v.doc.clone())).collect();
         simple_enum(&mut o, &e.name, &vs, "");
         let names: Vec<&str> = e.values.iter().map(|v| v.name.as_str()).collect();
         let _ = writeln!(
@@ -565,7 +686,11 @@ pub fn rust(s: &Schema) -> String {
             it.bindings.iter().map(|b| (camel(b), b.clone(), format!("`{b}`"))).collect();
         doc(&mut o, &format!("Which namespace's binding of the interface {} was called.", it.name), "");
         simple_enum(&mut o, &format!("{}Binding", it.name), &vs, "");
-        let _ = writeln!(o, "impl {}Binding {{\n    /// Its namespace.\n    pub const fn namespace(self) -> Namespace {{\n        match self {{", it.name);
+        let _ = writeln!(
+            o,
+            "impl {}Binding {{\n    /// Its namespace.\n    pub const fn namespace(self) -> Namespace {{\n        match self {{",
+            it.name
+        );
         for b in &it.bindings {
             let _ = writeln!(o, "            {}Binding::{} => Namespace::{},", it.name, camel(b), camel(b));
         }
@@ -598,7 +723,12 @@ pub fn rust(s: &Schema) -> String {
     for it in &s.interfaces {
         doc(
             &mut o,
-            &format!("The interface {}: {} Written once for every namespace that binds it ({}).", it.name, it.doc, it.bindings.join(", ")),
+            &format!(
+                "The interface {}: {} Written once for every namespace that binds it ({}).",
+                it.name,
+                it.doc,
+                it.bindings.join(", ")
+            ),
             "",
         );
         let _ = writeln!(o, "pub trait {}Api {{", it.name);
@@ -621,16 +751,37 @@ pub fn rust(s: &Schema) -> String {
     let _ = writeln!(o, "pub trait ApiServices {{");
     let _ = writeln!(o, "    /// Whether the player granted the mod the permission.");
     let _ = writeln!(o, "    fn granted(&self, mod_id: &crate::call::ModId, permission: Permission) -> bool;\n");
-    let _ = writeln!(o, "    /// Whether this game build has the feature. A member's feature is false whenever its namespace's is.");
+    let _ = writeln!(
+        o,
+        "    /// Whether this game build has the feature. A member's feature is false whenever its namespace's is."
+    );
     let _ = writeln!(o, "    fn has(&self, feature: Feature) -> bool;\n");
     for n in s.namespaces.iter().filter(|n| has_own_trait(n)) {
-        let _ = writeln!(o, "    /// `{}`'s services.\n    fn {}(&self) -> &dyn {}Api;\n", n.name, rust_ident(&n.name), camel(&n.name));
+        let _ = writeln!(
+            o,
+            "    /// `{}`'s services.\n    fn {}(&self) -> &dyn {}Api;\n",
+            n.name,
+            rust_ident(&n.name),
+            camel(&n.name)
+        );
     }
     for it in &s.interfaces {
-        let _ = writeln!(o, "    /// The interface {}'s services.\n    fn {}(&self) -> &dyn {}Api;\n", it.name, rust_ident(&it.name), it.name);
+        let _ = writeln!(
+            o,
+            "    /// The interface {}'s services.\n    fn {}(&self) -> &dyn {}Api;\n",
+            it.name,
+            rust_ident(&it.name),
+            it.name
+        );
     }
     for h in s.handles.iter().filter(|h| !h.functions.is_empty()) {
-        let _ = writeln!(o, "    /// The handle {}'s methods.\n    fn {}(&self) -> &dyn {}Api;\n", h.name, rust_ident(&h.name), h.name);
+        let _ = writeln!(
+            o,
+            "    /// The handle {}'s methods.\n    fn {}(&self) -> &dyn {}Api;\n",
+            h.name,
+            rust_ident(&h.name),
+            h.name
+        );
     }
     let _ = writeln!(o, "}}\n");
 
@@ -662,7 +813,10 @@ fn record(o: &mut String, s: &Schema, r: &Record, reads: bool) {
     let _ = writeln!(o, "}}\n");
     if r.options {
         // (its Value: the fields given, by name)
-        let _ = writeln!(o, "impl crate::value::ToValue for {n} {{\n    #[allow(unused_mut)]\n    fn to_value(&self) -> crate::value::Value {{");
+        let _ = writeln!(
+            o,
+            "impl crate::value::ToValue for {n} {{\n    #[allow(unused_mut)]\n    fn to_value(&self) -> crate::value::Value {{"
+        );
         let _ = writeln!(o, "        let mut fields: Vec<(String, crate::value::Value)> = Vec::new();");
         for f in &r.fields {
             let _ = writeln!(
@@ -676,18 +830,29 @@ fn record(o: &mut String, s: &Schema, r: &Record, reads: bool) {
         let _ = writeln!(o, "        crate::value::Value::Record(fields)\n    }}\n}}\n");
     } else {
         let _ = writeln!(o, "impl {n} {{");
-        let _ = writeln!(o, "    /// Whether it keeps the API's rules (whole numbers within +-2^53, numbers finite, handles live ones).");
+        let _ = writeln!(
+            o,
+            "    /// Whether it keeps the API's rules (whole numbers within +-2^53, numbers finite, handles live ones)."
+        );
         let checks: Vec<String> =
             r.fields.iter().filter_map(|f| valid(&f.ty, &format!("(&self.{})", rust_ident(&f.name)))).collect();
         let body = if checks.is_empty() { "true".to_owned() } else { checks.join("\n            && ") };
         let _ = writeln!(o, "    pub fn valid(&self) -> bool {{\n        {body}\n    }}\n");
-        let _ = writeln!(o, "    /// Its `Value`: its fields by name, in order; a field whose feature `has` says this build lacks is null.");
-        let _ = writeln!(o, "    #[allow(unused_variables)]\n    pub fn to_value_for(&self, has: &dyn Fn(Feature) -> bool) -> crate::value::Value {{");
+        let _ = writeln!(
+            o,
+            "    /// Its `Value`: its fields by name, in order; a field whose feature `has` says this build lacks is null."
+        );
+        let _ = writeln!(
+            o,
+            "    #[allow(unused_variables)]\n    pub fn to_value_for(&self, has: &dyn Fn(Feature) -> bool) -> crate::value::Value {{"
+        );
         let _ = writeln!(o, "        crate::value::Value::Record(vec![");
         for f in &r.fields {
             let v = to_value(s, &f.ty, &format!("(&self.{})", rust_ident(&f.name)), "has");
             let v = match &f.feature {
-                Some(feat) => format!("if has(Feature::{}) {{ {v} }} else {{ crate::value::Value::Null }}", camel(feat)),
+                Some(feat) => {
+                    format!("if has(Feature::{}) {{ {v} }} else {{ crate::value::Value::Null }}", camel(feat))
+                }
                 None => v,
             };
             let _ = writeln!(o, "            ({}.to_owned(), {v}),", lit(&f.name));
@@ -765,12 +930,14 @@ fn record_from_value(o: &mut String, s: &Schema, r: &Record) {
         s.version
     );
     if r.options {
-        let fields: Vec<String> = r.fields.iter().map(|f| format!("{}: f_{}", rust_ident(&f.name), c_ident(&f.name))).collect();
+        let fields: Vec<String> =
+            r.fields.iter().map(|f| format!("{}: f_{}", rust_ident(&f.name), c_ident(&f.name))).collect();
         let _ = writeln!(o, "        Ok(Self {{ {} }})", fields.join(", "));
     } else {
         let vars: Vec<String> = r.fields.iter().map(|f| format!("f_{}", c_ident(&f.name))).collect();
         let pats: Vec<String> = r.fields.iter().map(|f| format!("Some(f_{})", c_ident(&f.name))).collect();
-        let fields: Vec<String> = r.fields.iter().map(|f| format!("{}: f_{}", rust_ident(&f.name), c_ident(&f.name))).collect();
+        let fields: Vec<String> =
+            r.fields.iter().map(|f| format!("{}: f_{}", rust_ident(&f.name), c_ident(&f.name))).collect();
         let names: Vec<&str> = r.fields.iter().map(|f| f.name.as_str()).collect();
         let _ = writeln!(
             o,
@@ -795,10 +962,17 @@ fn rt_module(o: &mut String, s: &Schema) {
     let feature_field = field_of("NotAvailableError", "feature");
     let list_field = field_of(E_UNKNOWN, "list");
     let value_field = field_of(E_UNKNOWN, "value");
-    let with = |var: &str, i: Option<usize>, v: &str| i.map_or_else(|| var.to_owned(), |i| format!("{var}.with_field({i}, {v})"));
+    let with = |var: &str, i: Option<usize>, v: &str| {
+        i.map_or_else(|| var.to_owned(), |i| format!("{var}.with_field({i}, {v})"))
+    };
     let mut contexts = String::new();
     for c in &s.contexts {
-        let _ = write!(contexts, "crate::call::Context::{} => {}, ", camel(&c.name), lit(&format!("the {} context", c.name)));
+        let _ = write!(
+            contexts,
+            "crate::call::Context::{} => {}, ",
+            camel(&c.name),
+            lit(&format!("the {} context", c.name))
+        );
     }
     let _ = writeln!(
         o,
@@ -992,7 +1166,12 @@ fn thunk(o: &mut String, s: &Schema, ns: Option<&Namespace>, f: &Function) {
         None
     };
     if let Some((cond, want)) = count {
-        let _ = writeln!(o, "    if {cond} {{\n        return Err(rt::count({}, {}, args.len()));\n    }}", lit(path), lit(&want));
+        let _ = writeln!(
+            o,
+            "    if {cond} {{\n        return Err(rt::count({}, {}, args.len()));\n    }}",
+            lit(path),
+            lit(&want)
+        );
     }
     let mut call: Vec<String> = vec!["cx".into()];
     let (_, accessor) = service_of(f, ns);
@@ -1024,16 +1203,24 @@ fn thunk(o: &mut String, s: &Schema, ns: Option<&Namespace>, f: &Function) {
                 ),
                 Type::Enum(e) => format!("    let {a} = <{e} as crate::value::FromValue>::from_value({arg}, {what})?;"),
                 Type::Bool => format!("    let {a} = rt::arg(rt::boolean({arg}), {what}, \"a boolean\", {arg})?;"),
-                Type::Int => format!("    let {a} = rt::arg(rt::int({arg}), {what}, \"a whole number within +-2^53\", {arg})?;"),
-                Type::Number => format!("    let {a} = rt::arg(rt::number({arg}), {what}, \"a finite number\", {arg})?;"),
+                Type::Int => {
+                    format!("    let {a} = rt::arg(rt::int({arg}), {what}, \"a whole number within +-2^53\", {arg})?;")
+                }
+                Type::Number => {
+                    format!("    let {a} = rt::arg(rt::number({arg}), {what}, \"a finite number\", {arg})?;")
+                }
                 Type::String => format!("    let {a} = rt::arg(rt::string({arg}), {what}, \"a string\", {arg})?;"),
                 Type::Bytes => format!(
                     "    let {a} = rt::arg(rt::bytes({arg}), {what}, {}, {arg})?;",
                     lit(&format!("bytes, at most {} of them", 4u32 << 20))
                 ),
-                Type::Callback => format!("    let {a} = rt::arg(rt::callback({arg}), {what}, \"a function\", {arg})?;"),
+                Type::Callback => {
+                    format!("    let {a} = rt::arg(rt::callback({arg}), {what}, \"a function\", {arg})?;")
+                }
                 Type::Feature => {
-                    format!("    let {a} = rt::arg(rt::string({arg}), {what}, \"a feature's name\", {arg}).map(Feature::by_name)?;")
+                    format!(
+                        "    let {a} = rt::arg(rt::string({arg}), {what}, \"a feature's name\", {arg}).map(Feature::by_name)?;"
+                    )
                 }
                 other => format!("    let {a}: () = unreachable!({});", lit(&format!("a {} parameter", other.kind()))),
             }
@@ -1078,7 +1265,10 @@ fn thunk(o: &mut String, s: &Schema, ns: Option<&Namespace>, f: &Function) {
 fn tables(o: &mut String, s: &Schema) {
     let fns: Vec<(Option<&Namespace>, &Function)> = s.all_functions().collect();
     let _ = writeln!(o, "// ---- functions ----\n");
-    let _ = writeln!(o, "/// A function's index in `FUNCTIONS`.\n#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]\npub enum FunctionId {{");
+    let _ = writeln!(
+        o,
+        "/// A function's index in `FUNCTIONS`.\n#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]\npub enum FunctionId {{"
+    );
     for (i, (_, f)) in fns.iter().enumerate() {
         let _ = writeln!(o, "    /// `{}`.\n    {} = {i},", f.path, camel(&f.path));
     }
@@ -1114,17 +1304,20 @@ fn tables(o: &mut String, s: &Schema) {
     for (ns, f) in &fns {
         thunk(o, s, *ns, f);
     }
-    let _ = writeln!(o, "/// Every function, by `FunctionId`.\npub static FUNCTIONS: [FunctionSpec; {}] = [", fns.len());
+    let _ =
+        writeln!(o, "/// Every function, by `FunctionId`.\npub static FUNCTIONS: [FunctionSpec; {}] = [", fns.len());
     for (ns, f) in &fns {
         let json_args: u32 = f.params.iter().enumerate().filter(|(_, p)| p.structured).map(|(i, _)| 1u32 << i).sum();
-        let record_args: u32 = f.params.iter().enumerate().filter(|(_, p)| p.record.is_some()).map(|(i, _)| 1u32 << i).sum();
+        let record_args: u32 =
+            f.params.iter().enumerate().filter(|(_, p)| p.record.is_some()).map(|(i, _)| 1u32 << i).sum();
         let ctx_bits: u32 =
             f.contexts.iter().filter_map(|c| s.contexts.iter().position(|x| &x.name == c)).map(|i| 1u32 << i).sum();
         let result_handle = f.returns.as_ref().and_then(|r| match &r.ty {
             Type::Handle(h) => Some(format!("HandleType::{h}")),
             _ => None,
         });
-        let throws: Vec<String> = f.throws.iter().map(|e| format!("crate::error::ErrorClass::{}", error_variant(e))).collect();
+        let throws: Vec<String> =
+            f.throws.iter().map(|e| format!("crate::error::ErrorClass::{}", error_variant(e))).collect();
         let _ = writeln!(
             o,
             "    FunctionSpec {{ id: FunctionId::{}, path: {}, namespace: {}, name: {}, permission: {}, contexts: {ctx_bits}, feature: {}, \
@@ -1157,7 +1350,10 @@ fn tables(o: &mut String, s: &Schema) {
 
     // async functions: their typed resolvers
     let asyncs: Vec<&Function> = fns.iter().map(|(_, f)| *f).filter(|f| f.is_async).collect();
-    let _ = writeln!(o, "/// How a service settles an asynchronous function's Promise with its typed answer (from any thread).");
+    let _ = writeln!(
+        o,
+        "/// How a service settles an asynchronous function's Promise with its typed answer (from any thread)."
+    );
     let _ = writeln!(o, "pub mod resolve {{");
     for f in asyncs {
         let Some(r) = &f.returns else { continue };
@@ -1185,7 +1381,10 @@ fn tables(o: &mut String, s: &Schema) {
     // events
     let evs = s.events_in_order();
     let _ = writeln!(o, "// ---- events, in the order they fire within their phase ----\n");
-    let _ = writeln!(o, "/// An event's index in `EVENTS`.\n#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]\npub enum EventId {{");
+    let _ = writeln!(
+        o,
+        "/// An event's index in `EVENTS`.\n#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]\npub enum EventId {{"
+    );
     for (i, e) in evs.iter().enumerate() {
         let _ = writeln!(o, "    /// `{}`.\n    {} = {i},", e.path, camel(&e.path));
     }
@@ -1235,10 +1434,19 @@ fn tables(o: &mut String, s: &Schema) {
     }
     let _ = writeln!(o, "/// Every event, by `EventId`.\npub static EVENTS: [EventSpec; {}] = [", evs.len());
     for e in &evs {
-        let ns = if e.handle.is_some() { None } else { e.path.rsplit_once('.').map(|(n, _)| format!("Namespace::{}", camel(n))) };
+        let ns = if e.handle.is_some() {
+            None
+        } else {
+            e.path.rsplit_once('.').map(|(n, _)| format!("Namespace::{}", camel(n)))
+        };
         let filter = e.filter.as_ref().map(|filt| {
             let fields: Vec<String> = e.filter_fields.iter().map(|x| lit(x)).collect();
-            format!("EventFilter {{ record: {}, fields: &[{}], parse: parse_filter_{} }}", lit(filt), fields.join(", "), c_ident(filt))
+            format!(
+                "EventFilter {{ record: {}, fields: &[{}], parse: parse_filter_{} }}",
+                lit(filt),
+                fields.join(", "),
+                c_ident(filt)
+            )
         });
         let _ = writeln!(
             o,
@@ -1265,8 +1473,14 @@ fn tables(o: &mut String, s: &Schema) {
 
     // filters
     let fls = s.filters_in_order();
-    let _ = writeln!(o, "// ---- filters (spec 8.2): `name(filter, options?)` subscribes a function that changes a draft ----\n");
-    let _ = writeln!(o, "/// A filter's index in `FILTERS`.\n#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]\npub enum FilterId {{");
+    let _ = writeln!(
+        o,
+        "// ---- filters (spec 8.2): `name(filter, options?)` subscribes a function that changes a draft ----\n"
+    );
+    let _ = writeln!(
+        o,
+        "/// A filter's index in `FILTERS`.\n#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]\npub enum FilterId {{"
+    );
     for (i, x) in fls.iter().enumerate() {
         let _ = writeln!(o, "    /// `{}`.\n    {} = {i},", x.path, camel(&x.path));
     }
@@ -1365,7 +1579,8 @@ fn tables(o: &mut String, s: &Schema) {
     let _ = writeln!(o, "];\n");
 
     // modules
-    let include = |rel: &str| format!("include_str!(concat!(env!(\"CARGO_MANIFEST_DIR\"), {}))", lit(&format!("/../../{rel}")));
+    let include =
+        |rel: &str| format!("include_str!(concat!(env!(\"CARGO_MANIFEST_DIR\"), {}))", lit(&format!("/../../{rel}")));
     let _ = writeln!(
         o,
         "// ---- modules: what a script imports ----\n\n/// A module a script imports.\n#[derive(Debug, Clone, Copy)]\npub struct ModuleSpec {{\n    \
@@ -1375,7 +1590,8 @@ fn tables(o: &mut String, s: &Schema) {
          pub js: Option<(&'static str, &'static str)>,\n    /// The features `has()` answers for a JavaScript module.\n    pub features: &'static [Feature],\n    \
          /// The permissions its JavaScript checks.\n    pub permissions: &'static [Permission],\n}}\n"
     );
-    let _ = writeln!(o, "/// Every module, `longshot` first.\npub static MODULES: [ModuleSpec; {}] = [", s.modules.len());
+    let _ =
+        writeln!(o, "/// Every module, `longshot` first.\npub static MODULES: [ModuleSpec; {}] = [", s.modules.len());
     for m in &s.modules {
         let js = m.js.as_deref().map(|rel| format!("({}, {})", include(rel), lit(&paths::modapi_rel(rel))));
         let feats: Vec<String> = m.features.iter().map(|f| format!("Feature::{}", camel(f))).collect();
@@ -1416,12 +1632,29 @@ fn tables(o: &mut String, s: &Schema) {
          pub min: i64,\n    pub max: i64,\n    pub max_flag: Option<&'static str>,\n    pub max_field: Option<&'static str>,\n}}\n",
         crate::load::WRITES_NS
     );
-    let kinds: Vec<String> =
-        wr.writable.iter().map(|k| format!("FlagKind {{ kind: {}, min: {}, max: {} }}", lit(&k.kind), k.min, k.max)).collect();
-    let _ = writeln!(o, "/// The kinds of flag a mod may write.\npub static FLAG_KINDS: [FlagKind; {}] = [{}];", kinds.len(), kinds.join(", "));
+    let kinds: Vec<String> = wr
+        .writable
+        .iter()
+        .map(|k| format!("FlagKind {{ kind: {}, min: {}, max: {} }}", lit(&k.kind), k.min, k.max))
+        .collect();
+    let _ = writeln!(
+        o,
+        "/// The kinds of flag a mod may write.\npub static FLAG_KINDS: [FlagKind; {}] = [{}];",
+        kinds.len(),
+        kinds.join(", ")
+    );
     let deny: Vec<String> = wr.deny.iter().map(|d| lit(&d.flag)).collect();
-    let _ = writeln!(o, "/// The flags no mod writes, by the game's name.\npub static FLAG_DENY: [&str; {}] = [{}];", deny.len(), deny.join(", "));
-    let _ = writeln!(o, "/// The flags bounded more than their kind.\npub static FLAG_RANGES: [FlagRange; {}] = [", wr.ranges.len());
+    let _ = writeln!(
+        o,
+        "/// The flags no mod writes, by the game's name.\npub static FLAG_DENY: [&str; {}] = [{}];",
+        deny.len(),
+        deny.join(", ")
+    );
+    let _ = writeln!(
+        o,
+        "/// The flags bounded more than their kind.\npub static FLAG_RANGES: [FlagRange; {}] = [",
+        wr.ranges.len()
+    );
     for r in &wr.ranges {
         let _ = writeln!(
             o,

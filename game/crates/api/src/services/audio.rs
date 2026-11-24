@@ -10,8 +10,8 @@ use std::sync::Arc;
 use game_sites::MainThread;
 
 use crate::bindings::{
-    AudioApi, DuckApi, DuckOptions, GroupVolumeOptions, HandleType, PlayOptions, SoundApi, SoundEffects, SoundGroup, SoundLoadOptions,
-    SoundState, Vec3, VoiceApi,
+    AudioApi, DuckApi, DuckOptions, GroupVolumeOptions, HandleType, PlayOptions, SoundApi, SoundEffects, SoundGroup,
+    SoundLoadOptions, SoundState, Vec3, VoiceApi,
 };
 use crate::call::{CallCx, ModId};
 use crate::error::{ApiError, ApiResult};
@@ -69,10 +69,14 @@ fn sound_path(p: &str) -> ApiResult<bool> {
         return Err(ApiError::argument("path is a file of the mod's folder, 1 to 255 bytes: \"sounds/chime.ogg\""));
     }
     if p.starts_with('/') || p.contains('\\') || p.contains(':') {
-        return Err(ApiError::argument(format!("path {p:?} is not relative to the mod's folder with '/' between folders")));
+        return Err(ApiError::argument(format!(
+            "path {p:?} is not relative to the mod's folder with '/' between folders"
+        )));
     }
     if p.split('/').any(|x| x.is_empty() || x == "." || x == "..") {
-        return Err(ApiError::argument(format!("path {p:?} has an empty, \".\" or \"..\" part: name a file inside the mod's folder")));
+        return Err(ApiError::argument(format!(
+            "path {p:?} has an empty, \".\" or \"..\" part: name a file inside the mod's folder"
+        )));
     }
     let lower = p.to_ascii_lowercase();
     if lower.ends_with(".ogg") {
@@ -134,7 +138,9 @@ fn range_of(o: &PlayOptions) -> ApiResult<(f64, f64)> {
         return Err(ApiError::argument(format!("options.near is from 0.1 to 1000 metres, given {near}")));
     }
     if !(far > near && far <= 10000.0) {
-        return Err(ApiError::argument(format!("options.far is more than near ({near}) and at most 10000 metres, given {far}")));
+        return Err(ApiError::argument(format!(
+            "options.far is more than near ({near}) and at most 10000 metres, given {far}"
+        )));
     }
     Ok((near, far))
 }
@@ -209,7 +215,8 @@ impl Services {
                 return false;
             }
             if let Place::On(h) = p.place
-                && let Some(pos) = oot::actors::find(main, oot::actors::Handle { id: h.id, generation: h.generation }).and_then(|x| x.pos)
+                && let Some(pos) = oot::actors::find(main, oot::actors::Handle { id: h.id, generation: h.generation })
+                    .and_then(|x| x.pos)
             {
                 p.at = pos.map(f64::from);
             }
@@ -289,14 +296,25 @@ impl AudioApi for Services {
         Ok(h)
     }
 
-    fn set_group_volume(&self, cx: &mut CallCx<'_>, group: SoundGroup, gain: f64, options: &GroupVolumeOptions) -> ApiResult<()> {
+    fn set_group_volume(
+        &self,
+        cx: &mut CallCx<'_>,
+        group: SoundGroup,
+        gain: f64,
+        options: &GroupVolumeOptions,
+    ) -> ApiResult<()> {
         let main = cx.main()?;
         let fade = options.fade.unwrap_or(0.0);
         if !(0.0..=1.0).contains(&gain) {
-            return Err(ApiError::argument(format!("gain is from 0 (silent) to 1 (as the game plays it), given {gain}")));
+            return Err(ApiError::argument(format!(
+                "gain is from 0 (silent) to 1 (as the game plays it), given {gain}"
+            )));
         }
         if !(0.0..=audio_mix::GROUP_FADE_MAX).contains(&fade) {
-            return Err(ApiError::argument(format!("options.fade is from 0 to {} seconds, given {fade}", audio_mix::GROUP_FADE_MAX)));
+            return Err(ApiError::argument(format!(
+                "options.fade is from 0 to {} seconds, given {fade}",
+                audio_mix::GROUP_FADE_MAX
+            )));
         }
         let holder = self.audio.borrow().groups_holder.clone();
         if holder.as_ref() != Some(cx.mod_id) {
@@ -316,25 +334,30 @@ impl AudioApi for Services {
 
     fn duck(&self, cx: &mut CallCx<'_>, options: &DuckOptions) -> ApiResult<Handle> {
         let main = cx.main()?;
-        let (gain, attack, release) = (options.gain.unwrap_or(0.25), options.attack.unwrap_or(0.1), options.release.unwrap_or(0.5));
+        let (gain, attack, release) =
+            (options.gain.unwrap_or(0.25), options.attack.unwrap_or(0.1), options.release.unwrap_or(0.5));
         if !(0.0..=1.0).contains(&gain) {
             return Err(ApiError::argument(format!("options.gain is from 0 to 1, given {gain}")));
         }
         for (n, v) in [("attack", attack), ("release", release)] {
             if !(0.0..=audio_mix::GROUP_FADE_MAX).contains(&v) {
-                return Err(ApiError::argument(format!("options.{n} is from 0 to {} seconds, given {v}", audio_mix::GROUP_FADE_MAX)));
+                return Err(ApiError::argument(format!(
+                    "options.{n} is from 0 to {} seconds, given {v}",
+                    audio_mix::GROUP_FADE_MAX
+                )));
             }
         }
         let id = cx.mod_id.clone();
         let h = {
             let mut a = self.audio.borrow_mut();
             if a.ducks.count_of(&id) >= DUCKS_PER_MOD {
-                return Err(ApiError::limit(format!("a mod holds at most {DUCKS_PER_MOD} ducks at once: release one first")));
+                return Err(ApiError::limit(format!(
+                    "a mod holds at most {DUCKS_PER_MOD} ducks at once: release one first"
+                )));
             }
-            let d = a
-                .mixer
-                .duck_add(gain, attack, release)
-                .ok_or_else(|| ApiError::limit(format!("{} ducks stand already (every mod's): release one first", audio_mix::DUCKS)))?;
+            let d = a.mixer.duck_add(gain, attack, release).ok_or_else(|| {
+                ApiError::limit(format!("{} ducks stand already (every mod's): release one first", audio_mix::DUCKS))
+            })?;
             match a.ducks.insert(&id, (d, LiveKey::default())) {
                 Some(h) => h,
                 None => {

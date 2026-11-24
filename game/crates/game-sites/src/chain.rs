@@ -248,7 +248,8 @@ mod places {
     }
 
     static TABLE: [Place; PLACES] =
-        [const { Place { ctx: AtomicPtr::new(core::ptr::null_mut()), at: AtomicPtr::new(core::ptr::null_mut()) } }; PLACES];
+        [const { Place { ctx: AtomicPtr::new(core::ptr::null_mut()), at: AtomicPtr::new(core::ptr::null_mut()) } };
+            PLACES];
 
     fn start(c: *mut Ctx) -> usize {
         // (Fibonacci hashing of the address, 10 bits: PLACES)
@@ -428,11 +429,8 @@ fn publish(reg: &mut Registry, i: usize) {
 
     let def = &SITES[i];
     let live = !wraps.is_empty() || !core.is_empty();
-    let plain_owner = if wraps.is_empty() && core.len() == 1 && core[0].answers {
-        Some(core[0].handler.clone())
-    } else {
-        None
-    };
+    let plain_owner =
+        if wraps.is_empty() && core.len() == 1 && core[0].answers { Some(core[0].handler.clone()) } else { None };
     let chain = live.then(|| Box::new(Chain { site: i, wraps, core }));
     let new_ptr = chain.map_or(core::ptr::null_mut(), Box::into_raw);
     // (the chain first, then the slot, then the flag: a hook that sees the flag calls a callback that has what it
@@ -568,7 +566,13 @@ fn remove_inner(handle: HandlerHandle, then: Option<Box<dyn FnOnce() + Send>>) -
 
 /// Subscribes to the site's core, at `order` (see [`order`]), `who` naming it for the log and the Mods tab.
 /// Refused on an outcome site, and past [`SUBSCRIBERS`].
-pub fn subscribe(site: SiteId, order: u32, who: &str, flags: SubFlags, handler: Handler) -> Result<SubHandle, SiteError> {
+pub fn subscribe(
+    site: SiteId,
+    order: u32,
+    who: &str,
+    flags: SubFlags,
+    handler: Handler,
+) -> Result<SubHandle, SiteError> {
     if SITES[site.0].outcome {
         return Err(SiteError::Outcome(site.name()));
     }
@@ -703,8 +707,14 @@ mod tests {
         let s = site("player.update");
         let ans = SubFlags { answer: true, read_if_outranked: false };
         let first = subscribe(s, order::MOD + 1, "first/mod", ans, Handler::Fn(two)).unwrap();
-        let second = subscribe(s, order::MOD + 2, "second/mod", SubFlags { answer: true, read_if_outranked: true }, Handler::Fn(reader))
-            .unwrap();
+        let second = subscribe(
+            s,
+            order::MOD + 2,
+            "second/mod",
+            SubFlags { answer: true, read_if_outranked: true },
+            Handler::Fn(reader),
+        )
+        .unwrap();
         assert_eq!(run(s), 2, "the first in order answers");
         assert_eq!(READS.load(Ordering::SeqCst), 1, "the outranked one that reads was called");
         assert_eq!(answerer(s).as_deref(), Some("first/mod"));
@@ -718,7 +728,10 @@ mod tests {
         let s = site("barrier.sleepClaim");
         assert_eq!(set_owner(s, Some(Handler::Fn(answer_one))), Err(SiteError::Outcome("barrier.sleepClaim")));
         assert!(matches!(add(s, 0, Handler::Fn(answer_one)), Err(SiteError::Outcome(_))));
-        assert!(matches!(subscribe(s, 0, "x", SubFlags::default(), Handler::Fn(answer_one)), Err(SiteError::Outcome(_))));
+        assert!(matches!(
+            subscribe(s, 0, "x", SubFlags::default(), Handler::Fn(answer_one)),
+            Err(SiteError::Outcome(_))
+        ));
         install_engine(s, Handler::Fn(answer_one));
         assert!(owner_is_engine(s));
         assert_eq!(run(s), 1);
@@ -777,9 +790,12 @@ mod tests {
         static GONE: AtomicI32 = AtomicI32::new(0);
         let s = site("menu.focus");
         let h = add(s, 0, Handler::Fn(answer_one)).unwrap();
-        assert!(remove_then(h, Box::new(|| {
-            GONE.fetch_add(1, Ordering::SeqCst);
-        })));
+        assert!(remove_then(
+            h,
+            Box::new(|| {
+                GONE.fetch_add(1, Ordering::SeqCst);
+            })
+        ));
         READERS[s.0].fetch_add(1, Ordering::SeqCst);
         retire::reclaim();
         assert_eq!(GONE.load(Ordering::SeqCst), 0, "a hook is still in the chain");

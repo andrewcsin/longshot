@@ -43,8 +43,13 @@ const LIFE_HOLD_TOLD: u32 = 3;
 const LIFE_FLAG: &str = "PlayerStatus.Life";
 
 /// The flags no mod writes (game.flags.toml's `[[deny]]`), compared by hash.
-pub const DENY: [&str; 5] =
-    ["Sequence_IsChildhood", "Sequence_IsLoadingBanc", "MapIconDeactivateByAreaActor", "PlayerStatus.MaxLife", "OptionData.VoiceLanguage"];
+pub const DENY: [&str; 5] = [
+    "Sequence_IsChildhood",
+    "Sequence_IsLoadingBanc",
+    "MapIconDeactivateByAreaActor",
+    "PlayerStatus.MaxLife",
+    "OptionData.VoiceLanguage",
+];
 
 /// A flag bounded more than its kind (game.flags.toml's `[[range]]`).
 #[derive(Debug, Clone, Copy)]
@@ -146,7 +151,8 @@ impl Writes {
 
     /// A stopped mod's queued writes dropped.
     pub(crate) fn gone(&mut self, id: &ModId) {
-        let (gone, keep): (Vec<Pending>, Vec<Pending>) = std::mem::take(&mut self.queue).into_iter().partition(|p| &p.attempt.mod_id == id);
+        let (gone, keep): (Vec<Pending>, Vec<Pending>) =
+            std::mem::take(&mut self.queue).into_iter().partition(|p| &p.attempt.mod_id == id);
         self.queue = keep;
         for mut p in gone {
             p.attempt.status = WriteStatus::Refused(ErrorClass::WriteRefused);
@@ -222,7 +228,14 @@ enum Checked {
 
 impl Services {
     /// The checks of one write, without making it.
-    fn write_check(&self, cx: &CallCx<'_>, call: &'static str, name: &str, value: i64, player: bool) -> Result<Checked, (WriteAttempt, ApiError)> {
+    fn write_check(
+        &self,
+        cx: &CallCx<'_>,
+        call: &'static str,
+        name: &str,
+        value: i64,
+        player: bool,
+    ) -> Result<Checked, (WriteAttempt, ApiError)> {
         let flag: String = name.chars().take(80).map(|c| if (' '..='~').contains(&c) { c } else { '?' }).collect();
         let mut a = WriteAttempt { mod_id: cx.mod_id.clone(), call, flag, value, before: 0, status: WriteStatus::Ok };
         let fail = |mut a: WriteAttempt, e: ApiError| {
@@ -231,7 +244,10 @@ impl Services {
         };
         // (the token is made only by the acquire phase's run on the main thread)
         if cx.main().is_err() {
-            return fail(a, ApiError::context("writes are made at the frame's acquire phase on the game's main thread only"));
+            return fail(
+                a,
+                ApiError::context("writes are made at the frame's acquire phase on the game's main thread only"),
+            );
         }
         let hash = flag_hash(name);
         if let Some(d) = DENY.iter().find(|d| flag_hash(d) == hash) {
@@ -257,7 +273,12 @@ impl Services {
                 a.status = WriteStatus::Later;
                 return Ok(Checked::Later(a));
             }
-            Ok(None) => return fail(a, ApiError::new(ErrorClass::UnknownName, format!("no flag named {name:?} in this game build"))),
+            Ok(None) => {
+                return fail(
+                    a,
+                    ApiError::new(ErrorClass::UnknownName, format!("no flag named {name:?} in this game build")),
+                );
+            }
         };
         let Some((k, lo, hi)) = kind_bounds(kind) else {
             let e = ApiError::new(
@@ -401,7 +422,8 @@ impl Services {
                 self.writes.get_mut().record(&p.attempt, "its mod stopped before the write was made");
                 continue;
             }
-            let in_range = range_of(&p.attempt.flag).is_none_or(|r| bound_now(r).is_some_and(|max| (r.min..=max).contains(&p.attempt.value)));
+            let in_range = range_of(&p.attempt.flag)
+                .is_none_or(|r| bound_now(r).is_some_and(|max| (r.min..=max).contains(&p.attempt.value)));
             if !in_range {
                 p.attempt.status = WriteStatus::Refused(ErrorClass::WriteRefused);
                 host_sys::log::warn(&format!(
@@ -424,7 +446,13 @@ impl Services {
             self.journal.get_mut().write(
                 main,
                 &id,
-                Write::Flag { hash: p.hash, kind: p.kind, name: p.attempt.flag.clone(), before: p.attempt.before, after: p.attempt.value },
+                Write::Flag {
+                    hash: p.hash,
+                    kind: p.kind,
+                    name: p.attempt.flag.clone(),
+                    before: p.attempt.before,
+                    after: p.attempt.value,
+                },
             );
             if p.hash == life_hash {
                 // (Link's life: his life component too)
@@ -524,7 +552,14 @@ mod tests {
     fn a_stopped_mods_queued_writes_are_dropped_and_traced() {
         let mut w = Writes::default();
         let id = ModId::new("a/x");
-        let a = WriteAttempt { mod_id: id.clone(), call: "game.flags.set", flag: "F".into(), value: 1, before: 0, status: WriteStatus::Ok };
+        let a = WriteAttempt {
+            mod_id: id.clone(),
+            call: "game.flags.set",
+            flag: "F".into(),
+            value: 1,
+            before: 0,
+            status: WriteStatus::Ok,
+        };
         w.queue.push(Pending { attempt: a, hash: 1, kind: FlagKind::Bool, first: true });
         w.gone(&id);
         assert!(w.queue.is_empty());

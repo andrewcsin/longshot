@@ -25,7 +25,10 @@ impl Told {
     /// A wait begins on `screen` at `now_ms` (a site, any thread). Returns its index in [`PRESS_ON`], for the log.
     pub fn tell(&self, screen: &str, now_ms: i64) -> Option<usize> {
         let which = PRESS_ON.iter().position(|s| *s == screen);
-        self.waits.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(Wait { screen: which, begun_ms: now_ms });
+        self.waits
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(Wait { screen: which, begun_ms: now_ms });
         which
     }
 

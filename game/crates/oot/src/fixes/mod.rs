@@ -16,9 +16,9 @@
 //! Most of their sites are outcome sites on the game's worker threads, reached at high rates: their paths allocate
 //! nothing and take no OS lock.
 
-pub mod heap_retry;
 pub mod barrier;
-pub mod high_fps;
 pub mod damaged_files;
-pub mod tex_compact;
+pub mod heap_retry;
+pub mod high_fps;
 pub mod ocb_hold;
+pub mod tex_compact;

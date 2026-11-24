@@ -221,8 +221,7 @@ impl CheatSource for Files {
     }
 
     fn read(&self, mod_folder: &str, file: &str) -> Result<Vec<u8>, CheatError> {
-        let failed =
-            |why: String| CheatError::Read { mod_folder: mod_folder.to_owned(), file: file.to_owned(), why };
+        let failed = |why: String| CheatError::Read { mod_folder: mod_folder.to_owned(), file: file.to_owned(), why };
         let path = self.path(mod_folder, file).ok_or_else(|| failed("it is no longer listed".into()))?;
         let f = std::fs::File::open(path).map_err(|e| failed(e.to_string()))?;
         let size = f.metadata().map_err(|e| failed(e.to_string()))?.len();
@@ -471,7 +470,10 @@ mod tests {
 
     #[test]
     fn files_are_grouped_by_their_mod() {
-        let f = |owner: &str, name: &str| CheatFile { owner: owner.into(), path: PathBuf::from(format!("/m/{owner}/cheats/{name}")) };
+        let f = |owner: &str, name: &str| CheatFile {
+            owner: owner.into(),
+            path: PathBuf::from(format!("/m/{owner}/cheats/{name}")),
+        };
         let files = Files { files: vec![f("A", "x.txt"), f("A", "y.txt"), f("B", "x.txt")] };
         assert_eq!(files.mods(), ["A", "B"]);
         assert_eq!(files.cheat_files("A"), Some(vec!["x.txt".to_owned(), "y.txt".to_owned()]));

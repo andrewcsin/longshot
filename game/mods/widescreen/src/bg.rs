@@ -41,16 +41,18 @@ struct Split {
     drawing: bool,
 }
 
-static SPLITS_NOW: Mutex<[Split; SPLITS]> = Mutex::new([Split {
-    drawer: 0,
-    pane: 0,
-    layout: 0,
-    left: [0; 3],
-    out: [[0; 3]; 2],
-    generation: 0,
-    drawn: false,
-    drawing: false,
-}; SPLITS]);
+static SPLITS_NOW: Mutex<[Split; SPLITS]> = Mutex::new(
+    [Split {
+        drawer: 0,
+        pane: 0,
+        layout: 0,
+        left: [0; 3],
+        out: [[0; 3]; 2],
+        generation: 0,
+        drawn: false,
+        drawing: false,
+    }; SPLITS],
+);
 
 /// The pieces were told in the log once.
 static TOLD: AtomicBool = AtomicBool::new(false);
@@ -151,7 +153,10 @@ pub(crate) fn constants(g: &mut GuestCtx<'_>) {
     // (the drawer keeps the left half's)
     PictureSite::set_packed_regs(g, made[2]);
     if !TOLD.swap(true, Ordering::Relaxed) {
-        crate::log::say(format!("wide ui: the pause menu's background drawn in three pieces, {:.0} units apart", 2.0 * e));
+        crate::log::say(format!(
+            "wide ui: the pause menu's background drawn in three pieces, {:.0} units apart",
+            2.0 * e
+        ));
     }
 }
 

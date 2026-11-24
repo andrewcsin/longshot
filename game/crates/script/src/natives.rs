@@ -124,12 +124,33 @@ pub static NATIVES: &[NativeSpec] = &[
         undo: Some("showGameHud"),
         rejects: false,
     },
-    NativeSpec { group: NativeGroup::Ui, name: "showGameHud", length: 1, call: show_game_hud, undo: None, rejects: false },
-    NativeSpec { group: NativeGroup::Behaviour, name: "attached", length: 0, call: attached, undo: None, rejects: false },
+    NativeSpec {
+        group: NativeGroup::Ui,
+        name: "showGameHud",
+        length: 1,
+        call: show_game_hud,
+        undo: None,
+        rejects: false,
+    },
+    NativeSpec {
+        group: NativeGroup::Behaviour,
+        name: "attached",
+        length: 0,
+        call: attached,
+        undo: None,
+        rejects: false,
+    },
     // (the UI channel: api::services::ui)
     NativeSpec { group: NativeGroup::Ui, name: "commit", length: 1, call: ui_commit, undo: None, rejects: false },
     NativeSpec { group: NativeGroup::Ui, name: "onEvents", length: 1, call: ui_on_events, undo: None, rejects: false },
-    NativeSpec { group: NativeGroup::Ui, name: "requestFlush", length: 1, call: ui_request_flush, undo: None, rejects: false },
+    NativeSpec {
+        group: NativeGroup::Ui,
+        name: "requestFlush",
+        length: 1,
+        call: ui_request_flush,
+        undo: None,
+        rejects: false,
+    },
     // (the inspector and the loader's switches, a system mod's: api::services::inspect)
     tg("inspect", 0, false, inspect),
     tg("logs", 1, false, logs),
@@ -190,9 +211,7 @@ fn reload(s: &Services, cx: &mut CallCx<'_>, args: &[Value]) -> ApiResult<Value>
 /// `attached()`: the `[type, component]` pairs of the mod's content declarations (content.actor's `scripts`).
 fn attached(s: &Services, cx: &mut CallCx<'_>, _args: &[Value]) -> ApiResult<Value> {
     let pairs = s.content_scripts(cx.mod_id);
-    Ok(Value::List(
-        pairs.into_iter().map(|(t, c)| Value::List(vec![Value::String(t), Value::String(c)])).collect(),
-    ))
+    Ok(Value::List(pairs.into_iter().map(|(t, c)| Value::List(vec![Value::String(t), Value::String(c)])).collect()))
 }
 
 // ---- the services' members
@@ -423,7 +442,12 @@ pub(crate) fn import_function(m: &ModState, id: &str, name: &str) -> JsResult<Va
     m.cx.new_function(name, 0, move |cx, _this, args| {
         let Some(m) = w.upgrade() else { return Err(cx.throw_internal("the mod is gone")) };
         let Some(spec) = natives.iter().find(|n| n.group == NativeGroup::Together && n.name == "call") else {
-            return Err(bind::throw_error(&m, ErrorClass::Host, "a call to another mod: no call member (a bug in Longshot)", &[]));
+            return Err(bind::throw_error(
+                &m,
+                ErrorClass::Host,
+                "a call to another mod: no call member (a bug in Longshot)",
+                &[],
+            ));
         };
         if args.len() > api::services::together::ARGS {
             let e = ApiError::argument(format!(
@@ -534,11 +558,9 @@ fn define_together_own(m: &ModState, native: &Val) -> JsResult<()> {
     })?;
     cx_define(m, native, "callerHas", caller_has)?;
     // (any context: a worker's longshot/net and longshot/ipc objects read them when they are made)
-    for (name, v) in [
-        ("netLimits", Services::net_limits()),
-        ("ipcLimits", Services::ipc_limits()),
-        ("ipcPid", Services::ipc_pid()),
-    ] {
+    for (name, v) in
+        [("netLimits", Services::net_limits()), ("ipcLimits", Services::ipc_limits()), ("ipcPid", Services::ipc_pid())]
+    {
         let w = m.weak();
         let f = cx.new_function(name, 0, move |cx, _this, _args| match w.upgrade() {
             Some(m) => values::to_js(&m, &v, false),

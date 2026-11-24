@@ -12,9 +12,9 @@
 #![allow(unsafe_code)]
 
 pub mod ctx;
-pub mod ffi;
 #[cfg(feature = "fake")]
 pub mod fake;
+pub mod ffi;
 
 pub use ctx::Ctx;
 
@@ -231,9 +231,8 @@ pub mod call {
         {
             let mut ret = 0u64;
             // SAFETY: the caller's contract for ctx; args points at args.len() values, and ret is ours.
-            let ran = unsafe {
-                crate::ffi::game_call(ctx, fn_addr, sp, args.len() as i32, args.as_ptr(), &raw mut ret)
-            };
+            let ran =
+                unsafe { crate::ffi::game_call(ctx, fn_addr, sp, args.len() as i32, args.as_ptr(), &raw mut ret) };
             (ran != 0).then_some(ret)
         }
         #[cfg(feature = "fake")]
@@ -272,7 +271,15 @@ pub mod call {
             };
             // SAFETY: the caller's contract for ctx; every pointer is to a local that outlives the call.
             let ran = unsafe {
-                crate::ffi::game_call_more(ctx, fn_addr, sp, args.len() as i32, args.as_ptr(), &raw mut ret, &raw const more)
+                crate::ffi::game_call_more(
+                    ctx,
+                    fn_addr,
+                    sp,
+                    args.len() as i32,
+                    args.as_ptr(),
+                    &raw mut ret,
+                    &raw const more,
+                )
             };
             (ran != 0).then_some(CallResult { x0: ret, s0, s1 })
         }
@@ -525,7 +532,9 @@ pub mod info {
         #[cfg(not(feature = "fake"))]
         {
             // SAFETY: the host's static string, or null.
-            crate::host_str(unsafe { crate::ffi::hos_game_language() }).filter(|s| !s.is_empty()).unwrap_or_else(|| "en-US".to_owned())
+            crate::host_str(unsafe { crate::ffi::hos_game_language() })
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "en-US".to_owned())
         }
         #[cfg(feature = "fake")]
         {
@@ -1850,7 +1859,8 @@ pub mod romfs {
             let r = crate::c_string(rel);
             let mut out = vec![0u8; n];
             // SAFETY: a NUL-terminated path and a buffer of n bytes; size may be null.
-            let got = unsafe { crate::ffi::hos_romfs_head(r.as_ptr(), out.as_mut_ptr().cast(), n, core::ptr::null_mut()) };
+            let got =
+                unsafe { crate::ffi::hos_romfs_head(r.as_ptr(), out.as_mut_ptr().cast(), n, core::ptr::null_mut()) };
             let got = usize::try_from(got).ok()?;
             out.truncate(got.min(n));
             Some(out)
@@ -2676,7 +2686,9 @@ pub mod watch {
             let top = entry_top.map(crate::c_string);
             let limit = i32::try_from(limit).unwrap_or(i32::MAX);
             // SAFETY: NUL-terminated strings, read during the call only.
-            unsafe { crate::ffi::mod_watch_hash(dir.as_ptr(), top.as_ref().map_or(core::ptr::null(), |t| t.as_ptr()), limit) }
+            unsafe {
+                crate::ffi::mod_watch_hash(dir.as_ptr(), top.as_ref().map_or(core::ptr::null(), |t| t.as_ptr()), limit)
+            }
         }
         #[cfg(feature = "fake")]
         {

@@ -600,7 +600,10 @@ mod tests {
             let visible_ptr = u64::from_le_bytes(fake::read(event + 0x28, 8).try_into().unwrap());
             let layer = u32::from_le_bytes(fake::read(layer_ptr, 4).try_into().unwrap());
             let visible = u32::from_le_bytes(fake::read(visible_ptr, 4).try_into().unwrap());
-            CallResult { x0: u64::from(layer == layout::LAYER_2D && visible == 0 && event < sp), ..CallResult::default() }
+            CallResult {
+                x0: u64::from(layer == layout::LAYER_2D && visible == 0 && event < sp),
+                ..CallResult::default()
+            }
         });
         locations::set(Location::pause_layerSetVisible, 0x8300_0000);
         let mut raw = guest::Ctx::zeroed();

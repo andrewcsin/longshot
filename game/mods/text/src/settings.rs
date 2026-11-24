@@ -19,8 +19,12 @@ pub const TEXT_SIZE_LEGACY: u16 = 10;
 /// Text speed's choices, as the row shows them.
 pub const SPEED_CHOICES: [&str; 4] = ["Normal", "2x", "4x", "Instant"];
 /// Each Text speed choice's line of help.
-pub const SPEED_HINTS: [&str; 4] =
-    ["The game's own pace, with its pauses.", "Twice as fast.", "Four times as fast.", "Each page at once, as pressing A does."];
+pub const SPEED_HINTS: [&str; 4] = [
+    "The game's own pace, with its pauses.",
+    "Twice as fast.",
+    "Four times as fast.",
+    "Each page at once, as pressing A does.",
+];
 
 /// Text size's choices, as the row shows them.
 pub const SIZE_CHOICES: [&str; 5] = ["Original", "110%", "125%", "150%", "175%"];
@@ -50,7 +54,14 @@ pub fn choice(v: i64) -> i32 {
 }
 
 /// A row of the Gameplay tab, before Report a bug as the menu places it, kept in the options file.
-fn row(key: &'static str, kind: SettingKind, label: &'static str, help: &'static str, order: i32, legacy: u16) -> SettingDecl {
+fn row(
+    key: &'static str,
+    kind: SettingKind,
+    label: &'static str,
+    help: &'static str,
+    order: i32,
+    legacy: u16,
+) -> SettingDecl {
     SettingDecl {
         key: Cow::Borrowed(key),
         kind,

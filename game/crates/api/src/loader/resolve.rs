@@ -460,12 +460,15 @@ pub fn resolve(input: &Input<'_>) -> Resolution {
     r.dependencies();
     r.cycles();
     let order = r.order();
-    let off = r
-        .c
-        .iter()
-        .filter(|c| !c.alive)
-        .map(|c| Off { id: c.entry.id.to_owned(), reason: c.reason.expect("an off candidate has its reason"), other: c.other.clone() })
-        .collect();
+    let off =
+        r.c.iter()
+            .filter(|c| !c.alive)
+            .map(|c| Off {
+                id: c.entry.id.to_owned(),
+                reason: c.reason.expect("an off candidate has its reason"),
+                other: c.other.clone(),
+            })
+            .collect();
     Resolution { order, off }
 }
 
@@ -512,7 +515,8 @@ mod tests {
                 features: features.as_deref(),
             };
             let got = resolve(&input);
-            let order: Vec<String> = got.order.iter().map(|&i| format!("{}@{}", installed[i].id, installed[i].version)).collect();
+            let order: Vec<String> =
+                got.order.iter().map(|&i| format!("{}@{}", installed[i].id, installed[i].version)).collect();
             let want_order: Vec<&str> = case["order"].as_array().unwrap().iter().map(|o| o.as_str().unwrap()).collect();
             if order != want_order {
                 failures.push(format!("{name}: order {order:?}, not {want_order:?}"));
@@ -523,7 +527,13 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .iter()
-                .map(|o| (o["id"].as_str().unwrap().to_owned(), o["reason"].as_str().unwrap(), o["other"].as_str().map(str::to_owned)))
+                .map(|o| {
+                    (
+                        o["id"].as_str().unwrap().to_owned(),
+                        o["reason"].as_str().unwrap(),
+                        o["other"].as_str().map(str::to_owned),
+                    )
+                })
                 .collect();
             if off != want_off {
                 failures.push(format!("{name}: off {off:?}, not {want_off:?}"));
@@ -544,8 +554,14 @@ mod tests {
         let installed: Vec<&ModManifest> = mans.iter().collect();
         let ids: Vec<String> = (0..5000).rev().map(|i| format!("c/m{i}")).collect();
         let list: Vec<ListEntry<'_>> = ids.iter().map(|id| ListEntry { id, enabled: true, version: None }).collect();
-        let input =
-            Input { installed: &installed, list: &list, longshot: Version::new(0, 9, 0), api: (0, 3), game_build: None, features: None };
+        let input = Input {
+            installed: &installed,
+            list: &list,
+            longshot: Version::new(0, 9, 0),
+            api: (0, 3),
+            game_build: None,
+            features: None,
+        };
         let r = resolve(&input);
         assert_eq!(r.order.len(), 5000);
         assert_eq!(installed[r.order[0]].id, "c/m0");

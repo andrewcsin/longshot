@@ -104,7 +104,8 @@ pub(super) fn end_record(src: &Source, length: u64) -> Result<End, ArchiveError>
         return Err(ArchiveError::TwoEnds);
     }
     let e = &tail[at..];
-    let mut end = End { cd_count: u64::from(le16(e, 10)), cd_size: u64::from(le32(e, 12)), cd_ofs: u64::from(le32(e, 16)) };
+    let mut end =
+        End { cd_count: u64::from(le16(e, 10)), cd_size: u64::from(le32(e, 12)), cd_ofs: u64::from(le32(e, 16)) };
     // (where the central directory must end: right before this record, or before Zip64's record and locator. miniz
     // took any bytes between as an archive put after other data and moved every offset it read by them, which would
     // unpack other bytes than the ones checked)
@@ -112,11 +113,7 @@ pub(super) fn end_record(src: &Source, length: u64) -> Result<End, ArchiveError>
     let (disk, cdisk, here, total) = (le16(e, 4), le16(e, 6), le16(e, 8), le16(e, 10));
     // (Zip64: its own record has the real numbers, taken whenever its locator is there)
     let locator = at >= 20 && le32(&tail, at - 20) == ZIP64_LOCATOR_SIG;
-    if locator
-        || [disk, cdisk, here, total].contains(&0xFFFF)
-        || le32(e, 12) == u32::MAX
-        || le32(e, 16) == u32::MAX
-    {
+    if locator || [disk, cdisk, here, total].contains(&0xFFFF) || le32(e, 12) == u32::MAX || le32(e, 16) == u32::MAX {
         if !locator {
             return Err(ArchiveError::Zip64NoLocator);
         }
@@ -338,7 +335,10 @@ fn check_entry(
         (folder && size != 0, EntryProblem::FolderWithData),
         (size > lim.max_entry, EntryProblem::TooLarge),
         (size != 0 && packed == 0, EntryProblem::FromNothing),
-        (size > lim.ratio_floor && size / u64::from(lim.max_ratio) > packed, EntryProblem::Ratio { max: lim.max_ratio }),
+        (
+            size > lim.ratio_floor && size / u64::from(lim.max_ratio) > packed,
+            EntryProblem::Ratio { max: lim.max_ratio },
+        ),
     ];
     if let Some((_, p)) = checks.into_iter().find(|(bad, _)| *bad) {
         return Err(problem(p));

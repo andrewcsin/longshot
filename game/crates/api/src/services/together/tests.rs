@@ -21,7 +21,13 @@ struct Host {
 
 impl Host {
     fn new() -> Self {
-        Host { settlements: Arc::default(), next: 0, made: Vec::new(), heap: HeapCounter::new(1 << 20), faults: Vec::new() }
+        Host {
+            settlements: Arc::default(),
+            next: 0,
+            made: Vec::new(),
+            heap: HeapCounter::new(1 << 20),
+            faults: Vec::new(),
+        }
     }
 }
 
@@ -55,7 +61,12 @@ struct Engine {
 }
 
 impl ScriptHost for Engine {
-    fn start(&mut self, _: &MainThread, _: &mut Services, _: &crate::script::ScriptMod) -> Result<(), crate::script::StartError> {
+    fn start(
+        &mut self,
+        _: &MainThread,
+        _: &mut Services,
+        _: &crate::script::ScriptMod,
+    ) -> Result<(), crate::script::StartError> {
         Ok(())
     }
     fn frame_begin(&mut self, _: &MainThread, _: u64) {}
@@ -73,10 +84,22 @@ impl ScriptHost for Engine {
         if self.spent.iter().any(|s| s == id.as_str()) { 0 } else { 5_000_000 }
     }
     fn export_call(&mut self, _: &MainThread, _: &mut Services, call: &ExportCall<'_>) -> ExportOutcome {
-        self.calls.push((call.caller.to_string(), call.callee.to_string(), call.name.to_owned(), call.args.as_str().to_owned()));
+        self.calls.push((
+            call.caller.to_string(),
+            call.callee.to_string(),
+            call.name.to_owned(),
+            call.args.as_str().to_owned(),
+        ));
         self.answers.get(call.name).cloned().unwrap_or(ExportOutcome::NotRunning)
     }
-    fn settle_now(&mut self, _: &MainThread, _: &mut Services, id: &ModId, promise: u64, result: Result<Value, ApiError>) -> bool {
+    fn settle_now(
+        &mut self,
+        _: &MainThread,
+        _: &mut Services,
+        id: &ModId,
+        promise: u64,
+        result: Result<Value, ApiError>,
+    ) -> bool {
         self.settled.push((id.to_string(), promise, result));
         true
     }
@@ -103,11 +126,7 @@ fn two_mods(main: &MainThread) -> Services {
     for (id, m) in [("app/main", &app), ("app/lib", &lib)] {
         s.mod_starting(main, &ModId::new(id), m, &Grants::default(), false);
     }
-    s.set_resolved(vec![
-        (ModId::new("app/main"), app),
-        (ModId::new("app/lib"), lib),
-        (ModId::new("system/x"), sys),
-    ]);
+    s.set_resolved(vec![(ModId::new("app/main"), app), (ModId::new("app/lib"), lib), (ModId::new("system/x"), sys)]);
     s
 }
 
@@ -314,10 +333,13 @@ fn registries_list_in_load_order_tell_their_watchers_and_lose_a_stopped_mods_ent
         s.together_reg_list(&mut cx, "hud").unwrap()
     };
     let Value::List(items) = list else { panic!("a list") };
-    let mods: Vec<&Value> = items.iter().map(|i| match i {
-        Value::Record(f) => &f[0].1,
-        _ => panic!("records"),
-    }).collect();
+    let mods: Vec<&Value> = items
+        .iter()
+        .map(|i| match i {
+            Value::Record(f) => &f[0].1,
+            _ => panic!("records"),
+        })
+        .collect();
     assert_eq!(mods, vec![&Value::String("app/main".into()), &Value::String("app/lib".into())]);
     let mut engine = Engine::default();
     s.together_step(&main, &mut engine);

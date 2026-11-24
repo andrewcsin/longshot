@@ -61,7 +61,9 @@ const FIRST_NIGHT_FLAG: u32 = 0x8592_aa82;
 /// Whether it cleared the flag.
 fn first_night_fix(mgr: Option<GameData>, map: &str) -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    let on = *ON.get_or_init(|| !matches!(host_sys::paths::switch("HOS_OOT_FIRST_NIGHT_FIX").as_deref(), Some("0" | "off" | "false" | "no")));
+    let on = *ON.get_or_init(|| {
+        !matches!(host_sys::paths::switch("HOS_OOT_FIRST_NIGHT_FIX").as_deref(), Some("0" | "off" | "false" | "no"))
+    });
     if !on || map.is_empty() || map.starts_with("HyruleField") || event_playing() {
         return false;
     }
@@ -308,10 +310,7 @@ pub fn destination_of_map(map: &str, child: Option<bool>) -> Option<(usize, Opti
 /// map for either age is `current`; the Market when none is.
 #[must_use]
 pub fn age_switch_target(current: &str, child: bool) -> usize {
-    DESTINATIONS
-        .iter()
-        .position(|d| d.arrival(!child).is_some() && d.has_map(current))
-        .unwrap_or(MARKET)
+    DESTINATIONS.iter().position(|d| d.arrival(!child).is_some() && d.has_map(current)).unwrap_or(MARKET)
 }
 
 // ---- why a teleport was not sent ----
@@ -498,14 +497,7 @@ impl Traveller {
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            last: Teleport {
-                requested_at: 0,
-                check_at: 0,
-                destination: 0,
-                answer: 0,
-                resent: false,
-                pending: None,
-            },
+            last: Teleport { requested_at: 0, check_at: 0, destination: 0, answer: 0, resent: false, pending: None },
             strings: 0,
             inventory_next: 0,
             probed: false,
@@ -717,9 +709,7 @@ impl Traveller {
             p.map.clear();
             p.pose = None;
         }
-        if loaded
-            && let Some(map) = mgr.and_then(|m| m.text(layout::SEQ_CURRENT_BANC)).filter(|m| !m.is_empty())
-        {
+        if loaded && let Some(map) = mgr.and_then(|m| m.text(layout::SEQ_CURRENT_BANC)).filter(|m| !m.is_empty()) {
             let age = match child {
                 Some(true) => "child",
                 Some(false) => "adult",
@@ -1100,8 +1090,7 @@ pub const HEART_CONTAINERS: i32 = 8;
 #[must_use]
 pub fn heart_pieces_total(max_life: Option<i32>, containers: Option<i32>, held: Option<i32>) -> Option<i32> {
     let (max_life, containers, held) = (max_life?, containers?, held?);
-    if max_life < 12 || max_life % 4 != 0 || !(0..=HEART_CONTAINERS).contains(&containers) || !(0..=3).contains(&held)
-    {
+    if max_life < 12 || max_life % 4 != 0 || !(0..=HEART_CONTAINERS).contains(&containers) || !(0..=3).contains(&held) {
         return None;
     }
     Some(4 * (max_life / 4 - 3 - containers) + held).filter(|t| (0..=99).contains(t))

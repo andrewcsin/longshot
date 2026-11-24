@@ -14,7 +14,8 @@ use crate::sha256::Sha256;
 
 /// What a system mod's folder holds at its top that is not shipped (its tests, its tools' files, the types
 /// `longshot-mod` writes for its type check); anything hidden is left out at every level.
-const LEFT_OUT_TOP: [&str; 6] = ["test", "node_modules", "package.json", "package-lock.json", "tsconfig.json", "longshot-env.d.ts"];
+const LEFT_OUT_TOP: [&str; 6] =
+    ["test", "node_modules", "package.json", "package-lock.json", "tsconfig.json", "longshot-env.d.ts"];
 /// A shipped file's bytes, at most.
 const FILE_MAX: u64 = 4 << 20;
 
@@ -63,10 +64,7 @@ pub fn folders(root: &Path) -> Result<Vec<Folder>, SchemaError> {
                 continue;
             }
             if !id_name(&name) {
-                return fail(
-                    format!("{base}/{name}"),
-                    "a system mod's folder is its id's name (a-z, 0-9, . _ -)",
-                );
+                return fail(format!("{base}/{name}"), "a system mod's folder is its id's name (a-z, 0-9, . _ -)");
             }
             out.push(Folder { rel: format!("{base}/{name}"), name, path });
         }
@@ -145,11 +143,17 @@ fn walk(dir: &Path, rel_top: &str, out: &mut Vec<String>) -> Result<(), SchemaEr
 fn file_sha256(path: &Path) -> Result<String, SchemaError> {
     let meta = std::fs::metadata(path).map_err(|e| SchemaError::io(path, e))?;
     if meta.len() > FILE_MAX {
-        return fail(path.display().to_string(), format!("larger than the {FILE_MAX} bytes a system mod's file may be"));
+        return fail(
+            path.display().to_string(),
+            format!("larger than the {FILE_MAX} bytes a system mod's file may be"),
+        );
     }
     let data = std::fs::read(path).map_err(|e| SchemaError::io(path, e))?;
     if data.len() as u64 > FILE_MAX {
-        return fail(path.display().to_string(), format!("larger than the {FILE_MAX} bytes a system mod's file may be"));
+        return fail(
+            path.display().to_string(),
+            format!("larger than the {FILE_MAX} bytes a system mod's file may be"),
+        );
     }
     Ok(crate::sha256::hex(&data))
 }
@@ -231,10 +235,16 @@ pub fn read(schema: &Schema) -> Result<SystemMods, SchemaError> {
         let sysd = man.get("system").unwrap_or(&empty);
         let allowed = ["enabled", "required", "legacySwitch", "offSwitch", "settingSwitches"];
         let J::Obj(sys_members) = sysd else {
-            return fail(at, "\"system\" is an object of \"enabled\", \"required\", \"legacySwitch\", \"offSwitch\" and \"settingSwitches\"");
+            return fail(
+                at,
+                "\"system\" is an object of \"enabled\", \"required\", \"legacySwitch\", \"offSwitch\" and \"settingSwitches\"",
+            );
         };
         if sys_members.iter().any(|(k, _)| !allowed.contains(&k.as_str())) {
-            return fail(at, "\"system\" is an object of \"enabled\", \"required\", \"legacySwitch\", \"offSwitch\" and \"settingSwitches\"");
+            return fail(
+                at,
+                "\"system\" is an object of \"enabled\", \"required\", \"legacySwitch\", \"offSwitch\" and \"settingSwitches\"",
+            );
         }
         match sysd.get("offSwitch") {
             None | Some(J::Null) => {}
@@ -259,13 +269,24 @@ pub fn read(schema: &Schema) -> Result<SystemMods, SchemaError> {
                     if !matches!(ty, Some("text" | "number" | "toggle")) {
                         return fail(
                             at,
-                            format!("\"system\".\"settingSwitches\": \"{sid}\" is not a text, number or toggle setting of the mod"),
+                            format!(
+                                "\"system\".\"settingSwitches\": \"{sid}\" is not a text, number or toggle setting of the mod"
+                            ),
                         );
                     }
                     let Some(env) = env.as_str().filter(|e| switch_name(e)) else {
-                        return fail(at, format!("\"system\".\"settingSwitches\".\"{sid}\" is a switch's name (HOS_ and A-Z, 0-9, _)"));
+                        return fail(
+                            at,
+                            format!(
+                                "\"system\".\"settingSwitches\".\"{sid}\" is a switch's name (HOS_ and A-Z, 0-9, _)"
+                            ),
+                        );
                     };
-                    out.switches.push(Switch { name: folder.name.clone(), setting: Some(sid.clone()), switch: env.to_owned() });
+                    out.switches.push(Switch {
+                        name: folder.name.clone(),
+                        setting: Some(sid.clone()),
+                        switch: env.to_owned(),
+                    });
                 }
             }
             Some(_) => return fail(at, "\"system\".\"settingSwitches\" is an object of setting ids and switches"),
@@ -301,7 +322,8 @@ pub fn read(schema: &Schema) -> Result<SystemMods, SchemaError> {
             }
         }
         let digest = tree_hash(&folder.path)?;
-        let bits = SYSTEM_ENABLED.iter().find(|(n, _)| *n == enabled).map_or(0, |(_, b)| *b) | if required { SYSTEM_REQUIRED } else { 0 };
+        let bits = SYSTEM_ENABLED.iter().find(|(n, _)| *n == enabled).map_or(0, |(_, b)| *b)
+            | if required { SYSTEM_REQUIRED } else { 0 };
         out.mods.push(SystemMod {
             name: folder.name.clone(),
             rel: folder.rel.clone(),

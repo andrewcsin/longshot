@@ -396,7 +396,12 @@ mod tests {
         let seen = t.take().unwrap();
         assert_eq!(
             seen,
-            TextSeen { file: "Npc_Talk".into(), label: "Greeting_01".into(), hash: hash(b"Hello"), text: b"Hello".into() }
+            TextSeen {
+                file: "Npc_Talk".into(),
+                label: "Greeting_01".into(),
+                hash: hash(b"Hello"),
+                text: b"Hello".into()
+            }
         );
         assert_eq!(t.take(), None);
         for _ in 0..SEEN + 2 {

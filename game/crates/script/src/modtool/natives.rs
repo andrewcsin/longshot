@@ -281,7 +281,8 @@ fn stat(tool: &Rc<Tool>, cx: &Context, args: &[Val]) -> JsResult<Val> {
     } else {
         "other"
     };
-    let mtime = m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0.0, |d| d.as_secs_f64() * 1000.0);
+    let mtime =
+        m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0.0, |d| d.as_secs_f64() * 1000.0);
     #[cfg(unix)]
     let mode = {
         use std::os::unix::fs::MetadataExt;
@@ -300,8 +301,9 @@ fn stat(tool: &Rc<Tool>, cx: &Context, args: &[Val]) -> JsResult<Val> {
 fn readdir(tool: &Rc<Tool>, cx: &Context, args: &[Val]) -> JsResult<Val> {
     let path = str_arg(cx, args, 0, "readdir")?;
     let dir = tool.fenced(cx, &path, Op::Read, true, "scandir")?;
-    let names = std::fs::read_dir(&dir)
-        .and_then(|d| d.map(|e| e.map(|e| e.file_name().to_string_lossy().into_owned())).collect::<io::Result<Vec<_>>>());
+    let names = std::fs::read_dir(&dir).and_then(|d| {
+        d.map(|e| e.map(|e| e.file_name().to_string_lossy().into_owned())).collect::<io::Result<Vec<_>>>()
+    });
     match names {
         Ok(n) => string_array(cx, n),
         Err(e) => Err(throw_io(cx, &e, "scandir", Some(&path))),

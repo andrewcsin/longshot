@@ -38,7 +38,8 @@ use crate::qjs::{JsResult, Val};
 use crate::runtime::ModState;
 
 /// The compiler and its options, as the cache key and the log name them.
-pub const VERSION: &str = "longshot_ts 2 (oxc 0.157.0; es2023, jsx automatic longshot/ui, source map, helpers usingCtx)";
+pub const VERSION: &str =
+    "longshot_ts 2 (oxc 0.157.0; es2023, jsx automatic longshot/ui, source map, helpers usingCtx)";
 
 /// The runtime helpers the game provides as modules: mod-tools' `OXC_HELPERS`.
 pub const HELPERS: &[&str] = &["usingCtx"];

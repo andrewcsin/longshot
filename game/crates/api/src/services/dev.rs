@@ -65,7 +65,10 @@ impl Services {
 impl DevApi for Services {
     fn keep(&self, cx: &mut CallCx<'_>, key: &str, init: CallbackId) -> ApiResult<Json> {
         if key.is_empty() || key.len() > KEEP_KEY_BYTES || key.contains('\0') {
-            return Err(ApiError::argument(format!("a key is 1 to {KEEP_KEY_BYTES} bytes of text (this one is {})", key.len())));
+            return Err(ApiError::argument(format!(
+                "a key is 1 to {KEEP_KEY_BYTES} bytes of text (this one is {})",
+                key.len()
+            )));
         }
         {
             let d = self.dev.borrow();

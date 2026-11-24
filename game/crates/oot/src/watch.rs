@@ -228,10 +228,8 @@ impl FlagWatch {
     fn set(&mut self, hashes: &[u32]) {
         let hashes = &hashes[..hashes.len().min(FLAGS_MAX)];
         // (one kept from before keeps its last read)
-        let flags = hashes
-            .iter()
-            .map(|&h| (h, self.flags.iter().find(|(k, _)| *k == h).and_then(|&(_, last)| last)))
-            .collect();
+        let flags =
+            hashes.iter().map(|&h| (h, self.flags.iter().find(|(k, _)| *k == h).and_then(|&(_, last)| last))).collect();
         self.flags = flags;
     }
 

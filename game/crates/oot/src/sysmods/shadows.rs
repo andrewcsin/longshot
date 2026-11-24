@@ -136,11 +136,7 @@ pub fn slice_sphere(near: f64, far: f64, p00: f64, p11: f64) -> Option<(f64, f64
     }
     let k2 = 1.0 / (p00 * p00) + 1.0 / (p11 * p11);
     let mid = 0.5 * (near + far) * (1.0 + k2);
-    Some(if mid >= far {
-        (far * k2.sqrt(), far)
-    } else {
-        (((far - mid) * (far - mid) + far * far * k2).sqrt(), mid)
-    })
+    Some(if mid >= far { (far * k2.sqrt(), far) } else { (((far - mid) * (far - mid) + far * far * k2).sqrt(), mid) })
 }
 
 /// A cascade's slice sphere as the game holds it (`+0x144` near, `+0x154` far, the projection at `+0x318`).

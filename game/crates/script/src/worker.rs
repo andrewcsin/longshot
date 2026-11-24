@@ -131,8 +131,11 @@ impl Pool {
     fn start_threads(self: &Arc<Self>, inner: &mut PoolInner) -> bool {
         while inner.threads < WORKER_THREADS {
             let me = Arc::clone(self);
-            let ok =
-                std::thread::Builder::new().name("script worker".into()).stack_size(WORKER_STACK).spawn(move || me.run()).is_ok();
+            let ok = std::thread::Builder::new()
+                .name("script worker".into())
+                .stack_size(WORKER_STACK)
+                .spawn(move || me.run())
+                .is_ok();
             if !ok {
                 break;
             }
@@ -262,11 +265,7 @@ impl Pool {
             }
         });
         let note = (m.faults_total.get() != faults || m.stopped.get()).then(|| {
-            if m.stopped.get() {
-                (m.stop_why.borrow().clone(), true)
-            } else {
-                (m.last_fault.borrow().clone(), false)
-            }
+            if m.stopped.get() { (m.stop_why.borrow().clone(), true) } else { (m.last_fault.borrow().clone(), false) }
         });
         (Some(Detached(wr)), note)
     }
@@ -300,7 +299,8 @@ impl Pool {
     /// wrong delivered to it, and the workers that ended reaped.
     pub(crate) fn frame(&self, m: &ModState) {
         let owner = m.instance;
-        let ids: Vec<i32> = self.lock().workers.iter().filter(|w| w.owner == owner && !w.abandoned).map(|w| w.id).collect();
+        let ids: Vec<i32> =
+            self.lock().workers.iter().filter(|w| w.owner == owner && !w.abandoned).map(|w| w.id).collect();
         for id in ids {
             let (out, notes, done, told_done) = {
                 let mut g = self.lock();
@@ -416,7 +416,11 @@ fn n_start(m: &ModState, args: &[Val]) -> JsResult<Val> {
     let top = g.workers.iter().filter(|w| w.owner == m.instance).map(|w| w.id).max().unwrap_or(0);
     if running >= WORKERS {
         drop(g);
-        return Err(throw(m, ErrorClass::Limit, &format!("longshot/worker start(): a mod runs {WORKERS} workers at once")));
+        return Err(throw(
+            m,
+            ErrorClass::Limit,
+            &format!("longshot/worker start(): a mod runs {WORKERS} workers at once"),
+        ));
     }
     if !pool.start_threads(&mut g) {
         drop(g);

@@ -142,7 +142,8 @@ pub fn reference(s: &Schema) -> String {
                  and their types in `{types}`, included in `@longshot/api`.\n\n"
             );
             if !m.permissions.is_empty() {
-                o += &format!("Permissions its members check: {}.\n\n", ticks(m.permissions.iter().map(String::as_str)));
+                o +=
+                    &format!("Permissions its members check: {}.\n\n", ticks(m.permissions.iter().map(String::as_str)));
             }
             if !m.features.is_empty() {
                 o += &format!("Features (`has()`): {}.\n\n", ticks(m.features.iter().map(String::as_str)));
@@ -171,7 +172,8 @@ pub fn reference(s: &Schema) -> String {
                     n.name
                 );
                 if let Some(it) = n.implements.as_deref().and_then(|i| s.interface(i)) {
-                    let fns: Vec<String> = it.functions.iter().map(|f| format!("`{}.{}()`", n.member, f.name)).collect();
+                    let fns: Vec<String> =
+                        it.functions.iter().map(|f| format!("`{}.{}()`", n.member, f.name)).collect();
                     o += &format!(
                         "A [{}](#{}): {}, each with its own feature (`{}.{}`...).\n\n",
                         it.name,
@@ -186,7 +188,14 @@ pub fn reference(s: &Schema) -> String {
                 o += &format!("### {}\n\n", local_name(n, &c.name));
                 match &c.value {
                     Some(v) => o += &format!("`{}` = `{v}`. {} Since {}.\n\n", c.ty.text(), squash(&c.doc), c.since),
-                    None => o += &format!("A constant {}, frozen. {} Since {}.\n\n", md_type_link(&c.ty), squash(&c.doc), c.since),
+                    None => {
+                        o += &format!(
+                            "A constant {}, frozen. {} Since {}.\n\n",
+                            md_type_link(&c.ty),
+                            squash(&c.doc),
+                            c.since
+                        )
+                    }
                 }
             }
             for f in &n.functions {
@@ -218,7 +227,12 @@ pub fn reference(s: &Schema) -> String {
                 if let Some(r) = &f.returns {
                     rows.push((
                         "Returns".into(),
-                        format!("{}{}: {}", if f.is_async { "a Promise of " } else { "" }, md_type_link(&r.ty), squash(&r.doc)),
+                        format!(
+                            "{}{}: {}",
+                            if f.is_async { "a Promise of " } else { "" },
+                            md_type_link(&r.ty),
+                            squash(&r.doc)
+                        ),
                     ));
                 }
                 if f.is_async {
@@ -280,7 +294,10 @@ pub fn reference(s: &Schema) -> String {
                 }
                 throws.extend(["NotAvailableError", "ArgumentError", "LimitError"]);
                 let rows = vec![
-                    ("Phase".to_owned(), format!("[`{}`](#phases), the {} thread, #{} in its order", e.phase, e.thread, e.order)),
+                    (
+                        "Phase".to_owned(),
+                        format!("[`{}`](#phases), the {} thread, #{} in its order", e.phase, e.thread, e.order),
+                    ),
                     ("Permission".to_owned(), format!("`{}`", e.permission)),
                     ("Feature".to_owned(), format!("`{}`", e.feature.as_deref().unwrap_or("None"))),
                     ("Payload".to_owned(), record_link(&e.payload)),
@@ -303,12 +320,16 @@ pub fn reference(s: &Schema) -> String {
                     throws.push("ClaimError");
                 }
                 let rows = vec![
-                    ("Phase".to_owned(), format!("[`{}`](#phases), the {} thread, #{} among its filters", x.phase, x.thread, x.order)),
+                    (
+                        "Phase".to_owned(),
+                        format!("[`{}`](#phases), the {} thread, #{} among its filters", x.phase, x.thread, x.order),
+                    ),
                     ("Permission".to_owned(), format!("`{}`", x.permission)),
                     ("Feature".to_owned(), format!("`{}`", x.feature)),
                     (
                         "Draft".to_owned(),
-                        record_link(&x.draft) + &if fixed.is_empty() { String::new() } else { format!(" (fixed: {fixed})") },
+                        record_link(&x.draft)
+                            + &if fixed.is_empty() { String::new() } else { format!(" (fixed: {fixed})") },
                     ),
                     (
                         "Exclusive".to_owned(),
@@ -353,7 +374,9 @@ pub fn reference(s: &Schema) -> String {
     o += "\n### Ranges\n\n| Flag | Player field | Values | Since | Why |\n|---|---|---|---|---|\n";
     for r in &wr.ranges {
         let bound = match (&r.max_flag, &r.max_field) {
-            (Some(mf), field) => format!("{} to `{mf}` (`{}`) now, at most {}", r.min, field.as_deref().unwrap_or("None"), r.max),
+            (Some(mf), field) => {
+                format!("{} to `{mf}` (`{}`) now, at most {}", r.min, field.as_deref().unwrap_or("None"), r.max)
+            }
             (None, _) => format!("{} to {}", r.min, r.max),
         };
         let field = r.field.as_ref().map_or_else(String::new, |f| format!("`{f}`"));
@@ -436,7 +459,8 @@ pub fn reference(s: &Schema) -> String {
             );
             o += &squash(&f.doc);
             o += "\n\n";
-            let mut rows = vec![("Permission".to_owned(), format!("`{}`", f.permission)), ("Since".to_owned(), f.since.clone())];
+            let mut rows =
+                vec![("Permission".to_owned(), format!("`{}`", f.permission)), ("Since".to_owned(), f.since.clone())];
             for p in &f.params {
                 rows.push((format!("`{}`", p.name), format!("{}: {}", md_type_link(&p.ty), squash(&p.doc))));
             }
@@ -602,7 +626,8 @@ pub fn permissions(s: &Schema) -> String {
           needs it ([the reference](reference.md)). This table grows with the modules: the spec's full list (12.4)\n\
           arrives one permission at a time, with its first user. Members marked `none` need no grant.\n\n";
     o += "| Permission | The player is told | Risk | Since | Needed by |\n|---|---|---|---|---|\n";
-    let at = |n: &Namespace, member: &str, suffix: &str| format!("`{}{suffix}` (`{}`)", local_name(n, member), n.module);
+    let at =
+        |n: &Namespace, member: &str, suffix: &str| format!("`{}{suffix}` (`{}`)", local_name(n, member), n.module);
     for p in &s.permissions {
         let mut users: Vec<String> = Vec::new();
         for n in &s.namespaces {
@@ -645,7 +670,12 @@ pub fn permissions(s: &Schema) -> String {
         for h in &s.handles {
             for f in &h.functions {
                 if f.permission == p.name {
-                    users.push(format!("[`{}`](reference.md#{})`.{}()`", h.name, md_anchor(&format!("{} (handle)", h.name)), f.name));
+                    users.push(format!(
+                        "[`{}`](reference.md#{})`.{}()`",
+                        h.name,
+                        md_anchor(&format!("{} (handle)", h.name)),
+                        f.name
+                    ));
                 }
             }
         }
@@ -700,7 +730,10 @@ fn first_sentence(doc: &str) -> String {
 /// `permissions`, `features`, `errors`.
 #[must_use]
 pub fn guide_blocks(s: &Schema) -> Vec<(&'static str, String)> {
-    let mut mods = vec!["| Module | What it is | Exports | Permission | Reference |".to_owned(), "|---|---|---|---|---|".to_owned()];
+    let mut mods = vec![
+        "| Module | What it is | Exports | Permission | Reference |".to_owned(),
+        "|---|---|---|---|---|".to_owned(),
+    ];
     for m in &s.modules {
         if m.reserved {
             continue;
@@ -721,8 +754,17 @@ pub fn guide_blocks(s: &Schema) -> Vec<(&'static str, String)> {
         let first = first_sentence(&m.doc);
         if m.js.is_some() {
             let g = m.guide.as_deref().unwrap_or("None");
-            let p = if m.permissions.is_empty() { "(none)".to_owned() } else { ticks(m.permissions.iter().map(String::as_str)) };
-            mods.push(format!("| `{}` | {first} | [{g}]({g}) | {p} | [{}](reference.md#{}) |", m.name, m.name, md_anchor(&m.name)));
+            let p = if m.permissions.is_empty() {
+                "(none)".to_owned()
+            } else {
+                ticks(m.permissions.iter().map(String::as_str))
+            };
+            mods.push(format!(
+                "| `{}` | {first} | [{g}]({g}) | {p} | [{}](reference.md#{}) |",
+                m.name,
+                m.name,
+                md_anchor(&m.name)
+            ));
             continue;
         }
         mods.push(format!(
@@ -776,10 +818,22 @@ pub fn guide_blocks(s: &Schema) -> Vec<(&'static str, String)> {
     let feat = ticks(s.features.iter().map(|f| f.name.as_str()));
     let mut errors = vec!["| Error | When | Fields |".to_owned(), "|---|---|---|".to_owned()];
     for e in &s.errors {
-        errors.push(format!("| `{}` | {} | {} |", e.name, squash(&e.doc), ticks(e.fields.iter().map(|f| f.name.as_str()))));
+        errors.push(format!(
+            "| `{}` | {} | {} |",
+            e.name,
+            squash(&e.doc),
+            ticks(e.fields.iter().map(|f| f.name.as_str()))
+        ));
     }
     vec![
-        ("version", format!("This guide describes API **{}** (schema sha256 `{}`).", s.version, &s.hash[..16.min(s.hash.len())])),
+        (
+            "version",
+            format!(
+                "This guide describes API **{}** (schema sha256 `{}`).",
+                s.version,
+                &s.hash[..16.min(s.hash.len())]
+            ),
+        ),
         ("modules", mods.join("\n")),
         ("events", ev.join("\n")),
         ("phases", ph.join("\n")),

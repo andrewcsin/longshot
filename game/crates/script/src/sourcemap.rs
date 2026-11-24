@@ -90,7 +90,8 @@ fn join(dir: &str, root: Option<&str>, name: &str) -> String {
 /// A map's text read into `f`, its sources made relative to the mod's folder through `dir` (the map's own folder).
 fn parse_into(text: &str, dir: &str, f: &mut SrcFile) -> Result<(), String> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let v: serde_json::Value = serde_json::from_str(text).map_err(|e| format!("not JSON text of a source map ({e})"))?;
+    let v: serde_json::Value =
+        serde_json::from_str(text).map_err(|e| format!("not JSON text of a source map ({e})"))?;
     let o = v.as_object().ok_or("not JSON text of a source map (not an object)")?;
     if o.contains_key("sections") {
         return Err("an index map (\"sections\"), which is not read".into());

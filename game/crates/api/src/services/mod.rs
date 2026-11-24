@@ -46,16 +46,16 @@ mod dev;
 pub mod features;
 pub mod files;
 mod frame;
-pub mod native;
 pub mod game;
 pub mod gfx;
 pub mod hooks;
 pub mod host;
-pub mod inspect;
 pub mod input;
+pub mod inspect;
 pub mod items;
 pub mod longshot;
 pub mod memory;
+pub mod native;
 pub mod net;
 pub mod rules;
 mod slots;
@@ -236,7 +236,11 @@ impl Services {
     #[must_use]
     pub fn running(&self) -> Vec<(String, Arc<ModManifest>)> {
         let manifests = self.manifests.borrow();
-        self.running.borrow().keys().filter_map(|id| manifests.get(id).map(|m| (id.to_string(), Arc::clone(m)))).collect()
+        self.running
+            .borrow()
+            .keys()
+            .filter_map(|id| manifests.get(id).map(|m| (id.to_string(), Arc::clone(m))))
+            .collect()
     }
 
     /// Whether a mod runs now (started, not stopped).
@@ -348,11 +352,11 @@ impl Services {
         for id in &regrant {
             self.net_regrant(id);
         }
-        out.extend(
-            changed
-                .into_iter()
-                .map(|(id, payload)| Outgoing { path: "permissions.changed", to: Some(ModId::new(id)), payload }),
-        );
+        out.extend(changed.into_iter().map(|(id, payload)| Outgoing {
+            path: "permissions.changed",
+            to: Some(ModId::new(id)),
+            payload,
+        }));
         out
     }
 
@@ -486,7 +490,11 @@ impl ModSettings<'_> {
     }
 
     /// Another system mod's setting published, as [`Self::published`] (a system mod's only).
-    pub fn published_of<T: Publish + Send + Sync + 'static>(&mut self, mod_id: &str, key: &str) -> ApiResult<Arc<Published<T>>> {
+    pub fn published_of<T: Publish + Send + Sync + 'static>(
+        &mut self,
+        mod_id: &str,
+        key: &str,
+    ) -> ApiResult<Arc<Published<T>>> {
         self.check_other(mod_id)?;
         let s = &mut *self.services;
         s.settings.get_mut().published(s.storage.get_mut(), mod_id, key)
@@ -584,8 +592,11 @@ mod tests {
         let mut s = Services::for_tests(Arc::new(MemDisk::new()));
         let id = ModId::new("system/x");
         let m = Arc::new(
-            parse(b"{\"id\":\"system/x\",\"name\":\"X\",\"version\":\"1.0.0\",\"permissions\":[\"storage\"]}", Reader::System)
-                .unwrap(),
+            parse(
+                b"{\"id\":\"system/x\",\"name\":\"X\",\"version\":\"1.0.0\",\"permissions\":[\"storage\"]}",
+                Reader::System,
+            )
+            .unwrap(),
         );
         let grants = Grants::from_names(["storage"]);
         s.mod_starting(&main, &id, &m, &grants, true);
@@ -593,7 +604,9 @@ mod tests {
         {
             let mut cx = s.cx(&main, &id, grants.clone());
             let u = Arc::clone(&undone);
-            cx.api.journal().live(Live { what: "a rule".into(), undo: Box::new(move |_, _| u.store(true, Ordering::Relaxed)) });
+            cx.api
+                .journal()
+                .live(Live { what: "a rule".into(), undo: Box::new(move |_, _| u.store(true, Ordering::Relaxed)) });
             cx.api.claims().take("camera").unwrap();
             cx.api.storage(Scope::Global).unwrap().set("k", "{\"a\":1}").unwrap();
             assert_eq!(cx.api.storage(Scope::Global).unwrap().get("k").unwrap().as_deref(), Some("{\"a\":1}"));

@@ -84,7 +84,9 @@ fn debug_key() -> SettingSpec {
     SettingSpec {
         id: DEBUG_KEY.into(),
         label: "Open debug page".into(),
-        help: Some("A key that opens this mod's debug page over the game, and closes it again. None until you set one.".into()),
+        help: Some(
+            "A key that opens this mod's debug page over the game, and closes it again. None until you set one.".into(),
+        ),
         kind: SettingType::Keybind,
         scope: SettingScope::Global,
         restart: false,
@@ -98,11 +100,15 @@ fn debug_key() -> SettingSpec {
 pub fn spec_of(d: &SettingDecl) -> SettingSpec {
     let kind = match &d.kind {
         SettingKind::Toggle => SettingType::Toggle,
-        SettingKind::Choice { choices, .. } => SettingType::Choice { options: choices.iter().map(|c| (*c).to_owned()).collect() },
+        SettingKind::Choice { choices, .. } => {
+            SettingType::Choice { options: choices.iter().map(|c| (*c).to_owned()).collect() }
+        }
         SettingKind::Slider { lo, hi, step } => {
             SettingType::Slider { min: *lo as f64, max: *hi as f64, step: (*step).max(1) as f64, unit: None }
         }
-        SettingKind::Number { lo, hi, step } => SettingType::Number { min: Some(*lo), max: Some(*hi), step: *step, unit: None },
+        SettingKind::Number { lo, hi, step } => {
+            SettingType::Number { min: Some(*lo), max: Some(*hi), step: *step, unit: None }
+        }
         SettingKind::Text { max } => SettingType::Text { max_length: *max, secret: false },
         SettingKind::Color => SettingType::Color,
         SettingKind::Keybind => SettingType::Keybind,
@@ -161,7 +167,9 @@ pub fn from_json(s: &SettingSpec, v: &J) -> SettingValue {
 pub fn options_text(s: &SettingSpec, v: &J) -> String {
     match &s.kind {
         SettingType::Toggle => if v.as_bool() == Some(true) { "1" } else { "0" }.into(),
-        SettingType::Choice { .. } | SettingType::Slider { .. } | SettingType::Number { .. } => json::number(v.as_f64().unwrap_or(0.0)),
+        SettingType::Choice { .. } | SettingType::Slider { .. } | SettingType::Number { .. } => {
+            json::number(v.as_f64().unwrap_or(0.0))
+        }
         SettingType::Text { .. } | SettingType::Color => v.as_str().unwrap_or("").to_owned(),
         SettingType::Keybind => {
             let k = v.get("key").and_then(J::as_str).unwrap_or("");
@@ -185,7 +193,9 @@ pub fn line_value(s: &SettingSpec, text: &str) -> Option<J> {
             "1" | "true" => J::Bool(true),
             _ => return None,
         },
-        SettingType::Number { .. } | SettingType::Choice { .. } | SettingType::Slider { .. } => J::from(text.trim().parse::<f64>().ok()?),
+        SettingType::Number { .. } | SettingType::Choice { .. } | SettingType::Slider { .. } => {
+            J::from(text.trim().parse::<f64>().ok()?)
+        }
         SettingType::Text { .. } | SettingType::Color => J::String(text.to_owned()),
         SettingType::Keybind => {
             let (k, p) = text.split_once('+').map_or((text, None), |(k, p)| (k, Some(p)));
@@ -345,7 +355,11 @@ impl MenuHandle {
 
     /// A row's value set by the player; made at the next acquire phase (and told to its mod then). Any thread.
     pub fn set(&self, mod_id: &str, key: &str, value: SettingValue) {
-        self.shared.edits.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((mod_id.to_owned(), key.to_owned(), value));
+        self.shared.edits.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((
+            mod_id.to_owned(),
+            key.to_owned(),
+            value,
+        ));
     }
 }
 
@@ -409,7 +423,10 @@ fn row_spec(m: &ModManifest, key: &str) -> Option<SettingSpec> {
 impl Settings {
     /// A service over the options file. `setting_switch`: the build's table's switches of system mods' settings.
     #[must_use]
-    pub fn new(options: Arc<dyn OptionsFile>, setting_switch: Box<dyn Fn(&str, &str) -> Option<String> + Send>) -> Self {
+    pub fn new(
+        options: Arc<dyn OptionsFile>,
+        setting_switch: Box<dyn Fn(&str, &str) -> Option<String> + Send>,
+    ) -> Self {
         Settings {
             options,
             setting_switch,
@@ -478,18 +495,31 @@ impl Settings {
             if let Some(v) = line_value(s, &sw) {
                 return v;
             }
-            host_sys::log::warn(&format!("mods: {id}: the switch for its setting {} is not one of its values: the setting's own", s.id));
+            host_sys::log::warn(&format!(
+                "mods: {id}: the switch for its setting {} is not one of its values: the setting's own",
+                s.id
+            ));
         }
         self.value_of(storage, id, ver, s, kept).0
     }
 
     /// A new value (`None` or `null`: the default again), checked and kept: whether it changed.
-    fn put(&mut self, storage: &mut Storage, id: &str, ver: Version, s: &SettingSpec, kept: Kept, json: Option<&J>, now: bool) -> ApiResult<bool> {
+    fn put(
+        &mut self,
+        storage: &mut Storage,
+        id: &str,
+        ver: Version,
+        s: &SettingSpec,
+        kept: Kept,
+        json: Option<&J>,
+        now: bool,
+    ) -> ApiResult<bool> {
         let before = setting::json_of(s, &self.value_of(storage, id, ver, s, kept).0);
         let v = match json.filter(|v| !v.is_null()) {
             None => None,
             Some(v) => {
-                setting::value_ok(s, v).map_err(|why| ApiError::argument(format!("setting \"{}\" (a {}): {why}", s.id, s.kind.name())))?;
+                setting::value_ok(s, v)
+                    .map_err(|why| ApiError::argument(format!("setting \"{}\" (a {}): {why}", s.id, s.kind.name())))?;
                 Some(v.clone())
             }
         };
@@ -546,10 +576,12 @@ impl Settings {
             }
             let Some(text) = self.options.line(key) else { continue };
             match line_value(s, &text) {
-                Some(v) if self.put(storage, id, m.version, s, Kept::Mod, Some(&v), true).is_ok() => host_sys::log::info(&format!(
-                    "mods: {id}: its setting {} takes the options file's {key}= once, as its first value",
-                    s.id
-                )),
+                Some(v) if self.put(storage, id, m.version, s, Kept::Mod, Some(&v), true).is_ok() => {
+                    host_sys::log::info(&format!(
+                        "mods: {id}: its setting {} takes the options file's {key}= once, as its first value",
+                        s.id
+                    ))
+                }
                 _ => host_sys::log::warn(&format!(
                     "mods: {id}: the options file's {key}= is not one of {}'s values: left as the default",
                     s.id
@@ -559,14 +591,29 @@ impl Settings {
     }
 
     /// `settings.get`: a declared setting's value now, as JSON text.
-    pub fn get(&self, _main: &MainThread, storage: &Storage, id: &str, m: &ModManifest, key: &str) -> ApiResult<String> {
+    pub fn get(
+        &self,
+        _main: &MainThread,
+        storage: &Storage,
+        id: &str,
+        m: &ModManifest,
+        key: &str,
+    ) -> ApiResult<String> {
         let (_, s) = m.setting(key).ok_or_else(|| unknown(key))?;
         Ok(setting::json_of(s, &self.run_value(storage, id, m.version, s, Kept::Mod)))
     }
 
     /// `settings.set`: a declared setting changed by the mod (`null`: its default); `settings.changed` at the next
     /// settings point.
-    pub fn set(&mut self, _main: &MainThread, storage: &mut Storage, id: &str, m: &ModManifest, key: &str, value: &J) -> ApiResult<()> {
+    pub fn set(
+        &mut self,
+        _main: &MainThread,
+        storage: &mut Storage,
+        id: &str,
+        m: &ModManifest,
+        key: &str,
+        value: &J,
+    ) -> ApiResult<()> {
         let (_, s) = m.setting(key).ok_or_else(|| unknown(key))?;
         let s = s.clone();
         if self.put(storage, id, m.version, &s, Kept::Mod, Some(value), false)? {
@@ -577,7 +624,15 @@ impl Settings {
 
     /// The player's value for a row of a mod's page (the Mods tab's edit, made on the main thread): `false` when it
     /// is not one of its values, or not editable now.
-    pub fn player_set(&mut self, storage: &mut Storage, id: &str, m: &ModManifest, key: &str, json: Option<&str>, editable: bool) -> bool {
+    pub fn player_set(
+        &mut self,
+        storage: &mut Storage,
+        id: &str,
+        m: &ModManifest,
+        key: &str,
+        json: Option<&str>,
+        editable: bool,
+    ) -> bool {
         let Some(s) = row_spec(m, key) else { return false };
         if !editable {
             return false;
@@ -596,14 +651,21 @@ impl Settings {
                 if key == SOUND_VOLUME || key == DEBUG_KEY {
                     // (the host's rows: no settings.changed)
                     if was_new {
-                        host_sys::log::info(&format!("mods: {id}: the player set its {} to {}", s.label, json.unwrap_or("its default")));
+                        host_sys::log::info(&format!(
+                            "mods: {id}: the player set its {} to {}",
+                            s.label,
+                            json.unwrap_or("its default")
+                        ));
                     }
                 } else if was_new {
                     // (a secret's value never reaches the log)
                     if s.secret() {
                         host_sys::log::info(&format!("mods: {id}: the player set {key}"));
                     } else {
-                        host_sys::log::info(&format!("mods: {id}: the player set {key} to {}", json.unwrap_or("its default")));
+                        host_sys::log::info(&format!(
+                            "mods: {id}: the player set {key} to {}",
+                            json.unwrap_or("its default")
+                        ));
                     }
                     self.queue(id, key, Source::Player);
                 }
@@ -614,7 +676,14 @@ impl Settings {
 
     /// A mod's page's rows: its declared settings, then the host's Sound volume (a mod that asks for `audio`).
     #[must_use]
-    pub fn rows(&self, id: &str, m: &ModManifest, running: bool, save_open: bool, storage: &Storage) -> Vec<SettingRow> {
+    pub fn rows(
+        &self,
+        id: &str,
+        m: &ModManifest,
+        running: bool,
+        save_open: bool,
+        storage: &Storage,
+    ) -> Vec<SettingRow> {
         let mut specs: Vec<SettingSpec> = m.settings.clone();
         if m.asks("audio") {
             specs.push(sound_volume());
@@ -628,7 +697,15 @@ impl Settings {
         m.asks("ui.settings").then(|| self.row(storage, id, m.version, debug_key(), true, true))
     }
 
-    fn row(&self, storage: &Storage, id: &str, ver: Version, s: SettingSpec, running: bool, save_open: bool) -> SettingRow {
+    fn row(
+        &self,
+        storage: &Storage,
+        id: &str,
+        ver: Version,
+        s: SettingSpec,
+        running: bool,
+        save_open: bool,
+    ) -> SettingRow {
         let (v, stored) = self.value_of(storage, id, ver, &s, Kept::Mod);
         SettingRow {
             value: setting::json_of(&s, &v),
@@ -641,13 +718,20 @@ impl Settings {
     /// The host's Sound volume of a mod's sounds, as a gain (the Audio tab's curve: 50% is a quarter).
     #[must_use]
     pub fn sound_volume(&self, storage: &Storage, id: &str, ver: Version) -> f64 {
-        let percent = self.value_of(storage, id, ver, &sound_volume(), Kept::Mod).0.as_f64().unwrap_or(100.0).clamp(0.0, 100.0);
+        let percent =
+            self.value_of(storage, id, ver, &sound_volume(), Kept::Mod).0.as_f64().unwrap_or(100.0).clamp(0.0, 100.0);
         (percent / 100.0) * (percent / 100.0)
     }
 
     /// A keybind setting's key and button now: `None` when the mod declares no such setting; `Err(())` when it is not
     /// a keybind.
-    pub fn keybind(&self, storage: &Storage, id: &str, m: &ModManifest, key: &str) -> Result<Option<(Option<String>, Option<String>)>, ()> {
+    pub fn keybind(
+        &self,
+        storage: &Storage,
+        id: &str,
+        m: &ModManifest,
+        key: &str,
+    ) -> Result<Option<(Option<String>, Option<String>)>, ()> {
         let Some(s) = row_spec(m, key) else { return Ok(None) };
         if s.kind != SettingType::Keybind {
             return Err(());
@@ -672,7 +756,14 @@ impl Settings {
     }
 
     /// A native mod's setting set by the mod itself.
-    pub fn native_set(&mut self, _main: &MainThread, storage: &mut Storage, id: &str, key: &str, value: &SettingValue) -> ApiResult<()> {
+    pub fn native_set(
+        &mut self,
+        _main: &MainThread,
+        storage: &mut Storage,
+        id: &str,
+        key: &str,
+        value: &SettingValue,
+    ) -> ApiResult<()> {
         let (i, n) = self.native_spec(id, key).ok_or_else(|| unknown(key))?;
         let (s, ver, kept) = (n.specs[i].clone(), n.ver, Kept::of(n.decls[i].store));
         if self.put(storage, id, ver, &s, kept, Some(&to_json(value)), false)? {
@@ -686,12 +777,20 @@ impl Settings {
     }
 
     /// A setting published: an atomic copy kept current from now on (`T` of its value).
-    pub fn published<T: Publish + Send + Sync + 'static>(&mut self, storage: &Storage, id: &str, key: &str) -> ApiResult<Arc<Published<T>>> {
+    pub fn published<T: Publish + Send + Sync + 'static>(
+        &mut self,
+        storage: &Storage,
+        id: &str,
+        key: &str,
+    ) -> ApiResult<Arc<Published<T>>> {
         let now = self.native_get_any(storage, id, key)?;
         let p = Arc::new(Published::<T>::default());
         p.store(T::of_value(&now));
         let q = Arc::clone(&p);
-        self.published.entry((id.to_owned(), key.to_owned())).or_default().push(Box::new(move |v| q.store(T::of_value(v))));
+        self.published
+            .entry((id.to_owned(), key.to_owned()))
+            .or_default()
+            .push(Box::new(move |v| q.store(T::of_value(v))));
         Ok(p)
     }
 
@@ -709,9 +808,9 @@ impl Settings {
     /// The setting an old input movie names by its `HOS_OPT_*` number.
     #[must_use]
     pub fn by_legacy_id(&self, n: u16) -> Option<(&str, &str)> {
-        self.native
-            .iter()
-            .find_map(|(id, nat)| nat.decls.iter().find(|d| d.legacy_id == Some(n)).map(|d| (id.as_str(), d.key.as_ref())))
+        self.native.iter().find_map(|(id, nat)| {
+            nat.decls.iter().find(|d| d.legacy_id == Some(n)).map(|d| (id.as_str(), d.key.as_ref()))
+        })
     }
 
     // ---- the phase ----
@@ -719,8 +818,14 @@ impl Settings {
     /// At the settings point (after `update`, order 12): the menu's sets made, a save's values (each setting of scope
     /// `save` of a mod that runs took the slot's), the published values stored, and `settings.changed`'s payloads,
     /// each mod's own (natives' kept for their next frame). `running`: the mods that run, with their manifests.
-    pub fn fire(&mut self, _main: &MainThread, storage: &mut Storage, running: &[(String, Arc<ModManifest>)]) -> Vec<(String, Value)> {
-        let edits = std::mem::take(&mut *self.menu.shared.edits.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+    pub fn fire(
+        &mut self,
+        _main: &MainThread,
+        storage: &mut Storage,
+        running: &[(String, Arc<ModManifest>)],
+    ) -> Vec<(String, Value)> {
+        let edits =
+            std::mem::take(&mut *self.menu.shared.edits.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
         for (id, key, v) in edits {
             let Some((i, n)) = self.native_spec(&id, &key) else { continue };
             let (s, ver, kept) = (n.specs[i].clone(), n.ver, Kept::of(n.decls[i].store));
@@ -730,7 +835,9 @@ impl Settings {
                     self.menu_dirty = true;
                 }
                 Ok(false) => {}
-                Err(e) => host_sys::log::warn(&format!("mods: {id}: the menu's value of {key} was not kept: {}", e.message)),
+                Err(e) => {
+                    host_sys::log::warn(&format!("mods: {id}: the menu's value of {key} was not kept: {}", e.message))
+                }
             }
         }
         let serial = storage.save_serial();
@@ -744,14 +851,19 @@ impl Settings {
             let natives: Vec<(String, String)> = self
                 .native
                 .iter()
-                .flat_map(|(id, n)| n.decls.iter().filter(|d| d.store == Store::Save).map(move |d| (id.clone(), d.key.to_string())))
+                .flat_map(|(id, n)| {
+                    n.decls.iter().filter(|d| d.store == Store::Save).map(move |d| (id.clone(), d.key.to_string()))
+                })
                 .collect();
             for (id, key) in natives {
                 self.queue(&id, &key, Source::Save);
             }
         }
         if self.dropped > 0 {
-            host_sys::log::warn(&format!("script runtime: {} settings changes were not told (more than {CHANGES} in a frame)", self.dropped));
+            host_sys::log::warn(&format!(
+                "script runtime: {} settings changes were not told (more than {CHANGES} in a frame)",
+                self.dropped
+            ));
             self.dropped = 0;
         }
         let mut out = Vec::new();
@@ -767,7 +879,13 @@ impl Settings {
                 continue;
             }
             if running.iter().any(|(r, m)| *r == id && m.setting(&key).is_some()) {
-                out.push((id, Value::Record(vec![("id".into(), Value::String(key)), ("by".into(), Value::String(by.name().into()))])));
+                out.push((
+                    id,
+                    Value::Record(vec![
+                        ("id".into(), Value::String(key)),
+                        ("by".into(), Value::String(by.name().into())),
+                    ]),
+                ));
             }
         }
         if std::mem::take(&mut self.menu_dirty) {
@@ -879,7 +997,10 @@ mod tests {
         s.migrate(&mut st, "system/x", &m);
         assert_eq!(s.get(&main, &st, "system/x", &m, "on").unwrap(), "true", "the options line, once");
         assert_eq!(s.get(&main, &st, "system/x", &m, "speed").unwrap(), "5");
-        assert_eq!(s.set(&main, &mut st, "system/x", &m, "speed", &J::from(11)).unwrap_err().class, ErrorClass::Argument);
+        assert_eq!(
+            s.set(&main, &mut st, "system/x", &m, "speed", &J::from(11)).unwrap_err().class,
+            ErrorClass::Argument
+        );
         s.set(&main, &mut st, "system/x", &m, "speed", &J::from(7)).unwrap();
         s.set(&main, &mut st, "system/x", &m, "speed", &J::from(8)).unwrap();
         assert_eq!(s.get(&main, &st, "system/x", &m, "nope").unwrap_err().class, ErrorClass::UnknownName);

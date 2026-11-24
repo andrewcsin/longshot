@@ -44,7 +44,10 @@ pub(crate) struct FnDesc {
     pub path: &'static str,
     pub ns: Option<usize>,
     pub name: &'static str,
-    #[allow(dead_code, reason = "the schema's record of the function; its generated thunk checks the permission itself")]
+    #[allow(
+        dead_code,
+        reason = "the schema's record of the function; its generated thunk checks the permission itself"
+    )]
     pub permission: Option<Permission>,
     #[allow(dead_code, reason = "the schema's record of the function; its generated thunk checks the feature itself")]
     pub feature: Option<Feature>,
@@ -191,9 +194,7 @@ fn handle_index(h: b::HandleType) -> usize {
 fn from_bindings() -> Tables {
     let ns: Vec<NsDesc> = b::Namespace::ALL
         .iter()
-        .map(|n| {
-            NsDesc { name: n.name(), member: n.member(), parent: n.parent().map(ns_index), module: n.module() }
-        })
+        .map(|n| NsDesc { name: n.name(), member: n.member(), parent: n.parent().map(ns_index), module: n.module() })
         .collect();
     let fns = b::FUNCTIONS
         .iter()
@@ -313,7 +314,6 @@ pub(crate) mod fake {
             version: "0.1",
         }))
     }
-
 }
 
 #[cfg(test)]

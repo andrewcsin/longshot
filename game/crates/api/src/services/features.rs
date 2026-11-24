@@ -96,8 +96,16 @@ fn named(name: &str, kind: FeatureKind, audio_groups: bool) -> bool {
         "rules.rupees" | "rules.rupees.add" => scale_has(oot::rules::ScaleKind::Rupees),
         "rules.bottles" | "rules.bottles.add" => oot::rewards::bottles_features(),
         "rules.prices" | "rules.prices.add" => oot::rewards::prices_features(),
-        "actors" | "actors.list" | "actors.info" | "actors.alive" | "actors.spawned" | "actors.removed"
-        | "actors.lifted" | "actors.thrown" | "actors.dropped" | "actors.lifted.lifter" => actors_have(Actors::LIST),
+        "actors"
+        | "actors.list"
+        | "actors.info"
+        | "actors.alive"
+        | "actors.spawned"
+        | "actors.removed"
+        | "actors.lifted"
+        | "actors.thrown"
+        | "actors.dropped"
+        | "actors.lifted.lifter" => actors_have(Actors::LIST),
         "actors.died" => actors_have(Actors::LIFE),
         "actors.setLife" => actors_have(Actors::WRITE_LIFE),
         "actors.damage" => actors_have(Actors::DAMAGE),
@@ -132,12 +140,45 @@ fn named(name: &str, kind: FeatureKind, audio_groups: bool) -> bool {
 /// The host's own services, in every build: `Some(true)`; `None` for one the game decides.
 fn host_own(name: &str) -> Option<bool> {
     const OWN: [&str; 21] = [
-        "log", "game", "game.frame", "game.update", "settings", "permissions", "dev", "time", "lifecycle", "mods",
-        "worker", "gfx", "content", "files", "memory", "romfs", "hooks", "storage", "input", "ui", "audio",
+        "log",
+        "game",
+        "game.frame",
+        "game.update",
+        "settings",
+        "permissions",
+        "dev",
+        "time",
+        "lifecycle",
+        "mods",
+        "worker",
+        "gfx",
+        "content",
+        "files",
+        "memory",
+        "romfs",
+        "hooks",
+        "storage",
+        "input",
+        "ui",
+        "audio",
     ];
     const OWN_PREFIXES: [&str; 16] = [
-        "log.", "settings.", "permissions.", "dev.", "time.", "lifecycle.", "gfx.", "content.", "files.", "memory.",
-        "romfs.", "hooks.", "storage.", "input.", "ui.", "audio.",
+        "log.",
+        "settings.",
+        "permissions.",
+        "dev.",
+        "time.",
+        "lifecycle.",
+        "gfx.",
+        "content.",
+        "files.",
+        "memory.",
+        "romfs.",
+        "hooks.",
+        "storage.",
+        "input.",
+        "ui.",
+        "audio.",
     ];
     if name == "has" || OWN.contains(&name) {
         return Some(true);

@@ -56,10 +56,15 @@ fn transform(_: &Rc<Tool>, cx: &Context, args: &[Val]) -> JsResult<Val> {
     let (code, map) = crate::ts::transform(&source, &file, tsx, true).map_err(|e| cx.throw_syntax(&e))?;
     let o = cx.new_object()?;
     set(cx, &o, "code", cx.string(&code)?)?;
-    set(cx, &o, "map", match map {
-        Some(m) => cx.string(&m)?,
-        None => cx.null(),
-    })?;
+    set(
+        cx,
+        &o,
+        "map",
+        match map {
+            Some(m) => cx.string(&m)?,
+            None => cx.null(),
+        },
+    )?;
     Ok(o)
 }
 
@@ -180,7 +185,11 @@ fn with_deadline<T>(tool: &Tool, cx: &Context, ms: Option<u64>, f: impl FnOnce()
     if r.is_err() && tool.timed_out.replace(false) {
         cx.clear_exception();
         let ms = ms.unwrap_or(0);
-        return Err(throw_coded(cx, &format!("Script execution timed out after {ms}ms"), "ERR_SCRIPT_EXECUTION_TIMEOUT"));
+        return Err(throw_coded(
+            cx,
+            &format!("Script execution timed out after {ms}ms"),
+            "ERR_SCRIPT_EXECUTION_TIMEOUT",
+        ));
     }
     r
 }
@@ -192,7 +201,9 @@ fn realm_arg(tool: &Tool, cx: &Context, args: &[Val], i: usize) -> JsResult<(usi
     let found = usize::try_from(id).ok().and_then(|id| realms.get(id).and_then(Option::as_ref).map(|r| (id, r)));
     match found {
         Some((id, r)) if !r.broken => Ok((id, r.cx.clone())),
-        Some((_, r)) => Err(cx.throw_type(&format!("{}: a link failed in this context, which takes no more modules", r.name))),
+        Some((_, r)) => {
+            Err(cx.throw_type(&format!("{}: a link failed in this context, which takes no more modules", r.name)))
+        }
         None => Err(cx.throw_type("not a context of this run (vm.createContext's)")),
     }
 }
@@ -328,7 +339,11 @@ fn realm_link(tool: &Rc<Tool>, cx: &Context, args: &[Val]) -> JsResult<Val> {
             std::mem::forget(compiled);
             let dead: Vec<RealmModule> = {
                 let mut modules = tool.modules.borrow_mut();
-                modules.iter_mut().filter(|m| m.as_ref().is_some_and(|m| m.realm == realm)).filter_map(Option::take).collect()
+                modules
+                    .iter_mut()
+                    .filter(|m| m.as_ref().is_some_and(|m| m.realm == realm))
+                    .filter_map(Option::take)
+                    .collect()
             };
             std::mem::forget(dead);
             Err(t)
@@ -359,7 +374,8 @@ fn realm_evaluate(tool: &Rc<Tool>, cx: &Context, args: &[Val]) -> JsResult<Val> 
 
 fn realm_namespace(tool: &Rc<Tool>, cx: &Context, args: &[Val]) -> JsResult<Val> {
     let mid = record_index(cx, &arg(cx, args, 0))?;
-    let found = tool.modules.borrow().get(mid).and_then(Option::as_ref).map(|m| (m.realm, m.def, m.evaluated.is_some()));
+    let found =
+        tool.modules.borrow().get(mid).and_then(Option::as_ref).map(|m| (m.realm, m.def, m.evaluated.is_some()));
     let Some((realm, def, evaluated)) = found else { return Err(cx.throw_type("this module's context is gone")) };
     if !evaluated {
         return Err(cx.throw_type(

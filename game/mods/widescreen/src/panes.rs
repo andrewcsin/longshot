@@ -307,7 +307,8 @@ impl Ui {
         }
         let map_page =
             n.class.map_layout && (n.map_mode == MapMode::Page || (n.map_mode == MapMode::Unscoped && n.as_menu));
-        if parent == 0 && (!n.class.hud || map_page) && !whole && n.class.lkind != LayoutKind::Held && shape.fit != 1.0 {
+        if parent == 0 && (!n.class.hud || map_page) && !whole && n.class.lkind != LayoutKind::Held && shape.fit != 1.0
+        {
             // (a menu's root on a narrower screen: smaller to fit its width, about the canvas's middle; what is in it
             // is made from it)
             mem.scale_transform(pane, 9, shape.fit);

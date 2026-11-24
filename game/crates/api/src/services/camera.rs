@@ -157,7 +157,9 @@ impl CameraService {
 
     fn publish(&self) {
         match self.over.iter().next() {
-            Some((_, _, o)) => oot::camera::set(true, o.eye, o.target, if o.fov > 0.0 { o.fov.to_radians() } else { 0.0 }),
+            Some((_, _, o)) => {
+                oot::camera::set(true, o.eye, o.target, if o.fov > 0.0 { o.fov.to_radians() } else { 0.0 })
+            }
             None => oot::camera::set(false, [0.0; 3], [0.0; 3], 0.0),
         }
     }
@@ -263,12 +265,16 @@ impl Services {
             let mut c = self.camera.borrow_mut();
             let first = c.pauses.len() == 0;
             let Some(h) = c.pauses.insert(&id, LiveKey::default()) else {
-                return Err(ApiError::limit(format!("{HOLDS_MAX} pauses are held at once, all mods together: release one first")));
+                return Err(ApiError::limit(format!(
+                    "{HOLDS_MAX} pauses are held at once, all mods together: release one first"
+                )));
             };
             // (the first: the game asked; the others count on it)
             if first && !oot::pause::hold(main, true) {
                 c.pauses.remove(&id, h);
-                return Err(ApiError::context("the game cannot be held still now (its pause manager is not there yet)"));
+                return Err(ApiError::context(
+                    "the game cannot be held still now (its pause manager is not there yet)",
+                ));
             }
             h
         };
@@ -296,7 +302,9 @@ impl Services {
         let mut c = self.camera.borrow_mut();
         let first = c.hides.len() == 0;
         let Some(h) = c.hides.insert(id, LiveKey::default()) else {
-            return Err(ApiError::limit(format!("{HOLDS_MAX} hides are held at once, all mods together: release one first")));
+            return Err(ApiError::limit(format!(
+                "{HOLDS_MAX} hides are held at once, all mods together: release one first"
+            )));
         };
         if first && !oot::pause::hud_hide(main, true) {
             c.hides.remove(id, h);
@@ -371,7 +379,13 @@ impl CameraApi for Services {
             Some(f) if f > 0.0 => Some(f),
             _ => v.fov.map(f64::to_degrees),
         };
-        Ok(Some(CameraState { frame: self.frame_no(), position: v3(v.eye), target: v3(v.target), fov, overridden: over.is_some() }))
+        Ok(Some(CameraState {
+            frame: self.frame_no(),
+            position: v3(v.eye),
+            target: v3(v.target),
+            fov,
+            overridden: over.is_some(),
+        }))
     }
 
     fn r#override(&self, cx: &mut CallCx<'_>, rig: &CameraRig) -> ApiResult<Handle> {
@@ -388,13 +402,18 @@ impl CameraApi for Services {
                 return Err(ApiError::context("the mod overrides the camera already: release that override first"));
             }
             c.read_view().ok_or_else(|| {
-                ApiError::context("there is no gameplay camera now (the title screen, a map loading): override it in play")
+                ApiError::context(
+                    "there is no gameplay camera now (the title screen, a map loading): override it in play",
+                )
             })?
         };
         self.claims.borrow_mut().take(main, id.as_str(), "camera")?;
         let h = {
             let mut c = self.camera.borrow_mut();
-            let h = c.over.insert(&id, Override { eye: v.eye, target: v.target, fov: rig.fov.unwrap_or(0.0), key: LiveKey::default() });
+            let h = c.over.insert(
+                &id,
+                Override { eye: v.eye, target: v.target, fov: rig.fov.unwrap_or(0.0), key: LiveKey::default() },
+            );
             c.publish();
             h
         };
@@ -419,10 +438,14 @@ impl CameraOverrideApi for Services {
         let mut c = self.camera.borrow_mut();
         let o = c.over.get_mut(cx.mod_id, this).ok_or_else(|| ApiError::stale("override"))?;
         if far_off(position) {
-            return Err(ApiError::argument(format!("the position is more than {CAMERA_FAR:.0} m from the world's origin")));
+            return Err(ApiError::argument(format!(
+                "the position is more than {CAMERA_FAR:.0} m from the world's origin"
+            )));
         }
         if distance(o.target, position) < 0.01 {
-            return Err(ApiError::argument("the position is on the target (less than 0.01 m from it): move the target first"));
+            return Err(ApiError::argument(
+                "the position is on the target (less than 0.01 m from it): move the target first",
+            ));
         }
         o.eye = [position.x, position.y, position.z];
         c.publish();
@@ -433,7 +456,9 @@ impl CameraOverrideApi for Services {
         let mut c = self.camera.borrow_mut();
         let o = c.over.get_mut(cx.mod_id, this).ok_or_else(|| ApiError::stale("override"))?;
         if far_off(target) {
-            return Err(ApiError::argument(format!("the target is more than {CAMERA_FAR:.0} m from the world's origin")));
+            return Err(ApiError::argument(format!(
+                "the target is more than {CAMERA_FAR:.0} m from the world's origin"
+            )));
         }
         let d = distance(o.eye, target);
         if d < 0.01 {

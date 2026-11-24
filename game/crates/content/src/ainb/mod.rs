@@ -429,8 +429,11 @@ impl Ainb {
         let (g, total) = self.blackboard();
         let mut any = false;
         for s in 0..SLOTS {
-            let (count, first, voff) =
-                (usize::from(self.u16(g + 8 * s)), usize::from(self.u16(g + 8 * s + 2)), usize::from(self.u16(g + 8 * s + 4)));
+            let (count, first, voff) = (
+                usize::from(self.u16(g + 8 * s)),
+                usize::from(self.u16(g + 8 * s + 2)),
+                usize::from(self.u16(g + 8 * s + 4)),
+            );
             for k in 0..count {
                 o.push_str(if any { ",\n  {\"type\": \"" } else { "\n  {\"type\": \"" });
                 any = true;
@@ -518,7 +521,8 @@ impl Ainb {
         any = false;
         if let Some(body) = self.body_of(i) {
             for lt in 0..LINK_TYPES {
-                let (count, first) = (usize::from(self.byte(body + 0x90 + 2 * lt)), usize::from(self.byte(body + 0x91 + 2 * lt)));
+                let (count, first) =
+                    (usize::from(self.byte(body + 0x90 + 2 * lt)), usize::from(self.byte(body + 0x91 + 2 * lt)));
                 for k in 0..count {
                     let Some(e) = self.link_entry(body, first + k) else { continue };
                     o.push_str(if any { ", " } else { "" });
@@ -725,8 +729,11 @@ impl Ainb {
         };
         let (g, total) = self.blackboard();
         for s in 0..SLOTS {
-            let (count, first, voff) =
-                (usize::from(self.u16(g + 8 * s)), usize::from(self.u16(g + 8 * s + 2)), usize::from(self.u16(g + 8 * s + 4)));
+            let (count, first, voff) = (
+                usize::from(self.u16(g + 8 * s)),
+                usize::from(self.u16(g + 8 * s + 2)),
+                usize::from(self.u16(g + 8 * s + 4)),
+            );
             for k in 0..count {
                 if self.str_at(self.u32(g + 0x38 + 8 * (first + k)) & 0x3F_FFFF) != Some(name.as_bytes()) {
                     continue;
@@ -754,7 +761,8 @@ impl Ainb {
         }
         // (link type 2: its children)
         let body = self.body_of(i);
-        let (count, first) = body.map_or((0, 0), |b| (usize::from(self.byte(b + 0x94)), usize::from(self.byte(b + 0x95))));
+        let (count, first) =
+            body.map_or((0, 0), |b| (usize::from(self.byte(b + 0x94)), usize::from(self.byte(b + 0x95))));
         let Some(l) = o.get("link").and_then(Json::as_f64).and_then(|n| whole_below(n, count as u32)) else {
             return Err(AinbError::Link(format!(
                 "link: node {i} has {count} children: \"link\" is 0 to {}",
@@ -1105,9 +1113,19 @@ mod tests {
     #[test]
     fn shows_the_tree_as_json() {
         let j = Ainb::read(&sample()).unwrap().to_json();
-        assert!(j.starts_with(r#"{"version": 1032, "name": "Test", "category": "AI", "commands": [{"name": "Root", "root": 0}],"#), "{j}");
+        assert!(
+            j.starts_with(
+                r#"{"version": 1032, "name": "Test", "category": "AI", "commands": [{"name": "Root", "root": 0}],"#
+            ),
+            "{j}"
+        );
         assert!(j.contains(r#"{"type": "int", "name": "Count", "flags": 0, "value": 3}, {"type": "string", "name": "BoneName", "flags": 0, "value": "Head"}"#), "{j}");
-        assert!(j.contains(r#""inputs": [{"type": "float", "name": "Speed", "from": -1, "output": -1, "flags": 0, "value": 1.5}]"#), "{j}");
+        assert!(
+            j.contains(
+                r#""inputs": [{"type": "float", "name": "Speed", "from": -1, "output": -1, "flags": 0, "value": 1.5}]"#
+            ),
+            "{j}"
+        );
         assert!(j.contains(r#""links": [{"type": 2, "to": 1, "name": "Child"}]"#), "{j}");
         assert!(j.contains("\n  {\"type\": \"int\", \"name\": \"Hp\", \"value\": 7},\n  {\"type\": \"float\", \"name\": \"Rate\", \"value\": 0.5}]}\n"), "{j}");
         assert!(json::parse(j.as_bytes()).is_ok(), "the view is JSON");
@@ -1129,16 +1147,46 @@ mod tests {
     fn refuses_changes_with_the_c_s_reasons() {
         let mut a = Ainb::read(&sample()).unwrap();
         let why = |a: &mut Ainb, t: &str| a.change(&op(t)).unwrap_err().to_string();
-        assert_eq!(why(&mut a, r#"{"op": "param", "node": 0, "name": "Count", "value": 1.5}"#), "node 0's param Count is an int: a whole number of 32 bits");
-        assert_eq!(why(&mut a, r#"{"op": "param", "node": 7, "name": "Count", "value": 1}"#), "param: the tree has no node 7 (it has 2)");
-        assert_eq!(why(&mut a, r#"{"op": "param", "node": "Nope", "name": "Count", "value": 1}"#), "param: the tree has no node Nope");
-        assert_eq!(why(&mut a, r#"{"op": "param", "node": 0, "name": "Nope", "value": 1}"#), "param: node 0 has no parameter Nope");
-        assert_eq!(why(&mut a, r#"{"op": "input", "node": 1, "name": "AttachBoneName", "value": "x"}"#), "node 1's input AttachBoneName is fed by another node (0): its value is not used");
-        assert_eq!(why(&mut a, r#"{"op": "param", "node": 0, "name": "Count"}"#), "node 0's param Count has no \"value\"");
-        assert_eq!(why(&mut a, r#"{"op": "link", "node": 0, "link": 0, "to": 0}"#), "link: node 0 would lead to itself");
-        assert_eq!(why(&mut a, r#"{"op": "link", "node": 1, "link": 0, "to": 0}"#), "link: node 1 has 0 children: \"link\" is 0 to -1");
-        assert_eq!(why(&mut a, r#"{"op": "root", "command": 3, "to": 0}"#), "root: \"command\" is one of the tree's 1 commands, by its index or name");
-        assert_eq!(why(&mut a, r#"{"op": "blackboard", "name": "Hp", "value": true}"#), "the blackboard's Hp is an int: a whole number of 32 bits");
+        assert_eq!(
+            why(&mut a, r#"{"op": "param", "node": 0, "name": "Count", "value": 1.5}"#),
+            "node 0's param Count is an int: a whole number of 32 bits"
+        );
+        assert_eq!(
+            why(&mut a, r#"{"op": "param", "node": 7, "name": "Count", "value": 1}"#),
+            "param: the tree has no node 7 (it has 2)"
+        );
+        assert_eq!(
+            why(&mut a, r#"{"op": "param", "node": "Nope", "name": "Count", "value": 1}"#),
+            "param: the tree has no node Nope"
+        );
+        assert_eq!(
+            why(&mut a, r#"{"op": "param", "node": 0, "name": "Nope", "value": 1}"#),
+            "param: node 0 has no parameter Nope"
+        );
+        assert_eq!(
+            why(&mut a, r#"{"op": "input", "node": 1, "name": "AttachBoneName", "value": "x"}"#),
+            "node 1's input AttachBoneName is fed by another node (0): its value is not used"
+        );
+        assert_eq!(
+            why(&mut a, r#"{"op": "param", "node": 0, "name": "Count"}"#),
+            "node 0's param Count has no \"value\""
+        );
+        assert_eq!(
+            why(&mut a, r#"{"op": "link", "node": 0, "link": 0, "to": 0}"#),
+            "link: node 0 would lead to itself"
+        );
+        assert_eq!(
+            why(&mut a, r#"{"op": "link", "node": 1, "link": 0, "to": 0}"#),
+            "link: node 1 has 0 children: \"link\" is 0 to -1"
+        );
+        assert_eq!(
+            why(&mut a, r#"{"op": "root", "command": 3, "to": 0}"#),
+            "root: \"command\" is one of the tree's 1 commands, by its index or name"
+        );
+        assert_eq!(
+            why(&mut a, r#"{"op": "blackboard", "name": "Hp", "value": true}"#),
+            "the blackboard's Hp is an int: a whole number of 32 bits"
+        );
         assert_eq!(why(&mut a, r#"{"op": "nope"}"#), "a change's \"op\" is param, input, blackboard, link or root");
         assert_eq!(a.bytes(), sample().as_slice(), "nothing refused was written");
     }
@@ -1182,7 +1230,10 @@ mod tests {
         assert!(j.contains(r#""name": "Count", "flags": 0, "value": 5}"#));
 
         let bad = br#"{"tree": 1, "name": "New", "from": "AI/x.ainb", "patch": [{"op": "param", "node": 9, "name": "Count", "value": 5}]}"#;
-        assert_eq!(tree(&pack, bad, None).unwrap_err().to_string(), "patch[0]: param: the tree has no node 9 (it has 2)");
+        assert_eq!(
+            tree(&pack, bad, None).unwrap_err().to_string(),
+            "patch[0]: param: the tree has no node 9 (it has 2)"
+        );
         let missing = br#"{"tree": 1, "name": "New", "from": "AI/y.ainb"}"#;
         assert!(matches!(tree(&pack, missing, None), Err(AinbError::NoMember(m)) if m == "AI/y.ainb"));
         assert!(matches!(tree(&pack, br#"{"tree": 1, "from": "AI/x.ainb"}"#, None), Err(AinbError::NotTreeChanges)));

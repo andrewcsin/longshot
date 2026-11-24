@@ -44,7 +44,12 @@ struct Engine {
 }
 
 impl ScriptHost for Engine {
-    fn start(&mut self, _: &MainThread, _: &mut Services, _: &crate::script::ScriptMod) -> Result<(), crate::script::StartError> {
+    fn start(
+        &mut self,
+        _: &MainThread,
+        _: &mut Services,
+        _: &crate::script::ScriptMod,
+    ) -> Result<(), crate::script::StartError> {
         Ok(())
     }
     fn frame_begin(&mut self, _: &MainThread, _: u64) {}
@@ -58,7 +63,14 @@ impl ScriptHost for Engine {
     fn deliver(&mut self, _: &MainThread, _: &mut Services, id: &ModId, kind: &str, args: &[Value]) {
         self.delivered.push((id.to_string(), kind.to_owned(), args.to_vec()));
     }
-    fn settle_now(&mut self, _: &MainThread, _: &mut Services, id: &ModId, promise: u64, result: Result<Value, ApiError>) -> bool {
+    fn settle_now(
+        &mut self,
+        _: &MainThread,
+        _: &mut Services,
+        id: &ModId,
+        promise: u64,
+        result: Result<Value, ApiError>,
+    ) -> bool {
         self.settled.push((id.to_string(), promise, result));
         true
     }
@@ -139,7 +151,11 @@ fn a_socket_opens_talks_and_closes() {
     let v = engine.settled[0].2.clone().unwrap();
     assert_eq!(
         v,
-        Value::List(vec![Value::Int(i64::from(conn)), Value::String("b".into()), Value::String("wss://x.org/ws".into())])
+        Value::List(vec![
+            Value::Int(i64::from(conn)),
+            Value::String("b".into()),
+            Value::String("wss://x.org/ws".into())
+        ])
     );
     assert_eq!(engine.delivered[0].1, "net-message");
     assert_eq!(engine.delivered[0].2[1], Value::String("hi".into()));
@@ -161,7 +177,10 @@ fn a_fetch_gathers_its_answer_and_settles_once_it_ended() {
         let e = s.net_fetch(&mut cx, "https://x.org", "GET", &headers, &Value::String("b".into()), 30.0).unwrap_err();
         assert_eq!(e.class, ErrorClass::Argument);
         let own = Value::Json(Json::parse("{\"Host\":\"y\"}").unwrap());
-        assert_eq!(s.net_fetch(&mut cx, "https://x.org", "GET", &own, &Value::Null, 30.0).unwrap_err().class, ErrorClass::Argument);
+        assert_eq!(
+            s.net_fetch(&mut cx, "https://x.org", "GET", &own, &Value::Null, 30.0).unwrap_err().class,
+            ErrorClass::Argument
+        );
         assert_eq!(s.net_fetch(&mut cx, "https://x.org/a", "GET", &headers, &Value::Null, 500.0), Ok(Value::Null));
     }
     let (_, conn, open) = fake::opens().remove(0);

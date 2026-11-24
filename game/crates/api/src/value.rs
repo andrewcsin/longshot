@@ -44,7 +44,10 @@ impl Json {
     /// finite. `ArgumentError` naming what is wrong otherwise.
     pub fn parse(text: &str) -> ApiResult<Self> {
         if text.len() > VALUE_BYTES {
-            return Err(ApiError::argument(format!("a value of {} bytes is past the {VALUE_BYTES} a value holds", text.len())));
+            return Err(ApiError::argument(format!(
+                "a value of {} bytes is past the {VALUE_BYTES} a value holds",
+                text.len()
+            )));
         }
         let v: serde_json::Value =
             serde_json::from_str(text).map_err(|e| ApiError::argument(format!("not a value: {e}")))?;
@@ -56,7 +59,8 @@ impl Json {
 
     /// A value made by the game side itself, written as JSON (and checked as [`Json::parse`] does).
     pub fn from_value(v: &serde_json::Value) -> ApiResult<Self> {
-        let text = serde_json::to_string(v).map_err(|e| ApiError::host(format!("a value could not be written: {e}")))?;
+        let text =
+            serde_json::to_string(v).map_err(|e| ApiError::host(format!("a value could not be written: {e}")))?;
         Self::parse(&text)
     }
 

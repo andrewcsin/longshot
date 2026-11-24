@@ -201,7 +201,10 @@ impl Shared {
             if let Some(s) = SiteId::by_name(&l.engine) {
                 chain::report_clash(s, &l.owner, "the game");
             }
-            self.note(&l.owner, format!("Both {} and the game answer at the site {site}: {}'s answer is used", l.owner, l.owner));
+            self.note(
+                &l.owner,
+                format!("Both {} and the game answer at the site {site}: {}'s answer is used", l.owner, l.owner),
+            );
             return;
         };
         if w.owner == l.owner {
@@ -230,7 +233,9 @@ impl Shared {
                 ));
             }
         }
-        let said = |at: &str| format!("Both {} and {} answer at the site {at}: {}'s answer is used", l.owner, w.owner, w.owner);
+        let said = |at: &str| {
+            format!("Both {} and {} answer at the site {at}: {}'s answer is used", l.owner, w.owner, w.owner)
+        };
         self.note(&l.owner, said(site));
         self.note(&w.owner, said(wsite));
     }
@@ -294,7 +299,12 @@ fn engine_visit(shared: &Shared, row: usize, cx: &mut SiteCx<'_, '_>) -> i32 {
     let saved = PASSING.with(Cell::get);
     // (another mod's handler on this site is outside this one: its answer so far is passed in)
     let inner = saved.site == Some(site);
-    let mut hv = HookVisit { visit: v, answer: inner && saved.answer, given: if inner { saved.given } else { None }, wrote: false };
+    let mut hv = HookVisit {
+        visit: v,
+        answer: inner && saved.answer,
+        given: if inner { saved.given } else { None },
+        wrote: false,
+    };
     if ip.visit(row, &mut hv).is_none() {
         shared.missed.fetch_add(1, Ordering::Relaxed);
     }
@@ -451,7 +461,10 @@ fn parse_arg(s: &str) -> Option<(Arg, String)> {
     if !allowed.contains(&ty) || n > if matches!(r, b'x' | b'w') { 30 } else { 31 } {
         return None;
     }
-    if name.len() >= 32 || !name.starts_with(|c: char| c.is_ascii_lowercase()) || !name.chars().all(|c| c.is_ascii_alphanumeric()) {
+    if name.len() >= 32
+        || !name.starts_with(|c: char| c.is_ascii_lowercase())
+        || !name.chars().all(|c| c.is_ascii_alphanumeric())
+    {
         return None;
     }
     Some((Arg { reg: r, n, ty: arg_type(ty)? }, name.to_owned()))
@@ -466,7 +479,13 @@ fn parse_line(line: &str, format: u8) -> Option<Row> {
     }
     let note = f[want - 1];
     let engine = if want == 12 { f[10] } else { "-" };
-    if f[0].is_empty() || f[0].len() >= 160 || f[1].len() >= 80 || f[2].is_empty() || f[2].len() >= 64 || engine.len() >= 64 {
+    if f[0].is_empty()
+        || f[0].len() >= 160
+        || f[1].len() >= 80
+        || f[2].is_empty()
+        || f[2].len() >= 64
+        || engine.len() >= 64
+    {
         return None;
     }
     let mut r = Row {
@@ -519,7 +538,8 @@ fn parse_line(line: &str, format: u8) -> Option<Row> {
         return None;
     }
     r.answers = f[7] == "1" || f[6] == "branch" || f[6] == "allow";
-    if (r.shape == Shape::Data) != (f[8] == "mul_f32" || f[8] == "scale_f32") || (r.shape != Shape::Data && f[8] != "-") {
+    if (r.shape == Shape::Data) != (f[8] == "mul_f32" || f[8] == "scale_f32") || (r.shape != Shape::Data && f[8] != "-")
+    {
         return None;
     }
     if r.worker && (r.shape == Shape::Filter || (r.shape == Shape::Event && r.answers)) {
@@ -616,7 +636,8 @@ fn read_list(text: &str) -> Option<(Vec<Row>, usize)> {
         if !rows[i].built() || rows[i].place != 0 {
             continue;
         }
-        let same = |a: &Row, b: &Row| b.built() && if a.slot.is_some() { a.slot == b.slot } else { a.engine == b.engine };
+        let same =
+            |a: &Row, b: &Row| b.built() && if a.slot.is_some() { a.slot == b.slot } else { a.engine == b.engine };
         let members: Vec<usize> = (i..rows.len()).filter(|&k| same(&rows[i], &rows[k])).collect();
         let chain = members.len();
         for (p, k) in members.into_iter().enumerate() {
@@ -728,7 +749,10 @@ impl Services {
         let Ok(bytes) = self.disk.read(path, HOOKS_LIST_MAX) else { return 0 };
         let text = String::from_utf8_lossy(&bytes);
         let Some((rows, bad)) = read_list(&text) else {
-            host_sys::log::warn(&format!("mods: {} is not a list this Longshot reads: no mod's own sites are used", path.display()));
+            host_sys::log::warn(&format!(
+                "mods: {} is not a list this Longshot reads: no mod's own sites are used",
+                path.display()
+            ));
             return 0;
         };
         if bad > 0 {
@@ -786,13 +810,25 @@ impl Services {
     /// lent; the host's [`InPlace`] calls it): `row`'s listeners, and for a slot every row of its chain in turn, each
     /// filter seeing the arguments as the one before left them and the answer so far. The site's answer, and whether
     /// `visit`'s values are to be written back.
-    pub fn visit_now(&mut self, main: &MainThread, scripts: &mut dyn ScriptHost, row: usize, visit: &mut HookVisit) -> Answer {
+    pub fn visit_now(
+        &mut self,
+        main: &MainThread,
+        scripts: &mut dyn ScriptHost,
+        row: usize,
+        visit: &mut HookVisit,
+    ) -> Answer {
         let (chain, shared) = {
             let h = self.hooks.get_mut();
             let chain: Vec<(usize, Row)> = match h.rows.get(row) {
                 None => Vec::new(),
                 Some(r) => match r.slot {
-                    Some(s) => h.rows.iter().enumerate().filter(|(_, x)| x.slot == Some(s)).map(|(i, x)| (i, x.clone())).collect(),
+                    Some(s) => h
+                        .rows
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, x)| x.slot == Some(s))
+                        .map(|(i, x)| (i, x.clone()))
+                        .collect(),
                     None => vec![(row, r.clone())],
                 },
             };
@@ -810,7 +846,9 @@ impl Services {
                     let _ = scripts.call_kept(main, self, m, *cb, &[args, Value::Bool(visit.answer)], &at);
                     continue;
                 }
-                let Some((draft, answer)) = scripts.hook_filter(main, self, m, *cb, args, visit.answer, &at) else { continue };
+                let Some((draft, answer)) = scripts.hook_filter(main, self, m, *cb, args, visit.answer, &at) else {
+                    continue;
+                };
                 match draft_back(&r.args, &r.arg_index, &draft, &visit.visit) {
                     Ok(v) => {
                         visit.visit = v;
@@ -916,7 +954,10 @@ impl Services {
                 "the game was not built with site {site:?}: {}",
                 if r.note.is_empty() { "it did not resolve" } else { &r.note }
             ),
-            _ => format!("no site {:?} in this game's build of the mod's sites.toml", site.chars().take(64).collect::<String>()),
+            _ => format!(
+                "no site {:?} in this game's build of the mod's sites.toml",
+                site.chars().take(64).collect::<String>()
+            ),
         };
         ApiError::new(ErrorClass::UnknownName, m)
     }
@@ -946,7 +987,10 @@ impl HooksApi for Services {
             return Err(Self::row_unknown(Some(r), site));
         }
         if r.shape == Shape::Data {
-            return Err(ApiError::argument(format!("site {:?} is a data rule: it has no listener (setValue sets what it applies)", r.name)));
+            return Err(ApiError::argument(format!(
+                "site {:?} is a data rule: it has no listener (setValue sets what it applies)",
+                r.name
+            )));
         }
         if r.listeners.len() >= HOOKS_LISTENERS {
             return Err(ApiError::limit(format!(
@@ -1070,7 +1114,13 @@ mod tests {
         let ok = draft_back(
             &args,
             &idx,
-            &draft(Value::Int(255), Value::String("-2".into()), Value::Number(1.5), Value::Bool(true), Value::Number(4096.0)),
+            &draft(
+                Value::Int(255),
+                Value::String("-2".into()),
+                Value::Number(1.5),
+                Value::Bool(true),
+                Value::Number(4096.0),
+            ),
             &visit,
         )
         .unwrap();
@@ -1099,7 +1149,10 @@ mod tests {
         let (rows, bad) = read_list(text).unwrap();
         assert_eq!(bad, 0);
         assert!(rows[0].built() && rows[0].chain == 1);
-        assert!(!rows[1].built() && rows[1].note.contains("outcome"), "an outcome site is listed with the chain's note");
+        assert!(
+            !rows[1].built() && rows[1].note.contains("outcome"),
+            "an outcome site is listed with the chain's note"
+        );
         assert!(!rows[2].built() && rows[2].note.contains("no hook site"));
         let mut h = HooksService::default();
         h.install(rows);

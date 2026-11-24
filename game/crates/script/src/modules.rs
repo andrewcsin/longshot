@@ -98,7 +98,9 @@ pub(crate) fn normalize(m: &ModState, base: &str, name: &str) -> JsResult<String
     }
     if let Some(id) = name.strip_prefix("mod:") {
         if m.place == Place::Content {
-            return Err(cx.throw_reference(&format!("import \"{name}\" in the content module: no other mod runs yet (spec 6.2)")));
+            return Err(cx.throw_reference(&format!(
+                "import \"{name}\" in the content module: no other mod runs yet (spec 6.2)"
+            )));
         }
         mod_exports(m, id).map_err(|why| cx.throw_reference(&why))?;
         return Ok(name.into());
@@ -145,7 +147,9 @@ pub(crate) fn compile_module(m: &ModState, name: &str) -> JsResult<Val> {
     let made = m.made.borrow().iter().find(|s| s.name == name).map(|s| s.src.clone().into_bytes());
     let bytes = match made {
         Some(b) => b,
-        None => files::read_file(&m.root, rel, MODULE_MAX).map_err(|why| cx.throw_reference(&format!("{rel}: {why}")))?,
+        None => {
+            files::read_file(&m.root, rel, MODULE_MAX).map_err(|why| cx.throw_reference(&format!("{rel}: {why}")))?
+        }
     };
     let src = match String::from_utf8(bytes) {
         Ok(s) if !s.contains('\0') => s,
@@ -305,7 +309,8 @@ pub(crate) fn js_module(m: &ModState, name: &str, src: &str, path: &'static str)
     let made = match have {
         Some(v) => v,
         None => {
-            let f = cx.eval_global(src, &format!("<longshot/{}>", if group == "together" { "mods" } else { group }), true)?;
+            let f =
+                cx.eval_global(src, &format!("<longshot/{}>", if group == "together" { "mods" } else { group }), true)?;
             // (native with no prototype: what the source asks of it is its own or nothing, never a name a mod put on
             // Object.prototype before its first import)
             let null = cx.null();
@@ -339,7 +344,9 @@ pub(crate) fn js_module(m: &ModState, name: &str, src: &str, path: &'static str)
     if cx.is_object(&obj) {
         return Ok(obj);
     }
-    Err(cx.throw_reference(&format!("import \"{name}\": Longshot's JavaScript for it does not make it (a bug in Longshot)")))
+    Err(cx.throw_reference(&format!(
+        "import \"{name}\": Longshot's JavaScript for it does not make it (a bug in Longshot)"
+    )))
 }
 
 #[cfg(test)]

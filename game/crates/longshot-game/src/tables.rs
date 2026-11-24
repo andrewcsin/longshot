@@ -51,7 +51,13 @@ pub extern "C" fn hos_rules_hit(target: u64, old: u32, hit: u32) -> u32 {
 
 /// `rules.lifeInitMax`: the maximum life to store.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn hos_rules_spawn_max(_c: *mut Ctx, t: *const c_void, target: u64, cell: u64, value: u32) -> u32 {
+pub unsafe extern "C" fn hos_rules_spawn_max(
+    _c: *mut Ctx,
+    t: *const c_void,
+    target: u64,
+    cell: u64,
+    value: u32,
+) -> u32 {
     // SAFETY: the site hands the published rules.spawn table.
     match unsafe { table::<SpawnTable>(t) } {
         Some(t) => oot::rules::spawn_max(t, target, cell, value),

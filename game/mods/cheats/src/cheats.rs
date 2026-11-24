@@ -305,8 +305,11 @@ impl Cheats {
 
     /// Switches the data cheat `key` on or off, at once, and keeps its switch in `switches`.
     pub fn set(&mut self, key: &str, on: bool, switches: &mut impl SwitchStore) -> Result<&Cheat, CheatError> {
-        let cheat =
-            self.cheats.iter_mut().find(|c| c.key.as_str() == key).ok_or_else(|| CheatError::UnknownCheat(key.into()))?;
+        let cheat = self
+            .cheats
+            .iter_mut()
+            .find(|c| c.key.as_str() == key)
+            .ok_or_else(|| CheatError::UnknownCheat(key.into()))?;
         if cheat.kind != CheatKind::Data {
             return Err(CheatError::NotSwitchable { key: key.to_owned(), kind: cheat.kind.describe() });
         }
@@ -430,7 +433,11 @@ mod tests {
                 .find(|(m, _)| m == mod_folder)
                 .and_then(|(_, fs)| fs.as_ref()?.iter().find(|(n, _)| n == file))
                 .map(|(_, t)| t.clone())
-                .ok_or_else(|| CheatError::Read { mod_folder: mod_folder.into(), file: file.into(), why: "gone".into() })
+                .ok_or_else(|| CheatError::Read {
+                    mod_folder: mod_folder.into(),
+                    file: file.into(),
+                    why: "gone".into(),
+                })
         }
     }
 

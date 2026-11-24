@@ -554,7 +554,8 @@ impl Context {
             exotic: std::ptr::null(),
         };
         // SAFETY: a class id made and registered on the runtime, before any context, as the header asks.
-        let ok = unsafe { sys::JS_NewClassID(rt, &raw mut class) != 0 && sys::JS_NewClass(rt, class, &raw const def) >= 0 };
+        let ok =
+            unsafe { sys::JS_NewClassID(rt, &raw mut class) != 0 && sys::JS_NewClass(rt, class, &raw const def) >= 0 };
         if !ok {
             return None;
         }
@@ -660,9 +661,7 @@ impl Context {
         }
         let (mut off, mut len, mut per) = (0usize, 0usize, 0usize);
         // SAFETY: a live value; on success the buffer is a new reference, owned here.
-        let ab = unsafe {
-            sys::JS_GetTypedArrayBuffer(self.inner.cx, v.v, &raw mut off, &raw mut len, &raw mut per)
-        };
+        let ab = unsafe { sys::JS_GetTypedArrayBuffer(self.inner.cx, v.v, &raw mut off, &raw mut len, &raw mut per) };
         // SAFETY: a tag test.
         if unsafe { sys::lsq_is_exception(ab) } != 0 {
             // (not a typed array: QuickJS threw a TypeError, which is not ours to pass on)
@@ -1249,7 +1248,15 @@ impl Context {
         // SAFETY: the closure's box is the function's opaque, given back by closure_finalize when the function goes
         // (or here when it was not made).
         let v = unsafe {
-            sys::JS_NewCClosure(self.inner.cx, closure_trampoline, n.as_ptr(), Some(closure_finalize), length, 0, opaque)
+            sys::JS_NewCClosure(
+                self.inner.cx,
+                closure_trampoline,
+                n.as_ptr(),
+                Some(closure_finalize),
+                length,
+                0,
+                opaque,
+            )
         };
         // SAFETY: a tag test.
         if unsafe { sys::lsq_is_exception(v) } != 0 {
@@ -1432,7 +1439,6 @@ impl Val {
         drop(unsafe { std::ptr::read(&raw const me.cx) });
         v
     }
-
 }
 
 #[cfg(test)]

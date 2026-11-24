@@ -601,8 +601,8 @@ impl Spawner {
         matcher[8..].copy_from_slice(&(b + layout::BLOCK_REQUEST).to_le_bytes());
         let _ = mem::write_bytes(b, layout::BLOCK_MATCHER, &matcher);
         let sp = call_sp(g);
-        let pending = queue != 0
-            && call::spawn::queue_find(g, sp, queue, b + layout::BLOCK_MATCHER).is_ok_and(|x0| x0 & 1 != 0);
+        let pending =
+            queue != 0 && call::spawn::queue_find(g, sp, queue, b + layout::BLOCK_MATCHER).is_ok_and(|x0| x0 & 1 != 0);
         let _ = if pending {
             call::spawn::request_free(g, sp, request)
         } else {

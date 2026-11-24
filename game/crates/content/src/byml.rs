@@ -1102,7 +1102,8 @@ mod tests {
 
     #[test]
     fn refuses_a_nul_in_a_string() {
-        let doc = Document { big_endian: false, version: 7, root: Some(Node::Array(vec![Node::String(b"a\0".to_vec())])) };
+        let doc =
+            Document { big_endian: false, version: 7, root: Some(Node::Array(vec![Node::String(b"a\0".to_vec())])) };
         assert_eq!(doc.write(), Err(BymlError::Nul));
     }
 

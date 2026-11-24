@@ -433,7 +433,8 @@ pub struct Loader {
 }
 
 /// Why a mod with its own hook sites is held back while the game's build does not have them as they are now.
-const WAITS_BUILD: &str = "it waits for a build: Rebuild for mods in Longshot Builder puts its own hook sites into the game";
+const WAITS_BUILD: &str =
+    "it waits for a build: Rebuild for mods in Longshot Builder puts its own hook sites into the game";
 
 /// The order and the switches with no row: FNV-1a's offset basis (`game/mods.c`'s `MODS_KEY_NONE`).
 const KEY_NONE: u64 = 0xcbf2_9ce4_8422_2325;
@@ -442,11 +443,7 @@ const KEY_PRIME: u64 = 0x0000_0100_0000_01b3;
 
 /// Whether two host paths name the same file, as the C compared them (any case on Windows).
 fn same_path(a: &Path, b: &Path) -> bool {
-    if cfg!(windows) {
-        a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy())
-    } else {
-        a == b
-    }
+    if cfg!(windows) { a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy()) } else { a == b }
 }
 
 fn log(text: &str) {
@@ -579,7 +576,11 @@ impl Loader {
         match r.state {
             State::Running | State::Content => TestRow::Started {
                 id: r.id.clone(),
-                root: r.root.clone().or_else(|| r.chosen.map(|c| self.found[c].path.clone())).unwrap_or_else(|| r.path.clone()),
+                root: r
+                    .root
+                    .clone()
+                    .or_else(|| r.chosen.map(|c| self.found[c].path.clone()))
+                    .unwrap_or_else(|| r.path.clone()),
             },
             State::Pending => TestRow::Starting,
             _ => TestRow::Failed {
@@ -657,7 +658,10 @@ impl Loader {
     /// in the game until it is built again.
     fn exefs_status(&mut self) {
         let disk = Arc::clone(&self.cfg.disk);
-        let text = disk.read(&self.cfg.game_dir.join(EXEFS_LIST), OLD_LIST_MAX).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+        let text = disk
+            .read(&self.cfg.game_dir.join(EXEFS_LIST), OLD_LIST_MAX)
+            .map(|b| String::from_utf8_lossy(&b).into_owned())
+            .unwrap_or_default();
         let lines: Vec<Vec<&str>> =
             text.lines().filter(|l| !l.starts_with('#') && l.contains('\t')).map(|l| l.split('\t').collect()).collect();
         let applies = |kind: &str| kind == "code" || kind == "data";
@@ -754,7 +758,8 @@ impl Loader {
             let Some(bytes) = self.sites_toml(i) else { continue };
             let hash = format!("sha256:{}", system::hex(&system::sha256(&bytes)));
             let id = self.rows[i].id.clone();
-            let accepted = self.trust.entry(&id).and_then(|e| e.string("accepted")).flatten().is_some_and(|a| a == hash);
+            let accepted =
+                self.trust.entry(&id).and_then(|e| e.string("accepted")).flatten().is_some_and(|a| a == hash);
             let in_build = built.iter().any(|&(owner, h)| owner == id && h == hash);
             let r = &mut self.rows[i];
             // (its code is the start's: its switch never takes effect while the game runs)
@@ -774,11 +779,10 @@ impl Loader {
     fn sites_toml(&self, i: usize) -> Option<Vec<u8>> {
         let r = &self.rows[i];
         match r.kind {
-            RowKind::Manifest { package: false } => {
-                (self.cfg.disk.kind(&r.path.join("sites.toml")) == Some(EntryKind::File))
-                    .then(|| self.cfg.disk.read_inside(&r.path, "sites.toml", SITES_MAX).ok())
-                    .flatten()
-            }
+            RowKind::Manifest { package: false } => (self.cfg.disk.kind(&r.path.join("sites.toml"))
+                == Some(EntryKind::File))
+            .then(|| self.cfg.disk.read_inside(&r.path, "sites.toml", SITES_MAX).ok())
+            .flatten(),
             RowKind::Manifest { package: true } => {
                 let p = self.cfg.packages.open(&r.path).ok()?;
                 p.names().iter().any(|n| n == "sites.toml").then(|| p.read("sites.toml", SITES_MAX).ok()).flatten()
@@ -899,8 +903,9 @@ impl Loader {
             services.perms.get_mut().listed(&id, self.rows[i].listed_granted.as_deref(), system);
             services.set_manifest(&ModId::new(id.as_str()), self.manifest(&id));
         }
-        let mut pending: Vec<usize> =
-            (0..self.rows.len()).filter(|&i| self.rows[i].state == State::Pending && self.rows[i].chosen.is_some()).collect();
+        let mut pending: Vec<usize> = (0..self.rows.len())
+            .filter(|&i| self.rows[i].state == State::Pending && self.rows[i].chosen.is_some())
+            .collect();
         pending.sort_by_key(|&i| self.rows[i].load_order);
         for i in pending {
             self.prepare(main, services, i);
@@ -921,11 +926,16 @@ impl Loader {
                 // (a folder with mod.json brings no code by the emulator path: a manifest mod's code is the unsafe
                 // tier's, behind its own grant)
                 if exefs || cheats {
-                    log(&format!("mods: {rel}: its exefs patches and cheats are not applied: a folder with mod.json brings no code that way"));
+                    log(&format!(
+                        "mods: {rel}: its exefs patches and cheats are not applied: a folder with mod.json brings no code that way"
+                    ));
                 }
-                let broken = self.found.iter().rev().find(|f| &f.id == found_id).is_some_and(|f| !f.ok() && !f.misplaced);
+                let broken =
+                    self.found.iter().rev().find(|f| &f.id == found_id).is_some_and(|f| !f.ok() && !f.misplaced);
                 if broken && romfs {
-                    log(&format!("mods: {rel}: its mod.json cannot be read: its romfs folder is served as an emulator mod's"));
+                    log(&format!(
+                        "mods: {rel}: its mod.json cannot be read: its romfs folder is served as an emulator mod's"
+                    ));
                     id = None;
                 }
             }
@@ -991,7 +1001,12 @@ impl Loader {
         if !parent.is_some_and(|p| p.eq_ignore_ascii_case("exefs_patches")) {
             return false;
         }
-        self.cfg.disk.list(dir).unwrap_or_default().iter().any(|e| e.kind == EntryKind::File && e.name.as_deref().is_some_and(patch_name))
+        self.cfg
+            .disk
+            .list(dir)
+            .unwrap_or_default()
+            .iter()
+            .any(|e| e.kind == EntryKind::File && e.name.as_deref().is_some_and(patch_name))
     }
 
     /// A manifest's copy read (a folder's `mod.json`, or a package's): its row's id (`local/<rel>` when it cannot be
@@ -1066,7 +1081,9 @@ impl Loader {
             match dup {
                 None => out.push(r),
                 Some(d) => {
-                    if matches!(out[d].kind, RowKind::Manifest { package: true }) && matches!(r.kind, RowKind::Manifest { package: false }) {
+                    if matches!(out[d].kind, RowKind::Manifest { package: true })
+                        && matches!(r.kind, RowKind::Manifest { package: false })
+                    {
                         out[d] = r;
                     }
                 }
@@ -1236,7 +1253,10 @@ impl Loader {
             Err(crate::disk::DiskError::Missing) => {
                 imported = self.read_old_list();
                 if !imported {
-                    log(&format!("mods: no list yet ({}): every mod is on, in the order of the folders' names", path.display()));
+                    log(&format!(
+                        "mods: no list yet ({}): every mod is on, in the order of the folders' names",
+                        path.display()
+                    ));
                 }
             }
             Err(e) => {
@@ -1297,7 +1317,12 @@ impl Loader {
         let beside = self.cfg.game_dir.join("mods.json");
         let disk = Arc::clone(&self.cfg.disk);
         let to = self.cfg.list_path.clone();
-        if self.cfg.own_list || self.cfg.safe_start || same_path(&beside, &to) || disk.kind(&to).is_some() || disk.kind(&beside).is_none() {
+        if self.cfg.own_list
+            || self.cfg.safe_start
+            || same_path(&beside, &to)
+            || disk.kind(&to).is_some()
+            || disk.kind(&beside).is_none()
+        {
             return;
         }
         let text = match disk.read(&beside, list::LIST_MAX - 1) {
@@ -1319,7 +1344,11 @@ impl Loader {
                 to.display()
             ));
         } else {
-            log(&format!("mods: {} could not be copied to {}: this run keeps the game folder's", beside.display(), to.display()));
+            log(&format!(
+                "mods: {} could not be copied to {}: this run keeps the game folder's",
+                beside.display(),
+                to.display()
+            ));
             self.cfg.list_path = beside;
         }
     }
@@ -1336,7 +1365,9 @@ impl Loader {
         let note = self.cfg.cache_dir.join(LIST_NOTE);
         let list = &self.cfg.list_path;
         let text = list.to_str().map(|p| format!("{p}\n"));
-        let Some(text) = text.filter(|_| !same_path(&self.cfg.game_dir.join("mods.json"), list) && disk.kind(list).is_some()) else {
+        let Some(text) =
+            text.filter(|_| !same_path(&self.cfg.game_dir.join("mods.json"), list) && disk.kind(list).is_some())
+        else {
             if disk.kind(&note).is_some() {
                 disk.remove_file(&note);
             }
@@ -1424,7 +1455,10 @@ impl Loader {
             match disk.read(&path, list::LIST_MAX - 1).map(|t| ModsList::parse(&t)) {
                 Ok(Ok(now)) => self.list = now,
                 Err(crate::disk::DiskError::Io(why)) => {
-                    log(&format!("mods: {} cannot be opened now ({why}): the change is kept and written at the next one", path.display()));
+                    log(&format!(
+                        "mods: {} cannot be opened now ({why}): the change is kept and written at the next one",
+                        path.display()
+                    ));
                     self.unsaved = true;
                     return false;
                 }
@@ -1439,7 +1473,11 @@ impl Loader {
                         self.unsaved = true;
                         return false;
                     }
-                    log(&format!("mods: {} was not a list of mods: kept as {}, and a new list is written", path.display(), bad.display()));
+                    log(&format!(
+                        "mods: {} was not a list of mods: kept as {}, and a new list is written",
+                        path.display(),
+                        bad.display()
+                    ));
                     self.list = ModsList::default();
                 }
             }
@@ -1500,7 +1538,11 @@ impl Loader {
         self.list.mods = out;
         let text = self.list.write();
         if text.len() >= list::LIST_MAX {
-            log(&format!("mods: {} would be {} bytes, too large to be read again: left as it is, the change is not saved", path.display(), text.len()));
+            log(&format!(
+                "mods: {} would be {} bytes, too large to be read again: left as it is, the change is not saved",
+                path.display(),
+                text.len()
+            ));
             self.unsaved = true;
             return false;
         }
@@ -1521,7 +1563,9 @@ impl Loader {
     /// sandbox's broker, which keeps a grant taken back and nothing else: its yes to the rest lasts this run). `true`
     /// kept.
     fn trust_keep(&mut self, id: &str, key: &str, value: &str) -> bool {
-        let Some(p) = self.trust_path.clone().filter(|_| !self.cfg.safe_start && !self.tests_on()) else { return false };
+        let Some(p) = self.trust_path.clone().filter(|_| !self.cfg.safe_start && !self.tests_on()) else {
+            return false;
+        };
         let text = self.cfg.disk.read(&p, list::LIST_MAX - 1).ok();
         let kept = match trust::edit(text.as_deref(), id, key, value) {
             Ok(out) => {
@@ -1534,7 +1578,10 @@ impl Loader {
             }
         };
         if !kept {
-            log(&format!("mods: {id}: {key} could not be kept in {}: it is asked again at the next start", p.display()));
+            log(&format!(
+                "mods: {id}: {key} could not be kept in {}: it is asked again at the next start",
+                p.display()
+            ));
         }
         self.read_trust();
         kept
@@ -1544,7 +1591,8 @@ impl Loader {
     /// write from now on, and written now: the unsafe tier's in the trust file, the rest in `mods.json`.
     fn grants_save(&mut self, id: &str, all: &str) {
         let unsafe_now = trust::granted(None, Some(all)).unwrap_or_else(|| "[]".into());
-        let had = trust::granted(None, self.trust.entry(id).and_then(|e| e.raw("granted"))).unwrap_or_else(|| "[]".into());
+        let had =
+            trust::granted(None, self.trust.entry(id).and_then(|e| e.raw("granted"))).unwrap_or_else(|| "[]".into());
         if unsafe_now != had {
             self.trust_keep(id, "granted", &unsafe_now);
         }
@@ -1562,7 +1610,8 @@ impl Loader {
     /// there, the id's copies must all be in one place (one folder, or packages, which are versions). Why none counts,
     /// when none does.
     fn copies_clash(&self, id: &str) -> Option<String> {
-        let at_home = |f: &Found| f.ok() && !f.package && !f.system && f.rel.contains('/') && folder_matches(&f.rel, &f.id);
+        let at_home =
+            |f: &Found| f.ok() && !f.package && !f.system && f.rel.contains('/') && folder_matches(&f.rel, &f.id);
         let mut homes = 0;
         let mut a: Option<&Found> = None;
         let mut b: Option<&Found> = None;
@@ -1594,12 +1643,15 @@ impl Loader {
         if self.copies_clash(&f.id).is_some() {
             return true;
         }
-        let at_home = |g: &Found| g.ok() && !g.package && !g.system && g.rel.contains('/') && folder_matches(&g.rel, &g.id);
+        let at_home =
+            |g: &Found| g.ok() && !g.package && !g.system && g.rel.contains('/') && folder_matches(&g.rel, &g.id);
         if self.found.iter().enumerate().any(|(j, g)| j != i && g.id == f.id && at_home(g)) {
             return !at_home(f);
         }
         let v = f.manifest.as_ref().map(|m| m.version);
-        self.found[..i].iter().any(|g| g.ok() && g.id == f.id && f.package && g.package && g.manifest.as_ref().map(|m| m.version) == v)
+        self.found[..i]
+            .iter()
+            .any(|g| g.ok() && g.id == f.id && f.package && g.package && g.manifest.as_ref().map(|m| m.version) == v)
     }
 
     fn resolve_with(&self, list: &[ListEntry<'_>], say: bool) -> (Vec<usize>, Resolution) {
@@ -1626,7 +1678,8 @@ impl Loader {
                 idx.push(i);
             }
         }
-        let installed: Vec<&ModManifest> = idx.iter().map(|&i| self.found[i].manifest.as_deref().expect("ok")).collect();
+        let installed: Vec<&ModManifest> =
+            idx.iter().map(|&i| self.found[i].manifest.as_deref().expect("ok")).collect();
         let features: Vec<&str> = self.cfg.features.iter().map(String::as_str).collect();
         let input = resolve::Input {
             installed: &installed,
@@ -1668,7 +1721,9 @@ impl Loader {
             if self.tests_on() && !self.rows[i].system {
                 // (a mod tested is granted what its manifest lists, as the run asks; of the unsafe tier only what the
                 // player's trust file grants it)
-                let trusted = trust::names(&trust::granted(None, self.trust.entry(&id).and_then(|e| e.raw("granted"))).unwrap_or_default());
+                let trusted = trust::names(
+                    &trust::granted(None, self.trust.entry(&id).and_then(|e| e.raw("granted"))).unwrap_or_default(),
+                );
                 granted = self.manifest(&id).map(|m| {
                     let names: Vec<String> = m
                         .all_permissions()
@@ -1683,7 +1738,9 @@ impl Loader {
             r.listed_granted = granted;
             let path = r.path.clone();
             if matches!(r.kind, RowKind::Manifest { package: false })
-                && [path.join("romfs"), path.join("patches")].iter().any(|p| self.cfg.disk.kind(p) == Some(EntryKind::Dir))
+                && [path.join("romfs"), path.join("patches")]
+                    .iter()
+                    .any(|p| self.cfg.disk.kind(p) == Some(EntryKind::Dir))
             {
                 self.rows[i].files = true;
             }
@@ -1719,8 +1776,10 @@ impl Loader {
             }
             list.push(i);
         }
-        let entries: Vec<ListEntry<'_>> =
-            list.iter().map(|&i| ListEntry { id: &self.rows[i].id, enabled: true, version: self.rows[i].version.as_deref() }).collect();
+        let entries: Vec<ListEntry<'_>> = list
+            .iter()
+            .map(|&i| ListEntry { id: &self.rows[i].id, enabled: true, version: self.rows[i].version.as_deref() })
+            .collect();
         let (idx, out) = self.resolve_with(&entries, true);
         drop(entries);
         for o in &out.off {
@@ -1836,7 +1895,8 @@ impl Loader {
             let r = &self.rows[i];
             warn(&format!("mods: {} {}: not started: {}", r.id, m.version, r.why));
             if r.state == State::Waits {
-                let missing: Vec<String> = m.permissions.iter().filter(|p| !services.perms.borrow().granted(&r.id).has(p)).cloned().collect();
+                let missing: Vec<String> =
+                    m.permissions.iter().filter(|p| !services.perms.borrow().granted(&r.id).has(p)).cloned().collect();
                 services.perms.get_mut().prompt_start(&m, missing, r.had_granted);
             }
             return false;
@@ -1862,7 +1922,12 @@ impl Loader {
                 self.rows[i].root = Some(root);
                 if m.entry.is_none() && self.found[c].native.is_none() {
                     // (a content module and no script: its content is added, its files served, nothing runs)
-                    log(&format!("mods: {} {}: loads (its content module only: {})", self.rows[i].id, m.version, m.content.as_deref().unwrap_or("")));
+                    log(&format!(
+                        "mods: {} {}: loads (its content module only: {})",
+                        self.rows[i].id,
+                        m.version,
+                        m.content.as_deref().unwrap_or("")
+                    ));
                     self.rows[i].set(State::Content, "");
                     return true;
                 }
@@ -1895,7 +1960,10 @@ impl Loader {
         for i in 0..self.rows.len() {
             let m = self.manifest(&self.rows[i].id);
             let r = &self.rows[i];
-            let live = r.is_manifest() && !r.system && r.state != State::Broken && m.as_deref().is_some_and(|m| row_live(r, m));
+            let live = r.is_manifest()
+                && !r.system
+                && r.state != State::Broken
+                && m.as_deref().is_some_and(|m| row_live(r, m));
             self.rows[i].live = live || (r.system && !r.required && r.state != State::Broken);
         }
         loop {
@@ -1991,7 +2059,12 @@ impl Loader {
         // (its grants as they are now: a start after the player took one back or granted one in the Mods tab)
         if !self.can_start(services, i) {
             if self.rows[i].state == State::Waits {
-                let missing: Vec<String> = m.permissions.iter().filter(|p| !services.perms.borrow().granted(id.as_str()).has(p)).cloned().collect();
+                let missing: Vec<String> = m
+                    .permissions
+                    .iter()
+                    .filter(|p| !services.perms.borrow().granted(id.as_str()).has(p))
+                    .cloned()
+                    .collect();
                 services.perms.get_mut().prompt_start(&m, missing, true);
             }
             warn(&format!("mods: {id}: not started: {}", self.rows[i].why));
@@ -2007,7 +2080,8 @@ impl Loader {
             return true;
         }
         if matches!(self.rows[i].kind, RowKind::ScriptSystem)
-            && let Err(e) = system::verify(self.cfg.disk.as_ref(), &self.cfg.system_table, &self.found[c].path, &id.as_str()[7..])
+            && let Err(e) =
+                system::verify(self.cfg.disk.as_ref(), &self.cfg.system_table, &self.found[c].path, &id.as_str()[7..])
         {
             // (its files checked again at each start: one changed since the game started is not run as Longshot's own)
             host_sys::log::error(&format!("script runtime: the built-in mod {id} did not start: {e}"));
@@ -2181,7 +2255,8 @@ impl Loader {
             }
             // (off, or on and a mod it needs is off now: the one the player turned off is named, the root of a chain)
             let off = if on { out.off_of(&r.id) } else { None };
-            let mut by = if on { off.and_then(|o| o.other.clone()).unwrap_or_else(|| "?".into()) } else { r.id.clone() };
+            let mut by =
+                if on { off.and_then(|o| o.other.clone()).unwrap_or_else(|| "?".into()) } else { r.id.clone() };
             let mut hops = 0;
             while let Some(j) = self.row(&by) {
                 if !(self.rows[j].live && self.rows[j].switch_on) || hops >= n {
@@ -2212,7 +2287,10 @@ impl Loader {
                 };
                 if let Some(n) = crate::services::event_number("lifecycle.stopping") {
                     let payload = crate::value::Value::Record(vec![
-                        ("reason".into(), crate::value::Value::String(if own { "disabled" } else { "dependency" }.into())),
+                        (
+                            "reason".into(),
+                            crate::value::Value::String(if own { "disabled" } else { "dependency" }.into()),
+                        ),
                         ("mod".into(), crate::value::Value::String(by.clone())),
                     ]);
                     scripts.fire(main, services, n, &payload, Some(&id));
@@ -2259,7 +2337,10 @@ impl Loader {
                             r.id
                         ));
                         self.rows[i].confine_wait = true;
-                        self.rows[i].set(State::Cannot, "the game is not confined: a script mod waits (the log's sandbox lines say why)");
+                        self.rows[i].set(
+                            State::Cannot,
+                            "the game is not confined: a script mod waits (the log's sandbox lines say why)",
+                        );
                     }
                     continue;
                 }
@@ -2422,10 +2503,8 @@ impl Loader {
         }
         let mid = ModId::new(id);
         if let Some(n) = crate::services::event_number("dev.reloading") {
-            let payload = crate::value::Value::Record(vec![(
-                "reason".into(),
-                crate::value::Value::String(reason.name().into()),
-            )]);
+            let payload =
+                crate::value::Value::Record(vec![("reason".into(), crate::value::Value::String(reason.name().into()))]);
             scripts.fire(main, services, n, &payload, Some(&mid));
         }
         services.writes_drop(&mid); // (what that listener asked to write goes with it, as at a stop)
@@ -2466,7 +2545,10 @@ impl Loader {
         }
         self.rows[i].enabled = true;
         let live = self.rows[i].live;
-        log(&format!("mods: {id} switched on, its permissions granted ({})", if live { "at once" } else { "at the next start" }));
+        log(&format!(
+            "mods: {id} switched on, its permissions granted ({})",
+            if live { "at once" } else { "at the next start" }
+        ));
         self.write_state();
         if live {
             self.rows[i].switch_on = true;
@@ -2493,11 +2575,15 @@ impl Loader {
             }
             Edit::Setting { id, key, json } => {
                 if !services.menu_setting(main, &id, &key, json.as_deref()) {
-                    log(&format!("mods: {id}: the Mods tab's value of its setting {key} is not one of its values: kept as it was"));
+                    log(&format!(
+                        "mods: {id}: the Mods tab's value of its setting {key} is not one of its values: kept as it was"
+                    ));
                 }
             }
             Edit::Permission { id, name, on } => {
-                if let Some(save) = services.perms.get_mut().switch(&id, &name, on, self.row(&id).is_some_and(|i| self.rows[i].system)) {
+                if let Some(save) =
+                    services.perms.get_mut().switch(&id, &name, on, self.row(&id).is_some_and(|i| self.rows[i].system))
+                {
                     self.grants_save(&id, &save);
                 }
             }
@@ -2520,7 +2606,12 @@ impl Loader {
     fn edit_one(&mut self, _main: &MainThread, services: &mut Services, i: usize, op: u8) {
         let r = &self.rows[i];
         if (op == 2 || op == 3)
-            && (r.system || (if op == 2 { i > 0 && self.rows[i - 1].system } else { i + 1 < self.rows.len() && self.rows[i + 1].system }))
+            && (r.system
+                || (if op == 2 {
+                    i > 0 && self.rows[i - 1].system
+                } else {
+                    i + 1 < self.rows.len() && self.rows[i + 1].system
+                }))
         {
             return; // (a system mod stays first and in its place)
         }
@@ -2528,7 +2619,10 @@ impl Loader {
             log(&format!("mods: {} is required: it stays on", r.id));
             return;
         }
-        if op == 1 && !r.enabled && r.is_manifest() && !r.system
+        if op == 1
+            && !r.enabled
+            && r.is_manifest()
+            && !r.system
             && let Some(m) = self.manifest(&r.id)
             && m.runtime.is_some()
             && services.perms.get_mut().prompt_enable(&m)
@@ -2544,7 +2638,12 @@ impl Loader {
                 }
                 self.rows[i].enabled = on;
                 let live = self.rows[i].live;
-                log(&format!("mods: {} switched {} ({})", self.rows[i].id, if on { "on" } else { "off" }, if live { "at once" } else { "at the next start" }));
+                log(&format!(
+                    "mods: {} switched {} ({})",
+                    self.rows[i].id,
+                    if on { "on" } else { "off" },
+                    if live { "at once" } else { "at the next start" }
+                ));
                 self.write_state();
                 if live {
                     self.rows[i].switch_on = on;
@@ -2555,7 +2654,11 @@ impl Loader {
                 let j = if op == 2 { i.checked_sub(1) } else { Some(i + 1) };
                 let Some(j) = j.filter(|&j| j < self.rows.len()) else { return };
                 self.rows.swap(i, j);
-                log(&format!("mods: {} moved {} (at the next start)", self.rows[j].id, if op == 2 { "up" } else { "down" }));
+                log(&format!(
+                    "mods: {} moved {} (at the next start)",
+                    self.rows[j].id,
+                    if op == 2 { "up" } else { "down" }
+                ));
                 self.write_state();
             }
         }
@@ -2621,7 +2724,10 @@ impl Loader {
                     continue;
                 }
                 let Some(m) = r.chosen.and_then(|c| self.found[c].manifest.as_ref()) else { continue };
-                if m.dependencies.iter().any(|d| d.kind.needs() && !d.is_longshot() && self.row(&d.id).is_some_and(|j| mark[j])) {
+                if m.dependencies
+                    .iter()
+                    .any(|d| d.kind.needs() && !d.is_longshot() && self.row(&d.id).is_some_and(|j| mark[j]))
+                {
                     mark[i] = true;
                     changed = true;
                 }
@@ -2679,12 +2785,21 @@ impl Loader {
         if let Some(f) = f {
             match &f.manifest {
                 None if f.misplaced => detail.push_str("A folder: not where its id goes."),
-                None => detail.push_str(if f.package { "A package: mod.json cannot be read." } else { "A folder: mod.json cannot be read." }),
+                None => detail.push_str(if f.package {
+                    "A package: mod.json cannot be read."
+                } else {
+                    "A folder: mod.json cannot be read."
+                }),
                 Some(m) => {
                     if m.all_permissions().any(|(p, _)| permission::info(p).is_some_and(|i| i.is_unsafe())) {
                         detail.push_str("Unsafe: full access to the running game, only for mods you trust. ");
                     }
-                    detail.push_str(&format!("{} {}{}. ", m.name, m.version, if f.package { " (package)" } else { "" }));
+                    detail.push_str(&format!(
+                        "{} {}{}. ",
+                        m.name,
+                        m.version,
+                        if f.package { " (package)" } else { "" }
+                    ));
                     if f.native.is_some() {
                         detail.push_str("Built into Longshot. ");
                     } else if m.runtime.is_some() {
@@ -2736,7 +2851,11 @@ impl Loader {
     }
 
     fn on_soon(&self, r: &Row) -> &'static str {
-        if self.manifest(&r.id).is_some_and(|m| m.has_script()) { "Starts at the next frame." } else { "Loads at the next frame." }
+        if self.manifest(&r.id).is_some_and(|m| m.has_script()) {
+            "Starts at the next frame."
+        } else {
+            "Loads at the next frame."
+        }
     }
 
     fn files_note(&self, r: &Row) -> &'static str {
@@ -2777,7 +2896,13 @@ impl Loader {
             for b in r.id.bytes() {
                 h = (h ^ u64::from(b)).wrapping_mul(KEY_PRIME);
             }
-            let switch = if r.live { 0x102 } else if r.enabled { 0x101 } else { 0x100 };
+            let switch = if r.live {
+                0x102
+            } else if r.enabled {
+                0x101
+            } else {
+                0x100
+            };
             h = (h ^ switch).wrapping_mul(KEY_PRIME);
         }
         h
@@ -2822,7 +2947,14 @@ pub fn parse_old_list(text: &str) -> (Vec<ListMod>, Vec<(String, bool)>) {
 
 /// Every file and folder under `dir` added to the table being built as layer `layer`'s (`rel`: `dir`'s RomFS path,
 /// `""` for the `romfs` folder itself), by name order, links left out: how many files.
-fn add_tree(disk: &dyn Disk, b: &mut content::layers::Builder<'_>, dir: &Path, rel: &str, layer: usize, depth: usize) -> usize {
+fn add_tree(
+    disk: &dyn Disk,
+    b: &mut content::layers::Builder<'_>,
+    dir: &Path,
+    rel: &str,
+    layer: usize,
+    depth: usize,
+) -> usize {
     if depth > ROMFS_DEPTH {
         return 0;
     }
@@ -2872,7 +3004,11 @@ pub fn exefs_note(e: &Exefs, enabled: bool) -> String {
         n.push_str("Its ExeFS patches stay in the game until it is built again. ");
     }
     if e.other > 0 {
-        n.push_str(&format!("{} ExeFS patch file{} for another game version. ", e.other, if e.other == 1 { " is" } else { "s are" }));
+        n.push_str(&format!(
+            "{} ExeFS patch file{} for another game version. ",
+            e.other,
+            if e.other == 1 { " is" } else { "s are" }
+        ));
     }
     if e.bad > 0 {
         n.push_str(&format!("ExeFS: {}. ", if e.note.is_empty() { "a patch file cannot be applied" } else { &e.note }));

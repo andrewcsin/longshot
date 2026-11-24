@@ -284,7 +284,8 @@ impl Services {
         if !system || !self.holds(id, permission) {
             let tail = if self.is_system(id) { " (its manifest does not list it)" } else { "" };
             let mut e = ApiError::permission(permission);
-            e.message = format!("longshot/mods {what} needs {permission}, which only Longshot's built-in mods may hold{tail}");
+            e.message =
+                format!("longshot/mods {what} needs {permission}, which only Longshot's built-in mods may hold{tail}");
             return Err(e);
         }
         Ok(())

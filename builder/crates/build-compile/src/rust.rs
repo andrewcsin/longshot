@@ -89,13 +89,21 @@ const FOLDERS: [&str; 3] = ["longshot-rs", "game/crates", "game/mods"];
 /// What the crates' builds and `include_str!`s read outside those folders (a file or a folder, from the tree's root):
 /// game-sites' `build.rs` the site list and table, api's the mod API's schema and its JavaScript, script's QuickJS-ng
 /// and oxc's `usingCtx` helper.
-pub const READ_TOO: [&str; 5] =
-    ["game/sites.def", "game/sites/sites.toml", "game/modapi", "third_party/quickjs-ng", "third_party/oxc-runtime/src/helpers"];
+pub const READ_TOO: [&str; 5] = [
+    "game/sites.def",
+    "game/sites/sites.toml",
+    "game/modapi",
+    "third_party/quickjs-ng",
+    "third_party/oxc-runtime/src/helpers",
+];
 
 /// The files the key reads, by their path from the tree's root (sorted).
 fn sources(root: &Path) -> Result<Vec<String>> {
     let mut out = Vec::new();
-    for f in ["Cargo.toml", "Cargo.lock"].iter().chain(READ_TOO.iter().filter(|r| r.ends_with(".def") || r.ends_with(".toml"))) {
+    for f in ["Cargo.toml", "Cargo.lock"]
+        .iter()
+        .chain(READ_TOO.iter().filter(|r| r.ends_with(".def") || r.ends_with(".toml")))
+    {
         if root.join(f).is_file() {
             out.push((*f).to_string());
         }
@@ -113,7 +121,10 @@ fn sources(root: &Path) -> Result<Vec<String>> {
             if e.file_type().at(e.path())?.is_dir() {
                 // (the prebuilt libraries are made from the key, never part of it; a target folder is cargo's, a
                 // node_modules folder a script mod's developer's)
-                if !(rel == Path::new("longshot-rs") && name == "prebuilt") && name != "target" && name != "node_modules" {
+                if !(rel == Path::new("longshot-rs") && name == "prebuilt")
+                    && name != "target"
+                    && name != "node_modules"
+                {
                     todo.push(path);
                 }
             } else {

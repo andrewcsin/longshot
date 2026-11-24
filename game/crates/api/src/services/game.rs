@@ -110,7 +110,8 @@ impl Services {
         let listens = |s: &Services, ev: EventId| -> Vec<(ModId, Option<Value>)> {
             scripts_subs(&*scripts, ev).into_iter().filter(|(id, _)| s.holds(id, "state.read")).collect()
         };
-        let maps = !listens(self, EventId::GameMapLoading).is_empty() || !listens(self, EventId::GameMapLoaded).is_empty();
+        let maps =
+            !listens(self, EventId::GameMapLoading).is_empty() || !listens(self, EventId::GameMapLoaded).is_empty();
         let maps = maps && self.feature_by_name("game.mapLoading");
         let saves = !listens(self, EventId::GameSaveWriting).is_empty() && self.feature_by_name("game.saveWriting");
         let pauses = !listens(self, EventId::GamePaused).is_empty();
@@ -219,7 +220,12 @@ impl Services {
         let tags = content::text::Tags::game();
         while let Some(seen) = oot::texts::take(main) {
             let tagged = content::text::tags::tagged_text(&seen.text, content::text::Encoding::Utf8, tags);
-            let draft = TextShown { frame: self.frame_no(), file: seen.file.clone(), label: seen.label.clone(), text: tagged.clone() };
+            let draft = TextShown {
+                frame: self.frame_no(),
+                file: seen.file.clone(),
+                label: seen.label.clone(),
+                text: tagged.clone(),
+            };
             let len = u32::try_from(seen.text.len()).unwrap_or(u32::MAX);
             let Some(out) = scripts.filter(main, self, FilterId::GameTextShown as u16, draft.to_value()) else {
                 oot::texts::replace(main, seen.hash, len, b"");
@@ -309,7 +315,9 @@ impl GameFlagsApi for Services {
                 ErrorClass::UnknownName,
                 "the game's flags are not made yet (flags.has says false until they are)",
             )),
-            Ok(None) => Err(ApiError::new(ErrorClass::UnknownName, format!("no flag named {name:?} in this game build"))),
+            Ok(None) => {
+                Err(ApiError::new(ErrorClass::UnknownName, format!("no flag named {name:?} in this game build")))
+            }
         }
     }
 

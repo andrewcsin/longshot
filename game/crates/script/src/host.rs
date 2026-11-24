@@ -167,7 +167,8 @@ impl QuickJsHost {
         let at = bind::listener_where(t, ei);
         let round = self.shared.fire_round.get() + 1;
         self.shared.fire_round.set(round);
-        let mods: Vec<Rc<ModState>> = self.running.iter().filter(|m| to.is_none_or(|id| &m.id == id)).cloned().collect();
+        let mods: Vec<Rc<ModState>> =
+            self.running.iter().filter(|m| to.is_none_or(|id| &m.id == id)).cloned().collect();
         self.lend(main, services, || {
             for m in &mods {
                 bind::fire_mod(m, ei, handle, payload, round, &at);
@@ -240,13 +241,26 @@ impl QuickJsHost {
     }
 
     /// The control bridge's `mod_eval` started in mod `id`: its serial, or why not.
-    pub fn eval_start(&mut self, main: &MainThread, services: &mut Services, id: &ModId, code: &str) -> Result<i32, String> {
+    pub fn eval_start(
+        &mut self,
+        main: &MainThread,
+        services: &mut Services,
+        id: &ModId,
+        code: &str,
+    ) -> Result<i32, String> {
         let Some(m) = self.find(id).cloned() else { return Err("the mod is not running".into()) };
         self.lend(main, services, || crate::eval::start(&m, code))
     }
 
     /// Where eval `serial` of mod `id` is (its default export's JSON at most `max` bytes).
-    pub fn eval_poll(&mut self, main: &MainThread, services: &mut Services, id: &ModId, serial: i32, max: usize) -> crate::eval::EvalPoll {
+    pub fn eval_poll(
+        &mut self,
+        main: &MainThread,
+        services: &mut Services,
+        id: &ModId,
+        serial: i32,
+        max: usize,
+    ) -> crate::eval::EvalPoll {
         let Some(m) = self.find(id).cloned() else {
             return crate::eval::EvalPoll::Failed { error: "the eval was let go".into(), stack: String::new() };
         };
@@ -297,7 +311,9 @@ impl QuickJsHost {
         }
         let files = crate::testing::find_tests(root);
         if files.is_empty() {
-            return Err("no test files: test/*.test.ts (or .js), run as they are: the game compiles TypeScript itself".into());
+            return Err(
+                "no test files: test/*.test.ts (or .js), run as they are: the game compiles TypeScript itself".into()
+            );
         }
         let n = files.len();
         let src = crate::testing::entry_source(&files);

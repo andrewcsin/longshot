@@ -21,9 +21,7 @@
 use std::path::{Path, PathBuf};
 
 use oxc_allocator::Allocator;
-use oxc_formatter::{
-    ArrowParentheses, BracketSpacing, JsFormatOptions, QuoteStyle, Semicolons, TrailingCommas,
-};
+use oxc_formatter::{ArrowParentheses, BracketSpacing, JsFormatOptions, QuoteStyle, Semicolons, TrailingCommas};
 use oxc_formatter_core::{IndentStyle, IndentWidth, LineWidth};
 use oxc_span::SourceType;
 
@@ -113,7 +111,8 @@ pub fn options(dir: &Path) -> Result<JsFormatOptions, FormatError> {
     let mut o = JsFormatOptions { line_width: width(DEFAULT_WIDTH)?, ..JsFormatOptions::default() };
     let file = dir.join(".oxfmtrc.json");
     let Ok(text) = std::fs::read_to_string(&file) else { return Ok(o) };
-    let v: serde_json::Value = serde_json::from_str(&text).map_err(|e| FormatError::Options(format!("not JSON: {e}")))?;
+    let v: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| FormatError::Options(format!("not JSON: {e}")))?;
     let bad = |k: &str| FormatError::Options(format!("{k} is not a value oxfmt takes"));
     if let Some(w) = v.get("printWidth") {
         o.line_width = width(w.as_u64().and_then(|w| u16::try_from(w).ok()).ok_or_else(|| bad("printWidth"))?)?;
@@ -214,9 +213,7 @@ pub fn format_dir(dir: &Path, check: bool) -> Result<Report, FormatError> {
         if code == text {
             continue;
         }
-        if !check
-            && let Err(source) = std::fs::write(&path, &code)
-        {
+        if !check && let Err(source) = std::fs::write(&path, &code) {
             report.failed.push(FormatError::Io { rel, source });
             continue;
         }
@@ -274,7 +271,9 @@ mod tests {
     fn takes_the_authors_sources_only() {
         let dir = std::env::temp_dir().join(format!("longshot-mod-format-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        for f in ["src/main.ts", "src/ui.tsx", "test/a.test.ts", "mod.d.ts", "node_modules/x/i.js", "dist/m.js", ".h/a.ts"] {
+        for f in
+            ["src/main.ts", "src/ui.tsx", "test/a.test.ts", "mod.d.ts", "node_modules/x/i.js", "dist/m.js", ".h/a.ts"]
+        {
             let p = dir.join(f);
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
             std::fs::write(p, "").unwrap();

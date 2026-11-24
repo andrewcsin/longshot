@@ -217,7 +217,11 @@ mod tests {
         assert_eq!(v0_after(w.camera, 100, 1.0), game(1.0));
         assert_eq!(v0_after(w.camera, 151, 1.0), game(1.0), "no row has 151: the game's angle");
         assert_eq!(v0_after(w.camera, 49, 1.0), game(1.0));
-        assert_eq!(v0_after(w.camera, 0, 0.4), game(0.4), "each update starts from the game's own angle: 100 is it again");
+        assert_eq!(
+            v0_after(w.camera, 0, 0.4),
+            game(0.4),
+            "each update starts from the game's own angle: 100 is it again"
+        );
     }
 
     #[test]

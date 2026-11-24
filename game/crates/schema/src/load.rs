@@ -139,7 +139,9 @@ fn list<'a>(at: &str, t: &'a Table, key: &str) -> Result<&'a [Tv], SchemaError> 
 /// A list of strings.
 fn strings(at: &str, key: &str, v: &Tv) -> Result<Vec<String>, SchemaError> {
     let Some(a) = v.as_array() else { return fail(at, format!("{key} must be a list of strings")) };
-    a.iter().map(|x| x.as_str().map(str::to_owned).map_or_else(|| fail(at, format!("{key} must be a list of strings")), Ok)).collect()
+    a.iter()
+        .map(|x| x.as_str().map(str::to_owned).map_or_else(|| fail(at, format!("{key} must be a list of strings")), Ok))
+        .collect()
 }
 
 /// A key's true or false (false when it is missing).
@@ -262,7 +264,10 @@ impl Ctx<'_> {
             Some(v) => {
                 let ts = text(&format!("{at}.ts"), v)?;
                 if !ts.starts_with(&format!("{name}(")) && !ts.starts_with(&format!("{name}<")) {
-                    return fail(at, format!("ts is the function's TypeScript signature, starting with its name: '{name}(...)'"));
+                    return fail(
+                        at,
+                        format!("ts is the function's TypeScript signature, starting with its name: '{name}(...)'"),
+                    );
                 }
                 Some(ts.to_owned())
             }
@@ -285,7 +290,10 @@ impl Ctx<'_> {
         }
         let settings_get = ns == Some("settings") && name == "get" && contexts == ["mod", "content"];
         if !settings_get && ns != Some("files") && !matches!(ns, Some(ROOT_NS | "log" | "content")) && !only("mod") {
-            return fail(at, "only longshot, log and files are callable from a worker or the content module (spec 7.4, 6.2)");
+            return fail(
+                at,
+                "only longshot, log and files are callable from a worker or the content module (spec 7.4, 6.2)",
+            );
         }
         let raw_params = list(at, f, "params")?;
         let mut params: Vec<Param> = Vec::new();
@@ -327,7 +335,10 @@ impl Ctx<'_> {
                                 format!("'{}': handle cannot be optional (only a record's field may be)", x.ty.text()),
                             );
                         }
-                        if !matches!(x.ty, Type::Bool | Type::Int | Type::Number | Type::String | Type::Enum(_) | Type::Unit { .. }) {
+                        if !matches!(
+                            x.ty,
+                            Type::Bool | Type::Int | Type::Number | Type::String | Type::Enum(_) | Type::Unit { .. }
+                        ) {
                             plain = false;
                             break;
                         }
@@ -367,7 +378,8 @@ impl Ctx<'_> {
             let record = t.name().filter(|_| matches!(t, Type::Record(_))).map(str::to_owned);
             params.push(Param { name: pname, ty: t, doc, variadic, structured, record, optional, ts });
         }
-        let callbacks: Vec<usize> = params.iter().enumerate().filter(|(_, p)| p.ty == Type::Callback).map(|(k, _)| k).collect();
+        let callbacks: Vec<usize> =
+            params.iter().enumerate().filter(|(_, p)| p.ty == Type::Callback).map(|(k, _)| k).collect();
         if callbacks.len() > 1 {
             return fail(at, "a function takes at most one callback");
         }
@@ -397,7 +409,10 @@ impl Ctx<'_> {
                 return fail(at, "a bytes result is a fresh copy at each call: never cached");
             }
             if is_async && !ASYNC_RESULTS.contains(&rt.base().kind()) {
-                return fail(at, format!("an async function's Promise settles with one of {}", ASYNC_RESULTS.join(", ")));
+                return fail(
+                    at,
+                    format!("an async function's Promise settles with one of {}", ASYNC_RESULTS.join(", ")),
+                );
             }
             let listed = match &rt {
                 Type::List(of) => {
@@ -460,7 +475,9 @@ impl Ctx<'_> {
         if unknown.is_some() != throws.iter().any(|e| e == E_UNKNOWN) {
             return fail(
                 at,
-                format!("a function that throws {E_UNKNOWN} says which list and which argument (unknown_name), and only it"),
+                format!(
+                    "a function that throws {E_UNKNOWN} says which list and which argument (unknown_name), and only it"
+                ),
             );
         }
         let unknown_name = match unknown {
@@ -470,7 +487,8 @@ impl Ctx<'_> {
                 let u = keys(&uw, u, &["list", "param"], &[])?;
                 let list_name = text(&format!("{at} unknown_name.list"), &u["list"])?.to_owned();
                 let param = u["param"].as_str().unwrap_or_default().to_owned();
-                let Some(index) = params.iter().position(|p| p.name == param && !p.variadic && p.ty == Type::String) else {
+                let Some(index) = params.iter().position(|p| p.name == param && !p.variadic && p.ty == Type::String)
+                else {
                     return fail(at, "unknown_name.param names none of its string parameters");
                 };
                 Some(UnknownName { list: list_name, param, index })
@@ -484,8 +502,13 @@ impl Ctx<'_> {
             implied.push(E_FEATURE.to_owned());
         }
         let method = flag(at, f, "method").map_err(|_| SchemaError::invalid(at, "method is true or false"))?;
-        if method && (params.is_empty() || !matches!(params[0].ty, Type::Handle(_)) || params[0].variadic || ns.is_none()) {
-            return fail(at, "a method's first parameter is the handle it is a method of (and an interface has no methods)");
+        if method
+            && (params.is_empty() || !matches!(params[0].ty, Type::Handle(_)) || params[0].variadic || ns.is_none())
+        {
+            return fail(
+                at,
+                "a method's first parameter is the handle it is a method of (and an interface has no methods)",
+            );
         }
         let path = match ns {
             None | Some(ROOT_NS) => name.clone(),
@@ -579,8 +602,11 @@ fn s(t: &Table, k: &str) -> String {
 
 /// The shipped JavaScript modules generate.py knew (`JS_SOURCES`), and the declarations (`JS_TYPES`).
 const JS_SOURCES: [&str; 3] = ["modapi/ui/runtime.js", "modapi/together/runtime.js", "modapi/behaviour/runtime.js"];
-const JS_TYPES: [&str; 3] =
-    ["modapi/ui/longshot-ui.d.ts", "modapi/together/longshot-together.d.ts", "modapi/behaviour/longshot-behaviour.d.ts"];
+const JS_TYPES: [&str; 3] = [
+    "modapi/ui/longshot-ui.d.ts",
+    "modapi/together/longshot-together.d.ts",
+    "modapi/behaviour/longshot-behaviour.d.ts",
+];
 
 /// Reads and checks the schema of the repository at `root`.
 #[allow(clippy::too_many_lines)]
@@ -616,7 +642,14 @@ pub(crate) fn load(root: &Path) -> Result<Schema, SchemaError> {
 
     // modules
     let mut modules = Vec::new();
-    for m in named(api, "module", text::is_module_name, &[], &["reserved", "js", "types", "guide", "features", "permissions"], true)? {
+    for m in named(
+        api,
+        "module",
+        text::is_module_name,
+        &[],
+        &["reserved", "js", "types", "guide", "features", "permissions"],
+        true,
+    )? {
         let name = s(m, "name");
         let at = format!("api.toml [[module]] {name}");
         let module = Module {
@@ -661,7 +694,10 @@ pub(crate) fn load(root: &Path) -> Result<Schema, SchemaError> {
                 return fail(at, "a module is reserved or implemented (`js`), not both");
             }
             if !JS_SOURCES.contains(&js.as_str()) {
-                return fail(at, format!("js '{js}' is not one of schema-gen's shipped modules ({})", JS_SOURCES.join(", ")));
+                return fail(
+                    at,
+                    format!("js '{js}' is not one of schema-gen's shipped modules ({})", JS_SOURCES.join(", ")),
+                );
             }
             if !JS_TYPES.contains(&types.as_str()) {
                 return fail(at, format!("types '{types}' is not one of schema-gen's shipped declarations"));
@@ -723,7 +759,14 @@ pub(crate) fn load(root: &Path) -> Result<Schema, SchemaError> {
 
     // permissions
     let mut permissions = Vec::new();
-    for p in named(api, "permission", text::is_permission_name, &["risk", "told", "since"], &["host", "system", "off_pc"], false)? {
+    for p in named(
+        api,
+        "permission",
+        text::is_permission_name,
+        &["risk", "told", "since"],
+        &["host", "system", "off_pc"],
+        false,
+    )? {
         let name = s(p, "name");
         let at = format!("permission {name}");
         let risk_names: Vec<&str> = Risk::ALL.iter().map(|r| r.name()).collect();
@@ -745,7 +788,10 @@ pub(crate) fn load(root: &Path) -> Result<Schema, SchemaError> {
     }
     // (a mod's grants are a 64-bit mask whose bit 0 is "none": 63 permissions at most)
     if permissions.len() > 63 {
-        return fail("api.toml", format!("{} permissions: a mod's grants are 64 bits, bit 0 none, so 63 at most", permissions.len()));
+        return fail(
+            "api.toml",
+            format!("{} permissions: a mod's grants are 64 bits, bit 0 none, so 63 at most", permissions.len()),
+        );
     }
     if contexts.is_empty() || phases.is_empty() {
         return fail("api.toml", "needs at least one context and one phase");
@@ -851,7 +897,9 @@ pub(crate) fn load(root: &Path) -> Result<Schema, SchemaError> {
         let at = format!("enum {name} value");
         let mut seen = HashSet::new();
         let mut values = Vec::new();
-        let Some(raw_values) = t["values"].as_array() else { return fail(format!("enum {name}"), "values must be a list") };
+        let Some(raw_values) = t["values"].as_array() else {
+            return fail(format!("enum {name}"), "values must be a list");
+        };
         for v in raw_values {
             let vt = keys(&at, v, &["name", "doc"], &[])?;
             let vname = member_name(&at, &vt["name"])?;
@@ -869,7 +917,9 @@ pub(crate) fn load(root: &Path) -> Result<Schema, SchemaError> {
     let mut records: Vec<Record> = Vec::new();
     for (name, r) in &raw_records {
         let options = flag(&format!("record {name}"), r, "options")?;
-        let Some(raw_fields) = r["fields"].as_array() else { return fail(format!("record {name}"), "fields must be a list") };
+        let Some(raw_fields) = r["fields"].as_array() else {
+            return fail(format!("record {name}"), "fields must be a list");
+        };
         if raw_fields.is_empty() && !options {
             return fail(format!("record {name}"), "has no fields (only an options record may have none yet)");
         }
@@ -883,12 +933,18 @@ pub(crate) fn load(root: &Path) -> Result<Schema, SchemaError> {
                 return fail(at, "declared twice");
             }
             let t = names.parse(&at, string(&at, "type", &f["type"])?, true)?;
-            if matches!(t, Type::Value | Type::Bytes | Type::List(_) | Type::Feature | Type::Callback | Type::Subscription) {
+            if matches!(
+                t,
+                Type::Value | Type::Bytes | Type::List(_) | Type::Feature | Type::Callback | Type::Subscription
+            ) {
                 return fail(at, format!("a record field cannot be {} yet", t.text()));
             }
             // (an options record's field may be another options record declared before it: `where` of a rule)
             let nested_options = matches!(&t, Type::Record(n) if options_of.get(n.as_str()).copied().unwrap_or(false));
-            if options && !matches!(t.base(), Type::Bool | Type::Int | Type::Number | Type::String | Type::Enum(_)) && !nested_options {
+            if options
+                && !matches!(t.base(), Type::Bool | Type::Int | Type::Number | Type::String | Type::Enum(_))
+                && !nested_options
+            {
                 return fail(
                     at,
                     "an options record's field is a scalar, an enum, a unit or an options record (it may be left out, \
@@ -921,10 +977,16 @@ pub(crate) fn load(root: &Path) -> Result<Schema, SchemaError> {
         for f in &r.fields {
             if let Some(inner) = f.ty.record() {
                 if record_order.iter().position(|x| *x == inner).unwrap_or(0) >= ri {
-                    return fail(format!("record {} field {}", r.name, f.name), format!("record {inner} must be declared earlier"));
+                    return fail(
+                        format!("record {} field {}", r.name, f.name),
+                        format!("record {inner} must be declared earlier"),
+                    );
                 }
                 if options_of[inner] && !r.options {
-                    return fail(format!("record {} field {}", r.name, f.name), "an options record is only an argument");
+                    return fail(
+                        format!("record {} field {}", r.name, f.name),
+                        "an options record is only an argument",
+                    );
                 }
             }
         }
@@ -993,7 +1055,10 @@ pub(crate) fn load(root: &Path) -> Result<Schema, SchemaError> {
                 return fail(fw, "a handle's method does not make another handle yet");
             }
             if f.method.is_some() {
-                return fail(fw, "a handle's own method is its method already (method = true is for a namespace's function)");
+                return fail(
+                    fw,
+                    "a handle's own method is its method already (method = true is for a namespace's function)",
+                );
             }
             let mut throws: Vec<String> = f.throws.iter().filter(|e| *e != E_FEATURE).cloned().collect();
             if release.is_some() && release.as_deref() != Some(f.name.as_str()) {
@@ -1073,7 +1138,12 @@ pub(crate) fn load(root: &Path) -> Result<Schema, SchemaError> {
             optional.extend_from_slice(&WRITE_TABLES);
         }
         keys_of(&fname, d, &["namespace"], &optional)?;
-        let head = keys(&format!("{fname} [namespace]"), &d["namespace"], &["name", "since", "doc"], &["module", "implements", "ts_types"])?;
+        let head = keys(
+            &format!("{fname} [namespace]"),
+            &d["namespace"],
+            &["name", "since", "doc"],
+            &["module", "implements", "ts_types"],
+        )?;
         if head["name"].as_str() != Some(ns.as_str()) {
             return fail(&fname, format!("[namespace] name must be '{ns}'"));
         }
@@ -1097,7 +1167,10 @@ pub(crate) fn load(root: &Path) -> Result<Schema, SchemaError> {
             return fail(&fname, format!("module '{module}' is reserved: drop reserved = true from it first"));
         }
         if m.js.is_some() {
-            return fail(&fname, format!("module '{module}' is JavaScript the host ships (`js`): it has no schema namespace"));
+            return fail(
+                &fname,
+                format!("module '{module}' is JavaScript the host ships (`js`): it has no schema namespace"),
+            );
         }
         if let Some(p) = &parent
             && namespaces.iter().find(|n| &n.name == p).is_some_and(|n| n.module != module)
@@ -1117,7 +1190,10 @@ pub(crate) fn load(root: &Path) -> Result<Schema, SchemaError> {
             constants: Vec::new(),
             filters: Vec::new(),
             implements: opt_string(&fname, head, "implements")?,
-            ts_types: head.get("ts_types").map(|v| text(&format!("{fname}.ts_types"), v).map(str::to_owned)).transpose()?,
+            ts_types: head
+                .get("ts_types")
+                .map(|v| text(&format!("{fname}.ts_types"), v).map(str::to_owned))
+                .transpose()?,
         };
         let mut seen: HashSet<String> = ns_names
             .iter()
@@ -1244,7 +1320,10 @@ pub(crate) fn load(root: &Path) -> Result<Schema, SchemaError> {
             }
             let order = order_of(&at, &e["order"])?;
             if !record_is(SUBSCRIBE_OPTIONS, true) {
-                return fail(at, format!("an event's on() takes the options record {SUBSCRIBE_OPTIONS}: declare it in types.toml"));
+                return fail(
+                    at,
+                    format!("an event's on() takes the options record {SUBSCRIBE_OPTIONS}: declare it in types.toml"),
+                );
             }
             // a filtered event: on(listener, filter?) takes an options record whose fields each name a field of the
             // payload, of the same type
@@ -1263,13 +1342,17 @@ pub(crate) fn load(root: &Path) -> Result<Schema, SchemaError> {
                         if matches!(**inner, Type::Handle(_)) {
                             return fail(
                                 &at,
-                                format!("'{}': handle cannot be optional (only a record's field may be)", pf.map(|p| p.ty.text()).unwrap_or_default()),
+                                format!(
+                                    "'{}': handle cannot be optional (only a record's field may be)",
+                                    pf.map(|p| p.ty.text()).unwrap_or_default()
+                                ),
                             );
                         }
                         // (a payload without it never matches)
                         pt = Some(&**inner);
                     }
-                    let ok = matches!(xt, Type::Bool | Type::Int | Type::String | Type::Enum(_)) && pt.map(Type::base) == Some(xt);
+                    let ok = matches!(xt, Type::Bool | Type::Int | Type::String | Type::Enum(_))
+                        && pt.map(Type::base) == Some(xt);
                     if !ok {
                         return fail(
                             at,
@@ -1312,7 +1395,12 @@ pub(crate) fn load(root: &Path) -> Result<Schema, SchemaError> {
         // filters (spec 8.2): `name(filter, options?)` subscribes a function that changes a draft at the phase
         for (i, xv) in list(&fname, d, "filter")?.iter().enumerate() {
             let at = format!("{fname} [[filter]] #{}", i + 1);
-            let x = keys(&at, xv, &["name", "since", "permission", "phase", "order", "draft", "doc"], &["readonly", "claim"])?;
+            let x = keys(
+                &at,
+                xv,
+                &["name", "since", "permission", "phase", "order", "draft", "doc"],
+                &["readonly", "claim"],
+            )?;
             let xname = member_name(&at, &x["name"])?;
             if !seen.insert(xname.clone()) {
                 return fail(at, format!("'{xname}' is already a member of {ns}"));
@@ -1331,8 +1419,11 @@ pub(crate) fn load(root: &Path) -> Result<Schema, SchemaError> {
             if !record_is(&draft, false) {
                 return fail(at, "the draft must be a record of types.toml");
             }
-            let fields: Vec<&str> =
-                records.iter().find(|r| r.name == draft).map(|r| r.fields.iter().map(|f| f.name.as_str()).collect()).unwrap_or_default();
+            let fields: Vec<&str> = records
+                .iter()
+                .find(|r| r.name == draft)
+                .map(|r| r.fields.iter().map(|f| f.name.as_str()).collect())
+                .unwrap_or_default();
             if fields.len() > 32 {
                 return fail(at, "a draft has at most 32 fields");
             }
@@ -1356,7 +1447,9 @@ pub(crate) fn load(root: &Path) -> Result<Schema, SchemaError> {
             if !fo.is_some_and(|r| r.options && r.fields.len() == 1 && r.fields[0].name == "exclusive") {
                 return fail(
                     at,
-                    format!("a filter takes the options record {FILTER_OPTIONS} with its one field `exclusive`: declare it in types.toml"),
+                    format!(
+                        "a filter takes the options record {FILTER_OPTIONS} with its one field `exclusive`: declare it in types.toml"
+                    ),
                 );
             }
             let path = format!("{ns}.{xname}");
@@ -1393,7 +1486,10 @@ pub(crate) fn load(root: &Path) -> Result<Schema, SchemaError> {
     }
     for it in &interfaces {
         if it.bindings.is_empty() {
-            return fail(format!("interface {}", it.name), "no namespace implements it; declare it with its first user");
+            return fail(
+                format!("interface {}", it.name),
+                "no namespace implements it; declare it with its first user",
+            );
         }
     }
     let unused: Vec<&str> = raw.keys().filter(|k| !files_used.contains(*k)).map(String::as_str).collect();
@@ -1408,7 +1504,10 @@ pub(crate) fn load(root: &Path) -> Result<Schema, SchemaError> {
         }
         let tops: Vec<&Namespace> = namespaces.iter().filter(|n| n.module == m.name && n.parent.is_none()).collect();
         if tops.len() != 1 {
-            return fail(format!("module {}", m.name), format!("holds {} namespaces at its top; it needs exactly one", tops.len()));
+            return fail(
+                format!("module {}", m.name),
+                format!("holds {} namespaces at its top; it needs exactly one", tops.len()),
+            );
         }
         m.ns = Some(tops[0].name.clone());
     }
@@ -1467,7 +1566,10 @@ pub(crate) fn load(root: &Path) -> Result<Schema, SchemaError> {
     for m in &modules {
         for f in &m.features {
             if let Some(k) = features.get(f) {
-                return fail(format!("api.toml [[module]] {}", m.name), format!("feature '{f}' is already a {}", k.name()));
+                return fail(
+                    format!("api.toml [[module]] {}", m.name),
+                    format!("feature '{f}' is already a {}", k.name()),
+                );
             }
             features.insert(f.clone(), if f.contains('.') { FeatureKind::Function } else { FeatureKind::Module });
         }
@@ -1486,12 +1588,15 @@ pub(crate) fn load(root: &Path) -> Result<Schema, SchemaError> {
         }
     }
     for (name, rec, field, at) in &field_features {
-        let want: Vec<String> = returning.get(rec).map(|v| v.iter().map(|p| format!("{p}.{field}")).collect()).unwrap_or_default();
+        let want: Vec<String> =
+            returning.get(rec).map(|v| v.iter().map(|p| format!("{p}.{field}")).collect()).unwrap_or_default();
         if !want.contains(name) {
             let list = if want.is_empty() { "no function does".to_owned() } else { want.join(", ") };
             return fail(
                 at.clone(),
-                format!("feature '{name}' is not the path of a function returning {rec} or an event carrying it, then '.{field}' ({list})"),
+                format!(
+                    "feature '{name}' is not the path of a function returning {rec} or an event carrying it, then '.{field}' ({list})"
+                ),
             );
         }
         if let Some(k) = features.get(name)
@@ -1614,14 +1719,22 @@ fn load_writes(d: &Table, records: &[Record], namespaces: &[Namespace], version:
         let at = format!("{WRITES_NS}.toml [[writable]] #{}", i + 1);
         let w = keys(&at, wv, &["kind", "since", "min", "max", "doc"], &[])?;
         let kind = w["kind"].as_str().filter(|k| FLAG_KINDS.contains(k) && !kinds.contains(*k));
-        let Some(kind) = kind else { return fail(at, format!("kind must be one of {}, each once", FLAG_KINDS.join(", "))) };
+        let Some(kind) = kind else {
+            return fail(at, format!("kind must be one of {}, each once", FLAG_KINDS.join(", ")));
+        };
         kinds.insert(kind.to_owned());
         let since = check_since(&at, &w["since"], version)?;
         let (lo, hi) = (whole(&format!("{at}.min"), &w["min"])?, whole(&format!("{at}.max"), &w["max"])?);
         if lo > hi {
             return fail(at, "min is above max");
         }
-        out.writable.push(WritableKind { kind: kind.to_owned(), since, min: lo, max: hi, doc: text(&format!("{at}.doc"), &w["doc"])?.to_owned() });
+        out.writable.push(WritableKind {
+            kind: kind.to_owned(),
+            since,
+            min: lo,
+            max: hi,
+            doc: text(&format!("{at}.doc"), &w["doc"])?.to_owned(),
+        });
     }
     let mut denied: HashSet<String> = HashSet::new();
     for (i, ev) in list(&format!("{WRITES_NS}.toml"), d, "deny")?.iter().enumerate() {
@@ -1655,7 +1768,10 @@ fn load_writes(d: &Table, records: &[Record], namespaces: &[Namespace], version:
             return fail(at, "min is above max");
         }
         if r.contains_key("maxFlag") != r.contains_key("maxField") {
-            return fail(at, format!("maxFlag and maxField go together (the flag, and the {WRITES_RECORD} field it is)"));
+            return fail(
+                at,
+                format!("maxFlag and maxField go together (the flag, and the {WRITES_RECORD} field it is)"),
+            );
         }
         for k in ["field", "maxField"] {
             if let Some(v) = r.get(k) {
@@ -1680,7 +1796,10 @@ fn load_writes(d: &Table, records: &[Record], namespaces: &[Namespace], version:
     let fields: HashSet<&str> = out.ranges.iter().filter_map(|r| r.field.as_deref()).collect();
     let setter = namespaces.iter().flat_map(|n| n.functions.iter()).find(|f| f.path == WRITES_SETTER);
     if !fields.is_empty() && setter.is_none() {
-        return fail(format!("{WRITES_NS}.toml [[range]]"), format!("a range names a field, and there is no {WRITES_SETTER} to write it"));
+        return fail(
+            format!("{WRITES_NS}.toml [[range]]"),
+            format!("a range names a field, and there is no {WRITES_SETTER} to write it"),
+        );
     }
     if let Some(setter) = setter {
         let one_record = setter.params.len() == 1 && setter.params[0].record.is_some();
@@ -1697,12 +1816,20 @@ fn load_writes(d: &Table, records: &[Record], namespaces: &[Namespace], version:
             w.sort_unstable();
             return fail(
                 WRITES_SETTER,
-                format!("its record {} has the fields {}; the ranges' fields are {}", rec.name, h.join(", "), w.join(", ")),
+                format!(
+                    "its record {} has the fields {}; the ranges' fields are {}",
+                    rec.name,
+                    h.join(", "),
+                    w.join(", ")
+                ),
             );
         }
         for f in &rec.fields {
             if *f.ty.base() != Type::Int {
-                return fail(WRITES_SETTER, format!("{}.{} is an int (or a unit of one), as its flag is", rec.name, f.name));
+                return fail(
+                    WRITES_SETTER,
+                    format!("{}.{} is an int (or a unit of one), as its flag is", rec.name, f.name),
+                );
             }
         }
     }

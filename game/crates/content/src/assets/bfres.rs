@@ -241,7 +241,8 @@ impl<'a> Fres<'a> {
         if size > b.len() as u64 || size < 0x100 {
             return Err(BfresError::SizePastEnd);
         }
-        let mut f = Fres { b, n: size, fmdl: 0, mats: 0, bones_at: 0, str_at: 0, pool_end: 0, rlt: 0, nmat: 0, nbones: 0 };
+        let mut f =
+            Fres { b, n: size, fmdl: 0, mats: 0, bones_at: 0, str_at: 0, pool_end: 0, rlt: 0, nmat: 0, nbones: 0 };
         if r16(b, 0xDC) != 1 {
             return Err(BfresError::Models { models: r16(b, 0xDC) });
         }
@@ -315,7 +316,8 @@ impl<'a> Fres<'a> {
     /// Each bone's name, in the skeleton's order, to `each` until it says stop: how many were given.
     fn each_bone(&self, mut each: impl FnMut(&'a [u8]) -> bool) -> Result<usize, BfresError> {
         for i in 0..self.nbones {
-            let s = self.str_at(r64(self.b, self.bones_at + BONE_SIZE * i as u64)).ok_or(BfresError::BoneNamesPastEnd)?;
+            let s =
+                self.str_at(r64(self.b, self.bones_at + BONE_SIZE * i as u64)).ok_or(BfresError::BoneNamesPastEnd)?;
             if each(s) {
                 return Ok(i + 1);
             }

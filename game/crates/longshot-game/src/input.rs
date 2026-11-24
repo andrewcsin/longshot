@@ -6,7 +6,6 @@ use core::ffi::{c_char, c_int};
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
-
 // ---- input (host/nn_hid.c) ----
 
 /// Whether the Debug tab's flight shortcut may act now (Link in play).

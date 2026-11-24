@@ -500,7 +500,11 @@ pub fn merge(base: &[u8], copies: &[&[u8]], limit: usize) -> Result<Merge, SarcE
         for (i, g) in changes.iter().enumerate() {
             if !g.is_empty() && (gone || !group_same(g, chosen)) {
                 stats[i].lost += 1;
-                clashes.push(Clash { member: name.to_vec(), loser: i, winner: if gone { last } else { who.unwrap_or(last) } });
+                clashes.push(Clash {
+                    member: name.to_vec(),
+                    loser: i,
+                    winner: if gone { last } else { who.unwrap_or(last) },
+                });
             }
         }
         if gone || chosen.is_empty() {

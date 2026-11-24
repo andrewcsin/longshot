@@ -102,7 +102,8 @@ pub mod barrier {
     }
 
     /// barrier.sleepClaim (f_800998a0's claim loop): P in x24, words +500 and +508, full w22.
-    pub const SLEEP_CLAIM: Sleep = Sleep { block: 24, words: [(500, Seen::Word), (508, Seen::Word)], full: Full::Reg(22) };
+    pub const SLEEP_CLAIM: Sleep =
+        Sleep { block: 24, words: [(500, Seen::Word), (508, Seen::Word)], full: Full::Reg(22) };
     /// barrier.sleepGather: P in x24, word +512 as w25, full w22.
     pub const SLEEP_GATHER: Sleep =
         Sleep { block: 24, words: [(512, Seen::Reg(25)), (512, Seen::Reg(25))], full: Full::Reg(22) };
@@ -281,7 +282,10 @@ pub mod damaged {
     /// (builder/crates/game-files, romfs.rs stand_ins), so a game folder looks the same whichever fixed it;
     /// tests/test_damaged_rom_files.py holds the two to each other.
     pub const STAND_INS: [(&str, &str); 3] = [
-        ("Tex/CmnTex_Map_Soil_FairyFountain_Floor_D_Nrm.bntx.zs", "Tex/CmnTex_Map_Sand_FairyFountain_Sand_A_Nrm.bntx.zs"),
+        (
+            "Tex/CmnTex_Map_Soil_FairyFountain_Floor_D_Nrm.bntx.zs",
+            "Tex/CmnTex_Map_Sand_FairyFountain_Sand_A_Nrm.bntx.zs",
+        ),
         ("Tex/Rock_WaterTemple_Gate_M_01_Nrm.bntx.zs", "Tex/Rock_WaterTemple_Gate_P_01_Nrm.bntx.zs"),
         ("Tex/RBake_Scene_GanonStage_G_2_1_d0_t0.bntx.zs", "Tex/RBake_Scene_GanonStage_G_2_2_d0_t0.bntx.zs"),
     ];

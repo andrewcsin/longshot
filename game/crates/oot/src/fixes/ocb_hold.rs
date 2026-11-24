@@ -365,7 +365,8 @@ pub fn ocb_pick(mgr: u64, chosen: u64) -> u64 {
                     hold_ns / 1_000_000
                 )
             } else {
-                "ocb: off (the OCB hold setting): the game's own choice of a neighbour to preload at every frame".to_owned()
+                "ocb: off (the OCB hold setting): the game's own choice of a neighbour to preload at every frame"
+                    .to_owned()
             });
         }
         let mut s = Hold::from_words(&w[..7]);

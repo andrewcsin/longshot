@@ -63,7 +63,14 @@ fn real_now() -> f64 {
 
 impl Services {
     /// A timer added for the calling mod.
-    pub(crate) fn timer_add(&self, cx: &CallCx<'_>, seconds: f64, cb: CallbackId, game: bool, every: bool) -> ApiResult<()> {
+    pub(crate) fn timer_add(
+        &self,
+        cx: &CallCx<'_>,
+        seconds: f64,
+        cb: CallbackId,
+        game: bool,
+        every: bool,
+    ) -> ApiResult<()> {
         if !(0.0..=TIMER_MAX_S).contains(&seconds) || (every && seconds <= 0.0) {
             return Err(ApiError::argument(if every {
                 format!("seconds is more than 0, up to {TIMER_MAX_S:.0} (a year), not {seconds}")
@@ -133,7 +140,8 @@ impl Services {
                 }
             }
             // (the ones done or cancelled taken out, the rest kept in order)
-            let live: Vec<CallbackId> = self.timers.get_mut().by_mod.get(&id).map(|v| v.iter().map(|t| t.cb).collect()).unwrap_or_default();
+            let live: Vec<CallbackId> =
+                self.timers.get_mut().by_mod.get(&id).map(|v| v.iter().map(|t| t.cb).collect()).unwrap_or_default();
             let alive: Vec<bool> = live.iter().map(|cb| scripts.callback_live(&id, *cb)).collect();
             if let Some(v) = self.timers.get_mut().by_mod.get_mut(&id) {
                 let mut k = 0;

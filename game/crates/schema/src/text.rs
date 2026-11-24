@@ -208,7 +208,9 @@ pub(crate) fn is_module_name(s: &str) -> bool {
 
 /// `VERSION`: `major.minor`, no leading zeros.
 pub(crate) fn is_version(s: &str) -> bool {
-    let num = |p: &str| p == "0" || (p.starts_with(|c: char| ('1'..='9').contains(&c)) && p.bytes().all(|b| b.is_ascii_digit()));
+    let num = |p: &str| {
+        p == "0" || (p.starts_with(|c: char| ('1'..='9').contains(&c)) && p.bytes().all(|b| b.is_ascii_digit()))
+    };
     s.split_once('.').is_some_and(|(a, b)| num(a) && num(b))
 }
 
@@ -260,7 +262,10 @@ mod tests {
 
     #[test]
     fn identifiers_and_comments() {
-        assert_eq!(idents("set<K extends SettingId>(id: K, 9x)"), vec!["set", "K", "extends", "SettingId", "id", "K", "x"]);
+        assert_eq!(
+            idents("set<K extends SettingId>(id: K, 9x)"),
+            vec!["set", "K", "extends", "SettingId", "id", "K", "x"]
+        );
         assert_eq!(strip_block_comments("a /* b */ c /* d"), "a  c /* d");
     }
 
@@ -271,7 +276,9 @@ mod tests {
         assert!(is_permission_name("state.read") && is_permission_name("net:<origin>") && is_permission_name("net:*"));
         assert!(!is_permission_name("State") && !is_permission_name("net:<>") && !is_permission_name("a..b"));
         assert!(is_feature_name("player.state.life") && !is_feature_name("player..x"));
-        assert!(is_module_name("longshot") && is_module_name("longshot/ui/jsx-runtime") && !is_module_name("longshot/"));
+        assert!(
+            is_module_name("longshot") && is_module_name("longshot/ui/jsx-runtime") && !is_module_name("longshot/")
+        );
         assert!(is_version("0.1") && is_version("10.0") && !is_version("01.1") && !is_version("1"));
         assert!(is_claim_name("audio.groups") && !is_claim_name("Camera") && !is_claim_name(""));
     }

@@ -105,8 +105,22 @@ impl BntxError {
 /// knows (the plain 8-bit ones, BC1 to BC7 and ASTC 4x4 to 12x12).
 #[must_use]
 pub fn format_block(format: u32) -> Option<(u32, u32, u32)> {
-    const ASTC: [(u32, u32); 14] =
-        [(4, 4), (5, 4), (5, 5), (6, 5), (6, 6), (8, 5), (8, 6), (8, 8), (10, 5), (10, 6), (10, 8), (10, 10), (12, 10), (12, 12)];
+    const ASTC: [(u32, u32); 14] = [
+        (4, 4),
+        (5, 4),
+        (5, 5),
+        (6, 5),
+        (6, 6),
+        (8, 5),
+        (8, 6),
+        (8, 8),
+        (10, 5),
+        (10, 6),
+        (10, 8),
+        (10, 10),
+        (12, 10),
+        (12, 12),
+    ];
     let ch = format >> 8;
     match ch {
         0x02 => Some((1, 1, 1)),
@@ -173,7 +187,14 @@ pub struct Layout {
 #[must_use]
 pub fn layout(format: u32, width: u32, height: u32, levels: u32, bh_log2: u32) -> Option<Layout> {
     let (bw, bhp, bytes) = format_block(format)?;
-    if width == 0 || height == 0 || width > 16384 || height > 16384 || levels == 0 || levels as usize > MAX_LEVELS || bh_log2 > 5 {
+    if width == 0
+        || height == 0
+        || width > 16384
+        || height > 16384
+        || levels == 0
+        || levels as usize > MAX_LEVELS
+        || bh_log2 > 5
+    {
         return None;
     }
     let mut out = Vec::with_capacity(levels as usize);
@@ -210,7 +231,12 @@ pub fn auto_block_height(format: u32, height: u32) -> u32 {
 /// A byte's place in a block-linear level (x in bytes, y in rows of blocks): the Switch 2's GOB.
 fn gob_offset(x: u64, y: u64, gobs: u64, pitch: u64) -> u64 {
     let a = (y / (8 * gobs)) * 512 * gobs * pitch + (x / 64) * 512 * gobs + (y % (8 * gobs) / 8) * 512;
-    a + ((((x & 63) >> 5) << 8) | (((y & 7) >> 2) << 7) | (((x & 31) >> 4) << 6) | (((y >> 1) & 1) << 5) | ((y & 1) << 4) | (x & 15))
+    a + ((((x & 63) >> 5) << 8)
+        | (((y & 7) >> 2) << 7)
+        | (((x & 31) >> 4) << 6)
+        | (((y >> 1) & 1) << 5)
+        | ((y & 1) << 4)
+        | (x & 15))
 }
 
 /// One level's blocks, rows top first (`cols` x `rows` blocks of `bytes` bytes each), into its block-linear form in
@@ -269,7 +295,12 @@ pub fn write_tiled(
     let Some(bit) = first_bit(name.as_bytes()).filter(|_| nl > 0 && nl <= NAME_MAX && !name.contains('\0')) else {
         return Err(BntxError::Name { max: NAME_MAX });
     };
-    let lay = layout(format, width, height, levels, bh_log2).ok_or(BntxError::Unwritable { format, width, height, levels })?;
+    let lay = layout(format, width, height, levels, bh_log2).ok_or(BntxError::Unwritable {
+        format,
+        width,
+        height,
+        levels,
+    })?;
     if data.len() as u64 != lay.total {
         return Err(BntxError::DataSize { got: data.len() as u64, want: lay.total });
     }
@@ -467,13 +498,25 @@ fn encode(px: &[u8], w: u32, h: u32, bc7: bool, srgb: bool) -> Vec<u8> {
 /// A BNTX file of an RGBA8 image (rows top first): its mip chain (each level the one above it halved, a 2x2 box: sRGB
 /// formats averaged in linear light, alpha as it is) down to 1x1, each level encoded in `format` (RGBA8 or BC7, unorm
 /// or sRGB) and laid out with NVN's block height.
-pub fn from_rgba(name: &str, format: u32, comp: [u8; 4], rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>, BntxError> {
+pub fn from_rgba(
+    name: &str,
+    format: u32,
+    comp: [u8; 4],
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+) -> Result<Vec<u8>, BntxError> {
     let bc7 = format == format::BC7_UNORM || format == format::BC7_SRGB;
     let srgb = format & 0xFF == 6;
     if !bc7 && format != format::RGBA8_UNORM && format != format::RGBA8_SRGB {
         return Err(BntxError::Format { format });
     }
-    if width == 0 || height == 0 || width > MAX_SIDE || height > MAX_SIDE || rgba.len() != width as usize * height as usize * 4 {
+    if width == 0
+        || height == 0
+        || width > MAX_SIDE
+        || height > MAX_SIDE
+        || rgba.len() != width as usize * height as usize * 4
+    {
         return Err(BntxError::Side { max: MAX_SIDE });
     }
     let lin = srgb.then(srgb_to_linear_table);
@@ -641,8 +684,14 @@ mod tests {
     #[test]
     fn refuses() {
         assert_eq!(from_rgba("x", 0x0101, [2, 3, 4, 5], &[0; 4], 1, 1), Err(BntxError::Format { format: 0x0101 }));
-        assert_eq!(from_rgba("x", format::RGBA8_UNORM, [2, 3, 4, 5], &[0; 3], 1, 1), Err(BntxError::Side { max: MAX_SIDE }));
-        assert_eq!(write_tiled("", format::RGBA8_UNORM, 1, 1, 1, 0, [2, 3, 4, 5], &[]), Err(BntxError::Name { max: NAME_MAX }));
+        assert_eq!(
+            from_rgba("x", format::RGBA8_UNORM, [2, 3, 4, 5], &[0; 3], 1, 1),
+            Err(BntxError::Side { max: MAX_SIDE })
+        );
+        assert_eq!(
+            write_tiled("", format::RGBA8_UNORM, 1, 1, 1, 0, [2, 3, 4, 5], &[]),
+            Err(BntxError::Name { max: NAME_MAX })
+        );
         assert!(matches!(
             write_tiled("x", format::RGBA8_UNORM, 1, 1, 1, 0, [2, 3, 4, 5], &[0; 3]),
             Err(BntxError::DataSize { got: 3, .. })

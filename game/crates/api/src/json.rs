@@ -48,8 +48,13 @@ pub struct Rules {
 
 impl Rules {
     /// `mod.json`'s reader (`host/mod_json.c`).
-    pub const MANIFEST: Rules =
-        Rules { depth: DEPTH, members: Some(MEMBERS), max_bytes: Some(MAX), refuse_duplicate_keys: true, strict_numbers: true };
+    pub const MANIFEST: Rules = Rules {
+        depth: DEPTH,
+        members: Some(MEMBERS),
+        max_bytes: Some(MAX),
+        refuse_duplicate_keys: true,
+        strict_numbers: true,
+    };
     /// `mods.json`'s and `mods-trust.json`'s reader (`host/mods_list.c`): keys twice are kept, any count, any number.
     pub const LIST: Rules =
         Rules { depth: DEPTH, members: None, max_bytes: None, refuse_duplicate_keys: false, strict_numbers: false };
@@ -245,10 +250,9 @@ impl Scan<'_> {
                 if let Some(cap) = self.rules.members
                     && items.len() + members.len() > cap
                 {
-                    return Err(self.fail(format!(
-                        "more than {cap} values in one {}",
-                        if object { "object" } else { "array" }
-                    )));
+                    return Err(
+                        self.fail(format!("more than {cap} values in one {}", if object { "object" } else { "array" }))
+                    );
                 }
                 self.space();
                 match self.at() {
@@ -258,7 +262,11 @@ impl Scan<'_> {
                         break;
                     }
                     _ => {
-                        return Err(self.fail(if object { "no ',' or '}' in an object" } else { "no ',' or ']' in an array" }));
+                        return Err(self.fail(if object {
+                            "no ',' or '}' in an object"
+                        } else {
+                            "no ',' or ']' in an array"
+                        }));
                     }
                 }
             }

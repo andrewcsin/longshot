@@ -124,7 +124,14 @@ mod tests {
         let mut kind = 7;
         // SAFETY: test: null texts are skipped, kind is a local.
         let got = unsafe {
-            hos_cheat_info(-1, core::ptr::null_mut(), core::ptr::null_mut(), core::ptr::null_mut(), &raw mut kind, core::ptr::null_mut())
+            hos_cheat_info(
+                -1,
+                core::ptr::null_mut(),
+                core::ptr::null_mut(),
+                core::ptr::null_mut(),
+                &raw mut kind,
+                core::ptr::null_mut(),
+            )
         };
         assert_eq!(got, 0);
         assert_eq!(kind, 7, "nothing written");

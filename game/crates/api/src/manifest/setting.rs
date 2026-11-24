@@ -165,9 +165,44 @@ impl SettingSpec {
 #[must_use]
 pub fn key_ok(k: &str) -> bool {
     const NAMED: [&str; 38] = [
-        "Backspace", "Tab", "Enter", "Shift", "Ctrl", "Alt", "Space", "PageUp", "PageDown", "End", "Home", "Left", "Up",
-        "Right", "Down", "Delete", "Num*", "Num+", "Num-", "Num.", "Num/", "LShift", "RShift", "LCtrl", "RCtrl", "LAlt",
-        "RAlt", ";", "=", ",", "-", ".", "/", "`", "[", "\\", "]", "'",
+        "Backspace",
+        "Tab",
+        "Enter",
+        "Shift",
+        "Ctrl",
+        "Alt",
+        "Space",
+        "PageUp",
+        "PageDown",
+        "End",
+        "Home",
+        "Left",
+        "Up",
+        "Right",
+        "Down",
+        "Delete",
+        "Num*",
+        "Num+",
+        "Num-",
+        "Num.",
+        "Num/",
+        "LShift",
+        "RShift",
+        "LCtrl",
+        "RCtrl",
+        "LAlt",
+        "RAlt",
+        ";",
+        "=",
+        ",",
+        "-",
+        ".",
+        "/",
+        "`",
+        "[",
+        "\\",
+        "]",
+        "'",
     ];
     let b = k.as_bytes();
     if b.len() == 1 && (b[0].is_ascii_uppercase() || b[0].is_ascii_digit()) {
@@ -401,7 +436,9 @@ pub fn read(x: &J, system: bool) -> Result<SettingSpec, String> {
         Some(_) if !system => return bad("\"legacyOption\" is for Longshot's own built-in mods".into()),
         Some(l) => {
             let key = l.as_str().filter(|k| {
-                !k.is_empty() && k.len() <= 64 && k.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
+                !k.is_empty()
+                    && k.len() <= 64
+                    && k.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
             });
             let Some(key) = key else {
                 return bad("\"legacyOption\" is an options file key (a-z, 0-9 and _, at most 64)".into());
@@ -434,8 +471,16 @@ pub fn read(x: &J, system: bool) -> Result<SettingSpec, String> {
         },
     };
     let def = obj.get("default");
-    let mut spec =
-        SettingSpec { id, label, help, kind: SettingType::Toggle, scope, restart, default: J::Bool(false), legacy_option };
+    let mut spec = SettingSpec {
+        id,
+        label,
+        help,
+        kind: SettingType::Toggle,
+        scope,
+        restart,
+        default: J::Bool(false),
+        legacy_option,
+    };
     match ty {
         "toggle" => {
             let d = match def {
@@ -520,7 +565,9 @@ pub fn read(x: &J, system: bool) -> Result<SettingSpec, String> {
                 Some(d) => match d.as_str() {
                     Some(d) if setting_text_ok(d, max_length) => d.to_owned(),
                     _ => {
-                        return bad(format!("its default is text of at most {max_length} bytes, with no control character"));
+                        return bad(format!(
+                            "its default is text of at most {max_length} bytes, with no control character"
+                        ));
                     }
                 },
             };
@@ -585,7 +632,8 @@ mod tests {
 
     #[test]
     fn defaults_and_their_json() {
-        let s = spec(json!({"id": "speed", "type": "slider", "label": "Speed", "min": 0, "max": 10, "step": 0.5})).unwrap();
+        let s =
+            spec(json!({"id": "speed", "type": "slider", "label": "Speed", "min": 0, "max": 10, "step": 0.5})).unwrap();
         assert_eq!(s.default_json(), "0");
         assert!(value_ok(&s, &json!(2.5)).is_ok());
         assert!(value_ok(&s, &json!(2.4)).is_err());

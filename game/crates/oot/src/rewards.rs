@@ -139,9 +139,10 @@ fn table_id(name: &'static str) -> Result<TableId, RewardsError> {
 /// The placement id of the actor the node's owner is ([[[node + 8] + 8] + 0x1f0]), 0 for none (no owner, or one with
 /// no saved key). Bounded reads.
 fn owner_placement(node: u64) -> u64 {
-    let owner = layout::NODE_LINK.read_ptr(node).and_then(|n1| layout::NODE_LINK.read_ptr(n1)).and_then(|n2| {
-        layout::NODE_OWNER.read(n2)
-    });
+    let owner = layout::NODE_LINK
+        .read_ptr(node)
+        .and_then(|n1| layout::NODE_LINK.read_ptr(n1))
+        .and_then(|n2| layout::NODE_OWNER.read(n2));
     owner.and_then(flags::actor_placement_id).unwrap_or(0)
 }
 
@@ -693,8 +694,8 @@ mod tests {
             item: ItemName::new(item),
             count: 0,
         };
-        let t = GiftTable::new(&[g(0, "", "any"), g(0, "M", "map"), g(7, "", "giver"), g(0, "", "any2")])
-            .expect("gifts");
+        let t =
+            GiftTable::new(&[g(0, "", "any"), g(0, "M", "map"), g(7, "", "giver"), g(0, "", "any2")]).expect("gifts");
         let pick = |giver: u64, map: &str| t.best(b"Item_A", || giver, || map.as_bytes().to_vec()).map(|g| g.item);
         assert_eq!(pick(7, "M").map(|i| i.as_str().to_owned()), Some("giver".into()));
         assert_eq!(pick(0, "M").map(|i| i.as_str().to_owned()), Some("map".into()));
@@ -764,8 +765,8 @@ mod tests {
         fake::write_u32(shop + layout::SHOP_COUNT.offset(), 2);
         fake::write_u64(shop + layout::SHOP_ENTRIES.offset(), entries);
         fake::write(entries + layout::SHOP_ENTRY_SIZE, b"Item_A\0");
-        let t = PriceTable::new(&[Price { item: ItemName::new("Item_A"), price: 7, ..Price::default() }])
-            .expect("a price");
+        let t =
+            PriceTable::new(&[Price { item: ItemName::new("Item_A"), price: 7, ..Price::default() }]).expect("a price");
         assert_eq!(price(&t, 0, shop, layout::SHOP_ENTRY_SIZE, 50), 7, "the entry's text inline");
         assert_eq!(price(&t, 0, shop, 0, 50), 50, "another item");
         assert_eq!(price(&t, 0, shop, 2 * layout::SHOP_ENTRY_SIZE, 50), 50, "past the count");

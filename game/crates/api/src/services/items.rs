@@ -16,7 +16,9 @@ use std::path::PathBuf;
 
 use game_sites::MainThread;
 
-use crate::bindings::{EventId, GrantOptions, GrantResult, ItemCheckedEvent, ItemGrantedEvent, ItemReason, ItemsApi, RemoveOptions};
+use crate::bindings::{
+    EventId, GrantOptions, GrantResult, ItemCheckedEvent, ItemGrantedEvent, ItemReason, ItemsApi, RemoveOptions,
+};
 use crate::call::{CallCx, ModId, Promise};
 use crate::error::{ApiError, ApiResult, ErrorClass};
 use crate::journal::Write;
@@ -170,7 +172,8 @@ pub fn parse_line(line: &str) -> Option<Grant> {
 /// The queue as the file's text.
 #[must_use]
 pub fn format(grants: &[Grant]) -> String {
-    let mut out = String::from("# Longshot: the grants of script mods (items.grant). Written by the game: do not edit.\n");
+    let mut out =
+        String::from("# Longshot: the grants of script mods (items.grant). Written by the game: do not edit.\n");
     for g in grants {
         out.push_str(&format!("{} {} {} {} {}\n", g.state.char(), g.count, g.owner, g.item, key_escape(&g.key)));
     }
@@ -249,7 +252,13 @@ impl oot::items::Sink for Seen {
     }
     fn granted(&mut self, g: &oot::items::Grant) {
         // (the mod and key are filled from the queue by tag, below)
-        let ev = ItemGrantedEvent { item: g.item.clone(), count: i64::from(g.count), reason: reason(g.reason), r#mod: None, key: None };
+        let ev = ItemGrantedEvent {
+            item: g.item.clone(),
+            count: i64::from(g.count),
+            reason: reason(g.reason),
+            r#mod: None,
+            key: None,
+        };
         self.out.push((EventId::ItemsGranted, ev.to_value(), g.tag));
     }
     fn reloaded(&mut self, certain: bool) {
@@ -373,7 +382,10 @@ impl Services {
                 let it = self.items.get_mut();
                 let mine = (tag != 0).then(|| it.grants.iter().position(|g| g.tag == tag)).flatten();
                 let (who, key) = match mine {
-                    Some(i) => (Some(it.grants[i].owner.clone()), (!it.grants[i].key.is_empty()).then(|| it.grants[i].key.clone())),
+                    Some(i) => (
+                        Some(it.grants[i].owner.clone()),
+                        (!it.grants[i].key.is_empty()).then(|| it.grants[i].key.clone()),
+                    ),
                     None => (it.recent.iter().find(|(t, _)| tag != 0 && *t == tag).map(|(_, m)| m.clone()), None),
                 };
                 for (k, val) in fields.iter_mut() {
@@ -443,11 +455,9 @@ impl Services {
     fn give_one(&mut self, main: &MainThread, granting: &[ModId]) {
         let it = self.items.get_mut();
         let frames = it.frames;
-        let Some(i) = it
-            .grants
-            .iter()
-            .position(|g| g.state == GrantState::Queued && g.retry <= frames && granting.iter().any(|m| m.as_str() == g.owner))
-        else {
+        let Some(i) = it.grants.iter().position(|g| {
+            g.state == GrantState::Queued && g.retry <= frames && granting.iter().any(|m| m.as_str() == g.owner)
+        }) else {
             return;
         };
         if !oot::items::ready() {
@@ -479,7 +489,10 @@ impl Services {
                 self.journal.get_mut().write(main, &owner, Write::ItemGiven { item, count });
             }
             Err(oot::items::GiveError::Refused) => {
-                host_sys::log::warn(&format!("items: the game would not take {} {} from {}: the grant is dropped", g.count, g.item, g.owner));
+                host_sys::log::warn(&format!(
+                    "items: the game would not take {} {} from {}: the grant is dropped",
+                    g.count, g.item, g.owner
+                ));
                 g.settle(GrantResult::Dropped);
                 it.remove(i);
                 it.dirty = true;
@@ -515,7 +528,9 @@ impl ItemsApi for Services {
         }
         let key = options.key.clone().unwrap_or_default();
         if (options.key.is_some() && key.is_empty()) || key.len() > KEY_MAX || key.contains('\0') {
-            return Err(ApiError::argument(format!("key: 1 to {KEY_MAX} bytes, without a NUL (leave it out for none)")));
+            return Err(ApiError::argument(format!(
+                "key: 1 to {KEY_MAX} bytes, without a NUL (leave it out for none)"
+            )));
         }
         let mut it = self.items.borrow_mut();
         it.load(self.disk.as_ref());
@@ -526,8 +541,12 @@ impl ItemsApi for Services {
                 return Ok(());
             }
             if it.grants.iter().filter(|g| g.owner == owner && !g.key.is_empty()).count() >= KEYED_PER_MOD {
-                host_sys::log::warn(&format!("items: {owner} has {KEYED_PER_MOD} grants with a key, the most a mod keeps: more are refused"));
-                return Err(ApiError::limit(format!("the mod has {KEYED_PER_MOD} grants with a key, the most it may keep")));
+                host_sys::log::warn(&format!(
+                    "items: {owner} has {KEYED_PER_MOD} grants with a key, the most a mod keeps: more are refused"
+                ));
+                return Err(ApiError::limit(format!(
+                    "the mod has {KEYED_PER_MOD} grants with a key, the most it may keep"
+                )));
             }
         }
         if it.grants.len() >= GRANTS_MAX {
@@ -572,7 +591,11 @@ impl ItemsApi for Services {
         match oot::items::take(main, &name, n) {
             Ok(()) => {
                 host_sys::log::info(&format!("items: {} took {count} {name}", cx.mod_id));
-                self.journal.borrow_mut().write(main, cx.mod_id, Write::ItemTaken { item: name, count: n.unsigned_abs() });
+                self.journal.borrow_mut().write(
+                    main,
+                    cx.mod_id,
+                    Write::ItemTaken { item: name, count: n.unsigned_abs() },
+                );
                 Ok(true)
             }
             Err(oot::items::GiveError::NotNow) => Ok(false),

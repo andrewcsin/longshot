@@ -94,7 +94,12 @@ pub fn not_in_game(extras: Vec<DirExtra>, game: &[String]) -> Vec<DirExtra> {
 ///
 /// `rel` null or NUL-terminated; `visit` callable with `arg_ptr` for the call's length.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn hos_mods_dir_extras(rel: *const c_char, all: c_int, visit: Option<DirVisit>, arg_ptr: *mut c_void) -> c_int {
+pub unsafe extern "C" fn hos_mods_dir_extras(
+    rel: *const c_char,
+    all: c_int,
+    visit: Option<DirVisit>,
+    arg_ptr: *mut c_void,
+) -> c_int {
     // SAFETY: the caller's contract.
     let (Some(rel), Some(visit)) = ((unsafe { arg(rel) }), visit) else { return 0 };
     let mut extras = LAYERS.dir_extras(rel, None);

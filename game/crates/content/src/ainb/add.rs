@@ -388,7 +388,13 @@ impl SchemaBuilder {
         let mut shape: [Vec<Param>; 3] = Default::default();
         for (w, entries) in tables.iter().enumerate() {
             let (t, out) = (type_of_table(w), table_of(m, w).3);
-            let kind = if w < 6 { 0 } else if out { 2 } else { 1 };
+            let kind = if w < 6 {
+                0
+            } else if out {
+                2
+            } else {
+                1
+            };
             for e in entries {
                 let mask = if out { 0x7FFF_FFFF } else { 0xFFFF_FFFF };
                 let pn = m.str_bytes(u32_at(e, 0).unwrap_or(0) & mask).map(|s| String::from_utf8_lossy(s).into_owned());
@@ -397,7 +403,13 @@ impl SchemaBuilder {
                 } else {
                     None
                 };
-                let letter = if w < 6 { 'p' } else if out { 'o' } else { 'i' };
+                let letter = if w < 6 {
+                    'p'
+                } else if out {
+                    'o'
+                } else {
+                    'i'
+                };
                 let _ = writeln!(sig, "{letter}{t} {} {}", pn.as_deref().unwrap_or("?"), pc.as_deref().unwrap_or("-"));
                 shape[kind].push(Param { t, name: pn.unwrap_or_else(|| "?".to_owned()), cls: pc });
             }
@@ -909,9 +921,8 @@ impl Adding<'_> {
                 let c = v.and_then(|v| v.get("command"));
                 let at = match c {
                     Some(Json::Number(n)) => whole_u32(*n).map(|i| i as usize).filter(|&i| i < ncmd),
-                    Some(Json::String(s)) => (0..ncmd).find(|&k| {
-                        m.str_bytes(u32_at(&m.cmds, COMMAND * k).unwrap_or(u32::MAX)) == Some(s.as_bytes())
-                    }),
+                    Some(Json::String(s)) => (0..ncmd)
+                        .find(|&k| m.str_bytes(u32_at(&m.cmds, COMMAND * k).unwrap_or(u32::MAX)) == Some(s.as_bytes())),
                     _ => None,
                 };
                 let Some(at) = at.filter(|_| o.len() == 1) else {
@@ -1341,7 +1352,8 @@ pub fn add(src: &[u8], add: &Json, schema: &[u8]) -> Result<Vec<u8>, AddError> {
     }
     let mut ids: Vec<&str> = Vec::with_capacity(list.len());
     for (k, d) in list.iter().enumerate() {
-        let id = d.as_object().and_then(|_| d.get("id")).and_then(Json::as_str).filter(|id| !id.is_empty() && id.len() < 32);
+        let id =
+            d.as_object().and_then(|_| d.get("id")).and_then(Json::as_str).filter(|id| !id.is_empty() && id.len() < 32);
         let Some(id) = id else {
             return Err(AddError::Id(format!("add[{k}]: a new node has an \"id\" (1 to 31 bytes)")));
         };
@@ -1562,7 +1574,13 @@ mod tests {
 
         let touched = [false, false];
         let e = check(&src, &made, 2, &touched, false).unwrap_err();
-        assert_eq!(e, AddError::Check("add[0]: no command reaches it (link it from a node of the tree, or make it a command's root)".to_owned()));
+        assert_eq!(
+            e,
+            AddError::Check(
+                "add[0]: no command reaches it (link it from a node of the tree, or make it a command's root)"
+                    .to_owned()
+            )
+        );
         let mut rooted = m.clone();
         rooted.cmds[0x14..0x16].copy_from_slice(&2u16.to_le_bytes());
         let rooted = rooted.write().unwrap();
@@ -1624,7 +1642,12 @@ mod tests {
     #[test]
     fn a_cycle_is_refused() {
         let src = sample(&["Root"]).write().unwrap();
-        let made = add(&src, &json(r#"[{"id":"a","kind":"sequence","children":["b"]},{"id":"b","kind":"sequence","children":["a"]}]"#), SCHEMA.as_bytes()).unwrap();
+        let made = add(
+            &src,
+            &json(r#"[{"id":"a","kind":"sequence","children":["b"]},{"id":"b","kind":"sequence","children":["a"]}]"#),
+            SCHEMA.as_bytes(),
+        )
+        .unwrap();
         let e = check(&src, &made, 2, &[false], false).unwrap_err();
         assert!(e.to_string().contains("leads back to itself through its children"), "{e}");
     }
@@ -1646,10 +1669,7 @@ mod tests {
         let text = b.finish("k");
         assert!(text.starts_with("longshot ainb schema 1\nkey k\n"), "{text}");
         assert!(text.contains("deny AI Leaf 1 - its category's NodeDefinition has no such class\n"), "{text}");
-        assert!(
-            text.contains("class AI Root 1 0 OneShot\nparam float Time 0x3f800000\nslot Next\n"),
-            "{text}"
-        );
+        assert!(text.contains("class AI Root 1 0 OneShot\nparam float Time 0x3f800000\nslot Next\n"), "{text}");
         assert!(text.ends_with("tree AI/x.ainb AI 0\n"), "{text}");
     }
 

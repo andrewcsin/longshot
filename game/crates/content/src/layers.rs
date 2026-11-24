@@ -434,7 +434,13 @@ impl Builder<'_> {
                 continue;
             }
             if let Some(was) = served_of(Some(p)).host {
-                out.push(Change { key: key.clone(), rel: p.rel.clone(), was: Some(was.to_owned()), now: None, is_dir: false });
+                out.push(Change {
+                    key: key.clone(),
+                    rel: p.rel.clone(),
+                    was: Some(was.to_owned()),
+                    now: None,
+                    is_dir: false,
+                });
             }
         }
         out

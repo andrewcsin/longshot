@@ -66,9 +66,8 @@ pub(crate) fn start(m: &ModState, code: &str) -> Result<i32, String> {
     m.eval.borrow_mut().module = Some(module);
     // (called as the mod's callback, under its budgets: the module evaluated, and its promise handled at once)
     let w = m.weak();
-    let go = m
-        .cx
-        .new_function("eval", 0, move |cx, _this, _args| {
+    let go =
+        m.cx.new_function("eval", 0, move |cx, _this, _args| {
             let Some(m) = w.upgrade() else { return Err(cx.throw_internal("no module to evaluate")) };
             let Some(module) = m.eval.borrow_mut().module.take() else {
                 return Err(cx.throw_internal("no module to evaluate"));

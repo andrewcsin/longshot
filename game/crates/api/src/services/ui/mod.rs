@@ -104,8 +104,10 @@ pub struct UiEvent {
 /// An event kind's name as the reconciler gets it.
 #[must_use]
 pub fn event_name(kind: u8) -> &'static str {
-    const NAMES: [&str; 13] =
-        ["", "press", "change", "submit", "focus", "blur", "close", "layout", "occluded", "move", "resize", "pointer", "open"];
+    const NAMES: [&str; 13] = [
+        "", "press", "change", "submit", "focus", "blur", "close", "layout", "occluded", "move", "resize", "pointer",
+        "open",
+    ];
     NAMES.get(usize::from(kind)).copied().unwrap_or("")
 }
 
@@ -155,7 +157,11 @@ impl UiService {
 
 impl Services {
     fn ui_grants(&self, id: &ModId) -> UiGrants {
-        UiGrants { hud: self.holds(id, "ui.hud"), window: self.holds(id, "ui.window"), settings: self.holds(id, "ui.settings") }
+        UiGrants {
+            hud: self.holds(id, "ui.hud"),
+            window: self.holds(id, "ui.window"),
+            settings: self.holds(id, "ui.settings"),
+        }
     }
 
     /// A mod's UI made at its first use: its journal entry gives it back when the mod stops.
@@ -344,7 +350,9 @@ impl Services {
                 continue;
             }
             if let Some(j) = (i + 1..taken.len()).find(|&j| {
-                taken[j].kind == event::POINTER && taken[j].mod_serial == taken[i].mod_serial && taken[j].node == taken[i].node
+                taken[j].kind == event::POINTER
+                    && taken[j].mod_serial == taken[i].mod_serial
+                    && taken[j].node == taken[i].node
             }) && taken[j].text.as_deref() == Some("move")
             {
                 taken[i].kind = 0;
@@ -472,15 +480,23 @@ impl Services {
                 let p = &n.props;
                 let el = n.ty == Element::World;
                 let at = m.world.at.or_else(|| el.then_some(p.at)).unwrap_or_default();
-                let offset = m.world.offset.or_else(|| (el && p.has(P::Offset)).then_some(p.offset)).unwrap_or([0.0; 3]);
-                let far = m.world.max_distance.or_else(|| (el && p.has(P::MaxDistance)).then_some(p.max_distance)).unwrap_or(WORLD_DISTANCE);
-                let fade = m.world.fade.or_else(|| (el && p.has(P::Fade)).then_some(p.fade)).unwrap_or(far * WORLD_FADE_SHARE);
+                let offset =
+                    m.world.offset.or_else(|| (el && p.has(P::Offset)).then_some(p.offset)).unwrap_or([0.0; 3]);
+                let far = m
+                    .world
+                    .max_distance
+                    .or_else(|| (el && p.has(P::MaxDistance)).then_some(p.max_distance))
+                    .unwrap_or(WORLD_DISTANCE);
+                let fade =
+                    m.world.fade.or_else(|| (el && p.has(P::Fade)).then_some(p.fade)).unwrap_or(far * WORLD_FADE_SHARE);
                 let metres = if el && p.has(P::Metres) { p.metres } else { 0.0 };
                 let w = match at {
                     WorldAt::Point(w) => Some(w),
-                    WorldAt::Actor { id, generation } => oot::actors::find(main, oot::actors::Handle { id, generation })
-                        .and_then(|a| a.pos)
-                        .map(|p| [f64::from(p[0]), f64::from(p[1]), f64::from(p[2])]),
+                    WorldAt::Actor { id, generation } => {
+                        oot::actors::find(main, oot::actors::Handle { id, generation })
+                            .and_then(|a| a.pos)
+                            .map(|p| [f64::from(p[0]), f64::from(p[1]), f64::from(p[2])])
+                    }
                     WorldAt::None => None,
                 };
                 roots += 1;
@@ -495,14 +511,22 @@ impl Services {
                             Some(pr) if !(pr.fx >= -0.1 && pr.fx <= 1.1 && pr.fy >= -0.1 && pr.fy <= 1.2) => off += 1,
                             Some(pr) if pr.distance > f64::from(far) => distant += 1,
                             Some(pr) => {
-                                let alpha = if fade > 0.0 { ((f64::from(far) - pr.distance) / f64::from(fade)).min(1.0) as f32 } else { 1.0 };
+                                let alpha = if fade > 0.0 {
+                                    ((f64::from(far) - pr.distance) / f64::from(fade)).min(1.0) as f32
+                                } else {
+                                    1.0
+                                };
                                 if alpha > 0.004 {
                                     placed = tree::Placed {
                                         fx: pr.fx as f32,
                                         fy: pr.fy as f32,
                                         depth: pr.depth as f32,
                                         alpha,
-                                        metres_px: if metres > 0.0 { (f64::from(metres) * pr.px_per_metre) as f32 } else { 0.0 },
+                                        metres_px: if metres > 0.0 {
+                                            (f64::from(metres) * pr.px_per_metre) as f32
+                                        } else {
+                                            0.0
+                                        },
                                         point: [point[0] as f32, point[1] as f32, point[2] as f32],
                                         visible: true,
                                     };
@@ -689,7 +713,9 @@ impl Build<'_> {
         }
         match n.ty {
             Element::Text => out.text = Some(Arc::clone(&n.text)),
-            Element::TextInput | Element::Keybind => out.text = Some(p.str(S::Value).cloned().unwrap_or_else(|| Arc::from(""))),
+            Element::TextInput | Element::Keybind => {
+                out.text = Some(p.str(S::Value).cloned().unwrap_or_else(|| Arc::from("")))
+            }
             _ => {}
         }
         if let Some(img) = p.image {
@@ -802,8 +828,14 @@ impl Build<'_> {
                 match kind {
                     Surf::Hud => {
                         let el = ty == Element::Hud;
-                        s.region = m.region.or_else(|| (el && p.has(P::Region)).then_some(p.region)).unwrap_or(snapshot::REGION_TOP_LEFT);
-                        s.anchor = m.anchor.or_else(|| (el && p.has(P::Anchor)).then_some(p.anchor)).unwrap_or(snapshot::align::DEFAULT);
+                        s.region = m
+                            .region
+                            .or_else(|| (el && p.has(P::Region)).then_some(p.region))
+                            .unwrap_or(snapshot::REGION_TOP_LEFT);
+                        s.anchor = m
+                            .anchor
+                            .or_else(|| (el && p.has(P::Anchor)).then_some(p.anchor))
+                            .unwrap_or(snapshot::align::DEFAULT);
                         s.margin = m.margin.or_else(|| (el && p.has(P::Margin)).then_some(p.margin)).unwrap_or(32.0);
                     }
                     Surf::World => {
@@ -813,14 +845,20 @@ impl Build<'_> {
                             (pl.fx, pl.fy, pl.depth, pl.alpha, pl.visible, pl.metres_px, pl.point);
                         s.billboard = el && p.billboard;
                         s.metres = if el && p.has(P::Metres) { p.metres } else { 0.0 };
-                        s.occlude = m.world.occlude.or_else(|| (el && p.has(P::Occlude)).then_some(p.occlude)).unwrap_or(occlude::HIDE);
+                        s.occlude = m
+                            .world
+                            .occlude
+                            .or_else(|| (el && p.has(P::Occlude)).then_some(p.occlude))
+                            .unwrap_or(occlude::HIDE);
                     }
                     Surf::Window => {
                         let el = ty == Element::Window;
-                        s.title = Some(m.title.clone().or_else(|| p.str(S::Title).cloned()).unwrap_or_else(|| Arc::from("")));
+                        s.title =
+                            Some(m.title.clone().or_else(|| p.str(S::Title).cloned()).unwrap_or_else(|| Arc::from("")));
                         s.key = m.key.clone();
                         if el {
-                            s.placed = (if p.has(P::X) { snapshot::placed::X } else { 0 }) | (if p.has(P::Y) { snapshot::placed::Y } else { 0 });
+                            s.placed = (if p.has(P::X) { snapshot::placed::X } else { 0 })
+                                | (if p.has(P::Y) { snapshot::placed::Y } else { 0 });
                             (s.x, s.y, s.resizable, s.fullscreen) = (p.x, p.y, p.resizable, p.fullscreen);
                         }
                         if s.fullscreen && root >= 0 {

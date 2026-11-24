@@ -389,7 +389,6 @@ unsafe extern "C" {
     pub fn hos_site_fixed_scale_flags(c: *mut Ctx) -> c_int;
 }
 
-
 /// The controller as the game reads it, for the mods (`HosPad` of `host/game_host.h`): the HID's button bits (A 0, B 1,
 /// X 2, Y 3, LS 4, RS 5, L 6, R 7, ZL 8, ZR 9, Plus 10, Minus 11, Left 12, Up 13, Right 14, Down 15) and the sticks,
 /// -32767 to 32767 an axis, y up.

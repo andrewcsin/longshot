@@ -76,7 +76,8 @@ fn checks(body: &str) -> String {
 
 #[test]
 fn main_gives_the_exit_code_and_its_arguments() {
-    let dir = sdk("exit", "export async function main(argv) { return argv.join(',') === 'where,--json' ? 3 : 9; }", &[]);
+    let dir =
+        sdk("exit", "export async function main(argv) { return argv.join(',') === 'where,--json' ? 3 : 9; }", &[]);
     assert_eq!(run(&dir, &["where", "--json"]), 3);
 }
 

@@ -18,8 +18,9 @@ use std::collections::BTreeMap;
 use game_sites::MainThread;
 
 use crate::bindings::{
-    ActorDamage, ActorEvent, ActorInfo, ActorLiftEvent, ActorQuery, ActorSpawn, ActorsApi, AnswerFilter, AttachMode, AttachOptions,
-    BehaviourQuery, DamageSourceKind, DespawnOptions, DropKind, EventId, GameMode, HandleType, LiftState, Rotation, Vec3,
+    ActorDamage, ActorEvent, ActorInfo, ActorLiftEvent, ActorQuery, ActorSpawn, ActorsApi, AnswerFilter, AttachMode,
+    AttachOptions, BehaviourQuery, DamageSourceKind, DespawnOptions, DropKind, EventId, GameMode, HandleType,
+    LiftState, Rotation, Vec3,
 };
 use crate::call::{CallCx, ModId, Promise};
 use crate::error::{ApiError, ApiResult, ErrorClass};
@@ -201,7 +202,9 @@ fn dist2(p: &Vec3, c: &crate::bindings::ActorPoint) -> f64 {
 
 impl Services {
     fn actor_info(&self, main: &MainThread, a: &Actor) -> ActorInfo {
-        let by = |r: Option<oot::actors::ActorRef>| r.and_then(|r| oot::actors::by_address(main, r.address, r.serial)).map(|t| handle_of(&t));
+        let by = |r: Option<oot::actors::ActorRef>| {
+            r.and_then(|r| oot::actors::by_address(main, r.address, r.serial)).map(|t| handle_of(&t))
+        };
         ActorInfo {
             actor: handle_of(a),
             key: key_of(a),
@@ -210,7 +213,11 @@ impl Services {
             position: a.pos.map(v3f),
             life: a.life.map(i64::from),
             max_life: a.max_life.map(i64::from),
-            rotation: a.rot.as_ref().and_then(oot::actors::rotation_to_angles).map(|g| Rotation { yaw: g.yaw, pitch: g.pitch, roll: g.roll }),
+            rotation: a.rot.as_ref().and_then(oot::actors::rotation_to_angles).map(|g| Rotation {
+                yaw: g.yaw,
+                pitch: g.pitch,
+                roll: g.roll,
+            }),
             scale: a.scale.map(v3f),
             velocity: a.vel.map(v3f),
             speed: a.vel.map(|v| v.iter().map(|c| f64::from(*c).powi(2)).sum::<f64>().sqrt()),
@@ -249,7 +256,8 @@ impl Services {
             }
         }
         let n = oot::actors::count(main);
-        let infos: Vec<ActorInfo> = (0..n).filter_map(|i| oot::actors::at(main, i)).map(|a| self.actor_info(main, &a)).collect();
+        let infos: Vec<ActorInfo> =
+            (0..n).filter_map(|i| oot::actors::at(main, i)).map(|a| self.actor_info(main, &a)).collect();
         let mut s = self.actors.borrow_mut();
         s.snapshots = infos;
         s.snap_frame = frame;
@@ -277,7 +285,9 @@ impl Services {
     pub(crate) fn actor_write_position(&self, cx: &CallCx<'_>, link: u64, p: &Vec3) -> ApiResult<bool> {
         let main = cx.main()?;
         if ![p.x, p.y, p.z].iter().all(|v| finite_within(*v, POSITION_LIMIT)) {
-            return Err(ApiError::argument(format!("a position is finite and within {POSITION_LIMIT:.0} m of the origin on each axis")));
+            return Err(ApiError::argument(format!(
+                "a position is finite and within {POSITION_LIMIT:.0} m of the origin on each axis"
+            )));
         }
         if self.game_mode() != GameMode::Play
             || !oot::actors::features().contains(oot::actors::Features::WRITE_POS)
@@ -306,10 +316,14 @@ impl Services {
             return Ok(true);
         }
         if mine >= WRITES_PER_MOD || s.queued.len() >= frame_max {
-            return Err(ApiError::limit(format!("a mod may write to {WRITES_PER_MOD} actors a frame, and the mods together to {frame_max}")));
+            return Err(ApiError::limit(format!(
+                "a mod may write to {WRITES_PER_MOD} actors a frame, and the mods together to {frame_max}"
+            )));
         }
         if s.queued.len() >= oot::actors::writes_room(main) {
-            return Err(ApiError::limit("the game's table of writes waiting for their actors is full: try again at a later frame"));
+            return Err(ApiError::limit(
+                "the game's table of writes waiting for their actors is full: try again at a later frame",
+            ));
         }
         s.queued.push(Queued { owner: id.clone(), perm, w });
         Ok(true)
@@ -319,7 +333,10 @@ impl Services {
     fn queue_checked(&self, cx: &CallCx<'_>, actor: Handle, w: ActorWrite) -> ApiResult<bool> {
         let main = cx.main()?;
         let h = oot_handle(actor);
-        if oot::actors::find(main, h).is_none() || self.game_mode() != GameMode::Play || !oot::actors::can_write(main, h, w.kinds()) {
+        if oot::actors::find(main, h).is_none()
+            || self.game_mode() != GameMode::Play
+            || !oot::actors::can_write(main, h, w.kinds())
+        {
             return Ok(false);
         }
         self.queue_write(main, cx.mod_id, "actors.write", w)
@@ -339,10 +356,8 @@ impl Services {
         if watch != oot::actors::watching() {
             oot::actors::watch(main, watch);
         }
-        let damage_listened = scripts
-            .subscriptions(EventId::ActorsDamaged as u16)
-            .iter()
-            .any(|(id, _)| self.holds(id, "actors.read"));
+        let damage_listened =
+            scripts.subscriptions(EventId::ActorsDamaged as u16).iter().any(|(id, _)| self.holds(id, "actors.read"));
         let damage = watch && oot::rules::features().damage && damage_listened;
         if damage != oot::rules::damage_watching() {
             let _ = oot::rules::damage_watch(main, damage);
@@ -366,8 +381,14 @@ impl Services {
                         e.how = how;
                         e.to_value()
                     }
-                    _ => ActorEvent { actor: handle_of(&a), key: key_of(&a), r#type: a.type_name.clone(), file: a.file.clone(), frame: self.frame_no() }
-                        .to_value(),
+                    _ => ActorEvent {
+                        actor: handle_of(&a),
+                        key: key_of(&a),
+                        r#type: a.type_name.clone(),
+                        file: a.file.clone(),
+                        frame: self.frame_no(),
+                    }
+                    .to_value(),
                 };
                 scripts.fire(main, self, ev as u16, &payload, None);
             }
@@ -423,7 +444,8 @@ impl Services {
         }
         oot::actors::lights_frame(main);
         let queued = std::mem::take(&mut self.actors.get_mut().queued);
-        let w: Vec<ActorWrite> = queued.into_iter().filter(|q| self.runs(&q.owner) && self.holds(&q.owner, q.perm)).map(|q| q.w).collect();
+        let w: Vec<ActorWrite> =
+            queued.into_iter().filter(|q| self.runs(&q.owner) && self.holds(&q.owner, q.perm)).map(|q| q.w).collect();
         let s = self.actors.get_mut();
         if !w.is_empty() && !s.told_writes {
             s.told_writes = true;
@@ -433,9 +455,19 @@ impl Services {
         // (the despawns' respawn writes are their mods' writes: the journal's)
         let respawns = oot::spawn::respawn_writes(main);
         for r in respawns {
-            let who = self.actors.get_mut().despawned.iter().find(|(_, a, s)| *a == r.actor && *s == r.serial).map(|(m, _, _)| m.clone());
+            let who = self
+                .actors
+                .get_mut()
+                .despawned
+                .iter()
+                .find(|(_, a, s)| *a == r.actor && *s == r.serial)
+                .map(|(m, _, _)| m.clone());
             if let Some(id) = who {
-                self.journal.get_mut().write(main, &id, Write::Placement { id: r.placement, before: r.before, after: r.after });
+                self.journal.get_mut().write(
+                    main,
+                    &id,
+                    Write::Placement { id: r.placement, before: r.before, after: r.after },
+                );
             }
         }
         if oot::spawn::despawns() == 0 {
@@ -501,7 +533,13 @@ impl Services {
             }
         }
         // (an ended one's slot is freed once the game is done with it)
-        s.attachments.retain(|a| !(a.ending && matches!(oot::attach::poll(main, a.slot), oot::attach::AttachState::None | oot::attach::AttachState::Ended(_))));
+        s.attachments.retain(|a| {
+            !(a.ending
+                && matches!(
+                    oot::attach::poll(main, a.slot),
+                    oot::attach::AttachState::None | oot::attach::AttachState::Ended(_)
+                ))
+        });
     }
 
     fn attach_drop(&self, main: &MainThread, id: &ModId, child: Handle) -> Option<LiveKey> {
@@ -525,7 +563,9 @@ impl Services {
         let hooks = std::mem::take(&mut self.actors.get_mut().hooks);
         let keep: Vec<Hook> = hooks
             .into_iter()
-            .filter(|h| self.runs(&h.owner) && self.holds(&h.owner, "actors.write") && scripts.callback_live(&h.owner, h.cb))
+            .filter(|h| {
+                self.runs(&h.owner) && self.holds(&h.owner, "actors.write") && scripts.callback_live(&h.owner, h.cb)
+            })
             .collect();
         self.actors.get_mut().hooks = keep;
         let order = self.load_order.get_mut().clone();
@@ -537,7 +577,13 @@ impl Services {
             let hooks: Vec<(ModId, CallbackId, AnswerFilter)> = order
                 .iter()
                 .flat_map(|id| {
-                    self.actors.get_mut().hooks.iter().filter(|h| &h.owner == id && h.query == q).map(|h| (h.owner.clone(), h.cb, h.filter.clone())).collect::<Vec<_>>()
+                    self.actors
+                        .get_mut()
+                        .hooks
+                        .iter()
+                        .filter(|h| &h.owner == id && h.query == q)
+                        .map(|h| (h.owner.clone(), h.cb, h.filter.clone()))
+                        .collect::<Vec<_>>()
                 })
                 .collect();
             for (owner, cb, f) in hooks {
@@ -603,7 +649,8 @@ impl Services {
             return;
         }
         let mode = self.game_mode();
-        let played = matches!(mode, GameMode::Play | GameMode::Paused | GameMode::Movie) && self.storage.get_mut().save_open();
+        let played =
+            matches!(mode, GameMode::Play | GameMode::Paused | GameMode::Movie) && self.storage.get_mut().save_open();
         oot::spawn::play(played);
         let frame = self.frame_no();
         let running: Vec<ModId> = self.running_ids();
@@ -628,11 +675,16 @@ impl Services {
                 }
                 oot::spawn::SpawnState::Made if x.key.is_none() && !x.removing => {
                     let made = *x.made_frame.get_or_insert(frame);
-                    let listed = (0..oot::actors::count(main)).filter_map(|k| oot::actors::at(main, k)).find(|a| a.address == info.actor);
+                    let listed = (0..oot::actors::count(main))
+                        .filter_map(|k| oot::actors::at(main, k))
+                        .find(|a| a.address == info.actor);
                     if let Some(a) = listed {
                         let key = key_of(&a);
                         if let Some(p) = x.promise.take() {
-                            crate::bindings::resolve::actors_spawn(p, Json::parse(&format!("{key:?}")).unwrap_or_else(|_| Json::null()));
+                            crate::bindings::resolve::actors_spawn(
+                                p,
+                                Json::parse(&format!("{key:?}")).unwrap_or_else(|_| Json::null()),
+                            );
                         }
                         x.key = Some(key);
                     } else if frame - made >= SPAWN_LIST_FRAMES {
@@ -726,7 +778,10 @@ impl ActorsApi for Services {
         {
             // (a stable sort: the list's order where two are as near)
             out.sort_by(|a, b| {
-                let (da, db) = (a.position.as_ref().map_or(f64::MAX, |p| dist2(p, &c)), b.position.as_ref().map_or(f64::MAX, |p| dist2(p, &c)));
+                let (da, db) = (
+                    a.position.as_ref().map_or(f64::MAX, |p| dist2(p, &c)),
+                    b.position.as_ref().map_or(f64::MAX, |p| dist2(p, &c)),
+                );
                 da.total_cmp(&db)
             });
         }
@@ -783,7 +838,9 @@ impl ActorsApi for Services {
     fn set_position(&self, cx: &mut CallCx<'_>, actor: Handle, position: &Vec3) -> ApiResult<bool> {
         let p = [position.x, position.y, position.z];
         if !p.iter().all(|v| finite_within(*v, POSITION_LIMIT)) {
-            return Err(ApiError::argument(format!("a position is finite and within {POSITION_LIMIT:.0} m of the origin on each axis")));
+            return Err(ApiError::argument(format!(
+                "a position is finite and within {POSITION_LIMIT:.0} m of the origin on each axis"
+            )));
         }
         let mut w = ActorWrite::new(WriteTarget::Listed(oot_handle(actor)));
         w.pos = Some(p.map(|v| v as f32));
@@ -792,7 +849,9 @@ impl ActorsApi for Services {
 
     fn set_rotation(&self, cx: &mut CallCx<'_>, actor: Handle, rotation: &Rotation) -> ApiResult<bool> {
         if ![rotation.yaw, rotation.pitch, rotation.roll].iter().all(|v| finite_within(*v, ANGLE_LIMIT)) {
-            return Err(ApiError::argument(format!("a rotation's angles are finite and within {ANGLE_LIMIT:.0} degrees")));
+            return Err(ApiError::argument(format!(
+                "a rotation's angles are finite and within {ANGLE_LIMIT:.0} degrees"
+            )));
         }
         let mut w = ActorWrite::new(WriteTarget::Listed(oot_handle(actor)));
         w.rot = Some(oot::actors::rotation_from_angles(rotation.yaw, rotation.pitch, rotation.roll));
@@ -802,7 +861,9 @@ impl ActorsApi for Services {
     fn set_velocity(&self, cx: &mut CallCx<'_>, actor: Handle, velocity: &Vec3) -> ApiResult<bool> {
         let v = [velocity.x, velocity.y, velocity.z];
         if !v.iter().all(|c| finite_within(*c, VELOCITY_LIMIT)) {
-            return Err(ApiError::argument(format!("a velocity is finite and within {VELOCITY_LIMIT:.0} m/s on each axis")));
+            return Err(ApiError::argument(format!(
+                "a velocity is finite and within {VELOCITY_LIMIT:.0} m/s on each axis"
+            )));
         }
         let mut w = ActorWrite::new(WriteTarget::Listed(oot_handle(actor)));
         w.vel = Some(v.map(|c| c as f32));
@@ -833,12 +894,17 @@ impl ActorsApi for Services {
 
     fn spawn(&self, cx: &mut CallCx<'_>, actor: &ActorSpawn, promise: Promise) -> ApiResult<()> {
         let main = cx.main()?;
-        let shape = || ApiError::argument("an actor to spawn is { type, position: { x, y, z }, rotation? }: type and position given");
+        let shape = || {
+            ApiError::argument(
+                "an actor to spawn is { type, position: { x, y, z }, rotation? }: type and position given",
+            )
+        };
         let t = actor.r#type.as_deref().ok_or_else(shape)?;
         let p = actor.position.as_ref().ok_or_else(shape)?;
         let (Some(x), Some(y), Some(z)) = (p.x, p.y, p.z) else { return Err(shape()) };
         let ty = if t.contains(':') {
-            self.content_resolve(cx.mod_id, t).ok_or_else(|| ApiError::argument(format!("{t:?} is not an actor of this mod's content")))?
+            self.content_resolve(cx.mod_id, t)
+                .ok_or_else(|| ApiError::argument(format!("{t:?} is not an actor of this mod's content")))?
         } else {
             t.to_owned()
         };
@@ -850,30 +916,42 @@ impl ActorsApi for Services {
             )));
         }
         if ![x, y, z].iter().all(|v| finite_within(*v, POSITION_LIMIT)) {
-            return Err(ApiError::argument(format!("a position is finite and within {POSITION_LIMIT:.0} m of the origin on each axis")));
+            return Err(ApiError::argument(format!(
+                "a position is finite and within {POSITION_LIMIT:.0} m of the origin on each axis"
+            )));
         }
         let r = actor.rotation.clone().unwrap_or_default();
         let (yaw, pitch, roll) = (r.yaw.unwrap_or(0.0), r.pitch.unwrap_or(0.0), r.roll.unwrap_or(0.0));
         if ![yaw, pitch, roll].iter().all(|v| finite_within(*v, ANGLE_LIMIT)) {
-            return Err(ApiError::argument(format!("a rotation's angles are finite and within {ANGLE_LIMIT:.0} degrees")));
+            return Err(ApiError::argument(format!(
+                "a rotation's angles are finite and within {ANGLE_LIMIT:.0} degrees"
+            )));
         }
         let id = cx.mod_id.clone();
         let frame = self.frame_no();
         {
             let s = self.actors.borrow();
             if s.spawned.iter().filter(|x| x.owner.as_ref() == Some(&id)).count() >= SPAWN_PER_MOD {
-                return Err(ApiError::limit(format!("a mod has at most {SPAWN_PER_MOD} actors spawned or waiting at once (remove one first)")));
+                return Err(ApiError::limit(format!(
+                    "a mod has at most {SPAWN_PER_MOD} actors spawned or waiting at once (remove one first)"
+                )));
             }
-            let asked = s.spawn_asked.get(&id).map_or(0, |v| v.iter().filter(|f| frame - **f < SPAWN_RATE_FRAMES).count());
+            let asked =
+                s.spawn_asked.get(&id).map_or(0, |v| v.iter().filter(|f| frame - **f < SPAWN_RATE_FRAMES).count());
             if asked >= SPAWN_RATE {
-                return Err(ApiError::limit(format!("a mod asks for at most {SPAWN_RATE} actors in {SPAWN_RATE_FRAMES} frames")));
+                return Err(ApiError::limit(format!(
+                    "a mod asks for at most {SPAWN_RATE} actors in {SPAWN_RATE_FRAMES} frames"
+                )));
             }
         }
         let played = matches!(self.game_mode(), GameMode::Play | GameMode::Paused | GameMode::Movie);
         let slot = if played {
             let rot = oot::actors::rotation_from_angles(yaw, pitch, roll);
             Some(oot::spawn::ask(main, &ty, &[x as f32, y as f32, z as f32], &rot).ok_or_else(|| {
-                ApiError::limit(format!("the mods together have {} actors spawned or waiting, the most there may be", oot::spawn::SLOTS))
+                ApiError::limit(format!(
+                    "the mods together have {} actors spawned or waiting, the most there may be",
+                    oot::spawn::SLOTS
+                ))
             })?)
         } else {
             None
@@ -906,7 +984,10 @@ impl ActorsApi for Services {
     fn remove(&self, cx: &mut CallCx<'_>, key: &str) -> ApiResult<bool> {
         let live = {
             let mut s = self.actors.borrow_mut();
-            let Some(x) = s.spawned.iter_mut().find(|x| x.owner.as_ref() == Some(cx.mod_id) && !x.removing && x.key.as_deref() == Some(key))
+            let Some(x) = s
+                .spawned
+                .iter_mut()
+                .find(|x| x.owner.as_ref() == Some(cx.mod_id) && !x.removing && x.key.as_deref() == Some(key))
             else {
                 return Ok(false);
             };
@@ -939,7 +1020,9 @@ impl ActorsApi for Services {
         let done = oot::spawn::despawn(main, a.address, a.serial, options.fade == Some(true), respawn);
         if done {
             let mut s = self.actors.borrow_mut();
-            if respawn != oot::spawn::Respawn::Game && !s.despawned.iter().any(|(_, ad, se)| *ad == a.address && *se == a.serial) {
+            if respawn != oot::spawn::Respawn::Game
+                && !s.despawned.iter().any(|(_, ad, se)| *ad == a.address && *se == a.serial)
+            {
                 if s.despawned.len() >= oot::spawn::DESPAWNS {
                     s.despawned.remove(0);
                 }
@@ -947,7 +1030,10 @@ impl ActorsApi for Services {
             }
             if !s.told_despawn {
                 s.told_despawn = true;
-                host_sys::log::info(&format!("mods: {}: an actor of the game's is despawned: deleted at Link's next update", cx.mod_id));
+                host_sys::log::info(&format!(
+                    "mods: {}: an actor of the game's is despawned: deleted at Link's next update",
+                    cx.mod_id
+                ));
             }
             drop(s);
             oot::spawn::play(self.storage.borrow().save_open());
@@ -960,21 +1046,30 @@ impl ActorsApi for Services {
         let id = cx.mod_id.clone();
         let bone = options.bone.as_deref().unwrap_or_default();
         if bone.is_empty() || bone.len() >= oot::attach::BONE_MAX {
-            return Err(ApiError::argument(format!("options.bone is the bone's name, 1 to {} bytes: it must be given", oot::attach::BONE_MAX - 1)));
+            return Err(ApiError::argument(format!(
+                "options.bone is the bone's name, 1 to {} bytes: it must be given",
+                oot::attach::BONE_MAX - 1
+            )));
         }
         if !bone.bytes().all(|c| (0x21..=0x7e).contains(&c)) {
-            return Err(ApiError::argument("options.bone is printable ASCII with no space, as the game's models name their bones"));
+            return Err(ApiError::argument(
+                "options.bone is printable ASCII with no space, as the game's models name their bones",
+            ));
         }
         let off = options.offset.clone();
         if let Some(p) = &off
             && ![p.x, p.y, p.z].iter().all(|v| v.is_some_and(|v| finite_within(v, OFFSET_LIMIT)))
         {
-            return Err(ApiError::argument(format!("options.offset is {{ x, y, z }}, each finite and within {OFFSET_LIMIT:.0} m")));
+            return Err(ApiError::argument(format!(
+                "options.offset is {{ x, y, z }}, each finite and within {OFFSET_LIMIT:.0} m"
+            )));
         }
         let r = options.rotation.clone().unwrap_or_default();
         let (yaw, pitch, roll) = (r.yaw.unwrap_or(0.0), r.pitch.unwrap_or(0.0), r.roll.unwrap_or(0.0));
         if ![yaw, pitch, roll].iter().all(|v| finite_within(*v, ANGLE_LIMIT)) {
-            return Err(ApiError::argument(format!("options.rotation's angles are finite and within {ANGLE_LIMIT:.0} degrees")));
+            return Err(ApiError::argument(format!(
+                "options.rotation's angles are finite and within {ANGLE_LIMIT:.0} degrees"
+            )));
         }
         if child == parent {
             return Err(ApiError::argument("an actor is not attached to itself"));
@@ -982,12 +1077,17 @@ impl ActorsApi for Services {
         let c = oot::actors::find(main, oot_handle(child));
         let pa = oot::actors::find(main, oot_handle(parent));
         if c.as_ref().is_some_and(|c| c.type_name == "Player") {
-            return Err(ApiError::argument("Link is never attached: his place is the game's and player.setPosition's (he can be a parent)"));
+            return Err(ApiError::argument(
+                "Link is never attached: his place is the game's and player.setPosition's (he can be a parent)",
+            ));
         }
         {
             let s = self.actors.borrow();
             if let Some(o) = s.attachments.iter().find(|a| a.owner != id && !a.ending && a.child == child) {
-                return Err(ApiError::argument(format!("the actor is attached by another mod ({}): it stays as that mod attached it", o.owner)));
+                return Err(ApiError::argument(format!(
+                    "the actor is attached by another mod ({}): it stays as that mod attached it",
+                    o.owner
+                )));
             }
         }
         let (Some(c), Some(pa)) = (c, pa) else {
@@ -1015,14 +1115,20 @@ impl ActorsApi for Services {
             let s = self.actors.borrow();
             let count = s.attachments.iter().filter(|a| a.owner == id && !a.ending).count();
             if !again && count >= ATTACH_PER_MOD {
-                return Err(ApiError::limit(format!("a mod has at most {ATTACH_PER_MOD} actors attached at once (detach one first)")));
+                return Err(ApiError::limit(format!(
+                    "a mod has at most {ATTACH_PER_MOD} actors attached at once (detach one first)"
+                )));
             }
             if s.attachments.len() >= oot::attach::SLOTS {
-                return Err(ApiError::limit(format!("the mods together have {} actors attached, the most there may be", oot::attach::SLOTS)));
+                return Err(ApiError::limit(format!(
+                    "the mods together have {} actors attached, the most there may be",
+                    oot::attach::SLOTS
+                )));
             }
         }
         let rot = oot::actors::rotation_from_angles(yaw, pitch, roll);
-        let t = off.map_or([0.0; 3], |p| [p.x.unwrap_or(0.0) as f32, p.y.unwrap_or(0.0) as f32, p.z.unwrap_or(0.0) as f32]);
+        let t =
+            off.map_or([0.0; 3], |p| [p.x.unwrap_or(0.0) as f32, p.y.unwrap_or(0.0) as f32, p.z.unwrap_or(0.0) as f32]);
         let mut offset = [0f32; 12];
         for row in 0..3 {
             offset[4 * row..4 * row + 3].copy_from_slice(&rot[3 * row..3 * row + 3]);
@@ -1041,7 +1147,11 @@ impl ActorsApi for Services {
         }
         let ask = oot::attach::AttachAsk { child: c.address, parent: pa.address, bone: bone.to_owned(), mode, offset };
         let Some(slot) = oot::attach::bind(main, &ask) else {
-            self.attach_refused(&id, &c.type_name, "the game's side took no slot (no model bind now, or no memory for the request)");
+            self.attach_refused(
+                &id,
+                &c.type_name,
+                "the game's side took no slot (no model bind now, or no memory for the request)",
+            );
             return Ok(false);
         };
         let what = format!(
@@ -1053,7 +1163,15 @@ impl ActorsApi for Services {
         let live = self.live_add(main, &id, format!("an attachment: {what}"), move |s, main| {
             s.attach_drop(main, &owner, child);
         });
-        self.actors.borrow_mut().attachments.push(Attachment { owner: id, slot, child, parent, ending: false, what, live });
+        self.actors.borrow_mut().attachments.push(Attachment {
+            owner: id,
+            slot,
+            child,
+            parent,
+            ending: false,
+            what,
+            live,
+        });
         Ok(true)
     }
 
@@ -1071,26 +1189,50 @@ impl ActorsApi for Services {
     fn attached(&self, cx: &mut CallCx<'_>, child: Handle) -> ApiResult<bool> {
         let main = cx.main()?;
         let s = self.actors.borrow();
-        let Some(a) = s.attachments.iter().find(|a| &a.owner == cx.mod_id && !a.ending && a.child == child) else { return Ok(false) };
+        let Some(a) = s.attachments.iter().find(|a| &a.owner == cx.mod_id && !a.ending && a.child == child) else {
+            return Ok(false);
+        };
         Ok(matches!(oot::attach::poll(main, a.slot), oot::attach::AttachState::Asked | oot::attach::AttachState::Made))
     }
 
-    fn answer(&self, cx: &mut CallCx<'_>, query: BehaviourQuery, filter: &AnswerFilter, r#fn: CallbackId) -> ApiResult<()> {
+    fn answer(
+        &self,
+        cx: &mut CallCx<'_>,
+        query: BehaviourQuery,
+        filter: &AnswerFilter,
+        r#fn: CallbackId,
+    ) -> ApiResult<()> {
         let main = cx.main()?;
         let id = cx.mod_id.clone();
         if filter.r#type.is_none() && filter.type_prefix.is_none() && filter.file.is_none() && filter.key.is_none() {
-            return Err(ApiError::argument("the filter names a type, a typePrefix, a file or a key: a hook is called only for the actors it is about"));
+            return Err(ApiError::argument(
+                "the filter names a type, a typePrefix, a file or a key: a hook is called only for the actors it is about",
+            ));
         }
         let mut f = filter.clone();
         if let Some(t) = &filter.r#type {
-            f.r#type = Some(if t.contains(':') { self.content_resolve(&id, t) } else { text_ok(t).then(|| t.clone()) }.ok_or_else(|| {
-                ApiError::argument(format!("filter.type is an actor's type of 1 to {} bytes, or :id for one of the mod's own", TEXT_CAP - 1))
-            })?);
+            f.r#type = Some(
+                if t.contains(':') { self.content_resolve(&id, t) } else { text_ok(t).then(|| t.clone()) }.ok_or_else(
+                    || {
+                        ApiError::argument(format!(
+                            "filter.type is an actor's type of 1 to {} bytes, or :id for one of the mod's own",
+                            TEXT_CAP - 1
+                        ))
+                    },
+                )?,
+            );
         }
         if let Some(t) = &filter.file {
-            f.file = Some(if t.contains(':') { self.content_resolve(&id, t) } else { text_ok(t).then(|| t.clone()) }.ok_or_else(|| {
-                ApiError::argument(format!("filter.file is an actor file's name of 1 to {} bytes, or :id for one of the mod's own", TEXT_CAP - 1))
-            })?);
+            f.file = Some(
+                if t.contains(':') { self.content_resolve(&id, t) } else { text_ok(t).then(|| t.clone()) }.ok_or_else(
+                    || {
+                        ApiError::argument(format!(
+                            "filter.file is an actor file's name of 1 to {} bytes, or :id for one of the mod's own",
+                            TEXT_CAP - 1
+                        ))
+                    },
+                )?,
+            );
         }
         if filter.type_prefix.as_deref().is_some_and(|p| !text_ok(p)) {
             return Err(ApiError::argument(format!("filter.typePrefix is 1 to {} bytes", TEXT_CAP - 1)));
@@ -1104,7 +1246,10 @@ impl ActorsApi for Services {
             BehaviourQuery::IsPutAway => oot::queries::Query::Put,
         };
         if !oot::queries::has(q) {
-            return Err(ApiError::new(ErrorClass::NotAvailable, format!("this game build has no query {} to answer", query.name())));
+            return Err(ApiError::new(
+                ErrorClass::NotAvailable,
+                format!("this game build has no query {} to answer", query.name()),
+            ));
         }
         {
             let s = self.actors.borrow();

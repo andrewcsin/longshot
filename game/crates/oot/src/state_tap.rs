@@ -97,7 +97,15 @@ impl Line {
             } else if ch < 0x80 {
                 self.put(&[ch]);
             } else {
-                let mut cp = u32::from(ch & if ch < 0xe0 { 31 } else if ch < 0xf0 { 15 } else { 7 });
+                let mut cp = u32::from(
+                    ch & if ch < 0xe0 {
+                        31
+                    } else if ch < 0xf0 {
+                        15
+                    } else {
+                        7
+                    },
+                );
                 let n = match ch {
                     0xc2..=0xdf => 1,
                     0xe0..=0xef => 2,
@@ -490,12 +498,9 @@ fn core_line(src: &impl Source, frame: i64, now_ns: i64) -> Line {
         None => l.put_str("null"),
     }
     match src.pos() {
-        Some(p) => l.put_fmt(format_args!(
-            ",\"pos\":[{:.2},{:.2},{:.2}]",
-            f64::from(p[0]),
-            f64::from(p[1]),
-            f64::from(p[2])
-        )),
+        Some(p) => {
+            l.put_fmt(format_args!(",\"pos\":[{:.2},{:.2},{:.2}]", f64::from(p[0]), f64::from(p[1]), f64::from(p[2])))
+        }
         None => l.put_str(",\"pos\":null"),
     }
     match src.facing() {
@@ -512,7 +517,8 @@ fn core_line(src: &impl Source, frame: i64, now_ns: i64) -> Line {
     l.put_bool(src.loading(), "true", "false");
     l.put_str(",\"age\":");
     l.put_bool(src.child(), "\"child\"", "\"adult\"");
-    for (key, flag) in [("life", layout::FLAG_LIFE), ("max_life", layout::FLAG_MAX_LIFE), ("rupees", layout::FLAG_RUPEES)]
+    for (key, flag) in
+        [("life", layout::FLAG_LIFE), ("max_life", layout::FLAG_MAX_LIFE), ("rupees", layout::FLAG_RUPEES)]
     {
         match src.number(flag) {
             Some(v) => l.put_fmt(format_args!(",\"{key}\":{v}")),

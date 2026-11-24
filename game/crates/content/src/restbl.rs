@@ -473,8 +473,7 @@ impl FitError {
 /// differs), or for a file the game has not, estimated unless a mod's table gives one. A file the game has with no
 /// entry is left alone: the game sizes it without the table (streamed).
 pub fn fit(table: &Table, host: &dyn SizeHost) -> Result<Option<Fit>, FitError> {
-    let shipped: Vec<(&str, &layers::Entry)> =
-        table.iter().filter(|(k, e)| !e.is_dir() && is_size_table(k)).collect();
+    let shipped: Vec<(&str, &layers::Entry)> = table.iter().filter(|(k, e)| !e.is_dir() && is_size_table(k)).collect();
     let files: Vec<&layers::Entry> =
         table.iter().filter(|(k, e)| !e.is_dir() && !is_size_table(k)).map(|(_, e)| e).collect();
     if shipped.is_empty() && files.iter().all(|e| e.served().is_none()) {
@@ -501,10 +500,7 @@ pub fn fit(table: &Table, host: &dyn SizeHost) -> Result<Option<Fit>, FitError> 
     for (k, e) in &shipped {
         for copy in e.copies() {
             let Some(t) = host.host_zs(&copy.host).and_then(|raw| Restbl::parse(&raw).ok()) else {
-                host_sys::log::info(&format!(
-                    "mods: {} is not a resource size table: left out",
-                    copy.host.display()
-                ));
+                host_sys::log::info(&format!("mods: {} is not a resource size table: left out", copy.host.display()));
                 continue;
             };
             res.tables += 1;

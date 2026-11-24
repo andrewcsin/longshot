@@ -577,7 +577,10 @@ mod tests {
         }
         assert_eq!(check_with("{name}", g).unwrap_err().code(), "text.tag_not_in_build");
         assert_eq!(check_with("{pause:3}", g).unwrap_err().code(), "text.tag_not_in_build");
-        assert_eq!(check_with("{icon:X}", g).unwrap_err().to_string(), "the tag {icon:X}: the game has no icon of that name");
+        assert_eq!(
+            check_with("{icon:X}", g).unwrap_err().to_string(),
+            "the tag {icon:X}: the game has no icon of that name"
+        );
     }
 
     #[test]
@@ -597,7 +600,10 @@ mod tests {
             e("{tag:1}"),
             "the tag {tag:1} names its numbers: {tag:<group>.<type>} or {tag:<group>.<type>:<hex>} (0 to 65535 each)"
         );
-        assert_eq!(e("{/tag:1.70000}"), "the tag {/tag:1.70000} names its numbers: {/tag:<group>.<type>} (0 to 65535 each)");
+        assert_eq!(
+            e("{/tag:1.70000}"),
+            "the tag {/tag:1.70000} names its numbers: {/tag:<group>.<type>} (0 to 65535 each)"
+        );
         assert_eq!(e("{/tag:1.2:00}"), "the tag {/tag:1.2:00}: a tag's end has no parameters");
         assert_eq!(e("{tag:1.2:0}"), "the tag {tag:1.2:0}: its parameters are 1 to 255 bytes, two hex digits each");
         assert_eq!(e("{tag:1.2:zz}"), "the tag {tag:1.2:zz}: its parameters are hex digits");

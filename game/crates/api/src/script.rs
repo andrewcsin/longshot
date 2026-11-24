@@ -76,7 +76,15 @@ pub trait ScriptHost {
     /// A kept callback of a mod's (a timer's, a hook's listener, an answer hook) called now with `args`, under the
     /// callback budget (`at` names it in a fault): its result, or `None` when it is gone, threw or ran out of time
     /// (the engine faults the mod as for any callback).
-    fn call_kept(&mut self, main: &MainThread, services: &mut Services, id: &ModId, cb: CallbackId, args: &[Value], at: &str) -> Option<Value> {
+    fn call_kept(
+        &mut self,
+        main: &MainThread,
+        services: &mut Services,
+        id: &ModId,
+        cb: CallbackId,
+        args: &[Value],
+        at: &str,
+    ) -> Option<Value> {
         let _ = (main, services, id, cb, args, at);
         None
     }

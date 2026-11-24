@@ -23,30 +23,30 @@ pub use guest::CallError;
 
 pub mod actors;
 pub mod attach;
-pub mod spawn;
-pub mod queries;
-pub mod items;
-pub mod rewards;
-pub mod rules;
-pub mod skips;
-pub mod songs;
+pub mod bridge;
 pub mod camera;
+pub mod debug;
+pub mod fixes;
+pub mod items;
+pub mod menus;
 pub mod pad;
 pub mod pause;
 pub mod player;
+pub mod queries;
 pub mod rays;
-pub mod state;
-pub mod texts;
-pub mod watch;
-pub mod state_tap;
-pub mod menus;
-pub mod travel;
+pub mod rewards;
+pub mod rules;
 pub mod session;
-pub mod debug;
-pub mod bridge;
-pub mod video;
+pub mod skips;
+pub mod songs;
+pub mod spawn;
+pub mod state;
+pub mod state_tap;
 pub mod sysmods;
-pub mod fixes;
+pub mod texts;
+pub mod travel;
+pub mod video;
+pub mod watch;
 
 /// Why a call into the game was not made.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]

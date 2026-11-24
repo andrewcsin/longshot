@@ -26,8 +26,8 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use api::ModId;
 use api::loader::{ControlRow, Loader, State};
-use api::watch::Watch;
 use api::services::{LogLevel, Services};
+use api::watch::Watch;
 use game_sites::MainThread;
 use script::QuickJsHost;
 use serde_json::{Value as J, json};
@@ -85,7 +85,8 @@ struct Shared {
 /// Hot reload's watch, given by the first frame: `mod_reload` asks it from the bridge's thread.
 static WATCH: OnceLock<Arc<Watch>> = OnceLock::new();
 
-static SHARED: Mutex<Shared> = Mutex::new(Shared { list: None, logs: BTreeMap::new(), jobs: Vec::new(), next_ticket: 0 });
+static SHARED: Mutex<Shared> =
+    Mutex::new(Shared { list: None, logs: BTreeMap::new(), jobs: Vec::new(), next_ticket: 0 });
 
 fn lock() -> MutexGuard<'static, Shared> {
     SHARED.lock().unwrap_or_else(PoisonError::into_inner)
@@ -149,7 +150,9 @@ pub fn request(text: &str) -> Option<J> {
         "mod_logs" => {
             let n = req.get("lines").and_then(J::as_u64).map_or(LOG_LINES, |n| usize::try_from(n).unwrap_or(LOG_LINES));
             let g = lock();
-            let Some(lines) = g.logs.get(id) else { return Some(refusal("refused", format!("no mod {id} in this game"))) };
+            let Some(lines) = g.logs.get(id) else {
+                return Some(refusal("refused", format!("no mod {id} in this game")));
+            };
             let from = lines.len().saturating_sub(n);
             let lines: Vec<J> = lines[from..].iter().map(|(l, t)| json!({ "level": l, "text": t })).collect();
             json!({ "mod": id, "lines": lines })
@@ -160,7 +163,8 @@ pub fn request(text: &str) -> Option<J> {
                 "mod_test" => Kind::Test,
                 _ => Kind::Eval,
             };
-            let arg = req.get(if kind == Kind::Eval { "code" } else { "filter" }).and_then(J::as_str).map(str::to_owned);
+            let arg =
+                req.get(if kind == Kind::Eval { "code" } else { "filter" }).and_then(J::as_str).map(str::to_owned);
             match ask(kind, id, arg) {
                 Ok(t) => json!({ "ticket": t }),
                 Err((code, why)) => refusal(&code, why),
@@ -210,14 +214,24 @@ fn ask(kind: Kind, id: &str, arg: Option<String>) -> Result<i32, (String, String
         );
     }
     if kind == Kind::Test && !crate::runtime::dev_mode() {
-        return refused("a live test run is refused: the game was not started in dev mode (--mod-dev: longshot mod run starts it so)");
+        return refused(
+            "a live test run is refused: the game was not started in dev mode (--mod-dev: longshot mod run starts it so)",
+        );
     }
     let mut g = lock();
     let live = |j: &Job| matches!(j.state, JobState::Asked | JobState::Running);
     // (one live test run at a time, and one eval a mod)
-    let busy = g.jobs.iter().any(|j| live(j) && ((kind == Kind::Test && j.kind == Kind::Test) || (kind == Kind::Eval && j.kind == Kind::Eval && j.id == id)));
+    let busy = g.jobs.iter().any(|j| {
+        live(j)
+            && ((kind == Kind::Test && j.kind == Kind::Test)
+                || (kind == Kind::Eval && j.kind == Kind::Eval && j.id == id))
+    });
     if busy {
-        let why = if kind == Kind::Test { "a live test run is running: one at a time" } else { "an eval of this mod runs: one at a time" };
+        let why = if kind == Kind::Test {
+            "a live test run is running: one at a time"
+        } else {
+            "an eval of this mod runs: one at a time"
+        };
         return Err(("busy".into(), why.into()));
     }
     if g.jobs.len() >= JOBS {
@@ -225,7 +239,18 @@ fn ask(kind: Kind, id: &str, arg: Option<String>) -> Result<i32, (String, String
     }
     g.next_ticket = g.next_ticket.wrapping_add(1).max(1);
     let ticket = g.next_ticket;
-    g.jobs.push(Job { ticket, kind, id: id.to_owned(), arg, state: JobState::Asked, phase: 0, serial: 0, waited: 0, t0: 0, lines_before: 0 });
+    g.jobs.push(Job {
+        ticket,
+        kind,
+        id: id.to_owned(),
+        arg,
+        state: JobState::Asked,
+        phase: 0,
+        serial: 0,
+        waited: 0,
+        t0: 0,
+        lines_before: 0,
+    });
     Ok(ticket)
 }
 
@@ -287,7 +312,9 @@ fn row_gate(kind: Kind, id: &str, r: &ControlRow) -> Option<String> {
     if kind == Kind::Eval
         && let Some(p) = r.granted.iter().find(|p| api::manifest::permission::info(p).is_some_and(|i| i.is_unsafe()))
     {
-        return Some(format!("eval refused by the gate \"no unsafe grant\": {id} is granted {p}, of the unsafe tier (the trust file's)"));
+        return Some(format!(
+            "eval refused by the gate \"no unsafe grant\": {id} is granted {p}, of the unsafe tier (the trust file's)"
+        ));
     }
     None
 }
@@ -295,7 +322,14 @@ fn row_gate(kind: Kind, id: &str, r: &ControlRow) -> Option<String> {
 impl Jobs {
     /// The acquire phase's step: the jobs asked for started, those running looked at, those dropped let go, and the
     /// list and the lines published every [`LIST_EVERY`] frames.
-    pub fn frame(&mut self, main: &MainThread, frame: u64, services: &mut Services, loader: &mut Loader, scripts: &mut QuickJsHost) {
+    pub fn frame(
+        &mut self,
+        main: &MainThread,
+        frame: u64,
+        services: &mut Services,
+        loader: &mut Loader,
+        scripts: &mut QuickJsHost,
+    ) {
         if WATCH.get().is_none() {
             let _ = WATCH.set(loader.watch());
         }
@@ -324,7 +358,14 @@ impl Jobs {
         }
     }
 
-    fn let_go(&mut self, main: &MainThread, ticket: i32, services: &mut Services, loader: &mut Loader, scripts: &mut QuickJsHost) {
+    fn let_go(
+        &mut self,
+        main: &MainThread,
+        ticket: i32,
+        services: &mut Services,
+        loader: &mut Loader,
+        scripts: &mut QuickJsHost,
+    ) {
         let Some(j) = take(ticket) else { return };
         match j.kind {
             Kind::Test if j.phase == 1 => scripts.cancel_tests(),
@@ -336,7 +377,14 @@ impl Jobs {
         }
     }
 
-    fn step(&mut self, main: &MainThread, ticket: i32, services: &mut Services, loader: &mut Loader, scripts: &mut QuickJsHost) {
+    fn step(
+        &mut self,
+        main: &MainThread,
+        ticket: i32,
+        services: &mut Services,
+        loader: &mut Loader,
+        scripts: &mut QuickJsHost,
+    ) {
         let Some(mut j) = take(ticket) else { return };
         let done = run(main, &mut j, services, loader, scripts);
         let mut g = lock();
@@ -361,7 +409,13 @@ fn failed(code: &str, why: impl Into<String>) -> Option<Reply> {
 }
 
 /// One step of a job: its reply once it is done.
-fn run(main: &MainThread, j: &mut Job, services: &mut Services, loader: &mut Loader, scripts: &mut QuickJsHost) -> Option<Reply> {
+fn run(
+    main: &MainThread,
+    j: &mut Job,
+    services: &mut Services,
+    loader: &mut Loader,
+    scripts: &mut QuickJsHost,
+) -> Option<Reply> {
     let Some(r) = loader.control_row(&j.id) else { return failed("refused", format!("no mod {} in this game", j.id)) };
     let id = ModId::new(j.id.as_str());
     if j.phase == 0 {
@@ -379,14 +433,20 @@ fn run(main: &MainThread, j: &mut Job, services: &mut Services, loader: &mut Loa
                     if !r.live {
                         return failed(
                             "refused",
-                            format!("a restart refused: {} starts only with the game (it has files the start serves, or a texture pack, or a mod that has them needs it): restart the game", j.id),
+                            format!(
+                                "a restart refused: {} starts only with the game (it has files the start serves, or a texture pack, or a mod that has them needs it): restart the game",
+                                j.id
+                            ),
                         );
                     }
                     loader.control_set(main, services, &j.id, false);
                     j.phase = 1;
                     host_sys::log::info(&format!("control: {}: stopped to start again (mod_restart)", j.id));
                 } else {
-                    return failed("refused", format!("a restart refused: {} is {}, not running, stopped or failed", j.id, row_state(&r)));
+                    return failed(
+                        "refused",
+                        format!("a restart refused: {} is {}, not running, stopped or failed", j.id, row_state(&r)),
+                    );
                 }
                 return None;
             }
@@ -395,11 +455,19 @@ fn run(main: &MainThread, j: &mut Job, services: &mut Services, loader: &mut Loa
                 return failed("refused", format!("{what} refused: {} is {}, not running", j.id, row_state(&r)));
             }
             Kind::Test if crate::mod_tests::on() => {
-                return failed("refused", "a live test run refused: the game runs its test mode (--mod-tests): its own runs only");
+                return failed(
+                    "refused",
+                    "a live test run refused: the game runs its test mode (--mod-tests): its own runs only",
+                );
             }
             Kind::Test => {
-                services.perms.get_mut().started(&format!("tests:{}", j.id), api::perms::Grants::from_names(script::testing::RUNNER_GRANTS.iter().copied()));
-                if let Err(why) = scripts.start_tests(main, services, &id, &r.root, j.arg.as_deref(), crate::runtime::test_hooks()) {
+                services.perms.get_mut().started(
+                    &format!("tests:{}", j.id),
+                    api::perms::Grants::from_names(script::testing::RUNNER_GRANTS.iter().copied()),
+                );
+                if let Err(why) =
+                    scripts.start_tests(main, services, &id, &r.root, j.arg.as_deref(), crate::runtime::test_hooks())
+                {
                     return failed("failed", why);
                 }
                 j.phase = 1;
@@ -439,7 +507,8 @@ fn run(main: &MainThread, j: &mut Job, services: &mut Services, loader: &mut Loa
             if r.stopped && j.phase == 2 {
                 j.waited += 1;
                 if j.waited > 3 {
-                    let why = loader.rows().iter().find(|row| row.id == j.id).map(|row| row.why.clone()).unwrap_or_default();
+                    let why =
+                        loader.rows().iter().find(|row| row.id == j.id).map(|row| row.why.clone()).unwrap_or_default();
                     return failed("failed", format!("{} did not start again: {why}", j.id));
                 }
             }
@@ -459,12 +528,20 @@ fn run(main: &MainThread, j: &mut Job, services: &mut Services, loader: &mut Loa
         }
         Kind::Eval => {
             if !r.running {
-                return Some(Ok(eval_reply(j, services, &id, None, Some(("the mod stopped (or reloaded) before the eval settled".into(), String::new())))));
+                return Some(Ok(eval_reply(
+                    j,
+                    services,
+                    &id,
+                    None,
+                    Some(("the mod stopped (or reloaded) before the eval settled".into(), String::new())),
+                )));
             }
             match scripts.eval_poll(main, services, &id, j.serial, EVAL_MAX) {
                 script::eval::EvalPoll::Pending => None,
                 script::eval::EvalPoll::Done(value) => Some(Ok(eval_reply(j, services, &id, Some(value), None))),
-                script::eval::EvalPoll::Failed { error, stack } => Some(Ok(eval_reply(j, services, &id, None, Some((error, stack))))),
+                script::eval::EvalPoll::Failed { error, stack } => {
+                    Some(Ok(eval_reply(j, services, &id, None, Some((error, stack)))))
+                }
             }
         }
     }
@@ -512,7 +589,10 @@ fn publish(services: &Services, loader: &Loader, scripts: &QuickJsHost) {
         }));
         let lines = services.log_lines(&id);
         let from = lines.len().saturating_sub(LOG_LINES);
-        logs.insert(row.id.clone(), lines[from..].iter().map(|(l, t)| (level_name(*l).to_owned(), t.clone())).collect());
+        logs.insert(
+            row.id.clone(),
+            lines[from..].iter().map(|(l, t)| (level_name(*l).to_owned(), t.clone())).collect(),
+        );
     }
     let prompt = loader.tab().snapshot(false).prompt.as_ref().map(|p| {
         let kind = match p.kind {

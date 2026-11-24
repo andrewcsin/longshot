@@ -10,7 +10,9 @@ use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use oot::layout::sysmods::wide::{CANVAS_HALF, CANVAS_HALF_Y};
-use oot::sysmods::widescreen::{collapse_projection, is_gameplay_hud_screen, is_map_screen, is_minimap, restore_projection};
+use oot::sysmods::widescreen::{
+    collapse_projection, is_gameplay_hud_screen, is_map_screen, is_minimap, restore_projection,
+};
 
 use crate::hud::{DEFAULT_PLACEMENT, IDENTITY, hud_transform};
 use crate::panes::Scope;

@@ -129,8 +129,10 @@ fn startup_rows() -> Arc<Vec<MenuRow>> {
             }
         }
         // (a row shown only while another is on: by that row's value now)
-        let on: Vec<(String, bool)> = rows.iter().map(|r| (format!("{}:{}", r.mod_id, r.key), int_of(&r.value) != 0)).collect();
-        for (r, d) in rows.iter_mut().zip(crate::NATIVE_MODS.iter().flat_map(|(_, c)| c().manifest().settings.to_vec())) {
+        let on: Vec<(String, bool)> =
+            rows.iter().map(|r| (format!("{}:{}", r.mod_id, r.key), int_of(&r.value) != 0)).collect();
+        for (r, d) in rows.iter_mut().zip(crate::NATIVE_MODS.iter().flat_map(|(_, c)| c().manifest().settings.to_vec()))
+        {
             if let Some(other) = d.shown_if.as_deref() {
                 let full = if other.contains(':') { other.to_owned() } else { format!("{}:{other}", r.mod_id) };
                 r.shown = on.iter().find(|(k, _)| *k == full).is_none_or(|(_, v)| *v);
@@ -346,7 +348,8 @@ fn text_of(r: &MenuRow, value: i32) -> String {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn game_setting_text(key: *const c_char, value: c_int, out: *mut c_char, cap: usize) {
     // SAFETY: the caller's contract.
-    let text = unsafe { c_str(key) }.and_then(|k| row_of(&snapshot(), k).map(|r| text_of(r, value))).unwrap_or_default();
+    let text =
+        unsafe { c_str(key) }.and_then(|k| row_of(&snapshot(), k).map(|r| text_of(r, value))).unwrap_or_default();
     // SAFETY: the caller's contract.
     unsafe { put_text(&text, out, cap) };
 }
@@ -404,7 +407,11 @@ mod tests {
     #[test]
     fn a_row_shows_its_value_as_text() {
         let choices: &'static [&'static str] = &["Off", "Low", "High"];
-        let c = row("shadows", SettingKind::Choice { choices: choices.into(), hints: (&[] as &[&str]).into() }, SettingValue::Int(1));
+        let c = row(
+            "shadows",
+            SettingKind::Choice { choices: choices.into(), hints: (&[] as &[&str]).into() },
+            SettingValue::Int(1),
+        );
         assert_eq!(text_of(&c, 2), "High");
         assert_eq!(text_of(&c, 9), "");
         let s = row("walk_speed", SettingKind::Slider { lo: 0, hi: 100, step: 5 }, SettingValue::Int(50));
@@ -417,7 +424,11 @@ mod tests {
         let choices: &'static [&'static str] = &["A", "B"];
         let rows = Arc::new(vec![
             row("sprint", SettingKind::Toggle, SettingValue::Bool(true)),
-            row("pick", SettingKind::Choice { choices: choices.into(), hints: (&[] as &[&str]).into() }, SettingValue::Int(0)),
+            row(
+                "pick",
+                SettingKind::Choice { choices: choices.into(), hints: (&[] as &[&str]).into() },
+                SettingValue::Int(0),
+            ),
         ]);
         let b = build(1, rows);
         assert_eq!(b.rows.len(), 2);

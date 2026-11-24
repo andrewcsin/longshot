@@ -16,8 +16,8 @@
 //! not known here.
 
 use crate::bin::{align_up, put_u16, put_u32, u32_at};
-use crate::text::tags::{self, TagError, Tags};
 use crate::text::Encoding;
+use crate::text::tags::{self, TagError, Tags};
 
 /// Bytes of a message file, at most.
 pub const MAX: usize = 16 << 20;

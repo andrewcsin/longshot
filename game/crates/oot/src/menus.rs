@@ -150,7 +150,8 @@ fn button_rect(button: u64) -> Option<Rect> {
     if !(sx > 1e-3) || !(sy > 1e-3) || !(b[2] > 0.0) || !(b[3] > 0.0) {
         return None;
     }
-    let mut r = Rect { x0: tx + sx * b[0], x1: tx + sx * (b[0] + b[2]), y0: ty + sy * b[1], y1: ty + sy * (b[1] + b[3]) };
+    let mut r =
+        Rect { x0: tx + sx * b[0], x1: tx + sx * (b[0] + b[2]), y0: ty + sy * b[1], y1: ty + sy * (b[1] + b[3]) };
     let s2 = mem::read::<f32>(bx, layout::BOX2_SCALE);
     if let (Some(s2), Some(c)) = (s2, peek_f32s::<2>(bx.wrapping_add(layout::BOX2_CENTRE))) {
         if s2 > 1e-3 {
@@ -1224,7 +1225,8 @@ struct Seen {
 }
 
 impl Seen {
-    const EMPTY: Self = Self { screen: 0, vt: 0, first_ns: 0, seen_ns: 0, lost_ns: 0, focus: false, running: false, n: 0 };
+    const EMPTY: Self =
+        Self { screen: 0, vt: 0, first_ns: 0, seen_ns: 0, lost_ns: 0, focus: false, running: false, n: 0 };
 }
 
 /// The screens seen, and which held the mouse.
@@ -1409,7 +1411,8 @@ pub(crate) fn on_menu_update(cx: &mut SiteCx<'_, '_>) -> i32 {
 }
 
 /// This module's engine callbacks, by site (for `engine::install`).
-pub(crate) const ENGINE_CALLBACKS: &[(&str, SiteFn)] = &[("menu.focus", on_menu_focus), ("menu.update", on_menu_update)];
+pub(crate) const ENGINE_CALLBACKS: &[(&str, SiteFn)] =
+    &[("menu.focus", on_menu_focus), ("menu.update", on_menu_update)];
 
 #[cfg(test)]
 mod tests {

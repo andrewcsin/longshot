@@ -9,11 +9,11 @@
 
 use std::rc::Rc;
 
+use api::Json;
 use api::call::{HeapCharge, ModId};
 use api::error::{ApiError, ErrorClass};
 use api::script::{ExportCall, ExportOutcome};
 use api::services::together::{ARGS, CALL_BYTES};
-use api::Json;
 use host_sys::time::thread_cpu_ns;
 
 use crate::bind::values;
@@ -34,7 +34,11 @@ fn answer_value(callee: &ModState, call_name: &str, v: &Val) -> Result<Json, Api
         return Ok(Json::null());
     }
     let refused = |why: &str| {
-        ApiError::mod_call(id, "value", format!("{id}'s {call_name} answered with what cannot cross to another mod: {why}"))
+        ApiError::mod_call(
+            id,
+            "value",
+            format!("{id}'s {call_name} answered with what cannot cross to another mod: {why}"),
+        )
     };
     match values::json_of(callee, v, "the result", CALL_BYTES) {
         Ok(Ok(text)) => Json::parse(&text).map_err(|e| refused(&e.message)),
@@ -124,7 +128,11 @@ fn answer(callee: &ModState, call: &ExportCall<'_>, called: Called) -> ExportOut
             } else {
                 "it ran out of its budget or its memory".to_owned()
             };
-            return ExportOutcome::Answered(Err(ApiError::mod_call(id, "threw", format!("{id}'s {name} did not finish: {why}"))));
+            return ExportOutcome::Answered(Err(ApiError::mod_call(
+                id,
+                "threw",
+                format!("{id}'s {name} did not finish: {why}"),
+            )));
         }
         Called::Returned(r) => r,
     };
@@ -303,9 +311,8 @@ mod tests {
         s.mod_starting(&main, &lib_id, &lib, &Grants::default(), false);
         s.mod_starting(&main, &app_id, &app, &Grants::default(), false);
         s.set_resolved(vec![(lib_id.clone(), lib), (app_id.clone(), app)]);
-        let workers: crate::worker::WorkerServices = Arc::new(|| {
-            Box::new(Services::for_tests(Arc::new(MemDisk::new()))) as Box<dyn api::bindings::ApiServices>
-        });
+        let workers: crate::worker::WorkerServices =
+            Arc::new(|| Box::new(Services::for_tests(Arc::new(MemDisk::new()))) as Box<dyn api::bindings::ApiServices>);
         let mut host = QuickJsHost::new(crate::NATIVES, Box::new(ServiceHooks), workers);
         for (id, folder) in [(&lib_id, "lib"), (&app_id, "app")] {
             let m = ScriptMod { id: id.clone(), root: dir.join(folder), entry: "main.js".into(), system: false };

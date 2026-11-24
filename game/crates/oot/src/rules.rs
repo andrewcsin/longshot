@@ -825,9 +825,8 @@ pub fn life(table: &LifeTable, target: u64, life: u64, old: u32, next: u32, hit:
     if at.checked_add(layout::PARAM_VALUE_AT) != Some(life) {
         return next;
     }
-    let from = layout::LIFE_FROM_PLAYER
-        .read(target)
-        .map(|f| if f & 1 != 0 { SourceKind::Player } else { SourceKind::Other });
+    let from =
+        layout::LIFE_FROM_PLAYER.read(target).map(|f| if f & 1 != 0 { SourceKind::Player } else { SourceKind::Other });
     // (who hit: read only when a rule names it or the hits are watched; a few bounded reads more at a lowering write)
     let source = if table.sourced != 0 || table.record != 0 { hit_source(target) } else { HitSource::default() };
     let mut out = next;

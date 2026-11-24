@@ -203,6 +203,7 @@ def main():
 #include "prompts_base.h"
 static DWORD last_error;
 static char game_root[1024];
+#define HOS_PATH_CAP MAX_PATH   /* (host/hos_paths.h, as on Linux: host/mods.c's path buffers) */
 const char *hos_options_file(void) { return ""; }   /* (host/options_path.c: no settings file, so mods.json is the game folder's) */
 void Sleep(DWORD ms) { usleep(ms * 1000); }   /* (host/mods.c waits before it tries a write again) */
 const char *hos_romfs_dir;

@@ -83,12 +83,7 @@ void share_finish() {
     share_busy.store(false);
     menu_redraw();
 }
-std::string game_folder() {
-    char exe[MAX_PATH];
-    const DWORD n = game_module_path(exe, MAX_PATH);
-    std::string dir(exe, n);
-    return dir.substr(0, dir.find_last_of("\\/") + 1);
-}
+std::string game_folder() { return game_folder_path(); }
 bool is_dir(const std::string& p) {
     const DWORD a = GetFileAttributesA(p.c_str());
     return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY);

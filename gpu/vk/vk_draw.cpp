@@ -11945,9 +11945,7 @@ bool compile_level_all() {
             v = !strcmp(e, "all") || !strcmp(e, "1") ? 1 : 0;
             why = "RX_VK_COMPILE_SHADERS";
         } else {
-            char exe[MAX_PATH];
-            const DWORD n = game_module_path(exe, MAX_PATH);
-            std::string ini(exe, n);
+            std::string ini = game_module_string();
             ini = ini.substr(0, ini.find_last_of("\\/") + 1) + "longshot_options.ini";
             if (FILE* f = fopen(ini.c_str(), "r")) {
                 char line[80];

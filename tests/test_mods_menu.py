@@ -65,9 +65,10 @@ static int shared_on;
 static const int clash0[] = {1}, clash1[] = {0};
 static const GameModKeybind fkeys[2] = {{"local/a", "go", "Go", "F6", "", 1, 1, clash0}, {"local/b", "x", "X", "F6", "", 0, 1, clash1}};
 static const char* const kinds[] = {"Octorok", "Keese"};
-static const GameModCommandArg fargs[2] = {{"kind", "Kind", GAME_ARG_CHOICE, 2, kinds, 0, 0, 0, 0, 0, ""},
-                                           {"count", "Count", GAME_ARG_NUMBER, 0, nullptr, 1, 4, 1, 0, 1, ""}};
-static const GameModCommand fcmds[1] = {{"local/a", "spawn", "Spawn", "", 2, fargs}};
+static const GameModCommandArg fargs[3] = {{"kind", "Kind", GAME_ARG_CHOICE, 2, kinds, 0, 0, 0, 0, 0, ""},
+                                           {"count", "Count", GAME_ARG_NUMBER, 0, nullptr, 1, 4, 1, 0, 1, ""},
+                                           {"say", "Say", GAME_ARG_TEXT, 0, nullptr, 0, 0, 0, 0, 0, "hi \"you\""}};
+static const GameModCommand fcmds[1] = {{"local/a", "spawn", "Spawn", "", 3, fargs}};
 static const GameModHudRoot fhud[1] = {{"local/a", "#1", "HUD", 1, -1, 0}};
 static std::string last_set;   // (the last game_mod_setting_set: "id key json", json "null" for its default)
 static std::string last_perm;  // (the last game_mod_permission_set: "id name on")
@@ -322,10 +323,17 @@ int main() {
     back();
     CHECK(mods_view == MODS_LIST && mods_sel_line.kind == 'K');
     key(DOWN), key(ENTER), key(UP);
-    CHECK(mods_view == MODS_COMMANDS && kinds_now() == "Tkrr" && sel_kind() == 'k');
+    CHECK(mods_view == MODS_COMMANDS && kinds_now() == "Tkrrr" && sel_kind() == 'k');
     key(DOWN), key(RIGHT), key(DOWN), key(RIGHT), key(RIGHT), key(RIGHT), key(RIGHT);   /* (Keese; 1 up to 4, held there) */
     key(UP), key(UP), key(ENTER);
-    CHECK(last_set == "local/a $command {\"id\":\"spawn\",\"args\":{\"kind\":\"Keese\",\"count\":4}}");
+    CHECK(last_set == "local/a $command {\"id\":\"spawn\",\"args\":{\"kind\":\"Keese\",\"count\":4,\"say\":\"hi \\\"you\\\"\"}}");
+    key(DOWN), key(DOWN), key(DOWN), key(ENTER);   /* (the text: typed in the menu's field, its quotes undone) */
+    CHECK(editing == &cmd_field && !strcmp(cmd_field.text, "hi \"you\""));
+    text_set(cmd_field, "go");
+    CHECK(cmd_field_apply() == nullptr);
+    editing = nullptr;
+    key(UP), key(UP), key(UP), key(ENTER);
+    CHECK(last_set == "local/a $command {\"id\":\"spawn\",\"args\":{\"kind\":\"Keese\",\"count\":4,\"say\":\"go\"}}");
     back();
     CHECK(mods_view == MODS_LIST && mods_sel_line.kind == 'C');
     key(DOWN), key(ENTER), key(UP);

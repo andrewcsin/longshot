@@ -339,7 +339,7 @@ export class FakeCamera {
       return { ...structuredClone(this._view), overridden: false };
     // (a rig, as oot::camera's View::now works it out: an eye on Link from his feet and facing, a look by its angles;
     // Link not in play draws the game's view. No blend: the fake draws the rig's view at once)
-    let position = { ...o.position };
+    let position = { ...o.position }, pivot = o.target;
     if (o.rig.attach === "player") {
       const p = this._game._player;
       if (!p?.position)
@@ -348,6 +348,25 @@ export class FakeCamera {
       const f = ((p.facing ?? 0) * Math.PI) / 180, ahead = { x: Math.sin(f), z: Math.cos(f) };
       const { x, y, z } = o.rig.offset;
       position = { x: p.position.x - ahead.z * x + ahead.x * z, y: p.position.y + y, z: p.position.z + ahead.x * x + ahead.z * z };
+      pivot = { x: p.position.x, y: p.position.y + y, z: p.position.z };
+    }
+    // (collide: the eye 0.2 m in front of the test's world's first hit from the pivot, at least 0.1 m from it; the fake
+    // casts at once, where the game's answer comes a frame or two later)
+    if (o.rig.collide && this._game._ray) {
+      const len = Math.hypot(position.x - pivot.x, position.y - pivot.y, position.z - pivot.z);
+      if (len > 1e-9) {
+        const k = (len + 0.2) / len;
+        const to = { x: pivot.x + (position.x - pivot.x) * k, y: pivot.y + (position.y - pivot.y) * k,
+          z: pivot.z + (position.z - pivot.z) * k };
+        const hit = this._game._ray(pivot, to);
+        if (hit) {
+          const d = hit.distance ?? Math.hypot(hit.position.x - pivot.x, hit.position.y - pivot.y, hit.position.z - pivot.z);
+          const reach = Math.max(d - 0.2, 0.1);
+          if (len > reach)
+            position = { x: pivot.x + (position.x - pivot.x) * (reach / len), y: pivot.y + (position.y - pivot.y) * (reach / len),
+              z: pivot.z + (position.z - pivot.z) * (reach / len) };
+        }
+      }
     }
     let target = { ...o.target };
     if (o.rig.look !== "target") {
@@ -406,6 +425,10 @@ export class FakeCamera {
     if (!(blend >= 0 && blend <= 5))
       throw new ApiError("ArgumentError", `${where}: blendSeconds is from 0 to 5, given ${blend}`);
     this._rigFeatures(rig, where);
+    const collide = rig.collide === true;
+    if (collide && attach === "world" && look !== "target")
+      throw new ApiError("ArgumentError", `${where}: collide keeps the eye out of the walls between it and Link (attach `
+        + `"player") or its target (look "target"): this rig has neither`);
     const near = rig.near ?? null;
     if (near !== null && !(near >= 0.01 && near <= 10))
       throw new ApiError("ArgumentError", `${where}: near is from 0.01 to 10 metres, given ${near}`);
@@ -414,12 +437,13 @@ export class FakeCamera {
     const yaw = wrap180((Math.atan2(dx, dz) * 180) / Math.PI);
     const pitch = Math.max(limits[0], Math.min(limits[1], (Math.atan2(dy, Math.hypot(dx, dz)) * 180) / Math.PI));
     return { attach, look, offset, pitchLimits: [limits[0], limits[1]], yaw, pitch, blendSeconds: blend, near,
-      drivePlayerFacing: rig.drivePlayerFacing === true };
+      drivePlayerFacing: rig.drivePlayerFacing === true, collide };
   }
 
   /** A rig's options the game build does not have refused, as api's camera service does (rig_features) */
   _rigFeatures(rig, where) {
-    for (const [field, feature] of [["near", "camera.override.near"], ["drivePlayerFacing", "camera.override.drivePlayerFacing"]])
+    for (const [field, feature] of [["near", "camera.override.near"], ["drivePlayerFacing", "camera.override.drivePlayerFacing"],
+      ["collide", "camera.override.collide"]])
       if (rig[field] !== undefined && this._game.removed.has(feature))
         throw new ApiError("NotAvailableError", `${where}: ${feature} is not available in this game build`);
   }

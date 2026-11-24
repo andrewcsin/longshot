@@ -323,6 +323,8 @@ impl Services {
         // (a camera rig looking by the right stick turns by the player's own, before any filter)
         let stick = pad.filter(|p| p.connected).map(|p| [p.stick[2], p.stick[3]]);
         self.camera.get_mut().turn_step(stick, host_sys::time::now_ns());
+        // (a colliding rig's ray answered and the next asked)
+        self.camera.get_mut().collide_step(main, frame);
         if live == 0 && filters == 0 {
             return;
         }

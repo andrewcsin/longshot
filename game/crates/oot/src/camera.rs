@@ -77,7 +77,7 @@ pub enum Last {
 // ---- the records ----
 
 const LAST_WORDS: usize = 15;
-const SET_WORDS: usize = 19;
+const SET_WORDS: usize = 21;
 
 /// A record of `N` 8-byte words under a sequence count (odd while written).
 struct Seq<const N: usize> {
@@ -202,6 +202,11 @@ pub struct View {
     pub near: f64,
     /// The player camera's yaw follows this view's, so the left stick walks Link where it looks ([`facing_hook`]).
     pub drive_facing: bool,
+    /// The eye is kept within [`View::reach`] of its pivot ([`View::eye_and_pivot`]): out of the walls between.
+    pub collide: bool,
+    /// Metres from the pivot the eye may be, as the last ray from the pivot to the eye found ([`reach_ray`]);
+    /// infinite: as far as the rig puts it.
+    pub reach: f64,
 }
 
 /// The view a mod set in the game's place, as the hooks read it.
@@ -234,6 +239,21 @@ fn link_now() -> Option<([f64; 3], f64)> {
 }
 
 impl View {
+    /// The eye this view puts, not yet pulled in by its reach, and the pivot it turns about: Link at the offset's
+    /// height when attached to him, else its target. `None` while attached to Link and he is not in play.
+    fn eye_and_pivot(&self, link: impl FnOnce() -> Option<([f64; 3], f64)>) -> Option<([f64; 3], [f64; 3])> {
+        if !self.attach_player {
+            return Some((self.eye, self.target));
+        }
+        let (feet, facing) = link()?;
+        // (Link's right is minus the actors' x: the view looks along +z with +x on its left)
+        let ahead = direction(facing, 0.0);
+        let right = [-ahead[2], 0.0, ahead[0]];
+        let [x, y, z] = self.offset;
+        let eye = [feet[0] + right[0] * x + ahead[0] * z, feet[1] + y, feet[2] + right[2] * x + ahead[2] * z];
+        Some((eye, [feet[0], feet[1] + y, feet[2]]))
+    }
+
     /// The eye and target this view has now, the game's being `game`: `None` when it has none (attached to Link while
     /// he is not in play, or an eye on its target), and the game's view is drawn.
     fn now(
@@ -242,16 +262,8 @@ impl View {
         now_ns: i64,
         link: impl FnOnce() -> Option<([f64; 3], f64)>,
     ) -> Option<([f64; 3], [f64; 3])> {
-        let eye = if self.attach_player {
-            let (feet, facing) = link()?;
-            // (Link's right is minus the actors' x: the view looks along +z with +x on its left)
-            let ahead = direction(facing, 0.0);
-            let right = [-ahead[2], 0.0, ahead[0]];
-            let [x, y, z] = self.offset;
-            [feet[0] + right[0] * x + ahead[0] * z, feet[1] + y, feet[2] + right[2] * x + ahead[2] * z]
-        } else {
-            self.eye
-        };
+        let (eye, pivot) = self.eye_and_pivot(link)?;
+        let eye = if self.collide { pull_in(pivot, eye, self.reach) } else { eye };
         let target = match self.look {
             Look::Point => self.target,
             Look::Angles => {
@@ -279,7 +291,7 @@ impl View {
 }
 
 // (an override's words: on 0, the eye 1-3, the target 4-6, the fov 7, attached 8, the offset 9-11, look 12, yaw 13,
-// pitch 14, the blend's start 15 and length 16, near 17, drive_facing 18)
+// pitch 14, the blend's start 15 and length 16, near 17, drive_facing 18, collide 19, reach 20)
 fn override_to_words(o: &Override) -> [u64; SET_WORDS] {
     let v = &o.v;
     let mut w = [0u64; SET_WORDS];
@@ -298,6 +310,8 @@ fn override_to_words(o: &Override) -> [u64; SET_WORDS] {
     w[16] = v.blend_ns as u64;
     w[17] = v.near.to_bits();
     w[18] = u64::from(v.drive_facing);
+    w[19] = u64::from(v.collide);
+    w[20] = v.reach.to_bits();
     w
 }
 
@@ -318,8 +332,26 @@ fn override_from_words(w: &[u64; SET_WORDS]) -> Override {
             blend_ns: w[16] as i64,
             near: f(17),
             drive_facing: w[18] & 1 != 0,
+            collide: w[19] & 1 != 0,
+            reach: f(20),
         },
     }
+}
+
+/// `eye` brought along the line from `pivot` to within `reach` metres of it (an infinite reach: as it is).
+fn pull_in(pivot: [f64; 3], eye: [f64; 3], reach: f64) -> [f64; 3] {
+    let d = (0..3).map(|i| (eye[i] - pivot[i]).powi(2)).sum::<f64>().sqrt();
+    if !(reach.is_finite() && reach >= 0.0 && d > reach) {
+        return eye;
+    }
+    core::array::from_fn(|i| pivot[i] + (eye[i] - pivot[i]) * reach / d)
+}
+
+/// The ray a colliding view asks each frame, on the main thread: from its pivot to its eye as the rig puts it, Link
+/// read now (bounded reads). `None` while it has none (attached to Link while he is not in play).
+#[must_use]
+pub fn reach_ray(view: &View) -> Option<([f64; 3], [f64; 3])> {
+    view.eye_and_pivot(link_now).map(|(eye, pivot)| (pivot, eye))
 }
 
 // ---- the service ----
@@ -713,6 +745,8 @@ mod tests {
             blend_ns: 150_000_000,
             near: 0.2,
             drive_facing: true,
+            collide: true,
+            reach: 2.5,
         };
         let o = Override { on: true, v };
         assert_eq!(override_from_words(&override_to_words(&o)), o);
@@ -908,6 +942,31 @@ mod tests {
         s.set(Some(&View { near: 50.0, ..view(EYE, TARGET, 0.0) }));
         s.near_hook(other);
         assert_eq!(near_of(other), 0.5, "a near plane out of range is none");
+    }
+
+    #[test]
+    fn a_colliding_rig_keeps_its_eye_within_its_reach_of_the_pivot() {
+        let rig = View {
+            attach_player: true,
+            offset: [0.0, 1.5, -4.0],
+            look: Look::Angles,
+            collide: true,
+            reach: f64::INFINITY,
+            ..View::default()
+        };
+        let link = || Some(([10.0, 0.0, 10.0], 0.0));
+        assert_eq!(reach_ray(&rig).map(|_| ()), None, "no Link in the test's game: no ray");
+        let (eye, _) = rig.now((EYE, TARGET), 0, link).expect("a view");
+        assert!(near(eye, [10.0, 1.5, 6.0]), "nothing in the way: 4 m behind him: {eye:?}");
+        let (eye, target) = View { reach: 1.0, ..rig }.now((EYE, TARGET), 0, link).expect("a view");
+        assert!(near(eye, [10.0, 1.5, 9.0]), "a wall: 1 m from the pivot at his head's height: {eye:?}");
+        assert!(near(target, [10.0, 1.5, 10.0]), "looking along its angles from there: {target:?}");
+        let (eye, _) = View { reach: 1.0, collide: false, ..rig }.now((EYE, TARGET), 0, link).expect("a view");
+        assert!(near(eye, [10.0, 1.5, 6.0]), "not colliding: the reach is not used");
+        let world = View { eye: [0.0, 0.0, 5.0], target: [0.0; 3], collide: true, reach: 2.0, ..View::default() };
+        assert_eq!(reach_ray(&world), Some(([0.0; 3], [0.0, 0.0, 5.0])), "in the world: from its target");
+        let (eye, _) = world.now((EYE, TARGET), 0, || None).expect("a view");
+        assert!(near(eye, [0.0, 0.0, 2.0]), "{eye:?}");
     }
 
     #[test]

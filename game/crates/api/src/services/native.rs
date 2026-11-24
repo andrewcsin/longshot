@@ -34,6 +34,8 @@ pub fn hid_buttons(api: u32) -> u64 {
 pub(crate) struct StartInfo {
     pub(crate) mods_dir: PathBuf,
     pub(crate) mods_on: bool,
+    /// The list's older `"cheats"` switches (key, on): the cheats mod takes them into its own storage.
+    pub(crate) legacy_cheats: Vec<(String, bool)>,
 }
 
 /// A handler on a game site a system mod put on ([`ModApi::site_handler`]).
@@ -59,9 +61,10 @@ impl Services {
         self.native_sites.borrow_mut().insert(id.clone(), sites.to_vec());
     }
 
-    /// The loader's start: where the mods are and whether they are on (`false` in Safe start).
-    pub fn set_start(&self, mods_dir: &Path, mods_on: bool) {
-        *self.start.borrow_mut() = Some(StartInfo { mods_dir: mods_dir.to_path_buf(), mods_on });
+    /// The loader's start: where the mods are, whether they are on (`false` in Safe start), and the list's older
+    /// `"cheats"` switches (each key once, its last switch).
+    pub fn set_start(&self, mods_dir: &Path, mods_on: bool, legacy_cheats: Vec<(String, bool)>) {
+        *self.start.borrow_mut() = Some(StartInfo { mods_dir: mods_dir.to_path_buf(), mods_on, legacy_cheats });
     }
 
     /// Every `cheats/*.txt` of the mods' folders (`<mods>/<name>/cheats/`, and the emulators' layout
@@ -232,6 +235,13 @@ impl ModApi<'_> {
     #[must_use]
     pub fn mods_on_at_start(&self) -> bool {
         self.services.start.borrow().as_ref().is_some_and(|s| s.mods_on)
+    }
+
+    /// The cheats' switches an older `mods.json` kept (`"cheats"`: key, on), which the cheats mod now keeps in its own
+    /// storage and takes from the list once (a system mod's only). None for a launcher profile's list, which has none.
+    pub fn legacy_cheats(&self) -> ApiResult<Vec<(String, bool)>> {
+        self.system_only("the list's older cheats")?;
+        Ok(self.services.start.borrow().as_ref().map(|s| s.legacy_cheats.clone()).unwrap_or_default())
     }
 
     /// The other mods' cheats files (a system mod's only).

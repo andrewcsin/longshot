@@ -13,7 +13,9 @@
 //! - [`crate::CheatSource`]: `cheat_files`, the other mods' `cheats/*.txt`, when mods were on at the start
 //!   (`mods_on_at_start`: Safe start runs none). Each file is read here, at most 4 MiB.
 //! - [`crate::SwitchStore`]: the mod's global storage, a key a cheat (`"cheat_2b566ca1"`: `true` or `false`). The C kept
-//!   them in `mods.json` (`"cheats"`); they move, so a player's switches from before start off once (release notes).
+//!   them in `mods.json` (`"cheats"`, the same keys): a key the storage does not have yet is taken from there at the
+//!   start (`legacy_cheats`, [`crate::cheats::carry_legacy`]), and the list is left as it is. A launcher profile's list
+//!   has none.
 //! - [`crate::BuildId`]: the `build_id`.
 //!
 //! **Its life.**
@@ -324,10 +326,21 @@ impl CheatsMod {
         }
     }
 
-    /// The cheats of the mods that were on at the start.
+    /// The cheats of the mods that were on at the start (the list's older switches taken into the storage first).
     fn load(cx: &mut ModCx<'_>) -> Result<Option<(Cheats, Bases)>, ModError> {
         if !cx.api.mods_on_at_start() {
             return Ok(None);
+        }
+        let legacy = cx.api.legacy_cheats()?;
+        if !legacy.is_empty() {
+            let mut switches = StoredSwitches { storage: cx.storage(Scope::Global)? };
+            let n = crate::cheats::carry_legacy(&mut switches, &legacy);
+            if n > 0 {
+                host_sys::log::info(&format!(
+                    "cheats: {n} switch(es) of the list's older \"cheats\" taken into the cheats mod's storage (the list \
+                     keeps them, for an older build)"
+                ));
+            }
         }
         let files = Files { files: cx.api.cheat_files()? };
         if files.files.is_empty() {

@@ -110,7 +110,9 @@ fn run(disk: &dyn Disk, j: Job) {
         Kind::Bytes => "bytes()",
         Kind::Json => "json()",
     };
-    let fail = |p: Promise, class: ErrorClass, why: String| p.reject(ApiError::new(class, format!("longshot/files {name}: {}: {why}", j.rel)));
+    let fail = |p: Promise, class: ErrorClass, why: String| {
+        p.reject(ApiError::new(class, format!("longshot/files {name}: {}: {why}", j.rel)))
+    };
     match (j.kind, r) {
         (_, Err(why)) => fail(j.promise, ErrorClass::NotFound, why),
         (Kind::Bytes, Ok(b)) => resolve::files_bytes(j.promise, b),
@@ -118,10 +120,12 @@ fn run(disk: &dyn Disk, j: Job) {
             Ok(t) => resolve::files_text(j.promise, t),
             Err(_) => fail(j.promise, ErrorClass::Argument, "not UTF-8 text".into()),
         },
-        (Kind::Json, Ok(b)) => match std::str::from_utf8(&b).map_err(|_| ApiError::argument("not UTF-8")).and_then(Json::parse) {
-            Ok(v) => resolve::files_json(j.promise, v),
-            Err(e) => fail(j.promise, ErrorClass::Argument, format!("not JSON ({})", e.message)),
-        },
+        (Kind::Json, Ok(b)) => {
+            match std::str::from_utf8(&b).map_err(|_| ApiError::argument("not UTF-8")).and_then(Json::parse) {
+                Ok(v) => resolve::files_json(j.promise, v),
+                Err(e) => fail(j.promise, ErrorClass::Argument, format!("not JSON ({})", e.message)),
+            }
+        }
     }
 }
 
@@ -149,7 +153,9 @@ impl Services {
             let mut p = f.pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             let n = p.entry(cx.mod_id.clone()).or_default();
             if *n + size > FILES_PENDING {
-                return Err(ApiError::limit(format!("the mod's reads waiting come to more than {FILES_PENDING} bytes: wait for some")));
+                return Err(ApiError::limit(format!(
+                    "the mod's reads waiting come to more than {FILES_PENDING} bytes: wait for some"
+                )));
             }
             *n += size;
         }
@@ -184,7 +190,9 @@ impl Services {
     fn files_now(&self, cx: &CallCx<'_>, path: &str) -> ApiResult<Vec<u8>> {
         let rel = path_ok(path, false)?;
         let root = self.files_root(cx)?;
-        self.disk.read_inside(&root, &rel, FILES_MAX).map_err(|e| ApiError::new(ErrorClass::NotFound, format!("{rel}: {e}")))
+        self.disk
+            .read_inside(&root, &rel, FILES_MAX)
+            .map_err(|e| ApiError::new(ErrorClass::NotFound, format!("{rel}: {e}")))
     }
 
     fn walk(&self, root: &Path, rel: &str, depth: usize, out: &mut Vec<String>) -> bool {
@@ -255,7 +263,9 @@ impl FilesApi for Services {
 
     fn exists(&self, cx: &mut CallCx<'_>, path: &str) -> ApiResult<bool> {
         let rel = path_ok(path, false)?;
-        Ok(self.mod_root(cx.mod_id).is_some_and(|root| matches!(look(self.disk.as_ref(), &root, &rel), Some((EntryKind::File, _)))))
+        Ok(self
+            .mod_root(cx.mod_id)
+            .is_some_and(|root| matches!(look(self.disk.as_ref(), &root, &rel), Some((EntryKind::File, _)))))
     }
 
     fn size(&self, cx: &mut CallCx<'_>, path: &str) -> ApiResult<Option<i64>> {

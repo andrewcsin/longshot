@@ -9,9 +9,7 @@
 //! - [`LogRate`]: 100 log lines a second, the rest counted;
 //! - [`gc_plan`]: when the frame's end runs the collector next, and QuickJS-ng's own net.
 
-use crate::limits::{
-    COST_NAMES, FAULT_WINDOW_NS, FAULTS, GC_STEP, HISTORY, LOG_LINES, SLOW_CALLS, wall_cap,
-};
+use crate::limits::{COST_NAMES, FAULT_WINDOW_NS, FAULTS, GC_STEP, HISTORY, LOG_LINES, SLOW_CALLS, wall_cap};
 
 /// A call's budget: how much CPU time its code may take.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -184,7 +182,8 @@ pub fn cost_line(now: &Cost, before: Option<&Cost>) -> String {
     }
     let own = (wall - host - gc).max(0);
     let tops = top.map_or(String::new(), |(name, ns, c)| format!(", the most {name} {:.1} ms in {c}", ms(ns)));
-    let gcs_s = if autos > 0 { format!(" and {autos} of QuickJS-ng's own inside it, not timed") } else { String::new() };
+    let gcs_s =
+        if autos > 0 { format!(" and {autos} of QuickJS-ng's own inside it, not timed") } else { String::new() };
     let faults = if now.major_faults < 0 {
         "major page faults not counted here".to_string()
     } else {

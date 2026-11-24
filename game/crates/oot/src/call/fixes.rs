@@ -17,7 +17,14 @@ pub fn heap_free_size(c: &mut impl Caller, f: u64, heap: u64, lr: u64) -> Result
 
 /// A heap's `tryAlloc(size, alignment)` (its vtable's +0x30): the block, 0 when the heap has no room. `f` is the
 /// method read from the heap's vtable.
-pub fn heap_try_alloc(c: &mut impl Caller, f: u64, heap: u64, size: u64, align: u64, lr: u64) -> Result<u64, GameCallError> {
+pub fn heap_try_alloc(
+    c: &mut impl Caller,
+    f: u64,
+    heap: u64,
+    size: u64,
+    align: u64,
+    lr: u64,
+) -> Result<u64, GameCallError> {
     let f = call::fixed(GameFn(f), "a heap's tryAlloc")?;
     let opts = CallOpts { lr: Some(lr), ..CallOpts::default() };
     Ok(c.call_with(f, opts, &[heap, size, align])?.x0)

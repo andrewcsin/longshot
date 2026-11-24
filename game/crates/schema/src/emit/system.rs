@@ -84,7 +84,11 @@ fn render(sm: &SystemMods) -> String {
          /// setting's value this run).\n#[derive(Debug, Clone, Copy, PartialEq, Eq)]\npub struct SystemSwitch {{\n    \
          pub name: &'static str,\n    pub setting: Option<&'static str>,\n    pub switch: &'static str,\n}}\n"
     );
-    let _ = writeln!(o, "/// Every switch the system mods name.\npub static SYSTEM_SWITCHES: [SystemSwitch; {}] = [", sm.switches.len());
+    let _ = writeln!(
+        o,
+        "/// Every switch the system mods name.\npub static SYSTEM_SWITCHES: [SystemSwitch; {}] = [",
+        sm.switches.len()
+    );
     for w in &sm.switches {
         let _ = writeln!(
             o,

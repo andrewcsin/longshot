@@ -413,8 +413,12 @@ fn block(t: Arc<Snapshot>) -> Box<Block> {
             node: s.node,
         })
         .collect();
-    let mods: Vec<MkwVkUiMod> =
-        t.mods.iter().zip(&mod_strs).map(|(m, st)| MkwVkUiMod { serial: m.serial, id: at(st[0]), name: at(st[1]) }).collect();
+    let mods: Vec<MkwVkUiMod> = t
+        .mods
+        .iter()
+        .zip(&mod_strs)
+        .map(|(m, st)| MkwVkUiMod { serial: m.serial, id: at(st[0]), name: at(st[1]) })
+        .collect();
     let images: Vec<MkwVkUiImage> = t
         .images
         .iter()
@@ -646,7 +650,12 @@ mod tests {
                 image: -1,
                 ..Node::default()
             }],
-            surfaces: vec![Surface { kind: s::surface::HUD, root: 0, title: Some(Arc::from("t")), ..Surface::default() }],
+            surfaces: vec![Surface {
+                kind: s::surface::HUD,
+                root: 0,
+                title: Some(Arc::from("t")),
+                ..Surface::default()
+            }],
             mods: vec![ModEntry { serial: 1, id: Arc::from("system/area-names"), name: Arc::from("Area names") }],
             images: Vec::new(),
         });
@@ -668,7 +677,16 @@ mod tests {
 
     #[test]
     fn posted_events_are_checked() {
-        let e = MkwVkUiEvent { mod_: 1, node: 2, kind: s::event::POINTER, value_kind: s::value::POINTER, a: 1.0, b: 2.0, text: ptr::null(), text_len: 0 };
+        let e = MkwVkUiEvent {
+            mod_: 1,
+            node: 2,
+            kind: s::event::POINTER,
+            value_kind: s::value::POINTER,
+            a: 1.0,
+            b: 2.0,
+            text: ptr::null(),
+            text_len: 0,
+        };
         assert!(event_of(&e, Some(b"move")).is_some());
         assert!(event_of(&e, Some(b"jump")).is_none());
         assert!(event_of(&MkwVkUiEvent { kind: 0, ..e }, None).is_none());

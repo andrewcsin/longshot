@@ -202,7 +202,11 @@ impl Services {
             .filter(|n| permission::is_origin_permission(n))
             .filter_map(|n| n.strip_prefix("net:").map(str::to_owned))
             .collect();
-        let ipc = if g.has("ipc") { self.manifest(id.as_str()).map(|m| m.ipc.clone()).unwrap_or_default() } else { Vec::new() };
+        let ipc = if g.has("ipc") {
+            self.manifest(id.as_str()).map(|m| m.ipc.clone()).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         Grant { id: id.to_string(), any: g.has("net:*"), lan: g.has("net.lan"), origins, ipc }
     }
 
@@ -308,13 +312,17 @@ impl Services {
         let list: Vec<String> = match protocols {
             Value::Null => Vec::new(),
             Value::Json(j) => match j.to_value()? {
-                serde_json::Value::Array(a) => a.into_iter().map(|p| p.as_str().map(str::to_owned).unwrap_or_default()).collect(),
+                serde_json::Value::Array(a) => {
+                    a.into_iter().map(|p| p.as_str().map(str::to_owned).unwrap_or_default()).collect()
+                }
                 _ => return Err(ApiError::argument("longshot/net connect(): protocols is a list of strings")),
             },
             _ => return Err(ApiError::argument("longshot/net connect(): protocols is a list of strings")),
         };
         let token = |p: &str| {
-            !p.is_empty() && p.len() < 64 && p.bytes().all(|c| c > 0x20 && c < 0x7f && !b"()<>@,;:\\\"/[]?={}".contains(&c))
+            !p.is_empty()
+                && p.len() < 64
+                && p.bytes().all(|c| c > 0x20 && c < 0x7f && !b"()<>@,;:\\\"/[]?={}".contains(&c))
         };
         if list.len() > PROTOCOLS || !list.iter().all(|p| token(p)) {
             return Err(ApiError::argument(format!(
@@ -372,7 +380,9 @@ impl Services {
         };
         let timeout = if timeout_s > 0.0 && timeout_s <= TIMEOUT_MAX_S { timeout_s } else { TIMEOUT_S };
         if !permission::method_ok(method, body.is_some()) {
-            return Err(ApiError::argument(format!("longshot/net fetch(): method {method} (GET and HEAD send no body)")));
+            return Err(ApiError::argument(format!(
+                "longshot/net fetch(): method {method} (GET and HEAD send no body)"
+            )));
         }
         let body = body.unwrap_or_default();
         if body.len() > MESSAGE_MAX {
@@ -470,7 +480,9 @@ impl Services {
             .with_field(0, "ipc"));
         }
         if self.net.borrow().count(&id, true) >= IPC_CONNECTIONS {
-            return Err(ApiError::limit(format!("longshot/ipc connect(): a mod has {IPC_CONNECTIONS} connections at once")));
+            return Err(ApiError::limit(format!(
+                "longshot/ipc connect(): a mod has {IPC_CONNECTIONS} connections at once"
+            )));
         }
         let now_ms = host_sys::time::now_ns() / 1_000_000;
         {
@@ -512,12 +524,8 @@ impl Services {
         ipc_in_mod(cx, "send()")?;
         let Value::Bytes(b) = bytes else { return Err(ApiError::argument("connection send(): sends a Uint8Array")) };
         let conn = conn_no(conn);
-        let live = self
-            .net
-            .borrow()
-            .conns
-            .get(&conn)
-            .is_some_and(|c| &c.owner == cx.mod_id && c.kind == Kind::Ipc && !c.dead);
+        let live =
+            self.net.borrow().conns.get(&conn).is_some_and(|c| &c.owner == cx.mod_id && c.kind == Kind::Ipc && !c.dead);
         if !live {
             return Ok(Value::Bool(false));
         }
@@ -601,7 +609,14 @@ impl Services {
             self.net.get_mut().conns.iter().filter(|(_, c)| c.kind == Kind::Ipc && c.dead).map(|(k, _)| *k).collect();
         for k in dead {
             if let Some(c) = self.net.get_mut().conns.remove(&k) {
-                self.ipc_closed(main, scripts, k, &c, "the network engine is not available here", Some(NetResult::Unavailable));
+                self.ipc_closed(
+                    main,
+                    scripts,
+                    k,
+                    &c,
+                    "the network engine is not available here",
+                    Some(NetResult::Unavailable),
+                );
             }
         }
         for _ in 0..EVENTS_A_FRAME {
@@ -626,7 +641,9 @@ impl Services {
         let all = std::mem::take(&mut n.conns);
         for (k, c) in all {
             match c.kind {
-                Kind::Ipc => self.ipc_closed(main, scripts, k, &c, "the network engine has gone", Some(NetResult::Unavailable)),
+                Kind::Ipc => {
+                    self.ipc_closed(main, scripts, k, &c, "the network engine has gone", Some(NetResult::Unavailable))
+                }
                 Kind::WebSocket if c.opened => {
                     let args = [
                         Value::Int(i64::from(k)),
@@ -642,7 +659,14 @@ impl Services {
     }
 
     /// A connection's promise rejected with a `NetError`.
-    fn net_fail(&mut self, main: &MainThread, scripts: &mut dyn ScriptHost, c: &Conn, result: NetResult, reason: Option<&str>) {
+    fn net_fail(
+        &mut self,
+        main: &MainThread,
+        scripts: &mut dyn ScriptHost,
+        c: &Conn,
+        result: NetResult,
+        reason: Option<&str>,
+    ) {
         if c.promise != 0 {
             let what = if c.kind == Kind::Fetch { "fetch" } else { "connect" };
             scripts.settle_now(main, self, &c.owner, c.promise, Err(net_error(what, &c.url, result, reason)));
@@ -651,7 +675,15 @@ impl Services {
 
     /// An IPC connection's one `ipc-closed` (it was taken out of the table first: a listener that connects again at
     /// once sees it gone).
-    fn ipc_closed(&mut self, main: &MainThread, scripts: &mut dyn ScriptHost, k: u32, c: &Conn, reason: &str, error: Option<NetResult>) {
+    fn ipc_closed(
+        &mut self,
+        main: &MainThread,
+        scripts: &mut dyn ScriptHost,
+        k: u32,
+        c: &Conn,
+        reason: &str,
+        error: Option<NetResult>,
+    ) {
         let args = [
             Value::Int(i64::from(k)),
             Value::String(reason.to_owned()),

@@ -482,7 +482,12 @@ fn decode_whole(bytes: &[u8], left: usize, decoder: Option<&dyn AudioDecode>) ->
     let d = decoder.ok_or("no Ogg Vorbis decoder in this build")?;
     let p = d.decode(bytes, left)?;
     if !(1..=2).contains(&p.channels) || !(RATE_MIN..=RATE_MAX).contains(&p.rate) || p.frames() == 0 {
-        return Err(format!("an Ogg Vorbis file of {} channels at {} Hz and {} frames", p.channels, p.rate, p.frames()));
+        return Err(format!(
+            "an Ogg Vorbis file of {} channels at {} Hz and {} frames",
+            p.channels,
+            p.rate,
+            p.frames()
+        ));
     }
     if p.bytes() > left {
         return Err(format!("it decodes to {} bytes, more than the {left} the mod has left", p.bytes()));

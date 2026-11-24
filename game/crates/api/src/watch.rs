@@ -135,7 +135,9 @@ impl Due {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum RequestError {
     /// The id is no folder script mod the game watches: no such mod, a package, a system mod, or one with no script.
-    #[error("{0} cannot be reloaded: only a script mod that is a folder of the mods folder can (not a package or a built-in mod)")]
+    #[error(
+        "{0} cannot be reloaded: only a script mod that is a folder of the mods folder can (not a package or a built-in mod)"
+    )]
     NotWatched(String),
     /// [`ASKED`] reloads wait already.
     #[error("32 reloads wait already: ask again at a later frame")]
@@ -522,12 +524,14 @@ impl Table {
             let script = has_id && (f.script_at.is_some_and(|at| now - at >= QUIET_NS) || f.sig.is_none());
             let content = f.content && f.content_at.is_some_and(|at| now - at >= QUIET_NS);
             let polled = f.content && walked;
-            if has_id && !script
+            if has_id
+                && !script
                 && let Some(at) = f.script_at
             {
                 next = earliest(next, at + QUIET_NS);
             }
-            if f.content && !content
+            if f.content
+                && !content
                 && let Some(at) = f.content_at
             {
                 next = earliest(next, at + QUIET_NS);
@@ -1106,10 +1110,7 @@ mod tests {
         assert_eq!(w.request("a/hud"), Ok(()));
         assert_eq!(w.request("a/hud"), Ok(()), "asked again: the same reload");
         w.all();
-        assert_eq!(
-            due(&w).reloads,
-            [("a/hud".to_owned(), Reason::Request), ("b/map".to_owned(), Reason::Request)]
-        );
+        assert_eq!(due(&w).reloads, [("a/hud".to_owned(), Reason::Request), ("b/map".to_owned(), Reason::Request)]);
         // (turned off: no longer watched)
         w.script("a/hud", None, None);
         assert!(!w.has("a/hud"));

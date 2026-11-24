@@ -60,13 +60,16 @@ fn draw_one(images: &mut ImageSet, list: &mut DrawList, c: &Node, k: usize, dept
     };
     let Some(op) = NAMES.iter().skip(1).position(|n| *n == name).map(|i| i + 1) else {
         let shown: String = name.chars().take(20).collect();
-        return Err(format!("command {k}: \"{shown}\" is no command (rect, line, circle, path, text, image, clip, unclip)"));
+        return Err(format!(
+            "command {k}: \"{shown}\" is no command (rect, line, circle, path, text, image, clip, unclip)"
+        ));
     };
     let opn = NAMES[op];
     if a.len() != PARTS[op] {
         return Err(format!("command {k} ({opn}) is {}", FORMS[op]));
     }
-    let mut d = DrawCmd { op: u8::try_from(op).unwrap_or(0), fill: draw::NONE, stroke: draw::NONE, ..DrawCmd::default() };
+    let mut d =
+        DrawCmd { op: u8::try_from(op).unwrap_or(0), fill: draw::NONE, stroke: draw::NONE, ..DrawCmd::default() };
     let c_ = DRAW_COORD;
     let n = |i: usize, lo: f64, hi: f64, what: &str| {
         num(&a[i], lo, hi).ok_or_else(|| {
@@ -87,7 +90,8 @@ fn draw_one(images: &mut ImageSet, list: &mut DrawList, c: &Node, k: usize, dept
             d.radius = n(8, 0.0, c_ / 2.0, "radius")?;
         }
         draw::LINE => {
-            (d.x, d.y, d.w, d.h) = (n(1, -c_, c_, "x1")?, n(2, -c_, c_, "y1")?, n(3, -c_, c_, "x2")?, n(4, -c_, c_, "y2")?);
+            (d.x, d.y, d.w, d.h) =
+                (n(1, -c_, c_, "x1")?, n(2, -c_, c_, "y1")?, n(3, -c_, c_, "x2")?, n(4, -c_, c_, "y2")?);
             (d.fill, d.fill_rgba) = col(5, "color")?;
             d.line = n(6, 0.0, 64.0, "lineWidth")?;
         }
@@ -108,11 +112,17 @@ fn draw_one(images: &mut ImageSet, list: &mut DrawList, c: &Node, k: usize, dept
             };
             let have = list.points.len() / 2;
             if have + pts.len() / 2 > CANVAS_POINTS {
-                return Err(format!("command {k} (path): a canvas's paths have at most {CANVAS_POINTS} points together"));
+                return Err(format!(
+                    "command {k} (path): a canvas's paths have at most {CANVAS_POINTS} points together"
+                ));
             }
             for v in pts {
                 let x = num(v, -c_, c_).ok_or_else(|| {
-                    format!("command {k} (path): a point's x and y are numbers from {} to {}", printf_g(-c_, 6), printf_g(c_, 6))
+                    format!(
+                        "command {k} (path): a point's x and y are numbers from {} to {}",
+                        printf_g(-c_, 6),
+                        printf_g(c_, 6)
+                    )
                 })?;
                 list.points.push(x);
             }
@@ -221,7 +231,10 @@ mod tests {
 
     #[test]
     fn bad_commands_say_where() {
-        assert_eq!(make(r#"[["rect",0,0,10]]"#).unwrap_err(), "command 0 (rect) is [\"rect\", x, y, w, h, fill, stroke, lineWidth, radius]");
+        assert_eq!(
+            make(r#"[["rect",0,0,10]]"#).unwrap_err(),
+            "command 0 (rect) is [\"rect\", x, y, w, h, fill, stroke, lineWidth, radius]"
+        );
         assert_eq!(make(r#"[["unclip"]]"#).unwrap_err(), "command 0 (unclip): no clip is open");
         assert!(make(r#"[["blob"]]"#).unwrap_err().contains("is no command"));
         let clips: Vec<String> = (0..17).map(|_| "[\"clip\",0,0,1,1]".to_owned()).collect();

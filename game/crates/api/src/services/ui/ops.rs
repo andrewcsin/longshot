@@ -99,7 +99,9 @@ impl Batch<'_> {
         let id = id_arg(&a[1], "its id")?;
         if let Some(was) = self.u.find(id) {
             return Err(if self.u.node(was).dead {
-                format!("node {id} was removed by this batch: an id is used again only after the commit that removed it")
+                format!(
+                    "node {id} was removed by this batch: an id is used again only after the commit that removed it"
+                )
             } else {
                 format!("node {id} already exists")
             });
@@ -202,7 +204,11 @@ impl Batch<'_> {
             p = self.u.node(x).parent;
         }
         let (was_parent, was_next) = (n.parent, n.next);
-        self.undo.push(Undo::Link { node: i, parent: was_parent, before: if was_parent.is_some() { was_next } else { None } });
+        self.undo.push(Undo::Link {
+            node: i,
+            parent: was_parent,
+            before: if was_parent.is_some() { was_next } else { None },
+        });
         self.u.unlink(i);
         self.u.link(i, parent, before);
         self.linked = true;
@@ -222,7 +228,8 @@ impl Batch<'_> {
         if a.len() != 1 {
             return Err("[\"reset\"]".into());
         }
-        let roots: Vec<usize> = self.u.indexes().filter(|&i| !self.u.node(i).dead && self.u.node(i).parent.is_none()).collect();
+        let roots: Vec<usize> =
+            self.u.indexes().filter(|&i| !self.u.node(i).dead && self.u.node(i).parent.is_none()).collect();
         for i in roots {
             self.remove_node(i)?;
         }
@@ -234,7 +241,11 @@ impl Batch<'_> {
             self.unmount_node(i);
         }
         let n = self.u.node(i);
-        self.undo.push(Undo::Link { node: i, parent: n.parent, before: if n.parent.is_some() { n.next } else { None } });
+        self.undo.push(Undo::Link {
+            node: i,
+            parent: n.parent,
+            before: if n.parent.is_some() { n.next } else { None },
+        });
         self.u.unlink(i);
         let sub = self.u.subtree(i);
         let slots = sub.iter().filter(|&&x| self.u.node(x).slot.is_some()).count();
@@ -335,11 +346,9 @@ impl Batch<'_> {
                 let ok = match (surface, k.as_str()) {
                     (Surf::Hud, "region") => region_of(v).map(|r| want.region = Some(r)).is_some(),
                     (Surf::Hud, "anchor") => anchor_of(v).map(|r| want.anchor = Some(r)).is_some(),
-                    (Surf::Hud, "margin") => v
-                        .as_f64()
-                        .filter(|m| (0.0..=512.0).contains(m))
-                        .map(|m| want.margin = Some(m as f32))
-                        .is_some(),
+                    (Surf::Hud, "margin") => {
+                        v.as_f64().filter(|m| (0.0..=512.0).contains(m)).map(|m| want.margin = Some(m as f32)).is_some()
+                    }
                     (Surf::Hud, "hideWithGame") => match v.kind {
                         J::Bool(b) => {
                             want.shown_alone = !b;
@@ -347,7 +356,9 @@ impl Batch<'_> {
                         }
                         _ => false,
                     },
-                    (Surf::Window, "id") => v.as_str().filter(|s| name_ok(s)).map(|s| want.key = Some(Arc::from(s))).is_some(),
+                    (Surf::Window, "id") => {
+                        v.as_str().filter(|s| name_ok(s)).map(|s| want.key = Some(Arc::from(s))).is_some()
+                    }
                     (Surf::Window, "title") => {
                         v.as_str().filter(|s| s.len() <= 256).map(|s| want.title = Some(Arc::from(s))).is_some()
                     }
@@ -358,8 +369,12 @@ impl Batch<'_> {
                         }
                         _ => false,
                     },
-                    (Surf::Slot, "mod") => v.as_str().filter(|s| s.len() <= 256).map(|s| want.owner = Some(Arc::from(s))).is_some(),
-                    (Surf::Slot, "name") => v.as_str().filter(|s| name_ok(s)).map(|s| want.slot = Some(Arc::from(s))).is_some(),
+                    (Surf::Slot, "mod") => {
+                        v.as_str().filter(|s| s.len() <= 256).map(|s| want.owner = Some(Arc::from(s))).is_some()
+                    }
+                    (Surf::Slot, "name") => {
+                        v.as_str().filter(|s| name_ok(s)).map(|s| want.slot = Some(Arc::from(s))).is_some()
+                    }
                     (Surf::World, "at") => at_of(v).map(|at| want.world.at = Some(at)).is_some(),
                     (Surf::World, "offset") => vec_of(v, -100.0, 100.0).map(|o| want.world.offset = Some(o)).is_some(),
                     (Surf::World, "maxDistance") => v
@@ -592,8 +607,13 @@ pub fn commit(c: Commit<'_>, text: &str) -> Result<usize, String> {
     if text.len() > BATCH_BYTES {
         return Err(format!("the batch is {} bytes of JSON, over the {BATCH_BYTES} a batch may be", text.len()));
     }
-    let rules =
-        Rules { depth: 64, members: Some(MEMBERS), max_bytes: Some(BATCH_BYTES), refuse_duplicate_keys: true, strict_numbers: true };
+    let rules = Rules {
+        depth: 64,
+        members: Some(MEMBERS),
+        max_bytes: Some(BATCH_BYTES),
+        refuse_duplicate_keys: true,
+        strict_numbers: true,
+    };
     let root = parse(text, rules).map_err(|e| format!("the batch is not JSON the game takes: {e}"))?;
     let J::Array(ops) = &root.kind else { return Err("a batch is an array of ops".into()) };
     if ops.len() > OPS {
@@ -644,7 +664,9 @@ pub fn commit(c: Commit<'_>, text: &str) -> Result<usize, String> {
     if result.is_ok() && b.drew {
         let total = b.u.draw_cmds();
         if total > DRAW_CMDS {
-            result = Err(format!("the mod's canvases would draw {total} commands together, over the {DRAW_CMDS} a mod's may"));
+            result = Err(format!(
+                "the mod's canvases would draw {total} commands together, over the {DRAW_CMDS} a mod's may"
+            ));
         }
     }
     match result {

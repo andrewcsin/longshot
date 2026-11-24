@@ -75,7 +75,14 @@ fn graphics(order: i32) -> Section {
     }
 }
 
-fn row(key: &'static str, kind: SettingKind, default: SettingValue, label: &'static str, help: &'static str, order: i32) -> SettingDecl {
+fn row(
+    key: &'static str,
+    kind: SettingKind,
+    default: SettingValue,
+    label: &'static str,
+    help: &'static str,
+    order: i32,
+) -> SettingDecl {
     SettingDecl {
         key: Cow::Borrowed(key),
         kind,
@@ -119,7 +126,10 @@ pub fn settings() -> Vec<SettingDecl> {
             legacy_id: Some(legacy::WIDE_MENUS),
             ..row(
                 ULTRAWIDE_MENUS,
-                SettingKind::Choice { choices: Cow::Borrowed(&WIDE_MENUS_CHOICES), hints: Cow::Borrowed(&WIDE_MENUS_HINTS) },
+                SettingKind::Choice {
+                    choices: Cow::Borrowed(&WIDE_MENUS_CHOICES),
+                    hints: Cow::Borrowed(&WIDE_MENUS_HINTS),
+                },
                 SettingValue::Int(1),
                 "Ultrawide menus",
                 "With the Aspect ratio at the monitor's shape: the pause, item and map menus, and what shows beside them. \
@@ -131,7 +141,10 @@ pub fn settings() -> Vec<SettingDecl> {
             legacy_id: Some(legacy::HUD_LAYOUT),
             ..row(
                 HUD_LAYOUT,
-                SettingKind::Choice { choices: Cow::Borrowed(&HUD_LAYOUT_CHOICES), hints: Cow::Borrowed(&HUD_LAYOUT_HINTS) },
+                SettingKind::Choice {
+                    choices: Cow::Borrowed(&HUD_LAYOUT_CHOICES),
+                    hints: Cow::Borrowed(&HUD_LAYOUT_HINTS),
+                },
                 SettingValue::Int(0),
                 "HUD layout",
                 "Where the gameplay HUD sits. Custom starts at the screen's edges and lets you place and resize its \

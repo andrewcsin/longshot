@@ -19,8 +19,8 @@ use std::sync::Arc;
 use game_sites::MainThread;
 
 use crate::bindings::{
-    BillboardOptions, EffectApi, EffectInfo, EffectPoint, EffectState, GfxApi, GfxWorldApi, HandleType, Vec3, WorldOcclude,
-    WorldShapeApi, WorldStyle,
+    BillboardOptions, EffectApi, EffectInfo, EffectPoint, EffectState, GfxApi, GfxWorldApi, HandleType, Vec3,
+    WorldOcclude, WorldShapeApi, WorldStyle,
 };
 use crate::call::{CallCx, ModId};
 use crate::error::{ApiError, ApiResult};
@@ -178,7 +178,12 @@ pub fn color_of(s: &str) -> Option<u32> {
 }
 
 fn rgba(c: u32) -> [f32; 4] {
-    [(c >> 24) as f32 / 255.0, (c >> 16 & 0xFF) as f32 / 255.0, (c >> 8 & 0xFF) as f32 / 255.0, (c & 0xFF) as f32 / 255.0]
+    [
+        (c >> 24) as f32 / 255.0,
+        (c >> 16 & 0xFF) as f32 / 255.0,
+        (c >> 8 & 0xFF) as f32 / 255.0,
+        (c & 0xFF) as f32 / 255.0,
+    ]
 }
 
 /// A relative path inside a mod's folder (`/`-separated, no `.`, `..`, `\`, `:` or control character).
@@ -194,12 +199,19 @@ fn point_ok(what: &str, v: &Vec3) -> ApiResult<[f64; 3]> {
     if p.iter().all(|c| c.is_finite() && c.abs() <= WORLD_FAR_ORIGIN) {
         Ok(p)
     } else {
-        Err(ApiError::argument(format!("{what} is a point {{x, y, z}} in metres, each a number within {WORLD_FAR_ORIGIN} of the world's origin")))
+        Err(ApiError::argument(format!(
+            "{what} is a point {{x, y, z}} in metres, each a number within {WORLD_FAR_ORIGIN} of the world's origin"
+        )))
     }
 }
 
 fn color_ok(what: &str, s: &str) -> ApiResult<u32> {
-    color_of(s).ok_or_else(|| ApiError::argument(format!("{what} is a colour \"#rrggbb\" or \"#rrggbbaa\", given {:?}", s.chars().take(40).collect::<String>())))
+    color_of(s).ok_or_else(|| {
+        ApiError::argument(format!(
+            "{what} is a colour \"#rrggbb\" or \"#rrggbbaa\", given {:?}",
+            s.chars().take(40).collect::<String>()
+        ))
+    })
 }
 
 fn distances(far: Option<f64>, fade: Option<f64>, s: &mut Shape) -> ApiResult<()> {
@@ -210,7 +222,9 @@ fn distances(far: Option<f64>, fade: Option<f64>, s: &mut Shape) -> ApiResult<()
         s.far = f;
     }
     match fade {
-        Some(f) if !(0.0..=s.far).contains(&f) => Err(ApiError::argument(format!("fade is from 0 to maxDistance ({} metres), given {f}", s.far))),
+        Some(f) if !(0.0..=s.far).contains(&f) => {
+            Err(ApiError::argument(format!("fade is from 0 to maxDistance ({} metres), given {f}", s.far)))
+        }
         Some(f) => {
             s.fade = Some(f);
             Ok(())
@@ -232,7 +246,9 @@ fn style_into(st: &WorldStyle, s: &mut Shape) -> ApiResult<()> {
     }
     if let Some(w) = st.width {
         if t.kind == Kind::Billboard {
-            return Err(ApiError::argument("style.width is a line's: a billboard's size is its options' size or pixels"));
+            return Err(ApiError::argument(
+                "style.width is a line's: a billboard's size is its options' size or pixels",
+            ));
         }
         if !(0.5..=16.0).contains(&w) {
             return Err(ApiError::argument(format!("style.width is from 0.5 to 16 pixels, given {w}")));
@@ -317,7 +333,15 @@ impl Services {
 
     /// A system mod's post-process pass (the CRT filter, the colour vision): its id. Drawn from the next frame on
     /// until [`Services::post_pass_remove`] or the mod's stop.
-    pub fn post_pass_add(&self, main: &MainThread, id: &ModId, kind: PostKind, point: PostPoint, order: i32, params: [i32; 4]) -> u64 {
+    pub fn post_pass_add(
+        &self,
+        main: &MainThread,
+        id: &ModId,
+        kind: PostKind,
+        point: PostPoint,
+        order: i32,
+        params: [i32; 4],
+    ) -> u64 {
         let pid = {
             let mut g = self.gfx.borrow_mut();
             g.next_pass += 1;
@@ -379,7 +403,10 @@ impl Services {
             let mut g = self.gfx.borrow_mut();
             let mine: Vec<&Shape> = g.shapes.iter().filter(|(_, o, _)| *o == &id).map(|(_, _, s)| s).collect();
             if mine.len() >= WORLD_SHAPES_PER_MOD {
-                return Err(ApiError::limit(format!("the mod has {} world shapes already: release one first", mine.len())));
+                return Err(ApiError::limit(format!(
+                    "the mod has {} world shapes already: release one first",
+                    mine.len()
+                )));
             }
             let items: usize = mine.iter().map(|s| s.cost()).sum::<usize>() + s.cost();
             if items > WORLD_ITEMS_PER_MOD {
@@ -481,7 +508,9 @@ impl Services {
             // (a shape that follows an actor: at the actor's position this frame; not drawn while it is not listed)
             let base = match s.follow {
                 None => [0.0; 3],
-                Some(a) => match oot::actors::find(main, oot::actors::Handle { id: a.id, generation: a.generation }).and_then(|x| x.pos) {
+                Some(a) => match oot::actors::find(main, oot::actors::Handle { id: a.id, generation: a.generation })
+                    .and_then(|x| x.pos)
+                {
                     Some(p) => p.map(f64::from),
                     None => continue,
                 },
@@ -528,9 +557,14 @@ impl GfxApi for Services {
     fn effect(&self, cx: &mut CallCx<'_>, options: &Json) -> ApiResult<Handle> {
         let main = cx.main()?;
         let o = options.to_value()?;
-        let Some(obj) = o.as_object() else { return Err(ApiError::argument("options is an object { shader, at?, params? }")) };
+        let Some(obj) = o.as_object() else {
+            return Err(ApiError::argument("options is an object { shader, at?, params? }"));
+        };
         if let Some(k) = obj.keys().find(|k| !["shader", "at", "params"].contains(&k.as_str())) {
-            return Err(ApiError::argument(format!("options has no field {:?} (shader, at, params)", k.chars().take(64).collect::<String>())));
+            return Err(ApiError::argument(format!(
+                "options has no field {:?} (shader, at, params)",
+                k.chars().take(64).collect::<String>()
+            )));
         }
         let Some(rel) = obj.get("shader").and_then(serde_json::Value::as_str) else {
             return Err(ApiError::argument("options.shader is the path of a .glsl file in the mod's folder"));
@@ -543,10 +577,14 @@ impl GfxApi for Services {
                 .ok_or_else(|| ApiError::argument("options.at is one of beforeUpscale, afterUpscale, beforeHud"))?,
         };
         if !path_ok(rel) {
-            return Err(ApiError::argument(format!("{rel:.200}: not a path inside the mod's folder ('/'-separated, no '..')")));
+            return Err(ApiError::argument(format!(
+                "{rel:.200}: not a path inside the mod's folder ('/'-separated, no '..')"
+            )));
         }
         if !rel.ends_with(".glsl") || rel.len() < 5 {
-            return Err(ApiError::argument(format!("{rel:.200}: a shader is a .glsl file (compiled beside it into .glsl.spv by longshot-mod shaders)")));
+            return Err(ApiError::argument(format!(
+                "{rel:.200}: a shader is a .glsl file (compiled beside it into .glsl.spv by longshot-mod shaders)"
+            )));
         }
         let id = cx.mod_id.clone();
         {
@@ -562,7 +600,9 @@ impl GfxApi for Services {
         let glsl = self.mod_file(&id, rel, GLSL_MAX).map_err(|why| ApiError::argument(format!("{rel:.200}: {why}")))?;
         let spv_rel = format!("{rel}.spv");
         let spv = self.mod_file(&id, &spv_rel, SPIRV_MAX_WORDS * 4).map_err(|why| {
-            ApiError::argument(format!("{rel:.200}: not compiled ({why}): run longshot-mod shaders, which writes {spv_rel:.200} beside it"))
+            ApiError::argument(format!(
+                "{rel:.200}: not compiled ({why}): run longshot-mod shaders, which writes {spv_rel:.200} beside it"
+            ))
         })?;
         if spv.len() % 4 != 0 {
             return Err(ApiError::argument(format!("{rel:.200}: its .spv is not SPIR-V")));
@@ -575,11 +615,15 @@ impl GfxApi for Services {
         // (compiled from the .glsl as it is now: glslang's -g keeps the source in the module)
         let lf = |s: &str| s.replace("\r\n", "\n");
         let Some(kept) = &info.source else {
-            return Err(ApiError::argument(format!("{rel:.200}: its .spv keeps no source: compile it with longshot-mod shaders (glslang's -g)")));
+            return Err(ApiError::argument(format!(
+                "{rel:.200}: its .spv keeps no source: compile it with longshot-mod shaders (glslang's -g)"
+            )));
         };
         let source = String::from_utf8_lossy(&glsl).into_owned();
         if lf(kept) != lf(&source) {
-            return Err(ApiError::argument(format!("{rel:.200}: its .spv was compiled from another version of it: run longshot-mod shaders again")));
+            return Err(ApiError::argument(format!(
+                "{rel:.200}: its .spv was compiled from another version of it: run longshot-mod shaders again"
+            )));
         }
         let mut block = vec![0; info.block_bytes];
         if let Some(p) = obj.get("params") {
@@ -592,7 +636,20 @@ impl GfxApi for Services {
             let made = g.made;
             let h = g
                 .effects
-                .insert(&id, Effect { point, enabled: true, made, spirv: words.clone(), info, block, revision: 0, source, live: LiveKey::default() })
+                .insert(
+                    &id,
+                    Effect {
+                        point,
+                        enabled: true,
+                        made,
+                        spirv: words.clone(),
+                        info,
+                        block,
+                        revision: 0,
+                        source,
+                        live: LiveKey::default(),
+                    },
+                )
                 .ok_or_else(|| ApiError::limit("the mods' effects are full"))?;
             g.dirty = true;
             h
@@ -643,7 +700,11 @@ impl EffectApi for Services {
     fn info(&self, cx: &mut CallCx<'_>, this: Handle) -> ApiResult<EffectInfo> {
         let g = self.gfx.borrow();
         let e = g.effects.get(cx.mod_id, this).ok_or_else(|| ApiError::stale("effect"))?;
-        let report = self.hosts().post.and_then(|p| p.report(u64::from(this.id) << 32 | u64::from(this.generation))).unwrap_or_default();
+        let report = self
+            .hosts()
+            .post
+            .and_then(|p| p.report(u64::from(this.id) << 32 | u64::from(this.generation)))
+            .unwrap_or_default();
         let state = if report.unsupported {
             EffectState::Unsupported
         } else if report.stopped.is_some() {
@@ -653,7 +714,13 @@ impl EffectApi for Services {
         } else {
             EffectState::Waiting
         };
-        Ok(EffectInfo { at: e.point, enabled: e.enabled, state, reason: report.stopped, gpu_ms: report.gpu_ms.filter(|g| *g > 0.0) })
+        Ok(EffectInfo {
+            at: e.point,
+            enabled: e.enabled,
+            state,
+            reason: report.stopped,
+            gpu_ms: report.gpu_ms.filter(|g| *g > 0.0),
+        })
     }
 
     fn release(&self, cx: &mut CallCx<'_>, this: Handle) -> ApiResult<()> {
@@ -706,7 +773,9 @@ impl GfxWorldApi for Services {
             return Err(ApiError::argument("a billboard shows an image or a text, not both: make two billboards"));
         }
         if o.size.is_some() && o.pixels.is_some() {
-            return Err(ApiError::argument("a billboard's height is in metres (size) or on the screen (pixels), not both"));
+            return Err(ApiError::argument(
+                "a billboard's height is in metres (size) or on the screen (pixels), not both",
+            ));
         }
         if let Some(z) = o.size {
             if !(0.02..=50.0).contains(&z) {
@@ -736,16 +805,24 @@ impl GfxWorldApi for Services {
         distances(o.max_distance, o.fade, &mut s)?;
         if let Some(t) = &o.text {
             if t.len() > WORLD_TEXT || t.contains('\0') {
-                return Err(ApiError::argument(format!("a billboard's text is at most {WORLD_TEXT} bytes of UTF-8 with no NUL, given {}", t.len())));
+                return Err(ApiError::argument(format!(
+                    "a billboard's text is at most {WORLD_TEXT} bytes of UTF-8 with no NUL, given {}",
+                    t.len()
+                )));
             }
             s.text = Some(t.clone());
         }
         if let Some(path) = &o.image {
             if !path_ok(path) {
-                return Err(ApiError::argument(format!("options.image: {path:.200}: not a path inside the mod's folder")));
+                return Err(ApiError::argument(format!(
+                    "options.image: {path:.200}: not a path inside the mod's folder"
+                )));
             }
-            let bytes = self.mod_file(cx.mod_id, path, 16 << 20).map_err(|why| ApiError::argument(format!("options.image: {why}")))?;
-            let img = content::assets::png::decode_rgba(&bytes, 2048).map_err(|e| ApiError::argument(format!("options.image: {e}")))?;
+            let bytes = self
+                .mod_file(cx.mod_id, path, 16 << 20)
+                .map_err(|why| ApiError::argument(format!("options.image: {why}")))?;
+            let img = content::assets::png::decode_rgba(&bytes, 2048)
+                .map_err(|e| ApiError::argument(format!("options.image: {e}")))?;
             s.image = Some((img.rgba.into(), img.width, img.height));
         }
         self.shape_add(cx, s)
@@ -788,7 +865,9 @@ impl WorldShapeApi for Services {
 
     fn set_text(&self, cx: &mut CallCx<'_>, this: Handle, text: &str) -> ApiResult<()> {
         if text.len() > WORLD_TEXT || text.contains('\0') {
-            return Err(ApiError::argument(format!("a billboard's text is at most {WORLD_TEXT} bytes of UTF-8 with no NUL")));
+            return Err(ApiError::argument(format!(
+                "a billboard's text is at most {WORLD_TEXT} bytes of UTF-8 with no NUL"
+            )));
         }
         let id = cx.mod_id.clone();
         {
@@ -797,9 +876,12 @@ impl WorldShapeApi for Services {
             if s.kind != Kind::Billboard || s.text.is_none() {
                 return Err(ApiError::argument("setText is a text billboard's"));
             }
-            let mine: usize = g.shapes.iter().filter(|(h, o, _)| *o == &id && *h != this).map(|(_, _, s)| s.cost()).sum();
+            let mine: usize =
+                g.shapes.iter().filter(|(h, o, _)| *o == &id && *h != this).map(|(_, _, s)| s.cost()).sum();
             if mine + text.len() + usize::from(s.background.is_some()) > WORLD_ITEMS_PER_MOD {
-                return Err(ApiError::limit(format!("the mod's world shapes would come to more than {WORLD_ITEMS_PER_MOD} primitives")));
+                return Err(ApiError::limit(format!(
+                    "the mod's world shapes would come to more than {WORLD_ITEMS_PER_MOD} primitives"
+                )));
             }
         }
         self.shape_change(cx, this, |s| {
@@ -839,8 +921,8 @@ impl WorldShapeApi for Services {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::host::ShaderParam;
+    use super::*;
 
     #[test]
     fn colours_read_with_and_without_alpha() {

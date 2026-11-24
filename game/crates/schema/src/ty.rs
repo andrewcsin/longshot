@@ -151,7 +151,9 @@ impl Type {
         let kind = ("kind".to_owned(), J::from(self.kind()));
         match self {
             Type::Optional(of) | Type::List(of) => J::Obj(vec![kind, ("of".into(), of.to_json())]),
-            Type::Record(n) | Type::Enum(n) | Type::Handle(n) => J::Obj(vec![kind, ("name".into(), J::from(n.as_str()))]),
+            Type::Record(n) | Type::Enum(n) | Type::Handle(n) => {
+                J::Obj(vec![kind, ("name".into(), J::from(n.as_str()))])
+            }
             Type::Unit { name, of } => J::Obj(vec![
                 kind,
                 ("name".into(), J::from(name.as_str())),
@@ -178,10 +180,9 @@ impl TypeNames {
         let expr = crate::text::py_strip(expr);
         if let Some(inner) = expr.strip_suffix('?') {
             let inner = self.parse(at, inner, false)?;
-            let bad = matches!(
-                inner,
-                Type::Optional(_) | Type::Value | Type::Feature | Type::Callback | Type::Subscription
-            ) || (matches!(inner, Type::Handle(_)) && !field);
+            let bad =
+                matches!(inner, Type::Optional(_) | Type::Value | Type::Feature | Type::Callback | Type::Subscription)
+                    || (matches!(inner, Type::Handle(_)) && !field);
             if bad {
                 let only = if matches!(inner, Type::Handle(_)) { " (only a record's field may be)" } else { "" };
                 return Err(SchemaError::invalid(at, format!("'{expr}': {} cannot be optional{only}", inner.kind())));
@@ -265,7 +266,9 @@ mod tests {
         let e = n.parse("here", "value?", false).unwrap_err().to_string();
         assert_eq!(e, "here: 'value?': value cannot be optional");
         let e = n.parse("here", "Nope", false).unwrap_err().to_string();
-        assert!(e.starts_with("here: unknown type 'Nope' (a scalar: bool, bytes, feature, int, number, string, value;"));
+        assert!(
+            e.starts_with("here: unknown type 'Nope' (a scalar: bool, bytes, feature, int, number, string, value;")
+        );
     }
 
     #[test]

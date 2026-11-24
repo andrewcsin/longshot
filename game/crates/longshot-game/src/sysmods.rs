@@ -19,7 +19,15 @@ use sysmod_widescreen::Picture;
 /// that input is the left stick's press alone; `toggle` Sprint's Toggle; `reset` a toggled sprint ends; `blocked`
 /// `SPRINT_BLOCKED` 1, `SPRINT_AWAY` 2, `SPRINT_PAUSE` 4.
 #[unsafe(no_mangle)]
-pub extern "C" fn hos_sprint_input(buttons: u64, on: c_int, down: c_int, l3: c_int, toggle: c_int, reset: c_int, blocked: c_int) -> u64 {
+pub extern "C" fn hos_sprint_input(
+    buttons: u64,
+    on: c_int,
+    down: c_int,
+    l3: c_int,
+    toggle: c_int,
+    reset: c_int,
+    blocked: c_int,
+) -> u64 {
     sysmod_sprint_walk::input(InputRead {
         buttons,
         on: on != 0,
@@ -98,7 +106,12 @@ impl From<Picture> for GameWidePicture {
 ///
 /// `out` null or writable.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn game_wide_picture(want: f64, output_w: u32, output_h: u32, out: *mut GameWidePicture) -> c_int {
+pub unsafe extern "C" fn game_wide_picture(
+    want: f64,
+    output_w: u32,
+    output_h: u32,
+    out: *mut GameWidePicture,
+) -> c_int {
     let max_px = oot::sysmods::widescreen::wide_max_px(host_sys::paths::switch("HOS_WIDE_MAX_PX").as_deref());
     let picture = Picture::for_screen(want, (output_w, output_h), max_px);
     sysmod_widescreen::set_picture(picture);

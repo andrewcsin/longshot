@@ -245,7 +245,9 @@ impl Journal {
             let old = self.writes.remove(0);
             if !self.told_full {
                 self.told_full = true;
-                host_sys::log::info(&format!("mods: the undo journal is full ({WRITES_MAX} changes): the oldest are forgotten"));
+                host_sys::log::info(&format!(
+                    "mods: the undo journal is full ({WRITES_MAX} changes): the oldest are forgotten"
+                ));
             }
             self.lost.insert(old.id);
         }

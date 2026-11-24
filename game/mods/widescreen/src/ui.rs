@@ -298,7 +298,13 @@ impl Scratch {
         }
         fill(&mut self.wide_new, n, 1.0);
         fill(&mut self.tall_new, n, 1.0);
-        for v in [&mut self.scissor_mixed, &mut self.ext_done, &mut self.ext_ydone, &mut self.rest_done, &mut self.as_menu_new] {
+        for v in [
+            &mut self.scissor_mixed,
+            &mut self.ext_done,
+            &mut self.ext_ydone,
+            &mut self.rest_done,
+            &mut self.as_menu_new,
+        ] {
             fill(v, n, false);
         }
     }
@@ -796,7 +802,9 @@ impl Ui {
             }
             let lo = self.s.ext_ylo[c].max(-e - EDGE_NEAR);
             let hi = self.s.ext_yhi[c].min(e + EDGE_NEAR);
-            if (lo <= -e + EDGE_TOL && hi >= e - EDGE_TOL) || (lo < 0.0 && hi > 0.0 && (-lo).min(hi) > CROSS * (hi - lo)) {
+            if (lo <= -e + EDGE_TOL && hi >= e - EDGE_TOL)
+                || (lo < 0.0 && hi > 0.0 && (-lo).min(hi) > CROSS * (hi - lo))
+            {
                 self.visit_y(c, depth + 1);
                 continue;
             }
@@ -920,7 +928,8 @@ impl Ui {
                 }
                 let root = self.nodes[top];
                 let as_menu = root.class.map_layout
-                    && (root.map_mode == MapMode::Page || (root.map_mode == MapMode::Unscoped && self.in_tab(root.layout)));
+                    && (root.map_mode == MapMode::Page
+                        || (root.map_mode == MapMode::Unscoped && self.in_tab(root.layout)));
                 self.s.as_menu_new[top] = as_menu;
                 let in_hud = (root.class.hud && !as_menu) || (root.class.fade && self.shape.fade_icon_planned);
                 // (a menu's pane, Extended: its root is not the HUD's, held, placed from the world or kept whole.
@@ -1006,7 +1015,8 @@ impl Ui {
             }
             for &i in &used {
                 let n = self.nodes[i];
-                if self.s.scissor_move[i] != 0.0 && !self.s.scissor_mixed[i] && n.layout != 0 && (n.in_hud || n.in_menu) {
+                if self.s.scissor_move[i] != 0.0 && !self.s.scissor_mixed[i] && n.layout != 0 && (n.in_hud || n.in_menu)
+                {
                     self.s.plan_new[i] = self.s.scissor_move[i];
                 }
             }
@@ -1023,7 +1033,9 @@ impl Ui {
                         Some(p)
                     } else {
                         let pp = self.s.parent_of[p];
-                        (self.nodes[p].class.rule == Rule::Pages && pp != NONE && self.nodes[pp].class.rule == Rule::Strip)
+                        (self.nodes[p].class.rule == Rule::Pages
+                            && pp != NONE
+                            && self.nodes[pp].class.rule == Rule::Strip)
                             .then_some(pp)
                     };
                     if let Some(s) = strip {

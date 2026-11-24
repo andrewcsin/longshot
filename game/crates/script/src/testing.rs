@@ -195,14 +195,22 @@ fn n_destinations(m: &ModState, _: &[Val]) -> JsResult<Val> {
         let mut i = 0;
         while let Some((child, adult)) = h.destination(i) {
             let d = cx.new_array()?;
-            cx.set_index(&d, 0, match child {
-                Some(c) => cx.string(&c)?,
-                None => cx.null(),
-            })?;
-            cx.set_index(&d, 1, match adult {
-                Some(c) => cx.string(&c)?,
-                None => cx.null(),
-            })?;
+            cx.set_index(
+                &d,
+                0,
+                match child {
+                    Some(c) => cx.string(&c)?,
+                    None => cx.null(),
+                },
+            )?;
+            cx.set_index(
+                &d,
+                1,
+                match adult {
+                    Some(c) => cx.string(&c)?,
+                    None => cx.null(),
+                },
+            )?;
             cx.set_index(&a, u32::try_from(i).unwrap_or(u32::MAX), d)?;
             i += 1;
         }
@@ -450,7 +458,8 @@ pub fn live_results(report: &Report, filter: Option<&str>) -> String {
     } else {
         2
     };
-    let filter = filter.map_or(String::new(), |f| format!("\"filter\":{},", serde_json::to_string(f).unwrap_or_default()));
+    let filter =
+        filter.map_or(String::new(), |f| format!("\"filter\":{},", serde_json::to_string(f).unwrap_or_default()));
     format!(
         "{{\"where\":\"game\",\"live\":true,\"passed\":{},\"failed\":{},\"skipped\":{},\"exit\":{exit},{filter}\"mods\":[{}]}}",
         report.passed, report.failed, report.skipped, report.json
@@ -472,17 +481,28 @@ mod tests {
 
     #[test]
     fn a_batch_keeps_each_mods_results_and_exits_by_them() {
-        let pass = Report { json: "{\"mod\":\"a/x\"}".into(), junit: "  <testsuite name=\"a/x\"/>".into(), passed: 2, failed: 0, skipped: 1 };
+        let pass = Report {
+            json: "{\"mod\":\"a/x\"}".into(),
+            junit: "  <testsuite name=\"a/x\"/>".into(),
+            passed: 2,
+            failed: 0,
+            skipped: 1,
+        };
         let mut b = Batch::default();
         assert_eq!(b.finish(None).exit, EXIT_UNFINISHED, "no test at all");
         b.keep(&pass);
         let f = b.finish(None);
         assert_eq!(f.exit, EXIT_PASSED);
-        assert_eq!(f.results, "{\"where\":\"game\",\"passed\":2,\"failed\":0,\"skipped\":1,\"exit\":0,\"mods\":[{\"mod\":\"a/x\"}]}\n");
+        assert_eq!(
+            f.results,
+            "{\"where\":\"game\",\"passed\":2,\"failed\":0,\"skipped\":1,\"exit\":0,\"mods\":[{\"mod\":\"a/x\"}]}\n"
+        );
         b.keep_error("b/<y>", "(the start)", "the mod did not start: \"no\" & why");
         let f = b.finish(None);
         assert_eq!((f.exit, b.kept()), (EXIT_FAILED, 2));
-        assert!(f.results.contains(",{\"mod\":\"b/<y>\",\"where\":\"game\",\"error\":\"the mod did not start: \\\"no\\\" & why\",\"tests\":[]"));
+        assert!(f.results.contains(
+            ",{\"mod\":\"b/<y>\",\"where\":\"game\",\"error\":\"the mod did not start: \\\"no\\\" & why\",\"tests\":[]"
+        ));
         let late = b.finish(Some("the run took over 3600 s (HOS_MOD_TESTS_TIMEOUT)"));
         assert_eq!(late.exit, EXIT_UNFINISHED, "a run that did not finish, whatever its counts");
         assert!(late.results.contains("\"exit\":2,\"error\":\"the run took over 3600 s"));
@@ -491,7 +511,13 @@ mod tests {
     #[test]
     fn junit_xml_is_one_testsuites_of_each_mods_testsuite() {
         let mut b = Batch::default();
-        b.keep(&Report { json: "{}".into(), junit: "  <testsuite name=\"a/x\" tests=\"1\"/>".into(), passed: 1, failed: 0, skipped: 0 });
+        b.keep(&Report {
+            json: "{}".into(),
+            junit: "  <testsuite name=\"a/x\" tests=\"1\"/>".into(),
+            passed: 1,
+            failed: 0,
+            skipped: 0,
+        });
         b.keep_error("b/y", "(the tests)", "no test files <here>\u{1}");
         let x = b.finish(None).junit;
         assert_eq!(

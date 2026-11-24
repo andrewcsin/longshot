@@ -138,7 +138,9 @@ impl ModsList {
                         return Err(ListError::Shape("\"mods\" twice"));
                     }
                     had_mods = true;
-                    let Kind::Array(entries) = &v.kind else { return Err(ListError::Shape("\"mods\" is not an array")) };
+                    let Kind::Array(entries) = &v.kind else {
+                        return Err(ListError::Shape("\"mods\" is not an array"));
+                    };
                     for e in entries {
                         let Kind::Object(fields) = &e.kind else {
                             return Err(ListError::Shape("an entry of \"mods\" is not an object"));
@@ -181,7 +183,9 @@ impl ModsList {
                         return Err(ListError::Shape("\"cheats\" twice"));
                     }
                     had_cheats = true;
-                    let Kind::Object(cheats) = &v.kind else { return Err(ListError::Shape("\"cheats\" is not an object")) };
+                    let Kind::Object(cheats) = &v.kind else {
+                        return Err(ListError::Shape("\"cheats\" is not an object"));
+                    };
                     list.has_cheats = true;
                     for (k, c) in cheats {
                         // (not a switch: kept as it is written, and the cheat has none)

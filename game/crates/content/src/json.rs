@@ -144,7 +144,9 @@ pub fn parse_with_members(text: &[u8], members: usize) -> Result<Json, JsonError
         let (line, column) = (e.line(), if bom && e.line() == 1 { e.column() + 3 } else { e.column() });
         match refusal.take() {
             Some(Refusal::Deep) => JsonError::TooDeep { depth: DEPTH, line, column },
-            Some(Refusal::Members { object }) => JsonError::TooManyMembers { members: seed.members, object, line, column },
+            Some(Refusal::Members { object }) => {
+                JsonError::TooManyMembers { members: seed.members, object, line, column }
+            }
             Some(Refusal::Twice(key)) => JsonError::DuplicateKey { key, line, column },
             Some(Refusal::Nul) => JsonError::Nul { line, column },
             None => {

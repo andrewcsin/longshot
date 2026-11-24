@@ -30,7 +30,11 @@ impl HudTransform {
     /// This transform applied after `inner`: what a pane made from one placed by `inner` has.
     #[must_use]
     pub fn after(&self, inner: HudTransform) -> HudTransform {
-        HudTransform { scale: inner.scale * self.scale, x: inner.x * self.scale + self.x, y: inner.y * self.scale + self.y }
+        HudTransform {
+            scale: inner.scale * self.scale,
+            x: inner.x * self.scale + self.x,
+            y: inner.y * self.scale + self.y,
+        }
     }
 }
 
@@ -70,11 +74,7 @@ pub fn hud_transform(packed: i32, x0: f32, x1: f32, y0: f32, y1: f32, half_x: f3
     if x.abs() > 0.15 || y.abs() > 0.15 || !(0.75..=1.25).contains(&scale) {
         return IDENTITY;
     }
-    HudTransform {
-        scale,
-        x: place_axis(x, scale, x0, x1, half_x),
-        y: place_axis(y, scale, y0, y1, half_y),
-    }
+    HudTransform { scale, x: place_axis(x, scale, x0, x1, half_x), y: place_axis(y, scale, y0, y1, half_y) }
 }
 
 #[cfg(test)]

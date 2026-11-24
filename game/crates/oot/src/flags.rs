@@ -454,8 +454,7 @@ impl GameData {
             && size <= layout::TABLE_MAX
             && count <= size
             && host_sys::mem::range(table, u64::from(size) * layout::SLOT_SIZE).is_some()
-            && (count == 0
-                || host_sys::mem::range(entries, u64::from(count) * kind.container().stride).is_some());
+            && (count == 0 || host_sys::mem::range(entries, u64::from(count) * kind.container().stride).is_some());
         ok.then_some(FlagTable { kind, entries, table, count, size })
     }
 }

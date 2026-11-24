@@ -311,7 +311,8 @@ fn apply_row(doc: &mut Document, p: &Patch, op: &PatchOp) -> Result<(), Why> {
         d.set(column.as_bytes(), Node::string(key));
     }
     // (its sorted place: before the first row whose key is after it)
-    let place = table.iter().position(|r| row_key(r, column).is_some_and(|k| k > key.as_bytes())).unwrap_or(table.len());
+    let place =
+        table.iter().position(|r| row_key(r, column).is_some_and(|k| k > key.as_bytes())).unwrap_or(table.len());
     table.insert(place, row);
     Ok(())
 }
@@ -759,7 +760,8 @@ mod tests {
     }
 
     fn flag_list() -> Document {
-        let bool_entry = dict(vec![("Hash", Node::UInt(flag_hash(b"Game.Taken"))), ("DefaultValue", Node::Bool(false))]);
+        let bool_entry =
+            dict(vec![("Hash", Node::UInt(flag_hash(b"Game.Taken"))), ("DefaultValue", Node::Bool(false))]);
         let key = |k: u64, f: i32| dict(vec![("Hash", Node::UInt64(k)), ("SaveFileIndex", Node::Int(f))]);
         doc(dict(vec![
             (

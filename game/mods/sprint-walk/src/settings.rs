@@ -55,7 +55,13 @@ fn controls(order: i32) -> Section {
     }
 }
 
-fn row(key: &'static str, kind: SettingKind, default: SettingValue, label: &'static str, help: &'static str) -> SettingDecl {
+fn row(
+    key: &'static str,
+    kind: SettingKind,
+    default: SettingValue,
+    label: &'static str,
+    help: &'static str,
+) -> SettingDecl {
     SettingDecl {
         key: Cow::Borrowed(key),
         kind,
@@ -80,7 +86,10 @@ pub fn settings() -> Vec<SettingDecl> {
             legacy_id: Some(legacy::WALK_MODE),
             ..row(
                 WALK_MODE,
-                SettingKind::Choice { choices: Cow::Borrowed(&WALK_MODE_CHOICES), hints: Cow::Borrowed(&WALK_MODE_HINTS) },
+                SettingKind::Choice {
+                    choices: Cow::Borrowed(&WALK_MODE_CHOICES),
+                    hints: Cow::Borrowed(&WALK_MODE_HINTS),
+                },
                 SettingValue::Int(0),
                 "Walk mode",
                 "How the Walk key makes Link walk with the movement keys: while it is held, or from one press to the next. \

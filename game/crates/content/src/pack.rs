@@ -1085,11 +1085,9 @@ pub fn make(base: &[u8], spec: &[u8], read: &mut Read<'_>) -> Result<Vec<u8>, Pa
             LineKind::AddFrom => {
                 let donor = read(&format!("pack:{}", l.arg))
                     .ok_or_else(|| PackError::NoDonorPack { donor: l.arg.clone(), reference: l.reference.clone() })?;
-                let (from_member, used) = resolve_ref(&donor, &l.arg, &l.reference)
-                    .filter(|(m, _)| !m.is_empty())
-                    .ok_or_else(|| PackError::NoDonorComponent {
-                        donor: l.arg.clone(),
-                        reference: l.reference.clone(),
+                let (from_member, used) =
+                    resolve_ref(&donor, &l.arg, &l.reference).filter(|(m, _)| !m.is_empty()).ok_or_else(|| {
+                        PackError::NoDonorComponent { donor: l.arg.clone(), reference: l.reference.clone() }
                     })?;
                 copy_needs(&mut b, &donor, &from_member, 0)?;
                 (used, format!("?{from_member}"))
@@ -1321,7 +1319,8 @@ mod tests {
 
     #[test]
     fn reads_a_skin() {
-        let s = skin(b"x\nskin-model M1a2b3c4d_X\nskin Tex_A bc7 skins/X/0.png\nskin Tex_B auto skins/X/1.png").unwrap();
+        let s =
+            skin(b"x\nskin-model M1a2b3c4d_X\nskin Tex_A bc7 skins/X/0.png\nskin Tex_B auto skins/X/1.png").unwrap();
         assert_eq!(s.project, "M1a2b3c4d_X");
         assert_eq!(s.textures.len(), 2);
         assert_eq!(s.textures[0].format, SkinFormat::Bc7);
@@ -1367,10 +1366,7 @@ mod tests {
         );
         let made = make(&base, spec, &mut reader(files)).unwrap();
         let param = read_member(&made, "Actor/Obj_N.engine__actor__ActorParam.bgyml");
-        assert_eq!(
-            param.get("$parent").and_then(Node::text),
-            Some("Work/Actor/Obj_A.engine__actor__ActorParam.gyml")
-        );
+        assert_eq!(param.get("$parent").and_then(Node::text), Some("Work/Actor/Obj_A.engine__actor__ActorParam.gyml"));
         let comps = param.get("Components").unwrap();
         assert_eq!(
             comps.get("LifeRef").and_then(Node::text),

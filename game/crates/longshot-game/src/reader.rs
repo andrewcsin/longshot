@@ -120,7 +120,9 @@ pub fn file_of<'a>(list: &'a [String], name: &str) -> Option<&'a str> {
 /// A map's name without its tails (`_MQ`, `_Alternative`, then `_Child` or `_Adult`): its place name's label.
 #[must_use]
 pub fn place_stem(map: &str) -> &str {
-    let strip = |m: &str, tail: &str| -> Option<usize> { (m.len() > tail.len() && m.ends_with(tail)).then(|| m.len() - tail.len()) };
+    let strip = |m: &str, tail: &str| -> Option<usize> {
+        (m.len() > tail.len() && m.ends_with(tail)).then(|| m.len() - tail.len())
+    };
     let mut s = map;
     for tail in ["_MQ", "_Alternative"] {
         if let Some(n) = strip(s, tail) {
@@ -219,7 +221,12 @@ impl RomfsReader {
                 if total <= CACHE_BYTES {
                     break;
                 }
-                let Some(old) = c.files.iter().filter(|(k, e)| *k != rel && e.bytes > 0).min_by_key(|(_, e)| e.used).map(|(k, _)| k.clone())
+                let Some(old) = c
+                    .files
+                    .iter()
+                    .filter(|(k, e)| *k != rel && e.bytes > 0)
+                    .min_by_key(|(_, e)| e.used)
+                    .map(|(k, _)| k.clone())
                 else {
                     break;
                 };

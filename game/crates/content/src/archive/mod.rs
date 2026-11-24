@@ -702,7 +702,8 @@ impl Archive {
             return Ok(());
         }
         let path = dir.join(parts[parts.len() - 1]);
-        let mut file = new_file(&path).map_err(|err| ArchiveError::FileNotMade { name: e.name.clone(), reason: err.to_string() })?;
+        let mut file = new_file(&path)
+            .map_err(|err| ArchiveError::FileNotMade { name: e.name.clone(), reason: err.to_string() })?;
         zip::extract(&self.src, self.length, e, &mut |chunk| file.write_all(chunk))?;
         file.sync_all().map_err(|err| ArchiveError::NotWritten { name: e.name.clone(), reason: err.to_string() })
     }
@@ -837,8 +838,7 @@ mod tests {
         let mut out = Vec::new();
         let mut central = Vec::new();
         for it in items {
-            let packed =
-                if it.deflate { miniz_oxide::deflate::compress_to_vec(&it.data, 6) } else { it.data.clone() };
+            let packed = if it.deflate { miniz_oxide::deflate::compress_to_vec(&it.data, 6) } else { it.data.clone() };
             let method: u16 = if it.deflate { 8 } else { 0 };
             let crc = zip::Crc32::of(&it.data);
             let local = out.len() as u32;

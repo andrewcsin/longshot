@@ -101,7 +101,8 @@ mod stand_in {
 
     pub fn bc7_block(rgba: &[u8; 64], srgb: bool) -> [u8; 16] {
         let weight: [u32; 4] = if srgb { [3, 4, 2, 1] } else { [1, 1, 1, 1] };
-        let px: [[u8; 4]; 16] = core::array::from_fn(|i| [rgba[i * 4], rgba[i * 4 + 1], rgba[i * 4 + 2], rgba[i * 4 + 3]]);
+        let px: [[u8; 4]; 16] =
+            core::array::from_fn(|i| [rgba[i * 4], rgba[i * 4 + 1], rgba[i * 4 + 2], rgba[i * 4 + 3]]);
         let mut lo = [255u8; 4];
         let mut hi = [0u8; 4];
         let mut sum = [0i32; 4];
@@ -114,10 +115,8 @@ mod stand_in {
         }
         let widest = (0..4).max_by_key(|&c| hi[c] - lo[c]).unwrap_or(0);
         for c in 0..4 {
-            let cov: i32 = px
-                .iter()
-                .map(|p| (16 * i32::from(p[c]) - sum[c]) * (16 * i32::from(p[widest]) - sum[widest]))
-                .sum();
+            let cov: i32 =
+                px.iter().map(|p| (16 * i32::from(p[c]) - sum[c]) * (16 * i32::from(p[widest]) - sum[widest])).sum();
             if cov < 0 {
                 core::mem::swap(&mut lo[c], &mut hi[c]);
             }
@@ -125,13 +124,13 @@ mod stand_in {
         let (mut e0, mut p0) = quantize(lo, &weight);
         let (mut e1, mut p1) = quantize(hi, &weight);
         let (a, b) = (expand(e0, p0), expand(e1, p1));
-        let colours: [[u32; 4]; 16] =
-            core::array::from_fn(|k| core::array::from_fn(|c| ((64 - WEIGHTS[k]) * a[c] + WEIGHTS[k] * b[c] + 32) >> 6));
+        let colours: [[u32; 4]; 16] = core::array::from_fn(|k| {
+            core::array::from_fn(|c| ((64 - WEIGHTS[k]) * a[c] + WEIGHTS[k] * b[c] + 32) >> 6)
+        });
         let mut index = [0u8; 16];
         for (i, p) in px.iter().enumerate() {
-            let err = |k: usize| -> u32 {
-                (0..4).map(|c| weight[c] * colours[k][c].abs_diff(u32::from(p[c])).pow(2)).sum()
-            };
+            let err =
+                |k: usize| -> u32 { (0..4).map(|c| weight[c] * colours[k][c].abs_diff(u32::from(p[c])).pow(2)).sum() };
             index[i] = (0..16).min_by_key(|&k| err(k)).unwrap_or(0) as u8;
         }
         if index[0] >= 8 {
@@ -235,7 +234,13 @@ fn images() -> Vec<Image> {
         image("icon with alpha", 32, |x, y| {
             let (dx, dy) = (x as i32 - 15, y as i32 - 15);
             let d = dx * dx + dy * dy;
-            let a = if d < 120 { 255 } else if d < 200 { clamp(255 - (d - 120) * 3) } else { 0 };
+            let a = if d < 120 {
+                255
+            } else if d < 200 {
+                clamp(255 - (d - 120) * 3)
+            } else {
+                0
+            };
             [clamp(255 - d / 2), clamp(100 + dx * 4), clamp(100 + dy * 4), a]
         }),
         image("cut-out", 32, |x, y| {

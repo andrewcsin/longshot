@@ -125,9 +125,7 @@ pub fn reason_value(reason: Reason) -> Option<u32> {
 /// An item name as the game names its actors: 1 to 63 of `[A-Za-z0-9_]` (`game_item_name_ok`).
 #[must_use]
 pub fn name_ok(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() < layout::ITEM_CAP
-        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    !name.is_empty() && name.len() < layout::ITEM_CAP && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
 // ---- what the service reports ----

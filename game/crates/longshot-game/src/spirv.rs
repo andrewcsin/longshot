@@ -257,7 +257,9 @@ impl Fxs<'_> {
         let hb = self.blk(f, h).clone();
         let mut t = h;
         if hb.term_op == op::BRANCH {
-            t = self.block_of(f, w[hb.term + 1]).ok_or_else(|| format!("{SHAPE}: its header branches out of the function"))?;
+            t = self
+                .block_of(f, w[hb.term + 1])
+                .ok_or_else(|| format!("{SHAPE}: its header branches out of the function"))?;
         }
         let tb = self.blk(f, t).clone();
         if tb.term_op != op::BRANCH_CONDITIONAL {
@@ -346,13 +348,14 @@ impl Fxs<'_> {
                             }
                             p += self.lenw(p);
                         }
-                        let (k, loaded) = if sop == op::IADD && self.int_const(r).is_none() && self.int_const(l).is_some() {
-                            (self.int_const(l).map_or(0, |v| v.0), r)
-                        } else if sop != 0 && self.int_const(r).is_some() {
-                            (self.int_const(r).map_or(0, |v| v.0), l)
-                        } else {
-                            (0, 0)
-                        };
+                        let (k, loaded) =
+                            if sop == op::IADD && self.int_const(r).is_none() && self.int_const(l).is_some() {
+                                (self.int_const(l).map_or(0, |v| v.0), r)
+                            } else if sop != 0 && self.int_const(r).is_some() {
+                                (self.int_const(r).map_or(0, |v| v.0), l)
+                            } else {
+                                (0, 0)
+                            };
                         let mut from_var = false;
                         let mut p = bb.first;
                         while loaded != 0 && p < q {
@@ -375,7 +378,10 @@ impl Fxs<'_> {
                 if have_init || last_store == 0 {
                     return Err(format!("{SHAPE} (its counter is not set just before it)"));
                 }
-                init = self.int_const(last_store).ok_or_else(|| format!("{SHAPE} (its counter does not start at a constant)"))?.0;
+                init = self
+                    .int_const(last_store)
+                    .ok_or_else(|| format!("{SHAPE} (its counter does not start at a constant)"))?
+                    .0;
                 have_init = true;
             }
         }
@@ -446,16 +452,32 @@ fn loop_count(cmp: u32, mut init: i64, bound: &mut i64, step: i64) -> R<u64> {
     let bound = *bound;
     let turns: i64 = match cmp {
         176 | 177 if step > 0 => {
-            if init < bound { (bound - init + step - 1) / step } else { 0 }
+            if init < bound {
+                (bound - init + step - 1) / step
+            } else {
+                0
+            }
         }
         178 | 179 if step > 0 => {
-            if init <= bound { (bound - init) / step + 1 } else { 0 }
+            if init <= bound {
+                (bound - init) / step + 1
+            } else {
+                0
+            }
         }
         172 | 173 if step < 0 => {
-            if init > bound { (init - bound - step - 1) / -step } else { 0 }
+            if init > bound {
+                (init - bound - step - 1) / -step
+            } else {
+                0
+            }
         }
         174 | 175 if step < 0 => {
-            if init >= bound { (init - bound) / -step + 1 } else { 0 }
+            if init >= bound {
+                (init - bound) / -step + 1
+            } else {
+                0
+            }
         }
         171 if (step == 1 && init <= bound) || (step == -1 && init >= bound) => (bound - init).abs(),
         _ => -1,
@@ -465,7 +487,11 @@ fn loop_count(cmp: u32, mut init: i64, bound: &mut i64, step: i64) -> R<u64> {
     }
     // (the counter's last value stays a 32-bit number: no wrap-around on the way)
     let last = init + turns * step;
-    let wraps = if unsigned { !(0..=0xFFFF_FFFF).contains(&last) } else { !(i64::from(i32::MIN)..=i64::from(i32::MAX)).contains(&last) };
+    let wraps = if unsigned {
+        !(0..=0xFFFF_FFFF).contains(&last)
+    } else {
+        !(i64::from(i32::MIN)..=i64::from(i32::MAX)).contains(&last)
+    };
     if wraps {
         return Err(format!("{SHAPE} (its counter would wrap around)"));
     }
@@ -539,7 +565,10 @@ pub fn check(words: &[u32]) -> Result<ShaderInfo, String> {
                 let id = result(&mut s, 1)?;
                 let name = string_at(words, w + 2, end);
                 if name.as_deref() != Some("GLSL.std.450") {
-                    return Err(format!("the shader imports {}: only GLSL.std.450 is taken", name.as_deref().unwrap_or("?")));
+                    return Err(format!(
+                        "the shader imports {}: only GLSL.std.450 is taken",
+                        name.as_deref().unwrap_or("?")
+                    ));
                 }
                 s.ids[id].a = 1;
             }
@@ -607,7 +636,11 @@ pub fn check(words: &[u32]) -> Result<ShaderInfo, String> {
                     dec::BINDING if len >= 4 => t.binding = words[w + 3] + 1,
                     dec::SET if len >= 4 => t.set = words[w + 3] + 1,
                     dec::BUILTIN if len >= 4 => t.builtin = words[w + 3] + 1,
-                    1 | 3 => return Err("the shader has a specialization constant or a buffer: neither is in the template".into()),
+                    1 | 3 => {
+                        return Err(
+                            "the shader has a specialization constant or a buffer: neither is in the template".into()
+                        );
+                    }
                     _ => {}
                 }
             }
@@ -616,7 +649,9 @@ pub fn check(words: &[u32]) -> Result<ShaderInfo, String> {
                 if words[w + 3] == dec::OFFSET && len >= 5 {
                     names_at.push(w);
                 } else if words[w + 3] == dec::BUILTIN {
-                    return Err("the shader declares a built-in block (gl_PerVertex): a fragment shader has none".into());
+                    return Err(
+                        "the shader declares a built-in block (gl_PerVertex): a fragment shader has none".into()
+                    );
                 }
             }
             op::TYPE_VOID | op::TYPE_BOOL | op::TYPE_FUNCTION => {
@@ -673,7 +708,10 @@ pub fn check(words: &[u32]) -> Result<ShaderInfo, String> {
                         "the shader declares memory of a kind the template does not have (storage class {c}): no buffers, storage images or shared memory"
                     ));
                 };
-                if !matches!(c8, sc::UNIFORM_CONSTANT | sc::INPUT | sc::OUTPUT | sc::PRIVATE | sc::FUNCTION | sc::PUSH_CONSTANT) {
+                if !matches!(
+                    c8,
+                    sc::UNIFORM_CONSTANT | sc::INPUT | sc::OUTPUT | sc::PRIVATE | sc::FUNCTION | sc::PUSH_CONSTANT
+                ) {
                     return Err(format!(
                         "the shader declares memory of a kind the template does not have (storage class {c}): no buffers, storage images or shared memory"
                     ));
@@ -786,9 +824,9 @@ pub fn check(words: &[u32]) -> Result<ShaderInfo, String> {
                 if o == op::STORE {
                     need(3)?;
                     // (a store into the push block, the picture or an input: not writable)
-                    if s.id(words[w + 1])
-                        .is_some_and(|v| v.op == op::VARIABLE && matches!(v.sc, sc::PUSH_CONSTANT | sc::UNIFORM_CONSTANT | sc::INPUT))
-                    {
+                    if s.id(words[w + 1]).is_some_and(|v| {
+                        v.op == op::VARIABLE && matches!(v.sc, sc::PUSH_CONSTANT | sc::UNIFORM_CONSTANT | sc::INPUT)
+                    }) {
                         return Err("the shader writes to its params, its picture or its input".into());
                     }
                 } else {
@@ -834,7 +872,11 @@ pub fn check(words: &[u32]) -> Result<ShaderInfo, String> {
     if entries != 1 || models != 1 {
         return Err("the shader is to have one entry point, a fragment shader's main".into());
     }
-    let entry = s.id(entry_fn).filter(|e| e.op == op::FUNCTION).and_then(|e| e.func).ok_or("the entry point is not a function")?;
+    let entry = s
+        .id(entry_fn)
+        .filter(|e| e.op == op::FUNCTION)
+        .and_then(|e| e.func)
+        .ok_or("the entry point is not a function")?;
     // ---- the resources ----
     if outputs != 1 {
         return Err("the shader is to have one output, `layout(location = 0) out vec4 color`".into());
@@ -852,7 +894,10 @@ pub fn check(words: &[u32]) -> Result<ShaderInfo, String> {
         match v.sc {
             sc::UNIFORM_CONSTANT => {
                 if !s.id(v.a).is_some_and(|t| t.op == op::TYPE_SAMPLED_IMAGE) || v.set != 1 || v.binding != 1 {
-                    return Err("the picture is `layout(set = 0, binding = 0) uniform sampler2D scene`, one sampler, no array".into());
+                    return Err(
+                        "the picture is `layout(set = 0, binding = 0) uniform sampler2D scene`, one sampler, no array"
+                            .into(),
+                    );
                 }
             }
             sc::OUTPUT => {
@@ -876,7 +921,10 @@ pub fn check(words: &[u32]) -> Result<ShaderInfo, String> {
     let mut params: Vec<ShaderParam> = Vec::new();
     let mut block_bytes = 0usize;
     if pushes > 0 {
-        let t = s.id(push_struct).filter(|t| t.op == op::TYPE_STRUCT && t.is_block).ok_or("the params are a `layout(push_constant) uniform` block")?;
+        let t = s
+            .id(push_struct)
+            .filter(|t| t.op == op::TYPE_STRUCT && t.is_block)
+            .ok_or("the params are a `layout(push_constant) uniform` block")?;
         let at = t.a as usize;
         let nm = (words[at] >> 16).saturating_sub(2) as usize;
         if nm > PARAMS_MAX {
@@ -896,7 +944,9 @@ pub fn check(words: &[u32]) -> Result<ShaderInfo, String> {
             }
         }
         for m in 0..nm {
-            let n = s.float_vec(words[at + 2 + m]).ok_or_else(|| format!("the params are floats and vec2, vec3 or vec4 (member {m} is not)"))?;
+            let n = s
+                .float_vec(words[at + 2 + m])
+                .ok_or_else(|| format!("the params are floats and vec2, vec3 or vec4 (member {m} is not)"))?;
             let name = names[m].clone().filter(|n| !n.is_empty() && n.len() < PARAM_NAME).ok_or(
                 "a member of the params block has no name: compile with glslang's -g, as longshot-mod shaders does",
             )?;
@@ -906,9 +956,9 @@ pub fn check(words: &[u32]) -> Result<ShaderInfo, String> {
             if params.iter().any(|p| p.name == name) {
                 return Err(format!("two params are named {name}"));
             }
-            let off = offsets[m].filter(|o| o % 4 == 0 && o + 4 * n <= PARAM_BYTES).ok_or_else(|| {
-                format!("the params block passes 128 bytes, or a member has no offset ({name})")
-            })?;
+            let off = offsets[m]
+                .filter(|o| o % 4 == 0 && o + 4 * n <= PARAM_BYTES)
+                .ok_or_else(|| format!("the params block passes 128 bytes, or a member has no offset ({name})"))?;
             block_bytes = block_bytes.max((off + 4 * n) as usize);
             params.push(ShaderParam { name, offset: off as usize, components: n as usize });
         }

@@ -295,12 +295,19 @@ mod tests {
         assert_eq!(w.compare_exchange(5, 9), Ok(Ok(5)));
         assert_eq!(w.fetch_or(0x10), Ok(9));
         assert_eq!(w.load_atomic(), Ok(0x19));
-        assert_eq!(fake::marks(), [(BASE + 0x20, 4), (BASE + 0x20, 4), (BASE + 0x20, 4)], "the three writes, not the miss");
+        assert_eq!(
+            fake::marks(),
+            [(BASE + 0x20, 4), (BASE + 0x20, 4), (BASE + 0x20, 4)],
+            "the three writes, not the miss"
+        );
         let b = GuestPtr::<u8>::new(BASE + 0x23);
         assert_eq!(b.load_atomic(), Ok(0));
         b.store_atomic(1).unwrap();
         assert_eq!(fake::read(BASE + 0x20, 4), [0x19, 0, 0, 1]);
-        assert_eq!(GuestPtr::<u32>::new(BASE + 2).load_atomic(), Err(GuestError::Misaligned { addr: BASE + 2, align: 4 }));
+        assert_eq!(
+            GuestPtr::<u32>::new(BASE + 2).load_atomic(),
+            Err(GuestError::Misaligned { addr: BASE + 2, align: 4 })
+        );
         assert!(GuestPtr::<u32>::new(0x40).fetch_or(1).is_err());
     }
 
@@ -328,7 +335,10 @@ mod tests {
         w.store_atomic(3).unwrap();
         assert_eq!(w.wait(2, Some(1)), Ok(true), "not what was expected: at once");
         assert_eq!(w.wait(3, Some(1)), Ok(false), "no one moves it: the time runs out");
-        assert_eq!(GuestPtr::<u32>::new(BASE + 0x42).wait(0, None), Err(GuestError::Misaligned { addr: BASE + 0x42, align: 4 }));
+        assert_eq!(
+            GuestPtr::<u32>::new(BASE + 0x42).wait(0, None),
+            Err(GuestError::Misaligned { addr: BASE + 0x42, align: 4 })
+        );
         assert!(GuestPtr::<u32>::new(0x40).wake_all().is_err(), "the null page");
         w.wake_one().unwrap();
         w.wake_all().unwrap();

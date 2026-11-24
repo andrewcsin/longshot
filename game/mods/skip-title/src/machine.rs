@@ -236,7 +236,10 @@ impl Machine {
         let frame = env.frame();
         if self.blind {
             self.blind = false;
-            env.log(&format!("skip title: the game waits on {} at frame {frame}: pressing as it waits again", PRESS_ON[screen]));
+            env.log(&format!(
+                "skip title: the game waits on {} at frame {frame}: pressing as it waits again",
+                PRESS_ON[screen]
+            ));
         }
         // (one of the skip's presses tapped just before this wait began may be the one this screen took: it is this
         // screen's own press, and the screen is pressed again only as its repeat)
@@ -280,7 +283,9 @@ impl Machine {
             } else if self.down_since && now >= self.released_ms {
                 self.done_pressing = true;
                 let frame = env.frame();
-                env.log(&format!("skip title: the game is loading at frame {frame}, after the check's A: no more presses"));
+                env.log(&format!(
+                    "skip title: the game is loading at frame {frame}, after the check's A: no more presses"
+                ));
                 return;
             }
         }
@@ -370,8 +375,11 @@ mod tests {
         let mut t = from;
         while t < to {
             f.now = t;
-            let now_told: Vec<Wait> =
-                told.iter().filter(|(at, _)| *at > t - 16 && *at <= t).map(|(at, s)| Wait { screen: *s, begun_ms: *at }).collect();
+            let now_told: Vec<Wait> = told
+                .iter()
+                .filter(|(at, _)| *at > t - 16 && *at <= t)
+                .map(|(at, s)| Wait { screen: *s, begun_ms: *at })
+                .collect();
             m.input(t, &now_told, f);
             t += 16;
         }

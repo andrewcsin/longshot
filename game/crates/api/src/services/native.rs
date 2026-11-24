@@ -16,8 +16,8 @@ use crate::disk::EntryKind;
 use crate::error::{ApiError, ApiResult};
 
 use super::host::{PostKind, PostPoint};
-use crate::journal::Live;
 use super::{LogLevel, ModApi, Services};
+use crate::journal::Live;
 
 /// The `HidNpadButton` bit of each button, in the API's order (A, B, X, Y, L, R, ZL, ZR, Plus, Minus, the left
 /// stick's press, the right's, the d-pad's left, up, right, down): the host's map, `host_sys::input`'s.
@@ -115,16 +115,23 @@ impl ModApi<'_> {
     /// `handler` put on the game's hook site `site` at `priority` (lower runs first), for a system mod with
     /// `hooks.unsafe` whose manifest lists the site; taken off by the undo journal when the mod stops. An outcome
     /// site refuses it (game/DESIGN.md, Site chains).
-    pub fn site_handler(&mut self, site: &str, priority: i32, handler: game_sites::SharedSiteFn) -> ApiResult<SiteHandler> {
+    pub fn site_handler(
+        &mut self,
+        site: &str,
+        priority: i32,
+        handler: game_sites::SharedSiteFn,
+    ) -> ApiResult<SiteHandler> {
         self.system_only("a handler on the game's sites")?;
         self.require("hooks.unsafe")?;
         let listed = self.services.native_sites.borrow().get(self.id).is_some_and(|v| v.iter().any(|s| *s == site));
         if !listed {
             return Err(ApiError::argument(format!("the site {site} is not one of the mod's manifest's sites")));
         }
-        let id = game_sites::SiteId::by_name(site).ok_or_else(|| ApiError::not_available(&format!("the hook site {site}")))?;
-        let handle = game_sites::chain::add(id, priority, game_sites::Handler::Shared(handler))
-            .map_err(|e| ApiError::new(crate::error::ErrorClass::Host, format!("the site {site} refused the handler: {e}")))?;
+        let id = game_sites::SiteId::by_name(site)
+            .ok_or_else(|| ApiError::not_available(&format!("the hook site {site}")))?;
+        let handle = game_sites::chain::add(id, priority, game_sites::Handler::Shared(handler)).map_err(|e| {
+            ApiError::new(crate::error::ErrorClass::Host, format!("the site {site} refused the handler: {e}"))
+        })?;
         let key = self.services.journal.borrow_mut().live(
             self.main,
             self.id,
@@ -152,10 +159,7 @@ impl ModApi<'_> {
         self.services.journal.borrow_mut().live(
             self.main,
             self.id,
-            Live {
-                what: "the menu's layout".into(),
-                undo: Box::new(|s, _| s.settings.borrow_mut().set_layout(None)),
-            },
+            Live { what: "the menu's layout".into(), undo: Box::new(|s, _| s.settings.borrow_mut().set_layout(None)) },
         );
         Ok(())
     }
@@ -200,7 +204,11 @@ impl ModApi<'_> {
     /// The main module's base, its code's end and the heap's base, as the host maps them (a system mod's only).
     pub fn memory_bases(&self) -> ApiResult<(u64, u64, u64)> {
         self.system_only("the memory's bases")?;
-        let m = self.services.hosts().memory.ok_or_else(|| ApiError::not_available("the game's memory (no host mapping)"))?;
+        let m = self
+            .services
+            .hosts()
+            .memory
+            .ok_or_else(|| ApiError::not_available("the game's memory (no host mapping)"))?;
         Ok((m.main_base(), m.main_code_end(), m.heap_base()))
     }
 

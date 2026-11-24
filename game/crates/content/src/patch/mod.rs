@@ -539,11 +539,15 @@ mod tests {
 
     #[test]
     fn conflicts_between_layers() {
-        let a = patch(r#"{"target": "t.byml", "ops": [{"op": "set", "path": "Life", "value": 1},
-            {"op": "add", "path": "Drops/-", "value": 1}, {"op": "set", "path": "Same", "value": 3}]}"#);
-        let b = patch(r#"{"target": "t.byml", "ops": [{"op": "set", "path": "Life", "value": 2},
+        let a = patch(
+            r#"{"target": "t.byml", "ops": [{"op": "set", "path": "Life", "value": 1},
+            {"op": "add", "path": "Drops/-", "value": 1}, {"op": "set", "path": "Same", "value": 3}]}"#,
+        );
+        let b = patch(
+            r#"{"target": "t.byml", "ops": [{"op": "set", "path": "Life", "value": 2},
             {"op": "add", "path": "Drops/-", "value": 2}, {"op": "set", "path": "Same", "value": 3},
-            {"op": "set", "path": "Life/X", "value": 4}]}"#);
+            {"op": "set", "path": "Life/X", "value": 4}]}"#,
+        );
         let uses = [PatchUse { patch: &a, layer: 1 }, PatchUse { patch: &b, layer: 2 }];
         assert_eq!(conflicts(&uses), [Conflict { path: "Life".to_owned(), loser: 0, winner: 1 }]);
         let one_layer = [PatchUse { patch: &a, layer: 1 }, PatchUse { patch: &b, layer: 1 }];

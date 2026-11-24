@@ -36,9 +36,9 @@ fn json_fn(f: &Function) -> J {
         ("cache", if f.cache_frame { J::from("frame") } else { J::Null }),
         (
             "unknownName",
-            f.unknown_name.as_ref().map_or(J::Null, |u| {
-                J::obj([("list", J::from(u.list.as_str())), ("param", J::from(u.index))])
-            }),
+            f.unknown_name
+                .as_ref()
+                .map_or(J::Null, |u| J::obj([("list", J::from(u.list.as_str())), ("param", J::from(u.index))])),
         ),
         ("throws", J::strs(&f.throws)),
         ("interface", J::from(f.interface.clone())),
@@ -133,7 +133,10 @@ pub fn schema_json(s: &Schema) -> String {
         (
             "units",
             J::Arr(
-                s.units.iter().map(|u| J::obj([("name", J::from(u.name.as_str())), ("of", J::from(u.of.name()))])).collect(),
+                s.units
+                    .iter()
+                    .map(|u| J::obj([("name", J::from(u.name.as_str())), ("of", J::from(u.of.name()))]))
+                    .collect(),
             ),
         ),
         (
@@ -198,7 +201,12 @@ pub fn schema_json(s: &Schema) -> String {
                                 J::Arr(
                                     h.methods
                                         .iter()
-                                        .map(|f| J::obj([("name", J::from(f.name.as_str())), ("path", J::from(f.path.as_str()))]))
+                                        .map(|f| {
+                                            J::obj([
+                                                ("name", J::from(f.name.as_str())),
+                                                ("path", J::from(f.path.as_str())),
+                                            ])
+                                        })
                                         .collect(),
                                 ),
                             ),
@@ -323,7 +331,13 @@ pub fn schema_json(s: &Schema) -> String {
                         s.writes
                             .writable
                             .iter()
-                            .map(|k| J::obj([("kind", J::from(k.kind.as_str())), ("min", J::from(k.min)), ("max", J::from(k.max))]))
+                            .map(|k| {
+                                J::obj([
+                                    ("kind", J::from(k.kind.as_str())),
+                                    ("min", J::from(k.min)),
+                                    ("max", J::from(k.max)),
+                                ])
+                            })
                             .collect(),
                     ),
                 ),

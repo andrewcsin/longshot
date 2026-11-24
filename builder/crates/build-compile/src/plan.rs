@@ -650,7 +650,7 @@ fn plan_renderer(i: &Inputs, p: &mut Plan, tracy_flags: &[String], _dirs: &[Path
         "-DIMGUI_DISABLE_DEMO_WINDOWS",
         "-DIMGUI_DISABLE_DEBUG_TOOLS",
     ]));
-    let imgui_users = ["vk_imgui.cpp", "vk_menu.cpp", "reshade.cpp", "vk_modui.cpp"];   // (vk_modui.cpp: the mods' UI)
+    let imgui_users = ["vk_imgui.cpp", "vk_menu.cpp", "reshade.cpp", "vk_modui.cpp"]; // (vk_modui.cpp: the mods' UI)
     let vu = |name: String, kind, cc: &Path, src: PathBuf, obj: String, flags: Vec<String>, tp: bool| Unit {
         name,
         module: Module::Renderer,

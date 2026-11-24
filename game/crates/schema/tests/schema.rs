@@ -209,7 +209,8 @@ impl Repo {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("game/modapi/schema")).unwrap();
         let repo = Self { root };
-        for (file, text) in [("api.toml", API), ("types.toml", TYPES), ("longshot.toml", LONGSHOT), ("game.toml", GAME)] {
+        for (file, text) in [("api.toml", API), ("types.toml", TYPES), ("longshot.toml", LONGSHOT), ("game.toml", GAME)]
+        {
             repo.write(file, text);
         }
         repo
@@ -243,7 +244,10 @@ fn a_small_schema_loads() {
     let names: Vec<&str> = s.features.iter().map(|f| f.name.as_str()).collect();
     assert_eq!(names, ["game", "game.flag", "game.frame", "game.mode", "game.near"]);
     let flag = s.function("game.flag").unwrap();
-    assert_eq!(flag.throws, ["ArgumentError", "ContextError", "PermissionError", "NotAvailableError", "UnknownNameError"]);
+    assert_eq!(
+        flag.throws,
+        ["ArgumentError", "ContextError", "PermissionError", "NotAvailableError", "UnknownNameError"]
+    );
     assert_eq!(flag.unknown_name.as_ref().map(|u| u.index), Some(0));
     let has = s.function("has").unwrap();
     assert_eq!(has.feature, None);
@@ -267,17 +271,17 @@ fn the_hash_is_over_each_files_name_and_text_with_crlf_made_lf() {
         h.update(b"\0");
     }
     assert_eq!(s.hash, h.hex());
-    assert_eq!(
-        schema::schema_hash(&[("a.toml".to_owned(), b"x\r\ny\r".to_vec())]),
-        sha256::hex(b"a.toml\0x\ny\r\0")
-    );
+    assert_eq!(schema::schema_hash(&[("a.toml".to_owned(), b"x\r\ny\r".to_vec())]), sha256::hex(b"a.toml\0x\ny\r\0"));
 }
 
 #[test]
 fn refusals_name_the_place_and_the_reason() {
     let repo = Repo::new("refusals");
     repo.edit("game.toml", "permission = \"state.read\"", "permission = \"nope\"");
-    assert_eq!(repo.refused(), "game.toml [[function]] #1: unknown permission 'nope' (declare it in api.toml, or 'none')");
+    assert_eq!(
+        repo.refused(),
+        "game.toml [[function]] #1: unknown permission 'nope' (declare it in api.toml, or 'none')"
+    );
 
     let repo = Repo::new("refusals-twice");
     repo.edit("game.toml", "name = \"mode\"", "name = \"flag\"");
@@ -351,7 +355,9 @@ fn the_declarations_of_a_function_an_enum_and_a_record() {
     assert!(d.contains("  export interface Vec3 {\n    /**\n     * X.\n     */\n    readonly x: number;\n"));
     assert!(d.contains("  export interface SubscribeOptions {}\n"));
     assert!(d.contains("  export const apiVersion: \"0.1\";\n"));
-    assert!(d.contains("declare module \"longshot/game\" {\n  import type { Event, Frame, GameMode, Vec3 } from \"longshot\";\n"));
+    assert!(d.contains(
+        "declare module \"longshot/game\" {\n  import type { Event, Frame, GameMode, Vec3 } from \"longshot\";\n"
+    ));
     assert!(d.contains("  export const frame: Event<Frame>;\n"));
     assert!(d.contains("  const namespace: {\n    readonly flag: typeof flag;\n"));
     // (no blank line before a closing brace, and one line end at the end)
@@ -362,7 +368,9 @@ fn the_declarations_of_a_function_an_enum_and_a_record() {
 fn the_fake_games_schema_json() {
     let s = Repo::new("json").load().unwrap();
     let j = emit::schema_json(&s);
-    assert!(j.starts_with("{\n \"generated\": \"game/tools/schema-gen from game/modapi/schema/*.toml; do not edit\",\n"));
+    assert!(
+        j.starts_with("{\n \"generated\": \"game/tools/schema-gen from game/modapi/schema/*.toml; do not edit\",\n")
+    );
     assert!(j.contains("\"units\": [\n  {\n   \"name\": \"Seconds\",\n   \"of\": \"number\"\n  }\n ],"));
     assert!(j.contains(
         "     \"name\": \"dt\",\n     \"type\": {\n      \"kind\": \"unit\",\n      \"name\": \"Seconds\",\n      \"of\": {\n       \"kind\": \"number\"\n      }\n     },"
@@ -396,7 +404,9 @@ fn the_guides_blocks_are_filled_and_the_rest_kept() {
         "Intro.\n<!-- generated:version -->\nThis guide describes API **0.1** (schema sha256 `{}`).\n<!-- /generated:version -->\n",
         &s.hash[..16]
     )));
-    assert!(out.contains("| `longshot/game` | The game as a whole. | `flag`, `mode`, `near`, `frame` | `none`, `state.read` |"));
+    assert!(out.contains(
+        "| `longshot/game` | The game as a whole. | `flag`, `mode`, `near`, `frame` | `none`, `state.read` |"
+    ));
     assert!(out.contains("<!-- generated:features -->\n`game`, `game.flag`, `game.frame`, `game.mode`, `game.near`\n<!-- /generated:features -->"));
     assert!(out.ends_with("End.\n"));
     assert!(emit::guide(&s, "no blocks").is_err());
@@ -415,16 +425,24 @@ fn a_thunk_checks_the_context_the_permission_the_feature_and_each_argument() {
     ));
     assert!(r.contains("    fn has(&self, cx: &mut crate::call::CallCx<'_>, feature: Option<Feature>) -> crate::error::ApiResult<bool>;\n"));
     let thunk = r.split("fn call_game_flag(").nth(1).unwrap().split("\n}\n").next().unwrap();
-    assert!(thunk.contains("    rt::enter(svc, cx, \"game.flag\", 1, Some(Permission::StateRead), Some(Feature::GameFlag))?;\n"));
-    assert!(thunk.contains("    if args.len() != 1 {\n        return Err(rt::count(\"game.flag\", \"1 argument\", args.len()));\n    }\n"));
+    assert!(thunk.contains(
+        "    rt::enter(svc, cx, \"game.flag\", 1, Some(Permission::StateRead), Some(Feature::GameFlag))?;\n"
+    ));
+    assert!(thunk.contains(
+        "    if args.len() != 1 {\n        return Err(rt::count(\"game.flag\", \"1 argument\", args.len()));\n    }\n"
+    ));
     assert!(thunk.contains(
         "    let a0 = rt::arg(rt::string(&args[0]), \"argument 1 (name) of game.flag\", \"a string\", &args[0])?;\n"
     ));
     assert!(thunk.contains("    let r = svc.game().flag(cx, a0).map_err(|e| rt::unknown(e, \"flags\", a0))?;\n"));
-    assert!(thunk.contains("    if !(rt::int_ok(*(&r))) {\n        return Err(rt::bad_result(\"game.flag\"));\n    }\n"));
+    assert!(
+        thunk.contains("    if !(rt::int_ok(*(&r))) {\n        return Err(rt::bad_result(\"game.flag\"));\n    }\n")
+    );
     assert!(thunk.contains("    Ok(crate::value::Value::Int(*(&r)))"));
     let near = r.split("fn call_game_near(").nth(1).unwrap().split("\n}\n").next().unwrap();
-    assert!(near.contains("    let a0 = <Vec3 as crate::value::FromValue>::from_value(&args[0], \"argument 1 (at) of game.near\")?;\n"));
+    assert!(near.contains(
+        "    let a0 = <Vec3 as crate::value::FromValue>::from_value(&args[0], \"argument 1 (at) of game.near\")?;\n"
+    ));
     assert!(near.contains("    let r = svc.game().near(cx, &a0)?;\n"));
     // (a plain record needs every field; an unknown one is refused)
     assert!(r.contains("needs every field of Vec3 (x, y, z)"));

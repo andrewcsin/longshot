@@ -75,7 +75,12 @@ impl Services {
         let (a, n) = (address as u64, length as u64);
         let part = self.hosts().memory.map_or(MemPart::Unmapped, |m| m.part(a, n));
         match part {
-            MemPart::Unmapped => Err(refuse(a, n, "unmapped", "is not memory the game was given in one piece (memory.regions() lists it)")),
+            MemPart::Unmapped => Err(refuse(
+                a,
+                n,
+                "unmapped",
+                "is not memory the game was given in one piece (memory.regions() lists it)",
+            )),
             MemPart::System => Err(refuse(a, n, "system", "is Longshot's own memory, not the game's")),
             MemPart::Code if write => Err(refuse(
                 a,
@@ -93,7 +98,9 @@ impl Services {
     pub fn memory_write_now(&self, main: &MainThread, id: &ModId, address: u64, data: &[u8]) -> ApiResult<()> {
         let len = i64::try_from(data.len()).unwrap_or(i64::MAX);
         self.memory_check(i64::try_from(address).unwrap_or(-1), len, true)?;
-        let Some(m) = self.hosts().memory else { return Err(refuse(address, data.len() as u64, "unmapped", "is not mapped")) };
+        let Some(m) = self.hosts().memory else {
+            return Err(refuse(address, data.len() as u64, "unmapped", "is not mapped"));
+        };
         let mut was = vec![0; data.len()];
         let had = m.copy_out(address, &mut was);
         if !m.copy_in(address, data) {
@@ -110,7 +117,11 @@ impl Services {
         let len = i64::try_from(out.len()).unwrap_or(i64::MAX);
         self.memory_check(i64::try_from(address).unwrap_or(-1), len, false)?;
         let ok = self.hosts().memory.is_some_and(|m| m.copy_out(address, out));
-        if ok { Ok(()) } else { Err(refuse(address, out.len() as u64, "unmapped", "has pages with no memory behind them now")) }
+        if ok {
+            Ok(())
+        } else {
+            Err(refuse(address, out.len() as u64, "unmapped", "has pages with no memory behind them now"))
+        }
     }
 
     /// After `update`, with the flags' writes: the queued writes made in the order of the calls, each checked again.
@@ -147,8 +158,13 @@ impl Services {
                 self.journal.get_mut().write(main, &w.owner, Write::Memory { addr: w.addr, was, now: w.data.clone() });
             }
             let n = self.memory.get_mut().made.entry(w.owner.clone()).or_default();
-            let line = format!("mod runtime: {} changed the game's memory: {} bytes at 0x{:x}", w.owner, w.data.len(), w.addr);
-            if *n == 0 { host_sys::log::info(&line) } else { host_sys::log::debug(&line) }
+            let line =
+                format!("mod runtime: {} changed the game's memory: {} bytes at 0x{:x}", w.owner, w.data.len(), w.addr);
+            if *n == 0 {
+                host_sys::log::info(&line)
+            } else {
+                host_sys::log::debug(&line)
+            }
             *n += 1;
         }
     }
@@ -186,7 +202,8 @@ impl Services {
             )));
         }
         let end = usize::try_from(size).unwrap_or(usize::MAX);
-        let all = host_sys::romfs::read(path, end).ok_or_else(|| ApiError::limit(format!("{path:?} could not be read whole")))?;
+        let all = host_sys::romfs::read(path, end)
+            .ok_or_else(|| ApiError::limit(format!("{path:?} could not be read whole")))?;
         let from = usize::try_from(offset).unwrap_or(usize::MAX).min(all.len());
         let n = (all.len() - from).min(want.unwrap_or(ROMFS_MAX));
         Ok(Some(all[from..from + n].to_vec()))
@@ -265,7 +282,9 @@ impl RomfsApi for Services {
             return Err(ApiError::argument("offset and length are 0 or more"));
         }
         if want.is_some_and(|w| w > ROMFS_MAX as i64) {
-            return Err(ApiError::limit("at most 4194304 bytes a read (4 MiB): read a larger file in parts, with offset"));
+            return Err(ApiError::limit(
+                "at most 4194304 bytes a read (4 MiB): read a larger file in parts, with offset",
+            ));
         }
         self.romfs_bytes(path, offset as u64, want.map(|w| w as usize))?
             .ok_or_else(|| ApiError::new(ErrorClass::UnknownName, format!("the game is served no file {path:?}")))
@@ -273,7 +292,9 @@ impl RomfsApi for Services {
 
     fn size(&self, _cx: &mut CallCx<'_>, path: &str) -> ApiResult<Option<i64>> {
         if !romfs_path_ok(path) {
-            return Err(ApiError::argument(format!("{path:?} is not a RomFS path (folders joined by '/', no leading '/', no '.' or '..')")));
+            return Err(ApiError::argument(format!(
+                "{path:?} is not a RomFS path (folders joined by '/', no leading '/', no '.' or '..')"
+            )));
         }
         if let Some(host) = self.hosts().files.and_then(|f| f.served(path)) {
             return Ok(std::fs::metadata(host).ok().map(|m| i64::try_from(m.len()).unwrap_or(i64::MAX)));

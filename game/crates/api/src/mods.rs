@@ -73,7 +73,10 @@ impl ModCx<'_> {
     }
 
     /// Its own data in a scope (`storage`).
-    pub fn storage(&mut self, scope: crate::storage::Scope) -> crate::error::ApiResult<crate::services::ModStorage<'_>> {
+    pub fn storage(
+        &mut self,
+        scope: crate::storage::Scope,
+    ) -> crate::error::ApiResult<crate::services::ModStorage<'_>> {
         self.api.storage(scope)
     }
 

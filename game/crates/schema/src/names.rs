@@ -141,7 +141,10 @@ pub(crate) fn check_c_names(s: &Schema) -> Result<(), SchemaError> {
     }
     for it in &s.interfaces {
         for f in &it.functions {
-            fns.push((c_ident(&it.name) + "_" + &c_ident(&f.name), format!("interface function {}.{}", it.name, f.name)));
+            fns.push((
+                c_ident(&it.name) + "_" + &c_ident(&f.name),
+                format!("interface function {}.{}", it.name, f.name),
+            ));
         }
     }
     for h in &s.handles {
@@ -177,7 +180,8 @@ pub(crate) fn check_c_names(s: &Schema) -> Result<(), SchemaError> {
         for f in &r.fields {
             members.push((c_ident(&f.name), format!("record {} field {}", r.name, f.name)));
             if matches!(f.ty, crate::ty::Type::Optional(_)) {
-                members.push((format!("has_{}", c_ident(&f.name)), format!("record {} field {}'s has_", r.name, f.name)));
+                members
+                    .push((format!("has_{}", c_ident(&f.name)), format!("record {} field {}'s has_", r.name, f.name)));
             }
         }
         unique(members)?;

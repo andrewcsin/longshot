@@ -60,7 +60,10 @@ impl Claims {
     /// A pending or running mod other than `except` that declares `claim`.
     #[must_use]
     pub fn declarer(&self, claim: &str, except: &str) -> Option<&str> {
-        self.declared.iter().find(|(id, c)| id.as_str() != except && c.iter().any(|x| x == claim)).map(|(id, _)| id.as_str())
+        self.declared
+            .iter()
+            .find(|(id, c)| id.as_str() != except && c.iter().any(|x| x == claim))
+            .map(|(id, _)| id.as_str())
     }
 
     /// The holder of `claim` now.
@@ -80,7 +83,8 @@ impl Claims {
                 return Ok(());
             }
         }
-        let who = self.held.get(claim).map(|h| h.holder.clone()).or_else(|| self.declarer(claim, id).map(str::to_owned));
+        let who =
+            self.held.get(claim).map(|h| h.holder.clone()).or_else(|| self.declarer(claim, id).map(str::to_owned));
         if let Some(who) = who {
             let text = format!("Refused the claim {claim}: {who} holds it.");
             if let Some(r) = self.refused.iter_mut().find(|(m, _)| m == id) {
@@ -90,11 +94,14 @@ impl Claims {
             } else if let Some(last) = self.refused.last_mut() {
                 *last = (id.to_owned(), text);
             }
-            host_sys::log::warn(&format!("script runtime: {id} asked for the claim {claim}, which {who} holds: refused"));
+            host_sys::log::warn(&format!(
+                "script runtime: {id} asked for the claim {claim}, which {who} holds: refused"
+            ));
             return Err(ApiError::new(ErrorClass::Claim, format!("{who} holds the claim {claim}")).with_field(0, who));
         }
         if self.held.len() >= CLAIMS {
-            return Err(ApiError::new(ErrorClass::Claim, "no room for another claim").with_field(0, "(no room for another claim)"));
+            return Err(ApiError::new(ErrorClass::Claim, "no room for another claim")
+                .with_field(0, "(no room for another claim)"));
         }
         self.held.insert(claim.to_owned(), Held { holder: id.to_owned(), count: 1 });
         host_sys::log::info(&format!("script runtime: {id} takes the claim {claim}"));

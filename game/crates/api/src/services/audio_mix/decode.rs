@@ -131,7 +131,8 @@ pub fn decode_wav(d: &[u8], max_bytes: usize) -> Result<Pcm, String> {
     let bits = le16(fmt, 14).ok_or_else(short)?;
     if tag == 0xFFFE {
         // (WAVE_FORMAT_EXTENSIBLE: the sub format's first two bytes are the tag)
-        tag = le16(fmt, 24).filter(|_| fmt.len() >= 40).ok_or("a WAV file whose extensible format chunk is cut short")?;
+        tag =
+            le16(fmt, 24).filter(|_| fmt.len() >= 40).ok_or("a WAV file whose extensible format chunk is cut short")?;
     }
     let float = tag == 3;
     if tag != 1 && tag != 3 {

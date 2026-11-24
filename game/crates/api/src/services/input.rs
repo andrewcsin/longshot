@@ -11,8 +11,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use game_sites::MainThread;
 
 use crate::bindings::{
-    ActionApi, ActionEvent, ActionOptions, EventId, FilterId, HandleType, InputApi, InputPadApi, InputPointerApi, PadButton,
-    PadButtons, PadState, PointerCaptureApi, PointerMoved, PressOptions, RumbleOptions, Stick,
+    ActionApi, ActionEvent, ActionOptions, EventId, FilterId, HandleType, InputApi, InputPadApi, InputPointerApi,
+    PadButton, PadButtons, PadState, PointerCaptureApi, PointerMoved, PressOptions, RumbleOptions, Stick,
 };
 use crate::call::{CallCx, ModId};
 use crate::error::{ApiError, ApiResult, ErrorClass};
@@ -162,7 +162,22 @@ fn buttons_record(b: u32) -> PadButtons {
 
 fn buttons_bits(p: &PadButtons) -> u32 {
     let all = [
-        p.a, p.b, p.x, p.y, p.l, p.r, p.zl, p.zr, p.plus, p.minus, p.ls, p.rs, p.dpad_left, p.dpad_up, p.dpad_right, p.dpad_down,
+        p.a,
+        p.b,
+        p.x,
+        p.y,
+        p.l,
+        p.r,
+        p.zl,
+        p.zr,
+        p.plus,
+        p.minus,
+        p.ls,
+        p.rs,
+        p.dpad_left,
+        p.dpad_up,
+        p.dpad_right,
+        p.dpad_down,
     ];
     all.iter().enumerate().fold(0, |acc, (i, on)| if *on { acc | 1 << i } else { acc })
 }
@@ -192,7 +207,8 @@ impl InputService {
             } else {
                 match oot::pad::last() {
                     oot::pad::PadRead::Read(p) => {
-                        self.pad_now = Some(ApiPad { connected: p.connected != 0, buttons: p.buttons & 0xffff, stick: p.stick });
+                        self.pad_now =
+                            Some(ApiPad { connected: p.connected != 0, buttons: p.buttons & 0xffff, stick: p.stick });
                     }
                     oot::pad::PadRead::NotYet => self.pad_now = None,
                     oot::pad::PadRead::Torn => {}
@@ -217,16 +233,19 @@ impl Services {
     /// A mod's window of its own opened or closed (the UI's): a pointer capture applies only while it is open.
     pub fn set_window_open(&self, id: &ModId, open: bool) {
         let mut i = self.input.borrow_mut();
-        if open { i.windows.insert(id.clone()) } else { i.windows.remove(id) };
+        if open {
+            i.windows.insert(id.clone())
+        } else {
+            i.windows.remove(id)
+        };
     }
 
     fn input_settle(&mut self, filters: usize) {
         let ids = self.running_ids();
         let want_pad = ids.iter().any(|id| self.holds(id, "input.read") || self.holds(id, "input.write"));
         // (the UI's world roots and placed sounds use the view too)
-        let want_camera = ids.iter().any(|id| {
-            ["state.read", "camera.write", "ui.hud", "audio"].iter().any(|p| self.holds(id, p))
-        });
+        let want_camera =
+            ids.iter().any(|id| ["state.read", "camera.write", "ui.hud", "audio"].iter().any(|p| self.holds(id, p)));
         let i = self.input.get_mut();
         if want_pad != i.pad_watching {
             oot::pad::watch(want_pad);
@@ -308,7 +327,13 @@ impl Services {
             && let Some((dx, dy)) = host_sys::input::pointer_take()
             && (dx != 0.0 || dy != 0.0)
         {
-            scripts.fire_handle(main, self, EventId::PointerCaptureMoved as u16, h, &PointerMoved { frame, dx, dy }.to_value());
+            scripts.fire_handle(
+                main,
+                self,
+                EventId::PointerCaptureMoved as u16,
+                h,
+                &PointerMoved { frame, dx, dy }.to_value(),
+            );
         }
         {
             let i = self.input.get_mut();
@@ -401,9 +426,16 @@ impl InputApi for Services {
         let found = self.settings.borrow().keybind(&self.storage.borrow(), id.as_str(), &m, setting);
         let (key, pad) = match found {
             Ok(Some(kp)) => kp,
-            Ok(None) => return Err(ApiError::new(ErrorClass::UnknownName, format!("no setting {setting:?} in mod.json's \"settings\""))),
+            Ok(None) => {
+                return Err(ApiError::new(
+                    ErrorClass::UnknownName,
+                    format!("no setting {setting:?} in mod.json's \"settings\""),
+                ));
+            }
             Err(()) => {
-                return Err(ApiError::argument(format!("the setting {setting:?} is not a keybind (its \"type\" is not \"keybind\")")));
+                return Err(ApiError::argument(format!(
+                    "the setting {setting:?} is not a keybind (its \"type\" is not \"keybind\")"
+                )));
             }
         };
         let (key, pad) = (key.unwrap_or_default(), pad.unwrap_or_default());
@@ -436,13 +468,17 @@ impl InputApi for Services {
                 setting: setting.to_owned(),
                 live: LiveKey::default(),
             };
-            i.actions.insert(&id, a).ok_or_else(|| ApiError::limit(format!("the mods have {ACTIONS} actions at once already")))?
+            i.actions
+                .insert(&id, a)
+                .ok_or_else(|| ApiError::limit(format!("the mods have {ACTIONS} actions at once already")))?
         };
         match (key.is_empty(), pad.is_empty()) {
             (false, false) => host_sys::log::info(&format!("mods: {id}: action {setting} on key {key} and pad {pad}")),
             (false, true) => host_sys::log::info(&format!("mods: {id}: action {setting} on key {key}")),
             (true, false) => host_sys::log::info(&format!("mods: {id}: action {setting} on pad {pad}")),
-            (true, true) => host_sys::log::info(&format!("mods: {id}: action {setting} on no key and no pad: nothing holds it")),
+            (true, true) => {
+                host_sys::log::info(&format!("mods: {id}: action {setting} on no key and no pad: nothing holds it"))
+            }
         }
         if !key.is_empty() && host_sys::input::key_down(&key).is_none() {
             host_sys::log::warn(&format!(

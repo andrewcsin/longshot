@@ -850,7 +850,13 @@ mod tests {
         assert!(list.can_write(Handle { id: 1, generation: 1 }, WriteKinds::LIFE, features()));
         let mut q = queue();
         let mut published = Published::default();
-        assert_eq!(q.writes(&list, features(), &[life_write(1, 99)], &mut |t| { published.0.push(t); true }), 1);
+        assert_eq!(
+            q.writes(&list, features(), &[life_write(1, 99)], &mut |t| {
+                published.0.push(t);
+                true
+            }),
+            1
+        );
         let t = published.last();
         assert_eq!((t.n, t.epoch), (1, 1));
         assert_eq!(t.entries()[0].actor, actor(0));
@@ -860,7 +866,13 @@ mod tests {
         assert_eq!(life_now(actor(0)), Some(8), "held to the maximum");
         site(t, actor(0));
         // the next frame reaps it: made, nothing pending, the table taken back
-        assert_eq!(q.writes(&list, features(), &[], &mut |t| { published.0.push(t); true }), 0);
+        assert_eq!(
+            q.writes(&list, features(), &[], &mut |t| {
+                published.0.push(t);
+                true
+            }),
+            0
+        );
         assert_eq!(q.counts(), WriteCounts { made: 1, dropped: 0 });
         assert!(published.0.last().unwrap().is_none(), "taken back");
         assert_eq!(q.writes(&list, features(), &[], &mut |_| panic!("nothing to do")), 0);
@@ -887,15 +899,27 @@ mod tests {
         let list = listed(&[0]);
         let mut q = queue();
         let mut published = Published::default();
-        q.writes(&list, features(), &[life_write(1, 4)], &mut |t| { published.0.push(t); true });
+        q.writes(&list, features(), &[life_write(1, 4)], &mut |t| {
+            published.0.push(t);
+            true
+        });
         let first_epoch = published.last().epoch;
-        q.writes(&list, features(), &[], &mut |t| { published.0.push(t); true });
+        q.writes(&list, features(), &[], &mut |t| {
+            published.0.push(t);
+            true
+        });
         assert_eq!(published.last().epoch, first_epoch + 1, "handed on in a new table");
         // a site still holding the first table takes nothing: its epoch is the ticket's no longer
         site(published.0[0].as_deref().unwrap(), actor(0));
         assert_eq!(life_now(actor(0)), Some(2));
-        q.writes(&list, features(), &[], &mut |t| { published.0.push(t); true });
-        q.writes(&list, features(), &[], &mut |t| { published.0.push(t); true });
+        q.writes(&list, features(), &[], &mut |t| {
+            published.0.push(t);
+            true
+        });
+        q.writes(&list, features(), &[], &mut |t| {
+            published.0.push(t);
+            true
+        });
         assert_eq!(q.counts(), WriteCounts { made: 0, dropped: 1 });
         assert!(published.0.last().unwrap().is_none());
         assert_eq!(q.room(), WRITES_MAX);
@@ -914,7 +938,13 @@ mod tests {
         let pos = ActorWrite { pos: Some([1.0, 2.0, 3.0]), ..ActorWrite::new(WriteTarget::Listed(h)) };
         let shown = ActorWrite { shown: Some(false), ..ActorWrite::new(WriteTarget::Listed(h)) };
         let three = [pos, life_write(1, 5), shown];
-        assert_eq!(q.writes(&list, features(), &three, &mut |t| { published.0.push(t); true }), 3);
+        assert_eq!(
+            q.writes(&list, features(), &three, &mut |t| {
+                published.0.push(t);
+                true
+            }),
+            3
+        );
         let t = published.last();
         assert_eq!(t.n, 1, "one entry");
         let e = t.entries()[0];
@@ -940,23 +970,35 @@ mod tests {
         let tickets: &'static Tickets = Box::leak(Box::new(Tickets::new()));
         let mut q = WriteQueue::new(tickets);
         let mut published = Published::default();
-        q.writes(&list, features(), &[life_write(1, 4)], &mut |t| { published.0.push(t); true });
+        q.writes(&list, features(), &[life_write(1, 4)], &mut |t| {
+            published.0.push(t);
+            true
+        });
         let e = published.last().entries()[0];
         let epoch = published.last().epoch;
         // a site takes it and is still in its game call
         tickets.at(e.ticket as usize).store((epoch << 2) | T_TAKEN, Ordering::Release);
         assert_eq!(q.room(), WRITES_MAX - 1);
         for _ in 0..5 {
-            q.writes(&list, features(), &[], &mut |t| { published.0.push(t); true });
+            q.writes(&list, features(), &[], &mut |t| {
+                published.0.push(t);
+                true
+            });
         }
         assert_eq!(q.counts(), WriteCounts::default(), "neither made nor dropped while taken");
         assert_eq!(q.room(), WRITES_MAX - 1);
         // its write is not merged into either: a new one gets its own slot
-        q.writes(&list, features(), &[life_write(1, 6)], &mut |t| { published.0.push(t); true });
+        q.writes(&list, features(), &[life_write(1, 6)], &mut |t| {
+            published.0.push(t);
+            true
+        });
         assert_eq!(published.last().n, 1, "the taken one is left out of the table, the new one in");
         assert_ne!(published.last().entries()[0].ticket, e.ticket);
         tickets.at(e.ticket as usize).store((epoch << 2) | T_MADE, Ordering::Release);
-        q.writes(&list, features(), &[], &mut |t| { published.0.push(t); true });
+        q.writes(&list, features(), &[], &mut |t| {
+            published.0.push(t);
+            true
+        });
         assert_eq!(q.counts().made, 1);
     }
 
@@ -987,7 +1029,10 @@ mod tests {
             pos: Some([1.0, 2.0, 3.0]),
             ..ActorWrite::new(WriteTarget::Listed(Handle { id: 1, generation: 1 }))
         };
-        q.writes(&list, features(), &[w], &mut |t| { published.0.push(t); true });
+        q.writes(&list, features(), &[w], &mut |t| {
+            published.0.push(t);
+            true
+        });
         site(published.last(), actor(0));
         let mut want = [0u8; 16];
         put_floats(&mut want, &[1.0, 2.0, 3.0, 0.0]);

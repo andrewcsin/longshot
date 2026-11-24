@@ -331,7 +331,9 @@ impl<'a> CallCx<'a> {
 
     /// The main thread's token: `ContextError` when the call is not on it.
     pub fn main(&self) -> ApiResult<&'a MainThread> {
-        self.main.ok_or_else(|| ApiError::context(format!("this call is for the mod's own script, not its {}", self.context.name())))
+        self.main.ok_or_else(|| {
+            ApiError::context(format!("this call is for the mod's own script, not its {}", self.context.name()))
+        })
     }
 }
 

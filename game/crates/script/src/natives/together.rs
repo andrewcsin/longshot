@@ -3,10 +3,10 @@
 //! the source passes them and calls the service; an object or a list arrives as a structured value
 //! (`Value::Json`), one the adapter refused as `Value::Text` with why (super's argument conversion).
 
+use api::Value;
 use api::call::CallCx;
 use api::error::ApiResult;
 use api::services::Services;
-use api::Value;
 
 use super::{number_arg, text_arg};
 

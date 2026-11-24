@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use super::{
     ACTORS_MAX, ActorRef, Features, GONE_FRAMES, Handle, Lift, NAME_MAX, SeenSets, finite_within, floats,
-    has_actor_vtable, is_rotation, layout, lifter_of, liftable_of, life_type_name, mem, ptr, target_of, verb_name,
+    has_actor_vtable, is_rotation, layout, life_type_name, liftable_of, lifter_of, mem, ptr, target_of, verb_name,
     verb_of,
 };
 
@@ -462,11 +462,8 @@ fn read_file(a: &mut Actor) {
 fn read_actor(a: &mut Actor, features: Features) -> (u64, u64) {
     let actor = a.address;
     let components = mem::read_ptr(actor, layout::COMPONENTS.offset()).unwrap_or(0);
-    let life = if components == 0 {
-        0
-    } else {
-        mem::read_ptr(components, layout::LIFE_COMPONENT.offset()).unwrap_or(0)
-    };
+    let life =
+        if components == 0 { 0 } else { mem::read_ptr(components, layout::LIFE_COMPONENT.offset()).unwrap_or(0) };
     a.type_name = if life == 0 { String::new() } else { life_type_name(life).unwrap_or_default() };
     read_file(a);
     if a.type_name.is_empty() && !a.file.is_empty() {

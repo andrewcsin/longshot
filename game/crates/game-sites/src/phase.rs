@@ -272,7 +272,11 @@ mod tests {
         assert!(other, "a thread that never ran the phase");
         let inside = Arc::new(StdMutex::new(Vec::new()));
         let seen = Arc::clone(&inside);
-        let h = add(Phase::Acquire, 90, Arc::new(move |_: &MainThread, _| seen.lock().unwrap().push(in_place(|_| ()).is_some())));
+        let h = add(
+            Phase::Acquire,
+            90,
+            Arc::new(move |_: &MainThread, _| seen.lock().unwrap().push(in_place(|_| ()).is_some())),
+        );
         // (another test may run the phase on its own thread between the run and the look: try again then)
         let lent = (0..100).any(|_| {
             run(Phase::Acquire, 1);

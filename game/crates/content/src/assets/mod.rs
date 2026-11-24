@@ -302,7 +302,8 @@ pub fn skin(
     }
     // the model's copy first: it says whether each texture is one the model names
     let file_name = cut(&format!("{project}.{fmdb}"), 299).to_owned();
-    let renames: Vec<(&str, &str)> = textures.iter().zip(&names).map(|(t, n)| (t.texture.as_str(), n.as_str())).collect();
+    let renames: Vec<(&str, &str)> =
+        textures.iter().zip(&names).map(|(t, n)| (t.texture.as_str(), n.as_str())).collect();
     let copy = bfres::rename_textures(model, &renames, Some(&file_name))
         .map_err(|why| AssetsError::CopiedModelRename { file: info.file.clone(), why })?;
     let mut made = Vec::with_capacity(textures.len() + 1);
@@ -311,8 +312,7 @@ pub fn skin(
         let png = read(&t.file);
         let oi = orig.as_deref().and_then(bntx::info);
         let png = png.ok_or_else(|| AssetsError::ImageUnreadable { texture: t.texture.clone() })?;
-        let img =
-            png::decode_rgba(&png, SIDE).map_err(|why| AssetsError::Image { texture: t.texture.clone(), why })?;
+        let img = png::decode_rgba(&png, SIDE).map_err(|why| AssetsError::Image { texture: t.texture.clone(), why })?;
         let comp = oi.as_ref().map_or([2, 3, 4, 5], |o| o.comp);
         let data = bntx::from_rgba(name, skin_format(t.format, oi.as_ref()), comp, &img.rgba, img.width, img.height)
             .map_err(|why| AssetsError::Texture { texture: t.texture.clone(), why })?;
@@ -634,8 +634,8 @@ pub fn anim_check(b: &[u8], model: Option<&[u8]>) -> Result<AnimFile, AssetsErro
         }
         for j in 0..nb {
             let bo = ba + BONE_ANIM_SIZE * j;
-            let bone =
-                name_at(b, n, r64(b, bo)).ok_or_else(|| AssetsError::AnimBoneNoName { anim: nm.clone(), index: j as u32 })?;
+            let bone = name_at(b, n, r64(b, bo))
+                .ok_or_else(|| AssetsError::AnimBoneNoName { anim: nm.clone(), index: j as u32 })?;
             let curves = u64::from(b[(bo + 0x2E) as usize]);
             let at = r64(b, bo + 8);
             if curves > 0 && !fits(n, at, CURVE_SIZE * curves) {
@@ -758,7 +758,8 @@ mod tests {
         let model = bfres("Body", "Game.Body", &["Tex_A", "Tex_B"], &["Root"], 64);
         let img = png::make::rgba(1, 1, &[255, 0, 0, 255]);
         let skins = [SkinTexture { texture: "Tex_A".into(), format: SkinFormat::Rgba8, file: "skins/w/0.png".into() }];
-        let made = skin(&model, "M1234abcd_W", "Body", &skins, |rel| (rel == "skins/w/0.png").then(|| img.clone())).unwrap();
+        let made =
+            skin(&model, "M1234abcd_W", "Body", &skins, |rel| (rel == "skins/w/0.png").then(|| img.clone())).unwrap();
         let paths: Vec<&str> = made.iter().map(|m| m.path.as_str()).collect();
         assert_eq!(paths, ["Tex/M1234abcd_W_0.bntx", "Model/M1234abcd_W.Body.bfres"]);
         let t = bntx::info(&made[0].data).unwrap();

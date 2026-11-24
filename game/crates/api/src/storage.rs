@@ -50,8 +50,8 @@ use crate::disk::Disk;
 use crate::error::{ApiError, ApiResult, ErrorClass};
 use crate::journal::Journal;
 use crate::json::{self, Kind, Node};
-use crate::manifest::{ModManifest, SaveFlag, SaveFlagKind, Version};
 pub use crate::manifest::SettingScope as Scope;
+use crate::manifest::{ModManifest, SaveFlag, SaveFlagKind, Version};
 
 /// The most bytes of a key.
 pub const KEY_BYTES: usize = 256;
@@ -163,7 +163,12 @@ impl StorageNotes {
         if !self.watching() {
             return;
         }
-        if let Note::Read(s) | Note::Written(s) | Note::Created(s) | Note::Deleted(s) | Note::Staged(s) | Note::Unstaged(s) = n
+        if let Note::Read(s)
+        | Note::Written(s)
+        | Note::Created(s)
+        | Note::Deleted(s)
+        | Note::Staged(s)
+        | Note::Unstaged(s) = n
             && !(0..SLOTS).contains(&s)
         {
             return;
@@ -260,7 +265,9 @@ fn idx(s: Scope) -> usize {
 fn device_name(name: &str) -> bool {
     let stem = name.split('.').next().unwrap_or("").to_ascii_lowercase();
     ["con", "prn", "aux", "nul"].contains(&stem.as_str())
-        || (stem.len() == 4 && (stem.starts_with("com") || stem.starts_with("lpt")) && (b'1'..=b'9').contains(&stem.as_bytes()[3]))
+        || (stem.len() == 4
+            && (stem.starts_with("com") || stem.starts_with("lpt"))
+            && (b'1'..=b'9').contains(&stem.as_bytes()[3]))
 }
 
 /// `"owner/name"` as its files' name: `"owner~name.json"` (a device's name gets `_` first, which no id begins with).
@@ -413,7 +420,9 @@ fn parse_file(text: &str, root: &Node) -> Result<Parsed, String> {
                 p.d.ver = v.as_str().and_then(loose_version).ok_or("its \"modVersion\" is not a version")?;
                 p.has_ver = true;
             }
-            "dataVersion" => p.d.data_version = whole(v, 0, DATA_VERSION_MAX).ok_or("its \"dataVersion\" is not a number")?,
+            "dataVersion" => {
+                p.d.data_version = whole(v, 0, DATA_VERSION_MAX).ok_or("its \"dataVersion\" is not a number")?
+            }
             "data" => {
                 let Kind::Object(entries) = &v.kind else { return Err("its \"data\" is not an object".into()) };
                 has_data = true;
@@ -487,7 +496,10 @@ fn run_job(disk: &dyn Disk, j: &Job) {
                 disk.make_dirs(parent);
             }
             if !disk.write_atomic(path, text.as_bytes()) {
-                host_sys::log::warn(&format!("mod storage: {id}: {} could not be written: the last copy on the disk stays", path.display()));
+                host_sys::log::warn(&format!(
+                    "mod storage: {id}: {} could not be written: the last copy on the disk stays",
+                    path.display()
+                ));
             }
         }
     }
@@ -524,7 +536,11 @@ impl WriterShared {
         let mut q = self.lock();
         if !q.started {
             let me = Arc::clone(self);
-            q.started = std::thread::Builder::new().name("lsmod-store".into()).stack_size(256 << 10).spawn(move || me.worker()).is_ok();
+            q.started = std::thread::Builder::new()
+                .name("lsmod-store".into())
+                .stack_size(256 << 10)
+                .spawn(move || me.worker())
+                .is_ok();
         }
         if !q.started {
             drop(q);
@@ -624,7 +640,9 @@ impl FlushHandle {
             inner.hand_over(&self.writer, true, 0);
         }
         if !self.writer.wait(timeout_ns) {
-            host_sys::log::warn("mod storage: the writer had not finished when the game closed: the files it had not written keep their last copy");
+            host_sys::log::warn(
+                "mod storage: the writer had not finished when the game closed: the files it had not written keep their last copy",
+            );
         }
     }
 }
@@ -686,13 +704,20 @@ impl Inner {
                     s.id,
                     sc.name()
                 ));
-                return (Data::default(), Some((format!("its data cannot be read ({e}): it is kept as it is"), "unknown".into())));
+                return (
+                    Data::default(),
+                    Some((format!("its data cannot be read ({e}): it is kept as it is"), "unknown".into())),
+                );
             }
         };
         let text = String::from_utf8_lossy(&text).into_owned();
         let rules = json::Rules { depth: VALUE_DEPTH + 2, ..json::Rules::VALUE };
         let root = json::parse(&text, rules);
-        let newer = |f: i64| format!("its data was written by a newer Longshot (storage format {f}): it is kept as it is and not read (update Longshot)");
+        let newer = |f: i64| {
+            format!(
+                "its data was written by a newer Longshot (storage format {f}): it is kept as it is and not read (update Longshot)"
+            )
+        };
         if let Ok(r) = &root
             && let Some(f) = format_of(r).filter(|&f| f > FORMAT)
         {
@@ -716,7 +741,10 @@ impl Inner {
                 return if moved {
                     (Data::default(), None)
                 } else {
-                    (Data::default(), Some((format!("its file is not one Longshot can read ({why})"), "unknown".into())))
+                    (
+                        Data::default(),
+                        Some((format!("its file is not one Longshot can read ({why})"), "unknown".into())),
+                    )
                 };
             }
         };
@@ -738,7 +766,9 @@ impl Inner {
 
     /// The slot's committed data into the store's base (from memory, the writer's queue or the disk).
     fn load_base(&mut self, writer: &WriterShared, k: usize, slot: i32) {
-        if self.stores[k].base.as_ref().is_some_and(|b| b.0 == slot) || self.stores[k].base_refused.as_ref().is_some_and(|b| b.0 == slot) {
+        if self.stores[k].base.as_ref().is_some_and(|b| b.0 == slot)
+            || self.stores[k].base_refused.as_ref().is_some_and(|b| b.0 == slot)
+        {
             return;
         }
         self.stores[k].base = None;
@@ -764,7 +794,11 @@ impl Inner {
         let s = &mut self.stores[k];
         let w = &mut s.sc[2];
         w.refused = s.base_refused.as_ref().filter(|b| b.0 == slot).map(|b| b.1.clone());
-        w.d = if w.refused.is_some() { Data::default() } else { s.base.as_ref().map(|b| b.1.clone()).unwrap_or_default() };
+        w.d = if w.refused.is_some() {
+            Data::default()
+        } else {
+            s.base.as_ref().map(|b| b.1.clone()).unwrap_or_default()
+        };
         w.touched = w.d.touched();
     }
 
@@ -914,7 +948,9 @@ impl Inner {
     fn act_on_notes(&mut self, notes: &StorageNotes, writer: &Arc<WriterShared>, mut journal: Option<&mut Journal>) {
         let (got, lost) = notes.take();
         if lost > 0 {
-            host_sys::log::warn(&format!("mod storage: {lost} of the game's save notes were lost (more than {NOTES} in a frame)"));
+            host_sys::log::warn(&format!(
+                "mod storage: {lost} of the game's save notes were lost (more than {NOTES} in a frame)"
+            ));
         }
         for n in got {
             self.act(writer, n, journal.as_deref_mut());
@@ -967,7 +1003,11 @@ impl Inner {
         if after > quota(sc) && after > before {
             return Err(ApiError::new(
                 ErrorClass::Quota,
-                format!("{after} bytes would pass storage.{}'s quota of {} (spec 12.6); nothing was changed", sc.name(), quota(sc)),
+                format!(
+                    "{after} bytes would pass storage.{}'s quota of {} (spec 12.6); nothing was changed",
+                    sc.name(),
+                    quota(sc)
+                ),
             )
             .with_field(0, sc.name()));
         }
@@ -987,7 +1027,12 @@ impl Storage {
     /// A service over these places. Nothing is read until a mod's storage is attached.
     #[must_use]
     pub fn new(cfg: StorageConfig) -> Self {
-        let writer = Arc::new(WriterShared { q: Mutex::default(), work: Condvar::new(), done: Condvar::new(), disk: Arc::clone(&cfg.disk) });
+        let writer = Arc::new(WriterShared {
+            q: Mutex::default(),
+            work: Condvar::new(),
+            done: Condvar::new(),
+            disk: Arc::clone(&cfg.disk),
+        });
         let inner = Inner {
             cfg,
             stores: Vec::new(),
@@ -1165,7 +1210,9 @@ impl Storage {
     fn flags_of(c: &ScopeData) -> BTreeMap<String, f64> {
         let Some(raw) = c.d.map.get(FLAGS_KEY) else { return BTreeMap::new() };
         match json::parse(raw, json::Rules::VALUE) {
-            Ok(Node { kind: Kind::Object(m), .. }) => m.into_iter().filter_map(|(k, v)| v.as_f64().map(|n| (k, n))).collect(),
+            Ok(Node { kind: Kind::Object(m), .. }) => {
+                m.into_iter().filter_map(|(k, v)| v.as_f64().map(|n| (k, n))).collect()
+            }
             _ => BTreeMap::new(), // (not an object: as none)
         }
     }
@@ -1252,7 +1299,15 @@ impl Storage {
 
     /// A setting's value kept (`None`: taken out, its default again): `Ok(true)` kept, `Ok(false)` not (the scope full),
     /// `Err(())` the scope's file is refused. `now`: handed to the writer at once (the Mods tab's: no frame may come).
-    pub fn setting_put(&mut self, id: &str, ver: Version, sc: Scope, key: &str, json: Option<&str>, now: bool) -> Result<bool, ()> {
+    pub fn setting_put(
+        &mut self,
+        id: &str,
+        ver: Version,
+        sc: Scope,
+        key: &str,
+        json: Option<&str>,
+        now: bool,
+    ) -> Result<bool, ()> {
         let t = host_sys::time::now_ns();
         let mut inner = self.lock();
         let k = Self::settings_store(&mut inner, &self.writer, id, ver);

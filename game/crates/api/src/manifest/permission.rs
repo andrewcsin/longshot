@@ -379,7 +379,15 @@ mod tests {
     fn origins_as_declared() {
         assert!(net_origin_ok("wss://tracker.example.org"));
         assert!(net_origin_ok("https://a.org:8443"));
-        for bad in ["ftp://a.org", "ws://a.org", "https://a.org/x", "https://A.org", "https://a..org", "https://a.org:0", "https://"] {
+        for bad in [
+            "ftp://a.org",
+            "ws://a.org",
+            "https://a.org/x",
+            "https://A.org",
+            "https://a..org",
+            "https://a.org:0",
+            "https://",
+        ] {
             assert!(!net_origin_ok(bad), "{bad}");
         }
     }
@@ -390,7 +398,10 @@ mod tests {
         assert_eq!(origin_name("net:https://a.org:8443").as_deref(), Some("net:https://a.org:8443"));
         assert_eq!(origin_name("net:*"), None);
         assert_eq!(origin_name("net:http://a.org"), None);
-        assert_eq!(origin_of("https://a.org/path?q").map(|(o, r)| (o, r.to_owned())), Some(("https://a.org".into(), "/path?q".into())));
+        assert_eq!(
+            origin_of("https://a.org/path?q").map(|(o, r)| (o, r.to_owned())),
+            Some(("https://a.org".into(), "/path?q".into()))
+        );
         assert_eq!(origin_of("https://u@a.org"), None);
     }
 

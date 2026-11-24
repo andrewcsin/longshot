@@ -716,8 +716,18 @@ mod tests {
             is_default: false,
             editable: true,
         };
-        let keybind = SettingRow { spec: spec("open", SettingType::Keybind), value: r#"{"key":"F2","pad":null}"#.into(), is_default: true, editable: true };
-        let locked = SettingRow { spec: spec("slot", SettingType::Toggle), value: "true".into(), is_default: true, editable: false };
+        let keybind = SettingRow {
+            spec: spec("open", SettingType::Keybind),
+            value: r#"{"key":"F2","pad":null}"#.into(),
+            is_default: true,
+            editable: true,
+        };
+        let locked = SettingRow {
+            spec: spec("slot", SettingType::Toggle),
+            value: "true".into(),
+            is_default: true,
+            editable: false,
+        };
         let page = Page {
             id: "a/hud".into(),
             name: "HUD".into(),

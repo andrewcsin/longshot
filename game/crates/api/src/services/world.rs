@@ -74,7 +74,10 @@ pub(crate) struct WorldService {
 fn find_state(name: &str) -> ApiResult<&'static WorldState> {
     STATES.iter().find(|s| s.name == name).ok_or_else(|| {
         let shown: String = name.chars().take(60).collect();
-        ApiError::new(ErrorClass::UnknownName, format!("{shown:?} is no part of the world's state the host knows (world.states() lists them)"))
+        ApiError::new(
+            ErrorClass::UnknownName,
+            format!("{shown:?} is no part of the world's state the host knows (world.states() lists them)"),
+        )
     })
 }
 
@@ -210,14 +213,17 @@ impl WorldApi for Services {
         let mut w = self.world.borrow_mut();
         let mine = w.rays.iter().filter(|r| &r.owner == cx.mod_id && r.frame == frame).count();
         if mine >= RAYS_A_FRAME {
-            return Err(ApiError::limit(format!("{mine} rays in one frame already: at most {RAYS_A_FRAME} a frame a mod")));
+            return Err(ApiError::limit(format!(
+                "{mine} rays in one frame already: at most {RAYS_A_FRAME} a frame a mod"
+            )));
         }
         let ask = oot::rays::Ask {
             from: [from.x as f32, from.y as f32, from.z as f32],
             to: [to.x as f32, to.y as f32, to.z as f32],
         };
-        let slot = oot::rays::ask(main, &ask)
-            .ok_or_else(|| ApiError::limit(format!("the game has {} rays waiting already, every mod's together", oot::rays::RAYS)))?;
+        let slot = oot::rays::ask(main, &ask).ok_or_else(|| {
+            ApiError::limit(format!("the game has {} rays waiting already, every mod's together", oot::rays::RAYS))
+        })?;
         w.rays.push(Ray { owner: cx.mod_id.clone(), promise, slot, frame });
         Ok(())
     }
@@ -231,10 +237,15 @@ impl WorldApi for Services {
     }
 
     fn travel(&self, cx: &mut CallCx<'_>, map: &str, promise: Promise) -> ApiResult<()> {
-        let index = (0..).map_while(|i| oot::travel::destination_maps(i).map(|m| (i, m))).find(|(_, (c, a))| *c == Some(map) || *a == Some(map));
+        let index = (0..)
+            .map_while(|i| oot::travel::destination_maps(i).map(|m| (i, m)))
+            .find(|(_, (c, a))| *c == Some(map) || *a == Some(map));
         let Some((i, _)) = index else {
             let shown: String = map.chars().take(80).collect();
-            return Err(ApiError::new(ErrorClass::UnknownName, format!("{shown:?} is no destination's map (world.destinations() lists them)")));
+            return Err(ApiError::new(
+                ErrorClass::UnknownName,
+                format!("{shown:?} is no destination's map (world.destinations() lists them)"),
+            ));
         };
         self.travel_queue(cx, oot::travel::ask_teleport(i), false, promise);
         Ok(())
@@ -275,7 +286,13 @@ impl WorldApi for Services {
                 self.journal.borrow_mut().write(
                     main,
                     cx.mod_id,
-                    Write::Flag { hash: *h, kind: FlagKind::Bool, name: s.name.to_owned(), before: i64::from(was), after: i64::from(to) },
+                    Write::Flag {
+                        hash: *h,
+                        kind: FlagKind::Bool,
+                        name: s.name.to_owned(),
+                        before: i64::from(was),
+                        after: i64::from(to),
+                    },
                 );
             }
         }

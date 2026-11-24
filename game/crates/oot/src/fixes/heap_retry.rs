@@ -352,7 +352,9 @@ pub fn gpu_alloc(g: &mut GuestCtx<'_>, game: u64) {
         count_moved(Site::Gpu, need, say);
     }
     if !ok && say {
-        host_sys::log::info("oot: GPU memory: no heap had room: the game goes on without it (and crashes writing to it)");
+        host_sys::log::info(
+            "oot: GPU memory: no heap had room: the game goes on without it (and crashes writing to it)",
+        );
     }
 }
 
@@ -399,7 +401,9 @@ pub fn heap_retry(g: &mut GuestCtx<'_>, heap: u64, size: u64, align: u64, lr: u6
         count_moved(site, size, say);
     }
     if got == 0 && say {
-        host_sys::log::info("oot: model buffer: no heap had room: the game goes on without it (and crashes writing to it)");
+        host_sys::log::info(
+            "oot: model buffer: no heap had room: the game goes on without it (and crashes writing to it)",
+        );
     }
     g.set_x(layout::RESULT_REG, got);
 }

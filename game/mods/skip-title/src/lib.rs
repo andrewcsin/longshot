@@ -18,8 +18,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use api::mods::{Enabled, Manifest, Mod, ModCx, ModError};
-use api::settings::{Section, SettingDecl, SettingKind, SettingValue, Store};
 use api::services::native::SiteHandler;
+use api::settings::{Section, SettingDecl, SettingKind, SettingValue, Store};
 use game_sites::SiteCx;
 use oot::sysmods::skip_title as game;
 
@@ -173,7 +173,8 @@ impl SkipTitle {
     fn hook(&mut self, cx: &mut ModCx<'_>) -> Result<(), ModError> {
         for name in SITES {
             let shared = Arc::clone(&self.shared);
-            let handler = cx.api.site_handler(name, 0, Arc::new(move |cx: &mut SiteCx<'_, '_>| on_wait(&shared, cx)))?;
+            let handler =
+                cx.api.site_handler(name, 0, Arc::new(move |cx: &mut SiteCx<'_, '_>| on_wait(&shared, cx)))?;
             self.handlers.push(handler);
         }
         Ok(())
@@ -303,10 +304,7 @@ mod tests {
         assert!(!shared.watching.load(Ordering::Acquire), "nothing read until the mod starts with the row on");
         assert_eq!(shared.told.tell("SystemLoadList_00", 5), Some(1));
         assert_eq!(shared.told.tell("Other_00", 6), None);
-        assert_eq!(
-            shared.told.take(),
-            [Wait { screen: Some(1), begun_ms: 5 }, Wait { screen: None, begun_ms: 6 }]
-        );
+        assert_eq!(shared.told.take(), [Wait { screen: Some(1), begun_ms: 5 }, Wait { screen: None, begun_ms: 6 }]);
         assert!(shared.told.take().is_empty());
     }
 }

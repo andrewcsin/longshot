@@ -7,11 +7,11 @@ use std::sync::Arc;
 
 use host_sys::Ctx;
 
+use crate::SiteId;
 use crate::chain::{self, Handler, HandlerHandle, SubFlags, SubHandle};
 use crate::phase::{self, Phase, PhaseHandle};
 use crate::rules::{self, TableId, ValueId};
 use crate::table::{CSiteFn, SITE_COUNT, SITES};
-use crate::SiteId;
 
 /// A name the C handed over, `None` for null or text that is not UTF-8.
 ///
@@ -246,11 +246,7 @@ pub unsafe extern "C" fn game_phase_add(
 ) -> c_int {
     let (0, Some(f)) = (phase, f) else { return 0 };
     let c = CPhase { f, user };
-    let h = phase::add(
-        Phase::Acquire,
-        order,
-        Arc::new(move |_, frame| c.call(frame)),
-    );
+    let h = phase::add(Phase::Acquire, order, Arc::new(move |_, frame| c.call(frame)));
     c_int::try_from(h.as_raw()).unwrap_or(0)
 }
 

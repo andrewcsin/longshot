@@ -165,7 +165,10 @@ fn a_switch_in_the_tab_keeps_what_the_file_holds() {
     let disk = Arc::new(MemDisk::new());
     disk.put("/g/mods/grass/romfs/x.bin", "x");
     disk.put("/g/mods/trees/romfs/y.bin", "y");
-    disk.put("/u/mods.json", "{\"mods\":[{\"id\":\"gone/away\",\"x\":[1]},{\"id\":\"local/trees\",\"enabled\":true}],\"keep\":true}");
+    disk.put(
+        "/u/mods.json",
+        "{\"mods\":[{\"id\":\"gone/away\",\"x\":[1]},{\"id\":\"local/trees\",\"enabled\":true}],\"keep\":true}",
+    );
     let main = MainThread::for_tests();
     let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
     let mut l = Loader::new(config(&disk, Vec::new()));
@@ -428,7 +431,9 @@ fn exefs_patches_against_the_builds_list() {
     disk.put("/g/mods/fps/exefs/c.IPS", "CCCC");
     disk.put("/g/mods/fps/exefs/readme.txt", "not a patch");
     disk.put("/g/mods/old/exefs/x.ips", "XXXX");
-    let line = |m: &str, f: &str, data: &str, kind: &str, note: &str| format!("{m}\t{f}\t{:08x}\t{kind}\t{note}\n", fnv32(data.as_bytes()));
+    let line = |m: &str, f: &str, data: &str, kind: &str, note: &str| {
+        format!("{m}\t{f}\t{:08x}\t{kind}\t{note}\n", fnv32(data.as_bytes()))
+    };
     let list = format!(
         "# The mods' ExeFS patch files this game was built with\n{}{}{}{}",
         line("fps", "a.ips", "AAAA", "code", ""),
@@ -491,7 +496,10 @@ fn a_mods_own_sites_wait_for_the_players_yes_then_for_a_build() {
     assert!(!row.asks && row.build && row.warning.is_empty());
     assert!(s.started.is_empty(), "held until the game is built with its sites");
     // (the next start, after a build that took its sites as they are)
-    disk.put("/g/mod_sites.txt", format!("# mod_sites.txt 2: test\na/hook\t{hash}\tone\t3\tworker\tevent\tafter\t0\t-\t-\t-\t\n"));
+    disk.put(
+        "/g/mod_sites.txt",
+        format!("# mod_sites.txt 2: test\na/hook\t{hash}\tone\t3\tworker\tevent\tafter\t0\t-\t-\t-\t\n"),
+    );
     let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
     let mut l = Loader::new(config(&disk, Vec::new()));
     l.start(&main, &mut services);
@@ -526,7 +534,10 @@ fn the_starts_layers_follow_the_list_and_leave_out_links() {
     disk.put("/g/mods/b/romfs/UI/x.bin", "b's");
     disk.put_link("/g/mods/b/romfs/up");
     disk.put("/g/mods/off/romfs/UI/x.bin", "off");
-    disk.put("/u/mods.json", "{\"mods\":[{\"id\":\"local/b\"},{\"id\":\"local/a\"},{\"id\":\"local/off\",\"enabled\":false}]}");
+    disk.put(
+        "/u/mods.json",
+        "{\"mods\":[{\"id\":\"local/b\"},{\"id\":\"local/a\"},{\"id\":\"local/off\",\"enabled\":false}]}",
+    );
     let mut l = Loader::new(config(&disk, Vec::new()));
     l.scan();
     let layers = content::layers::Layers::new();
@@ -603,7 +614,10 @@ fn a_test_run_of_one_mod_tests_its_folder_alone_on_and_granted() {
 fn running_hud(disk: &Arc<MemDisk>) -> (MainThread, Services, Loader, Scripts) {
     disk.put("/g/mods/a/hud/mod.json", script_mod("a/hud", ""));
     disk.put("/g/mods/grass/romfs/x.bin", "x");
-    disk.put("/u/mods.json", "{\"mods\":[{\"id\":\"a/hud\",\"enabled\":true},{\"id\":\"local/grass\",\"enabled\":true}]}");
+    disk.put(
+        "/u/mods.json",
+        "{\"mods\":[{\"id\":\"a/hud\",\"enabled\":true},{\"id\":\"local/grass\",\"enabled\":true}]}",
+    );
     let main = MainThread::for_tests();
     let mut services = Services::for_tests(Arc::clone(disk) as Arc<dyn Disk>);
     let mut l = Loader::new(config(disk, Vec::new()));

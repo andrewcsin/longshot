@@ -87,9 +87,10 @@ impl StateKind {
     #[must_use]
     pub fn of(id: Option<i32>, still: bool) -> Self {
         let Some(id) = id else { return StateKind::Stop };
-        STATES.iter().find(|(s, _)| *s == id).map_or(StateKind::Stop, |&(s, kind)| {
-            if s == STATE_WALK && still { StateKind::Wait } else { kind }
-        })
+        STATES
+            .iter()
+            .find(|(s, _)| *s == id)
+            .map_or(StateKind::Stop, |&(s, kind)| if s == STATE_WALK && still { StateKind::Wait } else { kind })
     }
 }
 

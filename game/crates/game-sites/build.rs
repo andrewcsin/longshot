@@ -55,7 +55,9 @@ fn parse_def(text: &str) -> Vec<Line> {
         }
         let Some((kind, a)) = args_of(line) else { continue };
         let line = match (kind.as_str(), a.as_slice()) {
-            ("HOS_SITE" | "HOS_VSLOT", [ident, name]) => Line::Site { ident: ident.clone(), name: name.clone(), engine: None },
+            ("HOS_SITE" | "HOS_VSLOT", [ident, name]) => {
+                Line::Site { ident: ident.clone(), name: name.clone(), engine: None }
+            }
             ("HOS_SITE_ENGINE", [ident, name, f]) => {
                 Line::Site { ident: ident.clone(), name: name.clone(), engine: Some(f.clone()) }
             }
@@ -195,8 +197,11 @@ fn main() {
         .unwrap();
     }
     writeln!(o, "/// How many sites the host knows.\npub const SITE_COUNT: usize = {n};\n").unwrap();
-    writeln!(o, "/// Every site, in game/sites.def's order.\npub(crate) static SITES: [SiteDef; SITE_COUNT] = [\n{entries}];\n")
-        .unwrap();
+    writeln!(
+        o,
+        "/// Every site, in game/sites.def's order.\npub(crate) static SITES: [SiteDef; SITE_COUNT] = [\n{entries}];\n"
+    )
+    .unwrap();
 
     // ---- values: the host's variables ----
     let mut externs = String::new();
@@ -247,8 +252,11 @@ fn main() {
     )
     .unwrap();
     writeln!(o, "/// How many values the host has.\npub const VALUE_COUNT: usize = {nv};\n").unwrap();
-    writeln!(o, "/// Every value, in game/sites.def's order.\npub(crate) static VALUES: [ValueDef; VALUE_COUNT] = [\n{vals}];\n")
-        .unwrap();
+    writeln!(
+        o,
+        "/// Every value, in game/sites.def's order.\npub(crate) static VALUES: [ValueDef; VALUE_COUNT] = [\n{vals}];\n"
+    )
+    .unwrap();
 
     // ---- tables: defined here ----
     let mut tabs = String::new();
@@ -264,11 +272,15 @@ fn main() {
              pub static hos_table_readers_{ident}: AtomicU32 = AtomicU32::new(0);"
         )
         .unwrap();
-        writeln!(tabs, "    TableDef {{ name: {name:?}, at: &{symbol}, readers: &hos_table_readers_{ident} }},").unwrap();
+        writeln!(tabs, "    TableDef {{ name: {name:?}, at: &{symbol}, readers: &hos_table_readers_{ident} }},")
+            .unwrap();
     }
     writeln!(o, "/// How many tables the data rules read.\npub const TABLE_COUNT: usize = {nt};\n").unwrap();
-    writeln!(o, "/// Every table, in game/sites.def's order.\npub(crate) static TABLES: [TableDef; TABLE_COUNT] = [\n{tabs}];")
-        .unwrap();
+    writeln!(
+        o,
+        "/// Every table, in game/sites.def's order.\npub(crate) static TABLES: [TableDef; TABLE_COUNT] = [\n{tabs}];"
+    )
+    .unwrap();
 
     // every outcome line names a site above it
     for name in &outcome {

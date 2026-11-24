@@ -173,13 +173,17 @@ impl Inner {
     }
 
     /// A prompt queued, or merged into one that waits for the same mod and kind: `false` when the queue is full.
-    fn queue(&mut self, kind: PromptKind, id: &str, ask: BTreeSet<String>, promise: Option<Promise>) -> Result<(), Option<Promise>> {
+    fn queue(
+        &mut self,
+        kind: PromptKind,
+        id: &str,
+        ask: BTreeSet<String>,
+        promise: Option<Promise>,
+    ) -> Result<(), Option<Promise>> {
         let mine = self.prompts.iter().filter(|p| p.answer.is_none() && p.id == id).count();
-        if let Some(p) = self
-            .prompts
-            .iter_mut()
-            .find(|p| p.answer.is_none() && p.kind == kind && p.id == id && (kind != PromptKind::Request || p.ask == ask))
-        {
+        if let Some(p) = self.prompts.iter_mut().find(|p| {
+            p.answer.is_none() && p.kind == kind && p.id == id && (kind != PromptKind::Request || p.ask == ask)
+        }) {
             if promise.is_some() && p.promises.len() >= PROMPT_PROMISES {
                 return Err(promise);
             }
@@ -191,7 +195,14 @@ impl Inner {
             return Err(promise);
         }
         self.serial = self.serial.wrapping_add(1).max(1);
-        self.prompts.push(Prompt { kind, serial: self.serial, id: id.to_owned(), ask, promises: promise.into_iter().collect(), answer: None });
+        self.prompts.push(Prompt {
+            kind,
+            serial: self.serial,
+            id: id.to_owned(),
+            ask,
+            promises: promise.into_iter().collect(),
+            answer: None,
+        });
         Ok(())
     }
 }
@@ -303,7 +314,9 @@ impl Perms {
                 if let Some(norm) = permission::origin_name(name) {
                     // (an origin's grant: kept normalized, at most ORIGINS)
                     if origins >= ORIGINS {
-                        host_sys::log::warn(&format!("mods: {id}: mods.json grants more than {ORIGINS} origins: {norm} is left out"));
+                        host_sys::log::warn(&format!(
+                            "mods: {id}: mods.json grants more than {ORIGINS} origins: {norm} is left out"
+                        ));
                         continue;
                     }
                     origins += 1;
@@ -395,7 +408,14 @@ impl Perms {
     /// `permissions.request`: the running mod asks for one of its manifest's permissions; the promise settles with
     /// whether it holds it once the player answered (at once when it holds it already, or the player turned it down
     /// this session, or it is one this Longshot does not have).
-    pub fn request(&mut self, _main: &MainThread, id: &str, m: &ModManifest, name: &str, promise: Promise) -> ApiResult<()> {
+    pub fn request(
+        &mut self,
+        _main: &MainThread,
+        id: &str,
+        m: &ModManifest,
+        name: &str,
+        promise: Promise,
+    ) -> ApiResult<()> {
         let optional = m.optional_permissions.iter().any(|p| p == name);
         if !optional && !m.permissions.iter().any(|p| p == name) {
             let shown: String = name.chars().take(64).collect();
@@ -408,7 +428,8 @@ impl Perms {
             promise.resolve(Value::Bool(false)); // (one this Longshot does not have: never granted here)
             return Ok(());
         }
-        let holds = if origin.is_some() { self.running.get(id).is_some_and(|g| g.has(name)) } else { self.has(id, name) };
+        let holds =
+            if origin.is_some() { self.running.get(id).is_some_and(|g| g.has(name)) } else { self.has(id, name) };
         if holds {
             promise.resolve(Value::Bool(true));
             return Ok(());
@@ -550,7 +571,10 @@ impl Perms {
                 if allow {
                     for n in &p.ask {
                         if permission::is_origin_permission(n) && g.granted.origins() >= ORIGINS {
-                            host_sys::log::warn(&format!("mods: {}: more than {ORIGINS} origins granted: the rest are not kept", p.id));
+                            host_sys::log::warn(&format!(
+                                "mods: {}: more than {ORIGINS} origins granted: the rest are not kept",
+                                p.id
+                            ));
                             continue;
                         }
                         g.granted.insert(n);
@@ -615,7 +639,13 @@ impl Perms {
             .into_iter()
             .filter(|(id, _, _)| self.running.contains_key(id))
             .map(|(id, name, on)| {
-                (id, Value::Record(vec![("permission".into(), Value::String(name)), ("granted".into(), Value::Bool(on))]))
+                (
+                    id,
+                    Value::Record(vec![
+                        ("permission".into(), Value::String(name)),
+                        ("granted".into(), Value::Bool(on)),
+                    ]),
+                )
             })
             .collect()
     }
@@ -631,7 +661,13 @@ impl PermsMenu {
     /// The serial of the prompt waiting, 0 none.
     #[must_use]
     pub fn waiting(&self) -> u32 {
-        self.shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner).prompts.iter().find(|p| p.answer.is_none()).map_or(0, |p| p.serial)
+        self.shared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .prompts
+            .iter()
+            .find(|p| p.answer.is_none())
+            .map_or(0, |p| p.serial)
     }
 
     /// The player's answer to the prompt drawn (`serial`: the one it was; a prompt that went before the answer is not
@@ -721,7 +757,10 @@ mod tests {
             let r = p.lock().queue(PromptKind::Request, "a/b", ask, None);
             assert_eq!(r.is_ok(), i < PROMPTS_PER_MOD, "{i}");
         }
-        assert!(p.lock().queue(PromptKind::Request, "a/b", BTreeSet::from(["p0".to_owned()]), None).is_ok(), "the same ask merges");
+        assert!(
+            p.lock().queue(PromptKind::Request, "a/b", BTreeSet::from(["p0".to_owned()]), None).is_ok(),
+            "the same ask merges"
+        );
     }
 
     #[test]

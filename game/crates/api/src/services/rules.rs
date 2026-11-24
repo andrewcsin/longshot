@@ -14,8 +14,8 @@ use game_sites::MainThread;
 
 use crate::bindings::{
     ActorLifeRule, BottleRule, DamageRule, DamageRulesApi, DamageRulesBinding, DamageSourceKind, HandleType, PriceRule,
-    RewardRule, RulesActorLifeApi, RulesApi, RulesBottlesApi, RulesFallsApi, RulesHealsApi, RulesPricesApi, RulesRewardsApi,
-    RulesRupeesApi, RulesSkipsApi, RupeeRule, ScaleRule, SkipRule,
+    RewardRule, RulesActorLifeApi, RulesApi, RulesBottlesApi, RulesFallsApi, RulesHealsApi, RulesPricesApi,
+    RulesRewardsApi, RulesRupeesApi, RulesSkipsApi, RupeeRule, ScaleRule, SkipRule,
 };
 use crate::call::{CallCx, ModId};
 use crate::error::{ApiError, ApiResult};
@@ -179,7 +179,14 @@ fn arg(m: impl Into<String>) -> ApiError {
 }
 
 /// The scale, add, min and max of a life rule checked into `g`; `lo`: the least min and max.
-fn life_amounts(g: &mut LifeRule, scale: Option<f64>, add: Option<i64>, min: Option<i64>, max: Option<i64>, lo: i64) -> ApiResult<()> {
+fn life_amounts(
+    g: &mut LifeRule,
+    scale: Option<f64>,
+    add: Option<i64>,
+    min: Option<i64>,
+    max: Option<i64>,
+    lo: i64,
+) -> ApiResult<()> {
     if let Some(s) = scale {
         if !(0.0..=RULE_LIMIT as f64).contains(&s) {
             return Err(arg(format!("a rule's scale is 0 to {RULE_LIMIT}, not {s}")));
@@ -218,7 +225,14 @@ fn hash(s: &str) -> u32 {
 impl Services {
     /// A rule kept for the calling mod: its handle. `per_mod`: the most of this kind a mod holds (`None`: no limit
     /// of its own), `all`: the most of every mod's.
-    fn rule_add(&self, cx: &CallCx<'_>, rule: Rule, per_mod: Option<(usize, &str)>, all: (usize, &str), claim: Option<&str>) -> ApiResult<Handle> {
+    fn rule_add(
+        &self,
+        cx: &CallCx<'_>,
+        rule: Rule,
+        per_mod: Option<(usize, &str)>,
+        all: (usize, &str),
+        claim: Option<&str>,
+    ) -> ApiResult<Handle> {
         let main = cx.main()?;
         let id = cx.mod_id.clone();
         let kind = rule.kind();
@@ -291,7 +305,8 @@ impl Services {
         let r = self.rules.borrow();
         let mut out = Vec::new();
         for id in &order {
-            let mut mine: Vec<&Entry> = r.rules.iter().filter(|(_, o, e)| *o == id && e.rule.kind() == kind).map(|(_, _, e)| e).collect();
+            let mut mine: Vec<&Entry> =
+                r.rules.iter().filter(|(_, o, e)| *o == id && e.rule.kind() == kind).map(|(_, _, e)| e).collect();
             mine.sort_by_key(|e| e.order);
             out.extend(mine.into_iter().map(|e| e.rule.clone()));
         }
@@ -318,14 +333,21 @@ impl Services {
             }
             let ok = match kind {
                 Kind::Life => {
-                    let t: Vec<LifeRule> = rules.iter().filter_map(|x| if let Rule::Life(l) = x { Some(*l) } else { None }).collect();
+                    let t: Vec<LifeRule> =
+                        rules.iter().filter_map(|x| if let Rule::Life(l) = x { Some(*l) } else { None }).collect();
                     oot::rules::life_set(&t).is_ok()
                 }
                 Kind::Reward => {
-                    let drops: Vec<Reward> = rules.iter().filter_map(|x| if let Rule::Reward(d) = x { Some(*d) } else { None }).collect();
-                    let gifts: Vec<Gift> = rules.iter().filter_map(|x| if let Rule::Gift(g) = x { Some(*g) } else { None }).collect();
+                    let drops: Vec<Reward> =
+                        rules.iter().filter_map(|x| if let Rule::Reward(d) = x { Some(*d) } else { None }).collect();
+                    let gifts: Vec<Gift> =
+                        rules.iter().filter_map(|x| if let Rule::Gift(g) = x { Some(*g) } else { None }).collect();
                     // (the gifts' table only once a gift was ever added: a mod of drops alone publishes none)
-                    let gifts_ok = if gifts.is_empty() && !r.gifts_published { true } else { oot::rewards::gifts_set(&gifts).is_ok() };
+                    let gifts_ok = if gifts.is_empty() && !r.gifts_published {
+                        true
+                    } else {
+                        oot::rewards::gifts_set(&gifts).is_ok()
+                    };
                     if gifts_ok {
                         r.gifts_published = !gifts.is_empty();
                     }
@@ -343,15 +365,20 @@ impl Services {
                     oot::skips::set(&names).is_ok()
                 }
                 Kind::Price => {
-                    let t: Vec<Price> = rules.iter().filter_map(|x| if let Rule::Price { price, .. } = x { Some(*price) } else { None }).collect();
+                    let t: Vec<Price> = rules
+                        .iter()
+                        .filter_map(|x| if let Rule::Price { price, .. } = x { Some(*price) } else { None })
+                        .collect();
                     oot::rewards::prices_set(&t).is_ok()
                 }
                 Kind::Scale(k) => {
-                    let t: Vec<oot::rules::ScaleRule> = rules.iter().filter_map(|x| if let Rule::Scale(_, s) = x { Some(*s) } else { None }).collect();
+                    let t: Vec<oot::rules::ScaleRule> =
+                        rules.iter().filter_map(|x| if let Rule::Scale(_, s) = x { Some(*s) } else { None }).collect();
                     oot::rules::scale_set(k, &t).is_ok()
                 }
                 Kind::Bottle => {
-                    let t: Vec<Bottle> = rules.iter().filter_map(|x| if let Rule::Bottle(b) = x { Some(*b) } else { None }).collect();
+                    let t: Vec<Bottle> =
+                        rules.iter().filter_map(|x| if let Rule::Bottle(b) = x { Some(*b) } else { None }).collect();
                     oot::rewards::bottles_set(&t).is_ok()
                 }
             };
@@ -432,7 +459,9 @@ impl DamageRulesApi for Services {
                 g.source_kind = if k == DamageSourceKind::Player { SourceKind::Player } else { SourceKind::Other };
             }
             if let Some(s) = &w.source {
-                if s.r#type.as_deref().is_some_and(|t| !word_ok(t, TYPE_MAX)) || s.owner.as_deref().is_some_and(|t| !word_ok(t, TYPE_MAX)) {
+                if s.r#type.as_deref().is_some_and(|t| !word_ok(t, TYPE_MAX))
+                    || s.owner.as_deref().is_some_and(|t| !word_ok(t, TYPE_MAX))
+                {
                     return Err(arg(format!(
                         "a rule's where.source.type and .owner are actors' types, words of up to {TYPE_MAX} letters, digits and _ (as `Enemy_Octorok`)"
                     )));
@@ -472,7 +501,14 @@ impl Services {
         self.rule_add(cx, Rule::Life(g), Some((RULES_PER_MOD, &per)), (RULES_MAX, &all), None)
     }
 
-    fn scale_add(&self, cx: &CallCx<'_>, kind: ScaleKind, scale: f64, limit: f64, key: Option<u32>) -> ApiResult<Handle> {
+    fn scale_add(
+        &self,
+        cx: &CallCx<'_>,
+        kind: ScaleKind,
+        scale: f64,
+        limit: f64,
+        key: Option<u32>,
+    ) -> ApiResult<Handle> {
         if !(0.0..=limit).contains(&scale) {
             return Err(arg(format!("a rule's scale is 0 to {limit}, not {scale}")));
         }
@@ -489,7 +525,9 @@ impl Services {
                 return Err(ApiError::limit(per));
             }
             if all >= SCALES_MAX {
-                return Err(ApiError::limit(format!("no room for another heal, fall or rupee rule now ({SCALES_MAX} at most)")));
+                return Err(ApiError::limit(format!(
+                    "no room for another heal, fall or rupee rule now ({SCALES_MAX} at most)"
+                )));
             }
         }
         self.rule_add(cx, Rule::Scale(kind, rule), None, (usize::MAX, ""), None)
@@ -518,8 +556,9 @@ impl RulesActorLifeApi for Services {
                 g.map_hash = hash(m);
             }
             if let Some(p) = &w.placement {
-                g.placement = placement_id(p)
-                    .ok_or_else(|| arg("an actor-life rule's where.placement is a placement's id (16 hex digits, not all 0)"))?;
+                g.placement = placement_id(p).ok_or_else(|| {
+                    arg("an actor-life rule's where.placement is a placement's id (16 hex digits, not all 0)")
+                })?;
                 g.has_placement = true;
             }
         }
@@ -548,7 +587,13 @@ impl RulesRewardsApi for Services {
             if !item_ok(gives) {
                 return Err(arg("a reward's where.gives is an item by its actor's name (as Item_Melody_SariaSong)"));
             }
-            let mut g = Gift { giver: 0, map: MapName::EMPTY, gives: ItemName::new(gives), item: ItemName::new(item), count: 0 };
+            let mut g = Gift {
+                giver: 0,
+                map: MapName::EMPTY,
+                gives: ItemName::new(gives),
+                item: ItemName::new(item),
+                count: 0,
+            };
             if let Some(m) = &w.map {
                 if !word_ok(m, oot::layout::rewards::MAP_CAP - 1) {
                     return Err(arg("a reward's where.map is a map's name (as state().map gives it)"));
@@ -556,7 +601,8 @@ impl RulesRewardsApi for Services {
                 g.map = MapName::new(m);
             }
             if let Some(gv) = &w.giver {
-                g.giver = location_id(gv).ok_or_else(|| arg("a reward's where.giver is a placement's id (16 hex digits, not all 0)"))?;
+                g.giver = location_id(gv)
+                    .ok_or_else(|| arg("a reward's where.giver is a placement's id (16 hex digits, not all 0)"))?;
             }
             if let Some(c) = give.count {
                 let max = oot::layout::rewards::GIFT_COUNT_MAX;
@@ -588,11 +634,20 @@ impl RulesSkipsApi for Services {
         let cap = oot::layout::skips::NAME_CAP;
         let e = rule.event.as_deref().unwrap_or_default();
         if !word_ok(e, cap - 1) {
-            return Err(arg(format!("a skip is {{ event }}: the event's name, 1 to {} letters, digits and _", cap - 1)));
+            return Err(arg(format!(
+                "a skip is {{ event }}: the event's name, 1 to {} letters, digits and _",
+                cap - 1
+            )));
         }
         let per = format!("a mod may skip {SKIPS_PER_MOD} events at once (remove one first)");
         let all = format!("no room for another skip now ({SKIPS_PER_MOD} mods' skips at most)");
-        self.rule_add(cx, Rule::Skip(e.to_owned()), Some((SKIPS_PER_MOD, &per)), (oot::layout::skips::SKIPS_MAX, &all), None)
+        self.rule_add(
+            cx,
+            Rule::Skip(e.to_owned()),
+            Some((SKIPS_PER_MOD, &per)),
+            (oot::layout::skips::SKIPS_MAX, &all),
+            None,
+        )
     }
 }
 
@@ -622,11 +677,18 @@ impl RulesPricesApi for Services {
             p.map = hash(m);
         }
         if let Some(g) = &w.giver {
-            p.giver = placement_id(g).ok_or_else(|| arg("a price's where.giver is a placement's id (16 hex digits, not all 0)"))?;
+            p.giver = placement_id(g)
+                .ok_or_else(|| arg("a price's where.giver is a placement's id (16 hex digits, not all 0)"))?;
         }
         let n = oot::layout::rewards::PRICES_MAX;
         let per = format!("a mod may have {n} prices at once (remove one first)");
-        self.rule_add(cx, Rule::Price { price: p, has_map: w.map.is_some() }, Some((n, &per)), (n, "no room for another price now"), Some(PRICE_CLAIM))
+        self.rule_add(
+            cx,
+            Rule::Price { price: p, has_map: w.map.is_some() },
+            Some((n, &per)),
+            (n, "no room for another price now"),
+            Some(PRICE_CLAIM),
+        )
     }
 }
 

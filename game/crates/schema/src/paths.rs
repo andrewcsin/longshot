@@ -20,7 +20,8 @@ pub const OUT_PERMISSIONS: &str = "assets/modding/docs/permissions.md";
 /// The author's guide: hand-written, with blocks the schema fills (`<!-- generated:NAME -->`).
 pub const GUIDE: &str = "assets/modding/docs/scripting.md";
 /// The packages whose version is the API's (`"@longshot/api": "~0.1"` is a mod's `"api": "0.1"`).
-pub const PACKAGES: [&str; 2] = ["assets/modding/packages/api/package.json", "assets/modding/packages/mod-tools/package.json"];
+pub const PACKAGES: [&str; 2] =
+    ["assets/modding/packages/api/package.json", "assets/modding/packages/mod-tools/package.json"];
 /// The fake game's services, which must fake every function, event and record constant.
 pub const SERVICES: &str = "assets/modding/packages/mod-tools/lib/services.js";
 /// Where the script system mods are, the first one first: a folder of `game/mods/` hides the same name's in
@@ -40,7 +41,8 @@ pub const JS_SOURCES: [(&str, &str); 3] = [
     ("modapi/behaviour/runtime.js", "assets/modding/packages/mod-tools/lib/behaviour-runtime.js"),
 ];
 /// The shipped JavaScript that is no module of the API (the game's test runner), and the fake game's copy.
-pub const HOST_JS: [(&str, &str); 1] = [("modapi/testing/runner.js", "assets/modding/packages/mod-tools/lib/testing-runtime.js")];
+pub const HOST_JS: [(&str, &str); 1] =
+    [("modapi/testing/runner.js", "assets/modding/packages/mod-tools/lib/testing-runtime.js")];
 
 /// A file the schema names under `modapi/` (`modapi/ui/runtime.js`), in the repository at `root`.
 #[must_use]

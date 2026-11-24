@@ -348,7 +348,8 @@ fn anims_ok(d: &Json, what: &str) -> R {
         if m.as_object().is_some() {
             only(m, &["file", "order"], "an animation")?;
         }
-        let Some(f) = anim_file(m).filter(|f| file_ok(f) && (f.ends_with(".anim.bfres") || f.ends_with(".anim.bfres.zs")))
+        let Some(f) =
+            anim_file(m).filter(|f| file_ok(f) && (f.ends_with(".anim.bfres") || f.ends_with(".anim.bfres.zs")))
         else {
             bail!(
                 "{what}'s animations are .anim.bfres (or .anim.bfres.zs) files in the mod's folder, or {{ file, order }}"
@@ -644,7 +645,8 @@ fn place_ok(c: &Content, d: &Json) -> R<String> {
     {
         // (a name with another mod's word after its category: "<cat>_M<8 hex>_...")
         let rest = &actor.as_bytes()[at..];
-        let hex = rest.len() >= 11 && rest[10] == b'_' && rest[2..10].iter().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'));
+        let hex =
+            rest.len() >= 11 && rest[10] == b'_' && rest[2..10].iter().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'));
         if hex && &actor[at + 1..at + 10] != c.word {
             bail!("a placement's actor \"{}\" is another mod's: a mod places its own and the game's", cut(actor, 63));
         }
@@ -686,7 +688,10 @@ fn placement_id(s: &str) -> Option<u64> {
 fn change_file_ok(f: &str) -> bool {
     let Some(rest) = f.strip_prefix("Banc/") else { return false };
     let Some((folder, base)) = rest.split_once('/') else { return false };
-    if folder.is_empty() || folder.len() > 63 || base.contains('/') || !folder.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+    if folder.is_empty()
+        || folder.len() > 63
+        || base.contains('/')
+        || !folder.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
     {
         return false;
     }
@@ -827,8 +832,7 @@ fn add_ok(d: &Json, i: usize, ids: &mut Vec<String>) -> R {
             }
             if let Some(weights) = weights {
                 let ok = weights.as_array().is_some_and(|ws| {
-                    ws.len() == list.len()
-                        && ws.iter().all(|e| e.as_f64().is_some_and(|n| n > 0.0 && n <= 3.4e38))
+                    ws.len() == list.len() && ws.iter().all(|e| e.as_f64().is_some_and(|n| n > 0.0 && n <= 3.4e38))
                 });
                 if !ok {
                     bail!("{w}'s \"weights\" are one number above 0 a child");
@@ -837,10 +841,7 @@ fn add_ok(d: &Json, i: usize, ids: &mut Vec<String>) -> R {
         }
         Some(2) => {
             let ok = ch.is_some_and(|c| {
-                c.as_object().is_some()
-                    && count(c) == 2
-                    && node_ref_ok(c.get("true"))
-                    && node_ref_ok(c.get("false"))
+                c.as_object().is_some() && count(c) == 2 && node_ref_ok(c.get("true")) && node_ref_ok(c.get("false"))
             });
             if !ok {
                 bail!("{w}'s \"children\" is {{ true: <node>, false: <node> }}");
@@ -850,7 +851,8 @@ fn add_ok(d: &Json, i: usize, ids: &mut Vec<String>) -> R {
             if ch.is_some() {
                 bail!("{w}: a selector.int's children are its \"cases\" and \"default\"");
             }
-            let Some(list) = cases.and_then(Json::as_array).filter(|l| (1..=254).contains(&l.len()) && node_ref_ok(def))
+            let Some(list) =
+                cases.and_then(Json::as_array).filter(|l| (1..=254).contains(&l.len()) && node_ref_ok(def))
             else {
                 bail!("{w} has \"cases\" (1 to 254 of {{ is, child }}) and \"default\": a node");
             };
@@ -989,9 +991,7 @@ fn messages_ok(c: &Content, d: &Json) -> R<String> {
     }
     let labels = d.get("labels").and_then(Json::as_object).filter(|l| (1..=1024).contains(&l.len()));
     let Some(labels) = labels else {
-        bail!(
-            "a message file's \"labels\" is an object of 1 to 1024 labels and their texts: {{ \"Hello\": \"Hi!\" }}"
-        );
+        bail!("a message file's \"labels\" is an object of 1 to 1024 labels and their texts: {{ \"Hello\": \"Hi!\" }}");
     };
     for (k, m) in labels {
         if !label_ok(k) {

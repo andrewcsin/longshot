@@ -210,7 +210,12 @@ impl<'a> GuestCtx<'a> {
 
     /// [`call`](Self::call) with what `opts` adds: x0, s0 and s1 after the call. Every register of this context is put
     /// back afterwards, as for `call`.
-    pub fn call_with(&mut self, f: GameFn, opts: CallOpts, args: &[u64]) -> Result<host_sys::call::CallResult, CallError> {
+    pub fn call_with(
+        &mut self,
+        f: GameFn,
+        opts: CallOpts,
+        args: &[u64],
+    ) -> Result<host_sys::call::CallResult, CallError> {
         if args.len() > 8 {
             return Err(CallError::TooManyArguments(args.len()));
         }
@@ -243,11 +248,7 @@ pub fn call_own_thread(f: GameFn, args: &[u64]) -> Result<u64, CallError> {
 }
 
 /// [`call_own_thread`] with what `opts` adds: x0, s0 and s1 after the call.
-pub fn call_own_thread_with(
-    f: GameFn,
-    opts: CallOpts,
-    args: &[u64],
-) -> Result<host_sys::call::CallResult, CallError> {
+pub fn call_own_thread_with(f: GameFn, opts: CallOpts, args: &[u64]) -> Result<host_sys::call::CallResult, CallError> {
     if args.len() > 8 {
         return Err(CallError::TooManyArguments(args.len()));
     }
@@ -318,8 +319,15 @@ mod tests {
     #[test]
     fn an_own_thread_call_needs_a_guest_thread_and_its_own_context() {
         host_sys::fake::reset();
-        host_sys::fake::add_function(0x8010_0000, |args| host_sys::call::CallResult { x0: args[0] + 1, ..Default::default() });
-        assert_eq!(call_own_thread(GameFn(0x8010_0000), &[1]), Err(CallError::NotGuestThread(0x8010_0000)), "no guest thread");
+        host_sys::fake::add_function(0x8010_0000, |args| host_sys::call::CallResult {
+            x0: args[0] + 1,
+            ..Default::default()
+        });
+        assert_eq!(
+            call_own_thread(GameFn(0x8010_0000), &[1]),
+            Err(CallError::NotGuestThread(0x8010_0000)),
+            "no guest thread"
+        );
         assert_eq!(CallError::NotGuestThread(0).code(), 3);
         host_sys::fake::set_own_sp(Some(0x7000));
         assert_eq!(call_own_thread(GameFn(0x8010_0000), &[1]), Ok(2));

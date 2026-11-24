@@ -141,7 +141,8 @@ impl Tool {
         }
         if paths::is_typescript(name) {
             let tsx = name.to_ascii_lowercase().ends_with(".tsx");
-            text = crate::ts::transform(&text, name, tsx, false).map(|(code, _)| code).map_err(|e| cx.throw_syntax(&e))?;
+            text =
+                crate::ts::transform(&text, name, tsx, false).map(|(code, _)| code).map_err(|e| cx.throw_syntax(&e))?;
         }
         let compiled = cx.compile_module(&text, name)?;
         let m = cx.module_def(&compiled).ok_or_else(|| cx.throw_internal("not a module"))?;
@@ -151,7 +152,14 @@ impl Tool {
     }
 
     /// A realm's import, named by the command's linker (`realmLink`): the name of the record it gives.
-    fn realm_normalize(&self, cx: &Context, realm: usize, base: &str, name: &str, attributes: &Val) -> JsResult<String> {
+    fn realm_normalize(
+        &self,
+        cx: &Context,
+        realm: usize,
+        base: &str,
+        name: &str,
+        attributes: &Val,
+    ) -> JsResult<String> {
         let linker = self.realms.borrow()[realm].as_ref().and_then(|r| r.linker.clone());
         let Some(linker) = linker else {
             return Err(cx.throw_type(&format!("import \"{name}\" in {base}: this context links only in link()")));
@@ -169,7 +177,8 @@ impl Tool {
                 None => Err("not a module of this run"),
             }
         };
-        let target = target.map_err(|why| cx.throw_type(&format!("import \"{name}\" in {base}: the linker gave {why}")))?;
+        let target =
+            target.map_err(|why| cx.throw_type(&format!("import \"{name}\" in {base}: the linker gave {why}")))?;
         if let Some(r) = self.realms.borrow_mut()[realm].as_mut() {
             r.by_name.insert(target.clone(), mid);
         }
@@ -224,7 +233,13 @@ pub(super) fn settled_now(cx: &Context, v: Val, who: &str) -> JsResult<Val> {
 
 /// A realm module's record index: a number, or an object's `__mid` (lib/vm.js's module objects).
 pub(super) fn record_index(cx: &Context, v: &Val) -> JsResult<usize> {
-    let n = if cx.is_number(v) { v.clone() } else if cx.is_object(v) { cx.get(v, "__mid")? } else { cx.undefined() };
+    let n = if cx.is_number(v) {
+        v.clone()
+    } else if cx.is_object(v) {
+        cx.get(v, "__mid")?
+    } else {
+        cx.undefined()
+    };
     if !cx.is_number(&n) {
         return Err(cx.throw_type("not a module of this run (a vm module made here)"));
     }
@@ -397,9 +412,9 @@ fn run_loop(tool: &Rc<Tool>, cx: &Context, entry: &Path, first: usize) -> i32 {
             Job::None => {}
         }
         let g = cx.global();
-        let next = cx.get(&g, "__modtoolTimers").and_then(|f| {
-            if cx.is_function(&f) { cx.call(&f, &g, &[]).and_then(|v| cx.to_i32(&v)) } else { Ok(-1) }
-        });
+        let next = cx
+            .get(&g, "__modtoolTimers")
+            .and_then(|f| if cx.is_function(&f) { cx.call(&f, &g, &[]).and_then(|v| cx.to_i32(&v)) } else { Ok(-1) });
         let ms = match next {
             Ok(ms) => ms,
             Err(_) => {

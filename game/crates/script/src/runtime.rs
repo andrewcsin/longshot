@@ -23,12 +23,14 @@ use api::{Context as Place, ModId};
 use game_sites::MainThread;
 use host_sys::time::{now_ns, thread_cpu_ns};
 
-use crate::budget::{Cost, Deadline, Deadlines, FaultWindow, History, Past, Slow, cost_line, cut, frame_average, gc_plan};
+use crate::budget::{
+    Cost, Deadline, Deadlines, FaultWindow, History, Past, Slow, cost_line, cut, frame_average, gc_plan,
+};
 use crate::engine::{HeapCounter, HeapStats, RuntimeHost};
 use crate::error::{EngineError, Fault, FaultKind};
 use crate::limits::{
-    DESCRIBE_NS, ENTRY_NS, HEAP_LIMIT, MOD_FRAME_FAULT_NS, MOD_FRAME_WARN_NS, OVERRUN_STOP_NS,
-    REJECTIONS_KEPT, STRAY_POLLS, WALL_FACTOR, WALL_MIN_NS, WARN_EVERY_NS,
+    DESCRIBE_NS, ENTRY_NS, HEAP_LIMIT, MOD_FRAME_FAULT_NS, MOD_FRAME_WARN_NS, OVERRUN_STOP_NS, REJECTIONS_KEPT,
+    STRAY_POLLS, WALL_FACTOR, WALL_MIN_NS, WARN_EVERY_NS,
 };
 use crate::qjs::lend::LentRef;
 use crate::qjs::{Context, Hooks, Job, JsResult, ModuleDef, PromiseState, Thrown, Val};
@@ -426,7 +428,9 @@ impl ModState {
         match first {
             None if more > 0 => Some(format!("{more} promises were rejected and nothing handled them")),
             None => None,
-            Some(reason) => Some(format!("a promise was rejected and nothing handled it: {}", cut(&self.describe(&reason), 239))),
+            Some(reason) => {
+                Some(format!("a promise was rejected and nothing handled it: {}", cut(&self.describe(&reason), 239)))
+            }
         }
     }
 
@@ -468,16 +472,13 @@ impl ModState {
             let s = text("message");
             let st = text("stack");
             // the stack's first frame: "    at f (/main.js:3:9)"
-            let at = st
-                .as_deref()
-                .and_then(|st| st.find("at ").map(|i| &st[i..]))
-                .map(|a| {
-                    let line = a.split('\n').next().unwrap_or("");
-                    self.srcmaps
-                        .borrow_mut()
-                        .map_text(&self.root, &self.label, line, 480)
-                        .unwrap_or_else(|| line.to_string())
-                });
+            let at = st.as_deref().and_then(|st| st.find("at ").map(|i| &st[i..])).map(|a| {
+                let line = a.split('\n').next().unwrap_or("");
+                self.srcmaps
+                    .borrow_mut()
+                    .map_text(&self.root, &self.label, line, 480)
+                    .unwrap_or_else(|| line.to_string())
+            });
             out = format!(
                 "{}: {}{}",
                 n.as_deref().unwrap_or("Error"),
@@ -652,7 +653,11 @@ impl ModState {
             over = true;
         } else if ok && wall > wall_cap {
             // (a wait in native code past the hard cap: a hang, whatever the CPU did)
-            what = format!("it ran {:.1} ms on the wall clock, over its {:.0} ms hard cap", say_ms(wall), say_ms(wall_cap));
+            what = format!(
+                "it ran {:.1} ms on the wall clock, over its {:.0} ms hard cap",
+                say_ms(wall),
+                say_ms(wall_cap)
+            );
             ok = false;
             over = true;
         }
@@ -823,7 +828,10 @@ impl ModState {
         }
         let _ = kind;
         if stop {
-            self.stop(&format!("stopped after {} faults in a minute; the last, in {at}: {what}", crate::limits::FAULTS));
+            self.stop(&format!(
+                "stopped after {} faults in a minute; the last, in {at}: {what}",
+                crate::limits::FAULTS
+            ));
         }
     }
 
@@ -1057,11 +1065,14 @@ impl QuickJs {
         let shared = Shared::new(crate::bind::tables::tables(), natives, hooks, Arc::new(Settlements::default()));
         Self { shared }
     }
-
 }
 
 /// Makes a runtime on `shared`: its context, the API's objects and the prelude (under the entry's budget).
-pub(crate) fn make(host: RuntimeHost, limits: &crate::engine::Limits, shared: &Rc<Shared>) -> Result<Rc<ModState>, EngineError> {
+pub(crate) fn make(
+    host: RuntimeHost,
+    limits: &crate::engine::Limits,
+    shared: &Rc<Shared>,
+) -> Result<Rc<ModState>, EngineError> {
     let m = ModState::create(host, limits.heap, limits.stack, Rc::clone(shared))?;
     m.cx.update_stack_top();
     m.deadline_in(ENTRY_NS);
@@ -1115,7 +1126,12 @@ impl crate::engine::Runtime for QjsRuntime {
         self.state.run_entry(path, deadline.budget_ns).map_err(|why| Fault::new(FaultKind::Entry, "its entry", why))
     }
 
-    fn call(&mut self, callback: api::CallbackId, args: &[api::Value], deadline: Deadline) -> Result<api::Value, Fault> {
+    fn call(
+        &mut self,
+        callback: api::CallbackId,
+        args: &[api::Value],
+        deadline: Deadline,
+    ) -> Result<api::Value, Fault> {
         let s = &self.state;
         let at = "a callback";
         let Some(f) = crate::bind::callback_fn(s, callback.0) else {

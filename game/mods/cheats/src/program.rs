@@ -739,7 +739,13 @@ mod tests {
         );
         assert_eq!(
             one(&[0xA812_0410, 0x40]),
-            Op::StoreReg { width: Width::B8, src: 1, addr_reg: 2, increment: false, at: StoreAt::RegionPlusImm(1, 0x40) }
+            Op::StoreReg {
+                width: Width::B8,
+                src: 1,
+                addr_reg: 2,
+                increment: false,
+                at: StoreAt::RegionPlusImm(1, 0x40)
+            }
         );
         assert_eq!(
             one(&[0xC045_1010, 0x10]),

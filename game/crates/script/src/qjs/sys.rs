@@ -239,7 +239,8 @@ unsafe extern "C" {
     pub fn JS_GetPropertyInt64(ctx: *mut JSContext, obj: JSValue, idx: i64) -> JSValue;
     pub fn JS_SetPropertyUint32(ctx: *mut JSContext, obj: JSValue, idx: u32, val: JSValue) -> c_int;
     pub fn JS_HasProperty(ctx: *mut JSContext, obj: JSValue, prop: JSAtom) -> c_int;
-    pub fn JS_DefinePropertyValue(ctx: *mut JSContext, obj: JSValue, prop: JSAtom, val: JSValue, flags: c_int) -> c_int;
+    pub fn JS_DefinePropertyValue(ctx: *mut JSContext, obj: JSValue, prop: JSAtom, val: JSValue, flags: c_int)
+    -> c_int;
     pub fn JS_DefinePropertyValueStr(
         ctx: *mut JSContext,
         obj: JSValue,
@@ -247,8 +248,13 @@ unsafe extern "C" {
         val: JSValue,
         flags: c_int,
     ) -> c_int;
-    pub fn JS_DefinePropertyValueUint32(ctx: *mut JSContext, obj: JSValue, idx: u32, val: JSValue, flags: c_int)
-    -> c_int;
+    pub fn JS_DefinePropertyValueUint32(
+        ctx: *mut JSContext,
+        obj: JSValue,
+        idx: u32,
+        val: JSValue,
+        flags: c_int,
+    ) -> c_int;
     pub fn JS_GetOwnPropertyNames(
         ctx: *mut JSContext,
         ptab: *mut *mut JSPropertyEnum,
@@ -272,8 +278,13 @@ unsafe extern "C" {
 
     // ---- calls, code, exceptions
     pub fn JS_Call(ctx: *mut JSContext, f: JSValue, this: JSValue, argc: c_int, argv: *const JSValue) -> JSValue;
-    pub fn JS_Eval(ctx: *mut JSContext, input: *const c_char, len: usize, filename: *const c_char, flags: c_int)
-    -> JSValue;
+    pub fn JS_Eval(
+        ctx: *mut JSContext,
+        input: *const c_char,
+        len: usize,
+        filename: *const c_char,
+        flags: c_int,
+    ) -> JSValue;
     pub fn JS_EvalFunction(ctx: *mut JSContext, fun: JSValue) -> JSValue;
     pub fn JS_Throw(ctx: *mut JSContext, obj: JSValue) -> JSValue;
     pub fn JS_GetException(ctx: *mut JSContext) -> JSValue;

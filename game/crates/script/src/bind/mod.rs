@@ -423,7 +423,12 @@ fn subscribe(m: &ModState, what: &str, sub: Sub) -> JsResult<Val> {
 fn no_options(m: &ModState, what: &str, args: &[Val]) -> JsResult<()> {
     let cx = &m.cx;
     if args.is_empty() || !cx.is_function(&args[0]) {
-        return Err(throw_error(m, ErrorClass::Argument, &format!("{what} needs a function as its first argument"), &[]));
+        return Err(throw_error(
+            m,
+            ErrorClass::Argument,
+            &format!("{what} needs a function as its first argument"),
+            &[],
+        ));
     }
     if args.len() > 2 {
         let msg = format!("{what} takes a listener and its options, given {} arguments", args.len());
@@ -472,7 +477,8 @@ fn api_on(m: &ModState, ei: usize, args: &[Val]) -> JsResult<Val> {
             let msg = format!("{what} needs a function as its first argument");
             return Err(throw_error(m, ErrorClass::Argument, &msg, &[]));
         }
-        let refused = |why: String| throw_error(m, ErrorClass::Argument, &format!("{what}: its filter ({}) {why}", fl.name), &[]);
+        let refused =
+            |why: String| throw_error(m, ErrorClass::Argument, &format!("{what}: its filter ({}) {why}", fl.name), &[]);
         let rec = match values::to_fields(m, &args[1])? {
             Arg::Ok(v) => v,
             Arg::Refused(why) => return Err(refused(why)),
@@ -503,7 +509,9 @@ fn api_on(m: &ModState, ei: usize, args: &[Val]) -> JsResult<Val> {
         let refused = match &matcher {
             Some(f) => {
                 let watched = watched_now(m, ei);
-                m.shared.full.with(|s| s.and_then(|s| m.shared.hooks.watch_refused(s, &m.id, ev.path, f, &watched).err()))
+                m.shared
+                    .full
+                    .with(|s| s.and_then(|s| m.shared.hooks.watch_refused(s, &m.id, ev.path, f, &watched).err()))
             }
             None => None,
         };
@@ -596,7 +604,11 @@ pub(crate) fn subscriptions(m: &ModState, ei: usize) -> Vec<(ModId, Option<Value
         return Vec::new();
     }
     let b = m.bind.borrow();
-    b.subs.iter().filter(|s| s.kind == SubKind::Event(ei) && s.func.is_some()).map(|s| (m.id.clone(), s.matcher.clone())).collect()
+    b.subs
+        .iter()
+        .filter(|s| s.kind == SubKind::Event(ei) && s.func.is_some())
+        .map(|s| (m.id.clone(), s.matcher.clone()))
+        .collect()
 }
 
 /// Every mod's live subscription to event `ei` on this thread (the mods' runtimes, the one asking among them): what a
@@ -771,7 +783,13 @@ pub(crate) fn run_filter(m: &ModState, fi: usize, f: &Val, draft: &mut Value, at
 /// The draft as it came back (own data properties only, read with a deadline of its own) and the listener's answer
 /// (`None`: it returned nothing or null); `None` when it is gone, threw or ran out of time, or its draft is no plain
 /// record (a fault).
-pub(crate) fn hook_filter(m: &ModState, cb: u32, draft: &Value, answer: bool, at: &str) -> Option<(Value, Option<bool>)> {
+pub(crate) fn hook_filter(
+    m: &ModState,
+    cb: u32,
+    draft: &Value,
+    answer: bool,
+    at: &str,
+) -> Option<(Value, Option<bool>)> {
     let f = callback_fn(m, cb)?;
     let cx = &m.cx;
     // (deep in the game's code: the stack check anchored here)
@@ -906,10 +924,8 @@ pub(crate) fn settle_as(m: &ModState, id: u64, settled: &Settled, delivered: boo
         Err(Thrown) => {
             m.cx.clear_exception();
             let p = m.bind.borrow_mut().promises.remove(i);
-            let why = format!(
-                "the answer does not fit in the mod's heap ({} MB): ask for less",
-                m.cx.heap().limit() >> 20
-            );
+            let why =
+                format!("the answer does not fit in the mod's heap ({} MB): ask for less", m.cx.heap().limit() >> 20);
             finish(m, &Pending { parts: None, ..p }, &Err(ApiError::limit(why)), false);
         }
     }
@@ -978,7 +994,8 @@ impl CallHost for CallHostImpl<'_> {
                 return p;
             }
             if b.promises.len() >= PROMISES {
-                b.call.promise_refused = Some(format!("a mod may have {PROMISES} of the API's Promises waiting at once"));
+                b.call.promise_refused =
+                    Some(format!("a mod may have {PROMISES} of the API's Promises waiting at once"));
                 return p;
             }
         }
@@ -1150,7 +1167,10 @@ fn run_thunk(m: &ModState, thunk: Thunk, vals: &[Value]) -> (ApiResult<Value>, u
 /// service calls now (`CallHost::call_now`) may call the API again: the services are shared (`&self`, each service's
 /// state in a cell of its own, never borrowed across a call back into a script), and what the outer call holds of the
 /// adapter's is put back after it ([`CallFrame`]).
-fn run_with(m: &ModState, call: impl FnOnce(&dyn ApiServices, &mut CallCx<'_>) -> ApiResult<Value>) -> (ApiResult<Value>, u64) {
+fn run_with(
+    m: &ModState,
+    call: impl FnOnce(&dyn ApiServices, &mut CallCx<'_>) -> ApiResult<Value>,
+) -> (ApiResult<Value>, u64) {
     m.shared.services.with(|svc| {
         let Some(svc) = svc else {
             // (code run outside any host call: nothing the engine does runs a script so, but say it rather than fail)
@@ -1328,7 +1348,12 @@ pub(crate) fn api_call(m: &ModState, fi: usize, this_handle: Option<Handle>, arg
                     let slot = m.bind.borrow().subs.iter().position(|s| s.id == id && s.func.is_some());
                     match slot {
                         Some(slot) => subscription(m, id, slot),
-                        None => Err(throw_error(m, ErrorClass::Host, &format!("{what}: no callback (a bug in Longshot)"), &[])),
+                        None => Err(throw_error(
+                            m,
+                            ErrorClass::Host,
+                            &format!("{what}: no callback (a bug in Longshot)"),
+                            &[],
+                        )),
                     }
                 }
                 None => Err(throw_error(m, ErrorClass::Host, &format!("{what}: no callback (a bug in Longshot)"), &[])),
@@ -1369,7 +1394,9 @@ pub(crate) fn api_call(m: &ModState, fi: usize, this_handle: Option<Handle>, arg
 pub(crate) fn keyed_result(m: &ModState, key: u64, frame: u64, v: &Value) -> JsResult<Val> {
     {
         let b = m.bind.borrow();
-        if let Some(Some((_, _, js))) = b.keyed.iter().find(|k| matches!(k, Some((kk, fr, _)) if *kk == key && *fr == frame)) {
+        if let Some(Some((_, _, js))) =
+            b.keyed.iter().find(|k| matches!(k, Some((kk, fr, _)) if *kk == key && *fr == frame))
+        {
             return Ok(js.clone());
         }
     }
@@ -1487,19 +1514,17 @@ fn bind(m: &ModState) -> Result<(), EngineError> {
     for c in &t.consts {
         let v = match c.value {
             tables::ConstValue::Str(s) => js(m, cx.string(s), setup_err)?,
-            tables::ConstValue::Get(get) => {
-                match run_with(m, get).0 {
-                    Ok(v) => js(m, values::to_js(m, &v, true), setup_err)?,
-                    Err(e) => {
-                        let why = format!("{}: {}", e.class.name(), e.message);
-                        host_sys::log::error(&format!(
-                            "script runtime: the constant {} could not be read ({why}: a bug in Longshot)",
-                            c.name
-                        ));
-                        return Err(EngineError::Bind(format!("the constant {} could not be read", c.name)));
-                    }
+            tables::ConstValue::Get(get) => match run_with(m, get).0 {
+                Ok(v) => js(m, values::to_js(m, &v, true), setup_err)?,
+                Err(e) => {
+                    let why = format!("{}: {}", e.class.name(), e.message);
+                    host_sys::log::error(&format!(
+                        "script runtime: the constant {} could not be read ({why}: a bug in Longshot)",
+                        c.name
+                    ));
+                    return Err(EngineError::Bind(format!("the constant {} could not be read", c.name)));
                 }
-            }
+            },
         };
         js(m, cx.define(&ns[c.ns], c.name, v, JS_PROP_ENUMERABLE), setup_err)?;
     }

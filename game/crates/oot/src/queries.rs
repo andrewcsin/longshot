@@ -381,10 +381,13 @@ mod tests {
         fake::write_u64(actor(0) + 0x270, components(0));
         assert_eq!(answers.set(Query::Dead, &given, &mut |_| panic!("as published")), 2);
         // none: taken back, once
-        assert_eq!(answers.set(Query::Dead, &[], &mut |t| {
-            tables.push(t);
-            true
-        }), 0);
+        assert_eq!(
+            answers.set(Query::Dead, &[], &mut |t| {
+                tables.push(t);
+                true
+            }),
+            0
+        );
         assert!(tables.last().unwrap().is_none());
         assert_eq!(answers.set(Query::Dead, &[], &mut |_| panic!("nothing up")), 0);
     }

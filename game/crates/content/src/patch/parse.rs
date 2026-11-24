@@ -2,7 +2,9 @@
 //! `mod_patch_parse` and the `read_*_op` functions). Every message is the C's.
 
 use super::value::{self, Value};
-use super::{FLAG_TEXT, FLAG_VALUES, FlagKind, KEY_MAX, MAX, OPS, OpKind, PARTS, Patch, PatchError, PatchKind, PatchOp};
+use super::{
+    FLAG_TEXT, FLAG_VALUES, FlagKind, KEY_MAX, MAX, OPS, OpKind, PARTS, Patch, PatchError, PatchKind, PatchOp,
+};
 use super::{flag_hash, name_ok};
 use crate::byml::kind;
 use crate::json::{self, JsonError};
@@ -172,7 +174,9 @@ fn read_op(o: &Value) -> Result<PatchOp, Why> {
             return Err(format!("an op has the key \"{}\", which is not one of op, path, value, type", cut(k, 60)));
         }
     }
-    let Some(Value::Str(name)) = o.get("op") else { return Err("an op without \"op\" (set, add or remove)".to_owned()) };
+    let Some(Value::Str(name)) = o.get("op") else {
+        return Err("an op without \"op\" (set, add or remove)".to_owned());
+    };
     let kind = match name.as_str() {
         "set" => OpKind::Set,
         "add" => OpKind::Add,
@@ -215,7 +219,8 @@ fn read_row_op(o: &Value) -> Result<PatchOp, Why> {
             }
             if val.is_some() == from.is_some() {
                 return Err(
-                    "an add op has \"value\" (the row) or \"from\" (the key of the row it copies), one of them".to_owned()
+                    "an add op has \"value\" (the row) or \"from\" (the key of the row it copies), one of them"
+                        .to_owned(),
                 );
             }
             if val.is_some_and(|v| !matches!(v, Value::Obj(_))) {
@@ -404,7 +409,11 @@ fn reset_ok(reset: Option<&Value>) -> Result<(), Why> {
 
 /// A flags op.
 fn read_flag_op(o: &Value) -> Result<PatchOp, Why> {
-    keys_only(o, &["op", "name", "kind", "default", "values", "reset", "saved"], "op, name, kind, default, values, reset, saved")?;
+    keys_only(
+        o,
+        &["op", "name", "kind", "default", "values", "reset", "saved"],
+        "op, name, kind, default, values, reset, saved",
+    )?;
     let (dflt, values, reset, saved) = (o.get("default"), o.get("values"), o.get("reset"), o.get("saved"));
     if o.get("op").and_then(Value::as_str) != Some("add") {
         return Err("a flag is only added (\"op\": \"add\"; the game's own are not changed or removed)".to_owned());
@@ -441,9 +450,11 @@ fn read_flag_op(o: &Value) -> Result<PatchOp, Why> {
         return Ok(op);
     }
     if saved.is_some() {
-        return Err("only a bool64 flag is saved yet: a saved flag of another kind would move the offsets of the save \
+        return Err(
+            "only a bool64 flag is saved yet: a saved flag of another kind would move the offsets of the save \
                     (docs/dev/reference/content.md#new-flags-in-the-games-list)"
-            .to_owned());
+                .to_owned(),
+        );
     }
     if kind == FlagKind::Enum {
         let vs = match values {
@@ -480,7 +491,10 @@ fn read_flag_op(o: &Value) -> Result<PatchOp, Why> {
 fn target_ok(t: &str) -> bool {
     !t.is_empty()
         && t.split('/').all(|p| {
-            !p.is_empty() && p != "." && p != ".." && !p.bytes().any(|c| c < 0x20 || c == 0x7F || c == b'\\' || c == b':')
+            !p.is_empty()
+                && p != "."
+                && p != ".."
+                && !p.bytes().any(|c| c < 0x20 || c == 0x7F || c == b'\\' || c == b':')
         })
 }
 
@@ -548,7 +562,8 @@ pub(super) fn parse(text: &[u8]) -> Result<Patch, PatchError> {
     let create = root.get("create");
     if create.is_some_and(|c| kind != PatchKind::Texts || !matches!(c, Value::Bool(_))) {
         return Err(file(
-            "\"create\" (true or false) goes with \"texts\": the message file made when the archive lacks it".to_owned(),
+            "\"create\" (true or false) goes with \"texts\": the message file made when the archive lacks it"
+                .to_owned(),
         ));
     }
     let target = match root.get("target") {
@@ -628,21 +643,54 @@ mod tests {
     #[test]
     fn refuses_with_the_cs_words() {
         assert_eq!(err("[1]"), "line 1: the file is not one JSON object");
-        assert_eq!(err("{\"target\": \"a\",\n \"x\": 1}"), "line 2: the key \"x\" is not target, ops, rows, placements, texts, flags, column, file or create");
-        assert_eq!(err(r#"{"target": "a", "ops": [], "rows": []}"#), "line 1: one kind of ops a file: ops, rows, placements, texts or flags");
+        assert_eq!(
+            err("{\"target\": \"a\",\n \"x\": 1}"),
+            "line 2: the key \"x\" is not target, ops, rows, placements, texts, flags, column, file or create"
+        );
+        assert_eq!(
+            err(r#"{"target": "a", "ops": [], "rows": []}"#),
+            "line 1: one kind of ops a file: ops, rows, placements, texts or flags"
+        );
         assert_eq!(err(r#"{"target": "/a", "ops": [1]}"#).split(':').next(), Some("line 1"));
-        assert_eq!(err(r#"{"target": "a/../b", "ops": [1]}"#), "line 1: the target \"a/../b\" is not a path inside the RomFS (no leading '/', '\\', ':', empty, \".\" or \"..\" part)");
+        assert_eq!(
+            err(r#"{"target": "a/../b", "ops": [1]}"#),
+            "line 1: the target \"a/../b\" is not a path inside the RomFS (no leading '/', '\\', ':', empty, \".\" or \"..\" part)"
+        );
         assert_eq!(err(r#"{"target": "a", "ops": []}"#), "line 1: no \"ops\" (an array of one op or more)");
         assert_eq!(err(r#"{"target": "a", "ops": [{"op": "set", "path": "x"}]}"#), "op 1: a set op without a value");
-        assert_eq!(err(r#"{"target": "a", "ops": [{"op": "remove", "path": "x", "type": "int"}]}"#), "op 1: a remove op with a type");
-        assert_eq!(err(r#"{"target": "a", "ops": [{"op": "set", "path": "x/", "value": 1}]}"#), "op 1: the path \"x/\" ends with '/'");
-        assert_eq!(err(r#"{"target": "a", "ops": [{"op": "set", "path": "x//y", "value": 1}]}"#), "op 1: the path \"x//y\" has an empty part");
-        assert_eq!(err(r#"{"target": "a", "ops": [{"op": "set", "path": "x~2", "value": 1}]}"#), "op 1: the path \"x~2\" has a '~' that is not ~0 or ~1");
-        assert_eq!(err(r#"{"target": "a", "ops": [{"op": "set", "path": "/", "value": 1}]}"#), "op 1: an op's path is empty (the document's root cannot be set, added or removed)");
-        assert_eq!(err(r#"{"target": "a", "ops": [{"op": "set", "path": "x", "value": 1, "type": "word"}]}"#), "op 1: the type \"word\" is not one of bool, int, uint, float, int64, uint64, double, string, null");
-        assert!(err(r#"{"target": "a", "ops": [{"op": "set", "path": "x", "value": 1, "value": 2}]}"#).starts_with("line 1: the key \"value\" twice"));
+        assert_eq!(
+            err(r#"{"target": "a", "ops": [{"op": "remove", "path": "x", "type": "int"}]}"#),
+            "op 1: a remove op with a type"
+        );
+        assert_eq!(
+            err(r#"{"target": "a", "ops": [{"op": "set", "path": "x/", "value": 1}]}"#),
+            "op 1: the path \"x/\" ends with '/'"
+        );
+        assert_eq!(
+            err(r#"{"target": "a", "ops": [{"op": "set", "path": "x//y", "value": 1}]}"#),
+            "op 1: the path \"x//y\" has an empty part"
+        );
+        assert_eq!(
+            err(r#"{"target": "a", "ops": [{"op": "set", "path": "x~2", "value": 1}]}"#),
+            "op 1: the path \"x~2\" has a '~' that is not ~0 or ~1"
+        );
+        assert_eq!(
+            err(r#"{"target": "a", "ops": [{"op": "set", "path": "/", "value": 1}]}"#),
+            "op 1: an op's path is empty (the document's root cannot be set, added or removed)"
+        );
+        assert_eq!(
+            err(r#"{"target": "a", "ops": [{"op": "set", "path": "x", "value": 1, "type": "word"}]}"#),
+            "op 1: the type \"word\" is not one of bool, int, uint, float, int64, uint64, double, string, null"
+        );
+        assert!(
+            err(r#"{"target": "a", "ops": [{"op": "set", "path": "x", "value": 1, "value": 2}]}"#)
+                .starts_with("line 1: the key \"value\" twice")
+        );
         let too_many = "/a".repeat(PARTS + 1);
-        assert!(err(&format!(r#"{{"target": "a", "ops": [{{"op": "remove", "path": "{too_many}"}}]}}"#)).contains("more than 64 parts"));
+        assert!(
+            err(&format!(r#"{{"target": "a", "ops": [{{"op": "remove", "path": "{too_many}"}}]}}"#))
+                .contains("more than 64 parts")
+        );
         assert_eq!(parse(&vec![b' '; MAX]).unwrap_err(), PatchError::TooLarge { max: MAX });
     }
 
@@ -719,13 +767,36 @@ mod tests {
         assert_eq!(p.ops[0].hash, u64::from(flag_hash(b"M1a2b3c4d.Count")));
         assert_eq!(p.ops[2].hash, 0x1a2b_3c4d_5e6f_7081);
         let bad = |op: &str| err(&format!(r#"{{"target": "t", "flags": [{op}]}}"#));
-        assert_eq!(bad(r#"{"op": "set", "name": "x", "kind": "bool"}"#), "op 1: a flag is only added (\"op\": \"add\"; the game's own are not changed or removed)");
-        assert_eq!(bad(r#"{"op": "add", "name": "x", "kind": "int", "default": 1.5}"#), "op 1: an int flag's default is a whole number of 32 bits (-2147483648 to 2147483647)");
+        assert_eq!(
+            bad(r#"{"op": "set", "name": "x", "kind": "bool"}"#),
+            "op 1: a flag is only added (\"op\": \"add\"; the game's own are not changed or removed)"
+        );
+        assert_eq!(
+            bad(r#"{"op": "add", "name": "x", "kind": "int", "default": 1.5}"#),
+            "op 1: an int flag's default is a whole number of 32 bits (-2147483648 to 2147483647)"
+        );
         assert_eq!(bad(r#"{"op": "add", "name": "x", "kind": "bool", "saved": true}"#).split(':').next(), Some("op 1"));
-        assert_eq!(bad(r#"{"op": "add", "name": "x", "kind": "enum", "values": ["A", "A"]}"#), "op 1: an enum flag's values are named twice (\"A\")");
-        assert_eq!(bad(r#"{"op": "add", "name": "x", "kind": "enum", "values": ["A"], "default": "C"}"#), "op 1: an enum flag's default is one of its \"values\"");
-        assert_eq!(bad(r#"{"op": "add", "name": "0x1", "kind": "bool64", "saved": true}"#), "op 1: a bool64 flag's \"name\" is its 64-bit key: \"0x\" and 16 hex digits (a placement's id)");
-        assert_eq!(bad(r#"{"op": "add", "name": "x", "kind": "string", "default": "0123456789012345678901234567890123456789012345678901234567890123"}"#), "op 1: a string flag's default is text of at most 63 bytes");
-        assert_eq!(bad(r#"{"op": "add", "name": "x", "kind": "bool", "reset": -1}"#), "op 1: \"reset\" is the game's ResetTypeValue bits, a whole number from 0 to 2147483647");
+        assert_eq!(
+            bad(r#"{"op": "add", "name": "x", "kind": "enum", "values": ["A", "A"]}"#),
+            "op 1: an enum flag's values are named twice (\"A\")"
+        );
+        assert_eq!(
+            bad(r#"{"op": "add", "name": "x", "kind": "enum", "values": ["A"], "default": "C"}"#),
+            "op 1: an enum flag's default is one of its \"values\""
+        );
+        assert_eq!(
+            bad(r#"{"op": "add", "name": "0x1", "kind": "bool64", "saved": true}"#),
+            "op 1: a bool64 flag's \"name\" is its 64-bit key: \"0x\" and 16 hex digits (a placement's id)"
+        );
+        assert_eq!(
+            bad(
+                r#"{"op": "add", "name": "x", "kind": "string", "default": "0123456789012345678901234567890123456789012345678901234567890123"}"#
+            ),
+            "op 1: a string flag's default is text of at most 63 bytes"
+        );
+        assert_eq!(
+            bad(r#"{"op": "add", "name": "x", "kind": "bool", "reset": -1}"#),
+            "op 1: \"reset\" is the game's ResetTypeValue bits, a whole number from 0 to 2147483647"
+        );
     }
 }

@@ -885,9 +885,12 @@ pub fn drive_target(controller: u64, body: u64) {
     let driven = timed()
         && step > 0.0
         && step < 1.0
-        && layout::DRIVE_FLAGS.read(controller).is_some_and(|f| f & layout::DRIVE_FLAGS_DRIVEN == layout::DRIVE_FLAGS_DRIVEN);
+        && layout::DRIVE_FLAGS
+            .read(controller)
+            .is_some_and(|f| f & layout::DRIVE_FLAGS_DRIVEN == layout::DRIVE_FLAGS_DRIVEN);
     let t = layout::DRIVE_TARGET;
-    let (Some(at), Some(mut target)) = (read_vec3(body, layout::BODY_POS), read_vec3(controller, [t, t + 4, t + 8])) else {
+    let (Some(at), Some(mut target)) = (read_vec3(body, layout::BODY_POS), read_vec3(controller, [t, t + 4, t + 8]))
+    else {
         return;
     };
     let game = target;

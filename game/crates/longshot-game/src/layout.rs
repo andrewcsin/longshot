@@ -60,14 +60,8 @@ const NEW_PCACHE: &str = "longshot_vk_pipelines";
 const OLD_LOCKS: &[&str] = &["longshot_programs.bin.lock", "longshot_programs.zst.bin.lock"];
 
 /// The button prompts an older build made beside the game: made again in `cache/prompts`.
-const MADE_AGAIN: &[&str] = &[
-    "Common.bntx.zs",
-    "Common.blarc.zs",
-    "Common.key",
-    "Common.blarc.key",
-    "External.bfotf.zs",
-    "rsizetable.mod.zs",
-];
+const MADE_AGAIN: &[&str] =
+    &["Common.bntx.zs", "Common.blarc.zs", "Common.key", "Common.blarc.key", "External.bfotf.zs", "rsizetable.mod.zs"];
 
 /// What the layout did, for its log line once the log is open.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]

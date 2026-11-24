@@ -87,9 +87,13 @@ mod tests {
     fn kept_while_read_then_let_go() {
         static READERS: AtomicU32 = AtomicU32::new(1);
         static DONE: AtomicUsize = AtomicUsize::new(0);
-        retire(Gone::Owned(Box::new(7u32)), &READERS, Some(Box::new(|| {
-            DONE.fetch_add(1, Ordering::SeqCst);
-        })));
+        retire(
+            Gone::Owned(Box::new(7u32)),
+            &READERS,
+            Some(Box::new(|| {
+                DONE.fetch_add(1, Ordering::SeqCst);
+            })),
+        );
         reclaim();
         assert_eq!(DONE.load(Ordering::SeqCst), 0, "a reader is still in");
         READERS.store(0, Ordering::SeqCst);

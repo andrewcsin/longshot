@@ -213,9 +213,15 @@ impl ImageSet {
         for e in &mut self.entries {
             match &e.state {
                 State::New => {
-                    let job = Arc::new(Job { root: root.cloned(), path: e.path.clone(), disk: Arc::clone(disk), answer: Mutex::new(None) });
-                    let sent = decoder()
-                        .is_some_and(|tx| tx.lock().unwrap_or_else(PoisonError::into_inner).send(Arc::clone(&job)).is_ok());
+                    let job = Arc::new(Job {
+                        root: root.cloned(),
+                        path: e.path.clone(),
+                        disk: Arc::clone(disk),
+                        answer: Mutex::new(None),
+                    });
+                    let sent = decoder().is_some_and(|tx| {
+                        tx.lock().unwrap_or_else(PoisonError::into_inner).send(Arc::clone(&job)).is_ok()
+                    });
                     if sent {
                         e.state = State::Queued(Arc::new(JobRef(job)));
                     } else {

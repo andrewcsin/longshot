@@ -93,7 +93,9 @@ fn the_vectors() {
             Ok(files) => {
                 for f in files {
                     let value = match &f.file {
-                        OutputFile::Copy { from } => Json::Object(vec![("from".to_owned(), Json::String(from.clone()))]),
+                        OutputFile::Copy { from } => {
+                            Json::Object(vec![("from".to_owned(), Json::String(from.clone()))])
+                        }
                         OutputFile::Bytes(b) if f.path.ends_with(".txt") => {
                             Json::String(String::from_utf8_lossy(b).into_owned())
                         }

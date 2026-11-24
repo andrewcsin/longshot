@@ -27,10 +27,10 @@
 //! - [`pack`]: a new actor's pack (or a game actor's, changed in place) made from its content-stage spec.
 //! - [`plan`]: the content stage: a mod's declarations checked and named, and the patches, pack specs and files made of them.
 
-mod bin;
 pub mod ainb;
 pub mod archive;
 pub mod assets;
+mod bin;
 pub mod byml;
 pub mod json;
 pub mod layers;

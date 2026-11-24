@@ -204,7 +204,8 @@ mod tests {
 
     #[test]
     fn a_fake_table_is_read_as_generate_py_read_it() {
-        let src = "x\nexport const services = {\n  \"game.state\": () => 1,\n  \"log.info\": f,\n    \"nested\": 1,\n};\n";
+        let src =
+            "x\nexport const services = {\n  \"game.state\": () => 1,\n  \"log.info\": f,\n    \"nested\": 1,\n};\n";
         assert_eq!(fake_table(src, "services"), Some(vec!["game.state", "log.info"]));
         assert_eq!(fake_table(src, "events"), None);
         assert_eq!(fake_table("export const events = {\n};", "events"), Some(vec![]));

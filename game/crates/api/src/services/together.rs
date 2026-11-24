@@ -397,11 +397,18 @@ impl Services {
             return Err(ApiError::mod_call(
                 id,
                 "refused",
-                format!("{id} is not one of {}'s dependencies: a mod calls only the mods its manifest names", cx.mod_id),
+                format!(
+                    "{id} is not one of {}'s dependencies: a mod calls only the mods its manifest names",
+                    cx.mod_id
+                ),
             ));
         }
         if !self.linked(id).is_some_and(|m| m.exports.iter().any(|e| e == name)) {
-            return Err(ApiError::mod_call(id, "no-export", format!("{id} exports no \"{name}\" (its manifest's exports)")));
+            return Err(ApiError::mod_call(
+                id,
+                "no-export",
+                format!("{id} exports no \"{name}\" (its manifest's exports)"),
+            ));
         }
         let args = match args {
             Value::Null => Json::parse("[]")?,
@@ -425,7 +432,9 @@ impl Services {
         let promise = cx.host.promise().id();
         let charge = cx.host.charge(args.as_str().len() + QUEUED_OVERHEAD);
         if charge.is_none() {
-            return Err(ApiError::limit(format!("a call to {id}'s {name}: its arguments do not fit in the mod's heap")));
+            return Err(ApiError::limit(format!(
+                "a call to {id}'s {name}: its arguments do not fit in the mod's heap"
+            )));
         }
         let raw = self.raw_data(cx.mod_id);
         self.together.borrow_mut().queue.push_back(Queued::Call {
@@ -490,8 +499,9 @@ impl Services {
                 return Err(ApiError::limit(format!("a mod may emit {EMITS_A_FRAME} events a frame")));
             }
         }
-        let data = crossing(data)
-            .map_err(|why| ApiError::argument(format!("event \"{full}\" emit(): {why} (an event's data is a value)")))?;
+        let data = crossing(data).map_err(|why| {
+            ApiError::argument(format!("event \"{full}\" emit(): {why} (an event's data is a value)"))
+        })?;
         let charge = cx.host.charge(data.as_str().len() + QUEUED_OVERHEAD);
         if charge.is_none() {
             return Err(ApiError::limit(format!("event \"{full}\" emit(): its data does not fit in the mod's heap")));
@@ -538,7 +548,9 @@ impl Services {
             .map_err(|why| ApiError::argument(format!("registry \"{name}\" add(): {why} (an entry is a value)")))?;
         let len = json.as_str().len();
         if len > ENTRY_BYTES {
-            return Err(ApiError::limit(format!("registry \"{name}\" add(): an entry is at most {ENTRY_BYTES} bytes as JSON")));
+            return Err(ApiError::limit(format!(
+                "registry \"{name}\" add(): an entry is at most {ENTRY_BYTES} bytes as JSON"
+            )));
         }
         let me = cx.mod_id.clone();
         let (i, n) = {
@@ -788,7 +800,9 @@ impl Services {
             let e = ApiError::mod_call(
                 callee.as_str(),
                 "refused",
-                format!("{caller} holds raw game data and {callee} the network: no value crosses between them (spec 12.5)"),
+                format!(
+                    "{caller} holds raw game data and {callee} the network: no value crosses between them (spec 12.5)"
+                ),
             );
             answer(self, Err(e));
             return Ran::Done;
@@ -857,7 +871,14 @@ impl Services {
         Ran::Done
     }
 
-    fn run_load(&mut self, main: &MainThread, scripts: &mut dyn ScriptHost, caller: &ModId, callee: &ModId, promise: u64) {
+    fn run_load(
+        &mut self,
+        main: &MainThread,
+        scripts: &mut dyn ScriptHost,
+        caller: &ModId,
+        callee: &ModId,
+        promise: u64,
+    ) {
         if !self.runs(caller) {
             return;
         }
@@ -877,7 +898,13 @@ impl Services {
                 Queued::Call { caller, .. } | Queued::Answer { caller, .. } | Queued::Load { caller, .. }
                     if &caller == id => {}
                 Queued::Call { caller, callee, name, promise, .. } if &callee == id => {
-                    owed.push(TogetherService::not_running_answer(caller, callee, name, promise, "stopped before it answered"));
+                    owed.push(TogetherService::not_running_answer(
+                        caller,
+                        callee,
+                        name,
+                        promise,
+                        "stopped before it answered",
+                    ));
                 }
                 q => keep.push_back(q),
             }
@@ -889,7 +916,13 @@ impl Services {
             if let Some(a) = t.awaiting.remove(&k)
                 && &a.caller != id
             {
-                owed.push(TogetherService::not_running_answer(a.caller, a.callee, a.name, a.promise, "stopped before it answered"));
+                owed.push(TogetherService::not_running_answer(
+                    a.caller,
+                    a.callee,
+                    a.name,
+                    a.promise,
+                    "stopped before it answered",
+                ));
             }
         }
         t.queue.extend(owed);

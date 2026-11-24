@@ -272,8 +272,7 @@ pub fn set_save_listener(f: fn()) -> bool {
 /// the game watch and the API's storage.
 pub fn trace_save(g: &mut GuestCtx<'_>) -> bool {
     let caller = g.lr();
-    let parent =
-        if caller == layout::SAVE_QUEUE_CALLER { layout::SAVE_PARENT.read(g.sp()).unwrap_or(0) } else { 0 };
+    let parent = if caller == layout::SAVE_QUEUE_CALLER { layout::SAVE_PARENT.read(g.sp()).unwrap_or(0) } else { 0 };
     let trace = trace_saves();
     if trace {
         log::info(&format!(

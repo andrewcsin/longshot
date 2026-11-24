@@ -156,10 +156,8 @@ const PARTITION2: [[u8; 16]; 64] = [
 
 /// The second subset's anchor pixel (its index's top bit is implied 0) for each two-subset partition.
 const ANCHOR_SECOND_SUBSET: [u8; 64] = [
-    15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15,
-    15, 2, 8, 2, 2, 8, 8, 15, 2, 8, 2, 2, 8, 8, 2, 2,
-    15, 15, 6, 8, 2, 8, 15, 15, 2, 8, 2, 2, 2, 15, 15, 6,
-    6, 2, 6, 8, 15, 15, 2, 2, 15, 15, 15, 15, 15, 2, 2, 15,
+    15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 2, 8, 2, 2, 8, 8, 15, 2, 8, 2, 2, 8, 8, 2, 2,
+    15, 15, 6, 8, 2, 8, 15, 15, 2, 8, 2, 2, 2, 15, 15, 6, 6, 2, 6, 8, 15, 15, 2, 2, 15, 15, 15, 15, 15, 2, 2, 15,
 ];
 
 /// Per mode: subsets, partition bits, colour and alpha index bits, colour and alpha endpoint bits, whether its
@@ -459,7 +457,8 @@ struct CellResult {
 }
 
 impl CellResult {
-    const NONE: CellResult = CellResult { best_err: u64::MAX, low: [0; 4], high: [0; 4], pbits: [0; 2], selectors: [0; 16] };
+    const NONE: CellResult =
+        CellResult { best_err: u64::MAX, low: [0; 4], high: [0; 4], pbits: [0; 2], selectors: [0; 16] };
 }
 
 /// A quantized endpoint (with its low bit, when it has one) expanded to 8 bits a channel.
@@ -600,7 +599,8 @@ fn evaluate_solution(low: &Quad, high: &Quad, pbits: [u32; 2], p: &Cell<'_>, r: 
             let f = n as f32 / ((dr * dr + dg * dg + db * db + da * da) as f32 + 0.000_001_25);
             for (i, c) in p.pixels.iter().enumerate() {
                 let (r_, g, b, a) = (i32::from(c[0]), i32::from(c[1]), i32::from(c[2]), i32::from(c[3]));
-                let mut sel = (((r_ - lr) * dr + (g - lg) * dg + (b - lb) * db + (a - la) * da) as f32 * f + 0.5) as i32;
+                let mut sel =
+                    (((r_ - lr) * dr + (g - lg) * dg + (b - lb) * db + (a - la) * da) as f32 * f + 0.5) as i32;
                 sel = sel.clamp(1, n as i32 - 1);
                 let err0 = distance_rgba(&colors[sel as usize - 1], c, false, &p.weights);
                 let mut err1 = distance_rgba(&colors[sel as usize], c, false, &p.weights);
@@ -1003,7 +1003,8 @@ fn color_cell_compression(mode: u32, p: &Cell<'_>, comp: &Params) -> CellResult 
                         continue;
                     }
                     for i in 0..n {
-                        let v = (max_selector as f32 * (f32::from(sel0[i]) - ly as f32) / (hy as f32 - ly as f32) + 0.5)
+                        let v = (max_selector as f32 * (f32::from(sel0[i]) - ly as f32) / (hy as f32 - ly as f32)
+                            + 0.5)
                             .floor();
                         sel1[i] = v.clamp(0.0, max_selector as f32) as u8;
                     }

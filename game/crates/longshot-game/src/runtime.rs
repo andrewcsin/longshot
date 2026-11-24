@@ -131,8 +131,8 @@ pub fn api_of(v: &str) -> (u32, u32) {
 /// The build's table of its script system mods, from the table `api`'s build script made.
 #[must_use]
 pub fn system_table() -> SystemTable {
-    use api::system::built::{SYSTEM_ALWAYS, SYSTEM_IPC, SYSTEM_MODS, SYSTEM_ON, SYSTEM_REQUIRED, SYSTEM_SWITCHES};
     use api::system::SystemEntry;
+    use api::system::built::{SYSTEM_ALWAYS, SYSTEM_IPC, SYSTEM_MODS, SYSTEM_ON, SYSTEM_REQUIRED, SYSTEM_SWITCHES};
     let mods: Vec<SystemEntry> = SYSTEM_MODS
         .iter()
         .map(|m| SystemEntry {
@@ -142,7 +142,10 @@ pub fn system_table() -> SystemTable {
             always: m.flags & SYSTEM_ALWAYS != 0,
             required: m.flags & SYSTEM_REQUIRED != 0,
             legacy_switch: m.legacy_switch.map(Into::into),
-            off_switch: SYSTEM_SWITCHES.iter().find(|s| s.name == m.name && s.setting.is_none()).map(|s| s.switch.into()),
+            off_switch: SYSTEM_SWITCHES
+                .iter()
+                .find(|s| s.name == m.name && s.setting.is_none())
+                .map(|s| s.switch.into()),
             setting_switches: SYSTEM_SWITCHES
                 .iter()
                 .filter(|s| s.name == m.name)

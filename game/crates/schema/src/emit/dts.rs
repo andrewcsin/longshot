@@ -218,7 +218,10 @@ pub fn dts(s: &Schema) -> Result<String, SchemaError> {
         o += &format!("{ind}export function {};\n\n", fn_sig(f, &f.params));
     }
     o += &ts_doc(
-        &[format!("A feature's name, for {{@link has}} and a manifest's `requires`: the closed list of API {}.", s.version)],
+        &[format!(
+            "A feature's name, for {{@link has}} and a manifest's `requires`: the closed list of API {}.",
+            s.version
+        )],
         ind,
     );
     let feature_list: String = s.features.iter().map(|f| format!("{ind}  | {}\n", q(&f.name))).collect();
@@ -277,7 +280,10 @@ pub fn dts(s: &Schema) -> Result<String, SchemaError> {
             ind,
         );
         o += &format!("{ind}export interface ModSettings {{}}\n\n");
-        o += &doc(&["A declared setting's id: one of {@link ModSettings}' keys, or any string while the mod has none."], ind);
+        o += &doc(
+            &["A declared setting's id: one of {@link ModSettings}' keys, or any string while the mod has none."],
+            ind,
+        );
         o += &format!(
             "{ind}export type SettingId = [keyof ModSettings] extends [never] ? string : Extract<keyof ModSettings, string>;\n\n"
         );
@@ -290,7 +296,9 @@ pub fn dts(s: &Schema) -> Result<String, SchemaError> {
             ],
             ind,
         );
-        o += &format!("{ind}export type KeybindValue = {{ readonly key: string | null; readonly pad: string | null }};\n\n");
+        o += &format!(
+            "{ind}export type KeybindValue = {{ readonly key: string | null; readonly pad: string | null }};\n\n"
+        );
         o += &doc(
             &[
                 "A screen effect's params (`gfx.effect`, `Effect.set`): each a member of the shader's params block by name,",
@@ -317,7 +325,9 @@ pub fn dts(s: &Schema) -> Result<String, SchemaError> {
         ],
         ind,
     );
-    o += &format!("{ind}export interface Subscription {{\n{ind}  off(): void;\n{ind}  [Symbol.dispose](): void;\n{ind}}}\n\n");
+    o += &format!(
+        "{ind}export interface Subscription {{\n{ind}  off(): void;\n{ind}  [Symbol.dispose](): void;\n{ind}}}\n\n"
+    );
     o += &doc(
         &[
             "An event of the game, such as `frame` and `update` of \"longshot/game\". Listeners are called in the",
@@ -347,7 +357,9 @@ pub fn dts(s: &Schema) -> Result<String, SchemaError> {
         ],
         ind,
     );
-    o += &format!("{ind}export type DeepMutable<T> = T extends object ? {{ -readonly [K in keyof T]: DeepMutable<T[K]> }} : T;\n");
+    o += &format!(
+        "{ind}export type DeepMutable<T> = T extends object ? {{ -readonly [K in keyof T]: DeepMutable<T[K]> }} : T;\n"
+    );
     o += &format!(
         "{ind}export type Draft<T, Fixed extends keyof T = never> = {{ readonly [K in Fixed]: T[K] }} & \
          DeepMutable<Omit<T, Fixed>> & {{\n{ind}  cancel(): void;\n{ind}}};\n\n"
@@ -360,7 +372,9 @@ pub fn dts(s: &Schema) -> Result<String, SchemaError> {
         ],
         ind,
     );
-    o += &format!("{ind}export interface Handle {{\n{ind}  release(): void;\n{ind}  [Symbol.dispose](): void;\n{ind}}}\n\n");
+    o += &format!(
+        "{ind}export interface Handle {{\n{ind}  release(): void;\n{ind}  [Symbol.dispose](): void;\n{ind}}}\n\n"
+    );
     o += &doc(
         &[
             "An event whose `on()` takes a filter: the listener is called only with the payloads whose fields equal",
@@ -402,7 +416,8 @@ pub fn dts(s: &Schema) -> Result<String, SchemaError> {
     o += &format!("{ind}  on(listener: (e: T) => void, filter: F): Subscription;\n");
     o += &format!("{ind}}}\n\n");
     if !s.handles.is_empty() {
-        o += &doc(&["What tells one kind of handle from another in the types (it is not a property at run time)."], ind);
+        o +=
+            &doc(&["What tells one kind of handle from another in the types (it is not a property at run time)."], ind);
         o += &format!("{ind}const handleKind: unique symbol;\n\n");
     }
     // error classes
@@ -420,11 +435,13 @@ pub fn dts(s: &Schema) -> Result<String, SchemaError> {
             "feature" => "Feature",
             _ => "string",
         };
-        let fields: String = e.fields.iter().map(|f| format!("{ind}  readonly {}: {};\n", f.name, field_ty(&f.name))).collect();
+        let fields: String =
+            e.fields.iter().map(|f| format!("{ind}  readonly {}: {};\n", f.name, field_ty(&f.name))).collect();
         let opts = if e.fields.is_empty() {
             "ErrorOptions".to_owned()
         } else {
-            let parts: Vec<String> = e.fields.iter().map(|f| format!("readonly {}?: {}", f.name, field_ty(&f.name))).collect();
+            let parts: Vec<String> =
+                e.fields.iter().map(|f| format!("readonly {}?: {}", f.name, field_ty(&f.name))).collect();
             format!("ErrorOptions & {{ {} }}", parts.join("; "))
         };
         o += &format!(
@@ -439,7 +456,10 @@ pub fn dts(s: &Schema) -> Result<String, SchemaError> {
         let mut lines = wrap(&it.doc, 108);
         lines.push(String::new());
         let bindings: Vec<String> = it.bindings.iter().map(|b| format!("`{b}`")).collect();
-        lines.push(format!("Bound as {}: each is an object with these functions (no `this`: they may be taken off it).", bindings.join(", ")));
+        lines.push(format!(
+            "Bound as {}: each is an object with these functions (no `this`: they may be taken off it).",
+            bindings.join(", ")
+        ));
         lines.push(String::new());
         lines.push(format!("@since {}", it.since));
         o += &ts_doc(&lines, ind);
@@ -490,7 +510,10 @@ pub fn dts(s: &Schema) -> Result<String, SchemaError> {
             o += &format!("{ind}  [Symbol.dispose](): void;\n");
         }
         for e in &h.events {
-            let extra = vec![format!("Fires at the `{}` phase on the {} thread, #{} in its order.", e.phase, e.thread, e.order)];
+            let extra = vec![format!(
+                "Fires at the `{}` phase on the {} thread, #{} in its order.",
+                e.phase, e.thread, e.order
+            )];
             o += &ts_doc(&doc_lines(&e.doc, &e.since, extra), &inner);
             o += &format!("{ind}  readonly {}: Event<{}>;\n", e.name, e.payload);
         }
@@ -625,7 +648,8 @@ pub fn dts(s: &Schema) -> Result<String, SchemaError> {
         if let Some(ts) = &ns.ts_types {
             shared(&strip_block_comments(ts), &mut names);
         }
-        let children: Vec<&Namespace> = s.namespaces.iter().filter(|n| n.parent.as_deref() == Some(ns.name.as_str())).collect();
+        let children: Vec<&Namespace> =
+            s.namespaces.iter().filter(|n| n.parent.as_deref() == Some(ns.name.as_str())).collect();
         // (a namespace nested in a child, storage.save.flags: a member of its parent's type, bound() below)
         let grandchildren = |c: &Namespace| -> Vec<&Namespace> {
             s.namespaces.iter().filter(|n| n.parent.as_deref() == Some(c.name.as_str())).collect()
@@ -757,7 +781,10 @@ pub fn dts(s: &Schema) -> Result<String, SchemaError> {
             members(c, &inner, &mut o);
             o += &format!("{ind}}}\n\n");
         }
-        o += &ts_doc(&[format!("The module's namespace object, frozen: `import {} from {}`.", ns.member, q(&m.name))], ind);
+        o += &ts_doc(
+            &[format!("The module's namespace object, frozen: `import {} from {}`.", ns.member, q(&m.name))],
+            ind,
+        );
         let mut own: Vec<&str> = Vec::new();
         own.extend(ns.constants.iter().map(|c| c.name.as_str()));
         own.extend(ns.functions.iter().map(|f| f.name.as_str()));
@@ -799,7 +826,10 @@ mod tests {
         let list = Type::List(Box::new(Type::Optional(Box::new(Type::Int))));
         assert_eq!(ts_type(&list, None), "readonly (number | null)[]");
         assert_eq!(ts_type(&Type::List(Box::new(Type::String)), None), "readonly string[]");
-        assert_eq!(ts_type(&Type::Record("ActorTarget".into()), Some("actors.info.target")), "Opt<\"actors.info.target\", ActorTarget>");
+        assert_eq!(
+            ts_type(&Type::Record("ActorTarget".into()), Some("actors.info.target")),
+            "Opt<\"actors.info.target\", ActorTarget>"
+        );
     }
 
     #[test]

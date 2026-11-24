@@ -33,9 +33,7 @@ pub fn names() -> Vec<String> {
     match read.and_then(|data| row_keys(&data).map(|keys| songs_of(&keys))) {
         Ok(songs) => songs,
         Err(why) => {
-            host_sys::log::info(&format!(
-                "items: the songs: {path}: {why} (no song is reported learned)"
-            ));
+            host_sys::log::info(&format!("items: the songs: {path}: {why} (no song is reported learned)"));
             Vec::new()
         }
     }

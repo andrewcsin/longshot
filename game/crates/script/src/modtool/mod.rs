@@ -83,7 +83,9 @@ pub trait ToolHost: Send + Sync {
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum ToolError {
     /// The SDK's entry is not there.
-    #[error("this game has no SDK ({0} is missing): build it again with a Longshot that ships sdk/ (or set LONGSHOT_SDK)")]
+    #[error(
+        "this game has no SDK ({0} is missing): build it again with a Longshot that ships sdk/ (or set LONGSHOT_SDK)"
+    )]
     NoSdk(String),
     /// The interpreter could not be made.
     #[error("out of memory: the interpreter could not be made")]
@@ -154,7 +156,12 @@ pub fn run(host: Arc<dyn ToolHost>, argv: Vec<String>) -> Result<i32, ToolError>
 
 /// [`run_entry`] on a thread of its own, with [`THREAD_STACK`] of stack: `first` is where `main`'s arguments begin in
 /// `argv`.
-pub fn run_on_thread(host: Arc<dyn ToolHost>, entry: PathBuf, argv: Vec<String>, first: usize) -> Result<i32, ToolError> {
+pub fn run_on_thread(
+    host: Arc<dyn ToolHost>,
+    entry: PathBuf,
+    argv: Vec<String>,
+    first: usize,
+) -> Result<i32, ToolError> {
     let thread = std::thread::Builder::new()
         .name("longshot mod".into())
         .stack_size(THREAD_STACK)

@@ -262,7 +262,8 @@ fn build_ok(s: &str) -> bool {
 fn feature_ok(s: &str) -> bool {
     s.len() <= 128
         && s.split('.').all(|p| {
-            p.as_bytes().first().is_some_and(u8::is_ascii_lowercase) && p.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+            p.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+                && p.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
         })
 }
 
@@ -347,8 +348,15 @@ fn read(root: &serde_json::Map<String, J>, reader: Reader) -> Result<ModManifest
         return bad("native", permission::NATIVE_GONE);
     }
     for field in ["permissions", "optionalPermissions"] {
-        if root.get(field).and_then(J::as_array).is_some_and(|a| a.iter().any(|p| p.as_str() == Some(permission::NATIVE))) {
-            return bad(if field == "permissions" { "permissions" } else { "optionalPermissions" }, permission::NATIVE_GONE);
+        if root
+            .get(field)
+            .and_then(J::as_array)
+            .is_some_and(|a| a.iter().any(|p| p.as_str() == Some(permission::NATIVE)))
+        {
+            return bad(
+                if field == "permissions" { "permissions" } else { "optionalPermissions" },
+                permission::NATIVE_GONE,
+            );
         }
     }
 
@@ -396,7 +404,10 @@ fn read(root: &serde_json::Map<String, J>, reader: Reader) -> Result<ModManifest
         Some(s) => {
             let module = [".js", ".ts", ".mjs", ".tsx", ".mts"].iter().any(|x| s.len() > x.len() && s.ends_with(x));
             if !path_ok(s) || !module {
-                return bad("content", format!("\"{}\" is not a .js, .mjs, .ts, .tsx or .mts file inside the mod", short(s, 80)));
+                return bad(
+                    "content",
+                    format!("\"{}\" is not a .js, .mjs, .ts, .tsx or .mts file inside the mod", short(s, 80)),
+                );
             }
             Some(s.to_owned())
         }
@@ -429,7 +440,9 @@ fn read(root: &serde_json::Map<String, J>, reader: Reader) -> Result<ModManifest
                 None => return bad("api", format!("\"{}\" is not major.minor", short(s, 40))),
             }
         }
-        None if runtime.is_some() || sites > 0 => return bad("api", "missing (a mod with a runtime or sites needs one)"),
+        None if runtime.is_some() || sites > 0 => {
+            return bad("api", "missing (a mod with a runtime or sites needs one)");
+        }
         None => None,
     };
     let mut builds = vec!["*".to_owned()];
@@ -555,7 +568,10 @@ fn read(root: &serde_json::Map<String, J>, reader: Reader) -> Result<ModManifest
         }
     }
     if let (Some(raw), Some(out)) = (held_raw, held_out) {
-        return bad("permissions", format!("{raw} cannot be held together with {out} (game data stays on the PC, spec 12.5)"));
+        return bad(
+            "permissions",
+            format!("{raw} cannot be held together with {out} (game data stays on the PC, spec 12.5)"),
+        );
     }
     let multiplayer = match opt_str(root, "multiplayer")? {
         None | Some("local") => Multiplayer::Local,
@@ -568,7 +584,10 @@ fn read(root: &serde_json::Map<String, J>, reader: Reader) -> Result<ModManifest
         // everyone's world)
         for shared in ["state.write", "items.grant", "content.add", "actors.spawn", "actors.remove"] {
             if asks(shared) {
-                return bad("multiplayer", format!("a mod with {shared} cannot be \"local\" (say \"all\" or \"host\")"));
+                return bad(
+                    "multiplayer",
+                    format!("a mod with {shared} cannot be \"local\" (say \"all\" or \"host\")"),
+                );
             }
         }
     }
@@ -701,7 +720,10 @@ fn read_save_flags(v: &J, storage: bool) -> Result<Vec<SaveFlag>, ManifestError>
         let Some(x) = x.as_object() else { return bad(f, "an entry that is not an object") };
         let Some(id) = x.get("id").and_then(J::as_str) else { return bad(f, "a flag without an \"id\" (a string)") };
         if !save_flag_id_ok(id) {
-            return bad(f, format!("\"{}\" is not a flag's id (1 to {SAVE_FLAG_ID} of letters, digits, . _ -)", short(id, 80)));
+            return bad(
+                f,
+                format!("\"{}\" is not a flag's id (1 to {SAVE_FLAG_ID} of letters, digits, . _ -)", short(id, 80)),
+            );
         }
         let kind = match x.get("kind").and_then(J::as_str) {
             Some("switch") => SaveFlagKind::Switch,

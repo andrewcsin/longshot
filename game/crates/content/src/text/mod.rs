@@ -69,10 +69,7 @@ pub fn apply(sarc: &[u8], uses: &[PatchUse<'_>], tags: Tags<'_>) -> Applied {
     let members = sarc::members(sarc).ok();
     // (the encoding of the archive's first message file: what a file made new is written in)
     let first_encoding = members.as_ref().and_then(|ms| {
-        ms.iter()
-            .map(|m| m.data)
-            .find(|d| d.len() >= 0x20 && d.starts_with(b"MsgStdBn") && d[12] <= 1)
-            .map(|d| d[12])
+        ms.iter().map(|m| m.data).find(|d| d.len() >= 0x20 && d.starts_with(b"MsgStdBn") && d[12] <= 1).map(|d| d[12])
     });
     // (each file written: its name, its bytes, whether it is new, and the ops that applied to it)
     let mut made: Vec<(&str, Vec<u8>, bool, Vec<(usize, usize)>)> = Vec::new();
@@ -235,7 +232,11 @@ mod tests {
         let a = patch(
             "Msg/A.msbt",
             false,
-            vec![op(OpKind::Remove, "None", None), op(OpKind::Set, "Old", Some("{bold}")), op(OpKind::Set, "Old", None)],
+            vec![
+                op(OpKind::Remove, "None", None),
+                op(OpKind::Set, "Old", Some("{bold}")),
+                op(OpKind::Set, "Old", None),
+            ],
         );
         let b = patch("Msg/Missing.msbt", false, vec![op(OpKind::Set, "X", Some("x"))]);
         let uses = [PatchUse { patch: &a, layer: 1 }, PatchUse { patch: &b, layer: 1 }];

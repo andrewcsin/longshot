@@ -64,7 +64,11 @@ impl<T> Slots<T> {
     /// A live handle of `owner`'s taken out: its object.
     pub(crate) fn remove(&mut self, owner: &ModId, h: Handle) -> Option<T> {
         let i = self.index(h)?;
-        if self.items[i].as_ref().is_some_and(|s| &s.owner == owner) { self.items[i].take().map(|s| s.value) } else { None }
+        if self.items[i].as_ref().is_some_and(|s| &s.owner == owner) {
+            self.items[i].take().map(|s| s.value)
+        } else {
+            None
+        }
     }
 
     /// Every object of `owner`'s taken out, with its handle.
@@ -97,7 +101,11 @@ impl<T> Slots<T> {
         let ty = self.ty as u16;
         self.items.iter().enumerate().filter_map(move |(i, s)| {
             s.as_ref().map(|s| {
-                (Handle { ty, id: u32::try_from(i + 1).unwrap_or(u32::MAX), generation: s.generation }, &s.owner, &s.value)
+                (
+                    Handle { ty, id: u32::try_from(i + 1).unwrap_or(u32::MAX), generation: s.generation },
+                    &s.owner,
+                    &s.value,
+                )
             })
         })
     }
@@ -107,7 +115,11 @@ impl<T> Slots<T> {
         let ty = self.ty as u16;
         self.items.iter_mut().enumerate().filter_map(move |(i, s)| {
             s.as_mut().map(|s| {
-                (Handle { ty, id: u32::try_from(i + 1).unwrap_or(u32::MAX), generation: s.generation }, &s.owner, &mut s.value)
+                (
+                    Handle { ty, id: u32::try_from(i + 1).unwrap_or(u32::MAX), generation: s.generation },
+                    &s.owner,
+                    &mut s.value,
+                )
             })
         })
     }

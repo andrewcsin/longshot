@@ -271,7 +271,8 @@ pub fn frame(main: &MainThread, rt: &mut Runtime) {
         return;
     }
     let mut g = RUN.lock().unwrap_or_else(PoisonError::into_inner);
-    let run = g.get_or_insert_with(|| Run { started_ns: 0, k: 0, runner: None, batch: Batch::default(), finished: false });
+    let run =
+        g.get_or_insert_with(|| Run { started_ns: 0, k: 0, runner: None, batch: Batch::default(), finished: false });
     if run.finished {
         return;
     }
@@ -304,14 +305,17 @@ pub fn frame(main: &MainThread, rt: &mut Runtime) {
             ReportPoll::Running => return,
             ReportPoll::Done(report) => run.batch.keep(&report),
             ReportPoll::Failed(why) => run.batch.keep_error(&id, "(the runner)", &why),
-            ReportPoll::None => run.batch.keep_error(&id, "(the runner)", "the test runner went before its tests ended"),
+            ReportPoll::None => {
+                run.batch.keep_error(&id, "(the runner)", "the test runner went before its tests ended")
+            }
         }
         run.runner = None;
     }
     loop {
         match rt.loader.test_row(run.k) {
             TestRow::End => {
-                let why = (run.batch.kept() == 0).then_some("no mod to test was found (a folder with mod.json, or a folder of them)");
+                let why = (run.batch.kept() == 0)
+                    .then_some("no mod to test was found (a folder with mod.json, or a folder of them)");
                 finish(run, why);
                 return;
             }
@@ -324,8 +328,17 @@ pub fn frame(main: &MainThread, rt: &mut Runtime) {
             TestRow::Started { id, root } => {
                 run.k += 1;
                 let Runtime { services, scripts, .. } = &mut *rt;
-                services.perms.get_mut().started(&format!("tests:{id}"), Grants::from_names(RUNNER_GRANTS.iter().copied()));
-                match scripts.start_batch_tests(main, services, &ModId::new(id.as_str()), &root, crate::runtime::test_hooks()) {
+                services
+                    .perms
+                    .get_mut()
+                    .started(&format!("tests:{id}"), Grants::from_names(RUNNER_GRANTS.iter().copied()));
+                match scripts.start_batch_tests(
+                    main,
+                    services,
+                    &ModId::new(id.as_str()),
+                    &root,
+                    crate::runtime::test_hooks(),
+                ) {
                     Ok(()) => {
                         run.runner = Some(id);
                         return;
@@ -392,7 +405,8 @@ mod tests {
 
     #[test]
     fn one_mod_is_its_parents_only_folder_and_a_kept_player_list_stays() {
-        let p = plan("/t/mods/hud", true, "/g", Some("/runs/7"), Some("/u/mods.json"), Some("/first/mods.json")).unwrap();
+        let p =
+            plan("/t/mods/hud", true, "/g", Some("/runs/7"), Some("/u/mods.json"), Some("/first/mods.json")).unwrap();
         let names: Vec<&str> = p.switches.iter().map(|(n, _)| *n).collect();
         assert_eq!(names, ["HOS_MOD_TESTS", "HOS_MODS", "HOS_MOD_TESTS_ONLY", "HOS_MODS_LIST"]);
         assert_eq!(p.switches[1].1, "/t/mods");

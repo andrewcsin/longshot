@@ -164,7 +164,10 @@ mod tests {
         assert!((p.ratio - 3360.0 / 1440.0).abs() < 1e-6);
         assert!((f64::from(p.squeeze) - 16.0 / 9.0 / (3360.0 / 1440.0)).abs() < 1e-6);
         assert!((p.margin - (1.0 - p.squeeze) / 2.0).abs() < 1e-7);
-        assert_eq!(p.line(), "boot: widescreen: picture 3360x1440, scene 2520x1080, camera ratio 2.3333, HUD and movies in the middle 76.2%");
+        assert_eq!(
+            p.line(),
+            "boot: widescreen: picture 3360x1440, scene 2520x1080, camera ratio 2.3333, HUD and movies in the middle 76.2%"
+        );
     }
 
     #[test]

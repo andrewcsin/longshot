@@ -497,7 +497,8 @@ impl Table {
                     }
                     // (the row's first __RowId entry: its string, or none)
                     if let Some(e) = (0..ne).map(|k| o + 4 + 8 * k).find(|&e| x.rd(e, 3) == rowid) {
-                        let span = if x.d[e + 3] == 0xA0 { x.table_span(x.h.strs, x.h.nstrs, x.rd(e + 4, 4)) } else { None };
+                        let span =
+                            if x.d[e + 3] == 0xA0 { x.table_span(x.h.strs, x.h.nstrs, x.rd(e + 4, 4)) } else { None };
                         if let Some((key, len)) = span {
                             rows.push(Row { key, len, off });
                         }
@@ -744,7 +745,12 @@ pub fn placements_part(
 }
 
 /// All of a map file's placements (see [`placements_part`]), appended to `json`.
-pub fn placements_json(data: &[u8], q: &PlacementQuery<'_>, json: &mut String, count: &mut usize) -> Result<(), ReadError> {
+pub fn placements_json(
+    data: &[u8],
+    q: &PlacementQuery<'_>,
+    json: &mut String,
+    count: &mut usize,
+) -> Result<(), ReadError> {
     let mut next = 0;
     placements_part(data, q, &mut next, 0, json, count).map(|_| ())
 }
@@ -792,7 +798,11 @@ impl Texts {
         };
         let m = &self.kept[at].1;
         let Some(e) = m.get(label.as_bytes()) else { return Ok(None) };
-        Ok(Some(if with_tags { tags::tagged_text(&e.text, m.encoding, Tags::game()) } else { plain(&e.text, m.encoding) }))
+        Ok(Some(if with_tags {
+            tags::tagged_text(&e.text, m.encoding, Tags::game())
+        } else {
+            plain(&e.text, m.encoding)
+        }))
     }
 
     /// The bytes it holds (its archive).
@@ -1010,7 +1020,10 @@ mod tests {
             json,
             r#"{"b":true,"big":"1152921504606846976","bin":null,"f":0.5,"h":{"9":null},"nan":null,"s":"q\"\u0001�","u":7}"#
         );
-        assert_eq!(doc_json_max(&doc(Node::Array(vec![Node::Int(1); 10])), 5), Err(ReadError::DocTooLarge { limited: true }));
+        assert_eq!(
+            doc_json_max(&doc(Node::Array(vec![Node::Int(1); 10])), 5),
+            Err(ReadError::DocTooLarge { limited: true })
+        );
         assert_eq!(json_string(b"a\\b"), r#""a\\b""#);
     }
 
@@ -1088,7 +1101,10 @@ mod tests {
 
     #[test]
     fn plain_leaves_tags_out() {
-        assert_eq!(plain(&[b'a', 0x0E, 0, 0, 3, 0, 1, 0, 9, b'b', 0x0F, 0, 0, 3, 0, b'c', 0, b'd'], Encoding::Utf8), "abc");
+        assert_eq!(
+            plain(&[b'a', 0x0E, 0, 0, 3, 0, 1, 0, 9, b'b', 0x0F, 0, 0, 3, 0, b'c', 0, b'd'], Encoding::Utf8),
+            "abc"
+        );
         let utf16 = [b'a', 0, 0x0E, 0, 1, 0, 2, 0, 2, 0, 7, 7, b'b', 0, 0, 0];
         assert_eq!(plain(&utf16, Encoding::Utf16), "ab");
     }

@@ -117,7 +117,10 @@ def take_shot(stage, want):
         if folder:
             os.makedirs(folder, exist_ok=True)
         part = want + ".part"
-        with open(part, "wb") as out:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(part)   # (one a cut write left; a link there is taken away, never followed)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+        with os.fdopen(os.open(part, flags, 0o644), "wb") as out:
             out.write(data)
         os.replace(part, want)
         return True

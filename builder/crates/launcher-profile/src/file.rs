@@ -3,7 +3,7 @@
 //! ```json
 //! { "v": 1, "name": "Ana", "color": "#7CC242", "version": "v4.0.0",
 //!   "start_slot": "slot_02", "last_played": "2026-11-24T21:04:00.0000000Z", "copy_of": "default",
-//!   "game": "/games/oot.nup", "upscalers": ["dlss", "xess"] }
+//!   "game": "/games/oot.nup", "upscalers": ["dlss", "xess"], "licenses": {"nvidia": "<the pin accepted>"} }
 //! ```
 //!
 //! Every key is optional; a file without `"v"` is read as v1 (the launcher's rule too). Each value is kept as the
@@ -367,5 +367,28 @@ impl Profile {
         }
         let text = format!("[{}]", names.iter().map(|n| json_string(n)).collect::<Vec<_>>().join(", "));
         self.put("upscalers", raw(text));
+    }
+
+    /// `"licenses"`: the vendors' licences the player accepted, each by its vendor's name (`"nvidia"`, `"amd"`,
+    /// `"intel"`: the builder's `--accept-licenses` names) for the pin of the files it covers: `{"nvidia": "<pin>"}`.
+    /// A value that is not text is left out (and kept in the file as it is).
+    #[must_use]
+    pub fn licenses(&self) -> std::collections::BTreeMap<String, String> {
+        self.raw("licenses")
+            .and_then(|l| serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(l.get()).ok())
+            .map(|m| m.into_iter().filter_map(|(k, v)| v.as_str().map(|s| (k, s.to_owned()))).collect())
+            .unwrap_or_default()
+    }
+
+    /// The licence of `vendor` accepted for `pin` in `"licenses"`, in its place: the other vendors' entries kept as
+    /// they are (a newer builder's too). A `"licenses"` that is not an object is replaced.
+    pub fn set_license(&mut self, vendor: &str, pin: &str) {
+        let mut m = self
+            .raw("licenses")
+            .and_then(|l| serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(l.get()).ok())
+            .unwrap_or_default();
+        m.insert(vendor.to_owned(), serde_json::Value::String(pin.to_owned()));
+        let text = serde_json::to_string(&m).unwrap_or_else(|_| "{}".into());
+        self.put("licenses", raw(text));
     }
 }

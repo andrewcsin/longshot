@@ -58,7 +58,8 @@ One JSON object, UTF-8 (a byte order mark before it is read and not written):
 | `last_played` | When it last played, ISO 8601 |
 | `copy_of` | The profile it was copied from |
 | `game` | The game copy its builds are made from: a `.nup`, or a dump folder (its `romfs` and `exefs`). A relative path is the profile folder's |
-| `upscalers` | The upscalers its build includes: `"dlss"`, `"fsr4"`, `"xess"` (the builder's `--upscaler` names, [the build](build.md)). Their licences are this PC's note, never in the profile |
+| `upscalers` | The upscalers its build includes: `"dlss"`, `"fsr4"`, `"xess"` (the builder's `--upscaler` names, [the build](build.md)) |
+| `licenses` | The vendors' licences the player accepted, by the builder's `--accept-licenses` names, each for the pin of the files it covers: `{"nvidia": "9981c63..."}`. The builder writes it (`--accept-licenses` with `--profile`) and downloads a vendor's files only when it holds that vendor at the builder's pin ([the build](build.md#the-upscalers-runtimes)) |
 
 Every key is optional. **What a reader does not know it keeps**: every key it does not know (the Mod API's `mods`
 among them), with its value as written, in its place; a key it changes stays where it was, and a key it adds goes after

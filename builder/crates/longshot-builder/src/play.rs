@@ -197,13 +197,15 @@ fn quiet(program: &str) -> std::process::Command {
     c
 }
 
-/// The profile at `dir`'s profile.json for this run: read; written first when `game` or `upscalers` is given (the
-/// rest kept; a new one `{"v":1,"name":"Default"}`), or when it names no copy and the player chooses one (`pick`: none
-/// yet, the builder's own windows bring a file picker). The exit status and message it stops with otherwise.
+/// The profile at `dir`'s profile.json for this run: read; written first when `game`, `upscalers` or `licenses` (the
+/// vendors' licences accepted, `--accept-licenses`: kept for this builder's pins) is given (the rest kept; a new one
+/// `{"v":1,"name":"Default"}`), or when it names no copy and the player chooses one (`pick`: none yet, the builder's
+/// own windows bring a file picker). The exit status and message it stops with otherwise.
 pub fn profile_for(
     dir: &Path,
     game: Option<&Path>,
     upscalers: Option<&[Upscaler]>,
+    licenses: Option<&[build_driver::runtimes::Vendor]>,
     pick: &dyn Fn() -> Option<PathBuf>,
 ) -> Result<Profile, (i32, String)> {
     let failed = |e: build_core::Error| (FAILED, e.to_string());
@@ -238,6 +240,9 @@ pub fn profile_for(
     }
     if let Some(u) = upscalers {
         p.upscalers = u.to_vec();
+    }
+    if let Some(l) = licenses {
+        p.accept(l);
     }
     if had.as_ref() != Some(&p) {
         std::fs::create_dir_all(dir).map_err(|e| failed(build_core::Error::io(dir, e)))?;
@@ -554,7 +559,7 @@ pub fn run_with(
     };
     // (--output user: the builder's picker of the player's .nup)
     let pick = crate::after::pick;
-    let p = match profile_for(&profile, game.as_deref(), upscalers.as_deref(), &pick) {
+    let p = match profile_for(&profile, game.as_deref(), upscalers.as_deref(), None, &pick) {
         Ok(p) => p,
         Err((status, text)) => {
             say(&text, true, true);
@@ -693,35 +698,40 @@ mod tests {
         std::fs::write(&nup, b"nup").unwrap();
         let none = || None;
         // (nothing given, nothing chosen: not built, said)
-        let (status, text) = profile_for(&prof, None, None, &none).unwrap_err();
+        let (status, text) = profile_for(&prof, None, None, None, &none).unwrap_err();
         assert_eq!(status, NOT_BUILT);
         assert!(text.contains("Easy Setup") && text.contains("--game"), "{text}");
         assert!(!prof.join(play::PROFILE_FILE).exists());
         // (--game: written, a new profile's keys with it)
-        let p = profile_for(&prof, Some(&nup), Some(&[Upscaler::Fsr4]), &none).unwrap();
+        let p = profile_for(&prof, Some(&nup), Some(&[Upscaler::Fsr4]), None, &none).unwrap();
         assert_eq!((p.game.as_deref(), p.upscalers.as_slice()), (Some(nup.as_path()), &[Upscaler::Fsr4][..]));
         assert_eq!(p.file.name().as_deref(), Some("Default"));
         assert_eq!(Profile::read(&prof).unwrap(), Some(p.clone()));
         // (there: read as it is, the picker not asked)
         let never = || -> Option<PathBuf> { panic!("not asked") };
-        assert_eq!(profile_for(&prof, None, None, &never).unwrap(), p);
+        assert_eq!(profile_for(&prof, None, None, None, &never).unwrap(), p);
         // (--game again: the copy changed, the rest kept)
         let mut q = p.clone();
         q.file.set_string("name", Some("Ann"));
         q.write(&prof).unwrap();
         let other = d.join("Other.nup");
         std::fs::write(&other, b"nup").unwrap();
-        let r = profile_for(&prof, Some(&other), None, &none).unwrap();
+        let r = profile_for(&prof, Some(&other), None, None, &none).unwrap();
         assert_eq!((r.game.as_deref(), r.upscalers.as_slice()), (Some(other.as_path()), &[Upscaler::Fsr4][..]));
         assert_eq!(r.file.name().as_deref(), Some("Ann"));
+        // (--accept-licenses: kept in the profile for this builder's pins)
+        let nvidia = build_driver::runtimes::Vendor::Nvidia;
+        let l = profile_for(&prof, None, None, Some(&[nvidia]), &none).unwrap();
+        assert_eq!(Profile::read(&prof).unwrap().unwrap().licenses(), [nvidia]);
+        assert_eq!(l.licenses(), [nvidia]);
         // (a profile of the Mod API's with no copy: the picker's, the rest kept)
         std::fs::write(prof.join(play::PROFILE_FILE), r#"{"v":1,"name":"Bo","mods":[]}"#).unwrap();
         let chosen = || Some(nup.clone());
-        let s = profile_for(&prof, None, None, &chosen).unwrap();
+        let s = profile_for(&prof, None, None, None, &chosen).unwrap();
         assert_eq!((s.game.as_deref(), s.file.name().as_deref()), (Some(nup.as_path()), Some("Bo")));
         // (a copy that is not one: said, nothing written)
         std::fs::remove_file(prof.join(play::PROFILE_FILE)).unwrap();
-        let (status, _) = profile_for(&prof, Some(&d.join("missing.nup")), None, &none).unwrap_err();
+        let (status, _) = profile_for(&prof, Some(&d.join("missing.nup")), None, None, &none).unwrap_err();
         assert_eq!(status, FAILED);
         assert!(!prof.join(play::PROFILE_FILE).exists());
         std::fs::remove_dir_all(&d).unwrap();

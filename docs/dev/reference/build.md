@@ -51,7 +51,7 @@ from (`not_the_same_nup` otherwise: build again). See [the romfs, read in place]
 | `--output json\|text\|user\|recomplauncher` | How it speaks ([below](#output)): `json`, the [events](build-events.md) as JSON Lines on stdout and nothing else there; `text`, text for a person; `user`, text and a person's windows; `recomplauncher`, RecompLauncher's lines. Every command that builds or plays takes it |
 | `--language <code>` | The game's language (`en-US`, `en-GB`, `fr`, `fr-CA`, `de`, `it`, `es`, `es-419`, `pt-BR`, `nl`, `pl`, `ru`, `ja`, `ko`, `zh-Hans`, `zh-Hant`). Default: the folder's, else the system's (`LC_ALL`, `LC_MESSAGES`, `LANG`, `LANGUAGE`), else `en-US`. `update` keeps the folder's |
 | `--upscaler dlss,fsr4,xess\|none` | Upscalers built in and their vendors' runtimes put in the game folder ([below](#the-upscalers-runtimes)). `update` keeps the folder's unless given |
-| `--accept-licenses nvidia,amd,intel` | The vendors' licenses the player accepted: a runtime is downloaded only with its vendor's (`license_not_accepted` otherwise). Noted for `update` on this PC (`<data>/licenses/<the record's id>.json`, in the per-user data folder: [where things are](#where-things-are)) and in `longshot_build.json`; an update takes a license only when both say so and its pin is the builder's, so a record copied or edited accepts nothing, and leaves out (`upscaler_dropped`, a warning) an upscaler whose license it can't take, rather than stop. The launcher passes it on `update` too |
+| `--accept-licenses nvidia,amd,intel` | The vendors' licenses the player accepted: a runtime is downloaded only with its vendor's (`license_not_accepted` otherwise). With `--profile`, kept in its `profile.json` (`licenses`: each vendor's name and the pin it was accepted for, [below](#play-the-version-folder-and-the-profile)), so its updates and plays need no new answer; without one (a developer's `build --out`, `update <folder>`), for that run only. An update takes a license only when the profile accepted it at the builder's pin, and leaves out (`upscaler_dropped`, a warning) an upscaler whose license it can't take, rather than stop. `verify --repair` takes `--profile` or `--accept-licenses` for its update too |
 | `--compile-shaders most\|all` | What the shader preparation builds, written to `longshot_options.ini` (`compile_shaders=`): `most` (default), or `all`, the predicted pipelines too (about 40 % more time) |
 | `--no-prepare-shaders` | Leave the shader preparation to the game's first start |
 | `--log <file>` | A second copy of the log, beside the work folder's `build.log` |
@@ -95,10 +95,11 @@ got faster, not slower.
 
 An update trusts the game folder's `longshot_build.json` for its game files and upscalers: they are
 checked as a build's are (the places apart: `game_folder_overlaps`, `game_files_overlap`; the game files read and
-checked again), and the licenses are this PC's note's, not the record's: the note of the record's id, written for this
-folder, or for a folder that no longer has that record (the folder moved, or reached through a link). An upscaler
-whose license is not accepted here (the note lost, a vendor's new pin) is left out of the update with an
-`upscaler_dropped` warning; the game is still updated.
+checked again). The record holds no license: they are the profile's (`--profile`, and play) or `--accept-licenses`' for
+that run, so a game folder copied or a record edited accepts nothing. An upscaler whose license is not accepted (none
+in the profile, a vendor's new pin) is left out of the update with an `upscaler_dropped` warning; the game is still
+updated. A record an earlier builder wrote, with its `accepted` list and `id`, still reads: both are ignored, and the
+first play asks for the license again.
 
 ### Output
 
@@ -162,13 +163,14 @@ in the name, so a launcher's paths (RecompLauncher's `done`, its logs) stay the 
 folder in place rather than leaving a new one of gigabytes beside it.
 
 `profile.json` is the profile's file ([profiles](profiles.md), read and written by
-`builder/crates/launcher-profile` alone). The builder reads and writes two keys of it, and keeps every other key as it
+`builder/crates/launcher-profile` alone). The builder reads and writes three keys of it, and keeps every other key as it
 was written, in its place:
 
 | Key | What it is |
 |---|---|
 | `game` | The player's copy: a .nup, or a dump folder (`romfs/`, `exefs/`). A relative path is the profile folder's |
-| `upscalers` | `dlss`, `fsr4`, `xess` (default none). A vendor's licence is never the profile's: it is accepted with `--accept-licenses` on `build` or `update` and noted on this PC, as for any game folder; without it the upscaler is left out of an update (`upscaler_dropped`) |
+| `upscalers` | `dlss`, `fsr4`, `xess` (default none) |
+| `licenses` | The vendors' licenses the player accepted, each for the pin of the files it covers: `{"nvidia": "<pin>"}` (`--accept-licenses` on `build --profile` or `update --profile` writes it). An update downloads a vendor's files only when the profile accepted them at the builder's pin: a pin that moves asks again, and without it the upscaler is left out of the update (`upscaler_dropped`) |
 
 A new profile the builder writes is `{"v":1,"name":"Default","game":...}`. A `v` above 1 is refused
 (`profile_unreadable`: update Longshot). The record (`longshot_build.json`) keeps no launcher and no user folder: the builder knows no
@@ -633,7 +635,6 @@ test's override: the launcher sets none of them.
 
 | Switch | What it does |
 |---|---|
-| `LONGSHOT_DATA=<dir>` | The per-user data folder: the licenses accepted ([where things are](#where-things-are)) |
 | `LONGSHOT_LIFT_STORE_MB=<n>` | The lifts' store's size cap, in MB (1024; `0`: the newest and those in use only). Every lift used in the last two weeks is kept within it, the least recently used let go first ([the builder](builder.md#the-stores-and-the-work-folder)) |
 | `--cache <dir>` (`LONGSHOT_CACHE`, for one release) | The per-user cache: the work folders and, by default, the stores. Default: `%LOCALAPPDATA%\Longshot\Builder` on Windows, `$XDG_CACHE_HOME/longshot-builder` (else `~/.cache/longshot-builder`) elsewhere |
 | `LONGSHOT_STORE=<dir>` | The stores' folder (`--store` wins) |
@@ -744,12 +745,10 @@ elsewhere). `dev.py` sets `LONGSHOT_CACHE` (its `builder-cache`), so developers'
 <cache>/store/compile/v1/                    the object store
 <cache>/store/lifts/<key>/                   whole lifts
 <cache>/runtimes/                            the upscalers' downloaded runtimes, by SHA-256
-<data>/licenses/<id>.json                    the licenses accepted for a game folder, by its record's id
 ```
 
-`<data>` is the per-user data folder, apart from the cache so that emptying the cache never loses what the player
-accepted, and never beside a portable program, so a folder copied to another PC accepts nothing there: `LONGSHOT_DATA`, else `%LOCALAPPDATA%\Longshot\Builder-data` on Windows, `$XDG_DATA_HOME/longshot-builder`
-or `~/.local/share/longshot-builder` elsewhere. The game folder is taken by its real place everywhere (absolute, and on
+What the player owns is in their profile, never in the cache: the licenses they accepted are its `profile.json`'s
+`licenses` ([play](#play-the-version-folder-and-the-profile)), so emptying the cache loses nothing of theirs. The game folder is taken by its real place everywhere (absolute, and on
 Linux with its links resolved), so a launcher's `--out` through a link and `play` from the folder itself are one folder
 with one work folder.
 
@@ -894,7 +893,6 @@ part; `dev.py paths <part>` prints one, for scripts.
 | `queue/` | The job queue's `history.jsonl`, jobs' `tmp/`, `nvcache/` | `LONGSHOT_QUEUE_STATE` |
 | `config/` | `dev_build.json`, `job_queue.json` | |
 | `builder-cache/` | `longshot-builder`'s per-user cache for every dev build (runtimes, sources, tools): `dev.py` sets it, so a dev build never fills the player's `~/.cache/longshot-builder` | `LONGSHOT_CACHE` |
-| `builder-data/` | `longshot-builder`'s per-user data for every dev build (the licence notes, `licenses/<id>.json`): `dev.py` sets it, so a dev build never writes the player's `~/.local/share/longshot-builder` | `LONGSHOT_DATA` |
 | `work/` | `mise run build`'s work folders, one per checkout (`work/<checkout>-<hash>`; `work-windows/`: `RX_TARGET=windows`), for a build, an update, a lift or a compile | `--work` |
 | `sdk/` | `scripts/fetch.py`'s SDKs: `ngx-linux/`, `ngx-windows/`, `ffx/`, `xess/` | `LONGSHOT_NGX_SDK` |
 | `runs/` | Game runs: `control/` (`longshot_ctl.py`), `memtour-*`, `cover-*` | `--root`, `--out` |
@@ -912,7 +910,7 @@ queues again, since its ticket could wait for a timed run that waits for the job
 (`LONGSHOT_BUILD` with `LONGSHOT_BUILD_JSON=1`) and where the queue can't be written (`why_direct` in
 `scripts/devtools/packs.py`). The compile of `longshot-builder` takes the shared `cargo/` folder's lock only once its job
 runs, never while it waits for a slot. Every `packs run` command, not only a build, gets the development folder's
-`builder-cache/` and `builder-data/`.
+`builder-cache/`.
 
 The queue's tickets are in `$XDG_RUNTIME_DIR/longshot-queue` (Windows: `%LOCALAPPDATA%\Longshot\queue\tickets`).
 Tooling's sign-in and chat files stay in `~/.config/longshot` (`%APPDATA%\Longshot`). A checkout keeps its own

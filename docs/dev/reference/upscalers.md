@@ -38,7 +38,8 @@ instead runs on its own inputs (`vk_fsr3_inputs.cpp`), which carry the camera's 
 accepted (`--accept-licenses nvidia,amd,intel`, which a launcher passes once the player said yes; `license_not_accepted`
 otherwise). Each file comes from its vendor at one pinned release, is checked against its SHA-256, and is kept in the
 builder's cache (`<cache>/runtimes/`) for every later build (`builder/crates/build-driver/src/runtimes.rs`). The accepted
-licenses are kept in `longshot_build.json`, so `update` needs no new answer. `scripts/fetch.py` downloads the same
+licenses are kept in the profile's `profile.json` (`licenses`, each for its pin), so its updates need no new answer
+until a pin moves. `scripts/fetch.py` downloads the same
 files for a developer ([setup](../setup.md#upscaler-sdks-optional)). How players turn them on is in
 [advanced setup](../../user/advanced.md#optional-upscalers).
 

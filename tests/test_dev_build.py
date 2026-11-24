@@ -202,8 +202,8 @@ class Linux(OnSystem):
             self.assertNotIn(name, env)
         # (longshot-builder's per-user cache: the development folder's, never the player's ~/.cache/longshot-builder)
         self.assertEqual(env.get("LONGSHOT_CACHE"), common.dev_path("builder-cache"))
-        # (and its data folder, the licence notes: the development folder's, never the player's ~/.local/share/longshot-builder)
-        self.assertEqual(env.get("LONGSHOT_DATA"), common.dev_path("builder-data"))
+        # (no data folder: the licences are a profile's, never the PC's)
+        self.assertNotIn("LONGSHOT_DATA", env)
 
     def test_the_queue_only_when_usable_and_wanted(self):
         """packs' builds (longshot-builder's compile, packs run's) are queue jobs only outside a job, unasked otherwise,

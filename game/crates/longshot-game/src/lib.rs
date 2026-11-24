@@ -109,6 +109,8 @@ pub extern "C" fn game_init() -> c_int {
         Some(&rom),
         Some((&content::restbl::HostSizes, &game_dir.join("modcache"))),
     );
+    // (hot reload: the layers rebuilt while the game runs, from the same RomFS)
+    loader.set_layers_host(Box::new(runtime::HotLayers { rom }));
     // (texture packs and recipes: over the layers just published, before the renderer's first upload)
     textures::start(&game_dir, &loader.texture_packs());
     mods_page::set_tab(loader.tab());

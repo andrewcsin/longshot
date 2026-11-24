@@ -244,16 +244,50 @@ pub fn content_stage(loader: &mut Loader, rom: &dyn content::merge::Rom) {
     if !loader.has_content_modules() {
         return;
     }
-    let mut services = Services::new(services_config());
+    let mut services = stage_services();
+    let mut runner = script::ContentModules::new(script::NATIVES);
+    let n = loader.content_stage(&mut services, &mut runner, rom);
+    host_sys::log::info(&format!("game: the content stage ran ({n} mods' content added)"));
+}
+
+/// The content stage's services: its own, with the Ogg Vorbis decoder (for a `bwav:` recipe's sound) and nothing else
+/// of the host.
+fn stage_services() -> Services {
+    let services = Services::new(services_config());
     services.set_dev_mode(dev_mode());
-    // (the Ogg Vorbis decoder, for a bwav: recipe's sound; nothing else of the host is the stage's)
     services.set_hosts(api::services::host::Hosts {
         decode: Some(std::sync::Arc::new(crate::hosts::Ogg)),
         ..Default::default()
     });
-    let mut runner = script::ContentModules::new(script::NATIVES);
-    let n = loader.content_stage(&mut services, &mut runner, rom);
-    host_sys::log::info(&format!("game: the content stage ran ({n} mods' content added)"));
+    services
+}
+
+/// What hot reload's rebuild of the RomFS layers needs of the game (`api::loader::LayersHost`): the game's layers,
+/// its RomFS and size table, and a mod's content stage run again on services of the stage's own.
+#[derive(Debug)]
+pub struct HotLayers {
+    /// The player's game and the host's files, as `game_init` read them.
+    pub rom: content::merge::HostRom,
+}
+
+impl api::loader::LayersHost for HotLayers {
+    fn layers(&self) -> &content::layers::Layers {
+        &content::layers::LAYERS
+    }
+    fn rom(&self) -> &dyn content::merge::Rom {
+        &self.rom
+    }
+    fn sizes(&self) -> Option<&dyn content::restbl::SizeHost> {
+        Some(&content::restbl::HostSizes)
+    }
+    fn dev_mode(&self) -> bool {
+        dev_mode()
+    }
+    fn stage(&self, loader: &mut Loader, id: &str) -> bool {
+        let mut services = stage_services();
+        let mut runner = script::ContentModules::new(script::NATIVES);
+        loader.content_stage_one(&mut services, &mut runner, &self.rom, id)
+    }
 }
 
 fn make(main: &MainThread, start: Start) -> Option<Runtime> {

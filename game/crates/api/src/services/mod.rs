@@ -57,6 +57,7 @@ pub mod longshot;
 pub mod memory;
 pub mod native;
 pub mod net;
+pub mod reload;
 pub mod rules;
 mod slots;
 mod store;

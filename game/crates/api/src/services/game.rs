@@ -140,6 +140,8 @@ impl Services {
             }
             ev.names.clone_from(&names);
         }
+        // (the reload of the map follows the loads too, with no listener: `reload`)
+        let maps = maps || super::reload::RELOAD.watching();
         if maps != oot::watch::maps_on(main) {
             oot::watch::maps(main, maps);
         }
@@ -156,6 +158,12 @@ impl Services {
         let frame = self.frame_no();
         if maps {
             for e in oot::watch::maps_poll(main) {
+                match &e {
+                    oot::watch::MapEvent::Loading { .. } => {
+                        super::reload::RELOAD.map_loading(&content::layers::LAYERS);
+                    }
+                    oot::watch::MapEvent::Loaded { map, .. } => super::reload::RELOAD.map_loaded(map),
+                }
                 let (id, payload) = match e {
                     oot::watch::MapEvent::Loading { from } => (
                         EventId::GameMapLoading,

@@ -281,7 +281,9 @@ impl Services {
 
     fn input_settle(&mut self, filters: usize) {
         let ids = self.running_ids();
-        let want_pad = ids.iter().any(|id| self.holds(id, "input.read") || self.holds(id, "input.write"));
+        // (a camera rig looking by the right stick reads the controller too)
+        let want_pad = ids.iter().any(|id| self.holds(id, "input.read") || self.holds(id, "input.write"))
+            || self.camera.get_mut().wants_stick();
         // (the UI's world roots and placed sounds use the view too)
         let want_camera =
             ids.iter().any(|id| ["state.read", "camera.write", "ui.hud", "audio"].iter().any(|p| self.holds(id, p)));
@@ -318,6 +320,9 @@ impl Services {
             let i = self.input.get_mut();
             (i.actions.len() + i.captures.len(), i.pad_read(frame))
         };
+        // (a camera rig looking by the right stick turns by the player's own, before any filter)
+        let stick = pad.filter(|p| p.connected).map(|p| [p.stick[2], p.stick[3]]);
+        self.camera.get_mut().turn_step(stick, host_sys::time::now_ns());
         if live == 0 && filters == 0 {
             return;
         }

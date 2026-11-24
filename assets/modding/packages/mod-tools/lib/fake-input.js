@@ -234,6 +234,7 @@ export class FakeInput {
     // game's option 1, gpu/vk/vk_replay.cpp)
     const window = !!g.ui.hasFocusedWindow?.();
     const pad = window ? { connected: this._connected, ...zeroPad() } : this._padState();
+    g.camera?._turn?.(g.lastDt ?? g.dt ?? 0);   // (a rig looking by the right stick: the player's, before any filter)
     // the actions: held by key or by chord; pressed and released fire on the change
     // (none held while the window has the input; a key or chord held through its close is no press until let go:
     // host/modapi/input.c wait_up)
@@ -296,6 +297,8 @@ export class FakeInput {
 }
 
 const FAR = 100000;   // (metres from the world's origin a view may be set, as host/modapi/camera.c)
+/** An angle in degrees kept from -180 up to (not including) 180. */
+const wrap180 = (d) => { const r = (d + 180) % 360; return (r < 0 ? r + 360 : r) - 180; };
 const farOff = (v) => !(Math.abs(v.x) <= FAR && Math.abs(v.y) <= FAR && Math.abs(v.z) <= FAR);
 
 export class FakeCamera {
@@ -332,8 +335,34 @@ export class FakeCamera {
     if (!this._live)
       return null;
     const o = this._override;
-    return o ? { position: { ...o.position }, target: { ...o.target }, fov: o.fov ?? this._view.fov, overridden: true }
-      : { ...structuredClone(this._view), overridden: false };
+    if (!o)
+      return { ...structuredClone(this._view), overridden: false };
+    // (a rig, as oot::camera's View::now works it out: an eye on Link from his feet and facing, a look by its angles;
+    // Link not in play draws the game's view. No blend: the fake draws the rig's view at once)
+    let position = { ...o.position };
+    if (o.rig.attach === "player") {
+      const p = this._game._player;
+      if (!p?.position)
+        return { ...structuredClone(this._view), fov: o.fov ?? this._view.fov, overridden: true };
+      const f = ((p.facing ?? 0) * Math.PI) / 180, ahead = { x: Math.sin(f), z: Math.cos(f) };
+      const { x, y, z } = o.rig.offset;
+      position = { x: p.position.x - ahead.z * x + ahead.x * z, y: p.position.y + y, z: p.position.z + ahead.x * x + ahead.z * z };
+    }
+    let target = { ...o.target };
+    if (o.rig.look !== "target") {
+      const y = (o.rig.yaw * Math.PI) / 180, pt = (o.rig.pitch * Math.PI) / 180;
+      target = { x: position.x + Math.sin(y) * Math.cos(pt), y: position.y + Math.sin(pt), z: position.z + Math.cos(y) * Math.cos(pt) };
+    }
+    return { position, target, fov: o.fov ?? this._view.fov, overridden: true };
+  }
+
+  /** A rig looking by the right stick turned for one frame of dt seconds by the player's pad (lib/fake-game.js's step) */
+  _turn(dt) {
+    const o = this._override, pad = this._game.input?._padState?.();
+    if (!o || o.rig.look !== "input" || !pad?.connected)
+      return;
+    o.rig.yaw = wrap180(o.rig.yaw - pad.right.x * 120 * dt);
+    o.rig.pitch = Math.max(o.rig.pitchLimits[0], Math.min(o.rig.pitchLimits[1], o.rig.pitch + pad.right.y * 90 * dt));
   }
 
   _state() {
@@ -351,10 +380,64 @@ export class FakeCamera {
     if (!this._live)
       throw new ApiError("ContextError", `${where}: there is no gameplay camera now (the title screen, a map loading): `
         + "override it in play");
+    const r = this._rig(rig, where);
     this._game._claim("camera", where);
     const id = this._nextId++;
-    this._override = { id, position: { ...this._view.position }, target: { ...this._view.target }, fov: rig.fov ?? null };
+    this._override = { id, position: { ...this._view.position }, target: { ...this._view.target }, fov: rig.fov ?? null,
+      rig: r };
     return id;
+  }
+
+  /** A rig's options checked as api's camera service checks them (rig_of), starting where the game's camera looks */
+  _rig(rig, where) {
+    const attach = rig.attach ?? "world";
+    const look = rig.look ?? (attach === "player" ? "input" : "target");
+    const offset = rig.offset ? { x: rig.offset.x ?? 0, y: rig.offset.y ?? 0, z: rig.offset.z ?? 0 } : { x: 0, y: 1.5, z: 0 };
+    if (![offset.x, offset.y, offset.z].every((v) => Math.abs(v) <= 100))
+      throw new ApiError("ArgumentError", `${where}: an offset from Link is at most 100 m each way`);
+    const limits = [rig.pitchMin ?? -80, rig.pitchMax ?? 80];
+    const inRange = (v) => v >= -89 && v <= 89;
+    if (!inRange(limits[0]) || !inRange(limits[1]) || limits[0] > limits[1])
+      throw new ApiError("ArgumentError", `${where}: pitchMin and pitchMax are from -89 to 89, the first not above the `
+        + `second; given ${limits[0]} and ${limits[1]}`);
+    const blend = rig.blendSeconds ?? 0;
+    if (!(blend >= 0 && blend <= 5))
+      throw new ApiError("ArgumentError", `${where}: blendSeconds is from 0 to 5, given ${blend}`);
+    const e = this._view.position, t = this._view.target;
+    const dx = t.x - e.x, dy = t.y - e.y, dz = t.z - e.z;
+    const yaw = wrap180((Math.atan2(dx, dz) * 180) / Math.PI);
+    const pitch = Math.max(limits[0], Math.min(limits[1], (Math.atan2(dy, Math.hypot(dx, dz)) * 180) / Math.PI));
+    return { attach, look, offset, pitchLimits: [limits[0], limits[1]], yaw, pitch, blendSeconds: blend };
+  }
+
+  _setOffset(id, offset) {
+    const o = this._live_(id, "setOffset");
+    if (o.rig.attach !== "player")
+      throw new ApiError("ContextError", "CameraOverride.setOffset(): the view's eye is not on Link (attach \"world\"): "
+        + "setPosition moves it");
+    if (![offset.x, offset.y, offset.z].every((v) => Math.abs(v) <= 100))
+      throw new ApiError("ArgumentError", "CameraOverride.setOffset(): an offset from Link is at most 100 m each way");
+    o.rig.offset = { x: offset.x, y: offset.y, z: offset.z };
+  }
+
+  _setAngles(id, yaw, pitch) {
+    const o = this._live_(id, "setAngles");
+    if (o.rig.look === "target")
+      throw new ApiError("ContextError", "CameraOverride.setAngles(): the view looks at a point (look \"target\"): "
+        + "setTarget turns it");
+    if (!Number.isFinite(yaw) || !Number.isFinite(pitch))
+      throw new ApiError("ArgumentError", "CameraOverride.setAngles(): the yaw and the pitch are numbers of degrees");
+    o.rig.yaw = wrap180(yaw);
+    o.rig.pitch = Math.max(o.rig.pitchLimits[0], Math.min(o.rig.pitchLimits[1], pitch));
+  }
+
+  _angles(id) {
+    const o = this._live_(id, "angles");
+    if (o.rig.look !== "target")
+      return { yaw: o.rig.yaw, pitch: o.rig.pitch };
+    const e = this.view.position, t = o.target;
+    const dx = t.x - e.x, dy = t.y - e.y, dz = t.z - e.z;
+    return { yaw: wrap180((Math.atan2(dx, dz) * 180) / Math.PI), pitch: (Math.atan2(dy, Math.hypot(dx, dz)) * 180) / Math.PI };
   }
 
   _live_(id, method) {
@@ -365,6 +448,9 @@ export class FakeCamera {
 
   _setPosition(id, p) {
     const o = this._live_(id, "setPosition");
+    if (o.rig.attach === "player")
+      throw new ApiError("ContextError", "CameraOverride.setPosition(): the view's eye is on Link (attach \"player\"): "
+        + "setOffset moves it");
     if (farOff(p))
       throw new ApiError("ArgumentError", `CameraOverride.setPosition(): the position is more than ${FAR} m from the world's origin`);
     if (!(Math.hypot(p.x - o.target.x, p.y - o.target.y, p.z - o.target.z) >= 0.01))
@@ -375,6 +461,9 @@ export class FakeCamera {
 
   _setTarget(id, t) {
     const o = this._live_(id, "setTarget");
+    if (o.rig.look !== "target")
+      throw new ApiError("ContextError", "CameraOverride.setTarget(): the view looks by its angles (look \"input\" or "
+        + "\"fixed\"): setAngles turns it");
     if (farOff(t))
       throw new ApiError("ArgumentError", `CameraOverride.setTarget(): the target is more than ${FAR} m from the world's origin`);
     const d = Math.hypot(t.x - o.position.x, t.y - o.position.y, t.z - o.position.z);

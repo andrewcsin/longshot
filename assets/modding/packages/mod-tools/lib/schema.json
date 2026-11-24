@@ -1,6 +1,6 @@
 {
  "generated": "game/tools/schema-gen from game/modapi/schema/*.toml; do not edit",
- "schemaSha256": "4416f80266ef0591a17b674ab05acc18578b73569df2a33f5c3ad25a6a2f7897",
+ "schemaSha256": "1b7875d38a024d35adc294f80e356f863dc18970359ce91c8d79b8538297a4ae",
  "version": "0.1",
  "modules": [
   {
@@ -1746,6 +1746,21 @@
    ]
   },
   {
+   "name": "CameraAttach",
+   "values": [
+    "world",
+    "player"
+   ]
+  },
+  {
+   "name": "CameraLook",
+   "values": [
+    "target",
+    "input",
+    "fixed"
+   ]
+  },
+  {
    "name": "EffectPoint",
    "values": [
     "beforeUpscale",
@@ -2100,6 +2115,128 @@
       }
      ],
      "returns": null,
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "StaleHandleError"
+     ],
+     "interface": null,
+     "handle": "CameraOverride",
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "setOffset",
+     "path": "cameraOverride.setOffset",
+     "permission": "camera.write",
+     "contexts": [
+      "mod"
+     ],
+     "feature": null,
+     "params": [
+      {
+       "name": "offset",
+       "type": {
+        "kind": "record",
+        "name": "Vec3"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": "Vec3",
+       "optional": false
+      }
+     ],
+     "returns": null,
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "StaleHandleError"
+     ],
+     "interface": null,
+     "handle": "CameraOverride",
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "setAngles",
+     "path": "cameraOverride.setAngles",
+     "permission": "camera.write",
+     "contexts": [
+      "mod"
+     ],
+     "feature": null,
+     "params": [
+      {
+       "name": "yaw",
+       "type": {
+        "kind": "unit",
+        "name": "Degrees",
+        "of": {
+         "kind": "number"
+        }
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      },
+      {
+       "name": "pitch",
+       "type": {
+        "kind": "unit",
+        "name": "Degrees",
+        "of": {
+         "kind": "number"
+        }
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      }
+     ],
+     "returns": null,
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "StaleHandleError"
+     ],
+     "interface": null,
+     "handle": "CameraOverride",
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "angles",
+     "path": "cameraOverride.angles",
+     "permission": "camera.write",
+     "contexts": [
+      "mod"
+     ],
+     "feature": null,
+     "params": [],
+     "returns": {
+      "kind": "record",
+      "name": "CameraAngles"
+     },
      "async": false,
      "callback": null,
      "subscribes": false,
@@ -5133,11 +5270,123 @@
    ]
   },
   {
+   "name": "CameraOffset",
+   "options": true,
+   "fields": [
+    {
+     "name": "x",
+     "type": {
+      "kind": "number"
+     },
+     "feature": null
+    },
+    {
+     "name": "y",
+     "type": {
+      "kind": "number"
+     },
+     "feature": null
+    },
+    {
+     "name": "z",
+     "type": {
+      "kind": "number"
+     },
+     "feature": null
+    }
+   ]
+  },
+  {
    "name": "CameraRig",
    "options": true,
    "fields": [
     {
      "name": "fov",
+     "type": {
+      "kind": "unit",
+      "name": "Degrees",
+      "of": {
+       "kind": "number"
+      }
+     },
+     "feature": null
+    },
+    {
+     "name": "attach",
+     "type": {
+      "kind": "enum",
+      "name": "CameraAttach"
+     },
+     "feature": null
+    },
+    {
+     "name": "offset",
+     "type": {
+      "kind": "record",
+      "name": "CameraOffset"
+     },
+     "feature": null
+    },
+    {
+     "name": "look",
+     "type": {
+      "kind": "enum",
+      "name": "CameraLook"
+     },
+     "feature": null
+    },
+    {
+     "name": "pitchMin",
+     "type": {
+      "kind": "unit",
+      "name": "Degrees",
+      "of": {
+       "kind": "number"
+      }
+     },
+     "feature": null
+    },
+    {
+     "name": "pitchMax",
+     "type": {
+      "kind": "unit",
+      "name": "Degrees",
+      "of": {
+       "kind": "number"
+      }
+     },
+     "feature": null
+    },
+    {
+     "name": "blendSeconds",
+     "type": {
+      "kind": "unit",
+      "name": "Seconds",
+      "of": {
+       "kind": "number"
+      }
+     },
+     "feature": null
+    }
+   ]
+  },
+  {
+   "name": "CameraAngles",
+   "options": false,
+   "fields": [
+    {
+     "name": "yaw",
+     "type": {
+      "kind": "unit",
+      "name": "Degrees",
+      "of": {
+       "kind": "number"
+      }
+     },
+     "feature": null
+    },
+    {
+     "name": "pitch",
      "type": {
       "kind": "unit",
       "name": "Degrees",

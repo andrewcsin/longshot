@@ -5,6 +5,10 @@
 //! written, [`matrix_hook`]; the lens site (the projection's vertical angle) calls [`fov_hook`]. The mod API reads and
 //! sets the camera at the acquire phase ([`watch`], [`last`], [`set`]). docs/dev/reference/camera.md has the whole.
 //!
+//! A mod's view is a rig ([`View`]): the view hook works it out each time the game builds its view, from Link's feet
+//! and facing when it is attached to him (read there, bounded reads), its target point or its yaw and pitch, and its
+//! blend in from the game's view, so it has no frame of delay.
+//!
 //! Those hooks may run on the game's job workers, so two records are shared, each under a sequence count: the view as
 //! the hooks last saw it (the hooks write it, the main thread reads it) and the override (the main thread writes it,
 //! the hooks read it). A writer takes its record's count from even to odd with a compare-and-swap, writes, and stores
@@ -70,7 +74,7 @@ pub enum Last {
 // ---- the records ----
 
 const LAST_WORDS: usize = 15;
-const SET_WORDS: usize = 8;
+const SET_WORDS: usize = 17;
 
 /// A record of `N` 8-byte words under a sequence count (odd while written).
 struct Seq<const N: usize> {
@@ -157,29 +161,154 @@ fn camera_from_words(w: &[u64; LAST_WORDS]) -> Camera {
     }
 }
 
-/// The view a mod set in the game's place.
+/// Which way a mod's view looks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Look {
+    /// At its target point.
+    #[default]
+    Point,
+    /// Along its yaw and pitch.
+    Angles,
+}
+
+/// A view a mod sets in the game's place: worked out at the view site each time the game builds its view, so one
+/// attached to Link follows him with no frame of delay.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct View {
+    /// The eye, in metres, unless attached to Link.
+    pub eye: [f64; 3],
+    /// The point it looks at ([`Look::Point`]).
+    pub target: [f64; 3],
+    /// Radians; 0: the game's own.
+    pub fov: f64,
+    /// The eye is Link's feet plus [`View::offset`] turned by his facing.
+    pub attach_player: bool,
+    /// Metres from Link's feet when attached: x to his right, y up, z ahead.
+    pub offset: [f64; 3],
+    /// Which way it looks.
+    pub look: Look,
+    /// Degrees ([`Look::Angles`]): about +y from +z toward +x, as the actors' yaw.
+    pub yaw: f64,
+    /// Degrees up from level ([`Look::Angles`]).
+    pub pitch: f64,
+    /// When it began (the host's clock), for its blend in from the game's view.
+    pub blend_start_ns: i64,
+    /// How long the blend in lasts (ns); 0, none.
+    pub blend_ns: i64,
+}
+
+/// The view a mod set in the game's place, as the hooks read it.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 struct Override {
     on: bool,
-    eye: [f64; 3],
-    target: [f64; 3],
-    /// radians; 0: the game's own
-    fov: f64,
+    v: View,
 }
 
-// (an override's words: on 0, the eye 1-3, the target 4-6, the fov 7)
+/// A direction by yaw and pitch (degrees), the actors' way: (sin yaw cos pitch, sin pitch, cos yaw cos pitch).
+fn direction(yaw: f64, pitch: f64) -> [f64; 3] {
+    let (sy, cy) = yaw.to_radians().sin_cos();
+    let (sp, cp) = pitch.to_radians().sin_cos();
+    [sy * cp, sp, cy * cp]
+}
+
+/// Link's feet and facing (degrees, the actors' yaw) now, `None` while he is not in play or cannot be read. Bounded
+/// reads, any thread.
+fn link_now() -> Option<([f64; 3], f64)> {
+    let actor = crate::player::actor()?;
+    let pos = crate::player::pos(actor)?;
+    let mut b = [0u8; 36];
+    if !crate::mem::read_bytes(actor, crate::layout::actors::ROT.offset(), &mut b) {
+        return None;
+    }
+    let rot: [f32; 9] =
+        core::array::from_fn(|i| f32::from_le_bytes([b[4 * i], b[4 * i + 1], b[4 * i + 2], b[4 * i + 3]]));
+    let a = crate::actors::rotation_to_angles(&rot)?;
+    Some((pos.map(f64::from), a.yaw))
+}
+
+impl View {
+    /// The eye and target this view has now, the game's being `game`: `None` when it has none (attached to Link while
+    /// he is not in play, or an eye on its target), and the game's view is drawn.
+    fn now(
+        &self,
+        game: ([f64; 3], [f64; 3]),
+        now_ns: i64,
+        link: impl FnOnce() -> Option<([f64; 3], f64)>,
+    ) -> Option<([f64; 3], [f64; 3])> {
+        let eye = if self.attach_player {
+            let (feet, facing) = link()?;
+            // (Link's right is minus the actors' x: the view looks along +z with +x on its left)
+            let ahead = direction(facing, 0.0);
+            let right = [-ahead[2], 0.0, ahead[0]];
+            let [x, y, z] = self.offset;
+            [feet[0] + right[0] * x + ahead[0] * z, feet[1] + y, feet[2] + right[2] * x + ahead[2] * z]
+        } else {
+            self.eye
+        };
+        let target = match self.look {
+            Look::Point => self.target,
+            Look::Angles => {
+                let d = direction(self.yaw, self.pitch);
+                [eye[0] + d[0], eye[1] + d[1], eye[2] + d[2]]
+            }
+        };
+        if !eye.iter().chain(&target).all(|v| v.is_finite())
+            || (0..3).map(|i| (eye[i] - target[i]).powi(2)).sum::<f64>() < 1e-6
+        {
+            return None;
+        }
+        if self.blend_ns <= 0 {
+            return Some((eye, target));
+        }
+        // (smoothstep from the game's view to the rig's)
+        #[allow(clippy::cast_precision_loss, reason = "a blend of at most seconds, in ns: exact enough")]
+        let t = ((now_ns.saturating_sub(self.blend_start_ns)) as f64 / self.blend_ns as f64).clamp(0.0, 1.0);
+        let s = t * t * (3.0 - 2.0 * t);
+        let mix = |a: [f64; 3], b: [f64; 3]| core::array::from_fn(|i| a[i] + (b[i] - a[i]) * s);
+        let (e, tg) = (mix(game.0, eye), mix(game.1, target));
+        // (a blend through an eye on its target: the rig's own)
+        if (0..3).map(|i| (e[i] - tg[i]).powi(2)).sum::<f64>() < 1e-6 { Some((eye, target)) } else { Some((e, tg)) }
+    }
+}
+
+// (an override's words: on 0, the eye 1-3, the target 4-6, the fov 7, attached 8, the offset 9-11, look 12, yaw 13,
+// pitch 14, the blend's start 15 and length 16)
 fn override_to_words(o: &Override) -> [u64; SET_WORDS] {
+    let v = &o.v;
     let mut w = [0u64; SET_WORDS];
     w[0] = u64::from(o.on);
-    for (slot, v) in w[1..].iter_mut().zip(o.eye.iter().chain(&o.target).chain([&o.fov])) {
-        *slot = v.to_bits();
+    for (slot, x) in w[1..8].iter_mut().zip(v.eye.iter().chain(&v.target).chain([&v.fov])) {
+        *slot = x.to_bits();
     }
+    w[8] = u64::from(v.attach_player);
+    for (slot, x) in w[9..12].iter_mut().zip(&v.offset) {
+        *slot = x.to_bits();
+    }
+    w[12] = u64::from(v.look == Look::Angles);
+    w[13] = v.yaw.to_bits();
+    w[14] = v.pitch.to_bits();
+    w[15] = v.blend_start_ns as u64;
+    w[16] = v.blend_ns as u64;
     w
 }
 
 fn override_from_words(w: &[u64; SET_WORDS]) -> Override {
     let f = |i: usize| f64::from_bits(w[i]);
-    Override { on: w[0] & 1 != 0, eye: [f(1), f(2), f(3)], target: [f(4), f(5), f(6)], fov: f(7) }
+    Override {
+        on: w[0] & 1 != 0,
+        v: View {
+            eye: [f(1), f(2), f(3)],
+            target: [f(4), f(5), f(6)],
+            fov: f(7),
+            attach_player: w[8] & 1 != 0,
+            offset: [f(9), f(10), f(11)],
+            look: if w[12] & 1 != 0 { Look::Angles } else { Look::Point },
+            yaw: f(13),
+            pitch: f(14),
+            blend_start_ns: w[15] as i64,
+            blend_ns: w[16] as i64,
+        },
+    }
 }
 
 // ---- the service ----
@@ -241,18 +370,16 @@ impl Service {
         Last::Live(c)
     }
 
-    fn set(&self, on: bool, eye: [f64; 3], target: [f64; 3], fov: f64) {
+    fn set(&self, view: Option<&View>) {
         let s = self.set.take(true).unwrap_or_default();
-        let mut v = override_from_words(&self.set.words_out());
-        v.on = on;
-        if on {
-            v.eye = eye;
-            v.target = target;
-            v.fov = fov;
+        let mut o = override_from_words(&self.set.words_out());
+        o.on = view.is_some();
+        if let Some(v) = view {
+            o.v = *v;
         }
-        self.set.words_in(&override_to_words(&v));
+        self.set.words_in(&override_to_words(&o));
         self.set.give(s);
-        self.set_on.store(on, Ordering::Relaxed);
+        self.set_on.store(o.on, Ordering::Relaxed);
         self.update_active();
     }
 
@@ -301,7 +428,7 @@ impl Service {
         if !self.active() {
             return None;
         }
-        let over = self.get_set().map(|o| (o.eye, o.target));
+        let over = self.get_set().and_then(|o| o.v.now((eye, target), host_sys::time::now_ns(), link_now));
         if let Some(w) = self.watched() {
             // (with an override on, what the camera is now is the override's: the mods' camera state says so)
             self.record(w, Some(over.unwrap_or((eye, target))), None);
@@ -325,7 +452,7 @@ impl Service {
         if !self.active() {
             return None;
         }
-        let replaced = self.get_set().filter(|o| o.fov > 0.0).map(|o| o.fov as f32);
+        let replaced = self.get_set().filter(|o| o.v.fov > 0.0).map(|o| o.v.fov as f32);
         if let Some(w) = self.watched() {
             self.record(w, None, Some(replaced.unwrap_or(angle)));
         }
@@ -344,10 +471,10 @@ pub fn last() -> Last {
     CAMERA.last()
 }
 
-/// The view the game builds from now on (`game_camera_set`): when `on`, from `eye` to `target`, `fov` radians (0:
-/// the game's own angle); when off, the game's own view.
-pub fn set(on: bool, eye: [f64; 3], target: [f64; 3], fov: f64) {
-    CAMERA.set(on, eye, target, fov);
+/// The view the game builds from now on (`game_camera_set`): a mod's, worked out at each view build ([`View`]), or
+/// with `None` the game's own.
+pub fn set(view: Option<&View>) {
+    CAMERA.set(view);
 }
 
 /// The free camera's view site's call, for camera zero's view (`game_camera_view_hook`): the game's eye and target
@@ -392,8 +519,75 @@ mod tests {
             *m = i as f32 * 0.5 - 2.0;
         }
         assert_eq!(camera_from_words(&camera_to_words(&c)), c);
-        let o = Override { on: true, eye: EYE, target: TARGET, fov: 1.2 };
+        let v = View {
+            eye: EYE,
+            target: TARGET,
+            fov: 1.2,
+            attach_player: true,
+            offset: [0.5, 1.5, -0.25],
+            look: Look::Angles,
+            yaw: -30.0,
+            pitch: 12.5,
+            blend_start_ns: 99,
+            blend_ns: 150_000_000,
+        };
+        let o = Override { on: true, v };
         assert_eq!(override_from_words(&override_to_words(&o)), o);
+    }
+
+    fn view(eye: [f64; 3], target: [f64; 3], fov: f64) -> View {
+        View { eye, target, fov, ..View::default() }
+    }
+
+    fn near(a: [f64; 3], b: [f64; 3]) -> bool {
+        (0..3).all(|i| (a[i] - b[i]).abs() < 1e-9)
+    }
+
+    #[test]
+    fn a_rig_on_link_follows_his_feet_and_facing() {
+        let rig = View { attach_player: true, offset: [1.0, 1.5, 2.0], look: Look::Angles, ..View::default() };
+        let game = (EYE, TARGET);
+        // (facing +z: ahead is +z and his right is -x, so 1 m right and 2 m ahead of (10, 0, 10))
+        let (eye, target) = rig.now(game, 0, || Some(([10.0, 0.0, 10.0], 0.0))).expect("a view");
+        assert!(near(eye, [9.0, 1.5, 12.0]), "{eye:?}");
+        assert!(near(target, [9.0, 1.5, 13.0]), "yaw 0, pitch 0: one metre along +z: {target:?}");
+        // (facing +x: ahead is +x and his right is +z)
+        let (eye, _) = rig.now(game, 0, || Some(([0.0; 3], 90.0))).expect("a view");
+        assert!(near(eye, [2.0, 1.5, 1.0]), "{eye:?}");
+        assert_eq!(rig.now(game, 0, || None), None, "Link not in play: the game's view");
+    }
+
+    #[test]
+    fn a_rig_looks_along_its_angles_or_at_its_point() {
+        let mut rig = View { eye: [0.0; 3], look: Look::Angles, yaw: 90.0, pitch: 0.0, ..View::default() };
+        let (_, t) = rig.now((EYE, TARGET), 0, || None).expect("a view");
+        assert!(near(t, [1.0, 0.0, 0.0]), "yaw 90: toward +x: {t:?}");
+        rig.pitch = 90.0;
+        rig.yaw = 0.0;
+        let (_, t) = rig.now((EYE, TARGET), 0, || None).expect("a view");
+        assert!(near(t, [0.0, 1.0, 0.0]), "pitch up: {t:?}");
+        rig.look = Look::Point;
+        rig.target = [0.0, 0.0, 5.0];
+        assert_eq!(rig.now((EYE, TARGET), 0, || None), Some(([0.0; 3], [0.0, 0.0, 5.0])));
+        rig.target = rig.eye;
+        assert_eq!(rig.now((EYE, TARGET), 0, || None), None, "an eye on its target: the game's view");
+    }
+
+    #[test]
+    fn a_rig_blends_in_from_the_games_view() {
+        let rig = View {
+            eye: [10.0, 0.0, 0.0],
+            target: [10.0, 0.0, 10.0],
+            blend_start_ns: 1_000,
+            blend_ns: 1_000,
+            ..View::default()
+        };
+        let game = ([0.0; 3], [0.0, 0.0, 10.0]);
+        assert_eq!(rig.now(game, 1_000, || None), Some(game), "at its start: the game's view");
+        let (e, _) = rig.now(game, 1_500, || None).expect("a view");
+        assert!(near(e, [5.0, 0.0, 0.0]), "half way, smoothstep 0.5: {e:?}");
+        assert_eq!(rig.now(game, 9_000, || None), Some(([10.0, 0.0, 0.0], [10.0, 0.0, 10.0])), "done: the rig's");
+        assert_eq!(rig.now(game, 0, || None), Some(game), "a clock before its start: the game's");
     }
 
     #[test]
@@ -430,17 +624,17 @@ mod tests {
         fake::reset();
         fake::set_now(5);
         let s = Service::new();
-        s.set(true, [9.0; 3], [8.0; 3], 0.0);
+        s.set(Some(&view([9.0; 3], [8.0; 3], 0.0)));
         assert!(s.active(), "an override alone makes the hooks work");
         assert_eq!(s.view_hook(EYE, TARGET), Some(([9.0; 3], [8.0; 3])));
         assert_eq!(s.fov_hook(0.7), None, "no field of view: the game's angle");
         s.watch(true);
-        s.set(true, [9.0; 3], [8.0; 3], 1.5);
+        s.set(Some(&view([9.0; 3], [8.0; 3], 1.5)));
         assert_eq!(s.fov_hook(0.7), Some(1.5));
         assert_eq!(s.view_hook(EYE, TARGET), Some(([9.0; 3], [8.0; 3])));
         let Last::Live(c) = s.last() else { panic!("live") };
         assert_eq!((c.eye, c.fov), ([9.0; 3], 1.5), "the override's view is the camera now");
-        s.set(false, EYE, TARGET, 0.0);
+        s.set(None);
         assert_eq!(s.view_hook(EYE, TARGET), None);
     }
 

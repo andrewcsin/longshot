@@ -154,6 +154,11 @@ What stands in for something not in this tree yet, or binds what will move:
   build, with the C era's rules over a table in the lifter (`builder/crates/edits`' rules), but no game run of this
   tree has shown them at work yet. In a build whose table does not place them their features are absent (`has()`
   false: `game_sites::placed`).
+- Camera rigs (`oot::camera::View`) have no `bone`, `near`, `collide` or `drivePlayerFacing`: a bone's place needs the
+  model's bone matrices (no layout for them, and no site after the skeleton's update), `near` the projection's near
+  plane (the lens site has the angle only), `collide` a ray at the view site (`world.ray` is the main thread's), and
+  `drivePlayerFacing` a write of the player camera's yaw at `camera.update` (a host site today, `host/mouse_native.c`'s,
+  at +0x1a4). A view on Link is his feet plus an offset turned by his facing.
 - The unsafe tier's build side: nothing in the builder places a mod's `sites.toml`, `loader::switch::apply` has no
   caller, and a mod's `exefs/` and `vslot` sites are not built.
 - The game's memory for the mod API (`longshot-game::hosts::Memory`) is `hos_mem_region` and the guest window: the

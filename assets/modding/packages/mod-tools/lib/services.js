@@ -266,6 +266,9 @@ export const services = {
   "cameraOverride.setPosition": (game, id, position) => game.camera._setPosition(id, position),
   "cameraOverride.setTarget": (game, id, target) => game.camera._setTarget(id, target),
   "cameraOverride.setFov": (game, id, fov) => game.camera._setFov(id, fov),
+  "cameraOverride.setOffset": (game, id, offset) => game.camera._setOffset(id, offset),
+  "cameraOverride.setAngles": (game, id, yaw, pitch) => game.camera._setAngles(id, yaw, pitch),
+  "cameraOverride.angles": (game, id) => game.camera._angles(id),
   "cameraOverride.release": (game, id) => game.camera._release(id),
   "gamePause.release": (game, id) => game._unpause(id),
 

@@ -8,7 +8,10 @@
 
 use game_sites::MainThread;
 
-use crate::bindings::{CameraApi, CameraOverrideApi, CameraRig, CameraState, GameMode, GamePauseApi, HandleType, Vec3};
+use crate::bindings::{
+    CameraAngles, CameraApi, CameraAttach, CameraLook, CameraOverrideApi, CameraRig, CameraState, GameMode,
+    GamePauseApi, HandleType, Vec3,
+};
 use crate::call::{CallCx, ModId};
 use crate::error::{ApiError, ApiResult, ErrorClass};
 use crate::journal::LiveKey;
@@ -37,7 +40,124 @@ struct Override {
     target: [f64; 3],
     /// Degrees; 0: the game's.
     fov: f64,
+    rig: Rig,
     key: LiveKey,
+}
+
+/// What an override's rig adds to a plain view (`CameraRig`): where its eye is, which way it looks, its limits.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Rig {
+    attach: CameraAttach,
+    /// Metres from Link's feet: x to his right, y up, z ahead.
+    offset: [f64; 3],
+    look: CameraLook,
+    /// Degrees.
+    yaw: f64,
+    pitch: f64,
+    pitch_limits: [f64; 2],
+    blend_start_ns: i64,
+    blend_ns: i64,
+}
+
+/// A rig's pitch at most, either way: straight up or down has no yaw.
+pub const PITCH_MAX: f64 = 89.0;
+/// A rig's pitch limits when it gives none.
+pub const PITCH_LIMITS: [f64; 2] = [-80.0, 80.0];
+/// A rig's blend in, at most (seconds).
+pub const BLEND_MAX: f64 = 5.0;
+/// An offset from Link, at most, each way (metres).
+pub const OFFSET_MAX: f64 = 100.0;
+/// An offset from Link's feet when a rig gives none: about an adult's eyes.
+pub const OFFSET: [f64; 3] = [0.0, 1.5, 0.0];
+/// How fast the right stick turns a rig looking by `input`, at full tilt (degrees a second): across, up and down.
+pub const STICK_TURN: [f64; 2] = [120.0, 90.0];
+
+/// An angle in degrees kept from -180 up to (not including) 180.
+fn wrap180(d: f64) -> f64 {
+    let d = (d + 180.0) % 360.0;
+    (if d < 0.0 { d + 360.0 } else { d }) - 180.0
+}
+
+/// The yaw and pitch (degrees) of the direction from `eye` to `target`, the actors' way: yaw about +y from +z toward
+/// +x, pitch up from level.
+fn angles_of(eye: [f64; 3], target: [f64; 3]) -> (f64, f64) {
+    let (x, y, z) = (target[0] - eye[0], target[1] - eye[1], target[2] - eye[2]);
+    (x.atan2(z).to_degrees(), y.atan2(x.hypot(z)).to_degrees())
+}
+
+/// A rig's options checked, the view it starts from being `start` (eye, target): the rig, or why not.
+fn rig_of(r: &CameraRig, start: ([f64; 3], [f64; 3]), now_ns: i64) -> ApiResult<Rig> {
+    let attach = r.attach.unwrap_or(CameraAttach::World);
+    let look = r.look.unwrap_or(if attach == CameraAttach::Player { CameraLook::Input } else { CameraLook::Target });
+    let offset = match &r.offset {
+        Some(o) => offset_of(&Vec3 { x: o.x.unwrap_or(0.0), y: o.y.unwrap_or(0.0), z: o.z.unwrap_or(0.0) })?,
+        None => OFFSET,
+    };
+    let in_range = |v: f64| (-PITCH_MAX..=PITCH_MAX).contains(&v);
+    let pitch_limits = [r.pitch_min.unwrap_or(PITCH_LIMITS[0]), r.pitch_max.unwrap_or(PITCH_LIMITS[1])];
+    if !(in_range(pitch_limits[0]) && in_range(pitch_limits[1]) && pitch_limits[0] <= pitch_limits[1]) {
+        return Err(ApiError::argument(format!(
+            "pitchMin and pitchMax are from -{PITCH_MAX} to {PITCH_MAX}, the first not above the second; given {} and {}",
+            pitch_limits[0], pitch_limits[1]
+        )));
+    }
+    let blend = r.blend_seconds.unwrap_or(0.0);
+    if !(0.0..=BLEND_MAX).contains(&blend) {
+        return Err(ApiError::argument(format!("blendSeconds is from 0 to {BLEND_MAX}, given {blend}")));
+    }
+    let (yaw, pitch) = angles_of(start.0, start.1);
+    // (at most 5 s in ns: exact)
+    let blend_ns = (blend * 1e9) as i64;
+    Ok(Rig {
+        attach,
+        offset,
+        look,
+        yaw: wrap180(yaw),
+        pitch: pitch.clamp(pitch_limits[0], pitch_limits[1]),
+        pitch_limits,
+        blend_start_ns: now_ns,
+        blend_ns,
+    })
+}
+
+fn offset_of(o: &Vec3) -> ApiResult<[f64; 3]> {
+    if [o.x, o.y, o.z].iter().all(|v| v.abs() <= OFFSET_MAX) {
+        Ok([o.x, o.y, o.z])
+    } else {
+        Err(ApiError::argument(format!("an offset from Link is at most {OFFSET_MAX} m each way")))
+    }
+}
+
+impl Override {
+    /// What the view hook works out from it.
+    fn view(&self) -> oot::camera::View {
+        let r = &self.rig;
+        oot::camera::View {
+            eye: self.eye,
+            target: self.target,
+            fov: if self.fov > 0.0 { self.fov.to_radians() } else { 0.0 },
+            attach_player: r.attach == CameraAttach::Player,
+            offset: r.offset,
+            look: if r.look == CameraLook::Target { oot::camera::Look::Point } else { oot::camera::Look::Angles },
+            yaw: r.yaw,
+            pitch: r.pitch,
+            blend_start_ns: r.blend_start_ns,
+            blend_ns: r.blend_ns,
+        }
+    }
+
+    /// The rig turned by the right stick for `dt` seconds (`look: "input"`), `stick` its x and y from -1 to 1: whether
+    /// it moved.
+    fn turn(&mut self, stick: [f32; 2], dt: f64) -> bool {
+        if self.rig.look != CameraLook::Input || stick == [0.0, 0.0] || dt.is_nan() || dt <= 0.0 {
+            return false;
+        }
+        let r = &mut self.rig;
+        // (right turns right: the yaw falls, as the view's right is minus the actors' x)
+        r.yaw = wrap180(r.yaw - f64::from(stick[0]) * STICK_TURN[0] * dt);
+        r.pitch = (r.pitch + f64::from(stick[1]) * STICK_TURN[1] * dt).clamp(r.pitch_limits[0], r.pitch_limits[1]);
+        true
+    }
 }
 
 /// The camera's state: the last whole view, the override, the pauses and hides, the frame's projection.
@@ -50,6 +170,8 @@ pub(crate) struct CameraService {
     proj_frame: i64,
     /// The picture's width over its height (the renderer's: 16:9 until it says).
     pub(crate) aspect: f64,
+    /// When the right stick last turned a rig (the host's clock; 0 never).
+    turned_ns: i64,
 }
 
 impl Default for CameraService {
@@ -63,6 +185,7 @@ impl Default for CameraService {
             proj: Projection::default(),
             proj_frame: -1,
             aspect: 16.0 / 9.0,
+            turned_ns: 0,
         }
     }
 }
@@ -156,11 +279,27 @@ impl CameraService {
     }
 
     fn publish(&self) {
-        match self.over.iter().next() {
-            Some((_, _, o)) => {
-                oot::camera::set(true, o.eye, o.target, if o.fov > 0.0 { o.fov.to_radians() } else { 0.0 })
-            }
-            None => oot::camera::set(false, [0.0; 3], [0.0; 3], 0.0),
+        oot::camera::set(self.over.iter().next().map(|(_, _, o)| o.view()).as_ref());
+    }
+
+    /// Whether an override looks by the right stick (`look: "input"`): the controller is then read each frame.
+    pub(crate) fn wants_stick(&self) -> bool {
+        self.over.iter().any(|(_, _, o)| o.rig.look == CameraLook::Input)
+    }
+
+    /// The frame's turn of a rig looking by the right stick, `stick` its x and y as the player holds it (`None`: not
+    /// read), `now_ns` the host's clock: the time since the last turn, at most a tenth of a second.
+    pub(crate) fn turn_step(&mut self, stick: Option<[f32; 2]>, now_ns: i64) {
+        let last = std::mem::replace(&mut self.turned_ns, now_ns);
+        #[allow(clippy::cast_precision_loss, reason = "a frame's ns: exact enough")]
+        let dt = if last > 0 { (now_ns.saturating_sub(last) as f64 / 1e9).clamp(0.0, 0.1) } else { 0.0 };
+        let Some(stick) = stick else { return };
+        let mut moved = false;
+        for (_, _, o) in self.over.iter_mut() {
+            moved |= o.turn(stick, dt);
+        }
+        if moved {
+            self.publish();
         }
     }
 
@@ -407,12 +546,13 @@ impl CameraApi for Services {
                 )
             })?
         };
+        let r = rig_of(rig, (v.eye, v.target), host_sys::time::now_ns())?;
         self.claims.borrow_mut().take(main, id.as_str(), "camera")?;
         let h = {
             let mut c = self.camera.borrow_mut();
             let h = c.over.insert(
                 &id,
-                Override { eye: v.eye, target: v.target, fov: rig.fov.unwrap_or(0.0), key: LiveKey::default() },
+                Override { eye: v.eye, target: v.target, fov: rig.fov.unwrap_or(0.0), rig: r, key: LiveKey::default() },
             );
             c.publish();
             h
@@ -437,6 +577,9 @@ impl CameraOverrideApi for Services {
     fn set_position(&self, cx: &mut CallCx<'_>, this: Handle, position: &Vec3) -> ApiResult<()> {
         let mut c = self.camera.borrow_mut();
         let o = c.over.get_mut(cx.mod_id, this).ok_or_else(|| ApiError::stale("override"))?;
+        if o.rig.attach == CameraAttach::Player {
+            return Err(ApiError::context("the view's eye is on Link (attach \"player\"): setOffset moves it"));
+        }
         if far_off(position) {
             return Err(ApiError::argument(format!(
                 "the position is more than {CAMERA_FAR:.0} m from the world's origin"
@@ -455,6 +598,11 @@ impl CameraOverrideApi for Services {
     fn set_target(&self, cx: &mut CallCx<'_>, this: Handle, target: &Vec3) -> ApiResult<()> {
         let mut c = self.camera.borrow_mut();
         let o = c.over.get_mut(cx.mod_id, this).ok_or_else(|| ApiError::stale("override"))?;
+        if o.rig.look != CameraLook::Target {
+            return Err(ApiError::context(
+                "the view looks by its angles (look \"input\" or \"fixed\"): setAngles turns it",
+            ));
+        }
         if far_off(target) {
             return Err(ApiError::argument(format!(
                 "the target is more than {CAMERA_FAR:.0} m from the world's origin"
@@ -480,6 +628,48 @@ impl CameraOverrideApi for Services {
         Ok(())
     }
 
+    fn set_offset(&self, cx: &mut CallCx<'_>, this: Handle, offset: &Vec3) -> ApiResult<()> {
+        let mut c = self.camera.borrow_mut();
+        let o = c.over.get_mut(cx.mod_id, this).ok_or_else(|| ApiError::stale("override"))?;
+        if o.rig.attach != CameraAttach::Player {
+            return Err(ApiError::context("the view's eye is not on Link (attach \"world\"): setPosition moves it"));
+        }
+        o.rig.offset = offset_of(offset)?;
+        c.publish();
+        Ok(())
+    }
+
+    fn set_angles(&self, cx: &mut CallCx<'_>, this: Handle, yaw: f64, pitch: f64) -> ApiResult<()> {
+        let mut c = self.camera.borrow_mut();
+        let o = c.over.get_mut(cx.mod_id, this).ok_or_else(|| ApiError::stale("override"))?;
+        if o.rig.look == CameraLook::Target {
+            return Err(ApiError::context("the view looks at a point (look \"target\"): setTarget turns it"));
+        }
+        if !yaw.is_finite() || !pitch.is_finite() {
+            return Err(ApiError::argument("the yaw and the pitch are numbers of degrees"));
+        }
+        o.rig.yaw = wrap180(yaw);
+        o.rig.pitch = pitch.clamp(o.rig.pitch_limits[0], o.rig.pitch_limits[1]);
+        c.publish();
+        Ok(())
+    }
+
+    fn angles(&self, cx: &mut CallCx<'_>, this: Handle) -> ApiResult<CameraAngles> {
+        let mut c = self.camera.borrow_mut();
+        let seen = c.read_view();
+        let o = c.over.get(cx.mod_id, this).ok_or_else(|| ApiError::stale("override"))?;
+        if o.rig.look != CameraLook::Target {
+            return Ok(CameraAngles { yaw: o.rig.yaw, pitch: o.rig.pitch });
+        }
+        // (an eye on Link: where the last view the game built put it)
+        let eye = match (o.rig.attach, seen) {
+            (CameraAttach::Player, Some(v)) => v.eye,
+            _ => o.eye,
+        };
+        let (yaw, pitch) = angles_of(eye, o.target);
+        Ok(CameraAngles { yaw: wrap180(yaw), pitch })
+    }
+
     fn release(&self, cx: &mut CallCx<'_>, this: Handle) -> ApiResult<()> {
         let main = cx.main()?;
         if let Some(key) = self.override_release(main, cx.mod_id, this) {
@@ -502,6 +692,7 @@ impl GamePauseApi for Services {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bindings::CameraOffset;
 
     #[test]
     fn a_view_from_behind_looks_along_minus_back() {
@@ -511,5 +702,82 @@ mod tests {
         let v2 = rows[2][2] * 0.0 + rows[2][3];
         assert!((-v2 - 10.0).abs() < 1e-9);
         assert!(rows_of([0.0, 10.0, 0.0], [0.0, 0.0, 0.0]).is_none(), "straight down");
+    }
+
+    const START: ([f64; 3], [f64; 3]) = ([0.0, 0.0, 0.0], [1.0, 1.0, 0.0]);
+
+    #[test]
+    fn a_rig_starts_where_the_game_looks_with_its_defaults() {
+        let r = rig_of(&CameraRig::default(), START, 7).expect("a rig");
+        assert_eq!((r.attach, r.look), (CameraAttach::World, CameraLook::Target), "no rig: today's override");
+        assert!((r.yaw - 90.0).abs() < 1e-9 && (r.pitch - 45.0).abs() < 1e-9, "toward +x and up: {r:?}");
+        assert_eq!((r.offset, r.pitch_limits, r.blend_ns), (OFFSET, PITCH_LIMITS, 0));
+        let on_link =
+            CameraRig { attach: Some(CameraAttach::Player), blend_seconds: Some(0.25), ..CameraRig::default() };
+        let r = rig_of(&on_link, START, 7).expect("a rig");
+        assert_eq!(r.look, CameraLook::Input, "on Link, the stick looks by default");
+        assert_eq!((r.blend_start_ns, r.blend_ns), (7, 250_000_000));
+        let low = CameraRig { pitch_min: Some(-10.0), pitch_max: Some(10.0), ..CameraRig::default() };
+        assert_eq!(rig_of(&low, START, 0).expect("a rig").pitch, 10.0, "the start held to the limits");
+    }
+
+    #[test]
+    fn a_rigs_options_out_of_range_are_refused() {
+        let bad = [
+            CameraRig { pitch_min: Some(10.0), pitch_max: Some(-10.0), ..CameraRig::default() },
+            CameraRig { pitch_min: Some(-90.0), ..CameraRig::default() },
+            CameraRig { pitch_min: Some(85.0), ..CameraRig::default() },
+            CameraRig { pitch_max: Some(f64::NAN), ..CameraRig::default() },
+            CameraRig { blend_seconds: Some(5.5), ..CameraRig::default() },
+            CameraRig { blend_seconds: Some(-1.0), ..CameraRig::default() },
+            CameraRig {
+                offset: Some(CameraOffset { y: Some(101.0), ..CameraOffset::default() }),
+                ..CameraRig::default()
+            },
+            CameraRig {
+                offset: Some(CameraOffset { x: Some(f64::NAN), ..CameraOffset::default() }),
+                ..CameraRig::default()
+            },
+        ];
+        for r in &bad {
+            let e = rig_of(r, START, 0).expect_err("refused");
+            assert_eq!(e.class, ErrorClass::Argument, "{r:?}");
+        }
+    }
+
+    #[test]
+    fn the_stick_turns_an_input_rig_within_its_limits() {
+        let rig = CameraRig { look: Some(CameraLook::Input), ..CameraRig::default() };
+        let mut o = Override {
+            eye: START.0,
+            target: START.1,
+            fov: 0.0,
+            rig: rig_of(&rig, ([0.0; 3], [0.0, 0.0, 1.0]), 0).expect("a rig"),
+            key: LiveKey::default(),
+        };
+        assert!(!o.turn([0.0, 0.0], 0.1), "at rest: no turn");
+        assert!(!o.turn([1.0, 0.0], 0.0), "no time: no turn");
+        assert!(o.turn([1.0, 1.0], 0.5));
+        assert!((o.rig.yaw + 60.0).abs() < 1e-9, "right: the yaw falls 120 a second: {}", o.rig.yaw);
+        assert!((o.rig.pitch - 45.0).abs() < 1e-9, "up: 90 a second");
+        assert!(o.turn([-1.0, 1.0], 1.0));
+        assert_eq!(o.rig.pitch, 80.0, "held to the limit");
+        assert!((o.rig.yaw - 60.0).abs() < 1e-9);
+        assert!(o.turn([-1.0, 0.0], 1.0));
+        assert!((o.rig.yaw - 180.0).abs() < 1e-9 || (o.rig.yaw + 180.0).abs() < 1e-9, "wrapped: {}", o.rig.yaw);
+        o.rig.look = CameraLook::Fixed;
+        assert!(!o.turn([1.0, 1.0], 0.1), "fixed: the stick does not turn it");
+        let v = o.view();
+        assert_eq!(v.look, oot::camera::Look::Angles);
+        assert!(!v.attach_player);
+    }
+
+    #[test]
+    fn angles_wrap_to_a_half_turn_either_way() {
+        assert_eq!(wrap180(190.0), -170.0);
+        assert_eq!(wrap180(-180.0), -180.0);
+        assert_eq!(wrap180(540.0), -180.0);
+        let (yaw, pitch) = angles_of([0.0; 3], [0.0, 0.0, -1.0]);
+        assert!((yaw.abs() - 180.0).abs() < 1e-9 && pitch == 0.0);
     }
 }

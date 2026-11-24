@@ -1233,6 +1233,11 @@ jobs:
 
   release-stage:
     # (release.yml's "The files": both platforms' programs, deltas and manifests, and tools.lock)
+    # TODO(CI migration): no RecompLauncher zips here yet. Forgejo's release makes
+    # longshot-builder-<v>-<p>-recomplauncher.zip in each build job, right after `dev release files`
+    # (.forgejo/workflows/build-linux.yml, build-windows.yml: `longshot-builder dev release recomplauncher <full file>
+    # --out dist`), and its publish requires them (.forgejo/workflows/release.yml, "The files"). Do the same in the build
+    # jobs' release mode before a CircleCI release replaces Forgejo's, or its releases ship no RecompLauncher file.
     executor: small
     steps:
       - attach_workspace:

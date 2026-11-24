@@ -67,6 +67,16 @@ struct Rig {
     reach: f64,
     /// ... and the ray asked for the next (its slot and the frame it was asked in).
     ray: Option<(usize, i64)>,
+    /// The actor the eye follows in Link's place (`camera.follow`): its address and serial, and whether it is gone.
+    follow: Option<Followed>,
+}
+
+/// The actor a rig follows (`camera.follow`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Followed {
+    address: u64,
+    serial: u32,
+    gone: bool,
 }
 
 /// A colliding rig's eye is kept this far (metres) in front of what its ray hit ...
@@ -150,6 +160,7 @@ fn rig_of(r: &CameraRig, start: ([f64; 3], [f64; 3]), now_ns: i64) -> ApiResult<
         collide,
         reach: f64::INFINITY,
         ray: None,
+        follow: None,
     })
 }
 
@@ -180,6 +191,11 @@ impl Override {
             drive_facing: r.drive_facing,
             collide: r.collide,
             reach: r.reach,
+            follow: match r.follow {
+                None => 0,
+                Some(f) if f.gone => oot::camera::FOLLOW_GONE,
+                Some(f) => f.address,
+            },
         }
     }
 
@@ -385,6 +401,24 @@ impl CameraService {
                 #[allow(clippy::cast_possible_truncation, reason = "a place in a map, within 100 km: a float's")]
                 let ask = oot::rays::Ask { from: pivot.map(|v| v as f32), to: to.map(|v| v as f32) };
                 o.rig.ray = oot::rays::ask(main, &ask).map(|slot| (slot, frame));
+            }
+        }
+        if moved {
+            self.publish();
+        }
+    }
+
+    /// The frame's look at the actors rigs follow (the main thread): one the actors' list no longer has is gone, and
+    /// the game's view is drawn from then on.
+    pub(crate) fn follow_step(&mut self, main: &MainThread) {
+        let mut moved = false;
+        for (_, _, o) in self.over.iter_mut() {
+            if let Some(f) = o.rig.follow.as_mut()
+                && !f.gone
+                && oot::actors::by_address(main, f.address, f.serial).is_none()
+            {
+                f.gone = true;
+                moved = true;
             }
         }
         if moved {
@@ -616,6 +650,12 @@ impl Services {
 }
 
 impl CameraApi for Services {
+    fn follow(&self, cx: &mut CallCx<'_>, view: Handle, actor: Handle) -> ApiResult<bool> {
+        let main = cx.main()?;
+        let a = oot::actors::find(main, oot::actors::Handle { id: actor.id, generation: actor.generation });
+        self.follow_actor(cx.mod_id, view, a.as_ref())
+    }
+
     fn state(&self, _cx: &mut CallCx<'_>) -> ApiResult<Option<CameraState>> {
         let mut c = self.camera.borrow_mut();
         let Some(v) = c.read_view() else { return Ok(None) };
@@ -678,6 +718,19 @@ impl CameraApi for Services {
             o.key = key;
         }
         Ok(h)
+    }
+}
+
+impl Services {
+    /// `camera.follow`'s work, `actor` the oot list's entry (`None`: not listed now).
+    fn follow_actor(&self, id: &ModId, view: Handle, actor: Option<&oot::actors::Actor>) -> ApiResult<bool> {
+        let mut c = self.camera.borrow_mut();
+        let o = c.over.get_mut(id, view).ok_or_else(|| ApiError::stale("override"))?;
+        let Some(a) = actor else { return Ok(false) };
+        o.rig.attach = CameraAttach::Player;
+        o.rig.follow = Some(Followed { address: a.address, serial: a.serial, gone: false });
+        c.publish();
+        Ok(true)
     }
 }
 

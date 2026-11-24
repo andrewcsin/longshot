@@ -192,6 +192,7 @@ fn named(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn) -> boo
         // (and the view site, where the game's own view shows how its camera's yaw turns the view)
         "camera.override.drivePlayerFacing" => state_has(st::MODE) && game_sites::placed("camera.view"),
         "camera.override.collide" => state_has(st::MODE) && oot::rays::features() & oot::rays::ON != 0,
+        "camera.follow" => state_has(st::MODE) && actors_have(Actors::LIST),
         "audio.setGroupVolume" | "audio.duck" => audio_groups,
         "net" | "net.connect" | "net.fetch" => host_sys::net::available(host_sys::net::Kind::WebSocket),
         "ipc" | "ipc.connect" => host_sys::net::available(host_sys::net::Kind::Ipc),

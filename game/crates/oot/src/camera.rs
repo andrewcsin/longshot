@@ -77,7 +77,7 @@ pub enum Last {
 // ---- the records ----
 
 const LAST_WORDS: usize = 15;
-const SET_WORDS: usize = 21;
+const SET_WORDS: usize = 22;
 
 /// A record of `N` 8-byte words under a sequence count (odd while written).
 struct Seq<const N: usize> {
@@ -184,7 +184,8 @@ pub struct View {
     pub target: [f64; 3],
     /// Radians; 0: the game's own.
     pub fov: f64,
-    /// The eye is Link's feet plus [`View::offset`] turned by his facing.
+    /// The eye is Link's feet (or the followed actor's, [`View::follow`]) plus [`View::offset`] turned by the
+    /// facing.
     pub attach_player: bool,
     /// Metres from Link's feet when attached: x to his right, y up, z ahead.
     pub offset: [f64; 3],
@@ -207,7 +208,13 @@ pub struct View {
     /// Metres from the pivot the eye may be, as the last ray from the pivot to the eye found ([`reach_ray`]);
     /// infinite: as far as the rig puts it.
     pub reach: f64,
+    /// With [`View::attach_player`], the actor the eye follows in Link's place (its address); 0: Link;
+    /// [`FOLLOW_GONE`]: it is gone, and the game's view is drawn.
+    pub follow: u64,
 }
+
+/// [`View::follow`] once the actor followed is gone: no actor is there.
+pub const FOLLOW_GONE: u64 = u64::MAX;
 
 /// The view a mod set in the game's place, as the hooks read it.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -226,7 +233,22 @@ fn direction(yaw: f64, pitch: f64) -> [f64; 3] {
 /// Link's feet and facing (degrees, the actors' yaw) now, `None` while he is not in play or cannot be read. Bounded
 /// reads, any thread.
 fn link_now() -> Option<([f64; 3], f64)> {
-    let actor = crate::player::actor()?;
+    actor_place(crate::player::actor()?)
+}
+
+/// Where the eye of a view attached to an actor starts from now: Link's feet and facing, or the followed actor's
+/// ([`View::follow`]; `None` once it is gone or is no game actor there).
+fn anchor_now(view: &View) -> Option<([f64; 3], f64)> {
+    match view.follow {
+        0 => link_now(),
+        FOLLOW_GONE => None,
+        actor if crate::actors::is_game_actor(actor) => actor_place(actor),
+        _ => None,
+    }
+}
+
+/// An actor's feet and facing (degrees, the actors' yaw) now. Bounded reads, any thread.
+fn actor_place(actor: u64) -> Option<([f64; 3], f64)> {
     let pos = crate::player::pos(actor)?;
     let mut b = [0u8; 36];
     if !crate::mem::read_bytes(actor, crate::layout::actors::ROT.offset(), &mut b) {
@@ -291,7 +313,8 @@ impl View {
 }
 
 // (an override's words: on 0, the eye 1-3, the target 4-6, the fov 7, attached 8, the offset 9-11, look 12, yaw 13,
-// pitch 14, the blend's start 15 and length 16, near 17, drive_facing 18, collide 19, reach 20)
+// pitch 14, the blend's start 15 and length 16, near 17, drive_facing 18, collide 19, reach 20,
+// follow 21)
 fn override_to_words(o: &Override) -> [u64; SET_WORDS] {
     let v = &o.v;
     let mut w = [0u64; SET_WORDS];
@@ -312,6 +335,7 @@ fn override_to_words(o: &Override) -> [u64; SET_WORDS] {
     w[18] = u64::from(v.drive_facing);
     w[19] = u64::from(v.collide);
     w[20] = v.reach.to_bits();
+    w[21] = v.follow;
     w
 }
 
@@ -334,6 +358,7 @@ fn override_from_words(w: &[u64; SET_WORDS]) -> Override {
             drive_facing: w[18] & 1 != 0,
             collide: w[19] & 1 != 0,
             reach: f(20),
+            follow: w[21],
         },
     }
 }
@@ -351,7 +376,7 @@ fn pull_in(pivot: [f64; 3], eye: [f64; 3], reach: f64) -> [f64; 3] {
 /// read now (bounded reads). `None` while it has none (attached to Link while he is not in play).
 #[must_use]
 pub fn reach_ray(view: &View) -> Option<([f64; 3], [f64; 3])> {
-    view.eye_and_pivot(link_now).map(|(eye, pivot)| (pivot, eye))
+    view.eye_and_pivot(|| anchor_now(view)).map(|(eye, pivot)| (pivot, eye))
 }
 
 // ---- the service ----
@@ -500,7 +525,7 @@ impl Service {
             return None;
         }
         self.calibrate_facing(eye, target);
-        let over = self.get_set().and_then(|o| o.v.now((eye, target), host_sys::time::now_ns(), link_now));
+        let over = self.get_set().and_then(|o| o.v.now((eye, target), host_sys::time::now_ns(), || anchor_now(&o.v)));
         let view_yaw = over.and_then(|(e, t)| yaw_of(e, t)).unwrap_or(f64::NAN);
         self.facing_view.store(view_yaw.to_bits(), Ordering::Relaxed);
         if let Some(w) = self.watched() {
@@ -747,6 +772,7 @@ mod tests {
             drive_facing: true,
             collide: true,
             reach: 2.5,
+            follow: 0x8123_4560,
         };
         let o = Override { on: true, v };
         assert_eq!(override_from_words(&override_to_words(&o)), o);
@@ -942,6 +968,15 @@ mod tests {
         s.set(Some(&View { near: 50.0, ..view(EYE, TARGET, 0.0) }));
         s.near_hook(other);
         assert_eq!(near_of(other), 0.5, "a near plane out of range is none");
+    }
+
+    #[test]
+    fn a_rig_following_a_gone_actor_draws_the_games_view() {
+        fake::reset();
+        let rig = View { attach_player: true, follow: FOLLOW_GONE, look: Look::Angles, ..View::default() };
+        assert_eq!(anchor_now(&rig), None, "gone: nothing to follow");
+        assert_eq!(anchor_now(&View { follow: 0x9000_0004, ..rig }), None, "no game actor at a stray address");
+        assert_eq!(reach_ray(&rig), None);
     }
 
     #[test]

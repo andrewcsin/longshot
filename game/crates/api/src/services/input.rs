@@ -325,6 +325,8 @@ impl Services {
         self.camera.get_mut().turn_step(stick, host_sys::time::now_ns());
         // (a colliding rig's ray answered and the next asked)
         self.camera.get_mut().collide_step(main, frame);
+        // (an actor a rig follows gone: the game's view)
+        self.camera.get_mut().follow_step(main);
         if live == 0 && filters == 0 {
             return;
         }

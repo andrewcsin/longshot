@@ -366,6 +366,7 @@ export const services = {
   "input.pointer.capture": (game) => game.input._capture(),
   "camera.state": (game) => game.camera._state(),
   "camera.override": (game, rig = {}) => game.camera._overrideStart(rig),
+  "camera.follow": (game, view, actor) => game.camera._follow(view, actor),
   "world.ray": (game, from, to, promise) => game._askRay(from, to, promise),
   // (the world's state by name: the game's flags by their hashes, host/modapi/worldstate.c's table, WORLD_STATES; a flag
   //  exists in the fake game once a test sets it, by its hash or by a name of that hash: game.setFlag(hash, v, { kind: "bool" }))

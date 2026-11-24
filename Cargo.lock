@@ -2772,6 +2772,7 @@ dependencies = [
  "lewton",
  "mod-format",
  "oot",
+ "profile-mods",
  "script",
  "serde_json",
  "sysmod-area-names",

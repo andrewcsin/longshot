@@ -157,7 +157,8 @@ fn made_whole(asked: &str) -> String {
     std::path::absolute(asked).map_or_else(|_| asked.to_owned(), |p| p.to_string_lossy().into_owned())
 }
 
-/// The start's own arguments (testing.c's `modrt_tests_args`, dev.c's `modrt_dev_args`): `--mod-dev` is dev mode;
+/// The start's own arguments (testing.c's `modrt_tests_args`, dev.c's `modrt_dev_args`), after the launcher profile's
+/// switches are set (`LONGSHOT_PROFILE`: [`crate::profile::expand`]): `--mod-dev` is dev mode;
 /// `--mod-tests <folder>` (else `HOS_MOD_TESTS`) sets the test mode's switches ([`plan`]), writes the run's own empty
 /// list and makes and empties the results' folder. -1: the game starts; 2: a path too long (said on stderr), the run
 /// did not start. Once a process; a later call answers -1.
@@ -188,6 +189,10 @@ pub unsafe extern "C" fn game_start_args(argc: c_int, argv: *const *const c_char
 
 /// [`game_start_args`] over the arguments read.
 fn start(args: &[String]) -> c_int {
+    // (the launcher profile's switches first: the test mode's own list wins over its list, as any explicit switch)
+    for line in crate::profile::expand() {
+        eprintln!("{line}");
+    }
     if args.iter().skip(1).any(|a| a == "--mod-dev") {
         crate::runtime::set_dev_mode(true);
     }

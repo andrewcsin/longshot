@@ -189,20 +189,16 @@ static char *read_small(const char *path, size_t cap, size_t *len) {
 }
 
 /* ---- the files the game keeps its lists in ---- */
-/* mods.json's place, as the game side's loader finds it (game/crates/api/src/loader list_path): HOS_MODS_LIST's (the
-   launcher's list for an instance), else beside HOS_OPTIONS_FILE's settings, else the game folder's */
+/* the list of mods' place, as the game side's loader finds it (game/crates/api/src/loader list_path): HOS_MODS_LIST's (a
+   launcher profile's profile.json), else the game folder's mods.json */
 static const char *mods_list_path(const char *game) {
-    if (env("HOS_MODS_LIST")) return whole(env("HOS_MODS_LIST"));
-    const char *options = env("HOS_OPTIONS_FILE") ? whole(env("HOS_OPTIONS_FILE")) : NULL;
-    const char *slash = options ? strrchr(options, '\\') : NULL;
-    const char *fwd = options ? strrchr(options, '/') : NULL;
-    if (fwd > slash) slash = fwd;
-    return slash ? keep("%.*s\\mods.json", (int)(slash - options), options) : keep("%s\\mods.json", game);
+    return env("HOS_MODS_LIST") ? whole(env("HOS_MODS_LIST")) : keep("%s\\mods.json", game);
 }
 static const char *mods_root(const char *game) { return env("HOS_MODS") ? whole(env("HOS_MODS")) : keep("%s\\mods", game); }
 static int is_sep(char c) { return c == '\\' || c == '/'; }
 /* mods-trust.json's place, as the game side has it (game/crates/api/src/loader/trust.rs path): beside the list, named after
-   it; the game folder's own when the list is in the game folder's user\ folder, which the sandbox lets the game write */
+   it (but a launcher profile's profile.json, in any case, has trust.json); the game folder's own when the list is in
+   the game folder's user\ folder, which the sandbox lets the game write */
 static const char *trust_path_of(const char *list, const char *game) {
     if (!list || !*list) return NULL;
     const char *name = list;
@@ -210,6 +206,8 @@ static const char *trust_path_of(const char *list, const char *game) {
         if (is_sep(*q)) name = q + 1;
     size_t stem = strlen(name);
     if (stem > 5 && !_stricmp(name + stem - 5, ".json")) stem -= 5;
+    const char *trust = "-trust.json";   /* (after the stem; a profile's is the whole name) */
+    if (!_stricmp(name, "profile.json")) stem = 0, trust = "trust.json";
     if (name > list + 1) {
         const char *slash = name - 1, *part = slash;
         while (part > list && !is_sep(part[-1])) part--;
@@ -217,9 +215,9 @@ static const char *trust_path_of(const char *list, const char *game) {
         while (g > 3 && is_sep(game[g - 1])) g--;
         int same = part > list && (size_t)(part - 1 - list) == g;
         for (size_t i = 0; same && i < g; i++) same = sbxw_fold(list[i]) == sbxw_fold(game[i]) || (is_sep(list[i]) && is_sep(game[i]));
-        if (same && slash - part == 4 && !_strnicmp(part, "user", 4)) return keep("%.*s\\%.*s-trust.json", (int)g, game, (int)stem, name);
+        if (same && slash - part == 4 && !_strnicmp(part, "user", 4)) return keep("%.*s\\%.*s%s", (int)g, game, (int)stem, name, trust);
     }
-    return keep("%.*s%.*s-trust.json", (int)(name - list), list, (int)stem, name);
+    return keep("%.*s%.*s%s", (int)(name - list), list, (int)stem, name, trust);
 }
 /* the player's .nup the RomFS is read from in place: named by the game files' index beside the image (the game folder's
    when started with nothing), read from its header now */
@@ -633,7 +631,7 @@ static int relaunch(int argc, char **argv, const char *game, const char **why) {
     /* the files the game writes at the top of folders it may not write, made first: the settings, mods.json, the items
        journal (the user folder's), language.txt; and mods-trust.json, which it reads */
     const char *options = hos_options_file()[0] ? hos_options_file() : NULL;
-    prepare_file(options, env("HOS_OPTIONS_FILE") ? NULL : keep("%s\\longshot_options.ini", game), has_settings, "");
+    prepare_file(options, keep("%s\\longshot_options.ini", game), has_settings, "");
     const char *mods_list = mods_list_path(game);
     char items[SBXW_PATH_MAX];   /* (the mods' items journal, the user folder's: sbxw_plan grants it, once it is there) */
     static char trust[SBXW_PATH_MAX + 16];   /* (mods-trust.json: read by the game alone; the broker keeps it) */
@@ -649,9 +647,9 @@ static int relaunch(int argc, char **argv, const char *game, const char **why) {
     SbxwInput in;
     memset(&in, 0, sizeof in);
     in.game_dir = game, in.user_dir = f.user;
-    in.save_dir = hos_save_dir_chosen();   /* (HOS_SAVE_DIR: chosen and made before this, hos_main.c main) */
+    in.save_dir = hos_save_dir_chosen();   /* (the profile's saves/: chosen and made before this, hos_main.c main) */
     if (in.save_dir && hos_save_dir_share_root(in.save_dir)) {   /* (a container has no network: its saves would fail) */
-        *why = "HOS_SAVE_DIR is on a network share, which the AppContainer cannot reach (it has no network)";
+        *why = "the profile's saves folder is on a network share, which the AppContainer cannot reach (it has no network)";
         goto done;
     }
     in.options_file = if_there(options), in.mods_list = if_there(mods_list), in.mods_trust = trust[0] ? if_there(trust) : NULL;
@@ -755,11 +753,11 @@ static void inside(void) {
     bnet_use_broker(hos_broker_running, hos_broker_net_channel);   /* (no broker: running says 0, and no link) */
 #endif
     if (!broker && !getenv("LONGSHOT_BROKER_PIPE"))
-        say("sandbox: in an AppContainer that is not Longshot's (no broker): no crash reports, links or mods' network and local IPC");
+        say("sandbox: in an AppContainer that is not Longshot's (no broker): no links or mods' network and local IPC");
     else if (!broker)
-        say("sandbox: the broker could not be reached: no crash reports, links or mods' network and local IPC");
+        say("sandbox: the broker could not be reached: no links or mods' network and local IPC");
     else
-        say("sandbox: in the AppContainer, its broker reached (crash reports, links and folders, mods' network and local IPC)");
+        say("sandbox: in the AppContainer, its broker reached (links and folders, mods' network and local IPC)");
     if (caps != 0)   /* (host/hos_main.c game_set_confined: a container with no capability, or none of a player's scripts) */
         say("sandbox: the AppContainer holds %d capabilities (or they could not be read): the network may be open, and a "
             "player's script mod is held (the game plays without it)", caps);

@@ -35,7 +35,7 @@ kernel call:
   confined, never one of the two, and on Linux the local services out of reach: Landlock ABI 9 or later, or the private
   folders below it; else held with the log saying why, a restart's too), and the game side's own reading of HOS_SANDBOX=0
   (game/crates/longshot-game/src/runtime.rs) takes the words host/sandbox_plan.h's sbx_mode_of takes as off, and no other;
-- in the source: the broker's main before the mod tool and the crash helper in main(), the user folder chosen and the
+- in the source: the broker's main before the mod tool in main(), the user folder chosen and the
   sandbox started before SDL's first thread, HOS_SANDBOX refused from longshot_env.txt, its row in gpu/vk/switches.def.
 
     python -I -B tests/test_sandbox_linux.py [--cc gcc]
@@ -224,7 +224,7 @@ int hos_sandbox_start(int argc, char **argv);
 const char *hos_sandbox_held_why(void);
 const char *hos_sandbox_said(void);
 const char *hos_user_dir;   /* (host/nn_fs.c's: the user folder main() chose before the sandbox, T_USER_DIR here) */
-/* (host/nn_fs.c's: HOS_SAVE_DIR's folder, chosen and made before the sandbox; T_SAVE_DIR here, made by the case) */
+/* (host/nn_fs.c's: the profile's saves/, chosen and made before the sandbox; T_SAVE_DIR here, made by the case) */
 const char *hos_save_dir_chosen(void) { return getenv("T_SAVE_DIR") && *getenv("T_SAVE_DIR") ? getenv("T_SAVE_DIR") : NULL; }
 int hos_sandbox_confined(void);
 int hos_sandbox_network_closed(void);
@@ -905,7 +905,7 @@ def test_apply(cc, tmp_root):
     for path in (U + "/longshot_options.ini", G + "/mods.json", U + "/longshot_mod_items.txt", G + "/language.txt"):
         check(allowed(rules, path) & W and not allowed(rules, path) & FS_MAKE_REG, "the game writes %s in place" % path)
     check((game / "language.txt").exists(), "language.txt made before its rule")
-    # (mods.json is the game folder's (the loader's list_path: no HOS_MODS_LIST, no HOS_OPTIONS_FILE), made before its
+    # (mods.json is the game folder's (the loader's list_path: no HOS_MODS_LIST), made before its
     # rule an empty list; the items' journal is the user folder's (the mods' stores' parent), made before its rule)
     check(json.loads((game / "mods.json").read_text(encoding="utf-8")) == {"mods": []}, "mods.json made before its rule, a list")
     check((user / "longshot_mod_items.txt").exists(), "the items' journal made before its rule, in the user folder")
@@ -1053,7 +1053,7 @@ def test_apply(cc, tmp_root):
     case = fresh()
     rules, said, info, (home, user, game, run_dir) = apply(exe, case, no_user=True, extra={"T_OPTIONS": str(case / "game/longshot_options.ini")})
     check(allowed(rules, str(game / "user/save/x")) & (W | FS_MAKE_REG) == W | FS_MAKE_REG, "no folder chosen: the game folder's user/")
-    # HOS_SAVE_DIR (a launcher profile's saves, host/save_dir.h): its save/ and save-work/ written as the user folder's,
+    # A launcher profile's saves/ (host/save_dir.h): its save/ and save-work/ written as the user folder's,
     # the folder itself listed and not written, nothing beside it; the user folder's own rules kept
     case = fresh()
     profile = case / "home/.local/share/longshot/launcher/profiles/two/saves"
@@ -1062,15 +1062,15 @@ def test_apply(cc, tmp_root):
     rules, said, info, (home, user, game, run_dir) = apply(exe, case, extra={"T_SAVE_DIR": str(profile)})
     for path in (profile / "save/5a3c9e1f0b7d24680000000000000001/slot_00/progress.sav", profile / "save-work/x.journal",
                  profile / "modstore/save/5a3c9e1f0b7d24680000000000000001/slot_00/a~heart.json"):
-        check(allowed(rules, str(path)) & (W | FS_MAKE_REG) == W | FS_MAKE_REG, "HOS_SAVE_DIR: the game writes %s" % path)
+        check(allowed(rules, str(path)) & (W | FS_MAKE_REG) == W | FS_MAKE_REG, "the profile's saves/: the game writes %s" % path)
     check(allowed(rules, str(profile)) & FS_READ_DIR and not allowed(rules, str(profile / "new.txt")) & (W | FS_MAKE_REG),
-          "HOS_SAVE_DIR: the folder listed, not written")
+          "the profile's saves/: the folder listed, not written")
     check(not allowed(rules, str(profile.parent / "other/save/x")) & (W | FS_MAKE_REG) and
           not allowed(rules, str(profile.parent.parent / "one/saves/save/x")) & (W | FS_MAKE_REG),
-          "HOS_SAVE_DIR: another profile's saves are not written")
-    check(any("HOS_SAVE_DIR" in s for s in said), "HOS_SAVE_DIR: the log names its rules")
+          "the profile's saves/: another profile's saves are not written")
+    check(any("the profile's saves/" in s for s in said), "the profile's saves/: the log names its rules")
     rules, said, info, (home, user, game, run_dir) = apply(exe, fresh())
-    check(not any("HOS_SAVE_DIR" in s for s in said), "HOS_SAVE_DIR unset: no rule of it")
+    check(not any("the profile's saves/" in s for s in said), "no profile: no rule of its saves")
 
     # HOS_MODS_LIST (the launcher's list for an instance): that file is the one read and written in place, not the game
     # folder's; made when it is not there
@@ -1091,6 +1091,14 @@ def test_apply(cc, tmp_root):
     rules, said, info, (home, user, game, run_dir) = apply(exe, case, extra={"HOS_MODS_LIST": str(named)})
     check(info["trust"] == [str(game / "mods-trust.json")] and not allowed(rules, str(game / "mods-trust.json")) & W,
           "a list in the game folder's user/: the trust file is the game folder's, read alone (%r)" % info["trust"])
+    # (a launcher profile's list, profile.json: its trust file is trust.json beside it, not profile-trust.json)
+    case = fresh()
+    named = case / "home/.local/share/longshot-launcher/profiles/ana/profile.json"
+    named.parent.mkdir(parents=True)
+    rules, said, info, (home, user, game, run_dir) = apply(exe, case, extra={"HOS_MODS_LIST": str(named)})
+    trust = str(named.parent / "trust.json")
+    check(info["trust"] == [trust] and allowed(rules, trust) & FS_READ_FILE and not allowed(rules, trust) & W,
+          "a profile's profile.json: its trust file is trust.json beside it, read alone (%r)" % info["trust"])
     # a restart's broker (adopted): the kernel says whether the run before confined this process whole (a network socket and
     # a write of the trust file refused). Then no second layer; else this run confines itself, and what it cannot confine
     # holds a player's script mod, as at any start (audit N1: adopting the broker alone never counts as confined)
@@ -1202,7 +1210,7 @@ def test_source():
     check(linux_main.index("user_dir_early(argc, argv);") < start, "the user folder chosen (its move done) before the sandbox")
     check(start < linux_main.index("hos_display_init();") and start < linux_main.index("CreateThread("),
           "the sandbox before SDL and the game's thread")
-    check(linux_main.index("load_longshot_env();") < start and linux_main.index("hos_options_choose(argc, argv);") < start,
+    check(linux_main.index("load_longshot_env();") < start and linux_main.index("hos_options_choose();") < start,
           "the sandbox after longshot_env.txt and the settings file are chosen")
     allowed_fn = block(main, "static int env_line_allowed(const char *name, const char *value) {")
     own = block(main, "static int env_sandbox_own(const char *name) {")

@@ -199,7 +199,12 @@ impl Discovery<'_> {
             let compare = is_cmp_imm(w) || is_ccmp_imm(w);
             let count_of = |imm: u64| if w & 15 == 8 { imm + 1 } else { imm };
             if compare {
-                let imm = u64::from(if is_cmp_imm(w) { (w >> 10) & 0xfff } else { (w >> 16) & 31 });
+                // (CMP's immediate shifted by 12 when its `sh` bit says so: read unshifted, the bound was 4096 times too
+                // small, and the cases past it went to the switch's default, an indirect jump to no function)
+                let imm = match is_cmp_imm(w) {
+                    true => u64::from((w >> 10) & 0xfff) << if w & (1 << 22) != 0 { 12 } else { 0 },
+                    false => u64::from((w >> 16) & 31),
+                };
                 bounds.cmp = Some((n, imm));
                 bounds.general = Some(Bound { imm, count: None });
             } else if is_bhi_bhs(w) {
@@ -289,8 +294,10 @@ impl Discovery<'_> {
             return None;
         };
         let (base, size, signed, load_pc) = (*base, *size, *signed, *load_pc);
-        // (a bound on the very register that indexes the table wins)
-        let count = bounds.regs.get(index).copied().or(bounds.general.and_then(|b| b.count));
+        // (a bound on the very register that indexes the table wins; the general bound, the window's last compare, may
+        // be on another register than the index's: below, the larger of it and what made the index)
+        let own = bounds.regs.get(index).copied();
+        let general = bounds.general.and_then(|b| b.count);
         let tables: BTreeSet<u64> = match **table {
             Val::Reg(t) | Val::RegOff(t, _) => {
                 // The table address was set before the window: every ADRP(+ADD) constant reaching the BR through
@@ -315,9 +322,12 @@ impl Discovery<'_> {
             // (a table address made of a load or a sum: never seen)
             _ => return None,
         };
-        // (no compare bounds the index in the window: what the index is made of may, as `and w12, w24, #1; orr w12,
-        // w12, w17` with w17 a one-bit field, made in the load's own block)
-        let count = count.or_else(|| {
+        // (no compare bounds the index's own register in the window: what the index is made of may, as `and w12, w24,
+        // #1; orr w12, w12, w17` with w17 a one-bit field, made in the load's own block. With a general bound too, the
+        // larger: a compare of another register in the window, as a range check before a masked switch, would cut the
+        // table short, and a case past it would go to the switch's default, an indirect jump to no function; a bound
+        // too large reads at most into what follows the table, then until an entry leaves the function)
+        let mut made = || {
             let (lo, hi) = self.function_extent(load_pc);
             if hi - lo > MAX_EXTENT {
                 return None;
@@ -333,6 +343,10 @@ impl Discovery<'_> {
                 })
                 .collect();
             self.index_bound(&Flow { preds: &preds, start: lo, open: &open }, load_pc, *index, &mut Vec::new())
+        };
+        let count = own.or_else(|| match (general, made().filter(|&c| c > 0)) {
+            (Some(g), Some(m)) => Some(g.max(m)),
+            (g, m) => g.or(m),
         });
         let count = count.filter(|&c| 0 < c && c <= 4096);
         let read = |table: u64, limit: u64, strict: bool| -> Option<Vec<u64>> {

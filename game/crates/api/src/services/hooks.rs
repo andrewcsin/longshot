@@ -381,7 +381,8 @@ impl HooksService {
                 // (never hooked: listed with the chain's note)
                 r.refused = true;
                 r.note = e.to_string();
-                Err(Services::row_unknown(Some(r), &r.name.clone()))
+                let name = r.name.clone();
+                Err(Services::row_unknown(Some(&*r), &name))
             }
             Err(e) => Err(ApiError::limit(format!("the game's site {} takes no more handlers ({e})", r.engine))),
         }

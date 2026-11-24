@@ -121,7 +121,7 @@ int game_poll(int slot, char *out, size_t cap);
    from what the acquire phase published, the jobs are done there over the frames.
      {"cmd":"mods"}                                     the list: {"dev","mods":[...],"prompt"}
      {"cmd":"mod_logs","mod":id,"lines":n}              {"mod","lines":[{level,text}]}
-     {"cmd":"mod_reload","mod":id}                      refused: hot reload is not in this build
+     {"cmd":"mod_reload","mod":id}                      {} when queued (made at the next frame's end), or {"code","why"}
      {"cmd":"mod_restart"|"mod_test"|"mod_eval","mod":id,"filter"|"code":text}   {"ticket"} or {"code","why"}
      {"cmd":"mod_job","ticket":t}                       {"state":"waiting"}, the reply with "state":"done", or {"code","why"}
      {"cmd":"mod_drop","ticket":t}                      {} */

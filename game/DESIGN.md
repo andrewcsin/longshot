@@ -666,8 +666,8 @@ and `ui_post`, after the Mods tab's and the cheats' members). Where it differs f
   the engine's `InspectLog`, read by `logs()` and the control bridge. *Fixed on the way:* an eval's reply counted the
   mod's lines by the ring's length, so with a full ring it showed none of the lines the eval wrote; they are counted by
   how many were ever pushed (`LogRings::count`, `lines_since`).
-- `reload(id)` queues `ControlAsk::Reload`; `longshot-game::inspect::reload` is its call point, marked `JOIN(hot reload)`,
-  which logs that hot reload is not in this build until `Watch::request` lands there.
+- `reload(id)` queues `ControlAsk::Reload`; `longshot-game::inspect::reload` asks hot reload's watch for it
+  (`Loader::watch().request(id)`, made at the next frame's end), a refusal said in the log.
 - Not in this tree yet, so answered as absent by `gpu/vk/modui_world_off.cpp`: the World roots' depth test and the world
   layer's labels (`vk_world_depth.cpp`, `vk_world_layer.cpp`): a World root is drawn over the picture, never hidden by the
   scene. The window's thread does not take `MKWVK_UI_RECT_MSG` yet (`host/display.c`), and the Mods tab draws no script

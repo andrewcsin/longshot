@@ -817,10 +817,6 @@ pub(crate) fn hook_filter(m: &ModState, cb: u32, draft: &Value, answer: bool, at
             None
         }
     }
-
-    fn kept_as(&mut self, key: &str) {
-        self.m.bind.borrow_mut().call.kept_as = Some(key.to_owned());
-    }
 }
 
 // ---- dev.keep's values: held by the instance, read back at a reload
@@ -1043,6 +1039,10 @@ impl CallHost for CallHostImpl<'_> {
 
     fn fault(&mut self, at: &str, what: &str) {
         self.m.fault(FaultKind::Threw, at, what);
+    }
+
+    fn kept_as(&mut self, key: &str) {
+        self.m.bind.borrow_mut().call.kept_as = Some(key.to_owned());
     }
 }
 

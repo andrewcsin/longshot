@@ -105,12 +105,14 @@ pub fn apply(main: &MainThread, ask: ControlAsk, loader: &mut Loader, services: 
         ControlAsk::SetEnabled(id, on) => {
             loader.control_set(main, services, &id, on);
         }
-        ControlAsk::Reload(id) => reload(&id),
+        ControlAsk::Reload(id) => reload(loader, &id),
     }
 }
 
-/// `reload(id)`'s call point for hot reload. JOIN(hot reload): `Watch::request(id)` (game/DESIGN.md, Still to port 4)
-/// goes here once the watch is in this tree; until then the ask is said and refused.
-fn reload(id: &str) {
-    host_sys::log::info(&format!("mods: {id}: a reload asked: hot reload is not in this build"));
+/// `reload(id)`: hot reload's watch asked to reload the mod at the next frame's end (`Watch::request`); a refusal is
+/// said in the log.
+fn reload(loader: &api::loader::Loader, id: &str) {
+    if let Err(e) = loader.watch().request(id) {
+        host_sys::log::info(&format!("mods: {id}: a reload asked: {e}"));
+    }
 }

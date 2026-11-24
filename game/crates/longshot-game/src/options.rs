@@ -75,6 +75,23 @@ impl OptionsFile for IniOptions {
     }
 }
 
+/// The lines of an options file's text, as the renderer's reader splits them: a key, then `=` and its text; a line
+/// without `=` left out.
+pub fn lines_of(text: &str) -> impl Iterator<Item = (&str, &str)> {
+    text.lines().filter_map(|l| l.split_once('='))
+}
+
+/// The options file read once at `game_init`, before the renderer starts and hands its lines over (`game_options_load`
+/// gives them again, the same): the loader's scan reads the system mods' switches from before they were mods
+/// (`legacySwitch`) there. Nothing when the file cannot be read.
+pub fn preload(path: &std::path::Path) {
+    let Ok(text) = std::fs::read_to_string(path) else { return };
+    let o = options();
+    for (key, value) in lines_of(&text) {
+        o.load(key, value);
+    }
+}
+
 /// The game's options lines, one for the run.
 pub fn options() -> Arc<IniOptions> {
     static OPTIONS: OnceLock<Arc<IniOptions>> = OnceLock::new();
@@ -183,6 +200,12 @@ mod tests {
         assert_eq!(o.line("unknown"), None);
         assert_eq!(o.keys(), ["sprint", "walk_speed"], "the renderer's own lines and unread ones stay its");
         assert!(o.has("sprint") && !o.has("resolution") && !o.has("unknown"));
+    }
+
+    #[test]
+    fn the_files_lines_are_split_at_their_first_equals_sign() {
+        let got: Vec<(&str, &str)> = lines_of("a=1\nno line\nb=x=y\r\n").collect();
+        assert_eq!(got, [("a", "1"), ("b", "x=y")]);
     }
 
     #[test]

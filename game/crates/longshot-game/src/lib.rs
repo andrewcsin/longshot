@@ -82,6 +82,10 @@ pub extern "C" fn game_init() -> c_int {
     oot::engine::install();
     let game_dir = host_sys::paths::dir(host_sys::paths::Dir::Game).unwrap_or_else(|| std::path::PathBuf::from("."));
     let hosts = hosts::hosts();
+    // (the renderer, which hands the options file's lines over, starts after this: its lines are read here first)
+    if let Some(path) = host_sys::paths::options_file() {
+        options::preload(&path);
+    }
     let mut loader = api::loader::Loader::new(runtime::loader_config(&game_dir, &hosts));
     loader.scan();
     loader.publish_layers(&content::layers::LAYERS);

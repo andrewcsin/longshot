@@ -1250,6 +1250,15 @@ fn a_mods_code_modules_are_built_in_wait_or_are_left_out_as_the_build_says() {
     let note = modules_note(&fps.modules, true);
     assert!(note.contains("subsdk0: built in") && note.contains("subsdk1: left out: it writes instructions"), "{note}");
     assert!(note.contains("subsdk2: waits for a build"), "{note}");
+    // (the tab: a line of their own on its page, counted in what it has, not in its note)
+    let row = tab::row_of(&l, l.row("local/fps").unwrap(), None);
+    assert_eq!(row.modules, note.trim_end());
+    assert!(
+        row.detail.contains("3 code modules") && !row.note.contains("Code module"),
+        "{} / {}",
+        row.detail,
+        row.note
+    );
 }
 
 /// A scratch folder on the real disk (the builder's half of a test reads with `std::fs`).

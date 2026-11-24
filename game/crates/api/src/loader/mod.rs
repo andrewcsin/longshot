@@ -121,7 +121,8 @@ pub enum ModuleBuilt {
     Left,
 }
 
-/// The Mods tab's words for a mod's code modules: each "built in", "waits for a build" or "left out" with why.
+/// The Mods tab's words for a mod's code modules (its page's Code modules line, and the log): each "built in", "waits
+/// for a build" or "left out" with why.
 #[must_use]
 pub fn modules_note(m: &[ModuleState], enabled: bool) -> String {
     let mut n = String::new();
@@ -3139,6 +3140,10 @@ impl Loader {
                 None if exefs => has.push("ExeFS patches".into()),
                 None => {}
             }
+            if !r.modules.is_empty() {
+                let n = r.modules.len();
+                has.push(format!("{n} code module{}", if n == 1 { "" } else { "s" }));
+            }
             if cheats {
                 has.push("cheats (on its page)".into());
             }
@@ -3146,7 +3151,7 @@ impl Loader {
             if let Some(e) = &r.exefs {
                 note.push_str(&exefs_note(e, r.enabled));
             }
-            note.push_str(&modules_note(&r.modules, r.enabled));
+            // (its code modules' states are a line of their own on its page: TabRow::modules)
             if r.enabled != r.start_enabled {
                 note.push_str("Applies at the next start.");
             }

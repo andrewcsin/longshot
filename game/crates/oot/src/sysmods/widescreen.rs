@@ -247,7 +247,7 @@ pub fn size_words(w: u32, h: u32) -> u64 {
 /// `wide.cameraRatio` and the projection ratio sites: a ratio just loaded that is 16:9 (within 0.01) becomes the
 /// picture's `ratio` (0: the game's), and is stored back in the projection when the site has one.
 pub fn ratio(g: &mut GuestCtx<'_>, site: layout::RatioSite, ratio: f32) {
-    if !(ratio > 0.0) {
+    if ratio.is_nan() || ratio <= 0.0 {
         return;
     }
     let r = g.vreg_f32(site.vreg);
@@ -315,7 +315,7 @@ fn from_lanes(l: [f32; 4]) -> [u64; 2] {
 /// and up by `qx` and `qy` (0 before the first present: `squeeze` across), which also places the HUD's panes and fits
 /// the menus. Only the game's full-screen projection is changed; at 16:9 (`squeeze` 0) it is the game's.
 pub fn hud(g: &mut GuestCtx<'_>, squeeze: f32, qx: f32, qy: f32, keep_mask: u32) {
-    if !(squeeze > 0.0) {
+    if squeeze.is_nan() || squeeze <= 0.0 {
         return;
     }
     let row_x = lanes(g.vreg(layout::HUD_ROW_X_VREG));
@@ -357,7 +357,7 @@ pub fn bubble(g: &mut GuestCtx<'_>, qx: f32, qy: f32) {
 /// `wide.movie`: the movie layer's viewport (min x, max x below x29) narrowed by `margin` of its width on each side,
 /// to the middle 16:9.
 pub fn movie(g: &mut GuestCtx<'_>, margin: f32) {
-    if !(margin > 0.0) {
+    if margin.is_nan() || margin <= 0.0 {
         return;
     }
     let vp = g.x(layout::MOVIE_FRAME_REG).wrapping_sub(layout::MOVIE_VIEWPORT_BELOW);
@@ -375,7 +375,7 @@ pub fn movie(g: &mut GuestCtx<'_>, margin: f32) {
 #[allow(clippy::cast_possible_truncation, reason = "the C's int of a small positive float")]
 pub fn save_picture(g: &mut GuestCtx<'_>, ratio: f32) {
     let viewport = [layout::SAVE_X_REG, layout::SAVE_Y_REG, layout::SAVE_W_REG, layout::SAVE_H_REG].map(|r| g.w(r));
-    if !(ratio > 0.0) || viewport != [0, 0, layout::SAVE_W, layout::SAVE_H] {
+    if ratio.is_nan() || ratio <= 0.0 || viewport != [0, 0, layout::SAVE_W, layout::SAVE_H] {
         return;
     }
     let (sw, sh) = (543i32, 306i32);

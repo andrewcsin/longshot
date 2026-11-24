@@ -20,10 +20,11 @@
 //!   6 running a count down). Held to 60 Hz it saw only the frames it ran: at 120 fps the end of a fight was lost half
 //!   the time. On a frame the gate holds the job, the byte is ORed into a latch; the update's next run reads its flags
 //!   with them. (Shortcut: one bit set on two held frames between runs is handled once.)
-//! - **The physics solver's steps** (f_838ceb80, f_838cfc10): the game sets them to `(int)(step * steps a 60 fps frame
-//!   + 0.001)`; a step under 1 cuts that short, and the count wanders from frame to frame, so a moving platform (the
-//!   stone one under the spikes in the Deku Tree) slides out from under Link. While the step is under 1 the count is
-//!   rounded up instead (give or take 10%, the frame time's jitter), at least 1 and never under the game's.
+//! - **The physics solver's steps** (f_838ceb80, f_838cfc10): the game sets them to
+//!   `(int)(step * steps a 60 fps frame + 0.001)`; a step under 1 cuts that short, and the count wanders from frame to
+//!   frame, so a moving platform (the stone one under the spikes in the Deku Tree) slides out from under Link. While
+//!   the step is under 1 the count is rounded up instead (give or take 10%, the frame time's jitter), at least 1 and
+//!   never under the game's.
 //! - **A horse's jump** (f_82c59eb0, s10 its step): above 60 fps every step is under 1, which the state machine takes
 //!   for slow motion, so the blend into the jump hardly started and Epona galloped through the fence while her body
 //!   went over it. The step is compared with this frame's own step instead: a step that is the whole frame's is not
@@ -274,7 +275,7 @@ pub fn sound_gate_step(g: &mut SoundGate, phase: u32, step: f32, timed: bool) ->
     if phase != 0 {
         return g.run;
     }
-    if !(step > 0.0) {
+    if step.is_nan() || step <= 0.0 {
         // (0, below 0, NaN: as the game has it)
         *g = SoundGate::default();
         return true;
@@ -313,7 +314,7 @@ pub fn sound_seconds_rule(seconds_bits: u32, step_bits: u32, timed: bool) -> u32
 pub fn solver_steps_rule(game: i32, scaled_bits: u32, per_frame_bits: u32, timed: bool) -> i32 {
     let scaled = float(scaled_bits) - 0.001;
     let per_frame = float(per_frame_bits);
-    if !timed || !(scaled > 0.0) || !(per_frame > 0.0) || !(scaled < per_frame) || per_frame > 1000.0 {
+    if !timed || !(scaled > 0.0 && per_frame > 0.0 && scaled < per_frame) || per_frame > 1000.0 {
         return game;
     }
     // (scaled is under per_frame, at most 1000: the cast is exact)
@@ -328,7 +329,7 @@ pub fn solver_steps_rule(game: i32, scaled_bits: u32, per_frame_bits: u32, timed
 #[must_use]
 pub fn horse_whole_step_rule(step_bits: u32, frame_step_bits: u32, timed: bool) -> bool {
     let (step, frame) = (float(step_bits), float(frame_step_bits));
-    if !timed || !(frame > 0.0) || !(frame < 1.0) || !(step > 0.0) {
+    if !timed || !(frame > 0.0 && frame < 1.0 && step > 0.0) {
         return false;
     }
     step >= frame * 0.999
@@ -340,7 +341,7 @@ pub fn horse_whole_step_rule(step_bits: u32, frame_step_bits: u32, timed: bool) 
 #[must_use]
 pub fn floor_carry_slow_rule(inv_dt_bits: u32, frame_step_bits: u32, timed: bool) -> bool {
     let (inv_dt, step) = (float(inv_dt_bits), float(frame_step_bits));
-    if !timed || !(step > 0.0) {
+    if !timed || step.is_nan() || step <= 0.0 {
         return true;
     }
     inv_dt * step > 100.0
@@ -350,7 +351,7 @@ pub fn floor_carry_slow_rule(inv_dt_bits: u32, frame_step_bits: u32, timed: bool
 /// 2% of the jump's, on a frame under a 60 fps one.
 #[must_use]
 pub fn takeoff_match(vy: f32, jump: f32, step: f32) -> bool {
-    if !(step > 0.0 && step < 1.0) || !(jump > 0.5 && jump < 1000.0) || !(vy > 0.0) {
+    if !(step > 0.0 && step < 1.0 && jump > 0.5 && jump < 1000.0 && vy > 0.0) {
         return false;
     }
     (vy - jump).abs() <= 0.02 * jump
@@ -365,7 +366,8 @@ pub fn takeoff_rest_speed(vy: f32, vy0: f32, step0: f32, step: f32) -> f32 {
     if !(step0 > 0.0 && step0 < 1.0) || !(step > 0.0 && step < 4.0) || !(vy0 > 0.5 && vy0 < 1000.0) {
         return vy;
     }
-    if !(vy.abs() <= 0.1 * vy0) {
+    // (vy0 is finite here: only a NaN vy fails both tests)
+    if vy.is_nan() || vy.abs() > 0.1 * vy0 {
         return vy;
     }
     vy + vy0 * (1.0 - step0) / step

@@ -214,10 +214,10 @@ mod tests {
     #[test]
     fn records_hold_their_fields() {
         assert!(TARGET_SLOT_STATE.offset() - TARGET_SLOTS < 0x130, "slot 0's byte is inside slot 0");
-        assert!(CHECKED_LINK_LINK + LINK_SIZE <= CHECKED_LINK_SIZE);
+        const { assert!(CHECKED_LINK_LINK + LINK_SIZE <= CHECKED_LINK_SIZE) }
         assert_eq!(INTERNAL_DAMAGE_OWNER.offset(), INTERNAL_DAMAGE + 8);
-        assert!(HIT_RECORD_FROM_PLAYER + 4 <= HIT_RECORD_SIZE);
-        assert!(VERB_NODE_ANSWER_CELL + 8 <= VERB_NODE_SIZE);
+        const { assert!(HIT_RECORD_FROM_PLAYER + 4 <= HIT_RECORD_SIZE) }
+        const { assert!(VERB_NODE_ANSWER_CELL + 8 <= VERB_NODE_SIZE) }
         assert!(VERB_NODE_SIZE as u64 <= BELOW_STACK, "the node stays below the caller's stack");
     }
 }

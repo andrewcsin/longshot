@@ -327,7 +327,7 @@ impl SteadyFit {
         let Some(row2) = floats::<3>(cascade, layout::CASCADE_BASIS + 0x20) else { return };
         let mut z = row2.map(f64::from);
         let zl = dot(z, z);
-        if !((zl - 1.0).abs() <= 1e-3) {
+        if zl.is_nan() || (zl - 1.0).abs() > 1e-3 {
             return; // (row 2 isn't the sun's direction)
         }
         z = z.map(|v| v / zl.sqrt());
@@ -345,16 +345,16 @@ impl SteadyFit {
         let mut target = [0f64; 3];
         for (j, t) in target.iter_mut().enumerate() {
             *t = -(v[j] * v[3] + v[4 + j] * v[7] + v[8 + j] * v[11]) - v[8 + j] * 0.5 * (nr + fr);
-            if !(t.abs() < 1e6) {
+            if t.is_nan() || t.abs() >= 1e6 {
                 return;
             }
         }
         let turn = dot(self.sun_was, z);
-        let fresh = !self.carried || !(turn >= FIT_RESET);
+        let fresh = !self.carried || turn.is_nan() || turn < FIT_RESET;
         let x = if fresh {
             // (level: the world's up (Y) x the sun)
             let h = z[0] * z[0] + z[2] * z[2];
-            if !(h > 1e-4) {
+            if h.is_nan() || h <= 1e-4 {
                 self.carried = false; // (the sun straight overhead: the game's basis)
                 return;
             }
@@ -377,7 +377,7 @@ impl SteadyFit {
                 x[j] -= xz * z[j];
             }
             let xl = dot(x, x).sqrt();
-            if !(xl > 0.5) {
+            if xl.is_nan() || xl <= 0.5 {
                 self.carried = false;
                 return;
             }
@@ -398,13 +398,13 @@ impl SteadyFit {
             for row in &rows {
                 let r = row.map(f64::from);
                 let s = (dot(r, d) / texel + 0.5).floor() * texel;
-                for j in 0..3 {
-                    self.anchor[j] += s * r[j];
+                for (a, c) in self.anchor.iter_mut().zip(r) {
+                    *a += s * c;
                 }
             }
             let s = dot(z, d);
-            for j in 0..3 {
-                self.anchor[j] += s * z[j];
+            for (a, c) in self.anchor.iter_mut().zip(z) {
+                *a += s * c;
             }
         }
         self.carried = true;

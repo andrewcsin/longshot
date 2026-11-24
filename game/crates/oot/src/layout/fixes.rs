@@ -297,9 +297,9 @@ mod tests {
 
     #[test]
     fn the_ocb_buffers_sit_inside_the_manager_and_its_units() {
-        assert!(ocb::CURRENT_BUF + ocb::PATH_MAX <= ocb::PENDING);
-        assert!(ocb::PENDING_BUF + ocb::PATH_MAX <= ocb::SLOTS);
-        assert!(ocb::SLOT_BUF + ocb::PATH_MAX <= ocb::SLOT_SIZE);
+        const { assert!(ocb::CURRENT_BUF + ocb::PATH_MAX <= ocb::PENDING) }
+        const { assert!(ocb::PENDING_BUF + ocb::PATH_MAX <= ocb::SLOTS) }
+        const { assert!(ocb::SLOT_BUF + ocb::PATH_MAX <= ocb::SLOT_SIZE) }
     }
 
     #[test]

@@ -138,8 +138,8 @@ fn camera_to_words(c: &Camera) -> [u64; LAST_WORDS] {
         *slot = v.to_bits();
     }
     w[7] = c.at_ns as u64;
-    for (slot, pair) in w[8..14].iter_mut().zip(c.matrix.chunks_exact(2)) {
-        *slot = u64::from(pair[0].to_bits()) | (u64::from(pair[1].to_bits()) << 32);
+    for (slot, [lo, hi]) in w[8..14].iter_mut().zip(c.matrix.as_chunks::<2>().0) {
+        *slot = u64::from(lo.to_bits()) | (u64::from(hi.to_bits()) << 32);
     }
     w[14] = c.matrix_ns as u64;
     w

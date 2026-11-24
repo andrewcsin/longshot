@@ -147,7 +147,7 @@ fn button_rect(button: u64) -> Option<Rect> {
     let m = peek_f32s::<12>(bx.wrapping_add(layout::BOX_MATRIX))?;
     let b = peek_f32s::<4>(bx.wrapping_add(layout::BOX_RECT))?;
     let (sx, sy, tx, ty) = (m[0], m[4], m[9], m[10]);
-    if !(sx > 1e-3) || !(sy > 1e-3) || !(b[2] > 0.0) || !(b[3] > 0.0) {
+    if !(sx > 1e-3 && sy > 1e-3 && b[2] > 0.0 && b[3] > 0.0) {
         return None;
     }
     let mut r =
@@ -198,12 +198,12 @@ fn list_boxes(h: &mut Hit) {
         }
     }
     let mut out = [Rect::ZERO; 128];
-    for i in 0..h.n {
-        let r = h.rect[i];
+    let rects = &h.rect[..h.n];
+    for (i, (&r, slot)) in rects.iter().zip(out.iter_mut()).enumerate() {
         let cx = (r.x0 + r.x1) / 2.0;
         // (the gaps to the nearest box above and below in the column)
         let (mut above, mut below) = (-1.0f32, -1.0f32);
-        for (j, o) in h.rect[..h.n].iter().enumerate() {
+        for (j, o) in rects.iter().enumerate() {
             let ox = (o.x0 + o.x1) / 2.0;
             if j == i || ox - cx > 60.0 || cx - ox > 60.0 {
                 continue;
@@ -216,19 +216,19 @@ fn list_boxes(h: &mut Hit) {
                 below = down;
             }
         }
-        out[i] = r;
+        *slot = r;
         if above >= 0.0 {
-            out[i].y1 += above / 2.0;
+            slot.y1 += above / 2.0;
         }
         if below >= 0.0 {
-            out[i].y0 -= below / 2.0;
+            slot.y0 -= below / 2.0;
         }
         // (an end of the column)
         if above >= 0.0 && below < 0.0 {
-            out[i].y0 -= above / 2.0;
+            slot.y0 -= above / 2.0;
         }
         if below >= 0.0 && above < 0.0 {
-            out[i].y1 += below / 2.0;
+            slot.y1 += below / 2.0;
         }
     }
     h.rect[..h.n].copy_from_slice(&out[..h.n]);
@@ -955,8 +955,8 @@ impl Mouse {
         let threads = peek64(screen) == layout::THREADS_VTABLE;
         let (view_lo, view_hi) = if threads { (-760.0f32, 598.0f32) } else { (-1080.0, 1080.0) };
         let (mut first, mut last) = (-1i32, -1i32);
-        for j in 0..n_rows {
-            let cy = self.hit.rect[order[j]].cy();
+        for (j, &row) in order[..n_rows].iter().enumerate() {
+            let cy = self.hit.rect[row].cy();
             if cy >= view_lo && cy <= view_hi {
                 last = j as i32;
                 if first < 0 {

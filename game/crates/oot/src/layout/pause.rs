@@ -8,11 +8,11 @@
 //! rows' hashes at +0x10 (u32, open addressing from `hash % capacity`, 0 empty), each row's bit at +0x18 (a byte),
 //! and the capacity at +0x24. A reader ORs the masks of the entries whose count is not 0 and tests a row's bit.
 //!
-//! **The layers** (the event action `OneShotSetLayerVisible`, f_82959180): the names at `[Location::pause_layerNames]`
-//! + 0x38, 32 lists (+0x08 + 8 * i, live where bit i of +0x108 is set), each with its capacity at +0x00, its hashes
-//! (u32, sorted) at +0x08, its count at +0x10 and the layer's index at +0x38; the layer is that index in
-//! `[Location::pause_layerList]`'s array (+0x28, the count at +0x20), and is shown while bit 0 of its u16 at +0x88 is
-//! set. The action takes the layer's lock and sets that bit.
+//! **The layers** (the event action `OneShotSetLayerVisible`, f_82959180): the names at
+//! `[Location::pause_layerNames]` + 0x38, 32 lists (+0x08 + 8 * i, live where bit i of +0x108 is set), each with its
+//! capacity at +0x00, its hashes (u32, sorted) at +0x08, its count at +0x10 and the layer's index at +0x38; the layer
+//! is that index in `[Location::pause_layerList]`'s array (+0x28, the count at +0x20), and is shown while bit 0 of
+//! its u16 at +0x88 is set. The action takes the layer's lock and sets that bit.
 
 use crate::mem::Field;
 

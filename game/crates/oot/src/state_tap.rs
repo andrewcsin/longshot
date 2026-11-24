@@ -1127,4 +1127,38 @@ mod tests {
         let second = tap.poll(0).unwrap();
         assert!(second.ends_with(&format!(",\"changed\":{{\"0x{h:08x}\":30}}}}")), "{second}");
     }
+
+    /// One whole pass of the changes scan over `mgr`: what it found.
+    fn pass(scan: &mut Scan, mgr: GameData) -> Changes {
+        let mut out = Changes::EMPTY;
+        while scan.scan(mgr, &mut out) {}
+        out
+    }
+
+    /// The game moves or resizes a flag table (a save loaded, a table grown): the scan takes a fresh baseline from it,
+    /// so the values it moved with are not changes, and a change after it is.
+    #[test]
+    fn a_moved_or_resized_table_is_a_new_baseline_not_changes() {
+        let mgr = fake_flags();
+        let int = FlagKind::Int.container();
+        let (entries, table, moved) = (0x8001_0000u64, 0x8002_0000u64, 0x8006_0000u64);
+        let mut scan = Scan::new();
+        assert_eq!(pass(&mut scan, mgr).n, 0, "the first pass is the baseline");
+        fake::write_u32(entries + int.value, 30);
+        assert_eq!(pass(&mut scan, mgr).n, 1, "a change in place");
+        // (moved, a value changed on the way)
+        fake::write(moved, &fake::read(table, 4 * 8));
+        fake::write_u64(mgr.addr() + int.at + 24, moved);
+        fake::write_u32(entries + int.value, 99);
+        assert_eq!(pass(&mut scan, mgr).n, 0, "a moved table: a fresh baseline, nothing reported");
+        fake::write_u32(entries + int.value, 100);
+        let c = pass(&mut scan, mgr);
+        assert_eq!((c.n, c.item[0].value), (1, 100), "a change after the new baseline");
+        // (resized: its slots past the old size empty)
+        fake::write_u32(mgr.addr() + int.at + 36, 8);
+        fake::write_u32(entries + int.value, 101);
+        assert_eq!(pass(&mut scan, mgr).n, 0, "a resized table: a fresh baseline");
+        fake::write_u32(entries + int.value, 102);
+        assert_eq!(pass(&mut scan, mgr).n, 1);
+    }
 }

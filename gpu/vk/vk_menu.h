@@ -192,6 +192,7 @@ void menu_option_set(int id, int value);   // (from the game's side: 7 the mouse
 int menu_setting(int index, MkwVkSetting* out);   // (the control bridge, host/control.c: the rows with a value)
 int menu_setting_set(const char* key, int value, MkwVkSetting* out);
 int menu_transition_autosave();
+int menu_memory_tier();   // (longshot: the tier the Quality preset or Auto picked; 0 not known yet)
 /// The memory tier the settings go by (1 Minimum ... 5 Ultra): the preset Custom came from (memory_budget), else the preset's,
 /// else, for Custom with none (Custom chosen on the preset row, or an options file from before memory_budget), Auto (this PC)'s
 /// tier for this PC; 0 before the card is known

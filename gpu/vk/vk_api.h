@@ -119,6 +119,9 @@ enum { HOS_OPT_PAD_SPEAKER_HEADPHONE_VOLUME = 155 };
    change does, when the game side changed one of its own lines in it without the menu (a mod set a setting kept there:
    host/game_host.c hos_options_save). Far past the rows' numbers, below the game side's 4090 and on (game/oot_cheat_items.h) */
 enum { HOS_OPT_OPTIONS_SAVE = 3999 };
+/* (longshot) not a row: rx_option(HOS_OPT_MEMORY_TIER, 0) answers the memory tier the Quality preset and Auto picked
+   (1 Minimum ... 5 Ultra; 0 not known yet), for the game side's choices made by it (Shadow resolution's Auto) */
+enum { HOS_OPT_MEMORY_TIER = 3998 };
 
 /* (longshot) the controls' names (host/nn_hid.c, host/pad_sdl.c, the pad_ and key_ lines of longshot_options.ini):
    the Switch's buttons in nn::hid's bit order, and a gamepad's inputs by position (the bottom face button first:

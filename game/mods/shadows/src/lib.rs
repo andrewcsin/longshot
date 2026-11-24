@@ -152,12 +152,15 @@ pub fn fit_mode(choice: i64) -> FitMode {
     }
 }
 
-/// The memory tier for Auto. Stand-in: the API gives a mod no way to read the renderer's memory tier yet, so Auto
-/// reads as a tier not known (High, `menu_shadow_res`'s own answer for one). The renderer still knows the tier (its
-/// quality preset and `auto_choice`); once `game.h` or the API hands it over, this is the one place that reads it.
+/// `HOS_OPT_MEMORY_TIER` (gpu/vk/vk_api.h): the renderer's answer of the memory tier its Quality preset or Auto
+/// picked.
+const MEMORY_TIER_OPTION: i32 = 3998;
+
+/// The memory tier for Auto: the one the renderer's Quality preset or Auto picked (`menu_shadow_res` read the same),
+/// `None` before it knows one.
 #[must_use]
 pub fn memory_tier() -> Option<Tier> {
-    None
+    Tier::try_from(host_sys::options::renderer(MEMORY_TIER_OPTION, 0)).ok().filter(|&t| t > 0)
 }
 
 fn res_code(r: ShadowRes) -> u8 {

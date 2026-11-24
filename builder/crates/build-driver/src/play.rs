@@ -1,0 +1,782 @@
+//! Play: the version folder players start Longshot from, and a profile (docs/dev/reference/build.md, "Play").
+//!
+//! ```text
+//! <version>/Longshot.exe | Longshot.x86_64   the builder (a release's longshot-builder): the program players start
+//! <version>/builds/<build>/                  a game folder it builds (its record, crate::folder::RECORD_FILE, inside):
+//!                                            `default`, or the Mod API's stamp of a profile's code mods ([`mods_stamp`])
+//! <version>/profile/                         the default profile (`--profile <dir>` names another, anywhere)
+//! <profile>/profile.json                     the profile (the Mod API's schema): this builder reads and writes its
+//!                                            `game` and `upscalers` alone ([`Profile`]), every other key kept
+//! <profile>/saves/                           the game's user folder (save/, save-work/, its settings), from
+//!                                            LONGSHOT_PROFILE
+//! ```
+//!
+//! Playing ([`play`]): the profile's profile.json read, then the fast check ([`check`], a stamp the last build for a
+//! profile left in the game folder's record against now), an update only when that says so, then the game, given the
+//! profile (`LONGSHOT_PROFILE`: the game takes its saves folder from it, and the Mod API's its mods and settings), started
+//! again after an update whenever it exits with [`REBUILD_EXIT`] (a few times in a row at most). The licences are never
+//! the profile's: they stay this PC's note ([`crate::folder::Accepted`]).
+
+use crate::folder::{Record, Stamp};
+use crate::{BuildOptions, GameSource, Upscaler, build};
+use build_core::{Error, Result};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+/// The profile's file in a profile folder.
+pub const PROFILE_FILE: &str = "profile.json";
+/// The folder of a version's game folders ([`game_folder`]).
+pub const BUILDS: &str = "builds";
+/// The game folder's name in [`BUILDS`] when no code mod asks for another build ([`mods_stamp`]: none).
+pub const DEFAULT_BUILD: &str = "default";
+/// The default profile's folder in a version folder.
+pub const PROFILE: &str = "profile";
+/// The profile's saves folder: the game's user folder (host/longshot_exit.h's `longshot_profile_saves`).
+pub const SAVES: &str = "saves";
+/// The variable the game is given its profile in (absolute).
+pub const PROFILE_VAR: &str = "LONGSHOT_PROFILE";
+/// The game's exit status when it needs building again (the Mods tab turned on a mod with code): the builder that
+/// started it updates the game folder and starts it again with the same arguments. host/longshot_exit.h's
+/// `LONGSHOT_EXIT_REBUILD`, the same number.
+pub const REBUILD_EXIT: i32 = 122;
+/// The variable the builder sets in the game's environment (to [`STARTED_BY_BUILDER`]): a game started by it never
+/// hands over to it again (host/longshot_exit.h).
+pub const STARTED_BY: &str = "LONGSHOT_STARTED_BY";
+/// [`STARTED_BY`]'s value.
+pub const STARTED_BY_BUILDER: &str = "builder";
+/// How many times in a row the game is built and started again after it exits with [`REBUILD_EXIT`].
+pub const MAX_RESTARTS: u32 = 3;
+
+/// profile.json, as far as this builder reads it: the copy and the upscalers. Every other key (the Mod API's: `v`,
+/// `name`, `mods`, ...) is kept when it is written again.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Profile {
+    /// The player's copy: a .nup file, or a dump folder (`romfs/` and `exefs/`). Relative: to the profile folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub game: Option<PathBuf>,
+    /// The upscalers built in (`dlss`, `fsr4`, `xess`). One whose vendor's licence was not accepted on this PC
+    /// (`--accept-licenses`) is left out of an update, said.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub upscalers: Vec<Upscaler>,
+    /// Every other key, kept as it was.
+    #[serde(flatten)]
+    pub other: serde_json::Map<String, serde_json::Value>,
+}
+
+impl Profile {
+    /// A new profile (`{"v":1,"name":"Default"}`) of copy `game`.
+    pub fn new(game: PathBuf) -> Profile {
+        let mut other = serde_json::Map::new();
+        other.insert("v".into(), 1.into());
+        other.insert("name".into(), "Default".into());
+        Profile { game: Some(game), upscalers: Vec::new(), other }
+    }
+
+    /// Profile folder `dir`'s profile.json: `None` when it has none; the player told when it can't be read, is not
+    /// one, or is of a newer format.
+    pub fn read(dir: &Path) -> Result<Option<Profile>> {
+        let path = dir.join(PROFILE_FILE);
+        let bytes = match std::fs::read(&path) {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(Error::io(&path, e)),
+        };
+        let bad = |why: String| {
+            Error::player(
+                "profile_unreadable",
+                format!(
+                    "{} is not a profile Longshot can read ({why}). Set the game up again from your launcher, or \
+                     delete that file and start Longshot again to choose your game files.",
+                    path.display()
+                ),
+            )
+        };
+        let v = serde_json::from_slice::<serde_json::Value>(&bytes).map_err(|e| bad(e.to_string()))?;
+        if !v.is_object() {
+            return Err(bad("not a JSON object".into()));
+        }
+        // (the format first, when it says one: a newer one may have keys of another meaning)
+        if let Some(n) = v.get("v").and_then(|v| v.as_u64()).filter(|&n| n > 1) {
+            return Err(bad(format!("format {n}, from a newer Longshot: update Longshot")));
+        }
+        serde_json::from_value(v).map(Some).map_err(|e| bad(e.to_string()))
+    }
+
+    /// Written as `dir`'s profile.json (whole or not at all), every key it was read with kept.
+    pub fn write(&self, dir: &Path) -> Result<()> {
+        let mut bytes =
+            serde_json::to_vec_pretty(self).map_err(|e| Error::format("the profile's profile.json", e.to_string()))?;
+        bytes.push(b'\n');
+        build_core::fsx::write_atomic(&dir.join(PROFILE_FILE), &bytes)
+    }
+
+    /// The player's copy, for profile folder `dir`.
+    pub fn game_in(&self, dir: &Path) -> Option<PathBuf> {
+        self.game.as_ref().map(|g| dir.join(g))
+    }
+
+    /// The key of what of the profile decides the build (the copy as resolved, the upscalers; never a key it does not
+    /// know), for profile folder `dir`.
+    pub fn key(&self, dir: &Path) -> String {
+        let game = self.game_in(dir).map(|g| std::path::absolute(&g).unwrap_or(g)).unwrap_or_default();
+        let mut ups: Vec<&str> = self.upscalers.iter().map(|u| u.name()).collect();
+        ups.sort();
+        let mut k = build_core::key::Key::new();
+        k.text("game", &game.to_string_lossy()).text("upscalers", &ups.join(","));
+        k.hex()
+    }
+}
+
+/// The Mod API's stamp of the mods that need a build (code mods) in profile `profile` (its profile.json's mods and its
+/// trust.json's accepted code), for the version folder at `version`: it names the game folder ([`game_folder`]), and
+/// the check compares it with the one the last update recorded. The extension point of the Mod API stack (its
+/// `game/crates/profile` computes it); none here: every profile plays `builds/default`.
+pub fn mods_stamp(_profile: &Path, _version: &Path) -> Option<String> {
+    None
+}
+
+/// The game folder of the version folder at `version` for the code mods' stamp `mods`: `builds/<stamp>`, or
+/// `builds/default`.
+pub fn game_folder(version: &Path, mods: Option<&str>) -> PathBuf {
+    version.join(BUILDS).join(mods.unwrap_or(DEFAULT_BUILD))
+}
+
+/// The default profile of the version folder at `version`.
+pub fn default_profile(version: &Path) -> PathBuf {
+    version.join(PROFILE)
+}
+
+/// The game's user folder for profile `profile`: its `saves/`.
+pub fn saves(profile: &Path) -> PathBuf {
+    profile.join(SAVES)
+}
+
+/// Whether folder `dir` has a save: a `save/` folder with something in it.
+fn has_save(dir: &Path) -> bool {
+    std::fs::read_dir(dir.join("save")).is_ok_and(|mut d| d.next().is_some())
+}
+
+/// The files of a user folder that go with its saves ([`carry_saves`]).
+const SAVES_FILES: [&str; 2] = ["mouse_sens.txt", "longshot_options.ini"];
+
+/// Copies a player's earlier saves into profile `profile`'s empty `saves/`, once, keeping them where they were: from
+/// the first of `from` that has a save (a game folder's `user/` an earlier play made, the per-user place a game moved
+/// them to). Its `save/`, the mouse's sensitivity and the settings; never `save-work/` (a write cut halfway, which the
+/// game in the old place finishes), nor anything else. Where they came from, when they did.
+pub fn carry_saves(profile: &Path, from: &[PathBuf]) -> Option<PathBuf> {
+    let to = saves(profile);
+    if std::fs::read_dir(&to).is_ok_and(|mut d| d.next().is_some()) {
+        return None;
+    }
+    let old = from.iter().find(|f| has_save(f))?;
+    // (into a folder of its own first, renamed whole: a copy cut halfway is never the profile's saves)
+    let part = profile.join(".saves-copying");
+    let _ = std::fs::remove_dir_all(&part);
+    fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+        std::fs::create_dir_all(to)?;
+        for e in std::fs::read_dir(from)? {
+            let e = e?;
+            let kind = e.file_type()?;
+            if kind.is_dir() {
+                copy_tree(&e.path(), &to.join(e.file_name()))?;
+            } else if kind.is_file() {
+                std::fs::copy(e.path(), to.join(e.file_name()))?;
+            }
+        }
+        Ok(())
+    }
+    let done = copy_tree(&old.join("save"), &part.join("save")).and_then(|_| {
+        for f in SAVES_FILES {
+            if old.join(f).is_file() {
+                std::fs::copy(old.join(f), part.join(f))?;
+            }
+        }
+        let _ = std::fs::remove_dir(&to);
+        std::fs::rename(&part, &to)
+    });
+    if done.is_err() {
+        let _ = std::fs::remove_dir_all(&part);
+        return None;
+    }
+    Some(old.clone())
+}
+
+/// Where a player's saves were before profiles, for [`carry_saves`]: the user folders of the game folders an earlier
+/// builder made in the version folder at `version` (`Longshot/`, `game/`, `builds/default/`), then the per-user place
+/// the game moved them to (`%APPDATA%\Longshot` on Windows, `$XDG_DATA_HOME/longshot` or `~/.local/share/longshot` on
+/// Linux), `get` the environment.
+pub fn earlier_saves(version: &Path, get: impl Fn(&str) -> Option<String>) -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> =
+        ["Longshot", "game", "builds/default"].iter().map(|f| version.join(f).join("user")).collect();
+    if cfg!(windows) {
+        v.extend(get("APPDATA").map(|a| Path::new(&a).join("Longshot")));
+    } else {
+        let data = get("XDG_DATA_HOME").filter(|x| x.starts_with('/')).map(PathBuf::from);
+        let home = || get("HOME").filter(|h| h.starts_with('/')).map(|h| Path::new(&h).join(".local/share"));
+        v.extend(data.or_else(home).map(|d| d.join("longshot")));
+    }
+    v
+}
+
+// ---- the fast check
+
+/// The stamp of the player's copy at `game`: its size, its write time and (Linux) its device and inode, of the .nup,
+/// or of a dump's `exefs/main` and its `romfs/` folder. Empty when it can't be read (then never the stamp of a build).
+pub fn game_stamp(game: &Path) -> String {
+    let one = |p: &Path| -> Option<String> {
+        let m = std::fs::metadata(p).ok()?;
+        let t = m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
+        #[cfg(unix)]
+        let id = {
+            use std::os::unix::fs::MetadataExt;
+            format!(" {}:{}", m.dev(), m.ino())
+        };
+        #[cfg(not(unix))]
+        let id = "";
+        Some(format!("{} {t}{id}", m.len()))
+    };
+    let parts =
+        if game.is_dir() { vec![game.join("exefs").join("main"), game.join("romfs")] } else { vec![game.into()] };
+    parts.iter().map(|p| one(p)).collect::<Option<Vec<_>>>().map(|v| v.join("; ")).unwrap_or_default()
+}
+
+/// The stamp a build of profile `p` (at `profile`) in the version folder at `version` by builder `builder` (its version
+/// and source: [`check`]'s) records.
+pub fn stamp(version: &Path, profile: &Path, p: &Profile, builder: &str) -> Stamp {
+    Stamp {
+        builder: builder.to_string(),
+        profile: p.key(profile),
+        game: p.game_in(profile).map(|g| game_stamp(&g)).unwrap_or_default(),
+        mods: mods_stamp(profile, version),
+    }
+}
+
+/// Why a game folder needs an update before the game starts ([`check`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stale {
+    /// Never built (no record), or its game's program is missing.
+    NotBuilt,
+    /// Built without a stamp (by `build` or `update` for no profile, or an earlier builder).
+    NoStamp,
+    /// By another builder (a new release).
+    Builder,
+    /// The profile's copy or upscalers changed (another profile's, sharing the folder, among them).
+    Profile,
+    /// The player's copy changed (size, time, file).
+    Game,
+    /// The mods that need a build changed ([`mods_stamp`]).
+    Mods,
+    /// The shaders are to be prepared again (a new driver, another GPU: crate::shaders::would_prepare).
+    Shaders,
+    /// The game asked for it ([`REBUILD_EXIT`]).
+    Asked,
+}
+
+impl Stale {
+    /// Its words, for the log.
+    pub fn why(self) -> &'static str {
+        match self {
+            Stale::NotBuilt => "not built yet",
+            Stale::NoStamp => "built for no profile",
+            Stale::Builder => "another builder",
+            Stale::Profile => "the profile's game files or upscalers changed",
+            Stale::Game => "the game files changed",
+            Stale::Mods => "the mods that need a build changed",
+            Stale::Shaders => "the shaders are to be prepared again",
+            Stale::Asked => "the game asked for a build",
+        }
+    }
+}
+
+/// The game's program in game folder `folder`: `longshot` (`longshot.exe` on Windows), or in its `bin/`.
+pub fn game_program(folder: &Path) -> PathBuf {
+    let name = if cfg!(windows) { "longshot.exe" } else { "longshot" };
+    let (top, bin) = (folder.join(name), folder.join("bin").join(name));
+    if !top.is_file() && bin.is_file() { bin } else { top }
+}
+
+/// The fast check: whether the game folder profile `p` (at `profile`) plays in the version folder at `version` is up
+/// to date for builder `builder` (its release and source, or a developer's build's own stamp), else why not. A few
+/// file reads and stats: the record's stamp against now ([`stamp`]), then the shaders' key (`get`: the environment,
+/// crate::env).
+pub fn check(
+    version: &Path,
+    profile: &Path,
+    p: &Profile,
+    builder: &str,
+    get: impl Fn(&str) -> Option<String>,
+) -> Option<Stale> {
+    let now = stamp(version, profile, p, builder);
+    let folder = game_folder(version, now.mods.as_deref());
+    let program = game_program(&folder);
+    let Ok(rec) = Record::read(&folder) else { return Some(Stale::NotBuilt) };
+    if !program.is_file() {
+        return Some(Stale::NotBuilt);
+    }
+    let Some(was) = rec.stamp else { return Some(Stale::NoStamp) };
+    if was.builder != now.builder {
+        return Some(Stale::Builder);
+    }
+    if was.profile != now.profile {
+        return Some(Stale::Profile);
+    }
+    if now.game.is_empty() || was.game != now.game {
+        return Some(Stale::Game);
+    }
+    if now.mods.is_some() && was.mods != now.mods {
+        return Some(Stale::Mods);
+    }
+    let windows = program.extension().is_some_and(|e| e == "exe");
+    let level = crate::folder::folder_compile_shaders(&folder).unwrap_or(crate::CompileShaders::Most);
+    let shaders_dir = program.parent().unwrap_or(&folder);
+    if crate::shaders::would_prepare(shaders_dir, windows, level, get) {
+        return Some(Stale::Shaders);
+    }
+    None
+}
+
+/// The options of the build of profile `p` (at `profile`) in the version folder at `version` by builder `builder`:
+/// the profile's copy and upscalers; its game folder ([`game_folder`]) and its saves as the user folder (the game's
+/// `--user`); the licences this PC accepted for the folder, its language and launcher (an update, when it was built
+/// before: crate::build::update_options); the stamp it records.
+pub fn options(version: &Path, profile: &Path, p: &Profile, builder: &str) -> Result<BuildOptions> {
+    let stamp = stamp(version, profile, p, builder);
+    let folder = game_folder(version, stamp.mods.as_deref());
+    let Some(game) = p.game_in(profile) else {
+        return Err(Error::player(
+            "profile_unreadable",
+            format!(
+                "{} names no game files: choose your copy of the game (--game <your .nup file or dump folder>).",
+                profile.join(PROFILE_FILE).display()
+            ),
+        ));
+    };
+    let game = GameSource::from_path(&game)?;
+    let mut o = match Record::read(&folder) {
+        Ok(_) => {
+            let mut o = build::update_options(&folder)?;
+            o.game = game;
+            o
+        }
+        Err(_) => BuildOptions::new(game, crate::layout::game_folder(&folder)),
+    };
+    o.upscalers = p.upscalers.clone();
+    o.user = Some(saves(&std::path::absolute(profile).unwrap_or_else(|_| profile.to_path_buf())));
+    o.stamp = Some(stamp);
+    Ok(o)
+}
+
+// ---- play
+
+/// What [`play`] asks of the program around it: the update and the game's start (longshot-builder's play.rs, a
+/// test's).
+pub trait Host {
+    /// The update with options `o`, for reason `why`: the error's text when it stopped.
+    fn update(&mut self, o: &BuildOptions, why: Stale) -> std::result::Result<(), String>;
+    /// An update that stopped, the game folder's game still there: whether to start it anyway (said to the player).
+    fn play_anyway(&mut self, text: &str) -> bool;
+    /// The game's program started with `args`, its environment with [`STARTED_BY`] and [`PROFILE_VAR`] (`profile`,
+    /// absolute), waited for: its exit status.
+    fn start(&mut self, program: &Path, args: &[String], profile: &Path) -> std::io::Result<i32>;
+    /// Said to the player: the game asked for a build [`MAX_RESTARTS`] times in a row, and is not started again.
+    fn too_many_restarts(&mut self);
+}
+
+/// How a [`play`] ended.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Played {
+    /// The game ran and exited with this status.
+    Exited(i32),
+    /// The update stopped and there was no game to start (or the host chose not to): its text.
+    UpdateFailed(String),
+    /// The game could not be started: why.
+    StartFailed(String),
+}
+
+/// Plays profile `p` (at `profile`) in the version folder at `version` for builder `builder` with the game's arguments
+/// `args`: the fast check, the update only when it says so, the game (given the profile in [`PROFILE_VAR`] alone: the
+/// game takes `<profile>/saves` for its user folder unless `args` name one with `--user`; the player's earlier saves
+/// copied in first, [`carry_saves`]);
+/// after the game exits with [`REBUILD_EXIT`], an update and the game again with the same arguments, at most
+/// [`MAX_RESTARTS`] times in a row. `get`: the environment, for the shaders' key and the earlier saves. `checked`: told
+/// each fast check's answer and how long it took.
+#[allow(clippy::too_many_arguments)]
+pub fn play(
+    version: &Path,
+    profile: &Path,
+    p: &Profile,
+    builder: &str,
+    args: &[String],
+    get: &dyn Fn(&str) -> Option<String>,
+    host: &mut dyn Host,
+    checked: &mut dyn FnMut(Option<Stale>, std::time::Duration),
+) -> Played {
+    let (mut asked, mut restarts) = (false, 0);
+    let profile = std::path::absolute(profile).unwrap_or_else(|_| profile.to_path_buf());
+    // (the profile's saves, the game's user folder (host/longshot_exit.h, longshot_profile_saves): made, as the game
+    // makes only its last folder; a player's earlier saves copied in, once)
+    if !args.iter().any(|a| a == "--user") {
+        if let Some(from) = carry_saves(&profile, &earlier_saves(version, get)) {
+            eprintln!("longshot: your saves in {} copied into the profile (kept there too)", from.display());
+        }
+        let _ = std::fs::create_dir_all(saves(&profile));
+    }
+    let game_args = args.to_vec();
+    loop {
+        let t = std::time::Instant::now();
+        let stale = if asked { Some(Stale::Asked) } else { check(version, &profile, p, builder, get) };
+        checked(stale, t.elapsed());
+        // (the profile's game folder, as the Mod API's stamp names it now)
+        let folder = game_folder(version, mods_stamp(&profile, version).as_deref());
+        if let Some(why) = stale {
+            let done =
+                options(version, &profile, p, builder).map_err(|e| e.to_string()).and_then(|o| host.update(&o, why));
+            if let Err(text) = done {
+                // (an update that failed leaves the folder's game as it was, whole (the swap puts in all or nothing):
+                // played, when there is one and the host says so)
+                let built = Record::read(&folder).is_ok() && game_program(&folder).is_file();
+                if !(built && host.play_anyway(&text)) {
+                    return Played::UpdateFailed(text);
+                }
+            }
+        }
+        let program = game_program(&folder);
+        let status = match host.start(&program, &game_args, &profile) {
+            Ok(s) => s,
+            Err(e) => return Played::StartFailed(format!("{}: {e}", program.display())),
+        };
+        if status != REBUILD_EXIT {
+            return Played::Exited(status);
+        }
+        if restarts == MAX_RESTARTS {
+            host.too_many_restarts();
+            return Played::Exited(status);
+        }
+        restarts += 1;
+        asked = true;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scratch;
+
+    #[test]
+    fn profile_json_round_trips_and_keeps_what_it_does_not_know() {
+        let d = scratch("play-profile");
+        assert_eq!(Profile::read(&d).unwrap(), None, "no profile.json: none");
+        let text = r##"{
+  "v": 1,
+  "name": "Ann",
+  "color": "#3a7",
+  "mods": [{"id": "x", "on": true}],
+  "game": "/games/Ocarina of Time.nup",
+  "upscalers": ["dlss", "fsr4"]
+}"##;
+        std::fs::write(d.join(PROFILE_FILE), text).unwrap();
+        let p = Profile::read(&d).unwrap().unwrap();
+        assert_eq!(p.game.as_deref(), Some(Path::new("/games/Ocarina of Time.nup")));
+        assert_eq!(p.upscalers, [Upscaler::Dlss, Upscaler::Fsr4]);
+        assert_eq!(p.other.len(), 4);
+        // (written again: what it knows and what it does not, the same)
+        let mut q = p.clone();
+        q.upscalers = vec![Upscaler::Xess];
+        q.write(&d).unwrap();
+        let back = Profile::read(&d).unwrap().unwrap();
+        assert_eq!(back.upscalers, [Upscaler::Xess]);
+        assert_eq!(back.other, p.other, "the keys it does not know kept");
+        let raw: serde_json::Value = serde_json::from_slice(&std::fs::read(d.join(PROFILE_FILE)).unwrap()).unwrap();
+        assert_eq!((raw["name"].as_str(), raw["mods"][0]["id"].as_str()), (Some("Ann"), Some("x")));
+        // (a new one: the Mod API's two keys and the copy)
+        let n = Profile::new("/g.nup".into());
+        assert_eq!(serde_json::to_value(&n).unwrap(), serde_json::json!({"v": 1, "name": "Default", "game": "/g.nup"}));
+        // (no licence in it is ever read: a key of that name is one it does not know)
+        let mut with = back.clone();
+        with.other.insert("accepted".into(), serde_json::json!(["nvidia"]));
+        with.write(&d).unwrap();
+        assert_eq!(Profile::read(&d).unwrap().unwrap().other["accepted"], serde_json::json!(["nvidia"]));
+        // (a profile of the Mod API's with no copy yet: read, its copy none)
+        std::fs::write(d.join(PROFILE_FILE), r#"{"v":1,"name":"Bo"}"#).unwrap();
+        assert_eq!(Profile::read(&d).unwrap().unwrap().game, None);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_profile_json_it_cannot_take_is_said() {
+        let d = scratch("play-profile-bad");
+        for (text, says) in [
+            ("{", "profile_unreadable"),
+            ("[1]", "object"),
+            (r#"{"v": 2, "game": "/g.nup"}"#, "newer"),
+            (r#"{"v": 1, "game": "/g.nup", "upscalers": ["dlsss"]}"#, "dlsss"),
+        ] {
+            std::fs::write(d.join(PROFILE_FILE), text).unwrap();
+            let e = Profile::read(&d).unwrap_err();
+            assert_eq!(e.code(), "profile_unreadable", "{text}");
+            assert!(e.to_string().contains(says) || says == "profile_unreadable", "{text}: {e}");
+        }
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn the_game_folder_is_the_builds_one_of_the_mods_stamp() {
+        let v = Path::new("/v");
+        assert_eq!(game_folder(v, None), Path::new("/v/builds/default"));
+        assert_eq!(game_folder(v, Some("ab12")), Path::new("/v/builds/ab12"));
+        assert_eq!(default_profile(v), Path::new("/v/profile"));
+        assert_eq!(saves(&default_profile(v)), Path::new("/v/profile/saves"));
+        assert_eq!(mods_stamp(&default_profile(v), v), None, "none in this builder: the Mod API's to make");
+    }
+
+    /// A version folder at `d` with its default profile of a stand-in .nup, its default game folder made by hand as a
+    /// build leaves it, its record stamped for builder `b`.
+    fn built(d: &Path, b: &str) -> (PathBuf, Profile) {
+        let prof = default_profile(d);
+        std::fs::create_dir_all(&prof).unwrap();
+        std::fs::write(d.join("g.nup"), b"nup").unwrap();
+        let p = Profile::new(d.join("g.nup"));
+        p.write(&prof).unwrap();
+        let folder = game_folder(d, None);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(game_program(&folder), b"game").unwrap();
+        let mut rec = Record::new("v1", &GameSource::Nup(d.join("g.nup")), &[], None);
+        rec.stamp = Some(stamp(d, &prof, &p, b));
+        rec.write(&folder).unwrap();
+        (prof, p)
+    }
+
+    /// The environment of the tests' checks: no shader preparation (the stand-in game has none to keep).
+    fn no_prepare(k: &str) -> Option<String> {
+        (k == "LONGSHOT_NO_PREPARE").then(|| "1".into())
+    }
+
+    #[test]
+    fn the_fast_check_says_up_to_date_and_each_change_needs_an_update() {
+        let d = scratch("play-check");
+        let (prof, p) = built(&d, "b1");
+        assert_eq!(check(&d, &prof, &p, "b1", no_prepare), None, "fresh and up to date");
+        // (a warm check, timed: a few file reads and stats)
+        let t = std::time::Instant::now();
+        for _ in 0..100 {
+            assert_eq!(check(&d, &prof, &p, "b1", no_prepare), None);
+        }
+        eprintln!("the fast check: {:?} each", t.elapsed() / 100);
+        assert!(t.elapsed() / 100 < std::time::Duration::from_millis(100));
+        // (each input changed)
+        assert_eq!(check(&d, &prof, &p, "b2", no_prepare), Some(Stale::Builder), "another builder");
+        let mut ups = p.clone();
+        ups.upscalers = vec![Upscaler::Fsr4];
+        assert_eq!(check(&d, &prof, &ups, "b1", no_prepare), Some(Stale::Profile), "the profile's upscalers");
+        let mut other = p.clone();
+        other.game = Some("other.nup".into());
+        assert_eq!(check(&d, &prof, &other, "b1", no_prepare), Some(Stale::Profile), "the profile's copy");
+        let mut named = p.clone();
+        named.other.insert("name".into(), "Ann".into());
+        named.other.insert("mods".into(), serde_json::json!([]));
+        assert_eq!(check(&d, &prof, &named, "b1", no_prepare), None, "the profile's other keys build nothing");
+        std::fs::write(d.join("g.nup"), b"nup, another dump").unwrap();
+        assert_eq!(check(&d, &prof, &p, "b1", no_prepare), Some(Stale::Game), "the copy's size");
+        std::fs::write(d.join("g.nup"), b"nup").unwrap();
+        let f = std::fs::File::options().write(true).open(d.join("g.nup")).unwrap();
+        f.set_modified(std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000)).unwrap();
+        assert_eq!(check(&d, &prof, &p, "b1", no_prepare), Some(Stale::Game), "the copy's time");
+        std::fs::remove_file(d.join("g.nup")).unwrap();
+        assert_eq!(check(&d, &prof, &p, "b1", no_prepare), Some(Stale::Game), "the copy gone");
+        // (the shaders: their key not the folder's, with the preparation on)
+        let (prof, p) = built(&d, "b1");
+        assert_eq!(check(&d, &prof, &p, "b1", |_| None), Some(Stale::Shaders), "never prepared here");
+        // (the mods' stamp, when the record has one and the builder none: not compared)
+        let folder = game_folder(&d, None);
+        let mut rec = Record::read(&folder).unwrap();
+        rec.stamp.as_mut().unwrap().mods = Some("m1".into());
+        rec.write(&folder).unwrap();
+        assert_eq!(check(&d, &prof, &p, "b1", no_prepare), None);
+        // (the record without a stamp, or none, or no game)
+        rec.stamp = None;
+        rec.write(&folder).unwrap();
+        assert_eq!(check(&d, &prof, &p, "b1", no_prepare), Some(Stale::NoStamp));
+        std::fs::remove_file(game_program(&folder)).unwrap();
+        assert_eq!(check(&d, &prof, &p, "b1", no_prepare), Some(Stale::NotBuilt));
+        std::fs::remove_file(folder.join(crate::folder::RECORD_FILE)).unwrap();
+        assert_eq!(check(&d, &prof, &p, "b1", no_prepare), Some(Stale::NotBuilt));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn the_update_s_options_are_the_profile_s_and_its_stamp() {
+        let d = scratch("play-options");
+        let prof = d.join("players/ann");
+        std::fs::create_dir_all(&prof).unwrap();
+        std::fs::write(prof.join("g.nup"), b"nup").unwrap();
+        let mut p = Profile::new("g.nup".into());
+        p.upscalers = vec![Upscaler::Fsr4];
+        let o = options(&d, &prof, &p, "b1").unwrap();
+        assert_eq!(
+            o.game,
+            GameSource::Nup(std::path::absolute(prof.join("g.nup")).unwrap()),
+            "relative: the profile's"
+        );
+        assert_eq!(o.out, crate::layout::game_folder(&d.join("builds/default")));
+        assert_eq!((o.upscalers.as_slice(), o.update), (&[Upscaler::Fsr4][..], false));
+        assert_eq!(o.user, Some(saves(&std::path::absolute(&prof).unwrap())), "the game's user folder");
+        assert_eq!(o.stamp, Some(stamp(&d, &prof, &p, "b1")));
+        // (built before: an update of it, its launcher kept)
+        let folder = game_folder(&d, None);
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut rec = Record::new("v1", &GameSource::Nup(prof.join("g.nup")), &[], None);
+        rec.launcher = Some(crate::folder::Launcher::parse("recomplauncher=/r").unwrap());
+        rec.write(&folder).unwrap();
+        let o = options(&d, &prof, &p, "b1").unwrap();
+        assert!(o.update);
+        assert_eq!(o.upscalers, [Upscaler::Fsr4], "the profile's, not the record's");
+        assert_eq!(o.launcher, rec.launcher);
+        // (no copy: said)
+        p.game = None;
+        assert_eq!(options(&d, &prof, &p, "b1").unwrap_err().code(), "profile_unreadable");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn earlier_saves_are_copied_into_an_empty_profile_once_and_kept() {
+        let d = scratch("play-saves");
+        let (old, appdata, profile) = (d.join("game/user"), d.join("appdata/Longshot"), d.join("profile"));
+        // (none anywhere: nothing)
+        assert_eq!(carry_saves(&profile, &[old.clone(), appdata.clone()]), None);
+        std::fs::create_dir_all(old.join("save/0000")).unwrap();
+        std::fs::create_dir_all(old.join("save-work/0000")).unwrap();
+        std::fs::create_dir_all(old.join("recordings")).unwrap();
+        std::fs::create_dir_all(appdata.join("save/1111")).unwrap();
+        std::fs::write(old.join("save/0000/file"), b"slot").unwrap();
+        std::fs::write(old.join("mouse_sens.txt"), b"1.5").unwrap();
+        // (the first place that has a save: copied, the original kept, the journal of a cut write left)
+        assert_eq!(carry_saves(&profile, &[old.clone(), appdata.clone()]), Some(old.clone()));
+        let to = saves(&profile);
+        assert_eq!(std::fs::read(to.join("save/0000/file")).unwrap(), b"slot");
+        assert_eq!(std::fs::read(to.join("mouse_sens.txt")).unwrap(), b"1.5");
+        assert!(!to.join("save-work").exists() && !to.join("recordings").exists() && !to.join("save/1111").exists());
+        assert!(old.join("save/0000/file").is_file(), "kept where it was");
+        assert!(!profile.join(".saves-copying").exists());
+        // (once: the profile has saves now)
+        std::fs::write(old.join("save/0000/file"), b"newer").unwrap();
+        assert_eq!(carry_saves(&profile, std::slice::from_ref(&old)), None);
+        assert_eq!(std::fs::read(to.join("save/0000/file")).unwrap(), b"slot");
+        // (the profile is the per-user place itself (RecompLauncher's {config}/Longshot on Windows): its own save/
+        // copied into its saves/)
+        let own = d.join("own");
+        std::fs::create_dir_all(own.join("save/2222")).unwrap();
+        assert_eq!(carry_saves(&own, std::slice::from_ref(&own)), Some(own.clone()));
+        assert!(saves(&own).join("save/2222").is_dir() && own.join("save/2222").is_dir());
+        // (the places looked in)
+        let env = |k: &str| match k {
+            "HOME" => Some("/home/p".to_string()),
+            "APPDATA" => Some("C:\\A".to_string()),
+            _ => None,
+        };
+        let places = earlier_saves(Path::new("/v"), env);
+        assert_eq!(
+            places[..3],
+            [PathBuf::from("/v/Longshot/user"), "/v/game/user".into(), "/v/builds/default/user".into()]
+        );
+        let last =
+            if cfg!(windows) { Path::new("C:\\A").join("Longshot") } else { "/home/p/.local/share/longshot".into() };
+        assert_eq!(places[3], last);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// A host that records what it was asked, the game's statuses given in turn.
+    #[derive(Default)]
+    struct Fake {
+        statuses: Vec<i32>,
+        updates: Vec<Stale>,
+        starts: Vec<(Vec<String>, PathBuf)>,
+        fail_update: bool,
+        too_many: bool,
+    }
+
+    impl Host for Fake {
+        fn update(&mut self, o: &BuildOptions, why: Stale) -> std::result::Result<(), String> {
+            self.updates.push(why);
+            if self.fail_update {
+                return Err("stopped".into());
+            }
+            // (as a build: the game and its record, stamped)
+            std::fs::create_dir_all(&o.out).unwrap();
+            std::fs::write(game_program(&o.out), b"game").unwrap();
+            let mut rec = Record::new("v1", &o.game, &o.upscalers, None);
+            rec.stamp = o.stamp.clone();
+            rec.write(&o.out).unwrap();
+            Ok(())
+        }
+        fn play_anyway(&mut self, _: &str) -> bool {
+            true
+        }
+        fn start(&mut self, _: &Path, args: &[String], profile: &Path) -> std::io::Result<i32> {
+            self.starts.push((args.to_vec(), profile.to_path_buf()));
+            Ok(if self.statuses.is_empty() { 0 } else { self.statuses.remove(0) })
+        }
+        fn too_many_restarts(&mut self) {
+            self.too_many = true;
+        }
+    }
+
+    fn fake(statuses: &[i32]) -> Fake {
+        Fake { statuses: statuses.to_vec(), ..Fake::default() }
+    }
+
+    #[test]
+    fn play_updates_only_when_needed_and_builds_again_when_the_game_asks() {
+        let d = scratch("play-loop");
+        let prof = default_profile(&d);
+        std::fs::create_dir_all(&prof).unwrap();
+        std::fs::write(d.join("g.nup"), b"nup").unwrap();
+        let p = Profile::new(d.join("g.nup"));
+        p.write(&prof).unwrap();
+        let args = vec!["--fullscreen".to_string()];
+        let mut said = vec![];
+        // (the first: built, then started, with the profile's saves as its user folder, made)
+        let mut h = fake(&[]);
+        let r = play(&d, &prof, &p, "b1", &args, &no_prepare, &mut h, &mut |s, _| said.push(s));
+        assert_eq!((r, h.updates.as_slice(), h.starts.len()), (Played::Exited(0), &[Stale::NotBuilt][..], 1));
+        let game_args = vec!["--fullscreen".to_string()];
+        assert_eq!(h.starts[0], (game_args.clone(), prof.clone()));
+        assert!(saves(&prof).is_dir());
+        // (again: up to date, started at once)
+        let mut h = fake(&[3]);
+        let r = play(&d, &prof, &p, "b1", &args, &no_prepare, &mut h, &mut |s, _| said.push(s));
+        assert_eq!((r, h.updates.len()), (Played::Exited(3), 0), "its status, nothing built");
+        // (the game asks for a build twice: built and started again with the same arguments each time)
+        let mut h = fake(&[REBUILD_EXIT, REBUILD_EXIT, 0]);
+        let r = play(&d, &prof, &p, "b1", &args, &no_prepare, &mut h, &mut |s, _| said.push(s));
+        assert_eq!(r, Played::Exited(0));
+        assert_eq!(h.updates, [Stale::Asked, Stale::Asked]);
+        assert!(h.starts.iter().all(|(a, _)| *a == game_args) && h.starts.len() == 3);
+        assert!(!h.too_many);
+        // (the guard: three in a row, then the game's status is the end)
+        let mut h = fake(&[REBUILD_EXIT; 10]);
+        let r = play(&d, &prof, &p, "b1", &args, &no_prepare, &mut h, &mut |s, _| said.push(s));
+        assert_eq!(r, Played::Exited(REBUILD_EXIT));
+        assert_eq!(h.updates.len() as u32, MAX_RESTARTS);
+        assert_eq!(h.starts.len() as u32, MAX_RESTARTS + 1);
+        assert!(h.too_many);
+        assert_eq!(said[..2], [Some(Stale::NotBuilt), None]);
+        // (a user folder of the player's own: passed on, the game's override of the profile's)
+        let mut h = fake(&[]);
+        let own = vec!["--user".to_string(), "/mine".into()];
+        play(&d, &prof, &p, "b1", &own, &no_prepare, &mut h, &mut |_, _| {});
+        assert_eq!(h.starts[0].0, own);
+        // (an update that stops: the game there is played; none there, the error)
+        let mut h = fake(&[]);
+        h.fail_update = true;
+        let mut newer = p.clone();
+        newer.upscalers = vec![Upscaler::Fsr4];
+        let r = play(&d, &prof, &newer, "b1", &args, &no_prepare, &mut h, &mut |_, _| {});
+        assert_eq!((r, h.starts.len()), (Played::Exited(0), 1), "the game it had");
+        std::fs::remove_dir_all(game_folder(&d, None)).unwrap();
+        let mut h = fake(&[]);
+        h.fail_update = true;
+        let r = play(&d, &prof, &p, "b1", &args, &no_prepare, &mut h, &mut |_, _| {});
+        assert_eq!((r, h.starts.len()), (Played::UpdateFailed("stopped".into()), 0));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+}

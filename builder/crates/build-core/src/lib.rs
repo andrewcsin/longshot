@@ -4,7 +4,7 @@
 //! files, lift the game's code, compile, finish. Each stage is a crate of its own; this one holds what they have in
 //! common, so that they say the same things the same way:
 //!
-//! - [`report`]: the build's events, as JSON Lines for a launcher (`--json`) or text for a person, from any thread;
+//! - [`report`]: the build's events, as JSON Lines for a launcher (`--output json`) or text for a person, from any thread;
 //! - [`Error`]: what stops a build: the sentence a player reads with a stable code, or a plain error with its cause;
 //! - [`jobs`] and [`memory`]: how many workers a step may run, and the gate that starts a big one only when the memory
 //!   free holds it;
@@ -38,4 +38,4 @@ pub fn switch(value: &str) -> Option<bool> {
         _ => None,
     }
 }
-pub use sys::{detached, hidden_console, join_job, machine_registry, message_box, stay_awake};
+pub use sys::{detached, hidden_console, join_job, machine_registry, message_box, run_game, stay_awake};

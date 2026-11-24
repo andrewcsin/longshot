@@ -107,7 +107,11 @@ The emulator's save is backed up before it's replaced. The launcher doesn't expo
 
 On Windows with the installed nightly Launcher, paste `%APPDATA%\Longshot\save\` into File Explorer's address bar
 and press **Enter**. `%APPDATA%` is your **Roaming** folder; `%LOCALAPPDATA%` is **Local**, where the launcher keeps backups.
-Starting `longshot.exe` directly without `--user` uses `%APPDATA%\Longshot\save\` too: the first such start moves a
+Started from Longshot's own folder (`Longshot.exe`, RecompLauncher's way), your saves are in your profile's `saves\save\`
+(`profile\saves\save\` beside `Longshot.exe`, or `%APPDATA%\Longshot\saves\save\` for RecompLauncher's): its first
+start copies the saves you had (a game folder's `user`, or `%APPDATA%\Longshot\save\`) there and keeps them where
+they were ([the folder you start Longshot from](updates-and-saves.md#the-folder-you-start-longshot-from)). Starting a
+game folder's `longshot.exe` directly without `--user`, outside such a folder, uses `%APPDATA%\Longshot\save\` too: the first such start moves a
 `user` folder from the game folder there. When `%APPDATA%\Longshot` already has anything of the same name as something
 in the game folder's `user` (`save`, `temp`, a settings file, not only saves), or something in `user` can't be copied,
 it leaves the game folder's `user` where it is and keeps using it, so the two are never mixed. A start stopped part way

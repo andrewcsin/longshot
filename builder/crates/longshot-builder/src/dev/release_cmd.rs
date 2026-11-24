@@ -282,7 +282,7 @@ fn dry_run_cmd(a: &Args) -> Result<(), String> {
         let start = std::time::Instant::now();
         let mut c = build_core::child::command(program);
         setup(&mut c);
-        let s = build_core::child::status(c.arg("sources").args(&cache))
+        let s = build_core::child::status(c.args(["sources", "--output", "text"]).args(&cache))
             .map_err(|e| format!("{program} did not start: {e}"))?;
         if !s.success() {
             return Err(format!("{program} sources failed"));
@@ -294,7 +294,7 @@ fn dry_run_cmd(a: &Args) -> Result<(), String> {
         let mut c = build_core::child::command(program);
         setup(&mut c);
         c.arg("compile").arg("--work").arg(work.join(format!("dry-{up}")));
-        c.args(["--dry-run", "--upscaler", up]).args(&cache);
+        c.args(["--dry-run", "--upscaler", up, "--output", "text"]).args(&cache);
         if let Some(r) = root {
             c.args(["--root", r]);
         }

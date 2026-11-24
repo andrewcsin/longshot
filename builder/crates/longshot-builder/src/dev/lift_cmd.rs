@@ -12,7 +12,7 @@
 //!   (about how many a piece holds);
 //! - `--unit-cost N` (a unit's budget, `--hot-unit-cost N` a hot one's, `--cold-unit-cost N` a cold one's, 0: no cold
 //!   units), `--jobs N`, `--store <dir>`, `--force`;
-//! - `--json`: the events as JSON Lines.
+//! - `--output json|text`: the events as JSON Lines, or text (the default).
 //!
 //! gen/edits.txt lists each function the edits change, its edits' key and what changes it.
 
@@ -69,7 +69,14 @@ fn parse(args: &[String]) -> Result<Args, String> {
             "--jobs" => o.jobs = number(value("a number")?)?.max(1) as usize,
             "--store" => o.store = Some(value("a folder")?.into()),
             "--force" => o.force = true,
-            "--json" => json = true,
+            "--output" => {
+                let v = it.next().ok_or_else(|| "--output needs a value".to_string())?;
+                json = match crate::output::Output::parse(v)? {
+                    crate::output::Output::Json => true,
+                    crate::output::Output::Text | crate::output::Output::User => false,
+                    crate::output::Output::RecompLauncher => return Err("dev lift: --output json or text".into()),
+                }
+            }
             other => return Err(format!("unknown argument {other:?}")),
         }
     }

@@ -31,7 +31,7 @@ const USAGE: &str = "usage: longshot-builder dev discover --image <dir>
                                  [--no-polls] [--no-mark-bitmap] [--sync-all-at-calls] [--mark-each]
                                  [--no-simplify] [--split-over N] [--split-piece N] [--unit-cost N] [--hot-unit-cost N]
                                  [--cold-unit-cost N] [--jobs N] [--store <dir>] [--force]
-                                 [--json]
+                                 [--output json|text]
        longshot-builder dev profile --map <profile_map.txt> --raw <counts> ... [--into <profile>] --out <profile>
        longshot-builder dev site-hooks --tables <host/game> --build <build id> --out <file.ll>
                                        <name>=<site>[@<pc>[:<callee>]][/<ident>] ...

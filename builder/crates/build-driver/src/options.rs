@@ -255,6 +255,11 @@ pub struct BuildOptions {
     pub update: bool,
     /// The guest profile (`--guest-profile`; a build's alone: an update lifts with the shipped one again).
     pub guest_profile: GuestProfile,
+    /// The stamp the record keeps for play's fast check (crate::play; `None`: a build for no profile, which the next
+    /// play updates again).
+    pub stamp: Option<crate::folder::Stamp>,
+    /// The launcher that runs the build (`--launcher`), the record's; an update's: the record's, unless given.
+    pub launcher: Option<crate::folder::Launcher>,
 }
 
 impl BuildOptions {
@@ -276,6 +281,8 @@ impl BuildOptions {
             log: None,
             update: false,
             guest_profile: GuestProfile::Shipped,
+            stamp: None,
+            launcher: None,
         }
     }
 }

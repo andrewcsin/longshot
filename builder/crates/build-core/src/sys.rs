@@ -65,12 +65,21 @@ pub fn machine_registry(path: &str) -> (Vec<(String, String)>, Vec<String>) {
     imp::machine_registry(path)
 }
 
-/// Windows: a hidden console for a process that has none (RecompLauncher's `Longshot.exe`, a windowed program, started
-/// by a launcher, a shortcut or Steam), so the console programs it starts (the compilers, the shader preparation) share
-/// it instead of each opening a window of its own. Its standard handles stay the ones it was given, so what it starts
+/// Windows: for a process that has no console (the version folder's `Longshot.exe`, a windowed program): its parent's,
+/// when it was started from one (a developer's terminal: what it says shows there, the handles it was given kept);
+/// else a hidden one (started by a launcher, a shortcut or Steam), so the console programs it starts (the compilers,
+/// the shader preparation) share it instead of each opening a window of its own. Its standard handles stay the ones it was given, so what it starts
 /// inherits those (the game, given none, writes its log file). Nothing to do with a console already, or elsewhere.
 pub fn hidden_console() {
     imp::hidden_console();
+}
+
+/// The game a player plays, started with `cmd` and waited for: its status. Windows: out of the builder's job
+/// ([`detached`]). Linux: SIGTERM and SIGINT sent to the builder by another program (a launcher stopping it, `kill`)
+/// are passed on to the game while it runs (a terminal's Ctrl+C reaches the game itself, in the same process group,
+/// and is not sent twice); the builder lives on until the game ends. Elsewhere, [`std::process::Command::status`].
+pub fn run_game(cmd: &mut std::process::Command) -> std::io::Result<std::process::ExitStatus> {
+    imp::run_game(cmd)
 }
 
 /// Windows: `text` in a message box titled `title` (an error's icon when `error`), until the player closes it: true
@@ -82,6 +91,51 @@ pub fn message_box(title: &str, text: &str, error: bool) -> bool {
 #[cfg(not(windows))]
 mod imp {
     pub(super) fn hidden_console() {}
+
+    #[cfg(target_os = "linux")]
+    #[allow(unsafe_code)]
+    pub(super) fn run_game(cmd: &mut std::process::Command) -> std::io::Result<std::process::ExitStatus> {
+        use std::sync::atomic::{AtomicI32, Ordering};
+        /// The game's pid while it runs, 0 otherwise.
+        static GAME: AtomicI32 = AtomicI32::new(0);
+        extern "C" fn pass_on(sig: libc::c_int, info: *mut libc::siginfo_t, _: *mut libc::c_void) {
+            // SAFETY: the kernel's siginfo for this signal (SA_SIGINFO), read only. kill is async-signal-safe.
+            unsafe {
+                // (si_code 0 or less: sent by a program (SI_USER, SI_QUEUE); a terminal's is the kernel's)
+                let game = GAME.load(Ordering::SeqCst);
+                if game > 0 && !info.is_null() && (*info).si_code <= 0 {
+                    libc::kill(game, sig);
+                }
+            }
+        }
+        let mut child = cmd.spawn()?;
+        GAME.store(child.id() as i32, Ordering::SeqCst);
+        let sigs = [libc::SIGTERM, libc::SIGINT];
+        // SAFETY: zeroed sigaction structures are valid empty ones; each is filled before use and outlives its call.
+        let mut old: [libc::sigaction; 2] = unsafe { std::mem::zeroed() };
+        for (k, sig) in sigs.into_iter().enumerate() {
+            // SAFETY: as above; the handler is an extern "C" function of the right signature for SA_SIGINFO.
+            unsafe {
+                let mut sa: libc::sigaction = std::mem::zeroed();
+                sa.sa_sigaction = pass_on as *const () as usize;
+                sa.sa_flags = libc::SA_SIGINFO | libc::SA_RESTART;
+                libc::sigemptyset(&mut sa.sa_mask);
+                libc::sigaction(sig, &sa, &mut old[k]);
+            }
+        }
+        let status = child.wait();
+        for (k, sig) in sigs.into_iter().enumerate() {
+            // SAFETY: the handlers there before, put back.
+            unsafe { libc::sigaction(sig, &old[k], std::ptr::null_mut()) };
+        }
+        GAME.store(0, Ordering::SeqCst);
+        status
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub(super) fn run_game(cmd: &mut std::process::Command) -> std::io::Result<std::process::ExitStatus> {
+        cmd.status()
+    }
 
     pub(super) fn message_box(_title: &str, _text: &str, _error: bool) -> bool {
         false
@@ -280,11 +334,47 @@ mod imp {
     pub(super) fn hidden_console() {
         use std::os::windows::process::CommandExt;
         use windows_sys::Win32::System::Console::{
-            AttachConsole, GetConsoleCP, GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
-            SetStdHandle,
+            ATTACH_PARENT_PROCESS, AttachConsole, GetConsoleCP, GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE,
+            STD_OUTPUT_HANDLE, SetStdHandle,
         };
         // SAFETY: a plain query: 0 when this process has no console.
         if unsafe { GetConsoleCP() } != 0 {
+            return;
+        }
+        let ids = [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE];
+        // SAFETY: plain queries of this process's standard handles.
+        let given = ids.map(|id| unsafe { GetStdHandle(id) });
+        // (started from a console (a developer's terminal running the windowed Longshot.exe): that one, so what it
+        // says is seen there and what it starts shares it; the handles it was given (a launcher's pipes) kept, the
+        // others the console's)
+        // SAFETY: joins the parent's console, if it has one; nothing is kept past the call.
+        if unsafe { AttachConsole(ATTACH_PARENT_PROCESS) } != 0 {
+            use windows_sys::Win32::Storage::FileSystem::{
+                CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+            };
+            for (id, handle) in ids.into_iter().zip(given) {
+                let given = !handle.is_null() && handle != windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+                let name: Vec<u16> =
+                    if id == STD_INPUT_HANDLE { "CONIN$" } else { "CONOUT$" }.encode_utf16().chain([0]).collect();
+                // SAFETY: a NUL-ended name living across the call; the handle opened is kept for the process.
+                let h = if given {
+                    handle
+                } else {
+                    unsafe {
+                        CreateFileW(
+                            name.as_ptr(),
+                            0xC000_0000, // (GENERIC_READ | GENERIC_WRITE)
+                            FILE_SHARE_READ | FILE_SHARE_WRITE,
+                            std::ptr::null(),
+                            OPEN_EXISTING,
+                            0,
+                            std::ptr::null_mut(),
+                        )
+                    }
+                };
+                // SAFETY: a handle of this process's, set as its standard one.
+                unsafe { SetStdHandle(id, h) };
+            }
             return;
         }
         // (a console made with no window belongs to a process started so: cmd.exe, waiting on its own input, holds it
@@ -300,9 +390,6 @@ mod imp {
         else {
             return;
         };
-        let ids = [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE];
-        // SAFETY: plain queries of this process's standard handles.
-        let given = ids.map(|id| unsafe { GetStdHandle(id) });
         // (its console is made as it starts: tried again for up to a second)
         for _ in 0..100 {
             // SAFETY: joins the console of a running process of ours; nothing is kept past the call.
@@ -317,6 +404,10 @@ mod imp {
         }
         let _ = holder.kill();
         let _ = holder.wait();
+    }
+
+    pub(super) fn run_game(cmd: &mut std::process::Command) -> std::io::Result<std::process::ExitStatus> {
+        detached(cmd)
     }
 
     pub(super) fn message_box(title: &str, text: &str, error: bool) -> bool {

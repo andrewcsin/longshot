@@ -6,7 +6,7 @@ gen/ folder, the runtime, the guest profile and the caches. How to run it, its s
 
 The builder is one Rust workspace, [`builder/`](../../../builder), and one command, `longshot-builder`. A release ships it as
 one self-contained file per platform, which carries everything it builds with ([below](#what-a-release-carries)).
-Players build through the Longshot Launcher, which runs `longshot-builder build --json`; no player needs Python. It reads the .nup, lays out the game's image, lifts every guest function to LLVM IR through a typed SSA
+Players build through the Longshot Launcher, which runs `longshot-builder build --output json`; no player needs Python. It reads the .nup, lays out the game's image, lifts every guest function to LLVM IR through a typed SSA
 mid IR (where its analyses and the [hook sites](hooks.md) live), compiles that IR and the host with the pinned clang,
 and writes the game folder and its assets.
 
@@ -136,7 +136,8 @@ administrator) and copies in every file whose bytes are not the new build's, so 
 leaves the folder whole.
 
 `longshot-builder update <game folder>` is the same build from the folder's `longshot_build.json`: its game, its
-upscalers and its user folder; its language is kept. A folder this builder did not build is refused (`not_built_here`).
+upscalers, its user folder and its launcher; its language is kept. The program players start runs it for a profile
+when its fast check says the folder is out of date ([play](build.md#play-the-version-folder-and-the-profile)). A folder this builder did not build is refused (`not_built_here`).
 
 ### The game folder
 
@@ -152,7 +153,7 @@ upscalers and its user folder; its language is kept. A folder this builder did n
 | `language.txt`, `longshot_options.ini` | The game's language; the shader preparation's level (`compile_shaders=`) when `--compile-shaders` was given |
 | `longshot_version.txt` | The release (`version=`), the sources' fingerprint (`source=`), the report addresses |
 | `exefs_patches.txt` | The mods' ExeFS patches applied, and those refused (the Mods tab reads it) |
-| `longshot_build.json`, `.longshot_installed.json` | What `update` rebuilds from (the record: `longshot_builder.json` or `longshot.json` in a folder an earlier development builder made, read when `longshot_build.json` is missing and replaced by it at the next swap); what the last finish copied in (each file's SHA-256 and stat, written at the swap, then `longshot_version.txt`'s and `exefs_patches.txt`'s: a file the builder put there and nobody changed is its own to replace or remove, and what `longshot-builder verify` checks the folder against, [the build](build.md#verify-a-game-folder); `romfs/` when a build linked a dump's in). A name in the note outside the folder (absolute, `..`) is not read |
+| `longshot_build.json`, `.longshot_installed.json` | What `update` rebuilds from, the launcher that built it (`launcher`) and, built for a profile, the stamp play's fast check compares (`stamp`: [play](build.md#play-the-version-folder-and-the-profile)) (the record: `longshot_builder.json` or `longshot.json` in a folder an earlier development builder made, read when `longshot_build.json` is missing and replaced by it at the next swap); what the last finish copied in (each file's SHA-256 and stat, written at the swap, then `longshot_version.txt`'s and `exefs_patches.txt`'s: a file the builder put there and nobody changed is its own to replace or remove, and what `longshot-builder verify` checks the folder against, [the build](build.md#verify-a-game-folder); `romfs/` when a build linked a dump's in). A name in the note outside the folder (absolute, `..`) is not read |
 | `.longshot-builder.lock`, `.longshot_romfs.json` | One build at a time into this folder; the rules and the .nup the romfs index was made by |
 | `licenses/` | The licences of the vendored code the game folder carries |
 

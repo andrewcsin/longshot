@@ -1,6 +1,6 @@
 # longshot-builder
 
-The builder's command: a player's own dump to a game folder. The Longshot Launcher runs `longshot-builder build --json`;
+The builder's command: a player's own dump to a game folder. The Longshot Launcher runs `longshot-builder build --output json`;
 a release ships this program as one self-contained file per platform, carrying the tree and the build tools it builds
 with. It parses the command line and hands the work to `build-driver`.
 
@@ -34,7 +34,7 @@ with. It parses the command line and hands the work to `build-driver`.
     resolved and placed over the image's discovery, a line each; exit 1 naming a site that does not resolve or fit;
   - [`lift_cmd.rs`](src/dev/lift_cmd.rs): `lift`: the whole lift, from the image to gen/ (`lift::whole`), with its
     switches: `--profile-generate`, `--profile`, the IR's (`--no-polls`, `--no-mark-bitmap`, `--sync-all-at-calls`,
-    `--mark-each`, `--no-simplify`), the units' costs, `--jobs`, `--store`, `--force`, `--json`. It
+    `--mark-each`, `--no-simplify`), the units' costs, `--jobs`, `--store`, `--force`, `--output json`. It
     writes the units' texts;
   - [`profile_cmd.rs`](src/dev/profile_cmd.rs): `profile --map <profile_map.txt> --raw <counts> ... [--into <profile>]
     --out <profile>`: a run's raw counts made a guest profile;
@@ -64,7 +64,7 @@ Used by nothing in the workspace (it is the program); `tests/test_lifter_semanti
 
 ## Rules it keeps
 
-- **Its output is a launcher's contract**: with `--json`, stdout carries the versioned JSON Lines events and nothing
+- **Its output is a launcher's contract**: with `--output json`, stdout carries the versioned JSON Lines events and nothing
   else ([build-events.md](../../../docs/dev/reference/build-events.md)).
 - **Exit status**: 0 done (`check`: the supported build), 1 stopped (the `error` event says why; `check`: another
   build), 2 a command line it does not take.

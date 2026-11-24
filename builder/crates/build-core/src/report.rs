@@ -1,6 +1,6 @@
 //! What the build tells whoever runs it: a launcher, or a person at a terminal.
 //!
-//! A build is a stream of [`Event`]s. With `--json` each is one JSON object on its own line of stdout (JSON Lines),
+//! A build is a stream of [`Event`]s. With `--output json` each is one JSON object on its own line of stdout (JSON Lines),
 //! versioned by its `"v"` field ([`VERSION`]); a launcher reads those and nothing else. Without it, the same events are
 //! written as plain text for a person, progress at most once a percent. Every line is written whole and flushed at once,
 //! from any thread: a [`Reporter`] is shared by every worker of the build.
@@ -236,11 +236,11 @@ pub struct Stamps {
 /// How the events are written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format {
-    /// JSON Lines, for a launcher (`--json`).
+    /// JSON Lines, for a launcher (`--output json`).
     Json,
     /// Text, for a person.
     Text,
-    /// RecompLauncher's lines (`--progress-lines`, recomplauncher.json's prepare): `progress <0..1> <the step>` and
+    /// RecompLauncher's lines (`--output recomplauncher`, recomplauncher.json's prepare): `progress <0..1> <the step>` and
     /// `error <text>`, the only lines it reads; every other event as text, for the log.
     Lines,
 }
@@ -270,7 +270,12 @@ pub fn ended() -> Option<bool> {
 pub struct Reporter {
     format: Format,
     state: Mutex<State>,
+    /// Told every event as it is said ([`Reporter::observed`]: play's progress window).
+    observer: Option<Observer>,
 }
+
+/// What a [`Reporter`] tells every event to, beside its output.
+pub type Observer = std::sync::Arc<dyn Fn(&Event) + Send + Sync>;
 
 #[derive(Serialize)]
 struct Line<'a> {
@@ -296,7 +301,14 @@ impl Reporter {
                 shown_eta: u64::MAX,
                 stage_text: String::new(),
             }),
+            observer: None,
         }
+    }
+
+    /// This reporter, telling `observer` every event too (play's progress window: the step and how far it is).
+    pub fn observed(mut self, observer: Option<Observer>) -> Reporter {
+        self.observer = observer;
+        self
     }
 
     /// How it writes.
@@ -335,6 +347,10 @@ impl Reporter {
         if let Some(line) = line {
             let _ = writeln!(st.out, "{line}");
             let _ = st.out.flush();
+        }
+        drop(st);
+        if let Some(o) = &self.observer {
+            o(&event);
         }
     }
 

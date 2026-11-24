@@ -612,6 +612,8 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
     record.accepted = folder::Accepted::of(&o.licenses);
     let (data, cache) = (layout::data_root(crate::env_os), layout::cache_root(crate::env_os));
     record.id = Record::id_for(&p.out, &data);
+    record.stamp = o.stamp.clone();
+    record.launcher = o.launcher.clone();
     record.write(&p.out)?;
     folder::Accepted::note_here(&data, &cache, &p.out, &record.id, &record.accepted);
     // (the store's own clean-up: objects no build used for two weeks, then the oldest past 8 GB)
@@ -698,7 +700,7 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
     Ok(Built { folder: p.out.clone(), exe, seconds: (total, compile_seconds, previous) })
 }
 
-/// The options of an update of game folder `out`: its record's game, upscalers and user folder.
+/// The options of an update of game folder `out`: its record's game, upscalers, user folder and launcher.
 /// The licenses are the ones accepted on this PC for this folder ([`folder::Accepted::here`]): a record copied from
 /// elsewhere, or written by hand, accepts none.
 pub fn update_options(out: &Path) -> Result<BuildOptions> {
@@ -712,6 +714,7 @@ pub fn update_options_in(out: &Path, data: &Path, cache: &Path) -> Result<BuildO
     let mut o = BuildOptions::new(rec.game, out);
     o.upscalers = rec.upscalers;
     o.user = rec.user;
+    o.launcher = rec.launcher;
     let here = folder::Accepted::here(data, cache, out);
     let both: Vec<folder::Accepted> = rec.accepted.into_iter().filter(|a| here.contains(a)).collect();
     o.licenses = folder::Accepted::current(&both);

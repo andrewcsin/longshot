@@ -326,7 +326,7 @@ pub struct Deltas<'a> {
     /// A folder of earlier full files, named as their releases named them.
     pub bases: Option<&'a Path>,
     pub out: &'a Path,
-    /// A file of `longshot-builder stamps --json`'s answer.
+    /// A file of `longshot-builder stamps --output json`'s answer.
     pub stamps: Option<&'a Path>,
 }
 
@@ -334,7 +334,7 @@ fn sha(path: &Path) -> Result<(String, u64), String> {
     archive::sha256_file(path)
 }
 
-/// The stamps in `text`: one JSON object, or `longshot-builder stamps --json`'s JSON Lines (the last event with
+/// The stamps in `text`: one JSON object, or `longshot-builder stamps --output json`'s JSON Lines (the last event with
 /// "stamps" in it).
 pub fn read_stamps(text: &str) -> Result<Value, String> {
     let found: Vec<Value> = match serde_json::from_str::<Value>(text) {
@@ -513,7 +513,7 @@ pub struct Files<'a> {
 }
 
 /// A release's files beside its full file, for its channel (`nightly-*`: nightly; `vX.Y.Z`: stable; anything else is
-/// on none, and makes none): the stamps (`longshot-builder stamps --json`, run by `runner`), the deltas from the
+/// on none, and makes none): the stamps (`longshot-builder stamps --output json`, run by `runner`), the deltas from the
 /// channel's last [`KEEP`] releases, and a nightly's from the latest stable ([`fetch_bases`]), and the manifest
 /// ([`deltas`]).
 pub fn files(f: &Files<'_>, net: &Net<'_>, say: &mut dyn FnMut(String)) -> Result<(), String> {
@@ -551,7 +551,7 @@ pub fn files(f: &Files<'_>, net: &Net<'_>, say: &mut dyn FnMut(String)) -> Resul
         None => build_core::child::command(&full),
     };
     let ran = build_core::child::status(
-        cmd.args(["stamps", "--json", "--cache"]).arg(work.join("stamps-cache")).stdout(file),
+        cmd.args(["stamps", "--output", "json", "--cache"]).arg(work.join("stamps-cache")).stdout(file),
     )
     .map_err(|e| format!("{} did not start: {e}", full.display()))?;
     if !ran.success() {

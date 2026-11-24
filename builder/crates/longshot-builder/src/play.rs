@@ -1,28 +1,38 @@
-//! Play: the program a player starts. RecompLauncher's release zip carries this program as `Longshot.exe` (Windows) or
-//! `Longshot.x86_64` (Linux), beside the game folder `Longshot/` that recomplauncher.json's `prepare` builds (release_cmd.rs).
-//! Started by that name with no command (RecompLauncher's Play with Easy Setup off, a shortcut, a Steam entry), or as
-//! `longshot-builder play`, it brings the game folder up to date and starts the game: one program players start, which
-//! builds the game when it must and then runs it (RecompLauncher's DEVELOPERS.md, "Recomp Standards").
+//! Play: the program a player starts. In a version folder (build_driver::play: this program as `Longshot.exe` or
+//! `Longshot.x86_64`, its game folders in `builds/`, the default profile `profile/`), started with no arguments, or as
+//! `longshot-builder play`, it brings the game folder up to date when it must and starts the game: one program players
+//! start, which builds the game when it must and then runs it (RecompLauncher's DEVELOPERS.md, "Recomp Standards").
+//! RecompLauncher's release zip carries it so.
 //!
-//! - Built (the folder has its record): `update`, quietly (a few seconds when nothing changed), then the game.
-//! - `--game <file.nup | dump folder>`: a build from that copy, keeping the folder's upscalers, then the game.
-//! - Neither: a message (run Easy Setup, or pass `--game`), exit status [`NOT_BUILT`].
+//! - The profile (`--profile <dir>`, else `profile/` beside this program): its profile.json names the copy and the
+//!   upscalers; the game's saves are its `saves/`.
+//! - The fast check (build_driver::play::check): up to date, the game at once; else an update first, quietly when it is
+//!   short, with a box while it goes on when it is not (a new build, the shaders).
+//! - The game exits with [`play::REBUILD_EXIT`] (it needs a build: a mod's code): an update, then the game again with
+//!   the same arguments, a few times in a row at most.
+//! - No copy in the profile: `--game <file.nup | dump folder>` (and `--upscaler`) writes it; else a message (run Easy
+//!   Setup, or pass `--game`), exit status [`NOT_BUILT`] (a file picker comes with the builder's own windows).
 //!
-//! The game starts in its folder with every other argument; its exit status is this program's (on Linux it replaces
-//! this process). A build or an update that fails, or a game that cannot start, is said in a message box (Windows; zenity
-//! or kdialog on Linux, when there; stderr always), unless RecompLauncher's Big Picture mode started it, and exit status
-//! [`FAILED`]: recomplauncher.json's `exit_codes` explain both, and the update's log is `logs/longshot_update.log`.
+//! The game starts in its folder with the game's arguments (every one but this program's own, all after a `--`), with
+//! `LONGSHOT_STARTED_BY=builder` and `LONGSHOT_PROFILE=<the profile>` in its environment (its saves folder the
+//! profile's), and this program waits for it (SIGTERM and SIGINT sent to this program are passed on to it); its exit
+//! status is this program's. A build or an update that fails, or a game that cannot start, is said on stderr and, with
+//! `--output user` (output.rs), in a message box (Windows; zenity or kdialog on Linux, when there), exit status
+//! [`FAILED`]:
+//! recomplauncher.json's `exit_codes` explain both, and the update's log is `logs/longshot_update.log` in the game
+//! folder.
 
 use build_core::report::Format;
+use build_driver::BuildOptions;
+use build_driver::Upscaler;
 use build_driver::folder::Record;
-use build_driver::{BuildOptions, GameSource, build};
+use build_driver::play::{self, Host, Played, Profile, Stale};
 use std::path::{Path, PathBuf};
 
-/// The names this program plays by (RecompLauncher's zip, release_cmd.rs; recomplauncher.json's `start.program`).
+/// The names this program plays by with any arguments (RecompLauncher's zip, release_cmd.rs; recomplauncher.json's
+/// `start.program`), and has in a version folder.
 pub const NAMES: [&str; 2] = ["Longshot.exe", "Longshot.x86_64"];
-/// The game folder beside it: recomplauncher.json's `--out {install}/Longshot`.
-pub const FOLDER: &str = "Longshot";
-/// Exit status: the game folder was never built, and no copy was given.
+/// Exit status: the game folder was never built, and no copy was given or chosen.
 pub const NOT_BUILT: i32 = 120;
 /// Exit status: the build or the update failed, or the game could not start.
 pub const FAILED: i32 = 121;
@@ -54,67 +64,83 @@ const COMMANDS: [&str; 19] = [
     "help",
 ];
 
-/// Whether this run plays, for the program at `exe` given `args`: `play`, or a play name ([`NAMES`]) and no builder
-/// command first. The arguments it plays with.
+/// Whether this run plays, for the program at `exe` given `args`: `play`; `--profile` first; a play name ([`NAMES`])
+/// and no builder command first; or no arguments at all in a version folder (a `builds/` or `profile/` beside the
+/// program), by any name. The arguments it plays with.
 pub fn wanted(exe: &Path, args: &[String]) -> Option<Vec<String>> {
-    if args.first().map(String::as_str) == Some("play") {
-        return Some(args[1..].to_vec());
+    let version = exe.parent().is_some_and(|d| d.join(play::BUILDS).is_dir() || d.join(play::PROFILE).is_dir());
+    match args.first().map(String::as_str) {
+        Some("play") => return Some(args[1..].to_vec()),
+        Some(a) if a == "--profile" || a.starts_with("--profile=") => return Some(args.to_vec()),
+        None if version => return Some(vec![]),
+        _ => {}
     }
     let name = exe.file_name()?.to_string_lossy();
     let named = NAMES.iter().any(|n| n.eq_ignore_ascii_case(&name));
     (named && !args.first().is_some_and(|a| COMMANDS.contains(&a.as_str()))).then(|| args.to_vec())
 }
 
-/// `--game <copy>` (or `--game=<copy>`) taken out of `args`: the copy, and the game's arguments.
-fn split_game(args: &[String]) -> (Option<PathBuf>, Vec<String>) {
-    let (mut game, mut rest) = (None, Vec::new());
+/// A play's command line: its own options taken out of it.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct PlayArgs {
+    /// `--game <copy>` (or `--game=<copy>`): the profile's copy, written.
+    game: Option<PathBuf>,
+    /// `--upscaler <list>`: the profile's upscalers, written.
+    upscalers: Option<String>,
+    /// `--profile <dir>`: that profile, not `profile/` beside this program.
+    profile: Option<PathBuf>,
+    /// `--cache <dir>`: the builder's cache (a launcher's), as every command takes it.
+    cache: Option<PathBuf>,
+    /// The game's arguments: every other one, and all after a `--`.
+    rest: Vec<String>,
+}
+
+/// `args` read: `--game`, `--upscaler`, `--profile` and `--cache` taken out (before a `--`), the rest the game's.
+fn split_args(args: &[String]) -> PlayArgs {
+    let mut p = PlayArgs::default();
     let mut it = args.iter();
     while let Some(a) = it.next() {
-        match a.strip_prefix("--game") {
-            Some("") => game = it.next().map(PathBuf::from),
-            Some(v) if v.starts_with('=') => game = Some(PathBuf::from(&v[1..])),
-            _ => rest.push(a.clone()),
+        if a == "--" {
+            p.rest.extend(it.by_ref().cloned());
+            break;
+        }
+        let mut option = |name: &str| match a.strip_prefix(name) {
+            Some("") => Some(it.next().cloned().unwrap_or_default()),
+            Some(v) if v.starts_with('=') => Some(v[1..].to_string()),
+            _ => None,
+        };
+        if let Some(v) = option("--game") {
+            p.game = Some(v.into());
+        } else if let Some(v) = option("--profile") {
+            p.profile = Some(v.into());
+        } else if let Some(v) = option("--cache") {
+            p.cache = Some(v.into());
+        } else if let Some(v) = option("--upscaler") {
+            p.upscalers = Some(v);
+        } else {
+            p.rest.push(a.clone());
         }
     }
-    (game, rest)
+    p
 }
 
-/// The game's program in `folder`: `longshot` (`longshot.exe` on Windows), or in its `bin/`.
-pub fn game_program(folder: &Path) -> PathBuf {
-    let name = if cfg!(windows) { "longshot.exe" } else { "longshot" };
-    let (top, bin) = (folder.join(name), folder.join("bin").join(name));
-    if !top.is_file() && bin.is_file() { bin } else { top }
-}
-
-/// What a run does before the game: the options of its build or update, or the exit status and message it stops with.
-fn options(folder: &Path, game: Option<&Path>) -> Result<BuildOptions, (i32, String)> {
-    let failed = |e: build_core::Error| (FAILED, e.to_string());
-    let Some(game) = game else {
-        if Record::read(folder).is_err() {
-            return Err((
-                NOT_BUILT,
-                format!(
-                    "Longshot isn't built yet: {} has no game. Set it up with RecompLauncher's Easy Setup, which builds \
-                     it from your copy of the game, or start this program once with --game <your .nup file or dump \
-                     folder>.",
-                    folder.display()
-                ),
-            ));
-        }
-        return build::update_options(folder).map_err(failed);
+/// The version folder of the program at `exe` (its own folder) and the profile it plays: `--profile`'s (absolute),
+/// else `profile/` beside it.
+fn places(exe: &Path, asked: Option<&Path>) -> (PathBuf, PathBuf) {
+    let version = exe.parent().unwrap_or(Path::new(".")).to_path_buf();
+    let profile = match asked {
+        Some(d) => std::path::absolute(d).unwrap_or_else(|_| d.to_path_buf()),
+        None => play::default_profile(&version),
     };
-    let mut o = BuildOptions::new(GameSource::from_path(game).map_err(failed)?, folder);
-    if let Ok(was) = build::update_options(folder) {
-        (o.upscalers, o.licenses, o.user) = (was.upscalers, was.licenses, was.user);
-    }
-    Ok(o)
+    (version, profile)
 }
 
-/// Said to the player: on stderr, and in a message box unless RecompLauncher's Big Picture mode started this (its
-/// `exit_codes` say it there). `wait`: until it is closed; else it stays while the work goes on.
-fn say(text: &str, error: bool, wait: bool) {
+/// Said to the player: on stderr, and in a message box with `--output user` (output.rs: never for a launcher, a terminal,
+/// a job or RecompLauncher's Big Picture mode, whose `exit_codes` say it there). `wait`: until it is closed; else it
+/// stays while the work goes on.
+pub fn say(text: &str, error: bool, wait: bool) {
     eprintln!("longshot: {text}");
-    if std::env::var("RECOMPLAUNCHER_MODE").as_deref() == Ok("bigpicture") {
+    if !crate::output::chosen().windows() {
         return;
     }
     let text = text.to_string();
@@ -135,13 +161,7 @@ fn say(text: &str, error: bool, wait: bool) {
             ),
         ];
         for (program, args) in tries {
-            let child = std::process::Command::new(program)
-                .args(args)
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn();
-            if let Ok(mut child) = child {
+            if let Ok(mut child) = quiet(program).args(args).spawn() {
                 let _ = child.wait();
                 return;
             }
@@ -154,90 +174,222 @@ fn say(text: &str, error: bool, wait: bool) {
     }
 }
 
+/// A helper program's command with no input and its output dropped.
+fn quiet(program: &str) -> std::process::Command {
+    let mut c = std::process::Command::new(program);
+    c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    c
+}
+
+/// The profile at `dir`'s profile.json for this run: read; written first when `game` or `upscalers` is given (the
+/// rest kept; a new one `{"v":1,"name":"Default"}`), or when it names no copy and the player chooses one (`pick`: none
+/// yet, the builder's own windows bring a file picker). The exit status and message it stops with otherwise.
+pub fn profile_for(
+    dir: &Path,
+    game: Option<&Path>,
+    upscalers: Option<&[Upscaler]>,
+    pick: &dyn Fn() -> Option<PathBuf>,
+) -> Result<Profile, (i32, String)> {
+    let failed = |e: build_core::Error| (FAILED, e.to_string());
+    let had = Profile::read(dir).map_err(failed)?;
+    let copy = match (game, had.as_ref().and_then(|p| p.game.clone())) {
+        (Some(g), _) => Some(g.to_path_buf()),
+        (None, Some(_)) => None,
+        (None, None) => Some(pick().ok_or_else(|| {
+            (
+                NOT_BUILT,
+                format!(
+                    "Longshot isn't set up yet: the profile {} names no game files. Set it up with your launcher \
+                     (RecompLauncher's Easy Setup), which builds it from your copy of the game, or start this program \
+                     once with --game <your .nup file or dump folder>.",
+                    dir.display()
+                ),
+            )
+        })?),
+    };
+    let mut p = had.clone().unwrap_or_default();
+    if let Some(copy) = copy {
+        // (checked before it is written: a launcher's or the player's path said plainly)
+        build_driver::GameSource::from_path(&copy).map_err(failed)?;
+        let copy = std::path::absolute(&copy).unwrap_or(copy);
+        p = match had.clone() {
+            Some(mut p) => {
+                p.game = Some(copy);
+                p
+            }
+            None => Profile::new(copy),
+        };
+    }
+    if let Some(u) = upscalers {
+        p.upscalers = u.to_vec();
+    }
+    if had.as_ref() != Some(&p) {
+        std::fs::create_dir_all(dir).map_err(|e| failed(build_core::Error::io(dir, e)))?;
+        p.write(dir).map_err(failed)?;
+    }
+    Ok(p)
+}
+
+/// main.rs's build or update with options `o`, said in a format on stdout and in the logs, every event told to an
+/// observer when one is given: the error's text when it stopped.
+pub type RunBuild = fn(&BuildOptions, Format, Option<build_core::report::Observer>) -> Result<(), String>;
+
+/// [`RunBuild`] with options `o` in `format`, shown to a person (progress.rs's [`crate::progress::UserUi`]) when this
+/// run's output is `user`: `text` first (a long build's sentence, when it is one), then each step and how far. The
+/// error's text when it stopped (said by the caller).
+pub fn shown_build(o: &BuildOptions, run_build: RunBuild, format: Format, text: Option<&str>) -> Result<(), String> {
+    use std::sync::{Arc, Mutex};
+    if !crate::output::chosen().windows() {
+        return run_build(o, format, None);
+    }
+    let ui = Arc::new(Mutex::new(crate::progress::open()));
+    if let Some(t) = text {
+        ui.lock().unwrap_or_else(|p| p.into_inner()).step(t, 0.0);
+    }
+    let seen = Mutex::new((String::new(), 0.0));
+    let shown = ui.clone();
+    let observer: build_core::report::Observer = Arc::new(move |e| {
+        let mut s = seen.lock().unwrap_or_else(|p| p.into_inner());
+        let (step, fraction) = &mut *s;
+        if crate::progress::shown(e, step, fraction) {
+            shown.lock().unwrap_or_else(|p| p.into_inner()).step(step, *fraction);
+        }
+    });
+    let done = run_build(o, format, Some(observer));
+    if done.is_ok() {
+        ui.lock().unwrap_or_else(|p| p.into_inner()).done();
+    }
+    done
+}
+
+/// play.rs's [`Host`]: the update through main.rs's `run_build`, said as it goes; the game started and waited for.
+struct Player<'a> {
+    run_build: RunBuild,
+    release: Option<&'a str>,
+}
+
+impl Host for Player<'_> {
+    fn update(&mut self, o: &BuildOptions, why: Stale) -> Result<(), String> {
+        let mut o = o.clone();
+        o.log = Some(o.out.join(LOG));
+        // (a build that takes long: said, while it goes on. An update by the release that built the folder is quick)
+        let built_by = Record::read(&o.out).ok().map(|r| r.builder);
+        let new_release = matches!((built_by.as_deref(), self.release), (Some(by), Some(this)) if by != this);
+        let text = match why {
+            Stale::NotBuilt | Stale::Game | Stale::Profile => Some(
+                "Longshot is building the game (10 to 20 minutes the first time, less after). It starts by itself \
+                 when it's done.",
+            ),
+            _ if new_release => Some(
+                "Longshot is building the game for this release (10 to 20 minutes the first time, less after). It \
+                 starts by itself when it's done.",
+            ),
+            Stale::Asked | Stale::Mods => Some(
+                "Longshot is building the game again for your changes (a few minutes). It starts by itself when it's \
+                 done.",
+            ),
+            // (an update that only prepares the shaders again: a driver update, another GPU. Minutes, said)
+            Stale::Shaders => Some(
+                "Longshot is preparing the shaders for your graphics driver (a few minutes). The game starts by \
+                 itself when it's done.",
+            ),
+            Stale::NoStamp | Stale::Builder => None,
+        };
+        eprintln!("longshot: updating the game folder: {}", why.why());
+        shown_build(&o, self.run_build, crate::output::chosen().format(), text)
+    }
+
+    fn play_anyway(&mut self, text: &str) -> bool {
+        say(&format!("{text}\n\nThe game wasn't updated: Longshot starts the version you had."), true, true);
+        true
+    }
+
+    fn start(&mut self, program: &Path, args: &[String], profile: &Path) -> std::io::Result<i32> {
+        let mut c = std::process::Command::new(program);
+        c.args(args)
+            .current_dir(program.parent().unwrap_or(Path::new(".")))
+            .env(play::STARTED_BY, play::STARTED_BY_BUILDER)
+            .env(play::PROFILE_VAR, profile);
+        // (Windows: out of the builder's job, which ends what is in it with the builder; Linux: SIGTERM and SIGINT
+        // passed on to it)
+        Ok(exit_status(build_core::run_game(&mut c)?))
+    }
+
+    fn too_many_restarts(&mut self) {
+        say(
+            &format!(
+                "The game asked to be built again {} times in a row. Longshot doesn't start it again: check your \
+                 mods, then start Longshot again.",
+                play::MAX_RESTARTS + 1
+            ),
+            true,
+            true,
+        );
+    }
+}
+
+/// A process's exit status as a number: its code; on Linux 128 and the signal that ended it, as a shell says.
+fn exit_status(s: std::process::ExitStatus) -> i32 {
+    #[cfg(unix)]
+    if let Some(sig) = std::os::unix::process::ExitStatusExt::signal(&s) {
+        return 128 + sig;
+    }
+    s.code().unwrap_or(FAILED)
+}
+
 /// Plays with `args`, the program at `exe`: `run_build` builds or updates (main.rs's, said in its format on stdout and
-/// in the logs; the error's text when it stopped), `release` is the release this program carries. The exit status
-/// (the game's, when it ran).
-pub fn run(
-    exe: &Path,
-    args: &[String],
-    run_build: fn(&BuildOptions, Format) -> Result<(), String>,
-    release: Option<&str>,
-) -> i32 {
-    let install = exe.parent().unwrap_or(Path::new("."));
-    let folder = install.join(FOLDER);
-    let (game, rest) = split_game(args);
-    let mut o = match options(&folder, game.as_deref()) {
-        Ok(o) => o,
+/// in the logs; the error's text when it stopped), `release` is the release this program carries, `builder` its
+/// stamp (main.rs's `builder_stamp`). The exit status (the game's, when it ran).
+pub fn run(exe: &Path, args: &[String], run_build: RunBuild, release: Option<&str>, builder: &str) -> i32 {
+    let t = std::time::Instant::now();
+    let mut args = args.to_vec();
+    match crate::output::take(&mut args) {
+        Ok(asked) => crate::output::set(asked),
+        Err(why) => {
+            eprintln!("longshot: {why}");
+            return 2;
+        }
+    };
+    let PlayArgs { game, upscalers, profile, cache, rest } = split_args(&args);
+    if let Some(c) = cache {
+        build_driver::set_flag("LONGSHOT_CACHE", &c.to_string_lossy());
+    }
+    let (version, profile) = places(exe, profile.as_deref());
+    let upscalers = match upscalers.as_deref().map(Upscaler::parse_list).transpose() {
+        Ok(u) => u,
+        Err(e) => {
+            say(&e.to_string(), true, true);
+            return FAILED;
+        }
+    };
+    // (no picker yet: the builder's own windows (Slint) bring one)
+    let pick = || None;
+    let p = match profile_for(&profile, game.as_deref(), upscalers.as_deref(), &pick) {
+        Ok(p) => p,
         Err((status, text)) => {
             say(&text, true, true);
             return status;
         }
     };
-    o.log = Some(folder.join(LOG));
-    // (a build that takes long: said, while it goes on. An update by the release that built the folder is quick)
-    let built_by = Record::read(&folder).ok().map(|r| r.builder);
-    let new_release = matches!((built_by.as_deref(), release), (Some(by), Some(this)) if by != this);
-    if game.is_some() || new_release {
-        say(
-            "Longshot is building the game for this release (10 to 20 minutes the first time, less after). It starts \
-             by itself when it's done.",
-            false,
-            false,
-        );
-    } else if shaders_to_prepare(&folder, &o) {
-        // (an update that only prepares the shaders again: a driver update, another GPU. Minutes, said)
-        say(
-            "Longshot is preparing the shaders for your graphics driver (a few minutes). The game starts by itself when \
-             it's done.",
-            false,
-            false,
-        );
-    }
-    if let Err(text) = run_build(&o, Format::Text) {
-        // (an update that failed leaves the folder's game as it was, whole (the swap puts in all or nothing): said,
-        // then played. A folder never built has none)
-        let program = game_program(&folder);
-        if game.is_none() && Record::read(&folder).is_ok() && program.is_file() {
-            say(&format!("{text}\n\nThe game wasn't updated: Longshot starts the version you had."), true, true);
-            return start(&program, &rest);
+    let mut host = Player { run_build, release };
+    let mut first = true;
+    let mut checked = |stale: Option<Stale>, took: std::time::Duration| {
+        // (the first check's time from this program's start: longshot.json read and checked)
+        let since = if std::mem::take(&mut first) { t.elapsed() } else { took };
+        let said = stale.map_or("up to date", |s| s.why());
+        eprintln!("longshot: fast check: {said} ({:.1} ms)", since.as_secs_f64() * 1000.0);
+    };
+    match play::play(&version, &profile, &p, builder, &rest, &build_driver::env, &mut host, &mut checked) {
+        Played::Exited(status) => status,
+        Played::UpdateFailed(text) => {
+            say(&text, true, true);
+            FAILED
         }
-        say(&text, true, true);
-        return FAILED;
+        Played::StartFailed(why) => {
+            say(&format!("Longshot could not start the game {why}."), true, true);
+            FAILED
+        }
     }
-    start(&game_program(&folder), &rest)
-}
-
-/// Whether this update will prepare the shaders again (its key no longer the folder's: a driver update, another
-/// GPU), as the build's shader step decides it, with no Vulkan call.
-fn shaders_to_prepare(folder: &Path, o: &BuildOptions) -> bool {
-    let program = game_program(folder);
-    let windows = program.extension().is_some_and(|e| e == "exe");
-    let Some(dir) = program.parent() else { return false };
-    let level = o
-        .compile_shaders
-        .or_else(|| build_driver::folder::folder_compile_shaders(folder))
-        .unwrap_or(build_driver::CompileShaders::Most);
-    o.prepare_shaders && build_driver::shaders::would_prepare(dir, windows, level, build_driver::env)
-}
-
-/// Starts the game at `program` in its folder with `args`: its exit status (on Linux this process becomes the game; on
-/// Windows it is started out of the builder's job, [`build_core::detached`]).
-fn start(program: &Path, args: &[String]) -> i32 {
-    let mut c = std::process::Command::new(program);
-    c.args(args).current_dir(program.parent().unwrap_or(Path::new(".")));
-    #[cfg(unix)]
-    let e = {
-        use std::os::unix::process::CommandExt;
-        c.exec()
-    };
-    // (Windows: out of the builder's job, which ends what is in it with the builder)
-    #[cfg(not(unix))]
-    let e = match build_core::detached(&mut c) {
-        Ok(s) => return s.code().unwrap_or(FAILED),
-        Err(e) => e,
-    };
-    say(&format!("Longshot could not start the game {}: {e}.", program.display()), true, true);
-    FAILED
 }
 
 #[cfg(test)]
@@ -248,32 +400,107 @@ mod tests {
         s.split_whitespace().map(String::from).collect()
     }
 
+    /// A folder of the test's own, under the target folder.
+    fn scratch(name: &str) -> PathBuf {
+        let d = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../target/test-scratch")
+            .join(format!("play-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
     #[test]
-    fn it_plays_by_its_name_or_play() {
+    fn it_plays_by_its_name_or_play_or_in_a_version_folder() {
         let named = Path::new("/i/Longshot.exe");
         assert_eq!(wanted(named, &[]), Some(vec![]), "no arguments: RecompLauncher's Play, a shortcut, Steam");
         assert_eq!(wanted(Path::new("/i/Longshot.x86_64"), &words("--fullscreen")), Some(words("--fullscreen")));
         assert_eq!(wanted(Path::new("/i/longshot.EXE"), &[]), Some(vec![]), "Windows' names are any case");
-        assert_eq!(wanted(named, &words("build --game g --out o")), None, "recomplauncher.json's prepare");
+        assert_eq!(wanted(named, &words("build --profile /p --game g")), None, "recomplauncher.json's prepare");
         assert_eq!(wanted(named, &words("--version")), None);
         assert_eq!(wanted(Path::new("/i/longshot-builder"), &[]), None, "the builder's own name: its usage");
         assert_eq!(wanted(Path::new("/i/longshot-builder"), &words("play --game g")), Some(words("--game g")));
         assert_eq!(wanted(Path::new("/i/Longshot/longshot"), &[]), None, "the game's program is not this");
+        // (any name, in a version folder: no arguments plays; --profile plays anywhere)
+        let d = scratch("wanted");
+        let exe = d.join("longshot-builder");
+        assert_eq!(wanted(&exe, &[]), None);
+        std::fs::create_dir_all(d.join(play::BUILDS)).unwrap();
+        assert_eq!(wanted(&exe, &[]), Some(vec![]));
+        assert_eq!(wanted(&exe, &words("update game")), None, "a command is still one");
+        for line in ["--profile /p/ann -- -w", "--profile=/p/ann"] {
+            assert_eq!(wanted(Path::new("/b/longshot-builder"), &words(line)), Some(words(line)), "{line}");
+        }
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
-    fn the_copy_is_taken_and_the_rest_goes_to_the_game() {
-        assert_eq!(split_game(&words("--game /g/x.nup -w")), (Some(PathBuf::from("/g/x.nup")), words("-w")));
-        assert_eq!(split_game(&words("-w --game=/g/x.nup")), (Some(PathBuf::from("/g/x.nup")), words("-w")));
-        assert_eq!(split_game(&words("--gamepad 1")), (None, words("--gamepad 1")));
-        assert_eq!(split_game(&[]), (None, vec![]));
+    fn its_own_options_are_taken_and_the_rest_goes_to_the_game() {
+        let play = |game: Option<&str>, ups: Option<&str>, profile: Option<&str>, rest: &str| PlayArgs {
+            game: game.map(PathBuf::from),
+            upscalers: ups.map(String::from),
+            profile: profile.map(PathBuf::from),
+            cache: None,
+            rest: words(rest),
+        };
+        assert_eq!(split_args(&words("--cache /c -w")).cache, Some(PathBuf::from("/c")), "a launcher's");
+        assert_eq!(split_args(&words("--game /g/x.nup -w")), play(Some("/g/x.nup"), None, None, "-w"));
+        assert_eq!(split_args(&words("-w --game=/g/x.nup")), play(Some("/g/x.nup"), None, None, "-w"));
+        assert_eq!(split_args(&words("--gamepad 1")), play(None, None, None, "--gamepad 1"));
+        assert_eq!(split_args(&[]), PlayArgs::default());
+        assert_eq!(
+            split_args(&words("--profile /p/ann --upscaler dlss -w")),
+            play(None, Some("dlss"), Some("/p/ann"), "-w")
+        );
+        // (the game's hand-over: its arguments after --, any of them the game's)
+        assert_eq!(
+            split_args(&words("-- --fullscreen --game x --profile y --")),
+            play(None, None, None, "--fullscreen --game x --profile y --")
+        );
+        let exe = Path::new("/v/Longshot.exe");
+        assert_eq!(places(exe, None), (PathBuf::from("/v"), PathBuf::from("/v/profile")));
+        assert!(places(exe, Some(Path::new("rel"))).1.is_absolute());
     }
 
     #[test]
-    fn a_folder_never_built_and_no_copy_says_so() {
-        let nowhere = Path::new(env!("CARGO_MANIFEST_DIR")).join("no-such-install").join(FOLDER);
-        let (status, text) = options(&nowhere, None).err().unwrap();
+    fn a_first_run_writes_the_profile_from_the_copy_given_or_chosen() {
+        let d = scratch("first-run");
+        let prof = d.join("profile");
+        let nup = d.join("Game.nup");
+        std::fs::write(&nup, b"nup").unwrap();
+        let none = || None;
+        // (nothing given, nothing chosen: not built, said)
+        let (status, text) = profile_for(&prof, None, None, &none).unwrap_err();
         assert_eq!(status, NOT_BUILT);
         assert!(text.contains("Easy Setup") && text.contains("--game"), "{text}");
+        assert!(!prof.join(play::PROFILE_FILE).exists());
+        // (--game: written, a new profile's keys with it)
+        let p = profile_for(&prof, Some(&nup), Some(&[Upscaler::Fsr4]), &none).unwrap();
+        assert_eq!((p.game.as_deref(), p.upscalers.as_slice()), (Some(nup.as_path()), &[Upscaler::Fsr4][..]));
+        assert_eq!(p.other["name"], "Default");
+        assert_eq!(Profile::read(&prof).unwrap(), Some(p.clone()));
+        // (there: read as it is, the picker not asked)
+        let never = || -> Option<PathBuf> { panic!("not asked") };
+        assert_eq!(profile_for(&prof, None, None, &never).unwrap(), p);
+        // (--game again: the copy changed, the rest kept)
+        let mut q = p.clone();
+        q.other.insert("name".into(), "Ann".into());
+        q.write(&prof).unwrap();
+        let other = d.join("Other.nup");
+        std::fs::write(&other, b"nup").unwrap();
+        let r = profile_for(&prof, Some(&other), None, &none).unwrap();
+        assert_eq!((r.game.as_deref(), r.upscalers.as_slice()), (Some(other.as_path()), &[Upscaler::Fsr4][..]));
+        assert_eq!(r.other["name"], "Ann");
+        // (a profile of the Mod API's with no copy: the picker's, the rest kept)
+        std::fs::write(prof.join(play::PROFILE_FILE), r#"{"v":1,"name":"Bo","mods":[]}"#).unwrap();
+        let chosen = || Some(nup.clone());
+        let s = profile_for(&prof, None, None, &chosen).unwrap();
+        assert_eq!((s.game.as_deref(), s.other["name"].as_str()), (Some(nup.as_path()), Some("Bo")));
+        // (a copy that is not one: said, nothing written)
+        std::fs::remove_file(prof.join(play::PROFILE_FILE)).unwrap();
+        let (status, _) = profile_for(&prof, Some(&d.join("missing.nup")), None, &none).unwrap_err();
+        assert_eq!(status, FAILED);
+        assert!(!prof.join(play::PROFILE_FILE).exists());
+        std::fs::remove_dir_all(&d).unwrap();
     }
 }

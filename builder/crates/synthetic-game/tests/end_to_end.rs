@@ -12,8 +12,13 @@
 //!   files the plan takes from `host/posix/` and libopus's list, and an FFmpeg of empty archives (the host uses none);
 //! - the shaders are not prepared (`--no-prepare-shaders`: there is no renderer).
 //!
-//! The lift is the builder's, with the tree's site tables (none for this build). The events are the ones `--json`
+//! The lift is the builder's, with the tree's site tables (none for this build). The events are the ones `--output json`
 //! writes, read back as JSON.
+//!
+//! Then the program players start, as `build_driver::play` plays it: a version folder whose profile names the .nup,
+//! built through the fast check's update into `builds/default/`, the game started with its profile; a stand-in for the
+//! Mods tab's exit (122, the game asking for a build) built again and started again; then a second play that the fast
+//! check lets start at once.
 //!
 //! It needs the pinned clang (the checkout's tools.lock tools at tools/, `mise run tools`, `longshot-builder dev tools install .
 //! --system linux-x64`, which the synthetic tree takes as its own; else LONGSHOT_LLVM, EMSDK or the PATH, as
@@ -207,7 +212,7 @@ impl Compile for GameOnly {
     }
 }
 
-/// Where the events go: kept, as `--json` writes them.
+/// Where the events go: kept, as `--output json` writes them.
 #[derive(Clone, Default)]
 struct Events(Arc<Mutex<Vec<u8>>>);
 
@@ -244,13 +249,23 @@ fn units(events: &[serde_json::Value], result: &str) -> BTreeSet<String> {
 /// A build of the .nup into `d/game`, with its events.
 fn build_once(d: &Path, events: &Events) -> std::result::Result<build_driver::Built, Error> {
     let mut o = BuildOptions::new(GameSource::Nup(d.join("synthetic.nup")), d.join("game"));
-    o.prepare_shaders = false;
     o.language = Some("en-US".into());
     o.upscalers = Vec::new();
+    build_with(d, o, &d.join("work"), events)
+}
+
+/// The build of options `o` (the shaders not prepared) in work folder `work`, with the synthetic game's stages.
+fn build_with(
+    d: &Path,
+    mut o: BuildOptions,
+    work: &Path,
+    events: &Events,
+) -> std::result::Result<build_driver::Built, Error> {
+    o.prepare_shaders = false;
     let p = Places {
         root: d.join("tree"),
-        out: d.join("game"),
-        work: Work::at(d.join("work")),
+        out: o.out.clone(),
+        work: Work::at(work.to_path_buf()),
         stores: Stores { root: d.join("store") },
         jobs: 2,
     };
@@ -267,6 +282,45 @@ fn build_once(d: &Path, events: &Events) -> std::result::Result<build_driver::Bu
         r.error(e);
     }
     built
+}
+
+/// play's host for the synthetic game: the update is the synthetic build, the game the real one, run; the first
+/// `asks` starts stand in for the Mods tab's exit, the game run, then 122.
+struct Synthetic<'a> {
+    d: &'a Path,
+    events: Events,
+    updates: Vec<build_driver::play::Stale>,
+    results: Vec<u64>,
+    asks: usize,
+}
+
+impl build_driver::play::Host for Synthetic<'_> {
+    fn update(&mut self, o: &BuildOptions, why: build_driver::play::Stale) -> std::result::Result<(), String> {
+        self.updates.push(why);
+        build_with(self.d, o.clone(), &self.d.join("work-play"), &self.events).map(|_| ()).map_err(|e| e.to_string())
+    }
+    fn play_anyway(&mut self, text: &str) -> bool {
+        panic!("an update stopped: {text}")
+    }
+    fn start(&mut self, program: &Path, args: &[String], profile: &Path) -> std::io::Result<i32> {
+        let out = Command::new(program)
+            .args(args)
+            .current_dir(program.parent().unwrap())
+            .env(build_driver::play::STARTED_BY, build_driver::play::STARTED_BY_BUILDER)
+            .env(build_driver::play::PROFILE_VAR, profile)
+            .output()?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        let result = text.lines().find_map(|l| l.strip_prefix("synthetic: result 0x"));
+        self.results.push(result.and_then(|h| u64::from_str_radix(h.trim(), 16).ok()).expect("a result line"));
+        if self.asks > 0 {
+            self.asks -= 1;
+            return Ok(build_driver::play::REBUILD_EXIT);
+        }
+        Ok(out.status.code().unwrap_or(-1))
+    }
+    fn too_many_restarts(&mut self) {
+        panic!("one ask is no loop")
+    }
 }
 
 /// The game folder's game run: its output, said, and its result.
@@ -353,4 +407,34 @@ fn the_synthetic_game_builds_runs_and_builds_again_one_unit() {
     assert!(cached.len() > 10, "the host, the runtime and zstd kept: {cached:?}");
     let (_, result) = play(&built.exe);
     assert_eq!(result, expected_result(7, 16400), "the second build's result");
+
+    // ---- played as a player starts it: a version folder, its default profile naming the .nup
+    use build_driver::play::{self as bp, Profile, Stale};
+    let version = d.join("version");
+    let profile = bp::default_profile(&version);
+    std::fs::create_dir_all(&profile).unwrap();
+    Profile::new(d.join("synthetic.nup")).write(&profile).unwrap();
+    let p = Profile::read(&profile).unwrap().unwrap();
+    // (no shader preparation: the synthetic game has no renderer)
+    let env = |k: &str| (k == "LONGSHOT_NO_PREPARE").then(|| "1".to_string());
+    let mut host = Synthetic { d: &d, events: Events::default(), updates: vec![], results: vec![], asks: 1 };
+    let mut checks = vec![];
+    let args = ["--fullscreen".to_string()];
+    let played = bp::play(&version, &profile, &p, "e2e", &args, &env, &mut host, &mut |s, t| checks.push((s, t)));
+    assert_eq!(played, bp::Played::Exited(0), "{:#?}", host.events.take());
+    assert_eq!(host.updates, [Stale::NotBuilt, Stale::Asked], "built, then built again when the game asked");
+    assert_eq!(host.results, [expected_result(7, 16400); 2], "the game run twice");
+    let folder = bp::game_folder(&version, None);
+    assert!(folder.ends_with("builds/default") && bp::game_program(&folder).is_file());
+    assert!(bp::saves(&profile).is_dir(), "the profile's saves, the game's user folder");
+    let rec = build_driver::folder::Record::read(&folder).unwrap();
+    assert_eq!(rec.stamp.map(|s| s.builder).as_deref(), Some("e2e"), "the fast check's stamp");
+    // (again: the fast check lets it start at once)
+    let mut host = Synthetic { d: &d, events: Events::default(), updates: vec![], results: vec![], asks: 0 };
+    let mut again = vec![];
+    let played = bp::play(&version, &profile, &p, "e2e", &args, &env, &mut host, &mut |s, t| again.push((s, t)));
+    assert_eq!((played, host.updates.len(), host.results.len()), (bp::Played::Exited(0), 0, 1));
+    assert_eq!(again[0].0, None, "up to date");
+    eprintln!("the fast check, up to date: {:?}", again[0].1);
+    assert!(again[0].1 < std::time::Duration::from_millis(100));
 }

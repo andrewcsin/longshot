@@ -32,7 +32,8 @@ pub const ACTOR_POS: u64 = 0x31c;
 pub const ACTOR_ROT: u64 = 0x328;
 /// The actor's bytes that must be mapped before it is touched.
 pub const ACTOR_SIZE: u64 = 0x400;
-/// The actor's serial (u32): the game's own number for it, never reused. (also layout::actors)
+/// The actor's serial (u32): the game's own number for it, never reused. (also layout::actors) Past [`ACTOR_SIZE`]:
+/// read on its own, each read checked.
 pub const ACTOR_SERIAL: Field<u32> = Field::new(0x458);
 
 // ---- a slot's cells in guest memory (#68's B_*: the create's x1 points at the name's pointer, x3 at the request
@@ -111,6 +112,9 @@ mod tests {
         const { assert!(BLOCK_PLACE + PLACE_IN_PLAY < BLOCK_MATCHER) }
         const { assert!(BLOCK_MATCHER + 16 <= BLOCK_TEXT) }
         const { assert!(BLOCK_TEXT + 64 <= BLOCK_SIZE, "an actor file's name, its NUL included") }
-        assert!(ACTOR_SERIAL.offset() + 4 <= ACTOR_SIZE);
+        // (the fields the spawner reads and writes once the actor's first bytes are mapped; the serial, past them, is
+        // read on its own and checked, as the C's game_peek_at reads it)
+        const { assert!(ACTOR_ROT + 36 <= ACTOR_SIZE && ACTOR_ROT2 + 36 <= ACTOR_POS) }
+        assert!(ACTOR_RESPAWN.offset() + 8 <= ACTOR_SIZE);
     }
 }

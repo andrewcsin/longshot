@@ -2955,6 +2955,7 @@ dependencies = [
  "api",
  "content",
  "mod-format",
+ "mod-store",
  "mods-stamp",
  "script",
  "serde",

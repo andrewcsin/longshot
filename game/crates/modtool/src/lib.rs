@@ -49,6 +49,7 @@ pub const USAGE: &str = "usage: Longshot.exe [--profile DIR] [--output text|json
     install <id> [--version V] [--source URL]
     update [id]
     remove <id>
+    show <id>[@version]                 a version in the store: its files, source, hash and dates
 
   folder: the mod's folder, with mod.json (default: here).";
 
@@ -88,6 +89,7 @@ fn dispatch(command: &str, rest: &[OsString], cx: &BuilderCx<'_>, out: &mut Out)
         "publish" => cmd::publish::run(rest, cx, out),
         "data" => cmd::data::run(rest, cx, out),
         "source" => cmd::source::run(rest, cx, out),
+        "show" => cmd::show::run(rest, cx, out),
         "install" => cmd::install::run(Op::Install, rest, cx, out),
         "update" => cmd::install::run(Op::Update, rest, cx, out),
         "remove" => cmd::install::run(Op::Remove, rest, cx, out),

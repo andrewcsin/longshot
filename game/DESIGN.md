@@ -179,7 +179,9 @@ kinds:
 - **A write to the game's saved state** (a flag, an item, a placement's flag, a memory write): its place, the value
   before and the value the mod wrote. These follow the game's saves as the C journal did: a save asked marks what was
   made so far, written makes it saved, and a save loaded drops what was not saved. Turning the mod off puts back its
-  unsaved writes at the next frame's writes, each only where the game still holds what the mod wrote.
+  unsaved writes at the next frame's writes, each only where the game still holds what the mod wrote. Every stop does
+  so (the player's switch, faults, a failed start, a reload); the Mods tab's page of a mod that is off says what its
+  stop undid, left and kept (`Counts::undone`, `left`, `saved`: `loader::tab::changes_text`).
 - **A live effect** (a site handler, a data rule, a published table's part, a setting row, a post-process pass, a
   claim, a camera override, a pause or HUD hide, a UI tree, a world shape, a timer, a subscription, a spawned actor):
   a typed `Live` value whose undo is total. Turning the mod off undoes them all at once, newest first.

@@ -83,6 +83,7 @@ static const GameModsSnapshot* mods_snapshot(int) {
         r.enabled = fmods[i].on, r.system = fmods[i].system, r.required = fmods[i].required, r.asks = fmods[i].asks;
         r.cheats_folder = fmods[i].id == "local/b" ? "b" : "";
         r.modules = fmods[i].id == "local/c" ? "Code module subsdk0: waits for a build (Longshot Builder)." : "";
+        r.changes = fmods[i].id == "local/c" ? "Turned off: 2 changes undone." : nullptr;
         if (fmods[i].id == "local/a") {
             r.has_page = 1;
             r.page.id = "local/a", r.page.name = "Alpha", r.page.version = "1.0", r.page.author = "", r.page.state = "Running.";
@@ -243,7 +244,7 @@ int main() {
     for (int i = 0; i < 3; i++) key(DOWN);
     CHECK(mods_sel == 3 && fmods[3].id == "local/c");
     key(ENTER), key(ENTER);
-    CHECK(accepted == 1 && mods_view == MODS_PAGE && kinds_now() == "teaiiM");   /* (what it has, then its code modules) */
+    CHECK(accepted == 1 && mods_view == MODS_PAGE && kinds_now() == "teaiiiM");   /* (its stop's changes, what it has, its code modules) */
     back();
     /* (local/a's page: its permissions, its settings, what it has) */
     key(UP);

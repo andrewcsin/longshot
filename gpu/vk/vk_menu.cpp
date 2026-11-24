@@ -2554,7 +2554,7 @@ bool mods_page_shown = false;   // (its own settings page is shown in the rows' 
 float mods_page_scroll = 0;     // (its scroll, virtual px)
 bool mods_listening = false;    // (a keybind's line waits for a key)
 bool mods_palette_overlay = false;   // (the Commands page was opened by the command palette's key in play: Back closes the menu)
-enum { MOD_INFO_VERSION, MOD_INFO_STATE, MOD_INFO_HAS, MOD_INFO_CODE, MOD_INFO_NOTES, MOD_INFO_N };   // (the 'i' lines, in their order)
+enum { MOD_INFO_VERSION, MOD_INFO_STATE, MOD_INFO_CHANGES, MOD_INFO_HAS, MOD_INFO_CODE, MOD_INFO_NOTES, MOD_INFO_N };   // (the 'i' lines, in their order)
 constexpr int kModDebugKey = -2;   // ('v''s sub for the row's debug page key: the setting "$debugKey")
 bool mods_has_page(const char* id);    // (below: vk_modui.h's modui_has_settings)
 bool mods_has_debug(const char* id);   // (below: vk_modui.h's modui_has_debug)
@@ -2601,6 +2601,10 @@ bool mod_info_line(const GameModRow& r, int sub, std::string& label, std::string
     case MOD_INFO_STATE:
         if (!r.has_page || !r.page.state || !*r.page.state) return false;
         label = "State", text = r.page.state;
+        return true;
+    case MOD_INFO_CHANGES:   // (a mod off or stopped: what its stop undid of its writes to the game's state)
+        if (!r.changes || !*r.changes) return false;
+        label = "Changes", text = r.changes;
         return true;
     case MOD_INFO_HAS: label = "Has", text = *d ? d : "Nothing Longshot uses."; return true;
     case MOD_INFO_CODE:   // (its code modules: each built in, waiting for a build or left out, and why)

@@ -655,7 +655,7 @@ doc = """How `despawn` takes an actor away: at once or fading, and whether the g
 game's own event actions ask it."""
 fields = [
   { name = "fade", type = "bool", doc = "True: it fades out first, as the game's own delete with a fade (the plain delete when the game does not fade it); left out or false, it goes at once." },
-  { name = "respawn", type = "bool", doc = "For an actor the map placed with a rule for coming back: true asks the game to bring it back as its placement does, false asks it not to, as the game's own action that sets it: a write of the game's saved flag for that placement (the Mods tab's undo puts it back while it is not in a save). Left out, the placement's own rule stands and nothing is written. An actor without such a rule (one spawned, most objects) ignores it." },
+  { name = "respawn", type = "bool", doc = "For an actor the map placed with a rule for coming back: true asks the game to bring it back as its placement does, false asks it not to, as the game's own action that sets it: a write of the game's saved flag for that placement (turning the mod off puts it back while it is not in a save). Left out, the placement's own rule stands and nothing is written. An actor without such a rule (one spawned, most objects) ignores it." },
 ]
 
 [[enum]]

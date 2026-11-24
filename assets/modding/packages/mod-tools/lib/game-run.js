@@ -70,7 +70,7 @@ const real = (d) => {
 function toolsCheckout() {
   try {
     const here = import.meta.url.startsWith("file:") ? fileURLToPath(import.meta.url) : import.meta.url;
-    const d = path.resolve(path.dirname(here), "..", "..", "..", "..");
+    const d = path.resolve(path.dirname(here), "..", "..", "..", "..", "..");   // (lib, mod-tools, packages, modding, assets)
     return isCheckout(d) ? d : null;
   } catch {
     return null;

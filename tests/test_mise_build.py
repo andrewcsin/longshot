@@ -53,7 +53,8 @@ class MiseBuildTest(unittest.TestCase):
         renhdrum = (ROOT / "scripts" / "renhdrum.py").read_text(encoding="utf-8")
         self.assertIn('RUST_VERSION = "%s"' % rust["version"], renhdrum)
         builder = (ROOT / "docs" / "dev" / "reference" / "builder.md").read_text(encoding="utf-8")
-        self.assertIn("Rust %s, as `scripts/renhdrum.py` pins it" % rust["version"], builder)
+        self.assertIn("Rust %s, as `mise.toml` pins it (`scripts/renhdrum.py`'s `RUST_VERSION` pins the same" % rust["version"],
+                      builder)
         self.assertIn("clippy", rust["components"])
 
     def test_windows_tooling_and_graceful_launcher(self):

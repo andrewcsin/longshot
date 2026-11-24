@@ -354,19 +354,23 @@ pub fn bubble(g: &mut GuestCtx<'_>, qx: f32, qy: f32) {
     }
 }
 
-/// `wide.movie`: the movie layer's viewport (min x, max x below x29) narrowed by `margin` of its width on each side,
-/// to the middle 16:9. `ratio`: the picture's (0 at 16:9).
+/// `wide.movie`: the movie layer's viewport (below x29) brought to 16:9. On a picture wider than 16:9 its x is
+/// narrowed by `margin` of its width on each side, to the middle 16:9; on one narrower (`ratio` below 16:9 by more
+/// than 1%) its y is moved in, bars above and below, as the C's two branches did. `ratio`: the picture's (0 at 16:9).
 pub fn movie(g: &mut GuestCtx<'_>, margin: f32, ratio: f32) {
-    let _ = ratio;
-    if margin.is_nan() || margin <= 0.0 {
-        return;
-    }
     let vp = g.x(layout::MOVIE_FRAME_REG).wrapping_sub(layout::MOVIE_VIEWPORT_BELOW);
-    let (Some(a), Some(b)) = (layout::MOVIE_MIN_X.read(vp), layout::MOVIE_MAX_X.read(vp)) else { return };
+    let (lo, hi, share) = if margin > 0.0 {
+        (layout::MOVIE_MIN_X, layout::MOVIE_MAX_X, margin)
+    } else if ratio > 0.0 && ratio < layout::SIXTEEN_NINE * layout::MOVIE_NARROW {
+        (layout::MOVIE_MIN_Y, layout::MOVIE_MAX_Y, (1.0 - ratio / layout::SIXTEEN_NINE) / 2.0)
+    } else {
+        return; // (16:9, or a margin or ratio not known: NaN compares false)
+    };
+    let (Some(a), Some(b)) = (lo.read(vp), hi.read(vp)) else { return };
     let (a, b) = (f32::from_bits(a), f32::from_bits(b));
-    let inset = (b - a) * margin;
-    let _ = layout::MOVIE_MIN_X.write(vp, (a + inset).to_bits());
-    let _ = layout::MOVIE_MAX_X.write(vp, (b - inset).to_bits());
+    let inset = (b - a) * share;
+    let _ = lo.write(vp, (a + inset).to_bits());
+    let _ = hi.write(vp, (b - inset).to_bits());
 }
 
 /// `wide.savePicture`: the pause menu draws the whole picture into a 543 x 306 texture, the save's JPEG, through the

@@ -239,6 +239,12 @@ pub mod wide {
     pub const MOVIE_MIN_X: Field<u32> = Field::new(8);
     /// The viewport's max x (x29 - 24).
     pub const MOVIE_MAX_X: Field<u32> = Field::new(16);
+    /// The viewport's min y (x29 - 28).
+    pub const MOVIE_MIN_Y: Field<u32> = Field::new(12);
+    /// The viewport's max y (x29 - 20).
+    pub const MOVIE_MAX_Y: Field<u32> = Field::new(20);
+    /// A picture narrower than 16:9 by this much (its ratio below 16:9 times it) letterboxes a movie.
+    pub const MOVIE_NARROW: f32 = 0.99;
 
     /// `wide.savePicture`: `SetViewport(x, y, w, h)` in w1-w4, after the viewport helper's (f_802a46e0) `ldr x8, [x8]`,
     /// before its `blr x8`.

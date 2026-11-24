@@ -66,7 +66,9 @@ switches, Game state, Conversations (`HaveTalked...`, ~410), and Other flags (~1
 The first line searches. Confirm (or a click) gives it the keyboard (the menu's text field: Enter keeps the search, Esc
 puts it back), and the lines are then the ones whose words or game name hold every word typed, from every group and list
 as if all were open, each under its group and heading; the line says how many were found. Back clears a search before it
-leaves the page. A scroll bar beside the lines says where they are in the whole.
+leaves the page. A scroll bar beside the lines says where they are in the whole. While a group or list runs past the top,
+its line stays pinned there (and, in a list of places, the place's heading under it), so its name and its fold stay in
+sight: a click on it folds it, and Q (the left shoulder) from inside it goes back to it, where Left folds it.
 
 A line whose value steps (a chapter's step, any Enum or Int) shows it between arrows with where it is among its steps
 (`Step 05 (9 of 12)`): Left and Right, or a click on either half, step it; Confirm takes a chapter to its last step, or

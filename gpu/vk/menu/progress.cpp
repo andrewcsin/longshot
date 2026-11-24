@@ -8,18 +8,20 @@
 //
 // The first line searches: Confirm (or a click) gives it the keyboard, and the lines are then the ones whose words or game
 // name hold every word typed, from every group and list as if all were open; Back clears it. A scroll bar beside the lines
-// says where they are. Everything else (the flags no group takes) is in lists by kind (categories: places, people, Navi's
-// hints, ...), and a group lists last the flags of its maps its switch leaves as they are (rooms, fights, records).
+// says where they are, and while a group or list runs past the top its line (and the place it is in) stays pinned there,
+// a click on it folding it. Everything else (the flags no group takes) is in lists by kind (categories: places, people,
+// Navi's hints, ...), and a group lists last the flags of its maps its switch leaves as they are (rooms, fights, records).
 //
-// Up and Down a line, Q and E the previous or next group; on a group, Confirm does it all (or undoes it, when done) and
-// Right and Left open and fold it; on a line, Confirm turns it over and Left and Right step an Int or an Enum (a chapter's
-// step). Each group has a switch at its right (Not done, Part done, Done) and each line of two values one (Off, On; Not
-// had, Have), as the menu's On/Off rows; a click on a part sets it, a click on a group's name folds or opens it. The
-// lines are named in words (readable), the game's own name beside the one chosen, in the order they come in play
-// (build_lines). Every change is the game's data in memory only, as the game's own are until it saves: the page keeps a snapshot
-// from the first change (host/oot_progress.h hos_progress_pending), and leaving with changes asks whether to keep them
-// (Confirm: a save the player makes then keeps them) or put them back (Back: the game as it was). Until one or the other,
-// the game's autosaves at a map change wait.
+// Up and Down a line, Q and E the previous or next group (from inside one, its own line first); on a group, Confirm
+// does it all (or undoes it, when done) and Right and Left open and fold it; on a line, Confirm turns it over and Left
+// and Right step an Int or an Enum (a chapter's step). Each group has a switch at its right (Not done, Part done, Done)
+// and each line of two values one (Off, On; Not had, Have), as the menu's On/Off rows; a click on a part sets it, a
+// click on a group's name folds or opens it. The lines are named in words (readable), the game's own name beside the
+// one chosen, in the order they come in play (build_lines). Every change is the game's data in memory only, as the
+// game's own are until it saves: the page keeps a snapshot from the first change (host/oot_progress.h
+// hos_progress_pending), and leaving with changes asks whether to keep them (Confirm: a save the player makes then
+// keeps them) or put them back (Back: the game as it was). Until one or the other, the game's autosaves at a map change
+// wait.
 #include "menu_module.h"
 
 #ifndef MENU_LAYOUT_ONLY
@@ -638,6 +640,27 @@ int step_group(int i, int dir) {
     return i;
 }
 
+/// the lines above t that hold it: its group's (or list's) line, then the sub-heading it is under (a place, a group's flags
+/// left as they are). They stay pinned over the lines while t is the top one, so a long list's name, and its fold, stay in
+/// sight. How many (at most 2)
+int holders(int t, int out[2]) {
+    if (t <= 0 || t >= (int)lines.size()) return 0;
+    const LineKind own = lines[t].kind;
+    if (own == kHeading || own == kGroup || own == kOtherGroup || own == kSearch) return 0;
+    int sub = -1;
+    for (int k = t - 1; k >= 0; k--) {
+        const LineKind kind = lines[k].kind;
+        if (kind == kHeading || kind == kSearch) return 0;
+        if (kind == kSubhead && sub < 0 && own != kSubhead) sub = k;
+        if (kind == kGroup || kind == kOtherGroup) {
+            out[0] = k;
+            if (sub >= 0) out[1] = sub;
+            return sub >= 0 ? 2 : 1;
+        }
+    }
+    return 0;
+}
+
 /// the strip under the lines: what the chosen line is, in more words. A chapter: its step, what has happened there and the
 /// steps either side (the game's quest log); a group: what its switch does and where its chapters are; else the game's name
 void draw_detail(ui::Ctx& c, const ProgressCatalog* cat, const Line* l, float x0, float x1, float top, float bottom) {
@@ -769,23 +792,26 @@ void progress_page_draw(ui::Ctx& c) {
     const ProgressCatalog* cat = hos_progress_catalog();
     const float pitch = 30 * s, detail_h = 104 * s, bottom = bar - 18 * s - detail_h;   // (the detail strip under the lines)
     rows_shown = std::max(1, (int)((bottom - y) / pitch));
+    const int nlines = (int)lines.size();
+    first_line = std::clamp(first_line, 0, std::max(0, nlines - rows_shown));
     if (choice < first_line) first_line = choice;
-    if (choice >= first_line + rows_shown) first_line = choice - rows_shown + 1;
-    first_line = std::clamp(first_line, 0, std::max(0, (int)lines.size() - rows_shown));
+    int pins[2];   // (the top line's holders, pinned in the first rows: its group's line, its sub-heading)
+    int npins = holders(first_line, pins);
+    while (first_line < choice && choice >= first_line + rows_shown - npins) npins = holders(++first_line, pins);
     ImTextureData* any_icon = nullptr;
     float any_uv[4];
     const bool with_icons = ui::icon("MapIconTreasure", &any_icon, any_uv);   // (the icons are made: ui::icon, from the game's files)
     c.d->PushClipRect(ImVec2(left - 8 * s, y - 4 * s), ImVec2(right + 8 * s, bottom), true);
-    for (int i = first_line; i < (int)lines.size() && i < first_line + rows_shown; i++) {
+    auto draw_row = [&](int i, int slot) {   // (line i in row slot)
         const Line& l = lines[i];
-        const float ry = y + (i - first_line) * pitch, my = ry + (pitch - 4 * s) * .5f;
+        const float ry = y + slot * pitch, my = ry + (pitch - 4 * s) * .5f;
         if (l.kind == kHeading) {
             ui::text_mid(c, c.f.heading, 18 * s, left + 2 * s, my, ui::kGoldHi, l.text);
-            continue;
+            return;
         }
         if (l.kind == kSubhead) {   // (a small heading inside a list: a place, a group's flags left as they are)
             ui::text_mid(c, c.f.strong, 13.5f * s, left + 34 * s, my, ui::kDim, l.text);
-            continue;
+            return;
         }
         if (l.kind == kSearch) {   // (the search: what was typed, the caret while it has the keyboard, how many found)
             const bool sel = i == choice, typing = page_search_typing();
@@ -816,7 +842,7 @@ void progress_page_draw(ui::Ctx& c) {
             if ((int)cells.size() < (int)lines.size()) cells.resize(lines.size());
             cells[i] = {};
             hits.add(a.x, a.y, b.x, b.y, menu_hit::kListLine, i, b.x, b.x);
-            continue;
+            return;
         }
         if (l.kind == kNote) {   // (under a chapter: what its step says to do next, in the game's words)
             int count = 0;
@@ -826,7 +852,7 @@ void progress_page_draw(ui::Ctx& c) {
             ui::text_mid(c, c.f.body, 13.5f * s, left + 62 * s, my - 3 * s, ui::kSoft,
                          words.empty() ? "(the quest log says nothing here)" : ("Next: " + words).c_str());
             c.d->PopClipRect();
-            continue;
+            return;
         }
         const bool group = l.kind == kGroup || l.kind == kOtherGroup, sel = i == choice;
         const float indent = group ? 0 : 30 * s;
@@ -880,6 +906,13 @@ void progress_page_draw(ui::Ctx& c) {
         if ((int)cells.size() < (int)lines.size()) cells.resize(lines.size());
         cells[i] = {va.x, vb.x, parts};
         hits.add(a.x, a.y, b.x, b.y, menu_hit::kListLine, i, va.x, vb.x);
+    };
+    for (int k = 0; k < rows_shown - npins && first_line + k < nlines; k++) draw_row(first_line + k, npins + k);
+    if (npins) {   // (the pinned: over a shade of their own, a line under them; a click on the group's line folds it)
+        c.d->AddRectFilled(ImVec2(left - 8 * s, y - 4 * s), ImVec2(right + 8 * s, y + npins * pitch - 2 * s), ui::rgba(0, 0, 0, 70));
+        for (int k = 0; k < npins; k++) draw_row(pins[k], k);
+        const float ly = y + npins * pitch - 2 * s;
+        c.d->AddLine(ImVec2(left, ly), ImVec2(right, ly), ui::alpha(ui::kGoldHi, 0.45f), 1.5f * s);
     }
     c.d->PopClipRect();
     page_scroll_bar(c, right + 16 * s, y, y + rows_shown * pitch - 4 * s, (int)lines.size(), rows_shown, (float)first_line);

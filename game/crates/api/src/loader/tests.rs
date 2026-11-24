@@ -424,6 +424,71 @@ fn no_mods_folder_publishes_an_empty_tab() {
     assert!(disk.get("/g/modcache/mods_json.txt").is_none(), "nothing written into the game folder");
 }
 
+/// The builder writes `exefs_patches.txt` (game-files' `list_text`); the loader reads that writer's own lines as the
+/// hand-made list above.
+#[test]
+fn exefs_patches_from_the_builders_own_writer() {
+    use game_files::patches::{Kind, PatchFile, fnv32 as builder_fnv, list_text};
+    let disk = Arc::new(MemDisk::new());
+    disk.put("/g/mods/fps/exefs/a.ips", "AAAA");
+    disk.put("/g/mods/fps/exefs/b.pchtxt", "BBBB");
+    disk.put("/g/mods/fps/exefs/c.IPS", "CCCC");
+    let file = |m: &str, f: &str, data: &str, kind, note: &str| PatchFile {
+        mod_name: m.into(),
+        file: f.into(),
+        hash: format!("{:08x}", builder_fnv(data.as_bytes())),
+        kind,
+        note: note.into(),
+        on: true,
+        writes: Vec::new(),
+    };
+    let files = [
+        file("fps", "a.ips", "AAAA", Kind::Code, ""),
+        file("fps", "b.pchtxt", "BBBB", Kind::Unsupported, "a write falls outside main"),
+    ];
+    disk.put("/g/exefs_patches.txt", list_text(&files));
+    let mut l = Loader::new(config(&disk, Vec::new()));
+    l.scan();
+    let fps = &l.rows()[l.row("local/fps").unwrap()];
+    assert_eq!(
+        fps.exefs,
+        Some(Exefs { files: 3, built: 1, waiting: 1, other: 0, bad: 1, note: "a write falls outside main".into() })
+    );
+}
+
+/// The builder orders the mods it builds in by mods.json (game-files' `parse_list`) and the game reads the same file
+/// (`ModsList::parse`): one rule, so a list one takes the other takes, with the same ids and switches.
+#[test]
+fn the_builder_and_the_game_read_mods_json_by_one_rule() {
+    let cases: [&[u8]; 16] = [
+        br#"{"mods":[{"id":"a"},{"id":"b","enabled":false}]}"#,
+        br#"{"mods":[],"cheats":{}}"#,
+        br#"{}"#,
+        br#"[]"#,
+        br#"{"mods":{}}"#,
+        br#"{"mods":[1]}"#,
+        br#"{"mods":[{"enabled":true}]}"#,
+        br#"{"mods":[{"id":"a","id":"b"}]}"#,
+        br#"{"mods":[{"id":"a","enabled":1}]}"#,
+        br#"{"mods":[{"id":"a","enabled":true,"enabled":false}]}"#,
+        br#"{"mods":[],"mods":[]}"#,
+        br#"{"cheats":[]}"#,
+        br#"{"cheats":{},"cheats":{}}"#,
+        br#"{"mods":[{"id":7}]}"#,
+        b"{\"mods\":[{\"id\":\"\xff\"}]}",
+        br#"{"mods":[{"id":"a","x":[[[]]]}],"other":1} "#,
+    ];
+    for raw in cases {
+        let builder = game_files::patches::parse_list(raw);
+        let game = super::list::ModsList::parse(raw)
+            .map(|l| l.mods.into_iter().map(|m| (m.id, m.enabled)).collect::<Vec<_>>());
+        assert_eq!(builder.is_ok(), game.is_ok(), "{}: {builder:?} / {game:?}", String::from_utf8_lossy(raw));
+        if let (Ok(b), Ok(g)) = (builder, game) {
+            assert_eq!(b, g, "{}", String::from_utf8_lossy(raw));
+        }
+    }
+}
+
 #[test]
 fn exefs_patches_against_the_builds_list() {
     let disk = Arc::new(MemDisk::new());

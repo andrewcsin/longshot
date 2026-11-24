@@ -25,6 +25,8 @@ schema.workspace = true
 host-sys = { workspace = true, features = ["fake"] }
 # (the builder's own pick of a system mod's shipped files, for the test that the game's hash of them is the table's)
 schema.workspace = true
+# (the builder's writer of exefs_patches.txt and its read of mods.json, for the tests that the game reads both alike)
+game-files.workspace = true
 guest = { workspace = true, features = ["fake"] }
 game-sites = { workspace = true, features = ["fake"] }
 

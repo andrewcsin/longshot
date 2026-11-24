@@ -216,33 +216,10 @@ the vibration's stream (`hos_pad_speaker_fill`); otherwise the speaker opens its
 | `RX_VK_LOAD=create\|start` | Load programs when the game makes them, or every listed one before the title |
 | `RX_VK_PIPE_SKIP=0/1/2` | `1` (default): a draw waits for its translation; a pending pipeline is skipped only for draws that write no memory. `0` always waits for the pipeline too; `2` brings back the old skip of untranslated draws on persistent targets |
 | `RX_VK_QUICK_MS=<ms>\|required` | Temporary unoptimized pipelines while the full one builds: `<ms>` a frame per recording thread, or `required` (default) only for draws that must wait (`0`: none) |
-| `RX_VK_GPL=1` | Stage libraries (`VK_EXT_graphics_pipeline_library`): each program's two shader libraries warmed by the preparation, a pipeline no cache has linked from them in the draw while a worker builds the whole one. Off on every PC: it saved nothing where it was measured ([below](#stage-libraries-and-a-split-preparation-measured)) |
 | `RX_VK_TRANSLATE_WAIT_MS=<ms>` | Bound the wait for translating shaders, then leave their draws out (off by default) |
 | `RX_VK_DRIVER_FAULTS=0/2` | Ask the driver again for programs it faulted on (`0`), or build one at a time on every driver (`2`) |
 | `RX_VK_PROGRAM_CACHE_ZSTD=1` | Keep translated programs zstd-compressed in `longshot_programs.zst.bin`, a file of its own: `longshot_programs.bin` is left alone, and the first run translates every program again. Its records are only read whole, so programs load before the title (`RX_VK_LOAD=start`'s way, `load_default.h`) |
 | `LONGSHOT_SHADER_STORE=<folder>\|0` | Where the shader store keeps the programs' SPIR-V once for every game folder (`spirv.pack`, `spirv.idx`, `spirv.lock`; [architecture](architecture.md)). Unset: `%LOCALAPPDATA%\Longshot\shaders`, on Linux `$XDG_CACHE_HOME/longshot/shaders` (else `~/.cache/longshot/shaders`). `0`: none, each record keeps its SPIR-V as before. A cache written for another store starts over at the next start; one whose store did not open this run (a file held by another program) is kept for the next. Kept for the game `longshot-builder` and the launcher start (`build_driver::shaders::game_env`: the preparation at the build, the launcher's Play), so it is set where the build runs too. Not with `RX_VK_PROGRAM_CACHE_ZSTD` |
-
-#### Stage libraries and a split preparation, measured
-
-Two ways to shorten the shader preparation and the first play's waits were built and measured on 2026-11-23, and not
-kept: neither saved anything on the two PCs measured. Each side was prepared from an empty folder, driver cache and
-shader store, then played for the first 120 s after a teleport and 60 s steady, at 1080p, the 3D at 100 %, no upscaler,
-uncapped (1 run a side and scene).
-
-- **The stage libraries first** (`RX_VK_GPL=1`, with no noted pipeline built whole before play: the libraries of the
-  variants the notes name warmed instead, a draw linking its pipeline at once and its full build replacing the linked one
-  on idle-priority threads). A library costs the driver about as much as a whole pipeline (RTX 3090: ~63 ms of CPU against
-  ~89; RX 580, RADV: 190 s for 49,952 libraries against 195 s for 38,021 pipelines) and there are two a variant, so the
-  preparation was not shorter: RTX 3090 395 s against 378, RX 580 455 s against 422. In play on the RTX 3090 it left no
-  draw out, as without it, with as many long frames and the same steady fps (Hyrule Field 121.7 against 122.5, Market
-  110.7 against 106.5) once the full builds had replaced the linked pipelines; the linked ones alone were 5 % slower
-  (116.0). On the RX 580 the mesh fallback's pipelines, which are never linked, were left to play: draws left out (124 in
-  Hyrule Field) and a 3.5 s frame in Kokiri Forest. Libraries warmed in play instead of before it kept 2 GB of VRAM on
-  NVIDIA (9.7 GB against 7.6) that whole pipelines built and let go do not.
-- **A split preparation**: only the first 4,000 noted pipelines (the shipped list's opening) before play, the other
-  33,648 on idle threads in play. The preparation went from 378 s to 153 s on the RTX 3090, but play left draws out until
-  their pipelines were built (Hyrule Field 100, Kokiri Forest 43, Market 31; none, 2 and none with every note prepared),
-  Market had a 1.2 s frame (0.2 s), and its steady fps was 94.9 against 106.5 while the rest was built.
 
 #### Intel's compiler on Windows
 

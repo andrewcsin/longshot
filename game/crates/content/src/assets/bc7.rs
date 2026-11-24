@@ -524,7 +524,7 @@ fn pack_mode1_one_color(p: &Cell<'_>, r: &mut CellResult, rgb: [usize; 3]) -> u6
         high |= high >> 7;
         px[i] = ((low * (64 - w) + high * w + 32) >> 6) as u8;
     }
-    let total = p.pixels.iter().map(|c| distance_rgb(&px, c, p.perceptual, &p.weights)).sum();
+    let total: u64 = p.pixels.iter().map(|c| distance_rgb(&px, c, p.perceptual, &p.weights)).sum();
     r.best_err = total;
     total
 }
@@ -558,7 +558,7 @@ fn pack_mode7_one_color(p: &Cell<'_>, r: &mut CellResult, rgba: [usize; 4]) -> u
         high = (high << 2) | (high >> 6);
         ((low * (64 - w) + high * w + 32) >> 6) as u8
     });
-    let total = p.pixels.iter().map(|c| distance_rgba(&px, c, p.perceptual, &p.weights)).sum();
+    let total: u64 = p.pixels.iter().map(|c| distance_rgba(&px, c, p.perceptual, &p.weights)).sum();
     r.best_err = total;
     total
 }
@@ -1039,7 +1039,7 @@ fn color_cell_compression(mode: u32, p: &Cell<'_>, comp: &Params) -> CellResult 
 /// A subset's error estimated cheaply: its endpoints its bounding box's corners, each pixel's index from its
 /// projection on the box's diagonal. Stops once past `best_so_far`.
 fn estimate_cell(pixels: &[Quad], perceptual: bool, w: &[u32; 4], best_so_far: u64, mode7: bool) -> u64 {
-    let (nc, weights): (usize, &[u32]) = if mode7 { (4, &WEIGHTS2) } else { (3, &WEIGHTS3) };
+    let (nc, weights): (usize, &[u32]) = if mode7 { (4, &WEIGHTS2[..]) } else { (3, &WEIGHTS3[..]) };
     let n = weights.len();
     let mut lo = [255u8; 4];
     let mut hi = [0u8; 4];
@@ -1367,7 +1367,7 @@ fn two_subsets(
     let partition = estimate_partition(pixels, comp, &weights, mode);
     let (colors, index, counts) = split(pixels, partition);
     let (weights_of, weightsx_of, comp_bits): (&'static [u32], &'static [Vec4], u32) =
-        if mode == 7 { (&WEIGHTS2, &WEIGHTS2X, 5) } else { (&WEIGHTS3, &WEIGHTS3X, 6) };
+        if mode == 7 { (&WEIGHTS2[..], &WEIGHTS2X[..], 5) } else { (&WEIGHTS3[..], &WEIGHTS3X[..], 6) };
     let mut results = [CellResult::NONE; 2];
     let mut err = 0u64;
     for s in 0..2 {

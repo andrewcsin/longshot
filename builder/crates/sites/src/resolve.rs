@@ -213,7 +213,7 @@ fn calls_in(f: &Function<'_>, lift: &Lift<'_>, targets: &BTreeSet<u64>) -> Vec<u
     f.pcs().filter(|&pc| matches!(f.kind(pc), Some(InsnKind::Bl(t)) if targets.contains(&lift.callee(t)))).collect()
 }
 
-/// The blr xN with `ldr xN, [xM, #slot]` the nearest load of xN in the four instructions before it.
+/// The blr xN with `ldr xN, [xM, #slot]` the nearest write of xN in the four instructions before it.
 fn vcalls_in(f: &Function<'_>, slot: u64) -> Vec<u64> {
     let mut out = Vec::new();
     for pc in f.pcs() {
@@ -222,7 +222,8 @@ fn vcalls_in(f: &Function<'_>, slot: u64) -> Vec<u64> {
         let want = 0xf940_0000 | (((slot / 8) as u32) << 10) | n;
         for j in 1..=4 {
             let Some(prev) = pc.checked_sub(4 * j).and_then(|p| f.word(p)) else { break };
-            if prev & 0xffc0_001f == 0xf940_0000 | n {
+            // (any other write of xN between the load and the call, a MOV or an ADD, is what it calls: not the slot)
+            if prev & 0xffc0_001f == 0xf940_0000 | n || a64::decode(prev).is_some_and(|i| i.writes(n as u8)) {
                 if prev & 0xffff_fc1f == want {
                     out.push(pc);
                 }

@@ -328,6 +328,9 @@ fn a_call_through_a_vtable_slot() {
     fails("{ vcall = 0x190 }", &["not found"], &fx);
     let sp = space(&fx, &[], &[]);
     assert_eq!(point("{ vcall = 8 }", &[], &fx, &sp), Ok(0xc));
+    // (nor one written by another instruction after the load: `mov x8, x9` calls what x9 holds)
+    let fx = Fx::new().func(F, &[0xd100_43ff, LDR8_SLOT, 0xaa09_03e8, BLR8, RET]);
+    fails("{ vcall = 0x190 }", &["not found"], &fx);
 }
 
 #[test]

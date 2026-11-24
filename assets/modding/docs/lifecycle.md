@@ -76,8 +76,8 @@ What a `stopping` listener may do: read the game, write storage and settings, lo
 every callback. What it may not count on:
 
 - **Writes are not made.** A `flags.set` or `player.set` asked in the listener is refused at the frame's writes (as a
-  `dev.reloading` listener's): the mod is stopped by then. What the mod changed before stays, unless the player undoes
-  it ([below](#undoing-a-mods-changes)).
+  `dev.reloading` listener's): the mod is stopped by then. What the mod changed before and the game has not saved is
+  undone as it stops ([below](#undoing-a-mods-changes)).
 - **No later frame.** Timers set, Promises started and UI mounted in the listener never run or show.
 - **It is not called for every stop.** A mod stopped for its faults (three in a minute) gets no `stopping`, nor does
   one stopped for a reload (its files changed, or the mod inspector's Reload: that is `dev.reloading`), nor does any mod when the game quits. Keep what must
@@ -89,14 +89,19 @@ Every change a mod makes to what the game saves is noted as it is made: a flag (
 `world.setState`), an item given (`items.grant`, once the game took it) or taken (`items.remove`), the game's memory
 (`memory.write`), and whether a placed actor comes back (`actors.despawn`'s `respawn`: the placement's saved flag, noted
 when the game is asked at Link's update). Other writes to actors are not: the game saves none of them (an actor taken
-away by `despawn` itself is not brought back by an undo; only its placement's flag is put back). When the mod is off, its page in the Mods tab
-has **Undo its changes (N not saved)** while it has changes the game has not saved yet:
+away by `despawn` itself is not brought back by an undo; only its placement's flag is put back). **A mod that stops
+undoes its changes the game has not saved yet**, whatever stopped it (the player's switch, its faults, a failed start,
+a reload):
 
-- Undo puts them back at the next frame, newest first, each **only where the game still has the mod's value**: a flag
-  the game or another mod changed since, or an item Link has used since, is left as it is.
-- **Changes already in a save stay**: the page says how many. The game's save (asked, then written) makes the changes
-  before it saved; a save loaded drops the changes not in it (the game's state they describe is gone).
-- Items need play (the pouch): out of play the undo waits for it.
+- They are put back at the next frame's writes, newest first, each **only where the game still has the mod's value**:
+  a flag the game or another mod changed since, or an item Link has used since, is left as it is.
+- **Changes already in a save stay.** The game's save (asked, then written) keeps the changes made before it; a save
+  loaded drops the changes not in it from the record (the game's state they describe is gone), so nothing of them is
+  undone later.
+- Items need play (the pouch): out of play their undo waits for it.
+- The mod's page in the Mods tab says what its stop did, on its **Changes** line while it is off: for example
+  "Turned off: 12 changes undone, 3 kept (already saved)" (and how many were left as the game has them now, or wait
+  for play).
 - A very large memory write (past 4 KiB), or more than 4,096 changes of every mod together, are not all kept: the count
   then says "+" (at least that many).
 

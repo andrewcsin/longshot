@@ -227,6 +227,8 @@ pub struct GameModRow {
     pub cheats_folder: *const c_char,
     /// What the build did with its code modules (its page's Code modules line), `""` none.
     pub modules: *const c_char,
+    /// What its last stop undid of its writes, while it is off or stopped (its page's Changes line), `""` none.
+    pub changes: *const c_char,
 }
 
 /// `game.h`'s `GameModKeybind`: one binding of the Keybinds page.
@@ -362,6 +364,9 @@ pub struct GameModsSnapshot {
     pub safe_start: c_int,
     /// How many mods on have code that waits for a build: a restart goes through the builder.
     pub nrebuild: c_int,
+    /// The game holds a channel to the builder that started it (`host_sys::builder::has_channel`): a restart can
+    /// build it. 0: such code waits until the game is started by the builder.
+    pub builder: c_int,
 }
 
 const NULL: *const c_char = core::ptr::null();
@@ -579,11 +584,13 @@ impl Arena {
             permissions: core::ptr::null(),
             cheats_folder: self.s(&r.cheats_folder),
             modules: self.s(&r.modules),
+            changes: NULL,
         };
         let Some(p) = &r.page else { return out };
         let settings: Vec<GameModSetting> = p.settings.iter().filter_map(|s| self.setting(s)).collect();
         let permissions: Vec<GameModPermission> = p.permissions.iter().map(|x| self.permission(x)).collect();
         out.has_page = 1;
+        out.changes = self.s(&p.changes);
         out.page = GameModPage {
             id: self.s(&p.id),
             name: self.s(&p.name),
@@ -758,6 +765,7 @@ impl Block {
                 (true, true) => 2,
             },
             nrebuild: count(source.rebuild.len()),
+            builder: flag(host_sys::builder::has_channel()),
         };
         let mut snapshot = snapshot;
         let list = |n: usize| (count(n), n > 0);
@@ -1047,6 +1055,7 @@ mod tests {
             can_restart: false,
             settings: vec![slider, keybind, locked],
             debug_key: None,
+            changes: "Turned off: 2 changes undone.".into(),
             permissions: vec![PermissionRow {
                 name: "storage".into(),
                 optional: false,
@@ -1153,6 +1162,8 @@ mod tests {
             "its cheats' folder"
         );
         assert_eq!(s(rows[1].modules), "Code module subsdk0: built in.");
+        assert_eq!(s(rows[0].changes), "Turned off: 2 changes undone.");
+        assert!(rows[1].changes.is_null(), "no page: no line");
         assert_eq!(rows[0].ndependents, 1);
         // SAFETY: ndependents strings.
         assert_eq!(s(unsafe { *rows[0].dependents }), "Map");

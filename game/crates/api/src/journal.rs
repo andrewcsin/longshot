@@ -169,6 +169,10 @@ pub struct Counts {
     pub saved: usize,
     /// Some were forgotten (a full journal, or a write too large to keep): the counts are "at least".
     pub partial: bool,
+    /// Its last stop's undo: writes put back so far.
+    pub undone: usize,
+    /// Its last stop's undo: writes left as the game has them now (changed since by the game or another mod).
+    pub left: usize,
 }
 
 /// The journal: every mod's writes and live effects.
@@ -181,6 +185,8 @@ pub struct Journal {
     next_live: u64,
     lost: BTreeSet<ModId>,
     undo_asked: Vec<ModId>,
+    /// Each mod's last stop's undo, as far as it went: (undone, left), for the Mods tab's page.
+    stops: BTreeMap<ModId, (usize, usize)>,
     frame: u64,
     told_full: bool,
     published: Arc<Mutex<BTreeMap<ModId, Counts>>>,
@@ -336,6 +342,7 @@ impl Journal {
         self.writes.retain(|e| e.state == SaveState::Saved);
         self.undo_asked.clear();
         self.lost.clear();
+        self.stops.clear();
         self.recount();
     }
 
@@ -351,7 +358,10 @@ impl Journal {
     /// those made so far: the mod started again before items could be put back (out of play) keeps what it writes
     /// from then on.
     pub fn undo(&mut self, id: &ModId) -> bool {
+        // (a new stop: its own summary from here)
+        self.stops.remove(id);
         if self.count(id).unsaved == 0 {
+            self.publish();
             return false;
         }
         for e in self.writes.iter_mut().filter(|e| &e.id == id && e.state != SaveState::Saved) {
@@ -367,7 +377,8 @@ impl Journal {
     #[must_use]
     pub fn count(&self, id: &ModId) -> Counts {
         let c = self.counts.get(id).copied().unwrap_or_default();
-        Counts { partial: self.lost.contains(id), ..c }
+        let (undone, left) = self.stops.get(id).copied().unwrap_or_default();
+        Counts { partial: self.lost.contains(id), undone, left, ..c }
     }
 
     /// At the frame's writes (after the mods' own): the undos asked made. Returns what each did, for the log.
@@ -401,6 +412,8 @@ impl Journal {
             if r.waiting > 0 {
                 keep_asking.push(id.clone());
             }
+            let stop = self.stops.entry(id.clone()).or_default();
+            *stop = (stop.0 + r.undone, stop.1 + r.left);
             if r.undone > 0 || r.left > 0 {
                 host_sys::log::info(&format!(
                     "mods: {}'s changes undone: {}, left as the game has them now: {}{}",
@@ -454,6 +467,10 @@ impl Journal {
         let mut all = self.counts.clone();
         for id in &self.lost {
             all.entry(id.clone()).or_default().partial = true;
+        }
+        for (id, &(undone, left)) in &self.stops {
+            let c = all.entry(id.clone()).or_default();
+            (c.undone, c.left) = (undone, left);
         }
         *self.published.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = all;
     }
@@ -604,7 +621,11 @@ mod tests {
             j.write(&main, &a, flag(1, v - 1, v));
         }
         assert_eq!(j.count(&a).unsaved, 1, "one entry for every write of flag 1");
-        assert_eq!(j.count(&b), Counts { unsaved: 1, saved: 0, partial: false }, "another mod's entry is kept");
+        assert_eq!(
+            j.count(&b),
+            Counts { unsaved: 1, saved: 0, partial: false, ..Counts::default() },
+            "another mod's entry is kept"
+        );
         j.write(&main, &a, flag(1, 2 * WRITES_MAX as i64, 0));
         assert_eq!(j.count(&a).unsaved, 0, "back to its first value: nothing to undo");
         // (a save between: a new entry from there)
@@ -612,7 +633,7 @@ mod tests {
         j.save_asked();
         j.saved();
         j.write(&main, &a, flag(1, 1, 2));
-        assert_eq!(j.count(&a), Counts { unsaved: 1, saved: 1, partial: false });
+        assert_eq!(j.count(&a), Counts { unsaved: 1, saved: 1, partial: false, ..Counts::default() });
         assert_eq!(j.counts().lock().unwrap()[&a].unsaved, 1, "published");
     }
 
@@ -651,9 +672,42 @@ mod tests {
         j.save_asked();
         j.write(&main, &a, flag(2, 0, 1));
         j.saved();
-        assert_eq!(j.count(&a), Counts { unsaved: 1, saved: 1, partial: false });
+        assert_eq!(j.count(&a), Counts { unsaved: 1, saved: 1, partial: false, ..Counts::default() });
         j.loaded();
-        assert_eq!(j.count(&a), Counts { unsaved: 0, saved: 1, partial: false });
+        assert_eq!(j.count(&a), Counts { unsaved: 0, saved: 1, partial: false, ..Counts::default() });
+    }
+
+    /// A stop after a save undoes only what came after it, the saved write left as the game has it; after a load, the
+    /// writes the load dropped are never undone; the stop's summary counts what was put back and what was left.
+    #[test]
+    fn a_stop_undoes_only_the_writes_not_saved_and_none_a_load_dropped() {
+        host_sys::fake::reset();
+        let main = MainThread::for_tests();
+        let a = ModId::new("a/mod");
+        let mut j = Journal::new();
+        let mut g = Game::default();
+        j.write(&main, &a, flag(1, 0, 1));
+        g.flags.insert(1, 1);
+        j.save_asked();
+        j.saved();
+        j.write(&main, &a, flag(2, 0, 4));
+        g.flags.insert(2, 4);
+        j.write(&main, &a, flag(3, 0, 6));
+        g.flags.insert(3, 8); // (changed by the game since)
+        assert!(j.undo(&a));
+        let r = j.frame(&main, 1, &mut g);
+        assert_eq!((r[0].undone, r[0].left), (1, 1));
+        assert_eq!((g.flags[&1], g.flags[&2], g.flags[&3]), (1, 0, 8), "the saved one and the changed one stay");
+        let c = j.count(&a);
+        assert_eq!((c.undone, c.left, c.saved, c.unsaved), (1, 1, 1, 0), "the page's summary");
+        // (a load: what it dropped is not the game's any more, and a later stop puts nothing back)
+        j.write(&main, &a, flag(4, 0, 2));
+        g.flags.insert(4, 2);
+        j.loaded();
+        assert!(!j.undo(&a), "nothing left to undo");
+        assert!(j.frame(&main, 2, &mut g).is_empty());
+        assert_eq!(g.flags[&4], 2);
+        assert_eq!(j.count(&a), Counts { saved: 1, ..Counts::default() }, "a new stop: its own summary");
     }
 
     #[test]

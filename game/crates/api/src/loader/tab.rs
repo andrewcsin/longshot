@@ -60,6 +60,32 @@ pub struct Page {
     pub debug_key: Option<SettingRow>,
     /// Its permissions' rows (required, then optional).
     pub permissions: Vec<PermissionRow>,
+    /// What its last stop undid of its writes to the game's state, while it is off or stopped (`""` none):
+    /// [`changes_text`].
+    pub changes: String,
+}
+
+/// The page's line for a stopped mod's writes (the undo journal's [`crate::journal::Counts`]): what its stop put back,
+/// what it left as the game has it, what a save keeps, what waits for play; `""` when it has none of them.
+#[must_use]
+pub fn changes_text(c: &crate::journal::Counts) -> String {
+    let n = |k: usize, one: &str, many: &str| {
+        format!("{k}{} {}", if c.partial { "+" } else { "" }, if k == 1 { one } else { many })
+    };
+    let mut parts = Vec::new();
+    if c.undone > 0 || (c.left == 0 && c.saved > 0) {
+        parts.push(format!("{} undone", n(c.undone, "change", "changes")));
+    }
+    if c.left > 0 {
+        parts.push(format!("{} left as the game has them now", n(c.left, "change", "changes")));
+    }
+    if c.saved > 0 {
+        parts.push(format!("{} kept (already saved)", c.saved));
+    }
+    if c.unsaved > 0 {
+        parts.push(format!("{} still to undo (items wait for play)", c.unsaved));
+    }
+    if parts.is_empty() { String::new() } else { format!("Turned off: {}.", parts.join(", ")) }
 }
 
 /// One row of the Mods tab.
@@ -310,6 +336,7 @@ pub(super) fn row_of(l: &Loader, i: usize, services: Option<&Services>) -> TabRo
             State::Off => PageStatus::Off,
         };
         let running = r.state == State::Running;
+        let stopped = matches!(status, PageStatus::Off | PageStatus::Stopped | PageStatus::Failed);
         Page {
             id: m.id.clone(),
             name: m.name.clone(),
@@ -326,6 +353,10 @@ pub(super) fn row_of(l: &Loader, i: usize, services: Option<&Services>) -> TabRo
             permissions: services.map_or_else(Vec::new, |s| {
                 s.perms.borrow().rows(&r.id, m, r.system || matches!(r.kind, RowKind::NativeSystem(_)))
             }),
+            changes: services
+                .filter(|_| stopped)
+                .map(|s| changes_text(&s.journal.borrow().count(&crate::call::ModId::new(r.id.as_str()))))
+                .unwrap_or_default(),
         }
     });
     let warning = if r.asks {
@@ -359,5 +390,23 @@ pub(super) fn row_of(l: &Loader, i: usize, services: Option<&Services>) -> TabRo
             }
             _ => String::new(),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::changes_text;
+    use crate::journal::Counts;
+
+    #[test]
+    fn a_stopped_mods_line_says_what_its_stop_undid() {
+        assert_eq!(changes_text(&Counts::default()), "", "nothing written: no line");
+        let c = Counts { undone: 12, saved: 3, ..Counts::default() };
+        assert_eq!(changes_text(&c), "Turned off: 12 changes undone, 3 kept (already saved).");
+        let c = Counts { undone: 1, left: 2, unsaved: 1, partial: true, ..Counts::default() };
+        assert_eq!(
+            changes_text(&c),
+            "Turned off: 1+ change undone, 2+ changes left as the game has them now, 1 still to undo (items wait for play)."
+        );
     }
 }

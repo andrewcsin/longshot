@@ -205,7 +205,7 @@ another (a held item, a mod's attach): false. False too outside play, for an act
 table of despawns waiting is full (32, every mod's together). \
 **What it does to the save**: the delete takes the actor out of the map now and writes nothing of the save; whether it \
 comes back is its placement's own rule, which `respawn` sets as the game's own action does (for an actor placed with \
-one: a write of the game's saved flag for it, which the Mods tab's undo puts back while it is not in a save). A chest or a placement whose state the save keeps is not marked opened or gone, so whether such an \
+one: a write of the game's saved flag for it, which turning the mod off puts back while it is not in a save). A chest or a placement whose state the save keeps is not marked opened or gone, so whether such an \
 actor is back after a map change, or after a save and a load, is a game run's to confirm (Preview). An actor this mod \
 spawned is better taken with `remove`. In a co-op room it is NotAvailableError for now, as spawning is."""
 params = [

@@ -122,9 +122,9 @@ A write changes the game's own data, and **the game saves its data as it always 
 the game's own autosave, is meant to keep the change (a switch's, written through the game's setter, goes to the
 save's copy with it; a counter's is [not yet checked](#not-yet-checked-in-the-game)). There is no separate copy:
 
-- turning the mod off does not take back what it wrote by itself, but the Mods tab then offers to **undo its changes
-  not saved yet**, each only where the game still has the mod's value; changes already in a save stay
-  ([lifecycle](lifecycle.md#undoing-a-mods-changes)). Removing the mod's folder offers nothing;
+- turning the mod off (or any stop of it) **undoes its changes not saved yet**, each only where the game still has the
+  mod's value; changes already in a save stay ([lifecycle](lifecycle.md#undoing-a-mods-changes)). A mod whose folder
+  is removed is off from the next start: what it wrote and the game saved stays;
 - reloading a save made **before** the write gives the game back as it was;
 - the save's format does not change (a mod's own flags are its [save flags](storage.md#save-flags), kept beside the
   game's save, never in it), so a save a mod wrote to stays loadable by the unmodded game.

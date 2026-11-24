@@ -28,7 +28,6 @@ float hos_aspect_ratio = 16.0f / 9;
 static std::string mode;
 static unsigned loads, inits, windows, threads, offscreen, signals, sleeps, flushes, waited, prepares;
 static std::vector<std::string> logs;
-void hos_discord_start() {} // Inert optional IPC startup; the fixture exercises display startup only.
 
 static void require(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
@@ -117,6 +116,15 @@ static void driver_cache_folder() {}   // (host/hos_main.c: the folder __GL_SHAD
 static void driver_env_choose() {}   // (host/hos_main.c: RADV_FORCE_VRS_CONFIG_FILE dropped)
 static void hos_profiling_env() {}   // (host/profiling.c: HOS_PROFILE=1's switches)
 void hos_relaunch_keep_env() {}   // (host/hos_relaunch.c: whether the game was given a stderr, for a restart)
+int hos_broker_main(int, char**) { return -1; }   // (host/broker.c: not `longshot --broker`, the game itself)
+static int game_mod_tool(int, char**) { return -1; }   // (game/game.h: not the mod tools' command line, the game starts)
+static int game_start_args(int, char**) { return -1; }   // (game/game.h: no test mode's switches here, the game starts)
+static void user_dir_early(int, char**) {}   // (host/hos_main.c: the user folder chosen, for the sandbox)
+static int hos_save_dir_choose() { return 1; }   // (host/nn_fs.c: the profile's saves folder chosen, before the sandbox)
+static int hos_sandbox_start(int, char**) {   // (host/sandbox_linux.c: confined, before SDL starts a thread)
+    require(inits == 0, "sandbox started after SDL");
+    return 0;
+}
 
 #include "display_startup_actual.inc"
 

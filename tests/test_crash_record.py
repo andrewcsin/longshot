@@ -90,13 +90,18 @@ def source_contract():
         "display.c": ["ExitProcess(1);", "ExitProcess(1);"],  # a window that failed to start; the renderer did not start (#2102)
         # handed over to the builder, and the game thread's end
         "hos_main.c": ["ExitProcess(0);", "ExitProcess(result);"],
-        "hos_relaunch.c": ["ExitProcess(0);"],
+        # the game's own quit (hos_quit: the test mode's end), from its thread or from here, and the window closed
+        "hos_relaunch.c": ["ExitProcess((UINT)quit_code);", "ExitProcess((UINT)code);", "ExitProcess(0);"],
         "hos_svc.c": ["ExitProcess(0);"],
         "hos_thread.c": ["ExitProcess(3);"],  # fatal: record, not a clean end
         "posix/display_sdl.c": ["ExitProcess(1);", "ExitProcess(1);"],  # the renderer did not start (#2102); no window
         "windows_stop.c": ["TerminateProcess(GetCurrentProcess(), 0);",
                            "TerminateProcess(GetCurrentProcess(), STOP_TIMEOUT_EXIT);"],
         "posix/win32_posix.c": ["_exit((int)code);", "ExitProcess(code);"],  # platform implementations
+        # the sandbox's broker (the game's executable started again, not the game): a failed RevertToSelf is fatal; the
+        # others end a child process it or the sandbox started, not this one
+        "broker_windows.c": ["ExitProcess(3);", "TerminateProcess(pi.hProcess, 1), got = 0;"],
+        "sandbox_windows.c": ["TerminateProcess(pi.hProcess, 1);"],
     }
     observed = {}
     for path in list((ROOT / "host").rglob("*.c")) + list((ROOT / "game").rglob("*.c")):   # (game/: none expected)
@@ -110,7 +115,9 @@ def source_contract():
                 continue
             calls.append(match.group())
             exempt = rel == "hos_thread.c" or rel == "posix/win32_posix.c" or (
-                rel == "windows_stop.c" and match.group() == "TerminateProcess(GetCurrentProcess(), STOP_TIMEOUT_EXIT);")
+                rel == "windows_stop.c" and match.group() == "TerminateProcess(GetCurrentProcess(), STOP_TIMEOUT_EXIT);") or (
+                rel == "broker_windows.c" and match.group() == "ExitProcess(3);") or (
+                match.group().startswith("TerminateProcess(") and not match.group().startswith("TerminateProcess(GetCurrentProcess(),"))
             if not exempt:
                 clean = "hos_close_finish();" if rel in ("control.c", "hos_relaunch.c", "windows_stop.c") else "hos_crash_clean_end();"
                 assert clean in text[max(0, match.start() - 180):match.start()], rel

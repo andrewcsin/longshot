@@ -590,7 +590,7 @@ pub(crate) mod make {
         b[str_at..str_at + 4].copy_from_slice(b"_STR");
         put_u64(&mut b, 0xD0, (str_at + 0x14) as u64);
         let mut ptrs = Vec::new();
-        let mut add = |b: &mut Vec<u8>, s: &str| -> u64 {
+        let add = |b: &mut Vec<u8>, s: &str| -> u64 {
             let at = b.len();
             b.extend_from_slice(&(s.len() as u16).to_le_bytes());
             b.extend_from_slice(s.as_bytes());

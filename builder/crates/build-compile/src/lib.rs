@@ -7,9 +7,9 @@
 //! first ([`schedule`], [`compile`]), and links ([`link`]). It says what it does through the build's [`Reporter`]:
 //! a `compile_plan` event, a `unit` event per unit, `eta` as the work goes, the log.
 //!
-//! It builds the new lift's gen/ folder (builder/README.md, "The gen/ folder"): the units `units.txt` lists, each one
-//! object keyed from the content hash the list gives, and the lift's C against `gen/rt`, whose `a64_config.h` the host
-//! is compiled against too (no lift choice is defined on the command line).
+//! It builds the new lift's gen/ folder (docs/dev/reference/builder.md, "The gen/ folder"): the units `units.txt`
+//! lists, each one object keyed from the content hash the list gives, and the lift's C against `gen/rt`, whose
+//! `a64_config.h` the host is compiled against too (no lift choice is defined on the command line).
 //!
 //! An unchanged rebuild compiles nothing and links nothing: each object's key is found by its source's recorded hash
 //! and its headers' ([`state`]), and each link's record matches. One changed source compiles that unit and relinks its

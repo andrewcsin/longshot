@@ -1,5 +1,5 @@
 //! The lift's other files in gen/: the function table, the boot constants, the import stubs and the runtime. Each is
-//! made from the image and the discovery alone (builder/README.md, "The gen/ folder").
+//! made from the image and the discovery alone (docs/dev/reference/builder.md, "The gen/ folder").
 
 use super::host::{Host, nvn_proc_name};
 use cfg::plan::Plan;

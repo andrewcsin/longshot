@@ -1,4 +1,4 @@
-//! `longshot-builder dev`: the lifter's commands, for developers (builder/README.md).
+//! `longshot-builder dev`: the lifter's commands, for developers (docs/dev/reference/builder.md, "The parts").
 //!
 //! - `discover`: the image's functions, their counts and the time they take (discover.rs);
 //! - `sites`: the build's hook sites, read, resolved and placed over the image's own discovery (sites_cmd.rs);

@@ -1,4 +1,4 @@
-# longshot-builder for Windows (builder/README.md, "longshot-builder"): longshot-builder-<version>-windows-x64.exe, one program
+# longshot-builder for Windows (docs/dev/reference/builder.md, "What a release carries"): longshot-builder-<version>-windows-x64.exe, one program
 # (x86_64-pc-windows-gnullvm, the dist profile: scripts/longshot_builder.py, with llvm-mingw) that carries everything a
 # player's PC builds the game with: the sources, the release's third-party objects, RenHDrum's DLL and the build tools
 # (tools.lock's windows-x64 bundle), unpacked into its cache at the first use (build-driver's sources.rs). No game data is

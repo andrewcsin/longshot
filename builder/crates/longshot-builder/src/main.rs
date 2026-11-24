@@ -1,4 +1,4 @@
-//! `longshot-builder`: a player's own dump to a game folder (builder/README.md, "longshot-builder").
+//! `longshot-builder`: a player's own dump to a game folder (docs/dev/reference/builder.md).
 //!
 //! ```text
 //! longshot-builder build --game <file.nup | dump folder> --out <folder> [options]

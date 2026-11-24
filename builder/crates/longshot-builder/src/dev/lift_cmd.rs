@@ -1,4 +1,4 @@
-//! `longshot-builder dev lift`: the whole lift, from the game's image to gen/ ([`lift::whole`]; builder/README.md, "The gen/
+//! `longshot-builder dev lift`: the whole lift, from the game's image to gen/ ([`lift::whole`]; builder.md, "The gen/
 //! folder"). The options:
 //!
 //! - `--work <dir>`: the folder holding `image/` (read) and `gen/` (written); or `--image <dir>` and `--gen <dir>`;

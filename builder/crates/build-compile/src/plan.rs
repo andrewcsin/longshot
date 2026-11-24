@@ -1,10 +1,10 @@
 //! Every unit the compile builds, with its compiler and flags, and the two links.
 //!
-//! The game's executable is the lift's output (builder/README.md, "The gen/ folder": the units `units.txt` lists, the
-//! function table, the import stubs, the boot constants and the lift's runtime in `gen/rt`), the host in `host/`, and the
-//! libraries it uses (libopus, zstd's decoder, Tracy's client in a Tracy build). The renderer, `longshot_vk.so` /
-//! `longshot_vk.dll`, is a module of its own: `gpu/vk` with Eden's shader recompiler, sirit, Dear ImGui, ReShade's FX
-//! compiler and zbic's zstd.
+//! The game's executable is the lift's output (docs/dev/reference/builder.md, "The gen/ folder": the units `units.txt`
+//! lists, the function table, the import stubs, the boot constants and the lift's runtime in `gen/rt`), the host in
+//! `host/`, and the libraries it uses (libopus, zstd's decoder, Tracy's client in a Tracy build). The renderer,
+//! `longshot_vk.so` / `longshot_vk.dll`, is a module of its own: `gpu/vk` with Eden's shader recompiler, sirit, Dear
+//! ImGui, ReShade's FX compiler and zbic's zstd.
 //!
 //! Nothing is put on a command only to change an object's key: what decides an object without being a flag (a
 //! profile's content) goes in its key ([`Unit::extra`]), and the command stays what the compiler needs.

@@ -7,7 +7,7 @@
 //!     longshot-builder.lock          one build at a time (build_core::lock)
 //!     exefs/                       the game's code modules as read (made again by every build)
 //!     image/                       image.bin, image.json: the read stage's
-//!     gen/                         the lift's (builder/README.md, "The gen/ folder")
+//!     gen/                         the lift's (docs/dev/reference/builder.md, "The gen/ folder")
 //!     build/                       the compile's: objects, the executable, the renderer, compile_state.json
 //!     build_times.json             the builds' times
 //!     build.log                    the last build's log

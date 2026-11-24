@@ -4,21 +4,18 @@
 //! ```text
 //! check [--require [<name> ...]]   the lock read and checked, and a lock without a tool a builder needs refused;
 //!                                  --require: also each line's copy in Longshot's store with its size and SHA-256 (the
-//!                                  release, once tools-publish uploaded what was missing); --require <name>...: those
+//!                                  release, which uploads none: the Make tools workflow does); --require <name>...: also
+//!                                  those tools named
 //! install <folder> [--system <s>] [--cache <folder>] [--only <name> ...]
 //!                                  each tool of the system unpacked at its dest under folder, its stamp in
 //!                                  folder/.tools/<name>: a release's bundle, or a checkout (its tools/, which
 //!                                  `--root <checkout>` takes)
 //! add <name> <version> <archive> [--dest <folder>] [--prefix <folder>] [--system <s>] [--no-upload]
 //!                                  an archive uploaded to the store and written into the lock in place of the tool's
-//!                                  line (dest: tools/<name>); --no-upload: the line only (a pull request's)
-//! missing                          each line whose copy the store lacks, as "<name> <system>"; an error (status 1)
-//!                                  when the store can't be asked, or the sysroot is missing (uploaded by hand)
-//! publish <name> <archive> [--system <s>] [--check-only]
-//!                                  an archive made again from the pins put in the store, only when its SHA-256 and
-//!                                  size are its line's (the release, as BeanTools)
+//!                                  line (dest: tools/<name>); --no-upload: the line only (builder/tools/make.sh's add.sh)
 //! make <folder> --out <archive.tar.zst>
-//!                                  a folder as a tool's archive, the same files giving the same bytes
+//!                                  a folder as a tool's archive, the same files giving the same bytes (builder/tools/
+//!                                  make.sh packs each recipe's with it)
 //! ```
 //!
 //! `--lock <file>` before the command: another lock than the checkout's (the first tools.lock at or above the folder it
@@ -35,8 +32,6 @@ const USAGE: &str = "usage: longshot-builder dev tools [--lock <file>] check [--
        longshot-builder dev tools [--lock <file>] install <folder> [--system <s>] [--cache <folder>] [--only <name> ...]
        longshot-builder dev tools [--lock <file>] add <name> <version> <archive> [--dest <folder>] [--prefix <folder>]
                                                   [--system <s>] [--no-upload]
-       longshot-builder dev tools [--lock <file>] missing
-       longshot-builder dev tools [--lock <file>] publish <name> <archive> [--system <s>] [--check-only]
        longshot-builder dev tools make <folder> --out <archive.tar.zst>";
 
 /// The command line after `tools`: words, options with one value, options with several (until the next option), flags.
@@ -52,7 +47,6 @@ struct Args {
     require: Option<Vec<String>>,
     only: Option<Vec<String>>,
     no_upload: bool,
-    check_only: bool,
 }
 
 fn parse(args: &[String]) -> Result<Args, String> {
@@ -80,7 +74,6 @@ fn parse(args: &[String]) -> Result<Args, String> {
             "--prefix" => a.prefix = Some(value()?),
             "--out" => a.out = Some(value()?.into()),
             "--no-upload" => a.no_upload = true,
-            "--check-only" => a.check_only = true,
             "--require" | "--only" => {
                 let mut names = Vec::new();
                 while i < args.len() && !args[i].starts_with("--") {
@@ -95,10 +88,9 @@ fn parse(args: &[String]) -> Result<Args, String> {
     }
     let n = |want: usize| a.words.len() == want + 1;
     let fits = match a.words.first().map(String::as_str) {
-        Some("check" | "missing") => n(0),
+        Some("check") => n(0),
         Some("install") => n(1),
         Some("add") => n(3),
-        Some("publish") => n(2),
         Some("make") => n(1) && a.out.is_some(),
         _ => false,
     };
@@ -145,41 +137,13 @@ fn check(tools: &[Tool], require: Option<&[String]>) -> bool {
         .collect();
     if !gone.is_empty() {
         eprintln!(
-            "error: not in Longshot's store as tools.lock names them: {}; docs/dev/reference/releases.md, Bumping a tool",
+            "error: not in Longshot's store as tools.lock names them: {}; the Make tools workflow (.forgejo/workflows/\
+             tools.yml) uploads them, docs/dev/reference/releases.md, Bumping a tool",
             gone.join("; ")
         );
         return false;
     }
     true
-}
-
-/// `missing`: each line whose copy the store lacks, as "<name> <system>" (what tools-make makes again from its pins).
-/// Not an answer when the store could not be asked (a line unreached is not called missing: the release would
-/// make and upload it again), and a missing line that can't be made the same twice (the sysroot: tools.lock,
-/// builder/tools/linux-x64/sysroot.sh) is refused: its author uploads it by hand. Either is an error, exit status 1.
-fn missing(tools: &[Tool], exists: impl Fn(&Tool) -> InStore) -> Result<bool, String> {
-    let mut lines = Vec::new();
-    for t in tools.iter().filter(|t| t.urls.get(..2) == Some(&t.store_urls()[..])) {
-        match exists(t) {
-            InStore::There { .. } => {}
-            InStore::Missing if t.name == "sysroot" => {
-                return Err(format!(
-                    "sysroot ({}) is not in Longshot's store, and it can't be made the same twice: upload it by hand \
-                     (`longshot-builder dev tools add sysroot ...` with RELEASE_TOKEN; docs/dev/reference/releases.md, \
-                     Bumping a tool)",
-                    t.system
-                ));
-            }
-            InStore::Missing => lines.push(format!("{} {}", t.name, t.system)),
-            InStore::Unreached(why) => {
-                return Err(format!("Longshot's store could not be asked about {} ({}): {why}", t.name, t.system));
-            }
-        }
-    }
-    for l in lines {
-        println!("{l}");
-    }
-    Ok(true)
 }
 
 fn run_parsed(a: &Args) -> Result<bool, String> {
@@ -206,24 +170,6 @@ fn run_parsed(a: &Args) -> Result<bool, String> {
                 .clone()
                 .unwrap_or_else(|| lock_path.parent().unwrap_or(Path::new(".")).join("build-tools-cache"));
             archive::install(Path::new(&a.words[1]), &chosen, &cache, &store::download)?;
-        }
-        "missing" => return missing(&tools, store::exists),
-        "publish" => {
-            let t = lock::named(&tools, &a.words[1], system)?;
-            let archive_path = Path::new(&a.words[2]);
-            let (sha, size) = archive::sha256_file(archive_path)?;
-            if (sha.as_str(), size) != (t.sha256.as_str(), t.size) {
-                return Err(format!(
-                    "{} ({}): the archive made from its pins is {size} bytes, SHA-256 {sha}; tools.lock names {} bytes, \
-                     {}. Its sources or pins differ from the ones its line was made with, or it is not made the same twice",
-                    t.name, t.system, t.size, t.sha256
-                ));
-            }
-            if a.check_only {
-                println!("{} ({}): the archive tools.lock names", t.name, t.system);
-            } else {
-                store::put(archive_path, t)?;
-            }
         }
         "add" => {
             let (name, version, archive_path) = (&a.words[1], &a.words[2], Path::new(&a.words[3]));
@@ -290,30 +236,10 @@ mod tests {
         assert!(args("install . --system mac").is_err());
         assert!(args("install").is_err());
         assert!(args("make dir").is_err(), "--out is needed");
-        assert!(args("publish sdl a.tar.zst --check-only --system windows-x64").unwrap().check_only);
+        assert!(args("missing").is_err(), "a release uploads no tool: the Make tools workflow does");
+        assert!(args("publish sdl a.tar.zst --system windows-x64").is_err());
         assert!(args("add n 1 a.tar.zst --no-upload").unwrap().no_upload);
         assert!(args("repack x").is_err());
-    }
-
-    #[test]
-    fn missing_is_no_answer_when_the_store_is_not_reached_and_refuses_a_missing_sysroot() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tools.lock");
-        let tools = lock::load(&path).unwrap();
-        assert!(missing(&tools, |_| InStore::There { size: None, sha256: None }).unwrap());
-        assert!(
-            missing(&tools, |t| if t.name == "sysroot" {
-                InStore::There { size: None, sha256: None }
-            } else {
-                InStore::Missing
-            })
-            .unwrap()
-        );
-        let unreached = missing(&tools, |_| InStore::Unreached("not reached".into())).unwrap_err();
-        assert!(unreached.contains("could not be asked"), "{unreached}");
-        let sysroot = missing(&tools, |t| {
-            if t.name == "sysroot" { InStore::Missing } else { InStore::There { size: None, sha256: None } }
-        });
-        assert!(sysroot.unwrap_err().contains("upload it by hand"));
     }
 
     #[test]
@@ -337,38 +263,5 @@ mod tests {
         }
         assert!(!check(&lock::parse(&text).unwrap(), None), "sysroot (linux-x64) is missing");
         assert!(!check(&lock::parse(&text).unwrap(), Some(&["nothing".into()])), "a tool named that is not there");
-    }
-
-    #[test]
-    fn publish_takes_only_the_line_s_archive() {
-        let d = std::env::temp_dir().join(format!("dev-tools-publish-{}", std::process::id()));
-        std::fs::create_dir_all(&d).unwrap();
-        std::fs::write(d.join("a.tar.zst"), b"the archive").unwrap();
-        std::fs::write(d.join("b.tar.zst"), b"another").unwrap();
-        let (sha, size) = archive::sha256_file(&d.join("a.tar.zst")).unwrap();
-        let mut t = Tool {
-            name: "sdl".into(),
-            version: "1".into(),
-            system: "windows-x64".into(),
-            sha256: sha,
-            size,
-            dest: "tools/sdl".into(),
-            prefix: "-".into(),
-            urls: vec![],
-        };
-        t.urls = t.store_urls();
-        std::fs::write(d.join("tools.lock"), t.line() + "\n").unwrap();
-        let lock = d.join("tools.lock").display().to_string();
-        let run_on = |archive: &str| {
-            let a = args(&format!(
-                "--lock {lock} publish sdl {} --system windows-x64 --check-only",
-                d.join(archive).display()
-            ))
-            .unwrap();
-            run_parsed(&a)
-        };
-        assert_eq!(run_on("a.tar.zst"), Ok(true));
-        assert!(run_on("b.tar.zst").is_err());
-        let _ = std::fs::remove_dir_all(&d);
     }
 }

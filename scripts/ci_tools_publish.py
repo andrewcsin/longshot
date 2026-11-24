@@ -1,16 +1,18 @@
-"""The release's tools-publish (.forgejo/workflows/release.yml): the build tools tools-make made again, uploaded into
-Longshot's store, on the deploy runner, which builds and runs no program of the checkout's (this is Python's standard
-library only, read from the commit the release is of).
+"""The Make tools workflow's publish job (.forgejo/workflows/tools.yml): the archives its make job made, twice and the
+same, uploaded into Longshot's store and written as their tools.lock lines, on the deploy runner, which builds and runs
+no program of the checkout's (this is Python's standard library only, read from the commit the workflow runs on).
 
-    python3 -I scripts/ci_tools_publish.py <made> [--lock tools.lock]
+    python3 -I scripts/ci_tools_publish.py <made> [--lock tools.lock] [--write-lock <file>]
 
-<made>/<system>/<name>.tar.zst, each checked to be the archive its tools.lock line names (its size and SHA-256) before
-anything is uploaded, then PUT as that line's copy in the store (the generic package <name>-<system>, its version the
-line's, the file <sha256>-<name>.tar.zst: build-driver's tools/lock.rs Tool::store_url), to FORGEJO_UPLOAD_API's server
-when it is set (past Cloudflare's 100 MB limit), with RELEASE_TOKEN (a token that may write the organization's
-packages). A copy there already is kept when it is the same (a package version's files never change). Then every line
-whose first two URLs are the store's is checked to have its copy there, with its size and SHA-256, as `longshot-builder
-dev tools check --require` checks it. Exit status 1 when something is wrong, 2 for a command line it does not take.
+<made>/<system>/<name>.tar.zst with <name>.version beside it (builder/tools/make.sh --out <made>): each its tools.lock
+line, the version the one its recipe gave, the dest tools/<name>, the prefix -, the URLs the store's copy (the generic
+package <name>-<system>, its version the line's, the file <sha256>-<name>.tar.zst: build-driver's tools/lock.rs
+Tool::store_url). A version tools.lock names already with other bytes is refused before anything is uploaded (a package
+version's files never change: a new version, its *_TRIM in builder/tools/pins.sh). Each is PUT to FORGEJO_UPLOAD_API's
+server when it is set (past Cloudflare's 100 MB limit), with RELEASE_TOKEN (a token that may write the organization's
+packages); a copy there already is kept when it is the same. Then each is checked to be in the store with its size and
+SHA-256, its line printed, and --write-lock writes the lock with those lines in place of their tools' (a pull request's
+tools.lock). Exit status 1 when something is wrong, 2 for a command line it does not take.
 """
 import argparse
 import hashlib
@@ -60,11 +62,6 @@ def read_lock(path):
 def store_path(t):
     return "/api/packages/%s/generic/%s-%s/%s/%s-%s%s" % (OWNER, t["name"], t["system"], t["version"], t["sha256"],
                                                           t["name"], EXT)
-
-
-def in_store(t):
-    """Whether the line's first two URLs are its copies in the store (the edge's, then the server's)"""
-    return t["urls"][:2] == [CDN + store_path(t), SERVER + store_path(t)]
 
 
 def upload_server():
@@ -130,42 +127,84 @@ def put(path, t, token):
     print("%s is in the package registry already" % shown, flush=True)
 
 
-def main(argv=None):
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("made", help="the folder of <system>/<name>.tar.zst, tools-make's artifact")
-    p.add_argument("--lock", default="tools.lock")
-    a = p.parse_args(argv)
-    tools = read_lock(a.lock)
-    made = []
-    for system in sorted(os.listdir(a.made)):
-        for f in sorted(os.listdir(os.path.join(a.made, system))):
-            path = os.path.join(a.made, system, f)
+def line(t):
+    """The tools.lock line of a tool"""
+    return "tool %s %s %s %s %d tools/%s - %s %s" % (t["name"], t["version"], t["system"], t["sha256"], t["size"],
+                                                   t["name"], CDN + store_path(t), SERVER + store_path(t))
+
+
+def made_tools(made, tools):
+    """[(archive path, tool)] of <made>/<system>/<name>.tar.zst and its .version, each checked against the lock"""
+    out = []
+    for system in sorted(os.listdir(made)):
+        if not os.path.isdir(os.path.join(made, system)):
+            continue   # (make.sh's add.sh)
+        for f in sorted(os.listdir(os.path.join(made, system))):
+            path = os.path.join(made, system, f)
+            if f.endswith(".version"):
+                continue
             if system not in SYSTEMS or not f.endswith(EXT) or not os.path.isfile(path) or os.path.islink(path):
                 fail("%s: not <system>/<name>%s" % (path, EXT))
             name = f[:-len(EXT)]
-            line = [t for t in tools if t["name"] == name and t["system"] == system]
-            if len(line) != 1:
-                fail("%s: tools.lock has %d lines for %s (%s)" % (path, len(line), name, system))
-            t = line[0]
+            try:
+                with open(path[:-len(EXT)] + ".version", encoding="utf-8") as v:
+                    version = v.read().strip()
+            except OSError:
+                fail("%s: no %s.version beside it (builder/tools/make.sh writes it)" % (path, name))
+            if not (NAME.match(name) and VERSION.match(version)):
+                fail("%s: not a name and version a tools.lock line takes (%r %r)" % (path, name, version))
             sha, size = sha256_file(path)
-            if (sha, size) != (t["sha256"], t["size"]):
-                fail("%s (%s): the archive made from its pins is %d bytes, SHA-256 %s; tools.lock names %d bytes, %s"
-                     % (name, system, size, sha, t["size"], t["sha256"]))
-            print("%s (%s): the archive tools.lock names" % (name, system), flush=True)
-            made.append((path, t))
-    if not made:
-        fail("%s holds no archive" % a.made)
+            t = {"name": name, "version": version, "system": system, "sha256": sha, "size": size}
+            for old in tools:
+                if (old["name"], old["system"], old["version"]) == (name, system, version) and \
+                        (old["sha256"], old["size"]) != (sha, size):
+                    fail("%s (%s) %s: made %d bytes, SHA-256 %s; tools.lock names that version as %d bytes, %s. A package "
+                         "version's files never change: a new version (its *_TRIM in builder/tools/pins.sh), or the "
+                         "recipe's output made as before" % (name, system, version, size, sha, old["size"], old["sha256"]))
+            out.append((path, t))
+    if not out:
+        fail("%s holds no archive" % made)
+    return out
+
+
+def write_lock(path, src, lines):
+    """src's text with each tool's line in place of its tool's (name and system), the new ones after the last line"""
+    with open(src, encoding="utf-8") as f:
+        text = f.read().splitlines()
+    todo = {(l.split()[1], l.split()[3]): l for l in lines}
+    out = []
+    for old in text:
+        w = old.split()
+        key = (w[1], w[3]) if len(w) > 3 and w[0] == "tool" else None
+        out.append(todo.pop(key) if key in todo else old)
+    out += list(todo.values())
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("\n".join(out) + "\n")
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("made", help="the folder of <system>/<name>.tar.zst and .version, the make job's artifact")
+    p.add_argument("--lock", default="tools.lock")
+    p.add_argument("--write-lock", help="the lock with the made tools' lines written there")
+    a = p.parse_args(argv)
+    made = made_tools(a.made, read_lock(a.lock))
     token = os.environ.get("RELEASE_TOKEN") or ""
     if not token:
         fail("RELEASE_TOKEN is needed (a token with write access to %s's packages)" % OWNER)
     for path, t in made:
         put(path, t, token)
-    missing = [t for t in tools if in_store(t) and listed(t) != (t["size"], t["sha256"])]
+    missing = [t for _, t in made if listed(t) != (t["size"], t["sha256"])]
     for t in missing:
-        print("::error::%s (%s): its copy is not in the store, or not the archive its line names" % (t["name"], t["system"]))
+        print("::error::%s (%s): its copy is not in the store, or not the archive made" % (t["name"], t["system"]))
     if missing:
         return 1
-    print("every tools.lock line's copy is in the store", flush=True)
+    lines = [line(t) for _, t in made]
+    print("every made archive is in the store; its tools.lock lines:", flush=True)
+    for l in lines:
+        print(l)
+    if a.write_lock:
+        write_lock(a.write_lock, a.lock, lines)
     return 0
 
 

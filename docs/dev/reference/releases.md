@@ -87,9 +87,7 @@ tells two builds of one version apart.
 
 | Job | What it does | Run by |
 |---|---|---|
-| The version | names the version: a tag is checked; a push gets the nightly name, after waiting for more merges and only when it brings something for the notes; a tag of a commit released already names that release. Then, only when there is a version, checks `tools.lock` has every tool the packs carry and lists the lines whose copy Longshot's store lacks | `release.py check-tag`, `released-as`, `nightly-age`, `nightly-news`, `nightly-name`, then `longshot-builder dev tools check`, `dev tools missing` (a builder built first) |
-| The missing build tools | only when a line's copy is missing: makes those tools again from their pins in Ubuntu 22.04 and checks each is the archive its line names | `builder/tools/make.sh <system>/<name> ...`, `longshot-builder dev tools publish --check-only` |
-| The missing build tools, uploaded | on the deploy runner, with no Rust compiled: checks each archive against its line again, uploads them as BeanTools with the sealed `PACKAGES_TOKEN_SEALED`, then checks every line's copy is there. The `longshot-builder` jobs wait for both | `scripts/ci_tools_publish.py` (Python's standard library) |
+| The version | names the version: a tag is checked; a push gets the nightly name, after waiting for more merges and only when it brings something for the notes; a tag of a commit released already names that release. Then, only when there is a version, checks `tools.lock` has every tool the packs carry and every line's archive is in Longshot's store with its size and SHA-256: a release uploads no tool, and stops on a line whose archive isn't there ([bumping a tool](#bumping-a-tool)) | `release.py check-tag`, `released-as`, `nightly-age`, `nightly-news`, `nightly-name`, then `longshot-builder dev tools check`, `dev tools check --require` (a builder built first) |
 | longshot-builder (Linux) | builds a longshot-builder for the runner, installs `tools.lock`'s linux-x64 tools with it, builds the third-party objects and RenHDrum, packs the sources, objects and tools (`dev release sources`), builds the static (musl) program with the pack inside, starts a player's build's dry run from it, makes the stamps, the deltas from the channel's last 5 releases and a nightly's from the latest stable (their full files through `RELEASE_UPLOAD_API` when the runner reaches it; fewer than 5 while more releases have the platform's files is a warning, and so is the latest stable's file that could not be had, though no stable with it yet is not) and the manifest, zips RecompLauncher's file, uploads all of it, then compiles the Vulkan back end to check it (with and without AMD FSR 4). No cache is restored | `build-linux.yml`: `scripts/longshot_builder.py build`, then that builder's `dev tools install`, `dev release sources`, `build --sources`, `dev release dry-run`, `dev release files` (which runs `fetch-bases`, then `deltas`), `dev release recomplauncher` |
 | longshot-builder (Windows) | the same for windows-x64, cross-built on Linux with llvm-mingw's Linux build, checked under Wine; the back end's build check is a job of its own, which restores no cache and uploads nothing | `build-windows.yml`: `scripts/longshot_builder.py llvm-mingw`, `build`, `check`; the runner's builder's `dev release sources`, `unpack`, `dry-run`, `files`, `recomplauncher` |
 | Sign and publish | on the deploy runner, which compiles nothing: checks every platform's files are there (RecompLauncher's zips too), writes and signs `SHA256SUMS`, checks the signature with the key the launcher trusts, writes the notes, uploads everything to a draft and publishes it; a nightly also deletes the nightlies past the newest 20 that are 5 days old or more | `release.py sums`, `sign`, `verify`, `notes`, `publish`, `prune` |
@@ -264,14 +262,15 @@ release trimmed by `trim_llvm_mingw`; `windows-x64/cpm.sh` with `dav1d.sh`, `sdl
 each with `longshot-builder dev tools make`: sorted, every time and owner fixed, zstd 1.5.7 at `-19 --long=27`. `lib.sh`
 builds that zstd and the nasm FFmpeg and dav1d are assembled with (2.16.03) from their pins, so a PC's own changes
 nothing. `docker.sh` runs `make.sh` in `builder/tools/Dockerfile`'s Ubuntu 22.04 on any distribution.
-The sysroot is the build system's files of the day: it is never made the same twice, so a new one is uploaded by hand.
+The sysroot is the build system's files of the day: its version carries the date, and it comes out the same twice only
+within a day on one system, which is what the Make tools workflow checks.
 
 **The compiler is LLVM's own release, trimmed.** Linux's `llvm` is 96.3 MB compressed and 407 MB unpacked: its
 `clang-23` is LLVM's static build, which carries every LLVM target. A clang and lld of our own, built from the pinned
 LLVM source with only the targets the build needs (X86, plus AArch64 for the synthetic-game test) as LLVM's single
 multi-call driver, would be about half that: an estimated 40-50 MB compressed and 170-190 MB unpacked. It is planned
 as a recipe of `builder/tools/` that builds it the same
-every time, uploaded by the release's `tools-make` and `tools-publish` like the other tools, `tools.lock` then naming
+every time, made and uploaded by the Make tools workflow like the other tools, `tools.lock` then naming
 it. Its cost: an LLVM build of 1.5 to 3 hours in CI on each LLVM bump. Not done yet.
 
 The release puts every tool in its `longshot-builder` (`longshot-builder dev tools install <bundle> --system <s>` unpacks each at its dest,
@@ -289,32 +288,37 @@ folder's `longshot_version.txt`.
 
 ### Bumping a tool
 
-A bump is a pull request that changes the tool's line (`build(windows): llvm-mingw 20261201`), made from the pins:
+Using the tools needs none of this: `tools.lock` and `longshot-builder dev tools install` (`mise run tools`) are all CI
+and developers run. Making them is for whoever bumps a pin. A bump is two pull requests:
 
-1. Change the pin (the version and its SHA-256) in `builder/tools/pins.sh`; for a trimmed
-   toolchain whose kept files change, its `LLVM_TRIM` or `LLVM_MINGW_TRIM`. For llvm-mingw, also
+1. **The pin.** Change it (the version and its SHA-256) in `builder/tools/pins.sh`, and its recipe if what it keeps
+   changes, with its `LLVM_TRIM` or `LLVM_MINGW_TRIM` for a trimmed toolchain. For llvm-mingw, also
    `LLVM_MINGW_LINUX_SHA256` there, the same release's Linux build CI cross-builds with (`scripts/longshot_builder.py
-   llvm-mingw` reads both; `tests/test_windows_on_linux.py` checks tools.lock's line is that release).
-2. Make the archives: `builder/tools/make.sh <system>/<name> ...` in Ubuntu 22.04 (`builder/tools/docker.sh <system>/<name>
-   ...`). It writes the `longshot-builder dev tools add ... --no-upload` lines to `add.sh` beside the archives
-   (`build-linux/tools-made/`): run the ones for the tools you changed.
-3. Check nothing made from the game is in it, and build the game with it (`mise run tools`, then a build).
+   llvm-mingw` reads both; `tests/test_windows_on_linux.py` checks tools.lock's line is that release). Try it locally
+   with `builder/tools/docker.sh --check <system>/<name>` (Ubuntu 22.04 in a container; `builder/tools/make.sh` on an
+   Ubuntu 22.04 PC), and on the pull request's branch with the Make tools workflow, which makes it twice and uploads
+   nothing off `main`. Check nothing made from the game is in it, and build the game with it: `make.sh` writes the
+   `longshot-builder dev tools add ... --no-upload` lines that put it in a checkout's `tools.lock` to `add.sh` beside
+   the archives (`build-linux/tools-made/`), then `mise run tools` and a build.
+2. **The archive.** Once the pin is on `main`, start the Make tools workflow there (*Actions* > *Make tools* > *Run
+   workflow*, its input `<system>/<name> ...` or `all`). Its make job makes each archive with its recipe in Ubuntu
+   22.04, makes it again from nothing but the downloads and stops unless the two are the same bytes; its publish job,
+   on the deploy runner and on `main` only, uploads them as BeanTools with the sealed `PACKAGES_TOKEN_SEALED`
+   (`scripts/ci_tools_publish.py`, Python's standard library: it compiles and runs nothing of the checkout's), checks
+   each is in the store, and gives `tools.lock` with their lines in the run's summary and as the artifact `tools-lock`.
+3. **The line.** Commit that `tools.lock` in a pull request (`build(windows): llvm-mingw 20261201`). The next release
+   carries the new tool.
 
-CI remakes a tool only on a release run (a push to `main` or a `v*` tag, `release.yml`), and only when its line's copy
-is not in Longshot's store yet (`dev tools missing`, in the version job, which stops the run when the store can't be
-asked, after three tries, rather than call every line missing, and when the sysroot is the one missing: it is
-uploaded by hand): then `tools-make` makes the archive again from
-the same pins, checks it is the one the line names, and `tools-publish` uploads it, no one's own token. A pull request
-makes and uploads nothing. A tool whose copy is in the store already is never made again: its archive is what was
-uploaded first, checked by the SHA-256 its line names. Every line's first two URLs must be the store's
-(`dev tools check` refuses any other, the sysroot's too), and before any build the release checks every copy is there
-with its size and SHA-256 (`dev tools check --require`: in the version job when nothing was missing, else after
-`tools-publish`). A line whose archive cannot be made the same twice (the sysroot) is uploaded by its author (`dev tools add` without `--no-upload`, with `RELEASE_TOKEN` and, past 100 MB,
-`FORGEJO_UPLOAD_API`). Finish with `dev tools check --require` once the store has them. Every one of these is the
-builder's (`longshot-builder dev tools`, the one reader of `tools.lock`: build-driver's `tools/`); each job of the release
-that runs one builds a `longshot-builder` first, which needs none of the tools to be built. `tools-publish`, on the
-deploy runner, is the exception: it compiles nothing, and `scripts/ci_tools_publish.py` makes the same checks and the
-same upload (`dev tools publish`, `dev tools check --require`) in Python's standard library. Play profiles are not tools: they are committed in `assets/profiles/`.
+A package version's files never change, and are never pruned: an archive whose version `tools.lock` names already must
+be that line's bytes (`make.sh` and `ci_tools_publish.py` refuse another), so a recipe that keeps other files takes a
+new version (its `*_TRIM`). Every line's first two URLs must be the store's (`dev tools check` refuses any other), and
+before any build the release checks every line's archive is there with its size and SHA-256 (`dev tools check
+--require`, in the version job): a release only downloads tools. A line whose archive is not there stops it with "a
+tools.lock line's archive is not in Longshot's store": run the Make tools workflow for it. Every one of these is the
+builder's (`longshot-builder dev tools`, the one reader of `tools.lock`: build-driver's `tools/`); each job that runs
+one builds a `longshot-builder` first, which needs none of the tools to be built. In an emergency an archive can be
+uploaded by hand: `dev tools add` without `--no-upload`, with `RELEASE_TOKEN` (`write:package`) and, past 100 MB,
+`FORGEJO_UPLOAD_API`. Play profiles are not tools: they are committed in `assets/profiles/`.
 
 RenHDrum isn't a tool either. The release builds `renhdrum.dll` and `renhdrum.so` from `third_party/renhdrum`
 (`scripts/renhdrum.py build` in `build-windows.yml` and `build-linux.yml`, with a pinned Rust, its build crate by its
@@ -415,7 +419,7 @@ What a repository needs before its first release (the organization's secret is s
    them. `longshot-builder dev tools` and `release.py` run by hand (`add`, `publish`, `prune`) take your own token as
    `RELEASE_TOKEN`.
    `PACKAGES_TOKEN_SEALED`: the token of BeanTools (an account in a team with *Packages: Write* alone, `write:package`),
-   sealed the same way; `tools-publish` opens it on the deploy runner only.
+   sealed the same way; the Make tools workflow's publish job opens it on the deploy runner only.
 3. **The upload address.** Uploads through Cloudflare are cut at 100 MB, and the Linux `longshot-builder` is larger. Set the
    organization variable `RELEASE_UPLOAD_API` (passed to `release.py` as `FORGEJO_UPLOAD_API`, since Forgejo refuses
    variable names that start with `FORGEJO_`) to the API without Cloudflare, as the runners reach it. Unset, uploads go
@@ -425,8 +429,8 @@ What a repository needs before its first release (the organization's secret is s
    `SHA256SUMS` are accepted.
 5. **Actions and runners:** Actions enabled on the repository, and Linux runners registered (the Windows files are
    cross-built on Linux; the runners are in [CI](ci.md#runners)).
-6. **The tools' packages:** every line's archive in the store (`tools-publish` uploads what the pins make again; the
-   sysroot by hand), so that `longshot-builder dev tools check --require` passes.
+6. **The tools' packages:** every line's archive in the store (the Make tools workflow uploads them), so that
+   `longshot-builder dev tools check --require` passes.
 7. **Try it** on a fork, or with a throwaway key: `LONGSHOT_LAUNCHER_TRUST=<test .pub.pem>` makes a launcher accept a
    release signed with it.
 
@@ -446,7 +450,8 @@ What a repository needs before its first release (the organization's secret is s
 | *Publish*: HTTP 401/403 | the run isn't a push to this repository: release from a tag or push here only |
 | "is already published" | a re-run of a released version: nothing to do |
 | *The version*: "tools.lock is missing" | [bump the tool](#bumping-a-tool) |
-| *The missing build tools*: "the archive made from its pins is ... bytes" | its pins or sources changed since its line was made, or it isn't made the same twice: make the line again, or upload its author's archive by hand |
+| *The version*: "a tools.lock line's archive is not in Longshot's store" | run the Make tools workflow on `main` for that tool, or fix the line ([bumping a tool](#bumping-a-tool)) |
+| *Make tools*: "is not made the same twice" or "A package version's files never change" | the recipe's output depends on something unpinned (a time stamp, a path, the system's own tool), or its files changed under a version already in the store: fix the recipe, or give it a new version (its `*_TRIM`) |
 | Too many nightlies | the prune failed on a protected `nightly-*` tag: unprotect it, or `RELEASE_TOKEN=<token> release.py prune` |
 | `next` or `notes`: "git-cliff is needed" | `export GIT_CLIFF=$(python -I ../Tooling/scripts/release.py git-cliff <folder>)` |
 | A launcher offers nothing on a channel | `release.py channels`, then check that release's files and signature |
@@ -460,7 +465,7 @@ What a repository needs before its first release (the organization's secret is s
 | Tool | What it does |
 |---|---|
 | `python -I ../Tooling/scripts/release.py` | versions (`next`, `check-tag`, `nightly-name`), notes, sums and signatures (`sums`, `sign`, `verify`, `keygen`), publishing (`publish`, `prune`, `released-as`, `channels`); `--help` lists all |
-| `longshot-builder dev tools` | `tools.lock`: `check`, `install`, `add`, `missing`, `publish`, `make` (`cargo run --release -p longshot-builder -- dev tools ...`; `mise run tools` installs this system's into the checkout) |
+| `longshot-builder dev tools` | `tools.lock`: `check`, `install`, `add`, `make` (`cargo run --release -p longshot-builder -- dev tools ...`; `mise run tools` installs this system's into the checkout) |
 | `python -I scripts/longshot_builder.py` | what must run before there is a builder: `longshot-builder` per platform with the pinned Rust (`build`), its headers checked (`check`), the pinned llvm-mingw that links the Windows one (`llvm-mingw`) |
 | `longshot-builder dev release` | the release's packaging, by a builder already built: the pack it carries (`sources`, `unpack`: build-driver's `sources.rs` writes and reads it), a player's build's dry run (`dry-run`), the earlier releases' files (`fetch-bases`), the deltas and the manifest (`deltas`; `files`: the stamps, `fetch-bases` and `deltas` together), RecompLauncher's zip (`recomplauncher`); `dev release --help` |
 | `builder/tools/make.sh`, `docker.sh` | the build tools' archives, each made from its pins by its recipe (`make.sh linux-x64/sdl2 ...`, `all`; `--check` makes each twice); `docker.sh` in an Ubuntu 22.04 container |

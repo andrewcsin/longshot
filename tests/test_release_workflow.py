@@ -1,9 +1,10 @@
 """Game-free checks of the release's workflows (.forgejo/workflows/release.yml, build-linux.yml, build-windows.yml;
-docs/dev/reference/releases.md): the jobs on the deploy runner, which opens the sealed secrets, compile no Rust and run no
-program the checkout builds, and give each secret to the steps that use it only; the jobs that make the release's files
-restore no cache and upload them before any build check runs; the version is decided before tools.lock is read; and
-scripts/ci_tools_publish.py refuses an archive that is not its tools.lock line's before it uploads anything. Reads the
-files, runs nothing over the network.
+docs/dev/reference/releases.md) and of the Make tools workflow (tools.yml): the jobs on the deploy runner, which opens the
+sealed secrets, compile no Rust and run no program the checkout builds, and give each secret to the steps that use it
+only; the jobs that make the release's files restore no cache and upload them before any build check runs; the version
+is decided before tools.lock is read; a release uploads no tool and stops on a line whose archive is not in the store;
+tools.yml uploads only on main, what its make job made twice; and scripts/ci_tools_publish.py refuses an archive whose
+version tools.lock names with other bytes before it uploads anything. Reads the files, runs nothing over the network.
 
 Run with: python -I tests/test_release_workflow.py
 """
@@ -49,21 +50,46 @@ def module(name, path):
 
 class ReleaseWorkflowTests(unittest.TestCase):
     def test_the_deploy_runner_builds_nothing(self):
-        release = jobs(text("release.yml"))
-        for name in ("publish", "tools-publish"):
-            job = release[name]
-            with self.subTest(name):
+        for workflow, name in (("release.yml", "publish"), ("tools.yml", "publish")):
+            job = jobs(text(workflow))[name]
+            with self.subTest(workflow=workflow, job=name):
                 self.assertIn("runs-on: deploy", job)
                 self.assertNotIn("cargo", job)
                 self.assertNotIn("ci_rust.sh", job)
                 self.assertNotIn("target/debug", job)
                 self.assertNotIn("longshot-builder dev", job)
+                self.assertNotIn("make.sh", job)
                 # (the secrets in the steps that open or use them, not the job's env, which every step sees)
                 env = job_env(job)
                 self.assertNotIn("secrets.", env)
                 self.assertNotIn("forgejo.token", env)
                 self.assertNotIn("RELEASE_TOKEN", env)
-        self.assertIn("python3 -I scripts/ci_tools_publish.py made --lock tools.lock", release["tools-publish"])
+        self.assertIn("python3 -I scripts/ci_tools_publish.py made --lock tools.lock", jobs(text("tools.yml"))["publish"])
+
+    def test_a_release_uploads_no_tool(self):
+        release = text("release.yml")
+        self.assertEqual(sorted(jobs(release)), ["linux", "publish", "version", "windows"])
+        for gone in ("PACKAGES_TOKEN", "ci_tools_publish", "make.sh", "dev tools missing", "dev tools publish"):
+            self.assertNotIn(gone, release)
+        tools = jobs(release)["version"]
+        tools = tools[tools.index("- name: The tools"):]
+        self.assertIn("$TOOLS check --require", tools)
+        self.assertIn("Run the Make tools workflow", tools)
+
+    def test_the_make_tools_workflow(self):
+        wf = text("tools.yml")
+        self.assertRegex(wf, r"(?m)^on:\n  workflow_dispatch:\n")
+        self.assertNotRegex(wf, r"(?m)^  (push|pull_request|schedule):")
+        make, publish = jobs(wf)["make"], jobs(wf)["publish"]
+        self.assertIn("builder/tools/make.sh --out made --check", make)
+        self.assertNotIn("secrets.", make)
+        # (the input reaches the script through env, never pasted into it)
+        self.assertNotRegex(make, r"run:[^\n]*\$\{\{ *inputs")
+        self.assertIn("WANTED: ${{ inputs.tools }}", make)
+        self.assertIn("if: github.ref == 'refs/heads/main'", publish)
+        self.assertIn("needs: make", publish)
+        self.assertIn("secrets.PACKAGES_TOKEN_SEALED", publish)
+        self.assertIn("enable-openid-connect: true", publish)
 
     def test_the_builds_restore_no_cache_and_upload_before_the_checks(self):
         for name, artifact in (("build-linux.yml", "longshot-builder-linux"), ("build-windows.yml", "longshot-builder-windows")):
@@ -96,26 +122,30 @@ class ToolsPublishTests(unittest.TestCase):
         self.dir = tempfile.mkdtemp(prefix="ci-tools-publish-")
         self.addCleanup(shutil.rmtree, self.dir, True)
 
-    def lock(self, name, system, sha, size):
-        t = {"name": name, "version": "1.0", "system": system, "sha256": sha, "size": size}
-        path = self.p.store_path(t)
+    def lock(self, *tools):
+        """A lock of (name, version, system, sha, size) lines"""
         lock = os.path.join(self.dir, "tools.lock")
         with open(lock, "w", encoding="utf-8") as f:
-            f.write("# a comment\ntool %s 1.0 %s %s %d tools/%s - %s %s\n" % (
-                name, system, sha, size, name, self.p.CDN + path, self.p.SERVER + path))
+            f.write("# a comment\n")
+            for name, version, system, sha, size in tools:
+                f.write(self.p.line({"name": name, "version": version, "system": system, "sha256": sha, "size": size}) + "\n")
         return lock
 
-    def made(self, system, name, data):
+    def made(self, system, name, version, data):
         d = os.path.join(self.dir, "made", system)
         os.makedirs(d, exist_ok=True)
         with open(os.path.join(d, name + ".tar.zst"), "wb") as f:
             f.write(data)
+        with open(os.path.join(d, name + ".version"), "w", encoding="utf-8") as f:
+            f.write(version + "\n")
+        with open(os.path.join(self.dir, "made", "add.sh"), "w", encoding="utf-8") as f:
+            f.write("# make.sh's\n")
         return os.path.join(self.dir, "made")
 
-    def run_it(self, *args):
+    def run_it(self, *args, listed=None):
         out = io.StringIO()
         with contextlib.redirect_stdout(out), mock.patch.object(self.p, "put") as put, \
-                mock.patch.object(self.p, "listed", return_value=None), \
+                mock.patch.object(self.p, "listed", side_effect=listed or (lambda t: None)), \
                 mock.patch.dict(os.environ, {"RELEASE_TOKEN": "t"}):
             try:
                 rc = self.p.main(list(args))
@@ -123,20 +153,44 @@ class ToolsPublishTests(unittest.TestCase):
                 rc = e.code
         return rc, out.getvalue(), put
 
-    def test_an_archive_not_its_lines_is_refused_before_any_upload(self):
-        lock = self.lock("sdl", "windows-x64", "0" * 64, 3)
-        rc, out, put = self.run_it(self.made("windows-x64", "sdl", b"abc"), "--lock", lock)
+    def test_a_version_the_lock_names_with_other_bytes_is_refused_before_any_upload(self):
+        lock = self.lock(("sdl", "1.0", "windows-x64", "0" * 64, 3))
+        rc, out, put = self.run_it(self.made("windows-x64", "sdl", "1.0", b"abc"), "--lock", lock)
         self.assertEqual(rc, 1)
-        self.assertIn("tools.lock names 3 bytes", out)
+        self.assertIn("A package version's files never change", out)
         put.assert_not_called()
 
-    def test_its_line_s_archive_is_uploaded_then_checked(self):
+    def test_a_new_version_is_uploaded_checked_and_written_into_the_lock(self):
         data = b"abc"
-        lock = self.lock("sdl", "windows-x64", hashlib.sha256(data).hexdigest(), len(data))
-        rc, out, put = self.run_it(self.made("windows-x64", "sdl", data), "--lock", lock)
+        sha = hashlib.sha256(data).hexdigest()
+        lock = self.lock(("sdl", "1.0", "windows-x64", "0" * 64, 3), ("cpm", "1.0", "windows-x64", "1" * 64, 4))
+        made = self.made("windows-x64", "sdl", "2.0", data)
+        new = os.path.join(self.dir, "new.lock")
+        rc, out, put = self.run_it(made, "--lock", lock, "--write-lock", new, listed=lambda t: (t["size"], t["sha256"]))
+        self.assertEqual(rc, 0, out)
+        put.assert_called_once()
+        want = self.p.line({"name": "sdl", "version": "2.0", "system": "windows-x64", "sha256": sha, "size": 3})
+        self.assertIn(want, out)
+        with open(new, encoding="utf-8") as f:
+            lines = f.read().splitlines()
+        self.assertEqual(lines[0], "# a comment")
+        self.assertEqual(lines[1], want, "in place of the tool's old line")
+        self.assertTrue(lines[2].startswith("tool cpm 1.0 windows-x64 "), "the other lines kept")
+
+    def test_an_upload_not_in_the_store_after_fails(self):
+        lock = self.lock()
+        rc, out, put = self.run_it(self.made("linux-x64", "sdl2", "2.0", b"abc"), "--lock", lock)
         put.assert_called_once()
         self.assertEqual(rc, 1, "listed() answers none: the copy is not in the store")
         self.assertIn("its copy is not in the store", out)
+
+    def test_an_archive_without_its_version_is_refused(self):
+        made = self.made("linux-x64", "sdl2", "2.0", b"abc")
+        os.remove(os.path.join(made, "linux-x64", "sdl2.version"))
+        rc, out, put = self.run_it(made, "--lock", self.lock())
+        self.assertEqual(rc, 1)
+        self.assertIn("no sdl2.version", out)
+        put.assert_not_called()
 
     def test_the_upload_goes_to_the_upload_api(self):
         with mock.patch.dict(os.environ, {"FORGEJO_UPLOAD_API": "http://10.0.0.2:3000/api/v1"}):
@@ -153,10 +207,12 @@ class ToolsPublishTests(unittest.TestCase):
         self.assertEqual(self.p.store_path(t),
                          "/api/packages/MagicBeanDev/generic/llvm-linux-x64/23.1.5-x64-1/%s-llvm.tar.zst" % ("a" * 64))
 
-    def test_the_real_lock_reads(self):
+    def test_the_real_lock_s_lines_are_the_ones_it_writes(self):
+        lines = [l for l in (ROOT / "tools.lock").read_text(encoding="utf-8").splitlines() if l.startswith("tool ")]
         tools = self.p.read_lock(str(ROOT / "tools.lock"))
-        self.assertTrue(tools)
-        self.assertTrue(all(self.p.in_store(t) for t in tools), "every line's first URLs are the store's")
+        self.assertEqual(len(tools), len(lines))
+        for t, l in zip(tools, lines):
+            self.assertEqual(self.p.line(t), l)
 
 
 if __name__ == "__main__":

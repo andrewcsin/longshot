@@ -26,6 +26,10 @@ unsafe fn table<'a, T>(table: *const c_void) -> Option<&'a T> {
 }
 
 /// `rules.lifeHit`: the life to write (`next` as the game had it unless a damage rule applies).
+///
+/// # Safety
+///
+/// `t` is null or the [`LifeTable`] `oot` published for this site, kept alive while the site can hold it.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn hos_rules_life(
     _c: *mut Ctx,
@@ -50,6 +54,10 @@ pub extern "C" fn hos_rules_hit(target: u64, old: u32, hit: u32) -> u32 {
 }
 
 /// `rules.lifeInitMax`: the maximum life to store.
+///
+/// # Safety
+///
+/// `t` is null or the [`SpawnTable`] `oot` published for this site, kept alive while the site can hold it.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn hos_rules_spawn_max(
     _c: *mut Ctx,
@@ -72,6 +80,10 @@ pub extern "C" fn hos_rules_spawn_life(_c: *mut Ctx, _t: *const c_void, target: 
 }
 
 /// `rules.heal`, `rules.fall`, `rules.rupees`: the amount to keep.
+///
+/// # Safety
+///
+/// `t` is null or the [`ScaleTable`] `oot` published for this site, kept alive while the site can hold it.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn hos_rules_scale(_c: *mut Ctx, t: *const c_void, key: u32, value: u32) -> u32 {
     // SAFETY: the site hands its kind's published scale table.
@@ -82,6 +94,10 @@ pub unsafe extern "C" fn hos_rules_scale(_c: *mut Ctx, t: *const c_void, key: u3
 }
 
 /// `rules.price`, `rules.priceOther`: the price a shop asks.
+///
+/// # Safety
+///
+/// `t` is null or the [`PriceTable`] `oot` published for this site, kept alive while the site can hold it.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn hos_rules_price(
     _c: *mut Ctx,
@@ -99,6 +115,10 @@ pub unsafe extern "C" fn hos_rules_price(
 }
 
 /// `rules.bottle`: the content to fill a bottle with.
+///
+/// # Safety
+///
+/// `t` is null or the [`BottleTable`] `oot` published for this site, kept alive while the site can hold it.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn hos_rules_bottle(_c: *mut Ctx, t: *const c_void, content: u32) -> u32 {
     // SAFETY: the site hands the published rules.bottles table.
@@ -109,6 +129,10 @@ pub unsafe extern "C" fn hos_rules_bottle(_c: *mut Ctx, t: *const c_void, conten
 }
 
 /// `rewards.drop`, `rewards.dropOther`: what a placement gives, written over the drop's name.
+///
+/// # Safety
+///
+/// `t` is null or the [`RewardTable`] `oot` published for this site, kept alive while the site can hold it.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn hos_rewards_drop(_c: *mut Ctx, t: *const c_void, drop: u64, info: u64) {
     // SAFETY: the site hands the published rewards.drop table.
@@ -118,6 +142,10 @@ pub unsafe extern "C" fn hos_rewards_drop(_c: *mut Ctx, t: *const c_void, drop: 
 }
 
 /// `rewards.gift`: what an event gives.
+///
+/// # Safety
+///
+/// `t` is null or the [`GiftTable`] `oot` published for this site, kept alive while the site can hold it.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn hos_rewards_gift(_c: *mut Ctx, t: *const c_void, frame: u64, node: u64) {
     // SAFETY: the site hands the published rewards.gift table.
@@ -133,6 +161,11 @@ pub extern "C" fn hos_rewards_gift_count(_c: *mut Ctx, _t: *const c_void, frame:
 }
 
 /// `actors.write`: the mods' pending writes to this actor, made the game's own way on this thread.
+///
+/// # Safety
+///
+/// `t` is null or the [`WriteTable`] `oot` published for this site, kept alive while the site can hold it; `c`
+/// is null or the calling site's own live context.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn hos_actor_writes(c: *mut Ctx, t: *const c_void, actor: u64) {
     // SAFETY: the site hands the published actors.writes table, and its own live context.
@@ -141,6 +174,11 @@ pub unsafe extern "C" fn hos_actor_writes(c: *mut Ctx, t: *const c_void, actor: 
 }
 
 /// `actors.bind`: the mods' attachments asked for this actor, at the entry of its frame.
+///
+/// # Safety
+///
+/// `t` is null or the [`BindTable`] `oot` published for this site, kept alive while the site can hold it; `c`
+/// is null or the calling site's own live context.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn hos_actor_binds(c: *mut Ctx, t: *const c_void, actor: u64) {
     // SAFETY: the site hands the published actors.binds table, and its own live context.
@@ -149,6 +187,10 @@ pub unsafe extern "C" fn hos_actor_binds(c: *mut Ctx, t: *const c_void, actor: u
 }
 
 /// `actors.light`: a lit bomb's answer to QueryShootableGetState.
+///
+/// # Safety
+///
+/// `t` is null or the [`LightTable`] `oot` published for this site, kept alive while the site can hold it.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn hos_actor_lights(_c: *mut Ctx, t: *const c_void, slot: u64, state: u32) -> u32 {
     // SAFETY: the site hands the published actors.lights table.
@@ -159,6 +201,10 @@ pub unsafe extern "C" fn hos_actor_lights(_c: *mut Ctx, t: *const c_void, slot: 
 }
 
 /// `actors.answers.*`: a mod's answer to a behaviour-tree query, at the query's store.
+///
+/// # Safety
+///
+/// `t` is null or the [`AnswerTable`] `oot` published for this site, kept alive while the site can hold it.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn hos_query_answer(_c: *mut Ctx, t: *const c_void, node: u64, answer: u32) -> u32 {
     // SAFETY: the site hands its query's published answers table.

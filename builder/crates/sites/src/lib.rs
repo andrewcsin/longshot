@@ -25,6 +25,7 @@ mod place;
 mod resolve;
 mod signature;
 mod table;
+pub mod vslot;
 
 pub use code::{Function, InsnKind, Lift, Space};
 pub use host::{HostList, HostValue};
@@ -223,13 +224,8 @@ pub fn apply(tables: &Tables, image: &Image, plan: &Plan) -> Result<Option<(Vec<
             not_in(&host.outcome, &decides)
         )));
     }
-    let later: Vec<&str> = sites.iter().filter(|s| s.code().is_none()).map(|s| s.name.as_str()).collect();
-    if !later.is_empty() {
-        return Err(ResolveError::Host(format!(
-            "{}: vslot sites are part of the format but not implemented yet: take them out of the table for now",
-            later.join(", ")
-        )));
-    }
+    // (a vslot site is hooked at run time, in its slot: nothing in the code, its slot checked here)
+    vslot::locate(&sites, image, plan).map_err(ResolveError::DoNotFit)?;
     let lift = Lift::new(image, plan);
     let mut found = Found::new();
     let mut modules: Vec<&str> = sites.iter().map(|s| s.module.as_str()).collect();
@@ -256,9 +252,13 @@ pub fn named(tables: &Tables, image: &Image, plan: &Plan) -> Result<Vec<Named>, 
     if id.is_empty() || !path.is_file() {
         return Ok(Vec::new());
     }
-    let locs = parse_named(&tables.read(&path)?, &tables.shown(&path), Some(&id))?;
+    let mut locs = parse_named(&tables.read(&path)?, &tables.shown(&path), Some(&id))?;
+    // (each vslot site's slot, for the game to put its thunk in: `vslot.<name>`)
+    let host = tables.host()?;
+    let sites = load(tables, &id, host.as_ref())?.unwrap_or_default();
+    let slots = vslot::locate(&sites, image, plan).map_err(ResolveError::DoNotFit)?;
     if locs.is_empty() {
-        return Ok(locs);
+        return Ok(slots);
     }
     let list_path = tables.game_list();
     let list = if list_path.is_file() { Some(game_list(&tables.read(&list_path)?)) } else { None };
@@ -266,6 +266,7 @@ pub fn named(tables: &Tables, image: &Image, plan: &Plan) -> Result<Vec<Named>, 
     if !bad.is_empty() {
         return Err(ResolveError::Named(bad));
     }
+    locs.extend(slots);
     Ok(locs)
 }
 

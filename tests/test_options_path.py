@@ -6,6 +6,7 @@ placeholder files only.
 - HOS_OPTIONS_FILE names the file (relative: to the working folder);
 - --user <folder>: in that folder; relative, to the game folder when the game is started with nothing (it goes there), else to
   the working folder; --romfs and --compile-shaders take their values, and an image named first is not the user folder;
+- else a profile (LONGSHOT_PROFILE, longshot-builder's play): its settings.ini (and the copy below goes there);
 - no --user (RecompLauncher, a shortcut, the tools): beside the game, as before, whatever the working folder;
 - chosen once;
 - the copy: the game folder's file (a build's from before) into the user folder when that has none, and the log says where the
@@ -126,7 +127,8 @@ def main():
         cwd.mkdir()
 
         def run(game, *args, carry=False, recover=False, kill=0, **env):
-            e = {k: v for k, v in os.environ.items() if k not in ("HOS_OPTIONS_FILE", "T_CARRY", "T_RECOVER", "T_KILL", "T_USER")}
+            e = {k: v for k, v in os.environ.items()
+                 if k not in ("HOS_OPTIONS_FILE", "LONGSHOT_PROFILE", "T_CARRY", "T_RECOVER", "T_KILL", "T_USER")}
             if carry:
                 e["T_CARRY"] = "1"
             if recover:
@@ -155,6 +157,15 @@ def main():
         want(run(g, "image.bin", "--user", "rel")[0], cwd / "rel" / "longshot_options.ini", "--user relative with an image")
         want(run(g, "--user", str(tmp / "u"), HOS_OPTIONS_FILE=str(tmp / "own.ini"))[0], tmp / "own.ini", "HOS_OPTIONS_FILE")
         want(run(g, HOS_OPTIONS_FILE="own.ini")[0], cwd / "own.ini", "HOS_OPTIONS_FILE relative")
+        # a profile (LONGSHOT_PROFILE, longshot-builder's play): its settings.ini; --user and HOS_OPTIONS_FILE still win
+        prof = tmp / "profiles" / "ann"
+        want(run(g, LONGSHOT_PROFILE=str(prof))[0], prof / "settings.ini", "a profile")
+        want(run(g, LONGSHOT_PROFILE=str(prof) + os.sep)[0], prof / "settings.ini", "a profile, a separator at its end")
+        want(run(g, "--user", str(tmp / "u"), LONGSHOT_PROFILE=str(prof))[0], tmp / "u" / "longshot_options.ini",
+             "--user over the profile")
+        want(run(g, LONGSHOT_PROFILE=str(prof), HOS_OPTIONS_FILE=str(tmp / "own.ini"))[0], tmp / "own.ini",
+             "HOS_OPTIONS_FILE over the profile")
+        want(run(g, LONGSHOT_PROFILE="")[0], beside, "an empty LONGSHOT_PROFILE: none")
 
         # the copy: a build's from before into the user folder, once; the log says where the file is
         g = game_folder("d")
@@ -171,6 +182,11 @@ def main():
         got, out = run(g, carry=True)   # (no --user: the game folder's, as before, nothing copied)
         want(got, g / "longshot_options.ini", "no --user, after a copy")
         assert "copied" not in out and str(g / "longshot_options.ini") in out, out
+
+        prof = tmp / "d" / "profile"   # (a profile's settings.ini: the copy goes there, once)
+        got, out = run(g, carry=True, LONGSHOT_PROFILE=str(prof))
+        want(got, prof / "settings.ini", "a profile, after the copy")
+        assert (prof / "settings.ini").read_text() == "dlss=1\nframe_generation=2\ncompile_shaders=1\n", out
 
         g = game_folder("e")
         (g / "longshot_options.ini").write_text("compile_shaders=1\n")   # (the builder's, a new folder: not the player's)

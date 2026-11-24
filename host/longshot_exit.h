@@ -14,12 +14,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
+#include "longshot_profile.h"
 
 #define LONGSHOT_EXIT_REBUILD 122
 #define LONGSHOT_STARTED_BY "LONGSHOT_STARTED_BY"
-/* The profile the builder gives the game (absolute): its saves/ is the game's user folder (save/, save-work/, the settings,
-   as --user's folder), unless --user names another. The Mod API's game takes its mods and settings from it too */
-#define LONGSHOT_PROFILE "LONGSHOT_PROFILE"
+/* (LONGSHOT_PROFILE, the profile the builder gives the game, and its paths: host/longshot_profile.h) */
 #define LONGSHOT_BUILDS "builds"
 #ifdef _WIN32
 #define LONGSHOT_BUILDER_NAME "Longshot.exe"
@@ -28,19 +27,6 @@
 #endif
 
 static inline int longshot_is_sep(char c) { return c == '/' || c == '\\'; }
-
-/* The user folder of the profile at profile (getenv(LONGSHOT_PROFILE)): <profile><sep>saves into out. 0 when there is no
-   profile, or it does not fit */
-static inline int longshot_profile_saves(const char *profile, char sep, char *out, size_t cap) {
-    if (!profile || !profile[0]) return 0;
-    size_t n = strlen(profile);
-    while (n > 1 && longshot_is_sep(profile[n - 1])) n--;
-    if (n + 7 > cap) return 0;
-    memcpy(out, profile, n);
-    out[n] = sep;
-    memcpy(out + n + 1, "saves", 6);
-    return 1;
-}
 
 /* The length of path's folder (path up to its last separator, that one left out): 0 when it has none */
 static inline size_t longshot_dir_len(const char *path, size_t n) {

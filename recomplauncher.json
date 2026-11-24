@@ -100,14 +100,13 @@
       "format": "ini",
       "file": [
         {
-          "path": "{config}/Longshot/saves/longshot_options.ini"
+          "path": "{config}/Longshot/settings.ini"
         }
       ]
     }
   ],
   "saves": [
     "{config}/Longshot/saves/save",
-    "{config}/Longshot/saves/mouse_sens.txt",
     "{local}/longshot/save",
     "{local}/longshot/mouse_sens.txt",
     "{config}/Longshot/save",

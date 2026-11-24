@@ -51,17 +51,17 @@ impl crate::progress::UserUi for Windows {
     }
 }
 
-/// Where a run's crash files are: the game folder's (`bug-reports/`, `logs/`, longshot_crash.ini), the options file
-/// in the profile's `saves/` when there is one, and what the diagnostics bundle adds (the build's record, profile.json,
-/// the update's log).
+/// Where a run's crash files are: the game folder's (`bug-reports/`, `logs/`, longshot_crash.ini), the profile's
+/// settings file (`settings.ini`) when there is one, and what the diagnostics bundle adds (the build's record,
+/// profile.json, the update's log).
 pub fn paths(folder: &Path, profile: &Path) -> crash::Paths {
     let mut p = crash::Paths::of_game(folder);
-    let options = profile.join("saves").join("longshot_options.ini");
+    let options = build_driver::play::settings(profile);
     p.options = options.is_file().then_some(options);
     p.extra = vec![
         folder.join(build_driver::folder::RECORD_FILE),
         folder.join(crate::play::LOG),
-        profile.join("profile.json"),
+        profile.join(build_driver::play::PROFILE_FILE),
     ];
     p
 }

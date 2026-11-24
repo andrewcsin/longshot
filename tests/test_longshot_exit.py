@@ -1,7 +1,9 @@
 """The game's side of play (docs/dev/reference/build.md, "Play: the version folder and the profile"): the rebuild exit
-code the game and longshot-builder share (host/longshot_exit.h, build_driver::play::REBUILD_EXIT), and the hand-over of
+code the game and longshot-builder share (host/longshot_exit.h, build_driver::play::REBUILD_EXIT), the hand-over of
 a game started by itself in a version folder's game folder to the builder two folders up (longshot_handover, checked by
-behaviour on made-up paths; hos_main.c's use of it, by source). No game or GPU required.
+behaviour on made-up paths; hos_main.c's use of it, by source), and the profile's paths and start slot as the game
+takes them from LONGSHOT_PROFILE (host/longshot_profile.h: by behaviour, the start slot by launcher_profile's rule;
+their use in hos_main.c, nn_fs.c and options_path.c, by source). No game or GPU required.
 
 python -I -B tests/test_longshot_exit.py [--cc gcc]
 """
@@ -29,6 +31,37 @@ static int is_file(const char *p) {
 static int handover(const char *game, const char *by, int argc, char **argv, char *builder) {
     return longshot_handover(game, by, argc, argv, is_file, "Longshot.x86_64", builder, 4096);
 }
+static const struct { const char *text; int got, slot; } slots[] = {
+    {"{\"v\": 1, \"start_slot\": \"slot_07\"}", 1, 7},
+    {"{\"start_slot\": \"SLOT_99\"}", 1, 99},
+    {"{\"v\": 1, \"start_slot\": \" slot_05 \"}", 1, 5},
+    {"{\"v\": 1, \"start_slot\": \"3\"}", 1, 3},
+    {"{\"v\": 1, \"start_slot\": 12}", 1, 12},
+    {"\xef\xbb\xbf{\"start_slot\": 0}", 1, 0},
+    {"{\"v\": 1, \"start_slot\": null}", 0, 0},
+    {"{\"v\": 1, \"name\": \"Ann\"}", 0, 0},
+    {"{}", 0, 0},
+    {"{\"start_slot\": \"slot_100\"}", -1, 0},
+    {"{\"start_slot\": \"slot_\"}", -1, 0},
+    {"{\"start_slot\": -1}", -1, 0},
+    {"{\"start_slot\": 2.0}", -1, 0},
+    {"{\"start_slot\": true}", -1, 0},
+    {"{\"start_slot\": [2]}", -1, 0},
+    /* (the rest of the file read whole: nested values, escapes, the Mod API's mods, a key it does not know) */
+    {"{\"v\":1,\"mods\":[{\"id\":\"a\\\"b\",\"on\":false,\"granted\":[\"network\"]}],\"x\":{\"start_slot\":9},\"start_slot\":\"slot_02\"}", 1, 2},
+    {"{\"name\": \"\\u00e9\\n\", \"start_slot\": 4}", 1, 4},
+    /* (not a profile it reads: no slot taken) */
+    {"[1]", -2, 0},
+    {"{\"start_slot\": 1, \"start_slot\": 2}", -2, 0},
+    {"{\"v\": 2, \"start_slot\": 1}", -2, 0},
+    {"{\"v\": \"1\", \"start_slot\": 1}", -2, 0},
+    {"{\"start_slot\": 1", -2, 0},
+    {"{\"start_slot\": 1} x", -2, 0},
+    {"{\"a\": tru, \"start_slot\": 1}", -2, 0},
+    {"", -2, 0},
+    {NULL, 0, 0},
+};
+
 int main(void) {
     static char builder[4096];
     char *none[] = {"longshot", NULL}, *args[] = {"longshot", "--fullscreen", "", NULL};
@@ -62,12 +95,26 @@ int main(void) {
     assert(!wcscmp(longshot_cmdline_tail(L"longshot.exe"), L""));
     assert(!wcscmp(longshot_cmdline_tail(L"\"C:\\unclosed"), L""));
     assert(LONGSHOT_EXIT_REBUILD == 122);
-    /* (the profile's saves, the game's user folder: from LONGSHOT_PROFILE, a separator at its end left out) */
+    /* (the profile's saves, settings and file: from LONGSHOT_PROFILE, a separator at its end left out) */
     static char saves[64];
     assert(longshot_profile_saves("/p/ann", '/', saves, sizeof saves) && !strcmp(saves, "/p/ann/saves"));
     assert(longshot_profile_saves("C:\\P\\", '\\', saves, sizeof saves) && !strcmp(saves, "C:\\P\\saves"));
     assert(!longshot_profile_saves(NULL, '/', saves, sizeof saves) && !longshot_profile_saves("", '/', saves, sizeof saves));
     assert(!longshot_profile_saves("/a/long/profile", '/', saves, 12));
+    assert(longshot_profile_saves("/a", '/', saves, 9) && !longshot_profile_saves("/a", '/', saves, 8));
+    assert(longshot_profile_settings("/p/ann/", '/', saves, sizeof saves) && !strcmp(saves, "/p/ann/settings.ini"));
+    assert(longshot_profile_file("/p/ann", '/', saves, sizeof saves) && !strcmp(saves, "/p/ann/profile.json"));
+    /* (profile.json's start_slot, as launcher_profile's Profile::start_slot reads it) */
+    for (int i = 0; slots[i].text; i++) {
+        int slot = -7;
+        const char *why = NULL;
+        const int got = longshot_profile_start_slot(slots[i].text, strlen(slots[i].text), &slot, &why);
+        if (got != slots[i].got || (got == 1 && slot != slots[i].slot) || (got < 0 && !why)) {
+            fprintf(stderr, "start_slot of %s: %d (slot %d), not %d (slot %d)\n", slots[i].text, got, slot, slots[i].got,
+                    slots[i].slot);
+            return 1;
+        }
+    }
     puts("handover: ok");
     return 0;
 }
@@ -104,17 +151,31 @@ def sources():
         raise SystemExit("hos_main.c: Linux's start hands over after it lays the folder out")
     if "execv(builder, v)" not in main or "CreateProcessW(wbuilder, cmd" not in main:
         raise SystemExit("hos_main.c: the hand-over starts no builder")
-    # (the profile's saves: the user folder when --user names none, before the per-user place's move is chosen; the
-    # settings file in it too)
-    profile = main.index("longshot_profile_saves(getenv(LONGSHOT_PROFILE)")
-    if not main.index("hos_user_dir = argv[++i]") < profile < main.index("hos_user_dir = saves_dir(beside_user)"):
-        raise SystemExit("hos_main.c: the profile's saves are not taken after --user and before the saves' move")
+    # (the profile: its saves/ the save folder unless --user names a folder (nn_fs.c; hos_main.c says so), never the user
+    # folder; its settings.ini the settings file unless --user names one; its start slot handed on in both starts, after
+    # longshot_env.txt)
+    nn_fs = (ROOT / "host" / "nn_fs.c").read_text(encoding="utf-8")
+    if not re.search(r"!hos_user_named &&\s+longshot_profile_saves\(getenv\(LONGSHOT_PROFILE\)", nn_fs):
+        raise SystemExit("nn_fs.c: the profile's saves/ is not the save folder when no --user is named")
+    if 'hos_user_dir = argv[++i], hos_user_named = 1;' not in main or "longshot_profile_saves" in main:
+        raise SystemExit("hos_main.c: --user does not say it was named, or the profile is still the user folder")
+    if main.count("    load_longshot_env();\n    profile_start_slot();") != 2:
+        raise SystemExit("hos_main.c: the profile's start slot is not handed on right after longshot_env.txt in both starts")
     options = (ROOT / "host" / "options_path.c").read_text(encoding="utf-8")
-    if "longshot_profile_saves(getenv(LONGSHOT_PROFILE)" not in options:
-        raise SystemExit("options_path.c: the settings are not the profile's")
+    if not re.search(r"if \(!user && longshot_profile_settings\(getenv\(LONGSHOT_PROFILE\)", options):
+        raise SystemExit("options_path.c: the settings are not the profile's settings.ini")
+    profile_h = (ROOT / "host" / "longshot_profile.h").read_text(encoding="utf-8")
+    crate = (ROOT / "builder" / "crates" / "launcher-profile" / "src" / "lib.rs").read_text(encoding="utf-8")
+    for c, rust in (("LONGSHOT_PROFILE", "SWITCH"), ("LONGSHOT_PROFILE_FILE", "FILE"),
+                    ("LONGSHOT_PROFILE_SETTINGS", "SETTINGS"), ("LONGSHOT_PROFILE_SAVES", "SAVES")):
+        value = re.search(r'#define %s "([^"]+)"' % c, profile_h).group(1)
+        if f'pub const {rust}: &str = "{value}";' not in crate:
+            raise SystemExit(f"host/longshot_profile.h's {c} is not launcher_profile::{rust}")
     play_rs = (ROOT / "builder" / "crates" / "build-driver" / "src" / "play.rs").read_text(encoding="utf-8")
-    if 'pub const PROFILE_VAR: &str = "LONGSHOT_PROFILE";' not in play_rs or '#define LONGSHOT_PROFILE "LONGSHOT_PROFILE"' not in header:
-        raise SystemExit("the profile's variable is not the same on both sides")
+    for line in ("pub const PROFILE_VAR: &str = launcher_profile::SWITCH;", "pub const SAVES: &str = launcher_profile::SAVES;",
+                 "pub const SETTINGS: &str = launcher_profile::SETTINGS;", "pub const PROFILE_FILE: &str = launcher_profile::FILE;"):
+        if line not in play_rs:
+            raise SystemExit(f"play.rs: {line!r} is not there: the profile's names are launcher-profile's")
 
 
 def main():

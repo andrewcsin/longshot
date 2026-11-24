@@ -54,14 +54,18 @@ points there.
 
 Longshot's own folder (RecompLauncher's, or any folder you put a release's program in as `Longshot.exe` or
 `Longshot.x86_64`) holds the program you start, the game it builds in `builds/default/`, and its cache in `cache/`, so
-you can move or delete the whole folder. Your copy of the game and your saves are in your **profile**: `profile/`
+you can move or delete the whole folder. Your copy of the game, your settings and your saves are in your **profile**:
+`profile/`
 beside the program unless something starts it with `--profile <folder>` (RecompLauncher uses `%APPDATA%\Longshot`, or
 `~/.config/Longshot` on Linux). The first time, start the program with your copy, `Longshot.exe --game "D:\Games\Ocarina
 of Time.nup"` (RecompLauncher's Easy Setup does it for you); it builds the game (10 to 20
 minutes) and starts it. After that it starts the game at once, unless a new release, a new graphics driver or a moved
 copy of the game needs a build first. Starting `builds/default/longshot.exe` yourself does the same: it hands over to
 `Longshot.exe`. Your saves from before (the game folder's `user` folder, or `%APPDATA%\Longshot\save`,
-`~/.local/share/longshot/save`) are copied into the profile's `saves/` the first time, and kept where they were.
+`~/.local/share/longshot/save`) are copied into the profile's `saves/` the first time, and kept where they were; so are
+your settings from there, as the profile's `settings.ini`, when it has none yet. The profile's folder holds
+`profile.json` (your copy of the game and the upscalers), `settings.ini` and `saves/` (your saves alone); the game's
+logs and caches stay in `builds/default/logs` and `cache`.
 ## Where the files go
 
 The build reads your game and never changes it.

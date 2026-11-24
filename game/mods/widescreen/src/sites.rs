@@ -94,7 +94,7 @@ fn bubble(cx: &mut SiteCx<'_, '_>) -> i32 {
 
 /// `wide.movie`: pre-rendered movies in the middle 16:9.
 fn movie(cx: &mut SiteCx<'_, '_>) -> i32 {
-    wide::movie(cx.guest(), picture::margin());
+    wide::movie(cx.guest(), picture::margin(), picture::ratio());
     cx.next()
 }
 

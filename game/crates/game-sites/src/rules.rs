@@ -92,8 +92,11 @@ pub fn publish<T: RuleTable>(id: TableId, table: Option<Box<T>>) {
     retire_old(id.0, old);
 }
 
+/// A table the game side published: its table's index, its pointer's address and the table itself.
+type OwnedTable = (usize, usize, Box<dyn Send + Sync>);
+
 /// The tables the game side published, kept with their pointers until they are replaced.
-static OWNED: std::sync::Mutex<Vec<(usize, usize, Box<dyn Send + Sync>)>> = std::sync::Mutex::new(Vec::new());
+static OWNED: std::sync::Mutex<Vec<OwnedTable>> = std::sync::Mutex::new(Vec::new());
 
 fn retire_old(i: usize, old: *mut c_void) {
     if old.is_null() {

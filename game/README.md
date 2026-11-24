@@ -106,16 +106,13 @@ outputs are written with `cargo run -p schema-gen` (`--check` compares).
 What stands in for something not in this tree yet, or binds what will move:
 
 - `crates/host-sys/src/ffi.rs` binds `host/game_host.h` by its own names (no stand-in names). What the header has no
-  function for answers as a host without it: the network engine (never available, every open refused); BC7 blocks
-  are encoded in Rust (mode 6: the C's bc7enc is not in this tree).
+  function for answers as a host without it: the network engine (never available, every open refused).
 - `hos_site_callee` is a C thread-local the lifted code writes, the host's (`host/game_call.c`); the chains read and
   set it through `hos_site_callee_get` and `_set`.
 - `host_sys::sites` binds the host's C callbacks the core installs on sites: the zstd decodes (`host/hos_zstd.c`) and
   the renderer's (`host/render_sites.c`: the scene format, dynamic resolution, the fixed scale), all declared in
   `game_host.h`.
 - `game.h` is one header for both host and renderer; every function in it is `longshot-game`'s.
-- The mods' resource size table: `content::layers` serves a mod's own table with the button prompts' entries merged
-  in, but does not raise the entries of files mods grow nor merge several mods' tables, as the C's `game/mods.c` did.
 - The Mods tab: the permission prompt and a script mod's page are in the snapshot (`game_mods_snapshot`) but not drawn
   until the mod API branch's page drawing joins; a page's frame times are 0. `MkwVkHost` version 50 lacks `ui_snapshot`
   and `ui_post` until the UI channel is ported (DESIGN.md, Still to port 3).
@@ -124,7 +121,7 @@ What stands in for something not in this tree yet, or binds what will move:
   locations, which the lift writes into `gen/locations.c` from the build's `locations.toml`; `hos_input_movie_clock`
   (`host/input_movie.c`), `hos_mouse_left_held` (`host/display.c`, Windows only), `hos_note_slept`, `hos_wait_bound`,
   `hos_wait_on`, `hos_wake_all` (`host/hos_thread.c`, a wait on a word of host memory: the job barriers'), declared in
-  `host/hos.h`; `hos_guest_bytes`, `hos_free` (`host/game_guest.c`), `hos_site_callee_get`/`_set`,
+  `host/hos.h`; `hos_guest_bytes`, `hos_free`, `hos_mem_copy_out` (`host/game_guest.c`), `hos_site_callee_get`/`_set`,
   `hos_thread_cpu_ns`, `hos_thread_major_faults` (`host/hos_thread.c`), and `hos_game_folder`, `hos_switch`,
   `hos_write_whole`, `hos_options_save`, `hos_input_taken`, `hos_key_down` (`host/game_host.c`).
 - `longshot-game/src/host.rs` declares the host calls `host-sys` does not mirror yet (`hos_zs_read`,
@@ -134,8 +131,8 @@ What stands in for something not in this tree yet, or binds what will move:
   player's script mod starts only with `HOS_SANDBOX=0`.
 - The game's memory for the mod API (`longshot-game::hosts::Memory`) is `hos_mem_region` and the guest window: the
   image is its code and, after it, data (the host's map does not tell read-only data apart); the heap's and regions'
-  extents are not listed; a read of an uncommitted page is not refused without a fault on Windows (the mod API
-  branch's `hos_mem_copy_out` is not in this tree).
+  extents are not listed. Its reads go through `hos_mem_copy_out` (`host/game_guest.c`), which refuses a page with
+  nothing behind it on Windows instead of faulting it in.
 - No sound decoder is given to the audio service: WAV plays, Ogg is refused (the C's stb_vorbis is not in
   `third_party/`). The game's sub mixes are not known as groups.
 - The renderer reads `game_post_passes` and `game_world_draws` once its effects and world layer join this tree (they

@@ -14,6 +14,8 @@ wrote its line. What is done another way, and why, is [below](#what-is-done-anot
 | Each form as mid IR, over the host's ABI | `builder/crates/edits/src/site.rs`, written in by the function builder (`builder/crates/lift`) |
 | Each site's flag byte and callback slot, and what runs there | `game/sites.def` (the list), the Rust runtime `game/crates/game-sites` (its `build.rs` makes the symbols the lifted code names; `chain` runs a site; [game/DESIGN.md](../../../game/DESIGN.md#site-chains)) |
 | The core's own callbacks, on their sites from the start | `game/crates/oot` (`oot::engine::install`) |
+| The mods' own sites (the unsafe tier: a manifest mod's `sites.toml`) | `builder/crates/sites/src/modsites.rs`, placed by the lift after the game's (`lift::whole::mod_sites`), taken by the build (`build-driver`'s `modsites.rs`); the slots they call, `game_sites::modsite` ([below](#a-mods-own-sites-the-unsafe-tier)) |
+| `vslot` sites: a thunk in a vtable's slot | `builder/crates/sites/src/vslot.rs` (the slot checked and named), `game_sites::vslot` (the thunk put in at the start) ([below](#vslot-sites)) |
 | The checks | `cargo test -p sites`, `cargo test -p edits`, `cargo test -p lift` (game-free tables and functions), and each feature's own: its callback run behind its hook as the lift lowers it (`tests/sitehooks.py`, `longshot-builder dev site-hooks`: [the builder](builder.md#building-and-checking-the-builder)) |
 | Skip title screen's (`menu.buttonWait`, `menu.buttonWaitNoDecideAnim`: the enter of the sequence nodes that wait for a screen's button, which tell the screen's name; the title's, the file list's and the check's get A, on every user of the skip: the row, `dev.py ab`, the game's test mode) | the Skip title system mod (`game/mods/skip-title`); how they were found: the table's comment |
 
@@ -377,10 +379,10 @@ The cost is on the readers: two atomic adds on a counter all of the table's read
 on a path many threads run at once is measured before it lands, and moves to a per-thread scheme if the shared counter
 shows.
 
-### `vslot` sites (planned)
+### `vslot` sites
 
-A virtual method's slot in a vtable, hooked at run time by a host thunk in the slot. Its address is data
-per build, not a signature:
+A virtual method's slot in a vtable, hooked at run time by a host thunk in the slot. Its address is data per build,
+not a signature:
 
 ```toml
 # game/sites/sites.toml
@@ -399,7 +401,45 @@ vtable = 0x80100000     # (the vtable's guest address in this build: 8-aligned; 
 slot = 5                # (the method's index in it)
 ```
 
-The reader checks these keys today; the lift stops on a `vslot` site with a note that it is not implemented yet.
+Nothing goes into the lifted code. The lift checks the slot (`sites::vslot`): the vtable's address plus 8 bytes a
+method lies in main's data, outside its code, and holds (in the image, relocated and bound) the address of a function
+the lift found; a location's `function`, when it gives one, is that function. A slot that does not hold stops the lift
+naming the site, as a signature not found does. The slot's address goes into `gen/locations.c` as the location
+`vslot.<name>`. At its start, before the guest's first instruction, the game (`game_sites::vslot::install`) puts in
+each such slot the address of a host call (`host/hos_hostcall.c`) whose thunk runs the site as the lifted code runs a
+code site (`if (on) slot(c)`, the same flag, slot and chain) and then calls the method the slot held, the registers as
+the caller left them. So a virtual call through that slot is the site's, on the caller's thread; a direct call of the
+method is not (the site is the slot, not the function). A site needs its `HOS_SITE` line in `game/sites.def`,
+as a code site does. A hooked slot costs each virtual call through it a host call's dispatch and one more indirect call,
+whether the site is on or not: measure a slot the game calls often before it lands. No site of the supported build's
+table is a `vslot` site yet, and none has run in the game.
+
+## A mod's own sites (the unsafe tier)
+
+A manifest mod that holds `hooks.unsafe` may declare sites of its own in a `sites.toml` beside its `mod.json`: one
+file, `format = 1`, each row both a definition and where it is (the keys of the two files above, with the mods' rules:
+[unsafe.md](../../../assets/modding/docs/unsafe.md#your-own-hook-sites-sitestoml-and-longshothooks)). The build takes
+the table of each mod whose code the player accepted as it is now (the hash the Mods tab keeps in `mods-trust.json`;
+`build-driver`'s `modsites::collect`, over `game_files::code_mods`), on or off, and hands them to the lift in the
+list's order (`LiftOptions::mod_sites`; their ids, hashes and tables are in the lift's key, so a mod accepted, edited
+or moved lifts again, and none changes nothing).
+
+The lift places them after the game's own sites (`sites::modsites::place_mods`), **each mod whole or not at all**:
+each site is found by its signature in main's code, exactly once, or at the function its `builds` names for this
+build among several; its guards are checked; it is placed by the same `place` as the game's, against the lift. One
+that does not resolve or fit, or meets a site of the game's at a branch (one per branch), an instruction it replaces
+or a jump, or a function the host wraps, leaves the whole mod out with why: the mod's failure, never the lift's. A
+mod's site is a numbered slot of the game side's pool, placed as the site `modsite.s<k>`: its hook tests
+`hos_site_on_modsite_s<k>` and calls `hos_site_fn_modsite_s<k>`, a trampoline that calls `hos_modsite_call(c, k)`, and
+a data rule reads `hos_modsite_value_<k>` (`game_sites::modsite`, whose `build.rs` makes them). Sites of several mods
+at one point (function, form and offset, one thread, neither a data rule, their registers read one way, at most 8
+together) share one slot and one hook. A row naming one of the game's sites (`site = "items.pouchAdd"`) takes no slot:
+the build checks this build places that site as a callback site that is not an outcome site on a worker thread.
+
+What became of each is `gen/mod_sites.txt`, which the build puts in the game folder with a whole-mod line (`*`) for
+each mod it left out before the lift: a line a site, tab-separated, `mod, hash, site, slot, thread, shape, at,
+can_return, rule, args, engine, note` (format 2). The game reads it at its start (`api::services::hooks`): its slots'
+arguments, and for the Mods tab ("Waits for a build", "Not available for your game version" with the note).
 
 ## How a site is placed
 
@@ -449,7 +489,7 @@ if (hos_site_on_text_letterStep) hos_site_fn_text_letterStep(c);    /* the state
 | `... is a cbz, not a plain instruction` | the form needs another kind of instruction there | another form (`before`, `branch`), or the instruction before |
 | `... no HOS_VALUE line of the rule's type` | the host has no value for the rule, or one of another width; for a rule over a table, no `HOS_TABLE` line, or one whose identifier is not the table's name with each dot an underscore (its readers' counter would be another's) | add the line, of the template's type |
 | `game/sites.def has no HOS_SITE line` | the host has no flag and slot for the site | add the line |
-| `vslot sites ... not implemented yet` | | take the site out for now |
+| `<site>: its slot at ... is not in main's data` / `... holds ..., which is not a function the lift found` / `its slot holds f_..., the table names f_...` | a `vslot` site's vtable or slot is not this build's | find the vtable again |
 
 ## Named locations
 
@@ -544,7 +584,6 @@ A point by an anchor, or a function by a fingerprint alone, is found only in the
 - Code after a call as a form of its own (today `before` the instruction after the call, when nothing else jumps there).
 - An operand swapped for one instruction as a form of its own (today a `replace` site whose callback does the
   instruction's work with the host's operand: `anim.loop*`, `steer.rate*`).
-- `vslot` sites.
 - A tool that proposes a new build's locations from the last build's: the fingerprints' tests are what it would match.
 
 ## What is done another way, and why

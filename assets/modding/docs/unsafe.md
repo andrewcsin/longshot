@@ -54,8 +54,8 @@ A mod with **its own hook sites** (a `sites.toml` in its folder) changes the gam
 3. If the build cannot find one of its sites in your game version, the Mods tab says "Not available for your game
    version" with the reason, and the mod stays off. A hook is never placed by guess.
 
-Mods that ship a **code module** (`exefs/subsdk*`) or **ExeFS patches** are the same trust level and follow the same steps:
-[Using mods](../../../docs/user/using-mods.md) has them.
+A mod with **ExeFS patches** (`exefs/*.ips`, `*.pchtxt`) is the same trust level and follows the same steps:
+[Using mods](../../../docs/user/using-mods.md) has them. A **code module** (`exefs/subsdk*`) is not loaded yet.
 
 ## For authors
 
@@ -145,10 +145,10 @@ exactly once, it is used, whatever the build. `builds` (optional) maps build ids
 where the player's build is listed, the signature must find that function, and where the signature is found several
 times, the listed one is taken. Found nowhere, or several times and not settled, and **the whole mod is left out**:
 "not available for your game version". So one release works on game versions you never saw, and never hooks a guess.
-`python -I nx2/mod_sites.py <your mod folder>` checks the table without a build, and finds each site in the game image an
-earlier build left on your PC (it reads your dump's image there and sends nothing anywhere). After a game update,
-`longshot-mod sites port --to <image>` finds your sites again in the new build's image and says which need a person
-([tools.md](tools.md)).
+The build checks your table and finds each site in the player's game: its log says, a line a mod, whether the sites
+were placed or why not, and the game folder's `mod_sites.txt` keeps the same with a line a site (the Mods tab shows the
+reason). A tool that checks a table without a build, and `longshot-mod sites port` (finding your sites again in a new
+game version), are not in this Longshot yet.
 
 **What a table may hold** is what the repository's tables hold: names, offsets and a few instruction words, most with
 their operands masked. Never more of the game's code than the signature needs, nor any other bytes of your dump.
@@ -210,29 +210,43 @@ callback answers there): the row says why, and the mod is "not available for you
 `hooks.sites()` says which of your sites this game was built with, why the others were not, which of the game's sites a
 row hooks (`engine`), and each one's place in its chain (`place` of `chain`, 1 of 1 when it is alone there).
 
-**The life of such a mod.** Your sites are your mod's code: hashed as an ExeFS patch is (the hash of `sites.toml`), off
-until the player accepts the warning, built in by Rebuild for mods, held back whole while the game's build of them is not
-the `sites.toml` as it is now. A packaged mod (`.lsmod`, `.zip`) with a `sites.toml` at its root is built as its folder
-is: the build unpacks its code into its work folder, and its hash is the folder's, so a mod accepted as a folder stays
-accepted packed (a folder of the same id wins over its package; two packages of one id are both left out). The lift's
-key holds the taken mods' ids, hashes and tables, so a mod accepted, edited or moved lifts again, and one switched on or off does not (a
-site nobody listens to costs one byte load). The licence: a mod built into the game carries a GPL-compatible one (the
-spec's 15.4).
+**The life of such a mod.** Your sites are your mod's code: hashed (the SHA-256 of `sites.toml`; with ExeFS patches as
+well, of every code file, below), off until the player accepts the warning, built in by Rebuild for mods, held back
+whole while the game's build of them is not the `sites.toml` as it is now. The build takes a mod's sites only when its
+`mod.json` asks for `hooks.unsafe` and the player accepted it; it takes every such mod, on or off, so switching it
+needs no build (a site nobody listens to costs one byte load). A packaged mod (`.lsmod`, `.zip`) with a `sites.toml` at
+its root is read from the copy the game unpacked into `modcache/packages/` (start the game once after adding it, then
+Rebuild for mods); its hash is the folder's, so a mod accepted as a folder stays accepted packed (a folder of the same
+id wins over its package). The lift's key holds the taken mods' ids, hashes and tables, so a mod accepted, edited or
+moved lifts again. The licence: a mod built into the game carries a GPL-compatible one (the spec's 15.4).
 
 A site several mods need is a candidate to become a named hook: open an issue with yours.
 
-### Code modules and ExeFS patches
+### ExeFS patches and code modules
 
 The other unsafe code route is the one emulator mods already use, and it needs no API: **ExeFS patches** (`.ips`,
-`.pchtxt`) and **code modules** (`exefs/subsdk*`, built in after the game's own modules, translated and started with them;
-a module that writes branches into the game at start-up has them taken at build time). Two patch mods that put their
-new code in the same free space after the game's code both apply: the build moves the later one's code to the next free
-range and points its branches there, where its instructions can be re-encoded ([mods.md](../../../docs/dev/reference/mods.md)). They are in an emulator mod's own
-`exefs/` folder, not a manifest mod's ([the loader's contract](../../../docs/dev/reference/mods.md)), and the game presents them as it
-presents a mod's own sites: the same warning, the same acceptance by hash, the same "Waits for a build" and Rebuild for
-mods, and for each module in the Mods tab "built in", "waits for a build" or "left out" with the reason. A mod that needs
-both a script and code ships them as two mods, the script mod depending on nothing of the other's; a manifest mod's own
-code is its `sites.toml`.
+`.pchtxt`), written into the game's code before the build translates it.
+
+- **An emulator mod's** `exefs/` folder (no `mod.json`) is read as emulators read it.
+- **A manifest mod's** `exefs/` folder is its code under the permission `exefs`: the build applies it only when its
+  `mod.json` asks for `exefs` and the player accepted its warning for the mod's code as it is now. Its hash is then
+  over every code file: its `sites.toml` (if any) and its patch files, each as its name from the mod's folder
+  (`exefs/<file>`), a 0 byte, its size (8 bytes, little-endian) and its bytes, in the order of the names' bytes, all
+  through one SHA-256. Without the permission its `exefs/` is not read. `exefs_patches.txt` lists its files under its id.
+- **Switching without a build.** A mod whose patches write only the game's data (no instruction) is built in behind a
+  switch, whether it is on or off: the game sets its bytes at each start as the mod is then (`exefs_switch.txt` in the
+  game folder). A mod whose patches write code is translated as the build found it: switching it needs a build.
+- **Two mods writing the same bytes**: the one lower in the list wins each byte. Two patch mods that put their new code
+  in the same free space after the game's code cannot both be had: the later wins (placing each mod's new code itself
+  is not built).
+- **Code modules** (`exefs/subsdk*`, a compiled module beside the patches) are **not loaded yet**: the mod's other
+  files and patches are, and a patch that branches into the module will crash the game. Building them in (placed after
+  the game's own modules, translated, an exlaunch-style start-up run at build time) is the spec's 8.5, still to come.
+
+The game presents them as it presents a mod's own sites: the same warning, the same acceptance by hash, the same
+"Waits for a build" and Rebuild for mods ([the loader's contract](../../../docs/dev/reference/mods.md)). A mod that
+needs both a script and code may hold `hooks.unsafe` and `exefs` together: its sites and its patches are one code,
+accepted once.
 
 ### Testing in the fake game
 
@@ -257,10 +271,10 @@ The examples: [memory-viewer](../examples/memory-viewer) (a window that shows me
 |---|---|
 | The schema | `game/modapi/schema/memory.toml`, `romfs.toml`, `hooks.toml`; the permissions and `MemoryError` in `api.toml`; the generator's `bytes` parameters and results (a frozen `ArrayBuffer` out, a `Uint8Array` or `ArrayBuffer` in) |
 | The services | `api::services::memory` (memory over the host's map, `longshot-game::hosts::Memory`: `host/hos_mem.c`'s `hos_mem_region` and the main module's image; the RomFS over the files the game is served, `longshot-game::hosts::Served` over `content::layers`), `api::services::hooks` (`mod_sites.txt`, the listeners, the handler) |
-| The slots the lifted code reads | `game_sites::modsite` (`game/crates/game-sites/src/modsite.rs`): `hos_modsite_on`, `hos_modsite_value`, `hos_modsite_call` |
-| The build | `nx2/mod_sites.py` (collect, the mods' rules, resolve, place each mod whole), called by `nx2/hooks.py` `apply` in the lift and by `nx2/make_game.py`; the lift's key `OOT_MOD_SITES_SHA1` |
-| The Mods tab | `api::loader` (a manifest mod's `sites.toml` hashed, accepted and held back until the build has its sites; the "Unsafe" line) |
+| The slots the lifted code reads | `game_sites::modsite` (`game/crates/game-sites/src/modsite.rs`): slot `k`'s `hos_site_on_modsite_s<k>`, `hos_site_fn_modsite_s<k>` (its trampoline into `hos_modsite_call`), `hos_modsite_value_<k>` |
+| The build | `build-driver`'s `modsites.rs` (which mods' sites are taken: `game_files::code_mods`, their permission, hash and acceptance), `sites::modsites` (the mods' rules, resolve, place each mod whole, `mod_sites.txt`), called by the lift (`lift::whole::mod_sites`, in its key); a manifest mod's `exefs/`: `game_files::code_mods::with_manifest_exefs`; the switches: `game_files::switches` |
+| The Mods tab | `api::loader` (a manifest mod's code, its `sites.toml` and with `exefs` its patch files, hashed (`code_hash`), accepted and held back until the build has it, or held with the build's reason; the "Unsafe" line); the switches set at the start: `api::loader::switch`, `longshot-game`'s `switches.rs` |
 | The fake game | `assets/modding/packages/mod-tools/lib/fake-unsafe.js` |
-| The checks | the crates' own tests (`api::services::memory`, `api::services::hooks`, `game_sites::modsite`), the examples' tests |
+| The checks | the crates' own tests (`sites` (`modsites`, `tests/modsites.rs`), `lift` (`whole`), `game-files` (`code_mods`, `switches`), `build-driver` (`modsites`), `api::loader`, `api::services::memory`, `api::services::hooks`, `game_sites::modsite`), the examples' tests |
 
 Not built yet: placing a patch's code by Longshot's own pchtxt words (`@cave`, `@label`): a patch names its addresses.

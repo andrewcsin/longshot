@@ -218,8 +218,9 @@ permission table](permissions.md)); the game's manifest reader takes those and n
 | `mods.inspect`, `mods.control`, `ipc` | [system mods only](system-mods.md#system-only-permissions): a manifest may name them, and the loader keeps every other mod that does off |
 
 An unknown permission refuses the manifest (`ui.windows` too: the `ui.` ones are the three above): a mod never silently
-runs without something it asked for, and never asks for one the player is not told of. `session`, `romfs.provide`
-and `exefs` are asked and granted as any other, and nothing uses them yet (`content.patch` is
+runs without something it asked for, and never asks for one the player is not told of. `session` and `romfs.provide`
+are asked and granted as any other, and nothing uses them yet; `exefs` lets the build apply the mod's own `exefs/`
+patches (below) (`content.patch` is
 [`patch`](content.md#typed-patches)'s; `save.flags` is a content module's [saved flags](content.md#saved-flags)').
 
 Game data stays on the PC (spec 12.5): `romfs.read` or `memory.read` cannot be held, in either list, together with a way
@@ -231,12 +232,12 @@ named and used. With a `recipe.json` beside `mod.json` it sizes some of the game
 ([recipes](textures.md#recipes)), with or without a `textures/` folder. `gfx.shader` is a script mod's screen effects
 ([gfx.md](gfx.md)).
 
-**A folder with `mod.json` brings no code by the emulator path.** Its `exefs/` patches and `cheats/` are not applied,
-and the game build (`nx2/exefs_patches.py`) leaves the folder out with everything below it, whether the mod is on or
-off: a manifest mod changes the game's code only through the unsafe tier, its own hook sites (`sites.toml` and
-`hooks.unsafe`, [Unsafe mods](unsafe.md)), behind the player's acceptance of its warning. Its `romfs/` is served as an emulator mod's when the mod loads. A folder whose
-`mod.json` cannot be read is not loaded, but if it has a `romfs/` folder that folder is still served, as an emulator
-mod's would be. An emulator mod that should keep its patches must not carry a `mod.json`.
+**A folder with `mod.json` brings no code by the emulator path.** Its `cheats/` are not run, and its `exefs/` patches are
+its own code, the unsafe tier's: the build applies them only when its `mod.json` asks for `exefs` and the player
+accepted its warning for its code as it is now ([Unsafe mods](unsafe.md#exefs-patches-and-code-modules)), as it builds
+in its own hook sites (`sites.toml` and `hooks.unsafe`). Without `exefs` its `exefs/` is not read. Its `romfs/` is served
+as an emulator mod's when the mod loads. A folder whose `mod.json` cannot be read is not loaded, but if it has a
+`romfs/` folder that folder is still served, as an emulator mod's would be. An emulator mod that should keep its patches must not carry a `mod.json`.
 
 ## When a manifest is refused
 

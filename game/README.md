@@ -155,11 +155,11 @@ What stands in for something not in this tree yet, or binds what will move:
   tree has shown them at work yet. In a build whose table does not place them their features are absent (`has()`
   false: `game_sites::placed`).
 - Save profiles (`api::profiles`, spec 9.6) are chosen at `game_init` from the mods that load and moved into by the
-  host's `hos_saves_profile` (`host/nn_fs.c`); the content stage, once it runs, passes `Services::saved_flags_allowed`
-  as `content_begin`'s `allow_saved`, so a `save.flags` mod's saved flags go only into its profile that is not
-  vanilla-compatible. Profiles do not record the mod-owned ids' table the spec names (mod-owned ids are derived the same
-  on every PC, `content.md`), and the items' grant queue is still one a mod, not one a slot. `storage.profile` stays
-  the mod list's (`HOS_MODS_LIST`), not the save profile's.
+  host's `hos_saves_profile` (`host/nn_fs.c`); the content stage takes a `save.flags` mod's saved flags only while
+  the run plays in its own profile that is not vanilla-compatible (`Services::plays_in_flags_profile`). Profiles do
+  not record the mod-owned ids' table the spec names (mod-owned ids are derived the same on every PC, `content.md`),
+  and the items' grant queue is still one a mod, not one a slot. `storage.profile` stays the mod list's
+  (`HOS_MODS_LIST`), not the save profile's.
 - Camera rigs (`oot::camera::View`) have no `bone`, `near`, `collide` or `drivePlayerFacing`: a bone's place needs the
   model's bone matrices (no layout for them, and no site after the skeleton's update), `near` the projection's near
   plane (the lens site has the angle only), `collide` a ray at the view site (`world.ray` is the main thread's), and

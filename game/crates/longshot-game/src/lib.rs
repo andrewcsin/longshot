@@ -105,14 +105,14 @@ pub extern "C" fn game_init() -> c_int {
     let saves = runtime::choose_saves(&loader);
     // (the mods' content modules, before the layers: their outputs are served as the mods' own files)
     let rom = content::merge::HostRom::new();
-    runtime::content_stage(&mut loader, &rom);
+    runtime::content_stage(&mut loader, &rom, &saves);
     loader.publish_layers(
         &content::layers::LAYERS,
         Some(&rom),
         Some((&content::restbl::HostSizes, &game_dir.join("modcache"))),
     );
     // (hot reload: the layers rebuilt while the game runs, from the same RomFS)
-    loader.set_layers_host(Box::new(runtime::HotLayers { rom }));
+    loader.set_layers_host(Box::new(runtime::HotLayers { rom, saves: saves.clone() }));
     // (texture packs and recipes: over the layers just published, before the renderer's first upload)
     textures::start(&game_dir, &loader.texture_packs());
     mods_page::set_tab(loader.tab());

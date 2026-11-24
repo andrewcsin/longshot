@@ -362,7 +362,9 @@ impl Loader {
         };
         services.set_manifest(&id, Some(Arc::clone(m)));
         services.set_mod_root(&id, Some(root.clone()));
-        let allow_saved = grants.has("save.flags");
+        // (granted, and the run plays in the mod's own profile that is not vanilla-compatible: the player's saves never
+        // get a mod's flags)
+        let allow_saved = grants.has("save.flags") && services.plays_in_flags_profile(id.as_str());
         let lang = m.default_language.as_deref().unwrap_or("").to_owned();
         let base = self.cfg.cache_dir.join(CONTENT_DIR);
         let plan_path = base.join("plans").join(format!("{:016x}.json", self.plan_key(services, &id, &root, m)));

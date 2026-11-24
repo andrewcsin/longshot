@@ -120,17 +120,22 @@ impl StorageSaveFlagsApi for Services {
 impl Services {
     /// Whether a mod's content stage may declare flags of the game's own save (`content.flag`'s `saved: true`, a
     /// patch's bool64 flags): it holds `save.flags`, and the run plays in a profile of its own that is marked not
-    /// vanilla-compatible, as `api::profiles` chose it at `game_init` (spec 9.6). The content stage's caller passes
-    /// this to [`Services::content_begin`]'s `allow_saved`, so a game started without the profile never writes such
-    /// a flag into the player's own saves.
+    /// vanilla-compatible, as `api::profiles` chose it at `game_init` (spec 9.6). The content stage passes the same
+    /// rule to [`Services::content_begin`]'s `allow_saved` (the grant, and [`Services::plays_in_flags_profile`]), so
+    /// a game started without the profile never writes such a flag into the player's own saves.
     #[must_use]
     pub fn saved_flags_allowed(&self, id: &str) -> bool {
+        self.plays_in_flags_profile(id)
+            && self.manifest(id).is_some_and(|m| crate::profiles::ProfileMod::of(&m).save_flags)
+    }
+
+    /// Whether the run plays in a profile of `id`'s own that is not vanilla-compatible (the content stage's half of
+    /// [`Services::saved_flags_allowed`]: its services hold no manifests, and the mod's grant says the rest).
+    #[must_use]
+    pub fn plays_in_flags_profile(&self, id: &str) -> bool {
         let saves = self.saves.borrow();
         let p = &saves.profile;
-        p.folder.is_some()
-            && !p.vanilla_compatible
-            && p.owners.contains_key(id)
-            && self.manifest(id).is_some_and(|m| crate::profiles::ProfileMod::of(&m).save_flags)
+        p.folder.is_some() && !p.vanilla_compatible && p.owners.contains_key(id)
     }
 }
 
@@ -236,6 +241,23 @@ mod tests {
     use crate::manifest::{Reader, parse};
     use crate::profiles::{self, ProfileMod, Run};
     use crate::value::{CallbackId, Value};
+
+    /// The content stage's half of save.flags: a mod's saved flags only in its own profile that is not
+    /// vanilla-compatible; the player's saves (the default profile), or a profile it does not own, never.
+    #[test]
+    fn saved_flags_go_only_into_the_mods_own_profile() {
+        use crate::profiles::Profile;
+        let services = Services::for_tests(Arc::new(MemDisk::new()));
+        assert!(!services.plays_in_flags_profile("mooki/chests"), "the player's own saves");
+        let mut owners = BTreeMap::new();
+        owners.insert("mooki/chests".to_owned(), None);
+        let profile = Profile { folder: Some("mooki~chests".into()), owners, vanilla_compatible: false };
+        services.set_saves(Run { base: Some("/u".into()), profile: profile.clone() });
+        assert!(services.plays_in_flags_profile("mooki/chests"));
+        assert!(!services.plays_in_flags_profile("other/mod"), "a profile it does not own");
+        services.set_saves(Run { base: Some("/u".into()), profile: Profile { vanilla_compatible: true, ..profile } });
+        assert!(!services.plays_in_flags_profile("mooki/chests"), "a vanilla-compatible profile");
+    }
 
     struct Host(Arc<HeapCounter>);
 

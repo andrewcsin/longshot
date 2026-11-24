@@ -23,6 +23,8 @@ schema.workspace = true
 
 [dev-dependencies]
 host-sys = { workspace = true, features = ["fake"] }
+# (the builder's own pick of a system mod's shipped files, for the test that the game's hash of them is the table's)
+schema.workspace = true
 guest = { workspace = true, features = ["fake"] }
 game-sites = { workspace = true, features = ["fake"] }
 

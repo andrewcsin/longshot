@@ -101,6 +101,9 @@ pub mod barrier {
         pub full: Full,
     }
 
+    /// The jobs' own sleep between two looks at their barrier (SleepThread of 20 us, as switches.def's
+    /// HOS_OOT_BARRIER_WAIT row says), taken on the host when the build has no SleepThread to call.
+    pub const GAME_SLEEP_US: u64 = 20;
     /// barrier.sleepClaim (f_800998a0's claim loop): P in x24, words +500 and +508, full w22.
     pub const SLEEP_CLAIM: Sleep =
         Sleep { block: 24, words: [(500, Seen::Word), (508, Seen::Word)], full: Full::Reg(22) };

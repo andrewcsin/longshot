@@ -360,7 +360,10 @@ fn sleep_site(g: &mut GuestCtx<'_>, sleep: u64, s: Sleep) {
             return;
         }
     }
-    let _ = g.run(GameFn(sleep));
+    if g.run(GameFn(sleep)).is_err() {
+        // (no SleepThread to call: the job's loop would spin at once; the game's own sleep's length instead)
+        std::thread::sleep(std::time::Duration::from_micros(layout::GAME_SLEEP_US));
+    }
 }
 
 /// barrier.sleepClaim.

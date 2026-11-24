@@ -270,10 +270,10 @@ fn count_moved(site: Site, bytes: u64, say: bool) {
 }
 
 /// Runs the game's function on the site's context as the lifted call would (its registers as it leaves them).
-fn run(g: &mut GuestCtx<'_>, f: u64) {
-    // (a function this build lacks: nothing runs, and x0 stays as the caller left it; the C's lookup would have
-    // stopped the thread)
-    let _ = g.run(GameFn(f));
+/// Runs the game's function at `f` on the site's registers: whether it ran (a function this build lacks runs
+/// nothing, and x0 stays as the caller left it; the C's lookup would have stopped the thread).
+fn run(g: &mut GuestCtx<'_>, f: u64) -> bool {
+    g.run(GameFn(f)).is_ok()
 }
 
 /// The GPU memory in heap `inn` (0: the game's default) for the request at `a1`: the request's heap swapped for the
@@ -415,11 +415,10 @@ fn heap_alloc_site(g: &mut GuestCtx<'_>) {
     let size = g.x(layout::CPU_SIZE_REG);
     let align = g.x(layout::CPU_ALIGN_REG);
     let lr = g.lr();
-    if heap_refuse() {
+    // (refused, or a tryAlloc that did not run: no allocation, not the heap pointer x0 still holds)
+    let f = g.x(layout::CPU_FN_REG);
+    if heap_refuse() || !run(g, f) {
         g.set_x(layout::RESULT_REG, 0);
-    } else {
-        let f = g.x(layout::CPU_FN_REG);
-        run(g, f);
     }
     if g.x(layout::RESULT_REG) == 0 {
         heap_retry(g, heap, size, align, lr);

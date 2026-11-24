@@ -278,9 +278,11 @@ The CRT and colour-vision system mods publish a `Crt` or `ColourVision` pass thr
 effect is a `Shader` pass. Today's C++ stays where it is: the renderer's CRT and colour-vision code reads its
 parameters from the list instead of from `opts`. No renderer code is rewritten here.
 
-## Still to port
+## Still to port (now built)
 
-The parts of the mod API the Rust does not have yet, designed here for whoever builds them. The players' guides
+The parts of the mod API the first port left out, designed here before they were built. All nine are built now; each
+part's design stays as it was written, with what was built (and what changed from it) in its *Built* lines and in the
+"Changed from the C" notes. What a part still lacks is a stand-in in `game/README.md`. The players' guides
 (`assets/modding/docs/`) are the contract: every limit, error and order below is theirs or the C's, unless a line says
 "Changed from the C". Each part names its module, its state, its threads, its new `game_host.h` and `game.h`
 functions (exact C), and what it deletes. The C named is the mod API branch's (`host/modapi/`, `host/broker_net.c`,

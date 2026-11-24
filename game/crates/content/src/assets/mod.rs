@@ -15,12 +15,16 @@
 //! "bc7") or left RGBA8 ("rgba8"); a texture the game has no file of is taken as sRGB colour. Every other texture and
 //! byte of the model is the game's.
 //!
-//! The formats: [`bfres`] (models), [`bntx`] (textures) and its [`bc7`] blocks, [`png`] (a mod's images).
+//! The formats: [`bfres`] (models), [`bntx`] (textures) and its [`bc7`] blocks, [`png`] and [`ktx2`] (a mod's
+//! images), [`bwav`] (a mod's sound made one of the game's streams).
 
 pub mod bc7;
 pub mod bfres;
 pub mod bntx;
+pub mod bwav;
+pub mod ktx2;
 pub mod png;
+pub mod recipe;
 
 use crate::byml::{self, Node};
 

@@ -642,6 +642,19 @@ pub fn version_text(
     s
 }
 
+/// The tree's list of what the game can do that a launcher may ask of it (`game/features.txt`, one name a line,
+/// `#` comments), as `longshot_version.txt`'s line: `features=<name>,<name>\n`, or nothing when the tree lists none.
+/// The builder writes it for the game it built from that tree, so a launcher knows (a profile's saves folder:
+/// `save_dir`, `profile`) without running the game.
+pub fn features_line(tree_list: &str) -> String {
+    let names: Vec<&str> = tree_list
+        .lines()
+        .map(|l| l.split('#').next().unwrap_or("").trim())
+        .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'))
+        .collect();
+    if names.is_empty() { String::new() } else { format!("features={}\n", names.join(",")) }
+}
+
 /// The `[addresses]` of an ini file (the tree's addresses.ini): `key = value` lines.
 pub fn read_addresses(path: &Path) -> BTreeMap<String, String> {
     let text = std::fs::read_to_string(path).unwrap_or_default();
@@ -1397,5 +1410,19 @@ mod tests {
             );
         }
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn the_features_line_lists_the_trees_names() {
+        assert_eq!(
+            features_line("# a comment\nstart_slot\n\n  other_one  # why\nBad Name\n"),
+            "features=start_slot,other_one\n"
+        );
+        assert_eq!(features_line("# none yet\n"), "");
+        // (the tree's own list: the save folder and the profile are there)
+        let tree = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../game/features.txt")).unwrap();
+        let line = features_line(&tree);
+        let names: Vec<&str> = line.trim_end().split('=').nth(1).unwrap().split(',').collect();
+        assert!(names.contains(&"save_dir") && names.contains(&"profile"), "{line}");
     }
 }

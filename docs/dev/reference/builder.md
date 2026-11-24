@@ -411,6 +411,10 @@ The tree a build uses is, in order: `--root`, `LONGSHOT_ROOT`, the pack the prog
 program is in (a developer's build, under `target/`, carries no pack). A program with none of them stops with
 `tools_incomplete`.
 
+A builder for a commit with no release (a pull request's head, main's newest commit) is made the same way on the
+player's PC by `longshot-builder from-source` ([a builder from source](build.md#a-builder-from-source)): the commit's
+own builder, compiled with the pack inside.
+
 ## The stores and the work folder
 
 ```

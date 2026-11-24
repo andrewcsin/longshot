@@ -349,6 +349,21 @@ launcher: `/download/launcher/<os>` for the best channel there is (stable, else 
 `<channel>` is `stable` or `nightly` (an old `rc` link goes to `stable`); `<os>` is `windows`, `windows-portable` or
 `linux`. There are no links to `longshot-builder`'s files: only the launcher downloads them.
 
+## Pull requests' and main's builds
+
+A pull request's head, or main's newest commit, has no release. The launcher builds one on the player's PC with the
+newest nightly's `longshot-builder from-source --commit <head> --out <version folder> --name pr-<number>-<commit's
+first 8>` ([a builder from source](build.md#a-builder-from-source)): it downloads that commit's archive by its full hash
+and compiles the commit's own `longshot-builder`, with the Rust, crates and build tools the commit pins, into a version
+folder like a release's (the source, the third-party objects, RenHDrum's library and the tools packed inside). A pull
+request may change the builder itself (the lifter, the compile), so the nightly's builder never builds a pull
+request's game: it builds the pull request's builder, which then builds the game as any release does.
+
+Nothing about it is signed or checked against a release: the launcher shows its warnings first, and the version folder's
+`source.json` says `"signed": false` and the commit. A tool the commit pins with the nightly's SHA-256 is the nightly's
+own copy, so a pull request that leaves `tools.lock` alone downloads only its archive (about 25 MB), Rust (about 120 MB,
+once) and the crates (about 55 MB, once). CI builds no pull request's files for players.
+
 ## RecompLauncher
 
 [RecompLauncher](https://recomplauncher.com) can install and build Longshot through `recomplauncher.json`

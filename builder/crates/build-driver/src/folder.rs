@@ -176,10 +176,19 @@ const BIN_FILES: [&str; 12] = [
     "image.bin",
 ];
 
-/// After a swap that went in: the builder's own files this build has none of (`remove`, by name), the `romfs/`
-/// folder when `romfs_dir` is [`RomfsDir::Remove`](crate::stages::RomfsDir::Remove) (the stale dump's folder the
-/// game would read before the .nup), and what old builders left. Each removal best effort: what it removed, by name.
+/// After a swap that went in: [`index_removals`], then what old builders left ([`sweep_old_builders`]): every
+/// removal best effort, what it removed by name.
 pub fn after_swap(out: &Path, remove: &[String], romfs_dir: crate::stages::RomfsDir) -> Vec<String> {
+    let mut gone = index_removals(out, remove, romfs_dir);
+    gone.extend(sweep_old_builders(out));
+    gone
+}
+
+/// What the romfs's index takes out of the game folder: the builder's own files this index has none of (`remove`,
+/// by name), and the `romfs/` folder when `romfs_dir` is [`RomfsDir::Remove`](crate::stages::RomfsDir::Remove) (the
+/// stale dump's folder the game would read before the .nup). All `longshot-builder index` removes: it installs no
+/// game, so an old builder's game in the folder stays the one there is to play.
+pub fn index_removals(out: &Path, remove: &[String], romfs_dir: crate::stages::RomfsDir) -> Vec<String> {
     let mut gone = Vec::new();
     for rel in remove.iter().filter(|r| fsx::relative_ok(r)) {
         let p = out.join(rel);
@@ -194,6 +203,13 @@ pub fn after_swap(out: &Path, remove: &[String], romfs_dir: crate::stages::Romfs
         }
         gone.push("romfs/".into());
     }
+    gone
+}
+
+/// What old builders left that nothing reads now ([`BIN_FILES`] in `bin/`, `bin/` once empty, `.longshot_exefs/`,
+/// the old `.longshot_romfs*`), removed: only after a build installed the game that replaces them.
+pub fn sweep_old_builders(out: &Path) -> Vec<String> {
+    let mut gone = Vec::new();
     let bin = out.join("bin");
     if bin.is_dir() && !bin.is_symlink() {
         for name in BIN_FILES {

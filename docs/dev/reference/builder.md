@@ -90,7 +90,10 @@ flowchart TD
    index's note). A `romfs/` goes only when it is the builder's: the installed note names it (`romfs/`, written when a
    build linked it), or every file in it is a hard link of the dump the folder's record names. The game reads a
    `romfs/` before the .nup's index (`host/hos_main.c`), so a stale dump's folder would win; one of the player's own
-   stays, said (`romfs_folder_kept`). A file still as the last finish put it, with
+   stays, said (`romfs_folder_kept`). A build from a dump refuses a game folder whose non-empty `romfs/` is not the
+   builder's (`romfs_folder_theirs`): its links would write over the player's files. `longshot-builder index` does
+   only the index's own removals (the damaged list, the dump's `romfs/`): it installs no game, so an old builder's
+   game in `bin/` stays until a build replaces it. A file still as the last finish put it, with
    the same bytes, is not copied again (`.longshot_installed.json`). An asset that could not be made is an
    `asset_not_made` warning (the game does without). Then the seed pipeline list, `language.txt`, `longshot_version.txt`, `exefs_patches.txt` and `longshot_builder.json`,
    what `update` builds the folder again from. The object store's clean-up, the times (`build_times.json`).

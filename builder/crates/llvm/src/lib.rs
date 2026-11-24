@@ -721,8 +721,11 @@ impl<'m, 'f> FnWriter<'m, 'f> {
     fn weights(&mut self, pc: u64) -> String {
         let Some(c) = self.runs.counts else { return String::new() };
         let (Some(&n), Some(&t)) = (c.blocks.get(&pc), c.taken.get(&pc)) else { return String::new() };
-        let not = n.saturating_sub(t);
-        // (LLVM's weights are 32 bits: both scaled alike to fit)
+        // (taken at most the block's entries, as a profile read says, profile::Function::clamp_taken: a profile made in
+        // code may not be)
+        let t = t.min(n);
+        let not = n - t;
+        // (LLVM's weights are 32 bits: both scaled alike to fit, their sum, n, too)
         let scale = (n.max(1) >> 31) + 1;
         let node = self.m.node(format!("!{{!\"branch_weights\", i32 {}, i32 {}}}", t / scale, not / scale));
         format!(", !prof {node}")

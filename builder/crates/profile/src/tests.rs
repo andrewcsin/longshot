@@ -90,3 +90,27 @@ fn a_profile_reads_from_its_xz_file_and_a_changed_function_takes_none_of_its_cou
     assert!(read.function(0x8000_0000, 0x4321).is_none());
     assert!(!read.never_ran("abcd", 0x8000_0000, 0x4321));
 }
+
+#[test]
+fn a_branch_taken_more_often_than_its_block_ran_is_clamped_to_its_block() {
+    // (in a profile's text, and in a run's raw counts: the counters race, so a taken count can pass its block's)
+    let text = "longshot-guest-profile 1 build abcd\nf 80000000 0000000000001234 10\nb 80000000 10\nb 80000010 7\n\
+                t 80000000 40\nt 80000010 7\n";
+    let p = Profile::parse(text, "t").unwrap();
+    let f = &p.functions[&0x8000_0000];
+    assert_eq!((f.taken[&0x8000_0000], f.taken[&0x8000_0010]), (10, 7));
+    // (a branch of a block with no count: never taken)
+    let p = Profile::parse(
+        "longshot-guest-profile 1 build -\nf 80000000 0000000000001234 1\nb 80000000 1\nt 80000020 5\n",
+        "t",
+    )
+    .unwrap();
+    assert_eq!(p.functions[&0x8000_0000].taken[&0x8000_0020], 0);
+    let map = Map::parse(
+        "build abcd\nu lifted_000\nf 80000000 0000000000001234\nb 80000000 0\nb 80000010 1\nt 80000000 2\n",
+        "map",
+    )
+    .unwrap();
+    let p = map.read_raw("unit lifted_000\n0 10\n1 7\n2 25\n", "raw").unwrap();
+    assert_eq!(p.functions[&0x8000_0000].taken[&0x8000_0000], 10);
+}

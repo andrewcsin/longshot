@@ -2348,7 +2348,7 @@ impl Loader {
             }
         }
         let (mods, list) = (self.cfg.mods_dir.clone(), self.cfg.list_path.clone());
-        self.watch.start(&mods, Some(&list));
+        self.watch.start(&mods, Some(list.as_path()));
     }
 
     /// The watch's step, at the frame's end (before the switches' stops): Shift+F8, then what is due.

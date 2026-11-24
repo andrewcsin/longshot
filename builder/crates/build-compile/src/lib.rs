@@ -824,6 +824,12 @@ fn exe_resources(o: &Options, l: &Layout) -> Result<Vec<PathBuf>> {
     Ok(out)
 }
 
+/// The game's file name: `longshot` on Linux, whose name NVIDIA's driver files its shader cache by (another name
+/// starts every player's cache from nothing), `longshot.exe` on Windows.
+pub(crate) fn game_exe_name(linux: bool) -> &'static str {
+    if linux { "longshot" } else { "longshot.exe" }
+}
+
 /// A file copied beside the game when it is not there with the same size.
 fn beside(from: &Path, to: &Path) -> Result<()> {
     if from.is_file() && std::fs::metadata(to).map(|m| m.len()).ok() != std::fs::metadata(from).map(|m| m.len()).ok() {
@@ -876,7 +882,7 @@ fn links(
     };
     let mut game = None;
     if p.link_game {
-        let exe = l.out.join(if linux { "longshot" } else { "longshot.exe" });
+        let exe = l.out.join(game_exe_name(linux));
         let rsp = l.out.join("objs.rsp");
         link::response_file(&rsp, &objs(Module::Game))?;
         let mut cmd: Vec<String>;

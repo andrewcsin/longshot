@@ -458,6 +458,23 @@ fn zstd_units(l: &Layout, cc: &Path, flags: &[String]) -> Vec<Unit> {
 /// containers' maps, the prompts).
 const ZSTD_HOST: [&str; 2] = ["hos_zstd.c", "zs.c"];
 
+/// The host's C files the game compiles: host/'s own (not pgo_rt.c, the renderer's profile counters' writer, compiled
+/// into the renderer alone; on Linux not the Windows window, movies and wgpu stand-in; dav1d's movies only with dav1d),
+/// host/game/'s (the frame phases and what runs in them), and on Linux the POSIX stand-ins.
+pub(crate) fn host_sources(host: &Path, posix: &Path, linux: bool, dav1d: bool) -> Vec<PathBuf> {
+    let mut srcs = sorted_files(host, |f| {
+        f.ends_with(".c")
+            && f != "pgo_rt.c"
+            && !(linux && matches!(f, "display.c" | "mf_av1.c" | "rx_nowgpu.c"))
+            && (f != "dav1d_av1.c" || dav1d)
+    });
+    srcs.extend(sorted_files(&host.join("game"), |f| f.ends_with(".c")));
+    if linux {
+        srcs.extend(["win32_posix.c", "display_sdl.c", "linux_stubs.c", "prof.c"].iter().map(|f| posix.join(f)));
+    }
+    srcs
+}
+
 fn plan_host(
     i: &Inputs,
     p: &mut Plan,
@@ -475,17 +492,7 @@ fn plan_host(
         p.notes.push(format!("AV1 movies: dav1d ({})", d.display()));
     }
     p.dav1d = dav1d.clone();
-    // (pgo_rt.c: the renderer's profile counters' writer, compiled into the renderer alone)
-    let mut srcs = sorted_files(host, |f| {
-        f.ends_with(".c")
-            && f != "pgo_rt.c"
-            && !(linux && matches!(f, "display.c" | "mf_av1.c" | "rx_nowgpu.c"))
-            && (f != "dav1d_av1.c" || dav1d.is_some())
-    });
-    srcs.extend(sorted_files(&host.join("game"), |f| f.ends_with(".c")));
-    if linux {
-        srcs.extend(["win32_posix.c", "display_sdl.c", "linux_stubs.c", "prof.c"].iter().map(|f| posix.join(f)));
-    }
+    let srcs = host_sources(host, posix, linux, dav1d.is_some());
     let mut hf = [tc.target.clone(), tc.cpu.clone()].concat();
     if linux {
         hf.extend([inc(posix), "-D_GNU_SOURCE".into()]);
@@ -958,3 +965,7 @@ mod tests {
         assert_eq!(objects.len(), n, "two sources make one object");
     }
 }
+
+#[cfg(test)]
+#[path = "host_sources_tests.rs"]
+mod host_sources_tests;

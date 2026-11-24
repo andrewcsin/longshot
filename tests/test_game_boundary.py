@@ -3,7 +3,8 @@
 - host/ and gpu/ include nothing of game/ but game/game.h (what the game gives them) and game/options.h (its option ids);
 - game/ includes nothing of host/ or gpu/ but host/game_host.h (what the host gives the game) and the lift's runtime
   (a64.h, gen/rt: Ctx, the guest's registers and memory); a <...> system header Linux finds in host/posix (<windows.h>:
-  the Win32 API's stand-in there) is the system's;
+  the Win32 API's stand-in there) is the system's; a crate that compiles vendored C may include it, from the folder its
+  build script adds (third_party/: the script crate's QuickJS-ng), never host/ or gpu/;
 - no file of host/ or gpu/ names an Ocarina of Time symbol (an identifier oot_* or hos_oot_*) outside its comments and
   strings: the game's hooks have generic names in game/game.h;
 - a host symbol game/ declares for itself (an extern or a prototype of a function or variable host/ defines) is declared
@@ -33,6 +34,8 @@ RUNTIME = {"a64.h", "a64_config.h"}   # (gen/rt: the lift's runtime headers, bui
 # (the Win32 API's headers on Linux, <windows.h> and its kin: host/posix stands in for the system's, which Windows' own
 # headers are; a <...> include found there is the system's, not the host's)
 POSIX = "host/posix/"
+# (a game crate's build script's own -I, to vendored code under third_party/: game/crates/script/build.rs's QuickJS-ng)
+VENDORED = {"game/crates/script/": ("third_party/quickjs-ng",)}
 INCLUDE = re.compile(r'^[ \t]*#[ \t]*include[ \t]*(["<])([^">\n]+)[">]', re.M)
 # (the -I folders, as the plan gives them: the host's and the game's, the renderer's)
 INCLUDE_DIRS = {"host": ("host/posix", "host"), "game": ("host/posix", "host"), "gpu": ("host/posix", "gpu/vk")}
@@ -93,7 +96,8 @@ def resolve(tree, rel, inc, quote='"'):
     generated header)"""
     here = Path(rel).parent
     dirs = tuple(Path(d) for d in INCLUDE_DIRS.get(rel.split("/")[0], ()))
-    for base in ((here,) if quote == '"' else ()) + dirs:
+    vendored = tuple(Path(d) for top, ds in VENDORED.items() if rel.startswith(top) for d in ds)
+    for base in ((here,) if quote == '"' else ()) + dirs + vendored:
         cand = os.path.normpath((base / inc).as_posix()).replace(os.sep, "/")
         if (tree / cand).is_file():
             return cand
@@ -157,7 +161,8 @@ def problems(tree, read):
             if to is None:
                 if quote == '"' and inc not in RUNTIME:
                     out.append('%s includes "%s", which is neither the game\'s nor host/game_host.h' % (rel, inc))
-            elif not to.startswith("game/") and to not in HOST_FOR_THE_GAME and not (quote == "<" and to.startswith(POSIX)):
+            elif not to.startswith("game/") and to not in HOST_FOR_THE_GAME and not (quote == "<" and to.startswith(POSIX)) and not (
+                    to.startswith("third_party/") and any(rel.startswith(top) for top in VENDORED)):
                 out.append("%s includes %s: the game reaches the host through host/game_host.h" % (rel, to))
     return out
 
@@ -191,6 +196,13 @@ def main():
         if not [p for p in problems(ROOT, read_planted) if p.startswith(at)]:
             raise SystemExit("FAIL: %s planted in %s is not seen" % (what, at))
     print("PASS: each crossing planted is seen: " + ", ".join(what for _, _, what in planted))
+    # (and the vendored code's folder lets nothing of the host through: a host header planted in the script crate's shim)
+    shim = "game/crates/script/shim/qjs_shim.c"
+    def read_shim(rel):
+        return '#include "hos.h"\n' + read(rel) if rel == shim else read(rel)
+    if not [p for p in problems(ROOT, read_shim) if p.startswith(shim + " includes host/hos.h")]:
+        raise SystemExit("FAIL: host/hos.h's include planted in %s is not seen" % shim)
+    print("PASS: a host header's include planted in the script crate's shim is seen")
 
 
 if __name__ == "__main__":

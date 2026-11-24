@@ -52,7 +52,7 @@ dev words`, compiled and run beside Unicorn; it needs unicorn, cargo and clang++
 queue ([share a PC](../../../docs/dev/developing.md#share-a-pc-the-job-queue)):
 
 ```
-python -I scripts/dev.py queue run semantics --mode shared --desc "lifter semantics" -- \
+python -I scripts/dev.py queue run semantics --mode build --desc "lifter semantics" -- \
   python -I tests/test_lifter_semantics.py --cargo cargo --cxx clang++
 ```
 

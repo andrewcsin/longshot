@@ -1386,6 +1386,7 @@ fn tables(o: &mut String, s: &Schema) {
             Type::String => "crate::value::Value::String(value)".to_owned(),
             Type::Value => "crate::value::Value::Json(value)".to_owned(),
             Type::Bytes => "crate::value::Value::Bytes(value.into())".to_owned(),
+            Type::Handle(_) => "crate::value::Value::Handle(value)".to_owned(),
             Type::Enum(_) => "crate::value::Value::String(value.name().to_owned())".to_owned(),
             _ => "crate::value::ToValue::to_value(&value)".to_owned(),
         };

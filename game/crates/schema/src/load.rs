@@ -23,7 +23,7 @@ pub(crate) const ROOT_MODULE: &str = "longshot";
 pub(crate) const SUBSCRIBE_OPTIONS: &str = "SubscribeOptions";
 pub(crate) const FILTER_OPTIONS: &str = "FilterOptions";
 /// What an asynchronous function's Promise may settle with.
-const ASYNC_RESULTS: [&str; 7] = ["bool", "bytes", "enum", "int", "number", "string", "value"];
+const ASYNC_RESULTS: [&str; 8] = ["bool", "bytes", "enum", "handle", "int", "number", "string", "value"];
 /// What a list result may hold (besides records).
 const LIST_ITEMS: [&str; 4] = ["bool", "int", "number", "string"];
 /// The errors the bindings raise themselves: the schema must have each.

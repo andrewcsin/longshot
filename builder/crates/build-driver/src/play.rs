@@ -45,6 +45,10 @@ pub const SETTINGS: &str = launcher_profile::SETTINGS;
 pub const MODS: &str = launcher_profile::MODS;
 /// The variable the game is given its profile in (absolute).
 pub const PROFILE_VAR: &str = launcher_profile::SWITCH;
+/// The variable a dev run gives the game its extra mod folders in (`longshot-builder mod run`, [`crate::modhook`]): the
+/// folders joined by the OS's path separator (`:`, `;` on Windows), each a mod's folder to link in beside the profile's
+/// mods. The Mod API's game side reads it (host/longshot_profile.h's `LONGSHOT_DEV_MODS`).
+pub const DEV_MODS_VAR: &str = "LONGSHOT_DEV_MODS";
 /// The game's exit status when it needs building again (the Mods tab turned on a mod with code): the builder that
 /// started it updates the game folder and starts it again with the same arguments. host/longshot_exit.h's
 /// `LONGSHOT_EXIT_REBUILD`, the same number.

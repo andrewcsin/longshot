@@ -26,6 +26,7 @@ use build_core::report::Format;
 use build_driver::BuildOptions;
 use build_driver::Upscaler;
 use build_driver::folder::Record;
+use build_driver::modhook::{self, PlayRequest};
 use build_driver::play::{self, Host, Played, Profile, Stale};
 use std::path::{Path, PathBuf};
 
@@ -43,7 +44,7 @@ const TITLE: &str = "Longshot";
 
 /// The builder's commands: under a play name, a first word that is none of these starts the game with it. Every
 /// command main.rs takes is here (main.rs's `every_command_it_takes_is_one_play_leaves_alone` checks it).
-pub const COMMANDS: [&str; 27] = [
+pub const COMMANDS: [&str; 28] = [
     "build",
     "update",
     "check",
@@ -66,6 +67,7 @@ pub const COMMANDS: [&str; 27] = [
     "self-update",
     "info",
     "diagnostics",
+    "mod",
     "panic-test",
     "--version",
     "--help",
@@ -135,7 +137,7 @@ fn split_args(args: &[String]) -> PlayArgs {
 
 /// The version folder of the program at `exe` (its own folder) and the profile it plays: `--profile`'s (absolute),
 /// else `profile/` beside it.
-fn places(exe: &Path, asked: Option<&Path>) -> (PathBuf, PathBuf) {
+pub(crate) fn places(exe: &Path, asked: Option<&Path>) -> (PathBuf, PathBuf) {
     let version = exe.parent().unwrap_or(Path::new(".")).to_path_buf();
     let profile = match asked {
         Some(d) => std::path::absolute(d).unwrap_or_else(|_| d.to_path_buf()),
@@ -280,6 +282,10 @@ struct Player<'a> {
     run_build: RunBuild,
     release: Option<&'a str>,
     builder: &'a str,
+    /// More variables for the game ([`PlayRequest::env`] and the dev mods').
+    env: &'a [(std::ffi::OsString, std::ffi::OsString)],
+    /// The version folder.
+    version: &'a Path,
 }
 
 impl Host for Player<'_> {
@@ -331,14 +337,35 @@ impl Host for Player<'_> {
         c.args(args)
             .current_dir(program.parent().unwrap_or(Path::new(".")))
             .env(play::STARTED_BY, play::STARTED_BY_BUILDER)
-            .env(play::PROFILE_VAR, profile);
+            .env(play::PROFILE_VAR, profile)
+            .envs(self.env.iter().map(|(k, v)| (k, v)));
         // (Windows: out of the builder's job, which ends what is in it with the builder; Linux: SIGTERM and SIGINT
         // passed on to it. Its process and start for its crash records; its out-of-memory watch: after.rs)
         // (the progress window closes as the game starts; the game opens its own)
         crate::after::ui().done();
         let started = crash::store::now();
+        // (the channel to the builder: its game ends given to this one child, the builder's served on a thread)
+        let mut channel = self.open_channel(&mut c, profile);
         let mut run = None;
-        let status = build_core::run_game_with(&mut c, &mut |pid| run = Some((pid, crate::after::watch(pid))))?;
+        let status = build_core::run_game_with(&mut c, &mut |pid| {
+            run = Some((pid, crate::after::watch(pid)));
+            // (started: the builder's copies of the game's ends close, so the game's closing is the end of the stream)
+            if let Some(ch) = &mut channel {
+                ch.child = None;
+            }
+        });
+        let status = match status {
+            Ok(s) => s,
+            Err(e) => {
+                if let Some(ch) = channel {
+                    ch.end();
+                }
+                return Err(e);
+            }
+        };
+        if let Some(ch) = channel {
+            ch.end();
+        }
         if let Some((pid, watch)) = run {
             let paths = crate::after::paths(&crate::after::folder_of(program), profile);
             crate::after::after_game(&paths, pid, started, status, watch.oom());
@@ -377,6 +404,100 @@ fn mods_need_import(profile: &Path) {
     say(&text, false, false);
 }
 
+/// The command line and the game's extra environment of `req` ([`PlayRequest`]): the profile, the game's arguments after
+/// a `--` (the builder reads none of them), and [`play::DEV_MODS_VAR`] for the extra mod folders. The reason when a
+/// folder or an argument can't be said.
+pub fn request(req: PlayRequest) -> Result<(Vec<String>, modhook::Env), String> {
+    let mut args = vec!["--profile".to_string(), req.profile.to_string_lossy().into_owned(), "--".to_string()];
+    for a in req.game_args {
+        args.push(a.into_string().map_err(|a| format!("the game's argument {a:?} is not Unicode"))?);
+    }
+    let mut env = req.env;
+    if !req.extra_mod_dirs.is_empty() {
+        env.retain(|(k, _)| k != play::DEV_MODS_VAR);
+        env.push((play::DEV_MODS_VAR.into(), modhook::dev_mods_value(&req.extra_mod_dirs)?));
+    }
+    Ok((args, env))
+}
+
+/// [`build_driver::modhook::BuilderCx::confirm`] in this builder: the player asked in the builder's own window (`--output
+/// user`), and true only when they accepted there. With no window possible it says why and declines.
+pub fn confirm(c: &modhook::Confirmation) -> bool {
+    let output = crate::output::chosen();
+    let why = if !output.windows() {
+        "a window is needed to ask the player (--output user)".to_string()
+    } else {
+        let facts: Vec<(&str, &str)> = c.facts.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        let lines = [c.body.as_str()];
+        let asked = ui::Confirm { title: &c.title, lines: &lines, facts: &facts, accept: "Accept", decline: "Decline" };
+        match crate::after::ui().confirm(&asked) {
+            Ok(accepted) => return accepted,
+            Err(e) => e.to_string(),
+        }
+    };
+    eprintln!("longshot: \"{}\" declined: {why}", c.title);
+    if output == crate::output::Output::Json {
+        build_core::report::Reporter::stdout(Format::Json).warn("confirm_declined", format!("{}: {why}", c.title));
+    }
+    false
+}
+
+/// The channel to the game being started, until it ends ([`Player::open_channel`]).
+struct GameChannel {
+    /// The game's ends, until it is started.
+    child: Option<build_core::channel::ChildEnd>,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    served: std::sync::mpsc::Receiver<build_driver::channel::Served>,
+}
+
+impl GameChannel {
+    /// The game ended: nothing more is served, and what it asked of the builder is noted.
+    fn end(self) {
+        self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        drop(self.child);
+        // (the thread ends with the game's end of the pipe, which closed with it; one that something else holds open is
+        // left, not waited for)
+        if let Ok(served) = self.served.recv_timeout(std::time::Duration::from_millis(500))
+            && served.restart_requested
+        {
+            eprintln!("longshot: the game asked to be built again");
+        }
+    }
+}
+
+impl Player<'_> {
+    /// A channel for the game `cmd` starts, served on a thread: its ends in `cmd`'s environment ([`build_core::channel`]).
+    /// None when the pipes can't be made (the game plays without it).
+    fn open_channel(&self, cmd: &mut std::process::Command, profile: &Path) -> Option<GameChannel> {
+        use std::sync::{Arc, atomic::AtomicBool};
+        let (server, child) = match build_core::channel::open() {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("longshot: no channel to the game: {e}");
+                return None;
+            }
+        };
+        child.prepare(cmd);
+        let output = crate::output::chosen();
+        let cfg = build_driver::channel::Config {
+            profile: profile.to_path_buf(),
+            version: self.version.to_path_buf(),
+            cache: build_driver::layout::cache_root(build_driver::env_os),
+            output,
+            confirm: std::sync::Arc::new(confirm),
+            builder: self.builder.to_string(),
+        };
+        let stop = Arc::new(AtomicBool::new(false));
+        let (tx, served) = std::sync::mpsc::channel();
+        let s = stop.clone();
+        let spawned = std::thread::Builder::new().name("game-channel".into()).spawn(move || {
+            let _ = tx.send(build_driver::channel::serve(cfg, server.reader, server.writer, &s));
+        });
+        spawned.ok()?;
+        Some(GameChannel { child: Some(child), stop, served })
+    }
+}
+
 /// A process's exit status as a number: its code; on Linux 128 and the signal that ended it, as a shell says.
 fn exit_status(s: std::process::ExitStatus) -> i32 {
     #[cfg(unix)]
@@ -390,6 +511,18 @@ fn exit_status(s: std::process::ExitStatus) -> i32 {
 /// in the logs; the error's text when it stopped), `release` is the release this program carries, `builder` its
 /// stamp (main.rs's `builder_stamp`). The exit status (the game's, when it ran).
 pub fn run(exe: &Path, args: &[String], run_build: RunBuild, release: Option<&str>, builder: &str) -> i32 {
+    run_with(exe, args, run_build, release, builder, &[])
+}
+
+/// [`run`] with `env` given to the game besides its own (a dev run's: [`request`]).
+pub fn run_with(
+    exe: &Path,
+    args: &[String],
+    run_build: RunBuild,
+    release: Option<&str>,
+    builder: &str,
+    env: &[(std::ffi::OsString, std::ffi::OsString)],
+) -> i32 {
     let t = std::time::Instant::now();
     let mut args = args.to_vec();
     match crate::output::take(&mut args) {
@@ -434,7 +567,7 @@ pub fn run(exe: &Path, args: &[String], run_build: RunBuild, release: Option<&st
     for folder in crate::after::game_folders(&version) {
         crate::after::at_start(&crate::after::paths(&folder, &profile));
     }
-    let mut host = Player { run_build, release, builder };
+    let mut host = Player { run_build, release, builder, env, version: &version };
     let mut first = true;
     let mut checked = |stale: Option<Stale>, took: std::time::Duration| {
         // (the first check's time from this program's start: longshot.json read and checked)
@@ -525,6 +658,24 @@ mod tests {
         let exe = Path::new("/v/Longshot.exe");
         assert_eq!(places(exe, None), (PathBuf::from("/v"), PathBuf::from("/v/profile")));
         assert!(places(exe, Some(Path::new("rel"))).1.is_absolute());
+    }
+
+    #[test]
+    fn a_play_request_is_the_profile_the_games_arguments_after_a_dash_dash_and_the_dev_mods_variable() {
+        let req = PlayRequest {
+            profile: "/p/ann".into(),
+            extra_mod_dirs: vec!["/m/a".into(), "/m/b".into()],
+            game_args: vec!["--fullscreen".into(), "--profile".into()],
+            env: vec![("A".into(), "1".into()), (play::DEV_MODS_VAR.into(), "old".into())],
+        };
+        let (args, env) = request(req).unwrap();
+        assert_eq!(args, words("--profile /p/ann -- --fullscreen --profile"));
+        // (the game's own --profile stays the game's)
+        assert_eq!(split_args(&args).rest, words("--fullscreen --profile"));
+        let joined = modhook::dev_mods_value(&["/m/a".into(), "/m/b".into()]).unwrap();
+        assert_eq!(env, vec![("A".into(), "1".into()), (play::DEV_MODS_VAR.into(), joined)]);
+        let none = request(PlayRequest { profile: "/p".into(), ..PlayRequest::default() }).unwrap();
+        assert_eq!(none, (words("--profile /p --"), vec![]), "no extras: no variable");
     }
 
     #[test]

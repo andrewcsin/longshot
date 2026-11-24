@@ -113,7 +113,7 @@ class RecompLauncherJsonTests(unittest.TestCase):
         self.assertEqual(prepare["args"][prepare["args"].index("--output") + 1], "recomplauncher")
         self.assertEqual(prepare["args"][prepare["args"].index("--game") + 1], "{input:game}")
         main = (ROOT / "builder" / "crates" / "longshot-builder" / "src" / "main.rs").read_text(encoding="utf-8")
-        output = (ROOT / "builder" / "crates" / "longshot-builder" / "src" / "output.rs").read_text(encoding="utf-8")
+        output = (ROOT / "builder" / "crates" / "build-driver" / "src" / "modhook.rs").read_text(encoding="utf-8")
         self.assertIn('"recomplauncher" => Ok(Output::RecompLauncher)', output)
         self.assertIn("Output::RecompLauncher => Format::Lines", output)
         self.assertIn('"--output" => a.output = Some(output::Output::parse', main)

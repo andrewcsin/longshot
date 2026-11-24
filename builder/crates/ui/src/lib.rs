@@ -33,6 +33,33 @@ pub const PROGRESS_AFTER: Duration = Duration::from_millis(500);
 /// A page's first moments, in which no key or click counts.
 pub const PAGE_GUARD: Duration = Duration::from_millis(400);
 
+/// A question for the player ([`Ui::confirm`]): what is asked, the facts the answer should rest on, and the two answers.
+#[derive(Clone, Copy, Debug)]
+pub struct Confirm<'a> {
+    /// The window's title.
+    pub title: &'a str,
+    /// The question, a paragraph each.
+    pub lines: &'a [&'a str],
+    /// What the player decides by, name and value: the mod, its source, its code's hash, the permissions asked.
+    pub facts: &'a [(&'a str, &'a str)],
+    /// The button that says yes.
+    pub accept: &'a str,
+    /// The button that says no.
+    pub decline: &'a str,
+}
+
+impl Confirm<'_> {
+    /// The facts as the window shows them, one a line, their values aligned.
+    pub fn block(&self) -> String {
+        let width = self.facts.iter().map(|(k, _)| k.chars().count()).max().unwrap_or(0);
+        self.facts
+            .iter()
+            .map(|(k, v)| format!("{k}{}  {v}", " ".repeat(width - k.chars().count())))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+}
+
 /// No window could open (no display, or the windowing system refused): say it in text instead.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NoWindow(pub String);
@@ -194,6 +221,12 @@ impl Ui {
     /// A page, until a button is pressed (its index) or the window is closed (None). The progress window hides while
     /// it shows.
     pub fn page(&self, page: &Page) -> Result<Option<usize>, NoWindow> {
+        let last = page.buttons.len().saturating_sub(1);
+        self.page_with_keys(page, 0, last)
+    }
+
+    /// [`Ui::page`] with the buttons Enter and Escape press (their indexes), a click being the other way to one.
+    fn page_with_keys(&self, page: &Page, enter: usize, escape: usize) -> Result<Option<usize>, NoWindow> {
         self.start()?;
         let heading = {
             let t = page.title.strip_prefix("Longshot: ").unwrap_or(page.title);
@@ -239,7 +272,7 @@ impl Ui {
                 });
                 p.on_key(move |k, repeat| {
                     if !repeat && ready() && n > 0 {
-                        finish(&w2, &t2, &a2, Some(if k == 0 { 0 } else { n - 1 }));
+                        finish(&w2, &t2, &a2, Some(if k == 0 { enter } else { escape }));
                     }
                 });
                 p.window().on_close_requested(move || {
@@ -254,6 +287,26 @@ impl Ui {
         r.map_err(|e| NoWindow(e.to_string()))?;
         let hit = rx.recv().map_err(|_| NoWindow("the window thread stopped".into()))?;
         Ok(hit)
+    }
+
+    /// A question the player answers in a window of the builder's own: true only when the player pressed the accept
+    /// button (a click: Enter, Escape, closing the window and a key in the first [`PAGE_GUARD`] all decline). The one
+    /// way anything the game asks for, such as trusting a mod's code or granting a permission, is granted: the game only
+    /// asks, it never answers.
+    pub fn confirm(&self, c: &Confirm) -> Result<bool, NoWindow> {
+        let text = c.lines.join("\n\n");
+        let block = c.block();
+        let hit = self.page_with_keys(
+            &Page {
+                title: c.title,
+                text: &text,
+                block: (!block.is_empty()).then_some(block.as_str()),
+                buttons: &[c.accept, c.decline],
+            },
+            1,
+            1,
+        )?;
+        Ok(hit == Some(0))
     }
 
     /// An error, until the player closes it (Close).
@@ -402,5 +455,23 @@ fn ui_thread(ready: mpsc::Sender<Result<(), NoWindow>>, cancel: Arc<Mutex<Cancel
         Err(e) => {
             let _ = ready.send(Err(e));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_facts_are_one_a_line_with_their_values_aligned() {
+        let c = Confirm {
+            title: "Longshot: trust a mod's code?",
+            lines: &["Trust this mod's code?"],
+            facts: &[("Mod", "ann.fast-travel"), ("Source", "https://mods.example/repo"), ("Code hash", "9f2c")],
+            accept: "Trust",
+            decline: "Don't trust",
+        };
+        assert_eq!(c.block(), "Mod        ann.fast-travel\nSource     https://mods.example/repo\nCode hash  9f2c");
+        assert_eq!(Confirm { facts: &[], ..c }.block(), "");
     }
 }

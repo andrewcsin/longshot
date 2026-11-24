@@ -135,7 +135,7 @@ impl<'de> Deserialize<'de> for Members {
 }
 
 /// The members of the object `text`, no key twice.
-fn members(text: &str) -> Result<Vec<(String, Box<RawValue>)>, Error> {
+pub(crate) fn members(text: &str) -> Result<Vec<(String, Box<RawValue>)>, Error> {
     let Members(m) = serde_json::from_str(text).map_err(|e| Error::Json(e.to_string()))?;
     for (i, (k, _)) in m.iter().enumerate() {
         if m[..i].iter().any(|(o, _)| o == k) {
@@ -146,7 +146,7 @@ fn members(text: &str) -> Result<Vec<(String, Box<RawValue>)>, Error> {
 }
 
 /// The JSON text of a string.
-fn json_string(s: &str) -> String {
+pub(crate) fn json_string(s: &str) -> String {
     serde_json::to_string(s).unwrap_or_else(|_| "\"\"".into())
 }
 

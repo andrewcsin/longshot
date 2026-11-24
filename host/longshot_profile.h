@@ -17,6 +17,9 @@
 
 /* The variable the builder gives the game its profile in (absolute): launcher_profile::SWITCH */
 #define LONGSHOT_PROFILE "LONGSHOT_PROFILE"
+/* The variable a dev run (longshot-builder mod run) gives the game extra mod folders in: the OS's path-separator-joined
+   list (build_driver::play::DEV_MODS_VAR). The Mod API's game side links each folder's mod in beside the profile's. */
+#define LONGSHOT_DEV_MODS "LONGSHOT_DEV_MODS"
 #define LONGSHOT_PROFILE_FILE "profile.json"
 #define LONGSHOT_PROFILE_SETTINGS "settings.ini"
 #define LONGSHOT_PROFILE_SAVES "saves"

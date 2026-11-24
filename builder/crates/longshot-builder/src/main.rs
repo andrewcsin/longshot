@@ -25,6 +25,8 @@
 //!                                                     (a release's builder into a version folder: fetch_cmd.rs)
 //! longshot-builder self-update [--channel stable|nightly]   (a portable copy updates itself: self_update.rs)
 //! longshot-builder info [--profile <dir>]             (what a launcher reads instead of game files: info.rs)
+//! longshot-builder mod [--profile <dir>] [--output ..] [--cache <folder>] <command> [arguments]
+//!                                                     (the mod tools, built in by the Mod API's crate: modhook.rs)
 //! ```
 //!
 //! In a version folder (a `builds/` or `profile/` beside it, build_driver::play) and given no arguments, or named
@@ -106,6 +108,8 @@ const USAGE: &str =
                             (this copy updated to its channel's newest, asked once with --output user)
        longshot-builder info [--profile <dir>]
                             (this builder's version and capabilities, the profile and its game folder)
+       longshot-builder mod [--profile <dir>] [--output ..] [--cache <folder>] <command> [its arguments]
+                            (the mod tools: built in by the Mod API's crate; without them it says so and exits 125)
        longshot-builder --version
 Every command also takes --cache <folder> (the per-user cache), --ngx-sdk <folder> (NVIDIA's NGX SDK, for DLSS) and
 --builder-exe <file> (the builder longshot_version.txt names: a launcher's), and every command that builds or plays
@@ -525,6 +529,82 @@ fn steam_shortcut_cmd(a: &Args, exe: &Path) -> ExitCode {
     }
 }
 
+/// `mod`'s command line: the builder's own flags (`--profile`, `--output`, `--cache`) taken from the front, before the
+/// subcommand; everything from the subcommand on is the hook's, untouched.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct ModArgs {
+    profile: Option<PathBuf>,
+    output: Option<output::Output>,
+    cache: Option<PathBuf>,
+    rest: Vec<std::ffi::OsString>,
+}
+
+fn split_mod_args(args: &[String]) -> std::result::Result<ModArgs, String> {
+    let mut m = ModArgs::default();
+    let mut i = 0;
+    while let Some(arg) = args.get(i) {
+        let (name, inline) = match arg.split_once('=') {
+            Some((n, v)) if n.starts_with("--") => (n, Some(v.to_string())),
+            _ => (arg.as_str(), None),
+        };
+        if !matches!(name, "--profile" | "--output" | "--cache") {
+            break;
+        }
+        i += 1;
+        let value = match inline {
+            Some(v) => v,
+            None => {
+                i += 1;
+                args.get(i - 1).cloned().ok_or_else(|| format!("{name} needs a value"))?
+            }
+        };
+        match name {
+            "--profile" => m.profile = Some(value.into()),
+            "--cache" => m.cache = Some(value.into()),
+            _ => m.output = Some(output::Output::parse(&value)?),
+        }
+    }
+    m.rest = args[i..].iter().map(Into::into).collect();
+    Ok(m)
+}
+
+/// `mod` (`args`: what follows it) for the program at `exe`: the builder's flags read, a [`BuilderCx`] made, and `hook`
+/// (`build_driver::modhook::run`) called with the rest. Its exit status.
+fn mod_cmd(
+    exe: &Path,
+    args: &[String],
+    hook: &dyn Fn(&[std::ffi::OsString], &build_driver::modhook::BuilderCx) -> ExitCode,
+) -> ExitCode {
+    let m = match split_mod_args(args) {
+        Ok(m) => m,
+        Err(why) => return usage_error(why, args.windows(2).any(|w| w[0] == "--output" && w[1] == "json")),
+    };
+    let out = output::set(m.output);
+    if let Some(c) = &m.cache {
+        build_driver::set_flag("LONGSHOT_CACHE", &c.to_string_lossy());
+    }
+    // (play with extras: the normal play path, main's update and the stamps of this program)
+    let play = |req: build_driver::modhook::PlayRequest| {
+        let failed = ExitCode::from(play::FAILED as u8);
+        let (play_args, extra) = match play::request(req) {
+            Ok(r) => r,
+            Err(why) => {
+                play::say(&why, true, true);
+                return failed;
+            }
+        };
+        let release = build_driver::sources::carried_release(carried::SOURCES).map(|(release, _)| release);
+        let builder = builder_stamp(exe, carried::SOURCES);
+        let status = play::run_with(exe, &play_args, run_build, release.as_deref(), &builder, &extra);
+        u8::try_from(status).map_or(failed, ExitCode::from)
+    };
+    let version = exe.parent().unwrap_or(Path::new("."));
+    let cache = layout::cache_root(build_driver::env_os);
+    let cx =
+        build_driver::modhook::BuilderCx::resolve(version, m.profile.as_deref(), cache, out, &play, &play::confirm);
+    hook(&m.rest, &cx)
+}
+
 /// `doctor` (doctor.rs) for the program at `exe`: its checks as one event (text with `--output text` or `user`). Exit
 /// status 0 when none failed, 1 when one did.
 fn doctor_cmd(a: &Args, exe: &Path) -> ExitCode {
@@ -847,6 +927,7 @@ fn main() -> ExitCode {
     }
     match args.first().map(String::as_str) {
         Some("dev") => return dev::run(&args[1..]),
+        Some("mod") => return mod_cmd(&exe, &args[1..], &build_driver::modhook::run),
         Some("diagnostics") => return ExitCode::from(after::diagnostics(&exe, &args[1..]) as u8),
         Some("fetch") => return fetch_cmd::run(&args[1..]),
         Some("self-update") => {
@@ -1066,7 +1147,18 @@ mod tests {
             .flat_map(|l| l[..l.find("=>").unwrap_or(l.len())].split('"').skip(1).step_by(2))
             .filter(|c| !c.is_empty())
             .collect();
-        taken.extend(["dev", "diagnostics", "fetch", "self-update", "info", "--version", "--help", "-h", "help"]);
+        taken.extend([
+            "dev",
+            "diagnostics",
+            "mod",
+            "fetch",
+            "self-update",
+            "info",
+            "--version",
+            "--help",
+            "-h",
+            "help",
+        ]);
         assert!(taken.len() > 15, "{taken:?}");
         for c in &taken {
             assert!(play::COMMANDS.contains(c), "{c} is a command, missing from play.rs's COMMANDS");
@@ -1076,6 +1168,43 @@ mod tests {
         for c in play::COMMANDS.iter().filter(|c| !c.starts_with('-') && **c != "help" && **c != "play") {
             assert!(taken.contains(c), "{c} in COMMANDS is no command parse takes");
         }
+    }
+
+    #[test]
+    fn mod_takes_the_builders_flags_before_the_subcommand_and_passes_the_rest_untouched() {
+        let m = |s: &str| split_mod_args(&s.split_whitespace().map(String::from).collect::<Vec<_>>()).unwrap();
+        let rest = |s: &str| s.split_whitespace().map(std::ffi::OsString::from).collect::<Vec<_>>();
+        assert_eq!(m(""), ModArgs::default());
+        let all = m("--profile /p --output=json --cache /c check ./x --types");
+        assert_eq!(all.profile.as_deref(), Some(Path::new("/p")));
+        assert_eq!((all.output, all.cache.as_deref()), (Some(output::Output::Json), Some(Path::new("/c"))));
+        assert_eq!(all.rest, rest("check ./x --types"));
+        // (after the subcommand they are the subcommand's own, whatever they look like)
+        let late = m("run --profile /q --output text -- --cache");
+        assert_eq!((late.profile, late.output, late.cache), (None, None, None));
+        assert_eq!(late.rest, rest("run --profile /q --output text -- --cache"));
+        assert_eq!(m("--output text").rest, rest(""));
+        assert!(split_mod_args(&["--profile".into()]).is_err(), "a value is needed");
+        assert!(split_mod_args(&["--output".into(), "xml".into()]).is_err());
+    }
+
+    #[test]
+    fn mod_calls_the_hook_with_a_context_and_its_status() {
+        use std::cell::RefCell;
+        let seen = RefCell::new(None);
+        let hook = |args: &[std::ffi::OsString], cx: &build_driver::modhook::BuilderCx| {
+            *seen.borrow_mut() = Some((args.to_vec(), cx.profile_dir.clone(), cx.version_dir.clone(), cx.output));
+            ExitCode::from(77)
+        };
+        let exe = Path::new("/v/longshot-builder");
+        let status = mod_cmd(exe, &["--profile".into(), "/p/ann".into(), "init".into(), "--x".into()], &hook);
+        assert_eq!(format!("{status:?}"), format!("{:?}", ExitCode::from(77)));
+        let (args, profile, version, _) = seen.take().expect("the hook was called");
+        assert_eq!(args, ["init", "--x"].map(std::ffi::OsString::from));
+        assert_eq!((profile.as_path(), version.as_path()), (Path::new("/p/ann"), Path::new("/v")));
+        // (a bad flag is a usage error: the hook is not called)
+        assert_eq!(format!("{:?}", mod_cmd(exe, &["--cache".into()], &hook)), format!("{:?}", ExitCode::from(2)));
+        assert!(seen.take().is_none());
     }
 
     #[test]

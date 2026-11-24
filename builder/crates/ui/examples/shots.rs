@@ -1,5 +1,5 @@
 //! Each window once, with made-up content, for a look or a screenshot (no game, no build):
-//! `cargo run -p ui --example shots -- progress|error|crash|send|ready|pick`. A page waits for its button; the progress
+//! `cargo run -p ui --example shots -- progress|error|confirm|crash|send|ready|pick`. A page waits for its button; the progress
 //! window stays 30 s.
 
 use crash::flow::Page;
@@ -41,6 +41,27 @@ fn main() {
             })
             .ok()
             .flatten(),
+        "confirm" => {
+            let said = ui
+                .confirm(&ui::Confirm {
+                    title: "Longshot: trust a mod's code?",
+                    lines: &[
+                        "A mod asks to run its own code in the game. Trust it only if you know where it comes from.",
+                        "The game can ask; only you can answer here.",
+                    ],
+                    facts: &[
+                        ("Mod", "ann.fast-travel 1.2.0"),
+                        ("Source", "https://mods.example/repo (not from a repo you added)"),
+                        ("Code hash", "9f2c41d0b7e85a13c6f09d2e4b8a7710"),
+                        ("Permissions", "network: mods.example"),
+                    ],
+                    accept: "Trust this mod",
+                    decline: "Don't trust",
+                })
+                .ok();
+            eprintln!("answer: {said:?}");
+            None
+        }
         "crash" => ui
             .page(&Page {
                 title: crash::facts::title(crash::Verdict::Crash),

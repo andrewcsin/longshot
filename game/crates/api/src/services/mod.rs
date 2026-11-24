@@ -74,6 +74,9 @@ pub struct ServicesConfig {
     pub disk: Arc<dyn Disk>,
     /// `<user>/modstore`.
     pub storage_root: PathBuf,
+    /// `<HOS_SAVE_DIR>/modstore` when the run keeps its saves there: the per-save stores' root (`StorageConfig`'s
+    /// `save_root`); `None` under `storage_root`.
+    pub save_storage_root: Option<PathBuf>,
     /// `HOS_MODS_LIST`'s path (the storage profile's), when the launcher names one.
     pub mods_list: Option<String>,
     /// The save folder's last part, `None` before the game mounted its saves.
@@ -159,6 +162,7 @@ impl Services {
         let storage = Storage::new(StorageConfig {
             disk: Arc::clone(&cfg.disk),
             root: cfg.storage_root,
+            save_root: cfg.save_storage_root,
             mods_list: cfg.mods_list,
             save_user: cfg.save_user,
         });
@@ -207,6 +211,7 @@ impl Services {
         Self::new(ServicesConfig {
             disk,
             storage_root: "/u/modstore".into(),
+            save_storage_root: None,
             mods_list: None,
             save_user: Box::new(|| None),
             options: Arc::new(MemOptions::default()),

@@ -1003,6 +1003,7 @@ mod tests {
         Storage::new(StorageConfig {
             disk: Arc::new(MemDisk::new()) as Arc<dyn Disk>,
             root: "/u/modstore".into(),
+            save_root: None,
             mods_list: None,
             save_user: Box::new(|| None),
         })

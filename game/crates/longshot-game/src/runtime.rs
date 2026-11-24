@@ -211,6 +211,13 @@ pub fn loader_config(game_dir: &Path, hosts: &Hosts) -> LoaderConfig {
     }
 }
 
+/// The mods' per-save stores' root when the run keeps its saves in `HOS_SAVE_DIR` (a launcher profile's folder, the
+/// host's `hos_saves_root`, not the user folder): `<saves>/modstore`, so they follow the saves; `None` otherwise.
+fn save_storage_root() -> Option<PathBuf> {
+    let saves = paths::dir(Dir::Saves)?;
+    (Some(&saves) != paths::dir(Dir::User).as_ref()).then(|| saves.join("modstore"))
+}
+
 fn make(main: &MainThread, start: Start) -> Option<Runtime> {
     let disk: Arc<dyn api::disk::Disk> = Arc::new(api::disk::OsDisk);
     let options = crate::options::options();
@@ -219,6 +226,7 @@ fn make(main: &MainThread, start: Start) -> Option<Runtime> {
     let services = Services::new(ServicesConfig {
         disk: Arc::clone(&disk),
         storage_root: user.join("modstore"),
+        save_storage_root: save_storage_root(),
         mods_list: paths::switch("HOS_MODS_LIST").filter(|s| !s.is_empty()),
         save_user: Box::new(crate::host::save_user),
         options: Arc::clone(&options) as Arc<dyn api::settings::OptionsFile>,
@@ -243,6 +251,7 @@ fn make(main: &MainThread, start: Start) -> Option<Runtime> {
         let mut s = Services::new(ServicesConfig {
             disk: Arc::new(api::disk::OsDisk),
             storage_root: worker_root.clone(),
+            save_storage_root: None,
             mods_list: None,
             save_user: Box::new(|| None),
             options: Arc::new(api::settings::options::MemOptions::default()),
@@ -365,5 +374,14 @@ mod tests {
         assert_eq!(release_of("v1.2.0 (source x)"), Version::parse("1.2.0", false));
         assert_eq!(api_of("0.3"), (0, 3));
         assert_eq!(api_of("bad"), (0, 0));
+    }
+
+    #[test]
+    fn the_mods_save_data_follows_the_save_folder() {
+        host_sys::fake::reset();
+        host_sys::fake::set_dir(Dir::User, std::path::Path::new("/u"));
+        assert_eq!(save_storage_root(), None, "HOS_SAVE_DIR unset: the user folder's modstore, as before");
+        host_sys::fake::set_dir(Dir::Saves, std::path::Path::new("/profiles/two"));
+        assert_eq!(save_storage_root(), Some(PathBuf::from("/profiles/two/modstore")));
     }
 }

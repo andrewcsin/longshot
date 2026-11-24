@@ -623,10 +623,11 @@ def test_apply(cc, tmp_root):
     # the folder itself listed and not written, nothing beside it; the user folder's own rules kept
     case = fresh()
     profile = case / "home/.local/share/longshot/launcher/profiles/two/saves"
-    for sub in ("save", "save-work"):
+    for sub in ("save", "save-work", "modstore"):
         (profile / sub).mkdir(parents=True)
     rules, said, info, (home, user, game, run_dir) = apply(exe, case, extra={"T_SAVE_DIR": str(profile)})
-    for path in (profile / "save/5a3c9e1f0b7d24680000000000000001/slot_00/progress.sav", profile / "save-work/x.journal"):
+    for path in (profile / "save/5a3c9e1f0b7d24680000000000000001/slot_00/progress.sav", profile / "save-work/x.journal",
+                 profile / "modstore/save/5a3c9e1f0b7d24680000000000000001/slot_00/a~heart.json"):
         check(allowed(rules, str(path)) & (W | FS_MAKE_REG) == W | FS_MAKE_REG, "HOS_SAVE_DIR: the game writes %s" % path)
     check(allowed(rules, str(profile)) & FS_READ_DIR and not allowed(rules, str(profile / "new.txt")) & (W | FS_MAKE_REG),
           "HOS_SAVE_DIR: the folder listed, not written")

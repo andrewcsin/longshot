@@ -16,9 +16,11 @@
 //! - [`perf`]: the performance summary's map line and pose;
 //! - [`sysmods`]: Sprint and Walk's reads, the widescreen picture, its present tick and the HUD's toggle and screens;
 //! - [`romfs`], [`tables`], [`layout`], [`modtool`]: the RomFS layers and the damaged files, the inline sites' tables,
-//!   the game folder's layout, `longshot mod`.
+//!   the game folder's layout, `longshot mod`;
+//! - [`broker`]: what the sandbox's broker process asks of the game side (manifests, packages, the trust file).
 #![allow(unsafe_code)]
 
+pub mod broker;
 pub mod cheats;
 pub mod control;
 pub mod debug_tab;

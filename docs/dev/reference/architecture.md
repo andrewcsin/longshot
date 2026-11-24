@@ -733,7 +733,8 @@ What script mods draw inside the 3D scene (`gfx.world` of `longshot/gfx`, the Mo
 (`api::services::gfx`) and publishes them each frame they change as `game_world_draws` (`longshot-game::world`); the
 renderer makes them its primitives (`gpu/vk/world_list.h`, into `gpu/vk/mod_world.h`'s list) and draws them
 (`gpu/vk/vk_world_layer.cpp`, its math in `gpu/vk/world_layer.h`, its shaders `shaders/world.vert`, `world.frag`);
-`tests/test_gfx_world.py` checks them. The same pass draws the UI's World roots of `occlude="depth"` (rule 7).
+`tests/test_gfx_world.py` checks them. The same pass draws the UI's World roots of `occlude="depth"` (rule 7) and, before
+the shapes, the mods' glTF models (rule 8).
 
 1. **The renderer reads its own copy, never shapes being changed.** At the end of its frame the game side publishes one
    immutable list of every running mod's shapes, each with its kind, a shape that follows an actor at its position this
@@ -782,6 +783,21 @@ renderer makes them its primitives (`gpu/vk/world_list.h`, into `gpu/vk/mod_worl
    the labels' bit of `world_layer_any()` is clear (one relaxed load for both), and publishing none is one relaxed load;
    the atlas is let go 600 presents after the last root, destroyed in the poll past the timeline's value then. A root with
    no cell, an HDR window, a format without 8 bits a channel or `RX_VK_WORLD=0` draws it over the picture as `hide`.
+8. **Models are meshes copied once, checked, and drawn first with a depth of their own.** A mod's glTF model is read and
+   checked on the game side (`content::assets::gltf` on `api::services::models`' reader thread: every offset, count and
+   index, its caps) and published with the shapes, the same generation, as its own list (`game_world_models`, MkwVkHost
+   version 56: each model a transform, a tint and its mesh). The poll copies each mesh once by its id
+   (`world_models::make`) and checks it again (every index below its vertices, every part inside its indices, every
+   texture's size: nothing the GPU reads is out of range whatever the list says; a bad mesh is kept as bad, never
+   checked again, never drawn), and lets go of the meshes no list names, their buffers and textures on the GPU timeline.
+   A mesh is uploaded once through the recording's stream into a buffer of its own (its vertices, 32 bytes each, then its
+   indices) and its textures into images (RGBA8 sRGB, the 32 MB a frame the images share); the renderer's copies are let
+   go once it is up. `draw_models` draws them before the shapes in a pass of its own, with a second pipeline of the
+   renderer's (`shaders/model.vert`, `model.frag`: vertices pulled from the mesh's buffer by the index buffer, one draw
+   a part, the parts' records in the stream) and a depth image of the picture's size (D32F, else D16), cleared each
+   frame: opaque and masked parts first, writing it, then blended ones, testing it only; both sides of each face, lit by
+   one light from above. Each fragment is tested against the scene's depth as rule 4 says. Caps: 16,384 models and
+   4,000,000 triangles a list (`world_models.h`; the rest left out); the game side's are 200,000 triangles a mod.
 
 ## Render-target recipes
 

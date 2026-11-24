@@ -237,19 +237,19 @@ def check_source():
         raise SystemExit("pack_frame must do nothing with no pack")
     api = (ROOT / "gpu/vk/vk_api.h").read_text(encoding="utf-8")
     # (version 54: the game side's three functions in MkwVkHost, and in host/rx_backend.c's vk_host, which fills it by
-    #  position; only version 55's two after them)
+    #  position; only version 55's two and 56's one after them)
     host = api[api.index("typedef struct MkwVkHost {"):api.index("} MkwVkHost;")]
     fns = re.findall(r"\(\*(\w+)\)", host)
     want = ["game_texture_replacement", "game_texture_replacement_image", "game_texture_replacement_free"]
-    later = ["game_post_report", "game_world_draws"]
-    if int(re.search(r"#define MKWVK_API_VERSION (\d+)", api).group(1)) < 54 or fns[-5:] != want + later:
-        raise SystemExit("vk_api.h: MkwVkHost's game_texture_replacement functions are not version 54's, before 55's")
+    later = ["game_post_report", "game_world_draws", "game_world_models"]
+    if int(re.search(r"#define MKWVK_API_VERSION (\d+)", api).group(1)) < 54 or fns[-6:] != want + later:
+        raise SystemExit("vk_api.h: MkwVkHost's game_texture_replacement functions are not version 54's, before 55's and 56's")
     backend = (ROOT / "host/rx_backend.c").read_text(encoding="utf-8")
     table = re.sub(r"/\*.*?\*/", "", block(backend, "static const MkwVkHost vk_host = {"), flags=re.S)
     names = [v.strip() for v in table.split(",") if re.fullmatch(r"\w+", v.strip())]
-    if names[-5:] != want + later:
-        raise SystemExit("host/rx_backend.c: vk_host does not end with the texture packs' three, then 55's two (%r)"
-                         % names[-6:])
+    if names[-6:] != want + later:
+        raise SystemExit("host/rx_backend.c: vk_host does not end with the texture packs' three, then 55's two and 56's one "
+                         "(%r)" % names[-7:])
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)

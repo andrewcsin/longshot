@@ -71,6 +71,7 @@ fn drawn_for(name: &str, drawn: Drawn) -> bool {
     match name {
         "permissions.request" => drawn.prompts,
         "gfx.effect" => drawn.effects,
+        "gfx.model" | "gfx.world.model" => drawn.world && drawn.models,
         _ if name == "gfx.world" || name.starts_with("gfx.world.") => drawn.world,
         _ => true,
     }
@@ -326,5 +327,18 @@ mod tests {
         }
         let log = Feature::ALL.iter().find(|f| f.name() == "log").unwrap();
         assert!(services.feature(*log));
+    }
+
+    /// A renderer that draws the world layer's shapes but not its models has `gfx.world` and not `gfx.model` or
+    /// `gfx.world.model`; one that draws both has all three.
+    #[test]
+    fn models_are_there_only_where_the_renderer_draws_them() {
+        let names = |drawn: Drawn| {
+            let p = present(false, drawn);
+            ["gfx.world", "gfx.world.line", "gfx.model", "gfx.world.model"].map(|n| p.iter().any(|x| x == n))
+        };
+        assert_eq!(names(Drawn { world: true, ..Drawn::default() }), [true, true, false, false]);
+        assert_eq!(names(Drawn { world: true, models: true, ..Drawn::default() }), [true; 4]);
+        assert_eq!(names(Drawn { models: true, ..Drawn::default() }), [false; 4]);
     }
 }

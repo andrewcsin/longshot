@@ -6,15 +6,14 @@ running:
   receive buffer: each refused with its own code; a frame put and parsed back; a payload over the limit not put;
 - over a real SOCK_SEQPACKET socket pair: a frame with an fd beside it, a datagram larger than the buffer (MSG_TRUNC), two
   fds beside one frame (refused, both closed), a zero-length datagram with an fd (the channel done, the fd closed), the
-  sender's pid vouched for by the kernel (SO_PASSCRED), the peer gone, and nothing to read;
-- the type 3, a relay of one program's local socket until 2026-11-20 (mods' local IPC replaced it), reserved: named in no
-  enum, served by neither broker, never reused;
+  peer gone, and nothing to read;
+- the type 3, a relay of one program's local socket until 2026-11-20 (mods' local IPC replaced it), and 5 and 6, the game's
+  own crash window's send and systemd scope until 2026-11-24, reserved: named in no enum, served by neither broker, never
+  reused;
 - what the broker opens: https links under its prefixes only (no dot segment, plain or encoded, and no encoded separator
   after the prefix); folders and .txt/.json/.log files under its roots only;
-- whom it serves: a pid in the game's tree only; a crash report only a plain file under 8 MiB, three a run, one at a time;
 - host/broker.c itself, built with HOS_BROKER_TEST (the programs it would start only recorded): open_thing on links, paths,
-  a link out of the roots and the rate limit; crash_send's file checks and its curl to the stamp's address only; own_scope
-  for the game, a child of it, and not its parent or pid 1; a change of the trust file for the game's own channel alone,
+  a link out of the roots and the rate limit; a change of the trust file for the game's own channel alone,
   in the file named at the start, handed to the game side's reader (game/game.h game_trust_record: its narrowing is
   game/crates/api's test) and its answer kept as the broker's, at most 256 a run; a net channel for the game's channel
   only, one at a time, served by mods' network engine on a thread of the broker's (its HELLO answered), and another once
@@ -70,12 +69,10 @@ static int failed;
 
 /* host/broker.c's, built with HOS_BROKER_TEST */
 int open_thing(const uint8_t *what, size_t n);
-int crash_send(int c, int fd);
-int own_scope(int pid);
 int net_channel(int c);
 int perf_send(int c, int fd);
 int save_download(const uint8_t *payload, size_t n, int fd, char *dir, size_t cap, int *where);
-void hos_broker_test_setup(int game, const char *game_dir);
+void hos_broker_test_setup(const char *game_dir);
 void hos_broker_test_open_again(void);
 void hos_broker_test_game_channel(int c);
 int hos_broker_test_trust(int c, const void *payload, size_t n);
@@ -179,46 +176,43 @@ static void send_fds(int sock, const void *data, size_t n, int fd, int count) {
 static void socketpair_frames(void) {
     int sv[2];
     if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv)) { printf("FAIL socketpair\n"); failed = 1; return; }
-    const int on = 1;
-    setsockopt(sv[1], SOL_SOCKET, SO_PASSCRED, &on, sizeof on);
     static uint8_t buf[BROKER_HEADER + BROKER_PAYLOAD_MAX + 1], big[BROKER_HEADER + BROKER_PAYLOAD_MAX + 512];
     BrokerFrame f;
-    int fd = -1, pid = 0;
-    CHECK("nothing to read", broker_recv(sv[1], buf, sizeof buf, 0, &f, &fd, &pid) == 2);
+    int fd = -1;
+    CHECK("nothing to read", broker_recv(sv[1], buf, sizeof buf, 0, &f, &fd) == 2);
     const int file = open("/dev/null", O_RDONLY | O_CLOEXEC);
-    CHECK("send with an fd", broker_send(sv[0], BROKER_CRASH_SEND, NULL, 0, file));
-    const int r = broker_recv(sv[1], buf, sizeof buf, 0, &f, &fd, &pid);
-    CHECK("an fd beside a frame", r == BROKER_PARSE_OK && f.type == BROKER_CRASH_SEND && fd >= 0 && fd != file);
-    CHECK("the sender's pid", pid == (int)getpid());
+    CHECK("send with an fd", broker_send(sv[0], BROKER_PERF_SEND, NULL, 0, file));
+    const int r = broker_recv(sv[1], buf, sizeof buf, 0, &f, &fd);
+    CHECK("an fd beside a frame", r == BROKER_PARSE_OK && f.type == BROKER_PERF_SEND && fd >= 0 && fd != file);
     if (fd >= 0) close(fd);
     const size_t n = raw(big, BROKER_OPEN, 0, BROKER_PAYLOAD_MAX + 200, BROKER_PAYLOAD_MAX + 200);
     CHECK("an oversized datagram goes", send(sv[0], big, n, 0) == (ssize_t)n);
-    CHECK("an oversized datagram is cut and refused", broker_recv(sv[1], buf, sizeof buf, 0, &f, &fd, NULL) == BROKER_PARSE_OVERSIZE && fd < 0);
+    CHECK("an oversized datagram is cut and refused", broker_recv(sv[1], buf, sizeof buf, 0, &f, &fd) == BROKER_PARSE_OVERSIZE && fd < 0);
     {
         uint8_t frame[8];
         broker_frame_put(frame, sizeof frame, BROKER_OPEN, NULL, 0);
         send_fds(sv[0], frame, 8, file, 2);
         const int before = open_fds();
-        CHECK("two fds refused", broker_recv(sv[1], buf, sizeof buf, 0, &f, &fd, NULL) == BROKER_PARSE_FLAGS && fd < 0);
+        CHECK("two fds refused", broker_recv(sv[1], buf, sizeof buf, 0, &f, &fd) == BROKER_PARSE_FLAGS && fd < 0);
         CHECK("two fds closed", open_fds() == before);
     }
     {
         uint8_t bad[12];
         raw(bad, BROKER_OPEN, 0, 9, 4);
         send(sv[0], bad, sizeof bad, 0);
-        CHECK("a length that lies, over the socket", broker_recv(sv[1], buf, sizeof buf, 0, &f, &fd, NULL) == BROKER_PARSE_LENGTH);
+        CHECK("a length that lies, over the socket", broker_recv(sv[1], buf, sizeof buf, 0, &f, &fd) == BROKER_PARSE_LENGTH);
         send(sv[0], bad, 3, 0);
-        CHECK("three bytes, over the socket", broker_recv(sv[1], buf, sizeof buf, 0, &f, &fd, NULL) == BROKER_PARSE_SHORT);
+        CHECK("three bytes, over the socket", broker_recv(sv[1], buf, sizeof buf, 0, &f, &fd) == BROKER_PARSE_SHORT);
     }
     {   /* (a zero-length datagram with an fd: the channel is done, and the fd is not left open) */
         send_fds(sv[0], "", 0, file, 1);
         const int before = open_fds();
-        CHECK("zero length with an fd", broker_recv(sv[1], buf, sizeof buf, 0, &f, &fd, NULL) == 1 && fd < 0);
+        CHECK("zero length with an fd", broker_recv(sv[1], buf, sizeof buf, 0, &f, &fd) == 1 && fd < 0);
         CHECK("zero length's fd closed", open_fds() == before);
     }
     close(file);
     close(sv[0]);
-    CHECK("the peer gone", broker_recv(sv[1], buf, sizeof buf, 0, &f, &fd, NULL) == 1);
+    CHECK("the peer gone", broker_recv(sv[1], buf, sizeof buf, 0, &f, &fd) == 1);
     close(sv[1]);
 }
 
@@ -261,29 +255,6 @@ static void policy(void) {
     CHECK("the game folder", !broker_path_allowed("/g", 1, roots, 2));
     CHECK("dot dot", !broker_path_allowed("/g/logs/../image.bin", 0, roots, 2));
     CHECK("relative", !broker_path_allowed("g/logs", 1, roots, 2));
-    CHECK("report ok", broker_report_allowed(1, 100, 1, 0, 0) == BROKER_OK);
-    CHECK("report not a plain file", broker_report_allowed(0, 100, 1, 0, 0) == BROKER_E_POLICY);
-    CHECK("report empty", broker_report_allowed(1, 0, 1, 0, 0) == BROKER_E_POLICY);
-    CHECK("report too big", broker_report_allowed(1, (8 << 20) + 1, 1, 0, 0) == BROKER_E_POLICY);
-    CHECK("report no address", broker_report_allowed(1, 100, 0, 0, 0) == BROKER_E_NONE);
-    CHECK("report busy", broker_report_allowed(1, 100, 1, 1, 0) == BROKER_E_BUSY);
-    CHECK("report fourth", broker_report_allowed(1, 100, 1, 0, 3) == BROKER_E_BUSY);
-}
-
-/* a made-up process tree: 100 the game, 101 its child, 102 a grandchild, 50 the game's parent, 7 unrelated */
-static int fake_parent(int pid, void *ctx) {
-    (void)ctx;
-    switch (pid) { case 100: return 50; case 101: return 100; case 102: return 101; case 50: return 1; case 7: return 1; case 200: return 200; }
-    return 0;
-}
-static void tree(void) {
-    CHECK("tree the game", broker_pid_in_tree(100, 100, 999, fake_parent, NULL));
-    CHECK("tree a child", broker_pid_in_tree(101, 100, 999, fake_parent, NULL) && broker_pid_in_tree(102, 100, 999, fake_parent, NULL));
-    CHECK("tree the game's parent", !broker_pid_in_tree(50, 100, 999, fake_parent, NULL));
-    CHECK("tree unrelated", !broker_pid_in_tree(7, 100, 999, fake_parent, NULL));
-    CHECK("tree pid 1", !broker_pid_in_tree(1, 100, 999, fake_parent, NULL));
-    CHECK("tree the broker", !broker_pid_in_tree(999, 999, 999, fake_parent, NULL));
-    CHECK("tree a loop ends", !broker_pid_in_tree(200, 100, 999, fake_parent, NULL));
 }
 
 static void curl_status(void) {
@@ -301,7 +272,7 @@ static void curl_status(void) {
 /* host/broker.c's own handlers, over a game folder made in game_dir */
 static void broker_c(const char *game_dir) {
     char path[4096];
-    hos_broker_test_setup((int)getpid(), game_dir);
+    hos_broker_test_setup(game_dir);
 #define OPEN(s) open_thing((const uint8_t *)(s), strlen(s))
     runs = 0;
     CHECK("broker opens the issue", OPEN("https://git.example.org/O/R/issues/7?title=x") == BROKER_OK && runs == 1 &&
@@ -321,38 +292,6 @@ static void broker_c(const char *game_dir) {
     snprintf(path, sizeof path, "%s/image.bin", game_dir);
     CHECK("broker the game folder's file", OPEN(path) == BROKER_E_POLICY);
     CHECK("broker a NUL", open_thing((const uint8_t *)"https://x\0y", 11) == BROKER_E_FRAME);
-    /* crash reports */
-    snprintf(path, sizeof path, "%s/logs", game_dir);
-    int dir = open(path, O_RDONLY | O_DIRECTORY);
-    CHECK("broker a folder is no report", crash_send(-1, dir) == BROKER_E_POLICY);
-    close(dir);
-    snprintf(path, sizeof path, "%s/bug-reports/big.json", game_dir);
-    int big = open(path, O_RDWR | O_CREAT | O_TRUNC, 0600);
-    ftruncate(big, (9 << 20));
-    CHECK("broker a report too big", crash_send(-1, big) == BROKER_E_POLICY);
-    close(big);
-    snprintf(path, sizeof path, "%s/bug-reports/r.json", game_dir);
-    FILE *f = fopen(path, "w");
-    fputs("{\"x\":1}", f);
-    fclose(f);
-    int rep = open(path, O_RDONLY);
-    runs = 0;
-    CHECK("broker a report goes", crash_send(-1, rep) == -1 && runs == 1);
-    CHECK("broker curl to the stamp's address", strstr(last_run, "--proto =https") && strstr(last_run, "--disable") &&
-                                                  strlen(last_run) > 30 && !strcmp(last_run + strlen(last_run) - 30, "https://api.example.org/crash1"));
-    CHECK("broker one at a time", crash_send(-1, rep) == BROKER_E_BUSY);
-    close(rep);
-    /* scopes */
-    runs = 0;
-    CHECK("broker scope for the game", own_scope((int)getpid()) == BROKER_OK && runs == 1 && strstr(last_run, "busctl"));
-    CHECK("broker scope again is no new scope", own_scope((int)getpid()) == BROKER_OK && runs == 1);
-    const pid_t child = fork();
-    if (child == 0) { pause(); return; }
-    CHECK("broker scope for a child of the game", own_scope((int)child) == BROKER_OK && runs == 2);
-    kill(child, SIGKILL);
-    waitpid(child, NULL, 0);
-    CHECK("broker no scope for the game's parent", own_scope((int)getppid()) == BROKER_E_POLICY);
-    CHECK("broker no scope for pid 1", own_scope(1) == BROKER_E_POLICY);
     /* mods' network: a channel for the game's own channel, one at a time, served on a thread of the broker's */
     CHECK("broker no net channel for another channel", net_channel(7) == -BROKER_E_POLICY);
     /* mods-trust.json: for the game's own channel alone, in the file named at the start, handed to the game side's reader
@@ -530,7 +469,6 @@ int main(int argc, char **argv) {
     framing();
     socketpair_frames();
     policy();
-    tree();
     curl_status();
     downloads_text();
     if (argc > 1) broker_c(argv[1]);
@@ -572,23 +510,24 @@ def main():
         env["HOME"] = str(tmp / "home")
         out = subprocess.run([str(exe), str(game)], capture_output=True, text=True, timeout=60, env=env)
     # (version 51: the broker's three functions in MkwVkHost, and in host/rx_backend.c's vk_host, which fills it by position;
-    #  only version 54's texture packs and version 55's effects' reports and world layer after them)
+    #  only version 54's texture packs, version 55's effects' reports and world layer and 56's models after them)
     api = (ROOT / "gpu/vk/vk_api.h").read_text(encoding="utf-8")
     host = api[api.index("typedef struct MkwVkHost {"):api.index("} MkwVkHost;")]
-    if int(re.search(r"#define MKWVK_API_VERSION (\d+)", api).group(1)) < 51 or re.findall(r"\(\*(\w+)\)", host)[-8:] != [
+    if int(re.search(r"#define MKWVK_API_VERSION (\d+)", api).group(1)) < 51 or re.findall(r"\(\*(\w+)\)", host)[-9:] != [
             "broker_perf_send", "broker_save_download", "broker_open", "game_texture_replacement",
-            "game_texture_replacement_image", "game_texture_replacement_free", "game_post_report", "game_world_draws"]:
-        raise SystemExit("FAIL: vk_api.h: MkwVkHost's broker functions are not version 51's, then version 54's texture packs "
-                         "and version 55's two")
+            "game_texture_replacement_image", "game_texture_replacement_free", "game_post_report", "game_world_draws",
+            "game_world_models"]:
+        raise SystemExit("FAIL: vk_api.h: MkwVkHost's broker functions are not version 51's, then version 54's texture packs, "
+                         "version 55's two and 56's one")
     backend = (ROOT / "host/rx_backend.c").read_text(encoding="utf-8")
     table = re.sub(r"/\*.*?\*/", "", backend[backend.index("static const MkwVkHost vk_host = {"):], flags=re.S)
     table = table[:table.index("};")]
     names = [v.strip() for v in table.split(",") if re.fullmatch(r"\w+", v.strip())]
-    if names[-8:] != ["hos_broker_perf_send", "hos_broker_save_download", "hos_broker_open", "game_texture_replacement",
+    if names[-9:] != ["hos_broker_perf_send", "hos_broker_save_download", "hos_broker_open", "game_texture_replacement",
                       "game_texture_replacement_image", "game_texture_replacement_free", "game_post_report",
-                      "game_world_draws"]:
+                      "game_world_draws", "game_world_models"]:
         raise SystemExit("FAIL: host/rx_backend.c: vk_host does not end with the broker's three, then the texture packs', then "
-                         "version 55's two (%r)" % names[-9:])
+                         "version 55's two and 56's one (%r)" % names[-10:])
     for f, needs in (("gpu/vk/perf_report.cpp", "host->version >= 51 && host->broker_perf_send"),
                      ("gpu/vk/menu/pipeline_list.cpp", "host->version >= 51 && host->broker_save_download && host->broker_open")):
         if needs not in (ROOT / f).read_text(encoding="utf-8"):
@@ -596,19 +535,21 @@ def main():
     # (the type 3 stays reserved: no message has it, and neither broker serves it or says it does)
     frame_h = (ROOT / "host/broker_frame.h").read_text(encoding="utf-8")
     types = frame_h[frame_h.index("BROKER_HELLO = 1"):frame_h.index("BROKER_TYPE_LAST")]
-    if re.search(r"=\s*3\s*,", types) or "3: reserved, never reused" not in types:
-        raise SystemExit("FAIL: host/broker_frame.h: the message type 3 is reserved (never reused), and says so")
+    if (re.search(r"=\s*[356]\s*,", types) or "3: reserved, never reused" not in types or
+            "5, 6: retired, never reused" not in types):
+        raise SystemExit("FAIL: host/broker_frame.h: the message types 3, 5 and 6 are reserved (never reused), and say so")
     for f in ("host/broker.c", "host/broker_windows.c"):
-        if re.search(r"case\s+3\s*:|1u\s*<<\s*3\b", (ROOT / f).read_text(encoding="utf-8")):
-            raise SystemExit("FAIL: %s serves the reserved message type 3" % f)
+        if re.search(r"case\s+[356]\s*:|1u\s*<<\s*[356]\b|BROKER_CRASH_SEND|BROKER_OWN_SCOPE",
+                     (ROOT / f).read_text(encoding="utf-8")):
+            raise SystemExit("FAIL: %s serves a reserved message type (3, 5 or 6)" % f)
     lines = out.stdout.splitlines()
     bad = [l for l in lines if l.startswith("FAIL")]
     if bad or out.returncode:
         raise SystemExit("FAIL: " + "; ".join(bad or ["the driver ended with %d" % out.returncode]))
-    if len(lines) < 120:
+    if len(lines) < 100:
         raise SystemExit("FAIL: only %d checks ran" % len(lines))
     print("PASS: %d checks of the broker's framing, its JSON and its rules for what it opens, "
-          "sends and scopes" % len(lines))
+          "sends and saves" % len(lines))
 
 
 if __name__ == "__main__":

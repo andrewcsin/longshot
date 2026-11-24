@@ -11,6 +11,10 @@
 //! primitives a mod), published whole through [`WorldSink`] at the frame's end when any changed; a shape that follows
 //! an actor is drawn at the actor's position each frame.
 //!
+//! **Models.** A mod's glTF model ([`super::models`]: read off the game's thread, a `Model` handle) drawn as a world
+//! shape (`gfx.world.model`) at its place, rotation and scale, tinted, following an actor's place and facing while it
+//! follows one; a mod's model shapes draw at most [`WORLD_MODEL_TRIANGLES`] triangles together.
+//!
 //! Each effect, pass and shape is a live effect in the journal: a stopped mod's are taken off.
 
 use std::collections::BTreeMap;
@@ -20,16 +24,16 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use game_sites::MainThread;
 
 use crate::bindings::{
-    BillboardOptions, EffectApi, EffectInfo, EffectPoint, EffectState, GfxApi, GfxWorldApi, HandleType, Vec3,
-    WorldOcclude, WorldShapeApi, WorldStyle,
+    BillboardOptions, EffectApi, EffectInfo, EffectPoint, EffectState, GfxApi, GfxWorldApi, HandleType, ModelOptions,
+    Rotation, Vec3, WorldOcclude, WorldShapeApi, WorldStyle,
 };
-use crate::call::{CallCx, ModId};
+use crate::call::{CallCx, ModId, Promise};
 use crate::error::{ApiError, ApiResult};
 use crate::journal::LiveKey;
 use crate::value::{Handle, Json};
 
 use super::Services;
-use super::host::{PostKind, PostPass, PostPoint, ShaderInfo, WorldDraw, WorldDrawShape, WorldImage};
+use super::host::{PostKind, PostPass, PostPoint, ShaderInfo, WorldDraw, WorldDrawShape, WorldImage, WorldMesh};
 use super::slots::Slots;
 
 /// A shader's GLSL, at most.
@@ -50,6 +54,13 @@ pub const WORLD_ITEMS_PER_MOD: usize = 16_384;
 pub const WORLD_CIRCLE_SEGMENTS: usize = 48;
 /// A billboard's text, at most.
 pub const WORLD_TEXT: usize = 128;
+/// Triangles a mod's model shapes draw together, at most (the spec's 200,000).
+pub const WORLD_MODEL_TRIANGLES: usize = 200_000;
+/// A model's scale, at least and at most.
+pub const WORLD_MODEL_SCALE: (f64, f64) = (0.001, 1000.0);
+/// A rotation's angles, at most this many degrees either way (as `actors.setRotation`'s).
+const ANGLE_LIMIT: f64 = 3600.0;
+const IDENTITY: [f32; 9] = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
 const LINE_COLOR: u32 = 0xFFCC_00FF;
 const BILLBOARD_COLOR: u32 = 0xFFFF_FFFF;
 
@@ -81,6 +92,7 @@ enum Kind {
     Box,
     Circle,
     Billboard,
+    Model,
 }
 
 #[derive(Clone)]
@@ -102,6 +114,10 @@ struct Shape {
     text: Option<String>,
     image: Option<WorldImage>,
     follow: Option<Handle>,
+    /// A model's mesh, its rotation (the game's 3x3 by rows) and scale.
+    mesh: Option<Arc<WorldMesh>>,
+    rot: [f32; 9],
+    scale: f64,
     live: LiveKey,
 }
 
@@ -112,7 +128,7 @@ impl Shape {
             a: [0.0; 3],
             b: [0.0; 3],
             radius: 0.0,
-            color: if kind == Kind::Billboard { BILLBOARD_COLOR } else { LINE_COLOR },
+            color: if matches!(kind, Kind::Billboard | Kind::Model) { BILLBOARD_COLOR } else { LINE_COLOR },
             background: None,
             width: 2.0,
             size: 0.5,
@@ -124,13 +140,21 @@ impl Shape {
             text: None,
             image: None,
             follow: None,
+            mesh: None,
+            rot: IDENTITY,
+            scale: 1.0,
             live: LiveKey::default(),
         }
     }
 
+    /// A model's triangles (0 for another shape).
+    fn triangles(&self) -> usize {
+        self.mesh.as_ref().map_or(0, |m| m.model.triangles())
+    }
+
     fn cost(&self) -> usize {
         match self.kind {
-            Kind::Line => 1,
+            Kind::Line | Kind::Model => 1,
             Kind::Box => 12,
             Kind::Circle => WORLD_CIRCLE_SEGMENTS,
             Kind::Billboard => self.text.as_ref().map_or(1, |t| t.len() + usize::from(self.background.is_some())),
@@ -206,6 +230,48 @@ fn point_ok(what: &str, v: &Vec3) -> ApiResult<[f64; 3]> {
     }
 }
 
+fn rotation_ok(what: &str, r: &Rotation) -> ApiResult<[f32; 9]> {
+    if [r.yaw, r.pitch, r.roll].iter().all(|v| v.is_finite() && v.abs() <= ANGLE_LIMIT) {
+        Ok(oot::actors::rotation_from_angles(r.yaw, r.pitch, r.roll))
+    } else {
+        Err(ApiError::argument(format!(
+            "{what} is {{yaw, pitch, roll}} in degrees, each a number within {ANGLE_LIMIT}"
+        )))
+    }
+}
+
+fn scale_ok(what: &str, v: f64) -> ApiResult<f64> {
+    let (lo, hi) = WORLD_MODEL_SCALE;
+    if (lo..=hi).contains(&v) {
+        Ok(v)
+    } else {
+        Err(ApiError::argument(format!("{what} is from {lo} to {hi}, given {v}")))
+    }
+}
+
+/// `a` times `b`, 3x3s by rows.
+fn mat3(a: &[f32; 9], b: &[f32; 9]) -> [f32; 9] {
+    let mut o = [0f32; 9];
+    for (k, v) in o.iter_mut().enumerate() {
+        let (r, c) = (k / 3, k % 3);
+        *v = a[r * 3] * b[c] + a[r * 3 + 1] * b[3 + c] + a[r * 3 + 2] * b[6 + c];
+    }
+    o
+}
+
+/// A model's transform for the renderer (3 rows of 4): rotated by `rot`, scaled by `scale`, at `at`.
+fn transform(rot: &[f32; 9], scale: f64, at: [f64; 3]) -> [f32; 12] {
+    let s = scale as f32;
+    let mut t = [0f32; 12];
+    for (r, p) in at.iter().enumerate() {
+        for c in 0..3 {
+            t[r * 4 + c] = rot[r * 3 + c] * s;
+        }
+        t[r * 4 + 3] = *p as f32;
+    }
+    t
+}
+
 fn color_ok(what: &str, s: &str) -> ApiResult<u32> {
     color_of(s).ok_or_else(|| {
         ApiError::argument(format!(
@@ -246,9 +312,9 @@ fn style_into(st: &WorldStyle, s: &mut Shape) -> ApiResult<()> {
         t.color = color_ok("style.color", c)?;
     }
     if let Some(w) = st.width {
-        if t.kind == Kind::Billboard {
+        if matches!(t.kind, Kind::Billboard | Kind::Model) {
             return Err(ApiError::argument(
-                "style.width is a line's: a billboard's size is its options' size or pixels",
+                "style.width is a line's: a billboard's size is its options' size or pixels, a model's its scale",
             ));
         }
         if !(0.5..=16.0).contains(&w) {
@@ -409,6 +475,12 @@ impl Services {
                     mine.len()
                 )));
             }
+            let triangles: usize = mine.iter().map(|s| s.triangles()).sum::<usize>() + s.triangles();
+            if triangles > WORLD_MODEL_TRIANGLES {
+                return Err(ApiError::limit(format!(
+                    "the mod's models would draw {triangles} triangles, over the {WORLD_MODEL_TRIANGLES} a mod may have"
+                )));
+            }
             let items: usize = mine.iter().map(|s| s.cost()).sum::<usize>() + s.cost();
             if items > WORLD_ITEMS_PER_MOD {
                 return Err(ApiError::limit(format!(
@@ -446,6 +518,7 @@ impl Services {
         // (the marker layer's shapes, drawn with the mods' own: shared.rs)
         let markers_moved = self.markers_step();
         let markers = self.marker_shapes_now();
+        self.models_step();
         let order = self.load_order.get_mut().clone();
         let place = |id: &ModId| order.iter().position(|o| o == id).unwrap_or(order.len());
         let g = self.gfx.get_mut();
@@ -509,14 +582,13 @@ impl Services {
             if !s.visible {
                 continue;
             }
-            // (a shape that follows an actor: at the actor's position this frame; not drawn while it is not listed)
-            let base = match s.follow {
-                None => [0.0; 3],
-                Some(a) => match oot::actors::find(main, oot::actors::Handle { id: a.id, generation: a.generation })
-                    .and_then(|x| x.pos)
-                {
-                    Some(p) => p.map(f64::from),
-                    None => continue,
+            // (a shape that follows an actor: at the actor's position this frame, a model turned with it too; not drawn
+            // while it is not listed)
+            let (base, turn) = match s.follow {
+                None => ([0.0; 3], None),
+                Some(a) => match oot::actors::find(main, oot::actors::Handle { id: a.id, generation: a.generation }) {
+                    Some(oot::actors::Actor { pos: Some(p), rot, .. }) => (p.map(f64::from), rot),
+                    _ => continue,
                 },
             };
             let at = |v: [f64; 3]| [(v[0] + base[0]) as f32, (v[1] + base[1]) as f32, (v[2] + base[2]) as f32];
@@ -532,6 +604,21 @@ impl Services {
                     size: s.size as f32,
                     pixels: s.pixels,
                 },
+                Kind::Model => {
+                    let Some(mesh) = &s.mesh else { continue };
+                    let (rot, off) = match turn {
+                        // (its place and facing from the actor's own: the offset turned with it)
+                        Some(r) => {
+                            let a = s.a.map(|v| v as f32);
+                            let off = [0, 1, 2]
+                                .map(|k| f64::from(r[k * 3] * a[0] + r[k * 3 + 1] * a[1] + r[k * 3 + 2] * a[2]));
+                            (mat3(&r, &s.rot), off)
+                        }
+                        None => (s.rot, s.a),
+                    };
+                    let at = [base[0] + off[0], base[1] + off[1], base[2] + off[2]];
+                    WorldDrawShape::Model { mesh: Arc::clone(mesh), transform: transform(&rot, s.scale, at) }
+                }
             };
             out.push(WorldDraw {
                 id: u64::from(h.id) << 32 | u64::from(h.generation),
@@ -559,6 +646,10 @@ impl Services {
 }
 
 impl GfxApi for Services {
+    fn model(&self, cx: &mut CallCx<'_>, path: &str, promise: Promise) -> ApiResult<()> {
+        self.model_load(cx, path, promise)
+    }
+
     fn effect(&self, cx: &mut CallCx<'_>, options: &Json) -> ApiResult<Handle> {
         let main = cx.main()?;
         let o = options.to_value()?;
@@ -738,6 +829,26 @@ impl EffectApi for Services {
 }
 
 impl GfxWorldApi for Services {
+    fn model(&self, cx: &mut CallCx<'_>, model: Handle, at: &Vec3, options: &ModelOptions) -> ApiResult<Handle> {
+        let mut s = Shape::new(Kind::Model);
+        s.mesh = Some(self.model_mesh(cx.mod_id, model)?);
+        s.a = point_ok("at", at)?;
+        let o = options;
+        let r = Rotation { yaw: o.yaw.unwrap_or(0.0), pitch: o.pitch.unwrap_or(0.0), roll: o.roll.unwrap_or(0.0) };
+        s.rot = rotation_ok("options' yaw, pitch and roll", &r)?;
+        if let Some(k) = o.scale {
+            s.scale = scale_ok("options.scale", k)?;
+        }
+        if let Some(c) = &o.color {
+            s.color = color_ok("options.color", c)?;
+        }
+        if let Some(oc) = o.occlude {
+            s.occlude = oc;
+        }
+        distances(o.max_distance, o.fade, &mut s)?;
+        self.shape_add(cx, s)
+    }
+
     fn line(&self, cx: &mut CallCx<'_>, from: &Vec3, to: &Vec3, style: &WorldStyle) -> ApiResult<Handle> {
         let mut s = Shape::new(Kind::Line);
         s.a = point_ok("from", from)?;
@@ -872,6 +983,28 @@ impl WorldShapeApi for Services {
         self.shape_change(cx, this, |s| style_into(style, s))
     }
 
+    fn set_rotation(&self, cx: &mut CallCx<'_>, this: Handle, rotation: &Rotation) -> ApiResult<()> {
+        let r = rotation_ok("rotation", rotation)?;
+        self.shape_change(cx, this, |s| {
+            if s.kind != Kind::Model {
+                return Err(ApiError::argument("setRotation is a model's"));
+            }
+            s.rot = r;
+            Ok(())
+        })
+    }
+
+    fn set_scale(&self, cx: &mut CallCx<'_>, this: Handle, scale: f64) -> ApiResult<()> {
+        let k = scale_ok("scale", scale)?;
+        self.shape_change(cx, this, |s| {
+            if s.kind != Kind::Model {
+                return Err(ApiError::argument("setScale is a model's"));
+            }
+            s.scale = k;
+            Ok(())
+        })
+    }
+
     fn set_text(&self, cx: &mut CallCx<'_>, this: Handle, text: &str) -> ApiResult<()> {
         if text.len() > WORLD_TEXT || text.contains('\0') {
             return Err(ApiError::argument(format!(
@@ -958,6 +1091,33 @@ mod tests {
         assert!(apply_params(&info, &serde_json::json!({ "k": [1] }), &mut b).is_err());
         assert!(apply_params(&info, &serde_json::json!({ "tint": [1, 2] }), &mut b).is_err());
         assert!(apply_params(&info, &serde_json::json!({ "nope": 1 }), &mut b).is_err());
+    }
+
+    #[test]
+    fn a_models_transform_is_its_rotation_scaled_then_its_place() {
+        // (yaw 90: its +z forward faces +x)
+        let r = oot::actors::rotation_from_angles(90.0, 0.0, 0.0);
+        let t = transform(&r, 2.0, [1.0, 2.0, 3.0]);
+        let fwd = [t[2], t[6], t[10]];
+        assert!((fwd[0] - 2.0).abs() < 1e-5 && fwd[1].abs() < 1e-5 && fwd[2].abs() < 1e-5, "{fwd:?}");
+        assert_eq!([t[3], t[7], t[11]], [1.0, 2.0, 3.0]);
+        assert_eq!(mat3(&IDENTITY, &r), r);
+        assert_eq!(mat3(&r, &IDENTITY), r);
+        // (two turns of 90 are one of 180: forward -z)
+        let rr = mat3(&r, &r);
+        assert!((rr[8] + 1.0).abs() < 1e-5, "{rr:?}");
+        assert!(scale_ok("s", 0.0).is_err() && scale_ok("s", 1.0).is_ok() && scale_ok("s", f64::NAN).is_err());
+        let bad = Rotation { yaw: f64::INFINITY, pitch: 0.0, roll: 0.0 };
+        assert!(rotation_ok("r", &bad).is_err());
+    }
+
+    #[test]
+    fn a_model_shape_counts_its_triangles_and_costs_one_primitive() {
+        let model = content::assets::gltf::Model { indices: vec![0; 9], ..Default::default() };
+        let mut s = Shape::new(Kind::Model);
+        s.mesh = Some(Arc::new(WorldMesh { id: 1, model, charge: None }));
+        assert_eq!((s.triangles(), s.cost()), (3, 1));
+        assert_eq!(Shape::new(Kind::Line).triangles(), 0);
     }
 
     #[test]

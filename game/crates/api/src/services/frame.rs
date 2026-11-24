@@ -245,6 +245,9 @@ impl ApiServices for Services {
     fn world_shape(&self) -> &dyn bindings::WorldShapeApi {
         self
     }
+    fn model(&self) -> &dyn bindings::ModelApi {
+        self
+    }
     fn sound(&self) -> &dyn bindings::SoundApi {
         self
     }

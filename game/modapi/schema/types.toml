@@ -1388,11 +1388,64 @@ fields = [
   { name = "fade", type = "Metres", doc = "Faded out over this much before maxDistance; left out, a fifth of it." },
 ]
 
+[[record]]
+name = "ModelOptions"
+since = "0.1"
+options = true
+doc = """How a model of the world layer is turned, sized and drawn (`gfx.world.model`): each field may be left out. A \
+field this version does not have is an ArgumentError."""
+fields = [
+  { name = "yaw", type = "Degrees", doc = "Turned about the up axis, as an actor's yaw: its own +z forward faces +x at 90; left out, 0." },
+  { name = "pitch", type = "Degrees", doc = "Its front tipped up (positive) or down; left out, 0." },
+  { name = "roll", type = "Degrees", doc = "Turned about its own front; left out, 0." },
+  { name = "scale", type = "number", doc = "Its size, its own metres times this: 0.001 to 1,000; left out, 1." },
+  { name = "color", type = "string", doc = "A tint its base colour is multiplied by, `#rrggbb` or `#rrggbbaa` (the alpha its opacity); left out, white." },
+  { name = "occlude", type = "WorldOcclude", doc = "Where the scene is in front of it; left out, hidden there." },
+  { name = "maxDistance", type = "Metres", doc = "Not drawn farther from the camera than this: 1 to 2,000; left out, 60." },
+  { name = "fade", type = "Metres", doc = "Faded out over this much before maxDistance; left out, a fifth of it." },
+]
+
+[[record]]
+name = "ModelInfo"
+since = "0.1"
+doc = "A loaded model's size, as `gfx.model` read it."
+fields = [
+  { name = "triangles", type = "int", doc = "Its triangles (what each `world.model` of it counts against the 200,000 a mod may draw)." },
+  { name = "vertices", type = "int", doc = "Its vertices." },
+  { name = "textures", type = "int", doc = "Its base colour textures." },
+  { name = "bytes", type = "int", doc = "What it holds once read, its meshes and textures (against the 64 MB a mod's models may hold)." },
+  { name = "min", type = "Vec3", doc = "The least corner of its bounds, in its own metres." },
+  { name = "max", type = "Vec3", doc = "The greatest corner." },
+]
+
+[[handle]]
+name = "Model"
+since = "0.1"
+release = "release"
+doc = """A glTF model of the mod's, read whole (`gfx.model`): drawn in the scene by `gfx.world.model`, as often as the \
+mod likes. It holds its meshes and textures until it is released and no world shape draws it, or the mod stops."""
+
+[[handle.function]]
+name = "info"
+since = "0.1"
+permission = "none"
+contexts = ["mod"]
+doc = "Its size: triangles, vertices, textures, bytes and bounds."
+returns = { type = "ModelInfo", doc = "Its size." }
+
+[[handle.function]]
+name = "release"
+since = "0.1"
+permission = "none"
+contexts = ["mod"]
+doc = """Lets the model go: no new `world.model` of it; the world shapes that draw it keep it until they are released. \
+A second release does nothing."""
+
 [[handle]]
 name = "WorldShape"
 since = "0.1"
 release = "release"
-doc = """A shape of the world layer (`gfx.world.line`, `box`, `circle`, `billboard`): drawn in the scene each frame until it \
+doc = """A shape of the world layer (`gfx.world.line`, `box`, `circle`, `billboard`, `model`): drawn in the scene each frame until it \
 is released or the mod stops. Its methods change it from the next frame; a released shape's methods throw \
 StaleHandleError."""
 
@@ -1422,9 +1475,26 @@ name = "setStyle"
 since = "0.1"
 permission = "gfx.world"
 contexts = ["mod"]
-doc = """Changes some of the shape's style: the fields given (a billboard takes `color`, `occlude`, `maxDistance` and \
-`fade`), the others as they were."""
+doc = """Changes some of the shape's style: the fields given (a billboard and a model take `color`, `occlude`, \
+`maxDistance` and `fade`; a model's colour is its tint), the others as they were."""
 params = [{ name = "style", type = "WorldStyle", doc = "The fields to change." }]
+
+[[handle.function]]
+name = "setRotation"
+since = "0.1"
+permission = "gfx.world"
+contexts = ["mod"]
+doc = """A model's facing (as `ModelOptions`' yaw, pitch and roll; while it follows an actor, from the actor's facing). \
+An ArgumentError for another shape."""
+params = [{ name = "rotation", type = "Rotation", doc = "Its yaw, pitch and roll, in degrees." }]
+
+[[handle.function]]
+name = "setScale"
+since = "0.1"
+permission = "gfx.world"
+contexts = ["mod"]
+doc = "A model's size, its own metres times this (0.001 to 1,000). An ArgumentError for another shape."
+params = [{ name = "scale", type = "number", doc = "Its new scale." }]
 
 [[handle.function]]
 name = "setText"
@@ -1440,8 +1510,9 @@ since = "0.1"
 permission = "gfx.world"
 contexts = ["mod"]
 doc = """Makes the shape follow an actor: from the next frame its points are offsets from where the actor is, and the game \
-moves it every frame with no script running (a box around an enemy: points from -0.5 to 0.5). While the actor is gone, \
-or before it was ever seen, the shape is not drawn."""
+moves it every frame with no script running (a box around an enemy: points from -0.5 to 0.5). A model turns with the \
+actor too: its offset and its rotation are from the actor's own facing (a hat on Link). While the actor is gone, or \
+before it was ever seen, the shape is not drawn."""
 params = [{ name = "actor", type = "Actor", doc = "The actor (from `longshot/actors`)." }]
 
 [[handle.function]]

@@ -5,6 +5,9 @@ assets/modding/docs/world.md, and ui.md's World drawn in the scene), game-free:
     game/game.h's GameWorldDraw as the game side's Rust lays it out): a box its 12 edges, a circle its 48 segments on
     the ground, a billboard's text, square or image (copied once, kept by its id while lists name it), the distances and
     colours, bad numbers left out, the caps;
+  - the game side's models as the renderer's (gpu/vk/world_models.h, tests/world_models_test.cpp, against game/game.h's
+    GameWorldModel and GameModelMesh as the game side's Rust lays them out): each mesh copied once by its id and checked
+    (an index, a part, a texture or a vertex out of range refused), kept while lists name it, the caps;
   - the renderer's math (gpu/vk/world_layer.h, tests/world_layer_test.cpp): projection with the jitter taken out, near
     clipping, lines as wide on the screen near as far, billboards facing the camera and scaled by distance (or in pixels),
     the distance fade, the depth test and its modes, text layout, the list made into quads grouped by texture, World
@@ -14,7 +17,9 @@ assets/modding/docs/world.md, and ui.md's World drawn in the scene), game-free:
     (one relaxed load: world_layer_any; the poll one call of version 55's game_world_draws and a generation compared);
     the game side's list copied at once; no wait on the GPU in it; World roots with occlude "depth" drawn in the scene
     from the overlays' atlas; the stand-in (modui_world_off.cpp) gone; the shaders' headers made from their sources;
-    its switch's row; has("gfx.world") true on the game side and a World root's permission gfx.world.
+    its switch's row; has("gfx.world") true on the game side and a World root's permission gfx.world; the models drawn
+    first in the same place, with their own pipeline and depth (shaders/model.vert, model.frag), from version 56's
+    game_world_models, and has("gfx.model") true.
 
 python -I -B tests/test_gfx_world.py [--cxx g++] [--glslang glslangValidator]
 """
@@ -61,7 +66,8 @@ def check_fixture(cxx, tmp, c, name, what):
 def check_headers(glslang, tmp, c):
     """Each world layer shader header made from its source as it is; with glslang, its source compiled now"""
     vk = ROOT / "gpu/vk/shaders"
-    for src, header, vn in (("world.vert", "world_vert_spv.h", "WORLD_VERT_SPV"), ("world.frag", "world_frag_spv.h", "WORLD_FRAG_SPV")):
+    for src, header, vn in (("world.vert", "world_vert_spv.h", "WORLD_VERT_SPV"), ("world.frag", "world_frag_spv.h", "WORLD_FRAG_SPV"),
+                            ("model.vert", "model_vert_spv.h", "MODEL_VERT_SPV"), ("model.frag", "model_frag_spv.h", "MODEL_FRAG_SPV")):
         digest = hashlib.sha256((vk / src).read_bytes()).hexdigest()
         first = (vk / header).read_text(encoding="utf-8").splitlines()[0]
         c.true("shaders: %s is made from %s as it is" % (header, src), digest in first, first)
@@ -134,12 +140,31 @@ def check_wiring(c):
     api = (vk / "vk_api.h").read_text(encoding="utf-8")
     host = api[api.index("typedef struct MkwVkHost {"):api.index("} MkwVkHost;")]
     fns = re.findall(r"\(\*(\w+)\)", host)
-    c.eq("vk_api.h: version 55's two functions last in MkwVkHost", fns[-2:], ["game_post_report", "game_world_draws"])
-    c.true("vk_api.h: MKWVK_API_VERSION 55 or later", int(re.search(r"#define MKWVK_API_VERSION (\d+)", api).group(1)) >= 55)
+    c.eq("vk_api.h: version 55's two functions, then 56's, last in MkwVkHost", fns[-3:],
+         ["game_post_report", "game_world_draws", "game_world_models"])
+    c.true("vk_api.h: MKWVK_API_VERSION 56 or later", int(re.search(r"#define MKWVK_API_VERSION (\d+)", api).group(1)) >= 56)
     backend = (ROOT / "host/rx_backend.c").read_text(encoding="utf-8")
     table = re.sub(r"/\*.*?\*/", "", block(backend, "static const MkwVkHost vk_host = {"), flags=re.S)
     names = [v.strip() for v in table.split(",") if re.fullmatch(r"\w+", v.strip())]
-    c.eq("host/rx_backend.c: vk_host ends with them too", names[-2:], ["game_post_report", "game_world_draws"])
+    c.eq("host/rx_backend.c: vk_host ends with them too", names[-3:], ["game_post_report", "game_world_draws", "game_world_models"])
+    # the models
+    c.true("renderer: the models are taken with the shapes' list, from version 56's game_world_models",
+           "world_models::make(host->version >= 56 && host->game_world_models ? host->game_world_models() : nullptr, s.mstore, s.mlist);"
+           in poll and poll.index("world_list::make(g, ++s.serial") < poll.index("world_models::make("), poll)
+    c.true("renderer: the models are drawn first, their own pass, then the shapes and labels over them",
+           run.index("draw_models(s, cmd, picture, target, depth_view, pc)") < run.index("vkCmdBeginRendering(cmd, &ri);"), run)
+    models = block(layer, "bool draw_models(")
+    c.true("renderer: the opaque and masked parts first, then the blended ones, one depth image cleared each frame",
+           "items[p.alpha == GAME_MODEL_BLEND ? 1 : 0]" in models and "da.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR" in models, models[:400])
+    up = block(layer, "bool upload_meshes(")
+    c.true("renderer: a mesh uploaded once through the recording's stream, its copies let go once up",
+           "stream_copy(m.vertices.data(), vbytes)" in up and "std::vector<float>().swap(m.vertices)" in up, up[:400])
+    mvert = (vk / "shaders/model.vert").read_text(encoding="utf-8")
+    mfrag = (vk / "shaders/model.frag").read_text(encoding="utf-8")
+    c.true("shaders: the models' near plane, bias and fade's third as the shapes'",
+           "const float kNear = 0.05;" in mvert and "return 0.05 + 0.004 * dist;" in mfrag and "1.0 / 3.0" in mfrag)
+    c.true("game side: the renderer is said to draw the models (has(\"gfx.model\") true)", "models: true" in
+           (ROOT / "game/crates/longshot-game/src/hosts.rs").read_text(encoding="utf-8"))
     # World roots drawn in the scene (occlude "depth")
     publish = block(layer, "void world_labels_publish(")
     c.true("renderer: publishing no label with none published is one relaxed load",
@@ -163,7 +188,7 @@ def check_wiring(c):
     # the game side
     hosts = (ROOT / "game/crates/longshot-game/src/hosts.rs").read_text(encoding="utf-8")
     c.true("game side: the renderer is said to draw the world layer (has(\"gfx.world\") true)",
-           "Drawn { prompts: true, effects: true, world: true }" in hosts)
+           "Drawn { prompts: true, effects: true, world: true, models: true }" in hosts)
     tree = (ROOT / "game/crates/api/src/services/ui/tree.rs").read_text(encoding="utf-8")
     runtime = (ROOT / "game/modapi/ui/runtime.js").read_text(encoding="utf-8")
     c.true("game side: a World root's permission is gfx.world, in the service and in longshot/ui's mount()",
@@ -183,6 +208,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="gfx-world-") as tmp:
         tmp = Path(tmp)
         check_fixture(cxx, tmp, c, "world_list_test", "list")
+        check_fixture(cxx, tmp, c, "world_models_test", "models")
         check_fixture(cxx, tmp, c, "world_layer_test", "math")
         check_headers(glslang, tmp, c)
     check_wiring(c)

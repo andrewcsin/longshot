@@ -171,10 +171,11 @@ pub fn hosts() -> Hosts {
 
 /// What the renderer draws of the mods' asks: the permission prompt (the Mods tab's page 6, `gpu/vk/vk_menu.cpp`
 /// `draw_prompt`, answered by `game_mod_prompt_answer`), a mod's shader passes (`gpu/vk/vk_effects.cpp`, which reports
-/// each through `game_post_report`) and the world layer (`gpu/vk/vk_world_layer.cpp`, over `game_world_draws`).
+/// each through `game_post_report`), the world layer (`gpu/vk/vk_world_layer.cpp`, over `game_world_draws`) and its
+/// models (the same, over `game_world_models`).
 #[must_use]
 pub fn drawn() -> Drawn {
-    Drawn { prompts: true, effects: true, world: true }
+    Drawn { prompts: true, effects: true, world: true, models: true }
 }
 
 static MIXER: OnceLock<Arc<Mixer>> = OnceLock::new();

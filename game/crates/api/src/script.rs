@@ -202,4 +202,20 @@ pub enum ExportOutcome {
     Pending,
     /// The callee is not running.
     NotRunning,
+
+    // ---- hot reload (game/DESIGN.md, Still to port 4) ----
+
+    /// The values a running mod gave `dev.keep`, by key, taken as JSON as the instance holds them now (a getter runs
+    /// under the callback budget): `Err` with why for one that cannot be JSON (it keeps its last copy). The loader's,
+    /// as it stops the mod for a reload.
+    fn take_kept(&mut self, id: &ModId) -> Vec<(String, Result<Json, String>)> {
+        let _ = id;
+        Vec::new()
+    }
+
+    /// Whether a mod has stopped (its faults, or it stopped itself) and waits for the reap, or does not run at all.
+    fn stopped(&self, id: &ModId) -> bool {
+        let _ = id;
+        false
+    }
 }

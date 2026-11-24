@@ -215,6 +215,12 @@ pub trait CallHost {
     fn charge(&mut self, bytes: usize) -> Option<HeapCharge>;
     /// A fault of the calling mod's (`at` where, `what` happened), counted as a thrown error is, without throwing.
     fn fault(&mut self, at: &str, what: &str);
+    /// The running call's result is the value `dev.keep` keeps under `key`: the engine hands back the same object to
+    /// this instance's later calls of that key, and reads it back as JSON at a reload
+    /// ([`crate::script::ScriptHost::take_kept`]).
+    fn kept_as(&mut self, key: &str) {
+        let _ = key;
+    }
 }
 
 /// One call into the API.

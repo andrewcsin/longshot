@@ -95,6 +95,31 @@ would `npm install` and `npm test` on a project you cloned: read a mod's tests a
 them on a mod someone else wrote. `lint` and `pack` read the mod's files and run nothing of it; `types` runs a `tsc` as
 `check` does, the mod's own first. In the game, a mod runs only with the permissions you granted it.
 
+### The folders a command may touch
+
+Under the game (not in Node), each command reads and writes files only in the folders it needs, set before any of the
+mod's code runs:
+
+| Command | Reads and writes | Reads |
+|---|---|---|
+| `check`, `lint`, `pack`, `types`, `test`, `add`, `publish`, `format` | the mod's folder (the one named, else the one you are in); `pack --out`'s file, `publish --out`'s folder | where the `tsc` and `node` it found are; `types --game`'s, `test --game`'s and `test --live`'s game; `--registry` |
+| `dev` | the mod's folder; its copy in the game's `mods/<owner>/<name>/` | the game folder; where `tsc` and `node` are |
+| `new` | the new mod's `mods/<owner>/<name>/` | the game folder, the launcher's folder |
+| `run` | the game's `dev/` (the Dev profile) and `logs/`; the control bridge's socket folder | the game folder, the player's user folder (the save it copies), the mod's folder |
+| `allow` | the game's `dev/` | the game folder, the mod's folder |
+| `data` | `--out`'s file | the game folder |
+| `where`, `doctor` |  | the game folder, the player's user folder, the launcher's folder, where `node`, `tsc` and `git` are, the mod's folder |
+| `anim`, `skeleton` | `--out`'s file | the glTF file; `skeleton`'s game |
+| the others (`status`, `log`, `eval`, ...) |  | the game folder, the mod's folder; `eval -f`'s and `sequence`'s file |
+
+Every command also reads the SDK's own files, and has a scratch folder of its own in the system's temp folder
+(`os.tmpdir()`), removed at its end. A path outside these, or one that leads outside through `..` or a link, is refused
+with an error whose `code` is `ERR_ACCESS_DENIED` (as Node's permission model says it) and whose `reason` says why:
+`modtool.fence.outside`, `modtool.fence.dotdot`, `modtool.fence.link` (a link in the path leads outside, as a
+`node_modules` linked from elsewhere does) or `modtool.fence.loop`. So a test file, or a mod's code under the fake game,
+cannot read your other files or write outside its folder through `fs`. It is not a sandbox: the programs a command starts
+(`tsc`, `zstd`, the game, Python) run with your rights, and a test file can start one too.
+
 Each takes the mod's folder (with `mod.json`; default: here). The tools' own settings for a mod can go in
 `.longshot-mod.json` beside `mod.json`, a dot file that is never packed and that the game does not watch:
 

@@ -143,3 +143,10 @@ What stands in for something not in this tree yet, or binds what will move:
   takes are refused, watched events are not checked by the service).
 - `game_control_mods`'s `mod_reload` is refused (hot reload is not ported); its list is made every 15 frames.
 - `NATIVE_MODS` (`longshot-game/src/lib.rs`) lists every native system mod's `ctor`; a new one joins it with its crate.
+- `longshot mod` (`script::modtool`): the game folder carries the SDK's tools alone (`sdk/tools/`, which the builder
+  copies from `assets/modding/packages/mod-tools`); `sdk/sdk.json`, the docs, the types, the templates and the
+  examples are not carried yet, so `new` says the game has no SDK and `where` lists none (`LONGSHOT_SDK` naming a
+  checkout's `assets/modding/packages/mod-tools` gives them all). A command's file calls are confined to its folders
+  (`modtool::fence`), but the processes it starts (`spawnSync`, `spawnDetached`) and the control bridge's socket are
+  not; and a path is checked, then used (a link swapped in between is not seen). zstd is the host's (`libzstd`'s
+  symbols), argv is taken as UTF-8 on Windows.

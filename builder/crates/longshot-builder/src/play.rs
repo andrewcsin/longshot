@@ -43,7 +43,7 @@ const TITLE: &str = "Longshot";
 
 /// The builder's commands: under a play name, a first word that is none of these starts the game with it. Every
 /// command main.rs takes is here (main.rs's `every_command_it_takes_is_one_play_leaves_alone` checks it).
-pub const COMMANDS: [&str; 24] = [
+pub const COMMANDS: [&str; 27] = [
     "build",
     "update",
     "check",
@@ -62,6 +62,9 @@ pub const COMMANDS: [&str; 24] = [
     "steam-shortcut",
     "doctor",
     "from-source",
+    "fetch",
+    "self-update",
+    "info",
     "diagnostics",
     "panic-test",
     "--version",
@@ -379,6 +382,8 @@ pub fn run(exe: &Path, args: &[String], run_build: RunBuild, release: Option<&st
         }
     };
     crate::after::take_statistics(&mut args);
+    // (a portable copy's daily update check, in the background; none with --no-self-update: a launcher's version)
+    crate::self_update::in_background(exe, release, &mut args);
     crate::after::set_builder(release, builder);
     let PlayArgs { game, upscalers, profile, cache, rest } = split_args(&args);
     if let Some(c) = cache {

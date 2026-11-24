@@ -267,6 +267,65 @@ pub enum Event {
         /// Where it would go.
         address: String,
     },
+    /// How far `longshot-builder fetch` (or a self-update) is: its step (`list`, `manifest`, `delta`, `patch`,
+    /// `check`, `full`, `place`), the hop of a chain of `hops` (0 and 0 for the full file), and the bytes of the
+    /// step's downloads so far of `total`.
+    FetchProgress {
+        /// The step.
+        step: &'static str,
+        /// The hop, from 1 (0: not a delta's step).
+        hop: usize,
+        /// The chain's hops (1: one delta; 0: the full file).
+        hops: usize,
+        /// Bytes so far.
+        bytes: u64,
+        /// Bytes in all (0: not a download).
+        total: u64,
+    },
+    /// `longshot-builder fetch`'s answer: the program put in a version folder.
+    Fetched {
+        /// The release.
+        version: String,
+        /// Its channel.
+        channel: &'static str,
+        /// The platform.
+        platform: String,
+        /// The program's path.
+        program: String,
+        /// How it came: `present`, `delta`, `chain` or `full`.
+        how: &'static str,
+        /// The version a delta or chain started from.
+        from: Option<String>,
+        /// The releases a chain passed through, oldest first.
+        through: Vec<String>,
+        /// Bytes downloaded.
+        downloaded: u64,
+        /// The released full file's SHA-256 and size.
+        sha256: String,
+        /// Its size.
+        size: u64,
+        /// The manifest's stamps (`compiler`, `translator`).
+        stamps: std::collections::BTreeMap<String, String>,
+    },
+    /// `longshot-builder self-update`'s answer (and play's background check's, in its log).
+    SelfUpdate {
+        /// `updated`, `up_to_date`, `declined` (the player said no, once), `not_asked` (an update, but no one to
+        /// ask: `--output user` asks), `not_a_release` (a developer's build), `checked_today` (play's background check
+        /// at most once a day).
+        action: &'static str,
+        /// This program's version.
+        version: String,
+        /// The channel followed.
+        channel: String,
+        /// The newer version, when there is one.
+        to: Option<String>,
+    },
+    /// `longshot-builder info`'s answer (docs/dev/reference/build.md, "info"): its fields as they are.
+    Info {
+        /// The fields.
+        #[serde(flatten)]
+        fields: serde_json::Map<String, serde_json::Value>,
+    },
     /// The build stopped.
     Error {
         /// Stable id (see [`crate::Error::code`]).
@@ -583,6 +642,34 @@ fn text_line(event: &Event, shown_percent: &mut i64, shown_eta: &mut u64) -> Opt
         Event::FromSource { folder, program, commit, version, downloaded, .. } => {
             format!("{version} (commit {commit}, unsigned): {program} in {folder}; {} MB downloaded", downloaded >> 20)
         }
+        Event::FetchProgress { step, hop, hops, bytes, total } => {
+            let pct = (*bytes * 100).checked_div(*total).map_or(-1, |p| p as i64);
+            if pct == *shown_percent && pct >= 0 {
+                return None;
+            }
+            *shown_percent = pct;
+            let of = if *hops > 0 { format!(" {hop}/{hops}") } else { String::new() };
+            if *total > 0 {
+                format!("fetch: {step}{of} {pct}% of {} KB", total >> 10)
+            } else {
+                format!("fetch: {step}{of}")
+            }
+        }
+        Event::Fetched { version, program, how, from, through, downloaded, .. } => {
+            let by = match (how, from) {
+                (&"present", _) => "already there".to_string(),
+                (&"full", _) => "the full file".to_string(),
+                (_, Some(f)) if through.is_empty() => format!("a delta from {f}"),
+                (_, Some(f)) => format!("{} deltas from {f} through {}", through.len() + 1, through.join(", ")),
+                _ => (*how).to_string(),
+            };
+            format!("{version}: {program} ({by}, {} KB downloaded)", downloaded >> 10)
+        }
+        Event::SelfUpdate { action, version, channel, to } => match to {
+            Some(t) => format!("self-update ({channel}): {action}, {version} -> {t}"),
+            None => format!("self-update ({channel}): {action}, {version}"),
+        },
+        Event::Info { fields } => serde_json::to_string_pretty(fields).unwrap_or_default(),
         Event::Error { text, .. } => format!("error: {text}"),
         Event::Done { folder, seconds, .. } => format!("done in {:.0} min: {folder}", seconds / 60.0),
     })

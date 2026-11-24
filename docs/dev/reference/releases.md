@@ -29,9 +29,10 @@ A release carries no game and no Vulkan back end: the player's own build compile
 their PC. A release's files never change: a fix is the next version. Never put game files, keys, builds or anything
 made from a dump in a release ([CONTRIBUTING.md](../../../CONTRIBUTING.md#the-rule-with-no-exceptions)).
 
-Players build through the Longshot Launcher only. It follows a channel, checks the signature, installs a new
-`longshot-builder` by a delta from the one it has when the manifest lists one (checking the result against the full
-file's SHA-256) or else by the full file, and updates itself. Longshot's release pages therefore open with links to the launcher of the same channel and tell players
+Players build through the Longshot Launcher only. It follows a channel and installs a new `longshot-builder` by asking
+the builder it has: [`longshot-builder fetch`](build.md#fetch-a-version) checks the signature, then applies a delta from
+a version the launcher keeps when the manifest lists one (or a chain of them, below), checking the result against the
+full file's SHA-256, or else downloads the full file. The launcher updates itself. Longshot's release pages therefore open with links to the launcher of the same channel and tell players
 not to download the files below.
 
 ## Versions
@@ -339,9 +340,31 @@ The launcher reads the channels from the repository's list of published releases
 
 A draft is on no channel, and so is an old `vX.Y.Z-rc.N`. Each build in the launcher follows its own channel, and the
 launcher updates itself from a channel of its own (*Settings*). It never moves a build or itself to a lower version;
-going down is the player's choice. `longshot-builder` and the game don't look for updates themselves. How the launcher
-installs `longshot-builder` (by a delta or the full file, LongshotLauncher #259) and updates itself is
-documented in [LongshotLauncher](https://git.magicbean.dev/MagicBeanDev/LongshotLauncher).
+going down is the player's choice. The launcher installs each `longshot-builder` with
+[`longshot-builder fetch`](build.md#fetch-a-version) and starts it with `--no-self-update`; how it updates itself is
+documented in [LongshotLauncher](https://git.magicbean.dev/MagicBeanDev/LongshotLauncher). A copy of `longshot-builder`
+no launcher manages (RecompLauncher's zip, a version folder of its own) updates itself on its channel, after asking the
+player once ([self-update](build.md#self-update)). The game doesn't look for updates.
+
+### Deltas, applied
+
+The builder applies them (the release crate, `builder/crates/release`; the launcher's C# did before):
+
+- **One delta**: the first the manifest lists whose `from_sha256` is the SHA-256 of a program the launcher keeps
+  (`fetch --from <version folder>`, each folder's `longshot_release.json` naming the full file it is; a folder without
+  one has its program hashed, a windowed Windows program read as the console one it was made from).
+- **A chain**, when none fits: up to 5 deltas one after another, through the releases between, each intermediate file
+  checked against its own release's manifest (signed in its own `SHA256SUMS`) and deleted once the next is made. It
+  passes only through the channel's 20 releases before the target (5 deltas back from each, 4 releases passed
+  through), and for a nightly the latest stable; the fewest hops win, then the smallest download, and a chain not
+  smaller than the full file is never taken.
+- **Applied** as `zstd -d --long=30 --patch-from=<base>` does it, by ruzstd (no zstd program needed); a delta whose
+  window is past 2^30 is refused.
+- **Anything that fails** (a download, a delta that doesn't apply, a result of another SHA-256) falls back to the full
+  file; a full file that fails is the error.
+
+A release of the earlier kind (make_game.py's: no `longshot-builder-<v>-<platform>.json`) is refused by `fetch` with
+`no_builder_in_release`.
 
 **Download links.** `https://longshot.magicbean.dev/download` (served by `website/worker/index.ts`) points to the newest
 launcher: `/download/launcher/<os>` for the best channel there is (stable, else nightly),
@@ -488,7 +511,8 @@ What a repository needs before its first release (the organization's secret is s
 | A draft is left after a failed run | re-run it (the draft is reused), or delete the draft |
 | The launcher: "not signed by a key this launcher trusts" | a release signed with a key the launcher lacks: release the launcher with the key first ([rotating the key](#rotating-the-key)) |
 | A launcher doesn't see a new release | it checks at start and on Retry, and never sees a draft: check the publish finished |
-| A launcher's update falls back to the full file | the delta did not apply or its result's SHA-256 was not the manifest's; the full file is the answer, nothing to fix unless it happens to every player |
+| A launcher's update falls back to the full file | the delta did not apply or its result's SHA-256 was not the manifest's (`fetch`'s `log` events say which); the full file is the answer, nothing to fix unless it happens to every player |
+| `fetch`: `no_builder_in_release` | the release has no manifest for the platform: a make_game.py release, which `fetch` doesn't install |
 
 ## Tools
 

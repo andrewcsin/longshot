@@ -40,11 +40,25 @@ pub struct QuickJsHost {
     live: Option<LiveRun>,
 }
 
-/// A live run of one mod's tests (the control bridge's `mod_test`).
+/// A run of one mod's tests: a live one (the control bridge's `mod_test`), or one of the game's test mode
+/// (`--mod-tests`, `longshot-game::mod_tests`).
 struct LiveRun {
     runner: Option<Rc<ModState>>,
     filter: Option<String>,
-    done: Option<Result<String, String>>,
+    done: Option<Result<crate::testing::Report, String>>,
+}
+
+/// Where a run of one mod's tests is, its report whole (the game's test mode's).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReportPoll {
+    /// No run.
+    None,
+    /// Its tests still run.
+    Running,
+    /// Done: its runner's report.
+    Done(crate::testing::Report),
+    /// It ended without a report, and why.
+    Failed(String),
 }
 
 /// Where a live test run is.
@@ -240,6 +254,33 @@ impl QuickJsHost {
         filter: Option<&str>,
         hooks: Rc<dyn crate::testing::TestHooks>,
     ) -> Result<(), String> {
+        self.start_runner(main, services, id, root, filter, hooks, true)
+    }
+
+    /// A run of mod `id`'s tests for the game's test mode (`--mod-tests`): as [`Self::start_tests`], every test, its
+    /// report taken whole with [`Self::poll_report`].
+    pub fn start_batch_tests(
+        &mut self,
+        main: &MainThread,
+        services: &mut Services,
+        id: &ModId,
+        root: &std::path::Path,
+        hooks: Rc<dyn crate::testing::TestHooks>,
+    ) -> Result<(), String> {
+        self.start_runner(main, services, id, root, None, hooks, false)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn start_runner(
+        &mut self,
+        main: &MainThread,
+        services: &mut Services,
+        id: &ModId,
+        root: &std::path::Path,
+        filter: Option<&str>,
+        hooks: Rc<dyn crate::testing::TestHooks>,
+        live: bool,
+    ) -> Result<(), String> {
         if self.live.as_ref().is_some_and(|l| l.runner.is_some()) {
             return Err(format!("the tests of {id} run now: one live run at a time"));
         }
@@ -275,8 +316,9 @@ impl QuickJsHost {
             Ok(m)
         })?;
         host_sys::log::info(&format!(
-            "mod tests: {id}: {n} test file{} of test/ run live (the control bridge's mod_test){}",
+            "mod tests: {id}: {n} test file{} of test/ run{}{}",
             if n == 1 { "" } else { "s" },
+            if live { " live (the control bridge's mod_test)" } else { "" },
             filter.as_ref().map_or(String::new(), |f| format!(", the tests named with {f}"))
         ));
         self.running.push(Rc::clone(&made));
@@ -292,7 +334,7 @@ impl QuickJsHost {
         let report = r.testing.borrow().report.clone();
         if let Some(report) = report {
             r.stop("its tests are done");
-            l.done = Some(Ok(crate::testing::live_results(&report, l.filter.as_deref())));
+            l.done = Some(Ok(report));
             l.runner = None;
         } else if r.stopped.get() {
             l.done = Some(Err(format!("the test runner stopped before its tests ended: {}", r.stop_why.borrow())));
@@ -304,7 +346,8 @@ impl QuickJsHost {
     pub fn poll_tests(&mut self) -> TestPoll {
         let Some(l) = &mut self.live else { return TestPoll::None };
         match l.done.take() {
-            Some(Ok(json)) => {
+            Some(Ok(report)) => {
+                let json = crate::testing::live_results(&report, l.filter.as_deref());
                 self.live = None;
                 TestPoll::Done(json)
             }
@@ -314,6 +357,23 @@ impl QuickJsHost {
             }
             None if l.runner.is_some() => TestPoll::Running,
             None => TestPoll::None,
+        }
+    }
+
+    /// Where the run is, its report whole; a finished one is handed over once.
+    pub fn poll_report(&mut self) -> ReportPoll {
+        let Some(l) = &mut self.live else { return ReportPoll::None };
+        match l.done.take() {
+            Some(Ok(report)) => {
+                self.live = None;
+                ReportPoll::Done(report)
+            }
+            Some(Err(why)) => {
+                self.live = None;
+                ReportPoll::Failed(why)
+            }
+            None if l.runner.is_some() => ReportPoll::Running,
+            None => ReportPoll::None,
         }
     }
 

@@ -9,7 +9,8 @@
 //! XML.
 //!
 //! The live run (the control bridge's `mod_test`) is `QuickJsHost::start_tests` and `poll_tests`; the batch run of
-//! `--mod-tests` (its folders, its results files, its exit code) is the loader's, over the same runner.
+//! `--mod-tests` is `longshot-game::mod_tests` (its folders, its switches, its files and its exit), over the same
+//! runner (`QuickJsHost::start_batch_tests` and `poll_report`), its results kept here ([`Batch`]).
 
 use std::path::Path;
 use std::rc::Rc;
@@ -20,6 +21,15 @@ use crate::runtime::ModState;
 
 /// The runner's JavaScript (`game/modapi/testing/runner.js`).
 const RUNNER_JS: &str = include_str!("../../../modapi/testing/runner.js");
+
+/// The seconds a batch run may take when `HOS_MOD_TESTS_TIMEOUT` is unset (or not a number above 0).
+pub const RUN_TIMEOUT_S: i64 = 3600;
+/// A batch run's exit code: every test passed.
+pub const EXIT_PASSED: i32 = 0;
+/// A batch run's exit code: a test failed.
+pub const EXIT_FAILED: i32 = 1;
+/// A batch run's exit code: the run did not finish (no mod found, out of time, the report not written).
+pub const EXIT_UNFINISHED: i32 = 2;
 
 /// Test files of one mod, at most.
 pub const TEST_FILES: usize = 128;
@@ -309,6 +319,121 @@ pub(crate) fn module(m: &ModState) -> JsResult<ModuleDef> {
     cx.new_module("longshot/testing", ModuleKind::Default, run, &[])
 }
 
+/// A batch run's results (`--mod-tests`): each mod's as its runner reported it, or one error for a mod none of whose
+/// tests ran, in the order the mods were tested; and the counts over them all.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Batch {
+    /// Each mod's results: its `results.json` object and its JUnit `<testsuite>`.
+    mods: Vec<(String, String)>,
+    passed: i64,
+    failed: i64,
+    skipped: i64,
+}
+
+/// A batch run's end: its exit code, and the two reports' texts to write (`junit.xml` first, then `results.json`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Finished {
+    /// 0 every test passed, 1 one failed, 2 the run did not finish (its reports must still be written whole, or it
+    /// is 2 too).
+    pub exit: i32,
+    /// `results.json`: `{"where":"game","passed","failed","skipped","exit","error"?,"mods":[...]}`.
+    pub results: String,
+    /// `junit.xml`: one `<testsuites>` of every mod's `<testsuite>`.
+    pub junit: String,
+}
+
+/// Text as XML's attribute or text holds it (a control character but a line break or a tab is `?`).
+fn xml(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\n' | '\t' => out.push(c),
+            c if u32::from(c) < 0x20 => out.push('?'),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn json_text(s: &str) -> String {
+    serde_json::to_string(s).unwrap_or_else(|_| "\"\"".into())
+}
+
+impl Batch {
+    /// A mod's runner's report kept: its counts go into the run's.
+    pub fn keep(&mut self, r: &Report) {
+        self.passed += i64::from(r.passed);
+        self.failed += i64::from(r.failed);
+        self.skipped += i64::from(r.skipped);
+        self.mods.push((r.json.clone(), r.junit.clone()));
+    }
+
+    /// A mod none of whose tests ran (it did not start, it has none, its runner stopped): one error, `what` naming
+    /// where (`(the start)`, `(the tests)`, `(the runner)`, `(the run)`), `why` why. Said in the log.
+    pub fn keep_error(&mut self, id: &str, what: &str, why: &str) {
+        let json = format!(
+            "{{\"mod\":{},\"where\":\"game\",\"error\":{},\"tests\":[],\"passed\":0,\"failed\":1,\"skipped\":0}}",
+            json_text(id),
+            json_text(why)
+        );
+        let junit = format!(
+            "  <testsuite name=\"{id}\" tests=\"1\" failures=\"0\" errors=\"1\" skipped=\"0\">\n    <testcase classname=\"{id}\" \
+             name=\"{what}\"><error message=\"{why}\"/></testcase>\n  </testsuite>",
+            id = xml(id),
+            what = xml(what),
+            why = xml(why)
+        );
+        self.failed += 1;
+        self.mods.push((json, junit));
+        host_sys::log::warn(&format!("mod tests: {id}: {why}"));
+    }
+
+    /// How many mods' results are kept.
+    #[must_use]
+    pub fn kept(&self) -> usize {
+        self.mods.len()
+    }
+
+    /// The run's end (`why`: it did not finish, and why): its exit code and its reports.
+    #[must_use]
+    pub fn finish(&self, why: Option<&str>) -> Finished {
+        let exit = if why.is_some() {
+            EXIT_UNFINISHED
+        } else if self.failed > 0 {
+            EXIT_FAILED
+        } else if self.passed + self.skipped > 0 {
+            EXIT_PASSED
+        } else {
+            EXIT_UNFINISHED
+        };
+        let error = why.map_or(String::new(), |w| format!("\"error\":{},", json_text(w)));
+        let mods: Vec<&str> = self.mods.iter().map(|(j, _)| j.as_str()).collect();
+        let results = format!(
+            "{{\"where\":\"game\",\"passed\":{},\"failed\":{},\"skipped\":{},\"exit\":{exit},{error}\"mods\":[{}]}}\n",
+            self.passed,
+            self.failed,
+            self.skipped,
+            mods.join(",")
+        );
+        let mut junit = format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuites name=\"longshot mod tests (the game)\" tests=\"{}\" \
+             failures=\"{}\">\n",
+            self.passed + self.failed + self.skipped,
+            self.failed
+        );
+        for (_, x) in &self.mods {
+            junit.push_str(x);
+            junit.push('\n');
+        }
+        junit.push_str("</testsuites>\n");
+        Finished { exit, results, junit }
+    }
+}
+
 /// A live run's results in `results.json`'s shape, of one mod.
 #[must_use]
 pub fn live_results(report: &Report, filter: Option<&str>) -> String {
@@ -337,6 +462,42 @@ mod tests {
         assert!(e.contains("import * as t0 from \"./test/a.test.ts\";\n"));
         assert!(e.contains("run([\"test/a.test.ts\", t0], [\"test/b.test.js\", t1]], { longshot, game,"));
         assert!(is_test_file("x.test.mts") && !is_test_file("x.ts") && !is_test_file(".test.ts"));
+    }
+
+    #[test]
+    fn a_batch_keeps_each_mods_results_and_exits_by_them() {
+        let pass = Report { json: "{\"mod\":\"a/x\"}".into(), junit: "  <testsuite name=\"a/x\"/>".into(), passed: 2, failed: 0, skipped: 1 };
+        let mut b = Batch::default();
+        assert_eq!(b.finish(None).exit, EXIT_UNFINISHED, "no test at all");
+        b.keep(&pass);
+        let f = b.finish(None);
+        assert_eq!(f.exit, EXIT_PASSED);
+        assert_eq!(f.results, "{\"where\":\"game\",\"passed\":2,\"failed\":0,\"skipped\":1,\"exit\":0,\"mods\":[{\"mod\":\"a/x\"}]}\n");
+        b.keep_error("b/<y>", "(the start)", "the mod did not start: \"no\" & why");
+        let f = b.finish(None);
+        assert_eq!((f.exit, b.kept()), (EXIT_FAILED, 2));
+        assert!(f.results.contains(",{\"mod\":\"b/<y>\",\"where\":\"game\",\"error\":\"the mod did not start: \\\"no\\\" & why\",\"tests\":[]"));
+        let late = b.finish(Some("the run took over 3600 s (HOS_MOD_TESTS_TIMEOUT)"));
+        assert_eq!(late.exit, EXIT_UNFINISHED, "a run that did not finish, whatever its counts");
+        assert!(late.results.contains("\"exit\":2,\"error\":\"the run took over 3600 s"));
+    }
+
+    #[test]
+    fn junit_xml_is_one_testsuites_of_each_mods_testsuite() {
+        let mut b = Batch::default();
+        b.keep(&Report { json: "{}".into(), junit: "  <testsuite name=\"a/x\" tests=\"1\"/>".into(), passed: 1, failed: 0, skipped: 0 });
+        b.keep_error("b/y", "(the tests)", "no test files <here>\u{1}");
+        let x = b.finish(None).junit;
+        assert_eq!(
+            x,
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+             <testsuites name=\"longshot mod tests (the game)\" tests=\"2\" failures=\"1\">\n\
+             \x20 <testsuite name=\"a/x\" tests=\"1\"/>\n\
+             \x20 <testsuite name=\"b/y\" tests=\"1\" failures=\"0\" errors=\"1\" skipped=\"0\">\n\
+             \x20   <testcase classname=\"b/y\" name=\"(the tests)\"><error message=\"no test files &lt;here&gt;?\"/></testcase>\n\
+             \x20 </testsuite>\n\
+             </testsuites>\n"
+        );
     }
 
     #[test]

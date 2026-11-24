@@ -81,8 +81,12 @@ shell = "bash -c"
 run = """
 set -euo pipefail
 cargo fmt --all --check
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo test --workspace --locked
+# (two invocations: modtool runs the game's crates on host-sys's fake host and turns on serde_json's preserve_order,
+# which one invocation would unify into the game's crates and compile their real host paths out of the checks)
+cargo clippy --workspace --exclude modtool --all-targets --locked -- -D warnings
+cargo clippy -p modtool --all-targets --locked -- -D warnings
+cargo test --workspace --exclude modtool --locked
+cargo test -p modtool --locked
 """
 
 [tasks.dev]

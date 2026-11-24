@@ -27,8 +27,9 @@ shared bases through the queue; the Test Farm runs them on its own.
         logs, saves and settings kept.
     dev.py packs run [--tree T] -- ARGS...
         longshot-builder of the checkout T (default this one) with ARGS: its build, update, lift or compile with T as its
-        --root and the PC's stores as its --store, and a build, lift or compile in the development folder's work/, unless
-        ARGS name others (what `dev.py game`, `vk` and `mise run build` run).
+        --root and the PC's stores as its --store, in T's own work folder of the development folder's work/, unless ARGS
+        name others, with the development folder's builder-cache/ as its cache, as a job of the PC's queue (what `dev.py
+        game`, `vk` and `mise run build` run).
     dev.py packs warm DIR --run "CMD with {runtime}" [--run ...]
         Play a runtime with no pack once per command (split as a POSIX shell would), copy the caches play made or grew
         into the base's game folder and delete the runtime: every later runtime starts warm for those scenes.
@@ -58,7 +59,7 @@ import subprocess
 import sys
 import time
 
-from . import common, vcs
+from . import common, jobqueue, vcs
 
 ROOT = common.ROOT
 # (the modules' names follow the target, not this PC: RX_TARGET=windows on Linux builds the Windows game)
@@ -310,14 +311,39 @@ def builder(tree, keep):
     target = common.dev_path("cargo")
     # (one checkout at a time builds in the shared target folder and copies its program out: another's build between the
     # two would replace the program before it is copied. LONGSHOT_HEAVY marks the cargo for the job queue: a build)
+    # The compile is a job of the PC's queue (mode build), or runs directly inside the job that asked for it: it is a build
     with common.Lock(target + ".lock", waiting="dev.py: another checkout builds longshot-builder: waiting for it"):
-        run([cargo(), "build", "--release", "--locked", "-p", "longshot-builder"], os.path.join(tree, "builder"),
-            {"CARGO_TARGET_DIR": target, "LONGSHOT_HEAVY": "cargo"})
+        cmd = [cargo(), "build", "--release", "--locked", "-p", "longshot-builder"]
+        say("+ " + " ".join(cmd), flush=True)
+        rc = jobqueue.run("longshot-builder", "build", cmd, environ=dict(os.environ, CARGO_TARGET_DIR=target, LONGSHOT_HEAVY="cargo"),
+                          cwd=os.path.join(tree, "builder"), desc="longshot-builder of %s" % os.path.basename(tree))
+        if rc:
+            sys.exit("cargo build -p longshot-builder failed (exit status %d)" % rc)
         built = os.path.join(target, "release", "longshot-builder" + (".exe" if os.name == "nt" else ""))
         os.makedirs(os.path.dirname(keep), exist_ok=True)
         shutil.copy2(built, keep + ".new")
-        os.replace(keep + ".new", keep)
+        replace_program(keep + ".new", keep)
     return keep
+
+
+def replace_program(new, keep):
+    """new renamed to keep. On Windows a running program can't be replaced but can be renamed: keep is moved aside first
+    (keep.old-<n>, deleted at a later replace once nothing runs it)"""
+    if os.name != "nt" or not os.path.exists(keep):
+        os.replace(new, keep)
+        return
+    folder, name = os.path.split(keep)
+    for f in os.listdir(folder or "."):
+        if f.startswith(name + ".old-"):
+            try:
+                os.remove(os.path.join(folder, f))
+            except OSError:
+                pass   # (still running)
+    try:
+        os.replace(new, keep)
+    except PermissionError:
+        os.replace(keep, "%s.old-%d" % (keep, time.time_ns()))
+        os.replace(new, keep)
 
 
 # (`dev.py packs --json`, or LONGSHOT_BUILD_JSON=1: longshot-builder's events as JSON lines on stdout, as it writes them, for
@@ -725,6 +751,18 @@ def refresh_runtime(rt, want, made, guard):
     return written
 
 
+def drop_caches(rt):
+    """The runtime's game caches removed (cache/'s CACHES and play's pipeline files, the prepared list among them): what
+    an earlier base or translator made. Returns how many"""
+    d, n = os.path.join(rt, CACHE_DIR), 0
+    for f in sorted(os.listdir(d)) if os.path.isdir(d) and not os.path.islink(d) else ():
+        p = os.path.join(d, f)
+        if is_cache(f) and os.path.isfile(p):
+            os.remove(p)
+            n += 1
+    return n
+
+
 def seed_play_state(game, rt):
     """The base's play state (its caches, a warm-up's; its settings) copied into the runtime where the runtime has none of its
     own yet: what the runtime grew in play is never replaced"""
@@ -777,7 +815,13 @@ def cmd_rt(a):
                      "file: delete %s" % (over[rel][0], rel, rt))
 
     want = runtime_files(b, {rel: src for rel, (_, src) in over.items()})
+    stamp = translator_stamp(rt) if made is not None else None
     written = refresh_runtime(rt, want, made, guard)
+    if made is not None and (made.get("base") != b["commit"] or translator_stamp(rt) != stamp):
+        dropped = drop_caches(rt)
+        say("%s: %s: its caches dropped (%d files), the base's taken" % (
+            rt, "the base moved from %s" % str(made.get("base"))[:8] if made.get("base") != b["commit"]
+            else "the shader translator changed", dropped))
     seed_play_state(b["game"], rt)
     if needs_prepare:
         prepare(rt, os.environ.get("LONGSHOT_BUILD") or os.path.join(d, "longshot-builder" + (".exe" if os.name == "nt" else "")))
@@ -908,6 +952,9 @@ def add_commands(sub):
 
 
 RUNS_IN_TREE = ("build", "update", "lift", "compile")   # (longshot-builder's commands that take --root and --store)
+# TODO(lift store keep): dev.py's lifts/ grows without end. When longshot-builder takes a keep for its lift store (being
+# added: name it --lift-keep / LONGSHOT_LIFT_STORE_KEEP), pass it here and in longshot_builder() for every build of the
+# PC's store, as dev.py did with LONGSHOT_LIFT_STORE_KEEP=6.
 
 
 def cmd_run(a):
@@ -922,10 +969,10 @@ def cmd_run(a):
     program = builder(tree, own)
     if args[0] in RUNS_IN_TREE:
         args += (["--root", tree] if "--root" not in args else []) + (["--store", store()] if "--store" not in args else [])
-    # (a build, a lift or a compile of your own: the development folder's work/, not a player's work folder in the
-    # per-user cache, unless --work names one)
-    if args[0] in ("build", "lift", "compile") and not any(x == "--work" or x.startswith("--work=") for x in args):
-        args += ["--work", common.dev_path("work")]
+    # (a build, an update, a lift or a compile of your own: the tree's own work folder in the development folder
+    # (common.work_dir: one per checkout), not a player's work folder in the per-user cache, unless --work names one)
+    if args[0] in RUNS_IN_TREE and not any(x == "--work" or x.startswith("--work=") for x in args):
+        args += ["--work", common.work_dir(tree)]
     # (a build, an update, a lift or a compile gets the build's environment, as dev.py base/pack/rt give theirs: the
     # tools' variables, the NGX SDK, dev_build.json's "env" and the store; `mise run build` and `build-dev` come here)
     env = os.environ
@@ -938,6 +985,10 @@ def cmd_run(a):
     if JSON and "--json" not in args:
         args.append("--json")
     say("+ " + " ".join([program] + args), flush=True)
+    if args[0] in RUNS_IN_TREE:
+        # (a build through the PC's job queue, `mise run build` and `build-dev` too; directly inside a job already)
+        return jobqueue.run("longshot-builder-" + args[0], "build", [program] + args, environ=dict(env), cwd=tree,
+                            desc="longshot-builder %s of %s" % (args[0], os.path.basename(tree)))
     return subprocess.run([program] + args, cwd=tree, env=env).returncode
 
 

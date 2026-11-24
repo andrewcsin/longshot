@@ -52,14 +52,16 @@ python3 -m pip install --disable-pip-version-check --no-deps \
 """
 
 [tasks.build]
-description = "Build a game folder from your own dump with this checkout's longshot-builder (its arguments: build --game <.nup> --out <folder> ...; work folder: the development folder's work/ unless --work)"
+description = "Build a game folder from your own dump with this checkout's longshot-builder, through the PC's job queue (its arguments: build --game <.nup> --out <folder> ...; work folder: this checkout's in the development folder's work/ unless --work)"
 shell = "bash -c"
-# (`dev.py packs run` gives longshot-builder the development folder's work/ when no --work is given: not a player's work
-# folder, ~/.cache/longshot-builder or %LOCALAPPDATA%\\Longshot\\Builder. mise puts the task's arguments after the line)
+# (`dev.py packs run` gives longshot-builder this checkout's work folder in the development folder's work/ when no --work
+# is given, and the development folder's builder-cache/ as its cache: not a player's work folder or cache,
+# ~/.cache/longshot-builder or %LOCALAPPDATA%\\Longshot\\Builder. It runs as a job of the PC's queue. mise puts the task's
+# arguments after the line)
 run = "python3 -I scripts/dev.py packs run --"
 
 [tasks.build-dev]
-description = "Compile the game again in the development folder's work/ (lifted before by `mise run build`), with this checkout's sources (LONGSHOT_JOBS; RX_HOT_OPT=O1: a quicker build, never measured)"
+description = "Compile the game again in this checkout's work folder (lifted before by `mise run build`), with this checkout's sources, through the PC's job queue (LONGSHOT_JOBS; RX_HOT_OPT=O1: a quicker build, never measured)"
 shell = "bash -c"
 run = "python3 -I scripts/dev.py packs run -- compile"
 

@@ -39,9 +39,9 @@ def say(text):
 
 
 def work_dir():
-    """`mise run build`'s work folder: work, or work-windows for the Windows game built on Linux (its objects apart)"""
-    cross = not common.WINDOWS and os.environ.get("RX_TARGET", "").strip().lower() == "windows"
-    return os.path.join(common.dev_home(), "work-windows" if cross else "work")
+    """This checkout's work folder for `mise run build` (common.work_dir): work/<checkout>, or work-windows/<checkout> for
+    the Windows game built on Linux (its objects apart)"""
+    return common.work_dir(common.ROOT)
 
 
 def path_of(name):
@@ -312,7 +312,7 @@ def old_tools_note():
     p = os.path.join(common.dev_home(), OLD_TOOLS)
     if os.path.isdir(p) and not os.path.islink(p):
         say("%s holds the build tools of dev.py before tools-store/ (downloads only): once no checkout of yours is that "
-            "old, delete it" % p)
+            "old, delete it (`dev.py bases --prune` lists it with the rest)" % p)
 
 
 def cmd_migrate(a):

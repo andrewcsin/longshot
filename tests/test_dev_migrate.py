@@ -182,12 +182,13 @@ class Migrate(unittest.TestCase):
             home.cmd_paths(argparse.Namespace(name="queue"))
             home.cmd_paths(argparse.Namespace(name=None))
         lines = out.getvalue().splitlines()
-        self.assertEqual(lines[:2], [os.path.join(self.home, "work"), self.old["queue"]])
+        self.assertEqual(lines[:2], [common.work_dir(common.ROOT), self.old["queue"]])
+        self.assertEqual(os.path.dirname(lines[0]), os.path.join(self.home, "work"), "a work folder per checkout")
         self.assertIn("dev.py migrate moves", out.getvalue())
         self.assertIn("tools-store", [rel for rel, _ in common.LAYOUT])
         self.assertNotIn("builder", [rel for rel, _ in common.LAYOUT], "builder/ is the old folder, not a part")
         with mock.patch.dict(os.environ, RX_TARGET="windows"):
-            self.assertEqual(home.work_dir(), os.path.join(self.home, "work-windows"))
+            self.assertEqual(os.path.dirname(home.work_dir()), os.path.join(self.home, "work-windows"))
 
 
 if __name__ == "__main__":

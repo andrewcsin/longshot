@@ -735,6 +735,25 @@ impl World {
         Some(i32::from_le_bytes([v[0], v[1], v[2], v[3]]))
     }
 
+    /// The rest of the frame, after the mods' phase: each actor's update in play makes the writes published for it
+    /// (the site actors.write, played here), seen at the next frame's poll.
+    pub fn after_phase(&mut self) {
+        if matches!(self.mode, Mode::Play | Mode::Movie) {
+            // (each actor's update makes the writes published for it: the site actors.write, played here)
+            let actors: Vec<(String, Actor)> = self.actors.iter().filter(|(_, a)| a.here).cloned().collect();
+            for (key, a) in actors {
+                let mut made = Vec::new();
+                oot::actors::fake_writes(a.address, &mut |e| {
+                    made.push(*e);
+                    true
+                });
+                for e in made {
+                    self.make_write(&key, &a, &e);
+                }
+            }
+        }
+    }
+
     /// A frame of `dt` seconds, before the mods' phase: the clock moved on, and Link's update (while he plays).
     pub fn frame(&mut self, dt: f64) {
         self.frame += 1;
@@ -749,18 +768,6 @@ impl World {
             for (_, a) in &self.actors {
                 if a.here {
                     oot::actors::fake_update(a.address);
-                }
-            }
-            // (each actor's update makes the writes published for it: the site actors.write, played here)
-            let actors: Vec<(String, Actor)> = self.actors.iter().filter(|(_, a)| a.here).cloned().collect();
-            for (key, a) in actors {
-                let mut made = Vec::new();
-                oot::actors::fake_writes(a.address, &mut |e| {
-                    made.push(*e);
-                    true
-                });
-                for e in made {
-                    self.make_write(&key, &a, &e);
                 }
             }
         }

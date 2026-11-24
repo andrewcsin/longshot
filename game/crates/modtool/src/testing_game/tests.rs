@@ -221,6 +221,44 @@ fn tests_are_found_in_test_tests_and_beside_the_sources() {
     assert_eq!(find_tests(s.path()), ["src/d.test.ts", "test/a.test.ts", "test/deep/b.test.js", "tests/c.test.mjs"]);
 }
 
+#[test]
+fn a_write_to_an_actor_is_made_at_its_next_update() {
+    let s = Scratch::new("writes");
+    s.write(
+        "mod.json",
+        r#"{ "id": "local/w", "name": "W", "version": "0.1.0", "api": "0.1", "runtime": "js",
+  "entry": "src/main.js", "permissions": ["state.read", "actors.read", "actors.write"] }"#,
+    );
+    s.write("src/main.js", r#"import actors from "longshot/actors";
+import log from "longshot/log";
+actors.spawned.on((a) => { log.info("spawned " + a.type); try { log.info("set " + a.actor.setLife(3)); } catch (e) { log.info("threw " + e); } });"#);
+    s.write(
+        "test/t.test.js",
+        r#"export default {
+  "the write": async (game, assert) => {
+    game.enterMap("f").setActor("a", { type: "Enemy_Octorok", life: 8, maxLife: 8 });
+    await game.frames(4);
+    assert.ok(game.logs.some((l) => l.text === "set true"), JSON.stringify(game.logs));
+    assert.deepEqual(game.actorWrites, [{ key: "a", life: 3 }]);
+  },
+};"#,
+    );
+    let r = run_dir(&s, None);
+    assert_eq!(status_of(&r, "the write").status, Status::Passed, "{r:#?}");
+}
+
+/// One example's tests with its log, for a diagnosis: `MT_EXAMPLE=<name> cargo test -p modtool one_example -- --ignored
+/// --nocapture`.
+#[test]
+#[ignore = "a diagnosis: names its example in MT_EXAMPLE"]
+fn one_example() {
+    let Some(name) = std::env::var_os("MT_EXAMPLE") else { return };
+    let r = run(&examples().join(name), None, true, &mut |l| eprintln!("{l}")).expect("a run");
+    for t in &r.tests {
+        eprintln!("{}", line(t));
+    }
+}
+
 /// The examples' folder.
 fn examples() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../assets/modding/examples")

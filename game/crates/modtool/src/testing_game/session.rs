@@ -270,6 +270,7 @@ impl Session {
         {
             // (the game builds its view after the mods' phase: a rig set this frame is drawn this frame)
             let mut g = self.game.borrow_mut();
+            g.world.after_phase();
             g.input.after_frame(n);
             g.camera.build();
         }

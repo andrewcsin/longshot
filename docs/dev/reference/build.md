@@ -52,7 +52,6 @@ from (`not_the_same_nup` otherwise: build again). See [the romfs, read in place]
 | `--user <folder>` | The user folder the game is started with: its `mods.json` says which mods' ExeFS patches go in |
 | `--log <file>` | A second copy of the log, beside the work folder's `build.log` |
 | `--profile <dir>` | (`build`, `update`) The [profile](#play-the-version-folder-and-the-profile) at `<dir>` in place of `--out` or a game folder and `--user`: its `profile.json` written from `--game` and `--upscaler` (each kept from the file when not given; a new one needs `--game`), then its game folder beside the program (`builds/default/`) built or updated, the mods' list beside its `settings.ini`, the stamp the fast check compares recorded |
-| `--launcher <kind>=<program>` | The launcher running the build, kept in the folder's record (an update keeps it unless given): `longshot-launcher` or `recomplauncher`, and its program (made absolute) |
 | `--guest-profile <file>\|generate` | (developers; `build` only) Lift with this [guest profile](#the-guest-profile) instead of the tree's, or `generate`: an instrumented build to record one. An `update` lifts with the tree's again |
 
 Exit status: 0 done, 1 stopped (the `error` event says why), 2 a command line it does not take (said on stderr with the
@@ -90,7 +89,7 @@ On this PC (Ryzen 9 7900X, NVMe) the SHA-256 of a game folder's 1.6 GB takes 0.6
 CPU's SHA instructions); the SHA-1 the note held before took 1.6 s, so the finish, which hashes each file it would copy,
 got faster, not slower.
 
-An update trusts the game folder's `longshot_build.json` for its game files, upscalers and user folder: they are
+An update trusts the game folder's `longshot_build.json` for its game files and upscalers: they are
 checked as a build's are (the places apart: `game_folder_overlaps`, `game_files_overlap`; the game files read and
 checked again), and the licenses are this PC's note's, not the record's: the note of the record's id, written for this
 folder, or for a folder that no longer has that record (the folder moved, or reached through a link). An upscaler
@@ -168,9 +167,9 @@ was written, in its place:
 | `upscalers` | `dlss`, `fsr4`, `xess` (default none). A vendor's licence is never the profile's: it is accepted with `--accept-licenses` on `build` or `update` and noted on this PC, as for any game folder; without it the upscaler is left out of an update (`upscaler_dropped`) |
 
 A new profile the builder writes is `{"v":1,"name":"Default","game":...}`. A `v` above 1 is refused
-(`profile_unreadable`: update Longshot). The launcher that built a game folder (`--launcher <kind>=<program>`,
-`longshot-launcher` or `recomplauncher`) is the folder's record's `launcher`, kept by every update: what the game opens
-to change its mods.
+(`profile_unreadable`: update Longshot). The record (`longshot_build.json`) keeps no launcher and no user folder: the builder knows no
+launcher, and the mods' list is the profile's (`--user` for a build or an update without one). A record an earlier builder wrote, with a `user` or a
+`launcher` key, still reads: the keys are ignored.
 
 ### Play
 
@@ -189,8 +188,13 @@ command first, the builder plays:
    upscalers changed, the copy itself changed, the shaders to prepare again), shown to a person while it goes on with
    `--output user` ([output](#output)). An update that fails leaves the game it had, which is started.
 4. The game, in its folder, with the player's arguments (all after a `--`), `LONGSHOT_STARTED_BY=builder` and
-   `LONGSHOT_PROFILE=<profile>` (absolute) in its environment, nothing else. The builder waits for it (on Linux SIGTERM
+   `LONGSHOT_PROFILE=<profile>` (absolute) in its environment; nothing else. The builder waits for it (on Linux SIGTERM
    and SIGINT another program sends the builder are passed on) and exits with its status.
+
+**The launcher.** The builder knows nothing of launchers: no `--launcher`, no variable naming one in the game's
+environment, no launcher in the record. A launcher and the game both use the builder, and nothing points back; what the
+builder does for a launcher comes from the generic flags it passes (`--output json`, `--cache`,
+`--send-build-statistics`).
 
 The game takes three things from `LONGSHOT_PROFILE` (`host/longshot_profile.h`, [profiles](profiles.md#playing-a-profile-longshot_profile)):
 its saves in `<profile>/saves/` (`save/`, `save-work/`), its settings in `<profile>/settings.ini`, and the save slot it

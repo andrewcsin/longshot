@@ -691,8 +691,6 @@ pub struct Record {
     pub game: GameSource,
     /// The upscalers built in.
     pub upscalers: Vec<Upscaler>,
-    /// The user folder the mods' list was read from, when one was named.
-    pub user: Option<PathBuf>,
     /// The vendors' licenses accepted for it, each for its files' pin (crate::runtimes): `update` downloads what they
     /// cover again, and asks again for a vendor whose pin changed since.
     #[serde(default)]
@@ -706,10 +704,6 @@ pub struct Record {
     /// (play, `build`/`update --profile`); none from one without, which the next play updates again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stamp: Option<Stamp>,
-    /// The launcher that built the folder (`--launcher <kind>=<program>`), kept by an update: what the game opens to
-    /// change its mods. None: a build from a command line or by RecompLauncher's own program.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub launcher: Option<Launcher>,
 }
 
 /// The stamp of a game folder's last build for a profile (the record's `stamp`): each part a string compared whole.
@@ -724,56 +718,6 @@ pub struct Stamp {
     /// The mods that need a build, when the Mod API gives their stamp (crate::play::mods_stamp).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mods: Option<String>,
-}
-
-/// The launcher that built a game folder (`--launcher <kind>=<program>`; the record's `launcher`).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Launcher {
-    /// Which launcher.
-    pub kind: LauncherKind,
-    /// Its program, absolute (where it was then: whoever starts it checks it is still there).
-    pub program: PathBuf,
-}
-
-/// The launchers a game folder can be built by.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum LauncherKind {
-    /// Longshot Launcher (LongshotLauncher): takes `--page <page> --game-folder <folder>`.
-    #[serde(rename = "longshot-launcher")]
-    LongshotLauncher,
-    /// RecompLauncher.
-    #[serde(rename = "recomplauncher")]
-    RecompLauncher,
-}
-
-impl LauncherKind {
-    /// Its name, in the record and on the command line.
-    pub fn name(self) -> &'static str {
-        match self {
-            LauncherKind::LongshotLauncher => "longshot-launcher",
-            LauncherKind::RecompLauncher => "recomplauncher",
-        }
-    }
-}
-
-impl Launcher {
-    /// `--launcher`'s value, `<kind>=<program>`: the kind one of [`LauncherKind`]'s names, the program made absolute
-    /// (from the current folder). The error's text otherwise.
-    pub fn parse(text: &str) -> std::result::Result<Launcher, String> {
-        let kinds = [LauncherKind::LongshotLauncher, LauncherKind::RecompLauncher];
-        let names = || kinds.iter().map(|k| k.name()).collect::<Vec<_>>().join(" or ");
-        let Some((kind, program)) = text.split_once('=') else {
-            return Err(format!("--launcher: {text:?} is not <kind>=<program> (the kind {})", names()));
-        };
-        let Some(kind) = kinds.into_iter().find(|k| k.name() == kind) else {
-            return Err(format!("--launcher: {kind:?} is not {}", names()));
-        };
-        if program.is_empty() {
-            return Err("--launcher: the launcher's program is missing after the =".into());
-        }
-        let program = PathBuf::from(program);
-        Ok(Launcher { program: std::path::absolute(&program).unwrap_or(program), kind })
-    }
 }
 
 /// A vendor's license accepted for the files of one pin.
@@ -914,17 +858,15 @@ struct Note {
 
 impl Record {
     /// A record for this build.
-    pub fn new(builder: &str, game: &GameSource, upscalers: &[Upscaler], user: Option<&Path>) -> Record {
+    pub fn new(builder: &str, game: &GameSource, upscalers: &[Upscaler]) -> Record {
         Record {
             format: RECORD_FORMAT,
             builder: builder.to_string(),
             game: game.clone(),
             upscalers: upscalers.to_vec(),
-            user: user.map(Path::to_path_buf),
             accepted: Vec::new(),
             id: String::new(),
             stamp: None,
-            launcher: None,
         }
     }
 
@@ -1111,21 +1053,17 @@ mod tests {
     }
 
     #[test]
-    fn the_launcher_is_a_kind_and_its_program() {
-        let l = Launcher::parse("longshot-launcher=/opt/L/longshot-launcher").unwrap();
-        assert_eq!(l, Launcher { kind: LauncherKind::LongshotLauncher, program: "/opt/L/longshot-launcher".into() });
-        assert_eq!(Launcher::parse("recomplauncher=/i/R").unwrap().kind, LauncherKind::RecompLauncher);
-        let rel = Launcher::parse("recomplauncher=R.exe").unwrap();
-        assert!(rel.program.is_absolute() && rel.program.ends_with("R.exe"), "made absolute");
-        for bad in ["steam=/s", "longshot-launcher", "longshot-launcher=", "Recomplauncher=/x"] {
-            assert!(Launcher::parse(bad).unwrap_err().starts_with("--launcher"), "{bad}");
-        }
-        // (in the record, by its kind's name)
-        let mut rec = Record::new("v1", &GameSource::Nup("/g/x.nup".into()), &[], None);
-        rec.launcher = Some(l);
-        let json: serde_json::Value = serde_json::to_value(&rec).unwrap();
-        assert_eq!(json["launcher"]["kind"], "longshot-launcher");
-        assert!(serde_json::to_value(Record::new("v1", &rec.game, &[], None)).unwrap().get("launcher").is_none());
+    fn a_record_of_an_earlier_builder_with_a_user_folder_and_a_launcher_still_reads() {
+        let rec = Record::new("v1", &GameSource::Nup("/g/x.nup".into()), &[Upscaler::Fsr4]);
+        let mut json = serde_json::to_value(&rec).unwrap();
+        assert!(json.get("user").is_none() && json.get("launcher").is_none(), "written without them");
+        json["user"] = "/home/p/user".into();
+        json["launcher"] = serde_json::json!({"kind": "recomplauncher", "program": "/r/R"});
+        assert_eq!(
+            Record::parse(&serde_json::to_vec(&json).unwrap()),
+            Some(rec),
+            "the keys it no longer has are ignored"
+        );
     }
 
     #[test]
@@ -1133,7 +1071,7 @@ mod tests {
         assert_eq!(RECORD_FILE, "longshot_build.json");
         let d = scratch("record-old-name");
         let out = d.join("out");
-        let rec = Record::new("v1", &GameSource::Nup("/g/x.nup".into()), &[], None);
+        let rec = Record::new("v1", &GameSource::Nup("/g/x.nup".into()), &[]);
         for old in OLD_RECORD_FILES {
             let _ = std::fs::remove_dir_all(&out);
             std::fs::create_dir_all(&out).unwrap();
@@ -1175,8 +1113,7 @@ mod tests {
         let keep = after_swap(&out, &[], crate::stages::RomfsDir::Theirs);
         assert!(keep.is_empty() && out.join("romfs/a/f.bin").is_file());
         // (an older build's links of the dump its record names: the builder's)
-        let rec =
-            Record::new("v1", &GameSource::Folder { romfs: dump.clone(), exefs: d.join("dump/exefs") }, &[], None);
+        let rec = Record::new("v1", &GameSource::Folder { romfs: dump.clone(), exefs: d.join("dump/exefs") }, &[]);
         rec.write(&out).unwrap();
         assert!(!romfs_made_here(&out), "copies, not links");
         fsx::remove_tree(&out.join("romfs")).unwrap();
@@ -1272,7 +1209,7 @@ mod tests {
         let (data, cache, out) = (d.join("data"), d.join("cache"), d.join("Longshot"));
         std::fs::create_dir_all(&out).unwrap();
         let update = |out: &Path| crate::build::update_options_in(out, &data, &cache).unwrap().licenses;
-        let mut r = Record::new("v1", &GameSource::Nup("/g/x.nup".into()), &[], None);
+        let mut r = Record::new("v1", &GameSource::Nup("/g/x.nup".into()), &[]);
         r.accepted = Accepted::of(&[Vendor::Nvidia]);
         r.id = Record::id_for(&out, &data);
         r.write(&out).unwrap();
@@ -1316,7 +1253,7 @@ mod tests {
         let (data, cache, out, copy) = (d.join("data"), d.join("cache"), d.join("Longshot"), d.join("Copy"));
         std::fs::create_dir_all(&out).unwrap();
         let update = |out: &Path| crate::build::update_options_in(out, &data, &cache).unwrap().licenses;
-        let mut r = Record::new("v1", &GameSource::Nup("/g/x.nup".into()), &[], None);
+        let mut r = Record::new("v1", &GameSource::Nup("/g/x.nup".into()), &[]);
         r.accepted = Accepted::of(&[Vendor::Nvidia]);
         r.id = Record::id_for(&out, &data);
         r.write(&out).unwrap();
@@ -1374,7 +1311,7 @@ mod tests {
         write_compile_shaders(&d, CompileShaders::All).unwrap();
         assert_eq!(std::fs::read_to_string(options_path(&d)).unwrap(), "fps=60\ncompile_shaders=1\n");
         assert_eq!(folder_compile_shaders(&d), Some(CompileShaders::All));
-        let mut r = Record::new("v1", &GameSource::Nup("/g/x.nup".into()), &[Upscaler::Fsr4], None);
+        let mut r = Record::new("v1", &GameSource::Nup("/g/x.nup".into()), &[Upscaler::Fsr4]);
         r.accepted = Accepted::of(&[crate::runtimes::Vendor::Amd]);
         r.accepted.push(Accepted { vendor: crate::runtimes::Vendor::Nvidia, pin: "an earlier pin".into() });
         r.write(&d).unwrap();

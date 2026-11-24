@@ -246,8 +246,9 @@ pub struct BuildOptions {
     pub compile_shaders: Option<CompileShaders>,
     /// Prepare the shaders after the build (the built game, `--prepare-shaders`).
     pub prepare_shaders: bool,
-    /// The folder of the mods' list the game reads (mods.json, beside its settings file): the user folder it is
-    /// started with, or a profile's folder (crate::play::options). Its mods.json says which mods' ExeFS patches go in.
+    /// The folder of the mods' list the game reads (mods.json, beside its settings file): `--user`'s, or a profile's
+    /// folder (crate::play::options). Its mods.json says which mods' ExeFS patches go in. Not kept in the record: an
+    /// update names it again (a play's is the profile), else the game folder's note says where the game last read it.
     pub user: Option<PathBuf>,
     /// A second log file, besides the work folder's.
     pub log: Option<PathBuf>,
@@ -259,8 +260,6 @@ pub struct BuildOptions {
     /// The stamp the record keeps for play's fast check (crate::play; `None`: a build for no profile, which the next
     /// play updates again).
     pub stamp: Option<crate::folder::Stamp>,
-    /// The launcher that runs the build (`--launcher`), the record's; an update's: the record's, unless given.
-    pub launcher: Option<crate::folder::Launcher>,
 }
 
 impl BuildOptions {
@@ -283,7 +282,6 @@ impl BuildOptions {
             update: false,
             guest_profile: GuestProfile::Shipped,
             stamp: None,
-            launcher: None,
         }
     }
 }

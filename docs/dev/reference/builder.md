@@ -138,7 +138,7 @@ administrator) and copies in every file whose bytes are not the new build's, so 
 leaves the folder whole.
 
 `longshot-builder update <game folder>` is the same build from the folder's `longshot_build.json`: its game, its
-upscalers, its user folder and its launcher; its language is kept. The program players start runs it for a profile
+upscalers (the mods' list: `--user`'s, else where the game last read it); its language is kept. The program players start runs it for a profile
 when its fast check says the folder is out of date ([play](build.md#play-the-version-folder-and-the-profile)). A folder this builder did not build is refused (`not_built_here`).
 
 ### The game folder
@@ -155,7 +155,7 @@ when its fast check says the folder is out of date ([play](build.md#play-the-ver
 | `language.txt`, `longshot_options.ini` | The game's language; the shader preparation's level (`compile_shaders=`) when `--compile-shaders` was given |
 | `longshot_version.txt` | The release (`version=`), the sources' fingerprint (`source=`), the report addresses, the shader caches' stamps, and `features=`: what the game can do that a launcher may ask of it, comma-separated, from the tree's `game/features.txt` (`save_dir`: `HOS_SAVE_DIR`; `profile`: `LONGSHOT_PROFILE`, [profiles](profiles.md)). A launcher checks for a name there, never for a version |
 | `exefs_patches.txt` | The mods' ExeFS patches applied, and those refused (the Mods tab reads it) |
-| `longshot_build.json`, `.longshot_installed.json` | What `update` rebuilds from, the launcher that built it (`launcher`) and, built for a profile, the stamp play's fast check compares (`stamp`: [play](build.md#play-the-version-folder-and-the-profile)) (the record: `longshot_builder.json` or `longshot.json` in a folder an earlier development builder made, read when `longshot_build.json` is missing and replaced by it at the next swap); what the last finish copied in (each file's SHA-256 and stat, written at the swap, then `longshot_version.txt`'s and `exefs_patches.txt`'s: a file the builder put there and nobody changed is its own to replace or remove, and what `longshot-builder verify` checks the folder against, [the build](build.md#verify-a-game-folder); `romfs/` when a build linked a dump's in). A name in the note outside the folder (absolute, `..`) is not read |
+| `longshot_build.json`, `.longshot_installed.json` | What `update` rebuilds from and, built for a profile, the stamp play's fast check compares (`stamp`: [play](build.md#play-the-version-folder-and-the-profile)) (the record: `longshot_builder.json` or `longshot.json` in a folder an earlier development builder made, read when `longshot_build.json` is missing and replaced by it at the next swap); what the last finish copied in (each file's SHA-256 and stat, written at the swap, then `longshot_version.txt`'s and `exefs_patches.txt`'s: a file the builder put there and nobody changed is its own to replace or remove, and what `longshot-builder verify` checks the folder against, [the build](build.md#verify-a-game-folder); `romfs/` when a build linked a dump's in). A name in the note outside the folder (absolute, `..`) is not read |
 | `.longshot-builder.lock`, `.longshot_romfs.json` | One build at a time into this folder; the rules and the .nup the romfs index was made by |
 | `licenses/` | The licences of the vendored code the game folder carries |
 

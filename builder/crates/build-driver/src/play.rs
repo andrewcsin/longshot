@@ -419,7 +419,7 @@ pub fn check(
 
 /// The options of the build of profile `p` (at `profile`) in the version folder at `version` by builder `builder`:
 /// the profile's copy and upscalers; its game folder ([`game_folder`]); the profile's folder as where the mods' list
-/// is (`mods.json`, beside the game's settings file, its `settings.ini`); the licences this PC accepted for the folder, its language and launcher (an update, when it was built
+/// is (`mods.json`, beside the game's settings file, its `settings.ini`); the licences this PC accepted for the folder, its language (an update, when it was built
 /// before: crate::build::update_options); the stamp it records.
 pub fn options(version: &Path, profile: &Path, p: &Profile, builder: &str) -> Result<BuildOptions> {
     let stamp = stamp(version, profile, p, builder);
@@ -633,7 +633,7 @@ mod tests {
         let folder = game_folder(d, None);
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(game_program(&folder), b"game").unwrap();
-        let mut rec = Record::new("v1", &GameSource::Nup(d.join("g.nup")), &[], None);
+        let mut rec = Record::new("v1", &GameSource::Nup(d.join("g.nup")), &[]);
         rec.stamp = Some(stamp(d, &prof, &p, b));
         rec.write(&folder).unwrap();
         (prof, p)
@@ -714,16 +714,15 @@ mod tests {
         assert_eq!((o.upscalers.as_slice(), o.update), (&[Upscaler::Fsr4][..], false));
         assert_eq!(o.user, Some(std::path::absolute(&prof).unwrap()), "the mods' list beside the profile's settings");
         assert_eq!(o.stamp, Some(stamp(&d, &prof, &p, "b1")));
-        // (built before: an update of it, its launcher kept)
+        // (built before: an update of it, a record's older keys (a user folder, a launcher) ignored)
         let folder = game_folder(&d, None);
         std::fs::create_dir_all(&folder).unwrap();
-        let mut rec = Record::new("v1", &GameSource::Nup(prof.join("g.nup")), &[], None);
-        rec.launcher = Some(crate::folder::Launcher::parse("recomplauncher=/r").unwrap());
+        let rec = Record::new("v1", &GameSource::Nup(prof.join("g.nup")), &[]);
         rec.write(&folder).unwrap();
         let o = options(&d, &prof, &p, "b1").unwrap();
         assert!(o.update);
         assert_eq!(o.upscalers, [Upscaler::Fsr4], "the profile's, not the record's");
-        assert_eq!(o.launcher, rec.launcher);
+        assert_eq!(o.user, Some(std::path::absolute(&prof).unwrap()), "the profile's, not a record's");
         // (no copy: said)
         p.game = None;
         assert_eq!(options(&d, &prof, &p, "b1").unwrap_err().code(), "profile_unreadable");
@@ -807,7 +806,7 @@ mod tests {
             // (as a build: the game and its record, stamped)
             std::fs::create_dir_all(&o.out).unwrap();
             std::fs::write(game_program(&o.out), b"game").unwrap();
-            let mut rec = Record::new("v1", &o.game, &o.upscalers, None);
+            let mut rec = Record::new("v1", &o.game, &o.upscalers);
             rec.stamp = o.stamp.clone();
             rec.write(&o.out).unwrap();
             Ok(())

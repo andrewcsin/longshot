@@ -19,12 +19,12 @@ mod cmd;
 pub mod cx;
 pub mod error;
 pub mod files;
-mod handle;
 mod gamedata;
+mod handle;
 pub mod hash;
 pub mod import;
-pub mod media;
 mod lint;
+pub mod media;
 mod moddir;
 pub mod modhook;
 pub mod net;
@@ -32,10 +32,10 @@ pub mod ops;
 pub mod out;
 pub mod profile;
 pub mod repo;
-pub mod service;
-pub mod sources;
 mod report;
 mod scan;
+pub mod service;
+pub mod sources;
 mod zip;
 
 use std::ffi::OsString;
@@ -55,7 +55,7 @@ pub const USAGE: &str = "usage: Longshot.exe [--profile DIR] [--output text|json
     format [folder] [--check]           the sources formatted with oxc's formatter
     test [folder] [--filter TEXT]       the mod's tests, headless, against a fake game
     run [folder]                        play the profile with this mod linked in, reloaded on change
-    vendor [folder]                     the npm packages it imports copied into vendor/
+    vendor [folder] [--condition NAME]  the npm packages it imports copied into vendor/
     pack [folder] [--out FILE]          an .lsmod of the mod
     anim <file.gltf> [--out FILE] [--fps 30] [--loop] [--name NAME]
                                         a glTF's animations as an animation file the game reads

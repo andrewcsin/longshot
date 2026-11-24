@@ -154,6 +154,7 @@ fontique = { version = "=0.11.1", default-features = false, features = ["fontcon
 rfd = { version = "=0.17.2", default-features = false, features = ["xdg-portal"] }
 # (the game's TypeScript compiler: the release and the features the C build linked, game/DESIGN.md "Libraries")
 oxc_allocator = { version = "=0.157.0", default-features = false }
+oxc_ast = { version = "=0.157.0", default-features = false }
 oxc_codegen = { version = "=0.157.0", default-features = false, features = ["sourcemap"] }
 oxc_diagnostics = { version = "=0.157.0", default-features = false }
 oxc_parser = { version = "=0.157.0", default-features = false, features = ["regular_expression"] }
@@ -162,6 +163,10 @@ oxc_span = { version = "=0.157.0", default-features = false }
 # (modtool: the parser's module record, what `mod check` reads of a module's imports)
 oxc_syntax = { version = "=0.157.0", default-features = false }
 oxc_transformer = { version = "=0.157.0", default-features = false }
+# (modtool's `mod vendor`: where Node and the bundlers find an npm package's files (package.json's exports and their
+# conditions, main and module, node_modules folders), oxc's resolver. A release line of its own, sharing no crate with
+# the compiler above; any release builds against it, so the newest is pinned)
+oxc_resolver = { version = "=11.24.3", default-features = false }
 # (mod-format: oxc's formatter, the engine of oxfmt, for `longshot mod format` in the game binary. It is not published
 # on crates.io (publish = false in oxc), so it comes from oxc's repository at the tag of the release the compiler above
 # is, and the oxc crates it shares with the compiler are patched to the same tag below, so the binary holds one copy)

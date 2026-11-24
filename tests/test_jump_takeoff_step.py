@@ -267,7 +267,7 @@ def main():
     assert speed.signature[-1] == (0xbd000a62, 0xffffffff), "jump.takeoffSpeed is not after str s2, [x19, #8]"
     assert speed.signature_offset + 4 * (len(speed.signature) - 1) == speed.offset
     # (before the set-velocity call: in the driven body's function, the second call through the world's vtable slot 0x190
-    # after its other copy; the lift finds it, and tests/test_hooks.py checks how an anchor is found)
+    # after its other copy; the lift finds it, and builder/crates/sites/src/tests.rs checks how an anchor is found)
     assert velocity.inside == "physics.driveTargetOther" and velocity.signature is None and not velocity.guards
     p = velocity.point
     assert (p.kind, p.target, p.start, p.end, p.ordinal, p.of, p.shift) == ("vcall", 0x190, "physics.driveTargetOther", None, 1, 2,

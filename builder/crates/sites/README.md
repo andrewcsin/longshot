@@ -3,7 +3,7 @@
 The game's [hook sites](../../../docs/dev/reference/hooks.md) as the lifter reads and places them: the tables in
 `host/game/` read and checked, each site found in the game's code exactly once, and placed against the lift's
 functions. It takes the tables, the image and the discovery's plan, and gives a `Placed` per site, data that `edits`
-turns into mid IR. It is the port of `nx2/hooks.py`'s reader, resolver and placement.
+turns into mid IR.
 
 ## Main parts
 
@@ -24,14 +24,14 @@ turns into mid IR. It is the port of `nx2/hooks.py`'s reader, resolver and place
 
 ## Used by / uses
 
-Used by `edits`, `lift`, `game-files` (the mods' ExeFS patches are refused where they would stop a site),
-`build-driver` and `longshot-builder` (`dev sites`). Uses `a64`, `cfg`, `image`, thiserror and toml.
+Used by `edits`, `lift`, `build-driver` (its `clashes.rs` refuses the mods' ExeFS patches where they would stop a
+site) and `longshot-builder` (`dev sites`). Uses `a64`, `cfg`, `image`, thiserror and toml.
 
 ## Rules it keeps
 
 - **A hook is never placed by guess**: a signature, anchor or fingerprint found nowhere or more than once stops the
   lift naming the site (a signature found nowhere names its nearest misses).
-- A fault in a table stops with the file, the site and the rule, in the words `nx2/hooks.py` uses.
+- A fault in a table stops with the file, the site and the rule.
 - Every site has its line in `host/game/sites.def`, and every rule's value is there, or the lift stops (it would not
   link).
 - Nothing here matches lifted text: it reads instruction words and the plan only.
@@ -46,8 +46,7 @@ Used by `edits`, `lift`, `game-files` (the mods' ExeFS patches are refused where
 cargo test -p sites
 ```
 
-[`src/tests.rs`](src/tests.rs) and [`src/table/tests.rs`](src/table/tests.rs) (ports of `tests/test_hooks.py` and
-`tests/test_hook_anchors.py`) cover the reader's rules, the resolver, the anchors, the fingerprints and each form's
+[`src/tests.rs`](src/tests.rs) and [`src/table/tests.rs`](src/table/tests.rs) cover the reader's rules, the resolver, the anchors, the fingerprints and each form's
 placement on made-up code. [`tests/repository.rs`](tests/repository.rs) reads the repository's own tables: every
 build's locations with its definitions, every site with its host line. On a work folder,
 `longshot-builder dev sites --image <dir>/image --tables host/game` places them without a lift.

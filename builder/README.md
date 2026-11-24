@@ -94,6 +94,7 @@ graph TD
     sem --> a64
     sem --> mir
     passes --> mir
+    passes -.-> sem
     llvm --> mir
     llvm --> profile
 ```

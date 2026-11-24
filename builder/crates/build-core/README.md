@@ -31,7 +31,7 @@ Used by `game-files`, `image`, `lift`, `build-compile`, `build-assets`, `build-d
   misread raises `VERSION`. Every event and code a launcher reads is listed in
   [build-events.md](../../../docs/dev/reference/build-events.md).
 - **A key holds every input that changes the output, and nothing else**, its parts in a fixed order, so two builds'
-  keys differ exactly where their inputs do. SHA-1, as the Python builder's keys.
+  keys differ exactly where their inputs do. SHA-1.
 - A file the build writes is whole or not there (written beside its place and renamed in); a file the same as before
   is not touched.
 - A lock, not a marker file: it goes with the process that held it, so a stopped build never keeps the next one out.
@@ -44,7 +44,7 @@ Used by `game-files`, `image`, `lift`, `build-compile`, `build-assets`, `build-d
 cargo test -p build-core
 ```
 
-The worker count's sources and order, keys' parts kept apart and SHA-1 as Python's, atomic writes, links and copies,
+The worker count's sources and order, keys' parts kept apart and their SHA-1, atomic writes, links and copies,
 a second build refused until the first lets go, the memory gate's limits and patience, JSON Lines with the version and
 the overall progress, text once a percent, `.res` and `.ico` read back.
 

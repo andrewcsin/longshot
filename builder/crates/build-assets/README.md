@@ -23,7 +23,7 @@ exactly its inputs.
 
 ## Used by / uses
 
-Used by `build-driver` and `longshot-builder` (`share`). Uses `build-core`, ab_glyph_rasterizer, crc32fast, flate2,
+Used by `build-driver` and `longshot-builder` (`share`). Uses `build-core`, `game-files`, ab_glyph_rasterizer, crc32fast, flate2,
 lzma-rs, png, ruzstd, serde, serde_json, sha1_smol, ttf-parser and zune-jpeg (all pure Rust).
 
 ## Rules it keeps
@@ -31,7 +31,7 @@ lzma-rs, png, ruzstd, serde, serde_json, sha1_smol, ttf-parser and zune-jpeg (al
 - **Each output is cached by exactly what it is made from**: the files it reads by content, the options that change
   it, and its recipe's version, a constant beside the code that makes it, raised when that code would make something
   else of the same inputs. One changed text archive remakes that language alone.
-- The pictures follow Pillow's operations to the rounding where it matters, so they look as the Python builder's did.
+- The pictures follow Pillow's operations to the rounding where it matters, so they look as they did when Pillow made them.
 - What is made from the player's romfs (the shader list, the prompts' textures, the texts) stays on their PC. An asset
   that fails is a warning (`asset_not_made`), not a failed build.
 

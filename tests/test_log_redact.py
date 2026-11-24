@@ -184,7 +184,9 @@ def builder_checks(cargo, exe):
     """the builder's log (build-driver's rule, through its redact example): the same output as the shared rule, line for line"""
     subprocess.run([cargo, "build", "-q", "--release", "-p", "build-driver", "--example", "redact"], cwd=ROOT / "builder",
                    check=True, timeout=1800)
-    example = ROOT / "target" / "release" / "examples" / ("redact.exe" if os.name == "nt" else "redact")
+    # (where cargo put it: CARGO_TARGET_DIR, relative to the folder cargo ran in, else the workspace's target/)
+    target = ROOT / "builder" / os.environ["CARGO_TARGET_DIR"] if os.environ.get("CARGO_TARGET_DIR") else ROOT / "target"
+    example = target / "release" / "examples" / ("redact.exe" if os.name == "nt" else "redact")
 
     def rust(args, text, env=None):   # (run directly: its environment is the case's, which cargo's own lookup may not take)
         r = subprocess.run([str(example), *args], input=text.encode("utf-8"), capture_output=True, env=env, timeout=60)

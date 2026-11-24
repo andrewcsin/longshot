@@ -537,4 +537,28 @@ mod tests {
         assert_eq!(mods.get("a/rando").map(String::as_str), Some("2.1.0"));
         assert_eq!(mods.get("b/shared").map(String::as_str), Some("1.0.0"));
     }
+
+    /// A launcher's profile (`HOS_SAVE_DIR`: the run's saves folder) and a mod's own profile compose: the mod's is a
+    /// folder inside the launcher's `save/`, the subtree the sandbox grants for `HOS_SAVE_DIR`
+    /// (`host/sandbox_plan.h`: its `save`, `save-work` and `modstore`), never the user folder's.
+    #[test]
+    fn a_mods_profile_sits_inside_the_launchers_save_folder() {
+        use api::disk::{Disk, MemDisk};
+        use profiles::ProfileMod;
+        host_sys::fake::reset();
+        host_sys::fake::set_dir(Dir::User, std::path::Path::new("/u"));
+        let launcher = std::path::Path::new("/profiles/two");
+        host_sys::fake::set_dir(Dir::Saves, launcher);
+        let disk = MemDisk::new();
+        let rando =
+            ProfileMod { id: "a/rando".into(), version: Version::new(1, 0, 0), separate: true, save_flags: true };
+        let run = saves_in(&[rando], paths::dir(Dir::Saves), &disk);
+        let dir = launcher.join("save/.profiles/a~rando");
+        assert_eq!(run.base.as_deref(), Some(launcher), "the launcher's folder is the base");
+        assert_eq!(paths::dir(Dir::Saves), Some(dir.clone()));
+        assert!(dir.starts_with(launcher.join("save")), "inside the granted save subtree");
+        assert!(!run.profile.vanilla_compatible, "a save.flags mod's profile");
+        assert_eq!(save_storage_root(), Some(dir.join("modstore")));
+        assert!(disk.read(&dir.join("profile.json"), 1 << 16).is_ok(), "its record, in the launcher's folder");
+    }
 }

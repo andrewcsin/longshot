@@ -38,7 +38,7 @@ runtime is `game-sites`, since the builder has a crate `sites` already: the tabl
 | Crate | Path | Owns | `unsafe` |
 |---|---|---|---|
 | `guest` | `game/crates/guest` | `GuestCtx` (a guest thread's registers, borrowed for one call), `GuestPtr<T>` (a checked guest address of a `Pod` type), `GuestAddr`, vector registers. The only crate that touches guest memory. | yes, each block with `// SAFETY:` |
-| `host-sys` | `game/crates/host-sys` | The FFI to `host/game_host.h`: raw `extern "C"` declarations by the header's names, the `Ctx` layout, and thin safe wrappers (log, options, clocks, input, keys and input movies, the menus' mouse, RomFS and `.zs` reads, named locations, the host's features and C site callbacks on game sites, guest ranges, words and marks, a read that cannot fault, system-region allocations, word waits and virtual cores, folders and switches, the mods' network engine, the run's switches set and its quit), each with a `fake` branch for tests. The mods' controller (its watch, presses, rumble and pointer capture: `hos_pad_*`, `hos_pointer_*`, `hos_rumble_mod`). What the header has no function for yet (the folder watch: "Still to port" below) answers as a host without it. | yes, FFI only |
+| `host-sys` | `game/crates/host-sys` | The FFI to `host/game_host.h`: raw `extern "C"` declarations by the header's names, the `Ctx` layout, and thin safe wrappers (log, options, clocks, input, keys and input movies, the menus' mouse, RomFS and `.zs` reads, named locations, the host's features and C site callbacks on game sites, guest ranges, words and marks, a read that cannot fault, system-region allocations, word waits and virtual cores, folders and switches, the trust file's change through the sandbox's broker, the mods' network engine, the run's switches set and its quit), each with a `fake` branch for tests. The mods' controller (its watch, presses, rumble and pointer capture: `hos_pad_*`, `hos_pointer_*`, `hos_rumble_mod`). What the header has no function for yet (the folder watch: "Still to port" below) answers as a host without it. | yes, FFI only |
 | `oot` | `game/crates/oot` | The game itself, typed: named addresses and field offsets, `#[repr(C)]` mirrors of the game's structs, `game_call` bindings, and the game services the API reads through (flags, actors, items, camera, pad, player, state, texts, pause, spawn, attach, rays, rewards, watch). Also the core fixes. No raw offset outside `oot::layout`. | no |
 | `game-sites` | `game/crates/game-sites` | The hook-site runtime: each site's flag and slot (exported to the lifted code), handler chains, data-rule values and tables, outcome sites, retiring and reclaiming, the frame phases and the `MainThread` token. | yes: exports read by the lifted code |
 | `api` | `game/crates/api` | The mod API: the `Mod` trait, the value model, the bindings generated from the schema, every service, permissions, the undo journal, storage, settings, events, claims, the mod registry and loader. | no |
@@ -47,7 +47,7 @@ runtime is `game-sites`, since the builder has a crate `sites` already: the tabl
 | `schema` | `game/crates/schema` | The API's schema (`game/modapi/schema/*.toml`) read and checked, and every output made from it: the Rust bindings (used by `api`'s `build.rs`), `longshot.d.ts`, `reference.md`, `permissions.md`, `schema.json`, the guide's generated blocks. | no |
 | `mod-format` | `game/crates/mod-format` | `longshot mod format`: a mod's JavaScript and TypeScript formatted with oxc's formatter, in the game binary. | no |
 | `schema-gen` | `game/tools/schema-gen` | The dev tool that writes the schema's outputs into the repository (`--check` compares). Replaces `modapi/generate.py`. | no |
-| `longshot-game` | `game/crates/longshot-game` | `game/game.h`'s functions, `extern "C"`: start-up (the loader's scan), the frame, input hooks, the control bridge, the input movie's hooks, menu rows, the Mods tab's rows and edits, the options file's game lines, post-process passes, the world layer, the mods' audio mix and its Ogg Vorbis decoder. Wires the crates together (the services' host parts, the loader's packages, `content.read`'s reader, the effects' SPIR-V check) and registers the native system mods. | yes: exports |
+| `longshot-game` | `game/crates/longshot-game` | `game/game.h`'s functions, `extern "C"`: start-up (the loader's scan), the frame, input hooks, the control bridge, the input movie's hooks, menu rows, the Mods tab's rows and edits, the options file's game lines, post-process passes, the world layer, the mods' audio mix and its Ogg Vorbis decoder, the readers the sandbox's broker process asks for (`broker`: manifests, packages, the trust file). Wires the crates together (the services' host parts, the loader's packages, `content.read`'s reader, the effects' SPIR-V check) and registers the native system mods. | yes: exports |
 | `longshot-rs` | `longshot-rs/` | The one staticlib linked into the game binary. Depends on `longshot-game`; later on the host's and renderer's crates. | no |
 | system mods | `game/mods/<name>` | One crate (or TypeScript folder) a mod. | no |
 
@@ -497,9 +497,13 @@ its connections (1001, "the mod stopped") and withdraws its grant (`hos_net_gran
 `NetError`'s fields are `url` and `reason`: `refused`, `address`, `redirect`, `failed`, `timeout`, `limit`,
 `not-text`, `unavailable` (`HOS_NET_E_*` by name).
 
-**The host's side.** `host/broker_net.c`, `broker_net.h`, `broker_net_frame.h`, `broker_grants.c/h` and
-`ipc_endpoint.h` come from the mod API branch unchanged but for one line: `bnet_ipc_allowed` reads the build's
-system mods' endpoints from `game_system_ipc` (below) instead of `modapi/system_mods.h`. The engine reads the game's
+**The host's side.** `host/broker_net.c`, `broker_net.h`, `broker_net_frame.h` and `ipc_endpoint.h` come from the mod
+API branch unchanged but for one line: `bnet_ipc_allowed` reads the build's system mods' endpoints from
+`game_system_ipc` (below) instead of `modapi/system_mods.h`. `broker_grants.c/h`, the bound of a grant by the mod's own
+`mod.json`, came with the process sandbox (`docs/dev/reference/sandbox.md`): it reads the manifests and packages through
+the game side's readers (`game.h`'s `game_manifest_net`, `game_package_manifest`, `game_mod_id_valid`), and calls
+`bnet_origin_of` once `broker_net.h` is in the tree. `host/broker.c` and `broker_windows.c` serve the net channel only
+then (`BROKER_HAS_NET`, from `__has_include`: drop it once the engine lands). The engine reads the game's
 messages on one thread and runs each connection on a thread of its own: TLS by the system's libcurl on Linux (loaded
 with `dlopen` at the first use, curl 7.86 or later for WebSockets; each host's checked address pinned with
 `CURLOPT_RESOLVE`), WinHTTP on Windows (8 or later); IPC over `AF_UNIX` sockets on Linux and named pipes on Windows,
@@ -1110,6 +1114,15 @@ Each entry: what the C did, and why it was wrong. Behaviour players see is other
 47. **The mods' mix left the end of a long audio frame unmixed.** `modaudio_mix` cut a call of more than 1024 frames
     to 1024: the frames past it got none of the mods' sounds and none of the limiter. The Rust mixes such a call 1024
     frames at a time.
+48. **No host called `game_set_confined`**, so the loader never started a player's script mod but with `HOS_SANDBOX=0`:
+    the sandbox it waited for was still on the mod API branch. The process sandbox and its broker are in the host now
+    (`docs/dev/reference/sandbox.md`), every run confines itself by default, and `host/hos_main.c` tells the game side
+    once its log is open. The branch confined only a run with a script mod on; the game side's `HOS_SANDBOX=0` took
+    only `0`, where the host takes `off`, `false` and `no` too: it takes the same words now.
+49. **A confined game could not keep a grant taken back.** `mods-trust.json` is read-only to it, so the loader's write
+    of an unsafe grant taken back failed and the grant came back at the next start. It asks the broker now
+    (`game_host.h` `hos_trust_set`), which keeps a change only when it narrows the file (`api::loader::trust::record`,
+    `game.h` `game_trust_record`).
 
 Further entries are added by the commit that fixes them.
 

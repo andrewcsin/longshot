@@ -314,6 +314,12 @@ typedef struct {
 /* The shapes to draw this frame. Any thread; the list stays valid until the generation changes twice */
 const GameWorldList *game_world_draws(void);
 
+/* ---- the mods' network engine (host/broker_net.c; the broker too: it is the same binary, and reads the table, not the
+   game's memory) */
+/* The build's system mods' IPC endpoints' patterns (their mod.json's "ipc"), the only endpoints the network engine
+   opens: pattern i (static), 0 past the last. Any thread, any process */
+int game_system_ipc(int i, const char **pattern);
+
 /* ---- memory the game side hands over */
 void game_free(void *p);
 

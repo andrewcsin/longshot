@@ -214,6 +214,45 @@ void hos_quit(int code);
 /* (host/hos_thread.c) The calling thread runs below the game's: below normal priority on Windows, nice 10 on Linux */
 void hos_thread_background(void);
 
+/* ---- the mods' network and local IPC (host/net_link.c, over host/broker_net.c's engine). Called by the game side at
+   the acquire phase, one call at a time; none waits on the network. The link to the engine is opened at the first
+   grant or open (the broker's channel in a confined game, else the in-process engine's thread), never before. Strings
+   and bytes given are copied before the call returns */
+enum { HOS_NET_FETCH = 0, HOS_NET_WEBSOCKET = 1, HOS_NET_IPC = 2 };
+enum { HOS_NET_OK = 0, HOS_NET_E_REFUSED = 1, HOS_NET_E_ADDRESS = 2, HOS_NET_E_REDIRECT = 3, HOS_NET_E_FAILED = 4,
+       HOS_NET_E_TIMEOUT = 5, HOS_NET_E_LIMIT = 6, HOS_NET_E_UNAVAILABLE = 7 };
+enum { HOS_NET_EV_OPENED = 1, HOS_NET_EV_DATA = 2, HOS_NET_EV_CLOSED = 3 };
+typedef struct HosNetEvent {
+    int type;                  /* HOS_NET_EV_* */
+    uint32_t conn;
+    int result;                /* HOS_NET_OK or HOS_NET_E_* */
+    int status;                /* (OPENED, a fetch) the HTTP status */
+    int code;                  /* (CLOSED, a WebSocket) the close code, 1006 when not closed cleanly */
+    int binary;                /* (DATA) a binary message (an IPC connection's bytes always are) */
+    char *url, *headers, *protocol, *reason;   /* the host's, or NULL: headers "name: value\n", names lower case */
+    uint8_t *data;             /* (DATA) the host's */
+    size_t len;
+} HosNetEvent;
+/* Whether that kind can be had here: 1 or 0 (a fetch or a WebSocket needs libcurl or WinHTTP, or the broker) */
+int hos_net_available(int kind);
+/* What mod (the game's number, never 0) may reach: its id ("owner/name"), any origin, net.lan, its granted origins
+   ("wss://host[:port]", lower case) and its IPC endpoints' patterns; n 0 and any 0 withdraws it. The broker holds it to
+   the mod's own mod.json (a raw-data manifest is granted nothing). 1 sent, 0 no engine */
+int hos_net_grant(uint32_t mod, const char *id, int any, int lan, const char *const *origins, int norigins,
+                  const char *const *ipc, int nipc);
+/* A connection: kind, url (an endpoint for IPC), a fetch's method, headers and body, a WebSocket's protocols ("a, b"),
+   timeout_ms (a fetch's whole request, a handshake, an IPC connect). 1 sent (an OPENED event answers), 0 no engine */
+int hos_net_open(uint32_t mod, uint32_t conn, int kind, const char *url, const char *method, const char *headers,
+                 const char *protocols, const uint8_t *body, size_t body_len, uint32_t timeout_ms);
+/* A WebSocket message or an IPC connection's bytes, queued in order: 1, 0 no engine */
+int hos_net_send(uint32_t conn, int binary, const uint8_t *data, size_t n);
+/* A connection closed (a WebSocket with code and reason, at most 123 bytes; a fetch abandoned): a CLOSED follows */
+int hos_net_close(uint32_t conn, int code, const char *reason);
+/* The next event without waiting: 1 (*ev filled: free it with hos_net_event_free), 0 none now, -1 the engine went
+   (once: every connection with it, and no new link for 10 s). Every connection's events end with one CLOSED */
+int hos_net_poll(HosNetEvent *ev);
+void hos_net_event_free(HosNetEvent *ev);
+
 #ifdef __cplusplus
 }
 #endif

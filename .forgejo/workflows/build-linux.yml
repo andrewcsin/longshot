@@ -4,7 +4,8 @@
 # unpacked into its cache at the first use (build-driver's sources.rs). Built in Ubuntu 22.04, the oldest system the game
 # it builds is for (glibc 2.35: RenHDrum's library is linked here). No game data is involved.
 # Called by release.yml with the version's name, it also makes the deltas from the channel's last releases and the
-# release's manifest for this platform (`longshot-builder dev release files`, by the runner's own longshot-builder). It carries the version, so a tag
+# release's manifest for this platform (`longshot-builder dev release files`) and RecompLauncher's zip (`dev release
+# recomplauncher`), by the runner's own longshot-builder, and uploads them before the build checks; it restores no cache. It carries the version, so a tag
 # always builds it again; a tag whose commit CI released already (release.yml's `checked`) skips only the build checks
 # that ship nothing (the back end, without and with AMD FSR 4).
 name: longshot-builder (Linux)
@@ -58,7 +59,7 @@ jobs:
             sleep 20
           done
 
-      # (Node for the actions this job uses, which are JavaScript (checkout, cache, upload-artifact: `using: node24`): the
+      # (Node for the actions this job uses, which are JavaScript (checkout, upload-artifact: `using: node24`): the
       # runner starts them with the job container's own `node`, and ubuntu:22.04 has none (exec: "node": executable file
       # not found, the first nightly's run). Ubuntu 22.04's own nodejs is version 12, too old for them; this is Node.js's
       # Linux build, pinned by its SHA-256, only its node program, before the first action)
@@ -144,31 +145,44 @@ jobs:
           "$RUNNER_TEMP/host/longshot-builder" dev release dry-run "dist/longshot-builder-$TAG-linux-x64" --clean
           --cache "$RUNNER_TEMP/player-cache" --work "$RUNNER_TEMP/dry"
 
-      # (the release's stamps, the deltas from its channel's last releases and its manifest for linux-x64)
+      # (the release's stamps, the deltas from its channel's last releases and its manifest for linux-x64; the bases are
+      # fetched through RELEASE_UPLOAD_API, the server without Cloudflare, when this runner reaches it, else as anyone does)
       - name: The deltas and the manifest
+        env:
+          FORGEJO_UPLOAD_API: ${{ vars.RELEASE_UPLOAD_API }}
         run: >-
           "$RUNNER_TEMP/host/longshot-builder" dev release files "dist/longshot-builder-$TAG-linux-x64" --version "$TAG"
           --platform linux-x64 --work "$RUNNER_TEMP/release"
 
-      # The Vulkan back end's object store (longshot-builder's, build-linux/vk-store: each object under the key of its
-      # compiler, flags, source and the headers it read): a build check compiles only the files a change reaches. Read and
-      # written by every build of the back end; its keys hold the compiler and the headers, so a stale object is never taken
-      - name: Object store key
-        id: objkey
-        env:
-          COMPILER: ${{ hashFiles('tools.lock') }}
-          SOURCES: ${{ hashFiles('gpu/**', 'third_party/imgui/**', 'third_party/zstd/**', 'third_party/zbic/**', 'builder/crates/build-compile/**') }}
+      # (RecompLauncher's release file: the same program as Longshot.x86_64, and recomplauncher.json, zipped by this
+      # runner's longshot-builder into dist/, so it travels with the rest and SHA256SUMS names it: the deploy runner, which
+      # signs, builds and runs no Rust)
+      - name: longshot-builder-<version>-linux-x64-recomplauncher.zip
         run: |
-          echo "prefix=linux-vk-store-$COMPILER-" >> "$GITHUB_OUTPUT"
-          echo "key=linux-vk-store-$COMPILER-$SOURCES" >> "$GITHUB_OUTPUT"
-      - if: env.RELEASE_CHECKED == ''
-        uses: https://github.com/actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+          "$RUNNER_TEMP/host/longshot-builder" dev release recomplauncher "dist/longshot-builder-$TAG-linux-x64" --out dist
+          ls -l dist
+
+      # (an artifact goes to Forgejo by its public address, ROOT_URL, behind Cloudflare, whatever address the runner has: a
+      # request there can fail once, and the action does not send a block again (2026-11-13, the launcher's nightly: one
+      # 8 MB block, "SSL alert bad record mac"). Sent once more when it failed: Forgejo takes the same name again. Sent
+      # before the build checks below, which ship nothing)
+      - id: upload_1
+        continue-on-error: true
+        uses: https://data.forgejo.org/forgejo/upload-artifact@16871d9e8cfcf27ff31822cac382bbb5450f1e1e   # v4 (4.3.1 with the GHES check off; Forgejo's: GitHub's v4 and later refuse a server that is not github.com)
         with:
-          path: build-linux/vk-store
-          key: ${{ steps.objkey.outputs.key }}
-          restore-keys: ${{ steps.objkey.outputs.prefix }}
+          name: longshot-builder-linux
+          path: dist/
+          if-no-files-found: error
+      - if: steps.upload_1.outcome == 'failure'
+        uses: https://data.forgejo.org/forgejo/upload-artifact@16871d9e8cfcf27ff31822cac382bbb5450f1e1e   # v4 (4.3.1 with the GHES check off; Forgejo's: GitHub's v4 and later refuse a server that is not github.com)
+        with:
+          name: longshot-builder-linux
+          path: dist/
+          if-no-files-found: error
+
       # (the back end alone (compile --only renderer: no lift, no game), as a player's build compiles it, without and with
-      # AMD FSR 4. RX_MARCH=x86-64-v3, not this runner's own CPU, so the store's keys stay the same between runners)
+      # AMD FSR 4, into an object store of this run's own: no cache here either, in the job that makes the release's
+      # files (a cache's key is anyone's to save first). RX_MARCH=x86-64-v3, as a player's release build)
       - name: longshot_vk.so (build check)
         if: env.RELEASE_CHECKED == ''
         run: |
@@ -185,25 +199,3 @@ jobs:
           test "${PIPESTATUS[0]}" -eq 0
           grep -q "with AMD FSR 4" "$RUNNER_TEMP/vk-fsr.log"
           test -f "$RUNNER_TEMP/vk-fsr/build/longshot_vk.so"
-      - if: env.RELEASE_CHECKED == ''
-        uses: https://github.com/actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: build-linux/vk-store
-          key: ${{ steps.objkey.outputs.key }}
-
-      # (an artifact goes to Forgejo by its public address, ROOT_URL, behind Cloudflare, whatever address the runner has: a
-      # request there can fail once, and the action does not send a block again (2026-11-13, the launcher's nightly: one
-      # 8 MB block, "SSL alert bad record mac"). Sent once more when it failed: Forgejo takes the same name again)
-      - id: upload_1
-        continue-on-error: true
-        uses: https://data.forgejo.org/forgejo/upload-artifact@16871d9e8cfcf27ff31822cac382bbb5450f1e1e   # v4 (4.3.1 with the GHES check off; Forgejo's: GitHub's v4 and later refuse a server that is not github.com)
-        with:
-          name: longshot-builder-linux
-          path: dist/
-          if-no-files-found: error
-      - if: steps.upload_1.outcome == 'failure'
-        uses: https://data.forgejo.org/forgejo/upload-artifact@16871d9e8cfcf27ff31822cac382bbb5450f1e1e   # v4 (4.3.1 with the GHES check off; Forgejo's: GitHub's v4 and later refuse a server that is not github.com)
-        with:
-          name: longshot-builder-linux
-          path: dist/
-          if-no-files-found: error

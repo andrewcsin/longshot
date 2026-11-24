@@ -2,8 +2,9 @@
 # (x86_64-pc-windows-gnullvm, the dist profile: scripts/longshot_builder.py, with llvm-mingw) that carries everything a
 # player's PC builds the game with: the sources, the release's third-party objects, RenHDrum's DLL and the build tools
 # (tools.lock's windows-x64 bundle), unpacked into its cache at the first use (build-driver's sources.rs). No game data is
-# involved. Called by release.yml with the version's name, it also makes the deltas from the channel's last releases and
-# the release's manifest for this platform. The Windows Vulkan back end is compiled too: players build it on their PC,
+# involved. Called by release.yml with the version's name, it also makes the deltas from the channel's last releases, the
+# release's manifest and RecompLauncher's zip for this platform, all uploaded before any build check runs. No job here
+# restores a cache. The Windows Vulkan back end is compiled too: players build it on their PC,
 # this only checks that it still builds; a tag whose commit CI released already (release.yml's `checked`) skips that
 # check, which ships nothing.
 # Every job runs on a Linux runner (label release): there is no Windows one (docs/dev/reference/ci.md). Everything is
@@ -169,13 +170,24 @@ jobs:
             --run "$(command -v wine || command -v wine64 || echo /usr/lib/wine/wine64)" --dav1d "${dav1d[0]}"
 
       # (the release's stamps (the program run under Wine), the deltas from its channel's last releases and its manifest
-      # for windows-x64)
+      # for windows-x64; the bases are fetched through RELEASE_UPLOAD_API, the server without Cloudflare, when this runner
+      # reaches it, else as anyone does)
       - name: The deltas and the manifest
+        env:
+          FORGEJO_UPLOAD_API: ${{ vars.RELEASE_UPLOAD_API }}
         run: |
           export WINEPREFIX="$RUNNER_TEMP/wine" WINEDEBUG=-all
           "$RUNNER_TEMP/host/longshot-builder" dev release files "dist/longshot-builder-$TAG-windows-x64.exe" --version "$TAG" \
             --platform windows-x64 --work "$RUNNER_TEMP/release" \
             --runner "$(command -v wine || command -v wine64 || echo /usr/lib/wine/wine64)"
+
+      # (RecompLauncher's release file: the same program as Longshot.exe, made a windowed one, and recomplauncher.json,
+      # zipped by this runner's longshot-builder into dist/, so it travels with the rest and SHA256SUMS names it: the
+      # deploy runner, which signs, builds and runs no Rust)
+      - name: longshot-builder-<version>-windows-x64-recomplauncher.zip
+        run: |
+          "$RUNNER_TEMP/host/longshot-builder" dev release recomplauncher "dist/longshot-builder-$TAG-windows-x64.exe" --out dist
+          ls -l dist
 
       # (an artifact goes to Forgejo by its public address, ROOT_URL, behind Cloudflare: a request there can fail once, and
       # the action does not send a block again. Sent once more when it failed: Forgejo takes the same name again)
@@ -193,6 +205,9 @@ jobs:
           path: dist/
           if-no-files-found: error
 
+  # (a build check, which ships nothing: no cache restored and no artifact uploaded. It runs in the same run as the
+  # package job, and any job of a run can upload an artifact by any name, longshot-builder-windows too: so it takes nothing
+  # a cache holds, only the commit's own code and downloads checked by their SHA-256, as the package job does)
   vulkan:
     name: Windows Vulkan back end (llvm-mingw)
     runs-on: release  # (a release's build: only the runners kept for them take it, docs/dev/reference/ci.md)
@@ -220,58 +235,21 @@ jobs:
         uses: https://github.com/actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
-      - name: llvm-mingw version
-        if: env.RELEASE_CHECKED == ''
-        id: llvm
-        run: echo "name=$(python -I scripts/longshot_builder.py llvm-mingw --name --host linux)" >> "$GITHUB_OUTPUT"
-      # (kept for every run, a release's too: here llvm-mingw only builds the back end, a build check no release file carries)
-      - if: env.RELEASE_CHECKED == ''
-        uses: https://github.com/actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/llvm/.cache
-          key: ${{ steps.llvm.outputs.name }}-archive
       # (RX_TARGET=windows: longshot-builder builds the Windows back end on Linux, README.md "The Windows game, built on Linux")
       - name: llvm-mingw
         if: env.RELEASE_CHECKED == ''
         run: |
           echo "LONGSHOT_MINGW=$(python -I scripts/longshot_builder.py llvm-mingw "$RUNNER_TEMP/llvm" --host linux)" >> "$GITHUB_ENV"
           echo "RX_TARGET=windows" >> "$GITHUB_ENV"
-      # (the pinned Rust and the crates, as the package job keeps them: a Linux longshot-builder, this runner's, compiles it)
-      - if: env.RELEASE_CHECKED == ''
-        uses: https://github.com/actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ${{ runner.temp }}/longshot-builder-rust/*.tar.xz
-            ${{ runner.temp }}/longshot-builder-rust/crates
-          key: longshot-builder-rust-downloads-${{ hashFiles('scripts/renhdrum.py', 'Cargo.lock') }}
+      # (the pinned Rust and the crates, fetched afresh and checked by their SHA-256 as the package job's: a Linux
+      # longshot-builder, this runner's, compiles the back end)
       - name: longshot-builder for this runner
         if: env.RELEASE_CHECKED == ''
         run: >-
           python -I scripts/longshot_builder.py build --target linux --profile release
           --cache "$RUNNER_TEMP/longshot-builder-rust" --out "$RUNNER_TEMP/longshot-builder"
-      # The back end's compiled objects: longshot-builder's object store (build-compile's store.rs: each object under the key
-      # of its compiler, its flags, its source and the headers it read), as the Linux workflow keeps its own: a
-      # build compiles only the files a change reaches, not all of them. Read and written by every build of the back end,
-      # the nightly's and a release's too: it is a build check, which no release file carries, and the cache is the
-      # runner's own. The key names llvm-mingw and this file (the pinned header checkouts above); a store past 1.5 GB starts
-      # again rather than grow without end.
-      - name: Object store key
-        if: env.RELEASE_CHECKED == ''
-        id: objkey
-        env:
-          COMPILER: ${{ steps.llvm.outputs.name }}
-          PINS: ${{ hashFiles('.forgejo/workflows/build-windows.yml') }}
-          SOURCES: ${{ hashFiles('gpu/**', 'third_party/imgui/**', 'third_party/zstd/**', 'builder/crates/build-compile/**') }}
-        run: |
-          echo "prefix=windows-vk-store-$COMPILER-${PINS:0:16}-" >> "$GITHUB_OUTPUT"
-          echo "key=windows-vk-store-$COMPILER-${PINS:0:16}-$SOURCES" >> "$GITHUB_OUTPUT"
-      - if: env.RELEASE_CHECKED == ''
-        uses: https://github.com/actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/vk-store
-          key: ${{ steps.objkey.outputs.key }}
-          restore-keys: ${{ steps.objkey.outputs.prefix }}
-      # (as build-linux.yml builds Linux's: the back end alone (compile --only renderer), no lift, no game)
+      # (as build-linux.yml builds Linux's: the back end alone (compile --only renderer), no lift, no game, into an object
+      # store of this run's own)
       - name: longshot_vk.dll
         if: env.RELEASE_CHECKED == ''
         env:
@@ -280,31 +258,3 @@ jobs:
           RX_CPM="$GITHUB_WORKSPACE/_deps/cpm" "$RUNNER_TEMP/longshot-builder" compile --only renderer --work "$RUNNER_TEMP/vk-work" \
             --store "$RUNNER_TEMP/vk-store" --root "$PWD" --jobs "$(nproc)"
           ls -l "$RUNNER_TEMP/vk-work/build/longshot_vk.dll"
-      - name: The object store, bounded
-        if: env.RELEASE_CHECKED == ''
-        run: |
-          mb=$(du -sm "$RUNNER_TEMP/vk-store" | cut -f1)
-          echo "object store: $mb MB"
-          if (( mb > 1536 )); then rm -rf "$RUNNER_TEMP/vk-store"; mkdir -p "$RUNNER_TEMP/vk-store"; echo "past 1.5 GB: the next run starts again"; fi
-      - if: env.RELEASE_CHECKED == ''
-        uses: https://github.com/actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/vk-store
-          key: ${{ steps.objkey.outputs.key }}
-      # (an artifact goes to Forgejo by its public address, ROOT_URL, behind Cloudflare, whatever address the runner has: a
-      # request there can fail once, and the action does not send a block again (2026-11-13, the launcher's nightly: one
-      # 8 MB block, "SSL alert bad record mac"). Sent once more when it failed: Forgejo takes the same name again)
-      - id: upload_2
-        if: env.RELEASE_CHECKED == ''
-        continue-on-error: true
-        uses: https://data.forgejo.org/forgejo/upload-artifact@16871d9e8cfcf27ff31822cac382bbb5450f1e1e   # v4 (4.3.1 with the GHES check off; Forgejo's: GitHub's v4 and later refuse a server that is not github.com)
-        with:
-          name: longshot_vk-windows
-          path: ${{ runner.temp }}/vk-work/build/longshot_vk.dll
-          if-no-files-found: error
-      - if: env.RELEASE_CHECKED == '' && steps.upload_2.outcome == 'failure'
-        uses: https://data.forgejo.org/forgejo/upload-artifact@16871d9e8cfcf27ff31822cac382bbb5450f1e1e   # v4 (4.3.1 with the GHES check off; Forgejo's: GitHub's v4 and later refuse a server that is not github.com)
-        with:
-          name: longshot_vk-windows
-          path: ${{ runner.temp }}/vk-work/build/longshot_vk.dll
-          if-no-files-found: error

@@ -38,10 +38,10 @@ runtime is `game-sites`, since the builder has a crate `sites` already: the tabl
 | Crate | Path | Owns | `unsafe` |
 |---|---|---|---|
 | `guest` | `game/crates/guest` | `GuestCtx` (a guest thread's registers, borrowed for one call), `GuestPtr<T>` (a checked guest address of a `Pod` type), `GuestAddr`, vector registers. The only crate that touches guest memory. | yes, each block with `// SAFETY:` |
-| `host-sys` | `game/crates/host-sys` | The FFI to `host/game_host.h`: raw `extern "C"` declarations by the header's names, the `Ctx` layout, and thin safe wrappers (log, options, clocks, input, keys and input movies, the menus' mouse, RomFS and `.zs` reads, named locations, the host's features and C site callbacks on game sites, guest ranges, words and marks, a read that cannot fault, system-region allocations, word waits and virtual cores, folders and switches, the trust file's change through the sandbox's broker, the mods' network engine, the run's switches set and its quit), each with a `fake` branch for tests. The mods' controller (its watch, presses, rumble and pointer capture: `hos_pad_*`, `hos_pointer_*`, `hos_rumble_mod`). What the header has no function for yet (the folder watch: "Still to port" below) answers as a host without it. | yes, FFI only |
+| `host-sys` | `game/crates/host-sys` | The FFI to `host/game_host.h`: raw `extern "C"` declarations by the header's names, the `Ctx` layout, and thin safe wrappers (log, options, clocks, input, keys and input movies, the menus' mouse, RomFS and `.zs` reads, named locations, the host's features and C site callbacks on game sites, guest ranges, words and marks, a read that cannot fault, system-region allocations, word waits and virtual cores, folders and switches, the trust file's change through the sandbox's broker, the mods' network engine, the run's switches set and its quit), each with a `fake` branch for tests. The mods' controller (its watch, presses, rumble and pointer capture: `hos_pad_*`, `hos_pointer_*`, `hos_rumble_mod`). The mods folder's change notices (`host_sys::watch`, over `host/mod_watch.h`). | yes, FFI only |
 | `oot` | `game/crates/oot` | The game itself, typed: named addresses and field offsets, `#[repr(C)]` mirrors of the game's structs, `game_call` bindings, and the game services the API reads through (flags, actors, items, camera, pad, player, state, texts, pause, spawn, attach, rays, rewards, watch). Also the core fixes. No raw offset outside `oot::layout`. | no |
 | `game-sites` | `game/crates/game-sites` | The hook-site runtime: each site's flag and slot (exported to the lifted code), handler chains, data-rule values and tables, outcome sites, retiring and reclaiming, the frame phases and the `MainThread` token. | yes: exports read by the lifted code |
-| `api` | `game/crates/api` | The mod API: the `Mod` trait, the value model, the bindings generated from the schema, every service, permissions, the undo journal, storage, settings, events, claims, the mod registry and loader. | no |
+| `api` | `game/crates/api` | The mod API: the `Mod` trait, the value model, the bindings generated from the schema, every service, permissions, the undo journal, storage, settings, events, claims, the mod registry and loader, hot reload's watch. | no |
 | `content` | `game/crates/content` | What mods add to the game's files: the RomFS layers over the host's index and the resource size table fitted to them, the text layer (MSBT and the named tags), content packs, archives, patches, behaviour-tree edits, the BNTX textures and their BC7 blocks (bc7enc's port). | no |
 | `script` | `game/crates/script` | Script mods: the `Engine` trait, QuickJS-ng behind our own small FFI (`third_party/quickjs-ng`, compiled by the crate's `build.rs`), budgets and faults, the TypeScript compiler (oxc), source maps, workers. | yes: the QuickJS FFI |
 | `schema` | `game/crates/schema` | The API's schema (`game/modapi/schema/*.toml`) read and checked, and every output made from it: the Rust bindings (used by `api`'s `build.rs`), `longshot.d.ts`, `reference.md`, `permissions.md`, `schema.json`, the guide's generated blocks. | no |
@@ -714,6 +714,44 @@ promise with `LimitError` ("the answer does not fit in the mod's heap (64 MB): a
 `longshot-game::reader` sends a map's placements in parts of 64 KiB, waiting while `pending_bytes` is past 8 MiB
 (woken by `taken`), and stops a read whose promise is `gone`.
 
+*Built:* `api::watch` (the table, the debounce, the thread over `host_sys::watch`), `Loader::reload` and the engine's
+`take_kept`, the control bridge's `mod_reload`, and the parts (`api::call::Settled`, the engine's `settle`, the
+content reader). What the design said and the build does otherwise:
+
+- **The public calls.** `Loader::watch() -> Arc<Watch>`; `Watch::request(&self, id: &str) -> Result<(), RequestError>`
+  (any thread; `RequestError::NotWatched(id)`, code 1: no folder script mod the watch knows, which covers no such mod,
+  a package and a system mod; `RequestError::Full`, code 2: 32 waiting; asking again for one that waits is `Ok` and
+  one reload). The inspector's `ControlAsk::Reload` calls it, after its own `ArgumentError` for an id the loader has no
+  row of. `Watch::all()`, `Watch::hold(on)`, `Watch::has(id)`; `Watch::frame(&self, main) -> Due { reloads:
+  Vec<(String, Reason)>, list, rescan, content: Vec<PathBuf> }`. `Loader::reload(main, services, scripts, id,
+  Reason)` is public too, for a caller on the main thread.
+- **Where the reloads run.** `Loader::frame` takes what is due after the native mods' frames, before the switches'
+  stops (`dev.reloading`, then `lifecycle.stopping`, as orders 17 and 18), and reaps at its end: no edit of
+  `longshot-game::runtime`. Shift+F8 is read there, an edge (`key_down` reads every key up while the input is not the
+  game's). *Changed from the C:* the loader's frame runs before `Services::frame` in this port, so `dev.reloading` (like
+  `lifecycle.stopping` already) fires before the frame's `update`, not after it and the input's events.
+- **The engine.** `ScriptHost` gains `take_kept` and `stopped(id)` (whether the `dev.reloading` listener faulted the mod
+  out: it then stays stopped until its next change), each with a default. `CallHost::kept_as(key)` (default nothing)
+  tells the engine a call's result is `dev.keep`'s value: it hands back the same object for that key to the instance's
+  later calls, and reads it back as JSON under the callback budget.
+- **Not built (stand-ins, `game/README.md`):** what the watch finds besides a folder script mod's files (a served
+  folder's files, a rescan, `mods.json`, a package replaced) is logged and applies at the next start: the layers'
+  rebuild, the loader's rescan, the list read again, a package's reload and the map's reload (`api::services::reload`)
+  are not ported. The watch still places and debounces them, so each joins at `Due`.
+- **The host's part.** `host/mod_watch.c` and `.h` are the branch's but for the header's comment; `game_host.h`
+  includes it. The thread is a Rust thread (`std::thread`, 256 KiB), so `mod_watch_thread` has no binding. Where no
+  notices can be had the mods folder's shape is each mod's start parts (`mod.json`, `sites.toml`, `exefs/`, `native/`,
+  `cheats/`) and every other file's name, size and time, four folders deep, as the loader finds mods; *changed from the
+  C:* a run with no list file does not wake every 2 s to walk it.
+- **Parts.** `Settlements::part`, `pending_bytes` and `set_hooks` as designed, `Promise::part`, and for the engine
+  `Settlements::handed(main, bytes)` (a part handed or dropped), `taken(main)` (calls the `taken` hook) and
+  `let_go(id)` (the engine's, for each promise of a mod it destroys: the `gone` hook). The waiting is the content
+  service's reader thread's (`PartSink`, `api::services::host`: at most 8 MiB waiting, a 100 ms bound on a missed wake,
+  `PartStop::Gone` stops the read); `longshot-game::reader` implements `ContentReader::read_parts` for a map's
+  placements, parts of about 64 KiB, one held until the next so the last says so. *Changed from the C's Rust port:*
+  the placements are no longer capped at 8 MiB as one answer (the heap's limit bounds them), and a part whose one
+  placement pushes it past 256 KiB (a value's limit) fails the read.
+
 ### 5. Serial in-place listeners and engine rows
 
 *Changed from the C's Rust port, back to the C:* a mod's own **serial** site reached **on the game's main thread**
@@ -1170,6 +1208,9 @@ Each entry: what the C did, and why it was wrong. Behaviour players see is other
     of an unsafe grant taken back failed and the grant came back at the next start. It asks the broker now
     (`game_host.h` `hos_trust_set`), which keeps a change only when it narrows the file (`api::loader::trust::record`,
     `game.h` `game_trust_record`).
+50. **A script mod turned off in the Mods tab kept what it made** (the Rust port's, not the C's): `QuickJsHost::stop`
+    destroyed the runtime without telling the next reap, so the loader never ran `Services::mod_stopped` for it (its
+    journal, claims, timers and subscriptions' services stayed). The reap tells it, as the trait says.
 
 Further entries are added by the commit that fixes them.
 
@@ -1257,7 +1298,7 @@ hooks generic names (`hos_oot_state` is `game_state`). The Rust exports those na
 | `host/modapi/perms.c`, `claims.c` | `api::perms`, `api::claims` |
 | `host/modapi/settings.c` | `api::settings` |
 | `host/modapi/storage.c/h` | `api::storage` |
-| `host/modapi/timers.c`, `dev.c`, `watch.c`, `mod_watch.c/h` | `api::services::time`, `api::dev`; `api::watch` over the host's `host/mod_watch.c` (Still to port, 4) |
+| `host/modapi/timers.c`, `dev.c`, `watch.c`, `mod_watch.c/h` | `api::services::{time,dev}`; `api::watch` over the host's `host/mod_watch.c` (`host_sys::watch`), the reload `api::loader::Loader::reload`; the rescan, the layers' rebuild and `reload.c` not yet (Still to port, 4) |
 | `host/modapi/items.c`, `actors.c`, `attach.c`, `spawn.c` | `api::services::{items,actors}` |
 | `host/modapi/rules.c` | `api::services::rules` |
 | `host/modapi/game_events.c`, `text_shown.c`, `worldstate.c`, `world.c`, `travel.c`, `reload.c` | `api::services::{game,world}` |

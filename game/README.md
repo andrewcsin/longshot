@@ -146,7 +146,11 @@ What stands in for something not in this tree yet, or binds what will move:
   the same folders (their `longshot/files` sees no mod roots); the script host has no `HostHooks` yet (claims a filter
   takes are refused, watched events are not checked by the service). The workers' messages are delivered at the
   services' together step.
-- `game_control_mods`'s `mod_reload` is refused (hot reload is not ported); its list is made every 15 frames.
+- `game_control_mods`'s list is made every 15 frames.
+- Hot reload (`api::watch`) reloads folder script mods only. What else the watch finds while the game runs (a served
+  folder's files, a mod added, removed or changed in what a start makes, `mods.json` changed, a package replaced) is
+  logged and applies at the next start: the layers' rebuild, the loader's rescan, the list read again and the map's
+  reload (`api::services::reload`) are not ported, nor is the Mods tab's "Changed while the game runs" note.
 - `NATIVE_MODS` (`longshot-game/src/lib.rs`) lists every native system mod's `ctor`; a new one joins it with its crate.
 - `longshot mod` (`script::modtool`): the game folder carries the SDK's tools alone (`sdk/tools/`, which the builder
   copies from `assets/modding/packages/mod-tools`); `sdk/sdk.json`, the docs, the types, the templates and the

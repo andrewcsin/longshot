@@ -342,14 +342,17 @@ int main(int argc, char** argv) {
         }
         put("spirv.idx.programs-00000000000000b0", 1);   // (an index whose pack is gone: oldest)
         put("spirv.pack", 1000);
-        put("spirv.pack.programs-00000000000000a9.new", 1000);   // (a copy being written: not a pair's)
+        put("spirv.pack.programs-00000000000000a9.new", 1000);   // (a copy a stopped Longshot left: removed)
+        put("spirv.idx.programs-00000000000000a5.new-123", 2);    // (another left a day ago)
+        put("spirv.pack.programs-00000000000000a5.new-456", 0);   // (one being written now: kept, not a pair's)
         auto there = [&](const std::string& name) { return std::filesystem::exists(seeds + "/" + name); };
         CHECK(spirv_pack::prune_program_copies(seeds, 0xa5, 2) == 3);   // (a5 is this one: a1, a2 kept; a3, a4, b0 removed)
         CHECK(there("spirv.pack.programs-00000000000000a5") && there("spirv.idx.programs-00000000000000a5"));
         CHECK(there("spirv.pack.programs-00000000000000a1") && there("spirv.idx.programs-00000000000000a2"));
         CHECK(!there("spirv.pack.programs-00000000000000a3") && !there("spirv.idx.programs-00000000000000a3"));
         CHECK(!there("spirv.pack.programs-00000000000000a4") && !there("spirv.idx.programs-00000000000000b0"));
-        CHECK(there("spirv.pack") && there("spirv.pack.programs-00000000000000a9.new"));
+        CHECK(there("spirv.pack") && there("spirv.pack.programs-00000000000000a5.new-456"));
+        CHECK(!there("spirv.pack.programs-00000000000000a9.new") && !there("spirv.idx.programs-00000000000000a5.new-123"));
         CHECK(spirv_pack::prune_program_copies(seeds, 0xa5, 2) == 0);
     }
 

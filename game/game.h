@@ -339,6 +339,26 @@ const struct MkwVkUiSnapshot *game_ui_snapshot(void);
    waiting, the rest dropped and counted. Any thread */
 void game_ui_post(const struct MkwVkUiEvent *event);
 
+/* ---- texture packs (gfx.textures): the textures the packs that are on replace, given to the renderer by MkwVkHost
+   (version 54; gpu/vk/texture_pack.h has the renderer's rules, docs/dev/reference/architecture.md#texture-packs-replace-at-upload
+   the why, assets/modding/docs/textures.md a pack's format). Worked out by game_init, before the renderer starts, and fixed
+   from then on: none when no pack is on (game/crates/longshot-game textures.rs over content::textures) */
+/* The largest side a pack's image is given at */
+#define GAME_TEXTURE_PACK_MAX_SIDE 8192u
+/* One texture a pack replaces: its data's full hash, shape-free signature and size in the game's file (the numbers
+   texture_pack.h's lookup makes of an upload), and for the log the texture ("<file>:<name>") and the mod */
+typedef struct GameTextureReplacement {
+    uint64_t hash, signature, size;
+    const char *name, *mod;
+} GameTextureReplacement;
+/* Replacement i: 1 with it in *out (its strings live as long as the process), 0 past the last. Any thread */
+int game_texture_replacement(int i, GameTextureReplacement *out);
+/* Replacement i's image decoded to RGBA8 (*w x *h, at most max_side a side; 0: GAME_TEXTURE_PACK_MAX_SIDE), given back
+   with game_texture_replacement_free; NULL when it cannot be read (the log says why). Any thread (the renderer's decode
+   thread) */
+void *game_texture_replacement_image(int i, uint32_t max_side, uint32_t *w, uint32_t *h);
+void game_texture_replacement_free(void *pixels);
+
 /* ---- memory the game side hands over */
 void game_free(void *p);
 

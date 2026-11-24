@@ -252,9 +252,10 @@ fn host_own(name: &str) -> Option<bool> {
     if name == "content.flag.saved" {
         return Some(false);
     }
-    // (texture packs and recipes: not ported)
+    // (texture packs and recipes: the game side reads them at the start (api::textures) and the renderer replaces at
+    // upload, in every build)
     if name == "gfx.textures" {
-        return Some(false);
+        return Some(true);
     }
     OWN_PREFIXES.iter().any(|p| name.starts_with(p)).then_some(true)
 }
@@ -268,7 +269,7 @@ mod tests {
         assert_eq!(host_own("log.info"), Some(true));
         assert_eq!(host_own("files.textSync"), Some(true));
         assert_eq!(host_own("content.flag.saved"), Some(false));
-        assert_eq!(host_own("gfx.textures"), Some(false), "no texture packs");
+        assert_eq!(host_own("gfx.textures"), Some(true), "texture packs and recipes");
         assert_eq!(host_own("audio.duck"), None);
         assert_eq!(host_own("actors.list"), None);
         assert!(PREVIEW_ABSENT.contains(&"world.ray"));

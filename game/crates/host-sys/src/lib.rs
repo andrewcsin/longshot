@@ -1918,6 +1918,41 @@ pub mod romfs {
         }
     }
 
+    /// The first `want` bytes of a `.zs` file decoded (fewer when it decodes to fewer), as it streams: the rest of the
+    /// file is never read nor decoded (the texture index reads each texture file's header so). `None` when there is no
+    /// such file or it is not a frame this reads. The stand-in host's RomFS files are taken as decoded already.
+    #[must_use]
+    pub fn zs_head(rel: &str, want: usize) -> Option<Vec<u8>> {
+        #[cfg(not(feature = "fake"))]
+        {
+            struct Take {
+                out: Vec<u8>,
+                want: usize,
+            }
+            extern "C" fn piece(arg: *mut core::ffi::c_void, p: *const u8, n: usize) -> core::ffi::c_int {
+                // SAFETY: arg is the Take below, alive for the call and not otherwise borrowed while the host runs;
+                // p holds n bytes the host decoded.
+                let (t, s) = unsafe { (&mut *arg.cast::<Take>(), core::slice::from_raw_parts(p, n)) };
+                let k = n.min(t.want - t.out.len());
+                t.out.extend_from_slice(&s[..k]);
+                core::ffi::c_int::from(t.out.len() < t.want)
+            }
+            let r = crate::c_string(rel);
+            let mut t = Take { out: Vec::with_capacity(want), want };
+            if want == 0 {
+                return Some(Vec::new());
+            }
+            // SAFETY: a NUL-terminated path, a callback of the host's type and its argument, alive for the call. The
+            // stream returns 0 when the callback stopped it, as it does once `want` bytes came: what came is the head.
+            unsafe { crate::ffi::hos_zs_romfs_stream(r.as_ptr(), piece, (&raw mut t).cast()) };
+            (!t.out.is_empty()).then_some(t.out)
+        }
+        #[cfg(feature = "fake")]
+        {
+            crate::fake::romfs_get(rel).map(|b| b[..b.len().min(want)].to_vec())
+        }
+    }
+
     /// The size a `.zs` file decodes to, as its frame says; 0 when there is none. The stand-in host's RomFS files are
     /// taken as decoded already.
     #[must_use]
@@ -1981,6 +2016,65 @@ pub mod romfs {
         #[cfg(feature = "fake")]
         {
             crate::fake::romfs_list(rel)
+        }
+    }
+}
+
+/// The renderer's CPU texture decoder, for an upscale recipe's job (the game's own pictures of its textures).
+pub mod textures {
+    /// What the decoder made of a texture's level 0.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum Decoded {
+        /// RGBA8, its values as stored.
+        Done(Vec<u8>),
+        /// A format it does not take (float, signed, 16-bit).
+        NotTaken,
+        /// Data shorter than the level, or a size it refuses.
+        Bad,
+        /// No decoder yet: the renderer may still load (ask again later).
+        Later,
+        /// No decoder, and there will be none.
+        Never,
+    }
+
+    /// Level 0 of a texture (its BRTI's format, `width` x `height`, its blocks' height as log2 of GOBs, its data)
+    /// made RGBA8. The stand-in host has no renderer: [`Decoded::Never`].
+    #[must_use]
+    pub fn decode(format: u32, width: u32, height: u32, gobs: u32, data: &[u8]) -> Decoded {
+        #[cfg(not(feature = "fake"))]
+        {
+            let Some(n) = (width as usize).checked_mul(height as usize).and_then(|n| n.checked_mul(4)) else {
+                return Decoded::Bad;
+            };
+            if width > 16384 || height > 16384 {
+                return Decoded::Bad;
+            }
+            let mut rgba = vec![0u8; n];
+            // SAFETY: data and rgba are live buffers of the sizes given (rgba width * height * 4 bytes, as the
+            // decoder writes).
+            let r = unsafe {
+                crate::ffi::hos_texture_decode(
+                    format,
+                    width,
+                    height,
+                    gobs,
+                    data.as_ptr().cast(),
+                    data.len() as u64,
+                    rgba.as_mut_ptr(),
+                )
+            };
+            match r {
+                1 => Decoded::Done(rgba),
+                0 => Decoded::NotTaken,
+                -2 => Decoded::Later,
+                -3 => Decoded::Never,
+                _ => Decoded::Bad,
+            }
+        }
+        #[cfg(feature = "fake")]
+        {
+            let _ = (format, width, height, gobs, data);
+            Decoded::Never
         }
     }
 }

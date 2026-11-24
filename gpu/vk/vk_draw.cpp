@@ -4125,6 +4125,7 @@ struct HandleHit {
     VkImageView view;
     Texture* tex;
     uint64_t destroy_gen;
+    uint64_t pack_gen;   // (longshot: texture_pack_generation when resolved: a texture pack's override came or went since)
     uint32_t level;   // (the image level the view starts at)
     uint32_t version; // (the slot's, when resolved)
     uint32_t tex_epoch;   // (the texture epoch it was last touched in)
@@ -4172,6 +4173,7 @@ VkImageView texture_view_of(uint32_t handle, VkImageViewType want, ViewUse use, 
                             Texture** tex_out = nullptr, uint32_t* level_out = nullptr) {
     const uint32_t version = texture_slot_version((int)(handle & 0xFFFFF));
     const uint64_t dgen = texture_destroy_generation();
+    const uint64_t pgen = texture_pack_generation();
     const uint64_t key = (uint64_t)(handle & 0xFFFFF) | (uint64_t)want << 20 | (uint64_t)use << 28 | (uint64_t)storage_as << 32;
     static const bool log_hits = env_on("RX_VK_LOG_HITS");
     static int64_t st_hit, st_new, st_ver, st_gen, st_n;
@@ -4190,7 +4192,10 @@ VkImageView texture_view_of(uint32_t handle, VkImageViewType want, ViewUse use, 
     if (exact && it != handle_hits().end() && it->second.version == version && it->second.destroy_gen != dgen &&
         texture_still_resolved(it->second.tex_id, it->second.destroy_gen, dgen))
         it->second.destroy_gen = dgen;
-    if (it != handle_hits().end() && it->second.version == version && it->second.destroy_gen == dgen) {
+    // (longshot) and a texture pack's override that came or went since stands for no resolved view: not even one the exact
+    // path above kept (texture_pack_generation moves without destroy_gen)
+    if (it != handle_hits().end() && it->second.version == version && it->second.destroy_gen == dgen &&
+        it->second.pack_gen == pgen) {
         if (it->second.tex && it->second.tex_epoch != texture_epoch()) {   // (once a submission: its age and contents)
             if (!texture_touch_quick(it->second.tex, it->second.sampling)) texture_touch(it->second.tex, it->second.sampling);
             it->second.tex_epoch = texture_epoch();
@@ -4224,7 +4229,7 @@ VkImageView texture_view_of(uint32_t handle, VkImageViewType want, ViewUse use, 
                      has_view && v.set_format ? v.format : 0, has_view && v.set_target ? v.target : -1, (int)want, (int)use);
         }
     }
-    handle_hits()[key] = {view, tex, dgen, level, version, texture_epoch(), use == ViewUse::Sample || use == ViewUse::Storage,
+    handle_hits()[key] = {view, tex, dgen, pgen, level, version, texture_epoch(), use == ViewUse::Sample || use == ViewUse::Storage,
                           tex && view ? tex->id : 0};
     if (tex_out) *tex_out = tex;
     if (level_out) *level_out = level;
@@ -5801,6 +5806,7 @@ struct DescBound {
     bool valid = false;
     const Program* prog = nullptr;
     uint64_t bind = 0, reg = 0, ub = 0, dgen = 0;
+    uint64_t pgen = 0;   // (longshot: texture_pack_generation when built: a texture pack's override came or went since)
     // (Descriptor reuse: the versions of the slots the last build resolved, the samplers' generation it saw, and whether it
     // sampled an unregistered slot; the same draw keeps its descriptors while none of those moved)
     std::vector<uint64_t> fp;
@@ -9366,6 +9372,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     const uint64_t reg_gen = registrations_generation(), ub_gen = ub_generation();
     static const bool no_reuse = desc_reuse_level() == 0;   // (RX_VK_DESC_REUSE=never: every draw builds its own)
     const uint64_t dgen = texture_destroy_generation();
+    const uint64_t pgen = texture_pack_generation();   // (longshot: a view resolved to a pack's image, or to the game's, is stale)
     // (longshot: a mesh fallback draw also pushes the writes at the compute bind point, for its task and mesh
     // dispatches, so they must be its own. A dispatch since its last draw built the compute program's over them: pushed
     // with the fallback's layout, its task and mesh stages would read another program's buffers, and descriptors the push
@@ -9383,7 +9390,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         return false;
     }();
     const bool same_desc = !no_reuse && !early_rebind && cb.desc.valid && cb.desc.prog == &p && cb.desc.bind == s.bind_gen &&
-                           cb.desc.ub == ub_gen && cb.desc.dgen == dgen &&
+                           cb.desc.ub == ub_gen && cb.desc.dgen == dgen && cb.desc.pgen == pgen &&
                            (slotgen ? cb.desc.fp_on && desc_slots_kept(cb.desc, reg_gen) : cb.desc.reg == reg_gen) &&
                            (!p.fallback || dw().prog == &p);
     if (p.fallback && !same_desc && dw().prog != &p && cb.desc.valid && cb.desc.prog == &p) {
@@ -9539,7 +9546,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         FINE_SCOPE(FT_BINDDESC);
         if (!bind_descriptors(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p)) SKIP_HERE();
         cb.desc.valid = true, cb.desc.prog = &p, cb.desc.bind = s.bind_gen, cb.desc.reg = reg_gen;
-        cb.desc.ub = ub_gen, cb.desc.dgen = dgen;
+        cb.desc.ub = ub_gen, cb.desc.dgen = dgen, cb.desc.pgen = pgen;
         cb.desc.fp_on = desc_fp_on;
         if (desc_fp_on)   // (Descriptor reuse: what its handles resolved; the next such draw may keep it through other slots' churn)
             cb.desc.fp = desc_fp(), cb.desc.fp_dummy = desc_fp_dummy, cb.desc.samp = desc_samp_seen,

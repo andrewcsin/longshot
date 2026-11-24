@@ -48,6 +48,7 @@ pub mod runtime;
 pub mod spirv;
 pub mod sysmods;
 pub mod tables;
+pub mod textures;
 pub mod ui;
 pub mod world;
 
@@ -108,6 +109,8 @@ pub extern "C" fn game_init() -> c_int {
         Some(&rom),
         Some((&content::restbl::HostSizes, &game_dir.join("modcache"))),
     );
+    // (texture packs and recipes: over the layers just published, before the renderer's first upload)
+    textures::start(&game_dir, &loader.texture_packs());
     mods_page::set_tab(loader.tab());
     runtime::prepare(runtime::Start { hosts, game_dir, loader });
     game_sites::phase::add(

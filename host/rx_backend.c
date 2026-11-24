@@ -536,6 +536,8 @@ static const MkwVkHost vk_host = {
     game_setting_hint, game_options_load, game_options_key, game_options_value, game_options_has, game_cheat_action,
     game_post_passes,
     hos_broker_perf_send, hos_broker_save_download, hos_broker_open,   /* (version 51, longshot: the sandbox's broker, host/broker.h) */
+    game_texture_replacement, game_texture_replacement_image, game_texture_replacement_free,   /* (version 54, longshot: texture
+                                                                                                  packs, game/game.h) */
 };
 
 /* The mods' UI block as the game side's Rust writes it (game/crates/longshot-game/src/ui.rs, whose layout test holds
@@ -553,6 +555,9 @@ _Static_assert(sizeof(MkwVkUiSnapshot) == 72 && sizeof(MkwVkUiEvent) == 48 && of
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */
 static HMODULE vk_module;   /* (the last back end loaded: rx_close_asked) */
+/* (longshot) its mkwvk_texture_decode (hos_texture_decode), set once the module is loaded: before its start, which can take
+   minutes (the shaders prepared) */
+static void *texture_decoder;
 
 /* The game registers its first textures and samplers before the window's thread starts the renderer (NVN is up
    first): those calls are kept here and given to the renderer rx_start chose, in order. Without that the Vulkan back
@@ -638,6 +643,7 @@ static const MkwVkRenderer *load_vulkan(const char *dll) {
         return NULL;
     }
     vk_module = m;
+    (void)InterlockedExchangePointer((PVOID *)&texture_decoder, (void *)GetProcAddress(m, "mkwvk_texture_decode"));   /* (longshot) */
     mkwvk_init_fn init = (mkwvk_init_fn)(void *)GetProcAddress(m, "mkwvk_init");
     if (!init) {
         hos_log("rx: %s has no mkwvk_init: nothing is drawn", path);
@@ -705,6 +711,16 @@ void rx_close_asked(void) {
     if (!vk_module) return;
     void (*close_asked)(void) = (void (*)(void))(void *)GetProcAddress(vk_module, "mkwvk_close_asked");
     if (close_asked) close_asked();
+}
+/* (longshot) the back end's CPU texture decoder (gpu/vk/texture_decode.cpp mkwvk_texture_decode, looked up by name as
+   mkwvk_close_asked is), for the game side's upscale recipes (game/crates/longshot-game textures.rs), any thread: its answer
+   (1, 0, -1: vk_api.h's mkwvk_texture_decode_fn), -2 while rx_start has not loaded the back end yet (ask again later), -3
+   when there will be none (the back end did not load, or has no such export) */
+int hos_texture_decode(uint32_t format, uint32_t width, uint32_t height, uint32_t block_height_log2, const void *data,
+                       uint64_t size, uint8_t *rgba) {
+    void *const d = InterlockedCompareExchangePointer((PVOID *)&texture_decoder, NULL, NULL);
+    if (!d) return InterlockedOr(&started, 0) ? -3 : -2;
+    return ((mkwvk_texture_decode_fn)d)(format, width, height, block_height_log2, data, size, rgba);
 }
 void rx_resize(int width, int height) { vk ? vk->resize(width, height) : wgr_resize(width, height); }
 const char *rx_describe(void) { return vk ? vk->describe() : wgr_describe(); }

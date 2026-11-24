@@ -571,19 +571,22 @@ def main():
         env = {k: v for k, v in os.environ.items() if not k.startswith("XDG_")}
         env["HOME"] = str(tmp / "home")
         out = subprocess.run([str(exe), str(game)], capture_output=True, text=True, timeout=60, env=env)
-    # (version 51: the broker's three functions last in MkwVkHost, and in host/rx_backend.c's vk_host, which fills it by
-    #  position)
+    # (version 51: the broker's three functions in MkwVkHost, and in host/rx_backend.c's vk_host, which fills it by position;
+    #  only version 54's texture packs after them)
     api = (ROOT / "gpu/vk/vk_api.h").read_text(encoding="utf-8")
     host = api[api.index("typedef struct MkwVkHost {"):api.index("} MkwVkHost;")]
-    if int(re.search(r"#define MKWVK_API_VERSION (\d+)", api).group(1)) < 51 or re.findall(r"\(\*(\w+)\)", host)[-3:] != [
-            "broker_perf_send", "broker_save_download", "broker_open"]:
-        raise SystemExit("FAIL: vk_api.h: MkwVkHost's broker functions are not version 51's, last")
+    if int(re.search(r"#define MKWVK_API_VERSION (\d+)", api).group(1)) < 51 or re.findall(r"\(\*(\w+)\)", host)[-6:] != [
+            "broker_perf_send", "broker_save_download", "broker_open", "game_texture_replacement",
+            "game_texture_replacement_image", "game_texture_replacement_free"]:
+        raise SystemExit("FAIL: vk_api.h: MkwVkHost's broker functions are not version 51's, then version 54's texture packs")
     backend = (ROOT / "host/rx_backend.c").read_text(encoding="utf-8")
     table = re.sub(r"/\*.*?\*/", "", backend[backend.index("static const MkwVkHost vk_host = {"):], flags=re.S)
     table = table[:table.index("};")]
     names = [v.strip() for v in table.split(",") if re.fullmatch(r"\w+", v.strip())]
-    if names[-3:] != ["hos_broker_perf_send", "hos_broker_save_download", "hos_broker_open"]:
-        raise SystemExit("FAIL: host/rx_backend.c: vk_host does not end with the broker's three (%r)" % names[-4:])
+    if names[-6:] != ["hos_broker_perf_send", "hos_broker_save_download", "hos_broker_open", "game_texture_replacement",
+                      "game_texture_replacement_image", "game_texture_replacement_free"]:
+        raise SystemExit("FAIL: host/rx_backend.c: vk_host does not end with the broker's three, then the texture packs' (%r)"
+                         % names[-7:])
     for f, needs in (("gpu/vk/perf_report.cpp", "host->version >= 51 && host->broker_perf_send"),
                      ("gpu/vk/menu/pipeline_list.cpp", "host->version >= 51 && host->broker_save_download && host->broker_open")):
         if needs not in (ROOT / f).read_text(encoding="utf-8"):

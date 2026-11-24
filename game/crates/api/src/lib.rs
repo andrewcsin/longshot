@@ -13,7 +13,8 @@
 //! - [`storage`]: each mod's own data in three scopes, and the save's moments;
 //! - [`mods`]: the [`mods::Mod`] trait of native system mods;
 //! - [`script`]: the loader's view of the script engine;
-//! - [`watch`]: hot reload's watch of the mods folder and `mods.json`.
+//! - [`watch`]: hot reload's watch of the mods folder and `mods.json`;
+//! - [`textures`]: texture packs and recipes (`gfx.textures`) worked out at the start, for the renderer.
 
 pub mod bindings;
 pub mod call;
@@ -31,6 +32,7 @@ pub mod services;
 pub mod settings;
 pub mod storage;
 pub mod system;
+pub mod textures;
 pub mod value;
 pub mod watch;
 

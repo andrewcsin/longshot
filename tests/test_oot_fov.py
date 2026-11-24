@@ -45,11 +45,13 @@ class FieldOfViewTests(unittest.TestCase):
     def test_the_core_and_the_mod_are_on_the_site(self):
         engine = read("game/crates/oot/src/engine.rs")
         self.assertRegex(engine, r'rust\("camera\.lens", on_camera_lens\)', "the core's callback is not installed on camera.lens")
-        self.assertIn("crate::sysmods::fov::lens(cx.guest(), 100)", engine, "the core's lens is not the game's angle (100 %)")
+        self.assertIn("crate::sysmods::fov::lens(cx.guest(), crate::sysmods::fov::row_now())", engine,
+                      "the core's lens is not the row the mod hands down (100 % without it)")
         fov = read("game/mods/fov/src/lib.rs")
         self.assertIn('pub const LENS: &str = "camera.lens";', fov)
         self.assertIn("sites: Cow::Borrowed(&[LENS])", fov, "the Field of view mod does not name camera.lens among its sites")
         self.assertIn("oot::sysmods::fov::lens(g, settings::percent(row))", fov)
+        self.assertIn("oot::sysmods::fov::with_row(", fov, "the mod hands its row down the chain")
         oot = read("game/crates/oot/src/lib.rs")
         self.assertNotRegex(oot, r"pub mod fov;|no_mangle", "oot exports nothing: #2411's hos_oot_fov is gone")
         self.assertFalse((ROOT / "game/crates/oot/src/fov.rs").exists())

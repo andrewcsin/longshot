@@ -38,7 +38,7 @@ use host_sys::settings_abi::LsSettings;
 
 use crate::engine_rules::{self, AutoChoice};
 use crate::options_store::{self, OPTIONS_VERSION, OptionsDoc, Saved};
-use crate::settings_file;
+use crate::{fog_profiles, settings_file};
 
 /// How long after a change the file is written: a slider dragged writes once.
 const WRITE_AFTER: Duration = Duration::from_millis(500);
@@ -46,6 +46,8 @@ const WRITE_AFTER: Duration = Duration::from_millis(500);
 /// The options file as the game owns it.
 pub struct DocOptions {
     doc: Mutex<OptionsDoc>,
+    /// The map whose Custom fog profile the menu can edit.
+    fog_area: Mutex<String>,
     /// Where it is written; `None` (no file for this run) keeps it in memory.
     path: Option<PathBuf>,
     /// The settings the game owns for the native sides ([`options_store::area_decls`]), read once.
@@ -111,6 +113,7 @@ impl DocOptions {
         overrides: &[(String, String)],
     ) -> Self {
         let mut doc = OptionsDoc::parse(text);
+        let moved_fog = fog_profiles::legacy_lines(&mut doc);
         let mut values = options_store::read_values(&doc, &decls);
         let had = doc.has_options();
         let version = doc.value_text("options_version").map_or(0, options_store::atoi);
@@ -121,7 +124,7 @@ impl DocOptions {
         if moved {
             doc.set("options_version", &OPTIONS_VERSION.to_string());
         }
-        Self::with_doc(doc, path, decls, overrides, moved, BTreeMap::new())
+        Self::with_doc(doc, path, decls, overrides, moved || moved_fog, BTreeMap::new())
     }
 
     /// `settings.toml`'s text read (not TOML: every setting at its default, the file copied beside itself as
@@ -172,6 +175,7 @@ impl DocOptions {
         let output_chosen = doc.value_text("output_res").is_some();
         let this = Self {
             doc: Mutex::new(doc),
+            fog_area: Mutex::new(String::new()),
             path,
             decls,
             optional: options_store::optional_owners(),
@@ -206,6 +210,12 @@ impl DocOptions {
         overrides: &[(String, String)],
     ) -> Self {
         let doc = Self::open_file(path, decls, aspect, overrides);
+        if let Some(dir) = doc.path.as_deref().and_then(Path::parent)
+            && fog_profiles::import(&mut doc.doc(), dir)
+        {
+            doc.dirty.store(true, Ordering::Release);
+            doc.flush();
+        }
         doc.read_launcher();
         doc.load_binds();
         doc
@@ -313,7 +323,15 @@ impl DocOptions {
     #[must_use]
     pub fn snapshot(&self) -> LsSettings {
         let mut doc = self.doc().clone();
-        for (k, t) in lock(&self.overrides).iter() {
+        let overrides = lock(&self.overrides);
+        if Self::fog_local(&doc, &overrides) {
+            let prefix = fog_profiles::area_prefix(&lock(&self.fog_area));
+            for field in fog_profiles::fields() {
+                let value = fog_profiles::area_value(&doc, &prefix, field);
+                doc.set(field.key, &value);
+            }
+        }
+        for (k, t) in overrides.iter() {
             doc.set(k, t);
         }
         let mut values = options_store::read_values(&doc, &self.decls);
@@ -395,6 +413,46 @@ impl DocOptions {
         }
     }
 
+    fn fog_local(doc: &OptionsDoc, overrides: &BTreeMap<String, String>) -> bool {
+        overrides.get(fog_profiles::GLOBAL).map(String::as_str).or_else(|| doc.value_text(fog_profiles::GLOBAL))
+            == Some("0")
+    }
+
+    fn set_fog_area(&self, map: &str) -> bool {
+        {
+            let mut active = lock(&self.fog_area);
+            if *active == map {
+                return false;
+            }
+            map.clone_into(&mut active);
+        }
+        if Self::fog_local(&self.doc(), &lock(&self.overrides)) {
+            self.republish();
+            return true;
+        }
+        false
+    }
+
+    fn reset_fog_layer(&self, key: &str) -> bool {
+        let fields = match key {
+            "fog_reset_ground" => fog_profiles::GROUND,
+            "fog_reset_sky" => fog_profiles::SKY,
+            _ => return false,
+        };
+        if self.line(fog_profiles::PRESET).as_deref() == Some(fog_profiles::CUSTOM) {
+            let mut changed = false;
+            for field in fields {
+                if !self.set_by_run(field.key) {
+                    changed |= self.put(field.key, field.stock);
+                }
+            }
+            if changed {
+                self.changed();
+            }
+        }
+        true
+    }
+
     /// A line set: `true` when the document or the environment's layer changed. A line the environment holds at the
     /// same value is left as it is; at another, the layer comes off it and the line is set.
     fn put(&self, key: &str, text: &str) -> bool {
@@ -410,6 +468,19 @@ impl DocOptions {
             }
         }
         let mut doc = self.doc();
+        if let Some(field) = fog_profiles::get(key) {
+            if Self::fog_local(&doc, &lock(&self.overrides)) {
+                let prefix = fog_profiles::area_prefix(&lock(&self.fog_area));
+                if !prefix.is_empty() && fog_profiles::area_value(&doc, &prefix, field) != text {
+                    doc.set(&format!("{prefix}{key}"), text);
+                    changed = true;
+                }
+                return changed;
+            }
+            if doc.value_text(key).is_none() && field.stock == text {
+                return changed;
+            }
+        }
         if doc.value_text(key) != Some(text) {
             doc.set(key, text);
             changed = true;
@@ -814,7 +885,14 @@ impl OptionsFile for DocOptions {
         if let Some(t) = lock(&self.overrides).get(key) {
             return Some(t.clone());
         }
-        self.doc().value_text(key).map(str::to_owned)
+        let doc = self.doc();
+        if let Some(field) = fog_profiles::get(key)
+            && Self::fog_local(&doc, &lock(&self.overrides))
+        {
+            let prefix = fog_profiles::area_prefix(&lock(&self.fog_area));
+            return Some(fog_profiles::area_value(&doc, &prefix, field));
+        }
+        doc.value_text(key).map(str::to_owned)
     }
 
     fn owned_by(&self, key: &str, mod_id: &str) {
@@ -1013,9 +1091,9 @@ pub fn flush() {
 
 static WAKE: (Mutex<bool>, std::sync::Condvar) = (Mutex::new(false), std::sync::Condvar::new());
 
-/// The game's frame (the acquire phase): the renderer's facts taken by the game's rules ([`DocOptions::take_facts`]).
-pub fn frame() {
-    if let Some(doc) = opened() {
+/// The acquire phase's settings update. True if an area change also changed the menu's fog values.
+pub fn frame() -> bool {
+    opened().is_some_and(|doc| {
         doc.take_facts();
         // (a mod's theme's place in the list moved: the Menu theme's number made again for the renderer)
         static THEMES: AtomicU64 = AtomicU64::new(0);
@@ -1023,7 +1101,8 @@ pub fn frame() {
         if THEMES.swap(themes, Ordering::Relaxed) != themes {
             let _ = doc.republish();
         }
-    }
+        doc.set_fog_area(&game_core::travel::perf_place().map)
+    })
 }
 
 /// Starts the writer (once) and tells it a write is owed: it waits [`WRITE_AFTER`] from the last change, then writes.
@@ -1186,6 +1265,14 @@ impl api::services::host::SettingsAtStart for AtStart {
 
     fn save_now(&self) {
         flush();
+    }
+
+    fn fog_area_loaded(&self) -> bool {
+        opened().is_some_and(|doc| !lock(&doc.fog_area).is_empty())
+    }
+
+    fn reset_fog_layer(&self, key: &str) -> bool {
+        opened().is_some_and(|doc| doc.reset_fog_layer(key))
     }
 
     fn preview_held(&self) -> bool {
@@ -1396,6 +1483,70 @@ mod tests {
         assert!(has_line(&d, "resolution=2"), "no seesaw: {}", d.text());
         assert!(has_line(&d, "auto_tuned=00000000000000ab"), "settled on this PC: {}", d.text());
         fake_set(None, None);
+    }
+
+    #[test]
+    fn fog_profiles_follow_the_area_and_retain_the_global_values() {
+        let d = doc("fog_preset=5\nfog_ground_near_density=250\n", &[]);
+        let key = "fog_ground_near_density";
+        assert_eq!(d.snapshot().fog_ground_near_density, 250);
+        // Use put here: the live acquire phase publishes these changes to its renderer.
+        assert!(d.put(fog_profiles::GLOBAL, "0"));
+        assert!(!d.put(key, "900"), "no area to edit at the title screen");
+        *lock(&d.fog_area) = "Forest".into();
+        assert_eq!(d.snapshot().fog_ground_near_density, -1);
+        assert!(d.put(key, "375"));
+        assert_eq!(d.line(key).as_deref(), Some("375"));
+        assert_eq!(d.snapshot().fog_ground_near_density, 375);
+
+        *lock(&d.fog_area) = "Field".into();
+        assert_eq!(d.snapshot().fog_ground_near_density, -1);
+        assert!(d.put(key, "500"));
+        assert!(d.put(fog_profiles::GLOBAL, "1"));
+        assert_eq!(d.snapshot().fog_ground_near_density, 250);
+        assert!(d.put(fog_profiles::GLOBAL, "0"));
+
+        let reloaded = DocOptions::from_file(&d.file_text(), None, options_store::area_decls(), &[]);
+        *lock(&reloaded.fog_area) = "Forest".into();
+        assert_eq!(reloaded.snapshot().fog_ground_near_density, 375);
+        assert!(reloaded.put(key, "-1"), "reset to the game's value");
+        assert_eq!(reloaded.snapshot().fog_ground_near_density, -1);
+        *lock(&reloaded.fog_area) = "Field".into();
+        assert_eq!(reloaded.snapshot().fog_ground_near_density, 500);
+        assert_eq!(reloaded.file_line(key).as_deref(), Some("250"));
+    }
+
+    #[test]
+    fn fog_file_import_preserves_profiles_once() {
+        let dir = scratch("fog-version-one");
+        std::fs::create_dir_all(&dir).unwrap();
+        let legacy = dir.join("fog_settings.ini");
+        std::fs::write(
+            &legacy,
+            concat!(
+                "version 1\nmaster 0\npreset 5\nuse_global 0\n",
+                "global -1 250 -1 -1 -1 -1 -11 -1 -1 -1 -1 -1 -1 -1 -11 -1\n",
+                "area \"Forest\" -1 375 -1 -1001 51 -1 -40 -1 -1 -1 -1 -1 -1 -1 -11 -1\n",
+            ),
+        )
+        .unwrap();
+        let settings = dir.join("settings.toml");
+        let d = DocOptions::open(Some(settings.clone()), options_store::area_decls(), None, &[]);
+        assert!(settings.is_file() && legacy.is_file());
+        assert_eq!(d.file_line("fog_ground_near_density").as_deref(), Some("250"));
+        *lock(&d.fog_area) = "Forest".into();
+        assert_eq!(d.line("fog_ground_near_density").as_deref(), Some("375"));
+        assert_eq!(d.line("fog_ground_noise").as_deref(), Some("-1"));
+        assert_eq!(d.line("fog_ground_scattering").as_deref(), Some("50"));
+        assert_eq!(d.line("fog_ground_absorption").as_deref(), Some("-10"));
+        assert!(d.put("fog_ground_near_density", "-1"));
+        d.dirty.store(true, Ordering::Release);
+        assert!(d.flush());
+
+        let reopened = DocOptions::open(Some(settings), options_store::area_decls(), None, &[]);
+        *lock(&reopened.fog_area) = "Forest".into();
+        assert_eq!(reopened.line("fog_ground_near_density").as_deref(), Some("-1"));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     fn has_line(d: &DocOptions, line: &str) -> bool {

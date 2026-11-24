@@ -33,6 +33,16 @@ fn move_in(from: &Path, to: &Path) {
     }
 }
 
+/// Make the previous fog profile available in the settings folder the sandbox can read.
+fn copy_fog_settings(old: &Path, dir: &Path) {
+    let path = dir.join("fog_settings.ini");
+    if !path.exists()
+        && let Ok(bytes) = std::fs::read(old.join("fog_settings.ini"))
+    {
+        let _ = crate::fsx::write_atomic(&path, &bytes);
+    }
+}
+
 /// The settings file, its folder made and its one-time moves done.
 /// `profile` is `LONGSHOT_PROFILE`'s value (made whole against `cwd`, as the game's relative path would be).
 pub fn choose(profile: Option<&Path>, game: &Path, organized: bool, cwd: &Path) -> PathBuf {
@@ -40,6 +50,7 @@ pub fn choose(profile: Option<&Path>, game: &Path, organized: bool, cwd: &Path) 
         let profile = cwd.join(profile);
         let dir = profile.join("settings");
         let _ = std::fs::create_dir(&dir);
+        copy_fog_settings(&profile, &dir);
         let file = dir.join("settings.toml");
         if !file.exists() {
             let ini = dir.join("settings.ini");
@@ -55,6 +66,7 @@ pub fn choose(profile: Option<&Path>, game: &Path, organized: bool, cwd: &Path) 
     }
     let dir = game_folder_dir(game, organized);
     let _ = std::fs::create_dir(&dir);
+    copy_fog_settings(game, &dir);
     for name in ["settings.toml", "settings.ini"] {
         move_in(&game.join(name), &dir.join(name));
     }

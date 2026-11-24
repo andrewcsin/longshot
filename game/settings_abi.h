@@ -3,7 +3,7 @@
 #pragma once
 #include <stdint.h>
 
-#define LS_SETTINGS_LAYOUT 0xf27e6e31ed705b3aull   /* the fields' hash: a snapshot of another is refused */
+#define LS_SETTINGS_LAYOUT 0x289b73a02017619bull   /* the fields' hash: a snapshot of another is refused */
 #define LS_SETTINGS_ID_BYTES 512
 
 /* The game's settings a native side reads, as the game holds them now: the renderer gets one at its start and at
@@ -143,6 +143,24 @@ typedef struct LsSettings {
     int32_t sim_turf_actor_blades;           /* sim_turf_actor_blades (graphics: renderer) */
     int32_t sim_turf_actor_reach;            /* sim_turf_actor_reach (graphics: renderer) */
     int32_t sim_turf_actor_fade_start;       /* sim_turf_actor_fade_start (graphics: renderer) */
+    int32_t fog_volumetric_off;              /* fog_volumetric_off (graphics: renderer) */
+    int32_t fog_preset;                      /* fog_preset (graphics: renderer) */
+    int32_t fog_ground_enabled;              /* fog_ground_enabled (graphics: renderer) */
+    int32_t fog_ground_near_density;         /* fog_ground_near_density (graphics: renderer) */
+    int32_t fog_ground_far_density;          /* fog_ground_far_density (graphics: renderer) */
+    int32_t fog_ground_noise;                /* fog_ground_noise (graphics: renderer) */
+    int32_t fog_ground_scattering;           /* fog_ground_scattering (graphics: renderer) */
+    int32_t fog_ground_absorption;           /* fog_ground_absorption (graphics: renderer) */
+    int32_t fog_ground_emission;             /* fog_ground_emission (graphics: renderer) */
+    int32_t fog_sky_enabled;                 /* fog_sky_enabled (graphics: renderer) */
+    int32_t fog_sky_near_density;            /* fog_sky_near_density (graphics: renderer) */
+    int32_t fog_sky_far_density;             /* fog_sky_far_density (graphics: renderer) */
+    int32_t fog_sky_noise;                   /* fog_sky_noise (graphics: renderer) */
+    int32_t fog_sky_scattering;              /* fog_sky_scattering (graphics: renderer) */
+    int32_t fog_sky_absorption;              /* fog_sky_absorption (graphics: renderer) */
+    int32_t fog_sky_emission;                /* fog_sky_emission (graphics: renderer) */
+    int32_t fog_ground_rayleigh;             /* fog_ground_rayleigh (graphics: renderer) */
+    int32_t fog_sky_rayleigh;                /* fog_sky_rayleigh (graphics: renderer) */
     int32_t dead_target_sweep_presents;      /* dead_target_sweep_presents (graphics: renderer, at the next start) */
     int32_t dead_target_unused_presents;     /* dead_target_unused_presents (graphics: renderer, at the next start) */
     int32_t compact_pct;                     /* compact_pct (graphics: renderer, at the next start) */
@@ -403,6 +421,24 @@ typedef struct LsSettings {
     X(sim_turf_actor_blades, "sim_turf_actor_blades") \
     X(sim_turf_actor_reach, "sim_turf_actor_reach") \
     X(sim_turf_actor_fade_start, "sim_turf_actor_fade_start") \
+    X(fog_volumetric_off, "fog_volumetric_off") \
+    X(fog_preset, "fog_preset") \
+    X(fog_ground_enabled, "fog_ground_enabled") \
+    X(fog_ground_near_density, "fog_ground_near_density") \
+    X(fog_ground_far_density, "fog_ground_far_density") \
+    X(fog_ground_noise, "fog_ground_noise") \
+    X(fog_ground_scattering, "fog_ground_scattering") \
+    X(fog_ground_absorption, "fog_ground_absorption") \
+    X(fog_ground_emission, "fog_ground_emission") \
+    X(fog_sky_enabled, "fog_sky_enabled") \
+    X(fog_sky_near_density, "fog_sky_near_density") \
+    X(fog_sky_far_density, "fog_sky_far_density") \
+    X(fog_sky_noise, "fog_sky_noise") \
+    X(fog_sky_scattering, "fog_sky_scattering") \
+    X(fog_sky_absorption, "fog_sky_absorption") \
+    X(fog_sky_emission, "fog_sky_emission") \
+    X(fog_ground_rayleigh, "fog_ground_rayleigh") \
+    X(fog_sky_rayleigh, "fog_sky_rayleigh") \
     X(dead_target_sweep_presents, "dead_target_sweep_presents") \
     X(dead_target_unused_presents, "dead_target_unused_presents") \
     X(compact_pct, "compact_pct") \

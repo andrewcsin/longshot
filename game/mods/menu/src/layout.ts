@@ -55,6 +55,8 @@ export const TABS: readonly Panel[] = [
       help: "Post-processing: the ReShade presets." },
     { link: "graphics_detail", opens: "graphics_detail", label: "Detail",
       help: "Detail: texture filtering, grass, shadows and the simulated turf." },
+    { link: "fog_settings", opens: "fog_settings", label: "Volumetric Fog",
+      help: "Opens the Volumetric Fog settings." },
     { link: "graphics_accessibility", opens: "graphics_accessibility", label: "Accessibility", value: "colour_vision",
       help: "Accessibility: colour vision correction." },
     { link: "graphics_gpu", opens: "graphics_gpu", label: "GPU and memory",
@@ -119,6 +121,10 @@ export const PAGES: readonly Panel[] = [
     entries: [] },
   { key: "graphics_gpu", label: "GPU and memory", from: { tab: "graphics", section: "gpu" }, entries: [] },
   { key: "developer", label: "Developer", from: { tab: "debug", section: "developer" }, entries: [] },
+  { key: "fog_settings", label: "Volumetric Fog", entries: [
+    { heading: "fog_ground", label: "Ground fog" },
+    { heading: "fog_sky", label: "Sky fog" },
+  ] },
   { key: "discord_settings", label: "Discord status", entries: [] },
   // (the bindings on two pages of their own, the keyboard's and the controller's (the grid of every input on one line
   //  did not fit); the Controls page keeps the general rows, and Reset to defaults and the toggles at its end)

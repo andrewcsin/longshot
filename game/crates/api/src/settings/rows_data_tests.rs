@@ -63,6 +63,7 @@ impl At {
             value,
             status: Some(&self.s),
             caps: self.caps.as_ref(),
+            fog_area_loaded: false,
             dynamic_resolution: self.dynres,
             gyro: self.gyro,
             missing: self.missing,

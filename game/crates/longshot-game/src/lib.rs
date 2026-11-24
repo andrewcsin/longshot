@@ -31,6 +31,7 @@ pub mod control;
 pub mod control_mods;
 pub mod engine_rules;
 pub mod engine_text;
+mod fog_profiles;
 pub mod game_language;
 pub mod host;
 pub mod hosts;

@@ -181,6 +181,12 @@ test('the Simulated turf link, the menu\'s own, has its card in the Detail secti
   assert.equal(setting.id, 'setting-simulated-turf');
 });
 
+test('the Volumetric Fog link and guide table both list it under Graphics', () => {
+  const link = readMenuRows(menu).find(row => row.key === 'fog_settings');
+  assert.deepEqual([link.tab, link.section, link.name, link.link], ['Graphics', 'detail', 'Volumetric Fog', true]);
+  assert.match(page, /^\| \| Volumetric Fog \| Opens volumetric-fog presets:.+Fully clear; Custom\./m);
+});
+
 test('DLSS FG through names both of its files and Frame generation as its conditions', () => {
   const setting = readGraphicsSettings(page, menu).flatMap(group => group.settings).find(setting => setting.name === 'DLSS FG through');
   assert.deepEqual(setting.badges, ["With Streamline's and NGX's DLSS FG files", 'While Frame generation is on']);

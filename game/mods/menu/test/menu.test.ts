@@ -398,7 +398,7 @@ const PLACED: Record<string, readonly string[]> = {
     "fullscreen_monitor", "crt_filter", "crt_lines", "ultrawide_menus", "hud_layout", "hud_health_x", "hud_health_y",
     "hud_health_scale", "hud_buttons_x", "hud_buttons_y", "hud_buttons_scale", "hud_minimap_x", "hud_minimap_y",
     "hud_minimap_scale", "reset_hud_placement", "vsync", "upscaling", "# more", "> graphics_hdr", "> graphics_post",
-    "> graphics_detail", "> graphics_accessibility", "> graphics_gpu",
+    "> graphics_detail", "> fog_settings", "> graphics_accessibility", "> graphics_gpu",
   ],
   // (the Graphics tab's other sections, a page each)
   graphics_hdr: [
@@ -510,6 +510,13 @@ const PLACED: Record<string, readonly string[]> = {
   sim_turf_settings: [
     "sim_turf_actor_renderer", "sim_turf_actor_preset", "sim_turf_actor_blades", "sim_turf_actor_reach",
     "sim_turf_actor_fade_start",
+  ],
+  fog_settings: [
+    "fog_volumetric_off", "fog_preset", "fog_use_global_settings", "# fog_ground",
+    "fog_ground_enabled", "fog_ground_near_density", "fog_ground_far_density", "fog_ground_noise",
+    "fog_ground_scattering", "fog_ground_absorption", "fog_ground_emission", "fog_reset_ground", "# fog_sky",
+    "fog_sky_enabled", "fog_sky_near_density", "fog_sky_far_density", "fog_sky_noise",
+    "fog_sky_scattering", "fog_sky_absorption", "fog_sky_emission", "fog_reset_sky",
   ],
   discord_settings: [
     "text", "image", "imageText", "appId", "modsMaySet",
@@ -723,8 +730,9 @@ export default {
       "controls_page", "menu_shortcut", "controller", "motion", "keyboard_mouse"],
       "before and after a link, each in its order; a loop at the top's end");
     assert.deepEqual(keys("graphics"), ["quality_preset", "resolution", "dlss5_settings", "framegen", "screen", "vsync",
-      "crt_filter", "crt_lines", "more", "graphics_hdr", "graphics_post", "graphics_detail", "graphics_accessibility",
-      "graphics_gpu", "late"], "the page's top, its sections' ends in order (the headings are the layout's), a row after a row");
+      "crt_filter", "crt_lines", "more", "graphics_hdr", "graphics_post", "graphics_detail", "fog_settings",
+      "graphics_accessibility", "graphics_gpu", "late"],
+      "the page's top, its sections' ends in order (the headings are the layout's), a row after a row");
     assert.deepEqual(keys("graphics_hdr"), ["hdr"], "a section a page holds: its rows on that page");
     assert.equal(out.find((d) => d.key === "crt_lines")?.section, "screen", "an anchored row in its anchor's section");
     assert.equal(out.find((d) => d.key === "late")?.section, "more", "a section the page has not: the page's end");

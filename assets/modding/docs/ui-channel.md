@@ -346,7 +346,9 @@ change, none while the Insert menu is open); a click there, when the mouse is fr
 
 **The settings page.** `modui_draw_settings` draws a mod's page in an area of the Mods tab, scrolled (`gpu/vk/vk_menu.cpp`
 `draw_mod_page_view`: a line of the mod's page opens it, drawn in the generated rows' place); `modui_has_settings` says whether it has one, and
-`modui_settings_input` takes the menu's keys while the page has the focus.
+`modui_settings_input` takes the menu's keys while the page has the focus. A focused `TextInput` is typed in the menu's own
+field (`modui_settings_text`, drawn in its place by `modui_settings_typing`), and its Enter posts a change and a submit
+as a window's does (`modui_settings_text_set`).
 
 ## Slots: mods' UI composed
 

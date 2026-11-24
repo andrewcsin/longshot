@@ -163,8 +163,9 @@ and last, while it has a debug page mounted, **Debug**, which opens it. A mod's 
 Its help box shows who made it and what its script costs a frame (the last frame's and the average). The Permissions page lists each permission in its words with its risk; an optional
 one is switched there ([Permissions](scripting.md#permissions)).
 
-In the menu, a text is typed in printable ASCII, up to 63 characters (the menu's own field), a secret's as stars; a
-longer text, or one in another script, is set by the mod or in the launcher (the menu does not open one longer than its
+In the menu, a text is typed in printable ASCII, up to 63 characters (the menu's own field), a secret's as stars, from
+the keyboard or the controller (Up and Down choose a character at the caret, the shoulders add and remove one; a number
+and a color likewise, from their own characters); a longer text, or one in another script, is set by the mod or in the launcher (the menu does not open one longer than its
 field, so it is never cut short by an edit). A keybind's key is set from the keyboard; its button keeps its
 default there.
 

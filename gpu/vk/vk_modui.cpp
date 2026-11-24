@@ -135,6 +135,10 @@ bool editing = false, listening = false;
 uint64_t edit_key = 0;
 std::string edit_text, edit_was;
 size_t caret = 0;
+bool edit_by_pad = false;                        // (the controller's confirm opened the field: no keyboard may be there, so
+                                                 // the window's prompts say what types into it)
+const char* settings_typed = nullptr;            // (the settings page's focused TextInput as the menu's field types it, its
+size_t settings_caret = 0;                       // caret: modui_settings_typing; nullptr none)
 std::vector<int> win_keys;                       // (the keys the focused window's mod binds: each closes it, menu_mod_keys)
 std::string win_keys_for = "?";                  // (the window they were read for; "?" none: read again)
 int64_t edit_keys_until = 0;                     // (the Enter or Esc that ended an edit: its queued press can come a frame
@@ -835,10 +839,12 @@ void draw_node(Draw& d, int node, ImU32 ink, bool bare) {
         break;
     }
     case MKWVK_UI_TEXT_INPUT: {
-        const bool sel = is_focused(d, key, -1), typing = editing && edit_key == key;
+        const bool sel = is_focused(d, key, -1), menu_typing = sel && settings_typed;   // (set for this page's draw alone)
+        const bool typing = (editing && edit_key == key) || menu_typing;
+        const size_t at = menu_typing ? settings_caret : caret;
         const Rect v = row_cells(d, r, n, sel);
         value_cell(d, v, sel && !typing, disabled);
-        const std::string t = typing ? edit_text : std::string(n.text ? n.text : "", n.text_len);
+        const std::string t = menu_typing ? std::string(settings_typed) : typing ? edit_text : std::string(n.text ? n.text : "", n.text_len);
         const float p = 18 * s, x0 = v.x + 16 * s, room = v.w - 32 * s;
         ImFont* f = sel ? d.k.f.strong : d.k.f.body;
         const float mid = v.y + v.h * 0.5f;
@@ -846,7 +852,7 @@ void draw_node(Draw& d, int node, ImU32 ink, bool bare) {
         if (t.empty() && !typing) {
             if (n.placeholder) dl->AddText(d.k.f.body, p, ImVec2(x0, ui::mid_top(d.k.f.body, p, mid)), sel ? ui::kGoldInk : ui::kDim, n.placeholder);
         } else {
-            const float cx = typing ? f->CalcTextSizeA(p, FLT_MAX, 0, t.c_str(), t.c_str() + std::min(caret, t.size())).x : 0;
+            const float cx = typing ? f->CalcTextSizeA(p, FLT_MAX, 0, t.c_str(), t.c_str() + std::min(at, t.size())).x : 0;
             const float shift = std::max(0.0f, cx - room);
             dl->AddText(f, p, ImVec2(x0 - shift, ui::mid_top(f, p, mid)), typing ? ui::kInkBright : sel ? ui::kGoldInk : ui::kInk,
                         t.c_str(), t.c_str() + t.size());
@@ -1543,7 +1549,7 @@ void modui_tick() {
                     } else if (f.type == MKWVK_UI_CHOICE) {
                         adjust(f, mx < f.r.x + f.r.w * 0.775f ? -1 : 1);   // (its value cell's halves, as the menu's)
                     } else {
-                        activate(f);
+                        edit_by_pad = false, activate(f);   // (a click: the keyboard is there)
                     }
                 }
                 break;
@@ -1588,7 +1594,7 @@ void modui_tick() {
     }
     const int cur = focused_index();
     if (cur >= 0 && (left || right) && adjust(focusables[(size_t)cur], left ? -1 : 1)) left = right = false;
-    if (cur >= 0 && ok) activate(focusables[(size_t)cur]);
+    if (cur >= 0 && ok) edit_by_pad = !k_enter, activate(focusables[(size_t)cur]);
     if (k_tab && !focusables.empty()) {   // (Tab and Shift+Tab: the controls in reading order)
         const int n = (int)focusables.size();
         focus_to(focusables[(size_t)(((cur < 0 ? (shift ? 0 : -1) : cur) + (shift ? n - 1 : 1)) % n)]);
@@ -1963,6 +1969,9 @@ void modui_draw(ui::Ctx& c, bool menu_open) {
         int n = 0;
         if (editing) {
             list[n++] = {ui::kConfirm, "Done"}, list[n++] = {ui::kBack, "Cancel"};
+            // (opened by the controller: the field takes text from a keyboard alone, so the prompts say so rather than wait
+            // for typing that cannot come; the Mods tab's settings page types with the controller too)
+            if (edit_by_pad) list[n++] = {ui::kKey, "Types here", "Keyboard"};
         } else if (listening) {   // (Back gives up the Keybind first; the window closes at the next)
             list[n++] = {ui::kBack, "Cancel"};
         } else {
@@ -2046,8 +2055,37 @@ bool modui_settings_input(bool up, bool down, bool left, bool right, bool ok) {
     return ok;
 }
 
+/// The settings page's focused TextInput (the page drawn focused last), its node's index; -1 none
+static int settings_text_node() {
+    if (!snap || !settings_focused || focusables.empty()) return -1;
+    const int cur = focused_index();
+    if (cur < 0 || focusables[(size_t)cur].type != MKWVK_UI_TEXT_INPUT) return -1;
+    return node_of(focusables[(size_t)cur].key);
+}
+bool modui_settings_text(std::string* text, int* max_length) {
+    const int node = settings_text_node();
+    if (node < 0) return false;
+    const MkwVkUiNode& n = snap->nodes[node];
+    if (text) text->assign(n.text ? n.text : "", n.text_len);
+    if (max_length) *max_length = n.max_length;
+    return true;
+}
+bool modui_settings_text_set(const char* text) {
+    const int node = settings_text_node();
+    if (node < 0 || !text) return false;
+    const uint64_t key = focusables[(size_t)focused_index()].key;
+    const std::string t = text;
+    if (wants(key, MKWVK_UI_WANT_CHANGE)) post(key, MKWVK_UI_EVENT_CHANGE, MKWVK_UI_VALUE_TEXT, 0, 0, &t);
+    if (wants(key, MKWVK_UI_WANT_SUBMIT)) post(key, MKWVK_UI_EVENT_SUBMIT, MKWVK_UI_VALUE_TEXT, 0, 0, &t);
+    return true;
+}
+void modui_settings_typing(const char* text, size_t caret_at) { settings_typed = text, settings_caret = caret_at; }
+
 void modui_draw_settings(ui::Ctx& c, const char* mod_id, float x0, float y0, float x1, float y1, float scroll, float* content_h,
                          bool focused) {
+    struct TypedForThisDraw {   // (modui_settings_typing's text is this drawing's: never a window's drawn later)
+        ~TypedForThisDraw() { settings_typed = nullptr; }
+    } typed_for_this_draw;
     settings_focused = false;
     if (content_h) *content_h = 0;
     if (!snap || !mod_id) return;

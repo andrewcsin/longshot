@@ -3115,6 +3115,13 @@ std::string mod_setting_value(const GameModSetting& st) {
 }
 bool allow_number(char ch) { return (ch >= '0' && ch <= '9') || ch == '.' || ch == '-' || ch == '+' || ch == 'e' || ch == 'E'; }
 bool allow_color(char ch) { return ch == '#' || (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F'); }
+// (what the controller's D-pad cycles through at the caret of a mod's text, number or color: a field typed without a
+// keyboard, as the Custom output size's is, never a dead row)
+const char* mod_text_pad_chars(const TextField&) {
+    return "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 .,-_'!?:/@#&()+=*%\"\\;<>[]{}^$~`|";
+}
+const char* mod_number_pad_chars(const TextField&) { return "0123456789.-+e"; }
+const char* mod_color_pad_chars(const TextField&) { return "0123456789abcdef#"; }
 /// A setting's new value sent (JSON, nullptr its default): whether the game side took it (game_mod_setting_set)
 bool mod_setting_send(const GameModRow& r, int sub, const char* json) {
     const char* key = mod_setting_key(r, sub);
@@ -3209,7 +3216,7 @@ void mods_page_tick(const GameModsSnapshot* m, const ModLine& l, const bool* pre
             if (v != st.number) mod_setting_send(r, l.sub, json_number(v).c_str());
             used = true;
         } else if (press[7] && st.type == GAME_MOD_SETTING_NUMBER) {
-            mod_field.max = 24, mod_field.allow = allow_number, mod_field.pad_chars = nullptr, mod_field_secret = false;
+            mod_field.max = 24, mod_field.allow = allow_number, mod_field.pad_chars = mod_number_pad_chars, mod_field_secret = false;
             text_set(mod_field, json_number(st.number).c_str());
             mod_field_mod = r.id, mod_field_key = mod_setting_key(r, l.sub), mod_field_type = st.type;
             edit_start(mod_field, mod_field_apply);
@@ -3224,7 +3231,8 @@ void mods_page_tick(const GameModsSnapshot* m, const ModLine& l, const bool* pre
             mods_note_mod = r.id, mods_note_k = l.sub, used = true;
         } else if (press[7]) {   // (the menu's field: printable ASCII, up to 63; the launcher edits longer text)
             mod_field.max = st.type == GAME_MOD_SETTING_COLOR ? 7 : std::clamp(st.max_length, 1, (int)sizeof mod_field.text - 1);
-            mod_field.allow = st.type == GAME_MOD_SETTING_COLOR ? allow_color : nullptr, mod_field.pad_chars = nullptr;
+            mod_field.allow = st.type == GAME_MOD_SETTING_COLOR ? allow_color : nullptr;
+            mod_field.pad_chars = st.type == GAME_MOD_SETTING_COLOR ? mod_color_pad_chars : mod_text_pad_chars;
             mod_field_secret = st.secret != 0;
             text_set(mod_field, text);
             mod_field_mod = r.id, mod_field_key = mod_setting_key(r, l.sub), mod_field_type = st.type;
@@ -3450,8 +3458,34 @@ void mod_page_help(const GameModRow& r, const ModLine& l, std::string& title, st
     else hint += st->is_default ? "" : " Delete: its default.";
 }
 
+/// A TextInput of a mod's own settings page, typed in the menu's field (keyboard and controller alike, as a generated text
+/// row is): its Enter sets it as a window's does, a change and a submit to the mod (modui_settings_text_set)
+TextField mods_settings_field;
+const char* mods_settings_note = nullptr;   // (why the focused TextInput is not typed here: the help's hint, until a key)
+const char* mods_settings_apply() {
+    return modui_settings_text_set(mods_settings_field.text) ? nullptr : "The page changed under it: not set.";
+}
+/// Enter on the page: true when its focused control is a TextInput, now typed in the field (or why not, said)
+bool mods_settings_type() {
+    std::string text;
+    int most = 0;
+    if (!modui_settings_text(&text, &most)) return false;
+    bool plain = text.size() < sizeof mods_settings_field.text;
+    for (const char ch : text) plain = plain && ch >= 0x20 && ch <= 0x7e;
+    if (!plain) {   // (the menu's field holds printable ASCII, up to 63: longer or other text is not cut short by an edit)
+        mods_settings_note = "Longer than the menu's field holds, or not plain text: type it in the mod's own window.";
+        return true;
+    }
+    mods_settings_note = nullptr;
+    mods_settings_field.max = std::clamp(most > 0 ? most : (int)sizeof mods_settings_field.text - 1, 1, (int)sizeof mods_settings_field.text - 1);
+    mods_settings_field.allow = nullptr, mods_settings_field.pad_chars = mod_text_pad_chars;
+    text_set(mods_settings_field, text.c_str());
+    edit_start(mods_settings_field, mods_settings_apply);
+    return true;
+}
+
 /// Its own settings page (the mod's mounted SettingsPage), in the rows' place: the Up and Down keys and the controller move its
-/// focus, Left and Right change, Enter presses; Esc comes back (menu_tick)
+/// focus, Left and Right change, Enter presses (a TextInput: typed in the menu's field); Esc comes back (menu_tick)
 void draw_mod_page_view(ui::Ctx& c, const GameModRow* r, float cx0, float cx1, float top, float bottom) {
     if (!r || !r->has_page || !modui_has_settings(mod_ui_id(*r))) {
         mods_page_shown = false;   // (it unmounted it, or stopped: the generated rows again)
@@ -3460,6 +3494,8 @@ void draw_mod_page_view(ui::Ctx& c, const GameModRow* r, float cx0, float cx1, f
     const float s = c.s;
     c.d->PushClipRect(ImVec2(cx0, top), ImVec2(cx1, bottom), true);
     float content = 0;
+    const bool typing = editing == &mods_settings_field;
+    modui_settings_typing(typing ? mods_settings_field.text : nullptr, typing ? (size_t)mods_settings_field.caret : 0);
     modui_draw_settings(c, mod_ui_id(*r), cx0 + 24 * s, top, cx1 - 24 * s, bottom, mods_page_scroll, &content, true);
     c.d->PopClipRect();
     const float view = (bottom - top) / (c.s / 1.5f);
@@ -3771,11 +3807,18 @@ void draw_mods(ui::Ctx& c, float cx0, float cx1, float hx0, float hx1, bool narr
              : kind == MKWVK_CHEAT_MASTER ? "Its file's master code: always on while its mod is."
                                           : std::string("Not supported: ") + note + ".";
     }
+    if (mods_page_shown && editing == &mods_settings_field)   // (its own page's TextInput, typed in the menu's field)
+        hint = edit_why ? edit_why
+                        : "Type it: Enter sets it, Esc puts it back. With the controller, Up and Down choose a character, the "
+                          "right shoulder adds one and the left removes one.";
+    else if (mods_page_shown && mods_settings_note) hint = mods_settings_note;
     // (the prompts: Choose, what the line's keys do, the tabs, and Back, or Close on the list)
     ui::Prompt prompt_list[6] = {{ui::kUpDown, "Choose"}};
     int prompts_n = 1;
     const char* back = mods_view == MODS_LIST ? "Close" : "Back";
     if (mods_grab >= 0) prompt_list[0] = {ui::kUpDown, "Move"}, prompt_list[1] = {ui::kConfirm, "Put down"}, prompts_n = 2;
+    else if (mods_page_shown && editing == &mods_settings_field) prompt_list[0] = {ui::kConfirm, "Set"},
+                                                                prompt_list[1] = {ui::kBack, "Cancel"}, prompts_n = 2;
     else if (mods_page_shown) prompt_list[1] = {ui::kLeftRight, "Change"}, prompt_list[2] = {ui::kConfirm, "Select"},
                               prompt_list[3] = {ui::kBack, "Back"}, prompts_n = 4;
     else {
@@ -7055,8 +7098,11 @@ void menu_tick() {
         if (cur_tab == TAB_MODS) {   // (the Mods tab: its own lines, draw_mods)
             if (pending) pending = nullptr, changed = true;   // (a Restart or Quit waiting for its second press: not on this tab)
             if (!mods_page_shown) mods_tick(press, changed);
-            else {   // (a mod's own settings page: its controls, as a mod window's, vk_modui.h)
-                if (modui_settings_input(press[1], press[2], press[3], press[4], press[7])) changed = true;
+            else {   // (a mod's own settings page: its controls, as a mod window's, vk_modui.h; a TextInput typed in the
+                     // menu's field)
+                if (press[1] || press[2] || press[3] || press[4] || press[5]) mods_settings_note = nullptr;
+                if (press[7] && mods_settings_type()) changed = true;
+                else if (modui_settings_input(press[1], press[2], press[3], press[4], press[7])) changed = true;
                 if (ptr.wheel) mods_page_scroll = std::max(0.0f, mods_page_scroll - ptr.wheel * 60.0f), changed = true;
             }
         } else if (tab_row_count(cur_tab) == 0) {

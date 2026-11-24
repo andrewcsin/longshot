@@ -122,7 +122,7 @@ set yourself (such as `RX_CPM`) wins over it.
 The build needs clang and lld, the Vulkan, SPIR-V and VMA headers and FFmpeg: `mise run tools` (`cargo run --release -p longshot-builder -- dev tools install . --system
 linux-x64`) puts `tools.lock`'s (the trimmed LLVM 23.1.5, the glibc 2.35 sysroot, FFmpeg with dav1d, SDL2, the
 headers) in the checkout's `tools/`, as longshot-builder carries them. Without them, the PC's: clang from `LONGSHOT_LLVM`,
-`EMSDK` or the PATH, the headers from `RX_CPM`, else `LONGSHOT_VULKAN_HEADERS` / `LONGSHOT_SPIRV_HEADERS` /
+`EMSDK` or the PATH (LLVM 21 or later: the lifted IR declares `captures(address)`, which older clang refuses), the headers from `RX_CPM`, else `LONGSHOT_VULKAN_HEADERS` / `LONGSHOT_SPIRV_HEADERS` /
 `LONGSHOT_VMA_HEADERS`, else `/usr/local` and `/usr`, and FFmpeg from `LONGSHOT_FFMPEG` with `lib/libavcodec.a`, else
 `pkg-config`. A missing one stops the build with its code
 (`compiler_missing`, `vulkan_headers_missing`, `ffmpeg_missing`; [when a build stops](reference/build.md#when-a-build-stops)).

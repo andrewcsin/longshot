@@ -101,7 +101,7 @@ impl Net<'static> {
 }
 
 fn plain_curl() -> Command {
-    let mut c = Command::new("curl");
+    let mut c = build_core::child::command("curl");
     c.args(["-q", "--globoff", "--proto", "=http,https", "--proto-redir", "=https", "-fsSL"]);
     c.args(["--retry", "3", "--connect-timeout", "60", "-A", "longshot-tools"]);
     c
@@ -111,11 +111,9 @@ fn curl_json(url: &str) -> Result<Value, String> {
     if !url.starts_with("http://") {
         return store::json(url);
     }
-    let o = plain_curl()
-        .args(["--max-time", "120", "-H", "Accept: application/json"])
-        .arg(url)
-        .output()
-        .map_err(|e| format!("curl did not start: {e}"))?;
+    let o =
+        build_core::child::output(plain_curl().args(["--max-time", "120", "-H", "Accept: application/json"]).arg(url))
+            .map_err(|e| format!("curl did not start: {e}"))?;
     if !o.status.success() {
         return Err(format!("{url}: curl failed ({})", o.status));
     }
@@ -129,21 +127,22 @@ fn curl_file(url: &str, to: &Path, sha256: &str, size: u64) -> Result<(), String
     let mut part = to.as_os_str().to_owned();
     part.push(".part");
     let part = PathBuf::from(part);
-    let got = plain_curl()
-        .args(["--speed-limit", "1024", "--speed-time", "60", "--max-filesize", &size.to_string(), "-o"])
-        .arg(&part)
-        .arg(url)
-        .status()
-        .map_err(|e| format!("curl did not start: {e}"))
-        .and_then(|s| if s.success() { Ok(()) } else { Err(format!("{url}: curl failed ({s})")) })
-        .and_then(|()| archive::sha256_file(&part))
-        .and_then(|(sha, n)| {
-            if sha == sha256 && n == size {
-                std::fs::rename(&part, to).map_err(|e| format!("{}: {e}", to.display()))
-            } else {
-                Err(format!("{url}: {n} bytes, SHA-256 {sha}; {size} bytes, {sha256} wanted"))
-            }
-        });
+    let got = build_core::child::status(
+        plain_curl()
+            .args(["--speed-limit", "1024", "--speed-time", "60", "--max-filesize", &size.to_string(), "-o"])
+            .arg(&part)
+            .arg(url),
+    )
+    .map_err(|e| format!("curl did not start: {e}"))
+    .and_then(|s| if s.success() { Ok(()) } else { Err(format!("{url}: curl failed ({s})")) })
+    .and_then(|()| archive::sha256_file(&part))
+    .and_then(|(sha, n)| {
+        if sha == sha256 && n == size {
+            std::fs::rename(&part, to).map_err(|e| format!("{}: {e}", to.display()))
+        } else {
+            Err(format!("{url}: {n} bytes, SHA-256 {sha}; {size} bytes, {sha256} wanted"))
+        }
+    });
     let _ = std::fs::remove_file(&part);
     got
 }
@@ -511,18 +510,16 @@ pub fn files(f: &Files<'_>, net: &Net<'_>, say: &mut dyn FnMut(String)) -> Resul
     let file = std::fs::File::create(&stamps).map_err(|e| format!("{}: {e}", stamps.display()))?;
     let mut cmd = match f.runner {
         Some(r) => {
-            let mut c = Command::new(r);
+            let mut c = build_core::child::command(r);
             c.arg(&full);
             c
         }
-        None => Command::new(&full),
+        None => build_core::child::command(&full),
     };
-    let ran = cmd
-        .args(["stamps", "--json", "--cache"])
-        .arg(work.join("stamps-cache"))
-        .stdout(file)
-        .status()
-        .map_err(|e| format!("{} did not start: {e}", full.display()))?;
+    let ran = build_core::child::status(
+        cmd.args(["stamps", "--json", "--cache"]).arg(work.join("stamps-cache")).stdout(file),
+    )
+    .map_err(|e| format!("{} did not start: {e}", full.display()))?;
     if !ran.success() {
         return Err("longshot-builder stamps failed".into());
     }

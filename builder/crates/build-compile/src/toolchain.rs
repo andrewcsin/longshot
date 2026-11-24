@@ -199,14 +199,19 @@ impl Toolchain {
             // (its own lld; the C++ runtime and winpthread linked in, so no DLLs of the toolchain go beside the game.
             // /nodefaultlib: libraries built with Microsoft's compiler (the CPM cache's FFmpeg) ask for its C runtime;
             // the MinGW one stands in, with host/mingw_msvc_shims.c for what it lacks)
-            let mut l = vec!["-fuse-ld=lld".to_string(), "-static".to_string()];
+            let mut l = vec!["-fuse-ld=lld".to_string(), "-static".to_string(), reproducible(true)];
             l.extend(["libcmt", "oldnames", "libvcruntime", "msvcrt"].map(|x| format!("-Wl,-Xlink=/nodefaultlib:{x}")));
             l
         } else if cfg!(windows) {
             // (-fuse-ld=lld through -B: clang ignores --ld-path for the MSVC target and ran Microsoft's link.exe.
             // oldnames: recent Windows SDKs no longer ship it, issue 439)
             let dir = lld_link(s, work)?;
-            vec!["-fuse-ld=lld".into(), format!("-B{}", dir.display()), "-Wl,/nodefaultlib:oldnames".into()]
+            vec![
+                "-fuse-ld=lld".into(),
+                format!("-B{}", dir.display()),
+                "-Wl,/nodefaultlib:oldnames".into(),
+                reproducible(false),
+            ]
         } else {
             vec![]
         };
@@ -244,6 +249,14 @@ impl Toolchain {
             })
             .collect()
     }
+}
+
+/// lld's /Brepro for a Windows link (llvm-mingw's driver, `mingw`, takes it through -Xlink): the image's time stamp a
+/// hash of its contents, not the time of the link, so a link of the same inputs makes the same bytes. Without it every
+/// relink (a game folder typed in another case, another --jobs) gave the renderer other bytes, and the shader
+/// preparation, keyed by its SHA-1, ran again: minutes, with nothing changed.
+fn reproducible(mingw: bool) -> String {
+    if mingw { "-Wl,-Xlink=/Brepro".into() } else { "-Wl,/Brepro".into() }
 }
 
 /// (MSVC route) lld under the name lld-link (lld picks its COFF linker from its own file name), made on first use in
@@ -361,6 +374,38 @@ mod tests {
         place_lld_link(&lld, &d.join("tools")).unwrap();
         assert_eq!(std::fs::read(d.join("tools/lld-link.exe")).unwrap(), b"lld 1");
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// A Windows image linked twice from the same object, a second apart: the same bytes with [`reproducible`], other
+    /// bytes (the link's time) without. With the PC's clang and lld, as tests/compile_link.rs (none: passed over only
+    /// with LONGSHOT_NO_CLANG=1).
+    #[test]
+    fn a_windows_link_of_the_same_inputs_makes_the_same_bytes() {
+        let Some(cc) = which("clang") else {
+            assert_eq!(std::env::var("LONGSHOT_NO_CLANG").as_deref(), Ok("1"), "no clang to link with");
+            return;
+        };
+        let d = crate::testdir("toolchain-brepro");
+        std::fs::write(d.join("m.c"), "int mainCRTStartup(void) { return 0; }\n").unwrap();
+        let link = |out: &str, extra: &[String]| {
+            let status = clang(&cc)
+                .args(["--target=x86_64-pc-windows-msvc", "-fuse-ld=lld", "-nostdlib", "-O1", "-o"])
+                .arg(d.join(out))
+                .arg(d.join("m.c"))
+                .args(["-Wl,/entry:mainCRTStartup", "-Wl,/subsystem:console"])
+                .args(extra)
+                .status()
+                .unwrap();
+            assert!(status.success(), "{out}");
+            std::fs::read(d.join(out)).unwrap()
+        };
+        let flag = [reproducible(false)];
+        let (a, plain_a) = (link("a.exe", &flag), link("pa.exe", &[]));
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        let (b, plain_b) = (link("b.exe", &flag), link("pb.exe", &[]));
+        assert_eq!(a, b, "the same inputs, the same bytes");
+        assert_ne!(plain_a, plain_b, "without it, the link's time is in the image");
+        assert_eq!(reproducible(true), "-Wl,-Xlink=/Brepro", "llvm-mingw's driver: the COFF option through -Xlink");
     }
 
     #[test]

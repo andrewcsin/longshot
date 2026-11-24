@@ -53,6 +53,10 @@ VMA=v3.3.0
 LLVM_SHA256=f72edb0b36580ece7f52e23858f00c18fad4e87395ea7ad05d7e55c39f8fc78a
 FFMPEG_SHA256=8c3850283eb25fa026482078a04051e0be17347b09ef81a0849bec15a96e002e
 SDL_SHA256=5f5993c530f084535c65a6879e9b26ad441169b3e25d789d83287040a9ca5165
+# (the licenses the ffmpeg and cpm tools carry, at those versions' tags: files of the archives tools.lock names)
+FFMPEG_LGPL_SHA256=246041b6ecf9bc32d718a62c57877c78b5eb397b6467e74ed7ae2626ab189c30
+FFMPEG_LICENSE_SHA256=2e1d16c72fd74e12063776371da757322f8b77589386532f4fd8634bde7de1af
+DAV1D_COPYING_SHA256=dd92c3c2247c5651606fc23a5e2d6a1ebc5ace9a3e49cbde0e12f05ad1cb1ee5
 # (GitHub's and GitLab's tag archives (dav1d, the headers) are made on demand, and their bytes may change with the host's
 # compression: these are pinned by what they unpack to, tree_is below. dav1d is linked into the game's executable, the
 # headers are compiled into its renderer. Each equals a clone of its tag. Change them with the versions: the script says the
@@ -261,11 +265,16 @@ if [ "$WHAT" = tools ]; then
   fi
 
     # ---- each tool's licenses in its own folder, then the archives tools.lock names ----
-    lic() { [ -s "$2" ] || "${CURL[@]}" -sS -o "$2" "$1"; }
+    # (lic <url> <download name> <sha256> <into>: fetched and checked by its SHA-256 like every other download, so the
+    # archive is the same each time)
+    lic() { fetch "$1" "$2" "$3" && cp "$DL/$2" "$4"; }
     if wanted ffmpeg; then
-        lic "https://raw.githubusercontent.com/FFmpeg/FFmpeg/n$FFMPEG_VER/COPYING.LGPLv2.1" "$DEPS/ffmpeg/FFmpeg-COPYING.LGPLv2.1"
-        lic "https://raw.githubusercontent.com/FFmpeg/FFmpeg/n$FFMPEG_VER/LICENSE.md" "$DEPS/ffmpeg/FFmpeg-LICENSE.md"
-        lic "https://code.videolan.org/videolan/dav1d/-/raw/$DAV1D_VER/COPYING" "$DEPS/ffmpeg/dav1d-COPYING"
+        lic "https://raw.githubusercontent.com/FFmpeg/FFmpeg/n$FFMPEG_VER/COPYING.LGPLv2.1" "ffmpeg-$FFMPEG_VER-COPYING.LGPLv2.1" \
+            "$FFMPEG_LGPL_SHA256" "$DEPS/ffmpeg/FFmpeg-COPYING.LGPLv2.1"
+        lic "https://raw.githubusercontent.com/FFmpeg/FFmpeg/n$FFMPEG_VER/LICENSE.md" "ffmpeg-$FFMPEG_VER-LICENSE.md" \
+            "$FFMPEG_LICENSE_SHA256" "$DEPS/ffmpeg/FFmpeg-LICENSE.md"
+        lic "https://code.videolan.org/videolan/dav1d/-/raw/$DAV1D_VER/COPYING" "dav1d-$DAV1D_VER-COPYING" \
+            "$DAV1D_COPYING_SHA256" "$DEPS/ffmpeg/dav1d-COPYING"
     fi
     # (the headers' include/ folders, with their licenses: nothing else of them is compiled)
     STAGE=$DEPS/tools-stage

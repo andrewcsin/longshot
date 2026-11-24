@@ -99,13 +99,16 @@ fi
 
 # ---- the CPM cache: the headers, dav1d, FFmpeg ----
 if wanted cpm; then
-    eval "$(grep -E '^(FFMPEG_VER|FFMPEG_SHA256|DAV1D_VER)=' scripts/linux/deps.sh)"
+    eval "$(grep -E '^(FFMPEG_VER|FFMPEG_SHA256|DAV1D_VER|FFMPEG_LGPL_SHA256|FFMPEG_LICENSE_SHA256)=' scripts/linux/deps.sh)"
     fetch "https://github.com/mstorsjo/llvm-mingw/releases/download/$LLVM_MINGW_VER/llvm-mingw-$LLVM_MINGW_VER-ucrt-ubuntu-22.04-x86_64.tar.xz" \
         llvm-mingw-linux.tar.xz "$LLVM_MINGW_LINUX_SHA256"
     MINGW=$DEPS/llvm-mingw-linux
-    if [ ! -x "$MINGW/bin/clang" ]; then
+    # (an earlier run's unpacked tree reused only when it is this pin's whole: the stamp, written last, names the archive
+    # it came from)
+    if [ "$(cat "$MINGW/.from-sha256" 2>/dev/null)" != "$LLVM_MINGW_LINUX_SHA256" ] || [ ! -x "$MINGW/bin/clang" ]; then
         rm -rf "$MINGW" && mkdir -p "$MINGW"
         tar -xJf "$DL/llvm-mingw-linux.tar.xz" -C "$MINGW" --strip-components=1
+        echo "$LLVM_MINGW_LINUX_SHA256" > "$MINGW/.from-sha256"
     fi
     C=$DEPS/cpm
     rm -rf "$C" && mkdir -p "$C"
@@ -142,9 +145,13 @@ if wanted cpm; then
     for l in avcodec swscale swresample avutil; do
         [ -f "$F/lib/lib$l.a" ] || { echo "windows/deps.sh: FFmpeg made no lib$l.a"; exit 1; }
     done
-    lic() { [ -s "$2" ] || "${CURL[@]}" -sS -o "$2" "$1"; }
-    lic "https://raw.githubusercontent.com/FFmpeg/FFmpeg/n$FFMPEG_VER/COPYING.LGPLv2.1" "$F/FFmpeg-COPYING.LGPLv2.1"
-    lic "https://raw.githubusercontent.com/FFmpeg/FFmpeg/n$FFMPEG_VER/LICENSE.md" "$F/FFmpeg-LICENSE.md"
+    # (FFmpeg's licenses at its tag, checked by their SHA-256 as every download: scripts/linux/deps.sh pins them)
+    fetch "https://raw.githubusercontent.com/FFmpeg/FFmpeg/n$FFMPEG_VER/COPYING.LGPLv2.1" "ffmpeg-$FFMPEG_VER-COPYING.LGPLv2.1" \
+        "$FFMPEG_LGPL_SHA256"
+    fetch "https://raw.githubusercontent.com/FFmpeg/FFmpeg/n$FFMPEG_VER/LICENSE.md" "ffmpeg-$FFMPEG_VER-LICENSE.md" \
+        "$FFMPEG_LICENSE_SHA256"
+    cp "$DL/ffmpeg-$FFMPEG_VER-COPYING.LGPLv2.1" "$F/FFmpeg-COPYING.LGPLv2.1"
+    cp "$DL/ffmpeg-$FFMPEG_VER-LICENSE.md" "$F/FFmpeg-LICENSE.md"
     builder dev tools make "$C" --out "$OUT/cpm.tar.zst"
     add cpm "ffmpeg-$FFMPEG_VER-dav1d-$DAV1D_VER-vk-$(sed -n 's/^VK_HEADERS=//p' scripts/linux/deps.sh)-mingw"
 fi

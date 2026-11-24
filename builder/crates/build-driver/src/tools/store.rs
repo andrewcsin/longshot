@@ -23,7 +23,15 @@ pub fn download(url: &str, to: &Path, most: u64) -> Result<(), String> {
             .arg(url),
     )
     .map_err(|e| format!("curl did not start: {e}"))?;
-    if s.success() { Ok(()) } else { Err(format!("{url}: curl failed ({s})")) }
+    if !s.success() {
+        return Err(format!("{url}: curl failed ({s})"));
+    }
+    // (older curls hold --max-filesize to the Content-Length alone: an answer with none is measured here)
+    if std::fs::metadata(to).map_or(0, |m| m.len()) > most {
+        let _ = std::fs::remove_file(to);
+        return Err(format!("{url}: the answer is over {most} bytes"));
+    }
+    Ok(())
 }
 
 /// How many times an ask of the server is made in all, and how long before each try again (10 s, then 20 s).

@@ -55,8 +55,15 @@ impl Curl {
     }
 
     /// curl with `args`, its answer into `to` (or returned, from its stdout, without one), watched: `progress` told
-    /// the file's size as it grows; ended when cancelled.
-    fn run(&self, args: &[&str], to: Option<&Path>, progress: &mut dyn FnMut(u64)) -> Result<Vec<u8>, NetError> {
+    /// the file's size as it grows; ended when cancelled, or past `max` bytes (curl's own --max-filesize goes by the
+    /// Content-Length alone in older curls: an answer with none streams on).
+    fn run(
+        &self,
+        args: &[&str],
+        to: Option<&Path>,
+        max: u64,
+        progress: &mut dyn FnMut(u64),
+    ) -> Result<Vec<u8>, NetError> {
         let mut c = build_core::child::command(&self.program);
         c.args(SAFE).args(args).stdin(Stdio::null()).stderr(Stdio::piped());
         match to {
@@ -66,17 +73,18 @@ impl Curl {
         c.env_remove("LD_LIBRARY_PATH").env_remove("LD_PRELOAD");
         let mut child =
             build_core::child::spawn(&mut c).map_err(|e| NetError::new(format!("curl did not start: {e}")))?;
-        let reader = |r: Option<Box<dyn std::io::Read + Send>>| {
+        let reader = |r: Option<Box<dyn std::io::Read + Send>>, cap: u64| {
             std::thread::spawn(move || {
                 let mut v = Vec::new();
-                if let Some(mut r) = r {
-                    let _ = r.read_to_end(&mut v);
+                if let Some(r) = r {
+                    let _ = std::io::Read::read_to_end(&mut std::io::Read::take(r, cap), &mut v);
                 }
                 v
             })
         };
-        let err = reader(child.stderr.take().map(|e| Box::new(e) as Box<dyn std::io::Read + Send>));
-        let out = reader(child.stdout.take().map(|o| Box::new(o) as Box<dyn std::io::Read + Send>));
+        let err = reader(child.stderr.take().map(|e| Box::new(e) as Box<dyn std::io::Read + Send>), 1 << 20);
+        let out =
+            reader(child.stdout.take().map(|o| Box::new(o) as Box<dyn std::io::Read + Send>), max.saturating_add(1));
         let size = || to.and_then(|f| std::fs::metadata(f).ok()).map_or(0, |m| m.len());
         let status = loop {
             if self.cancel.is_set() {
@@ -87,6 +95,11 @@ impl Curl {
             match child.try_wait() {
                 Ok(Some(s)) => break s,
                 Ok(None) => {
+                    if size() > max {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return Err(NetError::new(format!("the answer is over {max} bytes")));
+                    }
                     progress(size());
                     std::thread::sleep(Duration::from_millis(100));
                 }
@@ -95,6 +108,9 @@ impl Curl {
         };
         let said = String::from_utf8_lossy(&err.join().unwrap_or_default()).into_owned();
         let answer = out.join().unwrap_or_default();
+        if answer.len() as u64 > max || size() > max {
+            return Err(NetError::new(format!("the answer is over {max} bytes")));
+        }
         if status.success() {
             progress(size());
             Ok(answer)
@@ -107,14 +123,14 @@ impl Curl {
 
 impl Net for Curl {
     fn text(&self, url: &str, max: u64) -> Result<String, NetError> {
-        let max = max.to_string();
-        let args = ["--max-time", "120", "-H", "Accept: application/json", "--max-filesize", &max, url];
-        let bytes = self.run(&args, None, &mut |_| {})?;
+        let most = max.to_string();
+        let args = ["--max-time", "120", "-H", "Accept: application/json", "--max-filesize", &most, url];
+        let bytes = self.run(&args, None, max, &mut |_| {})?;
         String::from_utf8(bytes).map_err(|_| NetError::new(format!("{url}: not text")))
     }
 
     fn download(&self, url: &str, to: &Path, max: u64, progress: &mut dyn FnMut(u64)) -> Result<(), NetError> {
         let _ = std::fs::remove_file(to);
-        self.run(&["--max-filesize", &max.to_string(), url], Some(to), progress).map(|_| ())
+        self.run(&["--max-filesize", &max.to_string(), url], Some(to), max, progress).map(|_| ())
     }
 }

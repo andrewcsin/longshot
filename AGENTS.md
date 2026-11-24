@@ -69,3 +69,5 @@ everyone. This page is what an agent does on top.
 | Signing in, a fork, pull requests and reviews | [Tooling's docs/forge.md](https://git.magicbean.dev/MagicBeanDev/Tooling/src/branch/main/docs/forge.md) |
 | Posting a claim, finding, PR, blocker or finished task | the [team-updates skill](https://git.magicbean.dev/MagicBeanDev/Tooling/src/branch/main/skills/team-updates/SKILL.md) |
 | Testing on hardware you don't have | the Test Farm: `@Beanstalk <what to test, in words>` on the pull request, approved by a BigBean ([how it works](https://beanstalk.magicbean.dev/how)) |
+
+These three skills live in the Tooling repository; the row's links resolve when Tooling is a sibling checkout (`mise run setup`) and, on the web, once Tooling PR #34 has merged.

@@ -57,6 +57,39 @@ pub const OLD_LIST: &str = "longshot_mods.txt";
 const OLD_LIST_MAX: usize = 16 << 20;
 /// The build's note of where the list is, in the game folder's `modcache/`.
 pub const LIST_NOTE: &str = "mods_json.txt";
+/// The build's list of the ExeFS patch files it applied, in the game folder (the builder's `game-files` `write_list`).
+pub const EXEFS_LIST: &str = "exefs_patches.txt";
+/// An ExeFS patch file's most bytes read to hash it (larger: not counted, as the build would not take it either).
+const EXEFS_FILE_MAX: usize = 64 << 20;
+
+/// A mod's ExeFS patch files (`exefs/*.ips`, `*.pchtxt`) against the build's list: how many of each state.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Exefs {
+    /// Patch files found.
+    pub files: usize,
+    /// Built into the game as they are now (code, data, or a file that changes nothing in this version).
+    pub built: usize,
+    /// Not in the build's list with these contents: they wait for the next build.
+    pub waiting: usize,
+    /// For another game version.
+    pub other: usize,
+    /// The build could not apply them.
+    pub bad: usize,
+    /// Why the first of those could not be applied, as the build's list says (`""` none).
+    pub note: String,
+}
+
+/// FNV-1a over a file's bytes, the build's hash of a patch file (`exefs_patches.txt`'s third column, `%08x`).
+#[must_use]
+pub fn fnv32(data: &[u8]) -> u32 {
+    data.iter().fold(0x811C_9DC5_u32, |h, &b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193))
+}
+
+/// A patch file's name: `.ips` or `.pchtxt`, in any case.
+fn patch_name(name: &str) -> bool {
+    let l = name.to_ascii_lowercase();
+    (l.len() > 4 && l.ends_with(".ips")) || (l.len() > 7 && l.ends_with(".pchtxt"))
+}
 
 /// A package: a mod in one file, read by the content layer's archive reader (`content::archive`).
 pub trait Package {
@@ -250,6 +283,8 @@ pub struct Row {
     pub root: Option<PathBuf>,
     /// The grants it started with.
     pub start_grants: Grants,
+    /// Its ExeFS patch files against the build's list (a mod of the emulators' layout with an `exefs` folder).
+    pub exefs: Option<Exefs>,
     /// Its `"granted"` list as the start read it (`mods.json`'s merged with the trust file's unsafe ones), given to the
     /// permissions service at the first acquire phase.
     listed_granted: Option<String>,
@@ -285,6 +320,7 @@ impl Row {
             switch_on: enabled,
             root: None,
             start_grants: Grants::default(),
+            exefs: None,
             listed_granted: None,
             chosen: None,
             reason: None,
@@ -500,11 +536,90 @@ impl Loader {
         self.read_state();
         self.put_systems();
         self.resolve_scan();
+        self.exefs_status();
         for r in &mut self.rows {
             r.start_enabled = r.enabled;
         }
         self.start_key = self.state_key();
         self.publish_rows(None);
+    }
+
+    /// Each ExeFS patch file of each mod of the emulators' layout against the build's list (`exefs_patches.txt` in the
+    /// game folder: mod, file, FNV-1a of its bytes, kind, note; `game/mods.c`'s `exefs_status`). ExeFS patches are
+    /// applied when the game is built, so a file the list does not have with the same contents waits for the next build,
+    /// and the row says so. The files the build applied whose mod is off or gone are counted in the log: their code stays
+    /// in the game until it is built again.
+    fn exefs_status(&mut self) {
+        let disk = Arc::clone(&self.cfg.disk);
+        let text = disk.read(&self.cfg.game_dir.join(EXEFS_LIST), OLD_LIST_MAX).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+        let lines: Vec<Vec<&str>> =
+            text.lines().filter(|l| !l.starts_with('#') && l.contains('\t')).map(|l| l.split('\t').collect()).collect();
+        let applies = |kind: &str| kind == "code" || kind == "data";
+        let mut stale = 0;
+        for r in &mut self.rows {
+            let RowKind::Files { exefs: true, .. } = r.kind else { continue };
+            let dir = r.path.join("exefs");
+            if disk.kind(&dir) != Some(EntryKind::Dir) {
+                continue; // (an exefs_patches set: the build does not take those)
+            }
+            let name = r.id.strip_prefix("local/").unwrap_or(&r.id).to_owned();
+            let mut files: Vec<String> = disk
+                .list(&dir)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|e| e.kind == EntryKind::File)
+                .filter_map(|e| e.name)
+                .filter(|n| patch_name(n))
+                .collect();
+            files.sort();
+            let mut e = Exefs::default();
+            for file in files {
+                let Ok(bytes) = disk.read(&dir.join(&file), EXEFS_FILE_MAX) else { continue };
+                let hash = format!("{:08x}", fnv32(&bytes));
+                e.files += 1;
+                let line = lines.iter().find(|f| f.len() >= 4 && f[0] == name && f[1] == file && f[2] == hash);
+                let kind = line.map(|f| f[3]);
+                let said = match kind {
+                    None if r.enabled => "not in the game yet: it is applied when the game is built again",
+                    None => "not applied: its mod is off",
+                    Some(k) if applies(k) => "built into the game",
+                    Some("other") => "for another game version: not used",
+                    Some("empty") => "changes nothing in this version",
+                    Some(_) => "cannot be applied",
+                };
+                match kind {
+                    None => e.waiting += 1,
+                    Some(k) if applies(k) => {
+                        e.built += 1;
+                        if !r.enabled {
+                            stale += 1;
+                        }
+                    }
+                    Some("other") => e.other += 1,
+                    Some("empty") => e.built += 1,
+                    Some(_) => {
+                        e.bad += 1;
+                        if e.note.is_empty() {
+                            e.note = line.and_then(|f| f.get(4)).map(|n| n.trim().to_owned()).unwrap_or_default();
+                        }
+                    }
+                }
+                log(&format!("mods: {name}: ExeFS {file}: {said}"));
+            }
+            r.exefs = Some(e);
+        }
+        // (applied files whose mod is gone: their code stays in the game until it is built again)
+        for f in &lines {
+            let named = self.rows.iter().any(|r| r.id.strip_prefix("local/") == Some(f[0]));
+            if !named && f.len() >= 4 && applies(f[3]) {
+                stale += 1;
+            }
+        }
+        if stale > 0 {
+            log(&format!(
+                "mods: {stale} ExeFS patch files built into the game belong to mods that are off or gone: they stay in it until it is built again"
+            ));
+        }
     }
 
     /// The start's part that needs the services, at the first acquire phase: each manifest mod's settings declared (a
@@ -611,13 +726,7 @@ impl Loader {
         if !parent.is_some_and(|p| p.eq_ignore_ascii_case("exefs_patches")) {
             return false;
         }
-        self.cfg.disk.list(dir).unwrap_or_default().iter().any(|e| {
-            e.kind == EntryKind::File
-                && e.name.as_deref().is_some_and(|n| {
-                    let l = n.to_ascii_lowercase();
-                    (l.len() > 4 && l.ends_with(".ips")) || (l.len() > 7 && l.ends_with(".pchtxt"))
-                })
-        })
+        self.cfg.disk.list(dir).unwrap_or_default().iter().any(|e| e.kind == EntryKind::File && e.name.as_deref().is_some_and(patch_name))
     }
 
     /// A manifest's copy read (a folder's `mod.json`, or a package's): its row's id (`local/<rel>` when it cannot be
@@ -2079,17 +2188,34 @@ impl Loader {
     pub fn texts(&self, i: usize, services: Option<&Services>) -> (String, String) {
         let r = &self.rows[i];
         if let RowKind::Files { romfs, exefs, cheats } = r.kind {
-            let mut has = Vec::new();
+            let mut has: Vec<String> = Vec::new();
             if romfs {
-                has.push("RomFS files");
+                has.push("RomFS files".into());
             }
-            if exefs {
-                has.push("ExeFS patches");
+            match &r.exefs {
+                Some(e) if e.files > 0 => has.push(format!(
+                    "ExeFS: {} patch file{}{}",
+                    e.files,
+                    if e.files == 1 { "" } else { "s" },
+                    if e.built == e.files {
+                        ", built into the game"
+                    } else if e.built > 0 {
+                        ", some built into the game"
+                    } else {
+                        ""
+                    }
+                )),
+                Some(_) => has.push("ExeFS: no patch files (.ips, .pchtxt)".into()),
+                None if exefs => has.push("ExeFS patches".into()),
+                None => {}
             }
             if cheats {
-                has.push("cheats");
+                has.push("cheats (the Cheats page)".into());
             }
             let mut note = self.list_note();
+            if let Some(e) = &r.exefs {
+                note.push_str(&exefs_note(e, r.enabled));
+            }
             if r.enabled != r.start_enabled {
                 note.push_str("Applies at the next start.");
             }
@@ -2232,6 +2358,36 @@ pub fn parse_old_list(text: &str) -> (Vec<ListMod>, Vec<(String, bool)>) {
         }
     }
     (mods, cheats)
+}
+
+/// What of a mod's ExeFS patches is not used, and why (the Mods tab's note, `game/mods.c`'s `mod_text`), each sentence
+/// ending in a space; `""` when all is well.
+#[must_use]
+pub fn exefs_note(e: &Exefs, enabled: bool) -> String {
+    let mut n = String::new();
+    if e.waiting > 0 && !enabled {
+        // (the build leaves out the patches of a mod that is off)
+        n.push_str("Its ExeFS patches are not applied while it is off. ");
+    } else if e.waiting > 0 {
+        let one = e.waiting == 1;
+        n.push_str(&format!(
+            "{} ExeFS patch file{} {} not in the game yet: build the game again (Longshot Builder) to apply {}. ",
+            e.waiting,
+            if one { "" } else { "s" },
+            if one { "is" } else { "are" },
+            if one { "it" } else { "them" }
+        ));
+    }
+    if e.built > 0 && !enabled {
+        n.push_str("Its ExeFS patches stay in the game until it is built again. ");
+    }
+    if e.other > 0 {
+        n.push_str(&format!("{} ExeFS patch file{} for another game version. ", e.other, if e.other == 1 { " is" } else { "s are" }));
+    }
+    if e.bad > 0 {
+        n.push_str(&format!("ExeFS: {}. ", if e.note.is_empty() { "a patch file cannot be applied" } else { &e.note }));
+    }
+    n
 }
 
 /// Why a `mod.json` is refused, as its row says: `mod.json, <field>: <why>` (`mod.json: <why>` for the file).

@@ -392,3 +392,49 @@ fn no_mods_folder_publishes_an_empty_tab() {
     assert_eq!(snap.changed, 0);
     assert!(disk.get("/g/modcache/mods_json.txt").is_none(), "nothing written into the game folder");
 }
+
+#[test]
+fn exefs_patches_against_the_builds_list() {
+    let disk = Arc::new(MemDisk::new());
+    disk.put("/g/mods/fps/exefs/a.ips", "AAAA");
+    disk.put("/g/mods/fps/exefs/b.pchtxt", "BBBB");
+    disk.put("/g/mods/fps/exefs/c.IPS", "CCCC");
+    disk.put("/g/mods/fps/exefs/readme.txt", "not a patch");
+    disk.put("/g/mods/old/exefs/x.ips", "XXXX");
+    let line = |m: &str, f: &str, data: &str, kind: &str, note: &str| format!("{m}\t{f}\t{:08x}\t{kind}\t{note}\n", fnv32(data.as_bytes()));
+    let list = format!(
+        "# The mods' ExeFS patch files this game was built with\n{}{}{}{}",
+        line("fps", "a.ips", "AAAA", "code", ""),
+        line("fps", "b.pchtxt", "BBBB", "unsupported", "a write falls outside main"),
+        line("old", "x.ips", "XXXX", "data", ""),
+        line("gone", "y.ips", "YYYY", "code", ""),
+    );
+    disk.put("/g/exefs_patches.txt", list);
+    disk.put("/u/mods.json", "{\"mods\":[{\"id\":\"local/old\",\"enabled\":false}]}");
+    let mut l = Loader::new(config(&disk, Vec::new()));
+    l.scan();
+    let fps = &l.rows()[l.row("local/fps").unwrap()];
+    assert_eq!(
+        fps.exefs,
+        Some(Exefs { files: 3, built: 1, waiting: 1, other: 0, bad: 1, note: "a write falls outside main".into() })
+    );
+    let services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+    let (detail, note) = l.texts(l.row("local/fps").unwrap(), Some(&services));
+    assert_eq!(detail, "A mod of the emulators' layout: ExeFS: 3 patch files, some built into the game.");
+    assert_eq!(
+        note,
+        "1 ExeFS patch file is not in the game yet: build the game again (Longshot Builder) to apply it. ExeFS: a write falls outside main."
+    );
+    let (_, note) = l.texts(l.row("local/old").unwrap(), None);
+    assert_eq!(note, "Its ExeFS patches stay in the game until it is built again.");
+}
+
+#[test]
+fn exefs_notes() {
+    let e = Exefs { files: 2, built: 0, waiting: 2, other: 0, bad: 0, note: String::new() };
+    assert_eq!(exefs_note(&e, false), "Its ExeFS patches are not applied while it is off. ");
+    assert!(exefs_note(&e, true).starts_with("2 ExeFS patch files are not in the game yet"));
+    let e = Exefs { files: 3, built: 0, waiting: 0, other: 3, bad: 0, note: String::new() };
+    assert_eq!(exefs_note(&e, true), "3 ExeFS patch files are for another game version. ");
+    assert_eq!(fnv32(b""), 0x811C_9DC5);
+}

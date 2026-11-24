@@ -555,8 +555,8 @@ static int apply_seccomp(int threads) {
     say("sandbox: the network stays open: a LONGSHOT_TRACY build talks to the profiler over TCP");
     return 0;
 #else
-    SbxBpf prog[32];
-    const int n = SBX_ARCH_NATIVE ? sbx_seccomp_build(SBX_ARCH_NATIVE, prog, 32) : 0;
+    SbxBpf prog[64];
+    const int n = SBX_ARCH_NATIVE ? sbx_seccomp_build(SBX_ARCH_NATIVE, prog, 64) : 0;
 #ifdef SYS_seccomp
     if (n) {
         struct sbx_fprog f = {(unsigned short)n, prog};
@@ -578,7 +578,8 @@ static int apply_seccomp(int threads) {
                 const size_t cap = sbx_families[i].allowed ? sizeof allowed : sizeof refused;
                 snprintf(to + strlen(to), cap - strlen(to), "%s%s", *to ? ", " : "", sbx_families[i].name);
             }
-            say("sandbox: the network closed (seccomp, %s): sockets %s only; %s and every other family refused, and io_uring",
+            say("sandbox: the network closed (seccomp, %s): sockets %s only; %s and every other family refused, and io_uring; "
+                "no namespaces (clone and unshare's flags, setns, clone3), userfaultfd, keyrings, perf_event_open or bpf",
                 every ? "every thread" : "this thread and those it starts", allowed, refused);
             return 1;
         }

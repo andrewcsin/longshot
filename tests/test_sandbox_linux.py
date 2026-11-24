@@ -8,7 +8,9 @@ kernel call:
 - the rules for made-up folders: devices by class (never /dev/uinput or a tty), the user folder listed with only the game's
   folders in it written (never the launcher's launcher/), single files written in place, the player's .nup read alone,
   the renderer's shader store written, every right masked to the ABI; a switch's folder never the root, the home or above it;
-- the seccomp filter, run here by a BPF interpreter of this test's own on x86-64's and aarch64's call numbers;
+- the seccomp filter, run here by a BPF interpreter of this test's own on x86-64's and aarch64's call numbers: sockets but
+  UNIX and netlink refused, io_uring and clone3 ENOSYS, clone and unshare with a namespace flag, setns, userfaultfd, the
+  keyrings' calls, perf_event_open and bpf EPERM, a thread's and a process's clone allowed;
 - host/sandbox_linux.c itself, built with HOS_SANDBOX_TEST over a made-up game folder, home and launcher layout: the kernel's
   calls are a stand-in that refuses what Landlock refuses (a folder's right on a file, a right the ruleset does not handle)
   and records the rules. Checked: it confines every run with no mod at all, and not with HOS_SANDBOX=0; the files the game
@@ -256,8 +258,17 @@ FS_EXECUTE, FS_WRITE_FILE, FS_READ_FILE, FS_READ_DIR = 1 << 0, 1 << 1, 1 << 2, 1
 FS_MAKE_REG, FS_MAKE_DIR, FS_REFER, FS_TRUNCATE, FS_IOCTL_DEV, FS_RESOLVE_UNIX = 1 << 8, 1 << 7, 1 << 13, 1 << 14, 1 << 15, 1 << 16
 X86_64, AARCH64, I386 = 0xC000003E, 0xC00000B7, 0x40000003
 SOCKET = {X86_64: 41, AARCH64: 198}
+# (the kernel's numbers: arch/x86/entry/syscalls/syscall_64.tbl, include/uapi/asm-generic/unistd.h)
+CALLS = {X86_64: {"clone": 56, "clone3": 435, "unshare": 272, "setns": 308, "userfaultfd": 323, "keyctl": 250, "add_key": 248,
+                  "request_key": 249, "perf_event_open": 298, "bpf": 321},
+         AARCH64: {"clone": 220, "clone3": 435, "unshare": 97, "setns": 268, "userfaultfd": 282, "keyctl": 219, "add_key": 217,
+                   "request_key": 218, "perf_event_open": 241, "bpf": 280}}
 ALLOW, ERRNO = 0x7FFF0000, 0x00050000
-EACCES, ENOSYS = 13, 38
+EPERM, EACCES, ENOSYS = 1, 13, 38
+SIGCHLD, CLONE_VM, CLONE_FS, CLONE_FILES, CLONE_VFORK = 17, 0x100, 0x200, 0x400, 0x4000
+PTHREAD_FLAGS = 0x3D0F00   # (glibc's clone for a thread: VM, FS, FILES, SIGHAND, THREAD, SYSVSEM, SETTLS, the TIDs)
+CLONE_NEWTIME, CLONE_NEWNS, CLONE_NEWCGROUP, CLONE_NEWUTS = 0x80, 0x20000, 0x2000000, 0x4000000
+CLONE_NEWIPC, CLONE_NEWUSER, CLONE_NEWPID, CLONE_NEWNET = 0x8000000, 0x10000000, 0x20000000, 0x40000000
 W = FS_WRITE_FILE
 
 
@@ -281,6 +292,9 @@ def bpf_run(prog, arch, nr, arg0=0):
         if code == 0x20:
             check(k + 4 <= len(data) and k % 4 == 0, "a load outside seccomp_data")
             a = struct.unpack_from("<I", data, k)[0]
+            pc += 1
+        elif code == 0x54:
+            a &= k
             pc += 1
         elif code == 0x15:
             pc += 1 + (jt if a == k else jf)
@@ -426,8 +440,21 @@ def test_bpf(exe):
             check(bpf_run(prog, arch, sock, family) == want, "socket(%d) on %#x" % (family, arch))
         check(bpf_run(prog, arch, sock, (1 << 32) | 2) == ERRNO | EACCES, "AF_INET with high bits set")
         check(bpf_run(prog, arch, 425) == ERRNO | ENOSYS, "io_uring_setup refused")
-        for nr in (0, 1, 3, 42, 60, 202, 435):
+        for nr in (0, 1, 3, 42, 57, 60, 202):
             check(bpf_run(prog, arch, nr, 2) == ALLOW, "call %d allowed on %#x" % (nr, arch))
+        # (no namespace, and none of the kernel's riskier corners: the user namespace is the way to nf_tables)
+        nr = CALLS[arch]
+        check(bpf_run(prog, arch, nr["clone3"], 0) == ERRNO | ENOSYS, "clone3 is ENOSYS (glibc falls back to clone) on %#x" % arch)
+        for flags in (SIGCHLD, PTHREAD_FLAGS, CLONE_VM | CLONE_VFORK | SIGCHLD):
+            check(bpf_run(prog, arch, nr["clone"], flags) == ALLOW, "clone(%#x) allowed on %#x" % (flags, arch))
+        for flag in (CLONE_NEWNS, CLONE_NEWCGROUP, CLONE_NEWUTS, CLONE_NEWIPC, CLONE_NEWUSER, CLONE_NEWPID, CLONE_NEWNET):
+            check(bpf_run(prog, arch, nr["clone"], SIGCHLD | flag) == ERRNO | EPERM, "clone with %#x refused on %#x" % (flag, arch))
+            check(bpf_run(prog, arch, nr["unshare"], flag) == ERRNO | EPERM, "unshare(%#x) refused on %#x" % (flag, arch))
+        check(bpf_run(prog, arch, nr["unshare"], CLONE_NEWTIME) == ERRNO | EPERM, "unshare(CLONE_NEWTIME) refused")
+        check(bpf_run(prog, arch, nr["unshare"], CLONE_FS | CLONE_FILES) == ALLOW, "unshare of the files or the cwd allowed")
+        check(bpf_run(prog, arch, nr["clone"], (1 << 32) | SIGCHLD) == ALLOW, "clone's flags: the low 32 bits")
+        for name in ("setns", "userfaultfd", "keyctl", "add_key", "request_key", "perf_event_open", "bpf"):
+            check(bpf_run(prog, arch, nr[name], 0) == ERRNO | EPERM, "%s refused on %#x" % (name, arch))
         check(bpf_run(prog, I386, 102, 2) == ERRNO | ENOSYS and bpf_run(prog, I386, 359, 2) == ERRNO | ENOSYS,
               "another architecture's socketcall and socket refused")
         if arch == X86_64:

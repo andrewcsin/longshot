@@ -72,6 +72,12 @@ ssh-agent's or gpg-agent's, not anything else in `$XDG_RUNTIME_DIR`.
 (`AF_NETLINK`), nothing else: no IPv4, no IPv6, no raw packets, and no `io_uring` (whose sockets would get past the
 filter). From ABI 4 Landlock also refuses TCP through a socket the game was handed already open.
 
+**The kernel's riskier corners** (the same filter): no namespaces (`clone` and `unshare` with a namespace flag, `setns`;
+`clone3`, whose flags the filter cannot read, answers "not there", and the C library falls back to `clone`). A user
+namespace would make the game root of a network of its own, and so reach netlink's nf_tables and the rest of the kernel's
+root-only code. Nor `userfaultfd`, the keyrings (`keyctl`, `add_key`, `request_key`), `perf_event_open` or `bpf`, which the
+game does not use (`HOS_WATCH`'s data breakpoints are `perf_event_open`'s: they need `HOS_SANDBOX=0`).
+
 ## What stays open
 
 Landlock grew with the kernel. On an older one the game is still confined, with these left open (the log lists the ones

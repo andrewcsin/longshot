@@ -449,6 +449,15 @@ Names: an event's or registry's own part is a lower-case letter, then letters an
 `<owner>/<name>:<local>`; Longshot's registries are `keybinds`, `hud`, `markers`, `commands`, `items`, `locations`,
 `actors`. A mod's registry exists once it adds to it or watches it (`ArgumentError` "no such registry" before).
 
+The engine reads four of Longshot's (`api::services::shared`, spec 9.8's "The game resolves"): `keybinds` with every
+running mod's keybind settings (their clashes by key or by chord as a set), `commands` (the palette: a command run is an
+`Edit::Command` from the Mods tab, checked against the entry as it is and delivered first in the next together step,
+`"command", [id, args]`), `hud` (labels for the mods' HUD roots; the player's place for a root is kept in its mod's store
+as the host setting `$hudLayout` and applied where the UI's snapshot is built) and `markers` (the marker layer, made into
+world-layer shapes when its entries or the map change and published with the mods' shapes by `gfx_step`). The Mods tab
+sees them in `TabSnapshot::shared`, built at each publish of the tab. A malformed entry is left out of what the engine
+resolves, never refused at `add()`: the registries stay lists of values any mod reads.
+
 ### 2. The together step's network and IPC
 
 *Ported* (`api::services::net`, `host_sys::net`, `host/net_link.c`, `host/broker_net.c`), as below. The IPC endpoint

@@ -177,7 +177,21 @@ What stands in for something not in this tree yet, or binds what will move:
 - A mod's screen effects and world layer are drawn by the renderer (`gpu/vk/vk_effects.cpp` over `game_post_passes`'
   shader passes, reported back through `game_post_report`; `gpu/vk/vk_world_layer.cpp` over `game_world_draws`, with
   the World roots' depth test and `occlude="depth"` labels), but have not been seen in a game run yet. The player's
-  switch of an effect (the Mods tab, a mod's page) lasts for the session: it is the renderer's, not saved.
+  switch of an effect (the Mods tab, a mod's page) lasts for the session: it is the renderer's, not saved. The marker
+  layer (the registry `markers`, `api::services::shared`) is published as world-layer shapes with the mods' own (a
+  ring, a line up and a label, faded behind the scene), so the world layer draws it too.
+- Longshot's own registries as the engine resolves them (`api::services::shared`, the Mods tab's Keybinds, Commands and
+  HUD layout pages): the Keybinds page lists script mods' keybind settings and `keybinds` entries, not a native system
+  mod's keybind settings (the game's own settings rows have them), and not Longshot's own bindings (the Controls tab's);
+  a palette's `text` argument is always its default (the Mods tab types none). The pages are the Mods tab's own lines
+  (`gpu/vk/vk_menu.cpp`), not the menu model's rows, as the rest of the Mods tab is. None of it has run in the game.
+- `<Icon item>` reads an item's icon as `UI/Tex/Icon/<item>.bntx.zs` (`longshot-game`'s `textures.rs`, the path the
+  content stage writes a new item's icon to), its first plain 2D texture's level 0 through the renderer's decoder; not
+  seen in a game run, so an item whose icon the game keeps elsewhere shows an empty place.
+- `longshot/capture`'s thumbnails are asked of the renderer in the mods' UI snapshot (version 11's `captures`) and
+  answered through `game_ui_post` (`MKWVK_UI_EVENT_CAPTURED`), copied at the control bridge's shot's point of the
+  present (`vk_replay.cpp` `thumb_ask`); not run in the game yet. A frame generated between the game's is never the one
+  copied.
 - The mods are found in `game_init` (the loader's scan, which needs no main thread), but the mod runtime is made at the
   first acquire phase (it belongs to the main thread), which starts them; `game_shutdown`
   writes the mods' stores but does not tell the mods (no main thread there). Workers get services of their own over

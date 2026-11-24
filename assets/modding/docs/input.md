@@ -46,6 +46,10 @@ if (turbo.held()) { /* ... */ }
   pad zl+zr`) and its first press (`action turbo pressed, its first time (by key T)`): when a key seems to do nothing,
   the log says whether it reached your mod.
 - An action is a handle: `turbo.release()`, or the end of a `using` block, ends it.
+- Two mods (or one) whose keys or chords are the same both act on them. The Mods tab's **Keybinds** page lists every
+  running mod's keybind settings side by side, marks those that share a key or a chord, and rebinds each in place; a key
+  the mod binds another way joins the list as an entry of the registry `keybinds`
+  ([Longshot's own registries](mods-together.md#longshots-own-registries)).
 
 ## Reading the controller
 

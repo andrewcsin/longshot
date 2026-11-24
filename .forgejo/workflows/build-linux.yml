@@ -1,5 +1,5 @@
-# longshot-builder for Linux (docs/dev/reference/builder.md, "What a release carries"): longshot-builder-<version>-linux-x64, one static program
-# (musl, the dist profile: scripts/longshot_builder.py) that carries everything a player's PC builds the game with: the
+# longshot-builder for Linux (docs/dev/reference/builder.md, "What a release carries"): longshot-builder-<version>-linux-x64, one program
+# (linked against glibc 2.35, tools.lock's sysroot, the game's own floor; the dist profile: scripts/longshot_builder.py) that carries everything a player's PC builds the game with: the
 # sources, the release's third-party objects, RenHDrum's library and the build tools (tools.lock's linux-x64 bundle),
 # unpacked into its cache at the first use (build-driver's sources.rs). Built in Ubuntu 22.04, the oldest system the game
 # it builds is for (glibc 2.35: RenHDrum's library is linked here). No game data is involved.
@@ -47,7 +47,7 @@ jobs:
       - name: Package installs without fsync
         run: echo force-unsafe-io > /etc/dpkg/dpkg.cfg.d/force-unsafe-io
       # (git for the version, curl and xz for the downloads, zstd for the pack and the deltas (1.4.8: --patch-from), Python
-      # for the scripts, gcc for the links: RenHDrum's against this glibc, longshot-builder's with musl's start files)
+      # for the scripts, gcc for the links: RenHDrum's and the runner's longshot-builder against this glibc (2.35))
       - name: System packages
         env:
           DEBIAN_FRONTEND: noninteractive
@@ -126,7 +126,8 @@ jobs:
           --out "$RUNNER_TEMP/renhdrum/renhdrum.so"
 
       # (what the program carries: the sources, the objects, RenHDrum's library, the tools, each part a zstd member of its
-      # own (`longshot-builder dev release sources`); then the program, static, the dist profile, with it inside)
+      # own (`longshot-builder dev release sources`); then the program, the dist profile, with it inside, linked by the
+      # bundle's clang against its sysroot (glibc 2.35, as the game; its windows load X11 or Wayland at run time))
       - name: longshot-builder-<version>-linux-x64
         run: |
           "$RUNNER_TEMP/host/longshot-builder" dev release sources --out "$RUNNER_TEMP/sources.pack" --version "$TAG" \
@@ -134,7 +135,8 @@ jobs:
             --add "third_party/renhdrum/renhdrum.so=$RUNNER_TEMP/renhdrum/renhdrum.so" --tools "$BUNDLE/tools"
           mkdir -p dist
           python3 -I scripts/longshot_builder.py build --target linux --profile dist --cache "$RUNNER_TEMP/rust" \
-            --sources "$RUNNER_TEMP/sources.pack" --out "dist/longshot-builder-$TAG-linux-x64" --jobs "$(nproc)"
+            --sources "$RUNNER_TEMP/sources.pack" --out "dist/longshot-builder-$TAG-linux-x64" --jobs "$(nproc)" \
+            --linker "$BUNDLE/tools/llvm/bin/clang" --sysroot "$BUNDLE/tools/sysroot"
           ls -l dist
 
       # (a player's build from the program itself, with no game and nothing beside it, up to where the lifted game is

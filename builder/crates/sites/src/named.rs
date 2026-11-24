@@ -109,8 +109,10 @@ pub fn game_list(text: &str) -> BTreeMap<String, String> {
         if line == "}" {
             break;
         }
+        // (a trailing comment and the last line's missing comma are Rust's to allow: both taken)
+        let line = line.split_once("//").map_or(line, |(code, _)| code.trim_end());
         let Some((id, rest)) = line.split_once(" = \"") else { continue };
-        let Some(name) = rest.strip_suffix("\",") else { continue };
+        let Some(name) = rest.strip_suffix("\",").or_else(|| rest.strip_suffix('"')) else { continue };
         if !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && !name.contains('"') {
             out.insert(id.to_string(), name.to_string());
         }
@@ -258,6 +260,13 @@ mod tests {
         assert_eq!(list.len(), 2);
         assert_eq!(list["items_pouchAdd"], "items.pouchAdd");
         assert_eq!(list["flags_manager"], "flags.manager");
+        let text = "locations! {\n    a_b = \"a.b\", // (a note)\n    c_d = \"c.d\"\n}\n";
+        let list = game_list(text);
+        assert_eq!(
+            (list["a_b"].as_str(), list["c_d"].as_str()),
+            ("a.b", "c.d"),
+            "a trailing note, a last line's comma"
+        );
     }
 
     #[test]

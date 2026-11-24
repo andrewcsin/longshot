@@ -933,14 +933,19 @@ fn patch_doc(b: &mut Build<'_>, doc: &mut Document, p: &Patch, what: &str, depth
 // ---- removals: what the actor's own behaviour trees name
 
 /// Whether `word` stands in `s` as CamelCase words do ("Liftable" in "QueryLiftableIsBindState"). Words under three
-/// letters say too little and are never found.
+/// letters say too little and are never found. A word starts the name, or follows a `_` or a digit, or (a capital
+/// first) a lower-case letter: one in lower case after a lower-case letter is the middle of another word ("liftable"
+/// in "QueryUnliftableState"), which the C took.
 fn word_in(s: &str, word: &str) -> bool {
     let (s, w) = (s.as_bytes(), word.as_bytes());
     if w.len() < 3 {
         return false;
     }
     (0..s.len()).filter(|&i| s[i..].starts_with(w)).any(|i| {
-        let start = i == 0 || s[i - 1].is_ascii_lowercase() || s[i - 1] == b'_' || s[i - 1].is_ascii_digit();
+        let start = i == 0
+            || (s[i - 1].is_ascii_lowercase() && !w[0].is_ascii_lowercase())
+            || s[i - 1] == b'_'
+            || s[i - 1].is_ascii_digit();
         let end = s.get(i + w.len()).is_none_or(|&e| e.is_ascii_uppercase() || e == b'_');
         start && end
     })

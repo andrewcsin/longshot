@@ -117,6 +117,7 @@ dependencies = [
  "game-sites",
  "guest",
  "host-sys",
+ "mods-stamp",
  "oot",
  "schema",
  "serde",
@@ -502,8 +503,10 @@ dependencies = [
  "build-core",
  "game-files",
  "image 0.1.0",
+ "image",
  "launcher-profile",
  "lift",
+ "mods-stamp",
  "ruzstd",
  "schema",
  "serde",
@@ -1591,11 +1594,13 @@ dependencies = [
  "build-core",
  "libc",
  "lz4_flex",
+ "mods-stamp",
  "ruzstd",
  "serde",
  "serde_json",
  "sha2",
  "windows-sys 0.59.0",
+ "windows-sys",
 ]
 
 [[package]]
@@ -2925,6 +2930,14 @@ dependencies = [
  "oxc_span",
  "serde_json",
  "thiserror",
+]
+
+[[package]]
+name = "mods-stamp"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

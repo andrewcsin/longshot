@@ -194,6 +194,24 @@ unsafe extern "C" {
     pub static hos_present_count: AtomicI64;
     /// `"<release> (source <fingerprint>)"`.
     pub fn hos_version() -> *const c_char;
+    /// host/zs.c: a host file read and decoded whole (with the game's zstd dictionaries), at most `limit` bytes decoded
+    /// (malloc'd, freed with `hos_free`; `*n` its size); null when none, larger, or not zstd.
+    pub fn hos_zs_read(path: *const c_char, n: *mut usize, limit: usize) -> *mut u8;
+    /// host/nn_fs.c: the save folder's host path into `out`, held until `hos_fs_save_end`: 1, or 0 before the game
+    /// mounted it.
+    pub fn hos_fs_save_root(out: *mut c_char, cap: usize) -> c_int;
+    /// host/nn_fs.c: lets go of what `hos_fs_save_root` held.
+    pub fn hos_fs_save_end();
+    /// host/hos_mem.c: the class of guest memory `[addr, addr + size)` is wholly in (1 the image, 2 the system region,
+    /// 3 the heap, 4 an address region), 0 when it is not wholly mapped.
+    pub fn hos_mem_region(addr: u64, size: u64) -> c_int;
+    /// host/nn_applet.c: the game's language as the player chose it (`"en-US"`, `"fr"` ...).
+    pub fn hos_game_language() -> *const c_char;
+    /// host/nn_video.c: every movie's totals this session, for the performance summary (five numbers).
+    pub fn hos_movie_stats(out: *mut i64);
+    /// host/hos_main.c: the screens kept whole, as the renderer's Ultrawide menus row (or `HOS_WIDE_KEEP`) set it at
+    /// this present (a C `volatile uint32_t`).
+    pub static hos_wide_keep_mask: core::sync::atomic::AtomicU32;
     /// Main's guest address (the lift's gen/image.c), 0 when the build has no main.
     pub static hos_main_base: u64;
     /// Main's size in bytes.

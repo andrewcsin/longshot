@@ -438,3 +438,55 @@ fn exefs_notes() {
     assert_eq!(exefs_note(&e, true), "3 ExeFS patch files are for another game version. ");
     assert_eq!(fnv32(b""), 0x811C_9DC5);
 }
+
+#[test]
+fn a_mods_own_sites_wait_for_the_players_yes_then_for_a_build() {
+    let disk = Arc::new(MemDisk::new());
+    disk.put("/g/mods/a/hook/mod.json", script_mod("a/hook", ""));
+    disk.put("/g/mods/a/hook/sites.toml", "[sites.one]\n");
+    disk.put("/u/mods.json", "{\"mods\":[{\"id\":\"a/hook\",\"enabled\":true}]}");
+    let hash = format!("sha256:{}", crate::system::hex(&crate::system::sha256(b"[sites.one]\n")));
+    let main = MainThread::for_tests();
+    let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+    let mut l = Loader::new(config(&disk, Vec::new()));
+    l.start(&main, &mut services);
+    assert_eq!(l.rows()[0].state, State::Held);
+    assert!(!l.rows()[0].live, "its code is the start's");
+    let row = l.tab().snapshot(false).rows[0].clone();
+    assert!(row.asks && !row.build);
+    assert!(row.warning.contains("a/hook brings code of its own"), "{}", row.warning);
+    l.tab().edit(Edit::Accept { id: "a/hook".into() });
+    let mut s = Scripts::default();
+    l.frame(&main, &mut services, &mut s);
+    let trust = disk.text("/u/mods-trust.json").expect("the yes is kept");
+    assert!(trust.contains(&hash), "{trust}");
+    let row = l.tab().snapshot(false).rows[0].clone();
+    assert!(!row.asks && row.build && row.warning.is_empty());
+    assert!(s.started.is_empty(), "held until the game is built with its sites");
+    // (the next start, after a build that took its sites as they are)
+    disk.put("/g/mod_sites.txt", format!("# mod_sites.txt 2: test\na/hook\t{hash}\tone\t3\tworker\tevent\tafter\t0\t-\t-\t-\t\n"));
+    let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+    let mut l = Loader::new(config(&disk, Vec::new()));
+    l.start(&main, &mut services);
+    assert_eq!(l.rows()[0].state, State::Pending);
+    let row = l.tab().snapshot(false).rows[0].clone();
+    assert!(!row.asks && !row.build);
+}
+
+#[test]
+fn the_prompts_answer_is_an_edit_made_at_the_next_frame() {
+    let disk = Arc::new(MemDisk::new());
+    disk.put("/g/mods/a/hud/mod.json", script_mod("a/hud", "\"storage\""));
+    disk.put("/u/mods.json", "{\"mods\":[{\"id\":\"a/hud\",\"enabled\":true}]}");
+    let main = MainThread::for_tests();
+    let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+    let mut l = Loader::new(config(&disk, Vec::new()));
+    l.start(&main, &mut services);
+    let serial = l.tab().snapshot(false).prompt.clone().expect("the game asks").serial;
+    l.tab().edit(Edit::Answer { serial: serial + 1, allow: true }); // (not the one waiting: ignored)
+    l.tab().edit(Edit::Answer { serial, allow: true });
+    let mut s = Scripts::default();
+    l.frame(&main, &mut services, &mut s);
+    l.frame(&main, &mut services, &mut s);
+    assert_eq!(s.started, ["a/hud"]);
+}

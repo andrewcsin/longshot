@@ -17,12 +17,14 @@ use super::{
 /// What the mod holds of the UI's permissions (a mount's surface needs its own).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct UiGrants {
-    /// `ui.hud`: HUD and World roots.
+    /// `ui.hud`: HUD roots.
     pub hud: bool,
     /// `ui.window`: windows.
     pub window: bool,
     /// `ui.settings`: the settings page and the debug page.
     pub settings: bool,
+    /// `gfx.world`: World roots, drawn in the scene (spec 10.2).
+    pub world: bool,
 }
 
 impl UiGrants {
@@ -30,7 +32,8 @@ impl UiGrants {
     #[must_use]
     pub fn allows(self, s: Surf) -> bool {
         match s {
-            Surf::Hud | Surf::World => self.hud,
+            Surf::Hud => self.hud,
+            Surf::World => self.world,
             Surf::Window => self.window,
             Surf::Settings | Surf::Debug => self.settings,
             Surf::Slot => self.hud || self.window || self.settings,

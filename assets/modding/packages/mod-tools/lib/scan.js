@@ -183,8 +183,8 @@ for (const h of schema.handles ?? [])
         if (fn.name === m.name && fn.permission && fn.permission !== "none" && fn.params?.[0]?.type?.kind === "handle"
             && fn.params[0].type.name === h.name)
           HANDLE_METHODS.set(m.name, fn.permission);
-// A mount() of a root needs the permission of its surface (host/modapi/ui.c)
-const UI_SURFACES = new Map([["Hud", "ui.hud"], ["World", "ui.hud"], ["Window", "ui.window"], ["SettingsPage", "ui.settings"],
+// A mount() of a root needs the permission of its surface (api::services::ui's Surf::permission)
+const UI_SURFACES = new Map([["Hud", "ui.hud"], ["World", "gfx.world"], ["Window", "ui.window"], ["SettingsPage", "ui.settings"],
   ["DebugPage", "ui.settings"]]);
 
 /** The permission the member at path needs, its longest known prefix's ("game.update.on" -> game.update's), or null. */

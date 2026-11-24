@@ -512,7 +512,7 @@ name = "ui.hud"
 risk = "low"
 told = "Can draw on your screen over the game"
 since = "0.1"
-host = "longshot/ui's mount() of a Hud or a World (api::services::ui)"
+host = "longshot/ui's mount() of a Hud (api::services::ui)"
 
 [[permission]]
 name = "ui.window"
@@ -533,9 +533,9 @@ name = "gfx.world"
 risk = "low"
 told = "Can draw its own shapes and labels in the game's world"
 since = "0.1"
-# (spec 10.1, 12.4.) Low, as ui.hud: what it adds is drawing, as data the game checks and caps (api::services::gfx)
-# and the renderer's own pipeline draws (gpu/vk/vk_world_layer.cpp); no shader of the mod's, and nothing read back
-# (docs/modding/world.md).
+# (spec 10.1, 10.2, 12.4.) Low, as ui.hud: what it adds is drawing, as data the game checks and caps (api::services::gfx,
+# and longshot/ui's mount() of a World: api::services::ui) and the renderer's own pipeline draws in the scene
+# (gpu/vk/vk_world_layer.cpp); no shader of the mod's, and nothing read back (docs/modding/world.md).
 
 [[permission]]
 name = "gfx.shader"

@@ -36,9 +36,9 @@
   const game = api.game, L = api.longshot, P = api.permissions;
   // (each surface's permission, spec 11.6: the host refuses a mount without it, so it is asked here first and the mod gets
   //  a PermissionError naming it; a slot is drawn in another mod's surface, and takes any of the three)
-  // (World is drawn with the HUD, over the picture: ui.hud's, docs/modding/ui.md "World"; a debug page is a page of the
-  //  mod's the player opens from the Mods tab, as its settings page: ui.settings's)
-  const PERMISSION_OF = { hud: "ui.hud", window: "ui.window", settings: "ui.settings", debug: "ui.settings", world: "ui.hud" };
+  // (World is drawn in the scene by the world layer, tested against its depth: gfx.world's, docs/modding/ui.md "World";
+  //  a debug page is a page of the mod's the player opens from the Mods tab, as its settings page: ui.settings's)
+  const PERMISSION_OF = { hud: "ui.hud", window: "ui.window", settings: "ui.settings", debug: "ui.settings", world: "gfx.world" };
   const UI_PERMISSIONS = ["ui.hud", "ui.window", "ui.settings"];
   const MAX_ID = 2147483647;
   const RENDER_PASSES = 50;   // re-renders of one flush before it is called an update loop
@@ -1712,7 +1712,8 @@
 
   /** World: its children placed over the game's picture above a point of the world (at: a position, or an actor the
    *  host follows each frame with no script running), offset metres from it, shown within maxDistance metres of the
-   *  camera (30 by default) and faded out over the last `fade` metres; display only (ui.hud, docs/modding/ui.md) */
+   *  camera (30 by default) and faded out over the last `fade` metres, hidden where the scene is in front of it as
+   *  `occlude` says; display only (gfx.world, docs/modding/ui.md) */
   function World(props) {
     const p = {};
     for (const k of keysOf(props))

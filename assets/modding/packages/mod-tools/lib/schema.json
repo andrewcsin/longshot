@@ -1,6 +1,6 @@
 {
  "generated": "game/tools/schema-gen from game/modapi/schema/*.toml; do not edit",
- "schemaSha256": "3e7badedf0a5f11e1744d3feaf53189dd9106e8fcb116b216e71dde106f49c1d",
+ "schemaSha256": "5d2bc4d5f7323718dd1d2280a3451c5a7c906c7c4575f617ca49bb68b279b20a",
  "version": "0.1",
  "modules": [
   {
@@ -480,7 +480,7 @@
    "risk": "low",
    "told": "Can draw on your screen over the game",
    "since": "0.1",
-   "host": "longshot/ui's mount() of a Hud or a World (api::services::ui)",
+   "host": "longshot/ui's mount() of a Hud (api::services::ui)",
    "system": false
   },
   {

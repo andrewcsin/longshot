@@ -96,7 +96,11 @@ pub fn read_file(root: &Path, rel: &str, max: usize) -> Result<Vec<u8>, String> 
 /// Whether `rel` is a file in `root`: a cheap look, for an import's resolution (the read says the rest).
 #[must_use]
 pub fn file_is(root: &Path, rel: &str) -> bool {
-    !rel.is_empty() && std::fs::symlink_metadata(joined(root, rel)).is_ok_and(|m| m.is_file())
+    // (each part a name a mod's file may have, as read_file checks: on Windows a ".." or "C:" part would look outside
+    // the mod's folder, and say whether a file is there)
+    !rel.is_empty()
+        && rel.split('/').all(part_ok)
+        && std::fs::symlink_metadata(joined(root, rel)).is_ok_and(|m| m.is_file())
 }
 
 fn hidden(p: &str) -> bool {
@@ -369,6 +373,14 @@ impl Scan<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_look_at_a_file_takes_only_a_mods_names() {
+        let root = std::env::temp_dir();
+        assert!(!file_is(&root, "../x.js"));
+        assert!(!file_is(&root, "a/c:x.js"));
+        assert!(!file_is(&root, "a//x.js"));
+    }
 
     #[test]
     fn names_every_system_holds() {

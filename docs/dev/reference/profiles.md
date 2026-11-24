@@ -88,9 +88,9 @@ saves are kept in <folder> (LONGSHOT_PROFILE)` and a `profile:` line for the sta
 presses through the title to the slot.
 
 The switch comes from the real environment: `longshot_env.txt` cannot set it (it names a folder). (Not
-`HOS_PROFILE`: `HOS_PROFILE=1` is the [profiling mode](profiling.md).) The game folder says it plays profiles and
-keeps saves where it is told: `longshot_version.txt`'s `features=` lists `profile` (`game/features.txt`, [the game
-folder](builder.md#the-game-folder)). `save_dir`, which said the game took `HOS_SAVE_DIR`, is gone with that switch.
+`HOS_PROFILE`: `HOS_PROFILE=1` is the [profiling mode](profiling.md).) The game says it plays profiles and keeps
+saves where it is told: `longshot-builder info`'s `capabilities.game` lists `profile` (the tree's `game/features.txt`,
+kept in the build record; [the game folder](builder.md#the-game-folder)). `save_dir`, which said the game took `HOS_SAVE_DIR`, is gone with that switch.
 
 ## An unusable profile folder
 

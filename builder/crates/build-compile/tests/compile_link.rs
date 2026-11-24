@@ -13,8 +13,19 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+/// A tool on PATH the tests compile or link with; a test fails without it, unless `LONGSHOT_NO_CLANG=1` says to pass
+/// over what needs it (the rule lift's, llvm's and site_hooks' tests follow), so a PC or CI job that lacks it does not
+/// pass these checks without running them.
+fn tool(name: &str) -> Option<PathBuf> {
+    let found = build_compile::toolchain::which(name);
+    if found.is_none() && std::env::var("LONGSHOT_NO_CLANG").as_deref() != Ok("1") {
+        panic!("no {name} to compile and link the tests' files with (LONGSHOT_NO_CLANG=1 passes over these checks)");
+    }
+    found
+}
+
 fn clang() -> Option<PathBuf> {
-    build_compile::toolchain::which("clang")
+    tool("clang")
 }
 
 #[derive(Clone, Default)]
@@ -103,7 +114,7 @@ fn write_old(path: &Path, text: &str) {
 #[test]
 fn an_unchanged_rebuild_compiles_nothing_and_a_change_compiles_what_it_touches() {
     let Some(cc) = clang() else { return };
-    if build_compile::toolchain::which("ld.lld").is_none() {
+    if tool("ld.lld").is_none() {
         return;
     }
     let d = Path::new(env!("CARGO_TARGET_TMPDIR")).join("compile_link");

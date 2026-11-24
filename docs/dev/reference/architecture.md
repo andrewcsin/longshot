@@ -74,7 +74,7 @@ Each stage is cached by exactly what makes it, and the caches outlive a builder 
 | An object | the object store `<store>/compile/` | the compiler's identity, the flags, the source's content, every header it read |
 | A link | `build/` | what it reads and writes |
 | An asset | the work folder | exactly the romfs files and repository assets it is made from |
-| The shader caches | the game folder's `cache/`, the shader store | the shader translator's stamp (its sources' tokens) |
+| The shader caches | the shader cache folder (play's: `<cache>/shaders/<translator stamp>/<driver>/`, [where things are](build.md#where-things-are); else the game folder's `cache/`), the shader store | the shader translator's stamp (its sources' tokens), the drivers and GPUs |
 
 No path, builder version or build-wide option is in a key, so one mod, site or patch change rebuilds only what it
 changed, and a new builder release reuses the object store ([the builder](builder.md#the-compile)).
@@ -134,8 +134,11 @@ it was. What the game writes at run time goes in two subfolders, which the host 
 `gpu/vk/vk_paths.h`):
 
 - `cache/`: the program cache (`longshot_programs.bin` and `.idx`), pipeline caches, this PC's pipeline state list
-  (`longshot_pipeline_states.bin`) and `longshot_driver_faults.txt`. The caches are made for this build and GPU, so they
-  can be deleted. Deleting the driver faults file sends the programs that crashed the driver's compiler to it again, and
+  (`longshot_pipeline_states.bin`) and `longshot_driver_faults.txt`. The caches are made for this translator and GPU, so
+  they can be deleted. A game longshot-builder starts for a profile keeps all of them in the shared shader cache folder
+  instead (`LONGSHOT_SHADER_CACHE`: `<the builder's cache>/shaders/<translator stamp>/<driver>/`, every build of that
+  translator on this driver sharing it; `vk_paths.h` `cache_path`), and its `cache/` holds only what the build put
+  there. Deleting the driver faults file sends the programs that crashed the driver's compiler to it again, and
   deleting the state list loses the pipelines this PC's play recorded.
 - `logs/`: logs and traces.
 

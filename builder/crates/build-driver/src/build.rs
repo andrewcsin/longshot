@@ -407,11 +407,23 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
     // (one memory gate for the build: the compile's jobs and the shader preparation beside them)
     let gate = std::sync::Arc::new(build_core::memory::Gate::from_env());
     compile_opts.gate = Some(gate.clone());
+    // (a game folder built for a profile (play's) keeps its shaders in the shared shader cache folder, by the tree's
+    // translator stamp and this PC's drivers: shaders.rs shared_dir, as play tells the game)
+    let shared = o
+        .stamp
+        .as_ref()
+        .filter(|_| windows == cfg!(windows))
+        .and_then(|_| crate::tools::stamps(&p.root).ok())
+        .zip(shaders::driver_id(env))
+        .and_then(|((_, translator), driver)| {
+            shaders::cache_dir(&layout::cache_root(crate::env_os), &translator, &driver)
+        });
     let early = shaders::Early::new(
         o.prepare_shaders,
         windows,
         env,
         &p.out,
+        shared.as_deref(),
         &p.work.finish(),
         &p.work.dir.join("prepare"),
         &fetched.files,
@@ -571,6 +583,12 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
     }
     if let Err(e) = build_assets::seed_pipelines(&p.root, &p.out, r) {
         r.warn("asset_not_made", format!("Not made: the seed pipeline list ({e}). The game does without."));
+    }
+    // (and into the shared shader cache folder, where the game reads its pipeline notes when play starts it)
+    if let Some(dir) = &shared
+        && let Err(e) = build_assets::seed_pipelines_in(&p.root, dir, None, r)
+    {
+        r.warn("asset_not_made", format!("Not made: the seed pipeline list in {} ({e}).", dir.display()));
     }
     r.progress(0.3);
     let list = p.out.join("exefs_patches.txt");

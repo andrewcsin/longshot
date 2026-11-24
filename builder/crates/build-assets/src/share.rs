@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 
 /// The issue the zip goes to.
 pub const ISSUE_URL: &str = "https://git.magicbean.dev/MagicBeanDev/Longshot/issues/14";
-/// The list, in the game folder's `cache/`.
+/// The list, in the shader cache folder (the game folder's `cache/`, or the shared one: gpu/vk/vk_paths.h cache_path).
 pub const LIST: &str = "longshot_pipeline_states.bin";
 /// The report, in the zip.
 pub const REPORT: &str = "longshot_pipeline_report.txt";
@@ -461,7 +461,14 @@ pub struct Shared {
 /// The zip for the issue, `longshot-pipelines-<date>.zip` in `out_dir` (default: the Downloads folder), from the game
 /// folder `folder`. A player error when the list is missing or not one to share (nothing written then).
 pub fn make_zip(folder: &Path, out_dir: Option<&Path>) -> Result<Shared> {
-    let (data, recs) = read_list(&list_path(folder))?;
+    make_zip_in(folder, None, out_dir)
+}
+
+/// [`make_zip`], the list read from the shader cache folder `cache` when it has one (the shared one play's game keeps
+/// its caches in), else from the game folder ([`list_path`]).
+pub fn make_zip_in(folder: &Path, cache: Option<&Path>, out_dir: Option<&Path>) -> Result<Shared> {
+    let list = cache.map(|c| c.join(LIST)).filter(|l| l.is_file()).unwrap_or_else(|| list_path(folder));
+    let (data, recs) = read_list(&list)?;
     let text = template(&details(folder, &recs));
     let note = format!(
         "Attach this zip to a comment on {ISSUE_URL} and paste the lines below into it, with where you played filled in.\n\

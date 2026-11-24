@@ -1387,7 +1387,7 @@ bool pcache_load_off() {
 /// the file not read (pcache_load_off) they are judged too: a start that reads it would judge them the same
 bool pcache_drop_stale() {
     static const bool dropped = [] {
-        const std::string dir = cache_path("");   // (where pcache_init keeps them: the game folder's cache/, vk_paths.h)
+        const std::string dir = cache_path("");   // (where pcache_init keeps them: the shader cache folder, vk_paths.h)
         const pcache_stamp::Dropped gone = pcache_stamp::check(dir, program_cache_stamp(), pipelines_stamp_ok);
         if (gone.carried && gone.base)
             logf("vk: pipeline cache: another translator's (%llu MB, %llu MB when a precompile last finished alone) carried: most of "
@@ -1404,7 +1404,7 @@ bool pcache_drop_stale() {
 }
 void pcache_init() {
     if (pcache) return;
-    const std::string dir = pcache_dir = cache_path("");   // (the game folder's cache/, with its separator: vk_paths.h)
+    const std::string dir = pcache_dir = cache_path("");   // (the shader cache folder, with its separator: vk_paths.h)
     if (const size_t removed = PipelineCacheFile::cleanup_temporaries(dir))
         logf("vk: pipeline cache: %zu old temporary files removed", removed);
     pcache_path = dir + "longshot_vk_pipelines.bin";

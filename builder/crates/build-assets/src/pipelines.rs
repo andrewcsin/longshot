@@ -510,12 +510,17 @@ pub fn ship(dir: &Path, game: &Path, log: &mut dyn FnMut(String)) -> Result<usiz
 /// a list the folder has from the same build is kept (it grows as the player plays). One loose beside the game goes
 /// into `cache/` first, as the game's own start moves it. Whether it was written.
 pub fn seed(seed: &Path, game: &Path) -> Result<bool> {
+    seed_into(seed, &game.join("cache"), Some(game))
+}
+
+/// [`seed`] into the shader cache folder `cache` (the game folder's `cache/`, or the shared one), the loose list of
+/// game folder `game` moved in first when it has one.
+pub fn seed_into(seed: &Path, cache: &Path, game: Option<&Path>) -> Result<bool> {
     let Ok(data) = std::fs::read(seed) else { return Ok(false) };
-    let cache = game.join("cache");
     let dst = cache.join("longshot_pipelines.bin");
-    let loose = game.join("longshot_pipelines.bin");
-    std::fs::create_dir_all(&cache).at(&cache)?;
-    if loose.is_file() && !dst.exists() {
+    std::fs::create_dir_all(cache).at(cache)?;
+    let loose = game.map(|g| g.join("longshot_pipelines.bin"));
+    if let Some(loose) = loose.filter(|l| l.is_file() && !dst.exists()) {
         let _ = std::fs::rename(&loose, &dst);
     }
     let stamp = &data[..data.len().min(8)];

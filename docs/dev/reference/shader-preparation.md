@@ -1,7 +1,9 @@
 # The shader preparation at a build
 
 How a build prepares the game's shaders before the first start, what happens when the GPU driver dies or hangs on one
-of them, and the files this leaves in the game folder's `cache/`.
+of them, and the files this leaves in the shader cache folder: the game folder's `cache/`, or for a game folder built
+for a profile (play's) the shared one in the builder's cache, `<cache>/shaders/<translator stamp>/<driver>/`, which the
+game is told in `LONGSHOT_SHADER_CACHE` ([where things are](build.md#where-things-are)).
 
 ## The run
 

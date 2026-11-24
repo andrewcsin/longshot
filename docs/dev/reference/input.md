@@ -102,6 +102,22 @@ it: position and window size in physical pixels, held buttons, pending presses a
 
 The Insert menu works in swapchain coordinates, independent of the game's letterbox (`vk_menu_hit.h`).
 
+## The mods' controller
+
+Script mods read and change the pad through `longshot/input` (the game side's input service, `game/crates/api`), which
+reaches the host through `host/game_host.h`'s `hos_pad_*`, `hos_pointer_*` and `hos_rumble_mod`:
+
+- **The watch, a replacement, presses.** [`host/pad_mods.c`](../../../host/pad_mods.c)'s hook runs in `npad_states`
+  after the player's own bindings and the frame step: the player's read is recorded while a mod reads the pad, then a
+  mod's replacement (`input.pad.intercept`), the buttons an action keeps (`consume`) and the buttons held until a time
+  (`input.press`) are applied, on whichever thread reads. Records cross under a sequence count in 8-byte atomics; with
+  no mod using input the hook is one load. A replacement lapses 250 ms after it was set, so the player's own input is
+  back if the game side stops setting it.
+- **The pointer capture.** While a mod's capture holds the mouse, the mouse look (`mouse_stick`, `mouse_native.c`) leaves
+  the captured mouse's motion, and the mod takes it at the Mouse sensitivity (`hos_pointer_take`).
+- **Rumble.** `pad_sdl.c`'s poll plays a mod's level on both motors while it lasts, over the game's own, at the
+  Vibration strength. Pads that RenHDrum plays (HD rumble, voice coils) keep the game's own.
+
 ## Input recordings
 
 An input recording writes down what the player's input does to the game, where it reaches it, and gives it back: the
@@ -236,5 +252,6 @@ Scripted input for test runs (`HOS_INPUT_SCRIPT`, `HOS_INPUT_LIVE`) is in [devel
 | `tests/test_plus_binding.py` | Plus's default keys and a pad's A: Enter (Steam Input's Desktop layout key for A) does not open the pause, the pad still maps by position |
 | `tests/test_input_movie.py` | Input recordings: the format, the recorder, playback, the frame alignment, loads, actions and rows, drift correction and divergence, starting and stopping at run time, routes |
 | `tests/test_routes.py` | Routes hold only what a route may (`assets/routes/`) |
+| `tests/test_mouse_stick.py` | The mouse as the right stick, and a mod's pointer capture leaving it the mouse's motion |
 
 None of these needs a controller; check a physical device in the game.

@@ -104,9 +104,8 @@ outputs are written with `cargo run -p schema-gen` (`--check` compares).
 What stands in for something not in this tree yet, or binds what will move:
 
 - `crates/host-sys/src/ffi.rs` binds `host/game_host.h` by its own names (no stand-in names). What the header has no
-  function for answers as a host without it: the network engine (never available, every open refused), the mod
-  API's controller watch, presses, rumble and pointer capture (no read, nothing applied); BC7 blocks are encoded in
-  Rust (mode 6: the C's bc7enc is not in this tree).
+  function for answers as a host without it: the network engine (never available, every open refused); BC7 blocks
+  are encoded in Rust (mode 6: the C's bc7enc is not in this tree).
 - `hos_site_callee` is a C thread-local the lifted code writes, the host's (`host/game_call.c`); the chains read and
   set it through `hos_site_callee_get` and `_set`.
 - `host_sys::sites` binds the host's C callbacks the core installs on sites: the zstd decodes (`host/hos_zstd.c`) and

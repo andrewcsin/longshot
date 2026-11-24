@@ -243,7 +243,7 @@ fn ipc_needs_the_permission_and_the_endpoint_declared() {
     host_sys::fake::reset();
     let mut s = Services::for_tests(Arc::new(MemDisk::new()));
     let m = manifest(
-        r#"{"id":"system/d","name":"D","version":"1.0.0","permissions":["ipc"],"ipc":["unix:/tmp/d-{0-9}"]}"#,
+        r#"{"id":"system/d","name":"D","version":"1.0.0","api":"0.3","runtime":"js","entry":"main.js","permissions":["ipc"],"ipc":["unix:/tmp/d-{0-9}"]}"#,
         Reader::System,
     );
     let me = ModId::new("system/d");

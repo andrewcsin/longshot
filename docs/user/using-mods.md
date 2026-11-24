@@ -52,7 +52,8 @@ With the game closed you can also rename a mod's folder so that it starts with `
 back. Delete the folder to remove the mod for good.
 
 The tab's switches and order are kept in `mods.json`, beside your settings file (`longshot_options.ini`),
-so an update of the game keeps them.
+so an update of the game keeps them. Played from a launcher profile, they are the profile's own: its `profile.json`,
+in the profile's folder with its `mods/` and its saves.
 
 `longshot_mods.txt`, where much older builds kept the list, is no longer read. If your game folder still has one and
 no `mods.json` was ever made from it (no `longshot_mods.txt.imported` beside it), its order and switches are not
@@ -120,7 +121,9 @@ not, so such a mod can look half there (a menu page that does nothing). Import i
 The build notes which mods' code it built in, so the builder can tell when your mods need another build. When the
 builder started the game and you turn on, or accept, a mod in the Mods tab whose code waits for a build, the restart
 the menu asks for ("Restart to apply the mods?") hands over to the builder: the game closes, the builder builds the
-mod in, and starts the game again. A restart after switching only mods that need no build starts the game as before.
+mod in, and starts the game again. A game started some other way cannot build: its Mods tab says so, and the code
+applies once you start the game from the builder. A restart after switching only mods that need no build starts the
+game as before.
 
 Most patch mods need no build to switch: the build puts their patches in whether the mod is on or off, and the game
 sets them as the mod is at each start. For a mod whose patches change the game's code, the build translates the code

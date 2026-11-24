@@ -9,8 +9,7 @@ send nothing anywhere but where a mod you installed declares it may (the broker 
 
 **When it is on**: every run of the game, with mods or none, wherever the system allows it (`host/hos_main.c`: Linux's
 `main()` confines the process before SDL, the sound or Vulkan start a thread; Windows' relaunches the game in the
-AppContainer). Not the builder's `--prepare-shaders` run, which runs no game, nor `longshot mod ...`, nor the crash
-window's helper before it is handed its channel. A step the system refuses (a kernel without Landlock, a Windows drive
+AppContainer). Not the builder's `--prepare-shaders` run, which runs no game, nor `longshot mod ...`. A step the system refuses (a kernel without Landlock, a Windows drive
 with no permissions to grant) leaves the run unconfined, and the log says which.
 
 The game side does not take the host's word for more than it said: `host/hos_main.c` tells it, once the log is open,
@@ -39,7 +38,7 @@ then `sandbox: confined` or what was not.
 
 A mod's author runs it under the rules players run it under: the sandbox is the default. Nor can `longshot_env.txt` set
 the broker's own variables (`LONGSHOT_BROKER_FD`, `LONGSHOT_BROKER_PIPE`, `LONGSHOT_SANDBOX_NOTE`, `LONGSHOT_SANDBOX_USER`,
-which the game sets for a restart, the crash window and the confined game; `HOS_ENV_FILE`'s file cannot either) or the
+which the game sets for a restart and the confined game; `HOS_ENV_FILE`'s file cannot either) or the
 control bridge's (`HOS_CONTROL*`).
 
 **When something stops working only with the sandbox on**, run once with `HOS_SANDBOX=0`: if that fixes it, the game needs
@@ -53,12 +52,18 @@ a folder, a file or a device the rules do not give. Report it with both logs.
 |---|---|
 | the game folder (never written: not `longshot_env.txt`, not `bin/`, not `image.bin` or the game files' index `longshot_romfs.idx`, not `longshot_version.txt`, not `system_mods/` or `mods/`) | the game folder's `cache/` (the pipeline caches, the button prompts), `logs/`, `bug-reports/`, `modcache/`, `perf_pending/`, `perf_sent/`, `user/` |
 | your `.nup`, wherever it is, read alone: the game reads its files in place from it ([the game files' index](../../../host/romfs_index.h); its path is taken from the index's header before the game opens it) | the renderer's shader store, which every game folder shares (`~/.cache/longshot/shaders`, or `LONGSHOT_SHADER_STORE` when it names a narrow folder) |
-| the system: `/usr`, `/lib*`, `/bin`, `/opt`, `/etc` (read only), `/nix/store`, Flatpak's `/app`, Steam's runtime (`/run/host`, `/run/pressure-vessel`) | in the user folder (`--user`, else `~/.local/share/longshot`, the place an older build's `user/` is moved to before the sandbox starts): `save/`, `save-work/` (the saves' work copies, their locks and journals), `temp/`, `cache/`, `nfc/`, `recordings/` (input recordings), `modstore/` (the script mods' data and settings). The user folder itself is only listed: the launcher keeps its own `launcher/` there (settings, builds, toolchains), which the game neither reads nor writes. With `HOS_SAVE_DIR` (a launcher profile's saves), that folder's `save/`, `save-work/` and `modstore/` (the mods' per-save data) the same, the folder itself listed |
-| `/sys`, `/run/udev`; `/proc` (written only where the kernel lets your user, such as a thread's name; other processes' memory and environment are refused) | single files, written in place: the settings file, `mods.json` (the game folder's; `HOS_MODS_LIST`'s when the launcher names one, else beside `HOS_OPTIONS_FILE`'s settings when that is set), the mods' items journal `longshot_mod_items.txt` in the user folder, `mouse_sens.txt` there, the game folder's `language.txt`. Each is made at the start when missing (`mods.json` an empty list), so the Game language row, the Mods tab's switches and the mods' grants are kept: the folder takes no new file, so the game writes them in place where it cannot write a new one beside them (`host/hos_atomic_file.h`) |
+| the system: `/usr`, `/lib*`, `/bin`, `/opt`, `/etc` (read only), `/nix/store`, Flatpak's `/app`, Steam's runtime (`/run/host`, `/run/pressure-vessel`) | in the user folder (`--user`, else `~/.local/share/longshot`, the place an older build's `user/` is moved to before the sandbox starts): `save/`, `save-work/` (the saves' work copies, their locks and journals), `temp/`, `cache/`, `nfc/`, `recordings/` (input recordings), `modstore/` (the script mods' data and settings). The user folder itself is only listed: the launcher keeps its own `launcher/` there (settings, builds, toolchains), which the game neither reads nor writes. With a launcher profile (`LONGSHOT_PROFILE`), its `saves/` folder's `save/`, `save-work/` and `modstore/` (the mods' per-save data) the same, the folder itself listed |
+| `/sys`, `/run/udev`; `/proc` (written only where the kernel lets your user, such as a thread's name; other processes' memory and environment are refused) | single files, written in place: the settings file, `mods.json` (the game folder's; `HOS_MODS_LIST`'s, a launcher profile's `profile.json`, when it is set), the mods' items journal `longshot_mod_items.txt` in the user folder, `mouse_sens.txt` there, the game folder's `language.txt`. Each is made at the start when missing (`mods.json` an empty list), so the Game language row, the Mods tab's switches and the mods' grants are kept: the folder takes no new file, so the game writes them in place where it cannot write a new one beside them (`host/hos_atomic_file.h`) |
 | the Vulkan drivers and layers the system, `~/.local/share/vulkan`, `~/.config/vulkan` and the `VK_*` variables name, and the folders their libraries are in (the Steam overlay's, MangoHud's); MangoHud's and vkBasalt's settings | the shader caches: Mesa's and NVIDIA's of the game's own (`~/.cache/longshot/mesa`, `~/.cache/longshot/nvidia`, which the game names in `MESA_SHADER_CACHE_DIR` and `__GL_SHADER_DISK_CACHE_PATH` when neither you nor Steam named one; else the one named), AMDVLK's (`~/.cache/AMD/VkCache`); Steam's `STEAM_FOSSILIZE_DUMP_PATH` |
 | `LD_LIBRARY_PATH`, `LD_PRELOAD` and its folders; Steam's `linux64`, `ubuntu12_*` and runtime, when Steam started the game | a private `/tmp/longshot-<uid>`, which the game gets as `TMPDIR`; `/dev/shm` when Steam started the game (its overlay) |
 | X11's cookie, PulseAudio's cookie, PipeWire's and ALSA's settings, `~/.drirc` | `LONGSHOT_NFC_DIR`, `HOS_CONTROL`'s folder; `~/.local/share/longshot/nfc` |
 | `--romfs`, the image, `HOS_ENV_FILE`, `HOS_MODS`; `RX_VK_DLSS_DIR` when it holds DLSS's runtime; `~/.local/share/longshot/ngx`; `mods-trust.json` beside `mods.json` (made first when missing: the unsafe tier's grants and the code the player accepted, which the launcher or an unconfined game writes and the broker only narrows, [below](#the-trust-file)) | the folders of diagnostic switches set in the real environment (`RX_VK_SHOTS`, `HOS_PROFILE_DIR`, `RX_VK_FRAME_LOG`'s, the dumps'), never the home, the root or a system folder |
+
+A launcher profile (`LONGSHOT_PROFILE=<p>`, [profiles](profiles.md)) needs no rule of its own: the game sets the
+profile's switches before the sandbox looks, so `<p>/mods/` is `HOS_MODS` (read), `<p>/saves/` is the saves' folder (host/save_dir.h: its
+`save/`, `save-work/` and `modstore/` written, itself listed), `<p>/settings.ini` and `<p>/profile.json` are the
+settings file and the list (written in place), and `<p>/trust.json` is the trust file (read; the broker
+narrows it). Nothing else of `<p>` is granted, on Linux and on Windows (`tests/test_sandbox_profile.py`).
 
 **Devices**, by class, with their ioctls: the GPU (`/dev/dri`, NVIDIA's nodes, `/dev/dma_heap`, `/dev/udmabuf`),
 controllers (`/dev/input`; the `/dev/hidraw*` there at the start), sound (`/dev/snd`) and USB (`/dev/bus/usb`).
@@ -132,18 +137,12 @@ A small process the game starts just before it confines itself (`longshot --brok
 game's `LD_PRELOAD`, and not dumpable (no other process of yours can read its memory). It holds what the confined game may
 not, and nothing more:
 
-- **Sending a crash report** (the crash window's Send, or the launcher's "send automatically"). The broker posts the
-  report file to the address in the game folder's `longshot_version.txt`, which it read itself before the game was
-  confined, over https, with no redirect followed; at most three a run, 8 MiB each, one at a time.
 - **The session bus's filter**: a few calls of the screensaver's and gamemode's, nothing else ([below](#the-session-bus)).
 - **Taking a grant back** (`BROKER_TRUST`) in `mods-trust.json` ([below](#the-trust-file)).
-- **Opening a link or a folder** (the crash window's Report manually and Open the log folder): https links under the
-  crash window's issue address and Longshot's own pages; folders and `.txt`, `.json` and `.log` files under the game
+- **Opening a link or a folder** (the Insert menu's Save my pipeline list: its folder and its issue): https links under
+  the issue address the version's stamp names (`crash_issue=`) and Longshot's own pages; folders and `.txt`, `.json` and `.log` files under the game
   folder's `logs/` and `bug-reports/` (links followed first, so one pointing out of them is refused); one a second.
   Nothing else: opening an arbitrary file would let `xdg-open` run a program.
-- **Keeping the crash window alive.** The crash window's helper asks it to move itself (and the broker) into a systemd
-  scope of their own, so an out-of-memory stop of the game's scope does not end them: only for the game and processes it
-  started, at most four a run.
 - **Mods' network and local IPC** (`longshot/net`, `longshot/ipc`, spec 9.4; the engine is `host/broker_net.c`,
   [broker-net.md](broker-net.md); a build without it answers a net channel's request with `BROKER_E_NONE`). The game asks for a channel of its own, one at a time, and the
   broker runs mods' network engine on it, on a thread of its own: every grant, origin, address rule, pin and limit is
@@ -155,10 +154,10 @@ not, and nothing more:
   declares ([ipc.md](../../../assets/modding/docs/ipc.md)). libcurl is loaded only when a mod first uses the network. A
   confined game never runs the engine itself: with no broker, a mod's connection is refused as `unavailable`.
 
-It talks over a socket pair the game keeps (and one more for the crash window's helper): framed messages of at most
-16 KiB, a file descriptor beside a message where one is needed (the report, a channel), and a peer that sends a
-malformed frame, an empty one or two descriptors loses its channel (`host/broker_frame.h`). It ends when the game and the
-crash window have both gone. A restart from the Insert menu hands the same broker to the new run, whether or not the
+It talks over a socket pair the game keeps (and a second one, the side channel, which the game asks for at its first
+send, so a send's wait never holds its main channel): framed messages of at most 16 KiB, a file descriptor beside a
+message where one is needed (a file to send or save, a channel), and a peer that sends a malformed frame, an empty one
+or two descriptors loses its channel (`host/broker_frame.h`). It ends when the game has gone. A restart from the Insert menu hands the same broker to the new run, whether or not the
 run before was confined. The new run asks the kernel rather than take the broker's word: when a network socket and a
 write of the trust file are both refused, the run before confined it whole and it is not confined a second time; else
 it confines itself as any start does (keeping the broker), and what it cannot confine holds a player's script mod.
@@ -183,8 +182,8 @@ same limits ([below](#windows)).
 
 ## The trust file
 
-`mods-trust.json` (beside `mods.json`, named after it; the game folder's own when the list is in the game folder's
-`user/`) keeps the unsafe tier's grants and the code a player accepted
+`mods-trust.json` (beside `mods.json`, named after it, but `trust.json` beside a profile's `profile.json`; the game
+folder's own when the list is in the game folder's `user/`) keeps the unsafe tier's grants and the code a player accepted
 ([unsafe mods](../../../assets/modding/docs/unsafe.md)). The confined game can read it and never write it, so a game taken
 over cannot grant itself the unsafe tier for a later start. When the loader's write of it fails, it asks the broker
 (`game_host.h` `hos_trust_set`, `host/broker.h` `hos_broker_trust_set`), and the broker keeps only what narrows the file: a
@@ -313,9 +312,9 @@ a path; or the held line saying why not.
 **Built, not yet run on Windows.** Every run (the same rule and the same `HOS_SANDBOX` as Linux), the game starts itself
 again inside an **AppContainer** named
 `Longshot.Game`, with **no capabilities**: no `internetClient`, no private network, no device class of its own, so it has
-no network at all. The first process stays outside as the **broker** and ends with the game's exit code once the game, a
-restart of it and its crash window have all ended (after a restart from the Insert menu, the first run's exit code). A launcher that ends that first process ends the confined game too
-(a job object), and the crash window with it.
+no network at all. The first process stays outside as the **broker** and ends with the game's exit code once the game and
+any restart of it have all ended (after a restart from the Insert menu, the first run's exit code). A launcher that ends that first process ends the confined game too
+(a job object).
 
 **Files.** Windows decides by the folders' permissions (ACLs), which the first process sets before it starts the game
 again (`SetNamedSecurityInfoW`; the confined game cannot grant itself anything). The container is given:
@@ -323,7 +322,7 @@ again (`SetNamedSecurityInfoW`; the confined game cannot grant itself anything).
 | Read (and run) | Written |
 |---|---|
 | the game folder, and what is in it (`bin\`, `system_mods\`, `mods\`, `image.bin`, `longshot_romfs.idx`); never written | the game folder's `cache\`, `logs\`, `bug-reports\`, `modcache\`, `perf_pending\`, `perf_sent\`, `user\` |
-| your `.nup`, read alone; a `--romfs`, an image or `HOS_MODS` elsewhere; `HOS_ENV_FILE`, `SDL_GAMECONTROLLERCONFIG_FILE`; `mods-trust.json` beside `mods.json`, read alone (the broker only takes grants back in it); DLSS's runtime (`%LOCALAPPDATA%\Longshot\ngx`, `RX_VK_DLSS_DIR`) | the user folder's (`--user`, else `%APPDATA%\Longshot`, the launcher's and the place an older build's `user\` is moved to before the sandbox starts; the game folder's `user\` only when it is kept there, and the confined game is told the folder granted, `LONGSHOT_SANDBOX_USER`) `save\`, `save-work\`, `temp\`, `cache\`, `nfc\`, `recordings\`, `logs\`, `modcache\`, `modstore\`; the user folder itself is only listed (the launcher keeps its own `launcher\` there); with `HOS_SAVE_DIR`, that folder's `save\`, `save-work\` and `modstore\` the same, the folder itself listed |
+| your `.nup`, read alone; a `--romfs`, an image or `HOS_MODS` elsewhere; `HOS_ENV_FILE`, `SDL_GAMECONTROLLERCONFIG_FILE`; `mods-trust.json` beside `mods.json`, read alone (the broker only takes grants back in it); DLSS's runtime (`%LOCALAPPDATA%\Longshot\ngx`, `RX_VK_DLSS_DIR`) | the user folder's (`--user`, else `%APPDATA%\Longshot`, the launcher's and the place an older build's `user\` is moved to before the sandbox starts; the game folder's `user\` only when it is kept there, and the confined game is told the folder granted, `LONGSHOT_SANDBOX_USER`) `save\`, `save-work\`, `temp\`, `cache\`, `nfc\`, `recordings\`, `logs\`, `modcache\`, `modstore\`; the user folder itself is only listed (the launcher keeps its own `launcher\` there); with a launcher profile, its `saves\` folder's `save\`, `save-work\` and `modstore\` the same, the folder itself listed |
 | what every AppContainer may read: Windows, Program Files, the drivers (`ALL APPLICATION PACKAGES`) | the settings file, `mods.json` (as on Linux), the mods' items journal in the user folder and the game folder's `language.txt`, written in place (made first when missing) |
 | | the drivers' shader caches under `%LOCALAPPDATA%`: `NVIDIA\DXCache`, `NVIDIA\GLCache`, `AMD\VkCache`, `AMD\DxCache`, `AMD\DxcCache`, `Intel\ShaderCache`, `D3DSCache`; the renderer's shader store (`%LOCALAPPDATA%\Longshot\shaders`, or `LONGSHOT_SHADER_STORE`); the NFC tags' folder (`%LOCALAPPDATA%\Longshot\nfc`, or `LONGSHOT_NFC_DIR`) |
 
@@ -340,9 +339,8 @@ folder once to set its grant (a few seconds on a slow disk); later starts find i
 `TMP` and `TEMP` are the user folder's `temp\` for the confined game (your own `%TEMP%` is not granted).
 
 **The broker** (`host/broker_windows.c`) speaks the same messages as Linux's, over a named pipe whose permissions name
-the container alone and that only a process in the game's job and container may use: sending a crash report (opened as the game would open it, so the broker reads nothing the game
-could not), opening links and the log folders, taking a grant back in `mods-trust.json`, mods' network and local IPC (the engine of `host/broker_net.c`, on a channel of
-its own: a local endpoint's pipe, which a container cannot open, is opened there), performance summaries and the Downloads folder:
+the container alone and that only a process in the game's job and container may use: opening links and the log folders, taking a grant back in `mods-trust.json`, mods' network and local IPC (the engine of `host/broker_net.c`, on a channel of
+its own: a local endpoint's pipe, which a container cannot open, is opened there), performance summaries and the Downloads folder (each file opened as the game would open it, so the broker reads nothing the game could not):
 
 - **A performance summary** is named by its path, which the broker opens as the game (impersonating it), then posts as
   Linux's broker does: the system's `curl.exe`, the stamp's `perf_reports=` address, https only, no redirect, a plain file
@@ -354,7 +352,7 @@ its own: a local endpoint's pipe, which a container cannot open, is opened there
   Longshot's only, as `<name>.new` made fresh (a link there is removed, never followed) renamed over `<name>`, at most
   64 MiB, one every 2 s and 16 a run, and opens that folder. The game deletes its temp file.
 
-What Linux has and Windows does not need: the systemd scope, and the session bus's filter. `hos_broker_dbus_proxy` answers
+What Linux has and Windows does not need: the session bus's filter. `hos_broker_dbus_proxy` answers
 `HOS_BROKER_NOT_ON_WINDOWS` there (a session bus is D-Bus, Linux's), never "no broker".
 
 **When it cannot confine**, the game runs as before, unconfined, and the log says why: a Windows without AppContainers
@@ -379,7 +377,6 @@ network (by design), other processes' named objects. To be checked by a run, eac
 | **WASAPI output** | should work | sound plays, the output device can be changed |
 | **The Steam overlay, Steam Input**, other injected overlays (Discord's, RTSS, the NVIDIA overlay) | they are injected into the process Steam started (the broker), may not follow into the game, and talk to their host through named objects a container cannot see | the overlay opens; Steam Input's layout applies |
 | **A restart from the Insert menu** | the new run waits for the old one by its process id | the restart comes back, still confined (`sandbox: in the AppContainer`) |
-| **The crash window** | it runs in the container and sends through the broker | a forced crash shows it; Send and Report manually work |
 | **The control bridge** (`HOS_CONTROL`, development only) | a pipe the confined game makes may not be reachable from outside | `dev.py` tools that use it |
 
 The Test Farm's sandbox check (#544's AppContainer) is where these are settled: one run on each GPU vendor with a script

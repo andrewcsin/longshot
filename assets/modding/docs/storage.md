@@ -50,9 +50,9 @@ adapter (after 1.0) is built with Lua's `LUA_COMPAT_GLOBAL`, under which `global
 starts, so `storage.global.get(k)` reads the same in Lua as in JavaScript (failing that, Lua would write
 `storage["global"]`). Each scope is a table there, its functions called with `.`, no `self`.
 
-A **profile** is, until the launcher has profiles, the mod list the launcher started the game with (`HOS_MODS_LIST`,
-one per launcher instance); a game started without one shares the profile "default". When profiles come, each is a
-list of its own, and the data stays where it is.
+A **profile** is the launcher's: each launcher profile has its own list of mods (its `profile.json`), so `profile`
+data is one profile's. An older launcher's list is the file it starts the game with (`HOS_MODS_LIST`, one per
+instance); a game started without one shares the profile "default".
 
 Every call answers at once: reads come from memory, and writes go to the disk in the background. `global` and `profile`
 are written about a second after their last change, and when the game closes; `save` is written when the game saves
@@ -168,20 +168,22 @@ save.flags.set("kills", Math.min(999, save.flags.get("kills") + 1));
 
 In the fake game, `game.storedFlags(slot?)` shows them as stored (the playthrough's, or a slot's committed ones).
 
-## Save profiles
+## A mod's own save folder
 
-Every save lives in a **profile**. The player's own saves are the default profile, the one with no mods: the game's
-files where they always were, byte for byte what the unmodded game and the emulators read, and nothing of a profile
-is written beside them. A mod that changes progression (a randomizer, a new quest) keeps away from them by declaring
+The player's own saves are the game's files where they always were, byte for byte what the unmodded game and the
+emulators read, and nothing of a mod's is written beside them. A mod that changes progression (a randomizer, a new
+quest) keeps away from them by declaring
 
 ```json
 "saves": "separate"
 ```
 
-Then, whenever it loads, the game plays in a profile of its own, and the player's own saves are never opened: their
-save slots, the game's work copies and every mod's [`save` data](#save-and-the-games-saves) are the profile's. A mod
-that holds `save.flags` (it adds flags to the game's own save) plays in its own profile too, whatever its `"saves"`
-says, and that profile is marked **not vanilla-compatible**: its saves are never offered to the default profile.
+Then, whenever it loads, the game plays in **a save folder of the mod's own**, and the player's own saves are never
+opened: its save slots, the game's work copies and every mod's [`save` data](#save-and-the-games-saves) are that
+folder's. A mod that holds `save.flags` (it adds flags to the game's own save) plays in its own save folder too,
+whatever its `"saves"` says, and that folder is marked **not vanilla-compatible**: its saves are never offered to the
+player's own. (The API's names, `saves.profile()` and `SaveProfile`, are older than this guide's: a "profile" is the
+launcher's.)
 
 ```js
 import { saves } from "longshot/storage";
@@ -190,17 +192,20 @@ const p = saves.current();       // { id, separate, vanillaCompatible, name }
 if (!saves.profile(`seed-${seed}`)) ui.toast("Restart the game to play this seed");
 ```
 
-- **`profile(name)`** chooses the profile this mod plays in from the next start: one per seed or room (`"seed-12"`:
-  1 to 64 of letters, digits, `-`, `_`, `.`, not beginning or ending with `.`), or with `""` its base profile. The
-  profile is chosen when the game starts, before it reads a save, so the running game keeps the one it started in; the
+- **`profile(name)`** chooses the save folder this mod plays in from the next start: one per seed or room
+  (`"seed-12"`: 1 to 64 of letters, digits, `-`, `_`, `.`, not beginning or ending with `.`), or with `""` its base
+  one. The folder is chosen when the game starts, before it reads a save, so the running game keeps the one it started in; the
   call returns whether that already is the one asked for. The name is kept with the player's saves folder, for every
   later start until changed. A mod without `"saves": "separate"` or `save.flags` gets `ContextError`.
-- **`current()`** is the profile the game plays in: `id` (`"default"`, or the profile's folder name), `separate`,
-  `vanillaCompatible`, `name` (the one this mod chose that is playing, else null). The profile's mods are in its `id`.
-- **Which profile.** The mods that load with `"saves": "separate"` or `save.flags` together make it, each with the name
+- **`current()`** is the saves the game plays with: `id` (`"default"` for the player's own, or the save folder's
+  name), `separate`, `vanillaCompatible`, `name` (the one this mod chose that is playing, else null). The folder's
+  mods are in its `id`.
+- **Which folder.** The mods that load with `"saves": "separate"` or `save.flags` together make it, each with the name
   it chose: a randomizer alone plays in `mooki~rando@seed-12`, with a second such mod in `a~b+mooki~rando@seed-12`.
-  Turning one of them off plays in another profile; the one with its flags is never loaded without it.
-- `storage.profile` (above) is still the mod list's, not the save profile's.
+  Turning one of them off plays in another folder; the one with its flags is never loaded without it. It is
+  `save/.profiles/<name>/` in the saves' folder: a launcher profile's `saves/` when the game plays one, so each
+  launcher profile has its mods' own save folders apart.
+- `storage.profile` (above) is the launcher profile's (its mod list's), not the mod's own save folder's.
 - In the fake game, `game.saveProfileName` is the name this start plays in (null until set) and `game.saveProfileNext`
   what `profile(name)` asked for.
 

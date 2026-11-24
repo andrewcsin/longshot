@@ -252,12 +252,12 @@ fields = [
 [[record]]
 name = "SaveProfile"
 since = "0.1"
-doc = "The save profile the game plays in (`storage.saves.current`). Frozen."
+doc = "The saves the game plays with, the player's own or a mod's own save folder (`storage.saves.current`). Frozen."
 fields = [
-  { name = "id", type = "string", doc = "`default` for the player's own saves; else the profile's folder name (under the saves folder's `save/.profiles/`), made from its mods' ids and their chosen names." },
-  { name = "separate", type = "bool", doc = "True in a mod's profile of its own; false in the player's own saves." },
-  { name = "vanillaCompatible", type = "bool", doc = "False when a mod of the profile adds flags to the game's own save (`save.flags`): its saves are never offered to the default profile." },
-  { name = "name", type = "string?", doc = "The name this mod chose with `profile(name)` that the game plays in now; null for its base profile, or in the player's own saves." },
+  { name = "id", type = "string", doc = "`default` for the player's own saves; else the mod's own save folder's name (under the saves folder's `save/.profiles/`), made from its mods' ids and their chosen names." },
+  { name = "separate", type = "bool", doc = "True in a mod's own save folder; false in the player's own saves." },
+  { name = "vanillaCompatible", type = "bool", doc = "False when a mod of the profile adds flags to the game's own save (`save.flags`): its saves are never offered to the player's own." },
+  { name = "name", type = "string?", doc = "The name this mod chose with `profile(name)` that the game plays in now; null for its base save folder, or in the player's own saves." },
 ]
 
 [[enum]]

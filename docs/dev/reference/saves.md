@@ -34,13 +34,14 @@ Longshot and Hookshot build (`user_uid` in `host/nn_applet.c`; `host/nn_fs.c` mo
 | Windows, started directly | `%APPDATA%\Longshot` too (`saves_dir` moves an old `<game folder>\user` there once, unless the folder holds an entry of the same name as any of `user`'s already or one is a link; then `<game folder>\user` stays. The move copies each entry under `.moving-<name>`, renames them in, commits by renaming `.moving-names` to `.moved-names`, then deletes the old entries: a start cut anywhere leaves every save in the place the next start uses, and `tests/test_linux_saves_move.py` cuts it at every step) |
 | Any, with `--user <folder>` | `<folder>` (its saves only without a profile) |
 
-`HOS_SAVE_DIR` (a launcher profile's folder) takes the user folder's place for `save/` and `save-work/`. A mod's save
-profile (`game/crates/api/src/profiles.rs`, spec 9.6: a mod with `"saves": "separate"` or `save.flags`) takes it in turn
-for the run: `game_init` chooses it from the mods that load and calls `hos_saves_profile` (`host/nn_fs.c`) before the
-guest's first instruction, so the folder is `<saves>/save/.profiles/<profile>/` with its own `save/<user id>/`,
-`save-work/` and `modstore/`, and the player's own `save/<user id>/` is never opened. A folder that cannot be made or
-written ends the start. The default profile (no such mod) is the folder above, untouched. A transfer to an emulator
-copies `save/<user id>/` alone.
+A launcher profile's `saves/` (`LONGSHOT_PROFILE`: [profiles](profiles.md)) takes the user
+folder's place for `save/` and `save-work/`. A mod's own save folder (`game/crates/api/src/profiles.rs`, spec 9.6's
+"save profile": a mod with `"saves": "separate"` or `save.flags`) takes it in turn for the run: `game_init` chooses it
+from the mods that load and calls `hos_saves_profile` (`host/nn_fs.c`) before the guest's first instruction, so the
+folder is `<saves>/save/.profiles/<name>/` with its own `save/<user id>/`, `save-work/` and `modstore/`, and the
+player's own `save/<user id>/` is never opened. A folder that cannot be made or written ends the start. With no such
+mod the saves are the folder above, untouched. A transfer to an emulator copies `save/<user id>/` alone. (In these docs
+a "profile" is the launcher's alone; the mod API keeps its names, `storage.saves.profile` and `SaveProfile`.)
 
 ## The script
 

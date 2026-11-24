@@ -6,15 +6,23 @@ builds the game the profile needs and starts it with the folder (`LONGSHOT_PROFI
 [play](build.md#play-the-version-folder-and-the-profile)); the game plays it. This page is the contract all three
 follow: the C# launcher (LongshotLauncher's `Core/ProfileStore.cs`) writes what is here, Longshot's own reader and
 writer of `profile.json` is [`builder/crates/launcher-profile`](../../../builder/crates/launcher-profile), and the
-game's paths are [`host/longshot_profile.h`](../../../host/longshot_profile.h).
+game's paths are [`host/longshot_profile.h`](../../../host/longshot_profile.h). The Mod API's part of a profile (its
+mods, their trust and their build) is [`game/crates/profile-mods`](../../../game/crates/profile-mods), over that crate:
+[below](#mods).
+
+In these docs "profile" means this alone. A mod that keeps saves of its own plays in **a mod's own save folder**
+([saves](saves.md); the mod API keeps its older names, `storage.saves.profile` and `SaveProfile`).
 
 ## The folder
 
 ```text
 <profile>/
-  profile.json          which profile it is (below)
+  profile.json          which profile it is (below), and its mods
+  trust.json            the code the player accepted and the unsafe permissions granted (the trust file)
+  mods/                 its mods (the mod store's links, or the mods themselves)
   settings.ini          the game's settings (longshot_options.ini's lines)
-  saves/                the saves alone: save/<uid>/slot_NN/, save-work/
+  saves/                the saves alone: save/<uid>/slot_NN/, save-work/; and what mods keep for each save,
+                        modstore/save/<uid>/slot_NN/, and a mod's own save folders, save/.profiles/<name>/
 ```
 
 A launcher names the folders and keeps which one is current in its own settings; the builder's default profile is
@@ -25,7 +33,7 @@ A launcher names the folders and keeps which one is current in its own settings;
 | The logs (`longshot_log.txt` and the runs before, the update's log) | The game folder's `logs/` (`builds/<build>/logs/`, `game/game_layout.c`) |
 | The shader and pipeline caches | The builder's cache, `<cache>/shaders/<translator stamp>/<driver>/`: made for that shader translator and this PC's drivers, shared by every build and version of that translator, made again by any build ([where things are](build.md#where-things-are)) |
 | The recordings, the mouse's sensitivity, the game's cache storage | The user folder, as for a start without a profile (the per-user place: `%APPDATA%\Longshot`, `~/.local/share/longshot`) |
-| The mods' list (`mods.json`) | Beside the settings file: the profile's folder |
+| The mods' `global` and per-list data (`modstore/`) | The user folder |
 
 So `saves/` holds saves alone, and copying it is copying the profile's saves. The logs and caches belong to a build
 (a new build or another GPU makes them again), and a profile can be copied or moved without them.
@@ -58,6 +66,7 @@ One JSON object, UTF-8 (a byte order mark before it is read and not written):
 | `last_played` | When it last played, ISO 8601 |
 | `copy_of` | The profile it was copied from |
 | `game` | The game copy its builds are made from: a `.nup`, or a dump folder (its `romfs` and `exefs`). A relative path is the profile folder's |
+| `mods` | Its mods in their order, each `{ "id", "on" }` and the loader's own keys (`"granted"`, `"version"`): [below](#mods) |
 | `upscalers` | The upscalers its build includes: `"dlss"`, `"fsr4"`, `"xess"` (the builder's `--upscaler` names, [the build](build.md)) |
 | `licenses` | The vendors' licences the player accepted, by the builder's `--accept-licenses` names, each for the pin of the files it covers: `{"nvidia": "9981c63..."}`. The builder writes it (`--accept-licenses` with `--profile`) and downloads a vendor's files only when it holds that vendor at the builder's pin ([the build](build.md#the-upscalers-runtimes)) |
 
@@ -99,3 +108,53 @@ itself, `mods/`, `saves/save`, `saves/save-work`) and tries each for writing. On
 the `profile_unwritable` error (an event with `--output json`, a message box with `--output user`, exit status 121) names
 the folder and why, and the game is not started. A saves folder the game still can't use is a plain fatal error of the
 game's, never a fall back to another profile's saves.
+
+## Mods
+
+A profile's mods are the Mod API's (`game/crates/profile-mods`): `launcher-profile` keeps `"mods"` as a key it does not
+read, and the game and the builder read and write it through this layer.
+
+`"mods"` is the profile's list of mods, in their order: each `{ "id", "on" }` and the loader's own keys (`"granted"`,
+`"version"`), kept as written. A mod lower in the list wins a file two mods have. An entry without `"on"` is on; a mod
+the list does not name is on, after the named ones (a manifest mod off until the player has seen what it asks for).
+A `"mods"` that is not an array of objects with one string `"id"` and at most one `true`/`false` `"on"` is not read:
+the game plays every mod on, in the folders' order, says so in its log, and leaves the file as it is (it never puts a
+profile's file aside as it does `mods.json`). The confined game cannot make a file in the folder, so its Mods tab
+writes `profile.json` in place (as it writes `mods.json`). No profile has a `"cheats"`: the cheats' switches are the
+cheats mod's own storage (an older `mods.json`'s `"cheats"` is taken from there once, and left in the file for an older
+build).
+
+The trust file is named by the game's rule for a list: `<list name without .json>-trust.json` beside it, but
+`trust.json` for a `profile.json`. The trust record never sits where the confined game can write it: a list in the
+game folder's `user/` (which the game writes) has its trust file in the game folder itself, so a `profile.json` there
+keeps it at the game folder's `trust.json`, as `user/mods.json` keeps `mods-trust.json` there.
+
+At its start (`game_start_args`, `game/crates/longshot-game/src/profile.rs`) the game sets the mods' switches the
+profile stands for, each one the environment did not set already, before the sandbox and the loader look:
+
+| Switch | Set to |
+|---|---|
+| `HOS_MODS_LIST` | `<folder>/profile.json`: the list of mods is its `"mods"` |
+| `HOS_MODS` | `<folder>/mods` |
+
+### The sandbox
+
+The profile needs no rule of its own ([the sandbox](sandbox.md)): `mods/` is read, `saves/`'s `save/`, `save-work/` and
+`modstore/` are written (the folder listed), `settings.ini` and `profile.json` are written in place, and `trust.json`
+is read (the broker takes a grant back in it, as for `mods-trust.json`). Nothing else of the folder is granted, on
+Linux and on Windows (`tests/test_sandbox_profile.py`). The sandbox grants the settings file and the save folder the
+host chose from `LONGSHOT_PROFILE` before it starts (`host/options_path.c`, `host/nn_fs.c`).
+
+### The build: the mods stamp
+
+The builder keeps a build of the game for each set of code mods, `builds/<stamp>/`
+([play](build.md#play-the-version-folder-and-the-profile)), shared by every profile that needs the same: the
+profile's **mods stamp** (`build_driver::play::mods_stamp`) is its mods with code, in its order, with its trust file's
+acceptances (`profile_mods::stamp`, over [`mods-stamp`](../../../game/crates/mods-stamp): the stamp the game checks
+too, [mods](mods.md)). Only the mods and the
+trust: a mod switched that a build takes either way, or mods whose order does not matter moved, changes nothing; no
+mod with code is `builds/default`. When the Mods tab changes a mod whose code waits for a build, the menu's restart, in
+a game the builder started (it has its channel, `LONGSHOT_BUILDER_CHANNEL`), asks the builder for a build over the
+channel (`restart_to_apply`) and exits 0, and the builder builds and starts it again
+([using mods](../../user/using-mods.md)). A game without a channel cannot ask: its Mods tab says a restart through the
+builder is needed.

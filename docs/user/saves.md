@@ -123,9 +123,9 @@ the mouse's sensitivity stay in the user folder above, the caches and logs in th
 cannot be made or written, the game does not start and says why, rather than play on another profile's saves.
 
 **Mods with saves of their own:** a mod that changes your progress (a randomizer, a new quest) can ask to keep its own
-saves. While it is on, the game plays in a save profile of that mod's, in `save/.profiles/<profile>/` inside the save
-folder above, and never opens your own saves; turn the mod off and your own saves are back as they were. A randomizer
-may keep one such profile per seed. Copy `save/<user id>/` alone to give your saves to an emulator: `.profiles` is the
+saves. While it is on, the game plays in that mod's own save folder, `save/.profiles/<name>/` inside the save folder
+above, and never opens your own saves; turn the mod off and your own saves are back as they were. A randomizer may
+keep one such folder per seed. Copy `save/<user id>/` alone to give your saves to an emulator: `.profiles` is the
 mods'.
 
 `save-work/<user id>/` beside `save/` is the game's working copy: the game writes there, and a finished save goes into

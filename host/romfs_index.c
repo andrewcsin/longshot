@@ -64,7 +64,11 @@ int romfs_os_wide(const char *path, wchar_t *w, size_t cap) {
 RomfsFile romfs_os_open(const char *path) {
     wchar_t w[PATH_CAP + 8];
     if (!romfs_os_wide(path, w, PATH_CAP + 8)) return ROMFS_NO_FILE;
-    /* (overlapped: each read waits for its own, so threads reading one handle at once are not served one at a time) */
+    /* (overlapped: each read waits for its own, so threads reading one handle at once are not served one at a time. No
+       FILE_SHARE_DELETE, on purpose: the index names the .nup by its path, so a .nup moved or renamed is refused at the
+       next start (nup_moved) whatever this handle allows. Without it Windows refuses the move while the game runs, and
+       says the file is open in Longshot, at the moment the player tries it, rather than the game going on and the next
+       start stopping. Linux has no such lock: there the move works and the next start says nup_moved) */
     return CreateFileW(w, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING,
                        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OVERLAPPED, NULL);
 }

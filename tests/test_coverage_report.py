@@ -1,7 +1,7 @@
 """scripts/coverage/cover.py report and compare count what a run folder says, on any OS.
 
 Writes a made-up run folder (fns.txt, cover.bin in cover_dll.c's format, marks.txt, run.json) and a csize file, then checks
-the report's counts (functions that ran, host bytes, lifted C, the compile cost from nx2/chunks.py's model scaled to
+the report's counts (functions that ran, host bytes, lifted C, the compile cost from cover.py's model of the old lifter scaled to
 --compiler-s), how many had run by each mark, covered.txt's order, and compare's misses between two
 runs. Also that cover_dll.c writes the header read_cover reads.
 

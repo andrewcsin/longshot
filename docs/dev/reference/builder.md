@@ -493,6 +493,16 @@ python -I tests/test_lifter_semantics.py --cargo cargo --cxx clang++    #  tools
   `read::read_exefs_of`), the real lift and compile (the game module alone, a test host with the real `host/romfs.c`
   and `builder/rt`); the program run and its result checked; then one instruction changed and the build again, which
   must compile only that unit. Linux only.
+- The site tests (`tests/test_*.py` that run a hook site's callback) run each hook as the lift lowers it, not a copy:
+  `longshot-builder dev site-hooks --tables host/game --build <build id> --out <file.ll> <name>=<site>[@<pc>[:<callee>]][/<ident>] ...`
+  lifts each named site of the real tables in a small function of its own (no game code: its instructions are made up),
+  through the passes and the IR writer as the whole lift does, and wraps it in `int <name>(Ctx *c)`, whose answer says
+  where control goes after the hook (an entry that can return: 1 returns; a branch, jump or allow: 1 is taken; a
+  replace: 1 when the callback ran instead of the instruction). `@<pc>` puts the site at the game's address, so a
+  replaced call's X30 is its return address; `:<callee>` is the function a replaced `bl` calls. `tests/sitehooks.py`
+  writes each hook's line in a test's fixture and links the IR clang compiled from it; its docstring says what the
+  fixture defines. Those tests take `--cc {clang} --cargo {cargo}` from `tests/run_all.py`: the IR's TLS is native, so
+  the fixture is compiled with clang on every OS (mingw's gcc emulates TLS and does not link with it).
 - Each crate's own tests (`cargo test -p <crate>`) need no game: the read stage's run on .nup files they make, the
   driver's on stand-in stages (`Stages`), the compile's on small trees.
 

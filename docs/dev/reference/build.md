@@ -75,8 +75,9 @@ For developers, to run and time a stage alone. Each takes `--json`.
 | `... compile --dry-run` | What it would compile, and which files it reads are missing; nothing compiled |
 | `... compile --third-party-objects <dir>` | The release's prebuilt third-party set, written to `<dir>`; no game needed |
 
-The lifter has its own commands for its parts, `longshot-builder dev` (`lift`, `discover`, `sites`, `profile`, `words`,
-`decode`; [the builder](builder.md#the-whole-lift)).
+The developers' own commands are `longshot-builder dev`: the lifter's parts alone (`lift`, `discover`, `sites`,
+`profile`, `site-hooks`, `words`, `decode`; [the builder](builder.md#the-whole-lift)), `tools` (`tools.lock`) and
+`release` (a release's packaging; [releases](releases.md)).
 
 ## What builds again
 

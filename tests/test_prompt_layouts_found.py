@@ -12,10 +12,15 @@ python -I -B tests/test_prompt_layouts_found.py [--cc gcc]
 """
 import argparse
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
-RUN_ALL_ARGS = ["--cc", "gcc"]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from compiler_command import compiler_command, parse_compiler
+from srccut import block
+
+RUN_ALL_ARGS = ["--cc", "{cc}"]
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -23,16 +28,6 @@ ROOT = Path(__file__).resolve().parents[1]
 def check(cond, what):
     if not cond:
         raise SystemExit("FAIL: " + what)
-
-
-def block(text, marker):
-    start = text.index(marker)
-    end = text.index("{", start) + 1
-    depth = 1
-    while depth:
-        depth += (text[end] == "{") - (text[end] == "}")
-        end += 1
-    return text[start:end]
 
 
 HARNESS = r'''
@@ -143,7 +138,7 @@ int main(void) {
 CHANGED = r'''
 int main(void) {
     for (int i = 0; i < N; i++) file[i] = (uint8_t)(i * 7 + 1);
-    /* 3: unpacked whole, one run changed by the game since: taken at the first look, with the two runs still served */
+    /* 3: unpacked whole, one run changed by the game since: taken at the second look, with the two runs still served */
     serve(3);
     copy(EARLY, 1, 3);
     window[EARLY + 300] = 0x11;
@@ -245,11 +240,57 @@ int main(void) {
 }
 '''
 
+LIVE_ONLY = r'''
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#define MAX_PATH 260
+typedef long LONG;
+enum { PART_TEXTURES, PART_LAYOUTS, PART_FONT, PARTS, BINDS = 4, BUTTON_BINDS = 4 };
+enum { HOS_PROMPTS_LIVE_TEXTURES = 1, HOS_PROMPTS_LIVE_LAYOUTS = 2, HOS_PROMPTS_LIVE_TEXTS = 4, HOS_PROMPTS_LIVE_ALL = 7 };
+static struct { struct { uint64_t base; } l; } tex;
+static struct { uint64_t base; } lay;
+static struct { uint64_t at; } font;
+static uint64_t lay_n;
+static volatile LONG romfs_state[3] = {3, 3, 2};
+static int live_face_now, live_bind_now[BINDS], part_face[PARTS], part_bind[PARTS][BINDS];
+static int tex_lock, chosen_face = 1, written_face = -1;
+static LONG InterlockedCompareExchange(volatile LONG *p, LONG v, LONG expected) { LONG old = *p; if (old == expected) *p = v; return old; }
+static LONG InterlockedExchange(volatile LONG *p, LONG v) { LONG old = *p; *p = v; return old; }
+static void AcquireSRWLockExclusive(int *p) { (void)p; }
+static void ReleaseSRWLockExclusive(int *p) { (void)p; }
+static int64_t hos_now_ns(void) { static int64_t now; return now += 200000000; }
+static void find_layouts(void) {}
+static void current_binds(int *bind) { memset(bind, 0, BINDS * sizeof *bind); }
+static int live_face(void) { return chosen_face; }
+static int setup(char *dir, size_t n, int *start) { (void)dir; (void)n; (void)start; return 1; }
+static void texture_bin(const char *dir, int face) { (void)dir; (void)face; }
+static void live_textures(const char *dir, int face, const int *bind) { (void)dir; (void)face; (void)bind; }
+static void live_layouts(const char *dir, int face, const int *bind) { (void)dir; (void)bind; written_face = face; }
+static void live_font(const char *dir, int face) { (void)dir; (void)face; }
+%(parts_live)s
+%(live_update)s
+int main(void) {
+    lay.base = 0x10000; /* found, search closed; textures and font supplied by a mod */
+    if (hos_prompts_live_parts() != HOS_PROMPTS_LIVE_ALL) return 1;
+    hos_prompts_live();
+    if (written_face != 1 || part_face[PART_LAYOUTS] != 1) return 1;
+    chosen_face = 2;
+    hos_prompts_live();
+    if (written_face != 2 || part_face[PART_LAYOUTS] != 2) return 1;
+    puts("ok");
+    return 0;
+}
+'''
+
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--cc", default="gcc")
+    p.add_argument("--cc")
     a = p.parse_args()
+    cc = parse_compiler(a.cc) if a.cc else compiler_command("CC", "gcc", "clang")
+    if not cc or not cc[0]:
+        raise SystemExit("missing C compiler (set CC or install gcc or clang)")
     src = (ROOT / "host" / "prompts.c").read_text(encoding="utf-8")
     run = next(line for line in src.splitlines() if line.startswith("typedef struct { uint32_t off, len, idx;"))
     live = src[src.index("typedef struct {\n    char path[MAX_PATH];"):src.index("} Live;") + len("} Live;")]
@@ -263,17 +304,20 @@ def main():
         "runs_as_served": block(src, "static size_t runs_as_served("),
         "unpacked": block(src, "static int unpacked("),
         "find": block(src, "static void find_layouts("),
+        "parts_live": block(src, "int hos_prompts_live_parts(void) {"),
+        "live_update": block(src, "void hos_prompts_live(void) {"),
     }
-    check("unpacked(a, kept)" in parts["find"], "find_layouts does not ask whether a copy is unpacked")
+    check("unpacked(a, kept, nbytes)" in parts["find"], "find_layouts does not ask whether a copy is unpacked")
     first = HARNESS % parts
     head = first[:first.index("int main(void) {")]
     cases = (("found", first), ("later", head + LATER), ("changed", head + CHANGED), ("none", head + NONE), ("tries", head + LAST),
-             ("moved", head + MOVED), ("no tail", head + NOTAIL), ("no tail, runs", head + NOTAIL_RUNS))
+             ("moved", head + MOVED), ("no tail", head + NOTAIL), ("no tail, runs", head + NOTAIL_RUNS),
+             ("layouts only", LIVE_ONLY % parts))
     with tempfile.TemporaryDirectory() as tmp:
         for name, text in cases:
             c, exe = Path(tmp) / (name.replace(" ", "_").replace(",", "") + ".c"), Path(tmp) / name.replace(" ", "_").replace(",", "")
             c.write_text(text, encoding="utf-8")
-            subprocess.run([a.cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", str(c), "-o", str(exe)],
+            subprocess.run(cc + ["-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", str(c), "-o", str(exe)],
                            check=True)
             out = subprocess.run([str(exe)], capture_output=True, text=True)
             check(out.returncode == 0 and out.stdout.strip() == "ok", "%s: %s" % (name, (out.stderr or out.stdout).strip()))

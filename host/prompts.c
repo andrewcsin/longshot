@@ -1080,9 +1080,9 @@ static size_t runs_as_served(uint64_t a) {
 
 /* copy a unpacked whole: the file's last bytes there (lay_tail: no run served writes them), else, where a run lies over
    them or they tell nothing (one byte over and over), every run served there, and some were */
-static int unpacked(uint64_t a, size_t kept) {
+static int unpacked(uint64_t a, size_t kept, uint64_t n) {
     if (!lay_tail_n) return lay_start.n && kept == lay_start.n;
-    const uint8_t *q = (const uint8_t *)hos_guest_range(a + lay_n - lay_tail_n, lay_tail_n);
+    const uint8_t *q = (const uint8_t *)hos_guest_range(a + n - lay_tail_n, lay_tail_n);
     return q && !memcmp(q, lay_tail, lay_tail_n);
 }
 
@@ -1091,7 +1091,8 @@ static void find_layouts(void) {
     static int64_t last;
     static uint64_t regions[4096][2], whole_at;   /* (whole_at: the copy unpacked whole at the last look) */
     const int64_t now = hos_now_ns();
-    if (lay.base || tries >= 30 || !__atomic_load_n(&lay_n, __ATOMIC_ACQUIRE) || (tex.data_len && !tex.l.lo) ||
+    const uint64_t nbytes = __atomic_load_n(&lay_n, __ATOMIC_ACQUIRE);
+    if (lay.base || tries >= 30 || !nbytes || (tex.data_len && !tex.l.lo) ||
         now - last < 2000000000)
         return;
     last = now, tries++;
@@ -1105,12 +1106,12 @@ static void find_layouts(void) {
     size_t best_kept = 0, whole_kept = 0;
     for (int i = 0; i < n && !(best_whole && whole_kept == lay_start.n); i++) {
         const uint64_t lo = regions[i][0], hi = regions[i][1];
-        for (uint64_t a = lo; a < lo + (1u << 20) && hi - a >= lay_n && !(best_whole && whole_kept == lay_start.n); a += 4096) {
+        for (uint64_t a = lo; a < lo + (1u << 20) && hi - a >= nbytes && !(best_whole && whole_kept == lay_start.n); a += 4096) {
             const uint8_t *q = (const uint8_t *)hos_guest_range(a, sizeof lay_head);
-            if (!q || memcmp(q, lay_head, sizeof lay_head) || !hos_guest_range(a, lay_n)) continue;
+            if (!q || memcmp(q, lay_head, sizeof lay_head) || !hos_guest_range(a, nbytes)) continue;
             const size_t kept = runs_as_served(a);
             if (!best || kept > best_kept) best = a, best_kept = kept;
-            if (unpacked(a, kept) && (!best_whole || kept > whole_kept)) best_whole = a, whole_kept = kept;
+            if (unpacked(a, kept, nbytes) && (!best_whole || kept > whole_kept)) best_whole = a, whole_kept = kept;
         }
     }
     if (best_whole && best_whole != whole_at && tries < 30) {   /* (just unpacked, maybe: its pointers not made yet) */
@@ -1121,7 +1122,7 @@ static void find_layouts(void) {
     else if (tries < 30) return;
     size_t kept = 0;
     if (best) {
-        lay.lo = best, lay.hi = best + lay_n;
+        lay.lo = best, lay.hi = best + nbytes;
         keep_ranges(&lay, lay_start.runs, lay_start.n);
         for (size_t r = 0; r < lay_start.n; r++)
             if (run_here(best, r)) memmove(lay.ranges[kept++], lay.ranges[r], sizeof *lay.ranges);
@@ -1397,7 +1398,11 @@ void hos_prompts_live(void) {
     static volatile LONG busy;
     static int64_t last;
     const int pool = __atomic_load_n(&tex.l.base, __ATOMIC_ACQUIRE) != 0;   /* (hos_prompts_pool: lo and hi set before) */
-    if (live_face_now < 0 || (!pool && !lay_n && !font.at) || InterlockedCompareExchange(&busy, 1, 0)) return;
+    if (live_face_now < 0 || InterlockedCompareExchange(&busy, 1, 0)) return;
+    if (!pool && !__atomic_load_n(&lay_n, __ATOMIC_ACQUIRE) && !lay.base && !font.at) {
+        InterlockedExchange(&busy, 0);
+        return;
+    }
     const int64_t now = hos_now_ns();
     if (now - last >= 100000000) {
         last = now;

@@ -44,7 +44,7 @@ from (`not_the_same_nup` otherwise: build again). See [the romfs, read in place]
 | `--progress-lines` | RecompLauncher's lines: `progress <0..1> <the step>` and `error <text>`, the rest as text ([RecompLauncher](releases.md#recomplauncher)). `--json` wins |
 | `--language <code>` | The game's language (`en-US`, `en-GB`, `fr`, `fr-CA`, `de`, `it`, `es`, `es-419`, `pt-BR`, `nl`, `pl`, `ru`, `ja`, `ko`, `zh-Hans`, `zh-Hant`). Default: the folder's, else the system's (`LC_ALL`, `LC_MESSAGES`, `LANG`, `LANGUAGE`), else `en-US`. `update` keeps the folder's |
 | `--upscaler dlss,fsr4,xess\|none` | Upscalers built in and their vendors' runtimes put in the game folder ([below](#the-upscalers-runtimes)). `update` keeps the folder's unless given |
-| `--accept-licenses nvidia,amd,intel` | The vendors' licenses the player accepted: a runtime is downloaded only with its vendor's (`license_not_accepted` otherwise). Noted for `update` on this PC (`<cache>/licenses/`, by the game folder) and in `longshot_builder.json`; an update takes a license only when both say so and its pin is the builder's, so a record copied or edited accepts nothing. The launcher passes it on `update` too |
+| `--accept-licenses nvidia,amd,intel` | The vendors' licenses the player accepted: a runtime is downloaded only with its vendor's (`license_not_accepted` otherwise). Noted for `update` on this PC (`<data>/licenses/<the record's id>.json`, in the per-user data folder: [where things are](#where-things-are)) and in `longshot_builder.json`; an update takes a license only when both say so and its pin is the builder's, so a record copied or edited accepts nothing, and leaves out (`upscaler_dropped`, a warning) an upscaler whose license it can't take, rather than stop. The launcher passes it on `update` too |
 | `--compile-shaders most\|all` | What the shader preparation builds, written to `longshot_options.ini` (`compile_shaders=`): `most` (default), or `all`, the predicted pipelines too (about 40 % more time) |
 | `--no-prepare-shaders` | Leave the shader preparation to the game's first start |
 | `--user <folder>` | The user folder the game is started with: its `mods.json` says which mods' ExeFS patches go in |
@@ -56,7 +56,10 @@ usage).
 
 An update trusts the game folder's `longshot_builder.json` for its game files, upscalers and user folder: they are
 checked as a build's are (the places apart: `game_folder_overlaps`, `game_files_overlap`; the game files read and
-checked again), and the licenses are this PC's note's, not the record's.
+checked again), and the licenses are this PC's note's, not the record's: the note of the record's id, written for this
+folder, or for a folder that no longer has that record (the folder moved, or reached through a link). An upscaler
+whose license is not accepted here (the note lost, a vendor's new pin) is left out of the update with an
+`upscaler_dropped` warning; the game is still updated.
 
 ### One stage at a time
 
@@ -111,6 +114,8 @@ test's override: the launcher sets none of them.
 
 | Switch | What it does |
 |---|---|
+| `LONGSHOT_DATA=<dir>` | The per-user data folder: the licenses accepted ([where things are](#where-things-are)) |
+| `LONGSHOT_LIFT_STORE_KEEP=<n>` | How many whole lifts the lifts' store keeps (3) |
 | `--cache <dir>` (`LONGSHOT_CACHE`, for one release) | The per-user cache: the work folders and, by default, the stores. Default: `%LOCALAPPDATA%\Longshot\Builder` on Windows, `$XDG_CACHE_HOME/longshot-builder` (else `~/.cache/longshot-builder`) elsewhere |
 | `LONGSHOT_STORE=<dir>` | The stores' folder (`--store` wins) |
 | `LONGSHOT_ROOT=<dir>` | The tree to build from (`--root` wins) |
@@ -210,11 +215,18 @@ instead, so the CPUs stay busy while a big one waits for room.
 The work folders and the stores are in the per-user cache, apart from the game folder and the tools:
 
 ```
-<cache>/work/<game folder's name>-<hash>/    exefs/, image/, gen/, build/, build_times.json, build.log, longshot-builder.lock
-<cache>/store/compile/                       the object store
+<cache>/work/<game folder's name>-<hash>/    exefs/, image/, gen/, build/, finish/, prepare/, build_times.json, build.log, longshot-builder.lock
+<cache>/store/compile/v1/                    the object store
 <cache>/store/lifts/<key>/                   whole lifts
 <cache>/runtimes/                            the upscalers' downloaded runtimes, by SHA-256
+<data>/licenses/<id>.json                    the licenses accepted for a game folder, by its record's id
 ```
+
+`<data>` is the per-user data folder, apart from the cache so that emptying the cache never loses what the player
+accepted: `LONGSHOT_DATA`, else `%LOCALAPPDATA%\Longshot\Builder-data` on Windows, `$XDG_DATA_HOME/longshot-builder`
+or `~/.local/share/longshot-builder` elsewhere. The game folder is taken by its real place everywhere (absolute, and on
+Linux with its links resolved), so a launcher's `--out` through a link and `play` from the folder itself are one folder
+with one work folder.
 
 A launcher gives `--cache` a folder of its own (the Longshot Launcher: `longshot-builder` in its build files
 folder), so its Storage page covers the builder's files too.

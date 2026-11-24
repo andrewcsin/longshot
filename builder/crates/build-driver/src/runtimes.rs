@@ -330,6 +330,31 @@ pub fn check_accepted(needed: &[Vendor], accepted: &[Vendor]) -> Result<()> {
     }
 }
 
+/// The cached vendor files (`<cache>/runtimes/`) no pin of this builder names removed: a file whose SHA-256 none of
+/// its lists has, a DLSS SDK folder of another commit, and a download's temporary left by a stopped build: their
+/// names. A game folder keeps its own copies; a newer builder that pins them again downloads them again.
+pub fn prune(cache: &Path) -> Vec<String> {
+    let dir = cache.join("runtimes");
+    let lists: [&[File]; 5] = [DLSS_COMMON, &DLSS_WINDOWS, &DLSS_LINUX, FSR_FILES, XESS_FILES];
+    let pinned = |sha: &str| lists.iter().any(|l| l.iter().any(|f| f.sha256 == sha));
+    let sdk = |name: &str| ["windows", "linux"].iter().any(|p| name == format!("ngx-{p}-{}", &DLSS_REPO.1[..12]));
+    let mut gone = Vec::new();
+    for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let p = e.path();
+        let keep = if p.is_dir() {
+            !name.starts_with("ngx-") || sdk(&name)
+        } else {
+            !name.ends_with(".tmp") && name.split_once('-').is_some_and(|(sha, _)| pinned(sha))
+        };
+        let removed = !keep && if p.is_dir() { fsx::remove_tree(&p).is_ok() } else { std::fs::remove_file(&p).is_ok() };
+        if removed {
+            gone.push(name);
+        }
+    }
+    gone
+}
+
 /// The runtimes fetched for a build.
 #[derive(Clone, Debug, Default)]
 pub struct Fetched {
@@ -579,6 +604,23 @@ pub fn fetch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_vendor_files_no_pin_names_go() {
+        let d = crate::scratch("runtimes-prune");
+        let dir = d.join("runtimes");
+        std::fs::create_dir_all(dir.join(format!("ngx-linux-{}", &DLSS_REPO.1[..12]))).unwrap();
+        std::fs::create_dir_all(dir.join("ngx-linux-000000000000")).unwrap();
+        let pinned = format!("{}-LICENSE.txt", DLSS_COMMON[0].sha256);
+        for f in [pinned.as_str(), "00ff-old.dll", "x.dll.123-4.tmp"] {
+            std::fs::write(dir.join(f), b"x").unwrap();
+        }
+        let mut gone = prune(&d);
+        gone.sort();
+        assert_eq!(gone, ["00ff-old.dll", "ngx-linux-000000000000", "x.dll.123-4.tmp"]);
+        assert!(dir.join(&pinned).is_file());
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn each_file_is_pinned() {

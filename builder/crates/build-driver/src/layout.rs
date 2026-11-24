@@ -52,6 +52,52 @@ pub fn cache_root<S: Into<std::ffi::OsString>>(get: impl Fn(&str) -> Option<S>) 
         .join("longshot-builder")
 }
 
+/// The per-user data folder: what must outlive a clean-up of the cache (the licenses a player accepted):
+/// `LONGSHOT_DATA`, else `%LOCALAPPDATA%\Longshot\Builder-data` on Windows, `$XDG_DATA_HOME/longshot-builder` or
+/// `~/.local/share/longshot-builder` elsewhere. Never the cache, which a launcher's Storage page or a player empties.
+pub fn data_root<S: Into<std::ffi::OsString>>(get: impl Fn(&str) -> Option<S>) -> PathBuf {
+    let set = |k: &str| {
+        let v: std::ffi::OsString = get(k)?.into();
+        (!v.is_empty()).then(|| PathBuf::from(v))
+    };
+    if let Some(p) = set("LONGSHOT_DATA") {
+        return p;
+    }
+    if cfg!(windows) {
+        let base = set("LOCALAPPDATA").or_else(|| set("USERPROFILE").map(|h| h.join("AppData").join("Local")));
+        return base.unwrap_or_else(|| PathBuf::from(".")).join("Longshot").join("Builder-data");
+    }
+    set("XDG_DATA_HOME")
+        .or_else(|| set("HOME").map(|h| h.join(".local").join("share")))
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("longshot-builder")
+}
+
+/// A game folder's place as every command takes it: absolute, and on Linux with its links resolved (as far as it
+/// exists), so a launcher's `--out` through a link and the program's own folder (`play`: its resolved path) are one
+/// folder, with one work folder.
+pub fn game_folder(out: &Path) -> PathBuf {
+    let abs = std::path::absolute(out).unwrap_or_else(|_| out.to_path_buf());
+    if cfg!(windows) {
+        // (Windows: canonicalize gives a \\?\ path no other spelling compares to; its folders are not links)
+        return abs;
+    }
+    let mut base = abs.as_path();
+    let mut tail = Vec::new();
+    loop {
+        if let Ok(real) = std::fs::canonicalize(base) {
+            return tail.iter().rev().fold(real, |p: PathBuf, n| p.join(n));
+        }
+        match (base.parent(), base.file_name()) {
+            (Some(up), Some(name)) => {
+                tail.push(name.to_os_string());
+                base = up;
+            }
+            _ => return abs,
+        }
+    }
+}
+
 /// The work folder of game folder `out` in the cache: named by a hash of its absolute path, so each game folder keeps
 /// its own lift and objects, and finds them at its next build.
 pub fn default_work(cache: &Path, out: &Path) -> PathBuf {
@@ -74,6 +120,10 @@ pub const GAME_NOTE: &str = "game_folder.txt";
 /// How long a work folder whose game folder is gone is kept (it may be a build in progress into a new folder).
 pub const ORPHAN_AFTER: std::time::Duration = std::time::Duration::from_secs(86_400);
 
+/// How long a work folder whose game folder's parent is not there is kept: a drive not plugged in for a month, or a
+/// folder moved or deleted with its parent.
+pub const PARENT_GONE_AFTER: std::time::Duration = std::time::Duration::from_secs(30 * 86_400);
+
 /// The work folders of `works` (the cache's `work/`; bar `current`) whose game folder is gone (no build record in it), none used for
 /// a day and none held by a build: removed, their names said. A work folder holds the lift and the build of a game
 /// folder (gigabytes) and has no use without it. Nothing here stops a build.
@@ -93,10 +143,11 @@ pub fn prune_work(works: &Path, current: &Path, record: &str) -> Vec<String> {
             .filter_map(|f| std::fs::metadata(dir.join(f)).and_then(|m| m.modified()).ok())
             .max();
         let old = used.and_then(|t| now.duration_since(t).ok()).is_some_and(|a| a > ORPHAN_AFTER);
-        // (gone: its record missing in a folder whose parent is there; a drive not plugged in, or a parent folder
-        // moved, says nothing of the game folder)
+        // (gone: its record missing in a folder whose parent is there; a parent not there (a drive not plugged in,
+        // a folder moved or deleted) says so only after a month unused)
         let parent_there = out.parent().is_some_and(|p| !p.as_os_str().is_empty() && p.is_dir());
-        if out.as_os_str().is_empty() || !parent_there || out.join(record).is_file() || !old {
+        let long_unused = used.and_then(|t| now.duration_since(t).ok()).is_some_and(|a| a > PARENT_GONE_AFTER);
+        if out.as_os_str().is_empty() || out.join(record).is_file() || !old || (!parent_there && !long_unused) {
             continue;
         }
         // (moved aside while it is held, so a build starting in it meanwhile waits on the lock and then finds no
@@ -134,6 +185,34 @@ pub fn prune_work(works: &Path, current: &Path, record: &str) -> Vec<String> {
 
 /// The start of a work folder's name while it is removed ([`prune_work`]).
 const GONE: &str = ".gone-";
+
+/// What the builders before this one left in the per-user cache folders, by name only (nothing else is looked at):
+/// the Python builder's work beside the cache's own folders on Linux (`sa/`, `objcache/`, `exefs/`, `image/` in
+/// `cache`), its Windows builder's caches (`<cache's parent>/longshot-builder-windows` on Linux; `%LOCALAPPDATA%\
+/// LongshotBuilder` on Windows), removed: each one's place and size.
+pub fn sweep_old_builders(cache: &Path, get: impl Fn(&str) -> Option<std::ffi::OsString>) -> Vec<(PathBuf, u64)> {
+    let mut places: Vec<PathBuf> = ["sa", "objcache", "exefs", "image"].iter().map(|n| cache.join(n)).collect();
+    if cfg!(windows) {
+        if let Some(local) = get("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+            places.push(PathBuf::from(local).join("LongshotBuilder"));
+        }
+    } else if let Some(parent) = cache.parent() {
+        places.push(parent.join("longshot-builder-windows"));
+    }
+    let size = |p: &Path| {
+        build_core::fsx::files_under(p)
+            .map(|fs| fs.iter().filter_map(|f| std::fs::symlink_metadata(p.join(f)).ok()).map(|m| m.len()).sum())
+            .unwrap_or(0)
+    };
+    places
+        .into_iter()
+        .filter(|p| p.is_dir() && !p.is_symlink())
+        .filter_map(|p| {
+            let n = size(&p);
+            build_core::fsx::remove_tree(&p).ok().map(|()| (p, n))
+        })
+        .collect()
+}
 
 /// The stores' folder: `given`, else `LONGSHOT_STORE`, else the cache's `store/`.
 pub fn store_root(given: Option<&Path>, cache: &Path, get: impl Fn(&str) -> Option<String>) -> PathBuf {
@@ -271,6 +350,57 @@ mod tests {
         let lock = build_core::lock::WorkLock::take(&held).unwrap();
         assert!(prune_work(&d.join("work"), &current, "longshot_builder.json").is_empty());
         drop(lock);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_old_builders_leftovers_go_by_name_only() {
+        let d = crate::scratch("layout-old-builders");
+        let cache = d.join("cache/longshot-builder");
+        for f in ["sa/x.o", "objcache/a", "exefs/main", "image/image.bin", "work/w/build.log", "store/k"] {
+            std::fs::create_dir_all(cache.join(f).parent().unwrap()).unwrap();
+            std::fs::write(cache.join(f), b"12345").unwrap();
+        }
+        std::fs::create_dir_all(d.join("cache/longshot-builder-windows/obj")).unwrap();
+        std::fs::write(d.join("cache/longshot-builder-windows/obj/a"), b"1").unwrap();
+        let gone = sweep_old_builders(&cache, |_| None);
+        let mut names: Vec<String> =
+            gone.iter().map(|(p, _)| p.strip_prefix(&d).unwrap().to_string_lossy().into_owned()).collect();
+        names.sort();
+        if cfg!(windows) {
+            assert_eq!(names.len(), 4);
+        } else {
+            assert_eq!(
+                names,
+                [
+                    "cache/longshot-builder-windows",
+                    "cache/longshot-builder/exefs",
+                    "cache/longshot-builder/image",
+                    "cache/longshot-builder/objcache",
+                    "cache/longshot-builder/sa"
+                ]
+            );
+        }
+        assert_eq!(gone.iter().map(|g| g.1).sum::<u64>(), if cfg!(windows) { 20 } else { 21 });
+        assert!(cache.join("work/w/build.log").is_file() && cache.join("store/k").is_file(), "the builder's own stay");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_work_folder_whose_game_folder_s_parent_is_gone_goes_after_a_month() {
+        let d = crate::scratch("layout-parent-gone");
+        let work = |name: &str, days: u64| {
+            let w = d.join("work").join(name);
+            std::fs::create_dir_all(&w).unwrap();
+            std::fs::write(w.join(GAME_NOTE), d.join("no-such-drive/Longshot").display().to_string()).unwrap();
+            let when = std::time::SystemTime::now() - std::time::Duration::from_secs(days * 86_400);
+            std::fs::File::options().write(true).open(w.join(GAME_NOTE)).unwrap().set_modified(when).unwrap();
+            w
+        };
+        let (recent, old) = (work("recent", 3), work("old", 40));
+        assert_eq!(prune_work(&d.join("work"), &d.join("work/none"), "longshot_builder.json"), ["old"]);
+        assert!(recent.exists() && !old.exists());
+        assert_eq!(std::fs::read_dir(d.join("work")).unwrap().count(), 1, "nothing left aside");
         let _ = std::fs::remove_dir_all(&d);
     }
 

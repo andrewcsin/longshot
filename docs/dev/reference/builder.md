@@ -103,7 +103,8 @@ flowchart TD
    `longshot_pipeline_states_shipped.bin` (taken again only for
    a file whose size or write time moved), the Compile shaders level, and the drivers, read with no Vulkan call. On
    Linux: each Vulkan driver manifest and its library's size and time, NVIDIA's version, the GPUs' vendor and device,
-   the switches that move the caches. On Windows, from the registry: the loader's driver list and each display
+   the shader store's switch (`LONGSHOT_SHADER_STORE`; not where the drivers keep their caches: a key of what made
+   them, not of their place). On Windows, from the registry: the loader's driver list and each display
    adapter's driver (name, device, `DriverVersion`, the manifests its `VulkanDriverName` names), each manifest with its
    library's size and time, whether NVIDIA's and AMD's shader cache folders are there, `LONGSHOT_SHADER_STORE`. A
    change to the game's code alone keeps it; so does a driver cache emptied by hand, which the game's first start
@@ -410,12 +411,16 @@ program is in (a developer's build, under `target/`, carries no pack). A program
   sources/<hash>/              the tree a release's longshot-builder carries, unpacked (above)
   tools/<name>-<hash>/         its build tools, unpacked; each folder here and in sources/ marked used (.used) by each
                                build; one no release used for a week goes, the last two kept
-  runtimes/                    the upscalers' downloaded runtimes
-  work/<folder name>-<hash>/   a game folder's work folder (--work names another); <hash>: of the game folder's absolute path
+  runtimes/                    the upscalers' downloaded runtimes, by SHA-256; a file no pin of this builder names goes
+                               after a build
+  work/<folder name>-<hash>/   a game folder's work folder (--work names another); <hash>: of the game folder's real path
     longshot-builder.lock        one build at a time
     game_folder.txt            the game folder it builds: a work folder whose game folder is gone (no longshot_builder.json,
-                               its parent there) and that no build used for a day is removed after a build
-    finish/                    the assets as made, laid out as the game folder (the finish puts them in)
+                               its parent there) and that no build used for a day, or whose game folder's parent has
+                               not been there for a month, is removed after a build
+    finish/                    the assets, the romfs index and its note, the title, as made, laid out as the game folder
+                               (the finish puts them in)
+    prepare/                   the early shader preparation's staging folder, while it runs
     exefs/                     the game's code modules as read (every build reads them again)
     image/                     image.bin, image.json, exefs_patches.json
     gen/                       the lift's (above)
@@ -423,8 +428,11 @@ program is in (a developer's build, under `target/`, carries no pack). A program
     build_times.json           the last 20 builds' times
     build.log                  the last build's log
   store/                       shared by every work folder (--store or LONGSHOT_STORE names another)
-    compile/objects/, manifests/   the object store, by key
-    lifts/<key>/               whole lifts, hard-linked
+    compile/v1/objects/, manifests/   the object store, by key (an earlier layout beside it goes after a build)
+    lifts/<key>/               whole lifts, hard-linked; .lock while one is saved, pruned or taken
+<data>/                        LONGSHOT_DATA, else %LOCALAPPDATA%\Longshot\Builder-data, else $XDG_DATA_HOME/longshot-builder
+                               or ~/.local/share/longshot-builder: what a clean-up of the cache must not take
+  licenses/<id>.json           the licenses the player accepted for the game folder of record id <id>, and its place
 ```
 
 A work folder per game folder, so two game folders never wait on each other's lock or undo each other's lift. The
@@ -434,8 +442,14 @@ sees a whole file or none, and two builds side by side make the same bytes for t
 are hard links to the store's (a copy across drives).
 
 The object store cleans itself at each finish: objects no build used for two weeks go, then the oldest while it is
-over 8 GB. The lifts' store keeps three lifts. A work folder is never deleted by the builder: it is what makes an
-update take seconds. Deleting it (or the whole cache) is always safe; the next build is a first build.
+over 8 GB. The lifts' store keeps three lifts (`LONGSHOT_LIFT_STORE_KEEP`), each saved, pruned or taken holding its
+lock, a save under a name of its own (`<key>.<pid>.part`; one a stopped save left goes at the next). The builder
+removes a work folder only when its game folder is gone (above): a game folder's own is what makes an update take
+seconds. After a build it also lets go of the vendor files no pin names any more, the license notes of game folders
+gone for a month, the object store's earlier layouts, and, in its own cache (not a launcher's `--cache`), by name,
+what the builders before it left: `sa/`, `objcache/`, `exefs/` and `image/` beside `work/`, and
+`~/.cache/longshot-builder-windows` (Windows: `%LOCALAPPDATA%\LongshotBuilder`), saying what it freed. Deleting a
+work folder (or the whole cache) is always safe; the next build is a first build.
 
 ## The runtime
 

@@ -549,6 +549,11 @@ pub struct Record {
     /// cover again, and asks again for a vendor whose pin changed since.
     #[serde(default)]
     pub accepted: Vec<Accepted>,
+    /// The folder's own id, made at its first build and kept by every one after: what this PC's note of the licenses
+    /// accepted for it is found by ([`Accepted::here`]), wherever the folder is moved. Empty in a record of an
+    /// earlier builder (its first build now gives it one).
+    #[serde(default)]
+    pub id: String,
 }
 
 /// A vendor's license accepted for the files of one pin.
@@ -571,23 +576,80 @@ impl Accepted {
         vendors.iter().map(|&vendor| Accepted { vendor, pin: vendor.pin().to_string() }).collect()
     }
 
-    /// The note on this PC of what the player accepted for game folder `out`: `<cache>/licenses/<its work folder's
-    /// name>.json`, in the per-user cache, not in the game folder (whose record anyone who can write the folder, or
-    /// copy one, can change).
-    fn note(cache: &Path, out: &Path) -> PathBuf {
+    /// The note on this PC of what the player accepted for the game folder of record id `id`:
+    /// `<data>/licenses/<id>.json`, in the per-user data folder ([`crate::layout::data_root`]: not the cache, which is
+    /// emptied, nor the game folder, whose record anyone who can write the folder, or copy one, can change), by the
+    /// record's id (the folder moved, or reached through a link, is found by it).
+    fn note(data: &Path, id: &str) -> PathBuf {
+        data.join("licenses").join(format!("{id}.json"))
+    }
+
+    /// Where an earlier builder kept the note: `<cache>/licenses/<the work folder's name>.json`.
+    fn old_note(cache: &Path, out: &Path) -> PathBuf {
         let id = crate::layout::default_work(cache, out);
         cache.join("licenses").join(format!("{}.json", id.file_name().unwrap_or_default().to_string_lossy()))
     }
 
-    /// What was accepted on this PC for `out` (none: no note).
-    pub fn here(cache: &Path, out: &Path) -> Vec<Accepted> {
-        std::fs::read(Self::note(cache, out)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    /// What was accepted on this PC for game folder `out` (none: no note): its record id's note in `data`, else an
+    /// earlier builder's in `cache`. The id's note counts for `out` when it was written for `out`, or for a folder
+    /// that has no record of that id any more (the folder moved, or reached by another path); a record copied into
+    /// another folder, the first one still there, accepts none.
+    pub fn here(data: &Path, cache: &Path, out: &Path) -> Vec<Accepted> {
+        let id = Record::read(out).map(|r| r.id).unwrap_or_default();
+        let by_id = (!id.is_empty())
+            .then(|| std::fs::read(Self::note(data, &id)).ok())
+            .flatten()
+            .and_then(|b| serde_json::from_slice::<Note>(&b).ok())
+            .filter(|n| {
+                crate::layout::game_folder(&n.folder) == crate::layout::game_folder(out)
+                    || Record::read(&n.folder).map(|r| r.id).ok().as_deref() != Some(id.as_str())
+            })
+            .map(|n| n.accepted);
+        by_id
+            .or_else(|| std::fs::read(Self::old_note(cache, out)).ok().and_then(|b| serde_json::from_slice(&b).ok()))
+            .unwrap_or_default()
     }
 
-    /// `accepted` noted on this PC for `out` (a build that cannot write it says nothing: the next update asks again).
-    pub fn note_here(cache: &Path, out: &Path, accepted: &[Accepted]) {
-        let _ = serde_json::to_vec(accepted).map(|b| fsx::write_atomic(&Self::note(cache, out), &b));
+    /// `accepted` noted on this PC for game folder `out`, of record id `id` (a build that cannot write it says nothing:
+    /// the next update builds without what it covers, and says so). An earlier builder's note in `cache` goes.
+    pub fn note_here(data: &Path, cache: &Path, out: &Path, id: &str, accepted: &[Accepted]) {
+        let note = Note { folder: out.to_path_buf(), accepted: accepted.to_vec() };
+        if serde_json::to_vec(&note).is_ok_and(|b| fsx::write_atomic(&Self::note(data, id), &b).is_ok()) {
+            let _ = std::fs::remove_file(Self::old_note(cache, out));
+        }
     }
+
+    /// The notes in `data` not written for `older_than` whose game folder is gone (no record there with the note's
+    /// id, in a folder whose parent is there: a drive not plugged in says nothing) removed: their names. The age
+    /// leaves a folder moved elsewhere time to be built again, which notes its new place.
+    pub fn prune(data: &Path, older_than: std::time::Duration) -> Vec<String> {
+        let mut gone = Vec::new();
+        for e in std::fs::read_dir(data.join("licenses")).into_iter().flatten().flatten() {
+            let (path, name) = (e.path(), e.file_name().to_string_lossy().into_owned());
+            let Some(id) = name.strip_suffix(".json") else { continue };
+            let Some(note) = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice::<Note>(&b).ok()) else {
+                continue;
+            };
+            let parent_there = note.folder.parent().is_some_and(|p| !p.as_os_str().is_empty() && p.is_dir());
+            let old = std::fs::metadata(&path)
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.elapsed().ok())
+                .is_some_and(|a| a >= older_than);
+            if old && parent_there && Record::read(&note.folder).map(|r| r.id).ok().as_deref() != Some(id) {
+                let _ = std::fs::remove_file(&path);
+                gone.push(name);
+            }
+        }
+        gone
+    }
+}
+
+/// A note of the licenses accepted for a game folder: the folder (for [`Accepted::prune`]) and what was accepted.
+#[derive(Serialize, Deserialize)]
+struct Note {
+    folder: PathBuf,
+    accepted: Vec<Accepted>,
 }
 
 impl Record {
@@ -600,7 +662,21 @@ impl Record {
             upscalers: upscalers.to_vec(),
             user: user.map(Path::to_path_buf),
             accepted: Vec::new(),
+            id: String::new(),
         }
+    }
+
+    /// The id a build of game folder `out` keeps: the record's, else a new one (of the folder's place and the time).
+    pub fn id_for(out: &Path) -> String {
+        if let Ok(r) = Record::read(out)
+            && !r.id.is_empty()
+            && r.id.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return r.id;
+        }
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
+        build_core::key::sha1_hex(format!("{}\n{now}\n{}", out.display(), std::process::id()).as_bytes())[..20]
+            .to_string()
     }
 
     /// The record of game folder `out`, or the player told it was not built by this builder.
@@ -866,21 +942,45 @@ mod tests {
 
     #[test]
     fn a_license_is_the_player_s_on_this_pc_not_the_record_s() {
+        use crate::runtimes::Vendor;
         let d = scratch("licenses-here");
-        let (cache, out) = (d.join("cache"), d.join("Longshot"));
+        let (data, cache, out) = (d.join("data"), d.join("cache"), d.join("Longshot"));
         std::fs::create_dir_all(&out).unwrap();
+        let update = |out: &Path| crate::build::update_options_in(out, &data, &cache).unwrap().licenses;
         let mut r = Record::new("v1", &GameSource::Nup("/g/x.nup".into()), &[], None);
-        r.accepted = Accepted::of(&[crate::runtimes::Vendor::Nvidia]);
+        r.accepted = Accepted::of(&[Vendor::Nvidia]);
+        r.id = Record::id_for(&out);
         r.write(&out).unwrap();
+        assert_eq!(Record::id_for(&out), r.id, "kept by every build");
         // (a record that says so, written by hand or copied in: no license accepted)
-        assert!(crate::build::update_options_in(&out, &cache).unwrap().licenses.is_empty());
-        Accepted::note_here(&cache, &out, &r.accepted);
-        assert_eq!(crate::build::update_options_in(&out, &cache).unwrap().licenses, [crate::runtimes::Vendor::Nvidia]);
-        // (noted for this folder alone: another folder with the same record accepts none)
+        assert!(update(&out).is_empty());
+        // (an earlier builder's note, in the cache, still counts until a build moves it)
+        let old = Accepted::old_note(&cache, &out);
+        std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+        std::fs::write(&old, serde_json::to_vec(&r.accepted).unwrap()).unwrap();
+        assert_eq!(update(&out), [Vendor::Nvidia]);
+        Accepted::note_here(&data, &cache, &out, &r.id, &r.accepted);
+        assert!(!old.exists(), "moved to the data folder");
+        assert_eq!(update(&out), [Vendor::Nvidia]);
+        // (the cache emptied: the data folder's note stays)
+        std::fs::remove_dir_all(&cache).unwrap();
+        assert_eq!(update(&out), [Vendor::Nvidia]);
+        // (the same record copied into another folder, the first still there: none)
         let other = d.join("Other");
         std::fs::create_dir_all(&other).unwrap();
         r.write(&other).unwrap();
-        assert!(crate::build::update_options_in(&other, &cache).unwrap().licenses.is_empty());
+        assert!(update(&other).is_empty());
+        // (the folder moved: its record goes with it, the first place has none, the note counts)
+        std::fs::remove_dir_all(&other).unwrap();
+        let moved = d.join("Moved");
+        std::fs::rename(&out, &moved).unwrap();
+        assert_eq!(update(&moved), [Vendor::Nvidia]);
+        // (a note whose folder's parent is there and holds no such record is let go; the moved one is noted again)
+        let day = std::time::Duration::from_secs(86_400);
+        assert!(Accepted::prune(&data, day).is_empty(), "written lately: kept");
+        assert_eq!(Accepted::prune(&data, std::time::Duration::ZERO), [format!("{}.json", r.id)]);
+        Accepted::note_here(&data, &cache, &moved, &r.id, &r.accepted);
+        assert!(Accepted::prune(&data, std::time::Duration::ZERO).is_empty());
         std::fs::remove_dir_all(&d).unwrap();
     }
 

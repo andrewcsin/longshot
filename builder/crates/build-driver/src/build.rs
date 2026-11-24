@@ -42,7 +42,7 @@ impl Places {
     /// The places of a build of `o`.
     pub fn of(o: &BuildOptions) -> Result<Places> {
         let root = layout::tree_root(o.root.as_deref(), env)?;
-        let out = std::path::absolute(&o.out).at(&o.out)?;
+        let out = layout::game_folder(&o.out);
         let cache = layout::cache_root(crate::env_os);
         let work = o.work.clone().unwrap_or_else(|| layout::default_work(&cache, &out));
         let work = Work::at(std::path::absolute(&work).unwrap_or(work));
@@ -345,6 +345,33 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
 
     // ---- the upscalers' vendor files (the licenses checked before anything is read or downloaded)
     let env_settings = tools.settings();
+    // (an update whose folder's licenses are not all accepted here now (the note lost with an old cache, a vendor's
+    // new pin): built without the upscalers they cover, said, not refused: the player's Play must not stop on it)
+    let mut o = o.clone();
+    let o = &mut o;
+    if o.update {
+        let (windows, own) = (env_settings.windows, env_settings.ngx_sdk.is_some());
+        let dropped: Vec<Upscaler> = o
+            .upscalers
+            .iter()
+            .copied()
+            .filter(|u| runtimes::vendors(&[*u], windows, own).iter().any(|v| !o.licenses.contains(v)))
+            .collect();
+        for u in &dropped {
+            let v = runtimes::vendors(&[*u], windows, own)[0];
+            r.warn(
+                "upscaler_dropped",
+                format!(
+                    "{} is left out of this update: its license is not accepted on this PC for these files. Build with \
+                     --accept-licenses {} (in RecompLauncher, tick it again) to have it back.",
+                    u.name(),
+                    v.name()
+                ),
+            );
+        }
+        o.upscalers.retain(|u| !dropped.contains(u));
+    }
+    let o = &*o;
     let needed = runtimes::vendors(&o.upscalers, env_settings.windows, env_settings.ngx_sdk.is_some());
     runtimes::check_accepted(&needed, &o.licenses)?;
 
@@ -575,8 +602,10 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
     fsx::write_if_changed(&p.out.join("longshot_version.txt"), version.as_bytes())?;
     let mut record = Record::new(&release, &o.game, &o.upscalers, o.user.as_deref());
     record.accepted = folder::Accepted::of(&o.licenses);
+    record.id = Record::id_for(&p.out);
     record.write(&p.out)?;
-    folder::Accepted::note_here(&layout::cache_root(crate::env_os), &p.out, &record.accepted);
+    let (data, cache) = (layout::data_root(crate::env_os), layout::cache_root(crate::env_os));
+    folder::Accepted::note_here(&data, &cache, &p.out, &record.id, &record.accepted);
     // (the store's own clean-up: objects no build used for two weeks, then the oldest past 8 GB)
     let store = build_compile::store::Store::open(&p.stores.compile());
     let (removed, freed) =
@@ -608,6 +637,28 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
     };
     if !gone.is_empty() {
         r.log(format!("work folders of game folders that are gone, let go: {}", gone.join(", ")));
+    }
+    // (the rest of the per-user folders' clean-up: what this build's own folders do not need, nothing it reads)
+    let cache = layout::cache_root(crate::env_os);
+    // (only in the builder's own cache: a launcher's own folder (LONGSHOT_CACHE, --cache) may hold anything)
+    let own_cache = crate::env_os("LONGSHOT_CACHE").is_none_or(|c| c.is_empty());
+    let swept = if own_cache { layout::sweep_old_builders(&cache, crate::env_os) } else { Vec::new() };
+    if !swept.is_empty() {
+        let freed: u64 = swept.iter().map(|s| s.1).sum();
+        let names: Vec<String> = swept.iter().map(|s| s.0.display().to_string()).collect();
+        r.log(format!("the old builders' caches let go ({} MB): {}", freed >> 20, names.join(", ")));
+    }
+    let old_pins = runtimes::prune(&cache);
+    if !old_pins.is_empty() {
+        r.log(format!("vendor files no pin names any more let go: {}", old_pins.join(", ")));
+    }
+    let notes = folder::Accepted::prune(&layout::data_root(crate::env_os), layout::PARENT_GONE_AFTER);
+    if !notes.is_empty() {
+        r.log(format!("license notes of game folders that are gone let go: {}", notes.join(", ")));
+    }
+    let layouts = build_compile::store::Store::prune_layouts(&p.stores.compile());
+    if !layouts.is_empty() {
+        r.log(format!("object store layouts of earlier builders let go: {}", layouts.join(", ")));
     }
     let stages_text: Vec<String> = clock.stages.iter().map(|(k, v)| format!("{k} {}", times::clock(*v))).collect();
     r.log(format!(
@@ -643,16 +694,17 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
 /// The licenses are the ones accepted on this PC for this folder ([`folder::Accepted::here`]): a record copied from
 /// elsewhere, or written by hand, accepts none.
 pub fn update_options(out: &Path) -> Result<BuildOptions> {
-    update_options_in(out, &layout::cache_root(crate::env_os))
+    let out = layout::game_folder(out);
+    update_options_in(&out, &layout::data_root(crate::env_os), &layout::cache_root(crate::env_os))
 }
 
-/// [`update_options`] with the per-user cache given (the tests).
-pub fn update_options_in(out: &Path, cache: &Path) -> Result<BuildOptions> {
+/// [`update_options`] with the per-user data folder and cache given (the tests).
+pub fn update_options_in(out: &Path, data: &Path, cache: &Path) -> Result<BuildOptions> {
     let rec = Record::read(out)?;
     let mut o = BuildOptions::new(rec.game, out);
     o.upscalers = rec.upscalers;
     o.user = rec.user;
-    let here = folder::Accepted::here(cache, out);
+    let here = folder::Accepted::here(data, cache, out);
     let both: Vec<folder::Accepted> = rec.accepted.into_iter().filter(|a| here.contains(a)).collect();
     o.licenses = folder::Accepted::current(&both);
     o.update = true;

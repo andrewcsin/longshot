@@ -67,6 +67,25 @@ impl Store {
         Store::at(root.join(LAYOUT))
     }
 
+    /// The layouts under `root` older than this builder's [`LAYOUT`] removed (`v0`, any `v<n>` below this one, and the
+    /// unversioned layout's `objects/` and `manifests/` straight under `root`): their names. A newer builder's layout
+    /// (a `v<n>` above this one), or anything else, is left.
+    pub fn prune_layouts(root: &Path) -> Vec<String> {
+        let ours: u32 = LAYOUT[1..].parse().unwrap_or(0);
+        let mut gone = Vec::new();
+        for e in fs::read_dir(root).into_iter().flatten().flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let older = match name.strip_prefix('v').and_then(|n| n.parse::<u32>().ok()) {
+                Some(n) => n < ours,
+                None => name == "objects" || name == "manifests",
+            };
+            if older && e.path().is_dir() && build_core::fsx::remove_tree(&e.path()).is_ok() {
+                gone.push(name);
+            }
+        }
+        gone
+    }
+
     /// The store whose layout is at `root` itself (a prebuilt set, a test).
     pub fn at(root: impl Into<PathBuf>) -> Store {
         Store { root: root.into() }
@@ -245,6 +264,18 @@ pub fn lookup(entries: &[Entry], mut hash: impl FnMut(&str) -> Option<String>) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn older_layouts_go_and_a_newer_one_stays() {
+        let d = crate::testdir("store-layouts");
+        for n in ["v0/objects", "v1/objects", "v2/objects", "objects/ab", "manifests/cd", "other"] {
+            std::fs::create_dir_all(d.join(n)).unwrap();
+        }
+        let mut gone = Store::prune_layouts(&d);
+        gone.sort();
+        assert_eq!(gone, ["manifests", "objects", "v0"]);
+        assert!(d.join("v1").is_dir() && d.join("v2").is_dir() && d.join("other").is_dir());
+    }
 
     #[test]
     fn an_object_is_found_by_its_base_while_its_headers_are_as_they_were() {

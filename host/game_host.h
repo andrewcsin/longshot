@@ -195,7 +195,7 @@ void hos_pad_press_set(int button, int64_t until_ns);
 /* A mod takes the mouse's movement (1): the mouse look (nn_hid.c mouse_stick, mouse_native.c) leaves it while held */
 void hos_pointer_hold(int on);
 /* The mouse's movement since the last call, the sensitivity applied: 1 while the window captures the mouse, else 0 */
-int hos_pointer_take(double *dx, double *dy);
+int hos_pointer_motion(double *dx, double *dy);
 /* (host/pad_sdl.c) A mod's rumble, strength 0 to 1 for ms (0 ends it), over the game's own, which resumes after it;
    played by the pads' poll at the Rumble strength row's scale */
 void hos_rumble_mod(double strength, int ms);

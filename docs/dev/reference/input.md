@@ -114,7 +114,7 @@ reaches the host through `host/game_host.h`'s `hos_pad_*`, `hos_pointer_*` and `
   no mod using input the hook is one load. A replacement lapses 250 ms after it was set, so the player's own input is
   back if the game side stops setting it.
 - **The pointer capture.** While a mod's capture holds the mouse, the mouse look (`mouse_stick`, `mouse_native.c`) leaves
-  the captured mouse's motion, and the mod takes it at the Mouse sensitivity (`hos_pointer_take`).
+  the captured mouse's motion, and the mod takes it at the Mouse sensitivity (`hos_pointer_motion`).
 - **Rumble.** `pad_sdl.c`'s poll plays a mod's level on both motors while it lasts, over the game's own, at the
   Vibration strength. Pads that RenHDrum plays (HD rumble, voice coils) keep the game's own.
 

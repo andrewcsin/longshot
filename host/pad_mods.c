@@ -129,7 +129,7 @@ void hos_pad_press_set(int button, int64_t until_ns) {
 void hos_pointer_hold(int on) { __atomic_store_n(&pointer_held, on != 0, __ATOMIC_RELAXED); }
 int hos_pointer_held(void) { return __atomic_load_n(&pointer_held, __ATOMIC_RELAXED); }
 
-int hos_pointer_take(double *dx, double *dy) {
+int hos_pointer_motion(double *dx, double *dy) {
     int32_t x = 0, y = 0;
     const int captured = hos_mouse_take(&x, &y);
     const double sens = hos_mouse_sens > 0 ? hos_mouse_sens : 1.0;

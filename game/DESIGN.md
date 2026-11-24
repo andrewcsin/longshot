@@ -822,7 +822,7 @@ void hos_pad_press_set(int button, int64_t until_ns);
 /* A mod takes the mouse's movement (1): the mouse look (nn_hid.c mouse_stick, mouse_native.c) leaves it while held */
 void hos_pointer_hold(int on);
 /* The mouse's movement since the last call, the sensitivity applied: 1 while the window captures the mouse, else 0 */
-int hos_pointer_take(double *dx, double *dy);
+int hos_pointer_motion(double *dx, double *dy);
 /* (host/pad_sdl.c) A mod's rumble, strength 0 to 1 for ms (0 ends it), over the game's own, which resumes after it;
    played by the pads' poll at the Rumble strength row's scale */
 void hos_rumble_mod(double strength, int ms);
@@ -836,8 +836,8 @@ all), applied only while its mod has an open window or holds the camera; a stopp
 (`press_set(b, 0)`), its rumble ended, its capture released.
 
 *Built:* `host/pad_mods.c` has the hook (`host/pad_mods.h`: `hos_pad_hook`, `hos_pointer_held`, host-internal) and
-`hos_pointer_take` too, not `host/display.c`, whose `display_pointer.h` has a `static inline hos_pointer_take` of its own
-(the free pointer's); `hos_rumble_mod` is in `host/pad_sdl.c`, played on the motors and not on the pads RenHDrum plays,
+the mods' pointer motion too (`hos_pointer_motion`, not `hos_pointer_take`, the name of `display_pointer.h`'s
+`static inline` for the free pointer); `hos_rumble_mod` is in `host/pad_sdl.c`, played on the motors and not on the pads RenHDrum plays,
 as the C's was. A stopped mod's presses are held to the other mods' latest end rather than let go outright.
 
 ### 9. The Mods page in Rust

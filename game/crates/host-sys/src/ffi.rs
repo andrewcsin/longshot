@@ -401,7 +401,7 @@ unsafe extern "C" {
     /// A mod takes the mouse's movement (1): the mouse look leaves it while held.
     pub fn hos_pointer_hold(on: c_int);
     /// The mouse's movement since the last call, the sensitivity applied: 1 while the window captures the mouse.
-    pub fn hos_pointer_take(dx: *mut c_double, dy: *mut c_double) -> c_int;
+    pub fn hos_pointer_motion(dx: *mut c_double, dy: *mut c_double) -> c_int;
     /// A mod's rumble, strength 0 to 1 for `ms` (0 ends it), over the game's own.
     pub fn hos_rumble_mod(strength: c_double, ms: c_int);
 }

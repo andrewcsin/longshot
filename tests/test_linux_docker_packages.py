@@ -1,11 +1,11 @@
-"""scripts/linux/Dockerfile is the Linux build environment for any distribution: what the build tools are made in
-(scripts/linux/deps.sh tools, their sysroot among them) and what CI builds the Linux longshot-builder in
+"""builder/tools/Dockerfile is the Linux build environment for any distribution: what the build tools are made in
+(builder/tools/make.sh, their sysroot among them) and what CI builds the Linux longshot-builder in
 (.forgejo/workflows/build-linux.yml). Reads both files; nothing is built.
 
 The two are kept by hand. The base system is the same, or a newer one puts a newer glibc in the sysroot and the game a
 player builds no longer runs on the systems the release is for. Every package the workflow installs is in the image, or
-CI's build fails in the container. The image has more (deps.sh's own builds), and the toolchain PPA's GCC 13: deps.sh
-copies the newest GCC's runtime into the sysroot, and the game needs libstdc++ 13 (C++20 <format>).
+CI's build fails in the container. The image has more (the recipes' own builds), and the toolchain PPA's GCC 13: the
+sysroot's recipe copies the newest GCC's runtime into it, and the game needs libstdc++ 13 (C++20 <format>).
 
     python -I -B tests/test_linux_docker_packages.py
 """
@@ -14,7 +14,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-DOCKERFILE = ROOT / "scripts/linux/Dockerfile"
+DOCKERFILE = ROOT / "builder/tools/Dockerfile"
 WORKFLOW = ROOT / ".forgejo/workflows/build-linux.yml"
 
 

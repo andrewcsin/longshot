@@ -1,26 +1,25 @@
 #!/bin/bash
-# Ubuntu 22.04's build environment in a container (scripts/linux/Dockerfile: the oldest system the game is for), on any
-# distribution:
+# Ubuntu 22.04's build environment in a container (builder/tools/Dockerfile: the oldest system the game is for), on any
+# distribution, where builder/tools/make.sh makes the build tools' archives as the Make tools workflow does:
 #
-#   scripts/linux/docker.sh            deps.sh tools: the Linux build tools made and packed for tools.lock
-#   scripts/linux/docker.sh tools      the same (docs/dev/reference/releases.md, "Bumping a tool")
-#   scripts/linux/docker.sh shell      a shell in the build environment
-#   scripts/linux/docker.sh <command>  any other command, run in the checkout
+#   builder/tools/docker.sh [<make.sh's arguments>]   make.sh in the container (default: all)
+#   builder/tools/docker.sh shell                     a shell in the build environment
 #
-# The checkout is mounted at /src and the build runs as your user, so build-linux/ belongs to you. The deps are kept
-# between runs in build-linux/docker-deps, apart from a host build's. DOCKER=podman uses Podman. GH_TOKEN, JOBS,
-# LONGSHOT_JOBS and LONGSHOT_VERSION are passed through when set.
+# The checkout is mounted at /src and the build runs as your user, so build-linux/ belongs to you. The linux-x64 work
+# folder is build-linux/docker-deps, apart from a host make's. DOCKER=podman uses Podman. GH_TOKEN, JOBS and
+# LONGSHOT_BUILD are passed through when set (LONGSHOT_BUILD: a static longshot-builder inside the checkout, by its path
+# from it, such as build-linux/longshot-builder from scripts/longshot_builder.py build; the image has no Rust).
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 DOCKER=${DOCKER:-docker}
 IMAGE=${LONGSHOT_IMAGE:-longshot-linux-build}
 
-"$DOCKER" build -t "$IMAGE" -f scripts/linux/Dockerfile scripts/linux
+"$DOCKER" build -t "$IMAGE" -f builder/tools/Dockerfile builder/tools
 
 case "${1:-}" in
-    ""|tools) CMD=(scripts/linux/deps.sh tools) ;;
+    "")    CMD=(builder/tools/make.sh all) ;;
     shell) CMD=(bash) ;;
-    *)     CMD=("$@") ;;
+    *)     CMD=(builder/tools/make.sh "$@") ;;
 esac
 
 RUN=(run --rm --init -v "$PWD:/src" -w /src)
@@ -40,11 +39,10 @@ if [ "$(cat /sys/fs/selinux/enforce 2>/dev/null)" = 1 ]; then
     RUN+=(--security-opt label=disable)
 fi
 [ -t 0 ] && RUN+=(-it)
-# (its own deps folder: deps.sh keeps any part already built, and parts built on the host link against the host's
-# newer glibc)
+# (its own work folder: the pinned zstd and nasm built on the host link against the host's newer glibc)
 mkdir -p build-linux/docker-deps
 RUN+=(-e DEPS=/src/build-linux/docker-deps)
-for v in GH_TOKEN JOBS LONGSHOT_JOBS LONGSHOT_VERSION; do
+for v in GH_TOKEN JOBS LONGSHOT_BUILD; do
     [ -n "${!v:-}" ] && RUN+=(-e "$v")
 done
 

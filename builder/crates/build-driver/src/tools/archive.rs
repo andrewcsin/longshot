@@ -19,7 +19,7 @@ pub const STAMPS: &str = ".tools";
 const BLOCK: usize = 512;
 const RECORD: usize = 20 * BLOCK;
 
-/// The zstd program: `ZSTD` (a developer's or CI's pinned one, scripts/linux/deps.sh), else the first on the PATH.
+/// The zstd program: `ZSTD` (a developer's or CI's pinned one, builder/tools/lib.sh), else the first on the PATH.
 pub fn zstd() -> Result<PathBuf, String> {
     if let Some(z) = crate::env("ZSTD").filter(|z| !z.is_empty()) {
         return Ok(PathBuf::from(z));
@@ -27,7 +27,7 @@ pub fn zstd() -> Result<PathBuf, String> {
     let name = if cfg!(windows) { "zstd.exe" } else { "zstd" };
     std::env::var_os("PATH")
         .and_then(|p| std::env::split_paths(&p).map(|d| d.join(name)).find(|f| f.is_file()))
-        .ok_or_else(|| "no zstd program (scripts/linux/deps.sh builds the pinned one: ZSTD)".into())
+        .ok_or_else(|| "no zstd program (builder/tools/make.sh builds the pinned one: ZSTD)".into())
 }
 
 pub use crate::sha256_file;

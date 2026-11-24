@@ -3,24 +3,24 @@
 # The CPM cache's FFmpeg has no AV1 decoder, so without it OoT's AV1 movies go to Media Foundation, the software decoder of
 # Microsoft's AV1 Video Extension (a Store download where it is missing), and stutter behind their sound. With
 # it, host/dav1d_av1.c decodes them, as dav1d does on Linux. Built with llvm-mingw (the builder's own compiler: LONGSHOT_MINGW),
-# static, from the same dav1d release and source tree as scripts/linux/deps.sh pins. Runs on Linux or in MSYS2.
+# static, from the same dav1d release and source tree as linux-x64/ffmpeg (pins.sh). Runs on Linux or in MSYS2.
 #
-#   LONGSHOT_MINGW=<llvm-mingw folder> scripts/windows/dav1d.sh [<cpm folder>, default $RX_CPM, else build-windows/cpm]
+#   LONGSHOT_MINGW=<llvm-mingw folder> builder/tools/windows-x64/dav1d.sh [<cpm folder>, default $RX_CPM, else build-windows/cpm]
 #
-# CI does not run it: the Windows builder gets dav1d from tools.lock's CPM cache (the cpm package), and build-windows.yml
-# checks that package's dav1d under Wine. This is how a maintainer makes the package's dav1d, then adds it with
-# `longshot-builder dev tools make <cpm folder>` and `dev tools add cpm` (scripts/windows/deps.sh) (docs/dev/reference/releases.md, "Bumping a tool").
+# Part of windows-x64/cpm, which runs it (builder/tools/make.sh windows-x64/cpm). CI builds no dav1d: the Windows builder
+# gets it from tools.lock's cpm package, and build-windows.yml checks that package's dav1d under Wine.
 #
 # Needs meson, ninja and nasm 2.15 or newer (--reproducible: no time stamps in its objects). Prints the SHA-256 of the library
 # it made: the same pins, llvm-mingw and nasm give the same file.
 set -euo pipefail
-cd "$(dirname "$0")/../.."
+cd "$(dirname "$0")/../../.."
 MINGW=${LONGSHOT_MINGW:?set LONGSHOT_MINGW to an llvm-mingw folder (the ucrt-x86_64 build)}
 CPM=${1:-${RX_CPM:-$PWD/build-windows/cpm}}
-# (deps.sh's pins and its tree_is, which pins a tag archive by what it unpacks to: one copy of each, tests/test_linux_deps_pins.py)
-eval "$(grep -E '^(DAV1D_VER|DAV1D_TREE)=' scripts/linux/deps.sh)"
-eval "$(sed -n '/^tree_is() {/,/^}$/p' scripts/linux/deps.sh)"
-declare -F tree_is >/dev/null || { echo "dav1d.sh: no tree_is in scripts/linux/deps.sh"; exit 1; }
+# (the pins and lib.sh's tree_is, which pins a tag archive by what it unpacks to: one copy of each)
+# shellcheck source=builder/tools/pins.sh
+. builder/tools/pins.sh
+# shellcheck source=builder/tools/lib.sh
+. builder/tools/lib.sh
 OUT=$CPM/dav1d/$DAV1D_VER
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT

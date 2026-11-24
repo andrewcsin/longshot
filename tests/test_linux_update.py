@@ -1,4 +1,4 @@
-"""The Linux build's sysroot (scripts/linux/deps.sh): its system libraries' aliases carried as their bytes, its one
+"""The Linux build's sysroot (builder/tools/linux-x64/sysroot.sh): its system libraries' aliases carried as their bytes, its one
 relative link kept (packed as tools.lock's archive, `longshot-builder dev tools make`, which keeps a relative link: build-
 driver's tools/archive.rs test pack_is_deterministic_with_modes_and_links). (The game folder's launcher and bin/
 went with the old builder: longshot-builder puts the game in the folder itself; the sysroot's place is named by what it is
@@ -22,10 +22,10 @@ ROOT = Path(__file__).resolve().parents[1]
 class SysrootTests(unittest.TestCase):
     @unittest.skipUnless(sys.platform.startswith("linux"), "the Linux sysroot copy loop")
     def test_sysroot_system_aliases_round_trip_as_library_bytes(self):
-        # (the sysroot is made by deps.sh tools, then packed as tools.lock's archive, which the builder carries)
-        script = (ROOT / "scripts" / "linux" / "deps.sh").read_text(encoding="utf-8")
+        # (the sysroot is made by its recipe, then packed as tools.lock's archive, which the builder carries)
+        script = (ROOT / "builder" / "tools" / "linux-x64" / "sysroot.sh").read_text(encoding="utf-8")
         start = script.index("for f in crt1.o ")
-        loop = script[start:script.index("\n    done", start) + len("\n    done")]
+        loop = script[start:script.index("\ndone", start) + len("\ndone")]
         with tempfile.TemporaryDirectory(prefix="longshot-sysroot-") as tmp:
             root = Path(tmp)
             system = root / "system"

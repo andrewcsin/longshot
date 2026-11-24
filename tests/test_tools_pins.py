@@ -1,11 +1,13 @@
-"""scripts/linux/deps.sh pins what the tag archives unpack to: dav1d (linked into the game's executable) and the Vulkan,
-SPIR-V and VMA headers (compiled into its renderer) were the only downloads taken with no check (issue 2045).
+"""The build tools' recipes (builder/tools/: make.sh, pins.sh, lib.sh, <system>/<name>.sh) check every download: by its
+SHA-256, or a tag archive by what it unpacks to. dav1d (linked into the game's executable) and the Vulkan, SPIR-V and VMA
+headers (compiled into its renderer) were once the only downloads taken with no check (issue 2045).
 
 A tag archive is made on demand by its host, so its bytes may change with the host's compression and are not pinned;
-what it unpacks to may not change. This runs the script's real tree_is on authored folders (no download, nothing
-built), and reads the script for the order: unpacked, then checked, before anything is built from it.
+what it unpacks to may not change. This runs lib.sh's real tree_is on authored folders (no download, nothing built),
+and reads the recipes for the order: unpacked, then checked, before anything is built from it; and for their pins: each
+in pins.sh only, and every recipe make.sh names is there.
 
-    python -I -B tests/test_linux_deps_pins.py
+    python -I -B tests/test_tools_pins.py
 """
 import hashlib
 import os
@@ -18,12 +20,17 @@ import unittest
 RUN_ALL_SKIP = {"windows": "runs the script's bash function with find, sort and sha256sum: checked on Linux"}
 
 ROOT = Path(__file__).resolve().parents[1]
-SCRIPT = (ROOT / "scripts/linux/deps.sh").read_text(encoding="utf-8")
+TOOLS = ROOT / "builder" / "tools"
+LIB = (TOOLS / "lib.sh").read_text(encoding="utf-8")
+PINS = (TOOLS / "pins.sh").read_text(encoding="utf-8")
+FFMPEG = (TOOLS / "linux-x64" / "ffmpeg.sh").read_text(encoding="utf-8")
+CPM = (TOOLS / "linux-x64" / "cpm.sh").read_text(encoding="utf-8")
+RECIPES = sorted(TOOLS.glob("*-x64/*.sh"))
 
 
 def function(name):
-    start = SCRIPT.index("\n%s() {" % name) + 1
-    return SCRIPT[start:SCRIPT.index("\n}\n", start) + 3]
+    start = LIB.index("\n%s() {" % name) + 1
+    return LIB[start:LIB.index("\n}\n", start) + 3]
 
 
 def tree_sha(folder):
@@ -95,34 +102,60 @@ class TreeIsTests(unittest.TestCase):
         self.assertIn("unpacks to is %s, expected %s" % (self.pin, "0" * 64), run.stdout)
 
 
-class ScriptTests(unittest.TestCase):
+class RecipeTests(unittest.TestCase):
     def test_each_tag_archive_is_checked_after_it_is_unpacked_and_before_it_is_used(self):
-        dav1d = SCRIPT.index('tar -xzf "$DL/dav1d.tar.gz"')
-        self.assertLess(dav1d, SCRIPT.index('tree_is "$DEPS/src-dav1d" "$DAV1D_TREE" dav1d.tar.gz'))
-        self.assertLess(SCRIPT.index('tree_is "$DEPS/src-dav1d"'), SCRIPT.index("meson setup build"))
-        headers = SCRIPT[SCRIPT.index("get_headers() {"):SCRIPT.index("mark cpm")]
+        dav1d = FFMPEG.index('tar -xzf "$DL/dav1d.tar.gz"')
+        self.assertLess(dav1d, FFMPEG.index('tree_is "$DEPS/src-dav1d" "$DAV1D_TREE" dav1d.tar.gz'))
+        self.assertLess(FFMPEG.index('tree_is "$DEPS/src-dav1d"'), FFMPEG.index("meson setup build"))
+        headers = CPM[CPM.index("get_headers() {"):CPM.index("STAGE=")]
         self.assertLess(headers.index("tar -xzf"), headers.index('tree_is "$DEPS/cpm/$3/$2" "$4" "$3-$2.tar.gz"'))
-        calls = re.findall(r'^    get_headers \S+ "\$\w+" \S+(.*)$', SCRIPT, re.M)
+        calls = re.findall(r'^get_headers \S+ "\$\w+" \S+(.*)$', CPM, re.M)
         self.assertEqual(len(calls), 3)
         for rest in calls:
             self.assertRegex(rest, r'^ "\$\w+_TREE"$')
 
     def test_every_pin_is_a_sha256(self):
-        pins = dict(re.findall(r"^(\w+_TREE)=(\S+)$", SCRIPT, re.M))
+        pins = dict(re.findall(r"^(\w+_TREE)=(\S+)$", PINS, re.M))
         self.assertEqual(sorted(pins), ["DAV1D_TREE", "SPIRV_HEADERS_TREE", "VK_HEADERS_TREE", "VMA_TREE"])
         for name, value in pins.items():
             self.assertRegex(value, r"^[0-9a-f]{64}$", name)
         self.assertEqual(len(set(pins.values())), 4)
+        for name, value in re.findall(r"^(\w+_SHA256)=(\S+)$", PINS, re.M):
+            self.assertRegex(value, r"^[0-9a-f]{64}$", name)
+
+    def test_the_pins_are_pins_sh_s_alone(self):
+        """A version or SHA-256 is set in pins.sh only: no recipe, nor lib.sh or make.sh, sets one of its own"""
+        names = set(re.findall(r"^([A-Z0-9_]+)=", PINS, re.M))
+        self.assertIn("LLVM_MINGW_LINUX_SHA256", names)
+        for f in [TOOLS / "lib.sh", TOOLS / "make.sh"] + RECIPES:
+            with self.subTest(f.relative_to(ROOT).as_posix()):
+                text = f.read_text(encoding="utf-8")
+                self.assertEqual(sorted(set(re.findall(r"^\s*([A-Z0-9_]+)=", text, re.M)) & names), [])
+                self.assertIsNone(re.search(r"^\s*\w+_(VER|SHA256|TREE)=", text, re.M))
+
+    def test_every_tool_has_its_recipe(self):
+        make = (TOOLS / "make.sh").read_text(encoding="utf-8")
+        listed = re.search(r'^ALL="([^"]+)"$', make, re.M).group(1).split()
+        lock = (ROOT / "tools.lock").read_text(encoding="utf-8").splitlines()
+        tools = sorted("%s/%s" % (w[3], w[1]) for w in (l.split() for l in lock) if w and w[0] == "tool")
+        self.assertEqual(sorted(listed), tools, "make.sh's ALL is tools.lock's tools")
+        for t in listed:
+            with self.subTest(t):
+                recipe = (TOOLS / (t + ".sh")).read_text(encoding="utf-8")
+                self.assertRegex(recipe, r"(?m)^PACK=")
+                self.assertRegex(recipe, r"(?m)^VERSION=")
 
     def test_no_download_is_left_without_a_check(self):
         """Every fetch names its SHA-256, or the lines after it check the file or what it unpacks to"""
-        lines = SCRIPT.split("\n")
-        for i, line in enumerate(lines):
-            if not re.match(r"\s+fetch \"https://", line):
-                continue
-            following = "\n".join(lines[i + 1:i + 5])
-            checked = re.search(r'"\$\w+_SHA256"$', line) or "sha256sum -c" in following or "tree_is " in following
-            self.assertTrue(checked, "line %d: %s" % (i + 1, line.strip()))
+        for f in [TOOLS / "lib.sh"] + RECIPES:
+            lines = re.sub(r"\\\n\s*", " ", f.read_text(encoding="utf-8")).split("\n")
+            for i, line in enumerate(lines):
+                if not re.match(r"\s*fetch \"https://", line):
+                    continue
+                following = "\n".join(lines[i + 1:i + 5])
+                checked = re.search(r'"\$\w+_SHA256"$', line) or "sha256sum -c" in following or "tree_is " in following
+                with self.subTest(f.name):
+                    self.assertTrue(checked, "%s line %d: %s" % (f.name, i + 1, line.strip()))
 
 
 if __name__ == "__main__":

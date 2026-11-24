@@ -7,7 +7,9 @@ Safe to run again: each step does only what is missing, then a summary says what
       is left alone
     - the pre-commit and commit-msg hooks (pre-commit install)
     - Claude Code's magicbean plugin, when Claude Code is installed: the commands to install it when it is missing
-    - Rust, which a build compiles longshot-builder with (dev.py installs the build tools tools.lock names itself)
+    - Rust, which a build compiles longshot-builder with
+    - tools.lock's build tools in the checkout's tools/: `mise run tools` when they are missing (dev.py's builds install
+      their own into the development folder)
 
 It never signs in and never reads or writes a token: sign in yourself, `python -I ../Tooling/scripts/forge.py login`.
 Standard library only.
@@ -125,10 +127,20 @@ def toolchain(done, todo):
         todo.append("Rust: cargo %s, not %s: `mise install` (mise.toml pins it) (%s)" % (version, RUST, SETUP_DOC))
 
 
+def build_tools(done, todo):
+    """tools.lock's build tools in the checkout (`mise run tools`: longshot-builder dev tools install, each tool's stamp in
+    .tools/), which `longshot-builder --root .` compiles with as a player's build does"""
+    installed = sorted(p.name for p in (ROOT / ".tools").glob("*")) if (ROOT / ".tools").is_dir() else []
+    if installed:
+        done.append("build tools: tools.lock's in tools/ (%s)" % ", ".join(installed))
+    else:
+        todo.append("build tools: `mise run tools` puts tools.lock's in tools/ (%s)" % SETUP_DOC)
+
+
 def main():
     argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter).parse_args()
     done, todo = [], []
-    for step in (tooling, hooks, plugin, toolchain):
+    for step in (tooling, hooks, plugin, toolchain, build_tools):
         step(done, todo)
     print("setup: done")
     for line in done:

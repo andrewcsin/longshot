@@ -16,7 +16,7 @@ deltas and the manifest, `fetch-bases`, `deltas`, `files`; RecompLauncher's zip,
 runner's own longshot-builder, built first by `build --target linux --profile release`.
 - `build`: the program itself, from nothing but the pinned Rust (a builder cannot build its first self).
 - `llvm-mingw`: llvm-mingw unpacked into <folder>, its SHA-256 checked, and its folder printed (--name: only its name, a
-  cache key): the Linux build of tools.lock's release (scripts/windows/deps.sh pins it), which links the Windows
+  cache key): the Linux build of tools.lock's release (builder/tools/pins.sh pins it), which links the Windows
   longshot-builder, so it is needed before that program exists. (On Windows, tools.lock's own llvm-mingw:
   `longshot-builder dev tools install . --system windows-x64 --only llvm-mingw`.)
 - `check`: a built program's headers, as `build` checks its own output: x86-64, and a Linux program with no library to
@@ -57,17 +57,17 @@ STD = {"linux": "linux-musl", "windows": "windows"}   # (renhdrum.RUST_STD's key
 NAMES = {"linux": "longshot-builder", "windows": "longshot-builder.exe"}
 PROFILES = ("dist", "release")
 PT_INTERP = 3
-# llvm-mingw's Linux build, the same release as tools.lock's (its pin is scripts/windows/deps.sh's LLVM_MINGW_VER and
+# llvm-mingw's Linux build, the same release as tools.lock's (its pin is builder/tools/pins.sh's LLVM_MINGW_VER and
 # LLVM_MINGW_LINUX_SHA256, written there only): CI has no Windows runner, so the Windows longshot-builder, the Windows
 # renderer and dav1d are compiled on Linux with it.
 
 
 def linux_llvm_mingw():
-    """(version, folder in the archive, SHA-256, URL) of llvm-mingw's Linux build, as scripts/windows/deps.sh pins it"""
-    with open(os.path.join(ROOT, "scripts", "windows", "deps.sh"), encoding="utf-8") as f:
+    """(version, folder in the archive, SHA-256, URL) of llvm-mingw's Linux build, as builder/tools/pins.sh pins it"""
+    with open(os.path.join(ROOT, "builder", "tools", "pins.sh"), encoding="utf-8") as f:
         pins = dict(re.findall(r"^(LLVM_MINGW_VER|LLVM_MINGW_LINUX_SHA256)=([0-9a-f]+)$", f.read(), re.M))
     if len(pins) != 2:
-        fail("scripts/windows/deps.sh pins no LLVM_MINGW_VER and LLVM_MINGW_LINUX_SHA256")
+        fail("builder/tools/pins.sh pins no LLVM_MINGW_VER and LLVM_MINGW_LINUX_SHA256")
     version = pins["LLVM_MINGW_VER"]
     prefix = "llvm-mingw-%s-ucrt-ubuntu-22.04-x86_64" % version
     url = "https://github.com/mstorsjo/llvm-mingw/releases/download/%s/%s.tar.xz" % (version, prefix)

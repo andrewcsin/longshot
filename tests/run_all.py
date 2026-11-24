@@ -91,10 +91,11 @@ def which(*names):
 
 
 def header_dir(env, cpm_name, probe):
-    """A headers folder: the environment variable, else the CPM cache the build reads (RX_CPM, build-linux/deps/cpm)"""
+    """A headers folder: the environment variable, else the CPM cache the build reads (RX_CPM, else the checkout's
+    tools/cpm: mise run tools)"""
     if os.environ.get(env):
         return os.environ[env]
-    for cpm in (os.environ.get("RX_CPM"), os.path.join(ROOT, "build-linux", "deps", "cpm")):
+    for cpm in (os.environ.get("RX_CPM"), os.path.join(ROOT, "tools", "cpm")):
         d = os.path.join(cpm or "", cpm_name)
         if cpm and os.path.isdir(d) and os.listdir(d):
             inc = os.path.join(d, sorted(os.listdir(d))[-1], "include")
@@ -105,13 +106,13 @@ def header_dir(env, cpm_name, probe):
 
 def dav1d_prefix():
     """A dav1d to build against (its include/dav1d/dav1d.h, and lib/libdav1d.a or the system's -ldav1d): LONGSHOT_DAV1D, else
-    the CPM cache's (scripts/windows/dav1d.sh), the Linux dependencies' (scripts/linux/deps.sh), the system's"""
+    the CPM cache's (RX_CPM, else the checkout's tools/cpm), the checkout's tools/ffmpeg (mise run tools), the system's"""
     roots = [os.environ.get("LONGSHOT_DAV1D")]
-    for cpm in (os.environ.get("RX_CPM"), os.path.join(ROOT, "build-linux", "deps", "cpm")):
+    for cpm in (os.environ.get("RX_CPM"), os.path.join(ROOT, "tools", "cpm")):
         d = os.path.join(cpm or "", "dav1d")
         if cpm and os.path.isdir(d) and os.listdir(d):
             roots.append(os.path.join(d, sorted(os.listdir(d))[-1]))
-    roots += [os.path.join(ROOT, "build-linux", "deps", "ffmpeg"), "/usr"]
+    roots += [os.path.join(ROOT, "tools", "ffmpeg"), "/usr"]
     for r in roots:
         if r and os.path.exists(os.path.join(r, "include", "dav1d", "dav1d.h")):
             return r
@@ -119,13 +120,13 @@ def dav1d_prefix():
 
 
 def bundled_mingw():
-    """(windows) The clone's llvm-mingw folder as LONGSHOT_MINGW for every check, as the builder gives it
+    """(windows) The checkout's tools/llvm-mingw (mise run tools) as LONGSHOT_MINGW for every check, as the builder gives it
     to the build (CONTRIBUTING.md: the variable, or that folder). Without it a check that builds with
     toolchain.native_target() asks that folder's clang, found on PATH, for the MSVC target: "'algorithm' file not found".
     LONGSHOT_MINGW set already wins; LONGSHOT_MSVC=1 (the Visual Studio route) and a folder without its clang leave it unset"""
     if not WINDOWS or os.environ.get("LONGSHOT_MINGW") or os.environ.get("LONGSHOT_MSVC") == "1":
         return
-    here = os.path.join(ROOT, "llvm-mingw")
+    here = os.path.join(ROOT, "tools", "llvm-mingw")   # (mise run tools)
     if os.path.isfile(os.path.join(here, "bin", "clang.exe")):
         os.environ["LONGSHOT_MINGW"] = here
 

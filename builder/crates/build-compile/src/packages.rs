@@ -91,7 +91,7 @@ pub fn header_package(p: &HeaderPackage, env: Option<&Path>, dirs: &[PathBuf]) -
 /// FFmpeg's libraries the game links.
 pub const FFMPEG_LIBS: [&str; 4] = ["avcodec", "swscale", "swresample", "avutil"];
 
-/// (Windows) FFmpeg's libraries in `ff`: llvm-mingw's build (`lib/lib<name>.a`, scripts/windows/deps.sh), else an MSVC
+/// (Windows) FFmpeg's libraries in `ff`: llvm-mingw's build (`lib/lib<name>.a`, builder/tools/windows-x64/cpm.sh), else an MSVC
 /// build's (`lib/<name>.lib`, the CPM cache Hookshot's builder had).
 pub fn ffmpeg_windows_libs(ff: &Path) -> Vec<PathBuf> {
     let mingw = ff.join("lib").join("libavcodec.a").is_file();

@@ -255,7 +255,8 @@ impl Hooks for Tool {
     fn normalize_with(&self, cx: &Context, base: &str, name: &str, attributes: &Val) -> JsResult<String> {
         match self.realm_of(cx) {
             Some(realm) => self.realm_normalize(cx, realm, base, name, attributes),
-            None => Ok(Self::tool_normalize(base, name)),
+            None if self.cx.same(cx) => Ok(Self::tool_normalize(base, name)),
+            None => Err(gone(cx, name)),
         }
     }
 
@@ -263,10 +264,19 @@ impl Hooks for Tool {
         if let Some(realm) = self.realm_of(cx) {
             return self.realm_load(cx, realm, name);
         }
+        // (a disposed realm's code, still alive, gets nothing: never the tools' loader, which would give it the natives)
+        if !self.cx.same(cx) {
+            return Err(gone(cx, name));
+        }
         // (the tool's loader needs its Rc for the natives' functions, which hold it weakly)
         let Some(me) = self.me.upgrade() else { return Err(cx.throw_internal("longshot mod: the tool has ended")) };
         me.tool_load(cx, name, attributes)
     }
+}
+
+/// The refusal of an import in a realm that was disposed (its functions may outlive it).
+fn gone(cx: &Context, name: &str) -> crate::qjs::Thrown {
+    cx.throw_reference(&format!("import \"{name}\": this context was disposed, and imports nothing more"))
 }
 
 /// The command's error printed as the C printed it: `longshot mod: <error>` and its stack.

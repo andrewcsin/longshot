@@ -5,29 +5,27 @@
    named pipe; what Linux hands beside a message is a handle duplicated into the client (broker_frame.h says which).
 
    What it does is limited by what it takes, as Linux's (host/broker.c):
-   - a crash report: to the crash_reports= address of the game folder's longshot_version.txt, read here before the game was
-     started (never an address a client names), https only, no redirect, with the system's curl.exe; the file is the one the
-     request names, opened as the client (impersonated), a plain file of at most 8 MiB, 3 a run, one at a time;
-   - opening: https links under the crash window's issue address and Longshot's pages; folders and .txt/.json/.log files
+   - opening: https links under the crash_issue= address and Longshot's pages; folders and .txt/.json/.log files
      under the game folder's logs\ and bug-reports\, links followed first; at most one a second (ShellExecuteW);
    - mods' network and local IPC: a message-mode pipe pair on which host/broker_net.c's engine is served on a thread of its
      own (WinHTTP; a local endpoint's named pipe opened here), one at a time (a build without the engine answers
      BROKER_E_NONE);
    - the trust file: a change of it kept only when it narrows it (a grant taken back), by the game side's reader
      (game/game.h game_trust_record);
-   - a performance summary: to the perf_reports= address of the stamp, as the crash report (https only, no redirect, the
-     system's curl.exe), the file named by its path and opened as the client, a plain file of at most 1 MiB, one at a time,
+   - a performance summary: to the perf_reports= address of the game folder's longshot_version.txt, read here before the game
+     was started (never an address a client names), https only, no redirect, with the system's curl.exe; the file is the one
+     the request names, opened as the client (impersonated), a plain file of at most 1 MiB, one at a time,
      64 a run; asked on a second connection of the client's (its side channel), so its wait never holds the game's;
    - a download (the Insert menu's Save my pipeline list): a file the client wrote in its own temp folder, opened as the
      client, at most 64 MiB, copied under a name of Longshot's (longshot-<...>.zip) into the player's Downloads folder
      (the shell's, else the profile folder) as <name>.new made fresh, never through a link, then renamed; the folder then
      opened when asked; one every 2 s and 16 a run.
    The session bus's filter is Linux's (BROKER_DBUS_PROXY is not served: hos_broker_dbus_proxy says
-   HOS_BROKER_NOT_ON_WINDOWS), and so is the systemd scope.
+   HOS_BROKER_NOT_ON_WINDOWS).
    Only a client in this broker's AppContainer and its job is served: the pipe's DACL names the container's SID alone, and
    each client's process is checked again when it connects (its token's AppContainer SID, IsProcessInJob).
 
-   The client's side (the confined game, its crash window's helper) is here too: hos_broker_launch connects to the pipe
+   The client's side (the confined game) is here too: hos_broker_launch connects to the pipe
    LONGSHOT_BROKER_PIPE names. */
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -62,7 +60,6 @@
 #include "sandbox_win_plan.h"
 
 #define CHANNELS_MAX 8
-#define CURL_OUT_MAX (64u << 10)
 #define BUF_CAP (BROKER_HEADER + BROKER_PAYLOAD_MAX + 1)
 #define PIPE_BUF_BYTES (64u << 10)
 #define NET_PIPE_BYTES (1u << 20)   /* (a net channel's buffers: a fetch's body of up to 1 MB goes in frames of 16 KiB) */
@@ -99,7 +96,7 @@ static int win_recv(HANDLE h, uint8_t *buf, size_t cap, int replies, BrokerFrame
     return broker_win_read_result(ok != 0, ok ? 0ul : (unsigned long)GetLastError(), got, cap, buf, replies, f);
 }
 
-/* =============================== the client's side: the confined game, its crash window's helper =============================== */
+/* =============================== the client's side: the confined game =============================== */
 static HANDLE chan = INVALID_HANDLE_VALUE;
 static SRWLOCK chan_lock = SRWLOCK_INIT;
 static int adopted;
@@ -119,8 +116,14 @@ static int request_in(HANDLE *cp, SRWLOCK *lk, uint16_t type, const void *payloa
     AcquireSRWLockExclusive(lk);
     int r = -1;
     HANDLE c = *cp;
-    if (c != INVALID_HANDLE_VALUE && win_send(c, type, payload, n)) {
-        static uint8_t buf[BUF_CAP];
+    /* (the reply's buffer is this call's own: the game's channel and the side channel hold different locks, so one shared
+       buffer would let a summary's send on the renderer's thread overwrite a reply the game's thread reads) */
+    uint8_t *buf = c != INVALID_HANDLE_VALUE ? (uint8_t *)malloc(BUF_CAP) : NULL;
+    if (!buf) {
+        ReleaseSRWLockExclusive(lk);
+        return -1;
+    }
+    if (win_send(c, type, payload, n)) {
         const ULONGLONG until = GetTickCount64() + (ULONGLONG)timeout_ms;
         for (;;) {
             DWORD avail = 0;
@@ -137,7 +140,7 @@ static int request_in(HANDLE *cp, SRWLOCK *lk, uint16_t type, const void *payloa
                 continue;
             }
             BrokerFrame f;
-            if (win_recv(c, buf, sizeof buf, 1, &f) != BROKER_PARSE_OK || f.type != (type | BROKER_REPLY) || f.length < 4) {
+            if (win_recv(c, buf, BUF_CAP, 1, &f) != BROKER_PARSE_OK || f.type != (type | BROKER_REPLY) || f.length < 4) {
                 drop_in(cp);
                 break;
             }
@@ -150,10 +153,11 @@ static int request_in(HANDLE *cp, SRWLOCK *lk, uint16_t type, const void *payloa
             }
             break;
         }
-    } else if (c != INVALID_HANDLE_VALUE) {
+    } else {
         drop_in(cp);
     }
     ReleaseSRWLockExclusive(lk);
+    free(buf);
     return r;
 }
 static int request(uint16_t type, const void *payload, size_t n, void *out, size_t out_cap, size_t *out_n, int timeout_ms) {
@@ -168,7 +172,7 @@ static int connect_pipe(HANDLE *cp, SRWLOCK *lk) {
     if (!w) return 0;
     HANDLE h = INVALID_HANDLE_VALUE;
     for (int tries = 0; tries < 3 && h == INVALID_HANDLE_VALUE; tries++) {
-        /* (SECURITY_IMPERSONATION: the broker opens the crash report as this process, so it reads only what this one can) */
+        /* (SECURITY_IMPERSONATION: the broker opens a summary as this process, so it reads only what this one can) */
         h = CreateFileW(w, CLIENT_ACCESS, 0, NULL, OPEN_EXISTING, SECURITY_SQOS_PRESENT | SECURITY_IMPERSONATION, NULL);
         if (h == INVALID_HANDLE_VALUE && GetLastError() == ERROR_PIPE_BUSY) WaitNamedPipeW(w, 2000);
         else if (h == INVALID_HANDLE_VALUE) break;
@@ -220,10 +224,7 @@ int hos_broker_launch(const char *game_dir) {
     return 1;
 }
 int hos_broker_main(int argc, char **argv) { (void)argc, (void)argv; return -1; }   /* (no `--broker` process on Windows) */
-int hos_broker_from_env(void) { return connect_env_pipe() ? 0 : -1; }
-int hos_broker_child_channel(void) { return -1; }   /* (a child connects to the pipe by its name, which it inherits) */
 char **hos_broker_exec_env(char **envp) { return envp; }
-int hos_broker_own_scope(void) { return -1; }
 /* (no session bus on Windows: its filter is Linux's, host/broker_dbus.c; docs/dev/reference/sandbox.md#windows) */
 int hos_broker_dbus_proxy(char *out, size_t cap) {
     if (out && cap) out[0] = 0;
@@ -332,24 +333,6 @@ int hos_broker_open(const char *what) {
     if (!n || n > BROKER_URL_MAX) return 0;
     return request(BROKER_OPEN, what, n, NULL, 0, NULL, 5000) == BROKER_OK;
 }
-int hos_broker_crash_send(const char *path, char **body) {
-    if (body) *body = NULL;
-    if (!hos_broker_running()) return -1;
-    char *full = path ? whole_path(path) : NULL;
-    if (!full) return 0;
-    static uint8_t out[BROKER_PAYLOAD_MAX];
-    size_t n = 0;
-    const int r = request(BROKER_CRASH_SEND, full, strlen(full), out, sizeof out, &n, 45000);
-    free(full);
-    if (r != BROKER_OK || n < 4) return r < 0 ? -1 : 0;
-    const int status = (int)broker_le32(out);
-    if (body) {
-        *body = (char *)malloc(n - 4 + 1);
-        if (*body) memcpy(*body, out + 4, n - 4), (*body)[n - 4] = 0;
-    }
-    return status;
-}
-
 /* ===================================================== the broker ===================================================== */
 typedef struct {
     HANDLE pipe, process;   /* the client's instance of the pipe, its process (to duplicate handles into) */
@@ -357,14 +340,14 @@ typedef struct {
 } Client;
 
 static Client clients[CHANNELS_MAX];
-static volatile LONG live_clients, live_net, sending, sends, perf_sending, perf_sends;
+static volatile LONG live_clients, live_net, perf_sending, perf_sends;
 static SECURITY_ATTRIBUTES pipe_sa;
 static wchar_t *pipe_wname;
 static HANDLE the_job;
 static PSID the_sid;
 static ULONGLONG opened_at;
 static SRWLOCK open_lock = SRWLOCK_INIT;
-static char reports[1024], perf_reports[1024], issue_prefix[1024], roots[2][SBXW_PATH_MAX];
+static char perf_reports[1024], issue_prefix[1024], roots[2][SBXW_PATH_MAX];
 static SRWLOCK download_lock = SRWLOCK_INIT;
 static int downloads;
 static ULONGLONG saved_at;
@@ -488,8 +471,8 @@ static int open_thing(const uint8_t *what, size_t n) {
     return ok ? BROKER_OK : BROKER_E_FAILED;
 }
 
-/* ---- sending a crash report ---- */
-/* the report the client names, opened as the client: its handle (inheritable, for curl's input), or INVALID_HANDLE_VALUE */
+/* ---- a file the client names ---- */
+/* the file the client names, opened as the client: its handle (inheritable, for curl's input), or INVALID_HANDLE_VALUE */
 static HANDLE open_as_client(HANDLE pipe, const wchar_t *path) {
     if (!ImpersonateNamedPipeClient(pipe)) return INVALID_HANDLE_VALUE;
     HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, NULL);
@@ -519,49 +502,6 @@ static int system_curl(wchar_t *curl, size_t cap) {
 /* curl (cmd, its whole command line) run with in as its input and its output read into buf (at most cap bytes, the rest
    dropped) until it ends or for wait_ms, when it is stopped (*got 0 then): 1 when it was started */
 static int run_curl(const wchar_t *curl, const char *line, HANDLE in, char *buf, size_t cap, size_t *got, DWORD wait_ms);
-
-static int crash_send(Client *cl, const uint8_t *payload, size_t n, uint8_t *out, size_t cap, size_t *out_n) {
-    *out_n = 0;
-    int regular = 0;
-    long long size = 0;
-    if (!n || n >= SBXW_PATH_MAX || memchr(payload, 0, n)) return BROKER_E_FRAME;
-    HANDLE f = client_file(cl, payload, n, &regular, &size);
-    const int busy = InterlockedCompareExchange(&sending, 1, 0) != 0;
-    int allowed = broker_report_allowed(regular, size, reports[0] != 0 && broker_url_clean(reports, strlen(reports)), busy,
-                                        (int)sends);
-    wchar_t curl[MAX_PATH + 16];
-    if (allowed == BROKER_OK && !system_curl(curl, sizeof curl / sizeof *curl)) allowed = BROKER_E_NONE;
-    if (allowed != BROKER_OK) {
-        if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
-        if (!busy) InterlockedExchange(&sending, 0);
-        return allowed;
-    }
-    InterlockedIncrement(&sends);
-    /* (as the crash window does: no redirect followed, at most 25 s, --disable first so no _curlrc of the player's adds a proxy,
-       --insecure or an output of its own; the body and then the status on stdout. The address is the stamp's, checked for
-       quotes, spaces and control characters by broker_url_clean, so it goes in quotes as it is) */
-    char line[2048];
-    snprintf(line, sizeof line,
-             "curl.exe --disable --silent --show-error --max-time 25 --connect-timeout 10 --proto =https "
-             "--header \"Content-Type: application/json\" --user-agent longshot-crash-report --data-binary @- --output - "
-             "--write-out \"\\n@@status %%{http_code}\" \"%s\"", reports);
-    char *buf = (char *)malloc(CURL_OUT_MAX);
-    size_t got = 0;
-    int result = BROKER_E_FAILED;
-    if (buf && run_curl(curl, line, f, buf, CURL_OUT_MAX, &got, 35000)) {
-        size_t body = 0;
-        const int status = broker_curl_status(buf, got, &body);
-        broker_put32(out, (uint32_t)status);
-        if (body > cap - 4) body = cap - 4;
-        if (body) memcpy(out + 4, buf, body);
-        *out_n = 4 + body;
-        result = status ? BROKER_OK : BROKER_E_FAILED;
-    }
-    free(buf);
-    CloseHandle(f);
-    InterlockedExchange(&sending, 0);
-    return result;
-}
 
 /* ---- a performance summary ---- */
 /* The summary the client names posted to the stamp's perf_reports= address, as gpu/vk/perf_curl.cpp posts it unconfined
@@ -744,7 +684,7 @@ static DWORD WINAPI client_thread(void *arg) {
         case BROKER_HELLO: {
             uint8_t back[8];
             broker_put32(back, BROKER_VERSION);
-            broker_put32(back + 4, (1u << BROKER_HELLO) | (1u << BROKER_OPEN) | (1u << BROKER_CRASH_SEND) |
+            broker_put32(back + 4, (1u << BROKER_HELLO) | (1u << BROKER_OPEN) |
                                        (BROKER_HAS_NET ? 1u << BROKER_NET_CHANNEL : 0u) | (1u << BROKER_PERF_SEND) | (1u << BROKER_SAVE_DOWNLOAD) |
                                        (1u << BROKER_TRUST));
             reply(cl->pipe, f.type, f.length == 4 && broker_le32(f.payload) == BROKER_VERSION ? BROKER_OK : BROKER_E_FRAME, back, 8);
@@ -756,10 +696,6 @@ static DWORD WINAPI client_thread(void *arg) {
             else reply(cl->pipe, f.type, r, NULL, 0);
             break;
         case BROKER_OPEN: reply(cl->pipe, f.type, open_thing(f.payload, f.length), NULL, 0); break;
-        case BROKER_CRASH_SEND:
-            r = crash_send(cl, f.payload, f.length, out, BROKER_PAYLOAD_MAX - 4, &n);
-            reply(cl->pipe, f.type, r, out, n);
-            break;
         case BROKER_PERF_SEND:
             r = perf_send(cl, f.payload, f.length, out);
             reply(cl->pipe, f.type, r, out, r == BROKER_OK ? 4 : 0);
@@ -774,7 +710,7 @@ static DWORD WINAPI client_thread(void *arg) {
             break;
         }
         case BROKER_TRUST: reply(cl->pipe, f.type, trust_record(f.payload, f.length), NULL, 0); break;
-        default:   /* (BROKER_CHANNEL: a child connects by name; BROKER_OWN_SCOPE: systemd's; BROKER_DBUS_PROXY: Linux's bus) */
+        default:   /* (BROKER_CHANNEL: a side channel connects by name; BROKER_DBUS_PROXY: Linux's bus) */
             reply(cl->pipe, f.type, f.length ? BROKER_E_FRAME : BROKER_E_POLICY, NULL, 0);
             break;
         }
@@ -879,7 +815,6 @@ static void read_policy(const char *game_dir) {
     CloseHandle(f);
     stamp[n] = 0;
     char issue[1024];
-    if (!broker_stamp_address(stamp, "crash_reports", reports, sizeof reports)) reports[0] = 0;
     if (!broker_stamp_address(stamp, "perf_reports", perf_reports, sizeof perf_reports)) perf_reports[0] = 0;
     if (broker_stamp_address(stamp, "crash_issue", issue, sizeof issue)) {
         issue[strcspn(issue, "?#")] = 0;
@@ -912,7 +847,7 @@ int hos_broker_win_serve(void *pipe, const char *name, void *job, void *game, co
     bgr_roots_of_game(game_dir);   /* (the mods' manifests: read at each network grant, never taken from the game) */
     HANDLE t = CreateThread(NULL, 0, listen_thread, pipe, 0, NULL);
     if (t) CloseHandle(t);
-    /* (until every process of the job has gone (the game, a restart of it, its crash window) and every client with them) */
+    /* (until every process of the job has gone (the game and a restart of it) and every client with them) */
     for (;;) {
         WaitForSingleObject((HANDLE)game, 250);
         JOBOBJECT_BASIC_ACCOUNTING_INFORMATION acct;

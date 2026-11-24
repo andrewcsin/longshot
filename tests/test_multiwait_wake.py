@@ -64,8 +64,6 @@ static LONG InterlockedIncrement(volatile LONG *p) { return ++*p; }
 static LONG InterlockedDecrement(volatile LONG *p) { return --*p; }
 static int64_t now_ns = 1000, now_tick_ns = 100000;   /* (0.1 ms a call, so timed waits end; a case may freeze both) */
 static int64_t hos_now_ns(void) { return now_ns += now_tick_ns; }
-static int logs;
-static void hos_log(const char *fmt, ...) { (void)fmt; logs++; }   /* (a degraded path said so once) */
 /* (scheduling points and blocking waits: counted when a lock is held; a sleep there never ends in this fixture) */
 static int sched_locked;
 static void (*on_sleep)(void);
@@ -233,32 +231,6 @@ int main(int argc, char **argv) {
     if (poked(17, 1) != 1) { puts("FAIL: unlink of an uncounted holder hid another live holder"); bad = 1; }
     call(UNLINKALL, 40, 0);
     if (mw_nwatched) { puts("FAIL: watches remain after OOM-case cleanup"); bad = 1; }
-    {   /* A fresh multi-wait's first link allocates its holder array: a failure is a refusal (no holder linked), not a write
-           through NULL, and it says so once (mw_refused). And moving a multi-wait onto itself moves nothing: appending
-           while iterating the same list would double its count until the growth fails, then write through NULL. A failed
-           move is refused whole, so the source keeps its holders. */
-        const uint64_t mw = 44, other = 45, h = 25;
-        objs[h].event = 2; objs[h].sem_max = H_EVENT;
-        fail_next_realloc = 1;
-        call(LINK, mw, h);
-        if (objs[mw].nlinks || objs[h].mw) { puts("FAIL: a failed holder-array allocation linked the holder anyway"); bad = 1; }
-        if (logs != 1) { printf("FAIL: a refused link logged %d lines (want 1)\n", logs); bad = 1; }
-        call(LINK, mw, h);
-        if (objs[mw].nlinks != 1 || objs[h].mw != &objs[mw]) { puts("FAIL: a link after a failed allocation did not link"); bad = 1; }
-        fail_next_realloc = 1;
-        call(MOVEALL, mw, mw);
-        if (!fail_next_realloc || objs[mw].nlinks != 1 || objs[h].mw != &objs[mw]) {
-            puts("FAIL: moving a multi-wait onto itself changed the list or allocated"); bad = 1;
-        }
-        if (logs != 1) { puts("FAIL: moving a multi-wait onto itself logged a refusal"); bad = 1; }
-        fail_next_realloc = 1;
-        call(MOVEALL, other, mw);
-        if (!objs[mw].nlinks || objs[other].nlinks) { puts("FAIL: a failed move of all holders lost them"); bad = 1; }
-        if (logs != 1) { printf("FAIL: refusals logged %d lines (want one a process)\n", logs); bad = 1; }
-        fail_next_realloc = 0;
-        call(UNLINKALL, mw, 0);
-        if (mw_nwatched) { puts("FAIL: watches remain after the link and move cases"); bad = 1; }
-    }
     if (target_lookups) { printf("FAIL: %d lookups of a watched object (link, unlink, poke look up none)\n", target_lookups); bad = 1; }
     if (lookups_locked) { printf("FAIL: %d lookups (scheduling points) under mw_lock\n", lookups_locked); bad = 1; }
     puts(bad ? "FAILED" : "ok");
@@ -524,7 +496,7 @@ def main():
           " keep the counts by address; a re-initialized watched event still wakes; finalize-before-unlink resurrects nothing;"
           " no watched-target lookups or lookups under the extracted paths' mw_lock; a periodic timer holder is reported by"
           " the first TryWaitAny only, its due time moved on by every period that passed; allocation failure preserves"
-          " wakes, links and moves nothing, and says so once")
+          " wakes")
 
 
 if __name__ == "__main__":

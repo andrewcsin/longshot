@@ -5,7 +5,6 @@
 
 use crate::options::Settings;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 /// The CPM package caches, in the order they are looked in.
 pub fn cpm_dirs(s: &Settings, root: &Path, work: &Path) -> Vec<PathBuf> {
@@ -140,7 +139,7 @@ pub fn ffmpeg_linux(s: &Settings) -> Result<(Vec<String>, Vec<String>), Vec<Stri
     }
     let names: Vec<String> = FFMPEG_LIBS.iter().map(|l| format!("lib{l}")).collect();
     let ask = |what: &str| -> Option<Vec<String>> {
-        let out = Command::new("pkg-config").arg(what).args(&names).output().ok()?;
+        let out = build_core::child::output(build_core::child::command("pkg-config").arg(what).args(&names)).ok()?;
         out.status
             .success()
             .then(|| String::from_utf8_lossy(&out.stdout).split_whitespace().map(String::from).collect())
@@ -150,7 +149,10 @@ pub fn ffmpeg_linux(s: &Settings) -> Result<(Vec<String>, Vec<String>), Vec<Stri
         _ => {
             let absent: Vec<&String> = names
                 .iter()
-                .filter(|n| !Command::new("pkg-config").args(["--exists", n]).status().is_ok_and(|s| s.success()))
+                .filter(|n| {
+                    !build_core::child::status(build_core::child::command("pkg-config").args(["--exists", n]))
+                        .is_ok_and(|s| s.success())
+                })
                 .collect();
             let absent = if absent.is_empty() { names.iter().collect() } else { absent };
             Err(vec![format!(

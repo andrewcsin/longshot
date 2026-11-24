@@ -19,7 +19,6 @@ use build_core::report::Reporter;
 use build_core::{Error, IoContext, Result, fsx};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 /// A vendor whose license a download needs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -404,14 +403,14 @@ fn download(url: &str, to: &Path, avoid: &[&Path]) -> std::result::Result<(), St
     }
     let path = std::env::var_os("PATH");
     if let Some(curl) = downloader("curl", path.clone(), &avoid) {
-        return match Command::new(curl).args(CURL).arg("-o").arg(to).arg(url).status() {
+        return match build_core::child::status(build_core::child::command(curl).args(CURL).arg("-o").arg(to).arg(url)) {
             Ok(s) if s.success() => Ok(()),
             Ok(s) => Err(format!("curl failed ({s})")),
             Err(e) => Err(format!("curl did not start ({e})")),
         };
     }
     let Some(wget) = downloader("wget", path, &avoid) else { return Err("neither curl nor wget is on this PC".into()) };
-    match Command::new(wget).args(WGET).arg("-O").arg(to).arg(url).status() {
+    match build_core::child::status(build_core::child::command(wget).args(WGET).arg("-O").arg(to).arg(url)) {
         Ok(s) if s.success() => Ok(()),
         Ok(s) => Err(format!("wget failed ({s})")),
         Err(e) => Err(format!("wget did not start ({e})")),

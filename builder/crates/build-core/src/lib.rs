@@ -11,8 +11,10 @@
 //! - [`fsx`]: the file operations a build needs to be safe against a stopped run, a full disk or an antivirus (atomic
 //!   writes, copies, links);
 //! - [`key`]: the hashes the caches are keyed by;
-//! - [`lock`]: one build at a time in a work folder.
+//! - [`lock`]: one build at a time in a work folder;
+//! - [`child`]: the programs a build starts, tied to it so none outlives it.
 
+pub mod child;
 pub mod fsx;
 pub mod jobs;
 pub mod key;

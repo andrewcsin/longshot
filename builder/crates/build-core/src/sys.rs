@@ -1,8 +1,9 @@
 //! What only the system can tell or do: the memory free, what a process tree holds, keeping the PC awake, a file
-//! removed when the PC restarts, the registry, a hidden console and a message box.
+//! removed when the PC restarts (Windows, for an administrator), the registry, a hidden console, a message box, and the
+//! children tied to the builder ([`crate::child`]).
 //!
-//! Linux reads `/proc`; Windows calls the Win32 functions through `windows-sys`, the builder's one place with `unsafe`
-//! (each call is a plain query on memory this module owns).
+//! Linux reads `/proc` and asks `prctl` for a child's end; Windows calls the Win32 functions through `windows-sys`.
+//! This is the builder's one place with `unsafe` (each call is a plain query on memory this module owns).
 
 /// The memory available now, in bytes.
 pub(crate) fn available_memory() -> Option<u64> {
@@ -20,10 +21,23 @@ pub fn stay_awake() {
     imp::stay_awake();
 }
 
-/// Windows: `path` (a file a running program holds) removed when the PC restarts. Nothing to do elsewhere (a held
-/// file can be removed there).
-pub(crate) fn delete_at_restart(path: &std::path::Path) {
-    imp::delete_at_restart(path);
+/// Windows: `path` (a file a running program holds) marked to be removed when the PC restarts: whether Windows took
+/// it. Windows keeps that list in the machine's registry, so it takes it only from an administrator; a player's build
+/// gets false, and the next build removes the file instead. Nothing to do elsewhere (a held file can be removed
+/// there): false.
+pub(crate) fn delete_at_restart(path: &std::path::Path) -> bool {
+    imp::delete_at_restart(path)
+}
+
+/// A child's command tied to the builder before it starts ([`crate::child`]): Linux, killed when the thread that
+/// starts it ends; Windows, no console window of its own.
+pub(crate) fn tie(cmd: &mut std::process::Command) {
+    imp::tie(cmd);
+}
+
+/// A child just started put in the builder's job (Windows: ended with the builder). Nothing to do elsewhere.
+pub(crate) fn adopt(child: &std::process::Child) {
+    imp::adopt(child);
 }
 
 /// A key of the registry's HKEY_LOCAL_MACHINE (`path`, its parts split by `\\`): its values, each a name and its text
@@ -86,7 +100,30 @@ mod imp {
 
     pub(super) fn stay_awake() {}
 
-    pub(super) fn delete_at_restart(_path: &std::path::Path) {}
+    pub(super) fn delete_at_restart(_path: &std::path::Path) -> bool {
+        false
+    }
+
+    #[cfg(target_os = "linux")]
+    #[allow(unsafe_code)]
+    pub(super) fn tie(cmd: &mut std::process::Command) {
+        use std::os::unix::process::CommandExt;
+        // SAFETY: the closure runs in the child between fork and exec and makes one system call (prctl), which is
+        // async-signal-safe; it touches no memory of the parent's.
+        unsafe {
+            cmd.pre_exec(|| {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong, 0, 0, 0) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub(super) fn tie(_cmd: &mut std::process::Command) {}
+
+    pub(super) fn adopt(_child: &std::process::Child) {}
 }
 
 #[cfg(windows)]
@@ -214,7 +251,6 @@ mod imp {
             AttachConsole, GetConsoleCP, GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
             SetStdHandle,
         };
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         // SAFETY: a plain query: 0 when this process has no console.
         if unsafe { GetConsoleCP() } != 0 {
             return;
@@ -265,16 +301,67 @@ mod imp {
         shown != 0
     }
 
-    pub(super) fn delete_at_restart(path: &std::path::Path) {
+    pub(super) fn delete_at_restart(path: &std::path::Path) -> bool {
         use std::os::windows::ffi::OsStrExt;
         let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
         // SAFETY: `wide` is a NUL-terminated path that outlives the call; a null target asks for a removal.
-        unsafe {
+        let taken = unsafe {
             windows_sys::Win32::Storage::FileSystem::MoveFileExW(
                 wide.as_ptr(),
                 std::ptr::null(),
                 windows_sys::Win32::Storage::FileSystem::MOVEFILE_DELAY_UNTIL_REBOOT,
-            );
+            )
+        };
+        taken != 0
+    }
+
+    /// CREATE_NO_WINDOW: a console program started so opens no window of its own.
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    pub(super) fn tie(cmd: &mut std::process::Command) {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    /// The builder's job: made at the first child, its handle never closed (the process's end closes it, and with it
+    /// ends every process in it). `None` when Windows refused one.
+    fn job() -> Option<windows_sys::Win32::Foundation::HANDLE> {
+        use windows_sys::Win32::System::JobObjects::{
+            CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+            JobObjectExtendedLimitInformation, SetInformationJobObject,
+        };
+        // (kept as a number: a HANDLE is a pointer, which a static can't hold)
+        static JOB: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+        let made = JOB.get_or_init(|| {
+            // SAFETY: no attributes and no name, as allowed; the handle is checked below and kept for the process.
+            let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+            if job.is_null() {
+                return None;
+            }
+            // SAFETY: a zeroed limit structure is a valid one (no limits); its size is the one given.
+            let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            // SAFETY: `limits` lives across the call; the job is the one just made.
+            let set = unsafe {
+                SetInformationJobObject(
+                    job,
+                    JobObjectExtendedLimitInformation,
+                    (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+                    std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                )
+            };
+            (set != 0).then_some(job as usize)
+        });
+        made.map(|j| j as windows_sys::Win32::Foundation::HANDLE)
+    }
+
+    pub(super) fn adopt(child: &std::process::Child) {
+        use std::os::windows::io::AsRawHandle;
+        let Some(job) = job() else { return };
+        // SAFETY: the job is the builder's own, open for the process; the child's handle is open while `child` lives.
+        // (refused, the child is not tied: a builder already in a job that takes none inside it, before Windows 8)
+        unsafe {
+            windows_sys::Win32::System::JobObjects::AssignProcessToJobObject(job, child.as_raw_handle());
         }
     }
 }

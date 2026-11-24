@@ -539,13 +539,13 @@ pub struct Entry {
 /// The files of the checkout at `root` tracked under `paths`, relative with `/`, sorted: jj's in a jj checkout (its
 /// working copy as the last jj command saw it: `jj status` first takes in what changed since), else git's.
 pub fn tracked(root: &Path, paths: &[&str]) -> std::result::Result<Vec<String>, String> {
-    use std::process::Command;
     if root.join(".jj").is_dir() {
-        let out = Command::new("jj")
-            .args(["file", "list", "--ignore-working-copy", "-r", "@"])
-            .args(paths)
-            .current_dir(root)
-            .output();
+        let out = build_core::child::output(
+            build_core::child::command("jj")
+                .args(["file", "list", "--ignore-working-copy", "-r", "@"])
+                .args(paths)
+                .current_dir(root),
+        );
         if let Some(out) = out.ok().filter(|o| o.status.success()) {
             let mut files: Vec<String> = String::from_utf8_lossy(&out.stdout)
                 .lines()
@@ -556,12 +556,10 @@ pub fn tracked(root: &Path, paths: &[&str]) -> std::result::Result<Vec<String>, 
             return Ok(files);
         }
     }
-    let out = Command::new("git")
-        .args(["ls-files", "-z", "--"])
-        .args(paths)
-        .current_dir(root)
-        .output()
-        .map_err(|e| format!("git did not start: {e}"))?;
+    let out = build_core::child::output(
+        build_core::child::command("git").args(["ls-files", "-z", "--"]).args(paths).current_dir(root),
+    )
+    .map_err(|e| format!("git did not start: {e}"))?;
     if !out.status.success() {
         return Err(format!("git ls-files failed: {}", String::from_utf8_lossy(&out.stderr).trim()));
     }
@@ -712,14 +710,15 @@ pub fn pack_bytes(members: &[(String, Vec<u8>)]) -> Vec<u8> {
 
 /// `raw` as one zstd frame, by the zstd program at [`MEMBER_ZSTD`] (the same bytes each time: one thread).
 pub fn compress(raw: &[u8]) -> std::result::Result<Vec<u8>, String> {
-    use std::process::{Command, Stdio};
-    let mut child = Command::new(crate::tools::archive::zstd()?)
-        .args(MEMBER_ZSTD)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("zstd did not start: {e}"))?;
+    use std::process::Stdio;
+    let mut child = build_core::child::spawn(
+        build_core::child::command(crate::tools::archive::zstd()?)
+            .args(MEMBER_ZSTD)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()),
+    )
+    .map_err(|e| format!("zstd did not start: {e}"))?;
     let mut stdin = child.stdin.take().ok_or("zstd's input")?;
     let (fed, out) = std::thread::scope(|s| {
         let feed = s.spawn(move || stdin.write_all(raw));

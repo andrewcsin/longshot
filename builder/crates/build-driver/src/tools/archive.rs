@@ -11,7 +11,7 @@ use super::lock::{EXT, Tool, path_ok};
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 /// The zstd program's arguments for an archive (`-T0`: zstd's output is the same with any number of threads).
 pub const ZSTD_ARGS: [&str; 4] = ["-19", "--long=27", "-T0", "-q"];
@@ -223,14 +223,10 @@ pub fn pack(folder: &Path, out: &Path) -> Result<(String, u64), String> {
         t.flush().map_err(|e| format!("{}: {e}", tar_path.display()))
     })()
     .and_then(|()| {
-        let s = Command::new(zstd()?)
-            .args(ZSTD_ARGS)
-            .arg("-f")
-            .arg("-o")
-            .arg(out)
-            .arg(&tar_path)
-            .status()
-            .map_err(|e| format!("zstd did not start: {e}"))?;
+        let s = build_core::child::status(
+            build_core::child::command(zstd()?).args(ZSTD_ARGS).arg("-f").arg("-o").arg(out).arg(&tar_path),
+        )
+        .map_err(|e| format!("zstd did not start: {e}"))?;
         if s.success() { Ok(()) } else { Err(format!("zstd failed ({s})")) }
     });
     let _ = std::fs::remove_file(&tar_path);
@@ -377,12 +373,10 @@ pub fn unpack(archive: &Path, prefix: &str, dest: &Path) -> Result<u64, String> 
 
 fn unpack_into(archive: &Path, lead: &str, tmp: &Path) -> Result<u64, String> {
     let at = |e: String| format!("{}: {e}", archive.display());
-    let mut z = Command::new(zstd()?)
-        .args(["-dc", "--long=27"])
-        .arg(archive)
-        .stdout(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("zstd did not start: {e}"))?;
+    let mut z = build_core::child::spawn(
+        build_core::child::command(zstd()?).args(["-dc", "--long=27"]).arg(archive).stdout(Stdio::piped()),
+    )
+    .map_err(|e| format!("zstd did not start: {e}"))?;
     let out = z.stdout.take().ok_or("zstd's output")?;
     let mut t = Reader { r: std::io::BufReader::with_capacity(1 << 20, out) };
     let read = (|| -> Result<u64, String> {
@@ -656,7 +650,15 @@ mod tests {
         t.extend([0u8; 2 * BLOCK]);
         let tar = PathBuf::from(format!("{}.tar", path.display()));
         std::fs::write(&tar, t).unwrap();
-        assert!(Command::new(zstd().unwrap()).args(["-q", "-f", "-o"]).arg(path).arg(&tar).status().unwrap().success());
+        assert!(
+            std::process::Command::new(zstd().unwrap())
+                .args(["-q", "-f", "-o"])
+                .arg(path)
+                .arg(&tar)
+                .status()
+                .unwrap()
+                .success()
+        );
     }
 
     #[cfg(unix)]

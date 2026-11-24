@@ -7,6 +7,7 @@ use super::*;
 use std::collections::HashMap;
 use std::io::BufRead;
 use std::net::TcpListener;
+use std::process::Command;
 use std::sync::{Arc, Mutex};
 
 /// What the stand-in relay saw.

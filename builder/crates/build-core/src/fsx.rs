@@ -130,14 +130,15 @@ pub fn remove_file(path: &Path) -> Result<()> {
     }
 }
 
-/// `path` removed, or (Windows: a file a running program holds, an old exe) marked to be removed when the PC
-/// restarts; whether it is gone now. Nothing there: gone.
+/// `path` removed now, or later: whether it is gone now (nothing there: gone). A file a running program holds
+/// (Windows: an old exe) stays; Windows is asked to remove it when the PC restarts, which it does only for an
+/// administrator, so for a player it is the next build that removes it (the game folder's sweep of `.old` files).
 pub fn remove_or_later(path: &Path) -> bool {
     match fs::remove_file(path) {
         Ok(()) => true,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
         Err(_) => {
-            crate::sys::delete_at_restart(path);
+            let _ = crate::sys::delete_at_restart(path);
             false
         }
     }

@@ -10,7 +10,6 @@
 use crate::options::Pgo;
 use build_core::{IoContext, Result};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 /// The committed profile, from the tree's root.
 pub const SHIPPED: &str = "assets/profiles/longshot_vk.profdata.xz";
@@ -63,14 +62,14 @@ fn readable(cc: &Path, target: &[String], prof: &Path, work: &Path) -> std::resu
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let src = dir.join("vk_profile_probe.c");
     std::fs::write(&src, "int f(int x) { return x + 1; }\n").map_err(|e| e.to_string())?;
-    let mut cmd = Command::new(cc);
+    let mut cmd = crate::toolchain::clang(cc);
     cmd.args(target)
         .args(["-O2", "-Wno-everything", "-c"])
         .arg(format!("-fprofile-instr-use={}", prof.display()))
         .arg(&src)
         .arg("-o")
         .arg(dir.join("vk_profile_probe.o"));
-    let out = cmd.output().map_err(|e| format!("{} did not start: {e}", cc.display()))?;
+    let out = build_core::child::output(&mut cmd).map_err(|e| format!("{} did not start: {e}", cc.display()))?;
     if out.status.success() {
         Ok(())
     } else {

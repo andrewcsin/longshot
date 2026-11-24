@@ -500,7 +500,86 @@ impl DuckApi for Services {
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant};
+
     use super::*;
+    use crate::call::{CallHost, HeapCharge, HeapCounter, Promise, Settlements};
+    use crate::disk::MemDisk;
+    use crate::value::{CallbackId, Value};
+
+    struct Host(Arc<Settlements>);
+
+    impl CallHost for Host {
+        fn promise(&mut self) -> Promise {
+            self.0.promise(1)
+        }
+        fn call_now(&mut self, _cb: CallbackId) -> ApiResult<Value> {
+            Err(ApiError::host("none"))
+        }
+        fn keep(&mut self, _cb: CallbackId) {}
+        fn release(&mut self, _cb: CallbackId) {}
+        fn charge(&mut self, bytes: usize) -> Option<HeapCharge> {
+            HeapCharge::take(&HeapCounter::new(1 << 20), bytes)
+        }
+        fn fault(&mut self, _at: &str, _what: &str) {}
+    }
+
+    /// Services with mod `a/x`'s folder holding `click.wav` (`frames` frames at 48 kHz), its handle loaded and ready.
+    fn with_sound(main: &MainThread, frames: usize) -> (Services, ModId, Handle) {
+        host_sys::fake::reset();
+        let disk = Arc::new(MemDisk::new());
+        disk.put("mods/a/click.wav", audio_mix::decode::tests::wav16(48_000, 1, &vec![8000; frames]));
+        let s = Services::for_tests(disk);
+        let id = ModId::new("a/x");
+        s.set_mod_root(&id, Some("mods/a".into()));
+        let mut h = Host(Arc::default());
+        let mut cx = CallCx::on_main(main, &id, &mut h);
+        let sound = AudioApi::load(&s, &mut cx, "click.wav", &SoundLoadOptions::default()).unwrap();
+        let end = Instant::now() + Duration::from_secs(10);
+        while SoundApi::state(&s, &mut cx, sound).unwrap() != SoundState::Ready {
+            assert!(Instant::now() < end, "the sound did not load");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        (s, id, sound)
+    }
+
+    /// One audio frame (20 ms) mixed: a 10 ms voice has ended after it.
+    fn mix(s: &Services) {
+        let mut pcm = vec![0i16; 960 * 2];
+        s.audio_mixer().mix(&mut pcm, 2);
+    }
+
+    #[test]
+    fn a_stopped_voice_gives_its_handle_back() {
+        let main = MainThread::for_tests();
+        let (s, id, sound) = with_sound(&main, 480);
+        let mut h = Host(Arc::default());
+        let mut cx = CallCx::on_main(&main, &id, &mut h);
+        for n in 0..600 {
+            let v = AudioApi::play(&s, &mut cx, sound, &PlayOptions::default())
+                .unwrap_or_else(|e| panic!("play {n}: {e:?}"));
+            VoiceApi::stop(&s, &mut cx, v).unwrap();
+            assert_eq!(s.audio.borrow().voices.len(), 0, "play {n}: the stopped voice still holds its handle");
+            mix(&s);
+        }
+    }
+
+    #[test]
+    fn voices_that_ended_give_their_handles_back() {
+        let main = MainThread::for_tests();
+        let (s, id, sound) = with_sound(&main, 480);
+        let mut h = Host(Arc::default());
+        let mut cx = CallCx::on_main(&main, &id, &mut h);
+        for n in 0..600 {
+            let v = AudioApi::play(&s, &mut cx, sound, &PlayOptions::default())
+                .unwrap_or_else(|e| panic!("play {n}: {e:?}"));
+            mix(&s);
+            assert!(!VoiceApi::playing(&s, &mut cx, v).unwrap(), "play {n}: a 10 ms sound ended in 20 ms");
+        }
+        // (each frame's sweep: no handle left of a voice that ended)
+        s.audio_place(&main);
+        assert_eq!(s.audio.borrow().voices.len(), 0);
+    }
 
     #[test]
     fn sound_paths_are_wav_or_ogg_inside_the_folder() {

@@ -83,7 +83,7 @@ pub fn prune_work(works: &Path, current: &Path, record: &str) -> Vec<String> {
     let now = std::time::SystemTime::now();
     for e in entries.flatten() {
         let dir = e.path();
-        if dir == current || !dir.is_dir() {
+        if dir == current || !dir.is_dir() || e.file_name().to_string_lossy().starts_with(GONE) {
             continue;
         }
         let Ok(out) = std::fs::read_to_string(dir.join(GAME_NOTE)) else { continue };
@@ -99,26 +99,41 @@ pub fn prune_work(works: &Path, current: &Path, record: &str) -> Vec<String> {
         if out.as_os_str().is_empty() || !parent_there || out.join(record).is_file() || !old {
             continue;
         }
-        // (held while everything but the lock is removed: a build starting in it meanwhile waits on the lock, then
-        // finds a folder it makes again; the lock file last, once let go)
+        // (moved aside while it is held, so a build starting in it meanwhile waits on the lock and then finds no
+        // folder, which it makes again, never one being removed under it; then removed at leisure. Windows refuses
+        // to move a folder with the lock's file open in it: there it is emptied while held, and moved aside once let
+        // go, which fails, so nothing is removed, if a build took it in the moment between)
         let Ok(lock) = build_core::lock::WorkLock::take(&dir) else { continue };
-        let emptied = std::fs::read_dir(&dir).is_ok_and(|entries| {
-            entries.flatten().filter(|e| e.file_name() != build_core::lock::FILE).all(|e| {
-                let p = e.path();
-                if p.is_dir() && !p.is_symlink() {
-                    build_core::fsx::remove_tree(&p).is_ok()
-                } else {
-                    std::fs::remove_file(&p).is_ok()
-                }
-            })
-        });
+        let aside = works.join(format!("{GONE}{}-{}", e.file_name().to_string_lossy(), std::process::id()));
+        let moved = std::fs::rename(&dir, &aside).is_ok();
+        let emptied = moved
+            || std::fs::read_dir(&dir).is_ok_and(|entries| {
+                entries.flatten().filter(|e| e.file_name() != build_core::lock::FILE).all(|e| {
+                    let p = e.path();
+                    if p.is_dir() && !p.is_symlink() {
+                        build_core::fsx::remove_tree(&p).is_ok()
+                    } else {
+                        std::fs::remove_file(&p).is_ok()
+                    }
+                })
+            });
         drop(lock);
-        if emptied && build_core::fsx::remove_tree(&dir).is_ok() {
+        let aside_now = moved || (emptied && std::fs::rename(&dir, &aside).is_ok());
+        if aside_now && build_core::fsx::remove_tree(&aside).is_ok() {
             gone.push(e.file_name().to_string_lossy().into_owned());
+        }
+    }
+    // (what a removal stopped part way left aside)
+    for e in std::fs::read_dir(works).into_iter().flatten().flatten() {
+        if e.file_name().to_string_lossy().starts_with(GONE) {
+            let _ = build_core::fsx::remove_tree(&e.path());
         }
     }
     gone
 }
+
+/// The start of a work folder's name while it is removed ([`prune_work`]).
+const GONE: &str = ".gone-";
 
 /// The stores' folder: `given`, else `LONGSHOT_STORE`, else the cache's `store/`.
 pub fn store_root(given: Option<&Path>, cache: &Path, get: impl Fn(&str) -> Option<String>) -> PathBuf {

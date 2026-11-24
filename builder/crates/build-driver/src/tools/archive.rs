@@ -277,9 +277,11 @@ impl<R: Read> Reader<R> {
                     let text = String::from_utf8_lossy(&data).into_owned();
                     let mut rest = text.as_str();
                     while let Some((len, _)) = rest.split_once(' ') {
+                        // (a record is "<its length> <key>=<value>\n": a length that does not cover its own digits
+                        // and space, or runs past the data, is refused, never read past)
                         let n: usize = len.parse().map_err(|_| "a bad pax header".to_string())?;
-                        let rec = rest.get(..n).ok_or("a bad pax header")?;
-                        let kv = rec[len.len() + 1..].trim_end_matches('\n');
+                        let rec = rest.get(..n).filter(|_| n > len.len() + 1).ok_or("a bad pax header")?;
+                        let kv = rec.get(len.len() + 1..).ok_or("a bad pax header")?.trim_end_matches('\n');
                         if let Some((k, v)) = kv.split_once('=') {
                             match k {
                                 "path" => long_name = Some(v.to_string()),
@@ -510,6 +512,24 @@ mod tests {
 
     fn line(name: &str, version: &str, system: &str, sha: &str, size: u64) -> Tool {
         parse(&super::super::lock::tests::line(name, version, system, sha, size)).unwrap().remove(0)
+    }
+
+    #[test]
+    fn a_bad_pax_record_is_refused_not_a_panic_or_a_loop() {
+        for rec in [&b"1 x\n"[..], b"0 ", b"99 path=a\n", b"x path=a\n"] {
+            let mut tar = header(b"././@PaxHeader", 0o644, rec.len() as u64, b'x', b"");
+            tar.extend_from_slice(rec);
+            tar.resize(tar.len().div_ceil(BLOCK) * BLOCK, 0);
+            tar.extend(header(b"a", 0o644, 0, b'0', b""));
+            let mut r = Reader { r: std::io::Cursor::new(tar) };
+            assert!(r.next().is_err(), "{:?}", String::from_utf8_lossy(rec));
+        }
+        let rec = b"11 path=ab\n";
+        let mut tar = header(b"././@PaxHeader", 0o644, rec.len() as u64, b'x', b"");
+        tar.extend_from_slice(rec);
+        tar.resize(tar.len().div_ceil(BLOCK) * BLOCK, 0);
+        tar.extend(header(b"a", 0o644, 0, b'0', b""));
+        assert_eq!(Reader { r: std::io::Cursor::new(tar) }.next().unwrap().unwrap().name, "ab");
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! How many workers a step of the build may run (`nx2/build_jobs.py`).
+//! How many workers a step of the build may run.
 //!
 //! A count given (`--jobs`, `LONGSHOT_JOBS`) is a ceiling for every step that works side by side: the lift, the
 //! discovery's walks, the prompts' textures, the compile, the shader preparation. A launcher's "Build workers" choice

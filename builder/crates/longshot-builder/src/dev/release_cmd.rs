@@ -221,6 +221,32 @@ fn check_dry_runs(none: &str, fsr4: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The environment of a `--clean` dry run: a player's PC's bare one, nothing of a developer's set. Linux: a system
+/// PATH and HOME. Windows: what a program can't run without (`SystemRoot`, `windir`, `SystemDrive`, `TEMP`, `TMP`,
+/// `ComSpec`), the folders the builder's cache and the vendors' files are found by (`LOCALAPPDATA`, `USERPROFILE`,
+/// `APPDATA`), and Windows' own PATH (its System32 first: curl, the DLLs).
+fn clean_env(
+    windows: bool,
+    get: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Vec<(&'static str, std::ffi::OsString)> {
+    if !windows {
+        return vec![("PATH", "/usr/bin:/bin".into()), ("HOME", get("HOME").unwrap_or_else(|| "/tmp".into()))];
+    }
+    let mut env: Vec<(&'static str, std::ffi::OsString)> = Vec::new();
+    for k in ["SystemRoot", "windir", "SystemDrive", "TEMP", "TMP", "ComSpec", "LOCALAPPDATA", "USERPROFILE", "APPDATA"]
+    {
+        if let Some(v) = get(k) {
+            env.push((k, v));
+        }
+    }
+    let root = get("SystemRoot").map_or_else(|| r"C:\Windows".to_string(), |r| r.to_string_lossy().into_owned());
+    env.push((
+        "PATH",
+        format!(r"{root}\System32;{root};{root}\System32\Wbem;{root}\System32\WindowsPowerShell\v1.0").into(),
+    ));
+    env
+}
+
 fn dry_run_cmd(a: &Args) -> Result<(), String> {
     use std::io::Write;
     let program = &a.words[0];
@@ -228,8 +254,10 @@ fn dry_run_cmd(a: &Args) -> Result<(), String> {
     let root = a.one("--root");
     let setup = |c: &mut Command| {
         if a.clean {
-            c.env_clear().env("PATH", "/usr/bin:/bin");
-            c.env("HOME", std::env::var_os("HOME").unwrap_or_else(|| "/tmp".into()));
+            c.env_clear();
+            for (k, v) in clean_env(cfg!(windows), |k| std::env::var_os(k)) {
+                c.env(k, v);
+            }
         }
     };
     // (the cache the program runs with: its --cache, after the command)
@@ -239,7 +267,7 @@ fn dry_run_cmd(a: &Args) -> Result<(), String> {
         .unwrap_or_default();
     if a.clean && root.is_none() {
         let start = std::time::Instant::now();
-        let mut c = Command::new(program);
+        let mut c = build_core::child::command(program);
         setup(&mut c);
         let s = c.arg("sources").args(&cache).status().map_err(|e| format!("{program} did not start: {e}"))?;
         if !s.success() {
@@ -249,7 +277,7 @@ fn dry_run_cmd(a: &Args) -> Result<(), String> {
     }
     let mut outs = Vec::new();
     for up in ["none", "fsr4"] {
-        let mut c = Command::new(program);
+        let mut c = build_core::child::command(program);
         setup(&mut c);
         c.arg("compile").arg("--work").arg(work.join(format!("dry-{up}")));
         c.args(["--dry-run", "--upscaler", up]).args(&cache);
@@ -456,6 +484,22 @@ pub fn run(args: &[String]) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_clean_dry_run_keeps_what_windows_needs() {
+        let get = |k: &str| match k {
+            "SystemRoot" => Some(r"C:\Windows".into()),
+            "LOCALAPPDATA" => Some(r"C:\Users\p\AppData\Local".into()),
+            "USERPROFILE" => Some(r"C:\Users\p".into()),
+            "LONGSHOT_LLVM" => Some(r"D:\llvm".into()),
+            _ => None,
+        };
+        let env = clean_env(true, get);
+        let keys: Vec<&str> = env.iter().map(|e| e.0).collect();
+        assert_eq!(keys, ["SystemRoot", "LOCALAPPDATA", "USERPROFILE", "PATH"]);
+        assert!(env[3].1.to_string_lossy().starts_with(r"C:\Windows\System32;"));
+        assert_eq!(clean_env(false, get)[0], ("PATH", "/usr/bin:/bin".into()));
+    }
 
     fn args(s: &str) -> Result<Args, String> {
         parse(&s.split_whitespace().map(String::from).collect::<Vec<_>>())

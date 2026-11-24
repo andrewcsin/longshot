@@ -219,6 +219,9 @@ pub struct Early {
 struct Prepared {
     result: std::result::Result<(), String>,
     seconds: f64,
+    /// It never ran because its staging folder could not be made: the shader step prepares in the game folder, as
+    /// without it.
+    unstaged: bool,
 }
 
 /// The memory a preparation takes at most (9.3 GB measured on this PC, an RTX 3090: the drivers' compilers on every
@@ -333,7 +336,7 @@ impl Early {
         let (me, module, driver) = (self.clone(), module.to_path_buf(), driver.to_path_buf());
         let (tx, rx) = mpsc::channel::<String>();
         let handle = std::thread::spawn(move || {
-            let stopped = || Prepared { result: Err("the build stopped".into()), seconds: 0.0 };
+            let stopped = || Prepared { result: Err("the build stopped".into()), seconds: 0.0, unstaged: false };
             let ok = {
                 let mut made = me.assets.0.lock().unwrap_or_else(|e| e.into_inner());
                 while made.is_none() && !me.stopping() {
@@ -345,10 +348,10 @@ impl Early {
                 return stopped();
             }
             if !ok {
-                return Prepared { result: Err("the shader list was not made".into()), seconds: 0.0 };
+                return Prepared { result: Err("the shader list was not made".into()), seconds: 0.0, unstaged: false };
             }
             if let Err(e) = me.stage(&module, &driver) {
-                return Prepared { result: Err(format!("its staging folder: {e}")), seconds: 0.0 };
+                return Prepared { result: Err(format!("its staging folder: {e}")), seconds: 0.0, unstaged: true };
             }
             let quiet = Reporter::to(build_core::report::Format::Text, Box::new(std::io::sink()));
             let _ = build_assets::seed_pipelines(&me.root, &me.staging, &quiet);
@@ -363,7 +366,7 @@ impl Early {
             // of its need on top, not its whole need on top of the memory it already took from the free)
             let result =
                 supervised(&exe, &me.staging, me.level, me.jobs, &line, &|pid| room.started(pid), &|| me.stopping());
-            Prepared { result, seconds: t.elapsed().as_secs_f64() }
+            Prepared { result, seconds: t.elapsed().as_secs_f64(), unstaged: false }
         });
         *self.started.lock().unwrap_or_else(|e| e.into_inner()) = Some((handle, rx));
     }
@@ -391,6 +394,14 @@ impl Early {
             said(r, &l);
         }
         let Ok(p) = handle.join() else { return Some(not_prepared(r, "its thread stopped")) };
+        if p.unstaged {
+            let why = p.result.err().unwrap_or_default();
+            r.log(format!(
+                "shaders: not prepared beside the compile ({why}): they are prepared in the game folder now"
+            ));
+            let _ = std::fs::remove_dir_all(&self.staging);
+            return None;
+        }
         r.log(format!(
             "shaders: prepared beside the compile in {:.0} s; {:.0} s more waited for here",
             p.seconds,
@@ -415,8 +426,8 @@ impl Early {
 
 /// Each entry of folder `from` (a file or a folder) moved into folder `to`, in place of the one of its name there:
 /// first beside it under a name of its own (renamed, or copied where `from` is on another drive, then removed from
-/// `from`), and only then the old one removed and the new one renamed to its name. A failure leaves the old one where
-/// it was, never neither.
+/// `from`), and only then renamed to its name (an old folder there renamed aside first, and removed once the new one is
+/// in). A failure leaves the old one where it was, never neither.
 pub fn move_into(from: &Path, to: &Path) -> std::io::Result<()> {
     move_into_with(from, to, &|a, b| build_core::fsx::rename(a, b))
 }
@@ -437,12 +448,29 @@ fn move_into_with(from: &Path, to: &Path, rename: &dyn Fn(&Path, &Path) -> std::
             return Err(err);
         }
         let _ = remove_any(&src);
-        if dst.is_dir() && !dst.is_symlink() {
-            std::fs::remove_dir_all(&dst)?;
+        // (a folder can't be renamed over another: the old one renamed aside first, the new one in, and only then the
+        // old one removed; the new one refused, the old one is put back. Never neither)
+        let old = (dst.is_dir() && !dst.is_symlink()).then(|| {
+            let mut aside = beside.as_os_str().to_os_string();
+            aside.push(".old");
+            PathBuf::from(aside)
+        });
+        if let Some(old) = &old {
+            let _ = remove_any(old);
+            if let Err(err) = rename(&dst, old) {
+                let _ = remove_any(&beside);
+                return Err(err);
+            }
         }
         if let Err(err) = rename(&beside, &dst) {
+            if let Some(old) = &old {
+                let _ = rename(old, &dst);
+            }
             let _ = remove_any(&beside);
             return Err(err);
+        }
+        if let Some(old) = &old {
+            let _ = remove_any(old);
         }
     }
     Ok(())
@@ -935,6 +963,27 @@ mod tests {
         early.start(&module, &driver);
         early.assets_made(false);
         assert_eq!(early.finish(&r), Some(false));
+        // (its staging folder not made (here a file is where its folder would be): it never ran, so the shader
+        // step prepares in the game folder, as without it)
+        let blocked = out.parent().unwrap().join("work/blocked");
+        std::fs::write(&blocked, b"a file").unwrap();
+        let early = Early::new(
+            true,
+            false,
+            |_| None,
+            &out,
+            &finish,
+            &blocked.join("prepare"),
+            &[],
+            &out,
+            CompileShaders::Most,
+            2,
+            &gate(),
+        )
+        .unwrap();
+        early.start(&module, &driver);
+        early.assets_made(true);
+        assert_eq!(early.finish(&r), None);
     }
 
     /// The early preparation's lines from before the shader step wait for it (its progress would show as the
@@ -1071,6 +1120,16 @@ mod tests {
         let full = |_: &Path, _: &Path| Err(std::io::Error::other("no room"));
         assert!(move_into_with(&from, &to, &full).is_err());
         assert_eq!(std::fs::read(to.join("store/a")).unwrap(), b"new a");
+        assert_eq!(std::fs::read_dir(&to).unwrap().count(), 3, "no temporary left");
+        // (the new folder's last rename into its name refused: the old folder is put back, not lost with it)
+        let last_refused = |a: &Path, b: &Path| {
+            if b == to.join("store") && !a.to_string_lossy().ends_with(".old") {
+                return Err(std::io::Error::other("held"));
+            }
+            std::fs::rename(a, b)
+        };
+        assert!(move_into_with(&from, &to, &last_refused).is_err());
+        assert_eq!(std::fs::read(to.join("store/a")).unwrap(), b"new a", "the old folder kept");
         assert_eq!(std::fs::read_dir(&to).unwrap().count(), 3, "no temporary left");
         let _ = std::fs::remove_dir_all(&d);
     }

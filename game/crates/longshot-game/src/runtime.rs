@@ -1,17 +1,17 @@
 //! The game side's runtime: the services, the loader and the script engine, made at the first acquire phase and run
 //! once a phase on the game's main thread (game/DESIGN.md, "Threads").
 //!
-//! `game_init` (on the host's main thread) installs the core and adds the acquire phase's callback; the runtime itself
-//! is made at that callback's first run, since everything in it belongs to the main thread: its services keep their
-//! state in `RefCell`s, its scripts in `Rc`s, and the loader's start needs the main thread's token, which only the
+//! `game_init` (on the host's main thread) installs the core, scans the mods (the loader's finding part needs no main
+//! thread: [`loader_config`], `Loader::scan`) and adds the acquire phase's callback; the runtime itself is made at that
+//! callback's first run, since everything in it belongs to the main thread: its services keep their state in
+//! `RefCell`s, its scripts in `Rc`s, and the loader's start of the mods needs the main thread's token, which only the
 //! phase makes. From then on every call into it is made under the token, one at a time.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, TryLockError};
 
-use api::bindings::Feature;
 use api::loader::{Loader, LoaderConfig};
 use api::manifest::Version;
 use api::services::host::Hosts;
@@ -33,7 +33,7 @@ const FLUSH_NS: i64 = 2_000_000_000;
 pub struct Runtime {
     /// Every service.
     pub services: Services,
-    /// The mods found, started and switched.
+    /// The mods found (at `game_init`), started and switched.
     pub loader: Loader,
     /// The script engine.
     pub scripts: QuickJsHost,
@@ -63,6 +63,8 @@ pub struct Start {
     pub hosts: Hosts,
     /// The game folder.
     pub game_dir: PathBuf,
+    /// The loader, its scan made (the mods found and resolved, the tab's first rows, the layers published).
+    pub loader: Loader,
 }
 
 static START: Mutex<Option<Start>> = Mutex::new(None);
@@ -157,12 +159,44 @@ fn confined() -> bool {
     crate::host::confined() || paths::switch("HOS_SANDBOX").as_deref() == Some("0")
 }
 
+/// What the loader is given, at `game_init` (on the host's main thread, before the services are made): the folders,
+/// the list's place (beside the player's settings file), this Longshot's release and API, the game's build and
+/// features, the system mods, the switches.
+#[must_use]
+pub fn loader_config(game_dir: &Path, hosts: &Hosts) -> LoaderConfig {
+    let release = host_sys::info::version();
+    let build = host_sys::info::build_id().to_ascii_lowercase();
+    let groups = hosts.audio.as_ref().is_some_and(|a| a.groups_known());
+    let mods_dir = paths::dir(Dir::Mods).unwrap_or_else(|| game_dir.join("mods"));
+    let named = paths::switch("HOS_MODS_LIST").filter(|s| !s.is_empty());
+    let own_options = paths::switch("HOS_OPTIONS_FILE").is_some_and(|s| !s.is_empty());
+    let list_path = api::loader::list_path(game_dir, paths::options_file().as_deref(), named.as_deref());
+    LoaderConfig {
+        disk: Arc::new(api::disk::OsDisk),
+        packages: Arc::new(crate::packages::ArchivePackages),
+        options: crate::options::options(),
+        game_dir: game_dir.to_path_buf(),
+        mods_dir,
+        list_path,
+        cache_dir: game_dir.join("modcache"),
+        longshot: release_of(&release),
+        api: api_of(api::bindings::API_VERSION),
+        game_build: (!build.is_empty()).then_some(build),
+        features: api::services::features::present(groups),
+        system_table: system_table(),
+        native: crate::NATIVE_MODS.iter().map(|&(_, ctor)| ctor).collect(),
+        safe_start: switch_on("HOS_NO_MODS"),
+        own_list: own_options || named.is_some(),
+        switch: paths::switch,
+        confined,
+    }
+}
+
 fn make(main: &MainThread, start: Start) -> Option<Runtime> {
     let disk: Arc<dyn api::disk::Disk> = Arc::new(api::disk::OsDisk);
     let options = crate::options::options();
     let user = paths::dir(Dir::User).unwrap_or_else(|| PathBuf::from("user"));
-    let table = system_table();
-    let switches = table.clone();
+    let switches = system_table();
     let services = Services::new(ServicesConfig {
         disk: Arc::clone(&disk),
         storage_root: user.join("modstore"),
@@ -176,35 +210,7 @@ fn make(main: &MainThread, start: Start) -> Option<Runtime> {
     services.set_dev_mode(dev_mode());
     crate::menu::set_handle(services.settings.borrow().menu());
     let _ = FLUSH.set(services.storage.borrow().flush_handle());
-    let release = host_sys::info::version();
-    let build = host_sys::info::build_id().to_ascii_lowercase();
-    let features: Vec<String> = Feature::ALL.iter().filter(|f| services.feature(**f)).map(|f| f.name().to_owned()).collect();
-    let mods_dir = paths::dir(Dir::Mods).unwrap_or_else(|| start.game_dir.join("mods"));
-    let options_path = paths::switch("HOS_OPTIONS_FILE").filter(|s| !s.is_empty()).map(PathBuf::from);
-    let list_path = api::loader::list_path(
-        &start.game_dir,
-        options_path.as_deref(),
-        paths::switch("HOS_MODS_LIST").as_deref(),
-    );
-    let mut loader = Loader::new(LoaderConfig {
-        disk,
-        packages: Arc::new(crate::packages::ArchivePackages),
-        options,
-        game_dir: start.game_dir.clone(),
-        mods_dir,
-        list_path,
-        cache_dir: start.game_dir.join("modcache"),
-        longshot: release_of(&release),
-        api: api_of(api::bindings::API_VERSION),
-        game_build: (!build.is_empty()).then_some(build),
-        features,
-        system_table: table,
-        native: crate::NATIVE_MODS.iter().map(|&(_, ctor)| ctor).collect(),
-        safe_start: switch_on("HOS_NO_MODS"),
-        own_list: options_path.is_some() || paths::switch("HOS_MODS_LIST").is_some_and(|s| !s.is_empty()),
-        switch: paths::switch,
-        confined,
-    });
+    let loader = start.loader;
     let worker_root = user.join("modstore");
     let worker_services: script::worker::WorkerServices = Arc::new(move || {
         // (a worker reaches longshot/log and longshot/files only: services of its own over the same places)

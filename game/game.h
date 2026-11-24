@@ -145,6 +145,74 @@ int game_cheat_action(int code);
 const char *hos_perf_info(char *map, int cap, int64_t movie[5], float pose[5], int *has_pose);
 void hos_perf_tracking(int enabled);
 
+/* ---- the Insert menu's Mods tab: the loader's rows (game/crates/api loader::tab), one snapshot at a time. Every
+   string and array is the snapshot's and stays valid until the next game_mods_snapshot call */
+enum { GAME_MOD_OFF, GAME_MOD_STARTING, GAME_MOD_RUNNING, GAME_MOD_WAITING, GAME_MOD_STOPPED, GAME_MOD_FAILED,
+       GAME_MOD_NOT_LOADED, GAME_MOD_CANNOT, GAME_MOD_FILES };                       /* GameModPage.status */
+enum { GAME_MOD_SETTING_TOGGLE, GAME_MOD_SETTING_CHOICE, GAME_MOD_SETTING_SLIDER, GAME_MOD_SETTING_NUMBER,
+       GAME_MOD_SETTING_TEXT, GAME_MOD_SETTING_KEYBIND, GAME_MOD_SETTING_COLOR };
+enum { GAME_MOD_SCOPE_GLOBAL, GAME_MOD_SCOPE_PROFILE, GAME_MOD_SCOPE_SAVE };
+enum { GAME_PROMPT_ENABLE, GAME_PROMPT_START, GAME_PROMPT_UPDATE, GAME_PROMPT_REQUEST };
+typedef struct GameModSetting {
+    const char *id, *label, *help;             /* help "" none */
+    int type, scope;                           /* GAME_MOD_SETTING_*, GAME_MOD_SCOPE_* */
+    int restart, secret, editable;
+    int noptions; const char *const *options;
+    double min, max, step; int has_min, has_max;
+    const char *unit; int max_length;
+    int on; double number; const char *text, *key, *pad;   /* its value now, by type */
+    int is_default;
+} GameModSetting;
+typedef struct GameModPermission {
+    const char *name, *told;                   /* as the manifest names it; what the player is told */
+    int risk;                                  /* 0 low, 1 medium, 2 high, 3 unsafe */
+    int optional, granted;
+} GameModPermission;
+typedef struct GameModPage {
+    const char *id, *name, *version, *author, *state;
+    int running, settings, permissions;
+    double frame_ms, frame_avg_ms;
+    int status, live, can_restart;             /* GAME_MOD_* */
+} GameModPage;
+typedef struct GameModPrompt {
+    const char *mod_id, *mod_name, *version;
+    int kind, count;                           /* GAME_PROMPT_*; the permissions asked for */
+    const char *const *names; const char *const *told; const int *risks;
+    uint32_t serial;                           /* the answer names it (never 0) */
+} GameModPrompt;
+typedef struct GameModRow {
+    const char *id, *detail, *note;            /* id: what an edit names it by */
+    int enabled, live, system, required;
+    int asks; const char *warning;             /* its code waits for the player's acceptance (edit op 4) */
+    int build;                                 /* waits for a build (its sites, its ExeFS patches) */
+    int ndependents; const char *const *dependents;   /* running mods that need it: asked before it goes off */
+    int has_page; GameModPage page;            /* a manifest mod's */
+    int nsettings; const GameModSetting *settings;
+    int has_debug_key; GameModSetting debug_key;
+    int npermissions; const GameModPermission *permissions;   /* required, then optional */
+} GameModRow;
+typedef struct GameModsSnapshot {
+    uint64_t serial;                           /* one more each one published */
+    uint64_t edits;                            /* the menu's edits taken when it was built */
+    uint64_t changed;                          /* 0, or a number for the order and switches (restart to apply) */
+    int list_bad, unsaved;                     /* mods.json is not a list; the last change could not be written */
+    int count; const GameModRow *rows;         /* the list's order, system mods first */
+    int has_prompt; GameModPrompt prompt;      /* the permission prompt waiting, drawn above everything */
+} GameModsSnapshot;
+/* The newest rows (reading 1: the tab is open, its rows built again each frame while it is). The renderer's menu
+   thread, one caller */
+const GameModsSnapshot *game_mods_snapshot(int reading);
+/* An edit, queued for the next acquire phase (the menu's thread): op 0 off, 1 on, 2 up a place, 3 down a place, 4
+   accept its code's warning, 5 start again (a mod stopped or failed) */
+void game_mod_edit(const char *id, int op);
+/* A mod's setting's new value as JSON (NULL: its default again): 1 queued, 0 not one of its values. Its debug key's
+   row is key "$debugKey" */
+int game_mod_setting_set(const char *id, const char *key, const char *json);
+/* An optional permission switched on its page */
+void game_mod_permission_set(const char *id, const char *name, int on);
+/* The player's answer to the prompt numbered serial (ignored when it is not the one waiting any more) */
+void game_mod_prompt_answer(uint32_t serial, int allow);
+
 /* ---- files (host/nn_fs.c, host/prompts.c): what the mods replace, and the stand-ins for damaged files. Any thread */
 int hos_mods_romfs(const char *rel, char *out, size_t cap);   /* the mods' file served for a RomFS path: 1, or 0 the game's */
 int hos_mods_file(const char *rel, char *out, size_t cap);    /* a mod's own file of the path, before the button prompts' */

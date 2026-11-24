@@ -63,6 +63,8 @@ pub const EXEFS_LIST: &str = "exefs_patches.txt";
 pub const MOD_SITES_LIST: &str = "mod_sites.txt";
 /// A mod's `sites.toml`'s most bytes read to hash it.
 const SITES_MAX: usize = 1 << 20;
+/// How deep a mod's `romfs` folder is walked (the game's own deepest path has 6 parts).
+const ROMFS_DEPTH: usize = 24;
 /// An ExeFS patch file's most bytes read to hash it (larger: not counted, as the build would not take it either).
 const EXEFS_FILE_MAX: usize = 64 << 20;
 
@@ -718,6 +720,65 @@ impl Loader {
         if r.state == State::Held {
             r.set(State::Held, WAITS_BUILD);
         }
+    }
+
+    /// The start's RomFS layers (`content::layers`), published whole before the game's first open: each mod that
+    /// loads with a `romfs` folder is a layer, in the list's order (a mod lower in it wins a file two mods have), its
+    /// files and folders added. Links are left out (a mod's files are its own folder's; two links back up made the C's
+    /// walk endless). A package that loads with RomFS files is unpacked into the cache first (its folder is the one its
+    /// start uses then). Nothing is published when no mod has RomFS files. How many files were added. After
+    /// [`Loader::scan`]; `game_init` publishes [`content::layers::LAYERS`], tests a table of their own.
+    pub fn publish_layers(&mut self, layers: &content::layers::Layers) -> usize {
+        let mut b = layers.builder();
+        let disk = Arc::clone(&self.cfg.disk);
+        let (mut files, mut layer) = (0, 0);
+        for i in 0..self.rows.len() {
+            if !self.loads(&self.rows[i].id) {
+                continue;
+            }
+            let Some(root) = self.romfs_root(i) else { continue };
+            layer += 1;
+            let n = add_tree(disk.as_ref(), &mut b, &root, "", layer, 0);
+            log(&format!("mods: {}: {n} RomFS files", self.rows[i].id));
+            files += n;
+        }
+        if layer > 0 {
+            b.publish();
+        }
+        files
+    }
+
+    /// The `romfs` folder a loading row serves, `None` when it has none.
+    fn romfs_root(&mut self, i: usize) -> Option<PathBuf> {
+        let base = match self.rows[i].kind {
+            RowKind::Files { romfs: true, .. } => self.rows[i].path.clone(),
+            RowKind::Files { .. } | RowKind::NativeSystem(_) => return None,
+            RowKind::Manifest { .. } | RowKind::ScriptSystem => {
+                let c = self.rows[i].chosen?;
+                if !self.found[c].package {
+                    self.found[c].path.clone()
+                } else if let Some(root) = self.rows[i].root.clone() {
+                    root
+                } else {
+                    let p = self.cfg.packages.open(&self.found[c].path).ok()?;
+                    if !p.names().iter().any(|n| n.starts_with("romfs/")) {
+                        return None;
+                    }
+                    match self.unpack(c) {
+                        Ok(root) => {
+                            self.rows[i].root = Some(root.clone());
+                            root
+                        }
+                        Err(why) => {
+                            warn(&format!("mods: {}: its RomFS files are not served: {why}", self.rows[i].id));
+                            return None;
+                        }
+                    }
+                }
+            }
+        };
+        let dir = base.join("romfs");
+        (self.cfg.disk.kind(&dir) == Some(EntryKind::Dir)).then_some(dir)
     }
 
     /// The start's part that needs the services, at the first acquire phase: each manifest mod's settings declared (a
@@ -2458,6 +2519,36 @@ pub fn parse_old_list(text: &str) -> (Vec<ListMod>, Vec<(String, bool)>) {
         }
     }
     (mods, cheats)
+}
+
+/// Every file and folder under `dir` added to the table being built as layer `layer`'s (`rel`: `dir`'s RomFS path,
+/// `""` for the `romfs` folder itself), by name order, links left out: how many files.
+fn add_tree(disk: &dyn Disk, b: &mut content::layers::Builder<'_>, dir: &Path, rel: &str, layer: usize, depth: usize) -> usize {
+    if depth > ROMFS_DEPTH {
+        return 0;
+    }
+    let Some(mut entries) = disk.list(dir) else { return 0 };
+    entries.sort_by(|x, y| x.name.cmp(&y.name));
+    let mut n = 0;
+    for e in entries {
+        let Some(name) = e.name else { continue };
+        let host = dir.join(&name);
+        let path = if rel.is_empty() { name } else { format!("{rel}/{name}") };
+        let key = content::layers::key(&path);
+        match e.kind {
+            EntryKind::Dir => {
+                b.add(&key, &host, &path, 0, 0, true, layer);
+                n += add_tree(disk, b, &host, &path, layer, depth + 1);
+            }
+            EntryKind::File => {
+                let (size, mtime) = disk.meta(&host).unwrap_or((0, 0));
+                b.add(&key, &host, &path, size, mtime, false, layer);
+                n += 1;
+            }
+            EntryKind::Other => {}
+        }
+    }
+    n
 }
 
 /// What of a mod's ExeFS patches is not used, and why (the Mods tab's note, `game/mods.c`'s `mod_text`), each sentence

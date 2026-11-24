@@ -3,7 +3,8 @@
 Every RX_, HOS_ and LONGSHOT_ name the source reads from the environment has a row, every row is read somewhere, and a removed name (GONE)
 is read nowhere: a switch added without a row, a row left behind by a deleted read and a removal that left a read all
 fail here. A read is a whole string literal "RX_...", "HOS_..." or "LONGSHOT_..." in code under gpu/, host/ or game/ (not in a comment, not part of a
-longer string): the reads go through getenv, env_on and helpers that are handed the name, so the literal is what they
+longer string), the like in the game's Rust (game/**/*.rs, outside its tests), and a system mod's mod.json
+switches: the reads go through getenv, env_on and helpers that are handed the name, so the literal is what they
 share. A name the builder (builder/crates/build-compile) hands a C file as a macro (-DNAME="RX_...") is a read too. PREFIXES are the literals that are no switch themselves: the start of a family, matched against the names the
 environment holds.
 
@@ -13,6 +14,7 @@ a removed one, a name that is none, nothing set).
     python -I -B tests/test_switch_table.py [--cxx g++]
 """
 import argparse
+import json
 import re
 import subprocess
 import sys
@@ -34,6 +36,7 @@ SKIP_DIRS = {"third_party", "tests", "build-linux", "build-windows"}
 
 ROW = re.compile(r'^SW\(((?:RX|HOS|LONGSHOT)_[A-Z0-9_]+), (\w+), (\w+), "((?:[^"\\]|\\.)*)", "((?:[^"\\]|\\.)*)"\)$')
 GONE = re.compile(r'^GONE\(((?:RX|HOS|LONGSHOT)_[A-Z0-9_]+), "(\d{4}-\d{2}-\d{2})", "((?:[^"\\]|\\.)*)"\)$')
+SWITCH_NAME = re.compile(r'(?:RX|HOS|LONGSHOT)_[A-Z0-9_]+')
 LITERAL = re.compile(r'"((?:RX|HOS|LONGSHOT)_[A-Z0-9_]+)"')
 BUILD_DEFINE = re.compile(r'-D[A-Z0-9_]+=\\"((?:RX|HOS|LONGSHOT)_[A-Z0-9_]+)\\"')   # (in a Rust string: -DNAME=\"RX_...\")
 
@@ -83,6 +86,25 @@ def literals():
                     continue
                 for m in LITERAL.finditer(code_of(line)):
                     found.setdefault(m.group(1), []).append("%s:%d" % (path.relative_to(ROOT).as_posix(), n))
+    # (the game's Rust: a whole literal in code, not in a comment and not in a test module (a file's code from its first
+    #  column-0 #[cfg(test)] on, or a tests.rs); the schema crate and build scripts hold names as data, not reads)
+    for path in sorted((ROOT / "game").rglob("*.rs")):
+        rel = path.relative_to(ROOT)
+        if SKIP_DIRS & set(rel.parts) or path.name in ("build.rs", "tests.rs") or rel.parts[:3] == ("game", "crates", "schema"):
+            continue
+        for n, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+            if line.startswith("#[cfg(test)]"):
+                break
+            if line.lstrip().startswith("//"):
+                continue
+            for m in LITERAL.finditer(code_of(line)):
+                found.setdefault(m.group(1), []).append("%s:%d" % (rel.as_posix(), n))
+    # (a system mod's mod.json names its switches, which the game reads through the build's table of them)
+    for path in sorted((ROOT / "game" / "mods").glob("*/mod.json")):
+        system = json.loads(path.read_text(encoding="utf-8")).get("system") or {}
+        for name in [system.get("offSwitch")] + list((system.get("settingSwitches") or {}).values()):
+            if isinstance(name, str) and SWITCH_NAME.fullmatch(name):
+                found.setdefault(name, []).append(path.relative_to(ROOT).as_posix())
     # (a name the build hands a C file as a macro is read there: -DPGO_ENV="RX_VK_PGO_FILE" for the renderer's copy of
     #  host/pgo_rt.c, whose getenv(PGO_ENV) holds no literal of its own)
     for path in sorted((ROOT / "builder" / "crates" / "build-compile" / "src").rglob("*.rs")):

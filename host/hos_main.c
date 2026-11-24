@@ -2177,9 +2177,14 @@ __declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
 static int narrow_paths_ok(int argc, char **argv) {
     char a[HOS_PATH_CAP];
     const DWORD n = GetModuleFileNameA(NULL, a, HOS_PATH_CAP);
-    if (n && n < HOS_PATH_CAP && GetFileAttributesA(a) != INVALID_FILE_ATTRIBUTES) return 1;
     wchar_t w[HOS_PATH_CAP] = L"";
     GetModuleFileNameW(NULL, w, HOS_PATH_CAP);
+    /* (the code page not UTF-8 (the manifest's activeCodePage not applied: before Windows 10 1903, 1809 LTSC): the A
+       functions take the ANSI code page's bytes, which the game's UTF-8 paths (hos_game_path_a) are only for plain ASCII.
+       A path the ANSI code page spells (Zélda on a Western Windows) opened here but named nothing once made UTF-8) */
+    int plain = 1;
+    for (const wchar_t *c = w; *c; c++) plain &= *c < 0x80;
+    if (n && n < HOS_PATH_CAP && GetFileAttributesA(a) != INVALID_FILE_ATTRIBUTES && (plain || GetACP() == CP_UTF8)) return 1;
     fprintf(stderr, "longshot: this folder's path cannot be opened (code page %u, %s): move the game to a folder with a plain name\n",
             GetACP(), n >= HOS_PATH_CAP ? "too long" : "has characters the code page lacks");
     int quiet = env_on("HOS_HEADLESS");

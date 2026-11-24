@@ -1,10 +1,11 @@
 //! A release's files beside its full file (`longshot-builder dev release fetch-bases`, `deltas`, `files`): the earlier
-//! releases' full files of its channel, a delta from each, and the manifest a launcher reads
-//! (docs/dev/reference/releases.md).
+//! releases' full files of its channel (a nightly's: and the latest stable's), a delta from each, and the manifest a
+//! launcher reads (docs/dev/reference/releases.md).
 //!
 //! Per platform (linux-x64, windows-x64): the full program, [`NAME`] (`.exe` on Windows); a delta from each of the last
-//! [`KEEP`] releases of its channel, `zstd --patch-from=<that release's full file> --long=LONG` of the full file,
-//! [`DELTA`]; and the manifest, [`MANIFEST`]:
+//! [`KEEP`] releases of its channel, and a nightly's from the latest stable too ([`also_of`]: a player who switches
+//! from stable to nightly), `zstd --patch-from=<that release's full file> --long=LONG` of the full file, [`DELTA`]; and
+//! the manifest, [`MANIFEST`]:
 //!
 //! ```text
 //! {"v": 1, "version": <tag>, "channel": "nightly" | "stable", "platform": <p>,
@@ -174,14 +175,25 @@ pub struct Bases<'a> {
     pub mirror: Option<&'a str>,
     pub repo: &'a str,
     pub keep: usize,
+    /// Another channel whose latest release with this platform's files is one more base ([`also_of`]: a nightly's
+    /// `stable`).
+    pub also: Option<&'a str>,
 }
 
-/// The last `keep` releases of the channel (but `not`) that published this platform's full file, into `out`, newest
-/// first; each said by `say`. A release whose manifest or full file cannot be had or checked is left out and the next
-/// one taken; a release list that cannot be read leaves the bases found so far (none: the release has no deltas, and
-/// launchers take its full file). Fewer than `keep` while more of the channel's releases have the platform's files, or
-/// with a list that could not be read, is said as a CI warning (`::warning::`): launchers on the missing ones download
-/// the full file. Never fails but for `out` itself.
+/// The channel whose latest release is one more base of a release of `channel`'s: a nightly's, the latest stable (a
+/// player on a stable who switches to nightlies gets a delta); a stable's, none.
+pub fn also_of(channel: &str) -> Option<&'static str> {
+    (channel == "nightly").then_some("stable")
+}
+
+/// The last `keep` releases of the channel (but `not`) that published this platform's full file, and with `also` the
+/// latest release of that channel that published it, into `out`, newest first (`also`'s last); each said by `say`. A
+/// release of the channel whose manifest or full file cannot be had or checked is left out and the next one taken;
+/// `also`'s latest left out is no base from `also` (an older one is not what its launchers have). A release list that
+/// cannot be read leaves the bases found so far (none: the release has no deltas, and launchers take its full file).
+/// Said as a CI warning (`::warning::`), launchers on the missing ones downloading the full file: fewer than `keep`
+/// while more of the channel's releases have the platform's files, `also`'s latest left out, or a list that could not
+/// be read. No release of `also` with the platform's files yet is no warning. Never fails but for `out` itself.
 pub fn fetch_bases(b: &Bases<'_>, net: &Net<'_>, say: &mut dyn FnMut(String)) -> Result<Vec<String>, String> {
     std::fs::create_dir_all(b.out).map_err(|e| format!("{}: {e}", b.out.display()))?;
     // (through the mirror first, then the public address; the mirror's failures counted, said once at the end)
@@ -205,10 +217,14 @@ pub fn fetch_bases(b: &Bases<'_>, net: &Net<'_>, say: &mut dyn FnMut(String)) ->
         }
         (net.file)(url, to, sha, size)
     };
+    // (`also` the channel itself: its latest is among the channel's own bases, not taken twice)
+    let also = b.also.filter(|c| *c != b.channel);
     let mut got: Vec<String> = Vec::new();
+    // (`also`'s latest with the platform's files: met (a base or left out), and its tag when a base)
+    let (mut also_met, mut also_base) = (also.is_none(), None::<String>);
     let (mut candidates, mut unread) = (0usize, false);
     let mut page = 1;
-    while got.len() < b.keep && page < 20 {
+    while (got.len() < b.keep || !also_met) && page < 20 {
         let url = format!("{}/repos/{}/releases?draft=false&limit=50&page={page}", b.api, b.repo);
         let releases = match json(&url) {
             Ok(Value::Array(r)) if !r.is_empty() => r,
@@ -220,11 +236,13 @@ pub fn fetch_bases(b: &Bases<'_>, net: &Net<'_>, say: &mut dyn FnMut(String)) ->
             }
         };
         for rel in &releases {
-            if got.len() >= b.keep {
+            if got.len() >= b.keep && also_met {
                 break;
             }
             let tag = rel.get("tag_name").and_then(Value::as_str).unwrap_or("");
-            if tag == b.not || channel_of(tag) != Some(b.channel) {
+            let ours = channel_of(tag) == Some(b.channel) && got.len() < b.keep;
+            let theirs = !also_met && channel_of(tag) == also;
+            if tag == b.not || !(ours || theirs) {
                 continue;
             }
             let asset = |name: &str| {
@@ -241,7 +259,7 @@ pub fn fetch_bases(b: &Bases<'_>, net: &Net<'_>, say: &mut dyn FnMut(String)) ->
             let (Some(full_url), Some(manifest_url)) = (asset(&full), asset(&manifest)) else {
                 continue; // (a release from before longshot-builder shipped alone)
             };
-            candidates += 1;
+            candidates += usize::from(ours);
             let fetched = json(&manifest_url).and_then(|m| {
                 let want = m.get("full").ok_or("its manifest has no \"full\"")?;
                 let name = want.get("name").and_then(Value::as_str);
@@ -252,12 +270,18 @@ pub fn fetch_bases(b: &Bases<'_>, net: &Net<'_>, say: &mut dyn FnMut(String)) ->
                 let size = want.get("size").and_then(Value::as_u64).ok_or("its manifest names no size")?;
                 file(&full_url, &b.out.join(&full), sha, size)
             });
-            if let Err(e) = fetched {
-                say(format!("{tag} left out: {e}"));
-                continue;
+            match fetched {
+                Err(e) => say(format!("{tag} left out: {e}")),
+                Ok(()) if ours => {
+                    say(format!("base {tag}"));
+                    got.push(tag.to_string());
+                }
+                Ok(()) => {
+                    say(format!("base {tag}, the latest {}", also.unwrap_or("")));
+                    also_base = Some(tag.to_string());
+                }
             }
-            say(format!("base {tag}"));
-            got.push(tag.to_string());
+            also_met |= theirs;
         }
         page += 1;
     }
@@ -268,18 +292,25 @@ pub fn fetch_bases(b: &Bases<'_>, net: &Net<'_>, say: &mut dyn FnMut(String)) ->
             b.mirror.unwrap_or("")
         ));
     }
+    let ours = got.len();
+    got.extend(also_base.clone());
     say(format!("{} bases: {}", got.len(), if got.is_empty() { "none".into() } else { got.join(", ") }));
-    if got.len() < b.keep && (unread || candidates > got.len()) {
+    if ours < b.keep && (unread || candidates > ours) {
         let why = if unread {
             "the release list stopped answering".to_string()
         } else {
-            format!("{} of the {} {} releases with its files left out", candidates - got.len(), candidates, b.channel)
+            format!("{} of the {} {} releases with its files left out", candidates - ours, candidates, b.channel)
         };
         say(format!(
-            "::warning::{} bases for {}, not {}: {why} (launchers on the others download the full file)",
-            got.len(),
-            b.platform,
-            b.keep
+            "::warning::{ours} bases for {}, not {}: {why} (launchers on the others download the full file)",
+            b.platform, b.keep
+        ));
+    }
+    if let Some(c) = also.filter(|_| also_base.is_none() && (also_met || unread)) {
+        let why = if also_met { "it was left out" } else { "the release list stopped answering" };
+        say(format!(
+            "::warning::no base from the latest {c} for {}: {why} (launchers on it download the full file)",
+            b.platform
         ));
     }
     Ok(got)
@@ -366,7 +397,8 @@ fn zstd(args: &[&std::ffi::OsStr]) -> Result<bool, String> {
         .map_err(|e| format!("zstd did not start: {e}"))
 }
 
-/// A delta from each base in `bases` to the full file, each checked to give the full file back, and the manifest;
+/// A delta from each base in `bases` to the full file, whatever its channel (a nightly's from the latest stable too:
+/// [`fetch_bases`]), each checked to give the full file back, and the manifest, its deltas in their `from`'s order;
 /// each said by `say`. Returns the manifest's path.
 pub fn deltas(d: &Deltas<'_>, say: &mut dyn FnMut(String)) -> Result<PathBuf, String> {
     let mut full = std::path::absolute(d.full).map_err(|e| e.to_string())?;
@@ -482,7 +514,8 @@ pub struct Files<'a> {
 
 /// A release's files beside its full file, for its channel (`nightly-*`: nightly; `vX.Y.Z`: stable; anything else is
 /// on none, and makes none): the stamps (`longshot-builder stamps --json`, run by `runner`), the deltas from the
-/// channel's last [`KEEP`] releases ([`fetch_bases`]) and the manifest ([`deltas`]).
+/// channel's last [`KEEP`] releases, and a nightly's from the latest stable ([`fetch_bases`]), and the manifest
+/// ([`deltas`]).
 pub fn files(f: &Files<'_>, net: &Net<'_>, say: &mut dyn FnMut(String)) -> Result<(), String> {
     let channel = match channel_of(f.version) {
         Some(c) if on_a_channel(f.version) => c,
@@ -504,6 +537,7 @@ pub fn files(f: &Files<'_>, net: &Net<'_>, say: &mut dyn FnMut(String)) -> Resul
         mirror: f.mirror,
         repo: f.repo,
         keep: KEEP,
+        also: also_of(channel),
     };
     fetch_bases(&b, net, say)?;
     let stamps = work.join("stamps.json");
@@ -569,6 +603,16 @@ mod tests {
         failing: &[&str],
         mirror: Option<&str>,
     ) -> (Vec<String>, String) {
+        run_as(answers, failing, mirror, "nightly", None)
+    }
+
+    fn run_as(
+        answers: &BTreeMap<String, Result<Value, String>>,
+        failing: &[&str],
+        mirror: Option<&str>,
+        channel: &str,
+        also: Option<&str>,
+    ) -> (Vec<String>, String) {
         let d = scratch("bases");
         let json = |url: &str| answers.get(url).cloned().unwrap_or_else(|| Err(format!("{url}: no answer")));
         let file = |url: &str, to: &Path, _: &str, _: u64| {
@@ -579,16 +623,7 @@ mod tests {
         };
         let net = Net { json: &json, file: &file };
         let mut said = String::new();
-        let b = Bases {
-            platform: P,
-            channel: "nightly",
-            not: "nightly-9-a",
-            out: &d,
-            api: API,
-            mirror,
-            repo: "r",
-            keep: 5,
-        };
+        let b = Bases { platform: P, channel, not: "nightly-9-a", out: &d, api: API, mirror, repo: "r", keep: 5, also };
         fetch_bases(&b, &net, &mut |s| said += &(s + "\n")).unwrap();
         let mut files: Vec<String> =
             std::fs::read_dir(&d).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
@@ -648,6 +683,83 @@ mod tests {
         let (files, said) = run_it(&answers, &["full:nightly-3-a"]);
         assert_eq!(files, [full_name("nightly-2-a", P)], "{said}");
         assert!(said.contains("::warning::1 bases for linux-x64, not 5: 1 of the 2 nightly releases"), "{said}");
+    }
+
+    /// The release list over pages (an empty one after them), each release's manifest naming its full file.
+    fn pages(lists: Vec<Vec<Value>>) -> BTreeMap<String, Result<Value, String>> {
+        let mut answers = BTreeMap::new();
+        for (i, list) in lists.into_iter().chain([vec![]]).enumerate() {
+            for rel in &list {
+                let t = rel["tag_name"].as_str().unwrap();
+                let full = json!({"name": full_name(t, P), "sha256": "0".repeat(64), "size": 1});
+                answers.insert(format!("manifest:{t}"), Ok(json!({ "full": full })));
+            }
+            let url = format!("https://git.magicbean.dev/api/v1/repos/r/releases?draft=false&limit=50&page={}", i + 1);
+            answers.insert(url, Ok(Value::Array(list)));
+        }
+        answers
+    }
+
+    /// A release with only Windows' files.
+    fn windows_only(tag: &str) -> Value {
+        let p = "windows-x64";
+        json!({"tag_name": tag, "assets": [
+            {"name": full_name(tag, p), "browser_download_url": format!("full:{tag}")},
+            {"name": manifest_name(tag, p), "browser_download_url": format!("manifest:{tag}")},
+        ]})
+    }
+
+    #[test]
+    fn a_nightly_also_has_the_latest_stable_with_its_files() {
+        let mut nightlies: Vec<Value> = (2..=9).rev().map(|n| release(&format!("nightly-{n}-a"))).collect();
+        nightlies.push(windows_only("v3.2.0")); // (no linux-x64 files: not this platform's latest)
+        // (the stable on a later page than the channel's 5: the pages read on for it)
+        let answers = pages(vec![nightlies, vec![release("v3.1.0"), release("v3.0.0")]]);
+        let (files, said) = run_as(&answers, &[], None, "nightly", also_of("nightly"));
+        let mut want: Vec<String> = (4..=8).map(|n| full_name(&format!("nightly-{n}-a"), P)).collect();
+        want.push(full_name("v3.1.0", P));
+        want.sort();
+        assert_eq!(files, want, "{said}");
+        assert!(said.contains("base v3.1.0, the latest stable"), "{said}");
+        assert!(
+            said.contains("6 bases: nightly-8-a, nightly-7-a, nightly-6-a, nightly-5-a, nightly-4-a, v3.1.0"),
+            "{said}"
+        );
+        assert!(!said.contains("v3.0.0") && !said.contains("::warning::"), "only the latest stable: {said}");
+    }
+
+    #[test]
+    fn the_latest_stable_left_out_is_a_warning_and_no_older_one_taken() {
+        let mut answers = pages(vec![vec![release("nightly-3-a"), release("v3.1.0"), release("v3.0.0")]]);
+        answers.insert("manifest:v3.1.0".into(), Err("no answer".into()));
+        let (files, said) = run_as(&answers, &[], None, "nightly", also_of("nightly"));
+        assert_eq!(files, [full_name("nightly-3-a", P)], "{said}");
+        assert!(said.contains("v3.1.0 left out"), "{said}");
+        assert!(said.contains("::warning::no base from the latest stable for linux-x64: it was left out"), "{said}");
+        assert!(!said.contains("v3.0.0"), "an older stable is not what its launchers have: {said}");
+    }
+
+    #[test]
+    fn no_stable_yet_is_no_warning() {
+        let answers = pages(vec![vec![release("nightly-3-a"), windows_only("v3.0.0")]]);
+        let (files, said) = run_as(&answers, &[], None, "nightly", also_of("nightly"));
+        assert_eq!(files, [full_name("nightly-3-a", P)], "{said}");
+        assert!(!said.contains("::warning::"), "{said}");
+    }
+
+    #[test]
+    fn a_stable_has_its_last_5_stables_only() {
+        assert_eq!((also_of("nightly"), also_of("stable")), (Some("stable"), None));
+        let mut list: Vec<Value> = vec![release("nightly-8-a")];
+        list.extend((0..=6).rev().map(|n| release(&format!("v3.{n}.0"))));
+        let answers = pages(vec![list]);
+        let want: Vec<String> = (2..=6).map(|n| full_name(&format!("v3.{n}.0"), P)).collect();
+        for also in [also_of("stable"), Some("stable")] {
+            // (the channel's own latest as `also` too: not taken twice, not a 6th)
+            let (files, said) = run_as(&answers, &[], None, "stable", also);
+            assert_eq!(files, want, "{said}");
+            assert!(said.contains("5 bases: v3.6.0, v3.5.0, v3.4.0, v3.3.0, v3.2.0\n"), "{said}");
+        }
     }
 
     #[test]
@@ -774,6 +886,42 @@ mod tests {
         let keys: Vec<&String> = m.as_object().unwrap().keys().collect();
         assert_eq!(keys, ["channel", "deltas", "full", "platform", "stamps", "v", "version"]);
         assert!(out.join(delta_name("v1.0.0", "v1.1.0", P)).is_file());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_nightly_has_a_delta_from_a_stable() {
+        if archive::zstd().is_err() {
+            eprintln!("no zstd program: skipped");
+            return;
+        }
+        let d = scratch("cross");
+        let bases = d.join("bases");
+        std::fs::create_dir_all(&bases).unwrap();
+        let old: Vec<u8> = (0..100_000u32).map(|i| (i * 13 % 251) as u8).collect();
+        let mut new = old.clone();
+        new[500] ^= 1;
+        std::fs::write(bases.join(full_name("nightly-4-a", P)), &old).unwrap();
+        std::fs::write(bases.join(full_name("v3.0.0", P)), &old).unwrap();
+        let full = d.join(full_name("nightly-5-a", P));
+        std::fs::write(&full, &new).unwrap();
+        let out = d.join("out");
+        let dl = Deltas {
+            full: &full,
+            version: "nightly-5-a",
+            channel: "nightly",
+            platform: P,
+            bases: Some(&bases),
+            out: &out,
+            stamps: None,
+        };
+        let m: Value =
+            serde_json::from_str(&std::fs::read_to_string(deltas(&dl, &mut |_| {}).unwrap()).unwrap()).unwrap();
+        let from: Vec<&str> = m["deltas"].as_array().unwrap().iter().map(|x| x["from"].as_str().unwrap()).collect();
+        assert_eq!(from, ["nightly-4-a", "v3.0.0"]);
+        assert_eq!(m["channel"], "nightly", "the release's own channel, whatever its bases'");
+        assert_eq!(m["deltas"][1]["name"], delta_name("v3.0.0", "nightly-5-a", P));
+        assert!(out.join(delta_name("v3.0.0", "nightly-5-a", P)).is_file());
         let _ = std::fs::remove_dir_all(&d);
     }
 

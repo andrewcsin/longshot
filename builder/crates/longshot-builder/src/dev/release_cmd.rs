@@ -17,7 +17,8 @@
 //!                      but PATH and HOME, first its `sources`, timed), or one that carries nothing with --root
 //! fetch-bases --platform <p> --channel nightly|stable --out <folder> [--not <tag>] [--api <url>] [--repo <o/n>]
 //!             [--keep N]
-//!                      the last releases' full files of a channel, to make deltas from (release_deltas.rs): through
+//!                      the last releases' full files of a channel (a nightly's: and the latest stable's), to make
+//!                      deltas from (release_deltas.rs): through
 //!                      FORGEJO_UPLOAD_API's server first when it is set, as Tooling's release.py downloads, then --api's
 //! deltas <full file> --version <tag> --channel nightly|stable --platform <p> --out <folder> [--bases <folder>]
 //!        [--stamps <json file>]
@@ -428,9 +429,11 @@ fn run_parsed(a: &Args) -> Result<(), String> {
         "fetch-bases" => {
             let mirror = mirror();
             let keep = a.one("--keep").map_or(rd::KEEP, |k| k.parse().unwrap_or(rd::KEEP));
+            let channel = a.one("--channel").unwrap_or("");
             let b = rd::Bases {
                 platform: a.one("--platform").unwrap_or(""),
-                channel: a.one("--channel").unwrap_or(""),
+                channel,
+                also: rd::also_of(channel),
                 not: a.one("--not").unwrap_or(""),
                 out: Path::new(a.one("--out").unwrap_or("")),
                 api: a.one("--api").unwrap_or(rd::API),

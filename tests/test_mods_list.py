@@ -1,6 +1,6 @@
 """mods.json, the one list of which mods are on and in which order: the game (host/mods.c, host/mods_list.c) and the build
-(builder/crates/game-files patches.rs, through its mods example: run with cargo, the build's half skipped without it) read
-one file by one rule. No game: made-up game folders with empty mods and authored texts.
+(builder/crates/game-files patches.rs, through its mods example, run with cargo: both halves always) read one file by one
+rule. No game: made-up game folders with empty mods and authored texts.
 
 host/mods.c, host/mods_list.c and host/options_path.c are built as the game builds them (Windows with its own headers and
 the game's manifest, so its file names are UTF-8 as the game's are; Linux with the POSIX shim) into a program that stands in
@@ -36,7 +36,7 @@ list before and after. Checked:
   texts for each rule, and a few hundred texts made from valid ones by changing bytes; what the game writes is a list
   again, and writing that changes nothing.
 
-python -I -B tests/test_mods_list.py [--cc gcc] [--cargo cargo]
+python -I -B tests/test_mods_list.py [--cc gcc] --cargo cargo
 """
 import argparse
 import json
@@ -50,7 +50,7 @@ import subprocess
 import sys
 import tempfile
 
-RUN_ALL_ARGS = ["--cc", "gcc"]
+RUN_ALL_ARGS = ["--cc", "gcc", "--cargo", "{cargo}"]
 ROOT = Path(__file__).resolve().parents[1]
 
 WINDOWS = sys.platform == "win32"
@@ -296,9 +296,7 @@ class Game:
 
     def build_order(self, user=None, log=None, **env):
         """What a build of this game folder reads (builder/crates/game-files patches.rs mod_order, through its mods example):
-        [(name, on)] and the file it names; SKIP for both without cargo"""
-        if BUILDER is None:
-            return SKIP, SKIP
+        [(name, on)] and the file it names"""
         e = {k: v for k, v in os.environ.items() if k not in ("HOS_OPTIONS_FILE", "HOS_MODS")}
         e.update(env)
         out = BUILDER.run(["order", str(self.dir)] + (["--user", user] if user else []), env=e)
@@ -330,31 +328,10 @@ class Builder:
         return out
 
 
-class _Skip:
-    """What the build read, without cargo: not compared (equal to anything, nothing in it)"""
-
-    def __eq__(self, other):
-        return True
-
-    def __iter__(self):
-        return iter(())
-
-    def __repr__(self):
-        return "(the build: not compared, no cargo)"
-
-
-SKIP = _Skip()
-BUILDER = None   # (main: a Builder when cargo is there)
-
-
-def said_ok(cond):
-    """a check of what the build said: true without cargo"""
-    return BUILDER is None or cond
+BUILDER = None   # (main: the Builder of --cargo)
 
 
 def same_file(a, b):
-    if SKIP is a or SKIP is b:
-        return True
     return os.path.normcase(os.path.normpath(str(a))) == os.path.normcase(os.path.normpath(str(b)))
 
 
@@ -550,7 +527,7 @@ def carried(built, tmp):
     need(end == mine and "copied" not in log, "by itself: %r" % end)
     said = []
     order, named = g.build_order(user=str(user), log=said.append)
-    need(order == mine and not (user / "mods.json").exists() and said_ok(any(str(g.dir / "mods.json") in line for line in said)),
+    need(order == mine and not (user / "mods.json").exists() and (any(str(g.dir / "mods.json") in line for line in said)),
          "the build before the launcher's first start reads %r (%r)" % (order, said))
     start, end, log = g.run("--user", str(user), ops=["edit", 0, 1])   # (through the launcher: the same list; a on there)
     need(start == mine and log.count("was copied to") == 1, "the first start with --user: %r\n%s" % (start, log))
@@ -579,7 +556,7 @@ def carried(built, tmp):
     order, _ = g.build_order(user=str(user), log=said.append)
     start, end, log = g.run("--user", str(user))
     need(start == order == [("a", True), ("b", True)] and not (user / "mods.json").exists() and "not copied" in log
-         and said_ok(any("not read" in line for line in said)), "a file that is not a list was carried: %r\n%s" % (start, log))
+         and (any("not read" in line for line in said)), "a file that is not a list was carried: %r\n%s" % (start, log))
     print("ok: the game folder's list is copied into the user folder once, as the settings are; the build reads it until then")
 
 
@@ -596,7 +573,7 @@ def not_a_list(built, tmp):
     need(path.read_text(encoding="utf-8") == bad and not (g.dir / "mods.json.bad").exists(), "the file was touched at a start")
     said = []
     order, _ = g.build_order(log=said.append)
-    need(order == by_name and said_ok(sum("is not a list of mods" in line for line in said) == 1), "the build: %r, %r" % (order, said))
+    need(order == by_name and (sum("is not a list of mods" in line for line in said) == 1), "the build: %r, %r" % (order, said))
     start, end, log = g.run(ops=["edit", 1, 0, "note", 0])
     need("note mods.json is not" not in log, "the note stays after a new list is written:\n" + log)
     need((g.dir / "mods.json.bad").read_text(encoding="utf-8") == bad and "was not a list of mods" in log and "kept as" in log,
@@ -618,7 +595,7 @@ def not_a_list(built, tmp):
     (g.dir / "mods.json").write_bytes(near)
     start, end, log = g.run(ops=["edit", 0, 0, "note", 0])
     need(len(near) < LIST_MAX and "too large to be read again" in log and "not saved yet" in log
-         and (g.dir / "mods.json").read_bytes() == near and (BUILDER is None or BUILDER.parse([g.dir / "mods.json"])[0][0] == []),
+         and (g.dir / "mods.json").read_bytes() == near and BUILDER.parse([g.dir / "mods.json"])[0][0] == [],
          "the game wrote a file too large to be read again, or does not say that it did not")
     print("ok: a mods.json that is not a list: every mod on by name, left as it is, then kept as mods.json.bad at a change")
 
@@ -638,7 +615,7 @@ def odd_lists(built, tmp):
     want = sorted(names, key=lambda n: bytes(c + 32 if 65 <= c <= 90 else c for c in n.encode("utf-8")))
     start, end, log = g.run()
     order, _ = g.build_order()
-    need([n for n, _ in start] == want and (order is SKIP or [n for n, _ in order] == want) and want[:2] == ["a", "alpha"],
+    need([n for n, _ in start] == want and [n for n, _ in order] == want and want[:2] == ["a", "alpha"],
          "the mods no list names: the game %r, the build %r" % (start, order))
     # (an id is the folder's name byte for byte: another case is another mod, in both)
     g = Game(built, tmp / "case", ["a", "b"])
@@ -672,12 +649,12 @@ def odd_lists(built, tmp):
             note.write_text(text, encoding="utf-8")
             said = []
             order, named = g.build_order(log=said.append)
-            need(order == [("b", False), ("a", True)] and same_file(named, beside) and said_ok(any("warning" in line and word in line for line in said)),
+            need(order == [("b", False), ("a", True)] and same_file(named, beside) and (any("warning" in line and word in line for line in said)),
                  "a note of %r: the build reads %s and says %r" % (text, named, said))
         note.write_text(str(elsewhere / "rel" / "mods.json") + "\n", encoding="utf-8")
         said = []
         order, named = g.build_order(log=said.append)
-        need(order == [("b", True), ("a", False)] and said_ok(any("where the game last read it" in line for line in said)),
+        need(order == [("b", True), ("a", False)] and (any("where the game last read it" in line for line in said)),
              "a note to a list that is there: %r, %r" % (order, said))
     finally:
         os.chdir(here)
@@ -832,27 +809,23 @@ def both_readers(built, tmp):
         elif word[0] == "again":
             at["again"] = " ".join(word[1:])
     lists = 0
-    builds = BUILDER.parse([folder / ("%d.json" % i) for i in range(len(texts))]) if BUILDER else None
-    agains = {}
-    if BUILDER:   # (what the game wrote, read by the build)
-        written = [i for i in range(len(texts)) if host[i]["ok"]]
-        for i in written:
-            (folder / ("again-%d.json" % i)).write_bytes(host[i]["text"])
-        agains = dict(zip(written, (b for b, _ in BUILDER.parse([folder / ("again-%d.json" % i) for i in written]))))
+    builds = BUILDER.parse([folder / ("%d.json" % i) for i in range(len(texts))])
+    # (what the game wrote, read by the build)
+    written = [i for i in range(len(texts)) if host[i]["ok"]]
+    for i in written:
+        (folder / ("again-%d.json" % i)).write_bytes(host[i]["text"])
+    agains = dict(zip(written, (b for b, _ in BUILDER.parse([folder / ("again-%d.json" % i) for i in written]))))
     for i, (want, text) in enumerate(texts):
         got = host[i]
-        if builds:
-            build, why = builds[i]
-            need(got["ok"] == (build is not None), "the game and the build differ on %r: the game %s, the build %s"
-                 % (text[:200], got["why"] or "takes it", why or "takes it"))
-        else:
-            build = [tuple(m) for m in got["mods"]]   # (no cargo: the build's half not compared)
+        build, why = builds[i]
+        need(got["ok"] == (build is not None), "the game and the build differ on %r: the game %s, the build %s"
+             % (text[:200], got["why"] or "takes it", why or "takes it"))
         need(want is None or got["ok"] == want, "%r is %sa list for both" % (text[:200], "" if got["ok"] else "not "))
         if not got["ok"]:
             continue
         lists += 1
         need(got["mods"] == build, "the mods of %r: the game %r, the build %r" % (text[:200], got["mods"], build))
-        need(got["again"] == "same" and (not builds or agains[i] == build), "written again, %r is %s: %r"
+        need(got["again"] == "same" and agains[i] == build, "written again, %r is %s: %r"
              % (text[:200], got["again"], got["text"][:300]))
         # (what the game does not know is what it writes: the other keys, their numbers by their digits)
         whole = json.loads(text.decode("utf-8-sig"), parse_int=str, parse_float=str)
@@ -862,19 +835,16 @@ def both_readers(built, tmp):
         need(whole == again, "the other keys of %r are not kept: %r" % (text[:200], got["text"][:300]))
     need(lists >= 40, "only %d of the texts are lists: the changed ones do not test much" % lists)
     print("ok: the game %s %d texts (%d lists%s; written again, the same)"
-          % ("and the build take and refuse the same" if builds else "takes and refuses (no cargo: the build not compared)",
-             len(texts), lists, ", with the same mods" if builds else ""))
+          % ("and the build take and refuse the same", len(texts), lists, ", with the same mods"))
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--cc", default="gcc")
-    p.add_argument("--cargo", default=shutil.which("cargo"), help="the build's half (game-files' mods example): skipped without it")
+    p.add_argument("--cargo", required=True, help="the build's half (game-files' mods example)")
     a = p.parse_args()
     global BUILDER
-    BUILDER = Builder(a.cargo) if a.cargo else None
-    if BUILDER is None:
-        print("note: no cargo: the build's reading of mods.json is not compared")
+    BUILDER = Builder(a.cargo)
     cc = shutil.which(a.cc) or shutil.which("clang") or a.cc
     with tempfile.TemporaryDirectory(prefix="longshot-mods-list-") as tmp:
         tmp = Path(tmp)
@@ -890,8 +860,7 @@ def main():
         held_open(built, tmp)
         other_names(built, plain, tmp)
         both_readers(built, tmp)
-    print("PASS: mods.json: where it is, what is kept, no old file read, a file that is not a list; the game and the build agree"
-          if BUILDER else "PASS: mods.json, the game's half (no cargo: the build's not compared)")
+    print("PASS: mods.json: where it is, what is kept, no old file read, a file that is not a list; the game and the build agree")
 
 
 if __name__ == "__main__":

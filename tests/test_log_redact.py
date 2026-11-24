@@ -11,16 +11,17 @@ log: builder/crates/build-driver/src/redact.rs).
   when already clean, longer and shorter lines both;
 - the Insert menu's Bug report: the same output, line for line;
 - the builder's log (longshot-builder's build.log and --log file): the same output, line for line, and this PC's home folder
-  and name from the environment (build-driver's redact example, run with cargo; skipped without it);
+  and name from the environment (build-driver's redact example, run with cargo);
 - the places that call it (source checks): hos_vlog and hos_fatal, the start's rotation, the crash watch, the crash window and
   the Bug report sharing the one implementation.
 """
 import argparse
 import os
-import shutil
 import subprocess
 import tempfile
 from pathlib import Path
+
+RUN_ALL_ARGS = ["--cargo", "{cargo}"]
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -284,7 +285,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--cc", default=os.environ.get("CC", "gcc"))
     ap.add_argument("--cxx", default=os.environ.get("CXX", "g++"))
-    ap.add_argument("--cargo", default=shutil.which("cargo"), help="the builder's half: skipped without cargo")
+    ap.add_argument("--cargo", required=True, help="the builder's half (build-driver's redact example)")
     a = ap.parse_args()
     source_checks()
     with tempfile.TemporaryDirectory(prefix="log-redact-") as t:
@@ -294,10 +295,7 @@ def main():
         menu_checks(a.cxx, exe, tmp)
         here_checks(exe, tmp)
         file_checks(exe, tmp)
-        if a.cargo:
-            builder_checks(a.cargo, exe)
-        else:
-            print("  (no cargo: the builder's log rule not compared)")
+        builder_checks(a.cargo, exe)
     print("PASS: the saved logs without the user name (the rule in C, the game's line, the file after its run, "
           "the callers)")
 

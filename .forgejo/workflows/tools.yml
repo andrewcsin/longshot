@@ -120,7 +120,6 @@ jobs:
     runs-on: deploy
     container:
       image: ghcr.io/catthehacker/ubuntu:act-24.04
-      volumes: ['/magicbean-secrets:/run/magicbean-secrets:ro']   # (seal.key where a runner still mounts it; else the broker's)
     enable-openid-connect: true   # (the ID token the seal broker checks: this job only)
     timeout-minutes: 30
     env:

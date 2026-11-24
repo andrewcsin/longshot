@@ -1278,15 +1278,19 @@ static void save_handle_call(Ctx *c, SaveHandleFn fn, int closing) {
     if (away) hos_vcore_back();
 }
 
-/* (resolve first without the save lock; check a staged path again after taking it) */
+/* (resolve first without the save lock; check a staged path again after taking it)
+   (longshot) The virtual core goes from before host_path, as in OpenFile, on every mount: host_path's link checks for
+   a staged save (save_guard) and fn's calls are host file calls. A thread in one reaches no checkpoint, so the better
+   threads that ask for its core would wait, and unless another core they may use comes free, only vc_acquire's escape
+   would end it. fn reads a failed call's error before the core is taken again (that wait sets the last error). */
 typedef void (*SavePathFn)(Ctx *c, const char *path, Save *save, const char *relative);
 static void save_path_call(Ctx *c, SavePathFn fn) {
     char path[HOS_FS_PATH], relative[HOS_FS_PATH], checked[HOS_FS_PATH];
     int writable = 0;
+    const int away = hos_vcore_away();
     const int resolved = host_path(gstr(ARG(0)), path, sizeof path, &writable);
-    if (!resolved || !writable) { RET(R_PATH_NOT_FOUND); return; }
+    if (!resolved || !writable) { if (away) hos_vcore_back(); RET(R_PATH_NOT_FOUND); return; }
     Save *save = resolved == 2 ? save_for_path(path, relative) : NULL;
-    const int away = save ? hos_vcore_away() : 0;
     if (save) AcquireSRWLockExclusive(&save_lock);
     if (save && (!save_relative(relative) || !save_path(checked, save->work, relative))) RET(R_PATH_NOT_FOUND);
     else fn(c, path, save, relative);
@@ -1578,13 +1582,13 @@ static void fs_rename_file(Ctx *c, const char *a, const char *b, Save *sa, Save 
 HLE(_ZN2nn2fs10RenameFileEPKcS2_) {
     char a[HOS_FS_PATH], b[HOS_FS_PATH], ra[HOS_FS_PATH], rb[HOS_FS_PATH], checked[HOS_FS_PATH];
     int w1 = 0, w2 = 0;
+    const int away = hos_vcore_away();   /* (longshot: from before host_path, on every mount, as save_path_call) */
     const int r1 = host_path(gstr(ARG(0)), a, sizeof a, &w1);
-    if (!r1 || !w1) { RET(R_PATH_NOT_FOUND); return; }
+    if (!r1 || !w1) { if (away) hos_vcore_back(); RET(R_PATH_NOT_FOUND); return; }
     const int r2 = host_path(gstr(ARG(1)), b, sizeof b, &w2);
-    if (!r2 || !w2) { RET(R_PATH_NOT_FOUND); return; }
+    if (!r2 || !w2) { if (away) hos_vcore_back(); RET(R_PATH_NOT_FOUND); return; }
     Save *sa = r1 == 2 ? save_for_path(a, ra) : NULL, *sb = r2 == 2 ? save_for_path(b, rb) : NULL;
     const int saving = sa || sb;
-    const int away = saving ? hos_vcore_away() : 0;
     if (saving) AcquireSRWLockExclusive(&save_lock);
     if ((saving && sa != sb) || (sa && (!save_relative(ra) || !save_path(checked, sa->work, ra))) ||
         (sb && (!save_relative(rb) || !save_path(checked, sb->work, rb)))) RET(R_PATH_NOT_FOUND);

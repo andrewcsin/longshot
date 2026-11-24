@@ -27,6 +27,7 @@ void hos_tracy_start(void) {
 #endif
 #include "hos_paths.h"
 #include "../game/game.h"   /* (the game's hooks: its start, its folder's layout, the mods, the widescreen picture) */
+#include "sandbox.h"        /* (the process sandbox: hos_sandbox_start in main, hos_sandbox_log in game_main) */
 #include "options_path.h"
 #include "save_dir.h"       /* (the profile's saves/: the run's save folder, refused at the start when unusable) */
 #include "longshot_exit.h"
@@ -482,6 +483,29 @@ static int saves_rename(const char *from, const char *to) {
     HOS_AF_STEP("saves: an entry renamed: after");
     return 1;
 }
+static const char *saves_dir(const char *beside);
+/* (longshot, linux) The user folder chosen before the process sandbox (host/sandbox_linux.c), as game_main would choose it for
+   a game started with nothing beside its image.bin: saves_dir's, whose move of an older build's user/ into
+   $XDG_DATA_HOME/longshot must run before the sandbox (the confined game may write the folders inside that folder, never the
+   folder itself). game_main keeps it; --user, an image named or --prepare-shaders leave the choice to game_main. Its log
+   lines go to the stderr the game was started with: the log is not open yet */
+static void user_dir_early(int argc, char **argv) {
+    static char beside[MAX_PATH];
+    for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "--user") || !strcmp(argv[i], "--prepare-shaders")) return;
+        if ((!strcmp(argv[i], "--romfs") || !strcmp(argv[i], "--compile-shaders") || hos_prepare_arg_switch(argv[i])) && i + 1 < argc) i++;
+        else if (strcmp(argv[i], "--trace")) return;   /* (an image named: game_main's choice) */
+    }
+    char dir[MAX_PATH], image[MAX_PATH + 16];
+    const DWORD len = hos_game_path_a(dir, MAX_PATH);
+    char *slash = len ? strrchr(dir, SEP) : NULL;
+    if (!slash) return;
+    *slash = 0;
+    snprintf(image, sizeof image, "%s" SEP_S "image.bin", dir);
+    if (GetFileAttributesA(image) == INVALID_FILE_ATTRIBUTES) return;
+    snprintf(beside, sizeof beside, "%s" SEP_S "user", dir);
+    hos_user_dir = saves_dir(beside);
+}
 static const char *saves_dir(const char *beside) {
     static char dir[HOS_PATH_CAP];
     if (is_link(beside)) return beside;
@@ -646,6 +670,12 @@ static int env_line_allowed(const char *name, const char *value) {
     /* (longshot) nor HOS_CONTROL_PEER_SID: it lets one more account into the control bridge's pipe (host/control.c), so a
        shared file would let another user of this PC steer the game and read its memory. The environment still sets it */
     if (!strcmp(name, "HOS_CONTROL_PEER_SID")) return 0;
+    /* (longshot) nor HOS_SANDBOX, nor the broker's channel and notes: a run the sandbox confined (host/sandbox_linux.c,
+       host/sandbox_windows.c) must not be able to turn the next run's sandbox off through a file; only the real environment
+       does (docs/dev/reference/sandbox.md) */
+    if (!strcmp(name, "HOS_SANDBOX") || !strcmp(name, "LONGSHOT_BROKER_FD") || !strcmp(name, "LONGSHOT_BROKER_PIPE") ||
+        !strcmp(name, "LONGSHOT_SANDBOX_NOTE"))
+        return 0;
     /* (longshot) nor the libraries SDL loads by name (SDL_VULKAN_LIBRARY, SDL_OPENGL_LIBRARY, SDL_VIDEO_GL_DRIVER,
        SDL_VIDEO_EGL_DRIVER...): a bare file name is looked for beside the game and in the current folder on Windows */
     if (!strncmp(name, "SDL_", 4) && (strstr(name, "_LIB") || strstr(name, "GL_DRIVER"))) return 0;
@@ -994,6 +1024,17 @@ static int game_main(int argc, char **argv) {
        host/options_path.c) */
     hos_options_choose();
 #ifdef _WIN32
+    // doc: docs/dev/reference/sandbox.md#windows
+    /* (longshot) the process sandbox (host/sandbox_windows.c): every run, this process starts the game again inside an
+       AppContainer and stays outside as its broker, ending with its exit code (1); before the log is moved, the crash window's
+       helper or anything that starts a thread, and after the settings file is chosen (it is granted). Inside the container it
+       connects to the broker (0). HOS_SANDBOX=strict that cannot confine ends the start here (-1). Not for the builder's
+       preparation, which runs no game; HOS_SANDBOX=0 turns it off */
+    {
+        const int sandbox = hos_sandbox_start(argc, argv);
+        if (sandbox < 0) return 1;
+        if (sandbox > 0) return hos_sandbox_exit_code();
+    }
     {   // (the whole process, not only the window's thread: the renderer asks the window's size from its own, and on a 4K screen at 150%
         // Windows answered such a thread 2560 x 1440: the picture was that size, in the corner of the window. Longshot issues 15, 18, 20)
         typedef BOOL(WINAPI * SetAware)(void *);
@@ -1089,6 +1130,14 @@ static int game_main(int argc, char **argv) {
                           review round three)) */
     hos_game_layout_log();
     driver_env_log();
+#ifndef __EMSCRIPTEN__
+    {   /* (longshot) what the process sandbox did before the log was open (host/sandbox_linux.c, host/sandbox_windows.c), and
+           the game side told whether this run is confined: a player's script mod starts only when files and the network both
+           are (game/game.h game_set_confined; HOS_SANDBOX=0, the player's own choice, lets them start unconfined) */
+        hos_sandbox_log();
+        game_set_confined(hos_sandbox_confined() && hos_sandbox_network_closed());
+    }
+#endif
     void hos_crash_record_log_notes(void);
     hos_crash_record_log_notes();
     removed_switch_notes();
@@ -1418,6 +1467,13 @@ static void driver_env_choose(void) {
     fprintf(stderr, "%s\n", driver_env_said);
 }
 int main(int argc, char **argv) {
+#ifndef __EMSCRIPTEN__
+    {   /* (longshot) the process sandbox's broker (host/broker.c, `longshot --broker`): first, so it starts nothing of the game */
+        int hos_broker_main(int argc, char **argv);
+        const int broker = hos_broker_main(argc, argv);
+        if (broker >= 0) return broker;
+    }
+#endif
     {   /* (longshot) `longshot mod ...`, --version and --help: the game binary's mod tool (game/game.h game_mod_tool, in
            Rust): first, so it starts nothing of the game. -1: not the tools' command line, the game starts */
         const int tool = game_mod_tool(argc, argv);
@@ -1448,6 +1504,17 @@ int main(int argc, char **argv) {
         if (!strcmp(argv[i], "--prepare-shaders")) prepare_shaders = 1;
         else if (!strcmp(argv[i], "--romfs") || !strcmp(argv[i], "--user") || !strcmp(argv[i], "--compile-shaders")) i++;
     }
+#ifndef __EMSCRIPTEN__
+    // doc: docs/dev/reference/sandbox.md
+    /* (longshot) the process sandbox (host/sandbox_linux.c): every run, the user folder chosen (its move from an older build's
+       place done) and the broker started, then the process confined, before SDL, the sound or Vulkan start a thread (one
+       already running would stay outside Landlock below ABI 8). Not for the builder's preparation, which runs no game.
+       HOS_SANDBOX=0 turns it off; HOS_SANDBOX=strict that cannot confine ends the start here */
+    if (!prepare_shaders) {
+        user_dir_early(argc, argv);
+        if (hos_sandbox_start(argc, argv) < 0) return 1;
+    }
+#endif
     /* The builder's preparation worker needs Vulkan, but no SDL display. */
     const int window = prepare_shaders ? 0 : hos_display_init();
     if (window < 0) {

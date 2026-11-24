@@ -155,7 +155,7 @@ fn read_limited(mut f: std::fs::File, limit: usize) -> Result<Vec<u8>, DiskError
     }
     let mut out = Vec::with_capacity(meta.len() as usize);
     // (one byte more than the limit: a file that grew since is refused, never cut short)
-    f.by_ref().take(limit as u64 + 1).read_to_end(&mut out).map_err(|e| io(&e))?;
+    std::io::Read::by_ref(&mut f).take(limit as u64 + 1).read_to_end(&mut out).map_err(|e| io(&e))?;
     if out.len() > limit {
         return Err(DiskError::TooLarge(limit));
     }

@@ -83,10 +83,12 @@ impl Claims {
         let who = self.held.get(claim).map(|h| h.holder.clone()).or_else(|| self.declarer(claim, id).map(str::to_owned));
         if let Some(who) = who {
             let text = format!("Refused the claim {claim}: {who} holds it.");
-            match self.refused.iter_mut().find(|(m, _)| m == id) {
-                Some(r) => r.1 = text,
-                None if self.refused.len() < CLAIMS => self.refused.push((id.to_owned(), text)),
-                None => *self.refused.last_mut().expect("full") = (id.to_owned(), text),
+            if let Some(r) = self.refused.iter_mut().find(|(m, _)| m == id) {
+                r.1 = text;
+            } else if self.refused.len() < CLAIMS {
+                self.refused.push((id.to_owned(), text));
+            } else if let Some(last) = self.refused.last_mut() {
+                *last = (id.to_owned(), text);
             }
             host_sys::log::warn(&format!("script runtime: {id} asked for the claim {claim}, which {who} holds: refused"));
             return Err(ApiError::new(ErrorClass::Claim, format!("{who} holds the claim {claim}")).with_field(0, who));

@@ -180,7 +180,7 @@ impl Settlements {
 
     /// The engine handed a part of `bytes` to its mod, or dropped it (its promise is no more): no longer pending.
     pub fn handed(&self, _main: &MainThread, bytes: usize) {
-        let _ = self.bytes.fetch_update(Ordering::AcqRel, Ordering::Acquire, |b| Some(b.saturating_sub(bytes)));
+        let _ = self.bytes.try_update(Ordering::AcqRel, Ordering::Acquire, |b| Some(b.saturating_sub(bytes)));
     }
 
     /// The engine's settle took answers: the reader that waits is told.

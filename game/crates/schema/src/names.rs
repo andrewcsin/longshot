@@ -74,6 +74,11 @@ const RUST_KEYWORDS: [&str; 51] = [
 /// `r#type`; `self`, `super` and `crate`, which cannot be raw, with a `_` after).
 pub(crate) fn rust_ident(name: &str) -> String {
     let s = c_ident(name);
+    // (the `_` a C name takes after a Windows macro's name is C's alone: `near` is a Rust name as it is)
+    let s = match s.strip_suffix('_') {
+        Some(bare) if C_MACROS.contains(&bare) => bare.to_owned(),
+        _ => s,
+    };
     if matches!(s.as_str(), "self" | "super" | "crate") {
         s + "_"
     } else if RUST_KEYWORDS.contains(&s.as_str()) || s == "gen" {

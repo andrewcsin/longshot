@@ -584,4 +584,68 @@ mod tests {
         let b = 0b1010_0000_0000_0101;
         assert_eq!(buttons_bits(&buttons_record(b)), b);
     }
+    fn services() -> Services {
+        host_sys::fake::reset();
+        Services::for_tests(std::sync::Arc::new(crate::disk::MemDisk::new()))
+    }
+
+    #[test]
+    fn the_players_pad_is_read_in_the_apis_order_and_a_torn_read_keeps_the_last() {
+        use host_sys::fake;
+        let s = services();
+        let mut i = s.input.borrow_mut();
+        assert_eq!(i.pad_read(1), None, "not watched: none");
+        i.pad_watching = true;
+        // (the host's record: L is the HID's bit 6, the left stick's press its bit 4)
+        fake::set_pad(Some(host_sys::ffi::HosPad { connected: 1, buttons: 1 << 6 | 1 << 4, stick: [0, 32767, 0, 0] }));
+        let p = i.pad_read(2).expect("a read");
+        assert!(p.connected);
+        assert_eq!(p.buttons, 1 << 4 | 1 << 10, "L (API 4) and the left stick's press (API 10)");
+        assert_eq!(p.buttons, 1 << button_index(PadButton::L) | 1 << button_index(PadButton::Ls));
+        assert_eq!(p.stick, [0.0, 1.0, 0.0, 0.0]);
+        fake::set_pad(None);
+        assert_eq!(i.pad_read(2), Some(p), "read once a frame");
+        fake::set_pad_torn(true);
+        assert_eq!(i.pad_read(3), Some(p), "torn: the last kept");
+        fake::set_pad_torn(false);
+        assert_eq!(i.pad_read(4), None, "none since watching began");
+    }
+
+    #[test]
+    fn a_stopped_mods_presses_are_let_go_to_the_others_end_and_its_rumble_ended() {
+        use host_sys::fake;
+        use oot::pad::Button;
+        let s = services();
+        fake::set_now(1_000);
+        let (a, b) = (ModId::new("a"), ModId::new("b"));
+        {
+            let mut i = s.input.borrow_mut();
+            for (owner, button, until) in [(&a, Button::L, 5_000), (&b, Button::L, 3_000), (&a, Button::A, 4_000)] {
+                i.presses.push(Press { owner: owner.clone(), button, until });
+                oot::pad::press(button, until);
+            }
+            i.rumble = Some((a.clone(), 2_000));
+        }
+        // (the host's presses by the HID's bits: A 0, L 6)
+        assert_eq!(fake::pad_presses()[6], 5_000);
+        assert_eq!(fake::pad_presses()[0], 4_000);
+        s.input_gone(&a);
+        assert_eq!(fake::pad_presses()[6], 3_000, "L held to b's end");
+        assert_eq!(fake::pad_presses()[0], 0, "A let go");
+        assert_eq!(fake::rumbles(), vec![(0.0, 0)], "its rumble ended");
+        let i = s.input.borrow();
+        assert_eq!(i.presses.len(), 1);
+        assert!(i.rumble.is_none());
+    }
+
+    #[test]
+    fn another_mods_rumble_is_not_ended() {
+        use host_sys::fake;
+        let s = services();
+        fake::set_now(1_000);
+        s.input.borrow_mut().rumble = Some((ModId::new("b"), 2_000));
+        s.input_gone(&ModId::new("a"));
+        assert!(fake::rumbles().is_empty());
+        assert!(s.input.borrow().rumble.is_some());
+    }
 }

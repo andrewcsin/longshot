@@ -160,7 +160,8 @@ mod tests {
     #[test]
     fn a_named_event_is_armed_by_its_request_and_skips_its_timelines() {
         fake::reset();
-        fake::map(BASE, 0x4000);
+        // (the player's hold is at +0xf25: past 0x4000 for this player, so the map reaches 0x5000)
+        fake::map(BASE, 0x5000);
         let (arg, name, player) = (BASE, BASE + 0x3000, BASE + 0x3100);
         fake::write_u64(arg + layout::REQUEST_NAME.offset(), name);
         fake::write(name, b"Demo_Test\0");

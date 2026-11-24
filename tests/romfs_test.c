@@ -1,7 +1,8 @@
 /* host/romfs.c, the host's one API over the game's RomFS, on both its backends: the .nup's index (host/romfs_index.c,
    zstd-stored files decoded at open with third_party/zstd) and a romfs folder. Against a romfs unpacked from the same
    .nup: every file found, of its size, read whole and in pieces from four threads at once, equal to the unpacked one;
-   the two backends' folder listings the same; paths spelled as the game spells them; any case where it is asked for.
+   the two backends' folder listings the same; paths spelled as the game spells them; any case where it is asked for; a
+   failed read of the .nup said as one (hos_romfs_head: -1).
    Built with host/zs.c as it is (HOS_ZS_ALONE: its decoders, as the game's) and run by builder/crates/game-files
    (romfs.rs, the_host_s_reader), which makes the synthetic .nup, its index and
    the unpacked romfs, and checks that a .nup that is not the index's is refused.
@@ -11,6 +12,9 @@
 #include "../host/romfs_index.h"
 #include "zstd.h"
 #include <pthread.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -156,6 +160,23 @@ int main(int argc, char **argv) {
     const char *folders[] = {"", "Pack", "Model", "System/Resource"};
     char *from_index[4];
     for (int i = 0; i < 4; i++) from_index[i] = listing(folders[i]);
+    /* a read of the .nup that fails (its handle made a folder's, whose reads fail): a head of a file stored as it is
+       says -1, unreadable, not a file of 0 bytes (oot_damaged_files.c leaves such a file to the open) */
+    struct stat nup_st, st;
+    if (stat(hos_romfs_index_nup(hos_romfs_index), &nup_st)) failed("stat the .nup", hos_romfs_index_nup(hos_romfs_index));
+    int nup_fd = -1;
+    for (int fd = 3; fd < 256 && nup_fd < 0; fd++)
+        if (!fstat(fd, &st) && st.st_dev == nup_st.st_dev && st.st_ino == nup_st.st_ino) nup_fd = fd;
+    const char *raw = NULL;
+    for (int i = 0; i < count && !raw; i++) {
+        HosRomfsEntry e;
+        if (hos_romfs_index_find(hos_romfs_index, names[i], &e) == 1 && !e.zstd && e.size >= sizeof head) raw = names[i];
+    }
+    const int saved = nup_fd >= 0 ? dup(nup_fd) : -1, folder = open(root, O_RDONLY | O_DIRECTORY);
+    if (!raw || saved < 0 || folder < 0 || dup2(folder, nup_fd) < 0) failed("make the .nup's reads fail", raw ? raw : "no raw file");
+    else if (hos_romfs_head(raw, head, sizeof head, NULL) != -1) failed("a failed read said as -1", raw);
+    if (saved >= 0) dup2(saved, nup_fd), close(saved);
+    if (folder >= 0) close(folder);
     hos_romfs_index_close(hos_romfs_index);
     hos_romfs_index = NULL;
     hos_romfs_dir = root;

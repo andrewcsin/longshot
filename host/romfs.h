@@ -40,7 +40,8 @@ int hos_romfs_case(const char *rel, char *out, size_t cap);
    limit, or it cannot be read */
 uint8_t *hos_romfs_read(const char *rel, size_t *n, size_t limit);
 
-/* the first n bytes (fewer when it is shorter): how many; -1 when there is no such file. *size the file's size */
+/* the first n bytes (fewer when it is shorter): how many; -1 when there is no such file or it could not be read. *size
+   the file's size */
 int64_t hos_romfs_head(const char *rel, void *buf, size_t n, uint64_t *size);
 
 /* a folder's entries, each once: fn(arg, name, is_dir, size); their count, or -1 when rel is no folder */

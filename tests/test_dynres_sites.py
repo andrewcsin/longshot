@@ -5,10 +5,10 @@ f_80825aa0 tests the engine's config flag (tbz w8, #0 to the fixed path); the pa
 #0x3f800000). The sites (host/game/sites.toml): dynres.fixedPath, a branch site before the tbz; dynres.dynamicFrame,
 before the instruction after it (reached only from it); dynres.fixedScale, a replace site on the mov. Checked here, game-free:
 the sites are in the table where the patch was, the host gives them the callbacks of host/oot_sites.c, and the patch's C
-and the hooks as the lifted code runs them (tests/sitetable.py), with those callbacks, run side by side over every flag and setting, leave the same
+and the hooks as the lift lowers them (tests/sitehooks.py), with those callbacks, run side by side over every flag and setting, leave the same
 registers, the same count of dynamic frames and take the same path.
 
-python -I -B tests/test_dynres_sites.py [--cc gcc]
+python -I -B tests/test_dynres_sites.py [--cc clang] [--cargo cargo]
 """
 import argparse
 import subprocess
@@ -16,15 +16,14 @@ import sys
 import tempfile
 from pathlib import Path
 
-RUN_ALL_ARGS = ["--cc", "gcc"]
+RUN_ALL_ARGS = ["--cc", "{clang}", "--cargo", "{cargo}"]
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "tests"))
-import sitetable as hooks  # noqa: E402
-sys.path.insert(0, str(Path(__file__).resolve().parent))   # (tests/srccut.py: python -I leaves this folder off the path)
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves this folder off the path)
 from srccut import block   # noqa: E402
+from sitecheck import BUILD, host_sites, ident, load  # noqa: E402
+import sitehooks  # noqa: E402
 
-BUILD = "e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348"
 # (the patch's C on main, at the test and at the scale; the lines between them stand for the two paths)
 OLD_TEST = "if (hos_fixed_resolution || !((c->x[8] >> 0) & 1)) { goto L_fixed; }\n    hos_dynres_runs++;\n"
 OLD_SCALE = "    c->x[9] = hos_fixed_scale_bits;\n    c->x[9] &= 0xFFFFFFFFULL;\n"
@@ -39,20 +38,22 @@ def check(cond, what):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--cc", default="gcc")
+    p.add_argument("--cc", default="clang")
+    p.add_argument("--cargo")
     a = p.parse_args()
-    sites = {x.name: x for x in hooks.load(BUILD)}
+    sitehooks.use(a.cc, a.cargo)
+    sites = {x.name: x for x in load(BUILD)}
     for name, at, offset in (("dynres.fixedPath", "branch", 0x130), ("dynres.dynamicFrame", "before", 0x134),
                              ("dynres.fixedScale", "replace", 0x980)):
         x = sites.get(name)
         check(x is not None and (x.function, x.at, x.offset) == ("f_80825aa0", at, offset),
               "%s is not the %s site at f_80825aa0+%#x" % (name, at, offset))
-        check(hooks.host_sites().get(hooks.ident(name)) == name, "host/game/sites.def has no slot for " + name)
+        check(host_sites().get(ident(name)) == name, "host/game/sites.def has no slot for " + name)
 
     calls = (ROOT / "host" / "oot_sites.c").read_text(encoding="utf-8")
-    branch = hooks.line(sites["dynres.fixedPath"]).replace(hooks.GOTO, "goto L_fixed;")
-    before = hooks.line(sites["dynres.dynamicFrame"])
-    replace = hooks.line(sites["dynres.fixedScale"])
+    branch = sitehooks.line(sites["dynres.fixedPath"]).replace(sitehooks.GOTO, "goto L_fixed;")
+    before = sitehooks.line(sites["dynres.dynamicFrame"])
+    replace = sitehooks.line(sites["dynres.fixedScale"])
     fixture = r'''#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -77,7 +78,7 @@ L_fixed:;
 static int new_code(Ctx *c) {
 ''' + branch + "\n" + LIFT_TEST + before + "\n" + r'''    return 0;
 L_fixed:;
-''' + replace + "\n" + LIFT_SCALE + hooks.REPLACE_END + r'''
+''' + replace + "\n" + LIFT_SCALE + sitehooks.REPLACE_END + r'''
     return 1;
 }
 int main(void) {
@@ -107,7 +108,8 @@ int main(void) {
         c = Path(tmp) / "fixture.c"
         exe = Path(tmp) / "fixture"
         c.write_text(fixture, encoding="utf-8")
-        subprocess.run([a.cc, "-std=c11", "-Wall", "-Wextra", "-Werror", str(c), "-o", str(exe)], check=True)
+        subprocess.run([a.cc, "-std=c11", "-Wall", "-Wextra", "-Werror", str(c), *sitehooks.objects(tmp, fixture), "-o", str(exe)],
+                       check=True)
         subprocess.run([str(exe)], check=True)
 
 

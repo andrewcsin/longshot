@@ -41,8 +41,9 @@ pub const LOG: &str = "logs/longshot_update.log";
 /// The messages' title.
 const TITLE: &str = "Longshot";
 
-/// The builder's commands: under a play name, a first word that is none of these starts the game with it.
-const COMMANDS: [&str; 21] = [
+/// The builder's commands: under a play name, a first word that is none of these starts the game with it. Every
+/// command main.rs takes is here (main.rs's `every_command_it_takes_is_one_play_leaves_alone` checks it).
+pub const COMMANDS: [&str; 22] = [
     "build",
     "update",
     "check",
@@ -52,6 +53,7 @@ const COMMANDS: [&str; 21] = [
     "compile",
     "prepare",
     "share",
+    "verify",
     "sources",
     "perf-report",
     "stamps",

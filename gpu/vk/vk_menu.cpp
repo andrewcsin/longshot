@@ -4548,7 +4548,6 @@ int menu_memory_tier() {
     return auto_choice.tier;
 }
 int menu_transition_autosave() { return transition_autosave_enabled.load(std::memory_order_relaxed); }
-int menu_memory_tier() { return opts.budget > 0 ? opts.budget : auto_choice.tier; }
 // (longshot) what plays the controller used last, as the host wrote it back (menu_option_set)
 int menu_vibration_status_option() { return vibration_status_cache.load(std::memory_order_relaxed); }
 

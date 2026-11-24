@@ -130,8 +130,10 @@ static inline int broker_stamp_address(const char *stamp, const char *key, char 
 /* ---- what the broker opens ----
    A URL: https only, and only under one of the prefixes the broker was given (the crash window's issue form, from the game
    folder's longshot_version.txt, read by the broker before the game was confined; Longshot's own pages). The prefix must end
-   at a '/' or the URL's end, so https://example.org.evil/ is not https://example.org's. No control characters, no spaces,
-   no quotes, at most BROKER_URL_MAX bytes.
+   at a '/' or the URL's end, so https://example.org.evil/ is not https://example.org's; and the path after it (before a
+   '?' or '#') has no "." or ".." segment and no '.', '/' or '\' percent-encoded (%2e, %2f, %5c), so
+   https://example.org/Longshot/../../evil, which a browser takes for https://example.org/evil, is not under
+   https://example.org/Longshot/. No control characters, no spaces, no quotes, at most BROKER_URL_MAX bytes.
    A local path (already made whole and real by the broker, links followed): a folder, or a .txt/.json/.log file, under one of
    the folders allowed (the game folder's logs/ and bug-reports/). Never anything else: xdg-open would run a program for a
    .desktop file or a script */
@@ -143,13 +145,32 @@ static inline int broker_url_clean(const char *s, size_t n) {
     }
     return 1;
 }
+/* the path after a prefix (s, n bytes: up to the query or the fragment), as above: 1 when it stays under the prefix */
+static inline int broker_url_rest_ok(const char *s, size_t n) {
+    size_t seg = 0;   /* (where the segment being read starts) */
+    for (size_t i = 0; i <= n; i++) {
+        if (i == n || s[i] == '?' || s[i] == '#' || s[i] == '/') {
+            const size_t len = i - seg;
+            if ((len == 1 && s[seg] == '.') || (len == 2 && s[seg] == '.' && s[seg + 1] == '.')) return 0;
+            if (i == n || s[i] != '/') return 1;
+            seg = i + 1;
+            continue;
+        }
+        if (s[i] == '%' && i + 2 < n) {
+            const char hi = s[i + 1], lo = (char)(s[i + 2] | 0x20);
+            if ((hi == '2' && (lo == 'e' || lo == 'f')) || (hi == '5' && lo == 'c')) return 0;
+        }
+    }
+    return 1;
+}
 static inline int broker_url_allowed(const char *url, size_t n, const char *const *prefixes, int nprefixes) {
     if (!broker_url_clean(url, n) || n < 9 || memcmp(url, "https://", 8)) return 0;
     for (int i = 0; i < nprefixes; i++) {
         const char *p = prefixes[i];
         const size_t k = p ? strlen(p) : 0;
         if (k < 9 || memcmp(p, "https://", 8) || k > n || memcmp(url, p, k)) continue;
-        if (p[k - 1] == '/' || n == k || url[k] == '/' || url[k] == '?' || url[k] == '#') return 1;
+        if ((p[k - 1] == '/' || n == k || url[k] == '/' || url[k] == '?' || url[k] == '#') && broker_url_rest_ok(url + k, n - k))
+            return 1;
     }
     return 0;
 }

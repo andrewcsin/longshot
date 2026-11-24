@@ -41,6 +41,13 @@ pub const MAX: usize = 16 << 20;
 pub const GROW: usize = 1 << 20;
 
 const HEADER: usize = 0x74;
+/// The JSON view's text, at most (a crafted file's tables can name one long string many times).
+const JSON_MAX: usize = 64 << 20;
+/// Entries a walk of the file's tables (the JSON view, the bones) looks at, at most: each node's counts are up to
+/// 65535 a table, so a crafted file could ask for billions.
+const VISITS_MAX: usize = 1 << 22;
+/// Bones named, at most.
+const BONES_MAX: usize = 4096;
 const COMMAND: usize = 0x18;
 const NODE: usize = 0x3C;
 const BODY: usize = 0xA4;
@@ -406,16 +413,21 @@ impl Ainb {
     /// "type", "name", "flags", "params": [{"type", "name", "flags", "value"}], "inputs": [{"type", "name", "from",
     /// "output", "flags", "value"}], "outputs": [{"type", "name"}], "links": [{"type", "to", "name"}]}],
     /// "blackboard": [{"type", "name", "value"}]}`: what a mod's tree changes name. Laid out as the C wrote it
-    /// (its spaces and line breaks), floats to 9 significant digits, NaN and the infinities `null`.
+    /// (its spaces and line breaks), floats to 9 significant digits, NaN and the infinities `null`. `None` when it
+    /// would pass [`JSON_MAX`] bytes or [`VISITS_MAX`] entries (a crafted file's).
     #[must_use]
-    pub fn to_json(&self) -> String {
+    pub fn to_json(&self) -> Option<String> {
         let mut o = String::new();
+        let mut visits = 0usize;
         o.push_str(&format!("{{\"version\": {}, \"name\": ", self.u32(4)));
         put_str(&mut o, &self.text_at(self.u32(8)));
         o.push_str(", \"category\": ");
         put_str(&mut o, &self.text_at(self.u32(0x60)));
         o.push_str(", \"commands\": [");
         for c in 0..self.ncmd as usize {
+            if !walk_on(&mut visits, &o) {
+                return None;
+            }
             let at = Self::command_at(c);
             o.push_str(if c > 0 { ", {\"name\": " } else { "{\"name\": " });
             put_str(&mut o, &self.text_at(self.u32(at)));
@@ -423,7 +435,9 @@ impl Ainb {
         }
         o.push_str("],\n \"nodes\": [");
         for i in 0..self.nnodes {
-            self.node_json(&mut o, i);
+            if !self.node_json(&mut o, i, &mut visits) {
+                return None;
+            }
         }
         o.push_str("],\n \"blackboard\": [");
         let (g, total) = self.blackboard();
@@ -435,6 +449,9 @@ impl Ainb {
                 usize::from(self.u16(g + 8 * s + 4)),
             );
             for k in 0..count {
+                if !walk_on(&mut visits, &o) {
+                    return None;
+                }
                 o.push_str(if any { ",\n  {\"type\": \"" } else { "\n  {\"type\": \"" });
                 any = true;
                 o.push_str(SLOT_NAME[s]);
@@ -448,10 +465,11 @@ impl Ainb {
             }
         }
         o.push_str("]}\n");
-        o
+        Some(o)
     }
 
-    fn node_json(&self, o: &mut String, i: u32) {
+    /// Node `i` as JSON into `o`: `false` when the walk passed its bounds ([`walk_on`]).
+    fn node_json(&self, o: &mut String, i: u32, visits: &mut usize) -> bool {
         let nd = self.node_at(i);
         o.push_str(&format!(
             "{}\n  {{\"index\": {i}, \"type\": {}, \"name\": ",
@@ -464,6 +482,9 @@ impl Ainb {
         for (t, ptype) in PTYPE.iter().enumerate() {
             let (first, count) = self.pair(i, 8 * t);
             for k in 0..count {
+                if !walk_on(visits, o) {
+                    return false;
+                }
                 let Some(e) = self.imm_entry(t, first + k) else { continue };
                 o.push_str(if any { ", " } else { "" });
                 any = true;
@@ -485,6 +506,9 @@ impl Ainb {
         for (t, ptype) in PTYPE.iter().enumerate() {
             let (first, count) = self.pair(i, 0x30 + 16 * t);
             for k in 0..count {
+                if !walk_on(visits, o) {
+                    return false;
+                }
                 let Some(e) = self.io_entry(2 * t, first + k) else { continue };
                 let src = if t == USER_DEFINED { e + 8 } else { e + 4 };
                 o.push_str(if any { ", " } else { "" });
@@ -509,6 +533,9 @@ impl Ainb {
         for (t, ptype) in PTYPE.iter().enumerate() {
             let (first, count) = self.pair(i, 0x30 + 16 * t + 8);
             for k in 0..count {
+                if !walk_on(visits, o) {
+                    return false;
+                }
                 let Some(e) = self.io_entry(2 * t + 1, first + k) else { continue };
                 o.push_str(if any { ", " } else { "" });
                 any = true;
@@ -524,6 +551,9 @@ impl Ainb {
                 let (count, first) =
                     (usize::from(self.byte(body + 0x90 + 2 * lt)), usize::from(self.byte(body + 0x91 + 2 * lt)));
                 for k in 0..count {
+                    if !walk_on(visits, o) {
+                        return false;
+                    }
                     let Some(e) = self.link_entry(body, first + k) else { continue };
                     o.push_str(if any { ", " } else { "" });
                     any = true;
@@ -537,6 +567,7 @@ impl Ainb {
             }
         }
         o.push_str("]}");
+        true
     }
 
     /// The offset of the body's `k`-th link entry, `None` when its offset or the entry is outside the file.
@@ -576,10 +607,16 @@ impl Ainb {
     #[must_use]
     pub fn bones(&self) -> Vec<String> {
         let mut out = Vec::new();
+        let mut visits = 0usize;
         for i in 0..self.nnodes {
             for input in [false, true] {
                 let (first, count) = self.pair(i, if input { 0x30 + 16 * 3 } else { 8 * 3 });
                 for k in 0..count {
+                    // (a crafted file's counts: at most VISITS_MAX entries looked at, BONES_MAX bones named)
+                    visits += 1;
+                    if visits > VISITS_MAX || out.len() >= BONES_MAX {
+                        return out;
+                    }
                     let e = if input { self.io_entry(2 * 3, first + k) } else { self.imm_entry(3, first + k) };
                     let Some(e) = e else { continue };
                     let Some(name) = self.str_at(self.u32(e)) else { continue };
@@ -851,6 +888,12 @@ fn whole_below(n: f64, count: u32) -> Option<usize> {
 }
 
 /// A string as JSON, as the C wrote it: `"` and `\` escaped, a control character as `\u00XX`, the rest as it is.
+/// One more entry of a walk of the tables: `false` once it is past [`VISITS_MAX`] entries or [`JSON_MAX`] bytes.
+fn walk_on(visits: &mut usize, o: &str) -> bool {
+    *visits += 1;
+    *visits <= VISITS_MAX && o.len() <= JSON_MAX
+}
+
 fn put_str(o: &mut String, s: &str) {
     o.push('"');
     for c in s.chars() {
@@ -1112,7 +1155,7 @@ mod tests {
 
     #[test]
     fn shows_the_tree_as_json() {
-        let j = Ainb::read(&sample()).unwrap().to_json();
+        let j = Ainb::read(&sample()).unwrap().to_json().unwrap();
         assert!(
             j.starts_with(
                 r#"{"version": 1032, "name": "Test", "category": "AI", "commands": [{"name": "Root", "root": 0}],"#
@@ -1135,12 +1178,12 @@ mod tests {
     fn changes_a_parameter_by_name_and_index() {
         let mut a = Ainb::read(&sample()).unwrap();
         a.change(&op(r#"{"op": "param", "node": "Seq", "name": "Count", "value": 9}"#)).unwrap();
-        assert!(a.to_json().contains(r#""name": "Count", "flags": 0, "value": 9}"#));
+        assert!(a.to_json().unwrap().contains(r#""name": "Count", "flags": 0, "value": 9}"#));
         a.change(&op(r#"{"op": "param", "node": 0, "name": "BoneName", "value": "Spine"}"#)).unwrap();
         assert!(a.bytes().len() > sample().len(), "a new string is appended to the pool");
         assert_eq!(a.bones(), ["Spine"]);
         a.change(&op(r#"{"op": "input", "node": {"command": "Root"}, "name": "Speed", "value": 2.25}"#)).unwrap();
-        assert!(a.to_json().contains(r#""value": 2.25}"#));
+        assert!(a.to_json().unwrap().contains(r#""value": 2.25}"#));
     }
 
     #[test]
@@ -1195,11 +1238,11 @@ mod tests {
     fn changes_links_roots_and_the_blackboard() {
         let mut a = Ainb::read(&sample()).unwrap();
         a.change(&op(r#"{"op": "root", "command": "Root", "to": "Leaf"}"#)).unwrap();
-        assert!(a.to_json().contains(r#"{"name": "Root", "root": 1}"#));
+        assert!(a.to_json().unwrap().contains(r#"{"name": "Root", "root": 1}"#));
         // ({"command": n} names the root the file was read with)
         a.change(&op(r#"{"op": "link", "node": {"command": 0}, "link": 0, "to": "Leaf"}"#)).unwrap();
         a.change(&op(r#"{"op": "blackboard", "name": "Rate", "value": 0.25}"#)).unwrap();
-        assert!(a.to_json().contains(r#""name": "Rate", "value": 0.25}"#));
+        assert!(a.to_json().unwrap().contains(r#""name": "Rate", "value": 0.25}"#));
         assert!(a.bb_changed);
         assert_eq!(a.touched, [true, false]);
     }
@@ -1215,7 +1258,7 @@ mod tests {
         let mut a = Ainb::read(&sample()).unwrap();
         a.rename("Copy").unwrap();
         let back = Ainb::read(a.bytes()).unwrap();
-        assert!(back.to_json().starts_with(r#"{"version": 1032, "name": "Copy","#));
+        assert!(back.to_json().unwrap().starts_with(r#"{"version": 1032, "name": "Copy","#));
     }
 
     #[test]
@@ -1225,7 +1268,7 @@ mod tests {
         let spec = br#"{"tree": 1, "name": "New", "from": "AI/x.ainb",
             "patch": [{"op": "param", "node": "Seq", "name": "Count", "value": 5}]}"#;
         let out = tree(&pack, spec, None).unwrap();
-        let j = Ainb::read(&out).unwrap().to_json();
+        let j = Ainb::read(&out).unwrap().to_json().unwrap();
         assert!(j.starts_with(r#"{"version": 1032, "name": "New","#));
         assert!(j.contains(r#""name": "Count", "flags": 0, "value": 5}"#));
 

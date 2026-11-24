@@ -234,8 +234,21 @@ fn make(main: &MainThread, start: Start) -> Option<Runtime> {
     Some(rt)
 }
 
+/// The manifests a `mod:` import or a call links against, handed to the services: every mod the resolver chose that
+/// loads, and every system mod of the build's that has a manifest (its exports are known while it is off).
+fn resolved(loader: &Loader, services: &Services) {
+    let mods = loader
+        .rows()
+        .iter()
+        .filter(|r| r.system || loader.loads(&r.id))
+        .filter_map(|r| loader.manifest(&r.id).map(|m| (api::ModId::new(r.id.as_str()), m)))
+        .collect();
+    services.set_resolved(mods);
+}
+
 /// The acquire phase's step of the game side: the loader's frame (the Mods tab, starts, switches, the native mods'
-/// frames), the workers' messages, the services' frame (every event in its order), and the control bridge's jobs.
+/// frames), the services' frame (every event in its order, the together step with the workers' messages), and the
+/// control bridge's jobs.
 pub fn frame(main: &MainThread, frame: u64) {
     with(main, |main, rt| {
         let now = host_sys::time::now_ns();
@@ -245,8 +258,10 @@ pub fn frame(main: &MainThread, frame: u64) {
             f64::from,
         );
         rt.last_ns = now;
+        // (what a mod: import or a call links against, before the loader starts a script this frame)
+        resolved(&rt.loader, &rt.services);
         rt.loader.frame(main, &mut rt.services, &mut rt.scripts);
-        rt.scripts.workers(main, &mut rt.services);
+        // (the workers' messages are delivered at the services' together step)
         rt.services.frame(main, Phase::Acquire, frame, dt, &mut rt.scripts);
         let Runtime { services, loader, scripts, control, .. } = rt;
         control.frame(main, frame, services, loader, scripts);

@@ -12,7 +12,12 @@
 //! - its `netConnect`, `netFetch`, `netSend`, `netClose`, `ipcConnect`, `ipcSend`, `ipcClose` and `ipcConnected`
 //!   (`api::services::net`, over the host's network engine);
 //! - the UI's `project(x, y, z)` (`state.read`), and `hideGameHud()` (`camera.write`), whose result is a function that
-//!   shows the HUD again once (through `showGameHud`).
+//!   shows the HUD again once (through `showGameHud`);
+//! - the UI's `commit(ops)`, `onEvents(fn)` and `requestFlush(fn)` (`api::services::ui`): a UI member's array or object
+//!   argument crosses as its JSON text (`JSON.stringify`), and a function argument of any member is a callback slot
+//!   kept past the call only when its service keeps it;
+//! - the together source's `inspect()`, `logs(id)`, `restart(id)`, `setEnabled(id, on)` and `reload(id)`
+//!   (`api::services::inspect`, a system mod's alone).
 //!
 //! A member that answers with a promise (`load`, `call`, `netConnect`, `netFetch`) makes it through its call host, and
 //! the together step settles it; such a member `rejects`: an error it returns is its promise rejected, never a throw, so
@@ -24,9 +29,8 @@
 //! (crate::worker); the UI's `settings` (`longshot/settings`' `get`, `set` and `onChange` over its `changed` event) and
 //! `actorRef` (an actor's handle object as `[id, generation]`).
 //!
-//! Not given yet, as the API has no service side for them: the UI's `commit`, `onEvents` and `requestFlush` (the UI
-//! tree), the together source's `inspect`, `logs`, `restart`, `setEnabled` and `reload` (the inspector and the
-//! loader's switches). The sources say so where they test for a member, or fail at the call.
+//! Every member the sources name is given: the UI's, the together source's (exports, events and registries between
+//! mods, the network and IPC) and the inspector's.
 
 mod together;
 
@@ -122,7 +126,66 @@ pub static NATIVES: &[NativeSpec] = &[
     },
     NativeSpec { group: NativeGroup::Ui, name: "showGameHud", length: 1, call: show_game_hud, undo: None, rejects: false },
     NativeSpec { group: NativeGroup::Behaviour, name: "attached", length: 0, call: attached, undo: None, rejects: false },
+    // (the UI channel: api::services::ui)
+    NativeSpec { group: NativeGroup::Ui, name: "commit", length: 1, call: ui_commit, undo: None, rejects: false },
+    NativeSpec { group: NativeGroup::Ui, name: "onEvents", length: 1, call: ui_on_events, undo: None, rejects: false },
+    NativeSpec { group: NativeGroup::Ui, name: "requestFlush", length: 1, call: ui_request_flush, undo: None, rejects: false },
+    // (the inspector and the loader's switches, a system mod's: api::services::inspect)
+    tg("inspect", 0, false, inspect),
+    tg("logs", 1, false, logs),
+    tg("restart", 1, false, restart),
+    tg("setEnabled", 2, false, set_enabled),
+    tg("reload", 1, false, reload),
 ];
+
+/// `commit(ops)`: a batch (its JSON text: the engine stringified an array) applied whole; `false` refused (a fault).
+fn ui_commit(s: &Services, cx: &mut CallCx<'_>, args: &[Value]) -> ApiResult<Value> {
+    let text = text_arg(args, 0, "longshot/ui commit: ops are an array of ops; the argument")?;
+    s.ui_commit(cx, text).map(Value::Bool)
+}
+
+/// `onEvents(fn)` (or null): the function given each frame's events.
+fn ui_on_events(s: &Services, cx: &mut CallCx<'_>, args: &[Value]) -> ApiResult<Value> {
+    let f = match args.first() {
+        Some(Value::Callback(cb)) => Some(*cb),
+        Some(Value::Null) => None,
+        _ => return Err(ApiError::argument("longshot/ui onEvents: a function (or null)")),
+    };
+    s.ui_on_events(cx, f).map(|()| Value::Null)
+}
+
+/// `requestFlush(fn)`: `fn` once at the end of this frame's update round.
+fn ui_request_flush(s: &Services, cx: &mut CallCx<'_>, args: &[Value]) -> ApiResult<Value> {
+    let Some(Value::Callback(cb)) = args.first() else {
+        return Err(ApiError::argument("longshot/ui requestFlush: a function"));
+    };
+    s.ui_request_flush(cx, *cb).map(|()| Value::Null)
+}
+
+/// `inspect()`: every mod the loader has a row of, with its numbers (one frozen value a frame).
+fn inspect(s: &Services, cx: &mut CallCx<'_>, _args: &[Value]) -> ApiResult<Value> {
+    s.inspect_value(cx)
+}
+
+/// `logs(id)`: a mod's last lines.
+fn logs(s: &Services, cx: &mut CallCx<'_>, args: &[Value]) -> ApiResult<Value> {
+    s.inspect_logs(cx, args)
+}
+
+/// `restart(id)`: a stopped or failed mod started again.
+fn restart(s: &Services, cx: &mut CallCx<'_>, args: &[Value]) -> ApiResult<Value> {
+    s.inspect_restart(cx, args)
+}
+
+/// `setEnabled(id, on)`: a mod's switch, as the Mods tab's.
+fn set_enabled(s: &Services, cx: &mut CallCx<'_>, args: &[Value]) -> ApiResult<Value> {
+    s.inspect_set_enabled(cx, args)
+}
+
+/// `reload(id)`: a folder script mod reloaded from its files.
+fn reload(s: &Services, cx: &mut CallCx<'_>, args: &[Value]) -> ApiResult<Value> {
+    s.inspect_reload(cx, args)
+}
 
 /// `attached()`: the `[type, component]` pairs of the mod's content declarations (content.actor's `scripts`).
 fn attached(s: &Services, cx: &mut CallCx<'_>, _args: &[Value]) -> ApiResult<Value> {
@@ -259,11 +322,36 @@ fn native_arg(m: &ModState, v: &Val) -> JsResult<Value> {
 
 fn call_native(m: &ModState, spec: &NativeSpec, args: &[Val]) -> JsResult<Val> {
     let what = format!("longshot/{} {}()", spec.group.name(), spec.name);
+    let cx = &m.cx;
     let mut vals = Vec::with_capacity(args.len());
+    // (a function argument is a callback slot for the call: kept past it only when the service keeps it)
+    let mut made: Vec<u32> = Vec::new();
+    let refused = |m: &ModState, made: &[u32], why: &str| {
+        for &c in made {
+            bind::slot_free(m, c);
+        }
+        bind::throw_error(m, ErrorClass::Argument, &format!("{what}: an argument {why}"), &[])
+    };
     for a in args {
+        if cx.is_function(a) {
+            let (id, _) = bind::sub_take(m, bind::plain_sub(bind::SubKind::Callback, a), &what)?;
+            made.push(id);
+            vals.push(Value::Callback(api::CallbackId(id)));
+            continue;
+        }
+        // (the UI's arrays and objects cross as their JSON text, as the C's commit made them: JSON.stringify, the
+        // script's getters run once inside its call, up to the batch's 1 MiB, read by the game's strict reader)
+        if spec.group == NativeGroup::Ui && cx.is_object(a) && cx.handle_of(a).is_none() {
+            let t = cx.stringify(a)?;
+            match cx.is_string(&t).then(|| cx.to_text(&t)).transpose()? {
+                Some(Ok(text)) => vals.push(Value::String(text)),
+                _ => return Err(refused(m, &made, "is no JSON data (a function, a symbol or a lone surrogate)")),
+            }
+            continue;
+        }
         vals.push(native_arg(m, a)?);
     }
-    call_spec(m, spec, &what, &vals)
+    call_spec(m, spec, &what, &vals, &made)
 }
 
 /// A member's error as the script's: the together source's members say it in their own words (the C's), the others
@@ -278,9 +366,14 @@ fn error_of(m: &ModState, spec: &NativeSpec, what: &str, e: &ApiError) -> Thrown
 
 /// A member called with values: its result made the script's (its promise, for a member that made one; or, for one
 /// with an `undo`, the function that undoes it).
-fn call_spec(m: &ModState, spec: &NativeSpec, what: &str, vals: &[Value]) -> JsResult<Val> {
+fn call_spec(m: &ModState, spec: &NativeSpec, what: &str, vals: &[Value], made: &[u32]) -> JsResult<Val> {
     let cx = &m.cx;
     let out = bind::native_call(m, |svc, c| (spec.call)(svc, c, vals));
+    for &c in made {
+        if !out.kept.contains(&c) || out.result.is_err() {
+            bind::slot_free(m, c); // (let go: the call is over)
+        }
+    }
     let v = match out.result {
         Err(e) => {
             if let Some((_, id)) = out.promise {
@@ -300,6 +393,10 @@ fn call_spec(m: &ModState, spec: &NativeSpec, what: &str, vals: &[Value]) -> JsR
         let e = ApiError::limit(format!("{what}: {why}"));
         return if spec.rejects { bind::rejected(m, &e) } else { Err(error_of(m, spec, what, &e)) };
     }
+    // (a result its service numbered: the same frozen value for the rest of the frame, as inspect()'s)
+    if out.key != 0 {
+        return bind::keyed_result(m, out.key, m.shared.frame.get(), &v);
+    }
     let Some(undo) = spec.undo else { return values::to_js(m, &v, false) };
     let Some(back) = m.shared.natives.iter().find(|n| n.group == spec.group && n.name == undo).copied() else {
         return values::to_js(m, &v, false);
@@ -313,7 +410,7 @@ fn call_spec(m: &ModState, spec: &NativeSpec, what: &str, vals: &[Value]) -> JsR
             return Ok(cx.undefined()); // (a second time does nothing)
         }
         let Some(m) = w.upgrade() else { return Ok(cx.undefined()) };
-        call_spec(&m, &back, &back_what, std::slice::from_ref(&v))?;
+        call_spec(&m, &back, &back_what, std::slice::from_ref(&v), &[])?;
         Ok(cx.undefined())
     })
 }
@@ -340,7 +437,7 @@ pub(crate) fn import_function(m: &ModState, id: &str, name: &str) -> JsResult<Va
             cx.set_index(&list, u32::try_from(i).unwrap_or(u32::MAX), a.clone())?;
         }
         let vals = [Value::String(id.clone()), Value::String(export.clone()), native_arg(&m, &list)?];
-        call_spec(&m, spec, "a call to another mod", &vals)
+        call_spec(&m, spec, "a call to another mod", &vals, &[])
     })
 }
 
@@ -557,6 +654,40 @@ mod tests {
         assert_eq!(number_arg(&args, 3, "w").map_err(|e| e.class), Err(ErrorClass::Argument));
     }
 
+    struct TestHost<'a> {
+        settlements: &'a std::sync::Arc<api::call::Settlements>,
+    }
+
+    impl api::call::CallHost for TestHost<'_> {
+        fn promise(&mut self) -> api::Promise {
+            self.settlements.promise(0)
+        }
+        fn call_now(&mut self, _cb: api::CallbackId) -> ApiResult<Value> {
+            Err(ApiError::host("none"))
+        }
+        fn keep(&mut self, _cb: api::CallbackId) {}
+        fn release(&mut self, _cb: api::CallbackId) {}
+    }
+
+    #[test]
+    fn the_ui_and_inspector_members_refuse_what_they_do_not_take() {
+        host_sys::fake::reset();
+        let main = game_sites::MainThread::for_tests();
+        let s = Services::for_tests(std::sync::Arc::new(api::disk::MemDisk::new()));
+        let me = ModId::new("me/a");
+        let settlements = std::sync::Arc::new(api::call::Settlements::default());
+        let mut host = TestHost { settlements: &settlements };
+        let mut cx = CallCx::on_main(&main, &me, &mut host);
+        assert_eq!(ui_on_events(&s, &mut cx, &[Value::Int(1)]).map_err(|e| e.class), Err(ErrorClass::Argument));
+        assert_eq!(ui_request_flush(&s, &mut cx, &[Value::Null]).map_err(|e| e.class), Err(ErrorClass::Argument));
+        assert_eq!(ui_commit(&s, &mut cx, &[Value::Int(1)]).map_err(|e| e.class), Err(ErrorClass::Argument));
+        // (a player's mod never holds mods.inspect or mods.control)
+        assert_eq!(inspect(&s, &mut cx, &[]).map_err(|e| e.class), Err(ErrorClass::Permission));
+        let id = [Value::String("me/b".into())];
+        assert_eq!(restart(&s, &mut cx, &id).map_err(|e| e.class), Err(ErrorClass::Permission));
+        assert_eq!(reload(&s, &mut cx, &id).map_err(|e| e.class), Err(ErrorClass::Permission));
+    }
+
     #[test]
     fn running_and_claimant_answer_from_the_services() {
         host_sys::fake::reset();
@@ -565,7 +696,7 @@ mod tests {
         let me = ModId::new("me/a");
         s.claims.borrow_mut().take(&main, "me/b", "camera").unwrap();
         let settlements = std::sync::Arc::new(api::call::Settlements::default());
-        let mut host = NoHost { settlements: &settlements };
+        let mut host = TestHost { settlements: &settlements };
         let mut cx = CallCx::on_main(&main, &me, &mut host);
         assert_eq!(running(&s, &mut cx, &[Value::String("me/b".into())]), Ok(Value::Bool(false)));
         assert_eq!(claimant(&s, &mut cx, &[Value::String("camera".into())]), Ok(Value::String("me/b".into())));

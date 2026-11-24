@@ -271,7 +271,7 @@ pub(crate) fn sub_take(m: &ModState, mut sub: Sub, what: &str) -> JsResult<(u32,
     Ok((id, slot))
 }
 
-fn plain_sub(kind: SubKind, f: &Val) -> Sub {
+pub(crate) fn plain_sub(kind: SubKind, f: &Val) -> Sub {
     Sub { kind, id: 0, func: Some(f.clone()), round: 0, exclusive: false, handle: None, matcher: None }
 }
 
@@ -340,6 +340,19 @@ pub(crate) fn callback_live(m: &ModState, cb: u32) -> bool {
 /// (`undefined` as `null`, and a result that is no value as `null` too, said in the log), or `None` when it is gone,
 /// threw or ran out of time (a fault of the mod's, counted as any callback's).
 pub(crate) fn callback_call(m: &ModState, cb: u32, args: &[Value], at: &str) -> Option<Value> {
+    callback_call_budget(m, cb, args, at, CALLBACK_NS)
+}
+
+/// The same under `budget_ns`, with its time not counted in the mod's frame (a mod's first UI flush: part of its
+/// start, as its entry module is).
+pub(crate) fn callback_call_long(m: &ModState, cb: u32, args: &[Value], at: &str, budget_ns: i64) -> Option<Value> {
+    let before = m.uncounted.replace(true);
+    let r = callback_call_budget(m, cb, args, at, budget_ns);
+    m.uncounted.set(before);
+    r
+}
+
+fn callback_call_budget(m: &ModState, cb: u32, args: &[Value], at: &str, budget_ns: i64) -> Option<Value> {
     let f = callback_fn(m, cb)?;
     m.cx.update_stack_top();
     let mut js = Vec::with_capacity(args.len());
@@ -353,7 +366,7 @@ pub(crate) fn callback_call(m: &ModState, cb: u32, args: &[Value], at: &str) -> 
             }
         }
     }
-    let crate::runtime::Called::Returned(r) = m.call_ex(&f, &m.cx.undefined(), &js, at, CALLBACK_NS, false) else {
+    let crate::runtime::Called::Returned(r) = m.call_ex(&f, &m.cx.undefined(), &js, at, budget_ns, false) else {
         return None;
     };
     if m.cx.is_undefined(&r) {
@@ -1041,6 +1054,48 @@ pub(crate) struct NativeOut {
     pub promise: Option<(Val, u64)>,
     /// Why the promise it asked for could not be made (the limit, out of memory).
     pub refused: Option<String>,
+    /// The callback slots of its function arguments the service kept past the call (`onEvents`, `requestFlush`).
+    pub kept: Vec<u32>,
+    /// The number its service gave its result (`CallCx::result_key`: the same frozen value for the rest of the
+    /// frame), 0 for none.
+    pub key: u64,
+}
+
+/// What a native member's call is lent: the mod's own call host, but a function argument it keeps is recorded (the
+/// caller lets the others go), a kept one let go is freed, and no callback is called now.
+struct NativeCallHost<'a> {
+    inner: CallHostImpl<'a>,
+    kept: &'a mut Vec<u32>,
+}
+
+impl CallHost for NativeCallHost<'_> {
+    fn promise(&mut self) -> Promise {
+        self.inner.promise()
+    }
+
+    fn call_now(&mut self, _cb: CallbackId) -> ApiResult<Value> {
+        Err(ApiError::host("a native member calls no callback now"))
+    }
+
+    fn keep(&mut self, cb: CallbackId) {
+        self.kept.push(cb.0);
+    }
+
+    fn release(&mut self, cb: CallbackId) {
+        slot_free(self.inner.m, cb.0);
+    }
+
+    fn charge(&mut self, bytes: usize) -> Option<api::call::HeapCharge> {
+        self.inner.charge(bytes)
+    }
+
+    fn fault(&mut self, at: &str, what: &str) {
+        self.inner.fault(at, what);
+    }
+
+    fn kept_as(&mut self, key: &str) {
+        self.inner.kept_as(key);
+    }
 }
 
 /// A native member's call over the game's services (`crate::natives`): run with this mod's call host (its promise,
@@ -1050,21 +1105,24 @@ pub(crate) fn native_call(
     call: impl FnOnce(&api::services::Services, &mut CallCx<'_>) -> ApiResult<Value>,
 ) -> NativeOut {
     let outer = std::mem::take(&mut m.bind.borrow_mut().call);
+    let (mut kept, mut key) = (Vec::new(), 0u64);
     let result = m.shared.full.with(|svc| {
         let Some(svc) = svc else {
             return Err(ApiError::context("only a mod's own runtime on the game's thread reaches this, not a worker"));
         };
-        let mut host = CallHostImpl { m };
+        let mut host = NativeCallHost { inner: CallHostImpl { m }, kept: &mut kept };
         m.shared.main.with(|main| {
             let mut cx = match (main, m.place) {
                 (Some(main), Place::Mod) => CallCx::on_main(main, &m.id, &mut host),
                 (_, place) => CallCx::elsewhere(place, &m.id, &mut host),
             };
-            call(svc, &mut cx)
+            let r = call(svc, &mut cx);
+            key = cx.result_key;
+            r
         })
     });
     let frame = std::mem::replace(&mut m.bind.borrow_mut().call, outer);
-    NativeOut { result, promise: frame.promise, refused: frame.promise_refused }
+    NativeOut { result, promise: frame.promise, refused: frame.promise_refused, kept, key }
 }
 
 /// A promise of the mod's already rejected with `e` (an instance of its own class): its reactions are this callback's
@@ -1308,7 +1366,7 @@ pub(crate) fn api_call(m: &ModState, fi: usize, this_handle: Option<Handle>, arg
 }
 
 /// A result its service numbered: the frozen value made of it this frame, or made now and kept.
-fn keyed_result(m: &ModState, key: u64, frame: u64, v: &Value) -> JsResult<Val> {
+pub(crate) fn keyed_result(m: &ModState, key: u64, frame: u64, v: &Value) -> JsResult<Val> {
     {
         let b = m.bind.borrow();
         if let Some(Some((_, _, js))) = b.keyed.iter().find(|k| matches!(k, Some((kk, fr, _)) if *kk == key && *fr == frame)) {

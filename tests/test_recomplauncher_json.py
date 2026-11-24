@@ -170,12 +170,21 @@ class RecompLauncherJsonTests(unittest.TestCase):
         self.assertIn('[(exe, &program, 0o755), ("recomplauncher.json", &json, 0o644)]', rust)
         self.assertIn("let [windows, linux] = crate::play::NAMES;", rust)
         self.assertIn("(windows, windowed(program)?)", rust)
-        workflow = (ROOT / ".forgejo" / "workflows" / "release.yml").read_text(encoding="utf-8")
-        self.assertIn('dev release recomplauncher "files/longshot-builder-$TAG-$p$exe" --out files', workflow)
-        self.assertLess(workflow.index("dev release recomplauncher"), workflow.index("sums files/*"))
-        # (the builder that runs it is built in the same job, before it)
-        publish = workflow[workflow.index("\n  publish:"):]
-        self.assertLess(publish.index("cargo build --locked -q -p longshot-builder"), publish.index("dev release recomplauncher"))
+        # (made by each build job's own longshot-builder into dist/, before dist/ is uploaded: it travels with the other
+        # files, and publish, which signs them, names it in SHA256SUMS and builds nothing)
+        workflows = ROOT / ".forgejo" / "workflows"
+        for name, full in (("build-linux.yml", "dist/longshot-builder-$TAG-linux-x64"),
+                           ("build-windows.yml", "dist/longshot-builder-$TAG-windows-x64.exe")):
+            with self.subTest(name):
+                workflow = (workflows / name).read_text(encoding="utf-8")
+                made = workflow.index('"$RUNNER_TEMP/host/longshot-builder" dev release recomplauncher "%s" --out dist' % full)
+                self.assertLess(workflow.index("dev release files"), made)
+                self.assertLess(made, workflow.index("name: longshot-builder-" + ("linux" if "linux" in name else "windows")))
+        release = (workflows / "release.yml").read_text(encoding="utf-8")
+        publish = release[release.index("\n  publish:"):]
+        self.assertIn('"longshot-builder-$TAG-$p-recomplauncher.zip"', publish)
+        self.assertLess(publish.index("recomplauncher.zip"), publish.index("sums files/*"))
+        self.assertNotIn("dev release recomplauncher", publish)
 
     def test_the_copy_is_the_input_game(self):
         # (RecompLauncher's named input game: the .nup or the extracted folder, refused when its build ID isn't the one

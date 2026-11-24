@@ -6,9 +6,11 @@
 #                        and none when the commits since the nightly before put nothing on its page (ci:, chore:)
 #   a tag vX.Y.Z         a stable (the stable channel), on a tested nightly's commit. Longshot's first is v3.0.0
 #
-# 1. version: tools.lock is checked first (`longshot-builder dev tools check`: every tool the Windows and the Linux builder
-#    carry has its line; `dev tools missing`: the lines whose copy Longshot's store lacks yet), then the version's name; a tag is checked too (Tooling's scripts/release.py check-tag: its form, on main, above
-#    every release, and as high as the commits since the last stable call for). Either refused builds nothing.
+# 1. version: the version's name first; a tag is checked too (Tooling's scripts/release.py check-tag: its form, on main,
+#    above every release, and as high as the commits since the last stable call for). Then, only when there is a version
+#    to build (a nightly with nothing new is none), tools.lock (`longshot-builder dev tools check`: every tool the Windows
+#    and the Linux builder carry has its line; `dev tools missing`: the lines whose copy Longshot's store lacks yet).
+#    Either refused builds nothing.
 #    A tag whose commit CI has released already (for a stable, the nightly of its commit) names that release in
 #    `checked` (Tooling's scripts/release.py released-as: published, its SHA256SUMS signed by a key the launcher trusts and naming its
 #    every file; one that is not stops the run). Its run passed every check of the commit, so the build checks that ship
@@ -17,23 +19,27 @@
 # 1b. tools-make, tools-publish (only when a line's copy is missing): those tools made again from their pins, checked to be
 #    the archives their lines name, and uploaded as BeanTools (PACKAGES_TOKEN_SEALED, opened only on the deploy runner).
 #    The builds take every tool from the store (`longshot-builder dev tools install`) into what longshot-builder carries.
-#    Each of these jobs builds a longshot-builder of its own first (mise.toml's Rust, scripts/ci_rust.sh): the one place
-#    the lock is read is the builder, and it needs none of the tools to be built.
+#    version and tools-make build a longshot-builder of their own (mise.toml's Rust, scripts/ci_rust.sh), which reads the
+#    lock and needs none of the tools to be built; tools-publish, which holds the packages token, compiles and runs
+#    nothing of the checkout's but scripts/ci_tools_publish.py (Python's standard library), which checks each archive
+#    against its line again before it uploads.
 # 2. linux, windows (build-linux.yml, build-windows.yml), per platform p (linux-x64, windows-x64):
 #    longshot-builder-<v>-<p> (.exe on Windows), the deltas to it from the channel's last 5 releases,
-#    longshot-builder-<from>-to-<v>-<p>.zst-patch, and its manifest, longshot-builder-<v>-<p>.json (`longshot-builder dev
-#    release`, run by each job's own Linux longshot-builder).
-# 3. publish: RecompLauncher's longshot-builder-<v>-<p>-recomplauncher.zip (the program as Longshot.exe or Longshot.x86_64, and
-#    recomplauncher.json: `longshot-builder
-#    dev release recomplauncher`, by a longshot-builder built in the job from the checkout, never one the builds made), SHA256SUMS
-#    over the files and tools.lock, SHA256SUMS.sig (the release key), the notes (git-cliff, cliff.toml),
-#    then a draft release with every file, published last: until then no launcher sees it. A nightly also prunes the
-#    nightlies past the newest 20 that are 5 days old or more. Nothing is committed back to the repository.
+#    longshot-builder-<from>-to-<v>-<p>.zst-patch, its manifest, longshot-builder-<v>-<p>.json, and RecompLauncher's
+#    longshot-builder-<v>-<p>-recomplauncher.zip (the program as Longshot.exe or Longshot.x86_64, and recomplauncher.json)
+#    (`longshot-builder dev release files` and `recomplauncher`, run by each job's own Linux longshot-builder), uploaded
+#    before any build check runs; no cache is restored in them.
+# 3. publish: SHA256SUMS over the builds' files and tools.lock, SHA256SUMS.sig (the release key), the notes (git-cliff,
+#    cliff.toml), then a draft release with every file, published last: until then no launcher sees it. A nightly also
+#    prunes the nightlies past the newest 20 that are 5 days old or more. Nothing is committed back to the repository.
 #
 # Secret (docs/dev/reference/releases.md, One-time setup): RELEASE_SIGNING_KEY_SEALED (the release key's private PEM, sealed:
 # scripts/ci_secret.sh). version and publish run on the runner kept for them (runs-on: deploy); publish gets the seal.key
-# that opens it from the seal broker, which hands it to a run of main or a v* tag only; the builds run on the release runners (docs/dev/reference/ci.md, Runners). Releases are made with the job's
-# own token (forgejo.token, passed to Tooling's scripts/release.py as RELEASE_TOKEN; no secret, no bot account): on a push to this repository Forgejo gives it write access to this repository's every
+# that opens it from the seal broker, which hands it to a run of main or a v* tag only; the builds run on the release
+# runners (docs/dev/reference/ci.md, Runners). publish and tools-publish compile no Rust and run no program the checkout
+# builds: what they sign or upload was made and checked elsewhere, and each secret (the sealed ones, the job's token) is
+# given only to the steps that use it, never to the job.
+# Releases are made with the job's own token (forgejo.token, passed to Tooling's scripts/release.py as RELEASE_TOKEN; no secret, no bot account): on a push to this repository Forgejo gives it write access to this repository's every
 # unit (routers/api/v1/permissions/repo_access.go), so it may make, upload to, publish and delete releases and delete tags
 # here, and nowhere else. No `permissions:` key: Forgejo 17 ignores it (with a warning). Variable: RELEASE_UPLOAD_API (passed to release.py as FORGEJO_UPLOAD_API; Forgejo reserves the FORGEJO_ prefix for variables), the
 # API's address without Cloudflare in front, when a file is larger than its 100 MB upload limit.
@@ -74,32 +80,6 @@ jobs:
           git clone -q https://git.magicbean.dev/MagicBeanDev/Tooling.git "$RUNNER_TEMP/tooling"
           git -C "$RUNNER_TEMP/tooling" checkout -q --detach "$(cat .tooling-rev)"
           echo "RELEASE_PY=$RUNNER_TEMP/tooling/scripts/release.py" >> "$GITHUB_ENV"
-      # (the builder that reads tools.lock, mise.toml's Rust: scripts/ci_rust.sh)
-      - name: longshot-builder for the tools
-        run: |
-          scripts/ci_rust.sh
-          cargo build --locked -q -p longshot-builder
-          echo "TOOLS=$PWD/target/debug/longshot-builder dev tools" >> "$GITHUB_ENV"
-      - name: The tools
-        id: tools
-        run: |
-          # (every tool the Windows and the Linux builder carry is in tools.lock, every line's first URLs Longshot's store's
-          # (dev tools check refuses any other): before any build. A line whose copy
-          # Longshot's store lacks yet (a pull request's new tool, `dev tools add ... --no-upload`) is made and uploaded by
-          # tools-make and tools-publish below, before the builders, which unpack every tool into the builder they ship)
-          if ! $TOOLS check; then
-            echo "::error::tools.lock lacks a tool a builder needs; docs/dev/reference/releases.md, Bumping a tool"
-            exit 1
-          fi
-          missing=$($TOOLS missing | tr '\n' ' ')
-          echo "missing=$missing" >> "$GITHUB_OUTPUT"
-          if [[ -z $missing ]]; then
-            # (nothing to make: every line's copy in the store now, its size and SHA-256 the line's. With some missing,
-            # tools-publish runs the same check once it uploaded them, before any build)
-            $TOOLS check --require
-          else
-            echo "::notice::not in Longshot's store yet, made and uploaded by this run: $missing"
-          fi
       - id: name
         env:
           RELEASE_TOKEN: ${{ forgejo.token }}
@@ -156,6 +136,35 @@ jobs:
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "ref=$ref" >> "$GITHUB_OUTPUT"
           echo "$tag, from $ref"
+      # (only for a version: a nightly with nothing new builds nothing. The builder that reads tools.lock, mise.toml's
+      # Rust: scripts/ci_rust.sh)
+      - name: longshot-builder for the tools
+        if: steps.name.outputs.tag != ''
+        run: |
+          scripts/ci_rust.sh
+          cargo build --locked -q -p longshot-builder
+          echo "TOOLS=$PWD/target/debug/longshot-builder dev tools" >> "$GITHUB_ENV"
+      - name: The tools
+        id: tools
+        if: steps.name.outputs.tag != ''
+        run: |
+          # (every tool the Windows and the Linux builder carry is in tools.lock, every line's first URLs Longshot's store's
+          # (dev tools check refuses any other): before any build. A line whose copy
+          # Longshot's store lacks yet (a pull request's new tool, `dev tools add ... --no-upload`) is made and uploaded by
+          # tools-make and tools-publish below, before the builders, which unpack every tool into the builder they ship)
+          if ! $TOOLS check; then
+            echo "::error::tools.lock lacks a tool a builder needs; docs/dev/reference/releases.md, Bumping a tool"
+            exit 1
+          fi
+          missing=$($TOOLS missing | tr '\n' ' ')
+          echo "missing=$missing" >> "$GITHUB_OUTPUT"
+          if [[ -z $missing ]]; then
+            # (nothing to make: every line's copy in the store now, its size and SHA-256 the line's. With some missing,
+            # tools-publish runs the same check once it uploaded them, before any build)
+            $TOOLS check --require
+          else
+            echo "::notice::not in Longshot's store yet, made and uploaded by this run: $missing"
+          fi
 
   # The build tools tools.lock names that Longshot's store lacks (the version job's `tools`), made again from their pins in
   # the system the Linux builder is built in: scripts/linux/deps.sh tools (ONLY=<the missing ones>) and scripts/windows/
@@ -268,10 +277,12 @@ jobs:
           path: made/
           if-no-files-found: error
 
-  # The made tools into Longshot's store (`dev tools publish`: only an archive its line names), as BeanTools, whose token
-  # (write:package alone) is the sealed secret PACKAGES_TOKEN_SEALED (docs/dev/reference/releases.md, One-time setup). On
-  # the deploy runner: only it has the seal.key that opens it, so another runner that takes this job uploads nothing; and
-  # it reaches RELEASE_UPLOAD_API (llvm is past Cloudflare's 100 MB upload limit's reach otherwise)
+  # The made tools into Longshot's store (scripts/ci_tools_publish.py: only an archive its line names, by size and
+  # SHA-256), as BeanTools, whose token (write:package alone) is the sealed secret PACKAGES_TOKEN_SEALED
+  # (docs/dev/reference/releases.md, One-time setup). On the deploy runner: only it has the seal.key that opens it, so
+  # another runner that takes this job uploads nothing; and it reaches RELEASE_UPLOAD_API (llvm is past Cloudflare's
+  # 100 MB upload limit's reach otherwise). Nothing is compiled here, and no program tools-make built is run: the upload
+  # is Python's standard library, the archives files it only reads and sends
   tools-publish:
     name: The missing build tools, uploaded
     needs: [version, tools-make]
@@ -283,7 +294,6 @@ jobs:
     timeout-minutes: 30
     env:
       FORGEJO_UPLOAD_API: ${{ vars.RELEASE_UPLOAD_API }}
-      SEALED: ${{ secrets.PACKAGES_TOKEN_SEALED }}
     steps:
       - uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -293,22 +303,17 @@ jobs:
         with:
           name: tools-made
           path: made
-      # (the builder that uploads them, mise.toml's Rust: scripts/ci_rust.sh)
-      - name: longshot-builder for the tools
-        run: |
-          scripts/ci_rust.sh
-          cargo build --locked -q -p longshot-builder
+      # (each archive checked against its tools.lock line, by size and SHA-256, then uploaded; then every line's copy
+      # checked to be in the store, as `dev tools check --require` checks it)
       - name: Upload them
+        env:
+          SEALED: ${{ secrets.PACKAGES_TOKEN_SEALED }}
         run: |
           # (BeanTools' write:package token, sealed: only the runner kept for deploys opens it, docs/dev/reference/ci.md)
           RELEASE_TOKEN=$(printf '%s' "$SEALED" | scripts/ci_secret.sh unseal)
           echo "::add-mask::$RELEASE_TOKEN"
           export RELEASE_TOKEN
-          for f in made/*/*.tar.zst; do
-            system=$(basename "$(dirname "$f")") name=$(basename "$f" .tar.zst)
-            target/debug/longshot-builder dev tools publish "$name" "$f" --system "$system"
-          done
-          target/debug/longshot-builder dev tools check --require   # (now every line's copy is there)
+          python3 -I scripts/ci_tools_publish.py made --lock tools.lock
 
   linux:
     name: longshot-builder (Linux)
@@ -351,7 +356,6 @@ jobs:
       SEAL_BROKER_PIN: ${{ vars.SEAL_BROKER_PIN }}
       TAG: ${{ needs.version.outputs.tag }}
       REF: ${{ needs.version.outputs.ref }}
-      RELEASE_TOKEN: ${{ forgejo.token }}
       FORGEJO_UPLOAD_API: ${{ vars.RELEASE_UPLOAD_API }}
     steps:
       - uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -372,6 +376,8 @@ jobs:
       - id: artifacts
         name: The files, from Forgejo's own address
         continue-on-error: true
+        env:
+          RELEASE_TOKEN: ${{ forgejo.token }}
         run: python3 -I "$RELEASE_PY" artifacts files --run "$GITHUB_RUN_ID" longshot-builder-linux longshot-builder-windows
       # (from Forgejo's public address behind Cloudflare, as the build jobs' upload: fetched once more when it failed)
       - id: download_1
@@ -399,12 +405,8 @@ jobs:
         with:
           name: longshot-builder-windows
           path: files
-      # (the builder that zips RecompLauncher's files, mise.toml's Rust: scripts/ci_rust.sh. Built here from the checkout:
-      # this runner runs no program another runner built)
-      - name: longshot-builder for the zips
-        run: |
-          scripts/ci_rust.sh
-          cargo build --locked -q -p longshot-builder
+      # (each platform's program, manifest and RecompLauncher zip, made by its build job: this runner builds and runs no
+      # program of the checkout's, it only signs and publishes files)
       - name: The files
         run: |
           git fetch -q --tags origin
@@ -412,10 +414,9 @@ jobs:
           ls -l files
           for p in linux-x64 windows-x64; do
             exe=; [ "$p" = windows-x64 ] && exe=.exe
-            test -f "files/longshot-builder-$TAG-$p$exe" && test -f "files/longshot-builder-$TAG-$p.json"
-            # (RecompLauncher's release file: the same program, named for players, and recomplauncher.json; SHA256SUMS
-            # below names it too)
-            target/debug/longshot-builder dev release recomplauncher "files/longshot-builder-$TAG-$p$exe" --out files
+            for f in "longshot-builder-$TAG-$p$exe" "longshot-builder-$TAG-$p.json" "longshot-builder-$TAG-$p-recomplauncher.zip"; do
+              test -f "files/$f" || { echo "::error::the builds made no $f"; exit 1; }
+            done
           done
       - name: SHA256SUMS, signed
         env:
@@ -439,7 +440,11 @@ jobs:
           python3 -I "$RELEASE_PY" notes "$TAG" --out notes.md
           cat notes.md
       - name: Publish
+        env:
+          RELEASE_TOKEN: ${{ forgejo.token }}
         run: python3 -I "$RELEASE_PY" publish "$TAG" --target "$REF" --notes notes.md files/*
       - name: Prune the nightlies
         if: startsWith(needs.version.outputs.tag, 'nightly-')
+        env:
+          RELEASE_TOKEN: ${{ forgejo.token }}
         run: python3 -I "$RELEASE_PY" prune --keep 20 --keep-days 5

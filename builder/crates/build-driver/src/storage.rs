@@ -83,6 +83,13 @@ pub trait Kind: Send + Sync {
     fn name(&self) -> &'static str;
     /// Its entries at `at`.
     fn entries(&self, at: &Places) -> Vec<Entry>;
+    /// Whether `e` came into use after the survey ([`Kind::entries`]) took it: asked again just before it is removed,
+    /// so a build or a game that started meanwhile keeps it. (Lifts and work folders check under their own locks in
+    /// [`Kind::remove`].)
+    fn in_use_now(&self, at: &Places, e: &Entry) -> bool {
+        let _ = (at, e);
+        false
+    }
     /// `e` let go (removed): `Ok(false)` when it could not be now (taken meanwhile), nothing then removed.
     fn remove(&self, at: &Places, e: &Entry) -> std::io::Result<bool> {
         let _ = at;
@@ -195,6 +202,9 @@ pub fn prune_with(at: &Places, budget: u64, now: SystemTime, kinds: &[Arc<dyn Ki
             let stale = e.stale && age(e) >= STALE_AFTER;
             let over = total > budget && age(e) >= MIN_AGE && newest[*i] != Some(n);
             if e.held || !(stale || over) {
+                continue;
+            }
+            if kinds[*i].in_use_now(at, e) {
                 continue;
             }
             if let Ok(true) = kinds[*i].remove(at, e) {
@@ -395,13 +405,15 @@ impl Kind for Shaders {
         let mut out = Vec::new();
         for t in children(&at.cache.join(crate::shaders::SHADERS)).into_iter().filter(|t| t.is_dir()) {
             for d in children(&t).into_iter().filter(|d| d.is_dir()) {
-                let held =
-                    ["longshot_programs.bin.lock", "longshot_programs.zst.bin.lock"].iter().any(|l| locked(&d.join(l)));
                 let used = used_of(&d, &[crate::sources::USED]);
-                out.push(Entry { held, ..Entry::new(d.clone(), bytes_of(&d), used) });
+                out.push(Entry { held: shaders_held(&d), ..Entry::new(d.clone(), bytes_of(&d), used) });
             }
         }
         out
+    }
+
+    fn in_use_now(&self, _: &Places, e: &Entry) -> bool {
+        shaders_held(&e.path) || used_lately(used_of(&e.path, &[crate::sources::USED]))
     }
 
     fn remove(&self, _: &Places, e: &Entry) -> std::io::Result<bool> {
@@ -412,6 +424,16 @@ impl Kind for Shaders {
         }
         Ok(true)
     }
+}
+
+/// Whether a game holds the shader folder `d`'s program cache lock (gpu/vk/vk_progcache.cpp).
+fn shaders_held(d: &Path) -> bool {
+    ["longshot_programs.bin.lock", "longshot_programs.zst.bin.lock"].iter().any(|l| locked(&d.join(l)))
+}
+
+/// Whether a last use `t` is within [`MIN_AGE`] of now (a play's start marks what it uses).
+fn used_lately(t: SystemTime) -> bool {
+    SystemTime::now().duration_since(t).is_ok_and(|a| a < MIN_AGE) || t > SystemTime::now()
 }
 
 /// The upscalers' vendor files (crate::runtimes), each file or SDK folder an entry (its time, or its `.used`): held
@@ -435,6 +457,10 @@ impl Kind for Runtimes {
                 e
             })
             .collect()
+    }
+
+    fn in_use_now(&self, at: &Places, e: &Entry) -> bool {
+        !e.stale && building(&at.cache)
     }
 }
 
@@ -463,6 +489,11 @@ impl Kind for Folders {
                 e
             })
             .collect()
+    }
+
+    fn in_use_now(&self, at: &Places, e: &Entry) -> bool {
+        !e.stale
+            && (building(&at.cache) || used_lately(used_of(&e.path, &[crate::sources::USED, crate::sources::COMPLETE])))
     }
 }
 
@@ -585,6 +616,37 @@ mod tests {
                 Usage { kind: "shaders".into(), bytes: 6 << 20, entries: 2 }
             ]
         );
+    }
+
+    #[test]
+    fn what_came_into_use_after_the_survey_is_kept() {
+        /// [`Fixed`] whose entries named `taken-*` came into use after the survey.
+        struct Taken(Fixed);
+        impl Kind for Taken {
+            fn name(&self) -> &'static str {
+                self.0.name()
+            }
+            fn entries(&self, at: &Places) -> Vec<Entry> {
+                self.0.entries(at)
+            }
+            fn in_use_now(&self, _: &Places, e: &Entry) -> bool {
+                e.path.to_string_lossy().starts_with("taken-")
+            }
+            fn remove(&self, at: &Places, e: &Entry) -> std::io::Result<bool> {
+                self.0.remove(at, e)
+            }
+        }
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(10 * 86_400);
+        let ago = |h: u64| now - Duration::from_secs(h * 3600);
+        let e = |name: &str, hours: u64| Entry::new(PathBuf::from(name), 4 << 20, ago(hours));
+        let kind = Arc::new(Taken(Fixed {
+            name: "tools",
+            entries: vec![e("taken-old", 100), e("free-old", 90), e("newest", 2)],
+            removed: Mutex::default(),
+        }));
+        let kinds: Vec<Arc<dyn Kind>> = vec![kind.clone()];
+        let r = prune_with(&at(), 0, now, &kinds, true);
+        assert_eq!(r.removed.iter().map(|x| x.1.clone()).collect::<Vec<_>>(), [PathBuf::from("free-old")]);
     }
 
     #[test]

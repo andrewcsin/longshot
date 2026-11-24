@@ -1,16 +1,11 @@
 /* (longshot) The network broker (broker.h, docs/dev/reference/sandbox.md#the-broker): a process of its own that the game starts before it
    confines itself (host/sandbox_linux.c), the same executable started as `longshot --broker <fd> <game folder>`, which main()
-   hands here first thing so it starts nothing of the game. It holds what the confined game may not: the network (a crash report, sent with the system's curl), and the desktop (xdg-open for a link or a folder). It answers
-   over SOCK_SEQPACKET channels (broker_frame.h): the game's, given at its start, and one more for each child the game asks
-   one for (the crash window's helper). It ends when every channel it serves has closed: after the game and its
-   crash window are gone. It is not confined itself yet (a Landlock of its own is for later); what it does is limited by
-   what it takes:
-   - a crash report: to the crash_reports= address of the game folder's longshot_version.txt, read here before the game was
-     confined (never an address a client names), https only, no redirect, a plain file of at most 8 MiB, 3 a run, one at a
-     time;
-   - opening: https links under the crash window's issue address and Longshot's pages; folders and .txt/.json/.log files
+   hands here first thing so it starts nothing of the game. It holds what the confined game may not: the network (a performance summary, sent with the system's curl), and the desktop (xdg-open for a link or a folder). It answers
+   over SOCK_SEQPACKET channels (broker_frame.h): the game's, given at its start, and its side channel, asked for at the first
+   send. It ends when every channel it serves has closed: after the game is gone. It is not confined itself yet (a Landlock of
+   its own is for later); what it does is limited by what it takes:
+   - opening: https links under the crash_issue= address and Longshot's pages; folders and .txt/.json/.log files
      under the game folder's logs/ and bug-reports/; at most one a second;
-   - a systemd scope: for the process that asks (the kernel says which, SCM_CREDENTIALS) and the broker itself;
    - mods' network and local IPC (spec 9.4, host/broker_net.c): a channel of its own for the game, one at a time, which the
      engine serves on a thread of the broker's with every check it makes in-process (grants, the address rule and its
      pinning, the endpoints the build's own mods declare, limits); libcurl is loaded at the first WebSocket or fetch. A
@@ -19,7 +14,9 @@
      reader (game/game.h game_trust_record), in the file the game named before it was confined;
    - the session bus: a socket of the broker's (host/broker_dbus.c) that lets the screensaver's inhibit and gamemode's calls
      through to the real bus, and nothing else;
-   - a performance summary: to the stamp's perf_reports= address, as the crash report goes, at most 64 a run, one at a time;
+   - a performance summary: to the perf_reports= address of the game folder's longshot_version.txt, read here before the game
+     was confined (never an address a client names), https only, no redirect, a plain file of at most 1 MiB, 64 a run, one at
+     a time;
    - a file saved in the player's Downloads folder (the Insert menu's Save my pipeline list): a name of Longshot's only, never
      over a link, its folder opened after. */
 #ifndef _GNU_SOURCE
@@ -77,7 +74,7 @@ static int64_t now_ms(void) {
     return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
 }
 
-/* =============================== the client's side: the game, the crash window's helper =============================== */
+/* =============================== the client's side: the game ======================================================= */
 static int chan = -1;
 static pthread_mutex_t chan_lock = PTHREAD_MUTEX_INITIALIZER;
 
@@ -116,7 +113,7 @@ static int request_in(int *cp, pthread_mutex_t *lk, uint16_t type, const void *p
             if (!(p.revents & (POLLIN | POLLHUP | POLLERR))) continue;
             BrokerFrame f;
             int fd = -1;
-            const int got = broker_recv(c, buf, BUF_CAP, 1, &f, &fd, NULL);
+            const int got = broker_recv(c, buf, BUF_CAP, 1, &f, &fd);
             if (got == 2) continue;
             if (got != BROKER_PARSE_OK || f.type != (type | BROKER_REPLY) || f.length < 4) {
                 if (fd >= 0) close(fd);
@@ -149,11 +146,18 @@ static int request(uint16_t type, const void *payload, size_t n, int send_fd, vo
    (a performance summary's send), so the game's own channel is never held while they do */
 static int side = -1;
 static pthread_mutex_t side_lock = PTHREAD_MUTEX_INITIALIZER, side_make = PTHREAD_MUTEX_INITIALIZER;
-int hos_broker_child_channel(void);
+static int new_channel(void) {
+    int fd = -1;
+    if (request(BROKER_CHANNEL, NULL, 0, -1, NULL, 0, NULL, &fd, 2000) != BROKER_OK) {
+        if (fd >= 0) close(fd);
+        return -1;
+    }
+    return fd;
+}
 static int side_request(uint16_t type, const void *payload, size_t n, int send_fd, void *out, size_t out_cap, size_t *out_n,
                         int timeout_ms) {
     pthread_mutex_lock(&side_make);
-    if (__atomic_load_n(&side, __ATOMIC_ACQUIRE) < 0) __atomic_store_n(&side, hos_broker_child_channel(), __ATOMIC_RELEASE);
+    if (__atomic_load_n(&side, __ATOMIC_ACQUIRE) < 0) __atomic_store_n(&side, new_channel(), __ATOMIC_RELEASE);
     pthread_mutex_unlock(&side_make);
     return request_in(&side, &side_lock, type, payload, n, send_fd, out, out_cap, out_n, NULL, timeout_ms);
 }
@@ -175,11 +179,6 @@ static int take_env_channel(void) {
     if (!end || *end || fd < 3 || fd > 65535 || !is_channel((int)fd)) return -1;
     fcntl((int)fd, F_SETFD, FD_CLOEXEC);
     return (int)fd;
-}
-int hos_broker_from_env(void) {
-    const int fd = take_env_channel();
-    if (fd >= 0) __atomic_store_n(&chan, fd, __ATOMIC_RELEASE);
-    return fd;
 }
 
 /* (the game, before the broker starts) the trust file the broker keeps the player's yes in: passed to the broker at its
@@ -245,15 +244,6 @@ int hos_broker_launch(const char *game_dir) {
     return 1;
 }
 
-int hos_broker_child_channel(void) {
-    int fd = -1;
-    if (request(BROKER_CHANNEL, NULL, 0, -1, NULL, 0, NULL, &fd, 2000) != BROKER_OK) {
-        if (fd >= 0) close(fd);
-        return -1;
-    }
-    return fd;
-}
-
 char **hos_broker_exec_env(char **envp) {
     const int c = __atomic_load_n(&chan, __ATOMIC_ACQUIRE);
     if (c < 0 || !envp) return envp;
@@ -277,29 +267,6 @@ int hos_broker_open(const char *what) {
     const size_t n = what ? strlen(what) : 0;
     if (!n || n > BROKER_URL_MAX) return 0;
     return request(BROKER_OPEN, what, n, -1, NULL, 0, NULL, NULL, 5000) == BROKER_OK;
-}
-
-int hos_broker_crash_send(const char *path, char **body) {
-    if (body) *body = NULL;
-    if (!hos_broker_running()) return -1;
-    const int fd = open(path, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return 0;
-    static uint8_t out[BROKER_PAYLOAD_MAX];
-    size_t n = 0;
-    const int r = request(BROKER_CRASH_SEND, NULL, 0, fd, out, sizeof out, &n, NULL, 45000);
-    close(fd);
-    if (r != BROKER_OK || n < 4) return r < 0 ? -1 : 0;
-    const int status = (int)broker_le32(out);
-    if (body) {
-        *body = (char *)malloc(n - 4 + 1);
-        if (*body) memcpy(*body, out + 4, n - 4), (*body)[n - 4] = 0;
-    }
-    return status;
-}
-
-int hos_broker_own_scope(void) {
-    if (!hos_broker_running()) return -1;
-    return request(BROKER_OWN_SCOPE, NULL, 0, -1, NULL, 0, NULL, NULL, 3000) == BROKER_OK;
 }
 
 int hos_broker_perf_send(const char *path) {
@@ -380,7 +347,6 @@ typedef struct {
     size_t n;
     char *buf;
     int64_t until;
-    uint16_t type;      /* the request it answers: BROKER_CRASH_SEND, BROKER_PERF_SEND */
 } Send;
 
 #ifdef HOS_BROKER_TEST   /* (tests/test_broker_frame.py: the policies called directly, the programs only recorded) */
@@ -391,12 +357,9 @@ pid_t hos_broker_test_run(const char *path, char *const *argv, int in, int out);
 #endif
 
 static int channels[CHANNELS_MAX];
-enum { JOB_CRASH = 0, JOB_PERF = 1, JOBS = 2 };
-static Send jobs[JOBS] = {{0, 0, -1, -1, 0, NULL, 0, BROKER_CRASH_SEND}, {0, 0, -1, -1, 0, NULL, 0, BROKER_PERF_SEND}};
-#define job jobs[JOB_CRASH]
+static Send job = {0, 0, -1, -1, 0, NULL, 0};   /* (a performance summary's send, one at a time) */
 static int perf_sends, downloads;
 static int64_t saved_at;
-static int sends, scoped_self, game_pid, self_pid;
 static int game_channel = -1;   /* (the channel the broker was started with: the game's, which a restart hands down) */
 static int trust_records;       /* BROKER_TRUST's records this run (BROKER_TRUST_RECORDS_MAX) */
 /* BROKER_TRUST: a narrowing of the trust file the game named at the broker's start (trust_file), a grant taken back, for the
@@ -413,10 +376,10 @@ static int trust_record(int c, const void *payload, size_t n) {
 }
 static int net_serving;         /* (atomic) a net channel is being served */
 static int64_t opened_at;
-static char reports[1024], perf_reports[1024], issue_prefix[1024], roots[2][PATH_MAX];
+static char perf_reports[1024], issue_prefix[1024], roots[2][PATH_MAX];
 static const char longshot_pages[] = "https://git.magicbean.dev/MagicBeanDev/Longshot/";
 
-/* the environment for a program of the system's: without the game's library paths and preloads (as the crash window's) */
+/* the environment for a program of the system's: without the game's library paths and preloads */
 static char **system_env(void) {
     size_t n = 0, k = 0;
     while (environ && environ[n]) n++;
@@ -458,8 +421,6 @@ static void reply(int c, uint16_t type, int result, const void *data, size_t n, 
 static int add_channel(int fd) {
     for (int i = 0; i < CHANNELS_MAX; i++)
         if (channels[i] < 0) {
-            const int on = 1;
-            setsockopt(fd, SOL_SOCKET, SO_PASSCRED, &on, sizeof on);   /* (who asks: OWN_SCOPE) */
             fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
             channels[i] = fd;
             return 1;
@@ -467,8 +428,7 @@ static int add_channel(int fd) {
     return 0;
 }
 static void drop_channel(int i) {
-    for (int j = 0; j < JOBS; j++)
-        if (jobs[j].channel == channels[i]) jobs[j].channel = -1;   /* (the send goes on; its answer has nowhere to go) */
+    if (job.channel == channels[i]) job.channel = -1;   /* (the send goes on; its answer has nowhere to go) */
     if (game_channel == channels[i]) game_channel = -1;   /* (its number may come back as another channel's) */
     close(channels[i]);
     channels[i] = -1;
@@ -519,54 +479,45 @@ static int find_curl(char *out, size_t cap) {
         if (access(places[i], X_OK) == 0) return snprintf(out, cap, "%s", places[i]) > 0;
     return 0;
 }
-BROKER_FN int crash_send(int c, int fd) {
-    struct stat st;
-    char curl[64];
-    const int have = fd >= 0 && fstat(fd, &st) == 0;
-    const int allowed = broker_report_allowed(have && S_ISREG(st.st_mode), have ? (long long)st.st_size : 0, reports[0] != 0,
-                                              job.pid > 0, sends);
-    if (allowed != BROKER_OK) return allowed;
-    if (!find_curl(curl, sizeof curl)) return BROKER_E_NONE;
-    int out[2];
-    if (pipe2(out, O_CLOEXEC)) return BROKER_E_FAILED;
-    lseek(fd, 0, SEEK_SET);
-    /* (as the crash window did: no redirect followed, at most 30 s, --disable first so no .curlrc of the player's adds a proxy,
-       --insecure or an output of its own; the body and then the status on stdout) */
-    char *argv[] = {curl, (char *)"--disable", (char *)"--silent", (char *)"--show-error", (char *)"--max-time", (char *)"25",
-                    (char *)"--connect-timeout", (char *)"10", (char *)"--proto", (char *)"=https", (char *)"--header",
-                    (char *)"Content-Type: application/json", (char *)"--user-agent", (char *)"longshot-crash-report",
-                    (char *)"--data-binary", (char *)"@-", (char *)"--output", (char *)"-", (char *)"--write-out",
-                    (char *)"\n@@status %{http_code}", reports, NULL};
-    const pid_t pid = run(curl, argv, fd, out[1]);
-    close(out[1]);
-    if (pid <= 0) return close(out[0]), BROKER_E_FAILED;
-    fcntl(out[0], F_SETFL, fcntl(out[0], F_GETFL) | O_NONBLOCK);
-    sends++;
-    job.pid = pid, job.out = out[0], job.channel = c, job.n = 0, job.until = now_ms() + 35000;
-    job.buf = (char *)malloc(CURL_OUT_MAX);
-    return -1;   /* (answered when curl is done) */
+/* fd's bytes, at most max, copied into a file of the broker's own (a memfd), positioned at its start: what curl sends is
+   what was checked, though the game may still write the file it handed over (it was sized with fstat, and curl reads to the
+   end). -1 when the file holds more than max by now, or the copy failed */
+static int private_copy(int fd, long long max) {
+    const int m = memfd_create("longshot-send", MFD_CLOEXEC);
+    if (m < 0) return -1;
+    char buf[65536];
+    long long at = 0;
+    for (;;) {
+        const ssize_t r = pread(fd, buf, sizeof buf, (off_t)at);
+        if (r < 0 && errno == EINTR) continue;
+        if (r < 0 || at + r > max || (r > 0 && !write_all_file(m, buf, (size_t)r))) return close(m), -1;
+        if (r == 0) break;
+        at += r;
+    }
+    return lseek(m, 0, SEEK_SET) == 0 ? m : (close(m), -1);
 }
 /* A performance summary (fd: a plain file of at most BROKER_PERF_MAX) posted to the stamp's perf_reports= address, as
    gpu/vk/perf_curl.cpp posts it unconfined: -1 started (answered when curl is done), else why not */
 BROKER_FN int perf_send(int c, int fd) {
     struct stat st;
     char curl[64];
-    Send *j = &jobs[JOB_PERF];
+    Send *j = &job;
     const int have = fd >= 0 && fstat(fd, &st) == 0;
     const int allowed = broker_perf_allowed(have && S_ISREG(st.st_mode), have ? (long long)st.st_size : 0, perf_reports[0] != 0,
                                             j->pid > 0, perf_sends);
     if (allowed != BROKER_OK) return allowed;
     if (!find_curl(curl, sizeof curl)) return BROKER_E_NONE;
+    const int copy = private_copy(fd, BROKER_PERF_MAX);
+    if (copy < 0) return BROKER_E_POLICY;
     int out[2];
-    if (pipe2(out, O_CLOEXEC)) return BROKER_E_FAILED;
-    lseek(fd, 0, SEEK_SET);
+    if (pipe2(out, O_CLOEXEC)) return close(copy), BROKER_E_FAILED;
     char *argv[] = {curl, (char *)"--disable", (char *)"--silent", (char *)"--show-error", (char *)"--max-time", (char *)"8",
                     (char *)"--connect-timeout", (char *)"3", (char *)"--proto", (char *)"=https", (char *)"--header",
                     (char *)"Content-Type: application/json", (char *)"--user-agent", (char *)"longshot-perf",
                     (char *)"--data-binary", (char *)"@-", (char *)"--output", (char *)"/dev/null", (char *)"--write-out",
                     (char *)"\n@@status %{http_code}", perf_reports, NULL};
-    const pid_t pid = run(curl, argv, fd, out[1]);
-    close(out[1]);
+    const pid_t pid = run(curl, argv, copy, out[1]);
+    close(out[1]), close(copy);
     if (pid <= 0) return close(out[0]), BROKER_E_FAILED;
     fcntl(out[0], F_SETFL, fcntl(out[0], F_GETFL) | O_NONBLOCK);
     perf_sends++;
@@ -574,7 +525,7 @@ BROKER_FN int perf_send(int c, int fd) {
     j->buf = (char *)malloc(CURL_OUT_MAX);
     return -1;
 }
-/* a send's curl done (or out of time): its status (and for a crash report the answer's body) to the channel that asked */
+/* a send's curl done (or out of time): its status to the channel that asked */
 static void send_done(Send *j, int timed_out) {
     if (!j->reaped) {
         if (timed_out) kill(j->pid, SIGKILL);
@@ -583,18 +534,14 @@ static void send_done(Send *j, int timed_out) {
     size_t body = 0;
     const int status = !timed_out && j->buf ? broker_curl_status(j->buf, j->n, &body) : 0;
     if (j->channel >= 0) {
-        uint8_t data[BROKER_PAYLOAD_MAX - 4];
+        uint8_t data[4];
         broker_put32(data, (uint32_t)status);
-        if (j->type != BROKER_CRASH_SEND) body = 0;   /* (a summary's answer is the status alone) */
-        if (body > sizeof data - 4) body = sizeof data - 4;
-        if (body) memcpy(data + 4, j->buf, body);
-        reply(j->channel, j->type, status ? BROKER_OK : BROKER_E_FAILED, data, 4 + body, -1);
+        reply(j->channel, BROKER_PERF_SEND, status ? BROKER_OK : BROKER_E_FAILED, data, sizeof data, -1);
     }
     close(j->out);
     free(j->buf);
-    const uint16_t type = j->type;
     memset(j, 0, sizeof *j);
-    j->out = j->channel = -1, j->type = type;
+    j->out = j->channel = -1;
 }
 
 /* The player's Downloads folder, as their desktop names it (user-dirs.dirs' XDG_DOWNLOAD_DIR), else ~/Downloads, else the
@@ -666,7 +613,7 @@ static void *net_thread(void *arg) {
 #endif
 /* a net channel for the game: its fd (the game's end, to send) or -BROKER_E_* */
 BROKER_FN int net_channel(int c) {
-    if (c != game_channel) return -BROKER_E_POLICY;   /* (the crash window's helper has no network to ask for) */
+    if (c != game_channel) return -BROKER_E_POLICY;   /* (the side channel has none to ask for) */
 #if !BROKER_HAS_NET
     (void)net_serving;
     return -BROKER_E_NONE;   /* (no engine in this build) */
@@ -693,54 +640,11 @@ BROKER_FN int net_channel(int c) {
 #endif
 }
 
-/* a process's parent, from /proc/<pid>/stat (the field after the name, which may hold spaces and parentheses): 0 unknown */
-static int parent_from_proc(int pid, void *ctx) {
-    (void)ctx;
-    char path[48], text[512];
-    snprintf(path, sizeof path, "/proc/%d/stat", pid);
-    FILE *f = fopen(path, "r");
-    if (!f) return 0;
-    const size_t n = fread(text, 1, sizeof text - 1, f);
-    fclose(f);
-    text[n] = 0;
-    const char *close_paren = strrchr(text, ')');
-    char state = 0;
-    int parent = 0;
-    if (!close_paren || sscanf(close_paren + 1, " %c %d", &state, &parent) != 2) return 0;
-    return parent;
-}
-/* pid (the kernel's word for who asked) into a scope of its own, with the broker: only the game or a process it started, at
-   most BROKER_SCOPES_MAX a run */
-BROKER_FN int own_scope(int pid) {
-    if (!broker_pid_in_tree(pid, game_pid, self_pid, parent_from_proc, NULL)) return BROKER_E_POLICY;
-    static int done_for[BROKER_SCOPES_MAX], made;
-    for (int i = 0; i < made; i++)
-        if (done_for[i] == pid) return BROKER_OK;
-    if (made >= BROKER_SCOPES_MAX) return BROKER_E_BUSY;
-    done_for[made++] = pid;
-    char unit[64], who[24], self[24];
-    snprintf(unit, sizeof unit, "longshot-crash-%d.scope", pid);
-    snprintf(who, sizeof who, "%d", pid), snprintf(self, sizeof self, "%ld", (long)getpid());
-    /* (the user manager's StartTransientUnit, as the crash window's own_scope asks it; the broker joins the first one) */
-    char *argv[24];
-    int k = 0;
-    static const char *const head[] = {"busctl", "--user", "--quiet", "call", "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
-                                       "org.freedesktop.systemd1.Manager", "StartTransientUnit", "ssa(sv)a(sa(sv))"};
-    for (size_t i = 0; i < sizeof head / sizeof *head; i++) argv[k++] = (char *)head[i];
-    argv[k++] = unit, argv[k++] = (char *)"fail", argv[k++] = (char *)"2", argv[k++] = (char *)"PIDs", argv[k++] = (char *)"au";
-    argv[k++] = (char *)(scoped_self ? "1" : "2"), argv[k++] = who;
-    if (!scoped_self) argv[k++] = self;
-    argv[k++] = (char *)"CollectMode", argv[k++] = (char *)"s", argv[k++] = (char *)"inactive-or-failed", argv[k++] = (char *)"0";
-    argv[k] = NULL;
-    scoped_self = 1;
-    return run("busctl", argv, -1, -1) > 0 ? BROKER_OK : BROKER_E_FAILED;
-}
-
 static void serve(int i, uint8_t *buf) {
     const int c = channels[i];
     BrokerFrame f;
-    int fd = -1, pid = 0;
-    const int got = broker_recv(c, buf, BUF_CAP, 0, &f, &fd, &pid);
+    int fd = -1;
+    const int got = broker_recv(c, buf, BUF_CAP, 0, &f, &fd);
     if (got == 2) return;
     if (got != BROKER_PARSE_OK) {   /* (gone, or a frame that broke the rules: the channel is dropped) */
         if (fd >= 0) close(fd);
@@ -752,7 +656,7 @@ static void serve(int i, uint8_t *buf) {
         uint8_t back[8];
         broker_put32(back, BROKER_VERSION);
         broker_put32(back + 4, (1u << BROKER_HELLO) | (1u << BROKER_CHANNEL) | (1u << BROKER_OPEN) |
-                                   (1u << BROKER_CRASH_SEND) | (1u << BROKER_OWN_SCOPE) | (BROKER_HAS_NET ? 1u << BROKER_NET_CHANNEL : 0u) |
+                                   (BROKER_HAS_NET ? 1u << BROKER_NET_CHANNEL : 0u) |
                                    (1u << BROKER_DBUS_PROXY) | (1u << BROKER_PERF_SEND) | (1u << BROKER_SAVE_DOWNLOAD) |
                                    (1u << BROKER_TRUST));
         const int same = f.length == 4 && broker_le32(f.payload) == BROKER_VERSION;
@@ -775,12 +679,6 @@ static void serve(int i, uint8_t *buf) {
         break;
     }
     case BROKER_OPEN: reply(c, f.type, open_thing(f.payload, f.length), NULL, 0, -1); break;
-    case BROKER_CRASH_SEND: {
-        const int r = f.length ? BROKER_E_FRAME : crash_send(c, fd);
-        if (r >= 0) reply(c, f.type, r, NULL, 0, -1);
-        break;
-    }
-    case BROKER_OWN_SCOPE: reply(c, f.type, f.length ? BROKER_E_FRAME : own_scope(pid), NULL, 0, -1); break;
     case BROKER_PERF_SEND: {
         const int r = f.length ? BROKER_E_FRAME : perf_send(c, fd);
         if (r >= 0) reply(c, f.type, r, NULL, 0, -1);
@@ -830,7 +728,6 @@ BROKER_FN void read_policy(const char *game_dir) {
     fclose(f);
     stamp[n] = 0;
     char issue[1024];
-    if (!broker_stamp_address(stamp, "crash_reports", reports, sizeof reports)) reports[0] = 0;
     if (!broker_stamp_address(stamp, "perf_reports", perf_reports, sizeof perf_reports)) perf_reports[0] = 0;
     if (broker_stamp_address(stamp, "crash_issue", issue, sizeof issue)) {
         issue[strcspn(issue, "?#")] = 0;   /* (the issue's page and below; its query is the client's to add) */
@@ -839,8 +736,8 @@ BROKER_FN void read_policy(const char *game_dir) {
 }
 
 #ifdef HOS_BROKER_TEST
-void hos_broker_test_setup(int game, const char *game_dir) {
-    game_pid = game, opened_at = 0, sends = 0, game_channel = -1, perf_sends = 0, downloads = 0, saved_at = 0, trust_records = 0;
+void hos_broker_test_setup(const char *game_dir) {
+    opened_at = 0, game_channel = -1, perf_sends = 0, downloads = 0, saved_at = 0, trust_records = 0;
     read_policy(game_dir);
 }
 void hos_broker_test_open_again(void) { opened_at = 0, saved_at = 0; }
@@ -870,11 +767,9 @@ int hos_broker_main(int argc, char **argv) {
     /* (no core dump, and no /proc/<pid>/mem, environ or ptrace for another process of this user: a confined game is kept
        from the broker by Landlock's ptrace rule already; this keeps everyone else out too) */
     prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
-    game_pid = (int)getppid();   /* (the game started it: own_scope serves the game and what the game started) */
-    self_pid = (int)getpid();
     signal(SIGPIPE, SIG_IGN);
     for (int i = 0; i < CHANNELS_MAX; i++) channels[i] = -1;
-    for (int j = 0; j < JOBS; j++) jobs[j].out = jobs[j].channel = -1;
+    job.out = job.channel = -1;
     fcntl(first, F_SETFD, FD_CLOEXEC);
     add_channel(first);
     game_channel = first;
@@ -883,24 +778,22 @@ int hos_broker_main(int argc, char **argv) {
     hos_broker_trust_file(argc > 4 ? argv[4] : "");   /* (named by the game before it was confined) */
     static uint8_t buf[BUF_CAP];
     for (;;) {
-        struct pollfd p[CHANNELS_MAX + JOBS];
-        int who[CHANNELS_MAX + JOBS], n = 0, live = 0;
+        struct pollfd p[CHANNELS_MAX + 1];
+        int who[CHANNELS_MAX + 1], n = 0, live = 0;
         for (int i = 0; i < CHANNELS_MAX; i++)
             if (channels[i] >= 0) p[n] = (struct pollfd){channels[i], POLLIN, 0}, who[n++] = i, live++;
-        for (int j = 0; j < JOBS; j++)
-            if (jobs[j].pid > 0) p[n] = (struct pollfd){jobs[j].out, POLLIN, 0}, who[n++] = 1000 + j, live++;
-        if (!live) break;   /* (the game and every child it gave a channel have gone) */
+        if (job.pid > 0) p[n] = (struct pollfd){job.out, POLLIN, 0}, who[n++] = 1000, live++;
+        if (!live) break;   /* (the game and its side channel have gone) */
         const int r = poll(p, (nfds_t)n, 500);
-        for (pid_t w; (w = waitpid(-1, NULL, WNOHANG)) > 0;)   /* (xdg-open and busctl reaped; curl's output is read to its end) */
-            for (int j = 0; j < JOBS; j++)
-                if (w == jobs[j].pid) jobs[j].reaped = 1;
+        for (pid_t w; (w = waitpid(-1, NULL, WNOHANG)) > 0;)   /* (xdg-open reaped; curl's output is read to its end) */
+            if (w == job.pid) job.reaped = 1;
         if (r < 0 && errno != EINTR) break;
         for (int k = 0; r > 0 && k < n; k++) {
             if (!p[k].revents) continue;
             if (who[k] < 100) {
                 if (channels[who[k]] == p[k].fd) serve(who[k], buf);
-            } else if (jobs[who[k] - 1000].out >= 0) {
-                Send *j = &jobs[who[k] - 1000];
+            } else if (job.out >= 0) {
+                Send *j = &job;
                 for (;;) {
                     char tmp[4096];
                     const ssize_t got = read(j->out, tmp, sizeof tmp);
@@ -915,8 +808,7 @@ int hos_broker_main(int argc, char **argv) {
                 }
             }
         }
-        for (int j = 0; j < JOBS; j++)
-            if (jobs[j].pid > 0 && now_ms() > jobs[j].until) send_done(&jobs[j], 1);
+        if (job.pid > 0 && now_ms() > job.until) send_done(&job, 1);
     }
     return 0;
 }

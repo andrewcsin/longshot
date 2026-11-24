@@ -325,7 +325,7 @@ def start_game(game, run_dir, data, env, prefix=(), timeout=900):
     profile = longshot_bridge.make_profile(os.path.join(data, "profile"), "tour")
     no_env = os.path.join(run_dir, "empty-env.txt")   # (HOS_ENV_FILE: not the folder's longshot_env.txt, as longshot_bridge's test profile)
     open(no_env, "w").close()
-    full = run_environ(os.environ, env)
+    full = longshot_bridge.test_run_env(run_environ(os.environ, env))
     full.update({"XDG_DATA_HOME": data, "HOS_INPUT_LIVE": live, "HOS_CONTROL": sock, "HOS_ENV_FILE": no_env,
                  "LONGSHOT_PROFILE": profile})
     exe = longshot_bridge.game_exe(game)

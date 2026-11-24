@@ -2,9 +2,10 @@
 //!
 //! [`run`] discovers the functions (`cfg`), places the hook sites (`sites`), lifts every function (this crate, the
 //! passes, the LLVM IR writer) into units cut by compile cost ([`units`]), writes the function table, the boot
-//! constants, the import stubs and the runtime ([`files`]), and keeps a key of everything that made them, so an
-//! unchanged lift is skipped and a changed one rewrites only the units it changed. The gen/ folder's contract is in
-//! docs/dev/reference/builder.md ("The gen/ folder").
+//! constants, the import stubs and the runtime ([`files`]) and the build's named locations (`locations.c`:
+//! [`sites::locations_c`]), and keeps a key of everything that made them, so an unchanged lift is skipped and a changed
+//! one rewrites only the units it changed. The gen/ folder's contract is in docs/dev/reference/builder.md ("The gen/
+//! folder").
 //!
 //! The game's edits (the hook sites, the supported build's patches, the entry hooks: the `edits` crate) are written into
 //! each function as it is built ([`edits::Edits`]), and each function's key holds its edits' key. An instruction the
@@ -173,7 +174,7 @@ const EDITS: &str = env!("EDITS_SOURCES");
 fn tables_key(k: &mut Key, tables: &Path, build_id: &str) -> Result<()> {
     let t = sites::Tables::new(tables);
     let id: String = build_id.to_ascii_lowercase().chars().take(40).collect();
-    for path in [t.definitions(), t.locations(&id), t.host_list()] {
+    for path in [t.definitions(), t.locations(&id), t.host_list(), t.game_list()] {
         if path.is_file() {
             k.file(tables, &path)?;
         } else {
@@ -230,6 +231,7 @@ fn base_key(o: &LiftOptions) -> String {
 const OTHER_FILES: &[&str] = &[
     "table.c",
     "imports.c",
+    "locations.c",
     "functions.txt",
     UNITS_FILE,
     EDITS_FILE,
@@ -726,6 +728,19 @@ pub fn run_with(o: &LiftOptions, r: &Reporter) -> Result<(LiftOutcome, Option<Ar
 
     let session = Session::new(o, image, &host, base, key.clone(), r)?;
     let s = &session;
+    // (the build's named locations, checked before anything is lifted: one that does not fit stops the lift, as a
+    // site does)
+    let named = match &o.tables {
+        Some(t) => sites::named(&sites::Tables::new(t), &s.image, &s.plan)
+            .map_err(|e| Error::format("the named locations", e.to_string()))?,
+        None => Vec::new(),
+    };
+    if !named.is_empty() {
+        r.log(format!(
+            "lift: {} named location(s), each a function the lift found or a datum in main's data",
+            named.len()
+        ));
+    }
     let instrument = s.instrument();
     let planned = &s.planned;
 
@@ -815,6 +830,7 @@ pub fn run_with(o: &LiftOptions, r: &Reporter) -> Result<(LiftOutcome, Option<Ar
     let mut out: Vec<(String, String)> = vec![
         ("table.c".into(), files::table_c(&s.plan)),
         ("imports.c".into(), imports),
+        ("locations.c".into(), sites::locations_c(&named)),
         ("functions.txt".into(), functions_text),
         (EDITS_FILE.into(), s.edits.list_text()),
         ("rt/a64_config.h".into(), files::config_h(&o.codegen)),

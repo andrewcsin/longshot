@@ -829,8 +829,9 @@ fn plan_renderer(i: &Inputs, p: &mut Plan, tracy_flags: &[String], _dirs: &[Path
     Ok(())
 }
 
-/// The lift's C files in gen/ (the function table, the import stubs, the boot constants, the runtime).
-pub const LIFT_C: [&str; 5] = ["table.c", "imports.c", "image.c", "rt/a64_rt.c", "rt/a64_fp.c"];
+/// The lift's C files in gen/ (the function table, the import stubs, the named locations, the boot constants, the
+/// runtime).
+pub const LIFT_C: [&str; 6] = ["table.c", "imports.c", "locations.c", "image.c", "rt/a64_rt.c", "rt/a64_fp.c"];
 
 /// The units `gen/units.txt` lists (`<file> <compile cost> <bytes> <key> <content sha1> <functions>` a line), by name:
 /// those alone are the game's, whatever other `.ll` files are there. A gen/ without the list was not lifted.

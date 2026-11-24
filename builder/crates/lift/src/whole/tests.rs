@@ -138,7 +138,8 @@ fn writes_every_file_and_they_compile() {
     assert_eq!(out.edited, 0);
     assert_eq!(out.units.len(), 2);
     let gen_dir = &o.gen_dir;
-    for f in ["table.c", "imports.c", "image.c", "functions.txt", UNITS_FILE, KEY_FILE, "rt/a64.h", "rt/a64_rt.c"] {
+    let c_files = ["table.c", "imports.c", "locations.c", "image.c", "rt/a64.h", "rt/a64_rt.c"];
+    for f in c_files.into_iter().chain(["functions.txt", UNITS_FILE, KEY_FILE]) {
         assert!(gen_dir.join(f).is_file(), "{f}");
     }
     let table = std::fs::read_to_string(gen_dir.join("table.c")).unwrap();
@@ -153,13 +154,60 @@ fn writes_every_file_and_they_compile() {
     assert_eq!(functions, format!("{F0:08x} 3 lifted_{F0:08x}.ll\n{F1:08x} 3 lifted_{F1:08x}.ll\n"));
     if let Some(cc) = clang() {
         let rt = gen_dir.join("rt");
-        for f in ["table.c", "imports.c", "image.c", "rt/a64_rt.c", "rt/a64_fp.c"] {
+        for f in ["table.c", "imports.c", "locations.c", "image.c", "rt/a64_rt.c", "rt/a64_fp.c"] {
             compiles(&cc, &gen_dir.join(f), &rt);
         }
         for u in &out.units {
             compiles(&cc, &gen_dir.join(format!("{}.ll", u.name)), &rt);
         }
     }
+}
+
+#[test]
+fn the_named_locations_are_checked_and_written_or_none() {
+    let dir = scratch("named");
+    let mut o = options(&dir);
+    run(&o, &quiet()).unwrap();
+    let none = std::fs::read_to_string(o.gen_dir.join("locations.c")).unwrap();
+    assert!(none.contains("hos_locations_resolved") && none.contains("return 0;"), "no tables: none\n{none}");
+
+    // (a function the lift found and a datum in main's read-only data)
+    let t = site_tables(&dir, "entry");
+    let locs = t.join("sites").join(BUILD).join("locations.toml");
+    let sites = std::fs::read_to_string(&locs).unwrap();
+    let named = format!(
+        "{sites}\n[[location]]\nname = \"t.fn\"\nfunction = \"f_{F0:08x}\"\n\
+         [[location]]\nname = \"t.datum\"\ndata = {:#x}\n",
+        BASE + 0x800
+    );
+    std::fs::write(&locs, &named).unwrap();
+    o.tables = Some(t.clone());
+    run(&o, &quiet()).unwrap();
+    let c = std::fs::read_to_string(o.gen_dir.join("locations.c")).unwrap();
+    let (datum, func) = (c.find("\"t.datum\"").unwrap(), c.find("\"t.fn\"").unwrap());
+    assert!(datum < func, "in name order: {c}");
+    assert!(c.contains(&format!("{:#x}ULL", BASE + 0x800)) && c.contains(&format!("{F0:#x}ULL")), "{c}");
+    if let Some(cc) = clang() {
+        compiles(&cc, &o.gen_dir.join("locations.c"), &o.gen_dir.join("rt"));
+    }
+
+    // (the game's list names them: one it has not stops the lift)
+    let list = t.join("crates").join("oot").join("src");
+    std::fs::create_dir_all(&list).unwrap();
+    std::fs::write(list.join("locations.rs"), "locations! {\n    t_fn = \"t.fn\",\n}\n").unwrap();
+    let e = run(&o, &quiet()).unwrap_err().to_string();
+    assert!(e.contains("t.datum") && e.contains("locations.rs has no t_datum"), "{e}");
+    std::fs::write(list.join("locations.rs"), "locations! {\n    t_fn = \"t.fn\",\n    t_datum = \"t.datum\",\n}\n")
+        .unwrap();
+    run(&o, &quiet()).unwrap();
+
+    // (a datum in the code, a function the lift did not find: each named)
+    std::fs::write(&locs, named.replace(&format!("{:#x}", BASE + 0x800), &format!("{F1:#x}"))).unwrap();
+    let e = run(&o, &quiet()).unwrap_err().to_string();
+    assert!(e.contains("t.datum") && e.contains("not in main's data"), "{e}");
+    std::fs::write(&locs, named.replace(&format!("f_{F0:08x}"), &format!("f_{HOOK:08x}"))).unwrap();
+    let e = run(&o, &quiet()).unwrap_err().to_string();
+    assert!(e.contains("t.fn") && e.contains("not a function the lift found"), "{e}");
 }
 
 #[test]

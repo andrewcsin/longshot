@@ -69,6 +69,10 @@ pub struct Game {
     pub dt: Option<f64>,
     /// The renderer.
     pub renderer: Arc<FakeRenderer>,
+    /// The content stage's result (`game.content`), `None` before it ran or with no content module.
+    pub content: Option<serde_json::Value>,
+    /// The network's servers (`game.net`).
+    pub net: super::net::Net,
 }
 
 /// The runner's report of one test: its JSON (runner.js's result, with `total`, the tests the filter keeps).
@@ -146,6 +150,8 @@ impl Session {
             camera: super::camera::Camera::default(),
             rings: rings.clone(),
             renderer,
+            content: None,
+            net: super::net::Net::default(),
         };
         Self { main, services, scripts, game: Rc::new(RefCell::new(game)), rings, echoed: 0 }
     }
@@ -229,6 +235,26 @@ impl Session {
         self.services.set_resolved(vec![(id.clone(), Arc::clone(&manifest))]);
         self.services.perms.get_mut().listed(id.as_str(), Some(list.as_str()), false);
         self.services.set_mod_root(&id, Some(root.clone()));
+        // (the content stage: once, before the entry, as the loader runs it at the game's start; its module runs with
+        // the mod's grants, every permission it requires among them)
+        if let Some(module) = manifest.content.clone()
+            && self.game.borrow().content.is_none()
+        {
+            let missing: Vec<&str> =
+                manifest.all_permissions().filter(|(p, optional)| !optional && !names.contains(p)).map(|(p, _)| p).collect();
+            let report = if missing.is_empty() {
+                self.services.perms.get_mut().started(id.as_str(), grants.clone());
+                let lang = manifest.default_language.clone().unwrap_or_default();
+                let saved = grants.has("save.flags");
+                let r = super::content::stage(&self.services, &id, &root, &module, &lang, saved);
+                self.services.perms.get_mut().gone(id.as_str());
+                r
+            } else {
+                serde_json::json!({ "names": {}, "results": [], "plan": null, "outputs": {}, "problems": [],
+                    "error": format!("it waits for the player to grant: {}", missing.join(", ")) })
+            };
+            self.game.borrow_mut().content = Some(report);
+        }
         self.services.mod_starting(&self.main, &id, &manifest, &grants, false);
         for (key, json) in settings {
             self.services.menu_setting(&self.main, id.as_str(), &key, Some(json.as_str()));

@@ -1,0 +1,99 @@
+//! The fake game's content stage: a mod's content module (mod.json's `"content"`) run once before its entry, as the
+//! game's loader runs it (`api::loader::stage`): the same services (`content_begin`, `content_end`), the script
+//! crate's content runtime, and the content crate's outputs. What is the fake game's own is the RomFS the outputs name
+//! (the default one `longshot-mod test` has always had: [`ROMFS`]), and that nothing is written: a test reads the
+//! outputs (`game.content`: `{ names, results, plan, outputs, problems, error }`).
+
+use std::path::Path;
+
+use api::ModId;
+use api::script::{ContentModule, ContentRunner};
+use api::services::Services;
+use content::plan::{Content, Game, GameFiles, GameModel, OutputFile};
+use serde_json::{Map, Value as J, json};
+
+/// The fake RomFS's files the outputs name (lib/fake-content.js's DEFAULT_ROMFS).
+struct Romfs {
+    mals: &'static [&'static str],
+    actor_info: &'static str,
+    game_actor_info: &'static str,
+    pouch_actor_info: &'static str,
+    flags: &'static str,
+}
+
+const ROMFS: Romfs = Romfs {
+    mals: &["Mals/USen.Product.100.sarc.zs"],
+    actor_info: "RSDB/ActorInfo.Product.100.rstbl.byml.zs",
+    game_actor_info: "RSDB/GameActorInfo.Product.100.rstbl.byml.zs",
+    pouch_actor_info: "RSDB/PouchActorInfo.Product.100.rstbl.byml.zs",
+    flags: "GameData/GameDataList.Product.100.byml.zs",
+};
+
+/// The fake game's files: every actor and model has a model of its own name; no file is there to read.
+struct FakeFiles;
+
+impl GameFiles for FakeFiles {
+    fn model_of(&self, name: &str) -> Result<GameModel, String> {
+        let (project, fmdb) = name.split_once('.').unwrap_or((name, name));
+        Ok(GameModel { project: project.to_owned(), fmdb: fmdb.to_owned() })
+    }
+
+    fn file(&self, _path: &str) -> Option<Vec<u8>> {
+        None
+    }
+}
+
+/// The stage's result, as `game.content` gives it, with an error.
+fn failed(why: &str) -> J {
+    json!({ "names": {}, "results": [], "plan": null, "outputs": {}, "problems": [], "error": why })
+}
+
+/// One mod's content stage: its module run (its grants started by the caller, as the loader checks them), its
+/// declarations kept in `services` for its scripts, and its outputs made.
+pub fn stage(services: &Services, id: &ModId, root: &Path, module: &str, lang: &str, allow_saved: bool) -> J {
+    services.content_begin(id, lang, allow_saved);
+    let mut runner = script::ContentModules::new(script::NATIVES);
+    if let Err(why) = runner.run(services, &ContentModule { id, root, module, system: false }) {
+        services.content_abort();
+        return failed(&why);
+    }
+    let Some(c) = services.content_end() else { return failed("the content stage ended with nothing") };
+    report(&c)
+}
+
+fn report(c: &Content) -> J {
+    let mut names = Map::new();
+    let mut results = Vec::new();
+    for e in c.entries() {
+        if !e.id.is_empty() && matches!(e.kind.name(), "item" | "actor") {
+            names.insert(e.id.to_owned(), J::String(e.name.to_owned()));
+        }
+        results.push(json!({ "kind": e.kind.name(), "id": e.id, "name": e.name }));
+    }
+    let plan = serde_json::from_str::<J>(&c.plan()).unwrap_or(J::Null);
+    let game = Game {
+        mals: ROMFS.mals,
+        actor_info: Some(ROMFS.actor_info),
+        game_actor_info: Some(ROMFS.game_actor_info),
+        pouch_actor_info: Some(ROMFS.pouch_actor_info),
+        game_data_list: Some(ROMFS.flags),
+        pouch_table: None,
+        files: Some(&FakeFiles),
+    };
+    let (outputs, error) = match c.outputs(&game) {
+        Ok(o) => (o, J::Null),
+        Err(e) => (Vec::new(), J::String(e.to_string())),
+    };
+    let mut out = Map::new();
+    for o in outputs {
+        let v = match o.file {
+            OutputFile::Copy { from } => json!({ "from": from }),
+            OutputFile::Bytes(b) => {
+                let text = String::from_utf8_lossy(&b).into_owned();
+                if o.path.ends_with(".json") { serde_json::from_str(&text).unwrap_or(J::String(text)) } else { J::String(text) }
+            }
+        };
+        out.insert(o.path, v);
+    }
+    json!({ "names": names, "results": results, "plan": plan, "outputs": out, "problems": [], "error": error })
+}

@@ -252,6 +252,7 @@ impl World {
         w.make_clock();
         w.make_events();
         w.make_items();
+        super::net::Net::start();
         w.set_mode(Mode::Title);
         w
     }

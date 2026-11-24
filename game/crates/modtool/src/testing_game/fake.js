@@ -26,8 +26,109 @@
     return m ? named(new Error(m[2]), m[1]) : new Error(String(why));
   }
 
+  // ---- the network's servers a test scripts (game.net.server): told after each frame what the mods opened, sent and
+  // closed (net.rs takes it from the engine); what they answer is the engine's at the next frame's poll ----
+
+  const servers = new Map();   // (origin -> server)
+  const sockets = new Map();   // (connection -> its server's socket)
+
+  function makeServer(origin, local) {
+    const connectFns = [];
+    const server = {
+      origin, local, sockets: [], requests: [],
+      on(event, fn) {
+        if (event === "connect")
+          connectFns.push(fn);
+        return server;
+      },
+      route() { return server; },
+    };
+    Object.defineProperty(server, "_connect", { value: connectFns });
+    return server;
+  }
+
+  function makeSocket(ev) {
+    const fns = { message: [], close: [] };
+    const s = {
+      url: ev.url, protocols: ev.protocols, protocol: "", open: false, messages: [],
+      on(event, fn) {
+        (fns[event] ?? []).push(fn);
+        return s;
+      },
+      send(data) {
+        if (s.open)
+          call("netPush", typeof data === "string" ? { conn: ev.conn, type: "message", text: data }
+            : { conn: ev.conn, type: "message", bytes: Array.from(data) });
+        return s;
+      },
+      close(code = 1000, reason = "") {
+        if (s.open) {
+          s.open = false;
+          call("netPush", { conn: ev.conn, type: "close", code, reason });
+        }
+        return s;
+      },
+    };
+    Object.defineProperty(s, "_fns", { value: fns });
+    return s;
+  }
+
+  function netStep() {
+    for (const ev of call("netTake")) {
+      if (ev.type === "open") {
+        const server = servers.get(ev.origin);
+        if (!server || ev.fetch) {
+          call("netPush", { conn: ev.conn, type: "close", code: 1006, reason: "" });
+          continue;
+        }
+        const s = makeSocket(ev);
+        server.sockets.push(s);
+        let ok = true;
+        for (const f of server._connect)
+          if (f(s) === false)
+            ok = false;
+        if (!ok) {
+          call("netPush", { conn: ev.conn, type: "close", code: 1006, reason: "the server refused the handshake" });
+          continue;
+        }
+        s.open = true;
+        sockets.set(ev.conn, s);
+        call("netPush", { conn: ev.conn, type: "opened", protocol: s.protocol });
+      } else if (ev.type === "message") {
+        const s = sockets.get(ev.conn);
+        if (!s)
+          continue;
+        const m = { text: ev.text ?? null, bytes: ev.bytes === null ? null : new Uint8Array(ev.bytes) };
+        s.messages.push(m);
+        for (const f of s._fns.message)
+          f(m);
+      } else if (ev.type === "close") {
+        const s = sockets.get(ev.conn);
+        if (!s)
+          continue;
+        sockets.delete(ev.conn);
+        s.open = false;
+        for (const f of s._fns.close)
+          f(ev.code, ev.reason);
+      }
+    }
+  }
+
+  const net = Object.freeze({
+    server(origin, { local = false } = {}) {
+      const key = String(origin).replace(/\/+$/, "");
+      if (!servers.has(key)) {
+        servers.set(key, makeServer(key, !!local));
+        call("netServer", { origin: key, local: !!local });
+      }
+      return servers.get(key);
+    },
+  });
+
   let startWaiters = [];
   function stepped(kind, info) {
+    if (kind === "frame" || kind === "stop")
+      netStep();
     if (kind === "start") {
       const w = startWaiters;
       startWaiters = [];
@@ -635,6 +736,8 @@
       },
       get actorWrites() { return call("actorWrites"); },
       get grants() { return call("grants"); },
+      get content() { return call("content"); },
+      get net() { return net; },
       checkPlace(id, { resets = false } = {}) {
         call("checkPlace", { id, resets });
         return self();

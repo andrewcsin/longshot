@@ -433,7 +433,12 @@
     }
     // (a fake game steps the runner itself, after each whole frame: a test resumes once the frame is done)
     if (fake)
-      native.onStep((kind, info) => kind === "frame" ? tick() : fake.stepped(kind, JSON.parse(info)));
+      native.onStep((kind, info) => {
+        // (the fake game's own part of the frame first: its network's servers answer what the frame sent)
+        fake.stepped(kind, JSON.parse(info));
+        if (kind === "frame")
+          tick();
+      });
     else
       api.game.frame.on(tick);
 

@@ -318,6 +318,14 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
             Ok(J::Null)
         }
         "actorWrites" => Ok(J::Array(g.world.actor_writes.clone())),
+        "content" => Ok(g.content.clone().unwrap_or(J::Null)),
+        "netServer" => {
+            let origin = str_of(&a["origin"], "net.server(origin): the server's origin")?;
+            g.net.server(origin, a["local"].as_bool().unwrap_or(false));
+            Ok(J::Null)
+        }
+        "netTake" => Ok(g.net.take()),
+        "netPush" => super::net::Net::push(a).map(|()| J::Null),
         "grants" => {
             let grants = services.map(|s| s.grants_of(g.id.as_str())).unwrap_or_default();
             let state = |c| match c {

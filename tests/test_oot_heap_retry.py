@@ -16,6 +16,9 @@ size, parent, a vtable with tryAlloc and getFreeSize) and a stand-in for the gam
   game: the same calls with the same arguments and the same registers, for a refusal or not and a null or not (x30 aside where
   the patch made no call under HOS_GPU_ALLOC_TEST_FAIL: the hook's x30 is the return address, as a call leaves it).
 
+Transition check: main's text-patch C kept here as the oracle shows the sites do what it did; remove it once a
+deliberate behaviour change needs it.
+
 python -I -B tests/test_oot_heap_retry.py [--cc clang] [--cargo cargo]
 """
 import argparse

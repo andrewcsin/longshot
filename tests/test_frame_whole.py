@@ -14,6 +14,9 @@ replace site on its cut (fcvtzs or fcvtzu of s0); the seven are built with their
 side, with the text patch's lines they replaced (nx2/oot_patches.py patch_whole_frames on main), over stand-ins that log each
 call to the host: the same registers and the same calls; with a site's flag off, the game's own cut.
 
+Transition check: main's text-patch C kept here as the oracle shows the sites do what it did; remove it once a
+deliberate behaviour change needs it.
+
 python -I -B tests/test_frame_whole.py [--cc clang] [--cargo cargo]
 """
 import argparse

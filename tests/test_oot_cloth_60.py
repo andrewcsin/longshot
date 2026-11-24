@@ -21,6 +21,9 @@ and with the switch unset or 0, every frame; a clock that went back solves at on
 job leaves the stack pointer as it was and returns 0. The site is the job's entry and can return; the text patch it replaced
 (OLD below, as main had it) and the hook give the same frames in every case.
 
+Transition check: main's text-patch C kept here as the oracle shows the sites do what it did; remove it once a
+deliberate behaviour change needs it.
+
 python -I -B tests/test_oot_cloth_60.py [--cc clang] [--cargo cargo]
 """
 import argparse

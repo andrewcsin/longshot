@@ -12,6 +12,9 @@ The site: a branch site on the request's second test (tbz w8, #1 past the ask) w
 only when the flag is set. The step is built with the hook as the lift lowers it (tests/sitehooks.py) and, side by side, with the text patch it replaced (OLD, as
 main had it): for every flag and answer the same way out and the same asks of the host.
 
+Transition check: main's text-patch C kept here as the oracle shows the sites do what it did; remove it once a
+deliberate behaviour change needs it.
+
 python -I -B tests/test_tex_compact.py [--cc clang] [--cargo cargo]
 """
 import argparse

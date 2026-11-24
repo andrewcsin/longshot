@@ -33,6 +33,9 @@ The sites replaced text patches (nx2/oot_patches.py patch_sound_job, patch_bgm_t
 deleted): the job and the update are each built with the lowered hooks and, side by side, with the patches' lines as main had
 them (OLD_*), over stand-ins that log every call to the host: the same registers, the same calls with the same arguments.
 
+Transition check: main's text-patch C kept here as the oracle shows the sites do what it did; remove it once a
+deliberate behaviour change needs it.
+
 python -I -B tests/test_high_fps_fixes.py [--cc clang] [--cargo cargo]
 """
 import argparse

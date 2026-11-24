@@ -18,6 +18,9 @@ entries) and stand-ins for the game's "was it written" and for the branch that r
 - HOS_VOICE_OPTION_FOLLOW=0: the game's answer alone, as shipped (the saved choice is not applied);
 - the site is the update's call alone (another caller of f_80a9d1c0 is left), in the supported build's table.
 
+Transition check: main's text-patch C kept here as the oracle shows the sites do what it did; remove it once a
+deliberate behaviour change needs it.
+
 python -I -B tests/test_oot_voice_option.py [--cc clang] [--cargo cargo]
 """
 import argparse

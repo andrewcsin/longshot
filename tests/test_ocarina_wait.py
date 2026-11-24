@@ -11,6 +11,9 @@ sites' hooks as the lift lowers them (tests/sitehooks.py) (after an instruction,
 patch's edits of the form main made them (OLD_EDITS), and run over every input kind, flag byte, mode, context and owner: the same wait, kind and beat, and the
 same registers. The input kinds that arm the note buttons are the ocarina's performances (13, a dialogue's, is not).
 
+Transition check: main's text-patch C kept here as the oracle shows the sites do what it did; remove it once a
+deliberate behaviour change needs it.
+
 python -I -B tests/test_ocarina_wait.py [--cc clang] [--cargo cargo]
 """
 import argparse

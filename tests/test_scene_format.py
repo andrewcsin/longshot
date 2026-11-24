@@ -6,6 +6,9 @@ makes the R11G11B10F choice (26) RGBA16F (44) while hos_scene_rgba16f is set, wh
 the hook as the lift lowers it (tests/sitehooks.py) and, side by side, with the text patch it replaced (as main had it): the same formats for
 every flag and setting. The lifted text here is made up in the lift's shape, not the game's.
 
+Transition check: main's text-patch C kept here as the oracle shows the sites do what it did; remove it once a
+deliberate behaviour change needs it.
+
 python -I -B tests/test_scene_format.py [--cc gcc]
 """
 import argparse

@@ -27,6 +27,9 @@ playbacks:
   without the fix).
 No game files or lifted function body are used.
 
+Transition check: main's text-patch C kept here as the oracle shows the sites do what it did; remove it once a
+deliberate behaviour change needs it.
+
 python -I -B tests/test_song_note_cue.py [--cc clang] [--cargo cargo]
 """
 import argparse

@@ -10,6 +10,9 @@ Checked here, game-free: the sites are where the patch was, and the block betwee
 the patch's lines side by side, leaves the same registers, the same guest memory and the same hos_res_module for the fixed path
 on and off, scales that are and are not the chosen one, a 0 at +0xe50, and every flag.
 
+Transition check: main's text-patch C kept here as the oracle shows the sites do what it did; remove it once a
+deliberate behaviour change needs it.
+
 python -I -B tests/test_fixed_scale_sites.py [--cc gcc]
 """
 import argparse

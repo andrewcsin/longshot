@@ -19,6 +19,9 @@ the switches as stand-ins) and run frame by frame, carrying the blend frames fro
   the fix).
 No game files or lifted function body are used.
 
+Transition check: main's text-patch C kept here as the oracle shows the sites do what it did; remove it once a
+deliberate behaviour change needs it.
+
 python -I -B tests/test_horse_jump_step.py [--cc gcc]
 """
 import argparse

@@ -9,6 +9,9 @@ rate. The recording counter resets between events; its fraction belongs to the
 counter, not one update or function. The separate x12 recording cut stays unchanged.
 No game data, save, audio or GPU is needed.
 
+Transition check: main's text-patch C kept here as the oracle shows the sites do what it did; remove it once a
+deliberate behaviour change needs it.
+
 python -I -B tests/test_scarecrow_timing.py [--cc clang] [--cargo cargo]
 """
 import argparse

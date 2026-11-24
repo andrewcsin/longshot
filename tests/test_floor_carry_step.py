@@ -21,6 +21,9 @@ patch's branch it replaced (OLD, as main had it), each compiled with hos_oot_flo
   without the fix).
 No game files or lifted function body are used.
 
+Transition check: main's text-patch C kept here as the oracle shows the sites do what it did; remove it once a
+deliberate behaviour change needs it.
+
 python -I -B tests/test_floor_carry_step.py [--cc clang] [--cargo cargo]
 """
 import argparse

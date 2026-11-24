@@ -11,6 +11,9 @@ finite arithmetic and helper selection, not guest exception flags (the hooks cal
 the runtime's exact helpers, recomp_fpe_*, the patch the lift's fast ones, which
 fall back to those: here both are the same stand-ins).
 
+Transition check: main's text-patch C kept here as the oracle shows the sites do what it did; remove it once a
+deliberate behaviour change needs it.
+
 python -I -B tests/test_saved_turn_rate.py [--cc clang] [--cargo cargo]
 """
 import argparse

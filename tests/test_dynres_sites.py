@@ -8,6 +8,9 @@ the sites are in the table where the patch was, the host gives them the callback
 and the hooks as the lift lowers them (tests/sitehooks.py), with those callbacks, run side by side over every flag and setting, leave the same
 registers, the same count of dynamic frames and take the same path.
 
+Transition check: main's text-patch C kept here as the oracle shows the sites do what it did; remove it once a
+deliberate behaviour change needs it.
+
 python -I -B tests/test_dynres_sites.py [--cc clang] [--cargo cargo]
 """
 import argparse

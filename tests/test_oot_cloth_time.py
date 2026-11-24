@@ -18,6 +18,9 @@ setup twice from the same context, for HOS_FPS_CLOTH unset, 1, yes, 0 and off. E
 context left as it was and the second setup the same as the first. The setup with the text patch the site replaced (OLD_LOAD,
 as main had it in place of the load) gives the same frame data in every case.
 
+Transition check: main's text-patch C kept here as the oracle shows the sites do what it did; remove it once a
+deliberate behaviour change needs it.
+
 python -I -B tests/test_oot_cloth_time.py [--cc clang] [--cargo cargo]
 """
 import argparse

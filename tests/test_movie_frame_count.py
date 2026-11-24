@@ -9,6 +9,9 @@ while it does (HOS_FPS_MOVIE=0: 1 then too, for comparisons). The update is buil
 side by side, with the text patch it replaced (OLD, as main had it): both pass the same checks, and the game's own count fails
 them. A game version with no site table keeps its own code.
 
+Transition check: main's text-patch C kept here as the oracle shows the sites do what it did; remove it once a
+deliberate behaviour change needs it.
+
 python -I -B tests/test_movie_frame_count.py [--cc gcc]
 """
 import argparse

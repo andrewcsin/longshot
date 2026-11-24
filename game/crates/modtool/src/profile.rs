@@ -42,6 +42,7 @@ use std::path::{Path, PathBuf};
 use api::loader::list::ModsList;
 use api::loader::trust;
 use api::manifest::{self, ModManifest, Reader};
+use mod_store::{FolderFiles, ModFiles, PackageFiles, PinState, RecordFiles, Store};
 use serde::de::{Deserialize, Deserializer, MapAccess, Visitor};
 use serde_json::value::RawValue;
 
@@ -61,11 +62,11 @@ pub const VERSION: u64 = 1;
 /// The most bytes of a `profile.json` (a thousand mods are about 60 KB).
 pub const FILE_MAX: usize = 1 << 20;
 /// The most bytes of a `mod.json` read.
-const MANIFEST_MAX: usize = api::loader::MANIFEST_MAX;
-/// The most bytes of a file of a package read to hash it.
-const PACKAGE_FILE_MAX: usize = 512 << 20;
-/// The most bytes of a code file read (the loader's most for an ExeFS patch file).
-const CODE_FILE_MAX: usize = 64 << 20;
+const MANIFEST_MAX: u64 = api::loader::MANIFEST_MAX as u64;
+/// The most bytes of a `sites.toml` read (the loader's).
+const SITES_MAX: u64 = 1 << 20;
+/// The most bytes of an ExeFS patch file or code module read (the loader's).
+const EXEFS_FILE_MAX: u64 = 64 << 20;
 
 /// Why a profile could not be read or changed.
 #[derive(Debug, thiserror::Error)]
@@ -98,6 +99,9 @@ pub enum ProfileError {
     /// A change the profile does not take (a mod twice, a path out of its `mods/`).
     #[error("{0}")]
     Refused(String),
+    /// The mod store, or a mod's files through it, could not be read.
+    #[error("{0}")]
+    Store(mod_store::Error),
 }
 
 impl ProfileError {
@@ -109,7 +113,8 @@ impl ProfileError {
         Self::Unreadable { path: path.into(), why: why.into() }
     }
 
-    /// The op's error code: `busy` (locked), `profile_unreadable` (#2286's name), `not_found`, `refused`, `failed`.
+    /// The op's error code: `busy` (locked), `profile_unreadable` (#2286's name), `not_found`, `refused`,
+    /// `hash_mismatch` (a store's blob), `failed`.
     #[must_use]
     pub fn code(&self) -> &'static str {
         match self {
@@ -117,6 +122,7 @@ impl ProfileError {
             Self::Unreadable { .. } => "profile_unreadable",
             Self::NotFound(_) => "not_found",
             Self::Refused(_) => "refused",
+            Self::Store(e) => e.code(),
             Self::NoProfile | Self::Io { .. } => "failed",
         }
     }
@@ -595,38 +601,67 @@ fn check_manual_path(path: &str) -> Result<()> {
 
 // ---- a mod's files
 
-/// Where a mod's files are.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ModFiles {
-    /// A folder with its `mod.json`.
-    Folder(PathBuf),
-    /// An `.lsmod` (or a `.zip` with `mod.json` at its root).
-    Package(PathBuf),
+/// A profile's mod's files, read through the mod store's readers wherever they are.
+pub enum Files {
+    /// A source mod's release, read through the store's record.
+    Store(Box<mod_store::RecordFiles>),
+    /// A manual mod's folder in the profile's `mods/` (its shipped files, [`crate::files::ships`]).
+    Folder(mod_store::FolderFiles),
+    /// A manual mod's `.lsmod` in the profile's `mods/`.
+    Package(Box<mod_store::PackageFiles>),
 }
 
-/// Where the store keeps a source mod's files: its release's folder, `None` when the store does not hold it.
-///
-/// TODO(mt-store): the store's lookup (`mod-store`'s record of `id` at `version` with content hash `hash`, under the
-/// builder's cache). Until it is in this crate, no source mod's files are found: `request_trust` answers `not_found`
-/// for one, `set_mods` takes a source mod as code (`code_changed`), and `resolve` does not see the store's mods.
+impl std::fmt::Debug for Files {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let kind = match self {
+            Files::Store(_) => "Store",
+            Files::Folder(_) => "Folder",
+            Files::Package(_) => "Package",
+        };
+        f.debug_struct("Files").field("kind", &kind).field("hash", &self.files().hash()).finish()
+    }
+}
+
+impl Files {
+    /// The reader.
+    #[must_use]
+    pub fn files(&self) -> &dyn ModFiles {
+        match self {
+            Files::Store(r) => &**r,
+            Files::Folder(r) => r,
+            Files::Package(r) => &**r,
+        }
+    }
+
+    /// Where a source mod's release came from (its source's URL), as the store's record says.
+    #[must_use]
+    pub fn source_url(&self) -> Option<&str> {
+        match self {
+            Files::Store(r) => Some(r.record().source.url.as_str()),
+            Files::Folder(_) | Files::Package(_) => None,
+        }
+    }
+
+    /// A file's bytes (a store's checked against its blob's hash).
+    fn read(&self, path: &str, max: u64) -> Result<Vec<u8>> {
+        match self {
+            Files::Store(r) => r.read_verified(path, max),
+            other => other.files().read(path, max),
+        }
+        .map_err(ProfileError::Store)
+    }
+}
+
+/// The builder's mod store (in its cache).
 #[must_use]
-pub fn store_files(cx: &BuilderCx<'_>, id: &str, version: &str, hash: &str) -> Option<ModFiles> {
-    let _ = (cx, id, version, hash);
-    None
+pub fn store(cx: &BuilderCx<'_>) -> Store {
+    Store::in_cache(&cx.cache_dir)
 }
 
-/// Every manifest the store holds, for `resolve`.
-///
-/// TODO(mt-store): the store's records. Until then, none.
-#[must_use]
-pub fn store_manifests(cx: &BuilderCx<'_>) -> Vec<ModManifest> {
-    let _ = cx;
-    Vec::new()
-}
-
-/// Where an entry's files are: a manual mod's in the profile (never a link), a source mod's the store's
-/// ([`store_files`]).
-pub fn files_of(cx: &BuilderCx<'_>, profile: &Path, entry: &Entry) -> Result<ModFiles> {
+/// Where an entry's files are: a manual mod's in the profile's `mods/` (a folder or a package of its own, never a
+/// link), a source mod's the store's release with the pinned content hash. A release the store does not hold whole
+/// (a cleared cache, another hash under the version) is [`ProfileError::NotFound`]: an install fetches it again.
+pub fn files_of(cx: &BuilderCx<'_>, profile: &Path, entry: &Entry) -> Result<Files> {
     let id = entry.id();
     match entry.pin() {
         Some(Pin::Manual { path }) => {
@@ -635,17 +670,45 @@ pub fn files_of(cx: &BuilderCx<'_>, profile: &Path, entry: &Entry) -> Result<Mod
             let meta = std::fs::symlink_metadata(&at)
                 .map_err(|_| ProfileError::NotFound(format!("{id}: {path} is not in the profile")))?;
             if meta.is_dir() {
-                Ok(ModFiles::Folder(at))
+                Ok(Files::Folder(FolderFiles::open_with(&at, crate::files::ships).map_err(ProfileError::Store)?))
             } else if meta.is_file() {
-                Ok(ModFiles::Package(at))
+                Ok(Files::Package(Box::new(PackageFiles::open(&at, None).map_err(ProfileError::Store)?)))
             } else {
                 Err(ProfileError::Refused(format!("{id}: {path} is a link (a mod is a folder or a file of its own)")))
             }
         }
-        Some(Pin::Source { version, hash }) => store_files(cx, &id, &version, &hash)
-            .ok_or_else(|| ProfileError::NotFound(format!("{id}: the store does not hold {version} ({hash})"))),
+        Some(Pin::Source { version, hash }) => {
+            let s = store(cx);
+            let missing = |why: String| ProfileError::NotFound(format!("{id} {version}: {why}: install it again"));
+            match s.check_pin(&id, &version, &hash).map_err(ProfileError::Store)? {
+                PinState::Ready(record) => Ok(Files::Store(Box::new(
+                    RecordFiles::new(record, s.blobs().clone()).map_err(ProfileError::Store)?,
+                ))),
+                PinState::NoRecord => Err(missing("not in the mod store".into())),
+                PinState::OtherHash(r) => Err(missing(format!(
+                    "the store holds it with another content hash ({}, the profile pins {hash})",
+                    r.hash
+                ))),
+                PinState::MissingBlobs { missing: m, .. } => {
+                    Err(missing(format!("{} of its files are not in the store (a cleared cache)", m.len())))
+                }
+            }
+        }
         None => Err(ProfileError::NotFound(format!("{id}: its entry pins no release and no path"))),
     }
+}
+
+/// Every manifest the store holds (each release, its `mod.json` read through its record), for `resolve`. A record
+/// that cannot be read, or a manifest that is not one, is left out (the loader would not load it either).
+#[must_use]
+pub fn store_manifests(cx: &BuilderCx<'_>) -> Vec<ModManifest> {
+    let s = store(cx);
+    let Ok(records) = s.records() else { return Vec::new() };
+    records
+        .into_iter()
+        .filter_map(|r| RecordFiles::new(r, s.blobs().clone()).ok())
+        .filter_map(|r| manifest_of(&Files::Store(Box::new(r))).ok())
+        .collect()
 }
 
 /// What the tools need to know of a mod's files to trust it.
@@ -653,9 +716,9 @@ pub fn files_of(cx: &BuilderCx<'_>, profile: &Path, entry: &Entry) -> Result<Mod
 pub struct ModInfo {
     /// Its manifest.
     pub manifest: ModManifest,
-    /// Its content hash ([`crate::hash`]).
+    /// Its content hash ([`crate::hash`]): a store release's record's, a manual mod's as it was read now.
     pub content_hash: String,
-    /// Its code files (api::loader::folder_code_files'), empty for a mod without code.
+    /// Its code files ([`code_of`]), empty for a mod without code.
     pub code: Vec<(String, Vec<u8>)>,
 }
 
@@ -667,49 +730,34 @@ impl ModInfo {
     }
 }
 
-/// A mod's manifest, content hash and code files, read as the game's loader reads them.
-pub fn inspect(files: &ModFiles) -> Result<ModInfo> {
-    match files {
-        ModFiles::Folder(dir) => {
-            let mpath = dir.join("mod.json");
-            let text =
-                read_file(&mpath, MANIFEST_MAX)?.ok_or_else(|| ProfileError::unreadable(&mpath, "there is none"))?;
-            let manifest =
-                manifest::parse(&text, Reader::Player).map_err(|e| ProfileError::unreadable(&mpath, e.to_string()))?;
-            let content_hash = crate::hash::of_dir(dir).map_err(|e| ProfileError::unreadable(dir, e.to_string()))?;
-            let exefs = manifest.lists("exefs");
-            let mut code = Vec::new();
-            for f in crate::files::shipped(dir).map_err(|e| ProfileError::unreadable(dir, e.to_string()))? {
-                if api::loader::is_code_file(&f.rel, exefs) {
-                    let bytes = read_file(&f.path, CODE_FILE_MAX)?.unwrap_or_default();
-                    code.push((f.rel, bytes));
-                }
-            }
-            Ok(ModInfo { manifest, content_hash, code })
-        }
-        ModFiles::Package(path) => {
-            let bad = |why: String| ProfileError::unreadable(path, why);
-            let a = content::archive::Archive::open(path, None).map_err(|e| bad(e.to_string()))?;
-            let read = |name: &str, max: usize| -> Option<Result<Vec<u8>>> {
-                a.find(name).map(|i| a.read(i, max).map_err(|e| bad(format!("{name}: {e}"))))
-            };
-            let text = read("mod.json", MANIFEST_MAX).ok_or_else(|| bad("it has no mod.json at its root".into()))??;
-            let manifest = manifest::parse(&text, Reader::Player).map_err(|e| bad(format!("mod.json: {e}")))?;
-            let mut shipped = Vec::new();
-            for i in 0..a.count() {
-                if a.is_folder(i) {
-                    continue;
-                }
-                let Some(name) = a.name(i).filter(|n| crate::files::ships(n)) else { continue };
-                let bytes = a.read(i, PACKAGE_FILE_MAX).map_err(|e| bad(format!("{name}: {e}")))?;
-                shipped.push((name.to_owned(), bytes));
-            }
-            let content_hash = crate::hash::of_files(shipped.iter().map(|(n, b)| (n.as_str(), b.as_slice())));
-            // (a package's code is its sites.toml alone, as the loader reads it)
-            let code = shipped.into_iter().filter(|(n, _)| n == "sites.toml").collect();
-            Ok(ModInfo { manifest, content_hash, code })
+/// A mod's manifest, read as the game's loader reads a player's mod.
+pub fn manifest_of(files: &Files) -> Result<ModManifest> {
+    let text = files.read("mod.json", MANIFEST_MAX)?;
+    manifest::parse(&text, Reader::Player)
+        .map_err(|e| ProfileError::Unreadable { path: PathBuf::from("mod.json"), why: e.to_string() })
+}
+
+/// A mod's code files, by the loader's rule (`api::loader::is_code_file`), in the order of their paths' bytes: its
+/// `sites.toml`, and when its manifest lists `exefs` its ExeFS patches and code modules (a package's never: the loader
+/// does not read them from one).
+pub fn code_of(files: &Files, manifest: &ModManifest) -> Result<Vec<(String, Vec<u8>)>> {
+    let exefs = !matches!(files, Files::Package(_)) && manifest.lists("exefs");
+    let mut out = Vec::new();
+    for f in files.files().files() {
+        if api::loader::is_code_file(&f.path, exefs) {
+            let max = if f.path == "sites.toml" { SITES_MAX } else { EXEFS_FILE_MAX };
+            out.push((f.path.clone(), files.read(&f.path, max)?));
         }
     }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(out)
+}
+
+/// A mod's manifest, content hash and code files.
+pub fn inspect(files: &Files) -> Result<ModInfo> {
+    let manifest = manifest_of(files)?;
+    let code = code_of(files, &manifest)?;
+    Ok(ModInfo { content_hash: files.files().hash().to_owned(), manifest, code })
 }
 
 // ---- trust.json
@@ -960,14 +1008,17 @@ mod tests {
         let b = crate::testing::FakeBuilder::new("profile-files");
         let e = Entry::new("me/tweak", &Pin::Manual { path: "mods/tweak".into() }, true);
         let f = b.with(|cx| files_of(cx, s.path(), &e)).unwrap();
-        assert_eq!(f, ModFiles::Folder(s.path().join("mods/tweak")));
+        assert!(matches!(f, Files::Folder(_)));
         let info = inspect(&f).unwrap();
         assert_eq!(info.manifest.id, "me/tweak");
-        assert_eq!(info.content_hash, crate::hash::of_dir(&s.path().join("mods/tweak")).unwrap());
+        assert_eq!(info.content_hash, crate::hash::of_dir(&s.path().join("mods/tweak")).unwrap(), "modtool's hash");
         assert_eq!(info.code_hash().unwrap(), api::loader::code_hash(&[("sites.toml".into(), b"x = 1\n".to_vec())]));
         let gone = Entry::new("me/gone", &Pin::Manual { path: "mods/gone".into() }, true);
         assert!(matches!(b.with(|cx| files_of(cx, s.path(), &gone)), Err(ProfileError::NotFound(_))));
         let src = Entry::new("me/src", &Pin::Source { version: "1.0.0".into(), hash: "h".into() }, true);
-        assert!(matches!(b.with(|cx| files_of(cx, s.path(), &src)), Err(ProfileError::NotFound(_))), "no store yet");
+        assert!(
+            matches!(b.with(|cx| files_of(cx, s.path(), &src)), Err(ProfileError::NotFound(_))),
+            "not in the store"
+        );
     }
 }

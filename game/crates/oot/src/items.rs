@@ -832,16 +832,19 @@ fn held_of(songs: &Songs, name: &str) -> Option<i32> {
 /// A dungeon item given (by the game's flag setters) or taken.
 fn dungeon_change(d: Dungeon, name: &str, delta: i32, tag: u32) -> Result<(), GiveError> {
     let mgr = GameData::current().ok_or(GiveError::NotNow)?;
+    let mut given = 1;
     let ok = if d.kind == DungeonKind::SmallKey {
         // (the count held, never below 0; a give adds to the count ever got too, as OneShotDungeonGetSmallKey)
         let n = mgr.number(FlagKind::Int, d.flag).ok_or(GiveError::NotNow)?;
         let now = (n + i64::from(delta)).clamp(0, layout::SMALL_KEYS_MAX);
         let ok = mgr.set_int(d.flag, now as i32).is_ok();
+        // (what the clamp let in: the count ever got, and the grant reported, count only that)
+        given = (now - n).max(0) as i32;
         if ok
-            && delta > 0
+            && given > 0
             && let Some(t) = mgr.number(FlagKind::Int, d.total)
         {
-            let _ = mgr.set_int(d.total, (t + i64::from(delta)) as i32);
+            let _ = mgr.set_int(d.total, t.saturating_add(i64::from(given)).min(i64::from(i32::MAX)) as i32);
         }
         ok
     } else {
@@ -853,8 +856,9 @@ fn dungeon_change(d: Dungeon, name: &str, delta: i32, tag: u32) -> Result<(), Gi
     }
     if delta > 0 {
         // (reported to the next poll as the pouch's adds are: the grant's tag)
-        let count = if d.kind == DungeonKind::SmallKey { delta } else { 1 };
-        record(Grant { item: name.to_owned(), count, reason: Reason::Script, tag });
+        if given > 0 {
+            record(Grant { item: name.to_owned(), count: given, reason: Reason::Script, tag });
+        }
     }
     Ok(())
 }

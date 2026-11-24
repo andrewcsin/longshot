@@ -5,6 +5,7 @@
 //! - [`Served`]: the files the game is served (a mod's layer's, else the dump's RomFS folder's);
 //! - [`crate::post::Sink`], [`crate::world::Sink`]: the post-process passes and the world layer, for the renderer;
 //! - [`Audio`]: the mods' mix goes out through `game_audio_mix`, which the host's mixer calls after its own frame;
+//! - [`Ogg`]: Ogg Vorbis decoded whole and streamed, over lewton (WAV the audio service reads itself);
 //! - [`crate::reader::RomfsReader`]: `content.read`.
 
 use std::path::PathBuf;
@@ -15,6 +16,10 @@ use api::services::host::{AudioOut, GameMemory, Hosts, MemPart, ServedFiles};
 use host_sys::paths::{self, Dir};
 
 use crate::host::region;
+
+mod ogg;
+
+pub use ogg::{Ogg, OggStream, length as ogg_length};
 
 /// The rate of the host's audio output (`nn_audio.c`: 240-sample frames at 48 kHz).
 pub const AUDIO_RATE: u32 = 48_000;
@@ -125,8 +130,8 @@ pub fn hosts() -> Hosts {
         post: Some(Arc::new(crate::post::Sink)),
         world: Some(Arc::new(crate::world::Sink)),
         audio: Some(Arc::new(Audio)),
-        decode: None,
-        streams: None,
+        decode: Some(Arc::new(Ogg)),
+        streams: Some(Arc::new(Ogg)),
         reader: Some(Arc::new(crate::reader::RomfsReader::default())),
     }
 }

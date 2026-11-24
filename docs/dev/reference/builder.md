@@ -56,7 +56,7 @@ flowchart TD
     image --> lift["lift<br/>(gen/lift.key, units.txt, the lifts' store)"]
     lift --> compile["compile<br/>(the object store, by each object's key)"]
     compile --> link["the links<br/>(build/: each output's .linkkey)"]
-    link --> finish["finish: every new file as name.new,<br/>then swapped in together<br/>(.longshot_installed.json)"]
+    link --> finish["finish: every new file as name.new,<br/>then swapped in together<br/>(longshot_build.json's files)"]
     assets --> finish
     finish --> shaders["shaders: the game run with --prepare-shaders<br/>(cache/longshot_prepared_key.txt)"]
 ```
@@ -97,7 +97,7 @@ flowchart TD
    builder's (`romfs_folder_theirs`): its links would write over the player's files. `longshot-builder index` does
    only the index's own removals (the damaged list, the dump's `romfs/`): it installs no game, so an old builder's
    game in `bin/` stays until a build replaces it. A file still as the last finish put it, with
-   the same bytes, is not copied again (`.longshot_installed.json`). An asset that could not be made is an
+   the same bytes, is not copied again (the record's `files`, in `longshot_build.json`). An asset that could not be made is an
    `asset_not_made` warning (the game does without). Then the seed pipeline list, `language.txt`, `longshot_version.txt`, `exefs_patches.txt` and `longshot_build.json`,
    what `update` builds the folder again from. The object store's clean-up, the times (`build_times.json`).
 6. **Shaders** (`shaders`): the built game run with `--prepare-shaders` (`build_driver::shaders`), in the game's own
@@ -156,7 +156,7 @@ when its fast check says the folder is out of date ([play](build.md#play-the-ver
 | `language.txt`, `longshot_options.ini` | The game's language; the shader preparation's level (`compile_shaders=`) when `--compile-shaders` was given |
 | `longshot_version.txt` | The release (`version=`), the sources' fingerprint (`source=`), the report addresses, the shader caches' stamps, and `features=`: what the game can do that a launcher may ask of it, comma-separated, from the tree's `game/features.txt` (`profile`: `LONGSHOT_PROFILE`, [profiles](profiles.md)). A launcher checks for a name there, never for a version |
 | `exefs_patches.txt` | The mods' ExeFS patches applied, and those refused (the Mods tab reads it) |
-| `longshot_build.json`, `.longshot_installed.json` | What `update` rebuilds from and, built for a profile, the stamp play's fast check compares (`stamp`: [play](build.md#play-the-version-folder-and-the-profile)) (the record: `longshot_builder.json` or `longshot.json` in a folder an earlier development builder made, read when `longshot_build.json` is missing and replaced by it at the next swap); what the last finish copied in (each file's SHA-256 and stat, written at the swap, then `longshot_version.txt`'s and `exefs_patches.txt`'s: a file the builder put there and nobody changed is its own to replace or remove, and what `longshot-builder verify` checks the folder against, [the build](build.md#verify-a-game-folder); `romfs/` when a build linked a dump's in). A name in the note outside the folder (absolute, `..`) is not read |
+| `longshot_build.json` | The record, one file written whole: what `update` rebuilds from and, built for a profile, the stamp play's fast check compares (`stamp`: [play](build.md#play-the-version-folder-and-the-profile)) (`longshot_builder.json` or `longshot.json` in a folder an earlier development builder made, read when `longshot_build.json` is missing and replaced by it at the next write); and its `files`, what the last finish copied in (each file's SHA-256 and stat, written at the swap, then `longshot_version.txt`'s and `exefs_patches.txt`'s: a file the builder put there and nobody changed is its own to replace or remove, and what `longshot-builder verify` checks the folder against, [the build](build.md#verify-a-game-folder); `romfs/` when a build linked a dump's in). A folder an earlier builder made keeps that note apart, in `.longshot_installed.json`: read while the record has no `files`, and merged into it (the file removed) at the next write. A name in the note outside the folder (absolute, `..`) is not read |
 | `.longshot-builder.lock`, `.longshot_romfs.json` | One build at a time into this folder; the rules and the .nup the romfs index was made by |
 | `licenses/` | The licences of the vendored code the game folder carries |
 

@@ -114,7 +114,8 @@ WRITTEN_IN_PLAY = ("longshot_options.ini", "longshot_log.txt", "longshot_log.1.t
                    "longshot_pipelines.bin.built.warming", "longshot_prepare_skipped", "longshot_load_start.txt",
                    "longshot_load_start.txt.waited", "longshot_pipeline_report.txt", "longshot_frames.csv",
                    "longshot_damaged_files.txt")
-# (longshot-builder's own notes in a game folder: what it copied there, and what `update` builds the folder again from.
+# (longshot-builder's own notes in a game folder: what `update` builds the folder again from, with what it copied there
+# in it (its files; apart in .longshot_installed.json for an earlier builder).
 # Never a pack's change: another folder's notes name another folder's files. longshot_builder.json, longshot.json: the record's names
 # in a folder an earlier builder made)
 BUILDER_NOTES = (".longshot_installed.json", "longshot_build.json", "longshot_builder.json", "longshot.json")
@@ -282,7 +283,8 @@ def clear_output(game, keep=()):
             os.remove(p)
 
 
-PACK_KEEPS = (GAME, RENDERER, "image.bin", "longshot_romfs.idx", ".longshot_installed.json")
+# (the record: its files are the install note (an earlier builder's apart, .longshot_installed.json))
+PACK_KEEPS = (GAME, RENDERER, "image.bin", "longshot_romfs.idx", "longshot_build.json", ".longshot_installed.json")
 
 
 def store():

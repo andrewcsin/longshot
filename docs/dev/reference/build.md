@@ -64,8 +64,9 @@ usage).
 ### Verify a game folder
 
 `longshot-builder verify --out <game folder>` checks every file the build put in the game folder against the note the
-finish wrote at its swap (`.longshot_installed.json`: each file's size and SHA-256, [the
-builder](builder.md#the-game-folder)), and says what it found: a `game_file_missing` or `game_file_changed` warning
+finish wrote at its swap (the record's `files`, in `longshot_build.json`: each file's size and SHA-256, [the
+builder](builder.md#the-game-folder); a folder an earlier builder made has it apart, in `.longshot_installed.json`, until
+its next build merges it), and says what it found: a `game_file_missing` or `game_file_changed` warning
 for each damaged file, then one [`verify` event](build-events.md#the-events) with the lists. It only reads: nothing in
 the folder is written, not even its lock. Exit status 0 when every file is as the build put it, 1 when not.
 
@@ -79,7 +80,7 @@ the folder is written, not even its lock. Exit status 0 when every file is as th
   (`build_driver::verify::USER_DATA`).
 - **Not checked**: a folder an older builder made noted SHA-1s, not SHA-256s (`game_files_unchecked`): the next update
   notes them (and copies each file in once more), and `verify` checks them from then on. The record
-  (`longshot_build.json`), the note itself and the lock are the builder's own and not hashed; a dump's `romfs/`,
+  (`longshot_build.json`, the note in it), an earlier builder's separate note and the lock are the builder's own and not hashed; a dump's `romfs/`,
   linked in, is not checked file by file.
 
 | Option | What it does |

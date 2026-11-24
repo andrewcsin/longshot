@@ -37,7 +37,7 @@ Used by `longshot-builder` (and `synthetic-game`'s test). Uses `build-assets`, `
 ## Rules it keeps
 
 - **The old game stays playable**: new files go in as `<name>.new` and are swapped in only once all are complete; a
-  file as the last finish put it is not copied again (`.longshot_installed.json`).
+  file as the last finish put it is not copied again (the record's `files`, in `longshot_build.json`).
 - **A failure leaves the next build what it needs not to fail the same way**: the renderer's objects dropped after its
   link failed, the lift's key after a lifted unit did not compile, the game's objects and the lift's key after the
   game's link failed. A tree source that did not compile keeps everything.

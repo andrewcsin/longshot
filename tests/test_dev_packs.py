@@ -300,9 +300,11 @@ def test_generated_and_runtime(d):
     write(out / "image.bin", b"image")
     write(out / packs.SEED, b"shader list")
     write(out / ".longshot_installed.json", b"{}")
+    write(out / "longshot_build.json", b"{}")
     packs.clear_output(str(out), packs.PACK_KEEPS)
     check("the output folder keeps romfs and what longshot-builder checks itself (%s)" % sorted(os.listdir(out)),
-          sorted(os.listdir(out)) == sorted(["romfs", packs.GAME, "image.bin", ".longshot_installed.json"]))
+          sorted(os.listdir(out)) == sorted(["romfs", packs.GAME, "image.bin", "longshot_build.json",
+                                             ".longshot_installed.json"]))
     packs.clear_output(str(out))
     check("the output folder keeps only romfs for the next build", sorted(os.listdir(out)) == ["romfs"])
     check("...its links intact", os.path.samefile(out / "romfs" / "a" / "data.bin", game / "romfs" / "a" / "data.bin"))

@@ -18,6 +18,8 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 ruzstd.workspace = true
+# (the script system mods' shipped files: the rule the game's table of them is hashed by)
+schema.workspace = true
 sha1_smol.workspace = true
 sites.workspace = true
 

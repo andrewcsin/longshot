@@ -723,8 +723,17 @@ void draw_node(Draw& d, int node, ImU32 ink, bool bare) {
         else picture_place(dl, r, s, im && im->state == MKWVK_UI_IMAGE_FAILED);
         break;
     }
-    case MKWVK_UI_ICON: {    // (a built-in icon's shapes, in a square centred in its box)
+    case MKWVK_UI_ICON: {    // (a built-in icon's shapes, in a square centred in its box; an item's, the game's own picture)
         const float side = std::min(r.w, r.h);
+        if (n.image >= 0) {   // (<Icon item>: the game's icon, decoded by the game side; nothing while it loads)
+            const MkwVkUiImage* im = (uint32_t)n.image < snap->nimages ? &snap->images[n.image] : nullptr;
+            const Rect sq{a.x + (r.w - side) * 0.5f, a.y + (r.h - side) * 0.5f, side, side};
+            if (ImTextureData* t = im ? texture_of(*im) : nullptr)
+                picture(dl, t, *im, sq, MKWVK_UI_FIT_CONTAIN, d.scr.scale,
+                        n.color == MKWVK_UI_COLOR_DEFAULT ? IM_COL32_WHITE : color_of(n, ink));
+            else if (im && im->state == MKWVK_UI_IMAGE_FAILED) picture_place(dl, sq, s, true);
+            break;
+        }
         IconDraw icon(dl, a.x + (r.w - side) * 0.5f, a.y + (r.h - side) * 0.5f, side, color_of(n, ink));
         modui::icon_shapes(n.icon, icon);
         break;

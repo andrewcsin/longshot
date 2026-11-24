@@ -112,6 +112,48 @@ impl Game for HostGame {
     }
 }
 
+/// An item icon's file, as the game's pause menu reads it: `UI/Tex/Icon/<item>.bntx.zs` (a mod's new item's is made
+/// there by the content stage, `content::plan`).
+fn icon_file(item: &str) -> String {
+    format!("UI/Tex/Icon/{item}.bntx.zs")
+}
+
+/// How long an item's icon waits for the renderer's decoder (the images' thread, never the game's).
+const ICON_DECODER_WAIT: Duration = Duration::from_secs(30);
+
+/// The game's item icons for `<Icon item>` (`api::services::host::ItemIcons`): the file the game is served for the
+/// item's icon, its first plain 2D texture's level 0 made RGBA8 by the renderer's decoder. Nothing of it is kept or
+/// written: the pixels go to the mods' UI snapshot, which only the renderer reads.
+pub struct ItemIcons;
+
+impl api::services::host::ItemIcons for ItemIcons {
+    fn icon(&self, item: &str) -> Result<(u32, u32, Vec<u8>), String> {
+        let game = HostGame::new();
+        let b = game.read_served(&icon_file(item)).ok_or_else(|| "the game has no icon of that name".to_owned())?;
+        let t = content::textures::brtis(&b, b.len() as u64)
+            .unwrap_or_default()
+            .into_iter()
+            .find(|t| t.kind == content::textures::Kind::Plain2d)
+            .ok_or_else(|| "its icon file holds no picture Longshot reads".to_owned())?;
+        let data = t.bytes(&b).ok_or_else(|| "its icon file is cut short".to_owned())?;
+        let since = Instant::now();
+        loop {
+            match host_sys::textures::decode(t.format, t.width, t.height, t.gobs, data) {
+                host_sys::textures::Decoded::Done(rgba) => return Ok((t.width, t.height, rgba)),
+                host_sys::textures::Decoded::NotTaken => {
+                    return Err(format!("its icon's format {:#x} is not one the decoder takes", t.format));
+                }
+                host_sys::textures::Decoded::Bad => return Err("its icon's data is shorter than its size".into()),
+                host_sys::textures::Decoded::Never => return Err("the renderer did not load: no decoder".into()),
+                host_sys::textures::Decoded::Later if since.elapsed() >= ICON_DECODER_WAIT => {
+                    return Err("the renderer's decoder did not start in time".into());
+                }
+                host_sys::textures::Decoded::Later => std::thread::sleep(Duration::from_millis(100)),
+            }
+        }
+    }
+}
+
 fn log(lines: Vec<(bool, String)>) {
     for (warn, line) in lines {
         if warn {

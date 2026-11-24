@@ -347,3 +347,29 @@ fn the_player_moves_and_hides_a_mods_hud_roots_by_their_keys() {
     assert!(s.hud_place_set(id.as_str(), "#2", HudPlace::default()));
     assert!(s.hud_layout(&id).get("#2").is_none());
 }
+
+#[test]
+fn an_icon_of_an_item_is_an_image_of_the_games_and_its_name_is_checked() {
+    let (main, mut s, id) = setup(&["ui.hud"]);
+    let sink = Arc::new(Sink::default());
+    s.set_hosts(Hosts { ui: Some(sink.clone() as Arc<dyn UiSink>), ..Hosts::default() });
+    assert!(
+        commit(&s, &main, &id, r#"[["create",1,"Icon",{"item":"Item Bomb"}]]"#)
+            .unwrap_err()
+            .contains("is not an item's name")
+    );
+    assert!(commit(&s, &main, &id, r#"[["create",1,"Text",{"item":"Item_Bomb"}]]"#).is_err(), "an Icon's alone");
+    commit(
+        &s,
+        &main,
+        &id,
+        r#"[["create",1,"Hud",null],["create",2,"Icon",{"item":"Item_Bomb"}],["insert",1,2,0],["mount",1,"hud"]]"#,
+    )
+    .unwrap();
+    s.ui_frame_end(&main);
+    let snap = sink.got.lock().unwrap().last().cloned().unwrap();
+    let icon = &snap.nodes[snap.nodes[snap.surfaces[0].root as usize].first as usize];
+    assert!(icon.image >= 0, "drawn from an image of the snapshot's");
+    // (no reader of the game's icons in this host: it fails, and is shown failed)
+    assert_eq!(snap.images.len(), 1);
+}

@@ -133,6 +133,10 @@ void hos_guest_store(Ctx *c, uint64_t a, unsigned size, uint64_t v);   /* as rec
 void *hos_guest_bytes(uint64_t a, uint64_t n);                      /* the n bytes' host address, NULL unless all in the window */
 void *hos_guest_word(uint64_t a, unsigned size);                   /* an aligned 4- or 8-byte word's host address, or NULL */
 void hos_guest_mark(uint64_t a, unsigned size);                     /* every page of the range marked, after the Rust wrote it */
+/* the n guest bytes at a copied into dst without faulting: 1, or 0 when the range is not all in the window or (Windows)
+   a page of it has no memory behind it now (the heap is committed as it is touched, pages given back are decommitted).
+   ReadProcessMemory on Windows, a plain copy where the window is mapped whole */
+int hos_mem_copy_out(uint64_t a, void *dst, uint64_t n);
 /* sleep while the guest word at a is expected, at most ms (UINT32_MAX: no limit): 1 woken or changed, 0 the time ran out
    (or no wait on this system, or no word); and wake one sleeper on it, or all. On the same WaitOnAddress as hos_wait_on */
 int hos_guest_wait32(uint64_t a, uint32_t expected, uint32_t ms);

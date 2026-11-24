@@ -74,6 +74,9 @@ unsafe extern "C" {
     /// Every page of the `size` bytes at `a` marked as written, as the lifted code's stores mark theirs (`A64_MARK`), so
     /// the renderer's captures and the write watch see a write the game side made.
     pub fn hos_guest_mark(a: u64, size: c_uint);
+    /// The `n` guest bytes at `a` copied into `dst` without faulting: 1, or 0 when the range is not all in the window
+    /// or (Windows) a page of it has no memory behind it now (`ReadProcessMemory` on the own process).
+    pub fn hos_mem_copy_out(a: u64, dst: *mut c_void, n: u64) -> c_int;
     /// Sleeps while the guest word at `a` holds `expected`, at most `ms` (`u32::MAX`: no limit): 1 woken or changed, 0
     /// the time ran out (or no wait on this system, or no word there).
     pub fn hos_guest_wait32(a: u64, expected: u32, ms: u32) -> c_int;

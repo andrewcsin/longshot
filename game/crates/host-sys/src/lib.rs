@@ -83,6 +83,30 @@ pub mod mem {
         }
     }
 
+    /// The guest bytes at `addr` copied into `out` without ever faulting: `false` when any of them is outside the guest
+    /// window or, on Windows, on a page with no memory behind it now (the heap is committed as the game touches it, and
+    /// pages it gives back are decommitted: a plain read would fault and commit the page). For reads of memory the game
+    /// may have let go of (the mod API's `memory.read`); `out` is left as it was or part filled when `false`.
+    #[must_use]
+    pub fn copy_out(addr: u64, out: &mut [u8]) -> bool {
+        if out.is_empty() {
+            return true;
+        }
+        #[cfg(not(feature = "fake"))]
+        {
+            // SAFETY: out is writable for its length; the host checks the guest range and copies through the kernel
+            // on Windows, so no page fault is taken.
+            unsafe { crate::ffi::hos_mem_copy_out(addr, out.as_mut_ptr().cast(), out.len() as u64) != 0 }
+        }
+        #[cfg(feature = "fake")]
+        {
+            let Some(p) = crate::fake::range(addr, out.len() as u64) else { return false };
+            // SAFETY: the stand-in's range is one of this thread's buffers, out.len() bytes long from p.
+            unsafe { core::ptr::copy_nonoverlapping(p.as_ptr(), out.as_mut_ptr(), out.len()) };
+            true
+        }
+    }
+
     /// `size` bytes of guest memory from the system region (`hos_sys_alloc`), aligned to `align`, zeroed and never
     /// freed: its guest address, or `None` when the region is full. For what lives as long as the run and the game
     /// reads (a table the lifted code follows, strings an event reads after its request returns).

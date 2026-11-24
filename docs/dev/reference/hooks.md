@@ -132,7 +132,7 @@ the two sites, at +0x920.)
 |---|---|
 | `words = "<words>"`, `at = <n>` | the words in a row, as a signature's ([above](#signatures)); the point is word `at` of them (0) |
 | `call = "<name>"` | a `bl` whose callee, followed past PLT stubs as the lift calls it, is the function another site is found in (that site's name), the function `f_<address>`, or the exported symbol of that name (an SDK function, the same in every build) |
-| `vcall = <slot>` | a `blr xN` whose register was loaded `ldr xN, [xM, #<slot>]` in the four instructions before it (its nearest load of xN): a virtual call, by its method's slot in the vtable |
+| `vcall = <slot>` | a `blr xN` whose register was loaded `ldr xN, [xM, #<slot>]` in the four instructions before it (its nearest write of xN): a virtual call, by its method's slot in the vtable |
 | `string = "<text>"` | the `add` of an `adrp` + `add` pair (the `add` within the four instructions after the `adrp`) that makes the address of that string, NUL-terminated, in the module's image |
 
 and may add:

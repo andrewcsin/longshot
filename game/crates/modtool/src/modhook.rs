@@ -133,8 +133,11 @@ pub fn perform(
         Op::SetMods(a) => handle::set_mods::run(&task, cx, &a),
         Op::RequestTrust(a) => handle::trust::run(&task, cx, &a),
         Op::Resolve(a) => handle::resolve::run(&task, cx, &a),
-        Op::Sources(_) | Op::Search(_) | Op::Install(_) | Op::Update(_) | Op::Remove(_) => {
-            Err(OpError::new("mod_tooling_missing", format!("{} is not built in this builder yet", req.op)))
+        op => {
+            let cancelled = || task.is_cancelled();
+            let env =
+                crate::service::Env { cx, net: crate::net::system(cx), id: req.id, events, cancelled: &cancelled };
+            crate::service::perform(caller, op, &env)
         }
     });
     events(Event::Done { id: req.id });

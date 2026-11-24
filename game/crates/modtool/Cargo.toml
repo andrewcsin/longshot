@@ -9,7 +9,10 @@ publish = false
 
 [dependencies]
 api.workspace = true
+base64.workspace = true
+build-core.workspace = true
 content.workspace = true
+ed25519-dalek.workspace = true
 mod-format.workspace = true
 mod-store.workspace = true
 mods-stamp.workspace = true

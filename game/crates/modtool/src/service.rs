@@ -1,0 +1,838 @@
+//! The source, browse and install operations ([`crate::ops`]): the one implementation the game's channel, `mod
+//! serve` and the command line share. [`perform`] answers one, for its caller.
+//!
+//! The game is untrusted ([`Caller::Game`]): it may not add, remove or reorder sources, add a file, import, collect
+//! the store, read another profile or remove from every profile; it installs and updates only by id, configured
+//! source, version and content hash, all four given and all matching what the source lists. Every caller installs
+//! from configured sources only: a URL is never fetched because a request named it.
+
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::SystemTime;
+
+use mod_store::ModFiles as _;
+use serde_json::{Value, json};
+
+use crate::cx::BuilderCx;
+use crate::net::{Net, Watch};
+use crate::ops::{
+    Caller, DetailsArgs, Event, GcArgs, InstalledArgs, Op, OpError, PathArgs, Pick, RemoveArgs, SearchArgs, Sort,
+    SourceAdd, SourceOrder, SourceUrl, SourcesArgs,
+};
+use crate::profile::{self, Pin, Profile};
+use crate::repo::{self, Release, RepoMod};
+use crate::sources::{self, Fetcher, Kind, ModBundle, Origin, Place, Source};
+
+/// What an operation runs with: the builder's context, the network, its request's id, where its events go and
+/// whether it was cancelled.
+pub struct Env<'a, 'c> {
+    /// The builder's context.
+    pub cx: &'a BuilderCx<'c>,
+    /// The network.
+    pub net: Rc<dyn Net>,
+    /// The request's id (its events carry it).
+    pub id: u64,
+    /// Where its events go.
+    pub events: &'a dyn Fn(Event),
+    /// Whether it was cancelled.
+    pub cancelled: &'a dyn Fn() -> bool,
+}
+
+impl Env<'_, '_> {
+    fn progress(&self, text: &str, done: u64, total: u64) {
+        (self.events)(Event::Progress { id: self.id, text: text.to_owned(), done, total });
+    }
+
+    fn check(&self) -> Result<(), OpError> {
+        if (self.cancelled)() { Err(OpError::new("cancelled", "cancelled")) } else { Ok(()) }
+    }
+
+    fn place(&self) -> Place {
+        Place::new(&self.cx.cache_dir)
+    }
+
+    fn profile_dir(&self) -> Result<PathBuf, OpError> {
+        Ok(profile::dir_of(self.cx)?)
+    }
+
+    /// The store of source mods, under the builder's cache.
+    fn store(&self) -> mod_store::Store {
+        mod_store::Store::in_cache(&self.cx.cache_dir)
+    }
+
+    /// A fetch's tools, its progress reported as `text`.
+    fn with_fetcher<T>(&self, text: &str, f: impl FnOnce(&Fetcher<'_>) -> T) -> T {
+        let progress = |done, total| self.progress(text, done, total);
+        let watch = Watch { cancelled: self.cancelled, progress: &progress };
+        let fetcher = Fetcher { net: &*self.net, scratch: self.place().scratch(), watch: &watch };
+        f(&fetcher)
+    }
+}
+
+/// The ops this module answers, for `caller`; `set_mods` and `request_trust` are the profile layer's.
+pub fn perform(caller: Caller, op: Op, env: &Env<'_, '_>) -> Result<Value, OpError> {
+    let game = caller == Caller::Game;
+    let not_game = |what: &str| -> Result<(), OpError> {
+        if game { Err(OpError::refused(format!("the game may not {what}"))) } else { Ok(()) }
+    };
+    match op {
+        Op::Sources(a) => sources_op(&a, env),
+        Op::SourceAdd(a) => {
+            not_game("add a source")?;
+            source_add(&a, env)
+        }
+        Op::SourceRemove(a) => {
+            not_game("remove a source")?;
+            source_remove(&a, env)
+        }
+        Op::SourceOrder(a) => {
+            not_game("reorder the sources")?;
+            source_order(&a, env)
+        }
+        Op::Search(a) => search(&a, env),
+        Op::Details(a) => details(&a, env),
+        Op::Installed(a) => {
+            if a.profile.is_some() {
+                not_game("read another profile")?;
+            }
+            installed(&a, env)
+        }
+        Op::CheckUpdates(a) => check_updates(&a, env),
+        Op::Install(p) => install(caller, &p, env, false),
+        Op::Update(p) => install(caller, &p, env, true),
+        Op::Remove(a) => {
+            if a.all_profiles {
+                not_game("remove a mod from other profiles")?;
+            }
+            remove(&a, env)
+        }
+        Op::AddFile(a) => {
+            not_game("add a file")?;
+            add_file(&a, env)
+        }
+        Op::Import(a) => {
+            not_game("import mods")?;
+            import(&a, env)
+        }
+        Op::StoreGc(a) => {
+            not_game("collect the store")?;
+            store_gc(&a, env)
+        }
+        Op::SetMods(_) | Op::RequestTrust(_) | Op::Resolve(_) => {
+            Err(OpError::new("mod_tooling_missing", "the profile layer's op"))
+        }
+    }
+}
+
+impl Source {
+    /// The source's name in ops and lists: its URL, with `?path=` for a single mod's folder in a repository.
+    #[must_use]
+    pub fn spec(&self) -> String {
+        match &self.path {
+            Some(p) => format!("{}?path={p}", self.url),
+            None => self.url.clone(),
+        }
+    }
+}
+
+/// The configured source a request names, or `refused`: a URL that is not one is never fetched.
+fn configured<'s>(list: &'s [Source], spec: &str) -> Result<&'s Source, OpError> {
+    list.iter()
+        .find(|s| s.spec() == spec || (s.path.is_none() && s.url == spec.trim_end_matches('/')))
+        .ok_or_else(|| OpError::refused(format!("{spec}: not a configured source (`mod source add` adds one)")))
+}
+
+fn source_json(s: &Source, mods: usize) -> Value {
+    json!({
+        "url": s.spec(), "kind": s.kind.name(), "name": s.name, "key": s.key, "mods": mods,
+        "follow_branch": s.follow_branch, "fetched": s.fetched, "error": s.error,
+    })
+}
+
+fn sources_list(env: &Env<'_, '_>) -> Result<Value, OpError> {
+    let place = env.place();
+    let list = place.read()?;
+    Ok(Value::Array(list.sources.iter().map(|s| source_json(s, place.listing(s).mods.len())).collect()))
+}
+
+/// Fetches one source again: its listing replaced; a failure kept in its `error` (the listing before it stays).
+/// A note when an `.lsmod`'s content changed.
+fn refresh_one(s: &mut Source, env: &Env<'_, '_>) -> Result<Option<String>, OpError> {
+    let place = env.place();
+    let before = place.listing(s);
+    let origin = sources::origin(&s.url, s.path.as_deref())?;
+    let got = env.with_fetcher(&format!("fetching {}", s.spec()), |f| {
+        f.fetch(&origin, s.key.as_deref(), s.follow_branch, Some(&before))
+    });
+    let found = match got {
+        Ok(found) if found.kind != s.kind => Err(OpError::new(
+            "failed",
+            format!("it is a {} now, not a {}: remove it and add it again", found.kind.name(), s.kind.name()),
+        )),
+        other => other,
+    };
+    match found {
+        Ok(found) => {
+            let note = match (&before.content, &found.listing.content) {
+                (Some(a), Some(b)) if a != b => Some(format!("{}: its content changed (a new release)", s.spec())),
+                _ => None,
+            };
+            place.write_listing(s, &found.listing)?;
+            s.name = found.name;
+            s.fetched = Some(sources::now());
+            s.error = None;
+            Ok(note)
+        }
+        Err(e) if e.code == "cancelled" => Err(e),
+        Err(e) => {
+            s.error = Some(format!("{}: {}", e.code, e.text));
+            Ok(None)
+        }
+    }
+}
+
+fn refresh_all(env: &Env<'_, '_>) -> Result<Vec<String>, OpError> {
+    let place = env.place();
+    let mut list = place.read()?;
+    let mut notes = Vec::new();
+    for s in &mut list.sources {
+        env.check()?;
+        notes.extend(refresh_one(s, env)?);
+    }
+    place.write(&list)?;
+    Ok(notes)
+}
+
+fn sources_op(a: &SourcesArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
+    if a.refresh {
+        refresh_all(env)?;
+    }
+    sources_list(env)
+}
+
+fn source_add(a: &SourceAdd, env: &Env<'_, '_>) -> Result<Value, OpError> {
+    let origin = sources::origin(&a.url, a.path.as_deref())?;
+    let (url, path) = match &origin {
+        Origin::Git { url, path } => (url.clone(), path.clone()),
+        Origin::RepoFile(u) | Origin::Package(u) => (u.clone(), None),
+    };
+    if let Some(k) = &a.accept_key
+        && !repo::key_ok(k)
+    {
+        return Err(OpError::new("bad_args", "accept_key is not an Ed25519 public key in base64"));
+    }
+    let place = env.place();
+    let mut list = place.read()?;
+    let at = list.sources.iter().position(|s| s.url == url && s.path == path);
+    if at.is_none() && list.sources.len() >= sources::SOURCES_MAX {
+        return Err(OpError::new("failed", format!("{} sources at most", sources::SOURCES_MAX)));
+    }
+    // (the key it is checked with: ours, built in; the one the player accepts now; or, adding, the index's own,
+    // shown for the player to accept)
+    let ours = repo::OUR_REPO.filter(|(u, _)| *u == url).map(|(_, k)| k.to_owned());
+    if let (Some(our), Some(k)) = (&ours, &a.accept_key)
+        && our != k
+    {
+        return Err(OpError::refused("our repo's key is built in"));
+    }
+    let key = ours.or_else(|| a.accept_key.clone());
+    let follow = a.follow_branch;
+    let found = env.with_fetcher(&format!("fetching {}", a.url), |f| f.fetch(&origin, key.as_deref(), follow, None))?;
+    let mods: Vec<&str> = found.listing.mods.iter().map(|m| m.id.as_str()).collect();
+    let mut source = Source {
+        url,
+        path,
+        kind: found.kind,
+        name: found.name.clone(),
+        key: found.key.clone(),
+        follow_branch: follow && found.kind == Kind::Mod,
+        fetched: Some(sources::now()),
+        error: None,
+    };
+    let mut out = json!({
+        "url": source.spec(), "kind": found.kind.name(), "name": found.name, "key": found.key, "mods": mods,
+        "from_repo": found.kind == Kind::Repo, "added": false,
+    });
+    if !a.yes {
+        return Ok(out);
+    }
+    if let Some(i) = at {
+        let old = &list.sources[i];
+        if old.kind == Kind::Repo && old.key == found.key && a.follow_branch == old.follow_branch {
+            return Err(OpError::new("failed", format!("{} is a source already", source.spec())));
+        }
+        // (the same source again: a new key accepted, or follow the branch switched)
+        source.name.clone_from(&found.name);
+        list.sources[i] = source.clone();
+    } else {
+        list.sources.push(source.clone());
+    }
+    place.write_listing(&source, &found.listing)?;
+    place.write(&list)?;
+    out["added"] = Value::Bool(true);
+    Ok(out)
+}
+
+fn source_remove(a: &SourceUrl, env: &Env<'_, '_>) -> Result<Value, OpError> {
+    let place = env.place();
+    let mut list = place.read()?;
+    let s = configured(&list.sources, &a.url)
+        .map_err(|_| OpError::new("not_found", format!("{}: no such source", a.url)))?;
+    let (spec, dir) = (s.spec(), place.dir_of(s));
+    list.sources.retain(|s| s.spec() != spec);
+    place.write(&list)?;
+    let _ = std::fs::remove_dir_all(dir);
+    Ok(json!({}))
+}
+
+fn source_order(a: &SourceOrder, env: &Env<'_, '_>) -> Result<Value, OpError> {
+    let place = env.place();
+    let mut list = place.read()?;
+    let mut ordered = Vec::with_capacity(list.sources.len());
+    for u in &a.urls {
+        let s = configured(&list.sources, u).map_err(|_| OpError::new("bad_args", format!("{u}: no such source")))?;
+        if ordered.iter().any(|o: &Source| o.spec() == s.spec()) {
+            return Err(OpError::new("bad_args", format!("{u} twice")));
+        }
+        ordered.push(s.clone());
+    }
+    if ordered.len() != list.sources.len() {
+        return Err(OpError::new("bad_args", "name every source once"));
+    }
+    list.sources = ordered;
+    place.write(&list)?;
+    sources_list(env)
+}
+
+/// The profile's mods, or none when there is no profile (browsing still works without one).
+fn entries_or_none(env: &Env<'_, '_>) -> Vec<profile::Entry> {
+    env.profile_dir().and_then(|d| Ok(Profile::read(&d)?.mods().to_vec())).unwrap_or_default()
+}
+
+/// The version a profile pins of `id`, when it is a source mod's.
+fn pinned(entries: &[profile::Entry], id: &str) -> Option<(String, String)> {
+    entries.iter().find(|e| e.id() == id).and_then(|e| match e.pin() {
+        Some(Pin::Source { version, hash }) => Some((version, hash)),
+        _ => None,
+    })
+}
+
+fn media(env: &Env<'_, '_>, url: Option<&str>) -> Value {
+    let Some(url) = url else { return Value::Null };
+    let watch = Watch { cancelled: env.cancelled, progress: &|_, _| {} };
+    crate::media::local(&*env.net, &env.cx.cache_dir, url, &watch)
+        .map_or(Value::Null, |p| Value::String(p.to_string_lossy().into_owned()))
+}
+
+/// How well a mod matches the words (0: not at all): each word must be in its id, name, tags or summary.
+fn relevance(m: &RepoMod, text: &str) -> u32 {
+    let name = m.name.as_deref().unwrap_or(&m.id).to_lowercase();
+    let id = m.id.to_lowercase();
+    let summary = m.summary.as_deref().unwrap_or("").to_lowercase();
+    let mut score = 0;
+    for w in text.split_whitespace().map(str::to_lowercase) {
+        score += if name == w || id == w || id.rsplit('/').next() == Some(w.as_str()) {
+            8
+        } else if name.starts_with(&w) || id.contains(&w) {
+            4
+        } else if name.contains(&w) {
+            3
+        } else if m.tags.iter().any(|t| t.to_lowercase() == w) {
+            2
+        } else if summary.contains(&w) {
+            1
+        } else {
+            return 0;
+        };
+    }
+    score.max(1)
+}
+
+fn search(a: &SearchArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
+    let place = env.place();
+    let list = place.read()?;
+    let only = a.source.as_deref().map(|s| configured(&list.sources, s).map(Source::spec)).transpose()?;
+    let mut hits: Vec<(u32, sources::Offered)> = sources::offered(&place, &list.sources)
+        .into_iter()
+        .filter(|o| only.as_deref().is_none_or(|u| o.source.spec() == u))
+        .filter(|o| a.tags.iter().all(|t| o.m.tags.iter().any(|x| x.eq_ignore_ascii_case(t))))
+        .filter_map(|o| {
+            let r = if a.text.trim().is_empty() { 1 } else { relevance(&o.m, &a.text) };
+            (r > 0).then_some((r, o))
+        })
+        .collect();
+    let name = |o: &sources::Offered| o.m.name.clone().unwrap_or_else(|| o.m.id.clone()).to_lowercase();
+    match a.sort {
+        Sort::Relevance => hits.sort_by(|x, y| y.0.cmp(&x.0).then_with(|| name(&x.1).cmp(&name(&y.1)))),
+        Sort::Name => hits.sort_by_key(|(_, o)| name(o)),
+        Sort::Updated => {
+            hits.sort_by(|x, y| y.1.m.updated.cmp(&x.1.m.updated).then_with(|| name(&x.1).cmp(&name(&y.1))));
+        }
+    }
+    let per = match a.per_page {
+        0 => 50,
+        n => n.min(100),
+    } as usize;
+    let total = hits.len();
+    let entries = entries_or_none(env);
+    let page: Vec<Value> = hits
+        .iter()
+        .skip((a.page as usize).saturating_mul(per))
+        .take(per)
+        .map(|(_, o)| {
+            let latest = sources::newest(&o.m, &o.source);
+            let have = entries.iter().find(|e| e.id() == o.m.id).map(|e| match e.pin() {
+                Some(Pin::Source { version, .. }) => Value::String(version),
+                _ => Value::String("manual".into()),
+            });
+            json!({
+                "id": o.m.id, "name": o.m.name.as_deref().unwrap_or(&o.m.id), "summary": o.m.summary,
+                "tags": o.m.tags, "icon": media(env, o.m.icon.as_deref()), "source": o.source.spec(),
+                "from_repo": o.source.kind == Kind::Repo,
+                "latest": latest.map(|r| json!({"version": r.version, "api": r.api, "sha256": r.sha256})),
+                "installed": have, "clash": o.clash,
+            })
+        })
+        .collect();
+    Ok(json!({"total": total, "page": a.page, "mods": page}))
+}
+
+/// The mod `id` from the source named (configured) or the first by the player's order, with the other sources
+/// that list it.
+fn find(env: &Env<'_, '_>, id: &str, source: Option<&str>) -> Result<sources::Offered, OpError> {
+    let place = env.place();
+    let list = place.read()?;
+    let spec = source.map(|s| configured(&list.sources, s).map(Source::spec)).transpose()?;
+    let mut found: Option<sources::Offered> = None;
+    let mut others = Vec::new();
+    for s in &list.sources {
+        let Some(m) = place.listing(s).mods.into_iter().find(|m| m.id == id) else { continue };
+        if found.is_none() && spec.as_deref().is_none_or(|u| s.spec() == u) {
+            found = Some(sources::Offered { source: s.clone(), m, clash: Vec::new() });
+        } else {
+            others.push(s.spec());
+        }
+    }
+    let mut o = found.ok_or_else(|| OpError::new("not_found", format!("{id}: no configured source offers it")))?;
+    o.clash = others;
+    Ok(o)
+}
+
+/// The packages a mod vendored, as `mod vendor` records them (`vendor/longshot-vendor.json`: `{"packages": [...]}` or a
+/// list), each `{name, version, licence, sha256}`.
+fn vendored(bytes: Option<Vec<u8>>) -> Vec<Value> {
+    let Some(v) = bytes.and_then(|b| serde_json::from_slice::<Value>(&b).ok()) else { return Vec::new() };
+    let list = v.get("packages").cloned().unwrap_or(v);
+    list.as_array()
+        .map(|a| {
+            a.iter()
+                .map(|p| {
+                    json!({"name": p.get("name"), "version": p.get("version"),
+                           "licence": p.get("licence").or_else(|| p.get("license")), "sha256": p.get("sha256")})
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// A file of a stored version, at most `max` bytes.
+fn stored_file(store: &mod_store::Store, id: &str, version: &str, rel: &str, max: u64) -> Option<Vec<u8>> {
+    let files = store.open(id, version).ok()?;
+    if !files.has(rel) {
+        return None;
+    }
+    files.read(rel, max).ok()
+}
+
+fn details(a: &DetailsArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
+    let o = find(env, &a.id, a.source.as_deref())?;
+    let store = env.store();
+    // (what is known of its files: the version the profile pins, else the newest one the store holds)
+    let have = pinned(&entries_or_none(env), &a.id)
+        .map(|(v, _)| v)
+        .into_iter()
+        .chain(o.m.releases.iter().map(|r| r.version.clone()))
+        .find(|v| store.record(&a.id, v).ok().flatten().is_some());
+    let file = |rel: &str| have.as_deref().and_then(|v| stored_file(&store, &a.id, v, rel, 1 << 20));
+    let manifest: Value = file("mod.json").and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null);
+    let readme = file("README.md").map(|b| String::from_utf8_lossy(&b).into_owned());
+    let vendored = vendored(file("vendor/longshot-vendor.json"));
+    let mut licences: Vec<Value> = manifest.get("license").cloned().into_iter().collect();
+    for v in &vendored {
+        if let Some(l) = v.get("licence").filter(|l| !l.is_null() && !licences.contains(l)) {
+            licences.push(l.clone());
+        }
+    }
+    let versions: Vec<Value> =
+        o.m.releases
+            .iter()
+            .map(|r| {
+                json!({"version": r.version, "api": r.api, "sha256": r.sha256, "size": r.size,
+                   "permissions": r.permissions, "git": r.git, "files": r.files, "prerelease": r.prerelease})
+            })
+            .collect();
+    let screenshots: Vec<Value> =
+        o.m.screenshots.iter().map(|u| media(env, Some(u))).filter(|v| !v.is_null()).collect();
+    Ok(json!({
+        "id": o.m.id, "name": o.m.name.as_deref().unwrap_or(&o.m.id), "summary": o.m.summary,
+        "manifest": manifest, "readme": readme, "icon": media(env, o.m.icon.as_deref()), "screenshots": screenshots,
+        "source": o.source.spec(), "from_repo": o.source.kind == Kind::Repo, "licences": licences,
+        "vendored": vendored, "versions": versions, "clash": o.clash,
+    }))
+}
+
+/// Whether `to` is another release than the installed `version` (`hash`) worth offering: a newer version, the same
+/// version with other content (a single `.lsmod` whose content changed), or a followed branch's other commit.
+fn is_update(version: &str, hash: &str, to: &Release) -> bool {
+    let v = |s: &str| api::manifest::Version::parse(s.split('-').next().unwrap_or(s), false);
+    to.sha256 != hash && (to.prerelease || to.version == version || v(&to.version) > v(version))
+}
+
+fn installed_list(env: &Env<'_, '_>, dir: &Path) -> Result<Vec<Value>, OpError> {
+    let p = Profile::read(dir)?;
+    let place = env.place();
+    let list = place.read()?;
+    let store = env.store();
+    let mut out = Vec::new();
+    for e in p.mods() {
+        let (id, on) = (e.id(), e.on());
+        match e.pin() {
+            Some(Pin::Source { version, hash }) => {
+                let source = store.record(&id, &version).ok().flatten().map(|r| r.source.url);
+                let src = source.as_deref().and_then(|s| configured(&list.sources, s).ok());
+                let listed = src.and_then(|s| place.listing(s).mods.into_iter().find(|m| m.id == id).map(|m| (s, m)));
+                let update =
+                    listed.as_ref().and_then(|(s, m)| sources::newest(m, s)).filter(|r| is_update(&version, &hash, r));
+                let name = listed.as_ref().and_then(|(_, m)| m.name.clone()).unwrap_or_else(|| id.clone());
+                out.push(json!({
+                    "id": id, "name": name, "version": version, "sha256": hash, "on": on, "source": source,
+                    "update": update.map(|r| json!({"version": r.version, "sha256": r.sha256})),
+                }));
+            }
+            Some(Pin::Manual { path }) => out.push(json!({
+                "id": id, "name": id, "version": null, "sha256": null, "on": on, "source": null, "path": path,
+                "update": null,
+            })),
+            None => out.push(json!({
+                "id": id, "name": id, "version": null, "sha256": null, "on": on, "source": null, "update": null,
+            })),
+        }
+    }
+    Ok(out)
+}
+
+fn installed(a: &InstalledArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
+    let dir = match &a.profile {
+        Some(p) => PathBuf::from(p),
+        None => env.profile_dir()?,
+    };
+    Ok(Value::Array(installed_list(env, &dir)?))
+}
+
+fn check_updates(a: &SourcesArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
+    if a.refresh {
+        refresh_all(env)?;
+    }
+    let list = installed_list(env, &env.profile_dir()?)?;
+    Ok(Value::Array(
+        list.into_iter()
+            .filter(|m| !m["update"].is_null())
+            .map(|m| json!({"id": m["id"], "from": m["version"], "to": m["update"], "source": m["source"]}))
+            .collect(),
+    ))
+}
+
+/// A release's files fetched from wherever it has them (git first, then each package URL in turn), their content
+/// hash checked against the release's before anything is kept. `hash_mismatch` when files were found but none had
+/// the release's hash.
+fn fetch_release(env: &Env<'_, '_>, id: &str, r: &Release) -> Result<ModBundle, OpError> {
+    let mut last: Option<OpError> = None;
+    let mut mismatch = None;
+    let text = format!("downloading {id} {}", r.version);
+    if let Some(g) = &r.git {
+        let got = env.with_fetcher(&text, |f| -> Result<ModBundle, OpError> {
+            let dir = f.scratch.join("git");
+            let res =
+                f.net.git_fetch(&g.url, &g.commit, &dir, f.watch).map_err(sources::net_error).and_then(|_| {
+                    sources::read_folder(&g.path.as_deref().map_or_else(|| dir.clone(), |p| dir.join(p)))
+                });
+            let _ = std::fs::remove_dir_all(&f.scratch);
+            res
+        });
+        match got {
+            Ok(m) if m.sha256 == r.sha256 => return Ok(m),
+            Ok(m) => mismatch = Some(format!("{} at {} has the content hash {}", g.url, g.commit, m.sha256)),
+            Err(e) if e.code == "cancelled" => return Err(e),
+            Err(e) => last = Some(e),
+        }
+    }
+    for file in &r.files {
+        env.check()?;
+        let got = env.with_fetcher(&text, |f| f.net.get(&file.url, sources::MOD_MAX, f.watch));
+        match got.map_err(sources::net_error).and_then(|b| sources::read_package(&b)) {
+            Ok(m) if m.sha256 == r.sha256 => return Ok(m),
+            Ok(m) => mismatch = Some(format!("{} has the content hash {}", file.url, m.sha256)),
+            Err(e) if e.code == "cancelled" => return Err(e),
+            Err(e) => last = Some(e),
+        }
+    }
+    match (mismatch, last) {
+        (Some(m), _) => Err(OpError::new(
+            "hash_mismatch",
+            format!("{id} {}: {m}, not the {} its source lists: nothing was installed", r.version, r.sha256),
+        )),
+        (None, Some(e)) => Err(e),
+        (None, None) => Err(OpError::new("not_found", format!("{id} {}: the release names no files", r.version))),
+    }
+}
+
+/// A store error as an op's.
+fn store_error(e: &mod_store::Error) -> OpError {
+    OpError::new(e.code(), e.to_string())
+}
+
+/// The release's files in the store: nothing fetched when the store has them whole with its hash; else fetched,
+/// checked and put. Whether the mod changes code.
+fn into_store(env: &Env<'_, '_>, id: &str, source: &Source, r: &Release) -> Result<bool, OpError> {
+    let store = env.store();
+    if let Ok(mod_store::PinState::Ready(_)) = store.check_pin(id, &r.version, &r.sha256) {
+        let manifest = stored_file(&store, id, &r.version, "mod.json", 1 << 20)
+            .and_then(|b| api::manifest::parse(&b, api::manifest::Reader::Player).ok());
+        let exefs = store.open(id, &r.version).is_ok_and(|f| {
+            f.files().iter().any(|x| x.path.split('/').next().is_some_and(|t| t.eq_ignore_ascii_case("exefs")))
+        });
+        let _ = store.touch(id, &r.version, SystemTime::now());
+        return Ok(manifest.is_some_and(|m| m.sites > 0) || exefs);
+    }
+    let m = fetch_release(env, id, r)?;
+    if m.id != id {
+        return Err(OpError::new("failed", format!("{id}: its files are the mod {}", m.id)));
+    }
+    if !r.prerelease && m.version != r.version {
+        return Err(OpError::new("failed", format!("{id} {}: its mod.json says {}", r.version, m.version)));
+    }
+    env.check()?;
+    env.progress(&format!("storing {id} {}", r.version), 0, 0);
+    let meta = mod_store::Meta {
+        id: id.to_owned(),
+        version: r.version.clone(),
+        source: mod_store::Source {
+            url: source.spec(),
+            kind: Some(source.kind.name().to_owned()),
+            git: r.git.as_ref().map(|g| mod_store::GitRef {
+                url: g.url.clone(),
+                commit: g.commit.clone(),
+                path: g.path.clone().unwrap_or_default(),
+            }),
+            file: r.files.first().map(|f| f.url.clone()),
+            extra: serde_json::Map::new(),
+        },
+        expected: Some(r.sha256.clone()),
+    };
+    let inputs = m.files.into_iter().map(|(path, b)| mod_store::Input { path, data: mod_store::Data::Bytes(b) });
+    store.put(&meta, inputs.collect(), SystemTime::now()).map_err(|e| store_error(&e))?;
+    Ok(m.code)
+}
+
+fn install(caller: Caller, p: &Pick, env: &Env<'_, '_>, update: bool) -> Result<Value, OpError> {
+    if caller == Caller::Game && (p.source.is_none() || p.version.is_none() || p.sha256.is_none()) {
+        return Err(OpError::refused("the game names the mod's source, version and sha256, as the source lists them"));
+    }
+    let dir = env.profile_dir()?;
+    let before = Profile::read(&dir)?.entry(&p.id).map(profile::Entry::pin);
+    let from = match (before, update) {
+        (Some(Some(Pin::Source { version, hash })), true) => Some((version, hash)),
+        (Some(Some(Pin::Manual { .. })), true) => {
+            return Err(OpError::new("failed", format!("{}: a mod of the profile's own folder has no source", p.id)));
+        }
+        (None | Some(None), true) => return Err(OpError::new("not_found", format!("{}: not installed", p.id))),
+        (Some(_), false) => {
+            return Err(OpError::new("failed", format!("{} is installed already (mod update moves it)", p.id)));
+        }
+        (None, false) => None,
+    };
+    // (an update keeps to the source it came from, unless one is named)
+    let stored_source =
+        from.as_ref().and_then(|(v, _)| env.store().record(&p.id, v).ok().flatten()).map(|r| r.source.url);
+    let o = find(env, &p.id, p.source.as_deref().or(stored_source.as_deref()))?;
+    let release = match &p.version {
+        Some(v) => o.m.releases.iter().find(|r| &r.version == v),
+        None => sources::newest(&o.m, &o.source),
+    }
+    .ok_or_else(|| {
+        let v = p.version.as_deref().unwrap_or("at all");
+        OpError::new("not_found", format!("{}: {} has no release {v}", p.id, o.source.spec()))
+    })?;
+    if let Some(h) = &p.sha256
+        && *h != release.sha256
+    {
+        return Err(OpError::refused(format!(
+            "{} {}: {} lists another sha256",
+            p.id,
+            release.version,
+            o.source.spec()
+        )));
+    }
+    if let Some((v, h)) = &from
+        && *h == release.sha256
+    {
+        return Ok(json!({"id": p.id, "from": v, "to": release.version, "code": false}));
+    }
+    env.check()?;
+    let code = into_store(env, &p.id, &o.source, release)?;
+    let pin = Pin::Source { version: release.version.clone(), hash: release.sha256.clone() };
+    profile::edit(
+        &dir,
+        |prof| {
+            if update { prof.move_pin(&p.id, &pin).map(|_| ()) } else { prof.add(&p.id, &pin, true) }
+        },
+    )?;
+    (env.events)(Event::ProfileChanged { code_changed: code });
+    match from {
+        Some((v, _)) => {
+            // (the store collected after an update: the version before stays for the store's grace period)
+            let _ = store_gc(&GcArgs::default(), env);
+            Ok(json!({"id": p.id, "from": v, "to": release.version, "code": code}))
+        }
+        None => Ok(json!({"id": p.id, "version": release.version, "sha256": release.sha256, "code": code})),
+    }
+}
+
+/// A profile's source mod made whole in the store again (after the cache was cleared, or a blob went missing):
+/// fetched by its hash from the source it came from. When the source no longer has that release, nothing in the
+/// profile changes and the error says the newest one it has.
+pub fn ensure(env: &Env<'_, '_>, id: &str, version: &str, hash: &str) -> Result<(), OpError> {
+    let store = env.store();
+    let state = store.check_pin(id, version, hash).map_err(|e| store_error(&e))?;
+    if matches!(state, mod_store::PinState::Ready(_)) {
+        return Ok(());
+    }
+    let source = match &state {
+        mod_store::PinState::OtherHash(r) | mod_store::PinState::MissingBlobs { record: r, .. } => {
+            Some(r.source.url.clone())
+        }
+        _ => None,
+    };
+    let o = find(env, id, source.as_deref())?;
+    let Some(r) = o.m.releases.iter().find(|r| r.version == version && r.sha256 == hash) else {
+        let newest = sources::newest(&o.m, &o.source).map_or_else(|| "none".to_owned(), |r| r.version.clone());
+        return Err(OpError::new(
+            "not_found",
+            format!("{id} {version}: {} no longer has it (its newest is {newest}: mod update {id})", o.source.spec()),
+        ));
+    };
+    into_store(env, id, &o.source, r).map(|_| ())
+}
+
+fn remove(a: &RemoveArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
+    let dirs = if a.all_profiles { profile::known_profiles(env.cx) } else { vec![env.profile_dir()?] };
+    let mut removed = Vec::new();
+    for d in dirs {
+        if Profile::read(&d)?.entry(&a.id).is_none() {
+            continue;
+        }
+        profile::edit(&d, |p| p.remove(&a.id).map(|_| ()))?;
+        removed.push(d.to_string_lossy().into_owned());
+    }
+    if removed.is_empty() {
+        return Err(OpError::new("not_found", format!("{}: not installed", a.id)));
+    }
+    (env.events)(Event::ProfileChanged { code_changed: true });
+    Ok(json!({"id": a.id, "profiles": removed}))
+}
+
+/// The name a mod's id has as a folder or file of the profile's `mods/`: `owner~name`.
+fn folder_name(id: &str) -> String {
+    id.replace('/', "~")
+}
+
+fn write_files(files: &[(String, Vec<u8>)], to: &Path) -> Result<(), OpError> {
+    let fail = |p: &Path, e: &dyn std::fmt::Display| OpError::new("failed", format!("{}: {e}", p.display()));
+    if to.exists() {
+        build_core::fsx::remove_tree(to).map_err(|e| fail(to, &e))?;
+    }
+    for (rel, bytes) in files {
+        let p = to.join(rel);
+        if let Some(parent) = p.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| fail(parent, &e))?;
+        }
+        std::fs::write(&p, bytes).map_err(|e| fail(&p, &e))?;
+    }
+    Ok(())
+}
+
+/// A manual mod into the profile: added, or its path changed when the profile has it.
+fn add_manual(dir: &Path, id: &str, rel: &str) -> Result<(), OpError> {
+    let pin = Pin::Manual { path: rel.to_owned() };
+    Ok(profile::edit(dir, |p| {
+        if p.entry(id).is_some() { p.move_pin(id, &pin).map(|_| ()) } else { p.add(id, &pin, true) }
+    })?)
+}
+
+fn add_file(a: &PathArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
+    let path = Path::new(&a.path);
+    let dir = env.profile_dir()?;
+    let mods = dir.join("mods");
+    let (m, rel) = if path.is_dir() {
+        let m = sources::read_folder(path)?;
+        let name = folder_name(&m.id);
+        write_files(&m.files, &mods.join(&name))?;
+        (m, format!("mods/{name}"))
+    } else {
+        let len =
+            std::fs::metadata(path).map_err(|e| OpError::new("failed", format!("{}: {e}", path.display())))?.len();
+        if len > sources::MOD_MAX {
+            return Err(OpError::new("failed", format!("{}: larger than {} bytes", path.display(), sources::MOD_MAX)));
+        }
+        let bytes = std::fs::read(path).map_err(|e| OpError::new("failed", format!("{}: {e}", path.display())))?;
+        let m = sources::read_package(&bytes)?;
+        let name = format!("{}.lsmod", folder_name(&m.id));
+        build_core::fsx::write_atomic(&mods.join(&name), &bytes).map_err(|e| OpError::new("failed", e.to_string()))?;
+        (m, format!("mods/{name}"))
+    };
+    add_manual(&dir, &m.id, &rel)?;
+    (env.events)(Event::ProfileChanged { code_changed: m.code });
+    Ok(json!({"id": m.id, "version": m.version, "sha256": m.sha256}))
+}
+
+fn import(a: &PathArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
+    let found = crate::import::find(Path::new(&a.path))?;
+    let dir = env.profile_dir()?;
+    let mods = dir.join("mods");
+    let mut out = Vec::new();
+    let mut code = false;
+    for src in found {
+        env.check()?;
+        let made = crate::import::convert(&src)?;
+        let to = mods.join(&made.folder);
+        write_files(&made.files, &to)?;
+        let sha256 = crate::hash::of_dir(&to).map_err(|e| OpError::new("failed", e.to_string()))?;
+        add_manual(&dir, &made.id, &format!("mods/{}", made.folder))?;
+        code |= made.exefs;
+        out.push(json!({"id": made.id, "sha256": sha256, "left_out": made.left_out}));
+    }
+    (env.events)(Event::ProfileChanged { code_changed: code });
+    Ok(Value::Array(out))
+}
+
+/// What every known profile pins of the store: the `<cache>/mods` kind's "in use" (its collect step keeps these,
+/// and mod-store's grace period, `mod_store::GRACE`, keeps a version's predecessor).
+pub fn store_pins(cx: &BuilderCx<'_>) -> Result<Vec<mod_store::Ref>, OpError> {
+    let pins = profile::source_pins(&profile::known_profiles(cx))?;
+    Ok(pins.into_iter().map(|p| mod_store::Ref { id: p.id, version: Some(p.version), hash: Some(p.hash) }).collect())
+}
+
+/// The store collected: pins in, mod-store's report out (nothing removed when `dry_run`). The step a storage kind
+/// for `<cache>/mods` wraps.
+pub fn collect(cx: &BuilderCx<'_>, pins: &[mod_store::Ref], dry_run: bool) -> Result<mod_store::GcReport, OpError> {
+    mod_store::Store::in_cache(&cx.cache_dir).gc(pins, SystemTime::now(), dry_run).map_err(|e| store_error(&e))
+}
+
+fn store_gc(a: &GcArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
+    let report = collect(env.cx, &store_pins(env.cx)?, a.dry_run)?;
+    let removed: Vec<&str> = report.removed.iter().map(|r| r.hash.as_str()).collect();
+    Ok(json!({"removed": removed, "freed": report.freed, "dry_run": a.dry_run}))
+}
+
+#[cfg(test)]
+mod tests;

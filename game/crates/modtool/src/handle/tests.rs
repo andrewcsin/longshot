@@ -178,7 +178,7 @@ fn unknown_ops_big_args_and_no_profile() {
     let (r, _) = game(&b, "set_mods", json!({"mods": [{"id": big, "on": true}]}));
     assert_eq!(code(&r), "bad_args");
     let (r, _) = game(&b, "install", json!({"id": "a/b"}));
-    assert_eq!(code(&r), "mod_tooling_missing");
+    assert_eq!(code(&r), "refused", "the game names source, version and sha256");
     let nob = FakeBuilder::new("ops-noprofile");
     let (r, _) = game(&nob, "set_mods", json!({"mods": []}));
     assert_eq!(code(&r), "failed");

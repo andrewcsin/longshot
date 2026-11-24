@@ -19,10 +19,16 @@ pub mod error;
 pub mod files;
 mod handle;
 pub mod hash;
+pub mod import;
+pub mod media;
 pub mod modhook;
+pub mod net;
 pub mod ops;
 pub mod out;
 pub mod profile;
+pub mod repo;
+pub mod service;
+pub mod sources;
 
 use std::ffi::OsString;
 use std::process::ExitCode;
@@ -53,6 +59,19 @@ pub const USAGE: &str = "usage: Longshot.exe [--profile DIR] [--output text|json
     remove <id>
     show <id>[@version]                 a version in the store: its files, source, hash and dates
     serve                               the mod operations as JSON lines on stdin and stdout (for a launcher)
+    source add <url> [--path DIR] [--follow-branch] [--accept-key KEY] [--yes]
+                                        a source: a git repository (a repo, or one mod), a longshot-repo.json or
+                                        an .lsmod (https://); what it is is shown, --yes adds it
+    source list [--refresh] | remove <url> | refresh | order <url>...
+    search [words] [--tag T] [--sort relevance|name|updated] [--page N] [--per-page N] [--source URL]
+    details <id> [--source URL]         a mod's releases, readme, licences, vendored packages
+    installed                           the profile's mods, with their updates
+    install <id> [--version V] [--source URL] [--sha256 HASH]
+    update [id] [--refresh]             one mod, or every mod with an update
+    remove <id> [--all-profiles]
+    add <file.lsmod | folder>           a mod of your own, copied into the profile's mods/
+    import <folder>                     emulator mods (romfs, exefs) converted into the profile's mods/
+    gc [--dry-run]                      the store's versions no profile uses, removed
 
   folder: the mod's folder, with mod.json (default: here).";
 
@@ -97,6 +116,12 @@ fn dispatch(command: &str, rest: &[OsString], cx: &BuilderCx<'_>, out: &mut Out)
         "install" => cmd::install::run(Op::Install, rest, cx, out),
         "update" => cmd::install::run(Op::Update, rest, cx, out),
         "remove" => cmd::install::run(Op::Remove, rest, cx, out),
+        "search" => cmd::install::run(Op::Search, rest, cx, out),
+        "details" => cmd::install::run(Op::Details, rest, cx, out),
+        "installed" => cmd::install::run(Op::Installed, rest, cx, out),
+        "add" => cmd::install::run(Op::Add, rest, cx, out),
+        "import" => cmd::install::run(Op::Import, rest, cx, out),
+        "gc" => cmd::install::run(Op::Gc, rest, cx, out),
         other => Err(Error::Usage(format!("no command {other} (mod help lists them)"))),
     }
 }

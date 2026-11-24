@@ -33,8 +33,20 @@ pub enum Op {
     SetMods(SetMods),
     /// The configured sources and what each holds (`refresh`: fetched again first).
     Sources(SourcesArgs),
+    /// A source added (not from the game): what it is, found first; added only with `yes`.
+    SourceAdd(SourceAdd),
+    /// A source removed (not from the game).
+    SourceRemove(SourceUrl),
+    /// The sources in a new order, every one named once (not from the game).
+    SourceOrder(SourceOrder),
     /// The mods the sources offer, matching a query.
     Search(SearchArgs),
+    /// One mod's details: its manifest, readme, media, releases, licences and vendored packages.
+    Details(DetailsArgs),
+    /// The profile's mods, each with the newest release its source has.
+    Installed(InstalledArgs),
+    /// The profile's source mods whose source has a newer release.
+    CheckUpdates(SourcesArgs),
     /// A mod from a source into the store and the profile.
     Install(Pick),
     /// A mod already installed to another release of its source.
@@ -45,6 +57,13 @@ pub enum Op {
     RequestTrust(TrustArgs),
     /// The load order of a set of mods and what keeps any of them from loading, by the game loader's own rules.
     Resolve(ResolveArgs),
+    /// A local `.lsmod` or mod folder copied into the profile's own `mods/` (not from the game).
+    AddFile(PathArgs),
+    /// A folder in the emulators' layout (`<name>/romfs`, `exefs`, `cheats`) copied into the profile's own `mods/`,
+    /// each as `local/<name>` (not from the game).
+    Import(PathArgs),
+    /// The store's versions no profile pins, removed (not from the game).
+    StoreGc(GcArgs),
 }
 
 /// `set_mods`' arguments.
@@ -75,16 +94,114 @@ pub struct SourcesArgs {
     pub refresh: bool,
 }
 
+/// `source_add`'s arguments.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SourceAdd {
+    /// The source's URL: a git repository, a `longshot-repo.json` or an `.lsmod` (HTTPS).
+    pub url: String,
+    /// A single mod's folder inside a git repository (or `?path=` in the URL).
+    #[serde(default)]
+    pub path: Option<String>,
+    /// The repo's key (base64) the player accepts: needed when it changed since the repo was added.
+    #[serde(default)]
+    pub accept_key: Option<String>,
+    /// A single git mod: its default branch's newest commit offered too, as a pre-release.
+    #[serde(default)]
+    pub follow_branch: bool,
+    /// Add it (without: only say what it is).
+    #[serde(default)]
+    pub yes: bool,
+}
+
+/// A source named by its URL.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SourceUrl {
+    /// The source's URL, as `sources` lists it.
+    pub url: String,
+}
+
+/// `source_order`'s arguments.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SourceOrder {
+    /// Every source's URL once, in the new order.
+    pub urls: Vec<String>,
+}
+
+/// How `search` orders what it finds.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Sort {
+    /// The best match first (then by name).
+    #[default]
+    Relevance,
+    /// By name.
+    Name,
+    /// The most recently changed first.
+    Updated,
+}
+
 /// `search`'s arguments.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SearchArgs {
     /// Words the mod's id, name or summary holds (empty: every mod).
     #[serde(default)]
-    pub query: String,
+    pub text: String,
+    /// Tags it has, all of them.
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// The order.
+    #[serde(default)]
+    pub sort: Sort,
+    /// The page, from 0.
+    #[serde(default)]
+    pub page: u32,
+    /// Mods a page (at most 100; 0: 50).
+    #[serde(default)]
+    pub per_page: u32,
     /// Only this source (its URL, as `sources` lists it).
     #[serde(default)]
     pub source: Option<String>,
+}
+
+/// `details`' arguments.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DetailsArgs {
+    /// The mod's id.
+    pub id: String,
+    /// The source (the first by the player's order that has it when left out).
+    #[serde(default)]
+    pub source: Option<String>,
+}
+
+/// `installed`'s arguments.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InstalledArgs {
+    /// Another profile's folder (not from the game: the game's is its own).
+    #[serde(default)]
+    pub profile: Option<String>,
+}
+
+/// A local path: `add_file`'s and `import`'s argument.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PathArgs {
+    /// The file or folder.
+    pub path: String,
+}
+
+/// `store_gc`'s arguments.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GcArgs {
+    /// Only say what it would remove and free.
+    #[serde(default)]
+    pub dry_run: bool,
 }
 
 /// A release picked from a configured source: what `install` and `update` take.
@@ -111,6 +228,9 @@ pub struct Pick {
 pub struct RemoveArgs {
     /// The mod's id.
     pub id: String,
+    /// Out of every profile of this PC (not from the game).
+    #[serde(default)]
+    pub all_profiles: bool,
 }
 
 /// `request_trust`'s arguments.

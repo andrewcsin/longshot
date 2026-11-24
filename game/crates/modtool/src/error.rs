@@ -14,6 +14,9 @@ pub enum Error {
     /// A tool it needs is not installed (exit 77: `check --types` without `tsgo`).
     #[error("{0}")]
     Missing(String),
+    /// A mod operation's failure, with its code (mod-ops.md's: `refused`, `not_found`, `hash_mismatch`...).
+    #[error(transparent)]
+    Op(#[from] crate::ops::OpError),
     /// A file it needs could not be read or written.
     #[error("{path}: {source}")]
     Io {
@@ -32,12 +35,13 @@ impl Error {
 
     /// The short code a launcher reads (`--output json`'s `error.code`).
     #[must_use]
-    pub fn code(&self) -> &'static str {
+    pub fn code(&self) -> &str {
         match self {
             Self::Usage(_) => "usage",
             Self::Failed(_) => "failed",
             Self::Missing(_) => "missing",
             Self::Io { .. } => "io",
+            Self::Op(e) => e.code.as_str(),
         }
     }
 
@@ -47,7 +51,8 @@ impl Error {
         ExitCode::from(match self {
             Self::Usage(_) => 2,
             Self::Missing(_) => 77,
-            Self::Failed(_) | Self::Io { .. } => 1,
+            Self::Op(e) if e.code == "bad_args" => 2,
+            Self::Failed(_) | Self::Io { .. } | Self::Op(_) => 1,
         })
     }
 }

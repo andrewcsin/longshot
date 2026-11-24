@@ -131,6 +131,9 @@ toml = "1.1"
 ruzstd = "=0.8.3"
 lz4_flex = { version = "=0.14.0", default-features = false, features = ["std", "safe-decode", "checked-decode"] }
 sha2 = "=0.10.9"
+# (modtool: a mod repo's signature, Ed25519 over longshot-repo.json, and its key in base64; verify only, no RNG)
+ed25519-dalek = { version = "=2.2.0", default-features = false, features = ["std"] }
+base64 = "=0.23.1"
 # (release: the release key's ECDSA P-256 signature of SHA256SUMS checked, pure Rust)
 p256 = { version = "=0.13.2", default-features = false, features = ["ecdsa", "std"] }
 libc = "=0.2.191"

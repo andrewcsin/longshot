@@ -55,6 +55,24 @@ pub struct RomfsPlaced {
     pub bytes: u64,
     /// Damaged files replaced by stand-ins (an incomplete dump): their names.
     pub stood_in: Vec<String>,
+    /// What the swap does with a `romfs` folder in the game folder.
+    pub romfs_dir: RomfsDir,
+    /// The builder's own files of the game folder (by name) this build has none of: removed at the swap (a damaged
+    /// list, a dump's build's index).
+    pub remove: Vec<String>,
+}
+
+/// A `romfs` folder in the game folder of a build from a .nup, which the game would read before the .nup's index
+/// (host/hos_main.c: a stale dump's folder wins).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RomfsDir {
+    /// None there.
+    #[default]
+    None,
+    /// The builder's (a build from a dump linked or copied it in): removed at the swap.
+    Remove,
+    /// Not the builder's: the player's own, left as it is and said.
+    Theirs,
 }
 
 /// What the disk under a folder can tell.
@@ -76,23 +94,25 @@ pub trait GameFiles: Sync {
     /// under Program Files does only for administrators, and the build would otherwise stop minutes later.
     fn check_writable(&self, out: &Path) -> Result<()>;
     /// The game's code modules into `exefs` (made again from nothing), checked: every module one, the supported build.
-    /// The game's own name and icon kept in the game folder `out`.
-    fn read_exefs(&self, game: &GameSource, exefs: &Path, out: &Path, r: &Reporter) -> Result<GameRead>;
+    /// The game's own name and icon kept in `staging` (the finish's folder, laid out as the game folder).
+    fn read_exefs(&self, game: &GameSource, exefs: &Path, staging: &Path, r: &Reporter) -> Result<GameRead>;
     /// The mods' ExeFS patches for this build: mods.json's order (in `user`, else where the game last read its list,
     /// else the game folder's), each file's kind, those that would stop a hook site (`tables`) refused.
     fn patches(&self, exefs: &Path, out: &Path, user: Option<&Path>, tables: &Path, r: &Reporter) -> Result<Patches>;
     /// The image written into `image` (`image.bin`, `image.json`, each only when it changed): the modules laid out,
     /// patched, relocated and bound; `hle`, the symbols the host implements.
     fn image(&self, exefs: &Path, patches: &Patches, hle: &BTreeSet<String>, image: &Path, r: &Reporter) -> Result<()>;
-    /// The romfs placed for the game in `out`: the .nup's index (its zstd-stored files unpacked beside it), or an
-    /// unpacked dump's folder linked. Runs beside the lift: it logs, and sends no progress.
-    fn romfs(&self, game: &GameSource, out: &Path, r: &Reporter) -> Result<RomfsPlaced>;
+    /// The romfs placed for the game in game folder `out`: the .nup's index, its note and the damaged files' list
+    /// written in `staging` (the finish's folder: they go in at the swap), or an unpacked dump's folder linked into
+    /// `out` (26 GB is not staged). What the swap removes is said in the answer. Runs beside the lift: it logs, and
+    /// sends no progress.
+    fn romfs(&self, game: &GameSource, out: &Path, staging: &Path, r: &Reporter) -> Result<RomfsPlaced>;
 }
 
 /// Where the finish's assets go, and what they may use.
 #[derive(Clone, Copy, Debug)]
 pub struct AssetPlaces<'a> {
-    /// The game folder: its romfs (`longshot_romfs.idx`, or a linked `romfs/` folder) and its title read.
+    /// The game folder: its romfs folder (a dump's, linked) and, before the first build that stages it, its title.
     pub out: &'a Path,
     /// Where the assets are written (the work folder's `finish/`), laid out as the game folder: the finish puts them
     /// in with the build's other files, all at once, so a build that fails before leaves the old build's whole.

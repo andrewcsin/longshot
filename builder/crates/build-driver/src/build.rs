@@ -358,14 +358,14 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
         &p.out,
         r,
     )?;
-    let _read = st.game.read_exefs(&o.game, &p.work.exefs, &p.out, r)?;
+    let _read = st.game.read_exefs(&o.game, &p.work.exefs, &p.work.finish(), r)?;
     r.progress(0.3);
     let mut compile_opts = compile_options(p, &o.upscalers, fetched.ngx_sdk.as_deref())?;
     let windows = compile_opts.settings.windows;
     if windows {
         // (the game's own name, as the read stage kept it, as the name Windows shows for the exe: the compile links
         // `<work>/longshot_game.res` beside Longshot's icon; none, and the exe is named Longshot)
-        let (title, _) = game_files::title::kept(&p.out);
+        let (title, _) = crate::read::title_of(&p.work.finish(), &p.out);
         build_assets::title_res(&p.work.dir.join("longshot_game.res"), title.as_deref())?;
     }
     // (the shaders prepared beside the compile, from the renderer's early link, when the folder's caches are made
@@ -395,7 +395,7 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
         // instead of after the compile)
         let romfs = s.spawn(|| {
             let t = Instant::now();
-            let placed = st.game.romfs(&o.game, &p.out, r);
+            let placed = st.game.romfs(&o.game, &p.out, &p.work.finish(), r);
             let secs = t.elapsed().as_secs_f64();
             let made = placed.is_ok().then(|| {
                 let at = stages::AssetPlaces {
@@ -475,7 +475,7 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
         ));
         Ok(((patches, lifted), compiled, placed, made.unwrap_or_default()))
     })?;
-    let ((patches, lifted), compiled, _romfs) = (lifted, compiled, romfs);
+    let ((patches, lifted), compiled) = (lifted, compiled);
     r.log(format!(
         "lift: {} units, {} lifted now, {} functions edited{}; compile: {} of {} units compiled now",
         lifted.units.0,
@@ -509,6 +509,21 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
         remove.extend(runtimes::game_folder_files(u, windows, &p.out));
     }
     let n = folder::install(&p.out, &files, &fetched.pins, &remove)?;
+    // (the swap went in: what the game folder has of the builder's that this build is not, out now, never before)
+    let gone = folder::after_swap(&p.out, &romfs.remove, romfs.romfs_dir);
+    if !gone.is_empty() {
+        r.log(format!("the game folder: {} removed (this build has none of them)", gone.join(", ")));
+    }
+    if romfs.romfs_dir == crate::stages::RomfsDir::Theirs {
+        r.warn(
+            "romfs_folder_kept",
+            format!(
+                "{} is a romfs folder the builder did not make, and the game reads it before your .nup's files. It was \
+                 left as it is: move it out of the game folder unless it is meant to be played.",
+                p.out.join("romfs").display()
+            ),
+        );
+    }
     r.log(format!(
         "the game folder: {} files copied in, {} already there{}",
         n.copied,
@@ -668,22 +683,58 @@ pub fn read_only(
     let _game_lock = build_core::lock::GameLock::take(out)?;
     r.stage(Stage::Read, "Reading your game files");
     std::fs::create_dir_all(out).at(out)?;
-    st.game.read_exefs(game, &work.exefs, out, r)?;
+    st.game.read_exefs(game, &work.exefs, &work.finish(), r)?;
     let patches = st.game.patches(&work.exefs, out, user, &root.join("host/game"), r)?;
     st.game.image(&work.exefs, &patches, &crate::hle::for_exefs(root, &work.exefs, r)?, &work.image, r)?;
     r.progress(1.0);
     Ok(())
 }
 
-/// The romfs's index alone, into the game folder `out`.
+/// The romfs's index alone, into the game folder `out` (`longshot-builder index`): also what points a game folder at
+/// its .nup moved elsewhere (`nup_moved`). The .nup given must then be the one the folder's index was made from (its
+/// size and its TOC's SHA-256, `not_the_same_nup` otherwise): the index is made again for its new place, and the
+/// folder's record names it, so `update` builds from it.
 pub fn index_only(game: &GameSource, out: &Path, st: &Stages, r: &Reporter) -> Result<()> {
     folder::check_places(out, out, &[], game)?;
     let _game_lock = build_core::lock::GameLock::take(out)?;
     r.stage(Stage::Read, "Indexing the game's romfs");
     std::fs::create_dir_all(out).at(out)?;
-    let placed = st.game.romfs(game, out, r)?;
+    if let GameSource::Nup(nup) = game
+        && let Some((len, toc)) = game_files::romfs::identity(&out.join(game_files::romfs::INDEX_FILE))
+    {
+        let n = game_files::nup::Nup::open(nup)?;
+        if n.len != len || n.toc_sha256 != toc {
+            return Err(Error::player(
+                "not_the_same_nup",
+                format!(
+                    "{} is not the .nup the game folder {} was built from (its size or its table of contents differ). \
+                     Build the game folder again from it instead.",
+                    nup.display(),
+                    out.display()
+                ),
+            ));
+        }
+    }
+    // (in place: a developer's command, or a game folder whose game is already built)
+    let placed = st.game.romfs(game, out, out, r)?;
+    folder::after_swap(out, &placed.remove, placed.romfs_dir);
     r.log(format!("romfs: {} files, {:.1} GB", placed.files, placed.bytes as f64 / GB as f64));
+    if let Ok(mut rec) = Record::read(out)
+        && matches!(rec.game, GameSource::Nup(_))
+        && &rec.game != game
+    {
+        rec.game = game.clone();
+        rec.write(out)?;
+        r.log(format!("the game folder's record now names {}", game_name(game)));
+    }
     Ok(())
+}
+
+fn game_name(game: &GameSource) -> String {
+    match game {
+        GameSource::Nup(n) => n.display().to_string(),
+        GameSource::Folder { exefs, .. } => exefs.parent().unwrap_or(exefs).display().to_string(),
+    }
 }
 
 /// The lift alone, in work folder `work` (its image read before).

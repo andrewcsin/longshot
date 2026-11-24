@@ -89,10 +89,13 @@ impl GameFiles for FakeGame {
         }
         Ok(())
     }
-    fn romfs(&self, _: &GameSource, out: &Path, _: &Reporter) -> Result<RomfsPlaced> {
-        std::fs::write(out.join("longshot_romfs.idx"), b"LSRI").unwrap();
+    fn romfs(&self, _: &GameSource, out: &Path, staging: &Path, _: &Reporter) -> Result<RomfsPlaced> {
+        // (staged: nothing of the game folder changes before the swap)
+        assert!(!out.join("longshot_romfs.idx").exists() || out.join("longshot_builder.json").is_file());
+        std::fs::create_dir_all(staging).unwrap();
+        std::fs::write(staging.join("longshot_romfs.idx"), b"LSRI").unwrap();
         self.romfs_done.store(true, Ordering::SeqCst);
-        Ok(RomfsPlaced { files: 1, bytes: 4, stood_in: vec![] })
+        Ok(RomfsPlaced { files: 1, bytes: 4, ..RomfsPlaced::default() })
     }
 }
 

@@ -29,8 +29,10 @@ longshot-builder --help                                          # the usage (al
 
 `--game` is a .nup, or a folder with `romfs/` and `exefs/` in it (an unpacked dump: a developer's; its romfs is
 hard-linked into the game folder, a copy across drives). A game folder built from a .nup reads its romfs from the .nup
-in place: **keep the .nup where it was**, or the game stops with `nup_moved` and the folder must be built again
-([the romfs, read in place](builder.md#the-romfs-read-in-place)).
+in place: **keep the .nup where it was**, or the game stops with `nup_moved`. The same .nup moved elsewhere is
+pointed at with `longshot-builder index --game <its new place> --out <the game folder>`: the index is made again for
+it and the folder's record names it, once its size and table of contents are found to be the ones the folder was built
+from (`not_the_same_nup` otherwise: build again). See [the romfs, read in place](builder.md#the-romfs-read-in-place).
 
 | Option | What it does |
 |---|---|
@@ -63,7 +65,7 @@ For developers, to run and time a stage alone. Each takes `--json`.
 | Command | What it does |
 |---|---|
 | `longshot-builder image --game <...> --work <dir> [--out <folder>] [--user <folder>]` | The read stage: `<dir>/exefs/` and `<dir>/image/` (the mods read from `--out`'s, default `<dir>/folder`) |
-| `longshot-builder index --game <file.nup> --out <folder>` | The romfs's index alone, into `<folder>` |
+| `longshot-builder index --game <file.nup> --out <folder>` | The romfs's index alone, into `<folder>`; for a built folder, the same .nup at a new place pointed at (above) |
 | `longshot-builder lift --work <dir> [--store <dir>] [--jobs N]` | The lift, from `<dir>/image/` to `<dir>/gen/`, with the tree's tables and guest profile |
 | `longshot-builder compile --work <dir> [--store <dir>] [--jobs N] [--upscaler ..]` | The compile of `<dir>/gen/` and the tree into `<dir>/build/`, with the environment's switches (a release build only with `RX_RELEASE=1`) |
 | `... compile --only renderer\|game` | The renderer alone (no lift needed: `dev.py vk`), or the game without the renderer |
@@ -308,7 +310,8 @@ the build log, `build.log` in the work folder.
 |---|---|---|
 | `game_not_found`, `game_folder_incomplete`, `not_a_nup` | `--game` is not a .nup, nor a folder with `romfs/` and `exefs/` | Choose the .nup the dumper wrote |
 | `nup_missing`, `nup_incomplete`, `nup_unreadable`, `nup_locked`, `nup_drive_error` | The .nup can't be opened, ends early, is locked by another program (Windows: a backup, sync or virus scan), or its drive failed a read | Close what holds it, copy it again, or build from a copy on another drive |
-| `nup_moved` | The game folder's index names a .nup that is gone or not the one it was built from (said by the game at its start) | Build again from the .nup where it is now |
+| `nup_moved` | The game folder's index names a .nup that is gone or not the one it was built from (said by the game at its start) | The same .nup moved: `longshot-builder index --game <it> --out <folder>`; else build again from the .nup where it is now |
+| `not_the_same_nup` | `index` was given another .nup than the one the game folder was built from | Build the folder again from it |
 | `unsupported_build`, `not_a_module` | Not the supported version (program `0400486024DEC000`, v131072, build `e0f3ccfa`) | Dump the supported version; `check` says which build it is |
 | `romfs_incomplete`, `dump_damaged`, `dump_has_links`, `dump_unreadable` | Files missing or damaged (more than the stand-ins can cover), or links in an unpacked dump | Dump again; `longshot_damaged_files.txt` lists what was damaged |
 | `work_folder_busy` | Another build holds the work folder | Wait for it, or stop it |

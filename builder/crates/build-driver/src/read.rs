@@ -1,7 +1,7 @@
 //! The read stage over the game-files and image crates: the [`GameFiles`] the builder runs with.
 
 use crate::options::GameSource;
-use crate::stages::{Check, Disk, GameFiles, GameRead, Patches, RomfsPlaced};
+use crate::stages::{Check, Disk, GameFiles, GameRead, Patches, RomfsDir, RomfsPlaced};
 use build_core::report::Reporter;
 use build_core::{IoContext, Result, fsx};
 use game_files::nup::{self, Nup, Part};
@@ -30,8 +30,8 @@ impl GameFiles for ReadStage {
         checks::check_writable(out)
     }
 
-    fn read_exefs(&self, game: &GameSource, exefs: &Path, out: &Path, r: &Reporter) -> Result<GameRead> {
-        read_exefs_of(game, exefs, out, r, &[checks::SUPPORTED_BUILD])
+    fn read_exefs(&self, game: &GameSource, exefs: &Path, staging: &Path, r: &Reporter) -> Result<GameRead> {
+        read_exefs_of(game, exefs, staging, r, &[checks::SUPPORTED_BUILD])
     }
 
     fn patches(&self, exefs: &Path, out: &Path, user: Option<&Path>, tables: &Path, r: &Reporter) -> Result<Patches> {
@@ -61,42 +61,60 @@ impl GameFiles for ReadStage {
         Ok(())
     }
 
-    fn romfs(&self, game: &GameSource, out: &Path, r: &Reporter) -> Result<RomfsPlaced> {
+    fn romfs(&self, game: &GameSource, out: &Path, staging: &Path, r: &Reporter) -> Result<RomfsPlaced> {
+        let own = [romfs::INDEX_FILE, romfs::INDEX_NOTE, checks::DAMAGED_NOTE];
         match game {
             GameSource::Nup(p) => {
                 let n = Nup::open(p)?;
                 let t = n.pick_title(None)?;
-                let (done, kept) = romfs::index_or_keep(&n, t, out, &mut |_| {})?;
-                if kept {
-                    r.log("romfs: the game folder's index is of this .nup, made by these rules: kept");
+                std::fs::create_dir_all(staging).at(staging)?;
+                // (the game folder's own index, of this .nup, taken as the staged one's start: a work folder made
+                // anew, or the first build that stages it, indexes nothing again)
+                if !staging.join(romfs::INDEX_FILE).is_file() && out.join(romfs::INDEX_FILE).is_file() {
+                    let _ = romfs::reuse(out, staging, &n);
                 }
-                let index = romfs::Index::open(&out.join(romfs::INDEX_FILE))?;
+                let (done, kept) = romfs::index_or_keep(&n, t, staging, &mut |_| {})?;
+                if kept {
+                    r.log("romfs: the index is of this .nup, made by these rules: kept");
+                }
+                let index = romfs::Index::open(&staging.join(romfs::INDEX_FILE))?;
                 checks::check_game_romfs(&checks::Romfs::Index(&index), &format!("Your .nup file {}", p.display()))?;
-                let note = out.join(checks::DAMAGED_NOTE);
+                let note = staging.join(checks::DAMAGED_NOTE);
                 if done.stand_ins.is_empty() {
                     fsx::remove_file(&note)?;
                 } else {
                     fsx::write_atomic(&note, checks::damaged_note(&done.stand_ins).as_bytes())?;
                     checks::unresolved(&done.stand_ins)?;
                 }
-                // (the game reads a romfs folder beside it before the index (host/hos_main.c): the links a build from a
-                // dump folder made there go, as that build removes the index)
-                if out.join("romfs").is_dir() {
-                    r.log("the game folder's romfs folder, a dump's linked by a build before, removed: the .nup's is read");
-                    fsx::remove_tree(&out.join("romfs"))?;
-                }
+                // (the game reads a romfs folder beside it before the index (host/hos_main.c): a stale dump's folder
+                // would win over the .nup. One the builder made goes at the swap; a player's own stays, said)
+                let romfs_dir = if !out.join("romfs").is_dir() {
+                    RomfsDir::None
+                } else if crate::folder::romfs_made_here(out) {
+                    RomfsDir::Remove
+                } else {
+                    RomfsDir::Theirs
+                };
                 Ok(RomfsPlaced {
                     files: done.entries,
                     bytes: done.bytes,
                     stood_in: done.stand_ins.iter().map(|s| s.damaged.clone()).collect(),
+                    romfs_dir,
+                    // (an old damaged list the new build has none of)
+                    remove: if done.stand_ins.is_empty() { vec![checks::DAMAGED_NOTE.into()] } else { vec![] },
                 })
             }
             GameSource::Folder { romfs: from, .. } => {
                 checks::check_romfs_folder(from)?;
                 checks::refuse_dump_links(from)?;
-                fsx::remove_file(&out.join(romfs::INDEX_FILE))?; // (a folder's romfs: no index read over it)
-                // (hard links, no copy: where a link is refused, another drive, it is a copy of 26 GB)
+                // (a folder's romfs: no index read over it, staged or in the game folder, where it goes at the swap)
+                for f in own {
+                    fsx::remove_file(&staging.join(f))?;
+                }
+                // (hard links, no copy: where a link is refused, another drive, it is a copy of 26 GB. Linked now,
+                // before the swap, as no 26 GB is staged: the player's own files, which the old build reads the same)
                 let how = fsx::link_tree(from, &out.join("romfs"))?;
+                crate::folder::note_romfs_made(out);
                 if how == fsx::Placed::Copied {
                     r.warn(
                         "romfs_copied",
@@ -104,16 +122,32 @@ impl GameFiles for ReadStage {
                     );
                 }
                 let files = fsx::files_under(from)?.len();
-                Ok(RomfsPlaced { files, ..RomfsPlaced::default() })
+                Ok(RomfsPlaced { files, remove: own.iter().map(|f| f.to_string()).collect(), ..RomfsPlaced::default() })
             }
         }
     }
 }
 
+/// The game's name and icon as the read stage kept them: staged in `staging`, else (a dump's build, which reads no
+/// title, or the first build that stages it) as the game folder `out` has them.
+pub fn title_of(staging: &Path, out: &Path) -> (Option<String>, Option<Vec<u8>>) {
+    match title::kept(staging) {
+        (None, None) => title::kept(out),
+        kept => kept,
+    }
+}
+
 /// The read stage's exefs ([`GameFiles::read_exefs`]) for a game of one of `builds` (each a build id's start): the
 /// builder's own asks for the supported build alone; a test's synthetic game is a build of its own
-/// (builder/crates/synthetic-game).
-pub fn read_exefs_of(game: &GameSource, exefs: &Path, out: &Path, r: &Reporter, builds: &[&str]) -> Result<GameRead> {
+/// (builder/crates/synthetic-game). The game's name and icon are kept in `staging` (the finish's folder: the game
+/// folder gets them at the swap).
+pub fn read_exefs_of(
+    game: &GameSource,
+    exefs: &Path,
+    staging: &Path,
+    r: &Reporter,
+    builds: &[&str],
+) -> Result<GameRead> {
     // (made again from nothing: a module an earlier build or another dump left would be loaded with these)
     fsx::remove_tree(exefs)?;
     let mut read = GameRead::default();
@@ -130,7 +164,7 @@ pub fn read_exefs_of(game: &GameSource, exefs: &Path, out: &Path, r: &Reporter, 
             // (the game's own name and icon: nothing here stops a build)
             match title::from_nup(&n) {
                 Ok(Some((name, icon))) => {
-                    title::keep(out, &name, icon.as_deref())?;
+                    title::keep(staging, &name, icon.as_deref())?;
                     read.title = Some(name);
                 }
                 Ok(None) => {}
@@ -148,7 +182,7 @@ pub fn read_exefs_of(game: &GameSource, exefs: &Path, out: &Path, r: &Reporter, 
     checks::check_modules(exefs)?;
     checks::check_build_in(exefs, builds)?;
     read.build_id = checks::main_build_id(exefs)?;
-    let (name, icon) = title::kept(out);
+    let (name, icon) = title::kept(staging);
     r.log(format!(
         "the game: build {}, named {}, {}",
         &read.build_id[..read.build_id.len().min(8)],

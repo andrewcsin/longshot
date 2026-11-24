@@ -76,8 +76,7 @@ mod the player installs, or copies in, passing for one of Longshot's own.
 
 They are in the [permission table](permissions.md), marked *system mods only*. A system mod is never asked about them:
 it holds what its manifest lists. The game checks each call: `api::services::net` for `ipc`, and the inspector's
-members for the other two (their service, `api::services::inspect`, is still to port: game/DESIGN.md, "Still to
-port", 3).
+members for the other two (`api::services::inspect`).
 The check needs both a system mod and the grant, so a mod that is not a system mod cannot call them, whatever it holds.
 
 ## On, off and required
@@ -142,7 +141,7 @@ An id that is no mod's is `ArgumentError`. A call without the permission is `Per
 a ring of the last 120 frames' times (`History`), the frames over the warning, the collector's time, and the last
 fault's breakdown. `lastSlow` is that frame's cost counters (`Cost`, which the budget keeps to say where a slow
 moment's time went), kept as a `Slow` at the frame's end only when the frame was over the warning. Nothing more is
-measured. (The service that hands them to `inspect()`, `api::services::inspect`, is still to port.) `inspect()`
+measured. (The service that hands them to `inspect()` is `api::services::inspect`.) `inspect()`
 builds its snapshot only when it is called, at most once per frame. The log lines
 are copied as they are written, at most 100 a second per mod.
 

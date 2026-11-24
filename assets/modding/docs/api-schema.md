@@ -32,9 +32,9 @@ fake game with `longshot-mod test`.
 > Mods working together (M7: `longshot/mods`, `longshot/net`, `longshot/ipc`, `longshot/worker`) are modules Longshot
 > ships as JavaScript, `game/modapi/together/runtime.js`, over `api::services::together` and `api::services::net` and
 > the script engine's `script::worker`, `script::export` and `script::natives`
-> ([mods together](mods-together.md#for-contributors), [the network](net.md), [workers](workers.md)). The UI's host
-> side (`longshot/ui`'s `commit`, `onEvents`, `requestFlush`) and the mod inspector's members are not in the Rust yet:
-> game/DESIGN.md, "Still to port", 3.
+> ([mods together](mods-together.md#for-contributors), [the network](net.md), [workers](workers.md)). The UI's game
+> side (`longshot/ui`'s `commit`, `onEvents`, `requestFlush`) is `api::services::ui`, and the mod inspector's members
+> are `api::services::inspect`.
 >
 > Around the API: the game compiles a mod's TypeScript as it loads it (`script::ts`, oxc 0.157.0), trusts its system
 > mods by their files' hash (`api::system`), reloads mods as their files change (`api::watch`, `Loader::reload`) and
@@ -229,8 +229,7 @@ loader, under the entry's budget), so a mod that never imports it never pays for
 
 - `native`: the game's part, an object of `script::natives`' members: the UI's host side ([the
   channel](ui-channel.md)), `commit(ops)`, `onEvents(fn)` and `requestFlush(fn)` (call `fn` once at the end of this
-  frame's update round; a host without it would have the reconciler commit from a promise job), which the Rust does
-  not give yet (game/DESIGN.md, "Still to port", 3); `project` and `hideGameHud`; and `settings` (`get(id)`, `set(id, value)`, `onChange(fn)`:
+  frame's update round; a host without it would have the reconciler commit from a promise job) (`api::services::ui`); `project` and `hideGameHud`; and `settings` (`get(id)`, `set(id, value)`, `onChange(fn)`:
   `longshot/settings`' `get`, `set` and `changed.on`, the mod's own functions, so `useSetting` is the same service;
   a host without it would have `useSetting` throw `NotAvailableError`);
 - `api`: `{ game, longshot, permissions }`, the mod's own frozen objects of those modules (events to subscribe to, error
@@ -328,8 +327,7 @@ scope = "mod"                      # fired to one mod by the game (an Outgoing e
   param's `ts` its type. The bindings and the checks keep the schema's types.
 - **`scope = "mod"`** on an event: the game fires it to one mod (`ScriptHost::fire` with the mod as `to`), for what is the mod's own (its settings, its permissions, its reload).
 - A **permission's `host`** key names where it is checked when no function of the schema needs it: the UI's
-  surfaces (`ui.hud`, `ui.window`, `ui.settings`, checked by the reconciler's mount and, once it is ported, the UI's service, `api::services::ui`: game/DESIGN.md,
-  "Still to port", 3). A
+  surfaces (`ui.hud`, `ui.window`, `ui.settings`, checked by the reconciler's mount and by the UI's service, `api::services::ui`). A
   JavaScript module's `permissions` (`longshot/net`'s `net:<origin>`, `net:*`, `net.lan`) are its users too: every
   permission has a user (a member, a JavaScript module, or its `host`), and one with a member or a module has no
   `host`. These features of the schema came with settings (callback, subscription, async, ts, scope, host) and with

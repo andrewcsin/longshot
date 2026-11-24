@@ -160,6 +160,24 @@ fn a_mod_without_its_grant_waits_and_the_prompt_asks() {
     assert!(written.contains("\"granted\": [\"storage\"]"), "{written}");
 }
 
+/// The renderer in this build draws no permission prompt: a mod that lacks a grant waits, saying where to grant it,
+/// and no prompt waits for an answer that cannot come.
+#[test]
+fn with_no_prompt_drawn_a_mod_without_its_grant_says_where_to_grant_it() {
+    let disk = Arc::new(MemDisk::new());
+    disk.put("/g/mods/a/hud/mod.json", script_mod("a/hud", "\"storage\""));
+    disk.put("/u/mods.json", "{\"mods\":[{\"id\":\"a/hud\",\"enabled\":true}]}");
+    let main = MainThread::for_tests();
+    let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+    let mut l = Loader::new(config(&disk, Vec::new()));
+    l.start(&main, &mut services);
+    let r = &l.rows()[0];
+    assert_eq!(r.state, State::Waits);
+    assert!(r.why.contains("cannot ask"), "{}", r.why);
+    assert!(r.why.contains("\"granted\": [\"storage\"]"), "{}", r.why);
+    assert!(l.tab().snapshot(false).prompt.is_none(), "no prompt waits for an answer that cannot come");
+}
+
 #[test]
 fn a_switch_in_the_tab_keeps_what_the_file_holds() {
     let disk = Arc::new(MemDisk::new());

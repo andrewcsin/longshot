@@ -207,4 +207,17 @@ mod tests {
         assert_eq!(host_own("actors.list"), None);
         assert!(PREVIEW_ABSENT.contains(&"world.ray"));
     }
+
+    /// What the renderer does not draw in this build is absent, so `has()` says so and the calls throw
+    /// NotAvailableError rather than wait for ever: a mod's shader effects, the world layer, the permission prompt.
+    #[test]
+    fn what_no_renderer_draws_is_absent() {
+        let services = Services::for_tests(std::sync::Arc::new(crate::disk::MemDisk::new()));
+        for name in ["gfx.effect", "gfx.world", "permissions.request"] {
+            let f = Feature::ALL.iter().find(|f| f.name() == name).unwrap_or_else(|| panic!("{name} is a feature"));
+            assert!(!services.feature(*f), "{name}");
+        }
+        let log = Feature::ALL.iter().find(|f| f.name() == "log").unwrap();
+        assert!(services.feature(*log));
+    }
 }

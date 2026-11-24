@@ -44,6 +44,10 @@ pub const SOUND_VOLUME: &str = "$soundVolume";
 /// The Open debug page row's key.
 pub const DEBUG_KEY: &str = "$debugKey";
 
+/// The player's places for a mod's HUD roots (the Mods tab's HUD page; `services::shared`), kept in its store as a
+/// setting of the host's, never on its page.
+pub const HUD_KEY: &str = "$hudLayout";
+
 /// Who changed a setting (`SettingSource`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
@@ -91,6 +95,19 @@ fn debug_key() -> SettingSpec {
         scope: SettingScope::Global,
         restart: false,
         default: setting::keybind(None, None),
+        legacy_option: None,
+    }
+}
+
+fn hud_layout() -> SettingSpec {
+    SettingSpec {
+        id: HUD_KEY.into(),
+        label: "HUD layout".into(),
+        help: None,
+        kind: SettingType::Text { max_length: crate::services::shared::HUD_LAYOUT_BYTES, secret: false },
+        scope: SettingScope::Global,
+        restart: false,
+        default: J::String("{}".into()),
         legacy_option: None,
     }
 }
@@ -750,6 +767,24 @@ impl Settings {
             is_default: !stored,
             editable: s.scope != SettingScope::Save || (running && save_open),
             spec: s,
+        }
+    }
+
+    /// A mod's HUD layout as its store keeps it (JSON text: `services::shared::hud_layout_of` reads it).
+    #[must_use]
+    pub fn hud_layout(&self, storage: &Storage, id: &str, ver: Version) -> String {
+        self.value_of(storage, id, ver, &hud_layout(), Kept::Mod).0.as_str().unwrap_or("{}").to_owned()
+    }
+
+    /// A mod's HUD layout kept (the player's, from the Mods tab): `false` when its store refused it.
+    pub fn hud_layout_set(&mut self, storage: &mut Storage, id: &str, ver: Version, text: &str) -> bool {
+        let v = J::String(text.to_owned());
+        match self.put(storage, id, ver, &hud_layout(), Kept::Mod, Some(&v), true) {
+            Ok(_) => true,
+            Err(e) => {
+                host_sys::log::warn(&format!("mods: {id}: its HUD layout was not kept: {}", e.message));
+                false
+            }
         }
     }
 

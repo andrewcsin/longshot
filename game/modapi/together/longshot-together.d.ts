@@ -47,6 +47,76 @@ declare module "longshot/mods" {
    */
   export function registry<T extends Value = Value>(name: string): Registry<T>;
 
+  /**
+   * A command of the game's command palette (the Mods tab's Commands page): its entry added to Longshot's registry
+   * `"commands"`, and `run` called with its arguments (each one the player chose, or its default) when the player runs
+   * it, at the next serial phase. `remove()` (or `using`) takes it out; a stopped mod's commands go with it. An entry the
+   * game cannot read (a field it does not know, an argument of no kind it has) stays in the registry but is not in the
+   * palette.
+   */
+  export function command<A extends Record<string, Value> = Record<string, Value>>(
+    entry: CommandEntry,
+    run: (args: A) => void,
+  ): { remove(): void; [Symbol.dispose](): void };
+
+  /**
+   * A command of the palette, as `command()` adds it to `"commands"`: its `id` (a letter, then letters and digits,
+   * unique among this mod's), its `label` (1 to 64 bytes), its `help` (up to 256) and up to 8 arguments.
+   */
+  export interface CommandEntry {
+    readonly id: string;
+    readonly label: string;
+    readonly help?: string;
+    readonly args?: readonly CommandArg[];
+  }
+
+  /**
+   * One argument of a command: a `toggle` (boolean), a `choice` of up to 16 `options` (its value the option's text),
+   * a `number` from `min` (0) to `max` (100) in steps of `step` (1; 0 any), or `text` (up to 256 bytes). `default` is
+   * its value until the player picks another (false, the first option, `min`, `""`).
+   */
+  export interface CommandArg {
+    readonly name: string;
+    readonly label?: string;
+    readonly type: "toggle" | "choice" | "number" | "text";
+    readonly options?: readonly string[];
+    readonly min?: number;
+    readonly max?: number;
+    readonly step?: number;
+    readonly default?: boolean | string | number;
+  }
+
+  /**
+   * An entry of Longshot's `"keybinds"`: a key or a controller chord a mod binds another way than a keybind setting
+   * (whose keys the game lists itself), shown with the others on the Mods tab's Keybinds page, where two that share
+   * a key or a chord are a conflict.
+   */
+  export interface KeybindEntry {
+    readonly id: string;
+    readonly label: string;
+    readonly key?: string | null;
+    readonly pad?: string | null;
+  }
+
+  /** An entry of Longshot's `"hud"`: what the Mods tab's HUD page calls one of this mod's HUD roots (its `<Hud id>`). */
+  export interface HudEntry {
+    readonly id: string;
+    readonly label: string;
+  }
+
+  /**
+   * An entry of Longshot's `"markers"`: a point of the marker layer (metres of the game's world; `map` the map it is on,
+   * every map when left out), drawn by the world layer as a ring and its label, and read by any minimap or compass.
+   */
+  export interface MarkerEntry {
+    readonly x: number;
+    readonly y?: number;
+    readonly z: number;
+    readonly map?: string;
+    readonly label?: string;
+    readonly color?: `#${string}`;
+  }
+
   /** The running mod that holds a claim (its manifest's `claims`), or null when none does. */
   export function claimant(claim: string): string | null;
 
@@ -226,7 +296,8 @@ declare module "longshot/mods" {
   const namespace: {
     readonly self: typeof self; readonly running: typeof running; readonly caller: typeof caller;
     readonly load: typeof load; readonly guard: typeof guard; readonly event: typeof event; readonly emit: typeof emit;
-    readonly registry: typeof registry; readonly claimant: typeof claimant; readonly claims: typeof claims;
+    readonly registry: typeof registry; readonly command: typeof command; readonly claimant: typeof claimant;
+    readonly claims: typeof claims;
   };
   export default namespace;
 }

@@ -36,6 +36,7 @@ use self::props::{Element, P, S, WorldAt};
 use self::snapshot::{ModEntry, Node as SnapNode, Snapshot, Surface, event, flag, occlude, value};
 use self::tree::{ModUi, Surf};
 use super::Services;
+use super::shared::HudPlace;
 
 /// Nodes a mod has at once (the spec's 12.6: 2,000 elements; a string's Text counts).
 pub const NODES: usize = 2000;
@@ -264,6 +265,33 @@ impl Services {
         if g.mods.remove(id).is_some() {
             g.dirty = true;
         }
+    }
+
+    /// Something of the UI changed outside its mods' commits (the player moved a HUD root): a new snapshot at the
+    /// frame's end.
+    pub(crate) fn ui_changed(&self) {
+        self.ui.borrow_mut().dirty = true;
+    }
+
+    /// A mod's HUD roots as the Mods tab's HUD page lists them (`shared.rs`): each one's key ([`hud_keys`]), its title
+    /// (a Hud's `title`), and the mod's own region for it.
+    pub(crate) fn ui_hud_roots(&self, id: &ModId) -> Vec<(String, Option<String>, u8)> {
+        let g = self.ui.borrow();
+        let Some(u) = g.mods.get(id) else { return Vec::new() };
+        hud_keys(u)
+            .into_iter()
+            .map(|(k, key)| {
+                let m = u.mounts[k].as_ref().expect("a mount hud_keys listed");
+                let n = u.node(m.node);
+                let el = n.ty == Element::Hud;
+                let title = if el { n.props.str(S::Title).map(|t| t.to_string()) } else { None };
+                let region = m
+                    .region
+                    .or_else(|| (el && n.props.has(P::Region)).then_some(n.props.region))
+                    .unwrap_or(snapshot::REGION_TOP_LEFT);
+                (key, title.filter(|t| !t.is_empty()), region)
+            })
+            .collect()
     }
 
     /// The nodes of a mod's UI that are live now (`inspect()`'s), and its ops since it was made.
@@ -577,6 +605,17 @@ impl Services {
     /// only World points moved).
     fn ui_build(&self, layout_changed: bool) -> Snapshot {
         let order = self.load_order.borrow().clone();
+        // (the player's places for the mods' HUD roots: the Mods tab's HUD page, shared.rs)
+        let with_hud: Vec<ModId> = {
+            let g = self.ui.borrow();
+            order
+                .iter()
+                .filter(|id| g.mods.get(*id).is_some_and(|u| u.mounts.iter().flatten().any(|m| m.surface == Surf::Hud)))
+                .cloned()
+                .collect()
+        };
+        let places: HashMap<ModId, Arc<BTreeMap<String, HudPlace>>> =
+            with_hud.into_iter().map(|id| (id.clone(), self.hud_layout(&id))).collect();
         let mut g = self.ui.borrow_mut();
         g.dirty = false;
         if layout_changed {
@@ -586,6 +625,7 @@ impl Services {
         g.snapshots += 1;
         let hud_hidden = g.hud_hidden;
         let mut b = Build {
+            places,
             uis: &g.mods,
             snap: Snapshot { serial: g.snap_serial, layout: g.layout_serial, ..Snapshot::default() },
             index: HashMap::new(),
@@ -629,6 +669,26 @@ impl Services {
     }
 }
 
+/// A mod's HUD roots in the order mounted, each with its key: a `<Hud id>`'s id, else `#` and its place among them
+/// (`#1` the first). The player's places on the Mods tab's HUD page go by it.
+fn hud_keys(u: &ModUi) -> Vec<(usize, String)> {
+    let mut ms: Vec<(u64, usize)> = u
+        .mounts
+        .iter()
+        .enumerate()
+        .filter_map(|(k, m)| m.as_ref().filter(|m| m.surface == Surf::Hud).map(|m| (m.order, k)))
+        .collect();
+    ms.sort_unstable();
+    ms.into_iter()
+        .enumerate()
+        .map(|(place, (_, k))| {
+            let n = u.node(u.mounts[k].as_ref().expect("listed above").node);
+            let id = (n.ty == Element::Hud).then(|| n.props.str(S::Id)).flatten();
+            (k, id.map_or_else(|| format!("#{}", place + 1), ToString::to_string))
+        })
+        .collect()
+}
+
 /// One event as the reconciler gets it: `[nodeId, eventName, payload]`.
 fn event_value(e: &UiEvent) -> Value {
     let payload = match e.value_kind {
@@ -650,6 +710,8 @@ fn event_value(e: &UiEvent) -> Value {
 /// A snapshot being built.
 struct Build<'a> {
     uis: &'a BTreeMap<ModId, ModUi>,
+    /// Each mod's HUD layout, the player's (a mod with a HUD root).
+    places: HashMap<ModId, Arc<BTreeMap<String, HudPlace>>>,
     snap: Snapshot,
     /// Each mod's index in the snapshot's mods.
     index: HashMap<ModId, u16>,
@@ -795,9 +857,19 @@ impl Build<'_> {
                 .filter_map(|(k, m)| m.as_ref().filter(|m| m.surface == kind).map(|m| (m.order, k)))
                 .collect();
             ms.sort_unstable();
+            let keys = if kind == Surf::Hud { hud_keys(u) } else { Vec::new() };
             for (_, k) in ms {
                 let m = u.mounts[k].clone().expect("listed above");
                 if (m.closed && kind != Surf::Debug) || !grants.allows(kind) {
+                    continue;
+                }
+                // (a HUD root the player moved or hid on the Mods tab's HUD page)
+                let place = keys
+                    .iter()
+                    .find(|(at, _)| *at == k)
+                    .and_then(|(_, key)| self.places.get(&mid).and_then(|p| p.get(key)).copied())
+                    .unwrap_or_default();
+                if place.hidden {
                     continue;
                 }
                 if kind == Surf::Hud && hud_hidden && !m.shown_alone {
@@ -833,6 +905,7 @@ impl Build<'_> {
                             .region
                             .or_else(|| (el && p.has(P::Region)).then_some(p.region))
                             .unwrap_or(snapshot::REGION_TOP_LEFT);
+                        s.region = place.region.unwrap_or(s.region);
                         s.anchor = m
                             .anchor
                             .or_else(|| (el && p.has(P::Anchor)).then_some(p.anchor))

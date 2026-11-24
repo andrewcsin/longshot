@@ -2936,6 +2936,18 @@ impl Loader {
             }
             Edit::Accept { id } => self.accept(&id),
             Edit::Answer { serial, allow } => services.perms.borrow().answer(serial, allow),
+            Edit::Command { id, command, args } => {
+                let args = serde_json::from_str(&args).unwrap_or(serde_json::Value::Null);
+                match services.command_run(&id, &command, &args) {
+                    Ok(()) => log(&format!("mods: {id}: the player ran its command {command}")),
+                    Err(why) => log(&format!("mods: {id}: the command {command} was not run: {why}")),
+                }
+            }
+            Edit::Hud { id, key, place } => {
+                if !services.hud_place_set(&id, &key, place) {
+                    log(&format!("mods: {id}: its HUD root {key} was not moved"));
+                }
+            }
             Edit::Restart { id } => {
                 if let Some(i) = self.row(&id)
                     && self.rows[i].chosen.is_some()
@@ -3224,7 +3236,9 @@ impl Loader {
     fn publish_rows(&mut self, services: Option<&Services>) {
         let rows = (0..self.rows.len()).map(|i| tab::row_of(self, i, services)).collect();
         let prompt = services.and_then(|s| s.perms.borrow().prompt_view(|id| self.manifest(id)));
+        let shared = services.map(Services::shared_view).unwrap_or_default();
         self.tab.publish(TabSnapshot {
+            shared,
             rows,
             edits: self.edits_done,
             prompt,

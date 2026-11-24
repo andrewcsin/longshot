@@ -6,7 +6,9 @@
 //! - [`resolve()`]: each site's signature found exactly once in its module's code, and its guards there;
 //! - [`locate()`]: each site found only with the lift's functions (another site's function, an anchor, a fingerprint);
 //! - [`place()`]: each site checked against the lift and placed, as data: a [`Placed`] per site, the form's point
-//!   and what its hook does, for the mid IR to turn into an edit.
+//!   and what its hook does, for the mid IR to turn into an edit;
+//! - [`named()`]: the build's named locations (its `[[location]]` tables) checked against the image, the lift and the
+//!   game's list, for `gen/locations.c` ([`locations_c`]).
 //!
 //! [`apply`] does all of it for an image and a plan, and checks the host's list (`game/sites.def`) for every
 //! site's slot, every rule's value, and its `HOS_SITE_OUTCOME` lines against the sites that change the outcome on a
@@ -14,6 +16,7 @@
 
 mod code;
 mod host;
+mod named;
 mod place;
 mod resolve;
 mod signature;
@@ -21,6 +24,7 @@ mod table;
 
 pub use code::{Function, InsnKind, Lift, Space};
 pub use host::{HostList, HostValue};
+pub use named::{Named, NamedKind, check_named, game_list, locations_c, main_data, parse_named};
 pub use place::{Hook, Placed, Placement, Point, place, summary};
 pub use resolve::{Found, Location, locate, resolve, string_addresses};
 pub use signature::{MAX_WORDS, MaskedWord, Signature};
@@ -73,6 +77,14 @@ pub enum ResolveError {
     /// Found sites that do not fit the lift (a line each).
     #[error("hooks: {} site(s) do not fit the lift:\n{}", .0.len(), .0.join("\n"))]
     DoNotFit(Vec<String>),
+    /// Named locations that do not fit the image, the lift or the game's list (a line each).
+    #[error(
+        "hooks: {} named location(s) do not fit the image:\n{}\nA location names a function or a datum of one build: \
+         this game's differ there, or the table is wrong (docs/dev/reference/hooks.md)",
+        .0.len(),
+        .0.join("\n")
+    )]
+    Named(Vec<String>),
 }
 
 /// The site tables' folder (`game`): the definitions (`sites/sites.toml`), each build's locations
@@ -101,6 +113,11 @@ impl Tables {
     /// The host's list: `sites.def`.
     pub fn host_list(&self) -> PathBuf {
         self.dir.join("sites.def")
+    }
+
+    /// The named locations the game's Rust reads: `crates/oot/src/locations.rs` (its `locations!` list).
+    pub fn game_list(&self) -> PathBuf {
+        self.dir.join("crates").join("oot").join("src").join("locations.rs")
     }
 
     /// `path` as messages name it: from the repository's root (`game/sites/sites.toml`).
@@ -217,6 +234,29 @@ pub fn apply(tables: &Tables, image: &Image, plan: &Plan) -> Result<Option<(Vec<
     }
     let placement = place(&sites, &lift, &found, &host)?;
     Ok(Some((sites, placement)))
+}
+
+/// The build's named locations, checked: each a function the lift found or a datum in main's data, and each a name
+/// the game's Rust reads (when its list, [`Tables::game_list`], is there). Empty when the tables have no locations file
+/// for the image's build, or it names none; the lift writes them into `gen/locations.c` either way ([`locations_c`]).
+pub fn named(tables: &Tables, image: &Image, plan: &Plan) -> Result<Vec<Named>, ResolveError> {
+    let build_id = image.module("main").map(|m| m.build_id.clone()).unwrap_or_default();
+    let id: String = build_id.to_ascii_lowercase().chars().take(40).collect();
+    let path = tables.locations(&id);
+    if id.is_empty() || !path.is_file() {
+        return Ok(Vec::new());
+    }
+    let locs = parse_named(&tables.read(&path)?, &tables.shown(&path), Some(&id))?;
+    if locs.is_empty() {
+        return Ok(locs);
+    }
+    let list_path = tables.game_list();
+    let list = if list_path.is_file() { Some(game_list(&tables.read(&list_path)?)) } else { None };
+    let bad = check_named(&locs, &|a| plan.functions.contains_key(&a), &main_data(image), list.as_ref());
+    if !bad.is_empty() {
+        return Err(ResolveError::Named(bad));
+    }
+    Ok(locs)
 }
 
 #[cfg(test)]

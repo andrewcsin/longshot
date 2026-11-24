@@ -137,13 +137,15 @@ uint64_t hos_romfs_decoded_bytes(void) {
     return n;
 }
 
-int hos_romfs_index_beside(const char *image, char *out, size_t cap) {
+static int beside(const char *image, const char *name, char *out, size_t cap) {
     const char *slash = NULL;
     for (const char *p = image; *p; p++)
         if (*p == '/' || *p == '\\') slash = p;
-    const int w = snprintf(out, cap, "%.*slongshot_romfs.idx", slash ? (int)(slash - image + 1) : 0, image);
+    const int w = snprintf(out, cap, "%.*s%s", slash ? (int)(slash - image + 1) : 0, image, name);
     return w > 0 && (size_t)w < cap;
 }
+int hos_romfs_index_beside(const char *image, char *out, size_t cap) { return beside(image, "longshot_romfs.idx", out, cap); }
+int hos_romfs_dir_beside(const char *image, char *out, size_t cap) { return beside(image, "romfs", out, cap); }
 
 int hos_romfs_ready(void) { return hos_romfs_index || (hos_romfs_dir && os_stat(hos_romfs_dir, NULL) == 2); }
 

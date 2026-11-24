@@ -85,11 +85,13 @@ int main(int argc, char **argv) {
     fputs(logged, stdout);
     if (!strcmp(argv[3], "none")) {   /* a folder without the archives: no classes, and it says so once */
         assert(strstr(logged, "audio: 0 sounds classed from 0 archives"));
+        assert(strstr(logged, "audio: 0 of 12 sound classes found, 0 of 0 sound archives read"));
         assert(hos_audio_source_of(bars + 0x200 + 0x80, &crc) == AUDIO_SOURCE_NONE);
         puts("audio source load (no archives): ok");
         return 0;
     }
     assert(strstr(logged, "audio: 6 sounds classed from 4 archives"));
+    assert(strstr(logged, "audio: 5 of 12 sound classes found, 4 of 5 sound archives read"));   /* (the count a run shows) */
     assert(strstr(logged, "Navi's voice 1") && strstr(logged, "Navi's sounds 1") && strstr(logged, "targeting 1") &&
            strstr(logged, "ocarina 2") && strstr(logged, "pick-ups 0") && strstr(logged, "low health 1"));
     assert(strstr(logged, "Item_Broken.bars.zs is not read as a sound archive"));

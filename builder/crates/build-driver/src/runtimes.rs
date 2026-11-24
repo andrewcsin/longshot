@@ -351,7 +351,7 @@ fn sha256_of(path: &Path) -> Option<String> {
 
 /// curl's options: no .curlrc read (`-q`, first), the URL taken as it is (`--globoff`), HTTPS alone and on every
 /// redirect, a few retries, and a download that stalls (under 1 KB/s for a minute) given up, not waited on for ever.
-const CURL: [&str; 15] = [
+pub(crate) const CURL: [&str; 15] = [
     "-q",
     "--globoff",
     "--proto",
@@ -368,6 +368,11 @@ const CURL: [&str; 15] = [
     "--speed-time",
     "60",
 ];
+
+/// The part of [`CURL`] every curl the builder runs starts with: no .curlrc, the URL as it is, HTTPS alone and on
+/// every redirect (the store's asks and uploads add their own time limits; perf.rs's POST, which may go to this PC
+/// over http, has its own).
+pub(crate) const CURL_SAFE: &[&str] = CURL.split_at(6).0;
 
 /// wget's options: no .wgetrc read, HTTPS alone, a few tries, each read bounded (a stalled download ends).
 const WGET: [&str; 5] = ["--no-config", "--https-only", "-q", "--tries=3", "--timeout=60"];

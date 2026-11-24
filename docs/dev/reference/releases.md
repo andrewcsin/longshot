@@ -298,7 +298,9 @@ A bump is a pull request that changes the tool's line (`build(windows): llvm-min
 3. Check nothing made from the game is in it, and build the game with it (`mise run tools`, then a build).
 
 CI remakes a tool only on a release run (a push to `main` or a `v*` tag, `release.yml`), and only when its line's copy
-is not in Longshot's store yet (`dev tools missing`, in the version job): then `tools-make` makes the archive again from
+is not in Longshot's store yet (`dev tools missing`, in the version job, which stops the run when the store can't be
+asked, after three tries, rather than call every line missing, and when the sysroot is the one missing: it is
+uploaded by hand): then `tools-make` makes the archive again from
 the same pins, checks it is the one the line names, and `tools-publish` uploads it, no one's own token. A pull request
 makes and uploads nothing. A tool whose copy is in the store already is never made again: its archive is what was
 uploaded first, checked by the SHA-256 its line names. Every line's first two URLs must be the store's

@@ -182,6 +182,19 @@ pub struct WorldDraw {
     pub fade: f32,
 }
 
+/// A billboard's image: a PNG of the mod's, decoded once when the billboard was made.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WorldImage {
+    /// Its id, never used again for another image in a run: the renderer keeps its texture by it.
+    pub id: u64,
+    /// Its pixels, RGBA8, rows top first.
+    pub rgba: Arc<[u8]>,
+    /// Its width in pixels.
+    pub width: u32,
+    /// Its height in pixels.
+    pub height: u32,
+}
+
 /// A world shape's geometry, in metres of the game's world.
 #[derive(Debug, Clone, PartialEq)]
 pub enum WorldDrawShape {
@@ -202,8 +215,8 @@ pub enum WorldDrawShape {
         at: [f32; 3],
         /// Its text.
         text: Option<String>,
-        /// An image of the mod's (its RGBA8 pixels, width, height).
-        image: Option<(Arc<[u8]>, u32, u32)>,
+        /// An image of the mod's.
+        image: Option<WorldImage>,
         /// Its background colour.
         background: [f32; 4],
         /// Its size in metres (or pixels when `pixels`).

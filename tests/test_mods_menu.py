@@ -6,7 +6,7 @@ loader), and checks: the list, the mods in their order, then each mod's cheats u
 shown, never chosen); Up and Down step over headings and stop at the ends; Left and Right switch a mod off and on, by its
 id; a required system mod is not switched off; Enter opens a mod's page: its switch (Enter accepts the warning of a mod
 whose code asks, op 4), its Permissions line, its declared settings (a toggle, a slider's steps and its default again,
-sent by the mod's id and the setting's: game_mod_setting_set), what it has, and Move in the list, which picks it up on
+sent by the mod's id and the setting's: game_mod_setting_set), its screen effects with the player's switch, what it has, and Move in the list, which picks it up on
 the list: Up and Down move it a place by its id (not past the ends, never above a system mod), Enter puts it down; its
 Permissions page switches an optional permission, asked twice to grant (game_mod_permission_set); Back goes up a page to
 the line that opened it; a data cheat switches with Left, Right and Enter, a master code or an unsupported cheat does
@@ -125,6 +125,10 @@ namespace {
 bool mods_has_page(const char*) { return false; }
 bool mods_has_debug(const char*) { return false; }
 void mods_open_debug(const GameModRow&) {}
+// (local/a has one screen effect: its line, and the player's switch, op by op)
+static std::string fx_switched;
+int mods_effect_count(const GameModRow& r) { return r.id && !strcmp(r.id, "local/a") ? 1 : 0; }
+void mods_effect_switch(const GameModRow& r, int k, int op) { fx_switched += std::string(r.id) + " " + std::to_string(k) + " " + std::to_string(op) + ";"; }
 int64_t mods_now_ns() { return 1; }
 ''' + "%PAGE%" + r'''
 }
@@ -200,7 +204,7 @@ int main() {
     key(UP);
     CHECK(fmods[mods_sel].id == "local/a");
     key(ENTER), key(UP);   /* (its page: the title is never chosen) */
-    CHECK(kinds_now() == "tepgvvaiiiM" && sel_kind() == 'e');
+    CHECK(kinds_now() == "tepgvvFfaiiiM" && sel_kind() == 'e');
     key(DOWN), key(DOWN);
     CHECK(sel_kind() == 'v');
     key(RIGHT);
@@ -213,6 +217,13 @@ int main() {
     CHECK(slider_at == 2);
     key(DEL);
     CHECK(last_set == "local/a speed null");
+    /* (its screen effect, under the heading: Left Off, Right On, Enter the other) */
+    key(DOWN);
+    CHECK(sel_kind() == 'f');
+    key(LEFT), key(RIGHT), key(ENTER);
+    CHECK(fx_switched == "local/a 0 0;local/a 0 1;local/a 0 2;");
+    key(UP);
+    CHECK(sel_kind() == 'v');
     key(UP), key(UP);
     CHECK(sel_kind() == 'p');
     key(ENTER), key(UP);   /* (its Permissions; the title is never chosen) */

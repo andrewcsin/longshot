@@ -26,12 +26,18 @@ ImTextureData* user_texture(int w, int h, const unsigned char* rgba);
 void user_texture_release(ImTextureData* tex);
 /// The textures user_texture makes at most at once (the descriptor sets the backend's pool keeps for them)
 constexpr int kUserTextures = 256;
-/// (longshot) The format the overlays are drawn in, for a World root drawn in the scene (vk_modui.cpp). This tree has no
-/// world layer (gpu/vk/modui_world_off.cpp): UNDEFINED, so such a root is drawn over the picture
+/// (longshot) The format the overlays are drawn in (the window images' views, or headless RGBA8; UNDEFINED before the
+/// first frame): an image offscreen draws into is of it
 VkFormat overlay_format();
-/// (longshot) A draw list drawn into an image of its own (the branch's World roots in the scene): nothing in this tree
+/// (longshot) A draw list of this frame's own (made with ImGui::GetDrawListSharedData(), filled inside the frame) drawn into an
+/// image of its own instead of over the window's: vk_modui.cpp's World roots drawn in the scene (vk_world_layer.h
+/// world_labels_atlas). At this frame's record, on the present's command buffer, after its textures are up and before the
+/// window's pass: all of image (w x h of overlay_format(), colour attachment and sampled) cleared to nothing and the list
+/// drawn, its colours as over the window's image (made linear for an sRGB one). Its layout before: UNDEFINED when fresh,
+/// else SHADER_READ_ONLY_OPTIMAL; after: SHADER_READ_ONLY_OPTIMAL. One a frame: a later call replaces it
 void offscreen(ImDrawList* list, VkImage image, VkImageView view, uint32_t w, uint32_t h, bool fresh);
-/// (longshot) The last frame drew the offscreen list it was given: never in this tree
+/// (longshot) The last frame recorded drew the offscreen list it was given (false: none, or its textures were not all up and
+/// nothing of the frame was drawn: the image is as it was)
 bool offscreen_drawn();
 /// The frame's drawing over the window's image `index` (TRANSFER_DST_OPTIMAL before and after): new glyphs and textures
 /// copied in on cmd first (no wait on the queue), then one render pass

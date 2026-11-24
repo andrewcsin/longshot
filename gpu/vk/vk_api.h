@@ -14,11 +14,12 @@
 extern "C" {
 #endif
 
-#define MKWVK_API_VERSION 54   /* (45: Windows Vulkan loader resolver; 46: romfs_read; 47: no romfs_dir; 48: game_menu_rows; 49: the game side's
+#define MKWVK_API_VERSION 55   /* (45: Windows Vulkan loader resolver; 46: romfs_read; 47: no romfs_dir; 48: game_menu_rows; 49: the game side's
                                   settings, options lines, Debug actions and post-process passes in its place; 50: the Mods
                                   tab's snapshot; 51: the sandbox broker's members; 52: the mods' UI, ui_snapshot and ui_post,
                                   after the mods_* and cheat_* members; 53: GameSettingRow's default_value; 54: texture packs,
-                                  the game side's game_texture_replacement*) */
+                                  the game side's game_texture_replacement*; 55: the mods' screen effects' reports and the
+                                  world layer, game_post_report and game_world_draws) */
 
 enum { OUTPUT_TRIAL_EXPIRED, OUTPUT_TRIAL_PREPARING, OUTPUT_TRIAL_READY, OUTPUT_TRIAL_ACTIVE, OUTPUT_TRIAL_SHOWN };
 enum { HOS_MONITOR_CURRENT = 1, HOS_MONITOR_PRIMARY = 2 };
@@ -448,6 +449,14 @@ typedef struct MkwVkHost {
     int (*game_texture_replacement)(int i, struct GameTextureReplacement *out);
     void *(*game_texture_replacement_image)(int i, uint32_t max_side, uint32_t *w, uint32_t *h);
     void (*game_texture_replacement_free)(void *pixels);
+    /* (version 55, longshot) the mods' screen effects and world layer (game/game.h; gpu/vk/vk_effects.cpp and
+       vk_world_layer.cpp draw them, docs/dev/reference/architecture.md#screen-effects and #the-world-layer). A mod's effect
+       is a GAME_PASS_SHADER pass of game_post_passes: game_post_report says what the renderer made of it (GAME_PASS_RUNNING
+       ..., its GPU time last frame in us, why it stopped), from the thread that presents, when that changes. The world
+       layer's shapes to draw (game_world_draws: valid until its generation has changed twice; the renderer copies what it
+       draws at once). Any thread */
+    void (*game_post_report)(uint64_t id, int state, uint32_t gpu_us, const char *why);
+    const GameWorldList *(*game_world_draws)(void);
 } MkwVkHost;
 /* (version 35) a cheat's kind: a heading (no opcodes), a data cheat (switched), a master cheat (always on), not supported (note) */
 enum { MKWVK_CHEAT_HEADING, MKWVK_CHEAT_DATA, MKWVK_CHEAT_MASTER, MKWVK_CHEAT_UNSUPPORTED };

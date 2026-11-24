@@ -15,6 +15,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use game_sites::MainThread;
 
@@ -28,7 +29,7 @@ use crate::journal::LiveKey;
 use crate::value::{Handle, Json};
 
 use super::Services;
-use super::host::{PostKind, PostPass, PostPoint, ShaderInfo, WorldDraw, WorldDrawShape};
+use super::host::{PostKind, PostPass, PostPoint, ShaderInfo, WorldDraw, WorldDrawShape, WorldImage};
 use super::slots::Slots;
 
 /// A shader's GLSL, at most.
@@ -99,7 +100,7 @@ struct Shape {
     fade: Option<f64>,
     visible: bool,
     text: Option<String>,
-    image: Option<(Arc<[u8]>, u32, u32)>,
+    image: Option<WorldImage>,
     follow: Option<Handle>,
     live: LiveKey,
 }
@@ -824,7 +825,10 @@ impl GfxWorldApi for Services {
                 .map_err(|why| ApiError::argument(format!("options.image: {why}")))?;
             let img = content::assets::png::decode_rgba(&bytes, 2048)
                 .map_err(|e| ApiError::argument(format!("options.image: {e}")))?;
-            s.image = Some((img.rgba.into(), img.width, img.height));
+            // (each billboard's image an id of its own: the renderer's texture of it is never another's)
+            static NEXT_IMAGE: AtomicU64 = AtomicU64::new(1);
+            let id = NEXT_IMAGE.fetch_add(1, Ordering::Relaxed);
+            s.image = Some(WorldImage { id, rgba: img.rgba.into(), width: img.width, height: img.height });
         }
         self.shape_add(cx, s)
     }

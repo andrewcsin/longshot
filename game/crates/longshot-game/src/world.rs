@@ -1,7 +1,6 @@
 //! The mods' world layer (`gfx.world`): the shapes the gfx service publishes, as a list the renderer draws in the scene
-//! (`game.h`'s `game_world_draws`). The renderer's layer (`gpu/vk/vk_world_layer`, on the mod API's branch) read the
-//! C's `MkwVkWorldList` with boxes and circles already made lines; here each shape keeps its kind and the renderer makes
-//! its lines, so the layer's geometry (`gpu/vk/world_layer.h`) is the one place that does.
+//! (`game.h`'s `game_world_draws`). Each shape keeps its kind: the renderer makes a box's edges and a circle's segments
+//! (`gpu/vk/world_list.h`, into the primitives `gpu/vk/world_layer.h` draws, `gpu/vk/vk_world_layer.cpp`).
 //!
 //! Published whole, as the post-process passes are: valid until the generation has changed twice.
 
@@ -44,6 +43,7 @@ pub struct GameWorldDraw {
     image: *const u8,
     image_w: u32,
     image_h: u32,
+    image_id: u64,
 }
 
 /// `GameWorldList` of `game.h`.
@@ -99,6 +99,7 @@ fn make(generation: u64, shapes: &[WorldDraw]) -> Arc<Published> {
             image: core::ptr::null(),
             image_w: 0,
             image_h: 0,
+            image_id: 0,
         };
         match &d.shape {
             WorldDrawShape::Line(a, b) => (g.shape, g.a, g.b) = (shape::LINE, *a, *b),
@@ -115,8 +116,8 @@ fn make(generation: u64, shapes: &[WorldDraw]) -> Arc<Published> {
                     g.text = c.as_ptr();
                     texts.push(c);
                 }
-                if let Some((px, w, h)) = image {
-                    (g.image, g.image_w, g.image_h) = (px.as_ptr(), *w, *h);
+                if let Some(img) = image {
+                    (g.image, g.image_w, g.image_h, g.image_id) = (img.rgba.as_ptr(), img.width, img.height, img.id);
                 }
             }
         }
@@ -156,6 +157,48 @@ impl WorldSink for Sink {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The layout `game.h`'s `GameWorldDraw` has on a 64-bit target, which the renderer's fixture checks too
+    /// (`tests/test_gfx_world.py`).
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn a_draw_is_laid_out_as_game_h_says() {
+        use core::mem::{offset_of, size_of};
+        assert_eq!(size_of::<GameWorldDraw>(), 128);
+        assert_eq!(offset_of!(GameWorldDraw, a), 16);
+        assert_eq!(offset_of!(GameWorldDraw, color), 60);
+        assert_eq!(offset_of!(GameWorldDraw, pixels), 92);
+        assert_eq!(offset_of!(GameWorldDraw, text), 96);
+        assert_eq!(offset_of!(GameWorldDraw, image_id), 120);
+        assert_eq!(size_of::<GameWorldList>(), 24);
+    }
+
+    /// A billboard's image reaches the list with its pixels and the id the renderer keeps its texture by.
+    #[test]
+    fn a_billboards_image_reaches_the_list_with_its_id() {
+        let rgba: std::sync::Arc<[u8]> = vec![255u8; 2 * 3 * 4].into();
+        let shapes = [WorldDraw {
+            id: 9,
+            shape: WorldDrawShape::Billboard {
+                at: [1.0, 2.0, 3.0],
+                text: None,
+                image: Some(api::services::host::WorldImage { id: 42, rgba: rgba.clone(), width: 2, height: 3 }),
+                background: [0.0; 4],
+                size: 0.5,
+                pixels: false,
+            },
+            color: [1.0; 4],
+            width: 1.0,
+            occlude: 0,
+            max_distance: 60.0,
+            fade: 12.0,
+        }];
+        let p = make(1, &shapes);
+        let d = &p._draws[0];
+        assert_eq!((d.shape, d.image_id, d.image_w, d.image_h), (shape::BILLBOARD, 42, 2, 3));
+        assert_eq!(d.image, rgba.as_ptr(), "the list holds the image's own pixels");
+        assert!(d.text.is_null());
+    }
 
     #[test]
     fn a_billboards_text_and_a_circles_radius_reach_the_list() {

@@ -45,6 +45,7 @@ runtime is `game-sites`, since the builder has a crate `sites` already: the tabl
 | `content` | `game/crates/content` | What mods add to the game's files: the RomFS layers over the host's index and the resource size table fitted to them, the text layer (MSBT and the named tags), content packs, archives, patches, behaviour-tree edits, the BNTX textures and their BC7 blocks (bc7enc's port). | no |
 | `script` | `game/crates/script` | Script mods: the `Engine` trait, QuickJS-ng behind our own small FFI (`third_party/quickjs-ng`, compiled by the crate's `build.rs`), budgets and faults, the TypeScript compiler (oxc), source maps, workers. | yes: the QuickJS FFI |
 | `schema` | `game/crates/schema` | The API's schema (`game/modapi/schema/*.toml`) read and checked, and every output made from it: the Rust bindings (used by `api`'s `build.rs`), `longshot.d.ts`, `reference.md`, `permissions.md`, `schema.json`, the guide's generated blocks. | no |
+| `mods-stamp` | `game/crates/mods-stamp` | The mods a build took (the build record's `"mods"`): the canonical list, its hashes and what changed since; SHA-256 and hex (`api::system` re-exports them). Shared with the builder (`game_files::code_mods`), so both sides make the stamp by one code. | no |
 | `mod-format` | `game/crates/mod-format` | `longshot mod format`: a mod's JavaScript and TypeScript formatted with oxc's formatter, in the game binary. | no |
 | `schema-gen` | `game/tools/schema-gen` | The dev tool that writes the schema's outputs into the repository (`--check` compares). Replaces `modapi/generate.py`. | no |
 | `longshot-game` | `game/crates/longshot-game` | `game/game.h`'s functions, `extern "C"`: start-up (the loader's scan), the frame, input hooks, the control bridge, the input movie's hooks, menu rows, the Mods tab's rows and edits, the options file's game lines, post-process passes, the world layer, the mods' UI (`game_ui_snapshot`, `game_ui_post`), the mods' audio mix and its Ogg Vorbis decoder, the readers the sandbox's broker process asks for (`broker`: manifests, packages, the trust file). Wires the crates together (the services' host parts, the loader's packages, `content.read`'s reader, the effects' SPIR-V check) and registers the native system mods. | yes: exports |
@@ -60,6 +61,7 @@ oot, game-sites, content  <-  api  <-  script
 api (and guest, for a site handler's registers)  <-  game/mods/*
 everything  <-  longshot-game  <-  longshot-rs
 schema: a build dependency of api, the library of schema-gen
+mods-stamp  <-  api, and the builder's game-files
 ```
 
 The loader in `api` starts script mods through a trait of its own (`api::script::ScriptHost`), which `script`

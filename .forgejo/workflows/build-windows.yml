@@ -8,7 +8,7 @@
 # this only checks that it still builds; a tag whose commit CI released already (release.yml's `checked`) skips that
 # check, which ships nothing.
 # Every job runs on a Linux runner (label release): there is no Windows one (docs/dev/reference/ci.md). Everything is
-# cross-compiled with llvm-mingw's Linux build of tools.lock's release (scripts/longshot_builder.py llvm-mingw, pinned in scripts/windows/deps.sh);
+# cross-compiled with llvm-mingw's Linux build of tools.lock's release (scripts/longshot_builder.py llvm-mingw, pinned in builder/tools/pins.sh);
 # a Linux longshot-builder makes the third-party objects and the back end; the program is started under Wine.
 name: longshot-builder (Windows)
 
@@ -220,7 +220,7 @@ jobs:
           ref: ${{ inputs.ref }}
           persist-credentials: false
       # (the headers in the CPM cache layout longshot-builder reads (build-compile's packages.rs), at the versions
-      # scripts/linux/deps.sh pins)
+      # builder/tools/pins.sh pins)
       - name: Check out pinned Vulkan headers
         if: env.RELEASE_CHECKED == ''
         run: scripts/fetch_commit.sh https://github.com/KhronosGroup/Vulkan-Headers 74d8a6cb930c68ef617b202c3ff3c59d919e086b _deps/cpm/vulkanheaders/v1.4.345   # v1.4.345

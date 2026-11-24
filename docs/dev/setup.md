@@ -20,8 +20,11 @@ build`, `work/` in your development folder (`~/.local/share/longshot-dev`, `%LOC
    ```
 
    `git fetch --unshallow --tags` once gives you the history (`git log`, `git blame`, version names, and Tooling's `scripts/release.py`).
-3. In the checkout, run `mise install`, then `mise run setup`. It does what it can without an account, ends with a list
-   of what it did and what is left for you, and is safe to run again:
+3. In the checkout, run `mise install`, then `mise run tools` and `mise run setup`. `mise run tools` puts the build
+   tools `tools.lock` pins (the compiler, the sysroot, FFmpeg, SDL and the headers, made by CI from their pins) in the
+   checkout's `tools/`, as a release's `longshot-builder` carries them ([section 3](#3-set-up-the-compiler)): with
+   mise.toml's tools, that is everything a build needs. `mise run setup` does what it can without an account,
+   ends with a list of what it did and what is left for you, and is safe to run again:
 
    | Step | What it does |
    |---|---|
@@ -29,7 +32,8 @@ build`, `work/` in your development folder (`~/.local/share/longshot-dev`, `%LOC
    | Hooks | Installs the pre-commit and commit-msg hooks |
    | Checks' tools | On Linux, fetches the pinned Vulkan and SPIR-V headers and glslang that the game-free checks use, and installs their pinned Python packages into mise's Python (the same pins as `requirements.txt`) |
    | Claude Code | If `claude` is installed and the `magicbean` plugin isn't, prints the two commands to install it |
-   | Rust | Checks that `cargo` is mise.toml's pinned Rust, which compiles longshot-builder; the build tools themselves are tools.lock's, which `dev.py` installs at the first build ([section 3](#3-set-up-the-compiler)) |
+   | Rust | Checks that `cargo` is mise.toml's pinned Rust, which compiles longshot-builder |
+   | Build tools | Says whether `tools.lock`'s build tools are in the checkout's `tools/`, and `mise run tools` when they aren't |
 
 4. **Sign in** once, from this checkout: `python -I ../Tooling/scripts/forge.py login`. Click **Sign in with Discord**
    and approve. The one sign-in covers git on every repository (the remote `forge` points at Longshot), the team chat
@@ -127,18 +131,9 @@ headers) in the checkout's `tools/`, as longshot-builder carries them. Without t
 `pkg-config`. A missing one stops the build with its code
 (`compiler_missing`, `vulkan_headers_missing`, `ffmpeg_missing`; [when a build stops](reference/build.md#when-a-build-stops)).
 The release's Linux `longshot-builder` is a static (musl) program that carries the same tools, so a game built with it
-runs on glibc 2.35 and newer with a Vulkan 1.3 driver (mesh shaders recommended). To make the tools themselves from
-their pins (a maintainer's step, [bumping a tool](reference/releases.md#bumping-a-tool)):
-
-```sh
-scripts/linux/deps.sh          # the pinned zstd the tools' archives are packed with
-scripts/linux/deps.sh tools    # also tools.lock's Linux tools from their pins, packed (build-linux/deps/tools/)
-scripts/windows/deps.sh        # the Windows tools from their pins, packed (build-windows/deps/tools/)
-scripts/linux/docker.sh tools  # the Linux tools in scripts/linux/Dockerfile's Ubuntu 22.04 (DOCKER=podman for Podman)
-scripts/linux/docker.sh shell  # a shell in that environment, with the checkout at /src
-```
-
-Where SELinux is enforcing, `docker.sh` runs the container with `--security-opt label=disable`.
+runs on glibc 2.35 and newer with a Vulkan 1.3 driver (mesh shaders recommended). Nobody makes the tools themselves to
+build: CI makes each archive from its pins and uploads it, and `tools.lock` names it. Only someone bumping a pin makes one
+(`builder/tools/make.sh`, or the Make tools workflow: [bumping a tool](reference/releases.md#bumping-a-tool)).
 
 `RX_TARGET=windows` builds the Windows game on Linux, with llvm-mingw's Linux build in `LONGSHOT_MINGW` (the checkout's
 Windows `cpm` and `sdl` from `cargo run --release -p longshot-builder -- dev tools install . --system windows-x64`: its llvm-mingw, a Windows program, is not taken).

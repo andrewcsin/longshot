@@ -56,15 +56,15 @@ class WindowsOnLinuxTests(unittest.TestCase):
 
     def test_dav1d_is_the_bundles(self):
         # (dav1d comes from tools.lock's cpm package, in the bundle: CI checks it under Wine and builds none of its own;
-        # scripts/windows/dav1d.sh stays, for a maintainer making the package)
+        # builder/tools/windows-x64/dav1d.sh makes it, part of the package's recipe)
         wf = (WORKFLOWS / "build-windows.yml").read_text(encoding="utf-8")
-        self.assertNotIn("run: scripts/windows/dav1d.sh", wf)
+        self.assertNotIn("dav1d.sh", wf)
         self.assertNotIn("meson", wf)
         package = wf[wf.index("\n  package:"):wf.index("\n  vulkan:")]
         self.assertIn('dev tools install "$PWD" --system windows-x64', package)
         self.assertRegex(package, r"tests/test_dav1d_av1\.py --cross \"\$LLVM_MINGW/bin/x86_64-w64-mingw32-clang\" \\\n\s+--run ")
         self.assertLess(package.index("Wine, installed"), package.index("test_dav1d_av1.py"))
-        self.assertTrue((ROOT / "scripts" / "windows" / "dav1d.sh").is_file())
+        self.assertTrue((ROOT / "builder" / "tools" / "windows-x64" / "dav1d.sh").is_file())
 
     def test_a_released_commit_skips_only_the_checks(self):
         # (release.yml's checked: a tag's commit CI released already skips the build checks that ship no file; the files,

@@ -88,7 +88,7 @@ tells two builds of one version apart.
 | Job | What it does | Run by |
 |---|---|---|
 | The version | names the version: a tag is checked; a push gets the nightly name, after waiting for more merges and only when it brings something for the notes; a tag of a commit released already names that release. Then, only when there is a version, checks `tools.lock` has every tool the packs carry and lists the lines whose copy Longshot's store lacks | `release.py check-tag`, `released-as`, `nightly-age`, `nightly-news`, `nightly-name`, then `longshot-builder dev tools check`, `dev tools missing` (a builder built first) |
-| The missing build tools | only when a line's copy is missing: makes those tools again from their pins in Ubuntu 22.04 and checks each is the archive its line names | `scripts/linux/deps.sh tools` (`ONLY=`), `scripts/windows/deps.sh`, `longshot-builder dev tools publish --check-only` |
+| The missing build tools | only when a line's copy is missing: makes those tools again from their pins in Ubuntu 22.04 and checks each is the archive its line names | `builder/tools/make.sh <system>/<name> ...`, `longshot-builder dev tools publish --check-only` |
 | The missing build tools, uploaded | on the deploy runner, with no Rust compiled: checks each archive against its line again, uploads them as BeanTools with the sealed `PACKAGES_TOKEN_SEALED`, then checks every line's copy is there. The `longshot-builder` jobs wait for both | `scripts/ci_tools_publish.py` (Python's standard library) |
 | longshot-builder (Linux) | builds a longshot-builder for the runner, installs `tools.lock`'s linux-x64 tools with it, builds the third-party objects and RenHDrum, packs the sources, objects and tools (`dev release sources`), builds the static (musl) program with the pack inside, starts a player's build's dry run from it, makes the stamps, the deltas from the channel's last 5 releases and a nightly's from the latest stable (their full files through `RELEASE_UPLOAD_API` when the runner reaches it; fewer than 5 while more releases have the platform's files is a warning, and so is the latest stable's file that could not be had, though no stable with it yet is not) and the manifest, zips RecompLauncher's file, uploads all of it, then compiles the Vulkan back end to check it (with and without AMD FSR 4). No cache is restored | `build-linux.yml`: `scripts/longshot_builder.py build`, then that builder's `dev tools install`, `dev release sources`, `build --sources`, `dev release dry-run`, `dev release files` (which runs `fetch-bases`, then `deltas`), `dev release recomplauncher` |
 | longshot-builder (Windows) | the same for windows-x64, cross-built on Linux with llvm-mingw's Linux build, checked under Wine; the back end's build check is a job of its own, which restores no cache and uploads nothing | `build-windows.yml`: `scripts/longshot_builder.py llvm-mingw`, `build`, `check`; the runner's builder's `dev release sources`, `unpack`, `dry-run`, `files`, `recomplauncher` |
@@ -256,18 +256,21 @@ never pruned.
 | Linux | `llvm` (clang and lld for x86-64, clang's headers, the builtins and profile runtimes), `sysroot` (glibc 2.35, GCC 13's runtime), `ffmpeg` (static, with dav1d), `sdl2`, `cpm` (Vulkan, SPIR-V and VMA headers) | 113.5 MB, 520 MB (`llvm` 96.3 MB, 407 MB) |
 | Windows | `llvm-mingw` (clang and lld for x86_64-w64-mingw32: its MinGW-w64 headers and libraries, clang's headers and runtimes), `cpm` (the headers, dav1d, FFmpeg built with llvm-mingw), `sdl` (`SDL2.dll`, `SDL3.dll`) | 58.0 MB, 410 MB (`llvm-mingw` 49.8 MB, 314 MB; upstream's zip is 191 MB, 750 MB) |
 
-Each archive is made from pinned sources and releases, and comes out the same every time: `scripts/linux/deps.sh tools`
-(`llvm` trimmed from LLVM 23.1.5's release by its `trim_llvm`, FFmpeg, SDL2, the headers, the sysroot) and
-`scripts/windows/deps.sh` (`llvm-mingw` trimmed from its release by `trim_llvm_mingw`, the CPM cache, the SDL DLLs), packed by
-`longshot-builder dev tools make`: sorted, every time and owner fixed, zstd 1.5.7 at `-19 --long=27`. `deps.sh` builds that zstd and the
-nasm FFmpeg and dav1d are assembled with (2.16.03) from their pins, so a PC's own changes nothing.
+Each archive is made from pinned sources and releases, and comes out the same every time. Everything that makes them
+is in [builder/tools/](../../../builder/tools/make.sh), apart from what uses them: `pins.sh` holds every upstream pin (a
+version and its SHA-256), one recipe per tool makes its folder (`linux-x64/llvm.sh`: LLVM 23.1.5's release trimmed by
+its `trim_llvm`; `linux-x64/ffmpeg.sh`, `sdl2.sh`, `cpm.sh`, `sysroot.sh`; `windows-x64/llvm-mingw.sh`: llvm-mingw's
+release trimmed by `trim_llvm_mingw`; `windows-x64/cpm.sh` with `dav1d.sh`, `sdl.sh`), and `make.sh` runs them and packs
+each with `longshot-builder dev tools make`: sorted, every time and owner fixed, zstd 1.5.7 at `-19 --long=27`. `lib.sh`
+builds that zstd and the nasm FFmpeg and dav1d are assembled with (2.16.03) from their pins, so a PC's own changes
+nothing. `docker.sh` runs `make.sh` in `builder/tools/Dockerfile`'s Ubuntu 22.04 on any distribution.
 The sysroot is the build system's files of the day: it is never made the same twice, so a new one is uploaded by hand.
 
 **The compiler is LLVM's own release, trimmed.** Linux's `llvm` is 96.3 MB compressed and 407 MB unpacked: its
 `clang-23` is LLVM's static build, which carries every LLVM target. A clang and lld of our own, built from the pinned
 LLVM source with only the targets the build needs (X86, plus AArch64 for the synthetic-game test) as LLVM's single
 multi-call driver, would be about half that: an estimated 40-50 MB compressed and 170-190 MB unpacked. It is planned
-as a script, a `custom-llvm` mode of `scripts/linux/deps.sh` and `scripts/windows/deps.sh` that builds it the same
+as a recipe of `builder/tools/` that builds it the same
 every time, uploaded by the release's `tools-make` and `tools-publish` like the other tools, `tools.lock` then naming
 it. Its cost: an LLVM build of 1.5 to 3 hours in CI on each LLVM bump. Not done yet.
 
@@ -288,13 +291,13 @@ folder's `longshot_version.txt`.
 
 A bump is a pull request that changes the tool's line (`build(windows): llvm-mingw 20261201`), made from the pins:
 
-1. Change the pin (the version and its SHA-256) in `scripts/linux/deps.sh` or `scripts/windows/deps.sh`; for a trimmed
+1. Change the pin (the version and its SHA-256) in `builder/tools/pins.sh`; for a trimmed
    toolchain whose kept files change, its `LLVM_TRIM` or `LLVM_MINGW_TRIM`. For llvm-mingw, also
    `LLVM_MINGW_LINUX_SHA256` there, the same release's Linux build CI cross-builds with (`scripts/longshot_builder.py
    llvm-mingw` reads both; `tests/test_windows_on_linux.py` checks tools.lock's line is that release).
-2. Make the archives: `ONLY="<tool>" scripts/linux/deps.sh tools` in Ubuntu 22.04 (`scripts/linux/docker.sh tools`), or
-   `scripts/windows/deps.sh` after `scripts/linux/deps.sh`. Each writes its `longshot-builder dev tools add ... --no-upload` lines to
-   `tools/add.sh` beside the archives: run the ones for the tools you changed.
+2. Make the archives: `builder/tools/make.sh <system>/<name> ...` in Ubuntu 22.04 (`builder/tools/docker.sh <system>/<name>
+   ...`). It writes the `longshot-builder dev tools add ... --no-upload` lines to `add.sh` beside the archives
+   (`build-linux/tools-made/`): run the ones for the tools you changed.
 3. Check nothing made from the game is in it, and build the game with it (`mise run tools`, then a build).
 
 CI remakes a tool only on a release run (a push to `main` or a `v*` tag, `release.yml`), and only when its line's copy
@@ -460,6 +463,5 @@ What a repository needs before its first release (the organization's secret is s
 | `longshot-builder dev tools` | `tools.lock`: `check`, `install`, `add`, `missing`, `publish`, `make` (`cargo run --release -p longshot-builder -- dev tools ...`; `mise run tools` installs this system's into the checkout) |
 | `python -I scripts/longshot_builder.py` | what must run before there is a builder: `longshot-builder` per platform with the pinned Rust (`build`), its headers checked (`check`), the pinned llvm-mingw that links the Windows one (`llvm-mingw`) |
 | `longshot-builder dev release` | the release's packaging, by a builder already built: the pack it carries (`sources`, `unpack`: build-driver's `sources.rs` writes and reads it), a player's build's dry run (`dry-run`), the earlier releases' files (`fetch-bases`), the deltas and the manifest (`deltas`; `files`: the stamps, `fetch-bases` and `deltas` together), RecompLauncher's zip (`recomplauncher`); `dev release --help` |
-| `scripts/linux/deps.sh`, `docker.sh` | `deps.sh tools` makes the Linux tools from their pins, `docker.sh tools` in an Ubuntu 22.04 container |
-| `scripts/windows/deps.sh` | the Windows tools, made on Linux |
+| `builder/tools/make.sh`, `docker.sh` | the build tools' archives, each made from its pins by its recipe (`make.sh linux-x64/sdl2 ...`, `all`; `--check` makes each twice); `docker.sh` in an Ubuntu 22.04 container |
 | [cliff.toml](../../../cliff.toml) | git-cliff's settings for the release notes |

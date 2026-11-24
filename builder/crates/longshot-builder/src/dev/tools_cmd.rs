@@ -156,7 +156,7 @@ fn check(tools: &[Tool], require: Option<&[String]>) -> bool {
 /// `missing`: each line whose copy the store lacks, as "<name> <system>" (what tools-make makes again from its pins).
 /// Not an answer when the store could not be asked (a line unreached is not called missing: the release would
 /// make and upload it again), and a missing line that can't be made the same twice (the sysroot: tools.lock,
-/// scripts/linux/deps.sh) is refused: its author uploads it by hand. Either is an error, exit status 1.
+/// builder/tools/linux-x64/sysroot.sh) is refused: its author uploads it by hand. Either is an error, exit status 1.
 fn missing(tools: &[Tool], exists: impl Fn(&Tool) -> InStore) -> Result<bool, String> {
     let mut lines = Vec::new();
     for t in tools.iter().filter(|t| t.urls.get(..2) == Some(&t.store_urls()[..])) {

@@ -167,8 +167,8 @@ jobs:
           fi
 
   # The build tools tools.lock names that Longshot's store lacks (the version job's `tools`), made again from their pins in
-  # the system the Linux builder is built in: scripts/linux/deps.sh tools (ONLY=<the missing ones>) and scripts/windows/
-  # deps.sh. Each comes out the same as when its pull request made its line (deterministic: `dev tools make` with deps.sh's
+  # the system the Linux builder is built in: builder/tools/make.sh <system>/<name> ... (a recipe per tool). Each comes out
+  # the same as when its pull request made its line (deterministic: `dev tools make` with make.sh's
   # pinned zstd, nasm --reproducible, objects without time stamps); tools-publish refuses one that doesn't. The sysroot is
   # this system's files of the day, never made the same twice: a new one is uploaded by hand (Bumping a tool)
   tools-make:
@@ -183,7 +183,7 @@ jobs:
     steps:
       - name: Package installs without fsync
         run: echo force-unsafe-io > /etc/dpkg/dpkg.cfg.d/force-unsafe-io
-      # (build-linux.yml's System packages, the same list: scripts/linux/Dockerfile's)
+      # (builder/tools/Dockerfile's packages, the same list)
       - name: System packages
         env:
           DEBIAN_FRONTEND: noninteractive
@@ -200,7 +200,7 @@ jobs:
               apt-get install -y --no-install-recommends software-properties-common gpg-agent
           }
           toolchain_packages() {
-            # (the PPA from ppa.launchpad.net, as scripts/linux/Dockerfile: ppa.launchpadcontent.net, add-apt-repository's
+            # (the PPA from ppa.launchpad.net, as builder/tools/Dockerfile: ppa.launchpadcontent.net, add-apt-repository's
             # choice, answered 503 for hours on 2026-11-23 while the former served the same archive; apt checks the
             # archive's signature with the key enrollment added)
             timeout --kill-after=5s 180s add-apt-repository -y --no-update ppa:ubuntu-toolchain-r/test &&
@@ -241,30 +241,12 @@ jobs:
           echo "LONGSHOT_BUILD=$PWD/target/debug/longshot-builder" >> "$GITHUB_ENV"
       - name: Make them
         run: |
-          scripts/linux/deps.sh   # (its pinned zstd, which packs every archive)
-          export ZSTD=$PWD/build-linux/deps/zstd/zstd
-          mkdir -p made
           # (MISSING: "<name> <system> <name> <system> ...", the version job's `dev tools missing`)
           read -ra m <<< "$MISSING"
-          linux='' windows=''
-          for ((i = 0; i < ${#m[@]}; i += 2)); do
-            if [[ ${m[i+1]} == linux-x64 ]]; then linux+="${m[i]} "; else windows+="${m[i]} "; fi
-          done
-          if [[ -n $linux ]]; then
-            ONLY=$linux scripts/linux/deps.sh tools
-            for t in $linux; do
-              [[ -f build-linux/deps/tools/$t.tar.zst ]] || { echo "::error::scripts/linux/deps.sh tools makes no $t"; exit 1; }
-              mkdir -p made/linux-x64 && cp "build-linux/deps/tools/$t.tar.zst" "made/linux-x64/$t.tar.zst"
-            done
-          fi
-          if [[ -n $windows ]]; then
-            ONLY=$windows scripts/windows/deps.sh
-            for t in $windows; do
-              f=build-windows/deps/tools/$t.tar.zst
-              [[ -f $f ]] || { echo "::error::scripts/windows/deps.sh makes no $t"; exit 1; }
-              mkdir -p made/windows-x64 && cp "$f" "made/windows-x64/$t.tar.zst"
-            done
-          fi
+          want=()
+          for ((i = 0; i < ${#m[@]}; i += 2)); do want+=("${m[i+1]}/${m[i]}"); done
+          builder/tools/make.sh --out made "${want[@]}"
+          rm -f made/add.sh made/*/*.version
           ls -lR made
           # (checked here as tools-publish checks them again: each the archive its line names, by SHA-256 and size)
           for f in made/*/*.tar.zst; do

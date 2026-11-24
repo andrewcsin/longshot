@@ -147,8 +147,6 @@ oxc_parser = { version = "=0.157.0", default-features = false, features = ["regu
 oxc_semantic = { version = "=0.157.0", default-features = false }
 oxc_span = { version = "=0.157.0", default-features = false }
 oxc_transformer = { version = "=0.157.0", default-features = false }
-# (content: inflate for mods' zip packages and PNGs, miniz's own Rust port: game/DESIGN.md "Libraries")
-miniz_oxide = "0.8"
 # (mod-format: oxc's formatter, the engine of oxfmt, for `longshot mod format` in the game binary. It is not published
 # on crates.io (publish = false in oxc), so it comes from oxc's repository at the tag of the release the compiler above
 # is, and the oxc crates it shares with the compiler are patched to the same tag below, so the binary holds one copy)

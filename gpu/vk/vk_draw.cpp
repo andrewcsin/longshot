@@ -3046,7 +3046,7 @@ void state_list_prepare(void (*progress)(size_t done, size_t total), bool open_s
 // Needs pipelineCreationCacheControl: without it, compiled in the draw) ----
 bool gpl_wanted() {
     static const bool on = dev.graphics_pipeline_library && dev.eds3_blend && dev.eds3_polygon && dev.eds3_clamp && dev.eds3_a2c &&
-                           env_on("RX_VK_GPL");   // (off until the driver step is safe: linked cold, the libraries stall the draw)
+                           env_on("RX_VK_GPL");   // (off: measured, it saved nothing on an RTX 3090 or an RX 580; docs/dev/reference/switches.md)
     return on;
 }
 bool gpl_ask_only() {

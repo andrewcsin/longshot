@@ -22,7 +22,8 @@ int game_call_more(Ctx *c, uint64_t fn, uint64_t sp, int nargs, const uint64_t *
     Ctx *const own = hos_self() ? hos_ctx() : NULL;   /* (the thread's context, or the fiber's it runs) */
     if (!c) c = own;
     const char *const why = !own ? "not on a guest thread" : c != own ? "not the calling thread's context" :
-        nargs < 0 ? "a negative argument count" : nargs > 8 ? "more than 8 arguments" : nargs && !args ? "no arguments given" : NULL;
+        nargs < 0 ? "a negative argument count" : nargs > 8 ? "more than 8 arguments" : nargs && !args ? "no arguments given" :
+        more && (more->floats < 0 || more->floats > 4) ? "float arguments past s3" : NULL;
     if (!f || why) {
         static volatile int told;
         if (f && !__atomic_exchange_n(&told, 1, __ATOMIC_RELAXED))
@@ -39,6 +40,10 @@ int game_call_more(Ctx *c, uint64_t fn, uint64_t sp, int nargs, const uint64_t *
     if (sp) c->x[31] = sp & ~0xfULL;
     for (int i = 0; i < nargs; i++) c->x[i] = args[i];
     if (more && more->set_x8) c->x[8] = more->x8;
+    for (int i = 0; more && i < more->floats; i++) {
+        c->vreg[i][0] = c->vreg[i][1] = 0;
+        memcpy(&c->vreg[i][0], &more->in_s[i], 4);
+    }
     c->x[30] = more && more->set_lr ? more->lr : 0;
     f(c);
     if (ret) *ret = c->x[0];

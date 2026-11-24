@@ -177,6 +177,10 @@ function checkSlot(what, slot) {
 const RUN_LIMIT_MS = 2000;
 const ANSWER_LIMIT_MS = RUN_LIMIT_MS;   // (an answer() hook's call: the game gives it 1 ms; the fake game times nothing, so it stops only a loop, as for any callback)
 
+// (the shape casts and overlaps: absent from a fake without a test's world, allowShapes)
+const SHAPE_FUNCTIONS = ["world.sphereCast", "world.sphereCastAll", "world.capsuleCast", "world.capsuleCastAll",
+  "world.boxCast", "world.boxCastAll", "world.overlapSphere", "world.overlapCapsule", "world.overlapBox"];
+
 export class FakeGame {
   /**
    * @param {object} [options]
@@ -226,6 +230,9 @@ export class FakeGame {
     // options.ray or allowRay, as on a game build without the game's ray query: docs/dev/reference/world.md)
     this._ray = options.ray ?? null;
     if (!this._ray) this.removed.add("world.ray").add("world.rayAll");
+    // (the shape casts and overlaps likewise: absent unless a test gives a world, options.shapes or allowShapes)
+    this._shapes = options.shapes ?? null;
+    if (!this._shapes) for (const name of SHAPE_FUNCTIONS) this.removed.add(name);
     // (game.textShown's place in the game is not found yet: absent here too unless a test says the game has it,
     // docs/dev/reference/game-events.md)
     if (!options.textShown)
@@ -576,27 +583,81 @@ export class FakeGame {
     return this;
   }
 
-  // (world.ray and rayAll's fake: the test's cast, filtered by the call's options as the game filters by layer)
-  _castRays(from, to, options) {
+  /**
+   * The shape casts and overlaps (world.sphereCast, capsuleCast, boxCast, each one's All, overlapSphere, overlapCapsule,
+   * overlapBox) against a test's world: cast(query, options) gives what the shape touches, one hit or a list, each
+   * { position, normal, center?, kind?, actorKey?, distance? } (kind "ground" when left out; center where the shape's
+   * centre was then, the query's from for an overlap; distance how far the centre went, from there), null or [] for
+   * nothing, undefined for no world to ask. query is { shape: "sphere" | "capsule" | "box", from, to, radius, height,
+   * halfExtents, overlap } (an overlap's to is its from). The fake filters by the call's options as for allowRay, the
+   * nearest first. Without it they are absent, as on a game build without the game's shape query. Call before the first
+   * frames().
+   */
+  allowShapes(cast) {
+    this._shapes = cast;
+    for (const name of SHAPE_FUNCTIONS) this.removed.delete(name);
+    return this;
+  }
+
+  // (the options' defaults, and the kinds they turn on)
+  _rayOptions(options) {
     const o = options ?? {};
     const opts = { ground: o.ground ?? true, objects: o.objects ?? true, characters: o.characters ?? true,
       player: o.player ?? false, water: o.water ?? true, ignore: o.ignore ?? null };
     const on = { ground: opts.ground, object: opts.objects, character: opts.characters, player: opts.player,
       water: opts.water };
-    const got = this._ray ? this._ray(from, to, opts) : undefined;
-    if (got === undefined) return null;
+    return { opts, on };
+  }
+
+  // (a test's hits as the game's: the kinds turned off and the ignored actor's left out, the nearest first, at most 16)
+  _hitsOf(got, opts, on, make) {
     const list = got === null || got === false ? [] : Array.isArray(got) ? got : [got];
     const hits = [];
     for (const h of list) {
       const kind = h.kind ?? "ground";
       if (!on[kind] || (opts.ignore !== null && h.actorKey === opts.ignore)) continue;
-      const p = h.position;
-      const distance = h.distance ?? Math.hypot(p.x - from.x, p.y - from.y, p.z - from.z);
-      hits.push({ hit: true, position: { x: p.x, y: p.y, z: p.z },
-        normal: h.normal ? { x: h.normal.x, y: h.normal.y, z: h.normal.z } : null, distance, kind,
-        actorKey: h.actorKey ?? null, inside: distance === 0 });
+      hits.push(make(h, kind));
     }
     return hits.sort((a, b) => a.distance - b.distance).slice(0, 16);
+  }
+
+  // (world.ray and rayAll's fake: the test's cast, filtered by the call's options as the game filters by layer)
+  _castRays(from, to, options) {
+    const { opts, on } = this._rayOptions(options);
+    const got = this._ray ? this._ray(from, to, opts) : undefined;
+    if (got === undefined) return null;
+    return this._hitsOf(got, opts, on, (h, kind) => {
+      const p = h.position;
+      const distance = h.distance ?? Math.hypot(p.x - from.x, p.y - from.y, p.z - from.z);
+      return { hit: true, position: { x: p.x, y: p.y, z: p.z },
+        normal: h.normal ? { x: h.normal.x, y: h.normal.y, z: h.normal.z } : null, distance, kind,
+        actorKey: h.actorKey ?? null, inside: distance === 0 };
+    });
+  }
+
+  // (the shapes' fake: the test's cast, filtered as the rays')
+  _castShapes(query, options) {
+    const { opts, on } = this._rayOptions(options);
+    const got = this._shapes ? this._shapes(query, opts) : undefined;
+    if (got === undefined) return null;
+    const from = query.from;
+    return this._hitsOf(got, opts, on, (h, kind) => {
+      const p = h.position, c = h.center ?? (query.overlap ? from : p);
+      const distance = query.overlap ? 0 : h.distance ?? Math.hypot(c.x - from.x, c.y - from.y, c.z - from.z);
+      return { hit: true, position: { x: p.x, y: p.y, z: p.z },
+        normal: h.normal ? { x: h.normal.x, y: h.normal.y, z: h.normal.z } : null, center: { x: c.x, y: c.y, z: c.z },
+        distance, kind, actorKey: h.actorKey ?? null, inside: query.overlap || distance === 0 };
+    });
+  }
+
+  _castShape(query, options) {
+    const hits = this._castShapes(query, options);
+    if (hits === null) return null;
+    if (hits.length) return hits[0];
+    const { from, to } = query;
+    const len = Math.hypot(to.x - from.x, to.y - from.y, to.z - from.z);
+    return { hit: false, position: { x: to.x, y: to.y, z: to.z }, normal: null, center: { x: to.x, y: to.y, z: to.z },
+      distance: len, kind: null, actorKey: null, inside: false };
   }
 
   _castRay(from, to, options) {

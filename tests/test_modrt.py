@@ -2393,6 +2393,49 @@ def check_world(exe, tmp, c):
     lines = run_direct(exe, tmp / "rayn", "worldrayn", nokey, grant=("state.read",),
                        before=["actor 0x100 Enemy_Octorok 8 8", "rayfloor 0.5", "raycharacter 2 0x100"], after=["frames 3"])
     c.eq("world: without actors.read, a hit names no actor", mod_lines(lines, "local/worldrayn"), ["character null"])
+    # the shapes (game_world_shape_cast, the stand-in's planes for each shape's bottom): a sphere, a capsule and a box
+    # swept down onto the floor (the hit on it, the centre the shape's bottom above it), a miss at the sweep's end, every
+    # plane with an All, overlaps that touch and that do not; sizes out of range refused; absent with the feature removed
+    shapes = ('import world from "longshot/world";\n'
+              'import { list } from "longshot/actors";\n'
+              'const f = (r) => r === null ? "null" : r.hit ? [r.kind, r.position.y, r.center.y, r.distance.toFixed(2), '
+              'r.inside, r.actorKey ?? "-", Object.isFrozen(r)].join(":") : ["miss", r.center.x, r.distance].join(":");\n'
+              'const a = { x: 0, y: 5, z: 0 }, b = { x: 0, y: -5, z: 0 };\n'
+              'let n = 0;\n'
+              'game.update.on(() => {\n'
+              '  if (++n !== 2) return;\n'
+              '  const k = list({ type: "Enemy_Octorok" })[0].key;\n'
+              '  log.info(f(world.sphereCast(a, b, 0.5, { characters: false, water: false })),\n'
+              '    f(world.capsuleCast(a, b, 0.5, 2, { characters: false, water: false })),\n'
+              '    f(world.boxCast(a, b, { x: 1, y: 0.25, z: 1 }, { characters: false, water: false })),\n'
+              '    f(world.sphereCast({ x: 0, y: 3, z: 0 }, { x: 4, y: 3, z: 0 }, 0.5)));\n'
+              '  log.info(k, world.sphereCastAll(a, b, 0.5).map(f).join(","), world.capsuleCastAll(a, b, 0.5, 2, { ignore: k }).length,\n'
+              '    world.boxCastAll(a, b, { x: 1, y: 1, z: 1 }, { water: false }).length);\n'
+              '  log.info(world.overlapSphere({ x: 0, y: 0.8, z: 0 }, 0.5).map(f).join(","),\n'
+              '    world.overlapSphere({ x: 0, y: 3, z: 0 }, 0.5).length, world.overlapCapsule({ x: 0, y: 1.2, z: 0 }, 0.3, 2).map(f).join(","),\n'
+              '    world.overlapBox({ x: 0, y: 0.6, z: 0 }, { x: 1, y: 0.2, z: 1 }).map(f).join(","));\n'
+              '  for (const bad of [() => world.sphereCast(a, b, 0), () => world.sphereCast(a, b, 51), () => world.capsuleCast(a, b, 1, -1),\n'
+              '    () => world.boxCast(a, b, { x: 1, y: 0, z: 1 }), () => world.overlapSphere({ x: NaN, y: 0, z: 0 }, 1)])\n'
+              '    try { bad(); log.info("taken"); } catch (e) { log.info(e.name); }\n'
+              '});\n')
+    lines = run_direct(exe, tmp / "shapes", "worldshape", shapes, grant=("state.read", "actors.read"),
+                       before=["actor 0x100 Enemy_Octorok 8 8", "rayfloor 0.5", "raywater 1", "raycharacter 2 0x100"],
+                       after=["frames 3"])
+    said = mod_lines(lines, "local/worldshape")
+    k = said[1].split()[0] if len(said) > 1 else "?"
+    c.eq("world: shapes swept onto the floor and missing; All through every plane; overlaps; sizes refused", said,
+         ["ground:0.5:1:4.00:false:-:true ground:0.5:1.5:3.50:false:-:true ground:0.5:0.75:4.25:false:-:true miss:4:4",
+          "%s character:2:2.5:2.50:false:%s:true,water:1:1.5:3.50:false:-:true,ground:0.5:1:4.00:false:-:true 2 2" % (k, k),
+          "water:1:0.8:0.00:true:-:true,ground:0.5:0.8:0.00:true:-:true 0 character:2:1.2:0.00:true:%s:true,"
+          "water:1:1.2:0.00:true:-:true,ground:0.5:1.2:0.00:true:-:true ground:0.5:0.6:0.00:true:-:true" % k,
+          "ArgumentError", "ArgumentError", "ArgumentError", "ArgumentError", "ArgumentError"])
+    lines = run_direct(exe, tmp / "shapes2", "worldshape2",
+                       'import { has } from "longshot";\nimport world from "longshot/world";\n'
+                       'log.info(has("world.sphereCast"), has("world.overlapBox"));\n'
+                       'try { world.sphereCast({ x: 0, y: 1, z: 0 }, { x: 0, y: 0, z: 0 }, 1); } catch (e) { log.info(e.name, e.feature); }\n',
+                       grant=("state.read",), before=["remove world.sphereCast"])
+    c.eq("world: a shape cast is absent on a build without it", mod_lines(lines, "local/worldshape2"),
+         ["false true", "NotAvailableError world.sphereCast"])
 
 
 def check_enemy_names(exe, tmp, c):

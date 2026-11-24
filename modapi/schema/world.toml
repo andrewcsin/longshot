@@ -7,7 +7,7 @@
 [namespace]
 name = "world"
 since = "0.1"
-doc = "The game's world: rays against its own collision, and travel to its maps."
+doc = "The game's world: rays and shapes against its own collision, and travel to its maps."
 
 [[function]]
 name = "ray"
@@ -42,6 +42,147 @@ params = [
   { name = "options", type = "RayOptions", optional = true, doc = "What it hits, and an actor it passes through; left out, `ray`'s defaults." },
 ]
 returns = { type = "list<RayHit>?", doc = "Every hit, nearest first (`hit` true in each), or null with no world to ask now." }
+
+# Shapes (host/modapi/world.c over host/game/world.c's game_world_shape_cast): the game's own shape query, as its AI's
+# sphere and capsule checks build it, a sphere, an upright capsule or a box swept from one place to another (a cast) or
+# put at one (an overlap), against the same layers as a ray, under the same lock. Every hit of a sweep or an overlap
+# comes from the one query (its collector); a hit's kind is its body's own layer.
+[[function]]
+name = "sphereCast"
+since = "0.1"
+permission = "state.read"
+contexts = ["mod"]
+doc = """Sweeps a sphere from `from` to `to` (its centre's path) against the game's own collision, as `ray` casts a ray, \
+and gives where it first touches something and what: a ray with a thickness, for a check that something as wide as \
+Link (or a thrown thing, a jump's landing) fits through. The same options as `ray`. A sweep that touches nothing gives \
+`hit` false with its centre at `to`. Null as `ray` is. About 0.15 ms each (a little more than a `ray`): ten a frame \
+take about 1.5 ms of the mod's frame."""
+params = [
+  { name = "from", type = "Vec3", doc = "Where the sphere's centre starts, in metres." },
+  { name = "to", type = "Vec3", doc = "Where it ends, in metres." },
+  { name = "radius", type = "number", doc = "The sphere's radius, in metres: more than 0, at most 50." },
+  { name = "options", type = "RayOptions", optional = true, doc = "What it hits, and an actor it passes through; left out, `ray`'s defaults." },
+]
+returns = { type = "ShapeHit?", doc = "Where it first touched and what, or null with no world to ask now." }
+
+[[function]]
+name = "sphereCastAll"
+since = "0.1"
+permission = "state.read"
+contexts = ["mod"]
+doc = """The same sweep as `sphereCast`, giving everything it touches on the way, nearest first, each thing once (an \
+actor of several bodies, as Link, once), at \
+most 16. Empty when it touches nothing; null as `ray` is. One query, whatever the count."""
+params = [
+  { name = "from", type = "Vec3", doc = "Where the sphere's centre starts, in metres." },
+  { name = "to", type = "Vec3", doc = "Where it ends, in metres." },
+  { name = "radius", type = "number", doc = "The sphere's radius, in metres: more than 0, at most 50." },
+  { name = "options", type = "RayOptions", optional = true, doc = "What it hits, and an actor it passes through; left out, `ray`'s defaults." },
+]
+returns = { type = "list<ShapeHit>?", doc = "Every hit, nearest first (`hit` true in each), or null with no world to ask now." }
+
+[[function]]
+name = "capsuleCast"
+since = "0.1"
+permission = "state.read"
+contexts = ["mod"]
+doc = """Sweeps an upright capsule (a cylinder with round ends, standing along the world's up, as Link's own body is) from \
+`from` to `to` (its centre's path) and gives where it first touches something and what: whether Link fits through a \
+gap, or can stand somewhere. As `sphereCast` otherwise."""
+params = [
+  { name = "from", type = "Vec3", doc = "Where the capsule's centre starts, in metres." },
+  { name = "to", type = "Vec3", doc = "Where it ends, in metres." },
+  { name = "radius", type = "number", doc = "Its radius, in metres: more than 0, at most 50." },
+  { name = "height", type = "number", doc = "Its whole height, end to end, in metres: at most 100; one of twice the radius or less is a sphere." },
+  { name = "options", type = "RayOptions", optional = true, doc = "What it hits, and an actor it passes through; left out, `ray`'s defaults." },
+]
+returns = { type = "ShapeHit?", doc = "Where it first touched and what, or null with no world to ask now." }
+
+[[function]]
+name = "capsuleCastAll"
+since = "0.1"
+permission = "state.read"
+contexts = ["mod"]
+doc = "The same sweep as `capsuleCast`, giving everything it touches on the way, as `sphereCastAll` does."
+params = [
+  { name = "from", type = "Vec3", doc = "Where the capsule's centre starts, in metres." },
+  { name = "to", type = "Vec3", doc = "Where it ends, in metres." },
+  { name = "radius", type = "number", doc = "Its radius, in metres: more than 0, at most 50." },
+  { name = "height", type = "number", doc = "Its whole height, end to end, in metres: at most 100." },
+  { name = "options", type = "RayOptions", optional = true, doc = "What it hits, and an actor it passes through; left out, `ray`'s defaults." },
+]
+returns = { type = "list<ShapeHit>?", doc = "Every hit, nearest first (`hit` true in each), or null with no world to ask now." }
+
+[[function]]
+name = "boxCast"
+since = "0.1"
+permission = "state.read"
+contexts = ["mod"]
+doc = """Sweeps a box, its sides along the world's axes, from `from` to `to` (its centre's path) and gives where it first \
+touches something and what. As `sphereCast` otherwise."""
+params = [
+  { name = "from", type = "Vec3", doc = "Where the box's centre starts, in metres." },
+  { name = "to", type = "Vec3", doc = "Where it ends, in metres." },
+  { name = "halfExtents", type = "Vec3", doc = "Half its size along each axis (its centre to a face), in metres: each more than 0, at most 50." },
+  { name = "options", type = "RayOptions", optional = true, doc = "What it hits, and an actor it passes through; left out, `ray`'s defaults." },
+]
+returns = { type = "ShapeHit?", doc = "Where it first touched and what, or null with no world to ask now." }
+
+[[function]]
+name = "boxCastAll"
+since = "0.1"
+permission = "state.read"
+contexts = ["mod"]
+doc = "The same sweep as `boxCast`, giving everything it touches on the way, as `sphereCastAll` does."
+params = [
+  { name = "from", type = "Vec3", doc = "Where the box's centre starts, in metres." },
+  { name = "to", type = "Vec3", doc = "Where it ends, in metres." },
+  { name = "halfExtents", type = "Vec3", doc = "Half its size along each axis, in metres: each more than 0, at most 50." },
+  { name = "options", type = "RayOptions", optional = true, doc = "What it hits, and an actor it passes through; left out, `ray`'s defaults." },
+]
+returns = { type = "list<ShapeHit>?", doc = "Every hit, nearest first (`hit` true in each), or null with no world to ask now." }
+
+[[function]]
+name = "overlapSphere"
+since = "0.1"
+permission = "state.read"
+contexts = ["mod"]
+doc = """What a sphere at `center` touches now: everything of the options' kinds it overlaps, each thing once, at most \
+16, with no sweep (each hit's `distance` 0, `inside` true, `position` the nearest point of what it touches). Empty \
+when it touches nothing: the place is clear. Null as `ray` is."""
+params = [
+  { name = "center", type = "Vec3", doc = "The sphere's centre, in metres." },
+  { name = "radius", type = "number", doc = "Its radius, in metres: more than 0, at most 50." },
+  { name = "options", type = "RayOptions", optional = true, doc = "What it hits, and an actor it passes through; left out, `ray`'s defaults." },
+]
+returns = { type = "list<ShapeHit>?", doc = "What it touches, or null with no world to ask now." }
+
+[[function]]
+name = "overlapCapsule"
+since = "0.1"
+permission = "state.read"
+contexts = ["mod"]
+doc = "What an upright capsule at `center` touches now, as `overlapSphere` does: whether Link would fit there."
+params = [
+  { name = "center", type = "Vec3", doc = "The capsule's centre, in metres." },
+  { name = "radius", type = "number", doc = "Its radius, in metres: more than 0, at most 50." },
+  { name = "height", type = "number", doc = "Its whole height, end to end, in metres: at most 100." },
+  { name = "options", type = "RayOptions", optional = true, doc = "What it hits, and an actor it passes through; left out, `ray`'s defaults." },
+]
+returns = { type = "list<ShapeHit>?", doc = "What it touches, or null with no world to ask now." }
+
+[[function]]
+name = "overlapBox"
+since = "0.1"
+permission = "state.read"
+contexts = ["mod"]
+doc = "What a box at `center`, its sides along the world's axes, touches now, as `overlapSphere` does."
+params = [
+  { name = "center", type = "Vec3", doc = "The box's centre, in metres." },
+  { name = "halfExtents", type = "Vec3", doc = "Half its size along each axis, in metres: each more than 0, at most 50." },
+  { name = "options", type = "RayOptions", optional = true, doc = "What it hits, and an actor it passes through; left out, `ray`'s defaults." },
+]
+returns = { type = "list<ShapeHit>?", doc = "What it touches, or null with no world to ask now." }
 
 # Travel (host/modapi/travel.c over the host's own map change, host/hos_main.c oot_teleport: the event request the game's
 # entrances send, built by the host, as the Debug tab's Teleport and Switch age and the control bridge's travel do). The

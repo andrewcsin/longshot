@@ -239,6 +239,24 @@ export const services = {
   "camera.override": (game, rig = {}) => game.camera._overrideStart(rig),
   "world.ray": (game, from, to, options) => game._castRay(from, to, options),
   "world.rayAll": (game, from, to, options) => game._castRays(from, to, options),
+  "world.sphereCast": (game, from, to, radius, options) =>
+    game._castShape({ shape: "sphere", from, to, radius, overlap: false }, options),
+  "world.sphereCastAll": (game, from, to, radius, options) =>
+    game._castShapes({ shape: "sphere", from, to, radius, overlap: false }, options),
+  "world.capsuleCast": (game, from, to, radius, height, options) =>
+    game._castShape({ shape: "capsule", from, to, radius, height, overlap: false }, options),
+  "world.capsuleCastAll": (game, from, to, radius, height, options) =>
+    game._castShapes({ shape: "capsule", from, to, radius, height, overlap: false }, options),
+  "world.boxCast": (game, from, to, halfExtents, options) =>
+    game._castShape({ shape: "box", from, to, halfExtents, overlap: false }, options),
+  "world.boxCastAll": (game, from, to, halfExtents, options) =>
+    game._castShapes({ shape: "box", from, to, halfExtents, overlap: false }, options),
+  "world.overlapSphere": (game, center, radius, options) =>
+    game._castShapes({ shape: "sphere", from: center, to: center, radius, overlap: true }, options),
+  "world.overlapCapsule": (game, center, radius, height, options) =>
+    game._castShapes({ shape: "capsule", from: center, to: center, radius, height, overlap: true }, options),
+  "world.overlapBox": (game, center, halfExtents, options) =>
+    game._castShapes({ shape: "box", from: center, to: center, halfExtents, overlap: true }, options),
   // (the world's state by name: the game's flags, host/modapi/worldstate.c's table, WORLD_STATES; a flag exists in the fake
   //  game once a test sets it, game.setFlag(name, v, { kind: "bool" }))
   "world.states": () => WORLD_STATES.map((s) => s.name),

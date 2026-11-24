@@ -979,8 +979,8 @@ values = [
 name = "RayOptions"
 since = "0.1"
 options = true
-doc = """What a ray hits (`world.ray`, `world.rayAll`): each kind on or off, a field left out at its default, and an \
-actor whose bodies it passes through."""
+doc = """What a ray or a shape hits (`world.ray`, `world.rayAll`, the shape casts and overlaps): each kind on or off, a \
+field left out at its default, and an actor whose bodies it passes through."""
 fields = [
   { name = "ground", type = "bool", doc = "Terrain, floors, walls, buildings, trees and fixed furniture; left out, true." },
   { name = "objects", type = "bool", doc = "Doors, chests, pots, rocks and the like; left out, true." },
@@ -1002,6 +1002,21 @@ fields = [
   { name = "kind", type = "RayKind?", doc = "What it hit; null when it hit nothing." },
   { name = "actorKey", type = "string?", doc = "The key (`ActorInfo.key`) of the actor whose body it hit (an enemy, a person, Link, a chest, a pot): `actors.list({ key })` gives it. Null for the ground, the water, a miss, a mod without `actors.read`, or a body the host cannot tie to its actor (some objects' extra parts: the host knows an actor's main body and its character controller's)." },
   { name = "inside", type = "bool", doc = "True when the ray started inside what it hit (it hit at once, distance 0)." },
+]
+
+[[record]]
+name = "ShapeHit"
+since = "0.1"
+doc = "Where a swept or placed shape touched the game's collision, and what (`world.sphereCast` and the other shape casts and overlaps). Frozen."
+fields = [
+  { name = "hit", type = "bool", doc = "True when the shape touched something." },
+  { name = "position", type = "Vec3", doc = "Where it touched, on the surface of what it touched, in metres; the sweep's end when it touched nothing." },
+  { name = "normal", type = "Vec3?", doc = "The surface's direction there (unit length, away from the surface, toward the shape); null when it touched nothing." },
+  { name = "center", type = "Vec3", doc = "Where the shape's centre was when it touched (the place it can go to and no further); the sweep's end when it touched nothing." },
+  { name = "distance", type = "number", doc = "Metres the shape's centre went from the sweep's start to `center`: 0 for an overlap." },
+  { name = "kind", type = "RayKind?", doc = "What it touched; null when it touched nothing." },
+  { name = "actorKey", type = "string?", doc = "The key of the actor whose body it touched, as `RayHit.actorKey`." },
+  { name = "inside", type = "bool", doc = "True when the shape already touched it where it started (distance 0), and for every hit of an overlap." },
 ]
 
 # ---- handles a call gives that the mod releases (the grammar: the handles above) ----

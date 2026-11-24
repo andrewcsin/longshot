@@ -112,8 +112,18 @@ static void more_case(void) {
     callee_runs = 0;
     CHECK(!game_call_more(NULL, 0x80001000, 0, 9, args, &ret, &more) && !callee_runs);   /* (refused as game_call) */
     CHECK(!memcmp(&ctx, &before, sizeof ctx));
-    puts("PASS: game_call_more gives x8 and LR when asked (else the context's x8 and LR 0), hands back s0 and s1, and "
-         "puts the context back whole");
+    GameCallMore floats = {.floats = 2, .in_s = {0.75f, -3.5f}};   /* (a radius, a scale: float arguments) */
+    CHECK(game_call_more(NULL, 0x80004000, 0, 1, args, NULL, &floats) == 1);
+    float f0, f1;
+    memcpy(&f0, &seen.vreg[0][0], 4), memcpy(&f1, &seen.vreg[1][0], 4);
+    CHECK(f0 == 0.75f && f1 == -3.5f && (seen.vreg[0][0] >> 32) == 0 && seen.vreg[0][1] == 0 && seen.vreg[1][1] == 0);
+    CHECK(seen.vreg[2][0] == before.vreg[2][0] && seen.x[0] == 21);   /* (s2 on: the context's) */
+    CHECK(!memcmp(&ctx, &before, sizeof ctx));
+    GameCallMore too_many = {.floats = 5};
+    callee_runs = 0;
+    CHECK(!game_call_more(NULL, 0x80001000, 0, 0, NULL, NULL, &too_many) && !callee_runs);
+    puts("PASS: game_call_more gives x8 and LR when asked (else the context's x8 and LR 0), float arguments in s0 to s3 "
+         "(the rest of each register 0), hands back s0 and s1, and puts the context back whole");
 }
 
 static void refusal_case(void) {

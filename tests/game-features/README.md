@@ -20,7 +20,7 @@ those lines (`game.logs`) in both places.
 | `storage` | the global, profile and save scopes, keys and sizes, the data version, `save.slot()`, `save.loaded` |
 | `text` | `game.textShown`'s filter; `content.read`'s `actorName` and `text` |
 | `ui` | a HUD that follows the game (`useGame`), a window opened and closed, a button |
-| `world` | `player.setPosition`, the teleport, `world.ray` |
+| `world` | `player.setPosition`, the teleport, `world.ray`, `world.sphereCast` and `overlapSphere` |
 | `spawn` | `actors.spawn` (the game's create, from Link's update) settling with the key, `remove`, a type the game lacks, a map change taking what was spawned |
 | `placements` | `content.read.placements` (Kokiri Forest's placements with a drop, a map the game lacks) and a reward on a chest found so, by its id: what a randomizer is built on |
 | `trees` | `content.tree`'s new nodes (`add`): the tree's files, and in the game an Octorok copy whose tree runs a new sequence and a OneShot first, spawned, watched (it rose, it stayed) and kept over a map change (UNCONFIRMED in the game) |

@@ -49,6 +49,7 @@ def program():
     # (a game whose every service was found; the network engine as the run says)
     parts += ["unsigned game_%s_features(void) { return ~0u; }" % n for n in ALL]
     parts += ["int game_has(uint64_t fn) { (void)fn; return 1; }", "int game_world_ray_ready(void) { return 1; }",
+              "int game_world_shape_ready(void) { return 1; }",
               "int hos_game_is_mkw(void) { return 0; }",
               "static int engine;",
               "int modnet_available(void) { return engine >= 2; }", "int modnet_ipc_available(void) { return engine >= 1; }",

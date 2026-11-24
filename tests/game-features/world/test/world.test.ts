@@ -50,6 +50,22 @@ export default {
     assert.deepEqual(said(game, "ray: "), ["ray: not in this build"]);
   } },
 
+  "the shapes: a sphere swept down stops its radius above the ground; one at Link's feet overlaps it": { fake: true, run: async (game, assert) => {
+    game.allowShapes((q) => q.overlap
+      ? (q.from.y - (q.radius ?? 0) <= 0 ? { position: { x: q.from.x, y: 0, z: q.from.z }, normal: { x: 0, y: 1, z: 0 } } : null)
+      : { position: { x: q.from.x, y: 0, z: q.from.z }, normal: { x: 0, y: 1, z: 0 }, center: { x: q.from.x, y: q.radius ?? 0, z: q.from.z } });
+    game.enterMap("KokiriForest_Child").setPlayer({ position: { x: 1, y: 0, z: 3 } });
+    await game.frames(1);
+    assert.deepEqual(said(game, "sphereCast: "), ["sphereCast: hit ground, its centre at y 0.3, Link at y 0.0"]);
+    assert.deepEqual(said(game, "overlapSphere: "), ["overlapSphere: ground"]);
+  } },
+
+  "without the shapes in the build, the mod asks has() first": { fake: true, run: async (game, assert) => {
+    game.enterMap("KokiriForest_Child");
+    await game.frames(1);
+    assert.deepEqual(said(game, "shapes: "), ["shapes: not in this build"]);
+  } },
+
   // (the ground under Link: a ray from a metre above his feet to ten below hits where he stands, in his house at the
   // start. A build without the game's ray query skips it)
   "world.ray in the game finds the floor at Link's feet": { game: true, run: async (game, assert) => {
@@ -60,5 +76,19 @@ export default {
     const m = /^ray: hit ground at y (-?[\d.]+), Link at y (-?[\d.]+)$/.exec(line);
     assert.ok(m, line);
     assert.ok(Math.abs(Number(m![1]) - Number(m![2])) <= 0.3, line);
+  } },
+
+  // (a sphere of 0.3 m swept down from Link's chest stops with its centre 0.3 m above the floor he stands on, and one at
+  // his feet touches the floor: the 2026-11-23 runs. A build without the game's shape query skips it)
+  "the shapes in the game: a sphere onto the floor at Link's feet, and one overlapping it": { game: true, run: async (game, assert) => {
+    if (!game.hasFeature("world.sphereCast"))
+      return game.skip("has(\"world.sphereCast\") is false: this build has no shape query");
+    await game.loadSave("kokiri-start");
+    const line = await game.waitFor(() => said(game, "sphereCast: ")[0], 120);
+    const m = /^sphereCast: hit ground, its centre at y (-?[\d.]+), Link at y (-?[\d.]+)$/.exec(line);
+    assert.ok(m, line);
+    assert.ok(Math.abs(Number(m![1]) - Number(m![2]) - 0.3) <= 0.15, line);
+    const over = await game.waitFor(() => said(game, "overlapSphere: ")[0], 60);
+    assert.ok(/\bground\b/.test(over), over);
   } },
 } satisfies Tests;

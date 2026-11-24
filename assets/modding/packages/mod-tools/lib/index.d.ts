@@ -309,6 +309,28 @@ export interface RayCastHit {
   distance?: number;
 }
 
+/** One thing a test's shape touches (FakeGame.allowShapes). */
+export interface ShapeCastHit {
+  position: Vec3;
+  normal: Vec3 | null;
+  /** Where the shape's centre was when it touched (left out: an overlap's centre, or position). */
+  center?: Vec3;
+  kind?: "ground" | "object" | "character" | "player" | "water";
+  actorKey?: string | null;
+  distance?: number;
+}
+
+/** A shape cast or overlap a mod made (FakeGame.allowShapes): an overlap's `to` is its `from`. */
+export interface ShapeQuery {
+  shape: "sphere" | "capsule" | "box";
+  from: Vec3;
+  to: Vec3;
+  radius?: number;
+  height?: number;
+  halfExtents?: Vec3;
+  overlap: boolean;
+}
+
 export interface FakeGameOptions {
   modDir?: string;
   manifest?: Manifest;
@@ -787,6 +809,10 @@ export declare class FakeGame {
    *  the nearest of the rest, rayAll all of them, nearest first. */
   allowRay(cast: (from: Vec3, to: Vec3, options: { ground: boolean; objects: boolean; characters: boolean; player: boolean;
     water: boolean; ignore: string | null }) => RayCastHit | readonly RayCastHit[] | null | undefined): this;
+  /** The shape casts and overlaps against a test's world (before the first frames): what the shape touches, one hit or
+   *  a list, null or [] for nothing, undefined for no world to ask; filtered by the call's options as allowRay's. */
+  allowShapes(cast: (query: ShapeQuery, options: { ground: boolean; objects: boolean; characters: boolean;
+    player: boolean; water: boolean; ignore: string | null }) => ShapeCastHit | readonly ShapeCastHit[] | null | undefined): this;
   /** The game's data longshot/content's read answers from (content.read): tables by name, each its rows (with
    *  `__RowId`); texts by an archive's code (`USen`), then message file, then label; the game's language (`en-US`). */
   contentData(data: {

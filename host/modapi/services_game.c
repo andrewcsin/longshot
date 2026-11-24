@@ -173,6 +173,15 @@ bool modrt_game_has(lsapi_feature f) {
        host/hos_main.c), in every Ocarina of Time build */
     case LSAPI_FEATURE_WORLD_RAY:
     case LSAPI_FEATURE_WORLD_RAY_ALL: return game_world_ray_ready();
+    case LSAPI_FEATURE_WORLD_SPHERE_CAST:
+    case LSAPI_FEATURE_WORLD_SPHERE_CAST_ALL:
+    case LSAPI_FEATURE_WORLD_CAPSULE_CAST:
+    case LSAPI_FEATURE_WORLD_CAPSULE_CAST_ALL:
+    case LSAPI_FEATURE_WORLD_BOX_CAST:
+    case LSAPI_FEATURE_WORLD_BOX_CAST_ALL:
+    case LSAPI_FEATURE_WORLD_OVERLAP_SPHERE:
+    case LSAPI_FEATURE_WORLD_OVERLAP_CAPSULE:
+    case LSAPI_FEATURE_WORLD_OVERLAP_BOX: return game_world_shape_ready();
     case LSAPI_FEATURE_WORLD:
     case LSAPI_FEATURE_WORLD_DESTINATIONS:
     case LSAPI_FEATURE_WORLD_TRAVEL:

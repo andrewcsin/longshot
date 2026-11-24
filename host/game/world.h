@@ -91,6 +91,7 @@ typedef struct {
     int inside;        /* it started inside what it hit (distance 0) */
     uint64_t body;     /* the hit body's handle (0 on a miss) */
     uint32_t actor_id, actor_generation;   /* the listed actor (host/game/actors.h) whose body it is; 0: none */
+    float center[3];   /* a shape's centre at the hit (its sweep's end on a miss); a ray's: position */
 } GameRayHit;
 
 #define GAME_RAY_ALL_MAX 16   /* rayAll's hits */
@@ -108,5 +109,65 @@ int game_world_cast(const GameRayRequest *r, GameRayHit *out, int max, int find_
 
 /* What the rays have done since the start (the log's and the tests'): casts, busy at the first try, slept on, given up */
 void game_world_ray_stats(uint64_t *casts, uint64_t *busy_tries, uint64_t *slept, uint64_t *busy_given_up);
+
+/* ---- Shapes: a sphere, a capsule or a box swept from one place to another, or put at one (an overlap) ----
+
+   The game's own shape query (build e0f3ccfa, read from the code; its AI query QueryPhysicsCastShapeEntitySphere,
+   f_82ac68d0, builds one on its stack as below): a 0x12d0-byte object, constructed by f_80a65640 (the object, 0, the
+   mode, its own layer, its sub-layer, 1, 0), given its shape's class (a vtable per shape, each with its destructor at
+   +0x58) and a shape built in place at +0xec0 by the game's builder for it, which leaves the shape at +0xec8 for the
+   query's +0x08. Then the sweep's start at +0x10 and end at +0x1c (metres; the same place: an overlap), its rotation
+   (a 3x3 at +0x28, identity from the constructor), the hits' mode at +0x118 (0 the nearest), and at +0x120 the same
+   collision filter as the ray's (its own layer +0x128, a group to pass through +0x12c, the entity layers +0x130, the
+   sub-layers +0x138); the groups it passes through, a list at +0x8c (8 bytes each, the count at +0x10c, the first
+   the constructor's: f_8387ad90 adds one). f_805efbc0 runs it (vtable +0x48, f_804ea3e0: Havok's castShape, or with
+   +0x110's bit 7 and no length its closest points, under the world's lock as the ray's executor takes it) and gives
+   the hit byte (+0x64); the nearest hit's fraction of the sweep at +0x68 (the shape's centre then: f_8387b670). Every
+   hit in the collector at +0x70 (+0x180): its count at +8, its entries at +0x28 (16 bytes: a contact and a flag byte);
+   a contact's point at +0, its normal at +0x18, its fraction of the sweep at +0x50 and the distance the shape went at
+   +0x54 (an overlap's: 0, and its depth, negative), the hit side by the flag's bit 0 (f_80aeb9e0; set in every run's
+   contact: the point on what was hit); its rigid body at +0x60 or, with the flag's bit 0, +0x68 (f_805fd650); bit 1 of
+   the flag or 4 of the contact's +0x5c, a hit the game's own reader skips (f_806cb6f0). A mesh gives a contact a
+   triangle: the host keeps each body's nearest, and one for an actor's bodies (their shared collision group: Link's
+   two). A hit body's own layer is its filter's word (+0x150 -> +8, bits 0 to 5, as f_83234700 reads its sub-layer):
+   the hit's kind with no second query. */
+#define GAME_SHAPE_QUERY_SIZE 0x12d0
+#define GAME_SHAPE_QUERY_INIT 0x80a65640ULL    /* (query, shape, mode, own layer, sub-layer, 1, 0) */
+#define GAME_SHAPE_EXECUTE 0x805efbc0ULL       /* (query): 1 when it hit */
+#define GAME_SHAPE_SPHERE_BUILD 0x803bd550ULL  /* (holder; s0 the radius): centred on the query's position */
+#define GAME_SHAPE_CAPSULE_BUILD 0x80d1eba0ULL /* (holder, &a, &b; s0 the radius): a and b its caps' centres */
+#define GAME_SHAPE_BOX_BUILD 0x8047e6f0ULL     /* (holder, &half extents, &centre) */
+#define GAME_SHAPE_SPHERE_CLASS_SLOT 0x84c9f290ULL    /* each shape's query class: its pointer here, +0x10 */
+#define GAME_SHAPE_CAPSULE_CLASS_SLOT 0x84c9eac0ULL
+#define GAME_SHAPE_BOX_CLASS_SLOT 0x84c9f4e8ULL
+#define GAME_SHAPE_SPHERE_FREE 0x80a65ad0ULL   /* their destructors (the class's +0x58) */
+#define GAME_SHAPE_CAPSULE_FREE 0x811269f0ULL
+#define GAME_SHAPE_BOX_FREE 0x8271b1c0ULL
+#define GAME_SHAPE_FREE_SLOT 0x58
+
+enum { GAME_SHAPE_SPHERE, GAME_SHAPE_CAPSULE, GAME_SHAPE_BOX };
+
+typedef struct {
+    int shape;              /* GAME_SHAPE_* */
+    float radius;           /* a sphere's, a capsule's */
+    float half_height;      /* a capsule's: its centre to a cap's centre, along the world's up */
+    float half[3];          /* a box's half extents, along the world's axes */
+    float from[3], to[3];   /* its centre's sweep (metres); an overlap: at from */
+    int overlap;            /* 1: what it touches at from, no sweep */
+    unsigned kinds;
+    uint64_t ignore;
+    uint64_t frame;
+} GameShapeRequest;
+
+#define GAME_SHAPE_ALL_MAX 16
+
+/* 1 when this build has the game's shape query (every function above) and HOS_WORLD_RAY is not 0 */
+int game_world_shape_ready(void);
+
+/* Sweeps the shape (or, overlap, puts it at from) on the calling guest thread: the nearest hit, or up to max hits,
+   nearest first, each body once (an actor's several, once). A hit's position is the contact on what it hit, its distance how far the shape's
+   centre went (0 for an overlap, and when it touched at the start: inside), center the shape's centre then.
+   Returns as game_world_cast. */
+int game_world_shape_cast(const GameShapeRequest *r, GameRayHit *out, int max, int find_actor);
 
 #endif

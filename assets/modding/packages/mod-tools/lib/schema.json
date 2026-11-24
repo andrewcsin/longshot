@@ -1,6 +1,6 @@
 {
  "generated": "modapi/generate.py from modapi/schema/*.toml; do not edit",
- "schemaSha256": "2115cce5a669f9c0d4e7bfc0ea4dbc423f947e31f31877775680b49405d709e3",
+ "schemaSha256": "e738767e18065bae9185476de97a8702407469e81926ed852fdf59ce7ed3b50b",
  "version": "0.1",
  "modules": [
   {
@@ -1453,7 +1453,35 @@
    "kind": "namespace"
   },
   {
+   "name": "world.boxCast",
+   "kind": "function"
+  },
+  {
+   "name": "world.boxCastAll",
+   "kind": "function"
+  },
+  {
+   "name": "world.capsuleCast",
+   "kind": "function"
+  },
+  {
+   "name": "world.capsuleCastAll",
+   "kind": "function"
+  },
+  {
    "name": "world.destinations",
+   "kind": "function"
+  },
+  {
+   "name": "world.overlapBox",
+   "kind": "function"
+  },
+  {
+   "name": "world.overlapCapsule",
+   "kind": "function"
+  },
+  {
+   "name": "world.overlapSphere",
    "kind": "function"
   },
   {
@@ -1466,6 +1494,14 @@
   },
   {
    "name": "world.setState",
+   "kind": "function"
+  },
+  {
+   "name": "world.sphereCast",
+   "kind": "function"
+  },
+  {
+   "name": "world.sphereCastAll",
    "kind": "function"
   },
   {
@@ -4841,6 +4877,81 @@
        "kind": "record",
        "name": "Vec3"
       }
+     },
+     "feature": null
+    },
+    {
+     "name": "distance",
+     "type": {
+      "kind": "number"
+     },
+     "feature": null
+    },
+    {
+     "name": "kind",
+     "type": {
+      "kind": "optional",
+      "of": {
+       "kind": "enum",
+       "name": "RayKind"
+      }
+     },
+     "feature": null
+    },
+    {
+     "name": "actorKey",
+     "type": {
+      "kind": "optional",
+      "of": {
+       "kind": "string"
+      }
+     },
+     "feature": null
+    },
+    {
+     "name": "inside",
+     "type": {
+      "kind": "bool"
+     },
+     "feature": null
+    }
+   ]
+  },
+  {
+   "name": "ShapeHit",
+   "options": false,
+   "fields": [
+    {
+     "name": "hit",
+     "type": {
+      "kind": "bool"
+     },
+     "feature": null
+    },
+    {
+     "name": "position",
+     "type": {
+      "kind": "record",
+      "name": "Vec3"
+     },
+     "feature": null
+    },
+    {
+     "name": "normal",
+     "type": {
+      "kind": "optional",
+      "of": {
+       "kind": "record",
+       "name": "Vec3"
+      }
+     },
+     "feature": null
+    },
+    {
+     "name": "center",
+     "type": {
+      "kind": "record",
+      "name": "Vec3"
      },
      "feature": null
     },
@@ -9480,6 +9591,708 @@
        "of": {
         "kind": "record",
         "name": "RayHit"
+       }
+      }
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "sphereCast",
+     "path": "world.sphereCast",
+     "permission": "state.read",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "world.sphereCast",
+     "params": [
+      {
+       "name": "from",
+       "type": {
+        "kind": "record",
+        "name": "Vec3"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": "Vec3",
+       "optional": false
+      },
+      {
+       "name": "to",
+       "type": {
+        "kind": "record",
+        "name": "Vec3"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": "Vec3",
+       "optional": false
+      },
+      {
+       "name": "radius",
+       "type": {
+        "kind": "number"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      },
+      {
+       "name": "options",
+       "type": {
+        "kind": "record",
+        "name": "RayOptions"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": "RayOptions",
+       "optional": true
+      }
+     ],
+     "returns": {
+      "kind": "optional",
+      "of": {
+       "kind": "record",
+       "name": "ShapeHit"
+      }
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "sphereCastAll",
+     "path": "world.sphereCastAll",
+     "permission": "state.read",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "world.sphereCastAll",
+     "params": [
+      {
+       "name": "from",
+       "type": {
+        "kind": "record",
+        "name": "Vec3"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": "Vec3",
+       "optional": false
+      },
+      {
+       "name": "to",
+       "type": {
+        "kind": "record",
+        "name": "Vec3"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": "Vec3",
+       "optional": false
+      },
+      {
+       "name": "radius",
+       "type": {
+        "kind": "number"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      },
+      {
+       "name": "options",
+       "type": {
+        "kind": "record",
+        "name": "RayOptions"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": "RayOptions",
+       "optional": true
+      }
+     ],
+     "returns": {
+      "kind": "optional",
+      "of": {
+       "kind": "list",
+       "of": {
+        "kind": "record",
+        "name": "ShapeHit"
+       }
+      }
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "capsuleCast",
+     "path": "world.capsuleCast",
+     "permission": "state.read",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "world.capsuleCast",
+     "params": [
+      {
+       "name": "from",
+       "type": {
+        "kind": "record",
+        "name": "Vec3"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": "Vec3",
+       "optional": false
+      },
+      {
+       "name": "to",
+       "type": {
+        "kind": "record",
+        "name": "Vec3"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": "Vec3",
+       "optional": false
+      },
+      {
+       "name": "radius",
+       "type": {
+        "kind": "number"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      },
+      {
+       "name": "height",
+       "type": {
+        "kind": "number"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      },
+      {
+       "name": "options",
+       "type": {
+        "kind": "record",
+        "name": "RayOptions"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": "RayOptions",
+       "optional": true
+      }
+     ],
+     "returns": {
+      "kind": "optional",
+      "of": {
+       "kind": "record",
+       "name": "ShapeHit"
+      }
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "capsuleCastAll",
+     "path": "world.capsuleCastAll",
+     "permission": "state.read",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "world.capsuleCastAll",
+     "params": [
+      {
+       "name": "from",
+       "type": {
+        "kind": "record",
+        "name": "Vec3"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": "Vec3",
+       "optional": false
+      },
+      {
+       "name": "to",
+       "type": {
+        "kind": "record",
+        "name": "Vec3"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": "Vec3",
+       "optional": false
+      },
+      {
+       "name": "radius",
+       "type": {
+        "kind": "number"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      },
+      {
+       "name": "height",
+       "type": {
+        "kind": "number"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      },
+      {
+       "name": "options",
+       "type": {
+        "kind": "record",
+        "name": "RayOptions"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": "RayOptions",
+       "optional": true
+      }
+     ],
+     "returns": {
+      "kind": "optional",
+      "of": {
+       "kind": "list",
+       "of": {
+        "kind": "record",
+        "name": "ShapeHit"
+       }
+      }
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "boxCast",
+     "path": "world.boxCast",
+     "permission": "state.read",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "world.boxCast",
+     "params": [
+      {
+       "name": "from",
+       "type": {
+        "kind": "record",
+        "name": "Vec3"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": "Vec3",
+       "optional": false
+      },
+      {
+       "name": "to",
+       "type": {
+        "kind": "record",
+        "name": "Vec3"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": "Vec3",
+       "optional": false
+      },
+      {
+       "name": "halfExtents",
+       "type": {
+        "kind": "record",
+        "name": "Vec3"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": "Vec3",
+       "optional": false
+      },
+      {
+       "name": "options",
+       "type": {
+        "kind": "record",
+        "name": "RayOptions"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": "RayOptions",
+       "optional": true
+      }
+     ],
+     "returns": {
+      "kind": "optional",
+      "of": {
+       "kind": "record",
+       "name": "ShapeHit"
+      }
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "boxCastAll",
+     "path": "world.boxCastAll",
+     "permission": "state.read",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "world.boxCastAll",
+     "params": [
+      {
+       "name": "from",
+       "type": {
+        "kind": "record",
+        "name": "Vec3"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": "Vec3",
+       "optional": false
+      },
+      {
+       "name": "to",
+       "type": {
+        "kind": "record",
+        "name": "Vec3"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": "Vec3",
+       "optional": false
+      },
+      {
+       "name": "halfExtents",
+       "type": {
+        "kind": "record",
+        "name": "Vec3"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": "Vec3",
+       "optional": false
+      },
+      {
+       "name": "options",
+       "type": {
+        "kind": "record",
+        "name": "RayOptions"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": "RayOptions",
+       "optional": true
+      }
+     ],
+     "returns": {
+      "kind": "optional",
+      "of": {
+       "kind": "list",
+       "of": {
+        "kind": "record",
+        "name": "ShapeHit"
+       }
+      }
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "overlapSphere",
+     "path": "world.overlapSphere",
+     "permission": "state.read",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "world.overlapSphere",
+     "params": [
+      {
+       "name": "center",
+       "type": {
+        "kind": "record",
+        "name": "Vec3"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": "Vec3",
+       "optional": false
+      },
+      {
+       "name": "radius",
+       "type": {
+        "kind": "number"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      },
+      {
+       "name": "options",
+       "type": {
+        "kind": "record",
+        "name": "RayOptions"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": "RayOptions",
+       "optional": true
+      }
+     ],
+     "returns": {
+      "kind": "optional",
+      "of": {
+       "kind": "list",
+       "of": {
+        "kind": "record",
+        "name": "ShapeHit"
+       }
+      }
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "overlapCapsule",
+     "path": "world.overlapCapsule",
+     "permission": "state.read",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "world.overlapCapsule",
+     "params": [
+      {
+       "name": "center",
+       "type": {
+        "kind": "record",
+        "name": "Vec3"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": "Vec3",
+       "optional": false
+      },
+      {
+       "name": "radius",
+       "type": {
+        "kind": "number"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      },
+      {
+       "name": "height",
+       "type": {
+        "kind": "number"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      },
+      {
+       "name": "options",
+       "type": {
+        "kind": "record",
+        "name": "RayOptions"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": "RayOptions",
+       "optional": true
+      }
+     ],
+     "returns": {
+      "kind": "optional",
+      "of": {
+       "kind": "list",
+       "of": {
+        "kind": "record",
+        "name": "ShapeHit"
+       }
+      }
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "overlapBox",
+     "path": "world.overlapBox",
+     "permission": "state.read",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "world.overlapBox",
+     "params": [
+      {
+       "name": "center",
+       "type": {
+        "kind": "record",
+        "name": "Vec3"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": "Vec3",
+       "optional": false
+      },
+      {
+       "name": "halfExtents",
+       "type": {
+        "kind": "record",
+        "name": "Vec3"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": "Vec3",
+       "optional": false
+      },
+      {
+       "name": "options",
+       "type": {
+        "kind": "record",
+        "name": "RayOptions"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": "RayOptions",
+       "optional": true
+      }
+     ],
+     "returns": {
+      "kind": "optional",
+      "of": {
+       "kind": "list",
+       "of": {
+        "kind": "record",
+        "name": "ShapeHit"
        }
       }
      },

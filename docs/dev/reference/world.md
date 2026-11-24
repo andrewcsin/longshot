@@ -1,17 +1,20 @@
-# The world: rays against the game's collision
+# The world: rays and shapes against the game's collision
 
 `longshot/world`'s `ray(from, to, options?)` and `rayAll(from, to, options?)` ask the game's own collision what a ray
-meets: where, what kind of thing (`RayKind`), and which actor. This page is for contributors and says how they are built
+meets: where, what kind of thing (`RayKind`), and which actor. Its shape casts and overlaps (`sphereCast`,
+`capsuleCast`, `boxCast`, each one's `All`, `overlapSphere`, `overlapCapsule`, `overlapBox`) ask the same of a sphere, an
+upright capsule or a box swept from one place to another, or put at one ([Shapes](#shapes)). This page is for contributors and says how they are built
 and what was found in the game. Mod authors read the [reference](../../../assets/modding/docs/reference.md). The code
 is `host/game/world.c` and `world.h` (the game's query, its lock, the layers, the actors), `host/modapi/world.c` (the
 API) and `host/modapi/services_game.c` (the features).
 
 **In the game build it was read in** (main `e0f3ccfa`): `has("world.ray")` and `has("world.rayAll")` are true there
 and false on any other build (`game_world_ray_ready`: the build id, and the executor and the lock's two functions in
-the lift), so a mod written against them loads everywhere and works where the game answers. `HOS_WORLD_RAY=0` turns
+the lift; the shapes' `has()` also needs the shape query's functions, `game_world_shape_ready`), so a mod written against them loads everywhere and works where the game answers. `HOS_WORLD_RAY=0` turns
 both off (a kill switch). The fake game (`@longshot/mod-tools`) keeps them absent until a test gives it a world to cast
 against (`game.allowRay(cast)`); the test's `cast(from, to, options)` gives what lies along the ray (one hit or a list,
-each with a `kind` and an `actorKey`), and the fake filters it by the call's options as the game does.
+each with a `kind` and an `actorKey`), and the fake filters it by the call's options as the game does. The shapes
+likewise, with `game.allowShapes(cast)`: `cast(query, options)`, the query its shape, sizes, places and `overlap`.
 
 ## What a mod gets
 
@@ -26,9 +29,8 @@ The same shape as other engines' rays (Unity's `Physics.Raycast`/`RaycastAll`, U
   reads the actors: `actors.list({ key })`), and `inside` when the ray started in it.
 - **Every hit along it** (`rayAll`): nearest first, each body once, at most 16.
 
-Not offered: shape casts (a sphere swept along the ray). The game has the engine's `castShape` but no query class of
-its own for it (every one of its about 60 ray queries is a line), so one would be built from Havok's side: a later
-change.
+The shapes ([below](#shapes)) are the same with a thickness: Unity's `SphereCast`, `CapsuleCast`, `BoxCast`, their
+`All`s and `OverlapSphere`/`Capsule`/`Box`, Unreal's sweeps and overlaps, Godot's `cast_motion` and `intersect_shape`.
 
 ## How a cast runs
 
@@ -64,6 +66,47 @@ On the calling thread, the main thread at the acquire phase (the mods' serial po
 
 The core is taken for the whole of it (`hos_vcore_back`), as the game's own code would hold one: nn::os's HLE has
 checkpoints, and the executor is lifted code.
+
+## Shapes
+
+The game has its own shape query: its AI's `QueryPhysicsCastShapeEntitySphere` (`f_82ac68d0`) and about 90 other
+places build one on their stack, as the ray's callers do, so the host builds it the same way (`shape_query` in
+`host/game/world.c`, the offsets in `world.h`):
+
+1. **The query**: a 0x12d0-byte object below the caller's guest stack, constructed by the game (`f_80a65640`: the
+   object, no shape yet, the mode, its own layer 3, the player's, as the ray's), then given its shape's class: a
+   vtable for each shape (the game's own: `[0x84c9f290]`, `[0x84c9eac0]`, `[0x84c9f4e8]`, each `+0x10`), each with
+   its destructor at `+0x58` (checked against the build's).
+2. **The shape**, built in place at `+0xec0` by the game's builder for it, which leaves it at `+0xec8` for the query's
+   `+0x08`: a sphere of a radius (`f_803bd550`, the radius in `s0`: `game_call_more` gives float arguments), a capsule
+   between two points (`f_80d1eba0`: the host's are its caps' centres, straight up and down from the centre), a box of
+   half extents about a centre (`f_8047e6f0`). Each makes a Havok convex shape in the query's own 0x400-byte arena:
+   nothing on the heap. (The game's `hknpSphereShape` and `hknpCapsuleShape` classes are only its serialised ones'
+   reflection: their vtables are written by the reflection's constructors alone.)
+3. **The sweep**: the centre's start at `+0x10`, its end at `+0x1c`, the rotation (a 3x3 at `+0x28`, the
+   constructor's identity: the shapes stay upright, the box along the world's axes), the same collision filter as the
+   ray's at `+0x120` (its own layer `+0x128`, the group passed through `+0x12c`, the entity layers `+0x130`), and the
+   groups passed through as the game's `f_8387ad90` adds one (a list at `+0x8c`, its count at `+0x10c`). The flags at
+   `+0x110` are the game's sphere query's (`0xc`); an overlap adds bit 7 and puts the end at the start: the query then
+   asks Havok's closest points within `+0x11c` (0) in place of a sweep.
+4. **The run**: `f_805efbc0(query)`, under the lock taken as for a ray. It calls the class's `+0x48`, `f_804ea3e0`,
+   which takes the world's lock shared inline (the same protocol: nested, the fast path) and calls Havok's
+   `hknpWorld::castShape` (the world's vtable `+0x450`) or its closest points (`+0x460`). The mode at `+0x118`: 0 the
+   nearest hit (the casts), 2 every hit (the `All`s and the overlaps).
+5. **The hits**: the collector at `+0x70` (`+0x180`), its count at `+8` and its entries at `+0x28` (16 bytes: a
+   contact and a flag byte). A contact: the point at `+0` (on what was hit, with the flag's bit 0, set in every run's
+   contact), the normal at `+0x18`, the sweep's fraction at `+0x50` and the distance the shape went at `+0x54` (an
+   overlap's: 0 and its depth), the hit rigid body at `+0x68` (`+0x60` without bit 0: `f_805fd650`). A mesh gives a
+   contact a triangle: the host keeps each body's nearest, and one for an actor's several bodies (their shared
+   collision group: Link's two). The game's own reader skips a contact with bit 1 of the flag or bit 2 of its `+0x5c`,
+   and the host does too.
+6. **Its kind** is the hit body's own layer, with no second query (a ray's needs one, as its query gives a handle, not
+   the body): the body's filter word (`+0x150 -> +8`, the layer in bits 0 to 5, as the game's own `f_83234700` reads
+   the sub-layer in 6 to 11). Its actor as a ray's, by the body's handle.
+7. **Let go**: the class's destructor (the shape's too).
+
+A sweep that touches something where it starts gives distance 0 and `inside`. A sweep with no length is no overlap
+(it gives a miss in the air, as the runs showed): the overlaps are their own calls.
 
 ## The layers
 
@@ -137,11 +180,25 @@ Link's house, Kokiri Forest, Hyrule Field and Lake Hylia, across map changes and
   giving it, then the ground; a door an `object` with its key; at Lake Hylia, 18 of 18 rays stopping on the water's
   surface as `water`, and with `water: false` on the bed below.
 
+**The shapes** (2026-11-23, two runs of a probe in Link's house in Kokiri Forest, then 20 sphere casts a frame for 30
+frames): 26 checks of 26 passed. A sphere of 0.3 m swept down onto the floor stops with its centre 0.30 m above it,
+the normal straight up; a capsule of 0.35 m and 1.8 m, 0.90 m above; a box of half height 0.2 m, 0.20 m above. With
+`player: true` Link is hit first, once (his two bodies), named by his key, and passed through with `ignore`; the `All`s
+give Link, the floor and the ground under the house, each at its own distance, nearest first. An overlap at his feet
+touches the floor, one at his chest only Link (with `player: true`), one in the air nothing; a capsule where he stands
+nothing, sunk 0.3 m the floor. A Keese spawned in front of him: a sphere onto it a `character` with its key, an overlap
+on it the same, passed with `characters: false`. Swept out in eight directions at chest height, a sphere of 0.4 m always
+stopped short of a ray along the same line. **The cost**: about 140 microseconds a shape on average (20 a frame took
+about 3 ms of the mod's frame, which the runtime warns about past 2 ms); the first ones of a run, and a few later
+boxes, 1 to 8 ms. No busy lock in the runs.
+
 ## Switches
 
-- `HOS_WORLD_RAY=0`: no rays (`has("world.ray")` and `has("world.rayAll")` false), a kill switch.
-- `HOS_RAY_TRACE=1`: the first 40 requests logged (the ray, its kinds, the ignored actor's group, the hits), busy
-  waits, and every 600 requests the counts (requests, casts, their average and slowest time, busy, slept, given up).
+- `HOS_WORLD_RAY=0`: no rays and no shapes (`has("world.ray")`, `has("world.sphereCast")` and the rest false), a
+  kill switch.
+- `HOS_RAY_TRACE=1`: the first 40 rays logged (the ray, its kinds, the ignored actor's group, the hits), busy waits,
+  and every 600 requests, rays and shapes together, the counts (requests, casts, their average and slowest time,
+  busy, slept, given up).
 
 ## The world's state
 

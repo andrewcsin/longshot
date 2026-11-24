@@ -1,7 +1,9 @@
 /* Rays against the game's own collision (world.h): the game's query, built below the caller's stack and run with
    game_call under a shared hold of the physics world's lock taken without a wait that could hang; the hit's kind found
    by the same ray against one kind's layers at a time, its actor by its body's handle; every hit along a ray by casting
-   on from past each. What was read of the game: world.h and docs/dev/reference/world.md. */
+   on from past each. Shapes (a sphere, a capsule, a box) swept or put in place by the game's own shape query, built
+   the same way, under the same lock, every hit from its collector and each hit's kind its body's own layer. What was
+   read of the game: world.h and docs/dev/reference/world.md. */
 #include "../hos.h"
 #ifndef LONGSHOT_ENV_H   /* (env_on_or: the switches' one rule) */
 #include "../../gpu/vk/compat/longshot_env.h"
@@ -317,6 +319,7 @@ static void finish(GameRayHit *o, const RawHit *h, const float from[3], const fl
     o->inside = dist3(cast_from, h->pos) < 1e-3f;
     o->kind = kind;
     o->body = h->body;
+    memcpy(o->center, h->pos, 12);
     if (find && kind != GAME_RAY_GROUND && kind != GAME_RAY_WATER)
         actor_of(h->body, &o->actor_id, &o->actor_generation);
 }
@@ -332,7 +335,9 @@ static int ray_trace(void) {
     return on;
 }
 
-static int cast(Ctx *c, const GameRayRequest *r, GameRayHit *out, int max, int find) {
+/* the world to ask now, and who asks (its lock's reader), passing through an actor's bodies: 0 no world (the title
+   screen, a load) */
+static int caster(Ctx *c, uint64_t ignore, uint64_t frame, Caster *k) {
     const uint64_t runtime = peek64(GAME_RUNTIME_SLOT, 0);
     const uint64_t manager = runtime ? peek64(runtime, GAME_RUNTIME_PHYSICS_AT) : 0;
     const uint64_t world = manager ? peek64(manager, GAME_PHYSICS_WORLD_AT) : 0;
@@ -340,10 +345,15 @@ static int cast(Ctx *c, const GameRayRequest *r, GameRayHit *out, int max, int f
     const uint64_t filter_vt = peek64(GAME_FILTER_VTABLE_SLOT, 0);
     if (!vt || peek64(vt, GAME_WORLD_READ_LOCK_SLOT) != GAME_WORLD_READ_LOCK ||
         peek64(vt, GAME_WORLD_READ_UNLOCK_SLOT) != GAME_WORLD_READ_UNLOCK || !filter_vt)
-        return -1;   /* (no world to ask: the title screen, a load) */
-    Caster k = {.c = c, .world = world, .filter_vt = filter_vt, .frame = r->frame,
-                .hp = lock_priority(c, runtime) <= 16};
-    if (r->ignore) k.group_on = actor_group(r->ignore, &k.group, &k.group_flag);
+        return 0;
+    *k = (Caster){.c = c, .world = world, .filter_vt = filter_vt, .frame = frame, .hp = lock_priority(c, runtime) <= 16};
+    if (ignore) k->group_on = actor_group(ignore, &k->group, &k->group_flag);
+    return 1;
+}
+
+static int cast(Ctx *c, const GameRayRequest *r, GameRayHit *out, int max, int find) {
+    Caster k;
+    if (!caster(c, r->ignore, r->frame, &k)) return -1;
     const unsigned kinds = r->kinds & GAME_RAY_ALL_KINDS;
 
     /* the hits from `from` on: after each, on from just past it; a body hit again at once (the ray inside it) is
@@ -386,6 +396,8 @@ static int cast(Ctx *c, const GameRayRequest *r, GameRayHit *out, int max, int f
     return n;
 }
 
+static void count_request(int64_t t0);
+
 int game_world_cast(const GameRayRequest *r, GameRayHit *out, int max, int find_actor) {
     Ctx *const c = hos_self() ? hos_ctx() : NULL;
     if (!c || !game_world_ray_ready()) return -2;
@@ -396,24 +408,260 @@ int game_world_cast(const GameRayRequest *r, GameRayHit *out, int max, int find_
     if (take) hos_vcore_back();
     const int64_t t0 = hos_now_ns();
     const int n = cast(c, r, out, max, find_actor);
-    if (n >= 0) {   /* (the trace's time of a cast, the core's taking left out) */
-        const uint64_t ns = (uint64_t)(hos_now_ns() - t0);
-        __atomic_add_fetch(&n_ns, ns, __ATOMIC_RELAXED);
-        __atomic_add_fetch(&n_requests, 1, __ATOMIC_RELAXED);
-        uint64_t was = __atomic_load_n(&n_slowest_ns, __ATOMIC_RELAXED);
-        while (ns > was && !__atomic_compare_exchange_n(&n_slowest_ns, &was, ns, 1, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
-        }
-        const uint64_t req = __atomic_load_n(&n_requests, __ATOMIC_RELAXED);
-        if (ray_trace() && req % 600 == 0)
-            hos_log("world.ray: %llu requests, %llu casts (%.1f us a request on average, the slowest %.1f us), %llu busy "
-                    "at the first try, %llu slept on, %llu given up", (unsigned long long)req,
-                    (unsigned long long)__atomic_load_n(&n_casts, __ATOMIC_RELAXED),
-                    __atomic_load_n(&n_ns, __ATOMIC_RELAXED) / 1e3 / (double)req,
-                    __atomic_load_n(&n_slowest_ns, __ATOMIC_RELAXED) / 1e3,
-                    (unsigned long long)__atomic_load_n(&n_busy_tries, __ATOMIC_RELAXED),
-                    (unsigned long long)__atomic_load_n(&n_slept, __ATOMIC_RELAXED),
-                    (unsigned long long)__atomic_load_n(&n_busy_given_up, __ATOMIC_RELAXED));
-    }
+    if (n >= 0) count_request(t0);
     if (take) hos_vcore_away();
     return n;
 }
+
+/* the trace's time of a request (rays and shapes together), the core's taking left out */
+static void count_request(int64_t t0) {
+    const uint64_t ns = (uint64_t)(hos_now_ns() - t0);
+    __atomic_add_fetch(&n_ns, ns, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&n_requests, 1, __ATOMIC_RELAXED);
+    uint64_t was = __atomic_load_n(&n_slowest_ns, __ATOMIC_RELAXED);
+    while (ns > was && !__atomic_compare_exchange_n(&n_slowest_ns, &was, ns, 1, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+    }
+    const uint64_t req = __atomic_load_n(&n_requests, __ATOMIC_RELAXED);
+    if (ray_trace() && req % 600 == 0)
+        hos_log("world.ray: %llu requests, %llu casts (%.1f us a request on average, the slowest %.1f us), %llu busy "
+                "at the first try, %llu slept on, %llu given up", (unsigned long long)req,
+                (unsigned long long)__atomic_load_n(&n_casts, __ATOMIC_RELAXED),
+                __atomic_load_n(&n_ns, __ATOMIC_RELAXED) / 1e3 / (double)req,
+                __atomic_load_n(&n_slowest_ns, __ATOMIC_RELAXED) / 1e3,
+                (unsigned long long)__atomic_load_n(&n_busy_tries, __ATOMIC_RELAXED),
+                (unsigned long long)__atomic_load_n(&n_slept, __ATOMIC_RELAXED),
+                (unsigned long long)__atomic_load_n(&n_busy_given_up, __ATOMIC_RELAXED));
+}
+
+/* ---- shapes (world.h): the game's shape query, built below the caller's stack as the ray's is ---- */
+
+#define SQ_SHAPE_AT 0x08
+#define SQ_FROM_AT 0x10
+#define SQ_TO_AT 0x1c
+#define SQ_COLLECTOR_AT 0x70
+#define SQ_PASS_AT 0x8c          /* the groups passed through: 8 bytes each (the group, its flag), the count at +0x10c */
+#define SQ_PASS_COUNT_AT 0x10c
+#define SQ_PASS_MAX 16
+#define SQ_FLAGS_AT 0x110
+#define SQ_FLAGS_GAME 0xc        /* (as the game's own sphere query sets them, f_82ac68d0) */
+#define SQ_FLAG_CLOSEST 0x80     /* with no length: the closest points (an overlap) in place of a sweep */
+#define SQ_REACH_AT 0x11c        /* the closest points' distance */
+#define SQ_OWN_LAYER_AT 0x128
+#define SQ_GROUP_AT 0x12c
+#define SQ_LAYERS_AT 0x130
+#define SQ_HOLDER_AT 0xec0       /* the builder's, the shape at +8 */
+#define SQ_MODE_NEAREST 0
+#define SQ_MODE_ALL 2
+#define SQ_ARGS 0x40             /* below the query: the builders' vectors */
+#define SQ_CONTACTS_MAX 1024     /* (the collector's contacts read at most) */
+
+typedef struct {
+    uint64_t class_slot, build, free;
+} ShapeClass;
+
+static const ShapeClass shape_classes[] = {
+    [GAME_SHAPE_SPHERE] = {GAME_SHAPE_SPHERE_CLASS_SLOT, GAME_SHAPE_SPHERE_BUILD, GAME_SHAPE_SPHERE_FREE},
+    [GAME_SHAPE_CAPSULE] = {GAME_SHAPE_CAPSULE_CLASS_SLOT, GAME_SHAPE_CAPSULE_BUILD, GAME_SHAPE_CAPSULE_FREE},
+    [GAME_SHAPE_BOX] = {GAME_SHAPE_BOX_CLASS_SLOT, GAME_SHAPE_BOX_BUILD, GAME_SHAPE_BOX_FREE},
+};
+
+int game_world_shape_ready(void) {
+    static int ready = -1;
+    int r = __atomic_load_n(&ready, __ATOMIC_RELAXED);
+    if (r < 0) {
+        r = game_world_ray_ready() && game_has(GAME_SHAPE_QUERY_INIT) && game_has(GAME_SHAPE_EXECUTE);
+        for (unsigned i = 0; r && i < sizeof shape_classes / sizeof shape_classes[0]; i++)
+            r = game_has(shape_classes[i].build) && game_has(shape_classes[i].free);
+        __atomic_store_n(&ready, r, __ATOMIC_RELAXED);
+    }
+    return r;
+}
+
+typedef struct {
+    float pos[3], normal[3];   /* the contact on what was hit, the normal as the game gives it */
+    float fraction, depth;     /* the sweep's fraction at it, and how far the shape went (an overlap's: 0, its depth) */
+    uint64_t body;             /* the hit rigid body (0: none the game names) */
+    uint32_t layer;            /* its own layer word (the filter's +0x150 -> +8): the layer in bits 0 to 5 */
+    uint32_t group;            /* its collision group (+0x150 -> +0xc): an actor's bodies share one */
+} Contact;
+
+static int layer_kind(uint32_t word);
+
+/* the same thing hit: the same body, or another body of the same actor (its collision group; not the ground's or the
+   water's, whose bodies may share one) */
+static int same_thing(const Contact *a, const Contact *b) {
+    if (a->body && a->body == b->body) return 1;
+    const int k = layer_kind(a->layer);
+    return a->group && a->group == b->group && k != GAME_RAY_GROUND && k != GAME_RAY_WATER && k == layer_kind(b->layer);
+}
+
+/* one query of the shape: 1 run (up to max contacts in cs, each body's nearest, *nc of them), 0 busy, -1 the calls
+   failed */
+static int shape_query(Caster *k, const GameShapeRequest *r, uint64_t layers, int mode, Contact *cs, int max, int *nc) {
+    *nc = 0;
+    if (!layers) return 1;
+    if (r->shape < 0 || r->shape > GAME_SHAPE_BOX) return -1;
+    const ShapeClass *sc = &shape_classes[r->shape];
+    const uint64_t cls = peek64(sc->class_slot, 0);
+    if (!cls || peek64(cls + 0x10, GAME_SHAPE_FREE_SLOT) != sc->free) return -1;
+    /* the builders' vectors at base, the query above them; the calls run below base */
+    const uint64_t base = (k->c->x[31] - 0x200 - SQ_ARGS - GAME_SHAPE_QUERY_SIZE) & ~0x3fULL, q = base + SQ_ARGS;
+    uint8_t *const a = (uint8_t *)hos_guest_range(base, SQ_ARGS + GAME_SHAPE_QUERY_SIZE);
+    if (!a) return -1;
+    uint8_t *const p = a + SQ_ARGS;
+    memset(a, 0, SQ_ARGS + GAME_SHAPE_QUERY_SIZE);
+    HOS_WRITTEN(a, SQ_ARGS + GAME_SHAPE_QUERY_SIZE);
+    if (!game_call(k->c, GAME_SHAPE_QUERY_INIT, base, 7, (const uint64_t[]){q, 0, (uint64_t)mode, 3, 0, 1, 0}, NULL))
+        return -1;
+    put64(p, 0, cls + 0x10);
+    GameCallMore more = {0};
+    uint64_t args[3] = {q + SQ_HOLDER_AT, base, base + 0x10};
+    int nargs = 3;
+    float *v = (float *)a;   /* (a: base +0, b: base +0x10) */
+    switch (r->shape) {
+    case GAME_SHAPE_SPHERE:
+        nargs = 1, more.floats = 1, more.in_s[0] = r->radius;
+        break;
+    case GAME_SHAPE_CAPSULE:
+        v[1] = -r->half_height, v[5] = r->half_height;
+        more.floats = 1, more.in_s[0] = r->radius;
+        break;
+    default:   /* a box: its half extents, its centre the query's position */
+        memcpy(v, r->half, 12);
+        break;
+    }
+    HOS_WRITTEN(a, SQ_ARGS);
+    HOS_WRITTEN(p, 8);
+    uint64_t shape = 0;
+    if (game_call_more(k->c, sc->build, base, nargs, args, NULL, &more)) shape = peek64(q + SQ_HOLDER_AT, 8);
+    int ran = 0;
+    if (shape) {
+        put64(p, SQ_SHAPE_AT, shape);
+        memcpy(p + SQ_FROM_AT, r->from, 12);
+        memcpy(p + SQ_TO_AT, r->overlap ? r->from : r->to, 12);
+        put32(p, SQ_OWN_LAYER_AT, 3 | (k->group_on && k->group_flag ? 0x1000u : 0));   /* (the player's, as the ray's) */
+        put32(p, SQ_GROUP_AT, k->group_on ? k->group : 0);
+        put64(p, SQ_LAYERS_AT, layers & ~0xc000ULL);
+        uint32_t passes;
+        memcpy(&passes, p + SQ_PASS_COUNT_AT, 4);
+        if (k->group_on && passes < SQ_PASS_MAX) {   /* (as f_8387ad90 adds one) */
+            put32(p, SQ_PASS_AT + 8 * passes, k->group);
+            p[SQ_PASS_AT + 8 * passes + 4] = (uint8_t)(k->group_flag != 0);
+            put32(p, SQ_PASS_COUNT_AT, passes + 1);
+        }
+        uint16_t flags;
+        memcpy(&flags, p + SQ_FLAGS_AT, 2);
+        flags |= SQ_FLAGS_GAME | (r->overlap ? SQ_FLAG_CLOSEST : 0);
+        memcpy(p + SQ_FLAGS_AT, &flags, 2);
+        const float reach = 0;
+        memcpy(p + SQ_REACH_AT, &reach, 4);
+        HOS_WRITTEN(p, 0x180);
+        if (acquire(k)) {
+            ran = game_call(k->c, GAME_SHAPE_EXECUTE, base, 1, (const uint64_t[]){q}, NULL) ? 1 : -1;
+            game_call(k->c, GAME_WORLD_READ_UNLOCK, base, 1, (const uint64_t[]){k->world}, NULL);
+        }
+    }
+    if (ran == 1) {
+        __atomic_add_fetch(&n_casts, 1, __ATOMIC_RELAXED);
+        const uint64_t coll = peek64(q, SQ_COLLECTOR_AT);
+        uint32_t count = 0;
+        const uint64_t entries = coll && game_peek_at(coll, 8, &count, 4) ? peek64(coll, 0x28) : 0;
+        /* every contact (a mesh gives one a triangle), each body's first in the sweep kept */
+        for (uint32_t i = 0; entries && i < count && i < SQ_CONTACTS_MAX; i++) {
+            const uint64_t rec = peek64(entries + 16 * i, 0);
+            uint8_t ef = 0;
+            uint16_t rf = 0;
+            Contact ct;
+            if (!rec || !game_peek_at(entries + 16 * i, 8, &ef, 1) || !game_peek_at(rec, 0x5c, &rf, 2)) continue;
+            if ((rf & 4) || (ef & 2)) continue;   /* (the game's own reader skips it) */
+            if (!game_peek_at(rec, 0, ct.pos, 12) || !game_peek_at(rec, 0x18, ct.normal, 12) ||
+                !game_peek_at(rec, 0x50, &ct.fraction, 4) || !game_peek_at(rec, 0x54, &ct.depth, 4))
+                continue;
+            if (!(ef & 1))   /* the contact on what was hit (f_80aeb9e0's side 1) */
+                for (int j = 0; j < 3; j++) ct.pos[j] += ct.normal[j] * ct.depth;
+            if (!finite3(ct.pos) || !finite3(ct.normal) || !(ct.fraction >= 0 && ct.fraction <= 1)) continue;
+            ct.body = (ef & 1) ? peek64(rec, 0x68) : (rf & 0x800) ? 0 : peek64(rec, 0x60);
+            const uint64_t info = ct.body ? peek64(ct.body, GAME_BODY_GROUP_AT) : 0;
+            ct.layer = ~0u, ct.group = 0;
+            if (info) game_peek_at(info, 8, &ct.layer, 4), game_peek_at(info, 0xc, &ct.group, 4);
+            int j = 0;
+            while (j < *nc && !same_thing(&ct, &cs[j])) j++;
+            if (j < *nc) {
+                if (ct.fraction < cs[j].fraction) cs[j] = ct;
+            } else if (*nc < max) {
+                cs[(*nc)++] = ct;
+            } else {   /* (full: the farthest given way to a nearer one) */
+                int far = 0;
+                for (int m = 1; m < *nc; m++)
+                    if (cs[m].fraction > cs[far].fraction) far = m;
+                if (ct.fraction < cs[far].fraction) cs[far] = ct;
+            }
+        }
+    }
+    /* the class's destructor, the shape's too (none made: nothing of the query's own on the heap yet, and the destructor
+       would read the missing shape) */
+    if (shape) game_call(k->c, sc->free, base, 1, (const uint64_t[]){q}, NULL);
+    return ran == 1 ? 1 : ran == 0 && shape ? 0 : -1;
+}
+
+/* the kind of a hit body by its own layer (-1: no layer read) */
+static int layer_kind(uint32_t word) {
+    if (word == ~0u) return -1;
+    for (int kd = 0; kd < GAME_RAY_KINDS; kd++)
+        if (kind_layers(kd) >> (word & 0x3f) & 1) return kd;
+    return -1;
+}
+
+static int shape_cast(Ctx *c, const GameShapeRequest *r, GameRayHit *out, int max, int find) {
+    Caster k;
+    if (!caster(c, r->ignore, r->frame, &k)) return -1;
+    const unsigned kinds = r->kinds & GAME_RAY_ALL_KINDS;
+    uint64_t layers = 0;
+    for (int kd = 0; kd < GAME_RAY_KINDS; kd++)
+        if (kinds >> kd & 1) layers |= kind_layers(kd);
+    Contact cs[GAME_SHAPE_ALL_MAX];
+    int nc;
+    const int all = max > 1 || r->overlap;
+    if (shape_query(&k, r, layers, all ? SQ_MODE_ALL : SQ_MODE_NEAREST, cs, all ? GAME_SHAPE_ALL_MAX : 1, &nc) != 1)
+        return -1;
+    for (int i = 1; i < nc; i++)   /* (nearest first) */
+        for (int j = i; j > 0 && cs[j].fraction < cs[j - 1].fraction; j--) {
+            const Contact t = cs[j];
+            cs[j] = cs[j - 1], cs[j - 1] = t;
+        }
+    const float len = r->overlap ? 0 : dist3(r->from, r->to);
+    int n = 0;
+    for (int i = 0; i < nc && n < max; i++) {
+        GameRayHit *o = &out[n];
+        memset(o, 0, sizeof *o);
+        o->hit = 1;
+        memcpy(o->position, cs[i].pos, 12);
+        memcpy(o->normal, cs[i].normal, 12);
+        const float f = r->overlap ? 0 : cs[i].fraction;
+        o->distance = len * f;
+        for (int j = 0; j < 3; j++) o->center[j] = r->from[j] + (r->to[j] - r->from[j]) * f;
+        o->inside = r->overlap || o->distance < 1e-3f;
+        const int kd = layer_kind(cs[i].layer);
+        o->kind = kd >= 0 ? kd : GAME_RAY_GROUND;
+        o->body = body_handle(cs[i].body);
+        if (find && o->kind != GAME_RAY_GROUND && o->kind != GAME_RAY_WATER)
+            actor_of(o->body, &o->actor_id, &o->actor_generation);
+        n++;
+    }
+    return n;
+}
+
+int game_world_shape_cast(const GameShapeRequest *r, GameRayHit *out, int max, int find_actor) {
+    Ctx *const c = hos_self() ? hos_ctx() : NULL;
+    if (!c || !game_world_shape_ready()) return -2;
+    if (max < 1) max = 1;
+    if (max > GAME_SHAPE_ALL_MAX) max = GAME_SHAPE_ALL_MAX;
+    const int take = !hos_vcore_held();
+    if (take) hos_vcore_back();
+    const int64_t t0 = hos_now_ns();
+    const int n = shape_cast(c, r, out, max, find_actor);
+    if (n >= 0) count_request(t0);
+    if (take) hos_vcore_away();
+    return n;
+}
+

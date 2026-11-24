@@ -768,6 +768,46 @@ int game_world_cast(const GameRayRequest *r, GameRayHit *out, int max, int find_
     }
     return n;
 }
+/* (the shapes: game_world_shape_cast against the same planes. A shape's bottom below its centre (a sphere's radius, a
+   capsule's half height and radius, a box's half height) meets a plane it crosses going down: the hit on the plane under
+   the centre, facing up, the centre then the plane plus that; an overlap, a plane within that of the centre) */
+int game_world_shape_cast(const GameShapeRequest *r, GameRayHit *out, int max, int find_actor) {
+    if (!ray_floor_on) return -1;
+    const float below = r->shape == GAME_SHAPE_BOX ? r->half[1] : r->radius + (r->shape == GAME_SHAPE_CAPSULE ? r->half_height : 0);
+    const struct { int on; float y; int kind; uint64_t actor; } planes[] = {
+        {ray_char_on, ray_char_y, GAME_RAY_CHARACTER, ray_char_actor},
+        {ray_water_on, ray_water_y, GAME_RAY_WATER, 0},
+        {1, ray_floor_y, GAME_RAY_GROUND, 0},
+    };
+    int n = 0;
+    for (size_t i = 0; i < sizeof planes / sizeof planes[0] && n < max; i++) {
+        if (!planes[i].on || !(r->kinds >> planes[i].kind & 1) || (planes[i].actor && planes[i].actor == r->ignore)) continue;
+        float t = 0;
+        if (r->overlap) {
+            if (fabsf(r->from[1] - planes[i].y) > below) continue;
+        } else {
+            const float a = r->from[1] - below - planes[i].y, b = r->to[1] - below - planes[i].y;
+            if (!(a >= 0 && b < 0)) continue;
+            t = a / (a - b);
+        }
+        GameRayHit *o = &out[n++];
+        memset(o, 0, sizeof *o);
+        o->hit = 1;
+        for (int k = 0; k < 3; k++) o->center[k] = r->from[k] + (r->to[k] - r->from[k]) * t;
+        if (!r->overlap) o->center[1] = planes[i].y + below;
+        memcpy(o->position, o->center, sizeof o->position);
+        o->position[1] = planes[i].y, o->normal[1] = 1;
+        const float d[3] = {o->center[0] - r->from[0], o->center[1] - r->from[1], o->center[2] - r->from[2]};
+        o->distance = r->overlap ? 0 : sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+        o->kind = planes[i].kind;
+        o->inside = r->overlap || o->distance < 1e-3f;
+        if (find_actor && planes[i].actor)
+            for (int k = 0; k < game_actors_count(); k++)
+                if (game_actors_at(k)->address == planes[i].actor)
+                    o->actor_id = game_actors_at(k)->id, o->actor_generation = game_actors_at(k)->generation;
+    }
+    return n;
+}
 /* (player.setPosition: Link's actor, 0x4000 while the script says he is present ("player 1 ..."), with a controller;
    "nocontroller" takes it away) */
 static int link_no_controller;

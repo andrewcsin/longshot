@@ -50,6 +50,10 @@ back. Delete the folder to remove the mod for good.
 The tab's switches and order are kept in `mods.json`, beside your settings file (`longshot_options.ini`),
 so an update of the game keeps them.
 
+`longshot_mods.txt`, where much older builds kept the list, is no longer read. If your game folder still has one and
+no `mods.json` was ever made from it (no `longshot_mods.txt.imported` beside it), its order and switches are not
+carried over: every mod starts on, in the order of the mods' paths. Set them again on the Mods tab once.
+
 ## When two mods change the same file
 
 The one lower in the Mods tab's list wins. On the tab, Enter picks the selected mod up and Up and Down move it; the

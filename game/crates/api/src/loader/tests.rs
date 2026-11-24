@@ -236,6 +236,69 @@ fn a_switch_in_the_tab_keeps_what_the_file_holds() {
     assert_eq!(l.tab().snapshot(false).edits, 1);
 }
 
+/// A launcher profile's list (`LONGSHOT_PROFILE`: `HOS_MODS_LIST` its `profile.json`): the tab's switch is written
+/// under `"on"`, every other key of the profile kept in its place, and its trust file is `trust.json` beside it.
+#[test]
+fn the_mods_tab_writes_a_profiles_mods() {
+    let disk = Arc::new(MemDisk::new());
+    disk.put("/p/mods/grass/romfs/x.bin", "x");
+    disk.put("/p/mods/trees/romfs/y.bin", "y");
+    disk.put(
+        "/p/profile.json",
+        "{\"v\": 1, \"name\": \"Ana\", \"mods\": [{\"id\": \"local/trees\", \"on\": true, \"enabled\": 7}], \"game\": \
+         \"/games/oot.nup\", \"upscalers\": [\"dlss\"]}",
+    );
+    let main = MainThread::for_tests();
+    let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+    let mut cfg = config(&disk, Vec::new());
+    cfg.mods_dir = "/p/mods".into();
+    cfg.list_path = "/p/profile.json".into();
+    cfg.own_list = true;
+    let mut l = Loader::new(cfg);
+    l.start(&main, &mut services);
+    assert!(l.rows().iter().all(|r| r.enabled), "{:?}", l.rows().iter().map(|r| &r.id).collect::<Vec<_>>());
+    l.tab().edit(Edit::Switch { id: "local/trees".into(), on: false });
+    let mut s = Scripts::default();
+    l.frame(&main, &mut services, &mut s);
+    let text = disk.text("/p/profile.json").unwrap();
+    assert_eq!(
+        text,
+        "{\n  \"v\": 1,\n  \"name\": \"Ana\",\n  \"mods\": [\n    { \"id\": \"local/trees\", \"on\": false, \"enabled\": 7 },\n    \
+         { \"id\": \"local/grass\", \"on\": true }\n  ],\n  \"game\": \"/games/oot.nup\",\n  \"upscalers\": [\"dlss\"]\n}\n"
+    );
+    use profile_mods::ProfileMods as _;
+    let p = profile_mods::parse(&text).unwrap();
+    assert_eq!(
+        p.mods().iter().map(|m| (m.id.as_str(), m.on)).collect::<Vec<_>>(),
+        [("local/trees", false), ("local/grass", true)]
+    );
+    assert_eq!(super::trust::path("/p/profile.json", Some("/g")).as_deref(), Some("/p/trust.json"));
+    assert_eq!(profile_mods::TRUST, super::trust::PROFILE_TRUST, "the profile's trust file is the game's rule's");
+    assert_eq!(profile_mods::FILE, super::trust::PROFILE_LIST, "the profile's list is the one the rule knows");
+}
+
+/// A profile's file that is not a list is never put aside: it is the launcher's, and more than the list.
+#[test]
+fn a_profiles_file_that_is_no_list_is_left_as_it_is() {
+    let disk = Arc::new(MemDisk::new());
+    disk.put("/p/mods/grass/romfs/x.bin", "x");
+    let bad = "{\"v\": 1, \"name\": \"Ana\", \"mods\": 3}";
+    disk.put("/p/profile.json", bad);
+    let main = MainThread::for_tests();
+    let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+    let mut cfg = config(&disk, Vec::new());
+    cfg.mods_dir = "/p/mods".into();
+    cfg.list_path = "/p/profile.json".into();
+    cfg.own_list = true;
+    let mut l = Loader::new(cfg);
+    l.start(&main, &mut services);
+    l.tab().edit(Edit::Switch { id: "local/grass".into(), on: false });
+    let mut s = Scripts::default();
+    l.frame(&main, &mut services, &mut s);
+    assert_eq!(disk.text("/p/profile.json").as_deref(), Some(bad));
+    assert!(disk.text("/p/profile.json.bad").is_none());
+}
+
 struct Clock {
     manifest: Manifest,
 }

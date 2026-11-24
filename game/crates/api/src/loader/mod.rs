@@ -2,7 +2,8 @@
 //! stopped, and the Mods tab's rows (`host/mods.c`'s list and `host/modapi/loader.c`).
 //!
 //! - [`list`]: `mods.json`'s text; [`trust`]: `mods-trust.json`'s; [`resolve`]: which mods load and in which order;
-//!   [`switch`]: the ExeFS patches' switches at a start.
+//!   [`switch`]: the ExeFS patches' switches at a start; [`Loader::mods_stamp`]: the mods as a build would take them
+//!   now, as the builder's stamp has them.
 //! - [`Loader`]: at the start, every mod found ([`Loader::scan`], on the host's main thread from `game_init`, before
 //!   the guest's first instruction): folders of the emulators' layout (`romfs`, `exefs`, `cheats`, an `exefs_patches`
 //!   set), folders with `mod.json`, packages (`.lsmod`, a `.zip` with `mod.json` at its root), Longshot's system mods
@@ -31,6 +32,7 @@ mod hot;
 pub mod list;
 pub mod resolve;
 pub mod stage;
+mod stamp;
 pub mod switch;
 pub mod tab;
 pub mod trust;

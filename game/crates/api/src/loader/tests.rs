@@ -1251,3 +1251,75 @@ fn a_mods_code_modules_are_built_in_wait_or_are_left_out_as_the_build_says() {
     assert!(note.contains("subsdk0: built in") && note.contains("subsdk1: left out: it writes instructions"), "{note}");
     assert!(note.contains("subsdk2: waits for a build"), "{note}");
 }
+
+/// A scratch folder on the real disk (the builder's half of a test reads with `std::fs`).
+fn scratch(name: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("api-loader-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+#[test]
+fn the_mods_stamp_is_the_builders() {
+    let d = scratch("stamp");
+    let put = |rel: &str, bytes: &[u8]| {
+        let p = d.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, bytes).unwrap();
+    };
+    // (a sites mod and a manifest mod with sites and ExeFS patches, both accepted; one not accepted; a data-only mod of
+    // the emulators' layout the build made a switch, one with code patches and a code module, one of files alone)
+    put("mods/a/sites/mod.json", script_mod("a/sites", "\"hooks.unsafe\"").as_bytes());
+    put("mods/a/sites/sites.toml", b"format = 1\n");
+    put("mods/a/code/mod.json", script_mod("a/code", "\"hooks.unsafe\",\"exefs\"").as_bytes());
+    put("mods/a/code/sites.toml", b"format = 1\n# code\n");
+    put("mods/a/code/exefs/E0.ips", b"PATCHEOF");
+    put("mods/b/asks/mod.json", script_mod("b/asks", "\"hooks.unsafe\"").as_bytes());
+    put("mods/b/asks/sites.toml", b"format = 1\n# asks\n");
+    put("mods/data/exefs/D0.ips", b"PATCH\x00\x00\x10\x00\x01\xffEOF");
+    put("mods/emu/exefs/E1.pchtxt", b"@enabled\n");
+    put("mods/emu/exefs/subsdk1", b"MOD0");
+    put("mods/files/romfs/x.bin", b"x");
+    let hash = |files: &[(&str, &[u8])]| {
+        code_hash(&files.iter().map(|(n, b)| ((*n).to_owned(), b.to_vec())).collect::<Vec<_>>())
+    };
+    let sites = hash(&[("sites.toml", b"format = 1\n")]);
+    let code = hash(&[("exefs/E0.ips", b"PATCHEOF"), ("sites.toml", b"format = 1\n# code\n")]);
+    put(
+        "mods-trust.json",
+        format!(r#"{{"mods":[{{"id":"a/sites","accepted":"{sites}"}},{{"id":"a/code","accepted":"{code}"}}]}}"#)
+            .as_bytes(),
+    );
+    put(
+        "mods.json",
+        br#"{"mods":[{"id":"local/emu","enabled":true},{"id":"a/code","enabled":true},{"id":"a/sites","enabled":false},{"id":"local/data","enabled":false}]}"#,
+    );
+    put("exefs_switch.txt", b"# exefs_switch.txt 1: test\nswitch\t0\tdata\nwrite\t10\t00\tgame\nwrite\t10\t01\t0\n");
+    let game = || {
+        let mut l = Loader::new(LoaderConfig {
+            disk: Arc::new(crate::disk::OsDisk),
+            game_dir: d.clone(),
+            mods_dir: d.join("mods"),
+            list_path: d.join("mods.json"),
+            cache_dir: d.join("modcache"),
+            ..config(&Arc::new(MemDisk::new()), Vec::new())
+        });
+        l.scan();
+        l.mods_stamp()
+    };
+    let builder = || game_files::code_mods::current_stamp(&d, None, |_| None);
+    let s = game();
+    assert_eq!(s, builder(), "the game's stamp and the builder's");
+    let ids: Vec<&str> = s.mods.iter().map(|e| e.id.as_str()).collect();
+    assert_eq!(ids, ["local/emu", "a/code", "a/sites", "local/data"], "{s:?}");
+    // (switched: the sites mod on, the switch on, the code mod off: still the same on both sides)
+    put(
+        "mods.json",
+        br#"{"mods":[{"id":"local/emu","enabled":true},{"id":"a/code","enabled":false},{"id":"a/sites","enabled":true},{"id":"local/data","enabled":true}]}"#,
+    );
+    let off = game();
+    assert_eq!(off, builder());
+    assert_eq!(mods_stamp::compare(&s, &off), [mods_stamp::Change::Changed("a/code".into())], "its patches left out");
+    std::fs::remove_dir_all(&d).unwrap();
+}

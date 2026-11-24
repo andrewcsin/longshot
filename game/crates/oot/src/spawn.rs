@@ -1268,6 +1268,47 @@ mod tests {
         assert_eq!(gate(&GateIn { event: None, ..open }), Gate::Held, "no event manager: nothing done");
     }
 
+    /// The gate as Link's update reads it: the play clock (a UInt flag of GameDataMgr) ticking, and EventMgr's event
+    /// word, behind the named location's holder as the game keeps it; `event` is the manager's word, `holder_word` an
+    /// unrelated word of the holder at the same offset.
+    fn gate_read(event: u64, holder_word: u64) -> Gate {
+        world();
+        let (slot, mgr, table, entries) = (MISC + 0x9_0000, MISC + 0x9_1000, MISC + 0x9_2000, MISC + 0x9_3000);
+        // (GameDataMgr behind two pointers, as flags::GameData::current reads it: the location, its holder, the manager)
+        fake::write_u64(slot, slot + 8);
+        fake::write_u64(slot + 8, mgr);
+        locations::set(Location::flags_manager, slot);
+        let c = crate::flags::FlagKind::UInt.container();
+        fake::write_u32(mgr + c.at + 8, 1);
+        fake::write_u64(mgr + c.at + 16, entries);
+        fake::write_u64(mgr + c.at + 24, table);
+        fake::write_u32(mgr + c.at + 36, 1);
+        fake::write_u32(table, layout::F_PLAY_CLOCK);
+        // (the location is a slot holding the holder, which holds EventMgr: state::event reads through both)
+        let (at, holder, events) = (MISC + 0x9_6000, MISC + 0x9_4000, MISC + 0x9_5000);
+        fake::write_u64(at, holder);
+        fake::write_u64(holder, events);
+        fake::write_u64(holder + 104, holder_word);
+        fake::write_u64(events + 104, event);
+        locations::set(Location::state_eventMgr, at);
+        let sp = Spawner::new();
+        sp.play(true);
+        let mut link = LinkSide::new();
+        // (a time past 0: the stand-in's clock stands at 0, and a clock seen at 0 is a clock never seen)
+        let now = 1_000_000_000;
+        fake::write_u32(entries + c.value, 10);
+        assert_eq!(sp.gate_now(&mut link, now), Gate::Closed, "the clock's first read: not yet seen ticking");
+        fake::write_u32(entries + c.value, 11);
+        sp.gate_now(&mut link, now)
+    }
+
+    #[test]
+    fn the_gate_reads_eventmgrs_event_behind_its_holder() {
+        assert_eq!(gate_read(0, 0), Gate::Active, "no event: open");
+        assert_eq!(gate_read(1, 0), Gate::Held, "an event plays: held, whatever the holder's own word");
+        assert_eq!(gate_read(0, 1), Gate::Active, "the holder's word is not the event");
+    }
+
     #[test]
     fn an_actor_is_asked_taken_placed_and_removed() {
         let calls = spawn_world();

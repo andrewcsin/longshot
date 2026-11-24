@@ -164,6 +164,10 @@ static const char *parent_of(const char *p) {
     if (!slash || slash == p) return NULL;
     return keep("%.*s", (int)(slash - p), p);
 }
+static void sync_dir(const char *p) {   /* (a folder's entries made to last; best effort) */
+    const int fd = p ? open(p, O_RDONLY | O_DIRECTORY | O_CLOEXEC) : -1;
+    if (fd >= 0) (void)fsync(fd), close(fd);
+}
 static void make_dirs(const char *p) {   /* (mkdir -p: a rule needs its folder to be there before the game makes it) */
     if (!p || p[0] != '/') return;
     char path[PATH_MAX];
@@ -261,9 +265,17 @@ static void user_folders(int argc, char **argv, const char *game_dir, SbxInput *
     } else {
         in->user_dirs[u++] = whole("user", NULL);
     }
-    /* (each user folder and the game's folders in it made first: a rule names what is there) */
-    for (int i = 0; i < u; i++)
+    /* (each user folder and the game's folders in it made first: a rule names what is there; then the user folder and
+       the one it is in synced, which the confined game cannot open to make their new entries last: host/nn_fs.c
+       save_sync_outer) */
+    for (int i = 0; i < u; i++) {
         for (int k = 0; k < SBX_USER_SUBDIRS; k++) make_dirs(keep("%s/%s", in->user_dirs[i], sbx_user_subdirs[k]));
+        sync_dir(in->user_dirs[i]);
+        char up[PATH_MAX];
+        snprintf(up, sizeof up, "%s", in->user_dirs[i]);
+        char *last = strrchr(up, '/');
+        if (last && last != up) *last = 0, sync_dir(up);
+    }
     add_to(in->read_only, SBX_LIST_MAX, whole(romfs ? romfs : (beside ? "romfs" : NULL), beside ? game_dir : NULL));
     add_to(in->read_only, SBX_LIST_MAX, whole(image, NULL));
     in->nup = nup_of(image, beside || !image ? game_dir : NULL);

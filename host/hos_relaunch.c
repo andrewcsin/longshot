@@ -201,6 +201,16 @@ void hos_close_finish(void) {
     hos_crash_clean_end();
 }
 
+/* (longshot, game_host.h) The game quits with code, as a close does (rx_close_asked, then hos_close_finish: the mods'
+   stores written), then ExitProcess(code). The main thread, outside the game side's runtime (batch --mod-tests' end) */
+void hos_quit(int code) {
+    void rx_close_asked(void);   /* (rx_backend.c) */
+    hos_log("stop: the game side asked to quit (exit code %d)", code);
+    rx_close_asked();
+    hos_close_finish();
+    ExitProcess((UINT)code);
+}
+
 /* The window was closed (host/display.c's WM_CLOSE, host/posix/display_sdl.c's quit): the game exits, and starts again
    first when the menu asked for it */
 void hos_window_closed_exit(void) {

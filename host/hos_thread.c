@@ -1557,6 +1557,21 @@ int64_t hos_thread_major_faults(void) {
 #endif
 }
 
+/* (game_host.h) The calling thread runs below the game's: below normal priority on Windows, nice 10 on Linux (the mods'
+   image decoder, game/DESIGN.md "Still to port", 3). Once, at the thread's start */
+#if !defined(_WIN32) && defined(__linux__)
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
+void hos_thread_background(void) {
+#ifdef _WIN32
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+#elif defined(__linux__)
+    /* (on Linux a thread's nice is its own: PRIO_PROCESS with its thread id) */
+    (void)setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), 10);
+#endif
+}
+
 /* (the game side's sync: a wait on a 32-bit word until another thread changes it and wakes it, at most ms; what
    host/oot_barrier.c bound for itself) Windows: WaitOnAddress from kernelbase.dll, without linking Synchronization.lib, as
    gpu/vk/vk_replay.cpp's recorder waits; none there on an old system (hos_wait_bound 0: every wait returns at once).

@@ -204,6 +204,16 @@ int hos_pointer_motion(double *dx, double *dy);
    played by the pads' poll at the Rumble strength row's scale */
 void hos_rumble_mod(double strength, int ms);
 
+/* ---- the run's switches, the quit and background threads (game/DESIGN.md "Still to port", 3 and 7) */
+/* (host/game_host.c) An environment switch set for the rest of the run (setenv; _putenv_s on Windows, UTF-8): the
+   host's main thread at the start, before any other thread. 1 set, 0 refused */
+int hos_switch_set(const char *name, const char *value);
+/* (host/hos_relaunch.c) The game quits with code: rx_close_asked, hos_close_finish (the mods' stores written), then
+   ExitProcess(code). The main thread, outside the game side's runtime; it does not return */
+void hos_quit(int code);
+/* (host/hos_thread.c) The calling thread runs below the game's: below normal priority on Windows, nice 10 on Linux */
+void hos_thread_background(void);
+
 #ifdef __cplusplus
 }
 #endif

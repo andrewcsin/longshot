@@ -827,11 +827,6 @@ impl ModState {
         }
     }
 
-    /// The fault as the engine-neutral error, for a caller that reports it.
-    pub fn last_fault_as(&self, kind: FaultKind, at: &str) -> Fault {
-        Fault::new(kind, at, self.last_error.borrow().clone())
-    }
-
     /// Stopped for the session (once; logged): its subscriptions are no longer called; it is destroyed by the reap,
     /// outside its own callbacks.
     pub fn stop(&self, why: &str) {
@@ -1063,9 +1058,6 @@ impl QuickJs {
         Self { shared }
     }
 
-    pub(crate) fn with_shared(shared: Rc<Shared>) -> Self {
-        Self { shared }
-    }
 }
 
 /// Makes a runtime on `shared`: its context, the API's objects and the prelude (under the entry's budget).

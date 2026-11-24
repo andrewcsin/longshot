@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError, TryLockError};
 
 use api::loader::{Loader, LoaderConfig};
 use api::manifest::Version;
-use api::services::host::{AudioOut as _, Hosts};
+use api::services::host::Hosts;
 use api::services::{Services, ServicesConfig};
 use api::storage::FlushHandle;
 use api::system::SystemTable;
@@ -240,7 +240,7 @@ fn make(main: &MainThread, start: Start) -> Option<Runtime> {
         let level = match level {
             host_sys::log::Level::Error => api::services::LogLevel::Error,
             host_sys::log::Level::Warn => api::services::LogLevel::Warn,
-            host_sys::log::Level::Debug => api::services::LogLevel::Debug,
+            host_sys::log::Level::Debug | host_sys::log::Level::Trace => api::services::LogLevel::Debug,
             host_sys::log::Level::Info => api::services::LogLevel::Info,
         };
         rings.push(id, level, line);

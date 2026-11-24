@@ -468,11 +468,6 @@ pub(crate) fn draft_back(cx: &Context, obj: &Val, path: &str) -> JsResult<Result
     Ok(Ok(Value::Record(out)))
 }
 
-/// A thrown pending exception, for a caller that only passes it on.
-pub(crate) fn pending<T>() -> JsResult<T> {
-    Err(Thrown)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

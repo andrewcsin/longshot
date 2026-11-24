@@ -1626,11 +1626,6 @@ pub(crate) fn define_native(m: &ModState, native: &Val, name: &str, v: Val) -> J
     m.cx.define(native, name, v, JS_PROP_ENUMERABLE)
 }
 
-/// Every own member of an object copied onto another (an API object's members on a native part).
-pub(crate) fn define_value(m: &ModState, obj: &Val, name: &str, v: Val) -> JsResult<()> {
-    m.cx.define(obj, name, v, JS_PROP_C_W_E)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

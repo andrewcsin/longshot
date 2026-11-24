@@ -147,3 +147,25 @@ void bc_close(bc_channel *c) {
 #endif
     c->rd = c->wr = -1;
 }
+
+int bc_has_channel(void) { return bc_claimed == 1; }
+
+int bc_restart_to_apply(void) {
+    bc_channel c;
+    char line[4096], want[40];
+    unsigned long long id = 0;
+    int ok = -1;
+    const int opened = bc_open(&c);
+    if (opened != 1) return opened;
+    if (bc_request(&c, "restart_to_apply", NULL, &id) == 1) {
+        snprintf(want, sizeof want, "{\"id\":%llu,", id);
+        /* (its answer; an event before it skipped) */
+        while (bc_read_line(&c, line, sizeof line) == 1) {
+            if (!strncmp(line, "{\"event\"", 8)) continue;
+            if (!strncmp(line, want, strlen(want)) && strstr(line, "\"ok\":true")) ok = 1;
+            break;
+        }
+    }
+    bc_close(&c);
+    return ok;
+}

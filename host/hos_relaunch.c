@@ -237,8 +237,13 @@ void hos_quit(int code) {
 /* The window was closed (host/display.c's WM_CLOSE, host/posix/display_sdl.c's quit): the game exits, and starts again
    first when the menu asked for it */
 void hos_window_closed_exit(void) {
-    const int again = relaunch_asked != 0;
+    int again = relaunch_asked != 0;
     hos_log(again ? "display: window closed for a restart (the Insert menu's Restart now)" : "display: window closed, exiting");
+    /* (longshot) a mod's code that waits for a build, and the builder that started the game took restart_to_apply over
+       its channel (game/game.h game_restart_via_builder): it exits normally, and the builder builds the game and starts it
+       again. Asked before the close, so its log line is in the close's flush */
+    int game_restart_via_builder(void);
+    if (again && game_restart_via_builder()) again = 0;
     hos_close_finish();
     if (again) relaunch();
     ExitProcess(0);

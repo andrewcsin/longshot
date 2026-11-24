@@ -143,12 +143,49 @@ static void claimed_at_the_start(void) {
     bc_close(&ch);
 }
 
+/* The menu's Restart now through the builder (host/hos_relaunch.c, game_restart_via_builder): restart_to_apply sent
+   after hello, the builder's yes taken (an event before it skipped), the channel closed; no channel: 0, nothing sent;
+   a builder that says no or closes: -1. */
+static int restart_with(const char *said, char *sent, size_t cap) {
+    int to_game[2], from_game[2];
+    char value[64];
+    assert(pipe(to_game) == 0 && pipe(from_game) == 0);
+    assert(write(to_game[1], said, strlen(said)) == (ssize_t)strlen(said));
+    close(to_game[1]);
+    snprintf(value, sizeof value, "%d,%d", to_game[0], from_game[1]);
+    setenv(LONGSHOT_BUILDER_CHANNEL, value, 1);
+    assert(bc_claim() == 1 && bc_has_channel());
+    const int r = bc_restart_to_apply();
+    assert(!bc_has_channel() && "taken");
+    const ssize_t n = read(from_game[0], sent, cap - 1);
+    sent[n > 0 ? n : 0] = 0;
+    close(from_game[0]);
+    return r;
+}
+
+static void restart_to_apply(void) {
+    char sent[512];
+    const char *hello = "{\"id\":1,\"ok\":true,\"result\":{\"v\":1}}\n";
+    char said[256];
+    unsetenv(LONGSHOT_BUILDER_CHANNEL);
+    assert(!bc_has_channel() && bc_restart_to_apply() == 0);
+    snprintf(said, sizeof said, "%s{\"event\":\"profile_changed\"}\n{\"id\":2,\"ok\":true,\"result\":{}}\n", hello);
+    assert(restart_with(said, sent, sizeof sent) == 1);
+    assert(strstr(sent, "{\"id\":1,\"op\":\"hello\"") && strstr(sent, "{\"id\":2,\"op\":\"restart_to_apply\",\"args\":{}}\n"));
+    snprintf(said, sizeof said, "%s{\"id\":2,\"ok\":false,\"code\":\"x\",\"text\":\"no\"}\n", hello);
+    assert(restart_with(said, sent, sizeof sent) == -1);
+    assert(restart_with(hello, sent, sizeof sent) == -1 && "closed before its answer");
+    snprintf(said, sizeof said, "%s{\"id\":21,\"ok\":true,\"result\":{}}\n", hello);
+    assert(restart_with(said, sent, sizeof sent) == -1 && "another request's answer");
+}
+
 int main(void) {
     request_lines();
     lines_from_a_buffer();
     the_variable();
     open_on_pipes();
     claimed_at_the_start();
+    restart_to_apply();
     puts("builder channel: ok");
     return 0;
 }

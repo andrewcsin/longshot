@@ -90,7 +90,8 @@ def source_contract():
         "display.c": ["ExitProcess(1);", "ExitProcess(1);"],  # a window that failed to start; the renderer did not start (#2102)
         # handed over to the builder, and the game thread's end
         "hos_main.c": ["ExitProcess(0);", "ExitProcess(result);"],
-        # the game's own quit (hos_quit: the test mode's end), from its thread or from here, and the window closed
+        # the game's own quit (hos_quit: the test mode's end), from its thread or from here, and the window closed (a
+        # restart through the builder too: game_restart_via_builder, then a normal exit)
         "hos_relaunch.c": ["ExitProcess((UINT)quit_code);", "ExitProcess((UINT)code);", "ExitProcess(0);"],
         "hos_svc.c": ["ExitProcess(0);"],
         "hos_thread.c": ["ExitProcess(3);"],  # fatal: record, not a clean end
@@ -226,7 +227,11 @@ def main():
             run(folder, mode)
             assert not records(folder) and not records(folder, "unclean")
             assert not list((folder / "bug-reports/running").glob("*.running"))
-        print("PASS: clean return, explicit clean, control quit, restart, game return, denied storage")
+        folder = temp / "restart-build"; folder.mkdir()   # (a restart through the builder's channel: exit 0, no record)
+        run(folder, "restart-build")
+        assert not records(folder) and not records(folder, "unclean")
+        assert not list((folder / "bug-reports/running").glob("*.running"))
+        print("PASS: clean return, explicit clean, control quit, restart, a restart for the builder, game return, denied storage")
         if os.name != "nt":
             folder = temp / "signal-metadata"; folder.mkdir()
             run(folder, "signal-metadata")

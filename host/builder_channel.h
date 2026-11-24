@@ -10,7 +10,8 @@
    starts has them; bc_open later opens the ends it kept. The builder answers what it is typed to answer and nothing else; every
    reply and event is data from another program, checked by what reads it.
 
-   No game feature uses it yet. The pure parts below are plain C: tests/test_builder_channel.py builds them with
+   The menu's Restart now uses it when a mod's code waits for a build (bc_restart_to_apply: host/hos_relaunch.c asks the
+   game, game/game.h game_restart_via_builder). The pure parts below are plain C: tests/test_builder_channel.py builds them with
    builder_channel.c on Linux. */
 #pragma once
 
@@ -116,3 +117,9 @@ int bc_request(bc_channel *c, const char *op, const char *args_json, unsigned lo
 int bc_read_line(bc_channel *c, char *line, size_t cap);
 /* Both ends closed */
 void bc_close(bc_channel *c);
+/* Asks the builder to build the game again and start it (restart_to_apply) over a channel opened for it, then closed: 1
+   when it answered yes (the game then exits with 0 and the builder does the rest), 0 when the game has no channel, -1
+   when it is no use or the builder said no */
+int bc_restart_to_apply(void);
+/* Whether the game holds a channel to its builder (bc_claim took one, and no bc_open has used it yet) */
+int bc_has_channel(void);

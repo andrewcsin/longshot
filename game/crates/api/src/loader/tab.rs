@@ -101,6 +101,9 @@ pub struct TabSnapshot {
     pub prompt: Option<PromptView>,
     /// 0 while the order and the switches are the start's, else a number for them (the restart question).
     pub changed: u64,
+    /// The mods on whose code waits for a build ([`super::Loader::rebuild_needed`]): a restart to apply the changes
+    /// goes through the builder.
+    pub rebuild: Vec<String>,
     /// `mods.json` is not a list (every mod is on until the tab changes something).
     pub list_bad: bool,
     /// The last change could not be written (it is kept for the next write).

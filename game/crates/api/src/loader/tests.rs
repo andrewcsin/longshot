@@ -1323,3 +1323,61 @@ fn the_mods_stamp_is_the_builders() {
     assert_eq!(mods_stamp::compare(&s, &off), [mods_stamp::Change::Changed("a/code".into())], "its patches left out");
     std::fs::remove_dir_all(&d).unwrap();
 }
+
+/// A loader started over `disk`, with the frames that take the tab's edits run by `edits`.
+fn started(disk: &Arc<MemDisk>, edits: &[Edit]) -> Loader {
+    let main = MainThread::for_tests();
+    let mut services = Services::for_tests(Arc::clone(disk) as Arc<dyn Disk>);
+    let mut l = Loader::new(config(disk, Vec::new()));
+    l.start(&main, &mut services);
+    let mut s = Scripts::default();
+    l.frame(&main, &mut services, &mut s);
+    for e in edits {
+        l.tab().edit(e.clone());
+        l.frame(&main, &mut services, &mut s);
+    }
+    l
+}
+
+#[test]
+fn the_mods_tab_asks_for_a_restart_through_the_builder_only_for_code_that_waits_for_a_build() {
+    let disk = Arc::new(MemDisk::new());
+    // (code patches the build left out while the mod was off; a data-only mod built in behind a switch; a sites mod
+    // accepted and built in; one not accepted yet)
+    disk.put("/g/mods/code/exefs/C0.ips", "PATCHEOF");
+    disk.put("/g/mods/data/exefs/D0.ips", "DATA");
+    disk.put("/g/mods/a/hook/mod.json", script_mod("a/hook", "\"hooks.unsafe\""));
+    disk.put("/g/mods/a/hook/sites.toml", "format = 1\n");
+    disk.put("/g/mods/a/ask/mod.json", script_mod("a/ask", ""));
+    disk.put("/g/mods/a/ask/sites.toml", "format = 2\n");
+    let hook = code_hash(&[("sites.toml".into(), b"format = 1\n".to_vec())]);
+    disk.put("/u/mods-trust.json", format!("{{\"mods\":[{{\"id\":\"a/hook\",\"accepted\":\"{hook}\"}}]}}"));
+    disk.put(
+        "/g/mod_sites.txt",
+        format!("# mod_sites.txt 2: test\na/hook\t{hook}\tone\t3\tworker\tevent\tafter\t0\t-\t-\t-\t\n"),
+    );
+    disk.put("/g/exefs_patches.txt", format!("# test\ndata\tD0.ips\t{:08x}\tdata\tswitch 0\n", fnv32(b"DATA")));
+    // (each start from this list: the tab writes its edits into it)
+    let list = "{\"mods\":[{\"id\":\"local/code\",\"enabled\":false},{\"id\":\"local/data\",\"enabled\":true},\
+         {\"id\":\"a/hook\",\"enabled\":true},{\"id\":\"a/ask\",\"enabled\":true}]}";
+    let started = |edits: &[Edit]| {
+        disk.put("/u/mods.json", list);
+        started(&disk, edits)
+    };
+    let l = started(&[]);
+    assert!(l.rebuild_needed().is_empty() && l.changed() == 0, "{:?}", l.rebuild_needed());
+    let switch = |id: &str, on: bool| Edit::Switch { id: id.into(), on };
+    // (a switch, a sites mod: a restart, but no build)
+    let l = started(&[switch("local/data", false), switch("a/hook", false)]);
+    assert!(l.rebuild_needed().is_empty(), "{:?}", l.rebuild_needed());
+    // (code patches turned on: they wait for a build)
+    let l = started(&[switch("local/code", true)]);
+    assert_eq!(l.rebuild_needed(), ["local/code"]);
+    assert_ne!(l.changed(), 0, "the restart question");
+    assert_eq!(l.tab().snapshot(false).rebuild, ["local/code"]);
+    // (a mod's code accepted: it waits for a build, and the restart is asked though no switch moved)
+    let l = started(&[Edit::Accept { id: "a/ask".into() }]);
+    let ask = &l.rows()[l.row("a/ask").unwrap()];
+    assert_eq!(l.rebuild_needed(), ["a/ask"], "{} {} {}", ask.enabled, ask.asks, ask.waits_build);
+    assert_ne!(l.changed(), 0);
+}

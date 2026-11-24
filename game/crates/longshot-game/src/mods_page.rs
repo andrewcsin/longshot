@@ -787,7 +787,7 @@ fn tab() -> Option<&'static TabHandle> {
 }
 
 /// The newest snapshot of the tab (none before `game_init`'s scan: an empty one).
-fn latest(reading: bool) -> Arc<TabSnapshot> {
+pub(crate) fn latest(reading: bool) -> Arc<TabSnapshot> {
     static EMPTY: OnceLock<Arc<TabSnapshot>> = OnceLock::new();
     tab().map_or_else(|| Arc::clone(EMPTY.get_or_init(Arc::default)), |t| t.snapshot(reading))
 }
@@ -1034,6 +1034,7 @@ mod tests {
                 asked: vec![Asked { name: "net:example.org".into(), told: "talks to example.org", risk: "high" }],
             }),
             changed: 9,
+            rebuild: Vec::new(),
             list_bad: false,
             unsaved: true,
             shared: shared(),

@@ -47,7 +47,7 @@ runtime is `game-sites`, since the builder has a crate `sites` already: the tabl
 | `schema` | `game/crates/schema` | The API's schema (`game/modapi/schema/*.toml`) read and checked, and every output made from it: the Rust bindings (used by `api`'s `build.rs`), `longshot.d.ts`, `reference.md`, `permissions.md`, `schema.json`, the guide's generated blocks. | no |
 | `mod-format` | `game/crates/mod-format` | `longshot mod format`: a mod's JavaScript and TypeScript formatted with oxc's formatter, in the game binary. | no |
 | `schema-gen` | `game/tools/schema-gen` | The dev tool that writes the schema's outputs into the repository (`--check` compares). Replaces `modapi/generate.py`. | no |
-| `longshot-game` | `game/crates/longshot-game` | `game/game.h`'s functions, `extern "C"`: start-up (the loader's scan), the frame, input hooks, the control bridge, the input movie's hooks, menu rows, the Mods tab's rows and edits, the options file's game lines, post-process passes, the world layer, the mods' audio mix. Wires the crates together (the services' host parts, the loader's packages, `content.read`'s reader, the effects' SPIR-V check) and registers the native system mods. | yes: exports |
+| `longshot-game` | `game/crates/longshot-game` | `game/game.h`'s functions, `extern "C"`: start-up (the loader's scan), the frame, input hooks, the control bridge, the input movie's hooks, menu rows, the Mods tab's rows and edits, the options file's game lines, post-process passes, the world layer, the mods' audio mix and its Ogg Vorbis decoder. Wires the crates together (the services' host parts, the loader's packages, `content.read`'s reader, the effects' SPIR-V check) and registers the native system mods. | yes: exports |
 | `longshot-rs` | `longshot-rs/` | The one staticlib linked into the game binary. Depends on `longshot-game`; later on the host's and renderer's crates. | no |
 | system mods | `game/mods/<name>` | One crate (or TypeScript folder) a mod. | no |
 
@@ -77,6 +77,8 @@ implements, so `api` does not depend on the interpreter. A system mod depends on
   publish it, so it comes from oxc's repository at `crates_v0.157.0`, the compiler's release, and the oxc crates both
   use are patched to that tag (`[patch.crates-io]`): one copy, the same source as crates.io's 0.157.0.
 - `miniz_oxide` (`content`): inflate for mods' zip packages and PNGs, the Rust port of the miniz the C used.
+- `lewton` (`longshot-game`): the mods' Ogg Vorbis sounds, decoded whole and streamed a packet at a time, in place of
+  the C's stb_vorbis: pure, safe Rust, no C to vendor ("Still to port", 6).
 
 Nothing else. The oxc crates come from crates.io, pinned by checksum in `Cargo.lock` as the builder's are, not from
 `third_party/oxc/vendor`: players no longer compile Rust (they link the prebuilt `liblongshot_rs.a`), so the offline
@@ -742,35 +744,52 @@ the next frame, as now.
 
 ### 6. Audio streaming and Ogg
 
-**`lewton`**, not stb_vorbis: a pure, safe Rust decoder whose packet reader decodes a stream a block at a time and
-seeks by granule, which streamed voices need, with no C to vendor or `unsafe` to wrap. (`lewton` 0.10 with its `ogg`
-dependency; a one-line reason in the commit, as the libraries' rule asks.)
+Ported (`api::services::audio_mix`, `longshot-game::hosts::Ogg`); what it is, for whoever changes it.
 
-`longshot-game::hosts::Ogg` implements `AudioDecode` (a whole file, ≤ 16 MiB) and a new trait for streams:
+**`lewton`**, not stb_vorbis: a pure, safe Rust decoder whose packet reader decodes a stream a packet at a time, which
+streamed voices need, with no C to vendor or `unsafe` to wrap (`lewton` 0.10.2 with its `ogg` dependency).
+
+`longshot-game::hosts::Ogg` implements `AudioDecode` (a whole file, ≤ 16 MiB) and the traits for streams
+(`api::services::host`):
 
 ```rust
+pub trait AudioDecode: Send + Sync {
+    /// The file's samples (1 or 2 channels, at its own rate), or why not; past `max_bytes` refused.
+    fn decode(&self, bytes: &[u8], max_bytes: usize) -> Result<Pcm, String>;
+}
 pub trait AudioStreams: Send + Sync {
-    /// A streamed file checked (Ogg Vorbis, 1 or 2 channels, 8000 to 192000 Hz): a decoder over its bytes, or why not.
+    /// A streamed file checked (Ogg Vorbis, 8000 to 192000 Hz): a decoder over its bytes, or why not.
     fn open(&self, file: Arc<[u8]>) -> Result<Box<dyn StreamDecoder>, String>;
 }
 pub trait StreamDecoder: Send {
-    /// Its channels, rate, and frames (`None`: the last page gives no length).
+    /// Its channels (1 or 2), rate, and frames (`None`: the last page gives no length).
     fn info(&self) -> StreamInfo;
-    /// Up to `frames` frames, interleaved stereo at `RATE`, appended to `out`: how many (0 at the end).
-    fn read(&mut self, out: &mut Vec<f32>, frames: usize) -> Result<usize, String>;
+    /// Up to `frames` frames, interleaved 16-bit at its own rate, appended to `out`: how many (0 at the end).
+    fn read(&mut self, out: &mut Vec<i16>, frames: usize) -> Result<usize, String>;
     /// Back to the start (a looping voice).
     fn rewind(&mut self) -> Result<(), String>;
 }
 ```
 
+*Changed from this design's first draft:* a decoder gives 16-bit samples at the file's own rate, 1 or 2 channels (a
+file of more mixed down in Vorbis's channel order), not stereo floats at the output's rate: the mixer resamples once,
+by the sound's rate and the voice's pitch together, as `audio_mix.c` did, and a sound's memory is what the guide says
+(16-bit, its own channels). `rewind` opens the stream again over the same bytes rather than seeking: a page-granular
+seek to granule 0 lands on the header pages.
+
 The length is the last Ogg page's granule position (the file scanned back from its end for `OggS`). `audio_mix`
 streams as `audio_mix.c` did: a streamed sound keeps its file's bytes (`Arc<[u8]>`, counted against its mod's 32 MiB),
-each of its voices gets a stream (a decoder of its own and a ring of 1.5 s), the decoding thread makes them (a voice
-waits for its first block), tops each ring up 4096 frames at a time with no lock held, rewinds a looping one, and frees
-a stream whose voice ended; the mixer reads a ring by the frame's number and gives silence on an underrun (counted).
-With a stream live the decoding thread wakes every 10 ms and when the mixer has used half a ring. Limits: a streamed
-file 32 MiB, 8 streamed voices a mod, 64 in all. `has()` and the guide's "Streaming long music" hold as written; the
-stand-in line in `game/README.md` goes.
+each of its voices gets a stream (a decoder of its own and a ring of 1.5 s and a block), the decoding thread makes them
+(a voice waits for its first block), tops each ring up 4096 frames at a time with the decoder taken out of the table
+and no lock held, rewinds a looping one, and frees a stream whose voice ended; the mixer reads a ring by the frame's
+number and gives silence on an underrun (counted). With a stream live the decoding thread wakes every 10 ms and when
+the mixer has used half a ring. Limits: a streamed file 32 MiB, 8 streamed voices a mod, 64 in all. `has()` and the
+guide's "Streaming long music" hold as written.
+
+With it, the mixer's stand-ins went: each voice's gains are ramped across the audio frame (a change, a stop's fade, a
+placed voice's gain), the mods' reverb is `audio_dsp.h`'s (`audio_mix::dsp`, rung out after the last voice with the
+mixer's gate open for its tail), a voice's low pass is its biquad, and the game's groups move as `audio_groups.c`'s (a
+fade of 0 over one audio frame; a duck's release only when it was the lowest).
 
 ### 7. Batch `--mod-tests`
 
@@ -1088,6 +1107,9 @@ Each entry: what the C did, and why it was wrong. Behaviour players see is other
 46. **`registry(name).changed.on()` with a name that is no registry's returned an exception with none pending**
     (`n_reg_watch`: `on && !reg` gave `JS_EXCEPTION` when `registry_ok` refused the name, before any throw). It is an
     `ArgumentError`.
+47. **The mods' mix left the end of a long audio frame unmixed.** `modaudio_mix` cut a call of more than 1024 frames
+    to 1024: the frames past it got none of the mods' sounds and none of the limiter. The Rust mixes such a call 1024
+    frames at a time.
 
 Further entries are added by the commit that fixes them.
 
@@ -1182,7 +1204,9 @@ hooks generic names (`hos_oot_state` is `game_state`). The Rust exports those na
 | `host/modapi/memory.c`, `hooks.c` | `api::services::{memory,hooks}` |
 | `host/modapi/gfx.c`, `gfx_world.c`, `recipes.c` | `api::services::gfx` (post-process passes, the world layer, recipes); the renderer's lists in `longshot-game::{post,world}` (`game_post_passes`, `game_post_report`, `game_world_draws`) |
 | `gpu/vk/fx_spirv.h` (`fx_spirv_check`, `fx_spirv_source`), as the host's check | `longshot-game::spirv` (the renderer keeps its header for its own check) |
-| `host/modapi/audio.c`, `audio_mix.c/h`, `audio_groups.c/h` | `api::services::audio` (ported from untested C) |
+| `host/modapi/audio.c`, `audio_mix.c/h`, `audio_groups.c/h` | `api::services::audio`, `api::services::audio_mix` (`decode`: the WAV reader; `ring`: a streamed voice's ring; `groups`) (ported from untested C) |
+| `host/audio_dsp.h` (the mod API branch's: the biquad, the low pass and the reverb the mods' bus shares with `nn_audio.c`) | `api::services::audio_mix::dsp` (the mods' side; `nn_audio.c` keeps its own) |
+| `third_party/stb_vorbis` (the mods' Ogg Vorbis) | `longshot-game::hosts::Ogg` over `lewton` |
 | `host/modapi/ui.c/h`, `ui_images.c/h` | `api::services::ui`, `longshot-game::ui` (Still to port, 3) |
 | `host/modapi/together.c/h`, `net.c` | `api::services::{together,net}`; the engine's side `script::{export,natives,modules}` |
 | `host/modapi/inspect.c` | `api::services::inspect` (Still to port, 3) |

@@ -432,7 +432,7 @@ impl InputApi for Services {
                     format!("no setting {setting:?} in mod.json's \"settings\""),
                 ));
             }
-            Err(()) => {
+            Err(crate::settings::NotKeybind) => {
                 return Err(ApiError::argument(format!(
                     "the setting {setting:?} is not a keybind (its \"type\" is not \"keybind\")"
                 )));

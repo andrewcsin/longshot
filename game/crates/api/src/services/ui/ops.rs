@@ -55,7 +55,7 @@ enum Undo {
     Slot(usize, Option<Arc<str>>),
     Link { node: usize, parent: Option<usize>, before: Option<usize> },
     Remove { node: usize, count: usize, slots: usize },
-    Mount { k: usize, was: Option<Mount>, node: usize, node_mount: Option<usize> },
+    Mount { k: usize, was: Option<Box<Mount>>, node: usize, node_mount: Option<usize> },
 }
 
 struct Batch<'a> {
@@ -259,7 +259,7 @@ impl Batch<'_> {
     }
 
     fn journal_mount(&mut self, k: usize, node: usize) {
-        let was = self.u.mounts[k].clone();
+        let was = self.u.mounts[k].clone().map(Box::new);
         let node_mount = self.u.node(node).mount;
         self.undo.push(Undo::Mount { k, was, node, node_mount });
     }
@@ -570,7 +570,7 @@ impl Batch<'_> {
                     self.u.nslots += slots;
                 }
                 Undo::Mount { k, was, node, node_mount } => {
-                    self.u.mounts[k] = was;
+                    self.u.mounts[k] = was.map(|m| *m);
                     self.u.node_mut(node).mount = node_mount;
                 }
             }

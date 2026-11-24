@@ -82,6 +82,10 @@ pub const VALUE_DEPTH: usize = 64;
 
 const FLAGS_KEY: &str = "";
 
+/// A mod's settings of a scope not read or written: the scope's file is refused (a newer version's), kept as it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Refused;
+
 /// A scope's quota.
 #[must_use]
 pub fn quota(s: Scope) -> usize {
@@ -635,8 +639,7 @@ impl FlushHandle {
         }
         {
             let mut inner = self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            let j = journal;
-            inner.act_on_notes(&self.notes, &self.writer, j);
+            inner.act_on_notes(&self.notes, &self.writer, journal);
             inner.hand_over(&self.writer, true, 0);
         }
         if !self.writer.wait(timeout_ns) {
@@ -1285,20 +1288,21 @@ impl Storage {
         self.attach(main, &format!("{id}+settings"), ver);
     }
 
-    /// A setting's stored value: `Ok(Some(json))`, `Ok(None)` when none is stored, `Err(())` when the scope's file is
-    /// refused (a newer one's). `ver`: the mod's version, for a store made now (a mod that does not run).
-    pub fn setting_get(&self, id: &str, ver: Version, sc: Scope, key: &str) -> Result<Option<Arc<str>>, ()> {
+    /// A setting's stored value: `Ok(Some(json))`, `Ok(None)` when none is stored, `Err(Refused)` when the scope's
+    /// file is refused (a newer one's). `ver`: the mod's version, for a store made now (a mod that does not run).
+    pub fn setting_get(&self, id: &str, ver: Version, sc: Scope, key: &str) -> Result<Option<Arc<str>>, Refused> {
         let mut inner = self.lock();
         let k = Self::settings_store(&mut inner, &self.writer, id, ver);
         let c = &inner.stores[k].sc[idx(sc)];
         if c.refused.is_some() {
-            return Err(());
+            return Err(Refused);
         }
         Ok(c.d.map.get(key).cloned())
     }
 
     /// A setting's value kept (`None`: taken out, its default again): `Ok(true)` kept, `Ok(false)` not (the scope full),
-    /// `Err(())` the scope's file is refused. `now`: handed to the writer at once (the Mods tab's: no frame may come).
+    /// `Err(Refused)` the scope's file is refused. `now`: handed to the writer at once (the Mods tab's: no frame may
+    /// come).
     pub fn setting_put(
         &mut self,
         id: &str,
@@ -1307,13 +1311,13 @@ impl Storage {
         key: &str,
         json: Option<&str>,
         now: bool,
-    ) -> Result<bool, ()> {
+    ) -> Result<bool, Refused> {
         let t = host_sys::time::now_ns();
         let mut inner = self.lock();
         let k = Self::settings_store(&mut inner, &self.writer, id, ver);
         let c = &mut inner.stores[k].sc[idx(sc)];
         if c.refused.is_some() {
-            return Err(());
+            return Err(Refused);
         }
         match json {
             None => {

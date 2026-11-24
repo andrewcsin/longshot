@@ -33,7 +33,7 @@ use crate::manifest::ModManifest;
 use crate::mods::ModCx;
 use crate::perms::{Grants, Perms};
 use crate::settings::options::{MemOptions, OptionsFile};
-use crate::settings::{Publish, Published, SettingValue, Settings};
+use crate::settings::{Publish, Published, SettingSwitch, SettingValue, Settings};
 use crate::storage::{Scope, Storage, StorageConfig};
 use crate::value::Value;
 
@@ -81,7 +81,7 @@ pub struct ServicesConfig {
     /// `longshot_options.ini`'s lines.
     pub options: Arc<dyn OptionsFile>,
     /// A system mod's setting set by a switch this run (the build's table's `settingSwitches`).
-    pub setting_switch: Box<dyn Fn(&str, &str) -> Option<String> + Send>,
+    pub setting_switch: SettingSwitch,
 }
 
 /// An event a service has for the mods, at its point of the phase: its schema path, the one mod it is for (`None`:

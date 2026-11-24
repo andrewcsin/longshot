@@ -395,6 +395,7 @@ static inline int sbx_rules_build(const SbxInput *in, uint64_t handled, SbxRule 
         sbx_add(&r, in->save_dir, SBX_FS_READ_DIR, "the save folder (HOS_SAVE_DIR), listed");
         sbx_add_in(&r, in->save_dir, "save", SBX_RW, "the saves (HOS_SAVE_DIR)");
         sbx_add_in(&r, in->save_dir, "save-work", SBX_RW, "the saves' work copies (HOS_SAVE_DIR)");
+        sbx_add_in(&r, in->save_dir, "modstore", SBX_RW, "the mods' per-save data (HOS_SAVE_DIR)");
     }
     for (int i = 0; i < SBX_LIST_MAX; i++) sbx_add(&r, in->writable_files[i], SBX_FILE_RW, "a file of the game's, written in place");
     for (int i = 0; i < SBX_LIST_MAX; i++) sbx_add(&r, in->read_only[i], SBX_RX, "a file or folder the game was pointed at");

@@ -252,6 +252,7 @@ static inline int sbxw_plan(const SbxwInput *in, SbxwPlan *p) {
         if (!sbxw_under(saves, game)) sbxw_add(p, in, saves, SBXW_FILE_READ, 0, "the save folder (HOS_SAVE_DIR, listed)");
         sbxw_add_in(p, in, saves, "save", SBXW_WRITE, 1, "the save folder's (HOS_SAVE_DIR)");
         sbxw_add_in(p, in, saves, "save-work", SBXW_WRITE, 1, "the save folder's (HOS_SAVE_DIR)");
+        sbxw_add_in(p, in, saves, "modstore", SBXW_WRITE, 1, "the mods' per-save data (HOS_SAVE_DIR)");
     } else if (in->save_dir && *in->save_dir) {
         sbxw_drop(p, in->save_dir, "the save folder is not a drive's whole path");
     }

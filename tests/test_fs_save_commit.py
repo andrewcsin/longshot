@@ -933,7 +933,8 @@ def save_dir_worker(libpath, user, save_dir, want):
     f = Fs(lib, Path(user))
     assert lib.hos_save_dir_choose() == 1
     assert lib.hos_save_dir_source().decode() == "LONGSHOT_PROFILE"
-    assert (saves / "save").is_dir() and (saves / "save-work").is_dir(), "the profile's saves folders made"
+    assert (saves / "save").is_dir() and (saves / "save-work").is_dir() and (saves / "modstore").is_dir(), \
+        "the profile's saves folders made (modstore/: the mods' per-save data)"
     assert not list((saves / "save").iterdir()), "the write test left nothing"
     f.mount()
     f.replace("slot_00/progress.sav", b"profile two")

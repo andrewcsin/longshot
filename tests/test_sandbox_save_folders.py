@@ -55,19 +55,24 @@ def check(cond, why):
         raise SystemExit("FAIL: " + why)
 
 
-SAVES = set()   # (the folders host/nn_fs.c writes in the saves' folder, hos_saves_root(): HOS_SAVE_DIR's when set)
+SAVES = set()   # (the folders host/nn_fs.c writes in the saves' folder, hos_saves_root(): a launcher profile's saves/ when it has one)
 
 
 def save_dir_rules():
-    """HOS_SAVE_DIR's folder (host/save_dir.h): the sandbox grants it every folder host/nn_fs.c writes there, on both
+    """A launcher profile's saves/ (host/save_dir.h): the sandbox grants it every folder host/nn_fs.c writes there, on both
     systems, and nothing else"""
     check(SAVES == {"save", "save-work"}, "host/nn_fs.c's folders in the saves' folder are not save/ and save-work/: %s" % sorted(SAVES))
+    # (and modstore/: the mods' per-save data, which the game side keeps there with the saves, longshot-game's runtime.rs
+    # save_storage_root)
+    runtime = (ROOT / "game/crates/longshot-game/src/runtime.rs").read_text(encoding="utf-8")
+    check('saves.join("modstore")' in runtime, "longshot-game's runtime no longer keeps the mods' per-save data in the profile's saves/modstore/")
+    want = SAVES | {"modstore"}
     linux = (ROOT / "host/sandbox_plan.h").read_text(encoding="utf-8")
     granted = set(re.findall(r'sbx_add_in\(&r, in->save_dir, "([^"]+)", SBX_RW,', linux))
-    check(granted == SAVES, "Linux: HOS_SAVE_DIR's rules (host/sandbox_plan.h) grant %s, host/nn_fs.c writes %s" % (sorted(granted), sorted(SAVES)))
+    check(granted == want, "Linux: the profile saves' rules (host/sandbox_plan.h) grant %s, the game writes %s" % (sorted(granted), sorted(want)))
     win = (ROOT / "host/sandbox_win_plan.h").read_text(encoding="utf-8")
     granted = set(re.findall(r'sbxw_add_in\(p, in, saves, "([^"]+)", SBXW_WRITE, 1,', win))
-    check(granted == SAVES, "Windows: HOS_SAVE_DIR's grants (host/sandbox_win_plan.h) are %s, host/nn_fs.c writes %s" % (sorted(granted), sorted(SAVES)))
+    check(granted == want, "Windows: the profile saves' grants (host/sandbox_win_plan.h) are %s, the game writes %s" % (sorted(granted), sorted(want)))
 
 
 def nn_fs_folders():

@@ -287,6 +287,9 @@ pub struct StorageConfig {
     pub disk: Arc<dyn Disk>,
     /// `<user>/modstore`.
     pub root: PathBuf,
+    /// Where the per-save stores go (`save/<uid>/slot_NN/`) when not under `root`: `<HOS_SAVE_DIR>/modstore`, a
+    /// launcher profile's, so two profiles' slot 0 never share a mod's save data. `None`: under `root`, as before.
+    pub save_root: Option<PathBuf>,
     /// `HOS_MODS_LIST`'s path, when the launcher names one (the profile's).
     pub mods_list: Option<String>,
     /// The save folder's last part (the user id), `None` before the game mounted its saves ("default").
@@ -321,7 +324,7 @@ impl StorageConfig {
 
     fn slot_dir(&self, slot: i32) -> PathBuf {
         let user = (self.save_user)().unwrap_or_else(|| "default".into());
-        self.root.join("save").join(user).join(format!("slot_{slot:02}"))
+        self.save_root.as_ref().unwrap_or(&self.root).join("save").join(user).join(format!("slot_{slot:02}"))
     }
 }
 
@@ -1363,12 +1366,40 @@ mod tests {
         Storage::new(StorageConfig {
             disk: Arc::clone(disk) as Arc<dyn Disk>,
             root: "/u/modstore".into(),
+            save_root: None,
             mods_list: None,
             save_user: Box::new(|| Some("0001".into())),
         })
     }
 
     const SECOND: i64 = 1_000_000_000;
+
+    #[test]
+    fn a_profiles_save_folder_holds_the_per_save_stores() {
+        // (HOS_SAVE_DIR: a launcher profile's saves, and with them its mods' per-save data; the global and profile stores
+        // stay in the user folder's modstore)
+        let cfg = |save_root: Option<&str>| StorageConfig {
+            disk: Arc::new(MemDisk::new()) as Arc<dyn Disk>,
+            root: "/u/modstore".into(),
+            save_root: save_root.map(PathBuf::from),
+            mods_list: None,
+            save_user: Box::new(|| Some("0001".into())),
+        };
+        let two = cfg(Some("/profiles/two/modstore"));
+        assert_eq!(
+            two.scope_path("a.json", Scope::Save, 0),
+            PathBuf::from("/profiles/two/modstore/save/0001/slot_00/a.json")
+        );
+        assert_eq!(two.scope_path("a.json", Scope::Global, 0), PathBuf::from("/u/modstore/global/a.json"));
+        assert!(two.scope_path("a.json", Scope::Profile, 0).starts_with("/u/modstore/profile"));
+        let one = cfg(Some("/profiles/one/modstore"));
+        assert_ne!(one.scope_path("a.json", Scope::Save, 0), two.scope_path("a.json", Scope::Save, 0), "never shared");
+        assert_eq!(
+            cfg(None).scope_path("a.json", Scope::Save, 3),
+            PathBuf::from("/u/modstore/save/0001/slot_03/a.json"),
+            "unset: as before"
+        );
+    }
 
     #[test]
     fn global_data_is_written_a_second_after_its_last_change() {

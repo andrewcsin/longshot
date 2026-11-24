@@ -195,7 +195,8 @@ static void plan(void) {
     CHECK("plan: HOS_SAVE_DIR listed", has(&p, "D:\\Profiles\\two\\saves", SBXW_FILE_READ));
     CHECK("plan: HOS_SAVE_DIR's save\\ and save-work\\ written, made first",
           has(&p, "D:\\Profiles\\two\\saves\\save", SBXW_WRITE) && find(&p, "D:\\Profiles\\two\\saves\\save")->make &&
-          has(&p, "D:\\Profiles\\two\\saves\\save-work", SBXW_WRITE));
+          has(&p, "D:\\Profiles\\two\\saves\\save-work", SBXW_WRITE) &&
+          has(&p, "D:\\Profiles\\two\\saves\\modstore", SBXW_WRITE));
     CHECK("plan: HOS_SAVE_DIR: no other profile, nothing above it", !find(&p, "D:\\Profiles\\one\\saves\\save") &&
                                                                   !find(&p, "D:\\Profiles\\two") && !find(&p, "D:\\Profiles"));
     in.save_dir = "saves";

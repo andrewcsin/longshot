@@ -32,6 +32,7 @@ void hos_tracy_start(void) {
 #include "game/flags.h"   /* (the game's flags: Link's age, the map, the songs, the Discord status's numbers) */
 #include "game_layout.h"
 #include "options_path.h"
+#include "save_dir.h"       /* (HOS_SAVE_DIR: the run's save folder, refused at the start when unusable) */
 #include "longshot_exit.h"   /* (the rebuild exit code and the hand-over to a version folder's builder) */
 #include "prepare_args.h"   /* (the supervised --prepare-shaders run's arguments) */
 #include "hos_wide_size.h"   /* (the widescreen picture's size, shared with the Insert menu) */
@@ -2165,6 +2166,33 @@ static char driver_env_said[1024];
 static void driver_env_log(void) {
     if (driver_env_said[0]) hos_log("%s", driver_env_said);
 }
+/* (longshot) A start the launcher, the builder or the player set up wrong (the save folder unusable): said in the log
+   (`start refused: <code>: <why>`, the line a launcher and the builder key on with the exit code), on stderr and in a
+   plain message unless headless, then a clean end with exit code 3: no crash record, the run's marker removed, so the
+   crash window says nothing (host/hos_crash_dialog.h hos_crash_verdict). Exit code 3 alone is no such refusal (a fatal
+   error's in host/hos_thread.c ends with 3 too, with a record): the line says it. Not hos_fatal, whose crash record made
+   it "Longshot closed unexpectedly" and offered to report a crash that was none */
+#define HOS_EXIT_REFUSED 3
+static void refuse_start(const char *code, const char *why) {
+    hos_log("start refused: %s: %s", code, why);
+    fprintf(stderr, "longshot: %s: %s\n", code, why);
+    hos_log_flush();
+    if (!env_on("HOS_HEADLESS")) {
+        char text[1600];
+        snprintf(text, sizeof text,
+                 "Longshot didn't start: %s.\n\nThis profile's save folder must be one Longshot can make and write. Move "
+                 "the profile to a folder you can write, or choose another in your launcher. Longshot did not start with "
+                 "other saves instead, so no other profile's saves were touched.", why);
+#ifndef _WIN32
+        int hos_sdl_load(void);
+        hos_sdl_load();   /* (host/posix MessageBoxA shows it through SDL) */
+#endif
+        MessageBoxA(NULL, text, "Longshot", MB_OK | MB_ICONWARNING);
+    }
+    void hos_crash_clean_end(void);
+    hos_crash_clean_end();   /* (the run's marker removed, as a quit's: no unclean end either) */
+    ExitProcess(HOS_EXIT_REFUSED);
+}
 #ifdef _WIN32
 /* (longshot) On laptops with two GPUs, the drivers run a program on the dedicated one when it exports these (NVIDIA Optimus, AMD
    PowerXpress): without them a laptop could put the game on its integrated GPU, 5 fps */
@@ -2475,6 +2503,10 @@ static int game_main(int argc, char **argv) {
         hos_hle_stats_start();
     }
     if (!hos_user_dir) hos_user_dir = "user";
+    /* (longshot) HOS_SAVE_DIR, a launcher profile's own saves (host/save_dir.h): an unusable folder refuses the start,
+       and never falls back to the user folder's saves, which may be another profile's */
+    if (!hos_save_dir_choose()) refuse_start("save_dir_unusable", hos_save_dir_refused());
+    if (hos_save_dir_chosen()) hos_log("fs: the saves are kept in %s (HOS_SAVE_DIR)", hos_save_dir_chosen());
     recover_writes();   /* (what a write of a setting that a kill cut left: before anything reads the settings) */
     CreateDirectoryA(hos_user_dir, NULL);
     hos_options_carry();   /* (a game folder's settings from before into the user folder, once: host/options_path.c) */

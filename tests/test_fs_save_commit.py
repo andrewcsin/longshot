@@ -889,9 +889,70 @@ def process_cases(libpath, tmp):
             worker.close()
 
 
+def save_dir_worker(libpath, user, save_dir, want):
+    """One process (HOS_SAVE_DIR is chosen once a run): the game's saves in HOS_SAVE_DIR's folder, or its refusal"""
+    lib = ctypes.CDLL(libpath)
+    lib.hos_save_dir_choose.restype = ctypes.c_int
+    lib.hos_save_dir_refused.restype = ctypes.c_char_p
+    if want != "ok":
+        f = Fs(lib, Path(user))
+        assert lib.hos_save_dir_choose() == 0, "HOS_SAVE_DIR=%s (%s) was taken" % (save_dir, want)
+        why = lib.hos_save_dir_refused().decode()
+        assert "HOS_SAVE_DIR=" in why and want in why, why
+        print("PASS (save dir, %s): refused: %s" % (want, why), flush=True)
+        return
+    saves = Path(save_dir)
+    f = Fs(lib, Path(user))
+    assert lib.hos_save_dir_choose() == 1
+    assert (saves / "save").is_dir() and (saves / "save-work").is_dir(), "HOS_SAVE_DIR's folders made"
+    assert not list((saves / "save").iterdir()), "the write test left nothing"
+    f.mount()
+    f.replace("slot_00/progress.sav", b"profile two")
+    assert f.commit() == 0
+    assert (saves / "save" / UID / "slot_00/progress.sav").read_bytes() == b"profile two"
+    assert (saves / "save-work" / UID).is_dir(), "the work copy beside it"
+    assert not (Path(user) / "save" / UID / "slot_00").exists(), "nothing in the user folder's saves"
+    assert not (Path(user) / "save-work" / UID).exists(), "nor its work copies"
+    # (the control bridge's save folder, host/control.c: where the saves are)
+    lib.hos_fs_save_root.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
+    lib.hos_fs_save_root.restype = ctypes.c_int
+    root = ctypes.create_string_buffer(2048)
+    assert lib.hos_fs_save_root(root, len(root)) == 1
+    lib.hos_fs_save_end()
+    assert root.value.decode().replace("\\", "/") == "%s/save/%s" % (save_dir, UID), root.value
+    f.unmount()
+    print("PASS (save dir): saves and work copies in HOS_SAVE_DIR's folder, none in the user folder; the bridge's root follows",
+          flush=True)
+
+
+def save_dir_cases(libpath, tmp):
+    base = tmp / "profiles"
+    base.mkdir()
+    cases = [(str(base / "two/saves/"), "ok"), ("saves", "not a whole path")]
+    if os.geteuid() != 0:
+        locked = base / "locked"
+        locked.mkdir()
+        (base / "readonly/save").mkdir(parents=True)
+        (base / "readonly/save-work").mkdir()
+        cases += [(str(locked / "inner"), "could not be made"), (str(base / "readonly"), "cannot write")]
+        locked.chmod(0o500)
+        (base / "readonly/save").chmod(0o500)
+    try:
+        for save_dir, want in cases:
+            env = dict(os.environ, HOS_SAVE_DIR=save_dir)
+            user = tmp / ("user-" + want.replace(" ", "-"))
+            subprocess.run([sys.executable, "-I", "-B", str(Path(__file__).resolve()), "--save-dir-worker", str(libpath), str(user),
+                            save_dir.rstrip("/"), want], env=env, check=True)
+    finally:
+        if os.geteuid() != 0:
+            (base / "locked").chmod(0o700)
+            (base / "readonly/save").chmod(0o700)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--worker", nargs=2, metavar=("LIB", "ROOT"))
+    parser.add_argument("--save-dir-worker", nargs=4, metavar=("LIB", "USER", "SAVE_DIR", "WANT"))
     parser.add_argument("--windows-worker", nargs=2, metavar=("LIB", "ROOT"))
     parser.add_argument("--cc", default=os.environ.get("CC", "gcc"))
     parser.add_argument("--source", type=Path, default=ROOT / "host/nn_fs.c")
@@ -899,6 +960,9 @@ def main():
     args = parser.parse_args()
     if args.worker:
         process_worker(*args.worker)
+        return
+    if args.save_dir_worker:
+        save_dir_worker(*args.save_dir_worker)
         return
     if args.windows_worker:
         libpath, root = args.windows_worker
@@ -961,6 +1025,7 @@ def main():
         run_cases(ctypes.CDLL(str(libpath)), tmp, args.case)
         if args.case == "all":
             process_cases(libpath, tmp)
+            save_dir_cases(libpath, tmp)
     print("PASS: save commit HLE checks")
 
 

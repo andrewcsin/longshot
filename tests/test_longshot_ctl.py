@@ -513,6 +513,22 @@ class Sessions(unittest.TestCase):
         explicit = self.start(user=str(self.root / "explicit-user"))
         self.assertEqual(explicit.info()["user"], str(self.root / "explicit-user"))
 
+    def test_a_save_goes_to_the_runs_save_folder(self):
+        # (HOS_SAVE_DIR, a launcher profile's saves, host/save_dir.h: a run's copied save lands where the game will read it,
+        # not in the user folder, which may be another profile's)
+        repo = self.root / "checkout"
+        make_repo_save(repo, "kokiri-start")
+        profile = self.root / "profiles" / "two"
+        session = self.start(profile="test", repo_save="kokiri-start", repo=str(repo), env={"HOS_SAVE_DIR": str(profile)})
+        info = session.info()
+        self.assertTrue((profile / "save" / self.m.SAVE_USER / "slot_00").is_dir(), "copied into HOS_SAVE_DIR's saves")
+        self.assertFalse((Path(info["user"]) / "save" / self.m.SAVE_USER).exists(), "not into the user folder's")
+        self.assertEqual(info["environment"]["HOS_SAVE_DIR"], str(profile))
+        with self.assertRaisesRegex(self.m.Failed, "HOS_SAVE_DIR must be a whole path"):
+            self.start(profile="test", repo_save="kokiri-start", repo=str(repo), env={"HOS_SAVE_DIR": "relative"})
+        with self.assertRaisesRegex(self.m.Failed, "already holds saves"):
+            self.start(profile="test", repo_save="kokiri-start", repo=str(repo), env={"HOS_SAVE_DIR": str(profile)})
+
     def test_repo_save_launch(self):
         repo = self.root / "checkout"
         make_repo_save(repo, "kokiri-start")

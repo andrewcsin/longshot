@@ -139,6 +139,7 @@ Upscaler switches are in [upscalers](upscalers.md#switches).
 | `HOS_CONTROL=<socket>` | Start the [control bridge](control-bridge.md) |
 | `HOS_ENV_FILE=<path>`, `HOS_OPTIONS_FILE=<path>` | A test's own switches and settings files |
 | `HOS_SKIP_OPENING=1` | Skip the new-game opening |
+| `HOS_SAVE_DIR=<folder>` | Keep this run's saves (`save/<uid>/`, `save-work/`) in that folder, a launcher profile's, instead of the user folder's; everything else stays in the user folder. A whole path, made when missing; one that is not a whole path, cannot be made or cannot be written refuses the start (`start refused: save_dir_unusable: ...` in the log, exit 3, no crash: [a refused start](profiles.md#a-refused-start)), never the user folder's saves instead. Environment only (`longshot_env.txt` cannot set a `_DIR`). `longshot_bridge.start_session` copies a `--save` or `--repo-save` there when the run's env names it. The game folder says it can (`features=` lists `save_dir`) |
 | `HOS_OOT_CHEATS=1` | The Debug tab's tools (flight, free camera, teleport, inventory) |
 | `HOS_FIXED_TIME=<POSIX seconds>` | The game's clock starts there, so runs compare |
 | `HOS_LANGUAGE=<code>` | The game's language for this run |

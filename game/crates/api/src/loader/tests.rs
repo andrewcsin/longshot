@@ -351,42 +351,18 @@ fn the_note_goes_when_the_list_is_the_game_folders_or_not_there() {
 }
 
 #[test]
-fn the_old_list_is_imported_once_and_put_aside() {
+fn the_old_list_is_never_read() {
+    // (mods.json is the only list: longshot_mods.txt, the list of builds before it, is read by neither the game nor the
+    // build, and left as it is)
     let disk = Arc::new(MemDisk::new());
     files_mod(&disk, "a");
-    files_mod(&disk, "b");
     disk.make_dirs(Path::new("/u"));
-    disk.put("/g/longshot_mods.txt", "on b\r\noff a\ncheat infinite_rupees on\nnonsense\n");
-    let mut l = Loader::new(config(&disk, Vec::new()));
-    l.scan();
-    let ids: Vec<&str> = l.rows().iter().map(|r| r.id.as_str()).collect();
-    assert_eq!(ids, ["local/b", "local/a"]);
-    assert!(!l.rows()[1].enabled);
-    let text = disk.text("/u/mods.json").expect("written");
-    let list = ModsList::parse(text.as_bytes()).unwrap();
-    assert!(list.cheat("infinite_rupees", false));
-    assert_eq!(list.mods.len(), 2);
-    assert!(disk.get("/g/longshot_mods.txt").is_none());
-    assert!(disk.get("/g/longshot_mods.txt.imported").is_some(), "kept aside, never read again");
-}
-
-#[test]
-fn the_old_list_is_not_imported_beside_a_list() {
-    let disk = Arc::new(MemDisk::new());
-    files_mod(&disk, "a");
-    disk.put("/u/mods.json", "{\"mods\":[]}");
     disk.put("/g/longshot_mods.txt", "off a\n");
     let mut l = Loader::new(config(&disk, Vec::new()));
     l.scan();
     assert!(l.rows()[0].enabled);
+    assert!(disk.get("/u/mods.json").is_none());
     assert!(disk.get("/g/longshot_mods.txt").is_some());
-}
-
-#[test]
-fn old_list_lines() {
-    let (mods, cheats) = parse_old_list("on x y\noff z\ncheat k off\ncheat\nother\n");
-    assert_eq!(mods, [ListMod::new("local/x y", true), ListMod::new("local/z", false)]);
-    assert_eq!(cheats, [("k".to_owned(), false)]);
 }
 
 #[test]
@@ -567,7 +543,6 @@ fn safe_start_finds_no_players_mod_and_writes_nothing() {
     let disk = Arc::new(MemDisk::new());
     files_mod(&disk, "grass");
     disk.make_dirs(Path::new("/u"));
-    disk.put("/g/longshot_mods.txt", "off grass\n");
     let mut cfg = config(&disk, vec![clock as ModCtor]);
     cfg.options = Arc::new(MemOptions::with(&[("clock_on", "0")]));
     cfg.safe_start = true;
@@ -577,7 +552,6 @@ fn safe_start_finds_no_players_mod_and_writes_nothing() {
     assert_eq!(ids, ["system/clock"], "an always system mod alone");
     assert!(!l.rows()[0].enabled, "its legacy switch read");
     assert!(disk.get("/u/mods.json").is_none(), "read again at the next start, never written");
-    assert!(disk.get("/g/longshot_mods.txt").is_some(), "nor imported");
 }
 
 fn one_mod_tested(name: &str) -> Option<String> {

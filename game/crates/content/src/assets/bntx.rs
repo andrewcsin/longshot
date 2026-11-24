@@ -8,7 +8,7 @@
 //! block height of a level the first one's lowered to the level's rows (NVN's rule). Formats written: R8G8B8A8 and
 //! BC7, each unorm or sRGB; the image is the mod's, never the game's.
 //!
-//! BC7 blocks are encoded by the host's bc7enc (`host_sys::image::bc7_block`), the encoder and settings the C used.
+//! BC7 blocks are encoded by [`super::bc7`], the port of the bc7enc the C used, with the C's settings.
 
 use crate::bin::{put_u16, put_u32, put_u64};
 
@@ -439,7 +439,7 @@ fn halve(src: &[u8], w: u32, h: u32, srgb: Option<&[f32; 256]>) -> Vec<u8> {
 }
 
 /// A level's blocks in rows, from its pixels: RGBA8 as it is, BC7 a block of each 4x4 (the edge's pixels repeated past
-/// it), each encoded by the host's bc7enc (perceptual weights for an sRGB texture, linear for data).
+/// it), each encoded by bc7enc's port (perceptual weights for an sRGB texture, linear for data).
 fn encode(px: &[u8], w: u32, h: u32, bc7: bool, srgb: bool) -> Vec<u8> {
     if !bc7 {
         return px[..w as usize * h as usize * 4].to_vec();
@@ -458,7 +458,7 @@ fn encode(px: &[u8], w: u32, h: u32, bc7: bool, srgb: bool) -> Vec<u8> {
                     block[d..d + 4].copy_from_slice(&px[s..s + 4]);
                 }
             }
-            blocks.extend_from_slice(&host_sys::image::bc7_block(&block, srgb));
+            blocks.extend_from_slice(&super::bc7::block(&block, srgb));
         }
     }
     blocks

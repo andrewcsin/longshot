@@ -1,16 +1,17 @@
 //! The mods' own hook sites: the unsafe tier's slots.
 //!
 //! The engine's sites each have a flag and a slot of their own, named for the lifted code. A mod's site cannot: the
-//! game side is built before any mod is known. So a mod's site is a numbered slot of one pool, and the lift emits at
-//! it
+//! game side is built before any mod is known. So a mod's site is a numbered slot of one pool, which the build places
+//! as the site `modsite.s<k>` (the builder's `sites::modsites`): the lift emits at it what it emits at any site,
 //!
 //! ```c
-//! if (hos_modsite_on[k]) hos_modsite_call(c, k);      // an event or a filter
-//! hos_modsite_value[k]                                 // read by a data rule's C (mul_f32, scale_f32)
+//! if (hos_site_on_modsite_s<k>) hos_site_fn_modsite_s<k>(c);   // an event or a filter: the slot's trampoline,
+//!                                                             // which calls hos_modsite_call(c, k)
+//! hos_modsite_value_<k>                                       // read by a data rule's code (mul_f32, scale_f32)
 //! ```
 //!
-//! with `k` the slot the build gave it (the game folder's `mod_sites.txt` says which mod's site each is). A dormant
-//! slot costs a byte load and a predicted branch. The call reads the site's arguments from the registers as the
+//! with `k` the slot the build gave it (the game folder's `mod_sites.txt` says which mod's site each is). Those
+//! symbols are made by `build.rs`, one set a slot. A dormant slot costs a byte load and a predicted branch. The call reads the site's arguments from the registers as the
 //! slot's definition says, hands them to the one handler (the mod API's hooks service), and writes back what a filter
 //! changed: registers only, never memory. The handler is called on whatever thread reached the site; it decides what
 //! may run there.
@@ -18,7 +19,7 @@
 #![allow(non_upper_case_globals)]
 
 use core::ffi::c_int;
-use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicPtr, AtomicU8, AtomicU32, Ordering};
 use std::sync::{Arc, RwLock};
 
 use guest::GuestCtx;
@@ -29,12 +30,8 @@ pub const SLOTS: usize = 256;
 /// Arguments one slot reads at most.
 pub const ARGS: usize = 8;
 
-/// The flags the lifted code reads.
-#[unsafe(no_mangle)]
-pub static hos_modsite_on: [AtomicU8; SLOTS] = [const { AtomicU8::new(0) }; SLOTS];
-/// The data rules' factors (a float's bits; 0 off) the lifted code reads.
-#[unsafe(no_mangle)]
-pub static hos_modsite_value: [AtomicU32; SLOTS] = [const { AtomicU32::new(0) }; SLOTS];
+// (each slot's flag, trampoline and value, and the tables ON and VALUE of them)
+include!(concat!(env!("OUT_DIR"), "/modsite_gen.rs"));
 
 /// An argument's type, as a site's `args` names it (`"x19:ptr:anim"`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -234,14 +231,14 @@ pub fn set_handler(h: Option<ModsiteHandler>) {
 
 /// Turns a slot on or off (its flag: one store).
 pub fn enable(slot: u32, on: bool) {
-    if let Some(f) = hos_modsite_on.get(slot as usize) {
+    if let Some(f) = ON.get(slot as usize) {
         f.store(u8::from(on), Ordering::Release);
     }
 }
 
 /// A data rule's factor (0: off), one atomic store of the float's bits.
 pub fn set_value(slot: u32, v: f32) {
-    if let Some(c) = hos_modsite_value.get(slot as usize) {
+    if let Some(c) = VALUE.get(slot as usize) {
         c.store(v.to_bits(), Ordering::Relaxed);
     }
 }
@@ -317,7 +314,25 @@ mod tests {
         assert_eq!(r, 7);
         assert_eq!(raw.x[1], 5, "read as a u32, written back as a w write");
         assert_eq!(raw.vreg[0], [u64::from(2.0f32.to_bits()), 0]);
+        // (the slot's trampoline, which the lifted hook calls, is the same call)
+        let tramp = hos_site_fn_modsite_s200.load(Ordering::Relaxed);
+        // SAFETY: the generated trampoline, of this type.
+        let f = unsafe { std::mem::transmute::<*mut (), unsafe extern "C" fn(*mut Ctx) -> c_int>(tramp) };
+        // SAFETY: a context of ours.
+        assert_eq!(unsafe { f(&raw mut raw) }, 7);
         assert_eq!(define(256, &[]), Err(DefineError::Slot(256)));
+    }
+
+    #[test]
+    fn each_slots_symbols_are_the_ones_the_build_places() {
+        assert_eq!(ON.len(), SLOTS);
+        enable(7, true);
+        assert_eq!(hos_site_on_modsite_s7.load(Ordering::Relaxed), 1);
+        enable(7, false);
+        set_value(255, 0.5);
+        assert_eq!(hos_modsite_value_255.load(Ordering::Relaxed), 0.5f32.to_bits());
+        set_value(255, 0.0);
+        assert!(!hos_site_fn_modsite_s201.load(Ordering::Relaxed).is_null());
         assert_eq!(define(1, &[Arg { reg: b'x', n: 31, ty: ArgType::Ptr }]), Err(DefineError::Register(0)));
     }
 }

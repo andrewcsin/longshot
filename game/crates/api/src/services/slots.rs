@@ -61,22 +61,10 @@ impl<T> Slots<T> {
         self.items[i].as_mut().filter(|s| &s.owner == owner).map(|s| &mut s.value)
     }
 
-    /// The object of a live handle, whoever owns it, with its owner.
-    pub(crate) fn any(&self, h: Handle) -> Option<(&ModId, &T)> {
-        let i = self.index(h)?;
-        self.items[i].as_ref().map(|s| (&s.owner, &s.value))
-    }
-
     /// A live handle of `owner`'s taken out: its object.
     pub(crate) fn remove(&mut self, owner: &ModId, h: Handle) -> Option<T> {
         let i = self.index(h)?;
         if self.items[i].as_ref().is_some_and(|s| &s.owner == owner) { self.items[i].take().map(|s| s.value) } else { None }
-    }
-
-    /// A live handle taken out, whoever owns it.
-    pub(crate) fn remove_any(&mut self, h: Handle) -> Option<(ModId, T)> {
-        let i = self.index(h)?;
-        self.items[i].take().map(|s| (s.owner, s.value))
     }
 
     /// Every object of `owner`'s taken out, with its handle.

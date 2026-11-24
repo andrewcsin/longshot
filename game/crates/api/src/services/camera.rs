@@ -50,7 +50,6 @@ pub(crate) struct CameraService {
     proj_frame: i64,
     /// The picture's width over its height (the renderer's: 16:9 until it says).
     pub(crate) aspect: f64,
-    pub(crate) watching: bool,
 }
 
 impl Default for CameraService {
@@ -64,7 +63,6 @@ impl Default for CameraService {
             proj: Projection::default(),
             proj_frame: -1,
             aspect: 16.0 / 9.0,
-            watching: false,
         }
     }
 }

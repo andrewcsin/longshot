@@ -101,11 +101,6 @@ impl Row {
     fn built(&self) -> bool {
         (self.slot.is_some() || !self.engine.is_empty()) && !self.refused
     }
-
-    /// The site's name as a clash names it: the game's site it hooks, else its own.
-    fn site_name(&self) -> &str {
-        if self.engine.is_empty() { &self.name } else { &self.engine }
-    }
 }
 
 /// One visit told in place (a serial site reached on the main thread): the slot's argument values, and the answer

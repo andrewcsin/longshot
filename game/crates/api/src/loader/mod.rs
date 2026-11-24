@@ -3,19 +3,25 @@
 //!
 //! - [`list`]: `mods.json`'s text; [`trust`]: `mods-trust.json`'s; [`resolve`]: which mods load and in which order;
 //!   [`switch`]: the ExeFS patches' switches at a start.
-//! - [`Loader`]: at the start, every mod found ([`Loader::start`]): folders of the emulators' layout (`romfs`, `exefs`,
-//!   `cheats`, an `exefs_patches` set), folders with `mod.json`, packages (`.lsmod`, a `.zip` with `mod.json` at its
-//!   root), Longshot's system mods (native ones from the compile-time list, script ones from `system_mods/`), one row
-//!   each, in the list's order (system mods first). Each frame at the acquire phase ([`Loader::frame`]): the Mods tab's
+//! - [`Loader`]: at the start, every mod found ([`Loader::scan`], on the host's main thread from `game_init`, before
+//!   the guest's first instruction): folders of the emulators' layout (`romfs`, `exefs`, `cheats`, an `exefs_patches`
+//!   set), folders with `mod.json`, packages (`.lsmod`, a `.zip` with `mod.json` at its root), Longshot's system mods
+//!   (native ones from the compile-time list, script ones from `system_mods/`), one row each, in the list's order
+//!   (system mods first); the manifests resolved, the ExeFS patches' state against the build's list, and the Mods
+//!   tab's first rows. At the first acquire phase ([`Loader::start`]) the services are told the mods and their grants,
+//!   and the mods with code are prepared to start. Each frame at the acquire phase ([`Loader::frame`]): the Mods tab's
 //!   edits, the permission prompt's answers, one mod's start (in load order), the native mods' frames, the switches
 //!   that take effect at once, and the mods that stopped reaped.
+//! - What `game/mods.c` did besides the list, the loader's now: `mods.json` carried from the game folder into the user
+//!   folder once, `modcache/mods_json.txt` naming the list's place for the builder, `longshot_mods.txt` (the list of
+//!   builds before `mods.json`) read once and put aside.
 //!
-//! What a row's files are served as (the RomFS layers, archives, the size table), the ExeFS patches' state against the
-//! build's list, cheats and hot reload are the content layer's and the builder's: the loader says which mods are on and
-//! loaded ([`Loader::loads`]), in order.
+//! What a row's files are served as (the RomFS layers, archives, the size table) is the content layer's: the loader
+//! publishes the start's layers from the mods that load ([`Loader::publish_layers`]), in the list's order. Cheats are
+//! the cheats system mod's; hot reload is not ported.
 //!
-//! Script mods start through [`ScriptHost`]; native system mods through [`Mod`]. Everything here runs on the main
-//! thread; the Mods tab's thread reads a published snapshot ([`TabHandle`]) and queues its edits there.
+//! Script mods start through [`ScriptHost`]; native system mods through [`Mod`]. After the scan everything here runs
+//! on the main thread; the Mods tab's thread reads a published snapshot ([`TabHandle`]) and queues its edits there.
 
 pub mod list;
 pub mod resolve;
@@ -45,6 +51,12 @@ pub use tab::{ControlRow, Edit, PageStatus, TabHandle, TabRow, TabSnapshot};
 pub const MANIFEST_MAX: usize = crate::json::MAX;
 /// How deep a mod may sit in the mods folder (`<mods>/contents/<title id>/<name>/romfs`).
 pub const FIND_DEPTH: usize = 4;
+/// The list of builds before `mods.json`, in the game folder: read once when there is no `mods.json`.
+pub const OLD_LIST: &str = "longshot_mods.txt";
+/// Its most bytes read (and the build's note's).
+const OLD_LIST_MAX: usize = 16 << 20;
+/// The build's note of where the list is, in the game folder's `modcache/`.
+pub const LIST_NOTE: &str = "mods_json.txt";
 
 /// A package: a mod in one file, read by the content layer's archive reader (`content::archive`).
 pub trait Package {
@@ -104,6 +116,10 @@ pub struct LoaderConfig {
     pub native: Vec<ModCtor>,
     /// Safe start (`HOS_NO_MODS`): only the `always` system mods, and `mods.json` read, never written.
     pub safe_start: bool,
+    /// The run has a list of its own (`HOS_OPTIONS_FILE` or `HOS_MODS_LIST`: a test, a script, a launcher's
+    /// instance): the game folder's `mods.json` is not carried, the build's note is left as it is, and
+    /// `longshot_mods.txt` is not imported.
+    pub own_list: bool,
     /// An environment switch's value (`host_sys::paths::switch`).
     pub switch: fn(&str) -> Option<String>,
     /// Whether a player's script may start now: the game is confined, or its sandbox was turned off on purpose.
@@ -234,6 +250,9 @@ pub struct Row {
     pub root: Option<PathBuf>,
     /// The grants it started with.
     pub start_grants: Grants,
+    /// Its `"granted"` list as the start read it (`mods.json`'s merged with the trust file's unsafe ones), given to the
+    /// permissions service at the first acquire phase.
+    listed_granted: Option<String>,
     chosen: Option<usize>,
     reason: Option<OffReason>,
     running: bool,
@@ -266,6 +285,7 @@ impl Row {
             switch_on: enabled,
             root: None,
             start_grants: Grants::default(),
+            listed_granted: None,
             chosen: None,
             reason: None,
             running: false,
@@ -321,6 +341,24 @@ pub struct Loader {
     edits_done: u64,
     /// The system mods found, before the list puts them first (with their `legacySwitch`).
     pending_systems: Vec<(Row, Option<String>)>,
+    /// [`Loader::scan`] ran.
+    scanned: bool,
+    /// The order and the switches at the start ([`Loader::changed`] compares with it).
+    start_key: u64,
+}
+
+/// The order and the switches with no row: FNV-1a's offset basis (`game/mods.c`'s `MODS_KEY_NONE`).
+const KEY_NONE: u64 = 0xcbf2_9ce4_8422_2325;
+/// FNV-1a's 64-bit prime.
+const KEY_PRIME: u64 = 0x0000_0100_0000_01b3;
+
+/// Whether two host paths name the same file, as the C compared them (any case on Windows).
+fn same_path(a: &Path, b: &Path) -> bool {
+    if cfg!(windows) {
+        a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy())
+    } else {
+        a == b
+    }
 }
 
 fn log(text: &str) {
@@ -372,6 +410,8 @@ impl Loader {
             tab_dirty: true,
             edits_done: 0,
             pending_systems: Vec::new(),
+            scanned: false,
+            start_key: KEY_NONE,
         }
     }
 
@@ -423,30 +463,76 @@ impl Loader {
 
     // ---- the start ----
 
-    /// The start: the mods found, the list read, the system mods put first, the manifests resolved and their starts
-    /// prepared (a script starts at the next frames, one a frame, in load order). With no mod of the player's and no
-    /// system mod that loads without one, nothing is read.
-    pub fn start(&mut self, main: &MainThread, services: &mut Services) {
-        if !self.cfg.safe_start && self.cfg.disk.kind(&self.cfg.mods_dir) == Some(EntryKind::Dir) {
+    /// The start's finding part, which needs no main thread: `game_init` runs it on the host's main thread, after the
+    /// RomFS index and before the guest's first instruction, so the mods' files are served from the game's first read
+    /// and the Mods tab has rows before the first frame. The game folder's list carried into the user folder and the
+    /// build's note written; the mods found, the list read (`longshot_mods.txt` imported when there is none), the system
+    /// mods put first, the manifests resolved, the ExeFS patches' state read, and the tab's first snapshot published.
+    /// Once: a second call does nothing.
+    pub fn scan(&mut self) {
+        if std::mem::replace(&mut self.scanned, true) {
+            return;
+        }
+        self.carry_list();
+        self.note_list();
+        let dir_there = !self.cfg.safe_start && self.cfg.disk.kind(&self.cfg.mods_dir) == Some(EntryKind::Dir);
+        if dir_there {
             let dir = self.cfg.mods_dir.clone();
             self.find_mods(&dir, "", 0);
             self.merge_ids();
+            if self.rows.is_empty() {
+                log(&format!(
+                    "mods: none in {} (a mod: <name>/romfs, <name>/exefs, <name>/cheats, or a folder or package with mod.json)",
+                    self.cfg.mods_dir.display()
+                ));
+            } else {
+                log(&format!("mods: {} mods from {}", self.rows.len(), self.cfg.mods_dir.display()));
+            }
         }
         let player_mods = !self.rows.is_empty();
         self.scan_systems(player_mods);
         if self.rows.is_empty() && self.pending_systems.is_empty() {
-            if player_mods || self.cfg.disk.kind(&self.cfg.mods_dir).is_some() {
-                log(&format!("mods: none in {}", self.cfg.mods_dir.display()));
-            }
-            self.publish(services);
+            self.start_key = self.state_key();
+            self.publish_rows(None);
             return;
         }
         self.read_trust();
         self.read_state();
         self.put_systems();
-        self.resolve_manifests(main, services);
+        self.resolve_scan();
         for r in &mut self.rows {
             r.start_enabled = r.enabled;
+        }
+        self.start_key = self.state_key();
+        self.publish_rows(None);
+    }
+
+    /// The start's part that needs the services, at the first acquire phase: each manifest mod's settings declared (a
+    /// native one's), its grants listed and its manifest given, and each mod the scan chose with code prepared to
+    /// start (a script starts at the next frames, one a frame, in load order). Runs [`Loader::scan`] first when it has
+    /// not run.
+    pub fn start(&mut self, main: &MainThread, services: &mut Services) {
+        self.scan();
+        for i in 0..self.rows.len() {
+            if !self.rows[i].is_manifest() {
+                continue;
+            }
+            let id = self.rows[i].id.clone();
+            if let RowKind::NativeSystem(k) = self.rows[i].kind {
+                // (a native mod's settings: the game's own, its rows the menu's)
+                let m = (self.natives[k].ctor)();
+                let ver = Version::parse(&m.manifest().version, false).unwrap_or_default();
+                services.settings.get_mut().declare_native(&id, ver, &m.manifest().settings);
+            }
+            let system = self.rows[i].system;
+            services.perms.get_mut().listed(&id, self.rows[i].listed_granted.as_deref(), system);
+            services.set_manifest(&ModId::new(id.as_str()), self.manifest(&id));
+        }
+        let mut pending: Vec<usize> =
+            (0..self.rows.len()).filter(|&i| self.rows[i].state == State::Pending && self.rows[i].chosen.is_some()).collect();
+        pending.sort_by_key(|&i| self.rows[i].load_order);
+        for i in pending {
+            self.prepare(main, services, i);
         }
         self.publish(services);
     }
@@ -747,6 +833,7 @@ impl Loader {
     fn read_state(&mut self) {
         self.rows.sort_by(|a, b| a.id.to_ascii_lowercase().cmp(&b.id.to_ascii_lowercase()));
         let path = self.cfg.list_path.clone();
+        let mut imported = false;
         match self.cfg.disk.read(&path, list::LIST_MAX - 1) {
             Ok(text) => match ModsList::parse(&text) {
                 Ok(l) => {
@@ -763,7 +850,10 @@ impl Loader {
                 }
             },
             Err(crate::disk::DiskError::Missing) => {
-                log(&format!("mods: no list yet ({}): every mod is on, in the order of the folders' names", path.display()));
+                imported = self.read_old_list();
+                if !imported {
+                    log(&format!("mods: no list yet ({}): every mod is on, in the order of the folders' names", path.display()));
+                }
             }
             Err(e) => {
                 self.list_bad = true;
@@ -780,6 +870,104 @@ impl Loader {
             }
         }
         self.sync_tab();
+        if imported && self.write_state() {
+            // (read once: the old file is put aside, so nothing brings its list back)
+            let old = self.cfg.game_dir.join(OLD_LIST);
+            let aside = self.cfg.game_dir.join(format!("{OLD_LIST}.imported"));
+            let moved = self.cfg.disk.rename(&old, &aside);
+            log(&format!(
+                "mods: the order and the switches of {} are in {} now, where they are kept from here on; the old file {}",
+                old.display(),
+                path.display(),
+                if moved {
+                    "is kept as longshot_mods.txt.imported and never read again"
+                } else {
+                    "could not be renamed, and is read again only if mods.json goes missing"
+                }
+            ));
+        }
+    }
+
+    /// `longshot_mods.txt` in the game folder, the list of builds before `mods.json`, read into the list when there is
+    /// none: a line a mod, `on <name>` or `off <name>` (its id `local/<name>`), and `cheat <key> on|off`. Not with a
+    /// list of the run's own, nor in Safe start. `true` when it was read.
+    fn read_old_list(&mut self) -> bool {
+        if self.cfg.own_list || self.cfg.safe_start {
+            return false;
+        }
+        let Ok(bytes) = self.cfg.disk.read(&self.cfg.game_dir.join(OLD_LIST), OLD_LIST_MAX) else { return false };
+        let (mods, cheats) = parse_old_list(&String::from_utf8_lossy(&bytes));
+        self.list.mods.extend(mods);
+        for (key, on) in cheats {
+            self.list.set_cheat(&key, on);
+        }
+        true
+    }
+
+    /// The game folder's `mods.json` copied into the user folder once (`game/mods.c`'s `carry_state`), as the settings
+    /// are (`host/options_path.c`): a player who started the game by itself and starts it through the launcher keeps
+    /// their order and switches. Only when the list is elsewhere and not there yet, only a file that is a list, and the
+    /// game folder's copy is left as it is (the list again when the game is started by itself). A user folder that
+    /// cannot be written: this run reads and keeps the game folder's.
+    fn carry_list(&mut self) {
+        let beside = self.cfg.game_dir.join("mods.json");
+        let disk = Arc::clone(&self.cfg.disk);
+        let to = self.cfg.list_path.clone();
+        if self.cfg.own_list || self.cfg.safe_start || same_path(&beside, &to) || disk.kind(&to).is_some() || disk.kind(&beside).is_none() {
+            return;
+        }
+        let text = match disk.read(&beside, list::LIST_MAX - 1) {
+            Ok(t) => t,
+            Err(e) => {
+                log(&format!("mods: {} is not a list of mods ({e}): not copied to {}", beside.display(), to.display()));
+                return;
+            }
+        };
+        if let Err(why) = ModsList::parse(&text) {
+            log(&format!("mods: {} is not a list of mods ({why}): not copied to {}", beside.display(), to.display()));
+            return;
+        }
+        if disk.write_atomic(&to, &text) {
+            log(&format!(
+                "mods: the list in {} was copied to {}, where every build the launcher starts reads it now (the game folder's copy \
+                 is left as it is: it is the list when the game is started by itself)",
+                beside.display(),
+                to.display()
+            ));
+        } else {
+            log(&format!("mods: {} could not be copied to {}: this run keeps the game folder's", beside.display(), to.display()));
+            self.cfg.list_path = beside;
+        }
+    }
+
+    /// `modcache/mods_json.txt`: where the list is, for a build of the game, which is given the game folder only
+    /// (`game/mods.c`'s `note_state_file`; the builder's `game-files` `list_file` follows it). Written when the list is
+    /// elsewhere and there; taken away when it is the game folder's, or not there yet (no mods, none switched: a start
+    /// with no mods writes nothing into the game folder). Left as it is with a list of the run's own.
+    fn note_list(&self) {
+        if self.cfg.own_list {
+            return;
+        }
+        let disk = &self.cfg.disk;
+        let note = self.cfg.cache_dir.join(LIST_NOTE);
+        let list = &self.cfg.list_path;
+        let text = list.to_str().map(|p| format!("{p}\n"));
+        let Some(text) = text.filter(|_| !same_path(&self.cfg.game_dir.join("mods.json"), list) && disk.kind(list).is_some()) else {
+            if disk.kind(&note).is_some() {
+                disk.remove_file(&note);
+            }
+            return;
+        };
+        if disk.read(&note, OLD_LIST_MAX).is_ok_and(|now| now == text.as_bytes()) {
+            return;
+        }
+        if !(disk.make_dirs(&self.cfg.cache_dir) && disk.write_atomic(&note, text.as_bytes())) {
+            log(&format!(
+                "mods: cannot write {}: a build of the game that is not told the user folder does not find {}",
+                note.display(),
+                list.display()
+            ));
+        }
     }
 
     /// The system mods first in the tab's list, each on as `mods.json` says; else, once, as its `legacySwitch`'s line
@@ -940,6 +1128,8 @@ impl Loader {
         self.sync_tab();
         self.list_bad = false;
         self.unsaved = false;
+        // (a list this write made first: the build is told now, not at the next start)
+        self.note_list();
         true
     }
 
@@ -1062,19 +1252,16 @@ impl Loader {
         (idx, r)
     }
 
-    fn resolve_manifests(&mut self, main: &MainThread, services: &mut Services) {
+    /// The manifests resolved, with no service: each manifest row's pin and grants read, its state when it does not
+    /// load, the resolver's choice and load order, and the rows with code marked to start ([`State::Pending`], prepared
+    /// by [`Loader::start`]).
+    fn resolve_scan(&mut self) {
         // (each manifest row listed: its pin and its grants, mods.json's merged with the trust file's unsafe ones)
         for i in 0..self.rows.len() {
             if !self.rows[i].is_manifest() {
                 continue;
             }
             let id = self.rows[i].id.clone();
-            if let RowKind::NativeSystem(k) = self.rows[i].kind {
-                // (a native mod's settings: the game's own, its rows the menu's)
-                let m = (self.natives[k].ctor)();
-                let ver = Version::parse(&m.manifest().version, false).unwrap_or_default();
-                services.settings.get_mut().declare_native(&id, ver, &m.manifest().settings);
-            }
             let entry = self.list.entry(&id).cloned();
             let mut granted = trust::granted(
                 entry.as_ref().and_then(|e| e.raw("granted")),
@@ -1092,14 +1279,13 @@ impl Loader {
             }
             let r = &mut self.rows[i];
             r.had_granted = granted.is_some();
-            services.perms.get_mut().listed(&id, granted.as_deref(), r.system);
+            r.listed_granted = granted;
             let path = r.path.clone();
             if matches!(r.kind, RowKind::Manifest { package: false })
                 && [path.join("romfs"), path.join("patches")].iter().any(|p| self.cfg.disk.kind(p) == Some(EntryKind::Dir))
             {
                 self.rows[i].files = true;
             }
-            services.set_manifest(&ModId::new(id.as_str()), self.manifest(&id));
         }
         let mut list = Vec::new();
         for i in 0..self.rows.len() {
@@ -1151,14 +1337,14 @@ impl Loader {
             let Some(i) = self.row(&id) else { continue };
             self.rows[i].chosen = Some(fi);
             self.rows[i].load_order = k;
-            services.set_manifest(&ModId::new(id.as_str()), self.found[fi].manifest.clone());
             let m = Arc::clone(self.found[fi].manifest.as_ref().expect("chosen"));
             if m.runtime.is_none() && self.found[fi].native.is_none() {
                 log(&format!("mods: {id} {}: loads (no script)", m.version));
                 self.rows[i].set(State::Content, "");
                 continue;
             }
-            self.prepare(main, services, i);
+            // (prepared at the first acquire phase, with the services: its grants checked, its package unpacked)
+            self.rows[i].set(State::Pending, "");
         }
         self.decide_live();
     }
@@ -1257,6 +1443,9 @@ impl Loader {
         let c = self.rows[i].chosen.expect("chosen");
         let root = if self.found[c].native.is_some() {
             Ok(PathBuf::new())
+        } else if let Some(root) = self.rows[i].root.clone() {
+            // (a package the start unpacked already, for its RomFS files)
+            Ok(root)
         } else if self.found[c].package {
             self.unpack(c)
         } else {
@@ -1887,7 +2076,7 @@ impl Loader {
 
     /// The Mods tab's two lines of a row: what it is, and what keeps it off or what it does.
     #[must_use]
-    pub fn texts(&self, i: usize, services: &Services) -> (String, String) {
+    pub fn texts(&self, i: usize, services: Option<&Services>) -> (String, String) {
         let r = &self.rows[i];
         if let RowKind::Files { romfs, exefs, cheats } = r.kind {
             let mut has = Vec::new();
@@ -1938,7 +2127,7 @@ impl Loader {
             State::Off => String::new(),
             State::Content => self.files_note(r).into(),
             State::Running => {
-                let claims = services.claims.borrow().note(&r.id);
+                let claims = services.map(|s| s.claims.borrow().note(&r.id)).unwrap_or_default();
                 if claims.is_empty() { "Running.".into() } else { format!("Running. {claims}") }
             }
             State::Failed => format!("Did not start: {}.", r.why),
@@ -1974,9 +2163,45 @@ impl Loader {
 
     /// The Mods tab's snapshot built and published for the menu's thread.
     fn publish(&mut self, services: &Services) {
+        self.publish_rows(Some(services));
+    }
+
+    /// The snapshot, with the services' parts (a page's settings and permissions, the prompt) when they are made: the
+    /// scan publishes one without them.
+    fn publish_rows(&mut self, services: Option<&Services>) {
         let rows = (0..self.rows.len()).map(|i| tab::row_of(self, i, services)).collect();
-        self.tab.publish(TabSnapshot { rows, edits: self.edits_done, prompt: services.perms.borrow().prompt_view(|id| self.manifest(id)) });
+        let prompt = services.and_then(|s| s.perms.borrow().prompt_view(|id| self.manifest(id)));
+        self.tab.publish(TabSnapshot {
+            rows,
+            edits: self.edits_done,
+            prompt,
+            changed: self.changed(),
+            list_bad: self.list_bad,
+            unsaved: self.unsaved,
+        });
         self.tab_dirty = false;
+    }
+
+    /// The order and the switches that take effect at the next start as one number (FNV-1a over each row's id and
+    /// switch, `game/mods.c`'s `state_key`): what the restart question compares with the start's. A live row's switch
+    /// takes effect at once, so it counts as neither on nor off.
+    fn state_key(&self) -> u64 {
+        let mut h = KEY_NONE;
+        for r in &self.rows {
+            for b in r.id.bytes() {
+                h = (h ^ u64::from(b)).wrapping_mul(KEY_PRIME);
+            }
+            let switch = if r.live { 0x102 } else if r.enabled { 0x101 } else { 0x100 };
+            h = (h ^ switch).wrapping_mul(KEY_PRIME);
+        }
+        h
+    }
+
+    /// 0 while the order and the switches are the start's, else a number for them (the menu's restart question).
+    #[must_use]
+    pub fn changed(&self) -> u64 {
+        let k = self.state_key();
+        if k == self.start_key { 0 } else { k | 1 }
     }
 
     pub(crate) fn found_of(&self, i: usize) -> Option<(&ModManifest, bool)> {
@@ -1984,6 +2209,29 @@ impl Loader {
         let f = r.chosen.map(|c| &self.found[c]).or_else(|| self.found.iter().find(|f| f.ok() && f.id == r.id))?;
         Some((f.manifest.as_deref()?, f.package))
     }
+}
+
+/// `longshot_mods.txt`'s lines: each mod's entry (`on <name>` or `off <name>`, its id `local/<name>`) in the file's
+/// order, and each cheat's switch (`cheat <key> on|off`, a key of at most 63 bytes). Other lines are left out.
+#[must_use]
+pub fn parse_old_list(text: &str) -> (Vec<ListMod>, Vec<(String, bool)>) {
+    let mut mods = Vec::new();
+    let mut cheats = Vec::new();
+    for line in text.split(['\r', '\n']) {
+        if let Some(name) = line.strip_prefix("on ") {
+            mods.push(ListMod::new(format!("local/{name}"), true));
+        } else if let Some(name) = line.strip_prefix("off ") {
+            mods.push(ListMod::new(format!("local/{name}"), false));
+        } else if let Some(rest) = line.strip_prefix("cheat ") {
+            let mut parts = rest.split_whitespace();
+            if let (Some(key), Some(switch)) = (parts.next(), parts.next())
+                && key.len() <= 63
+            {
+                cheats.push((key.to_owned(), switch == "on"));
+            }
+        }
+    }
+    (mods, cheats)
 }
 
 /// Why a `mod.json` is refused, as its row says: `mod.json, <field>: <why>` (`mod.json: <why>` for the file).

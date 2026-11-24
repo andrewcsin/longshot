@@ -11,7 +11,7 @@ use crate::locations::Location;
 /// update's LR, as the update had it.
 pub fn cct_change_position(caller: &mut impl Caller, controller: u64, arg: u64, lr: u64) -> Result<(), GameCallError> {
     let f = call::func(Location::actors_cctChangePosition)?;
-    caller.call_with(f, CallOpts { sp: arg, lr, ..CallOpts::default() }, &[controller, arg])?;
+    caller.call_with(f, CallOpts { sp: arg, lr: Some(lr), ..CallOpts::default() }, &[controller, arg])?;
     Ok(())
 }
 

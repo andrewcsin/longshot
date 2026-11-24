@@ -4,11 +4,6 @@
 //! The writes expect the caller to have sized the buffer already (they write into a file being laid out), and panic
 //! when it has not: that is a bug of the writer, never something a file can cause.
 
-/// The byte at `at`.
-pub(crate) fn u8_at(b: &[u8], at: usize) -> Option<u8> {
-    b.get(at).copied()
-}
-
 /// The `N` bytes at `at`.
 pub(crate) fn array_at<const N: usize>(b: &[u8], at: usize) -> Option<[u8; N]> {
     b.get(at..at.checked_add(N)?)?.try_into().ok()
@@ -27,11 +22,6 @@ pub(crate) fn u32_at(b: &[u8], at: usize) -> Option<u32> {
 /// The little-endian u64 at `at`.
 pub(crate) fn u64_at(b: &[u8], at: usize) -> Option<u64> {
     array_at(b, at).map(u64::from_le_bytes)
-}
-
-/// The `len` bytes at `at`.
-pub(crate) fn slice_at(b: &[u8], at: usize, len: usize) -> Option<&[u8]> {
-    b.get(at..at.checked_add(len)?)
 }
 
 /// The NUL-terminated string starting at `at` (without its NUL), `None` when it has no NUL before the end.

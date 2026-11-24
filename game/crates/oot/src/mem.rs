@@ -87,8 +87,8 @@ pub fn write<T: Scalar>(base: u64, off: u64, v: T) -> bool {
     let mut b = [0u8; 8];
     v.to_le(&mut b[..T::SIZE]);
     match T::SIZE {
-        4 if a % 4 == 0 => guest::GuestPtr::<u32>::new(a).write(u32::from_le(&b[..4])).is_ok(),
-        8 if a % 8 == 0 => guest::GuestPtr::<u64>::new(a).write(u64::from_le(&b[..8])).is_ok(),
+        4 if a % 4 == 0 => guest::GuestPtr::<u32>::new(a).write(u32::from_le_bytes([b[0], b[1], b[2], b[3]])).is_ok(),
+        8 if a % 8 == 0 => guest::GuestPtr::<u64>::new(a).write(u64::from_le_bytes(b)).is_ok(),
         _ => guest::write_bytes(a, &b[..T::SIZE]).is_ok(),
     }
 }

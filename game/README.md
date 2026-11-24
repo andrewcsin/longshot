@@ -116,8 +116,10 @@ What stands in for something not in this tree yet, or binds what will move:
   `game_host.h`.
 - `game.h` is one header for both host and renderer; every function in it is `longshot-game`'s.
 - The Mods tab: the permission prompt and a script mod's page are in the snapshot (`game_mods_snapshot`) but not drawn
-  until the mod API branch's page drawing joins; a page's frame times are 0. `MkwVkHost` version 50 lacks `ui_snapshot`
-  and `ui_post` until the UI channel is ported (DESIGN.md, Still to port 3).
+  until the mod API branch's page drawing joins; a page's frame times are 0.
+- The mods' UI: a World root is drawn over the picture and never hidden by the scene (`gpu/vk/modui_world_off.cpp`:
+  the world layer's depth test and labels are not in this tree), and a click on a mod's window also reaches the game
+  while no menu is open (`host/display.c` does not handle `MKWVK_UI_RECT_MSG` yet).
 - Host functions the Rust needs that the host's C did not have, in `host/game_host.h` (or the host headers it
   re-exports): `game_run` (`host/game_call.c`, a call on a hook's context with no registers put back); `hos_locations_resolved`, the build's named
   locations, which the lift writes into `gen/locations.c` from the build's `locations.toml`; `hos_input_movie_clock`

@@ -602,9 +602,9 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
     fsx::write_if_changed(&p.out.join("longshot_version.txt"), version.as_bytes())?;
     let mut record = Record::new(&release, &o.game, &o.upscalers, o.user.as_deref());
     record.accepted = folder::Accepted::of(&o.licenses);
-    record.id = Record::id_for(&p.out);
-    record.write(&p.out)?;
     let (data, cache) = (layout::data_root(crate::env_os), layout::cache_root(crate::env_os));
+    record.id = Record::id_for(&p.out, &data);
+    record.write(&p.out)?;
     folder::Accepted::note_here(&data, &cache, &p.out, &record.id, &record.accepted);
     // (the store's own clean-up: objects no build used for two weeks, then the oldest past 8 GB)
     let store = build_compile::store::Store::open(&p.stores.compile());

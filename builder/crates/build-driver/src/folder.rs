@@ -610,23 +610,31 @@ impl Accepted {
     /// another folder, the first one still there, accepts none.
     pub fn here(data: &Path, cache: &Path, out: &Path) -> Vec<Accepted> {
         let id = Record::read(out).map(|r| r.id).unwrap_or_default();
-        let by_id = (!id.is_empty())
-            .then(|| std::fs::read(Self::note(data, &id)).ok())
+        let by_id = valid_id(&id)
+            .then(|| read_license_note(data, &id))
             .flatten()
-            .and_then(|b| serde_json::from_slice::<Note>(&b).ok())
-            .filter(|n| {
-                crate::layout::game_folder(&n.folder) == crate::layout::game_folder(out)
-                    || Record::read(&n.folder).map(|r| r.id).ok().as_deref() != Some(id.as_str())
-            })
+            .filter(|n| same_folder(&n.folder, out) || !holds_id(&n.folder, &id))
             .map(|n| n.accepted);
         by_id
             .or_else(|| std::fs::read(Self::old_note(cache, out)).ok().and_then(|b| serde_json::from_slice(&b).ok()))
             .unwrap_or_default()
     }
 
+    /// Whether id `id`'s note on this PC was written for another game folder that still holds a record of that id
+    /// (`out` a copy of it, record and all): that note is the other folder's, never `out`'s to take or write over.
+    fn noted_elsewhere(data: &Path, out: &Path, id: &str) -> bool {
+        valid_id(id)
+            && read_license_note(data, id).is_some_and(|n| !same_folder(&n.folder, out) && holds_id(&n.folder, id))
+    }
+
     /// `accepted` noted on this PC for game folder `out`, of record id `id` (a build that cannot write it says nothing:
-    /// the next update builds without what it covers, and says so). An earlier builder's note in `cache` goes.
+    /// the next update builds without what it covers, and says so). An earlier builder's note in `cache` goes. A note of
+    /// that id written for another folder still holding it is left as it is ([`Record::id_for`] gives a copied
+    /// folder an id of its own, so this is only a guard).
     pub fn note_here(data: &Path, cache: &Path, out: &Path, id: &str, accepted: &[Accepted]) {
+        if !valid_id(id) || Self::noted_elsewhere(data, out, id) {
+            return;
+        }
         let note = Note { folder: out.to_path_buf(), accepted: accepted.to_vec() };
         if serde_json::to_vec(&note).is_ok_and(|b| fsx::write_atomic(&Self::note(data, id), &b).is_ok()) {
             let _ = std::fs::remove_file(Self::old_note(cache, out));
@@ -659,6 +667,38 @@ impl Accepted {
     }
 }
 
+/// Whether `id` is a record id this builder makes: hex, as [`Record::id_for`] gives (the id names a file in the data
+/// folder: a record written by hand naming `../x` reaches nothing outside it).
+fn valid_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn read_license_note(data: &Path, id: &str) -> Option<Note> {
+    std::fs::read(Accepted::note(data, id)).ok().and_then(|b| serde_json::from_slice::<Note>(&b).ok())
+}
+
+/// Whether game folder `dir` holds a record of id `id`.
+fn holds_id(dir: &Path, id: &str) -> bool {
+    Record::read(dir).is_ok_and(|r| r.id == id)
+}
+
+/// Whether `a` and `b` are the same game folder: the same place once resolved ([`crate::layout::game_folder`]), on
+/// Windows without regard to case (`c:\games` is `C:\Games` there), or the same folder by the file system's say.
+fn same_folder(a: &Path, b: &Path) -> bool {
+    same_name(&crate::layout::game_folder(a), &crate::layout::game_folder(b), cfg!(windows)) || fsx::same_file(a, b)
+}
+
+/// Whether two resolved paths name the same place, on Windows (`windows`) without regard to case or the way the
+/// separator is written.
+fn same_name(a: &Path, b: &Path, windows: bool) -> bool {
+    if windows {
+        let key = |p: &Path| p.to_string_lossy().replace('/', "\\").trim_end_matches('\\').to_lowercase();
+        key(a) == key(b)
+    } else {
+        a == b
+    }
+}
+
 /// A note of the licenses accepted for a game folder: the folder (for [`Accepted::prune`]) and what was accepted.
 #[derive(Serialize, Deserialize)]
 struct Note {
@@ -680,11 +720,13 @@ impl Record {
         }
     }
 
-    /// The id a build of game folder `out` keeps: the record's, else a new one (of the folder's place and the time).
-    pub fn id_for(out: &Path) -> String {
+    /// The id a build of game folder `out` keeps: the record's, else a new one (of the folder's place and the time). A
+    /// record whose id's note in `data` was written for another folder still holding that id (`out` is a copy of
+    /// it) gets a new one: the copy keeping the id would take the first folder's note, and write it over.
+    pub fn id_for(out: &Path, data: &Path) -> String {
         if let Ok(r) = Record::read(out)
-            && !r.id.is_empty()
-            && r.id.bytes().all(|b| b.is_ascii_hexdigit())
+            && valid_id(&r.id)
+            && !Accepted::noted_elsewhere(data, out, &r.id)
         {
             return r.id;
         }
@@ -963,9 +1005,9 @@ mod tests {
         let update = |out: &Path| crate::build::update_options_in(out, &data, &cache).unwrap().licenses;
         let mut r = Record::new("v1", &GameSource::Nup("/g/x.nup".into()), &[], None);
         r.accepted = Accepted::of(&[Vendor::Nvidia]);
-        r.id = Record::id_for(&out);
+        r.id = Record::id_for(&out, &data);
         r.write(&out).unwrap();
-        assert_eq!(Record::id_for(&out), r.id, "kept by every build");
+        assert_eq!(Record::id_for(&out, &data), r.id, "kept by every build");
         // (a record that says so, written by hand or copied in: no license accepted)
         assert!(update(&out).is_empty());
         // (an earlier builder's note, in the cache, still counts until a build moves it)
@@ -995,6 +1037,61 @@ mod tests {
         assert_eq!(Accepted::prune(&data, std::time::Duration::ZERO), [format!("{}.json", r.id)]);
         Accepted::note_here(&data, &cache, &moved, &r.id, &r.accepted);
         assert!(Accepted::prune(&data, std::time::Duration::ZERO).is_empty());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_copied_game_folder_gets_an_id_of_its_own_and_both_keep_their_licenses() {
+        use crate::runtimes::Vendor;
+        let d = scratch("licenses-copy");
+        let (data, cache, out, copy) = (d.join("data"), d.join("cache"), d.join("Longshot"), d.join("Copy"));
+        std::fs::create_dir_all(&out).unwrap();
+        let update = |out: &Path| crate::build::update_options_in(out, &data, &cache).unwrap().licenses;
+        let mut r = Record::new("v1", &GameSource::Nup("/g/x.nup".into()), &[], None);
+        r.accepted = Accepted::of(&[Vendor::Nvidia]);
+        r.id = Record::id_for(&out, &data);
+        r.write(&out).unwrap();
+        Accepted::note_here(&data, &cache, &out, &r.id, &r.accepted);
+        assert_eq!(update(&out), [Vendor::Nvidia]);
+        // (the folder copied, record and all, the first still there: the copy is built as an update would build it)
+        fsx::copy_tree(&out, &copy).unwrap();
+        let licenses = update(&copy);
+        assert!(licenses.is_empty(), "a copied record accepts none");
+        let mut c = Record::read(&copy).unwrap();
+        c.accepted = Accepted::of(&licenses);
+        c.id = Record::id_for(&copy, &data);
+        assert_ne!(c.id, r.id, "the copy's own id");
+        c.write(&copy).unwrap();
+        Accepted::note_here(&data, &cache, &copy, &c.id, &c.accepted);
+        assert_eq!(update(&out), [Vendor::Nvidia], "the first folder keeps its license");
+        assert_eq!(Record::id_for(&out, &data), r.id);
+        // (the copy's next build keeps its new id)
+        assert_eq!(Record::id_for(&copy, &data), c.id);
+        // (even a build that kept the first id writes nothing over the first folder's note)
+        Accepted::note_here(&data, &cache, &copy, &r.id, &[]);
+        assert_eq!(update(&out), [Vendor::Nvidia]);
+        // (a record id that is no hex names no note: nothing read, nothing written outside the data folder)
+        let mut bad = r.clone();
+        bad.id = "../../escape".into();
+        bad.write(&copy).unwrap();
+        assert!(update(&copy).is_empty());
+        Accepted::note_here(&data, &cache, &copy, "../../escape", &r.accepted);
+        assert!(!d.join("escape.json").exists() && !data.join("escape.json").exists());
+        assert_ne!(Record::id_for(&copy, &data), bad.id);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_windows_folder_is_the_same_whatever_its_case() {
+        assert!(same_name(Path::new(r"c:\games\longshot"), Path::new(r"C:\Games\Longshot\"), true));
+        assert!(same_name(Path::new("c:/games"), Path::new(r"C:\Games"), true));
+        assert!(!same_name(Path::new(r"c:\games"), Path::new(r"C:\Games2"), true));
+        assert!(!same_name(Path::new("/games"), Path::new("/Games"), false), "Linux: case counts");
+        // (the same folder by another spelling the file system resolves)
+        let d = scratch("same-folder");
+        std::fs::create_dir_all(d.join("a")).unwrap();
+        std::fs::create_dir_all(d.join("b")).unwrap();
+        assert!(same_folder(&d.join("a"), &d.join("b/../a")));
         std::fs::remove_dir_all(&d).unwrap();
     }
 

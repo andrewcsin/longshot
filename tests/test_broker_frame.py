@@ -598,9 +598,9 @@ def main():
     #  position)
     api = (ROOT / "gpu/vk/vk_api.h").read_text(encoding="utf-8")
     host = api[api.index("typedef struct MkwVkHost {"):api.index("} MkwVkHost;")]
-    if int(re.search(r"#define MKWVK_API_VERSION (\d+)", api).group(1)) < 50 or re.findall(r"\(\*(\w+)\)", host)[-3:] != [
+    if int(re.search(r"#define MKWVK_API_VERSION (\d+)", api).group(1)) < 51 or re.findall(r"\(\*(\w+)\)", host)[-3:] != [
             "broker_perf_send", "broker_save_download", "broker_open"]:
-        raise SystemExit("FAIL: vk_api.h: MkwVkHost's broker functions are not version 50's, last")
+        raise SystemExit("FAIL: vk_api.h: MkwVkHost's broker functions are not version 51's, last")
     backend = (ROOT / "host/rx_backend.c").read_text(encoding="utf-8")
     table = re.sub(r"/\*.*?\*/", "", backend[backend.index("static const MkwVkHost vk_host = {"):], flags=re.S)
     table = table[:table.index("};")]

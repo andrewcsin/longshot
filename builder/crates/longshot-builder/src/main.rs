@@ -1037,7 +1037,7 @@ mod tests {
             (p.game.as_deref(), p.upscalers.as_slice()),
             (Some(d.join("g.nup").as_path()), &[Upscaler::Fsr4][..])
         );
-        assert_eq!(p.other["name"], "Default");
+        assert_eq!(p.file.name().as_deref(), Some("Default"));
         assert_eq!(o.out, build_driver::layout::game_folder(&version.join("builds/default")));
         assert!(o.stamp.as_ref().is_some_and(|s| s.builder == "b1"), "stamped for the fast check");
         assert_eq!(o.launcher.map(|l| l.kind), Some(LauncherKind::RecompLauncher), "the record's");

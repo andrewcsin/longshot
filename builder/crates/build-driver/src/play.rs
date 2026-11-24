@@ -20,11 +20,10 @@
 use crate::folder::{Record, Stamp};
 use crate::{BuildOptions, GameSource, Upscaler, build};
 use build_core::{Error, Result};
-use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 /// The profile's file in a profile folder.
-pub const PROFILE_FILE: &str = "profile.json";
+pub const PROFILE_FILE: &str = launcher_profile::FILE;
 /// The folder of a version's game folders ([`game_folder`]).
 pub const BUILDS: &str = "builds";
 /// The game folder's name in [`BUILDS`] when no code mod asks for another build ([`mods_stamp`]: none).
@@ -34,7 +33,7 @@ pub const PROFILE: &str = "profile";
 /// The profile's saves folder: the game's user folder (host/longshot_exit.h's `longshot_profile_saves`).
 pub const SAVES: &str = "saves";
 /// The variable the game is given its profile in (absolute).
-pub const PROFILE_VAR: &str = "LONGSHOT_PROFILE";
+pub const PROFILE_VAR: &str = launcher_profile::SWITCH;
 /// The game's exit status when it needs building again (the Mods tab turned on a mod with code): the builder that
 /// started it updates the game folder and starts it again with the same arguments. host/longshot_exit.h's
 /// `LONGSHOT_EXIT_REBUILD`, the same number.
@@ -47,40 +46,68 @@ pub const STARTED_BY_BUILDER: &str = "builder";
 /// How many times in a row the game is built and started again after it exits with [`REBUILD_EXIT`].
 pub const MAX_RESTARTS: u32 = 3;
 
-/// profile.json, as far as this builder reads it: the copy and the upscalers. Every other key (the Mod API's: `v`,
-/// `name`, `mods`, ...) is kept when it is written again.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+/// profile.json, as far as this builder plays it: the copy and the upscalers. Read and written by the one reader and
+/// writer, the `launcher-profile` crate (docs/dev/reference/profiles.md): every other key (the launcher's `name`,
+/// `start_slot`, the Mod API's `mods`, ...) is kept as it was, in its place.
+#[derive(Clone, Debug, Default)]
 pub struct Profile {
     /// The player's copy: a .nup file, or a dump folder (`romfs/` and `exefs/`). Relative: to the profile folder.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub game: Option<PathBuf>,
     /// The upscalers built in (`dlss`, `fsr4`, `xess`). One whose vendor's licence was not accepted on this PC
     /// (`--accept-licenses`) is left out of an update, said.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub upscalers: Vec<Upscaler>,
-    /// Every other key, kept as it was.
-    #[serde(flatten)]
-    pub other: serde_json::Map<String, serde_json::Value>,
+    /// The file as it was read (or made), every key in it: [`Profile::write`] puts the copy and the upscalers above
+    /// into it when they changed.
+    pub file: launcher_profile::Profile,
+}
+
+/// The same copy and upscalers, and the same file once they are put in it (what [`Profile::write`] would write).
+impl PartialEq for Profile {
+    fn eq(&self, o: &Profile) -> bool {
+        self.game == o.game
+            && self.upscalers == o.upscalers
+            && match (self.synced(), o.synced()) {
+                (Ok(a), Ok(b)) => a == b,
+                _ => self.file == o.file,
+            }
+    }
+}
+
+/// The builder's upscaler of the profile's.
+fn upscaler_of(u: launcher_profile::Upscaler) -> Upscaler {
+    match u {
+        launcher_profile::Upscaler::Dlss => Upscaler::Dlss,
+        launcher_profile::Upscaler::Fsr4 => Upscaler::Fsr4,
+        launcher_profile::Upscaler::Xess => Upscaler::Xess,
+    }
+}
+
+/// The profile's upscaler of the builder's.
+fn upscaler_to(u: Upscaler) -> launcher_profile::Upscaler {
+    match u {
+        Upscaler::Dlss => launcher_profile::Upscaler::Dlss,
+        Upscaler::Fsr4 => launcher_profile::Upscaler::Fsr4,
+        Upscaler::Xess => launcher_profile::Upscaler::Xess,
+    }
 }
 
 impl Profile {
     /// A new profile (`{"v":1,"name":"Default"}`) of copy `game`.
     pub fn new(game: PathBuf) -> Profile {
-        let mut other = serde_json::Map::new();
-        other.insert("v".into(), 1.into());
-        other.insert("name".into(), "Default".into());
-        Profile { game: Some(game), upscalers: Vec::new(), other }
+        let mut file = launcher_profile::Profile::new();
+        file.set_string("name", Some("Default"));
+        let mut p = Profile { game: Some(game), upscalers: Vec::new(), file };
+        // (the copy in the file too, when it is text: a new profile reads back as made)
+        if let Ok(f) = p.synced() {
+            p.file = f;
+        }
+        p
     }
 
     /// Profile folder `dir`'s profile.json: `None` when it has none; the player told when it can't be read, is not
     /// one, or is of a newer format.
     pub fn read(dir: &Path) -> Result<Option<Profile>> {
         let path = dir.join(PROFILE_FILE);
-        let bytes = match std::fs::read(&path) {
-            Ok(b) => b,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(Error::io(&path, e)),
-        };
         let bad = |why: String| {
             Error::player(
                 "profile_unreadable",
@@ -91,23 +118,60 @@ impl Profile {
                 ),
             )
         };
-        let v = serde_json::from_slice::<serde_json::Value>(&bytes).map_err(|e| bad(e.to_string()))?;
-        if !v.is_object() {
-            return Err(bad("not a JSON object".into()));
+        let file = match launcher_profile::Profile::read(&path) {
+            Ok(f) => f,
+            Err(launcher_profile::Error::Missing) => return Ok(None),
+            Err(launcher_profile::Error::Io(e)) => return Err(Error::io(&path, std::io::Error::other(e))),
+            // (a newer one may have keys of another meaning: never written over)
+            Err(launcher_profile::Error::Newer(n)) => {
+                return Err(bad(format!("format {n}, from a newer Longshot: update Longshot")));
+            }
+            Err(e) => return Err(bad(e.to_string())),
+        };
+        let game = match file.raw("game").map(|v| v.get()) {
+            None | Some("null") => None,
+            Some(_) => Some(PathBuf::from(file.game().ok_or_else(|| bad("its \"game\" is not text".into()))?)),
+        };
+        let upscalers = file
+            .upscalers()
+            .map_err(|name| bad(format!("its upscalers name {name:?}, which this Longshot does not know")))?
+            .into_iter()
+            .map(upscaler_of)
+            .collect();
+        Ok(Some(Profile { game, upscalers, file }))
+    }
+
+    /// The file with the copy and the upscalers put in, each only when it changed (a value that did not keeps its
+    /// text). A copy whose path is not text can't be written.
+    fn synced(&self) -> Result<launcher_profile::Profile> {
+        let mut f = self.file.clone();
+        match &self.game {
+            Some(g) => {
+                let text = g.to_str().ok_or_else(|| {
+                    Error::player(
+                        "profile_unreadable",
+                        format!("{} can't be written in a profile: its name is not text", g.display()),
+                    )
+                })?;
+                if f.game().as_deref() != Some(text) {
+                    f.set_string("game", Some(text));
+                }
+            }
+            None => f.remove("game"),
         }
-        // (the format first, when it says one: a newer one may have keys of another meaning)
-        if let Some(n) = v.get("v").and_then(|v| v.as_u64()).filter(|&n| n > 1) {
-            return Err(bad(format!("format {n}, from a newer Longshot: update Longshot")));
+        let had: Vec<Upscaler> = f.upscalers().unwrap_or_default().into_iter().map(upscaler_of).collect();
+        if self.upscalers.is_empty() {
+            f.remove("upscalers");
+        } else if had != self.upscalers {
+            f.set_upscalers(&self.upscalers.iter().copied().map(upscaler_to).collect::<Vec<_>>());
         }
-        serde_json::from_value(v).map(Some).map_err(|e| bad(e.to_string()))
+        Ok(f)
     }
 
     /// Written as `dir`'s profile.json (whole or not at all), every key it was read with kept.
     pub fn write(&self, dir: &Path) -> Result<()> {
-        let mut bytes =
-            serde_json::to_vec_pretty(self).map_err(|e| Error::format("the profile's profile.json", e.to_string()))?;
-        bytes.push(b'\n');
-        build_core::fsx::write_atomic(&dir.join(PROFILE_FILE), &bytes)
+        let path = dir.join(PROFILE_FILE);
+        self.synced()?.write(&path).map_err(|e| Error::io(&path, e))
     }
 
     /// The player's copy, for profile folder `dir`.
@@ -129,8 +193,8 @@ impl Profile {
 
 /// The Mod API's stamp of the mods that need a build (code mods) in profile `profile` (its profile.json's mods and its
 /// trust.json's accepted code), for the version folder at `version`: it names the game folder ([`game_folder`]), and
-/// the check compares it with the one the last update recorded. The extension point of the Mod API stack (its
-/// `game/crates/profile` computes it); none here: every profile plays `builds/default`.
+/// the check compares it with the one the last update recorded. The extension point of the Mod API stack (its layer
+/// over the `launcher-profile` crate computes it); none here: every profile plays `builds/default`.
 pub fn mods_stamp(_profile: &Path, _version: &Path) -> Option<String> {
     None
 }
@@ -478,24 +542,32 @@ mod tests {
         let p = Profile::read(&d).unwrap().unwrap();
         assert_eq!(p.game.as_deref(), Some(Path::new("/games/Ocarina of Time.nup")));
         assert_eq!(p.upscalers, [Upscaler::Dlss, Upscaler::Fsr4]);
-        assert_eq!(p.other.len(), 4);
-        // (written again: what it knows and what it does not, the same)
+        assert_eq!(p.file.keys().collect::<Vec<_>>(), ["v", "name", "color", "mods", "game", "upscalers"]);
+        // (written again: what it knows and what it does not, the same, in its place and as it was written)
         let mut q = p.clone();
         q.upscalers = vec![Upscaler::Xess];
         q.write(&d).unwrap();
         let back = Profile::read(&d).unwrap().unwrap();
         assert_eq!(back.upscalers, [Upscaler::Xess]);
-        assert_eq!(back.other, p.other, "the keys it does not know kept");
-        let raw: serde_json::Value = serde_json::from_slice(&std::fs::read(d.join(PROFILE_FILE)).unwrap()).unwrap();
-        assert_eq!((raw["name"].as_str(), raw["mods"][0]["id"].as_str()), (Some("Ann"), Some("x")));
+        assert_eq!(back.file.keys().collect::<Vec<_>>(), ["v", "name", "color", "mods", "game", "upscalers"]);
+        assert_eq!(back.file.raw("mods").unwrap().get(), r#"[{"id": "x", "on": true}]"#, "the Mod API's mods kept");
+        assert_eq!((back.file.name().as_deref(), back.file.color().as_deref()), (Some("Ann"), Some("#3a7")));
+        // (nothing changed: written as it was read)
+        back.write(&d).unwrap();
+        assert_eq!(Profile::read(&d).unwrap().unwrap(), back);
         // (a new one: the Mod API's two keys and the copy)
         let n = Profile::new("/g.nup".into());
-        assert_eq!(serde_json::to_value(&n).unwrap(), serde_json::json!({"v": 1, "name": "Default", "game": "/g.nup"}));
+        assert_eq!(n.file.to_text(), "{\n  \"v\": 1,\n  \"name\": \"Default\",\n  \"game\": \"/g.nup\"\n}\n");
         // (no licence in it is ever read: a key of that name is one it does not know)
         let mut with = back.clone();
-        with.other.insert("accepted".into(), serde_json::json!(["nvidia"]));
+        with.file.put("accepted", launcher_profile::RawValue::from_string(r#"["nvidia"]"#.into()).unwrap());
         with.write(&d).unwrap();
-        assert_eq!(Profile::read(&d).unwrap().unwrap().other["accepted"], serde_json::json!(["nvidia"]));
+        assert_eq!(Profile::read(&d).unwrap().unwrap().file.raw("accepted").unwrap().get(), r#"["nvidia"]"#);
+        // (no upscalers: the key gone, as before)
+        let mut none = with.clone();
+        none.upscalers.clear();
+        none.write(&d).unwrap();
+        assert!(Profile::read(&d).unwrap().unwrap().file.raw("upscalers").is_none());
         // (a profile of the Mod API's with no copy yet: read, its copy none)
         std::fs::write(d.join(PROFILE_FILE), r#"{"v":1,"name":"Bo"}"#).unwrap();
         assert_eq!(Profile::read(&d).unwrap().unwrap().game, None);
@@ -510,6 +582,8 @@ mod tests {
             ("[1]", "object"),
             (r#"{"v": 2, "game": "/g.nup"}"#, "newer"),
             (r#"{"v": 1, "game": "/g.nup", "upscalers": ["dlsss"]}"#, "dlsss"),
+            (r#"{"v": 1, "game": 3}"#, "game"),
+            (r#"{"v": 1, "v": 1}"#, "twice"),
         ] {
             std::fs::write(d.join(PROFILE_FILE), text).unwrap();
             let e = Profile::read(&d).unwrap_err();
@@ -572,8 +646,8 @@ mod tests {
         other.game = Some("other.nup".into());
         assert_eq!(check(&d, &prof, &other, "b1", no_prepare), Some(Stale::Profile), "the profile's copy");
         let mut named = p.clone();
-        named.other.insert("name".into(), "Ann".into());
-        named.other.insert("mods".into(), serde_json::json!([]));
+        named.file.set_string("name", Some("Ann"));
+        named.file.put("mods", launcher_profile::RawValue::from_string("[]".into()).unwrap());
         assert_eq!(check(&d, &prof, &named, "b1", no_prepare), None, "the profile's other keys build nothing");
         std::fs::write(d.join("g.nup"), b"nup, another dump").unwrap();
         assert_eq!(check(&d, &prof, &p, "b1", no_prepare), Some(Stale::Game), "the copy's size");

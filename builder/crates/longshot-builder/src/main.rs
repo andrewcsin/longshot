@@ -15,6 +15,7 @@
 //! longshot-builder verify --out <folder> [--repair]                   (its files checked against what the build put there)
 //! longshot-builder steam-shortcut [--profile <dir>] [--name <text>] [--remove] [--quit-steam]
 //!                                                     (Longshot as a non-Steam game in Steam's library: steam_cmd.rs)
+//! longshot-builder doctor [--profile <dir>]           (what on this PC could stop Longshot, each with its fix: doctor.rs)
 //! longshot-builder play [--profile <dir>] [--game <file.nup | dump folder>] [--upscaler ..] [--] [game arguments]
 //!                                                     (the profile's game folder updated when needed, the game started)
 //! ```
@@ -40,6 +41,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 mod dev;
+mod doctor;
 mod output;
 mod play;
 mod progress;
@@ -74,6 +76,8 @@ const USAGE: &str =
        longshot-builder verify --out <folder> [--repair] [--work <dir>] [--store <dir>] [--root <tools>] [--jobs N]
        longshot-builder steam-shortcut [--profile <dir>] [--name <text>] [--remove] [--quit-steam]
                             (this program added to Steam's library as a non-Steam game that plays the profile)
+       longshot-builder doctor [--profile <dir>]
+                            (what on this PC could stop Longshot building or running, each with its fix)
        longshot-builder play [--profile <dir>] [--game <file.nup | dump folder>] [--upscaler ..] [--] [game args]
                             (the profile's game folder beside this program, builds/default, updated or built when the
                             fast check says so, then the game started with the profile (default: profile/ beside this
@@ -132,6 +136,8 @@ struct Args {
     remove: bool,
     /// `steam-shortcut --quit-steam`: Steam asked to quit before the library is written.
     quit_steam: bool,
+    /// `doctor --vulkan-probe`: the process doctor asks Vulkan in (doctor.rs).
+    vulkan_probe: bool,
     /// The settings once given only as variables (docs/dev/reference/build.md, "Build switches"), by variable:
     /// `--cache` (LONGSHOT_CACHE), `--ngx-sdk` (LONGSHOT_NGX_SDK), `--builder-exe` (LONGSHOT_BUILDER_EXE).
     flags: Vec<(&'static str, String)>,
@@ -198,7 +204,8 @@ fn parse(args: &[String]) -> std::result::Result<Args, Usage> {
                 })
             }
             "--third-party-objects" if a.command == "compile" => a.third_party_objects = Some(value()?.into()),
-            "--profile" if matches!(a.command.as_str(), "build" | "update" | "steam-shortcut") => {
+            "--vulkan-probe" if a.command == "doctor" => a.vulkan_probe = true,
+            "--profile" if matches!(a.command.as_str(), "build" | "update" | "steam-shortcut" | "doctor") => {
                 a.profile = Some(value()?.into())
             }
             "--name" if a.command == "steam-shortcut" => a.name = Some(value()?),
@@ -251,6 +258,7 @@ fn parse(args: &[String]) -> std::result::Result<Args, Usage> {
         "sources" => None,
         "stamps" => None,
         "steam-shortcut" => None,
+        "doctor" => None,
         #[cfg(debug_assertions)]
         "panic-test" => None,
         "" => Some(Usage("a command is needed".into())),
@@ -471,6 +479,23 @@ fn steam_shortcut_cmd(a: &Args, exe: &Path) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// `doctor` (doctor.rs) for the program at `exe`: its checks as one event (text with `--output text` or `user`). Exit
+/// status 0 when none failed, 1 when one did.
+fn doctor_cmd(a: &Args, exe: &Path) -> ExitCode {
+    if a.vulkan_probe {
+        return doctor::vulkan_probe_main();
+    }
+    let version = exe.parent().unwrap_or(Path::new(".")).to_path_buf();
+    let profile = match &a.profile {
+        Some(p) => std::path::absolute(p).unwrap_or_else(|_| p.clone()),
+        None => build_driver::play::default_profile(&version),
+    };
+    let cache = layout::cache_root(build_driver::env_os);
+    let unpack = !carried::SOURCES.is_empty() && build_driver::sources::unpacks_now(carried::SOURCES, &cache);
+    let places = doctor::Places { version, cache, profile };
+    if doctor::run(&places, exe, unpack, &Reporter::stdout(format(a))) { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }
 
 /// The places of a developer's one-stage command in `--work`.
@@ -788,6 +813,9 @@ fn main() -> ExitCode {
     if a.command == "steam-shortcut" {
         return steam_shortcut_cmd(&a, &exe);
     }
+    if a.command == "doctor" {
+        return doctor_cmd(&a, &exe);
+    }
     on_panic(format(&a), a.log.iter().cloned().collect());
     let r = Reporter::stdout(format(&a));
     match run(&a, &r) {
@@ -905,6 +933,10 @@ mod tests {
         assert!(s.remove && s.quit_steam);
         assert!(args("steam-shortcut").is_ok(), "the default profile, the default name");
         assert!(args("build --game g --out o --name x").is_err(), "steam-shortcut's alone");
+        let d = args("doctor --profile /p --output json").ok().unwrap();
+        assert_eq!((d.profile.as_deref(), d.output), (Some(Path::new("/p")), Some(output::Output::Json)));
+        assert!(args("doctor --vulkan-probe").ok().unwrap().vulkan_probe);
+        assert!(args("build --game g --out o --vulkan-probe").is_err());
     }
 
     #[test]

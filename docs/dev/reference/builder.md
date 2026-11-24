@@ -532,9 +532,9 @@ python -I tests/test_lifter_semantics.py --cargo cargo --cxx clang++    #  tools
 ```
 
 - `tests/test_lifter.py` runs rustfmt's check, clippy with warnings as errors, and `cargo test`. The workspace lints
-  deny `unsafe` and ask for docs on every public item. Two modules allow it, each for plain system queries:
-  `build-core/src/sys.rs`'s Windows module (Win32) and `game-files/src/disk.rs`'s (`statvfs`, the Windows volume
-  queries).
+  deny `unsafe` and ask for docs on every public item. Three modules allow it, each for plain system queries:
+  `build-core/src/sys.rs`'s Windows module (Win32), `build-core/src/vulkan.rs` (the Vulkan loader asked for its GPUs,
+  `doctor`'s) and `game-files/src/disk.rs`'s (`statvfs`, the Windows volume queries).
 - `crates/a64/tests/llvm_mc.rs` checks the decoder against LLVM's disassembler (`llvm-mc -mcpu=cortex-a78c -M
   no-aliases`) word for word: random words in every encoding group, both must agree on whether each is an instruction
   and on its text. `LIFTER_WORDS=<n>` sets the words per group (40000 by default; 400000 has been run).

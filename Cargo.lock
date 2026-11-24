@@ -306,6 +306,7 @@ dependencies = [
  "cfg",
  "crc32fast",
  "edits",
+ "game-files",
  "image",
  "lift",
  "llvm",

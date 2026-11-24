@@ -221,6 +221,13 @@ pub enum Event {
         /// Whether Steam runs: it shows the change once it starts again.
         steam_running: bool,
     },
+    /// `longshot-builder doctor`'s answer: each check of this PC and the profile, with its fix.
+    Doctor {
+        /// Whether no check failed.
+        ok: bool,
+        /// The checks, in their order.
+        checks: Vec<DoctorCheck>,
+    },
     /// The build stopped.
     Error {
         /// Stable id (see [`crate::Error::code`]).
@@ -239,6 +246,19 @@ pub enum Event {
         /// How long the last build in this work folder took, if there was one.
         previous_seconds: Option<f64>,
     },
+}
+
+/// One of `doctor`'s checks (the `doctor` event).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct DoctorCheck {
+    /// Which check (stable: a launcher may show its own words for it).
+    pub id: &'static str,
+    /// `ok`, `warn` (it may get in the way), `fail` (the game can't build or run so) or `unknown` (it couldn't tell).
+    pub status: &'static str,
+    /// What it found, for the player.
+    pub text: String,
+    /// What to do about it, for the player ("" when nothing).
+    pub fix: String,
 }
 
 /// What a launcher keys shader caches by (the `stamps` event).
@@ -490,6 +510,16 @@ fn text_line(event: &Event, shown_percent: &mut i64, shown_eta: &mut u64) -> Opt
                 line += "; Steam is running: it shows the change once it starts again";
             }
             line
+        }
+        Event::Doctor { ok, checks } => {
+            let mut text = String::new();
+            for c in checks {
+                text += &format!("[{:<7}] {}: {}\n", c.status, c.id, c.text);
+                if !c.fix.is_empty() {
+                    text += &format!("          fix: {}\n", c.fix);
+                }
+            }
+            text + if *ok { "Nothing stops Longshot here." } else { "Something above stops Longshot: see its fix." }
         }
         Event::Error { text, .. } => format!("error: {text}"),
         Event::Done { folder, seconds, .. } => format!("done in {:.0} min: {folder}", seconds / 60.0),

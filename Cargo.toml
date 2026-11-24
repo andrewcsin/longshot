@@ -73,7 +73,8 @@ ttf-parser = { version = "=0.25.1", default-features = false, features = ["std",
 zune-jpeg = "=0.5.15"
 
 [workspace.lints.rust]
-# (deny, not forbid: build-core/src/sys.rs's Windows module (Win32) and game-files/src/disk.rs's statvfs allow it)
+# (deny, not forbid: build-core/src/sys.rs's Windows module (Win32), build-core/src/vulkan.rs (the Vulkan loader's queries,
+# doctor's) and game-files/src/disk.rs's statvfs allow it)
 unsafe_code = "deny"
 missing_docs = "warn"
 

@@ -25,6 +25,7 @@ longshot-builder stamps                                          # the compiler'
 longshot-builder perf-report <game folder> [--send | --tick on|off]   # the performance statistics (profiling.md)
 longshot-builder verify --out <game folder> [--repair]           # its files checked against what the build put there
 longshot-builder steam-shortcut [--profile <dir>] [--name <text>] [--remove] [--quit-steam]   # a Steam tile (below)
+longshot-builder doctor [--profile <dir>]                        # what could stop Longshot here, each with its fix (below)
 longshot-builder --version                                       # the release it carries and its tree's hash
 longshot-builder --help                                          # the usage (also -h, help)
 ```
@@ -264,6 +265,28 @@ Exit status 0 done (`absent`: `--remove` with no tile of its own there), 1 not. 
 play shows no window when the game is up to date, so Gaming mode goes straight to the game, and neither the builder nor the
 launcher sets a controller layout (Steam's default for a non-Steam game). A Flatpak Steam runs the tile inside its sandbox, which must
 be allowed to read the version folder.
+
+### Doctor
+
+`longshot-builder doctor [--profile <dir>] [--output text|json|user]` checks what on this PC could stop Longshot
+building or running, for the version folder it is in and the profile (`--profile`, else `profile/` beside it), and
+says a plain fix for each (`longshot-builder/src/doctor.rs`). It changes no setting; the folders' check makes one empty
+file in each folder and removes it. With `--output json` it is one `doctor` event ([events](build-events.md#the-events));
+with `text` or `user` its lines (`user`: text for now; the builder's windows come later). Exit status 0 when no check
+failed, 1 when one did.
+
+| Check | What it looks at |
+|---|---|
+| `vulkan`, `gpu`, `driver` | The game's own start rule (`gpu/vk/vk_main.cpp` `create_instance`, `pick_device`): a Vulkan 1.3 loader, an instance, and a GPU whose driver offers 1.3: the one the game picks (a discrete GPU, then an integrated one, the newer driver of two), with its driver's version. Asked in a process of its own (`doctor --vulkan-probe`, `build_core::vulkan`: the loader opened at run time), so a driver that crashes or hangs in the asking is said (`fail`). No GPU: on Linux, why, by the same causes as the game's own log line (`gpu/vk/compat/longshot_no_gpu.h`: NVIDIA's module not loaded, a real-time kernel). A software renderer alone (llvmpipe) fails; one GPU listed twice by two drivers (an AMD laptop's: the older crashed in its compiler) warns. The tree keeps no list of drivers the game refuses (`gpu/vk/device_policy.h` holds workarounds by driver, not refusals), so none is checked |
+| `disk_space` | The room a build needs ([disk space](#disk-space)) where the cache (3 GB for a first build, 2 GB for an update, 0.6 GB more while a release's tools are still packed), the game folder (1 GB) and the profile (0.1 GB) are, added up for the places on one drive. Short: `warn` |
+| `game_copy` | The profile's copy: named (`warn` when none is yet), there, readable, the supported version (`check`'s answer) |
+| `folders` | The cache, the game folder and the profile writable (or the nearest folder above one not made yet) |
+| `long_paths` | Windows: `HKLM\SYSTEM\CurrentControlSet\Control\FileSystem\LongPathsEnabled`, and, with it off, how near the deepest path a build writes (the cache's path and about 170 characters: the tree's deepest file under `sources/<id>/`) comes to 260: `warn` within 20, `fail` past it |
+| `defender` | Windows: Defender's real-time protection on the cache, read from the registry (`DisableRealtimeMonitoring`, `Exclusions\Paths`, their policies). A build writes thousands of files there, each scanned as it is written: not excluded, `warn`, with how to add the exclusion (Windows Security, or `Add-MpPreference -ExclusionPath`). Windows shows the exclusions to administrators only: otherwise `unknown`, with the same explanation |
+| `game_running` | The profile held by a play ([one copy per profile](#one-copy-per-profile)): `warn` |
+
+On this PC (Ryzen 9 7900X, RTX 3090, Linux) every check is `ok` with a profile naming the supported .nup, and the
+`game_copy` check `warn`s with none.
 
 ### The rebuild exit code
 

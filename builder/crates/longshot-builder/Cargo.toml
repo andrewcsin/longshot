@@ -14,6 +14,7 @@ build-driver.workspace = true
 cfg.workspace = true
 crc32fast.workspace = true
 edits.workspace = true
+game-files.workspace = true
 image.workspace = true
 lift.workspace = true
 llvm.workspace = true

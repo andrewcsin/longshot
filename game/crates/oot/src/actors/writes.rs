@@ -666,7 +666,8 @@ fn write_life(e: &WriteEntry) -> bool {
     let Some(max) = layout::LIFE_PARAM_VALUE.read(maxp).filter(|&m| m >= 1) else { return false };
     let Some(addr) = layout::LIFE_PARAM_VALUE.addr(at) else { return false };
     let cell = GuestPtr::<u32>::new(addr);
-    let v = e.value.min(max).cast_unsigned();
+    // (1 to the actor's most: 0 would be a defeat, the game's to make; the API refused it only when it knew the most)
+    let v = e.value.clamp(1, max).cast_unsigned();
     let Ok(mut old) = cell.load_atomic() else { return false };
     while old != v {
         match cell.compare_exchange(old, v) {

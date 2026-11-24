@@ -8,6 +8,7 @@
 #include "hos.h"
 #include "romfs.h"
 #include "romfs_index.h"
+#include "save_dir.h"   /* (hos_saves_root: HOS_SAVE_DIR's folder, else the user folder) */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -94,6 +95,26 @@ static BOOL fs_FindNextFile(HANDLE h, WIN32_FIND_DATAA *fd) {
 #endif
 
 const char *hos_romfs_dir, *hos_user_dir;
+
+/* (longshot) HOS_SAVE_DIR's choice for the run (host/save_dir.h): chosen once, before the sandbox (hos_main.c) */
+static char save_dir_chosen[SAVE_DIR_MAX];
+static int save_dir_state;   /* (0 not chosen yet, 1 chosen: save_dir_chosen the folder, or empty for the user folder's; -1 refused) */
+static char save_dir_why[SAVE_DIR_MAX + 256];
+int hos_save_dir_choose(void) {
+    if (!save_dir_state)
+        save_dir_state = hos_save_dir_check(getenv(SAVE_DIR_SWITCH), save_dir_chosen, sizeof save_dir_chosen, save_dir_why,
+                                            sizeof save_dir_why) ? 1 : -1;
+    return save_dir_state > 0;
+}
+const char *hos_save_dir_refused(void) { return save_dir_state < 0 ? save_dir_why : NULL; }
+const char *hos_save_dir_chosen(void) {
+    hos_save_dir_choose();
+    return save_dir_state > 0 && save_dir_chosen[0] ? save_dir_chosen : NULL;
+}
+const char *hos_saves_root(void) {
+    const char *c = hos_save_dir_chosen();
+    return c ? c : hos_user_dir;
+}
 /* (longshot) The RomFS is read through romfs.h, whichever place it is in: the player's .nup through the builder's index
    (hos_main.c opens it when the game folder has one and no romfs folder), or a romfs folder. Paths under hos_romfs_dir
    are read there after the mods, the overlay and the stand-ins had their say: a file gets a handle that reads it
@@ -779,7 +800,7 @@ static int save_replay(Save *s) {
 }
 static int save_journal(SavePlan *p) {
     if (!save_sync_directory(p->save->committed) || !save_sync_parent(p->save->committed) ||
-        !save_sync_directory(hos_user_dir) || !save_sync_parent(hos_user_dir)) return 0;
+        !save_sync_directory(hos_saves_root()) || !save_sync_parent(hos_saves_root())) return 0;
     size_t bytes = 2;
     for (SaveOp *o = p->first; o; o = o->next) bytes += strlen(o->path) + 3;
     if (bytes > 16 * 1024 * 1024) return 0;
@@ -890,7 +911,7 @@ static int user_mount(const char *name, const char *sub) {
     char root[HOS_FS_PATH];
     const int is_save = !strncmp(sub, "save\\", 5);
     if (is_save) AcquireSRWLockExclusive(&save_lock);
-    snprintf(root, sizeof root, "%s\\%s", hos_user_dir, sub);
+    snprintf(root, sizeof root, "%s\\%s", is_save ? hos_saves_root() : hos_user_dir, sub);
     make_dirs(root);
     CreateDirectoryA(root, NULL);
     const int ok = mount(name, root, 1);
@@ -924,8 +945,8 @@ static int save_own(Save *s) {
 
 static int save_mount(const char *name, const char *uid) {
     char committed[HOS_FS_PATH], work[HOS_FS_PATH], parent[HOS_FS_PATH];
-    if (snprintf(committed, sizeof committed, "%s\\save\\%s", hos_user_dir, uid) >= (int)sizeof committed ||
-        snprintf(parent, sizeof parent, "%s\\save-work", hos_user_dir) >= (int)sizeof parent ||
+    if (snprintf(committed, sizeof committed, "%s\\save\\%s", hos_saves_root(), uid) >= (int)sizeof committed ||
+        snprintf(parent, sizeof parent, "%s\\save-work", hos_saves_root()) >= (int)sizeof parent ||
         !save_join(work, parent, uid)) return 0;
     AcquireSRWLockExclusive(&save_lock);
     Save *s;
@@ -1028,7 +1049,7 @@ static int save_mount(const char *name, const char *uid) {
 /* nn::fs::IsSaveDataExisting(ApplicationId, account::Uid const&) -> bool */
 HLE(_ZN2nn2fs18IsSaveDataExistingENS_13ApplicationIdERKNS_7account3UidE) {
     char root[HOS_FS_PATH];
-    snprintf(root, sizeof root, "%s\\save\\%016llx%016llx", hos_user_dir, (unsigned long long)G64(ARG(1) + 8),
+    snprintf(root, sizeof root, "%s\\save\\%016llx%016llx", hos_saves_root(), (unsigned long long)G64(ARG(1) + 8),
              (unsigned long long)G64(ARG(1)));
     RET(GetFileAttributesA(root) != INVALID_FILE_ATTRIBUTES);
 }

@@ -117,6 +117,11 @@ in the game folder's `user` (`save`, `temp`, a settings file, not only saves), o
 it leaves the game folder's `user` where it is and keeps using it, so the two are never mixed. A start stopped part way
 through the move (the PC lost power) leaves the saves whole: the next start finishes the move or starts it again.
 
+**Launcher profiles:** a launcher with profiles keeps each profile's saves in a folder of its own, which it gives the
+game for that run (`HOS_SAVE_DIR`): the profile's `save/` and `save-work/` are there, and your settings, caches and
+recordings stay in the user folder above. The launcher's profile page shows where. If that folder cannot be made or
+written, the game does not start and says why, rather than play on another profile's saves.
+
 `save-work/<user id>/` beside `save/` is the game's working copy: the game writes there, and a finished save goes into
 `save/` one file at a time. A program reading during a save can see files from different saves; copy the folder while the
 game is closed. You can delete the working copy while the game is closed. Leave `<user id>.journal` beside it alone: when

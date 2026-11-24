@@ -860,7 +860,7 @@ def plain_save_dirs(root, flag="--save"):
 
 
 @session_call
-def copy_save(src, data=None, slot=None, user=None):
+def copy_save(src, data=None, slot=None, user=None, save_dir=None):
     """A save folder (account.sav, option.sav, slot_NN/) copied to where the game reads it in the data folder; with slot,
     that slot alone (so Continue loads it). The source is only read, and holds plain files and folders only (no links).
     Returns the destination"""
@@ -880,14 +880,15 @@ def copy_save(src, data=None, slot=None, user=None):
     entries = [(os.path.join(src, n), n) for n in names
                if (n.startswith("slot_") and os.path.isdir(os.path.join(src, n)) and (slot is None or n == slot)) or
                os.path.isfile(os.path.join(src, n))]
-    return place_save(entries, [src], data, user, "--save")
+    return place_save(entries, [src], data, user, "--save", save_dir)
 
 
-def place_save(entries, sources, data, user, flag):
+def place_save(entries, sources, data, user, flag, save_dir=None):
     """entries ([(file or folder, its name in the save)]) copied into the data folder's save folder, which must be empty;
-    none of sources (the folders they come from) may hold it or be in it. Returns the destination"""
+    none of sources (the folders they come from) may hold it or be in it. Returns the destination. save_dir: the run's
+    HOS_SAVE_DIR, where the game keeps its saves instead of the user folder (host/save_dir.h)"""
     import shutil
-    root = os.path.abspath(user or os.path.join(data, "longshot"))
+    root = os.path.abspath(save_dir or user or os.path.join(data, "longshot"))
     dest = os.path.join(root, "save", SAVE_USER)
     plain_save_dirs(root, flag)
     dest_real = os.path.normcase(os.path.realpath(dest))
@@ -945,7 +946,7 @@ def only_files(folder, wanted, label):
 
 
 @session_call
-def copy_repo_save(name, data=None, user=None, repo=None):
+def copy_repo_save(name, data=None, user=None, repo=None, save_dir=None):
     """The repo save `name` (in the checkout's assets/saves, or repo's) copied to where the game reads it, as copy_save
     does: the save's slot_00 alone (the game makes account.sav and option.sav itself). Only the expected files, no links;
     a _profile folder beside the saves (an old layout, with someone's account.sav and option.sav) is refused. Returns the
@@ -964,7 +965,7 @@ def copy_repo_save(name, data=None, user=None, repo=None):
     plain_tree(save, "--repo-save")
     only_files(save, REPO_SAVE_FILES, save)
     only_files(os.path.join(save, "slot_00"), REPO_SLOT_FILES, os.path.join(save, "slot_00"))
-    return place_save([(os.path.join(save, "slot_00"), "slot_00")], [save], data, user, "--repo-save")
+    return place_save([(os.path.join(save, "slot_00"), "slot_00")], [save], data, user, "--repo-save", save_dir)
 
 
 @session_call
@@ -1016,10 +1017,14 @@ def start_session(game_dir, *, run=None, root=None, exe=None, image=None, romfs=
     log.touch()
     user = os.path.abspath(user) if user else str(folder / "user") if profile == "test" else None
     data = os.path.abspath(data) if data else str(folder / "data") if (save or repo_save) and not user else None
+    # (the run's own save folder, when its env names one: the game keeps its saves there, host/save_dir.h)
+    save_dir = changes.get("HOS_SAVE_DIR") or None
+    if save_dir and not os.path.isabs(save_dir):
+        raise Failed("HOS_SAVE_DIR must be a whole path (the game refuses another)", 2)
     if save:
-        copy_save(save, data, slot, user=user)
+        copy_save(save, data, slot, user=user, save_dir=save_dir)
     elif repo_save:
-        copy_repo_save(repo_save, data, user=user, repo=repo)
+        copy_repo_save(repo_save, data, user=user, repo=repo, save_dir=save_dir)
     if user:
         Path(user).mkdir(parents=True, exist_ok=True)
     if data:

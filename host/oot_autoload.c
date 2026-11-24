@@ -45,7 +45,7 @@
 #endif
 #endif
 
-extern const char *hos_user_dir;   /* (host/nn_fs.c) */
+extern const char *hos_saves_root(void);   /* (host/nn_fs.c: HOS_SAVE_DIR's folder, else the user folder) */
 extern void hos_log(const char *fmt, ...);
 extern int64_t hos_now_ns(void);   /* (host/hos_main.c) */
 extern int rx_option(int id, int otherwise);   /* (host/rx_backend.c) */
@@ -332,7 +332,7 @@ void hos_oot_autoload_input(void) {
             finish();
             return;
         }
-        if (!hos_oot_newest_save(hos_user_dir, save_path, sizeof save_path)) {
+        if (!hos_oot_newest_save(hos_saves_root(), save_path, sizeof save_path)) {
             hos_log("skip title: no saved game yet: the title screen stays");
             finish();
             return;

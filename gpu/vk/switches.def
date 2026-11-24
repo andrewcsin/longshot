@@ -210,6 +210,7 @@ SW(HOS_SAMPLE, diag, string, "off", "Samples the named thread's instruction poin
 SW(HOS_SAMPLE_ALL, diag, string, "off (HOS_PROFILE=1 sets it to the profile folder's all.txt)", "Writes every game and renderer thread's stack every 2 ms to the path, while <path>.go exists.")
 SW(HOS_SAMPLE_FILE, diag, string, "unset: HOS_SAMPLE logs its most frequent places only", "Writes every HOS_SAMPLE sample's whole stack to the given file.")
 SW(HOS_SAMPLE_PACKED, diag, bool, "off: plain sample lines", "The sampler writes each distinct stack once (packed format, read by scripts/profiling/samples.py).")
+SW(HOS_SAVE_DIR, player, string, "the user folder's save/ and save-work/", "A whole path: the run keeps its saves (save/<uid>/, save-work/) there, a launcher profile's own, made when missing; everything else stays in the user folder. A folder that is not a whole path, cannot be made or cannot be written stops the start with a message (never the user folder's saves instead). Environment only.")
 SW(HOS_SCAN_DT, diag, string, "off", "Writes every guest float between ~0.015 and ~0.04 with its address to <prefix> files, four times.")
 SW(HOS_SDL_VERSION, kill, enum, "SDL3 when present, else SDL2", "=2 loads SDL2 even when SDL3 is there.")
 SW(HOS_SHADER_DUMP, diag, string, "no dump", "Writes each shader stage's code and control section into the named folder, as <code address>.code and .ctl.")

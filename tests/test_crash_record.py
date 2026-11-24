@@ -88,7 +88,9 @@ def source_contract():
     expected = {
         "control.c": ["ExitProcess(0);"],
         "display.c": ["ExitProcess(1);", "ExitProcess(1);"],  # a window that failed to start; the renderer did not start (#2102)
-        "hos_main.c": ["ExitProcess(0);", "ExitProcess(result);"],  # handed over to the builder; the game's end
+        # a start refused (refuse_start: the save folder unusable, a clean end first, no crash record), handed over to the
+        # builder, and the game thread's end
+        "hos_main.c": ["ExitProcess(HOS_EXIT_REFUSED);", "ExitProcess(0);", "ExitProcess(result);"],
         "hos_relaunch.c": ["ExitProcess(0);"],
         "hos_svc.c": ["ExitProcess(0);"],
         "hos_thread.c": ["ExitProcess(3);"],  # fatal: record, not a clean end
@@ -117,6 +119,19 @@ def source_contract():
             observed[path.relative_to(ROOT / "host").as_posix()] = calls
     assert observed == expected, (observed, expected)
     assert not (ROOT / "host/hos_update.c").exists(), "the removed in-game updater must not return"
+    # a start refused (host/hos_main.c refuse_start: the save folder unusable) writes no crash record and ends clean with
+    # exit 3, its log line "start refused: <code>: <why>" the builder's crate takes as no crash (builder/crates/crash)
+    main_src = (ROOT / "host/hos_main.c").read_text(encoding="utf-8")
+    body = main_src[main_src.index("static void refuse_start("):]
+    body = body[:body.index("\n}\n") + 3]
+    assert "hos_fatal" not in body and "hos_crash_record_fatal" not in body and "hos_crash_clean_end();" in body and \
+        "ExitProcess(HOS_EXIT_REFUSED)" in body and 'hos_log("start refused: %s: %s", code, why);' in body, \
+        "refuse_start writes no crash record, logs its line and ends clean, exit 3"
+    assert re.search(r'if \(!hos_save_dir_choose\(\)\) refuse_start\("save_dir_unusable"', main_src) and \
+        not re.search(r'hos_fatal\([^;]*save_dir', main_src), "an unusable save folder is refused, not a fatal error"
+    facts = (ROOT / "builder/crates/crash/src/facts.rs").read_text(encoding="utf-8")
+    assert 'has("start refused:")' in facts and "#define HOS_EXIT_REFUSED 3" in main_src, \
+        "the builder's crash crate keys on the same line and exit code"
     print("PASS: every remaining host process exit classified; normal exits mark, fatal exits do not")
     return glue, threads, main
 

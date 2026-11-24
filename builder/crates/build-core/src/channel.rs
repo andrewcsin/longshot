@@ -9,7 +9,8 @@
 //!   program started in that moment would inherit them too: the builder starts nothing else while it starts the game).
 //! - [`ChildEnd::env_value`] is what the game is given in [`ENV`]: `<read>,<write>`, the game's read end of the
 //!   builder's replies and its write end of its requests, each the descriptor (Linux) or the handle value (Windows).
-//!   The game makes both close-on-exec / non-inheritable at once (host/builder_channel.c), so what it starts has neither.
+//!   The game makes both close-on-exec / non-inheritable at its start (host/builder_channel.c's `bc_claim`, called by
+//!   hos_main.c after the hand-over), so what it starts has neither.
 
 use std::io::{PipeReader, PipeWriter};
 

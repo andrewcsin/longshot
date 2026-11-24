@@ -154,6 +154,9 @@ pub struct Config {
     pub builder: String,
     /// Asks the player in the builder's own window ([`BuilderCx::confirm`]).
     pub confirm: Arc<dyn Fn(&Confirmation) -> bool + Send + Sync>,
+    /// Set when the game asks to be built again (`restart_to_apply`): the caller reads it once the game has exited,
+    /// whether or not the serving thread has seen the stream's end (something the game started may hold its end).
+    pub restart: Arc<AtomicBool>,
 }
 
 /// The hook's answer to one request: its result, or why not (`events` says progress as it goes).
@@ -162,7 +165,8 @@ pub type Hook = dyn Fn(&Request, &BuilderCx, &dyn Fn(Event)) -> Result<Value, Op
 /// What a served game asked of the builder.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Served {
-    /// The game asked to be built again (`restart_to_apply`); it then exits with 122.
+    /// The game asked to be built again (`restart_to_apply`). The builder builds and starts it again when it then exits
+    /// with status 0 (no exit code of its own).
     pub restart_requested: bool,
     /// Requests answered.
     pub requests: u32,
@@ -172,7 +176,7 @@ struct Shared {
     out: Mutex<Box<dyn Write + Send>>,
     closed: AtomicBool,
     pending: Mutex<HashMap<u64, Arc<AtomicBool>>>,
-    restart: AtomicBool,
+    restart: Arc<AtomicBool>,
     seen: Mutex<Option<(SystemTime, u64)>>,
     cfg: Config,
 }
@@ -267,7 +271,7 @@ pub fn serve_with(
         out: Mutex::new(Box::new(writer)),
         closed: AtomicBool::new(false),
         pending: Mutex::new(HashMap::new()),
-        restart: AtomicBool::new(false),
+        restart: cfg.restart.clone(),
         seen: Mutex::new(None),
         cfg,
     });

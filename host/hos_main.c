@@ -32,7 +32,8 @@ void hos_tracy_start(void) {
 #include "game_layout.h"
 #include "options_path.h"
 #include "save_dir.h"       /* (the profile's saves/: the run's save folder, refused at the start when unusable) */
-#include "longshot_exit.h"   /* (the hand-over to a version folder's builder) */
+#include "longshot_exit.h"
+#include "builder_channel.h"   /* (the hand-over to a version folder's builder) */
 #include "prepare_args.h"   /* (the supervised --prepare-shaders run's arguments) */
 #include "hos_wide_size.h"   /* (the widescreen picture's size, shared with the Insert menu) */
 #include "ws_floor.h"        /* (the game's memory kept in RAM: HOS_WS_FLOOR_MB) */
@@ -2316,6 +2317,7 @@ static int game_main(int argc, char **argv) {
 #endif
     if (!narrow_paths_ok(argc, argv)) return 1;
     hand_over(argc, argv);   /* (started by itself in a version folder: the builder's to start, host/longshot_exit.h) */
+    bc_claim();   /* (the builder's channel ends kept from what the game starts, after the hand-over read them) */
     hos_game_layout();   /* (the game folder's cache/ and logs/, before anything writes there: host/game_layout.c) */
     {
         void hos_relaunch_keep_env(void);   /* (host/hos_relaunch.c: the environment before the file's lines, for a restart) */
@@ -2776,6 +2778,7 @@ static void driver_env_choose(void) {
 }
 int main(int argc, char **argv) {
     hand_over(argc, argv);   /* (started by itself in a version folder: the builder's to start, host/longshot_exit.h) */
+    bc_claim();   /* (the builder's channel ends kept from what the game starts, after the hand-over read them) */
 #ifdef TRACY_ENABLE
     hos_tracy_start();   /* (LONGSHOT_TRACY: the profiler's client, in the game alone: host/hos_tracy.h) */
 #endif

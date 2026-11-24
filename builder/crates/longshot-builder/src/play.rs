@@ -360,11 +360,12 @@ impl Host for Player<'_> {
         let mut channel = self.open_channel(&mut c, profile);
         let mut run = None;
         let status = build_core::run_game_with(&mut c, &mut |pid| {
-            run = Some((pid, crate::after::watch(pid)));
-            // (started: the builder's copies of the game's ends close, so the game's closing is the end of the stream)
+            // (started: the builder's copies of the game's ends close first, before the watch starts anything, so the
+            // game's closing is the end of the stream)
             if let Some(ch) = &mut channel {
                 ch.child = None;
             }
+            run = Some((pid, crate::after::watch(pid)));
         });
         let status = match status {
             Ok(s) => s,
@@ -457,6 +458,8 @@ struct GameChannel {
     /// The game's ends, until it is started.
     child: Option<build_core::channel::ChildEnd>,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Set by the serving thread at `restart_to_apply` (read here, not from its end, which may not come).
+    restart: std::sync::Arc<std::sync::atomic::AtomicBool>,
     served: std::sync::mpsc::Receiver<build_driver::channel::Served>,
 }
 
@@ -466,14 +469,13 @@ impl GameChannel {
         self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
         drop(self.child);
         // (the thread ends with the game's end of the pipe, which closed with it; one that something else holds open is
-        // left, not waited for)
-        match self.served.recv_timeout(std::time::Duration::from_millis(500)) {
-            Ok(served) if served.restart_requested => {
-                eprintln!("longshot: the game asked to be built again");
-                true
-            }
-            _ => false,
+        // left, not waited for long. The restart is the shared flag's either way)
+        let _ = self.served.recv_timeout(std::time::Duration::from_millis(500));
+        let restart = self.restart.load(std::sync::atomic::Ordering::SeqCst);
+        if restart {
+            eprintln!("longshot: the game asked to be built again");
         }
+        restart
     }
 }
 
@@ -498,7 +500,9 @@ impl Player<'_> {
             output,
             confirm: std::sync::Arc::new(confirm),
             builder: self.builder.to_string(),
+            restart: Arc::default(),
         };
+        let restart = cfg.restart.clone();
         let stop = Arc::new(AtomicBool::new(false));
         let (tx, served) = std::sync::mpsc::channel();
         let s = stop.clone();
@@ -506,7 +510,7 @@ impl Player<'_> {
             let _ = tx.send(build_driver::channel::serve(cfg, server.reader, server.writer, &s));
         });
         spawned.ok()?;
-        Some(GameChannel { child: Some(child), stop, served })
+        Some(GameChannel { child: Some(child), stop, restart, served })
     }
 }
 

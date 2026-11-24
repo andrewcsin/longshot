@@ -106,7 +106,7 @@ static void open_on_pipes(void) {
     /* (the event, then a request and the answer behind it) */
     assert(bc_read_line(&ch, line, sizeof line) == 1 && !strcmp(line, "{\"event\":\"profile_changed\"}"));
     assert(bc_request(&ch, "profile", NULL, &id) == 1 && id == 2);
-    assert(read(from_game[0], line, sizeof line) > 0 && !strncmp(line, "{\"id\":2,\"op\":\"profile\"", 22));
+    assert(read(from_game[0], line, sizeof line) > 0 && !strncmp(line, "{\"id\":2,\"op\":\"profile\"", 20));
     assert(bc_read_line(&ch, line, sizeof line) == 1 && strstr(line, "\"id\":2"));
     assert(bc_request(&ch, "Bad Op", NULL, &id) == -1);
     /* (the builder's end closed: the end of the stream; and a write to it is an error, not a signal) */
@@ -118,11 +118,37 @@ static void open_on_pipes(void) {
     assert(ch.rd == -1 && ch.wr == -1);
 }
 
+/* bc_claim at the start: the ends private and the variable gone before anything is started; bc_open later takes them.
+   An event before the answer to hello is skipped, not taken for it. */
+static void claimed_at_the_start(void) {
+    int to_game[2], from_game[2];
+    char value[64], line[256];
+    static bc_channel ch;
+    assert(pipe(to_game) == 0 && pipe(from_game) == 0);
+    const char *said = "{\"event\":\"profile_changed\"}\n{\"id\":1,\"ok\":true,\"result\":{\"v\":1}}\n";
+    assert(write(to_game[1], said, strlen(said)) == (ssize_t)strlen(said));
+    fcntl(to_game[0], F_SETFD, 0);
+    fcntl(from_game[1], F_SETFD, 0);
+    snprintf(value, sizeof value, "%d,%d", to_game[0], from_game[1]);
+    setenv(LONGSHOT_BUILDER_CHANNEL, value, 1);
+    assert(bc_claim() == 1);
+    assert(cloexec(to_game[0]) && cloexec(from_game[1]) && !getenv(LONGSHOT_BUILDER_CHANNEL));
+    assert(bc_open(&ch) == 1);
+    assert(read(from_game[0], line, sizeof line) > 0 && !strncmp(line, "{\"id\":1,\"op\":\"hello\"", 20));
+    /* (taken: no second channel from the same ends) */
+    static bc_channel again;
+    assert(bc_open(&again) == 0);
+    close(to_game[1]);
+    close(from_game[0]);
+    bc_close(&ch);
+}
+
 int main(void) {
     request_lines();
     lines_from_a_buffer();
     the_variable();
     open_on_pipes();
+    claimed_at_the_start();
     puts("builder channel: ok");
     return 0;
 }

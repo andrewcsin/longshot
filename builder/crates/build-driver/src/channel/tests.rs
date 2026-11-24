@@ -28,6 +28,7 @@ fn profile(name: &str) -> (PathBuf, Config) {
         output: Output::Json,
         confirm: Arc::new(|_| false),
         builder: "test-builder".into(),
+        restart: Arc::default(),
     };
     (d, cfg)
 }

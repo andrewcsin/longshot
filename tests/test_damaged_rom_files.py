@@ -38,7 +38,7 @@ def main():
             failures.append(what)
 
     layout = text("game", "crates", "oot", "src", "layout", "fixes.rs")
-    pairs = dict(re.findall(r'\(\s*"(Tex/[^"]+)",\s*"(Tex/[^"]+)"\s*\)', layout))
+    pairs = dict(re.findall(r'\(\s*"(Tex/[^"]+)",\s*"(Tex/[^"]+)",?\s*\)', layout))
     check("the table names the three damaged textures of the 23.3 GB dumps (%r)" % sorted(pairs),
           sorted(pairs) == sorted((FAIRY, GATE, GANON)))
     check("the Fairy Fountain's floor stands in from its sand, Ganon's stage from its next part",

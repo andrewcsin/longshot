@@ -123,8 +123,7 @@ not, and nothing more:
   scope of their own, so an out-of-memory stop of the game's scope does not end them: only for the game and processes it
   started, at most four a run.
 - **Mods' network and local IPC** (`longshot/net`, `longshot/ipc`, spec 9.4; the engine is `host/broker_net.c`,
-  [game/DESIGN.md](../../../game/DESIGN.md) "The together step's network and IPC": until it is in the tree the broker
-  answers a net channel's request with `BROKER_E_NONE`). The game asks for a channel of its own, one at a time, and the
+  [broker-net.md](broker-net.md); a build without it answers a net channel's request with `BROKER_E_NONE`). The game asks for a channel of its own, one at a time, and the
   broker runs mods' network engine on it, on a thread of its own: every grant, origin, address rule, pin and limit is
   checked there, as it is in-process, and each grant the game sends is held to what its mod's own `mod.json` requires (an
   optional permission is never in the bound: its yes is `mods.json`'s, which the game writes). The broker reads those

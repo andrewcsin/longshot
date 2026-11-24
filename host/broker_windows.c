@@ -212,7 +212,7 @@ static char *whole_path(const char *path) {
     return full;
 }
 
-// doc: docs/dev/reference/architecture.md#the-process-sandbox
+// doc: docs/dev/reference/sandbox.md#the-broker
 int hos_broker_launch(const char *game_dir) {
     (void)game_dir;   /* (the broker is the outer process, started already: this only connects to it) */
     if (!connect_env_pipe()) return 0;

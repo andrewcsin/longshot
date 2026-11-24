@@ -187,7 +187,7 @@ int hos_broker_from_env(void) {
 static char trust_file[PATH_MAX];
 void hos_broker_trust_file(const char *path) { snprintf(trust_file, sizeof trust_file, "%s", path ? path : ""); }
 
-// doc: docs/dev/reference/architecture.md#the-process-sandbox
+// doc: docs/dev/reference/sandbox.md#the-broker
 int hos_broker_launch(const char *game_dir) {
     /* (a run the sandbox set out to confine: mods' network is the broker's or none, whether the broker starts or not) */
 #if BROKER_HAS_NET

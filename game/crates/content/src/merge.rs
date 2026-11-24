@@ -16,6 +16,11 @@
 //!   puts in); a mod lower in the list that serves the whole file wins over the patches of mods above it (for a pack's
 //!   member: only when its copy changes that member). Two mods that write one key to different effects are a conflict,
 //!   said in the log. A texts patch changes a text archive (`crate::text`); every other kind a BYML file.
+//! - **Archives several mods ship whole** (the C's `merge_archives` in `host/mods.c`): a path two or more layers have,
+//!   whose game file is a SARC archive (its path ends in `.zs`), is made one archive of all the copies
+//!   ([`sarc::merge`]): each member from the copy that changed it from the game's, the lowest in the list where several
+//!   did (said in the log as a conflict). Made first, so the member files and patches go into the archive made.
+//!   A copy that cannot be read, or an archive that would be too large, leaves the lowest mod's whole copy served.
 //! - **New packs** of the content stage (`packs/<name>.txt`, `crate::pack`): the pack of the actor a new actor copies,
 //!   as the layers serve it once every member and patch is in, made the new actor's pack and served at
 //!   `Pack/Actor/<name>.pack.zs`.
@@ -26,9 +31,15 @@
 //! read once, when a member file or a member's patch first needs it, and kept in `modcache/members.txt` (by the packs'
 //! paths and sizes). With no part in any mod nothing is read and nothing is written.
 //!
-//! Not here yet (game/README.md, Stand-ins): the archives several mods ship whole are not made one (the last layer's
-//! is served whole); a new actor's skin and model checks (`skin` lines) are not made, and trees that add nodes are
-//! refused (the game's tree schema is not made).
+//! An archive made of several copies has a record beside it (`<file>.txt`: what each copy gave and the conflicts), so a
+//! start whose copies have the same sizes and times of writing reads none of them and still says the conflicts.
+//!
+//! A new pack's model and animations are checked against it before it is served (a model of the mod's, or a game
+//! model of `content.modelOf`'s: [`crate::assets::model_check`], [`crate::assets::skeleton_check`],
+//! [`crate::assets::anim_check`]); a model that cannot be used leaves the actor out, said in the log. Its skin (the
+//! spec's `skin` lines) is made after it: the copied model with the skin's textures, and each image made a BNTX, served
+//! under the skin's project. A tree that adds nodes is checked against the game's tree schema, which the content stage
+//! makes ([`ainb_schema`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -53,6 +64,10 @@ const PATCH_MAX: usize = crate::patch::MAX;
 const PACK_DEPTH: usize = 8;
 /// Lines of conflicts and failures logged, at most.
 const LINES: usize = 32;
+/// The first line of the record beside an archive made of several mods' copies.
+const ARCHIVE_RECORD: &str = "longshot archive merge 1";
+/// Members several mods changed that the log names, an archive.
+const CLASH_LINES: usize = 16;
 
 /// What the step reads and writes: the game's RomFS, the mods' files and the cache. [`HostRom`] is the game's; tests
 /// give their own.
@@ -70,6 +85,25 @@ pub trait Rom {
     fn exists(&self, path: &Path) -> bool;
     /// `data` written at `path` whole (its folders made), as a zstd frame when `zs`: whether it was written.
     fn write(&self, path: &Path, data: &[u8], zs: bool) -> bool;
+    /// The files directly in a host folder (not its folders), for the sweep ([`sweep`]); none by default.
+    fn host_files(&self, _dir: &Path) -> Vec<HostFile> {
+        Vec::new()
+    }
+    /// A host file removed: whether it was. Nothing by default.
+    fn remove(&self, _path: &Path) -> bool {
+        false
+    }
+}
+
+/// A file of a host folder, as [`Rom::host_files`] lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostFile {
+    /// Its name in the folder.
+    pub name: String,
+    /// Its bytes.
+    pub size: u64,
+    /// Its last write, in any unit that orders (0 not known).
+    pub mtime: u64,
 }
 
 /// The host's side: the game's RomFS through `host-sys`, the files of this PC. A text archive is the one the build
@@ -141,6 +175,23 @@ impl Rom for HostRom {
             return false;
         }
         true
+    }
+    fn host_files(&self, dir: &Path) -> Vec<HostFile> {
+        let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
+        rd.filter_map(Result::ok)
+            .filter_map(|e| {
+                let meta = e.metadata().ok().filter(std::fs::Metadata::is_file)?;
+                let mtime = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX));
+                Some(HostFile { name: e.file_name().into_string().ok()?, size: meta.len(), mtime })
+            })
+            .collect()
+    }
+    fn remove(&self, path: &Path) -> bool {
+        std::fs::remove_file(path).is_ok()
     }
 }
 
@@ -221,6 +272,10 @@ pub struct Count {
     pub packs: usize,
     /// Its new packs that could not be made.
     pub packs_failed: usize,
+    /// Its whole copies of archives made one with other mods' copies.
+    pub archives_merged: usize,
+    /// Its changes of members of those archives that another copy's change won.
+    pub archive_lost: usize,
     /// The first conflict it is in, in words.
     pub conflict: String,
 }
@@ -234,6 +289,9 @@ pub struct Merged {
     pub served: usize,
     /// Of those, the files written now.
     pub written: usize,
+    /// Every file of `modcache/files/` this step serves (made now or found made), and the records beside them: what a
+    /// sweep keeps ([`sweep`]).
+    pub used: BTreeSet<PathBuf>,
 }
 
 /// Whether a path names a zstd frame (`.zs`, any case).
@@ -278,6 +336,85 @@ struct Step<'a, 'l, 'b> {
     carriers: Option<BTreeMap<String, Vec<String>>>,
     /// The members to put into each pack (by its key): its spelling and each member's new bytes, by name.
     puts: BTreeMap<String, (String, BTreeMap<String, PutOne>)>,
+    /// The archives made of several mods' copies, by their keys.
+    merged: BTreeSet<String>,
+}
+
+/// What became of an archive several layers ship whole.
+enum Archive {
+    /// Not an archive of the game's: the lowest copy is served whole, as any file several mods have.
+    Plain,
+    /// Made one of all the copies (found made before: `cached`).
+    Merged { cached: bool },
+    /// Nothing of the copies above the lowest would be in it, or it would be too large: the lowest copy whole.
+    Kept,
+    /// A copy, or the game's, cannot be read: the lowest copy whole.
+    Unreadable,
+}
+
+/// The record beside an archive made of several copies: its members, each copy's counts and the conflicts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ArchiveRecord {
+    /// The archive's members; 0 when none was made (the lowest copy served whole).
+    members: usize,
+    copies: Vec<sarc::CopyStats>,
+    /// Each conflict: the copy that lost, the one that won, the member.
+    clashes: Vec<(usize, usize, String)>,
+}
+
+impl ArchiveRecord {
+    fn text(&self) -> String {
+        let mut t = format!("{ARCHIVE_RECORD}\nmembers {}\n", self.members);
+        for c in &self.copies {
+            t.push_str(&format!("copy {} {} {}\n", c.used, c.lost, c.dropped));
+        }
+        for (loser, winner, name) in &self.clashes {
+            t.push_str(&format!("clash {loser} {winner} {name}\n"));
+        }
+        t
+    }
+
+    /// A record's text read, for `n` copies: `None` when it is not one of that many (anybody can have changed it).
+    fn parse(text: &[u8], n: usize) -> Option<ArchiveRecord> {
+        let text = std::str::from_utf8(text).ok()?;
+        let mut lines = text.lines();
+        if lines.next()? != ARCHIVE_RECORD {
+            return None;
+        }
+        let members = lines.next()?.strip_prefix("members ")?.parse().ok()?;
+        let mut r = ArchiveRecord { members, copies: Vec::new(), clashes: Vec::new() };
+        for line in lines {
+            if let Some(c) = line.strip_prefix("copy ") {
+                let mut w = c.split(' ').map(str::parse::<u32>);
+                let (Some(Ok(used)), Some(Ok(lost)), Some(Ok(dropped)), None) =
+                    (w.next(), w.next(), w.next(), w.next())
+                else {
+                    return None;
+                };
+                r.copies.push(sarc::CopyStats { used, lost, dropped });
+            } else {
+                let c = line.strip_prefix("clash ")?;
+                let mut w = c.splitn(3, ' ');
+                let (Some(Ok(loser)), Some(Ok(winner)), Some(name)) =
+                    (w.next().map(str::parse), w.next().map(str::parse), w.next())
+                else {
+                    return None;
+                };
+                if loser >= n || winner >= n {
+                    return None;
+                }
+                r.clashes.push((loser, winner, name.to_owned()));
+            }
+        }
+        (r.copies.len() == n).then_some(r)
+    }
+}
+
+/// The record's path beside a made file.
+fn record_path(made: &Path) -> PathBuf {
+    let mut p = made.as_os_str().to_owned();
+    p.push(".txt");
+    PathBuf::from(p)
 }
 
 /// One member to put into a pack.
@@ -331,7 +468,7 @@ impl Step<'_, '_, '_> {
     /// A made file written into the cache (unless it is there already) under a name of `key`, and served at `rel` in
     /// the place of what the layers had there.
     fn serve(&mut self, rel: &str, key: u64, data: &[u8]) -> bool {
-        let path = self.files_dir.join(format!("{key:016x}.{}", leaf(rel)));
+        let path = self.made_path(rel, key);
         if !self.rom.exists(&path) {
             if !self.rom.write(&path, data, is_zs(rel)) {
                 host_sys::log::warn(&format!(
@@ -342,11 +479,22 @@ impl Step<'_, '_, '_> {
             }
             self.out.written += 1;
         }
+        self.serve_made(rel, &path);
+        true
+    }
+
+    /// The path in `modcache/files/` of the file made for `rel` of the content `key`.
+    fn made_path(&self, rel: &str, key: u64) -> PathBuf {
+        self.files_dir.join(format!("{key:016x}.{}", leaf(rel)))
+    }
+
+    /// A file of the cache, there already, served at `rel` in the place of what the layers had there.
+    fn serve_made(&mut self, rel: &str, path: &Path) {
         let k = layers::key(rel);
         self.b.path(&k, rel);
-        self.b.made(&k, Some(&path));
+        self.b.made(&k, Some(path));
         self.out.served += 1;
-        true
+        self.out.used.insert(path.to_owned());
     }
 
     /// The game's packs that carry each member (`Pack/` and below, `*.pack.zs`): read from the record when it was made
@@ -431,10 +579,214 @@ impl Step<'_, '_, '_> {
     fn pack_changes(&self, pack: &str, member: &str) -> Option<usize> {
         let (served, top) = self.served(pack)?;
         let top = top?;
-        let theirs = sarc::find(&served, member.as_bytes()).ok()?.first().map(|d| d.to_vec());
-        let game =
-            self.rom.game(pack).and_then(|g| sarc::find(&g, member.as_bytes()).ok()?.first().map(|d| d.to_vec()));
-        (theirs != game).then_some(top)
+        let of = |data: &[u8]| sarc::find(data, member.as_bytes()).ok()?.first().map(|d| d.to_vec());
+        let theirs = of(&served);
+        let game = self.rom.game(pack).and_then(|g| of(&g));
+        if theirs == game {
+            return None;
+        }
+        let key = layers::key(pack);
+        if !self.merged.contains(&key) {
+            return Some(top);
+        }
+        // (an archive made of several copies: the copy that changed the member decides, not the lowest one)
+        let e = self.b.find(&key)?;
+        e.copies()
+            .iter()
+            .rev()
+            .find(|c| self.rom.host(&c.host, is_zs(pack)).is_some_and(|d| of(&d) != game))
+            .map_or(Some(top), |c| Some(c.layer))
+    }
+
+    /// The archives several layers ship whole (see the module's doc): each made one of all its copies, in the paths'
+    /// order, before the member files and patches go in.
+    fn archives(&mut self) {
+        let several: Vec<(String, Vec<layers::LayerCopy>)> = self
+            .b
+            .table()
+            .iter()
+            .filter(|(_, e)| several_copies(e))
+            .map(|(_, e)| (e.rel().to_owned(), e.copies().to_vec()))
+            .collect();
+        if several.is_empty() {
+            return;
+        }
+        let t0 = host_sys::time::now_ns();
+        let (mut merged, mut cached, mut kept, mut unreadable) = (0, 0, 0, 0);
+        for (rel, copies) in several {
+            match self.archive_one(&rel, &copies) {
+                Archive::Plain => {}
+                Archive::Merged { cached: c } => {
+                    merged += 1;
+                    cached += usize::from(c);
+                    self.merged.insert(layers::key(&rel));
+                }
+                Archive::Kept => kept += 1,
+                Archive::Unreadable => unreadable += 1,
+            }
+        }
+        if merged + kept + unreadable > 0 {
+            host_sys::log::info(&format!(
+                "mods: archives several mods have: {merged} served as one archive of the mods' copies ({cached} as made \
+                 before), {} as the lowest mod's own file ({unreadable} of them: a copy cannot be read), {} ms",
+                kept + unreadable,
+                (host_sys::time::now_ns() - t0) / 1_000_000
+            ));
+        }
+    }
+
+    /// One archive several layers ship whole: made one of its copies (or found made, by their sizes and times of
+    /// writing), and served in their place.
+    fn archive_one(&mut self, rel: &str, copies: &[layers::LayerCopy]) -> Archive {
+        let Some(game_size) = self.rom.game_size(rel) else { return Archive::Plain };
+        let Some(top) = copies.last().map(|c| c.layer) else { return Archive::Plain };
+        // (what it is made of: the game's file by its size, each copy by its place, path, size and last write)
+        let mut key = mix_str(mix_str(SEED, ARCHIVE_RECORD), &layers::key(rel));
+        key = mix(key, &game_size.to_le_bytes());
+        for c in copies {
+            key = mix(key, &(c.layer as u64).to_le_bytes());
+            key = mix_str(key, &c.host.to_string_lossy());
+            key = mix(mix(key, &c.size.to_le_bytes()), &c.mtime.to_le_bytes());
+        }
+        let path = self.made_path(rel, key);
+        let record = record_path(&path);
+        // (a copy whose last write is not known is read every time)
+        if copies.iter().all(|c| c.mtime != 0)
+            && let Some(r) = self.rom.host(&record, false).and_then(|t| ArchiveRecord::parse(&t, copies.len()))
+        {
+            if r.members == 0 {
+                self.out.used.insert(record);
+                return Archive::Kept;
+            }
+            if self.rom.exists(&path) {
+                self.out.used.insert(record);
+                self.archive_said(rel, copies, &r, true);
+                self.serve_made(rel, &path);
+                return Archive::Merged { cached: true };
+            }
+        }
+        let Some(game) = self.rom.game(rel) else { return Archive::Plain };
+        if !game.starts_with(b"SARC") {
+            return Archive::Plain;
+        }
+        let mut data = Vec::with_capacity(copies.len());
+        for c in copies {
+            let Some(d) = self.rom.host(&c.host, is_zs(rel)) else {
+                let line = format!(
+                    "{rel}: {}'s copy cannot be decompressed (its frame gives no size, names a dictionary the game \
+                     does not have, or holds too much): the copies are not made one, {}'s whole file is served",
+                    (self.names)(c.layer),
+                    (self.names)(top)
+                );
+                self.say(&line);
+                return Archive::Unreadable;
+            };
+            data.push(d);
+        }
+        let refs: Vec<&[u8]> = data.iter().map(Vec::as_slice).collect();
+        let m = match sarc::merge(&game, &refs, PART_MAX) {
+            Ok(m) => m,
+            Err(e) => {
+                let line = match e {
+                    sarc::SarcError::TooLarge => format!(
+                        "{rel}: one archive of the mods' copies would be too large (over {} MiB, or larger than the \
+                         copies together) or hold too many files: {}'s whole file is served",
+                        PART_MAX >> 20,
+                        (self.names)(top)
+                    ),
+                    sarc::SarcError::CopyUnreadable { copy } => format!(
+                        "{rel}: {}'s copy cannot be read as an archive: the copies are not made one, {}'s whole file \
+                         is served",
+                        copies.get(copy).map(|c| (self.names)(c.layer)).unwrap_or_default(),
+                        (self.names)(top)
+                    ),
+                    sarc::SarcError::Unreadable => format!(
+                        "{rel}: the game's copy cannot be read as an archive: the copies are not made one, {}'s whole \
+                         file is served",
+                        (self.names)(top)
+                    ),
+                    sarc::SarcError::HashClash => format!(
+                        "{rel}: two names of the copies have one hash, which an archive cannot hold: the copies are not \
+                         made one, {}'s whole file is served",
+                        (self.names)(top)
+                    ),
+                };
+                self.say(&line);
+                return if e == sarc::SarcError::TooLarge { Archive::Kept } else { Archive::Unreadable };
+            }
+        };
+        let clashes = m
+            .clashes
+            .iter()
+            .filter_map(|c| {
+                let name = String::from_utf8_lossy(&c.member);
+                (!name.bytes().any(|b| b < 0x20 || b == 0x7f)).then(|| (c.loser, c.winner, name.into_owned()))
+            })
+            .collect();
+        let r = ArchiveRecord { members: m.archive.as_ref().map_or(0, |a| a.1), copies: m.copies, clashes };
+        let Some((bytes, _)) = m.archive else {
+            if self.rom.write(&record, r.text().as_bytes(), false) {
+                self.out.used.insert(record);
+            }
+            return Archive::Kept;
+        };
+        if !self.rom.exists(&path) {
+            if !self.rom.write(&path, &bytes, is_zs(rel)) {
+                host_sys::log::warn(&format!(
+                    "mods: cannot write {}: {}'s whole file is served for {rel}",
+                    path.display(),
+                    (self.names)(top)
+                ));
+                return Archive::Kept;
+            }
+            self.out.written += 1;
+        }
+        // (the record after the archive: a record never stands for an archive that is not there whole)
+        if self.rom.write(&record, r.text().as_bytes(), false) {
+            self.out.used.insert(record);
+        }
+        self.archive_said(rel, copies, &r, false);
+        self.serve_made(rel, &path);
+        Archive::Merged { cached: false }
+    }
+
+    /// An archive made of several copies said in the log and counted for each copy's mod.
+    fn archive_said(&mut self, rel: &str, copies: &[layers::LayerCopy], r: &ArchiveRecord, cached: bool) {
+        let mut list = Vec::new();
+        for (c, s) in copies.iter().zip(&r.copies) {
+            let k = self.count(c.layer);
+            k.archives_merged += 1;
+            k.archive_lost += s.lost as usize;
+            list.push(format!("{} of {}", s.used, (self.names)(c.layer)));
+        }
+        let dropped = r.copies.last().is_some_and(|c| c.dropped > 0);
+        let line = format!(
+            "{rel}: {} mods' copies served as one archive, each file inside it from the mod that changed it ({}); {} \
+             files in it{}, {}",
+            copies.len(),
+            list.join(", "),
+            r.members,
+            if dropped { ", some of the game's left out as the lowest mod has it" } else { "" },
+            if cached { "as made before" } else { "made now" }
+        );
+        self.say(&line);
+        for (k, (loser, winner, member)) in r.clashes.iter().enumerate() {
+            let (Some(lo), Some(win)) = (copies.get(*loser), copies.get(*winner)) else { continue };
+            let (a, b) = ((self.names)(lo.layer), (self.names)(win.layer));
+            let words = format!("{rel}: {member} is changed by both {a} and {b}: {b}'s is used (lower in the list)");
+            for layer in [lo.layer, win.layer] {
+                let c = self.count(layer);
+                if c.conflict.is_empty() {
+                    c.conflict.clone_from(&words);
+                }
+            }
+            if k < CLASH_LINES {
+                self.say(&words);
+            } else if k == CLASH_LINES {
+                let more = format!("{rel}: and {} more files changed by several mods", r.clashes.len() - CLASH_LINES);
+                self.say(&more);
+            }
+        }
     }
 
     /// The member files: each member's last layer's file into the archive it names (added there when it lacks it) and
@@ -736,7 +1088,8 @@ impl Step<'_, '_, '_> {
         }
     }
 
-    /// The content stages' new packs, each made of the pack the layers serve for the actor it copies.
+    /// The content stages' new packs, each made of the pack the layers serve for the actor it copies, its model and
+    /// animations checked against it, and its skin made after it.
     fn new_packs(&mut self, parts: &Parts) {
         for np in &parts.packs {
             let Some(spec) = self.rom.host(&np.spec, false) else {
@@ -762,6 +1115,9 @@ impl Step<'_, '_, '_> {
                     if let Some(actor) = rel.strip_prefix("pack:") {
                         return step.served(&format!("Pack/Actor/{actor}.pack.zs")).map(|(d, _)| d);
                     }
+                    if rel == "schema:ainb" {
+                        return step.rom.host(&step.cache_dir.join(crate::ainb::add::SCHEMA_FILE), false);
+                    }
                     if rel.starts_with("schema:") || !rel_ok(rel) {
                         return None;
                     }
@@ -769,31 +1125,299 @@ impl Step<'_, '_, '_> {
                 };
                 crate::pack::make(&base, &spec, &mut read)
             };
-            match made {
-                Ok(pack) => {
-                    let rel = format!("Pack/Actor/{name}.pack.zs");
-                    let key = mix(mix_str(mix(SEED, b"longshot content pack 1"), &rel), &pack);
-                    if self.serve(&rel, key, &pack) {
-                        self.count(np.layer).packs += 1;
-                        if crate::pack::skin(&spec).is_ok_and(|s| !s.textures.is_empty()) {
-                            let line = format!(
-                                "{}: {name}'s skin is passed over (not made by this Longshot yet): it looks as {from} does",
-                                (self.names)(np.layer)
-                            );
-                            self.say(&line);
-                        }
-                    } else {
-                        self.count(np.layer).packs_failed += 1;
-                    }
-                }
+            let pack = match made {
+                Ok(pack) => pack,
                 Err(e) => {
                     self.count(np.layer).packs_failed += 1;
                     let line = format!("{}: the pack of {name} cannot be made: {e}", (self.names)(np.layer));
                     self.say(&line);
+                    continue;
+                }
+            };
+            let rel = format!("Pack/Actor/{name}.pack.zs");
+            // (the pack's key: its bytes, and the model and animations it is checked against, by what serves them)
+            let mut key = mix(mix_str(mix(SEED, b"longshot content pack 1"), &rel), &pack);
+            let model = model_of(&spec);
+            if let Some((model_rel, _)) = &model {
+                key = mix(key, &self.identity(model_rel).to_le_bytes());
+            }
+            for a in spec_lines_of(&spec, "anim ") {
+                key = mix(key, &self.identity(&a).to_le_bytes());
+            }
+            let path = self.made_path(&rel, key);
+            let record = record_path(&path);
+            let existed = self.rom.exists(&path);
+            let note = if existed {
+                // (checked when it was made: its note said again)
+                self.rom.host(&record, false).and_then(|t| check_note(&t)).unwrap_or_default()
+            } else {
+                match self.pack_checks(&spec, &name, &from, &base, &pack, model.as_ref()) {
+                    Ok(note) => note,
+                    Err(why) => {
+                        self.count(np.layer).packs_failed += 1;
+                        let line = format!(
+                            "{}: content: {name} (a copy of {from}) is not added: {why}",
+                            (self.names)(np.layer)
+                        );
+                        self.say(&line);
+                        continue;
+                    }
+                }
+            };
+            if !note.is_empty() {
+                let line = format!("{}: content: {name}: {note}", (self.names)(np.layer));
+                self.say(&line);
+            }
+            if !self.serve(&rel, key, &pack) {
+                self.count(np.layer).packs_failed += 1;
+                continue;
+            }
+            if existed || self.rom.write(&record, format!("{CHECK_RECORD}\nnote {note}\n").as_bytes(), false) {
+                self.out.used.insert(record);
+            }
+            self.count(np.layer).packs += 1;
+            self.skin(np, &spec, &name, &from, &base);
+        }
+    }
+
+    /// What serves a RomFS path, as a number: a made file by its path (named by its content), a layer's file by its
+    /// path, size and last write (its bytes when the last write is not known), the game's by its size; 0 when none
+    /// does. What a made file's key takes of a file it reads, without reading it.
+    fn identity(&self, rel: &str) -> u64 {
+        let h = mix_str(SEED, &layers::key(rel));
+        if let Some(e) = self.b.find(&layers::key(rel)).filter(|e| !e.is_dir()) {
+            if let Some(m) = e.made() {
+                return mix_str(mix_str(h, "made"), &m.to_string_lossy());
+            }
+            if let Some(t) = e.top() {
+                let h = mix_str(mix_str(h, "layer"), &t.host.to_string_lossy());
+                if t.mtime == 0 {
+                    return self.rom.host(&t.host, false).map_or(h, |d| mix(h, &d));
+                }
+                return mix(mix(h, &t.size.to_le_bytes()), &t.mtime.to_le_bytes());
+            }
+        }
+        self.rom.game_size(rel).map_or(0, |n| mix(mix_str(h, "game"), &n.to_le_bytes()))
+    }
+
+    /// The checks of a new pack's model of the mod's (or a game model of `content.modelOf`'s) and its animations
+    /// (the C's `content_model_check`, `content_skeleton_check` and `content_anim_check`): `Ok` with what to say of
+    /// them ("" nothing), or why the actor is not added.
+    fn pack_checks(
+        &self,
+        spec: &[u8],
+        name: &str,
+        from: &str,
+        base: &[u8],
+        pack: &[u8],
+        model: Option<&(String, bool)>,
+    ) -> Result<String, String> {
+        let mut notes: Vec<String> = Vec::new();
+        if let Some((rel, game)) = model {
+            let bytes = if self.is_file(rel) { self.served(rel).map(|(d, _)| d) } else { None };
+            match bytes {
+                None if *game => {
+                    // (a game model kept in another form, .bfres.mc: the game's, not read here)
+                    let mc = format!("{}.mc", rel.strip_suffix(".zs").unwrap_or(rel));
+                    if !self.is_file(&mc) {
+                        return Err(format!("its model {rel} is not a file of the game's"));
+                    }
+                    notes.push(format!("its model {rel} is not checked (the game keeps it as .bfres.mc)"));
+                }
+                None if self.is_file(rel) => return Err(format!("its model {rel} cannot be decompressed")),
+                None => return Err(format!("its model {rel} is not a file of the mod's")),
+                Some(m) => {
+                    let fmdb = leaf(rel).split_once('.').map(|(_, f)| f.strip_suffix(".bfres.zs").unwrap_or(f));
+                    let mut has = |t: &str| self.is_file(&format!("Tex/{t}.bntx.zs"));
+                    let missing = crate::assets::model_check(&m, fmdb, Some(&mut has), Some(pack))
+                        .map_err(|e| format!("its model {rel}: {e}"))?;
+                    if !missing.is_empty() {
+                        notes.push(format!(
+                            "its model lacks bones its components name (they find none): {}",
+                            crate::assets::join_listed(&missing, 400)
+                        ));
+                    }
+                    // (the skeleton: the bones the actor uses on its own model, the copied or changed actor's)
+                    match self.model_rel_of(base, from).and_then(|own| self.served(&own)).map(|(d, _)| d) {
+                        None => notes.push(format!("its bones are not checked: {from}'s own model is not known")),
+                        Some(own) => {
+                            let files = self.anim_files(pack, name);
+                            let anims: Vec<crate::assets::Anim<'_>> =
+                                files.iter().map(|(n, d)| crate::assets::Anim { name: n, data: d }).collect();
+                            let bones = crate::pack::tree_bones(pack);
+                            let mut seen = BTreeSet::new();
+                            let trees: Vec<&str> =
+                                bones.iter().map(String::as_str).filter(|b| seen.insert(*b)).take(256).collect();
+                            crate::assets::skeleton_check(&m, Some(&own), Some(pack), &anims, &trees)
+                                .map_err(|e| format!("its model is not {from}'s skeleton: {e}"))?;
+                        }
+                    }
                 }
             }
         }
+        // (its animation files, against the model its new pack names: said, never refused)
+        let anim_lines = spec_lines_of(spec, "anim ");
+        if !anim_lines.is_empty() {
+            let model = self.model_rel_of(pack, name).and_then(|r| self.served(&r)).map(|(d, _)| d);
+            for rel in anim_lines {
+                let said = match self.served(&rel) {
+                    None => format!("{rel} is not there"),
+                    Some((b, _)) => match crate::assets::anim_check(&b, model.as_deref()) {
+                        Err(e) => format!("{rel} is no animation file the game reads: {e}"),
+                        Ok(a) => format!(
+                            "{rel}: {} animations ({}){}{}",
+                            a.count,
+                            crate::assets::join_listed(&a.names, 300),
+                            if a.missing.is_empty() {
+                                String::new()
+                            } else {
+                                format!(
+                                    "; it moves bones the model lacks: {}",
+                                    crate::assets::join_listed(&a.missing, 300)
+                                )
+                            },
+                            if model.is_some() { "" } else { "; the model's bones not known" }
+                        ),
+                    },
+                };
+                notes.push(said);
+            }
+        }
+        Ok(notes.join("; "))
     }
+
+    /// The model a pack's actor names (its ModelInfo's ModelProjectName and FmdbName) as its RomFS path.
+    fn model_rel_of(&self, pack: &[u8], actor: &str) -> Option<String> {
+        let (doc, _) = crate::pack::component(pack, actor, "ModelInfo").ok()?;
+        let root = doc.root.as_ref()?;
+        let project = root.get("ModelProjectName")?.text()?;
+        let fmdb = root.get("FmdbName")?.text()?;
+        Some(format!("Model/{project}.{fmdb}.bfres.zs"))
+    }
+
+    /// The animation files the actor's Animation component names (its AnimationResources' projects, as the layers
+    /// serve them, decompressed), [`crate::assets::ANIMS`] at most.
+    fn anim_files(&self, pack: &[u8], actor: &str) -> Vec<(String, Vec<u8>)> {
+        let mut out = Vec::new();
+        let Ok((doc, _)) = crate::pack::component(pack, actor, "Animation") else { return out };
+        let Some(list) = doc.root.as_ref().and_then(|r| r.get("AnimationResources")).and_then(|l| l.as_array()) else {
+            return out;
+        };
+        for e in list {
+            if out.len() >= crate::assets::ANIMS {
+                break;
+            }
+            let Some(n) = e.get("ModelProjectName").and_then(|n| n.text()) else { continue };
+            let n = cut_str(n, 63);
+            if let Some((d, _)) = self.served(&format!("Model/{n}.anim.bfres.zs")) {
+                out.push((n.to_owned(), d));
+            }
+        }
+        out
+    }
+
+    /// A new actor's skin, once its pack is served (the C's `content_skin`): the copied actor's model made again
+    /// with the skin's textures and served under the skin's project, with each texture its image made a BNTX
+    /// (`crate::assets::skin`). Said when it cannot be made: the actor then shows the copied model's textures.
+    fn skin(&mut self, np: &NewPack, spec: &[u8], name: &str, from: &str, base: &[u8]) {
+        let who = (self.names)(np.layer);
+        let sk = match crate::pack::skin(spec) {
+            Ok(sk) if sk.textures.is_empty() => return,
+            Ok(sk) => sk,
+            Err(_) => {
+                let line = format!("{who}: content: {name}'s skin is not a pack spec's");
+                self.say(&line);
+                return;
+            }
+        };
+        let Some(model_rel) = self.model_rel_of(base, from) else {
+            let line = format!(
+                "{who}: content: {name}'s skin: {from} has no model to skin (no ModelProjectName and FmdbName)"
+            );
+            self.say(&line);
+            return;
+        };
+        let fmdb =
+            leaf(&model_rel).split_once('.').map_or("", |(_, f)| f.strip_suffix(".bfres.zs").unwrap_or(f)).to_owned();
+        if !self.is_file(&model_rel) {
+            let line = format!("{who}: content: {name}'s skin: the model {model_rel} is not a file of the game's");
+            self.say(&line);
+            return;
+        }
+        // (the key: the spec, the model as served, each image's bytes and each game texture as served)
+        let mut key = mix(mix_str(mix(SEED, b"longshot content skin 1"), &fmdb), spec);
+        key = mix(key, &self.identity(&model_rel).to_le_bytes());
+        for t in &sk.textures {
+            let image = if rel_ok(&t.file) { self.rom.host(&np.dir.join(&t.file), false) } else { None };
+            key = image.map_or(mix(key, &[0]), |d| mix(mix(key, &[1]), &d));
+            key = mix(key, &self.identity(&format!("Tex/{}.bntx.zs", t.texture)).to_le_bytes());
+        }
+        let mut rels: Vec<String> = (0..sk.textures.len()).map(|i| format!("Tex/{}_{i}.bntx.zs", sk.project)).collect();
+        rels.push(format!("Model/{}.{fmdb}.bfres.zs", sk.project));
+        if rels.iter().all(|r| self.rom.exists(&self.made_path(r, key))) {
+            for r in &rels {
+                let path = self.made_path(r, key);
+                self.serve_made(r, &path);
+            }
+            return;
+        }
+        let t0 = host_sys::time::now_ns();
+        let Some((model, _)) = self.served(&model_rel) else {
+            let line = format!("{who}: content: {name}'s skin is not made: {model_rel} cannot be decompressed");
+            self.say(&line);
+            return;
+        };
+        let made = {
+            let step = &*self;
+            let read = |rel: &str| -> Option<Vec<u8>> {
+                if rel.starts_with("Tex/") {
+                    return step.served(&format!("{rel}.zs")).map(|(d, _)| d);
+                }
+                if !rel_ok(rel) {
+                    return None;
+                }
+                step.rom.host(&np.dir.join(rel), false)
+            };
+            crate::assets::skin(&model, &sk.project, &fmdb, &sk.textures, read)
+        };
+        let made = match made {
+            Ok(m) => m,
+            Err(e) => {
+                let line = format!("{who}: content: {name}'s skin is not made: {e}");
+                self.say(&line);
+                return;
+            }
+        };
+        // (all written, then all served: a skin half made is not served)
+        let mut paths = Vec::with_capacity(made.len());
+        for m in &made {
+            let rel = format!("{}.zs", m.path);
+            let path = self.made_path(&rel, key);
+            if !self.rom.exists(&path) {
+                if !self.rom.write(&path, &m.data, true) {
+                    host_sys::log::warn(&format!("mods: cannot write {}: {name}'s skin is not served", path.display()));
+                    return;
+                }
+                self.out.written += 1;
+            }
+            paths.push((rel, path));
+        }
+        for (rel, path) in &paths {
+            self.serve_made(rel, path);
+        }
+        let line = format!(
+            "{who}: content: {name}'s skin made: {} textures and the model {}.{fmdb}, {} ms",
+            sk.textures.len(),
+            sk.project,
+            (host_sys::time::now_ns() - t0) / 1_000_000
+        );
+        self.say(&line);
+    }
+}
+
+/// Whether several layers ship a whole copy of a file that may be an archive (its path ends in `.zs`), none made yet.
+fn several_copies(e: &layers::Entry) -> bool {
+    !e.is_dir() && e.made().is_none() && e.copies().len() > 1 && is_zs(e.rel())
 }
 
 /// The patches applied with nothing said (a pack after the first that carries a member).
@@ -815,6 +1439,46 @@ fn rel_ok(rel: &str) -> bool {
     !rel.is_empty() && !rel.contains(['\\', ':']) && rel.split('/').all(|p| !p.is_empty() && p != "." && p != "..")
 }
 
+/// The first line of the record beside a new pack: what its checks said when it was made.
+const CHECK_RECORD: &str = "longshot content pack check 1";
+
+/// A new pack's record's note ("" none), `None` when it is not one.
+fn check_note(text: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(text).ok()?;
+    let mut lines = text.lines();
+    (lines.next()? == CHECK_RECORD).then_some(())?;
+    Some(lines.next()?.strip_prefix("note")?.trim_start().to_owned())
+}
+
+/// A pack spec's model (`model <project> <fmdb>`, a model of the mod's; `game-model <project> <fmdb>`, a game model
+/// of `content.modelOf`'s): its RomFS path, `Model/<project>.<fmdb>.bfres.zs`, and whether it is a game model.
+fn model_of(spec: &[u8]) -> Option<(String, bool)> {
+    let text = String::from_utf8_lossy(spec);
+    text.lines().find_map(|l| {
+        let (rest, game) = match (l.strip_prefix("model "), l.strip_prefix("game-model ")) {
+            (Some(r), _) => (r, false),
+            (_, Some(r)) => (r, true),
+            _ => return None,
+        };
+        let (project, fmdb) = rest.split_once(' ')?;
+        Some((format!("Model/{project}.{fmdb}.bfres.zs"), game))
+    })
+}
+
+/// The rest of each spec line that starts with `word` (`"anim "`), in order.
+fn spec_lines_of(spec: &[u8], word: &str) -> Vec<String> {
+    String::from_utf8_lossy(spec).lines().filter_map(|l| l.strip_prefix(word)).map(str::to_owned).collect()
+}
+
+/// `s` cut to at most `n` bytes, on a character's boundary.
+fn cut_str(s: &str, n: usize) -> &str {
+    let mut end = s.len().min(n);
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
 /// The game's packs under `rel`: each `.pack.zs` file's path and size.
 fn walk_packs(rom: &dyn Rom, rel: &str, depth: usize, out: &mut Vec<(String, u64)>) {
     if depth > PACK_DEPTH {
@@ -832,6 +1496,172 @@ fn walk_packs(rom: &dyn Rom, rel: &str, depth: usize, out: &mut Vec<(String, u64
     }
 }
 
+/// `modcache/files/` at most, beyond what this start uses: about 1 GiB.
+pub const FILES_MAX: u64 = 1 << 30;
+
+/// The sweep of `modcache/files/` (the C's `modcache_trim`), at the end of a start: half-written files (`.new`) and
+/// records whose file is gone are removed; then, while the folder holds more than `cap` bytes, the files this start
+/// does not use (`used`, [`Merged::used`]), oldest first, each with its record. A file this start serves is never
+/// removed. How many made files were removed (said in the log when any were).
+pub fn sweep(rom: &dyn Rom, cache_dir: &Path, used: &BTreeSet<PathBuf>, cap: u64) -> usize {
+    let dir = cache_dir.join(FILES_DIR);
+    let files = rom.host_files(&dir);
+    let names: BTreeSet<&str> = files.iter().map(|f| f.name.as_str()).collect();
+    let mut total: u64 = 0;
+    let mut stale: Vec<&HostFile> = Vec::new();
+    for f in &files {
+        let path = dir.join(&f.name);
+        if f.name.starts_with('.') {
+            continue;
+        }
+        if f.name.ends_with(".new") {
+            // (half written: a start that stopped)
+            rom.remove(&path);
+            continue;
+        }
+        if let Some(file) = f.name.strip_suffix(".txt")
+            && !names.contains(file)
+        {
+            // (a record without its file)
+            rom.remove(&path);
+            continue;
+        }
+        total = total.saturating_add(f.size);
+        if f.name.ends_with(".txt") || used.contains(&path) {
+            continue;
+        }
+        stale.push(f);
+    }
+    stale.sort_by(|a, b| (a.mtime, &a.name).cmp(&(b.mtime, &b.name)));
+    let sizes: BTreeMap<&str, u64> = files.iter().map(|f| (f.name.as_str(), f.size)).collect();
+    let mut removed = 0;
+    for f in stale {
+        if total <= cap {
+            break;
+        }
+        if !rom.remove(&dir.join(&f.name)) {
+            continue;
+        }
+        total = total.saturating_sub(f.size);
+        removed += 1;
+        let record = format!("{}.txt", f.name);
+        if let Some(&n) = sizes.get(record.as_str())
+            && rom.remove(&dir.join(&record))
+        {
+            total = total.saturating_sub(n);
+        }
+    }
+    if removed > 0 {
+        host_sys::log::info(&format!(
+            "mods: modcache: {removed} made files no mod that is on uses now removed (the folder is kept under {} MiB)",
+            cap >> 20
+        ));
+    }
+    removed
+}
+
+/// The folders of the game's RomFS the tree schema is made from: its packs, and each category's loose trees and
+/// NodeDefinition file.
+const SCHEMA_TOPS: [&str; 4] = ["Pack", "AI", "Logic", "Sequence"];
+
+/// The game's files under `rel` the tree schema reads (packs, trees, NodeDefinition files), each with its size: four
+/// folders deep at most, `.` names left out.
+fn schema_walk(rom: &dyn Rom, rel: &str, depth: usize, out: &mut Vec<(String, u64)>) {
+    if depth >= 4 {
+        return;
+    }
+    let Some(entries) = rom.game_list(rel) else { return };
+    for (name, is_dir) in entries {
+        if name.starts_with('.') {
+            continue;
+        }
+        let sub = format!("{rel}/{name}");
+        if is_dir {
+            schema_walk(rom, &sub, depth + 1, out);
+        } else if [".pack.zs", ".ainb", ".aidefn.byml.zs"].iter().any(|e| sub.ends_with(e)) {
+            out.push((sub.clone(), rom.game_size(&sub).unwrap_or(0)));
+        }
+    }
+}
+
+/// The game's behaviour-tree schema made in `cache_dir` (`modcache/ainb-schema.txt`, [`crate::ainb::add`]) when it is
+/// not there or was made of other files (its key: every file it reads, by its path and size), the C's `ainb_schema`
+/// of `host/modapi/content.c`. The content stage calls it when a mod's tree adds nodes; the new packs' trees are
+/// checked by it (`"schema:ainb"`). Each category's NodeDefinition is its last file by name; every loose tree and
+/// every tree in a pack is read. `true` when the schema is there for the game's files (made now or before).
+pub fn ainb_schema(rom: &dyn Rom, cache_dir: &Path) -> bool {
+    let t0 = host_sys::time::now_ns();
+    let mut files: Vec<(String, u64)> = Vec::new();
+    for top in SCHEMA_TOPS {
+        schema_walk(rom, top, 0, &mut files);
+    }
+    files.sort();
+    let key = files
+        .iter()
+        .fold(mix_str(SEED, "longshot ainb schema 1"), |h, (rel, size)| mix(mix_str(h, rel), &size.to_le_bytes()));
+    let key = format!("{key:016x}");
+    let path = cache_dir.join(crate::ainb::add::SCHEMA_FILE);
+    let want = format!("longshot ainb schema 1\nkey {key}\n");
+    if rom.host(&path, false).is_some_and(|old| old.starts_with(want.as_bytes())) {
+        return true;
+    }
+    if files.is_empty() {
+        host_sys::log::warn(
+            "mods: content: the RomFS has no behaviour trees to make the tree schema of: new nodes are refused",
+        );
+        return false;
+    }
+    let mut b = crate::ainb::add::SchemaBuilder::new();
+    let mut defs = 0;
+    for cat in &SCHEMA_TOPS[1..] {
+        let prefix = format!("{cat}/NodeDefinition/");
+        let last = files.iter().rfind(|(r, _)| r.starts_with(&prefix) && r.ends_with(".aidefn.byml.zs"));
+        if let Some((rel, _)) = last
+            && let Some(d) = rom.game(rel)
+        {
+            defs += usize::from(b.definitions(cat, &d));
+        }
+    }
+    let mut packs = 0;
+    for (rel, _) in &files {
+        if rel.ends_with(".ainb") {
+            if let Some(d) = rom.game(rel) {
+                b.tree(None, &d);
+            }
+        } else if rel.ends_with(".pack.zs")
+            && let Some(d) = rom.game(rel)
+            && let Ok(members) = sarc::members(&d)
+        {
+            packs += 1;
+            for m in members {
+                if let Some(name) = m.name_str().filter(|n| n.ends_with(".ainb")) {
+                    b.tree(Some(name), m.data);
+                }
+            }
+        }
+    }
+    let (trees, unread) = b.counts();
+    if b.is_full() {
+        host_sys::log::warn(
+            "mods: content: the game's tree schema cannot be made (too many classes): new nodes are refused",
+        );
+        return false;
+    }
+    let text = b.finish(&key);
+    if !rom.write(&path, text.as_bytes(), false) {
+        host_sys::log::warn("mods: content: the game's tree schema cannot be made: new nodes are refused");
+        return false;
+    }
+    host_sys::log::info(&format!(
+        "mods: content: the game's tree schema made (modcache/{}): {defs} NodeDefinition files, {trees} trees ({packs} \
+         of {} files are packs; {unread} not read), {} ms",
+        crate::ainb::add::SCHEMA_FILE,
+        files.len(),
+        (host_sys::time::now_ns() - t0) / 1_000_000
+    ));
+    true
+}
+
 /// The merged-file step over the table being built (see the module's doc): every file made served in its place.
 /// `cache_dir` is `modcache/`; `names` names a layer (its mod) for the log. Nothing is read when `parts` is empty.
 pub fn merge(
@@ -841,7 +1671,7 @@ pub fn merge(
     cache_dir: &Path,
     names: &dyn Fn(usize) -> String,
 ) -> Merged {
-    if parts.is_empty() {
+    if parts.is_empty() && !b.table().iter().any(|(_, e)| several_copies(e)) {
         return Merged::default();
     }
     let t0 = host_sys::time::now_ns();
@@ -855,7 +1685,9 @@ pub fn merge(
         lines: 0,
         carriers: None,
         puts: BTreeMap::new(),
+        merged: BTreeSet::new(),
     };
+    step.archives();
     step.members(parts);
     step.patches(parts);
     step.write_packs();
@@ -885,11 +1717,19 @@ mod tests {
         game: BTreeMap<String, Vec<u8>>,
         host: RefCell<BTreeMap<PathBuf, Vec<u8>>>,
         writes: Cell<usize>,
+        /// Each host file's last write, by a clock of puts and writes.
+        times: RefCell<BTreeMap<PathBuf, u64>>,
+        clock: Cell<u64>,
     }
 
     impl MemRom {
         fn put(&self, path: &str, data: &[u8]) {
+            self.stamp(Path::new(path));
             self.host.borrow_mut().insert(PathBuf::from(path), data.to_vec());
+        }
+        fn stamp(&self, path: &Path) {
+            self.clock.set(self.clock.get() + 1);
+            self.times.borrow_mut().insert(path.to_owned(), self.clock.get());
         }
     }
 
@@ -920,8 +1760,25 @@ mod tests {
         }
         fn write(&self, path: &Path, data: &[u8], _zs: bool) -> bool {
             self.writes.set(self.writes.get() + 1);
+            self.stamp(path);
             self.host.borrow_mut().insert(path.to_owned(), data.to_vec());
             true
+        }
+        fn host_files(&self, dir: &Path) -> Vec<HostFile> {
+            let times = self.times.borrow();
+            self.host
+                .borrow()
+                .iter()
+                .filter(|(p, _)| p.parent() == Some(dir))
+                .map(|(p, d)| HostFile {
+                    name: p.file_name().unwrap().to_string_lossy().into_owned(),
+                    size: d.len() as u64,
+                    mtime: times.get(p).copied().unwrap_or(0),
+                })
+                .collect()
+        }
+        fn remove(&self, path: &Path) -> bool {
+            self.host.borrow_mut().remove(path).is_some()
         }
     }
 
@@ -1101,6 +1958,247 @@ mod tests {
             |label: &[u8]| crate::text::tags::tagged_text(&file.get(label).unwrap().text, file.encoding, Tags::game());
         assert_eq!(text(b"Boots_Name"), "Bottes de fer");
         assert_eq!(text(b"Boots_Caption"), "Heavy.", "the labels it does not name are the game's");
+    }
+
+    /// The game's pack `Pack/Actor/A.pack.zs` (members a, b, c) and two mods' whole copies of it, each changing a
+    /// member of its own and both changing `c`.
+    fn two_copies() -> MemRom {
+        let mut rom = MemRom::default();
+        let game = sarc::build(&[("a", b"A"), ("b", b"B"), ("c", b"C")]).unwrap();
+        rom.game.insert("Pack/Actor/A.pack.zs".into(), game);
+        rom.put(
+            "/mods/1/romfs/Pack/Actor/A.pack.zs",
+            &sarc::build(&[("a", b"A1"), ("b", b"B"), ("c", b"C1")]).unwrap(),
+        );
+        rom.put(
+            "/mods/2/romfs/Pack/Actor/A.pack.zs",
+            &sarc::build(&[("a", b"A"), ("b", b"B2"), ("c", b"C2")]).unwrap(),
+        );
+        rom
+    }
+
+    const PACK_A: &str = "Pack/Actor/A.pack.zs";
+    const COPIES: [(&str, usize, &str); 2] =
+        [(PACK_A, 1, "/mods/1/romfs/Pack/Actor/A.pack.zs"), (PACK_A, 2, "/mods/2/romfs/Pack/Actor/A.pack.zs")];
+
+    #[test]
+    fn several_mods_whole_copies_of_an_archive_are_made_one() {
+        let rom = two_copies();
+        let layers = Layers::new();
+        let mut b = layers.builder();
+        for (rel, layer, host) in COPIES {
+            b.add(&layers::key(rel), Path::new(host), rel, 1, 1, false, layer);
+        }
+        let out = merge(&mut b, &Parts::default(), &rom, Path::new("/g/modcache"), &name);
+        let made =
+            b.find(&layers::key(PACK_A)).unwrap().made().expect("one archive of the copies is served").to_owned();
+        let arc = rom.host(&made, false).unwrap();
+        assert_eq!(sarc::find(&arc, b"a").unwrap(), [&b"A1"[..]], "mod1's change, which mod2 does not touch");
+        assert_eq!(sarc::find(&arc, b"b").unwrap(), [&b"B2"[..]], "mod2's change");
+        assert_eq!(sarc::find(&arc, b"c").unwrap(), [&b"C2"[..]], "both changed it: the lower in the list wins");
+        assert_eq!((out.counts[&1].archives_merged, out.counts[&1].archive_lost), (1, 1));
+        assert_eq!(
+            out.counts[&1].conflict,
+            "Pack/Actor/A.pack.zs: c is changed by both mod1 and mod2: mod2's is used (lower in the list)"
+        );
+        assert!(
+            out.used.contains(&made) && out.used.contains(&record_path(&made)),
+            "the archive and its record are kept"
+        );
+        // (a start with the same copies reads none of them: their record is taken, and the conflict said again)
+        let writes = rom.writes.get();
+        rom.host.borrow_mut().remove(Path::new("/mods/1/romfs/Pack/Actor/A.pack.zs"));
+        let mut b = layers.builder();
+        for (rel, layer, host) in COPIES {
+            b.add(&layers::key(rel), Path::new(host), rel, 1, 1, false, layer);
+        }
+        let again = merge(&mut b, &Parts::default(), &rom, Path::new("/g/modcache"), &name);
+        assert_eq!(b.find(&layers::key(PACK_A)).unwrap().made(), Some(made.as_path()));
+        assert_eq!(rom.writes.get(), writes, "nothing made again");
+        assert_eq!(again.counts[&2].conflict, out.counts[&2].conflict);
+    }
+
+    #[test]
+    fn a_member_file_goes_into_the_archive_made_of_the_copies() {
+        let rom = two_copies();
+        rom.put("/mods/3/romfs/Pack/Actor/A.pack.zs/a", b"A3");
+        let parts = Parts {
+            members: vec![MemberFile {
+                layer: 3,
+                archive: PACK_A.into(),
+                member: "a".into(),
+                host: "/mods/3/romfs/Pack/Actor/A.pack.zs/a".into(),
+            }],
+            ..Parts::default()
+        };
+        let served = run(&rom, &parts, &COPIES, &[PACK_A]);
+        let arc = served[0].as_ref().expect("made");
+        assert_eq!(sarc::find(arc, b"a").unwrap(), [&b"A3"[..]], "the member file, below both copies");
+        assert_eq!(sarc::find(arc, b"b").unwrap(), [&b"B2"[..]], "the copies' changes stay");
+        assert_eq!(sarc::find(arc, b"c").unwrap(), [&b"C2"[..]]);
+        // (mod 1 changed a, mod 2 did not: a member file of a mod between them is not won by mod 2's whole copy)
+        let parts = Parts { members: vec![MemberFile { layer: 2, ..parts.members[0].clone() }], ..Parts::default() };
+        let mid = [COPIES[0], (PACK_A, 3, "/mods/2/romfs/Pack/Actor/A.pack.zs")];
+        let served = run(&rom, &parts, &mid, &[PACK_A]);
+        assert_eq!(sarc::find(served[0].as_ref().unwrap(), b"a").unwrap(), [&b"A3"[..]]);
+    }
+
+    #[test]
+    fn copies_of_a_file_that_is_no_archive_stay_the_lowest_whole() {
+        let mut rom = MemRom::default();
+        rom.game.insert("UI/x.bntx.zs".into(), b"BNTX....".to_vec());
+        rom.put("/mods/1/x", b"one");
+        rom.put("/mods/2/x", b"two");
+        let served = run(
+            &rom,
+            &Parts::default(),
+            &[("UI/x.bntx.zs", 1, "/mods/1/x"), ("UI/x.bntx.zs", 2, "/mods/2/x")],
+            &["UI/x.bntx.zs"],
+        );
+        assert_eq!(served[0], None, "nothing made: the lowest copy is served as it is");
+        assert_eq!(rom.writes.get(), 0);
+    }
+
+    /// The game's Obj_A (its model `Game.Body`: textures Tex_A and Tex_B, the bone Root) and the layers' table of
+    /// a stage's new pack `/g/stage/packs/n.txt`.
+    fn actor_game() -> MemRom {
+        let mut rom = MemRom::default();
+        let param = byml(&[(
+            "Components",
+            Node::Dict({
+                let mut d = Dict::new();
+                d.insert("ModelInfoRef", Node::string("?Component/ModelInfo/Obj_A.game__component__ModelInfo.bgyml"));
+                d
+            }),
+        )]);
+        let model_info = byml(&[("ModelProjectName", Node::string("Game")), ("FmdbName", Node::string("Body"))]);
+        let pack = sarc::build(&[
+            ("Actor/Obj_A.engine__actor__ActorParam.bgyml", &param),
+            ("Component/ModelInfo/Obj_A.game__component__ModelInfo.bgyml", &model_info),
+        ])
+        .unwrap();
+        rom.game.insert("Pack/Actor/Obj_A.pack.zs".into(), pack);
+        rom.game.insert(
+            "Model/Game.Body.bfres.zs".into(),
+            crate::assets::bfres::make::bfres("Body", "Game.Body", &["Tex_A", "Tex_B"], &["Root"], 64),
+        );
+        rom
+    }
+
+    fn stage_pack(rom: &MemRom, spec: &str, copies: &[(&str, usize, &str)]) -> (Merged, Vec<Option<Vec<u8>>>) {
+        rom.put("/g/stage/packs/n.txt", spec.as_bytes());
+        let parts = Parts {
+            packs: vec![NewPack { layer: 1, spec: "/g/stage/packs/n.txt".into(), dir: "/g/stage".into() }],
+            ..Parts::default()
+        };
+        let layers = Layers::new();
+        let mut b = layers.builder();
+        for (rel, layer, host) in copies {
+            b.add(&layers::key(rel), Path::new(host), rel, 1, 1, false, *layer);
+        }
+        let out = merge(&mut b, &parts, rom, Path::new("/g/modcache"), &name);
+        let ask = ["Pack/Actor/Obj_N.pack.zs", "Model/M_W.Body.bfres.zs", "Tex/M_W_0.bntx.zs"];
+        let served = ask
+            .iter()
+            .map(|rel| b.find(&layers::key(rel)).and_then(|e| e.made().map(|m| rom.host(m, false).unwrap())))
+            .collect();
+        (out, served)
+    }
+
+    #[test]
+    fn a_new_actors_skin_is_made_and_served() {
+        let rom = actor_game();
+        rom.put("/g/stage/skins/n/0.png", &crate::assets::png::make::rgba(1, 1, &[255, 0, 0, 255]));
+        let spec = "longshot content pack 1\nname Obj_N\nfrom Obj_A\nskin-model M_W\nskin Tex_A rgba8 skins/n/0.png\n";
+        let (out, served) = stage_pack(&rom, spec, &[]);
+        assert_eq!(out.counts[&1].packs, 1);
+        let model = served[1].as_ref().expect("the skinned model is served under the skin's project");
+        assert_eq!(crate::assets::bfres::textures(model).unwrap(), ["M_W_0", "Tex_B"]);
+        let tex = served[2].as_ref().expect("the image made a texture");
+        assert_eq!(crate::assets::bntx::info(tex).unwrap().name, "M_W_0");
+        // (the same files: found made, nothing written)
+        let writes = rom.writes.get();
+        let (_, again) = stage_pack(&rom, spec, &[]);
+        assert_eq!(again, served);
+        assert_eq!(rom.writes.get(), writes, "nothing made again");
+        // (an image that cannot be read: the actor stays, with the copied model's look)
+        rom.host.borrow_mut().remove(Path::new("/g/stage/skins/n/0.png"));
+        let (out, served) = stage_pack(&rom, spec, &[]);
+        assert_eq!((out.counts[&1].packs, &served[1]), (1, &None));
+    }
+
+    #[test]
+    fn a_mods_model_is_checked_against_its_actor() {
+        let mut rom = actor_game();
+        let spec = "longshot content pack 1\nname Obj_N\nfrom Obj_A\nmodel Mine Body\n";
+        let mine = ("Model/Mine.Body.bfres.zs", 1, "/mods/1/romfs/Model/Mine.Body.bfres.zs");
+        rom.put(mine.2, &crate::assets::bfres::make::bfres("Body", "Mine.Body", &["Tex_X"], &["Root"], 0));
+        let (out, served) = stage_pack(&rom, spec, &[mine]);
+        assert_eq!((out.counts[&1].packs, out.counts[&1].packs_failed), (0, 1), "a texture nobody has: refused");
+        assert_eq!(served[0], None);
+        rom.game.insert("Tex/Tex_X.bntx.zs".into(), b"BNTX".to_vec());
+        let (out, served) = stage_pack(&rom, spec, &[mine]);
+        assert_eq!(out.counts[&1].packs, 1);
+        assert!(served[0].is_some());
+        // (a skeleton without the bone the copied actor's model has and a component names)
+        let rom = actor_game();
+        let own = crate::assets::bfres::make::bfres("Body", "Game.Body", &["Tex_A"], &["Root", "Head"], 0);
+        let mut rom = rom;
+        rom.game.insert("Model/Game.Body.bfres.zs".into(), own);
+        rom.game.insert("Tex/Tex_X.bntx.zs".into(), b"BNTX".to_vec());
+        let attach = byml(&[("AttachBoneName", Node::string("Head"))]);
+        let base = rom.game["Pack/Actor/Obj_A.pack.zs"].clone();
+        let members: Vec<(String, Vec<u8>)> = sarc::members(&base)
+            .unwrap()
+            .iter()
+            .map(|m| (m.name_str().unwrap().to_owned(), m.data.to_vec()))
+            .chain([("Component/Attach/Obj_A.bgyml".to_owned(), attach)])
+            .collect();
+        let list: Vec<(&str, &[u8])> = members.iter().map(|(n, d)| (n.as_str(), d.as_slice())).collect();
+        rom.game.insert("Pack/Actor/Obj_A.pack.zs".into(), sarc::build(&list).unwrap());
+        rom.put(mine.2, &crate::assets::bfres::make::bfres("Body", "Mine.Body", &["Tex_X"], &["Root"], 0));
+        let (out, _) = stage_pack(&rom, spec, &[mine]);
+        assert_eq!(out.counts[&1].packs_failed, 1, "its skeleton lacks Head");
+    }
+
+    #[test]
+    fn the_tree_schema_is_made_of_the_games_files_once() {
+        let mut defs = Dict::new();
+        defs.insert("Root", Node::Dict(Dict::new()));
+        let mut rom = MemRom::default();
+        rom.game.insert(
+            "AI/NodeDefinition/Node.Product.100.aidefn.byml.zs".into(),
+            Document { big_endian: false, version: 7, root: Some(Node::Dict(defs)) }.write().unwrap(),
+        );
+        rom.game.insert("Pack/Actor/X.pack.zs".into(), sarc::build(&[("AI/X.ainb", b"not a tree")]).unwrap());
+        assert!(ainb_schema(&rom, Path::new("/g/modcache")));
+        let text = rom.host(Path::new("/g/modcache/ainb-schema.txt"), false).expect("written in modcache/");
+        assert!(text.starts_with(b"longshot ainb schema 1\nkey "));
+        assert!(ainb_schema(&rom, Path::new("/g/modcache")));
+        assert_eq!(rom.writes.get(), 1, "made of the same files: kept");
+        rom.game.insert("AI/Y.ainb".into(), b"another".to_vec());
+        assert!(ainb_schema(&rom, Path::new("/g/modcache")));
+        assert_eq!(rom.writes.get(), 2, "a file more: made again");
+        assert!(!ainb_schema(&MemRom::default(), Path::new("/g/modcache")), "a RomFS with no trees makes none");
+    }
+
+    #[test]
+    fn the_sweep_removes_the_oldest_unused_files_past_the_cap() {
+        let rom = MemRom::default();
+        let big = vec![0u8; 600];
+        rom.put("/g/modcache/files/a.zs", &big);
+        rom.put("/g/modcache/files/a.zs.txt", b"r");
+        rom.put("/g/modcache/files/b.zs", &big);
+        rom.put("/g/modcache/files/c.zs", &big);
+        rom.put("/g/modcache/files/half.zs.new", b"x");
+        rom.put("/g/modcache/files/lone.zs.txt", b"r");
+        let used: BTreeSet<PathBuf> = [PathBuf::from("/g/modcache/files/b.zs")].into();
+        assert_eq!(sweep(&rom, Path::new("/g/modcache"), &used, 700), 2);
+        let left: Vec<PathBuf> = rom.host.borrow().keys().cloned().collect();
+        assert_eq!(left, [PathBuf::from("/g/modcache/files/b.zs")], "the used one stays, whatever its age");
+        // (under the cap: nothing more goes)
+        rom.put("/g/modcache/files/d.zs", b"small");
+        assert_eq!(sweep(&rom, Path::new("/g/modcache"), &BTreeSet::new(), 700), 0);
     }
 
     #[test]

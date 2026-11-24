@@ -35,7 +35,7 @@ const USAGE: &str = "usage: longshot-builder dev discover --image <dir>
        longshot-builder dev profile --map <profile_map.txt> --raw <counts> ... [--into <profile>] --out <profile>
        longshot-builder dev site-hooks --tables <host/game> --build <build id> --out <file.ll>
                                        <name>=<site>[@<pc>[:<callee>]][/<ident>] ...
-       longshot-builder dev words --in <file> --pc <hex> --out <file.ll> --list <file>
+       longshot-builder dev words --in <file> --pc <hex> --out <file.ll> --list <file> [--seq <file>] [--count-checks]
        longshot-builder dev decode <hex word> ...
        longshot-builder dev tools [--lock <file>] check|install|add|missing|publish|make ... (dev tools --help)
        longshot-builder dev release sources|unpack|dry-run|fetch-bases|deltas|files|recomplauncher ... (dev release --help)";

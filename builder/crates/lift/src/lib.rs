@@ -209,6 +209,23 @@ pub fn single(word: u32, pc: u64) -> Option<Function> {
     Some(f)
 }
 
+/// Instructions that fall through, one after another from `pc`, as one function that runs them all and returns: the
+/// semantics checks' sequences, where one instruction's result is the next one's input. `None` if any is a branch or a
+/// trap, or one the semantics do not cover or call undefined.
+pub fn straight(words: &[u32], pc: u64) -> Option<Function> {
+    let mut f = Function::new(pc);
+    let b = f.start;
+    for (k, &word) in words.iter().enumerate() {
+        let insn = a64::decode(word)?;
+        if insn.flow() != Flow::Next {
+            return None;
+        }
+        sem::lower(&mut f, b, pc + 4 * k as u64, &insn).ok()?;
+    }
+    f.terminate(b, Term::Return);
+    Some(f)
+}
+
 /// No edits: a function no change touches.
 static NO_EDITS: std::sync::LazyLock<FunctionEdits> = std::sync::LazyLock::new(FunctionEdits::default);
 

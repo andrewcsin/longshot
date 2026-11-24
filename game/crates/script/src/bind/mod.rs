@@ -372,7 +372,12 @@ fn callback_call_budget(m: &ModState, cb: u32, args: &[Value], at: &str, budget_
     if m.cx.is_undefined(&r) {
         return Some(Value::Null);
     }
-    match values::to_value(m, &r) {
+    // (the result's toJSON and getters are the mod's code: under a deadline of their own, as a draft's reading is)
+    let saved = m.deadline_in(DESCRIBE_NS);
+    let conv = values::to_value(m, &r);
+    m.deadline_restore(saved);
+    let cut = m.interrupted.replace(Interrupt::No) != Interrupt::No;
+    match conv {
         Ok(Arg::Ok(v)) => Some(v),
         Ok(Arg::Refused(why)) => {
             host_sys::log::warn(&format!("script runtime: {}: {at}: its result {why}: taken as null", m.id));
@@ -380,6 +385,9 @@ fn callback_call_budget(m: &ModState, cb: u32, args: &[Value], at: &str, budget_
         }
         Err(Thrown) => {
             m.cx.clear_exception();
+            if cut {
+                m.fault(FaultKind::OverBudget, at, "its result's toJSON or getters ran out of time: taken as null");
+            }
             Some(Value::Null)
         }
     }
@@ -1770,6 +1778,19 @@ mod tests {
         let j = kept[0].1.as_ref().expect("JSON").to_value().expect("a value");
         assert_eq!(j["n"], 1);
         assert_eq!(j["0"], 7, "as the instance last changed it");
+        m.destroy();
+    }
+
+    #[test]
+    fn a_callbacks_result_is_read_under_a_deadline() {
+        let m = runtime("globalThis.hangs = () => ({ toJSON() { for (;;) {} } });\n");
+        let f = kept(&m, "hangs");
+        // (the stand-in host's clock stands still: each read moves it 50 us on, so the deadline passes)
+        host_sys::fake::set_tick(50_000);
+        let got = callback_call(&m, f, &[], "a test");
+        host_sys::fake::set_tick(0);
+        assert_eq!(got, Some(Value::Null));
+        assert!(m.last_error.borrow().contains("ran out of time"), "{}", m.last_error.borrow());
         m.destroy();
     }
 

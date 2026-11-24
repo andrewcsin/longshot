@@ -79,6 +79,9 @@ struct Host {
     files: HashMap<PathBuf, Vec<u8>>,
     version: String,
     build_id: String,
+    /// Each read of the clock moves it on by this (0: it stands until moved): code that waits on a clock it reads
+    /// itself, a script's deadline, ends.
+    tick: i64,
 }
 
 thread_local! {
@@ -476,12 +479,24 @@ pub fn advance(ns: i64) {
     });
 }
 
+/// Each read of the clock moves it (and the CPU time) on by `ns` from now: for a test of code that runs until its
+/// own deadline passes.
+pub fn set_tick(ns: i64) {
+    with(|h| h.tick = ns);
+}
+
 pub(crate) fn now_ns() -> i64 {
-    with(|h| h.now)
+    with(|h| {
+        h.now += h.tick;
+        h.now
+    })
 }
 
 pub(crate) fn cpu_ns() -> i64 {
-    with(|h| h.cpu)
+    with(|h| {
+        h.cpu += h.tick;
+        h.cpu
+    })
 }
 
 /// Sets the present count.

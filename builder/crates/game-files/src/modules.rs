@@ -14,14 +14,15 @@
 //! never stops the build, when it is not an NSO the loader reads, is larger than any module, or holds a system call
 //! that makes or maps code memory: such a module (exlaunch and the like) writes branches into the game's code at its
 //! start-up, and translated code has no instructions to write into. (Running that start-up once at build time in a
-//! confined processor emulator, and taking the bytes it writes as a patch file's, is the spec's plan; it is not built.)
+//! confined processor emulator, and taking the bytes it writes as a patch file's, is the spec's plan; it is deferred:
+//! game/DESIGN.md, "Deferred".)
 //! A replacement `main`, `sdk` or `rtld` is never loaded: it would be the game's own code.
 //!
 //! What became of each is `exefs_modules.txt` in the game folder ([`list_text`]), which the game reads for the Mods
 //! tab: "built in", "waits for a build" (a file the list does not have with these bytes), or "left out" with why.
 
 use crate::nso::Nso;
-use crate::patches::{self, Context, fnv32};
+use crate::patches::{self, fnv32};
 use std::path::{Path, PathBuf};
 
 /// The list's name, in the game folder.
@@ -86,10 +87,9 @@ pub fn refusal(name: &str, raw: &[u8]) -> Option<String> {
     None
 }
 
-/// The code module files of the mods (`mods`: [`patches::mod_order`]'s with the manifest mods put in,
-/// [`crate::code_mods::with_manifest_exefs`]: name, folder, on), each taken or left out, in the list's order. Every
-/// line said goes to `log`.
-pub fn collect(mods: &[(String, PathBuf, bool)], log: &mut dyn FnMut(String)) -> Vec<ModuleFile> {
+/// The code module files of the mods (`mods`: [`crate::code_mods::exefs_mods`]'s, name, folder, on), each taken or
+/// left out, in the list's order, as [`patches::collect`] reads their patches. Every line said goes to `log`.
+pub fn collect(mods: &[patches::Mod], log: &mut dyn FnMut(String)) -> Vec<ModuleFile> {
     let mut out = Vec::new();
     let mut total = 0u64;
     for (name, path, _) in mods.iter().filter(|m| m.2) {
@@ -167,18 +167,10 @@ pub fn list_text(files: &[ModuleFile]) -> String {
     out
 }
 
-/// The modules of the mods of `cx`, as [`patches::collect`] reads their patches.
-pub fn of(cx: &Context, log: &mut dyn FnMut(String)) -> Vec<ModuleFile> {
-    let (_, mods) = patches::mod_order(cx, &mut |_| {});
-    let mods = crate::code_mods::with_manifest_exefs(mods, cx, &mut |_| {});
-    collect(&mods, log)
-}
-
-/// The mods of `cx` with a code module file, on or off (their patches are never switched: [`crate::switches::plan`]).
-pub fn mods_with_modules(cx: &Context) -> std::collections::BTreeSet<String> {
-    let (_, mods) = patches::mod_order(cx, &mut |_| {});
-    let mods = crate::code_mods::with_manifest_exefs(mods, cx, &mut |_| {});
-    mods.into_iter().filter(|(_, path, _)| has_modules(path)).map(|(name, _, _)| name).collect()
+/// The mods of `mods` (as [`collect`]'s) with a code module file, on or off (their patches are never switched:
+/// [`crate::switches::plan`]).
+pub fn mods_with_modules(mods: &[patches::Mod]) -> std::collections::BTreeSet<String> {
+    mods.iter().filter(|(_, path, _)| has_modules(path)).map(|(name, _, _)| name.clone()).collect()
 }
 
 /// Whether `dir` (a mod's folder) has a code module file.

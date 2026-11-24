@@ -4,25 +4,25 @@ The returns of the turn-speed functions (f_80643f10, f_80643b60 and their level-
 sites (host/game/sites.toml, at = "return"), whose callback, host/oot_sites.c's hos_site_camera_turn_speed, multiplies
 s0 by hos_camera_scale, which host/nn_vi.c sets from the row (HOS_OPT_CAMERA_SPEED) at each present. At 100% the register
 stays as the game left it. The callback and the text patch it replaced (kept below as main had it) leave the same
-registers.
+registers: the callback through each site's hook as the lift lowers it (tests/sitehooks.py), its flag on (off, the
+register is the game's).
 
-python -I -B tests/test_camera_speed.py [--cc gcc]
+python -I -B tests/test_camera_speed.py [--cc clang] [--cargo cargo]
 """
 import argparse
 import re
-import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
 from menu_model_fixture import menu_text  # noqa: E402
 
-RUN_ALL_ARGS = ["--cc", "gcc"]
+RUN_ALL_ARGS = ["--cc", "{clang}", "--cargo", "{cargo}"]
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
 import sitecheck  # noqa: E402
+import sitehooks  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (tests/srccut.py: python -I leaves this folder off the path)
 from srccut import block   # noqa: E402
 
@@ -47,8 +47,7 @@ def site_checks():
         check(x is not None and (x.at, x.function) == ("return", function), "%s is not the return of %s" % (name, function))
         check("s0:f32:speed" in x.args, "%s does not name the speed it scales" % name)
         check(sitecheck.host_sites().get(sitecheck.ident(name)) == name, "host/game/sites.def has no slot for " + name)
-    sites_def = (ROOT / "host" / "game" / "sites.def").read_text(encoding="utf-8")
-    check(sites_def.count(", hos_site_camera_turn_speed)") == 4, "the four sites do not all call hos_site_camera_turn_speed")
+        check(sitecheck.engine_fn(x) == "hos_site_camera_turn_speed", "%s does not call hos_site_camera_turn_speed" % name)
 
 
 def source_checks():
@@ -98,7 +97,14 @@ def source_checks():
 
 def fixture_checks(cc):
     vi = (ROOT / "host" / "nn_vi.c").read_text(encoding="utf-8")
-    callback = block((ROOT / "host" / "oot_sites.c").read_text(encoding="utf-8"), "int hos_site_camera_turn_speed(")
+    sites = [sitecheck.site(name, function, "return") for name, function in SITES]
+    callback = sitecheck.callback("int hos_site_camera_turn_speed(") + "\n" + "".join(sitecheck.slot(x) for x in sites)
+    # (each site's return: the function returned, then its wrapper runs the site's hook, as the lift lowers it)
+    returns = "".join("static void new_return_%d(Ctx *__restrict c) {\n%s\n}\n" % (i, sitehooks.line(x))
+                      for i, x in enumerate(sites))
+    table = "static void (*const new_returns[])(Ctx *__restrict) = {%s};\n" % ", ".join(
+        "new_return_%d" % i for i in range(len(sites)))
+    table += "static volatile uint8_t *const flags[] = {%s};\n" % ", ".join("&hos_site_on_" + x.ident for x in sites)
     fixture = r'''#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -111,17 +117,24 @@ volatile float hos_camera_scale = 1.0f;
 ''' + block(vi, "static float camera_scale(") + "\n" + callback + r'''
 /* (a turn-speed function's return as the text patch made it, on main) */
 static void old_return(Ctx *__restrict c) ''' + OLD_RETURN + r'''
-/* (the site: the function returned, then its wrapper calls the hook, the engine's callback with its flag on) */
-static void new_return(Ctx *__restrict c) { hos_site_camera_turn_speed(c); }
+''' + returns + table + r'''
 static float turn(Ctx *c, float speed) {
     uint32_t u;
-    Ctx was;
+    Ctx was, start;
     memcpy(&u, &speed, 4);
     c->vreg[0][0] = 0xabcd000000000000ull | u, c->vreg[0][1] = 7;
-    was = *c;
-    old_return(&was);
-    new_return(c);
-    CHECK(memcmp(&was, c, sizeof was) == 0);   /* (the text patch and the site leave the same registers) */
+    start = *c;
+    for (unsigned i = 0; i < sizeof new_returns / sizeof *new_returns; i++) {
+        *flags[i] = 0;   /* (off: the register as the game left it) */
+        *c = start;
+        new_returns[i](c);
+        CHECK(memcmp(&start, c, sizeof start) == 0);
+        *flags[i] = 1;
+        *c = was = start;
+        old_return(&was);
+        new_returns[i](c);
+        CHECK(memcmp(&was, c, sizeof was) == 0);   /* (the text patch and the site leave the same registers) */
+    }
     float r;
     memcpy(&r, c->vreg[0], 4);
     return r;
@@ -141,18 +154,15 @@ int main(void) {
     return 0;
 }
 '''
-    with tempfile.TemporaryDirectory(prefix="camera-speed-") as tmp:
-        c = Path(tmp) / "fixture.c"
-        exe = Path(tmp) / "fixture"
-        c.write_text(fixture, encoding="utf-8")
-        subprocess.run([cc, "-std=c11", "-Wall", "-Wextra", "-Werror", str(c), "-o", str(exe)], check=True)
-        subprocess.run([str(exe)], check=True)
+    print(sitecheck.run(cc, fixture, "camera-speed-"), end="")
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--cc", default="gcc")
+    p.add_argument("--cc", default="clang")
+    p.add_argument("--cargo")
     a = p.parse_args()
+    sitehooks.use(a.cc, a.cargo)
     site_checks()
     source_checks()
     fixture_checks(a.cc)

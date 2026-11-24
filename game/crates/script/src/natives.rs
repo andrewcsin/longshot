@@ -229,6 +229,10 @@ impl api::call::CallHost for NoHost<'_> {
     }
     fn keep(&mut self, _cb: api::CallbackId) {}
     fn release(&mut self, _cb: api::CallbackId) {}
+    fn charge(&mut self, _bytes: usize) -> Option<api::call::HeapCharge> {
+        None
+    }
+    fn fault(&mut self, _at: &str, _what: &str) {}
 }
 
 /// The UI's `native.settings`: `longshot/settings`' `get` and `set`, and `onChange(fn)` over its `changed` event.

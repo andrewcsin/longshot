@@ -850,6 +850,14 @@ impl CallHost for CallHostImpl<'_> {
     fn release(&mut self, cb: CallbackId) {
         slot_free(self.m, cb.0);
     }
+
+    fn charge(&mut self, bytes: usize) -> Option<api::call::HeapCharge> {
+        api::call::HeapCharge::take(self.m.cx.heap(), bytes)
+    }
+
+    fn fault(&mut self, at: &str, what: &str) {
+        self.m.fault(FaultKind::Threw, at, what);
+    }
 }
 
 /// A thunk run with the lent services and the main thread's token (none on a worker: its calls are made elsewhere):

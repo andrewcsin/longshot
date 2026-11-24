@@ -214,6 +214,33 @@ impl Restbl {
         }
     }
 
+    /// A key's named entry raised to `size` (added when missing): for a key whose CRC is another file's hashed entry.
+    /// A key too long for the table's names goes to its hash's entry all the same. Whether the table changed.
+    pub fn raise_named(&mut self, key: &str, size: u32) -> bool {
+        if key.len() >= self.name_len as usize {
+            return self.raise_hash(crc32(key), size);
+        }
+        match self.named_of(key) {
+            Some(i) if self.named[i].1 >= size => false,
+            Some(i) => {
+                self.named[i].1 = size;
+                true
+            }
+            None => {
+                let mut field = key.as_bytes().to_vec();
+                field.resize(self.name_len as usize, 0);
+                self.named.push((field, size));
+                true
+            }
+        }
+    }
+
+    /// Whether a hashed entry has `key`'s CRC.
+    #[must_use]
+    pub fn has_hash_of(&self, key: &str) -> bool {
+        self.hashed_at(crc32(key)).is_ok()
+    }
+
     /// Every entry of `shipped` (a mod's table) larger than `base`'s (the game's), or missing from it, raised in this
     /// one. A named entry only when the two tables' name lengths agree. The number of entries raised.
     pub fn merge(&mut self, base: &Restbl, shipped: &Restbl) -> usize {
@@ -566,11 +593,18 @@ pub fn fit(table: &Table, host: &dyn SizeHost) -> Result<Option<Fit>, FitError> 
             let was = if zs { host.game_zs_size(&game) } else { game_size };
             grow(&k, entry, was, now)
         } else {
-            if out.get(&k).is_some() {
+            // (a file the game has not: a hashed entry of the game's with its CRC is another file's, so it gets a
+            // named entry of its own; else one a mod's table gave stands)
+            let collides = base.has_hash_of(&k);
+            if out.named_of(&k).is_some() || (!collides && out.get(&k).is_some()) {
                 continue;
             }
             let want = estimate(&k, now);
             res.estimated += usize::from(want != 0);
+            if collides {
+                res.raised += usize::from(want != 0 && out.raise_named(&k, want));
+                continue;
+            }
             want
         };
         res.raised += usize::from(want != 0 && out.raise(&k, want));

@@ -747,6 +747,59 @@ pub(crate) fn run_filter(m: &ModState, fi: usize, f: &Val, draft: &mut Value, at
     go_on
 }
 
+/// A hook site's filter listener called in place (`longshot/hooks`, a serial filter reached on the main thread): its
+/// draft (the site's named arguments) sealed, the answer so far as its second argument, under the callback budget.
+/// The draft as it came back (own data properties only, read with a deadline of its own) and the listener's answer
+/// (`None`: it returned nothing or null); `None` when it is gone, threw or ran out of time, or its draft is no plain
+/// record (a fault).
+pub(crate) fn hook_filter(m: &ModState, cb: u32, draft: &Value, answer: bool, at: &str) -> Option<(Value, Option<bool>)> {
+    let f = callback_fn(m, cb)?;
+    let cx = &m.cx;
+    // (deep in the game's code: the stack check anchored here)
+    cx.update_stack_top();
+    let made = values::to_js(m, draft, false).and_then(|obj| cx.seal(&obj).map(|()| obj));
+    let obj = match made {
+        Ok(o) => o,
+        Err(Thrown) => {
+            cx.clear_exception();
+            m.fault(FaultKind::Host, at, "its draft could not be made: out of memory");
+            return None;
+        }
+    };
+    let crate::runtime::Called::Returned(r) =
+        m.call_ex(&f, &cx.undefined(), &[obj.clone(), cx.bool(answer)], at, CALLBACK_NS, false)
+    else {
+        return None;
+    };
+    let given = if cx.is_undefined(&r) || cx.is_null(&r) {
+        None
+    } else {
+        match cx.to_bool(&r) {
+            Ok(b) => Some(b),
+            Err(Thrown) => {
+                cx.clear_exception();
+                None
+            }
+        }
+    };
+    let saved = m.deadline_in(DESCRIBE_NS);
+    let back = values::draft_back(cx, &obj, "");
+    m.deadline_restore(saved);
+    m.interrupted.set(Interrupt::No);
+    cx.clear_exception();
+    match back {
+        Ok(Ok(v)) => Some((v, given)),
+        Ok(Err(why)) => {
+            m.fault(FaultKind::Threw, at, &why);
+            None
+        }
+        Err(Thrown) => {
+            m.fault(FaultKind::Host, at, "its draft could not be read back");
+            None
+        }
+    }
+}
+
 // ---- asynchronous calls: their promises, settled at the acquire phase
 
 /// A promise settled: its mod's continuation called with the value (or an instance of its own error class). `false`

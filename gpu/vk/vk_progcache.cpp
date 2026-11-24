@@ -18,6 +18,8 @@
 #ifndef _WIN32
 #include <fcntl.h>
 #include <sys/file.h>
+#else
+#include <fcntl.h>   // (_O_RDONLY: open_shared)
 #endif
 #include <io.h>
 #include <algorithm>
@@ -180,11 +182,44 @@ std::string seed_path(bool idx, uint64_t stamp) {
     snprintf(name, sizeof name, "%s.programs-%016llx", idx ? "spirv.idx" : "spirv.pack", (unsigned long long)stamp);
     return (std::filesystem::path(store.folder()) / name).string();
 }
-bool copy_whole(const std::string& from, const std::string& to) {
+/// path opened to read, another program free to rename a file over it meanwhile (Windows: FILE_SHARE_DELETE, so a Longshot
+/// publishing a new copy under the store's lock is not refused while this one copies the old one out): nullptr when it can't be
+FILE* open_shared(const std::string& path) {
+#ifdef _WIN32
+    const HANDLE h = CreateFileA(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                 OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return nullptr;
+    const int fd = _open_osfhandle((intptr_t)h, _O_RDONLY | _O_BINARY);
+    if (fd < 0) {
+        CloseHandle(h);
+        return nullptr;
+    }
+    FILE* f = _fdopen(fd, "rb");
+    if (!f) _close(fd);
+    return f;
+#else
+    return fopen(path.c_str(), "rb");
+#endif
+}
+/// The name a copy is written under before it is renamed to its place: this process's own, so two Longshots copying at once
+/// never write one file; the store's prune takes such a name only once it is an hour old (spirv_pack::prune_program_copies)
+std::string fresh_name(const std::string& to) { return to + ".new-" + std::to_string((unsigned long)GetCurrentProcessId()); }
+/// Everything `from` holds, from its start, written to fresh: true when all of it was
+bool copy_out(FILE* from, const std::string& fresh) {
+    FILE* to = fopen(fresh.c_str(), "wb");
+    if (!to) return false;
+    std::vector<char> buf(1 << 20);
+    bool ok = _fseeki64(from, 0, SEEK_SET) == 0;
+    for (size_t n; ok && (n = fread(buf.data(), 1, buf.size(), from)) > 0;) ok = fwrite(buf.data(), 1, n, to) == n;
+    ok = ok && !ferror(from);
+    ok = fclose(to) == 0 && ok;
+    if (!ok) remove(fresh.c_str());
+    return ok;
+}
+/// fresh renamed to `to` (over it): true when it was; else fresh removed
+bool put_in_place(const std::string& fresh, const std::string& to) {
     std::error_code ec, ignored;
-    const std::string fresh = to + ".new";
-    std::filesystem::copy_file(from, fresh, std::filesystem::copy_options::overwrite_existing, ec);
-    if (!ec) std::filesystem::rename(fresh, to, ec);
+    std::filesystem::rename(fresh, to, ec);
     if (ec) std::filesystem::remove(fresh, ignored);
     return !ec;
 }
@@ -214,13 +249,15 @@ void disk_init() {
         // second spelling of one folder (a share, a junction), took the same cache under the first)
         {
 #ifdef _WIN32
+            // (no FILE_SHARE_DELETE: the lock's file can't be deleted or renamed away while held, which would let a second
+            // Longshot make a new one and lock that. A lock file that can't be opened at all counts as free, as on Linux)
             const HANDLE held = CreateFileA((path + ".lock").c_str(), GENERIC_READ | GENERIC_WRITE,
-                                            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_ALWAYS,
-                                            FILE_ATTRIBUTE_NORMAL, nullptr);
+                                            FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL,
+                                            nullptr);
             OVERLAPPED ov{};
-            const bool taken = held == INVALID_HANDLE_VALUE ||
+            const bool taken = held != INVALID_HANDLE_VALUE &&
                                !LockFileEx(held, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &ov);
-            if (taken && held != INVALID_HANDLE_VALUE) CloseHandle(held);
+            if (taken) CloseHandle(held);
 #else
             const int fd = open((path + ".lock").c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0644);
             const bool taken = fd >= 0 && flock(fd, LOCK_EX | LOCK_NB) != 0;
@@ -247,17 +284,29 @@ void disk_init() {
         // (a folder with no program cache of this translator: the store's copy, when a preparation left one. Under the store's
         // lock, as program_cache_publish writes it: the copy and its index both of one preparation, never one of another
         // Longshot's that replaced them between the two)
-        if (store_on && !cache_of_stamp(path, magic, stamp))
+        // (only the opens under the lock: the copy, hundreds of MB, is made from the files opened there, outside it, so
+        // another Longshot's start or publish does not wait for it; what it reads is still the pair that was there together)
+        if (store_on && !cache_of_stamp(path, magic, stamp)) {
+            FILE *seed = nullptr, *seed_idx = nullptr;
             store.with_lock([&] {
                 if (!cache_of_stamp(seed_path(false, stamp), magic, stamp)) return;
-                std::error_code ec;
-                const auto size = std::filesystem::file_size(std::filesystem::path(seed_path(false, stamp)), ec);
-                if (copy_whole(seed_path(false, stamp), path)) {
-                    if (!copy_whole(seed_path(true, stamp), idx_path)) remove(idx_path.c_str());   // (then read without one)
-                    logf("vk: program cache %s: begun from the shader store's copy, %lld KB (what a preparation of this "
-                         "translator made, in another game folder or before)", path.c_str(), (long long)(ec ? 0 : size >> 10));
-                }
+                seed = open_shared(seed_path(false, stamp));
+                if (seed) seed_idx = open_shared(seed_path(true, stamp));
             });
+            if (seed) {
+                _fseeki64(seed, 0, SEEK_END);
+                const long long size = _ftelli64(seed);
+                const std::string fresh = fresh_name(path), fresh_idx = fresh_name(idx_path);
+                if (copy_out(seed, fresh) && put_in_place(fresh, path)) {
+                    // (then read without one)
+                    if (!seed_idx || !copy_out(seed_idx, fresh_idx) || !put_in_place(fresh_idx, idx_path)) remove(idx_path.c_str());
+                    logf("vk: program cache %s: begun from the shader store's copy, %lld KB (what a preparation of this "
+                         "translator made, in another game folder or before)", path.c_str(), size > 0 ? size >> 10 : 0);
+                }
+                fclose(seed);
+            }
+            if (seed_idx) fclose(seed_idx);
+        }
         std::vector<std::pair<uint64_t, DiskRecord>> order;   // (every record, in the file's order: for the index)
         bool idx_whole = false;   // (the index named every record, and nothing more)
         int64_t good = 0, whole = 0;
@@ -971,12 +1020,20 @@ void program_cache_publish() {
     if (disk_idx) fflush(disk_idx);
     const uint64_t stamp = program_cache_stamp();
     const std::string idx_path = disk_path.substr(0, disk_path.size() - 4) + ".idx";
-    bool ok = false;   // (under the store's lock: disk_init reads the copy and its index as one)
+    // (copied beside their places outside the store's lock (this folder's files are this Longshot's alone: their lock); under
+    // it only the two renames, so disk_init opens the copy and its index as one pair, and the prune)
+    const std::string fresh = fresh_name(seed_path(false, stamp)), fresh_idx = fresh_name(seed_path(true, stamp));
+    bool ok = false;
+    FILE *cache = open_shared(disk_path), *index = open_shared(idx_path);
+    const bool copied = cache && index && copy_out(cache, fresh) && copy_out(index, fresh_idx);
+    if (cache) fclose(cache);
+    if (index) fclose(index);
     int pruned = 0;   // (the copies of translators before the last two: removed, as each is hundreds of MB)
     store.with_lock([&] {
-        ok = copy_whole(disk_path, seed_path(false, stamp)) && copy_whole(idx_path, seed_path(true, stamp));
+        ok = copied && put_in_place(fresh, seed_path(false, stamp)) && put_in_place(fresh_idx, seed_path(true, stamp));
         pruned = spirv_pack::prune_program_copies(store.folder(), stamp, 2);
     });
+    if (!ok) remove(fresh.c_str()), remove(fresh_idx.c_str());
     logf("vk: program cache: %s the shader store, for the next game folder (%s)%s", ok ? "copied into" : "not copied into",
          seed_path(false, stamp).c_str(), pruned ? "; older translators' copies removed" : "");
 }

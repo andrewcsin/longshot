@@ -15,7 +15,12 @@ pub(crate) fn switch_set(name: &str, value: &str) -> bool {
 }
 
 pub(crate) fn set_quit(code: i32) {
-    QUIT.with(|q| q.set(Some(code)));
+    // (once, as the host's: a later call does nothing)
+    QUIT.with(|q| {
+        if q.get().is_none() {
+            q.set(Some(code));
+        }
+    });
 }
 
 /// The exit code the game side asked to quit with (`host_sys::run::quit`), `None` when it did not.

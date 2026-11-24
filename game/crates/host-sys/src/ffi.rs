@@ -464,8 +464,8 @@ pub struct HosNetEvent {
 unsafe extern "C" {
     /// An environment switch set for the rest of the run: the host's main thread at the start. 1 set, 0 refused.
     pub fn hos_switch_set(name: *const c_char, value: *const c_char) -> c_int;
-    /// The game quits with `code` (the close's own path, then the process's exit): the main thread; never returns.
-    pub fn hos_quit(code: c_int) -> !;
+    /// The game quits with `code`, on a thread of the host's (the close, then the exit); returns at once. Once.
+    pub fn hos_quit(code: c_int);
     /// The calling thread runs below the game's priority.
     pub fn hos_thread_background();
 

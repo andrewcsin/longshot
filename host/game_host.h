@@ -214,7 +214,8 @@ void hos_rumble_mod(double strength, int ms);
    host's main thread at the start, before any other thread. 1 set, 0 refused */
 int hos_switch_set(const char *name, const char *value);
 /* (host/hos_relaunch.c) The game quits with code: rx_close_asked, hos_close_finish (the mods' stores written), then
-   ExitProcess(code). The main thread, outside the game side's runtime; it does not return */
+   ExitProcess(code), on a thread of its own, since the close waits for work of the main thread's: the caller returns at
+   once and the game runs on until the exit. Once (a later call does nothing); the game's test mode's end */
 void hos_quit(int code);
 /* (host/hos_thread.c) The calling thread runs below the game's: below normal priority on Windows, nice 10 on Linux */
 void hos_thread_background(void);

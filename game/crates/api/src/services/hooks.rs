@@ -187,6 +187,8 @@ struct Clashes {
     said: BTreeSet<(String, String, String)>,
     /// Each mod's first clash, for its Mods tab row.
     notes: Vec<(String, String)>,
+    /// The pairs of rows (lost, won) already handled: a clash met every visit is looked at once.
+    seen: BTreeSet<(usize, Option<usize>)>,
 }
 
 /// What the hooks share with the main thread: any thread's.
@@ -222,6 +224,16 @@ impl Shared {
     /// the log, and noted for each mod's row. Two rows of one mod are no clash.
     fn clash(&self, lost: usize, won: Option<usize>) {
         let Some(t) = self.table.get() else { return };
+        // (once a pair of rows, before any name is looked up or text made: the table never changes once set)
+        {
+            let mut c = self.clashes.lock().unwrap_or_else(PoisonError::into_inner);
+            if c.seen.contains(&(lost, won)) {
+                return;
+            }
+            if c.seen.len() < HOOKS_CLASHES * 16 {
+                c.seen.insert((lost, won));
+            }
+        }
         let Some(l) = t.views.get(lost) else { return };
         let site = l.site_name();
         let Some(w) = won.and_then(|k| t.views.get(k)) else {

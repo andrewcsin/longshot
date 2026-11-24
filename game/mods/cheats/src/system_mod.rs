@@ -14,7 +14,7 @@
 //!   (`mods_on_at_start`: Safe start runs none). Each file is read here, at most 4 MiB.
 //! - [`crate::SwitchStore`]: the mod's global storage, a key a cheat (`"cheat_2b566ca1"`: `true` or `false`). The C kept
 //!   them in `mods.json` (`"cheats"`); they move, so a player's switches from before start off once (release notes).
-//! - [`crate::BuildId`]: `build_id`.
+//! - [`crate::BuildId`]: the `build_id`.
 //!
 //! **Its life.**
 //!

@@ -6,6 +6,13 @@
 #include "hos.h"
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
+#if defined(_WIN32) && !defined(__EMSCRIPTEN__)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
 
 uint64_t hos_guest_end(void) { return (uint64_t)HOS_SPACE_END; }
 
@@ -53,6 +60,29 @@ void hos_guest_mark(uint64_t a, unsigned size) {
         A64_MARK(at, 1);
         if ((at | 0xfffULL) >= last) break;
     }
+}
+
+/* ---- a read that cannot fault, for memory the game may have let go of (the mod API's memory.read: Longshot-game's
+   hosts.rs). Windows reserves the heap and commits it as the game touches it (mkw_glue.c commit_on_touch), and
+   decommits the pages the game gives back (FreeMemoryPages, UnmapPhysicalMemory): a plain read of such a page faults
+   into commit_on_touch, which commits it. ReadProcessMemory on our own process copies through the kernel instead, which
+   neither faults nor commits, and fails for a page with nothing behind it. Linux and the web map the window whole (a
+   page never touched reads as zeros, as the game would read it): a plain copy. From the mod API branch's
+   hos_mem_copy_out (hos_mem.c), with the range checked against the guest window first. */
+
+/* The n guest bytes at a copied into dst (n host bytes): 1 with every one copied; 0 when the range is not all in the
+   guest window, or on Windows a page of it has no memory behind it now (dst's bytes are then undefined). 1 for n 0 */
+int hos_mem_copy_out(uint64_t a, void *dst, uint64_t n) {
+    if (!n) return 1;
+    const void *const src = hos_guest_range(a, n);
+    if (!src || !dst) return 0;
+#if defined(_WIN32) && !defined(__EMSCRIPTEN__)
+    SIZE_T got = 0;
+    return ReadProcessMemory(GetCurrentProcess(), src, dst, (SIZE_T)n, &got) && got == (SIZE_T)n;
+#else
+    memcpy(dst, src, (size_t)n);
+    return 1;
+#endif
 }
 
 /* ---- what the host allocated for the game (hos_romfs_read's and hos_zs_read_romfs's buffers): freed by the C

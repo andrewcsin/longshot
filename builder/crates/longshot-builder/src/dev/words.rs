@@ -1,7 +1,10 @@
-//! `longshot-builder dev words --in <file> --pc <hex> --out <file.ll> --list <file> [--count-checks]`: each instruction word
+//! `longshot-builder dev words --in <file> --pc <hex> --out <file.ll> --list <file> [--seq <file>] [--count-checks]`: each
+//! instruction word
 //! of `--in` (hex, one a line) that falls through and has semantics, as a function of its own (`f_<pc + 4 i>` for the
 //! i-th word: the instruction at that address, then a return), for tests/test_lifter_semantics.py to run beside an
-//! emulator. `--count-checks`: the fast paths count their runs and their slow ones ([`llvm::Options::count_checks`]).
+//! emulator. `--seq`: a line per sequence, `<pc> <word> <word> ...` (hex), each as one function more (`f_<pc>`: the
+//! words at `pc`, `pc + 4`, ..., then a return), so that the check also runs them one after another, each the next
+//! one's input; every word of a sequence must lift (the check takes them from the listing). `--count-checks`: the fast paths count their runs and their slow ones ([`llvm::Options::count_checks`]).
 //!
 //! `--list` gets a line per word written: `<index> <word> <kind> <base> <index register> <bytes> <text>`, where kind is
 //! `alu`, `mem` (it reads or writes memory: the check points its base register at a page of its own, and its index
@@ -79,7 +82,7 @@ pub fn run(args: &[String]) -> ExitCode {
 }
 
 fn words(args: &[String]) -> Result<usize, String> {
-    let (mut input, mut out, mut list, mut pc) = (None, None, None, None);
+    let (mut input, mut out, mut list, mut pc, mut seq) = (None, None, None, None, None);
     let mut count_checks = false;
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -88,6 +91,7 @@ fn words(args: &[String]) -> Result<usize, String> {
             "--in" => input = Some(PathBuf::from(value()?)),
             "--out" => out = Some(PathBuf::from(value()?)),
             "--list" => list = Some(PathBuf::from(value()?)),
+            "--seq" => seq = Some(PathBuf::from(value()?)),
             "--count-checks" => count_checks = true,
             "--pc" => pc = Some(u64::from_str_radix(value()?.trim_start_matches("0x"), 16).map_err(|e| e.to_string())?),
             other => return Err(format!("unknown argument {other:?}")),
@@ -123,6 +127,20 @@ fn words(args: &[String]) -> Result<usize, String> {
             None if literal => writeln!(listing, "{i} {word:08x} lit - - - {insn}"),
             None => writeln!(listing, "{i} {word:08x} alu - - - {insn}"),
         };
+    }
+    if let Some(seq) = seq {
+        let text = std::fs::read_to_string(&seq).map_err(|e| format!("{}: {e}", seq.display()))?;
+        for (i, line) in text.lines().enumerate() {
+            let bad = || format!("{}: line {}: {line:?}", seq.display(), i + 1);
+            let mut fields = line.split_whitespace();
+            let at = u64::from_str_radix(fields.next().unwrap_or_default(), 16).map_err(|_| bad())?;
+            let words = fields.map(|t| u32::from_str_radix(t, 16).map_err(|_| bad())).collect::<Result<Vec<_>, _>>()?;
+            let mut f = lift::straight(&words, at).ok_or_else(|| format!("{}: a word does not lift", bad()))?;
+            passes::share_marks(&mut f);
+            passes::simplify(&mut f);
+            f.verify().map_err(|e| format!("sequence at {at:x}: {e}"))?;
+            module.add(&f, llvm::Runs::default());
+        }
     }
     let n = module.len();
     std::fs::write(&out, module.finish()).map_err(|e| format!("{}: {e}", out.display()))?;

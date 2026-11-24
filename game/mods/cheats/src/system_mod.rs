@@ -27,10 +27,10 @@
 //! - `stop`: through the journal, the Debug knobs back to the game as shipped, the cheat action closed and the Mods
 //!   tab's list emptied.
 //!
-//! **What stopping does not undo: the cheats' writes.** As the C, a cheat's writes to the game's memory stay when the
-//! mod stops; the game's next write of that memory is its own. `memory_write_now` journals each write that changed
-//! something (the journal has no merge by address), so they wait in the journal for the Mods tab's undo like a script's
-//! memory writes.
+//! **Stopping undoes the cheats' writes**, as every mod's: `memory_write_now` journals each write that changed
+//! something, one entry an address however often a cheat writes it again (its first "before" kept), and the stop puts
+//! each back where the game still holds the cheat's value. (The C left them; the game's next write of that memory was
+//! its own.)
 
 use std::borrow::Cow;
 use std::cell::RefCell;

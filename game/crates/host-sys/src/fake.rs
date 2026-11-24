@@ -13,7 +13,7 @@ use std::rc::Rc;
 
 use crate::Ctx;
 use crate::call::CallResult;
-use crate::input::Pad;
+use crate::ffi::HosPad;
 use crate::log::Level;
 
 /// A function of the fake game: its arguments in, its x0 (and s0, s1) out.
@@ -52,8 +52,7 @@ struct Host {
     renderer_options: HashMap<i32, i32>,
     options_changed: u32,
     taps: Vec<String>,
-    pad: Option<Pad>,
-    published: Option<(Option<Pad>, u32)>,
+    pad: PadHost,
     keys: HashMap<String, bool>,
     input_taken: bool,
     romfs: BTreeMap<String, Vec<u8>>,
@@ -537,23 +536,118 @@ pub fn taps() -> Vec<String> {
     with(|h| h.taps.clone())
 }
 
-/// Sets the controller as the game last read it.
-pub fn set_pad(pad: Option<Pad>) {
-    with(|h| h.pad = pad);
+/// The mods' controller as `host/pad_mods.c` and `host/pad_sdl.c` keep it: the host's records (the HID's bits,
+/// sticks of +-32767), so the tests see what the wrappers hand the host.
+#[derive(Default)]
+struct PadHost {
+    watching: bool,
+    last: Option<HosPad>,
+    torn: bool,
+    set: Option<(Option<HosPad>, u32)>,
+    presses: [i64; 16],
+    pointer_held: bool,
+    pointer: Option<(f64, f64)>,
+    rumbles: Vec<(f64, i32)>,
 }
 
-pub(crate) fn pad() -> Option<Pad> {
-    with(|h| h.pad)
+/// Sets the player's controller as the game last read it (`hos_pad_last`'s record: the HID's bits, sticks of
+/// +-32767); `None`: none read since watching began.
+pub fn set_pad(pad: Option<HosPad>) {
+    with(|h| h.pad.last = pad);
 }
 
-pub(crate) fn pad_publish(pad: Option<Pad>, consume: u32) {
-    with(|h| h.published = Some((pad, consume)));
+/// Makes every read of the last record torn (`hos_pad_last`'s -1), or not.
+pub fn set_pad_torn(torn: bool) {
+    with(|h| h.pad.torn = torn);
 }
 
-/// What the code under test last published for the game to read.
+/// Whether the player's reads are recorded (`hos_pad_watch`).
 #[must_use]
-pub fn published_pad() -> Option<(Option<Pad>, u32)> {
-    with(|h| h.published)
+pub fn pad_watching() -> bool {
+    with(|h| h.pad.watching)
+}
+
+pub(crate) fn pad_watch(on: bool) {
+    with(|h| {
+        h.pad.watching = on;
+        if !on {
+            h.pad.last = None;
+        }
+    });
+}
+
+pub(crate) fn pad_last(out: &mut HosPad) -> i32 {
+    with(|h| match (h.pad.torn, h.pad.last) {
+        (true, _) => -1,
+        (false, Some(p)) => {
+            *out = p;
+            1
+        }
+        (false, None) => 0,
+    })
+}
+
+pub(crate) fn pad_set(pad: Option<HosPad>, consume: u32) {
+    with(|h| h.pad.set = Some((pad, consume)));
+}
+
+/// What the code under test last set for the game to read (`hos_pad_set`): the replacement, if any, and the buttons
+/// kept from the game, both by the HID's bits.
+#[must_use]
+pub fn published_pad() -> Option<(Option<HosPad>, u32)> {
+    with(|h| h.pad.set)
+}
+
+pub(crate) fn pad_press(bit: u32, until_ns: i64, exact: bool) {
+    with(|h| {
+        let at = &mut h.pad.presses[bit as usize];
+        *at = if exact { until_ns.max(0) } else { (*at).max(until_ns) };
+    });
+}
+
+/// Until when each button is held for the game (`hos_pad_press`), by its HID bit; 0 not held.
+#[must_use]
+pub fn pad_presses() -> [i64; 16] {
+    with(|h| h.pad.presses)
+}
+
+pub(crate) fn pointer_hold(on: bool) {
+    with(|h| h.pad.pointer_held = on);
+}
+
+/// Whether a mod's pointer capture holds the mouse (`hos_pointer_hold`).
+#[must_use]
+pub fn pointer_held() -> bool {
+    with(|h| h.pad.pointer_held)
+}
+
+/// The window captures the mouse (`Some`, with the movement the next take gives, the sensitivity applied) or not.
+pub fn set_pointer(motion: Option<(f64, f64)>) {
+    with(|h| h.pad.pointer = motion);
+}
+
+pub(crate) fn pointer_take(dx: &mut f64, dy: &mut f64) -> bool {
+    with(|h| match &mut h.pad.pointer {
+        Some(m) => {
+            (*dx, *dy) = *m;
+            *m = (0.0, 0.0);
+            true
+        }
+        None => {
+            (*dx, *dy) = (0.0, 0.0);
+            false
+        }
+    })
+}
+
+pub(crate) fn rumble(strength: f64, ms: i32) {
+    with(|h| h.pad.rumbles.push((strength, ms)));
+}
+
+/// The mods' rumbles handed to the host (`hos_rumble_mod`), oldest first: strength and ms (0 ends one).
+#[must_use]
+pub fn rumbles() -> Vec<(f64, i32)> {
+    with(|h| h.pad.rumbles.clone())
 }
 
 /// Sets a key down or up.

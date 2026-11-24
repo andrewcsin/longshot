@@ -27,6 +27,7 @@ pub mod loader;
 pub mod manifest;
 pub mod mods;
 pub mod perms;
+pub mod profiles;
 pub mod script;
 pub mod services;
 pub mod settings;

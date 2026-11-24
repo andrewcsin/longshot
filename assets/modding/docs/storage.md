@@ -168,6 +168,42 @@ save.flags.set("kills", Math.min(999, save.flags.get("kills") + 1));
 
 In the fake game, `game.storedFlags(slot?)` shows them as stored (the playthrough's, or a slot's committed ones).
 
+## Save profiles
+
+Every save lives in a **profile**. The player's own saves are the default profile, the one with no mods: the game's
+files where they always were, byte for byte what the unmodded game and the emulators read, and nothing of a profile
+is written beside them. A mod that changes progression (a randomizer, a new quest) keeps away from them by declaring
+
+```json
+"saves": "separate"
+```
+
+Then, whenever it loads, the game plays in a profile of its own, and the player's own saves are never opened: their
+save slots, the game's work copies and every mod's [`save` data](#save-and-the-games-saves) are the profile's. A mod
+that holds `save.flags` (it adds flags to the game's own save) plays in its own profile too, whatever its `"saves"`
+says, and that profile is marked **not vanilla-compatible**: its saves are never offered to the default profile.
+
+```js
+import { saves } from "longshot/storage";
+
+const p = saves.current();       // { id, separate, vanillaCompatible, name }
+if (!saves.profile(`seed-${seed}`)) ui.toast("Restart the game to play this seed");
+```
+
+- **`profile(name)`** chooses the profile this mod plays in from the next start: one per seed or room (`"seed-12"`:
+  1 to 64 of letters, digits, `-`, `_`, `.`, not beginning or ending with `.`), or with `""` its base profile. The
+  profile is chosen when the game starts, before it reads a save, so the running game keeps the one it started in; the
+  call returns whether that already is the one asked for. The name is kept with the player's saves folder, for every
+  later start until changed. A mod without `"saves": "separate"` or `save.flags` gets `ContextError`.
+- **`current()`** is the profile the game plays in: `id` (`"default"`, or the profile's folder name), `separate`,
+  `vanillaCompatible`, `name` (the one this mod chose that is playing, else null). The profile's mods are in its `id`.
+- **Which profile.** The mods that load with `"saves": "separate"` or `save.flags` together make it, each with the name
+  it chose: a randomizer alone plays in `mooki~rando@seed-12`, with a second such mod in `a~b+mooki~rando@seed-12`.
+  Turning one of them off plays in another profile; the one with its flags is never loaded without it.
+- `storage.profile` (above) is still the mod list's, not the save profile's.
+- In the fake game, `game.saveProfileName` is the name this start plays in (null until set) and `game.saveProfileNext`
+  what `profile(name)` asked for.
+
 ## Migrating your data
 
 Each scope carries a **data version**, a number of yours: 0 until you set one. When your data changes shape between
@@ -270,6 +306,23 @@ of a slot is `modstore/save/<user id>/slot_NN/` beside them, and should go the s
 The game keeps the slots and their mod data together itself (its deletions, loads and saves are seen at its file
 calls), so the launcher only has to when it moves files with the game closed.
 
+**Save profiles** live inside the saves folder's `save/`, in a dotted folder that is no user's saves:
+
+```
+<saves folder>/save/.profiles/
+  names.json                       {"format":1,"names":{"mooki/rando":"seed-12"}}: each mod's profile(name)
+  <profile>/save/<user id>/        the profile's game saves, laid out as the player's own
+  <profile>/save-work/             their work copies
+  <profile>/modstore/save/...      the mods' save data of its slots
+  <profile>/profile.json           its record: {"format":1,"profile":...,"vanillaCompatible":...,"owners":{...},"mods":[{"id","version"}...]}
+```
+
+`<profile>` is the owning mods' ids in order (`/` as `~`), each with `@` and its name, joined by `+`; past 120 bytes,
+`p-` and 16 hex digits of the FNV-1a hash of that. `profile.json` is written at each start in the profile: every mod
+that loads, with its version (the log says what changed since the last start). A tool that copies the player's saves
+leaves `.profiles` out of an emulator's copy; one that offers a profile's saves to the default profile offers none of a
+profile whose `vanillaCompatible` is false.
+
 ## What a game run must confirm
 
 Written and tested without the game. These rest on the game's own save code and need a run in the game:
@@ -288,3 +341,7 @@ Written and tested without the game. These rest on the game's own save code and 
 - **The title screen.** It is seen through `game.state()`'s `mode` (`"title"`). If that mode is late or missed at the
   title, a new game started after playing another slot, without a restart and in a slot the game does not make anew,
   begins with that slot's data.
+- **Save profiles.** With a `"saves": "separate"` mod on, the log says `fs: the saves are kept in ...` with the
+  profile's folder before any save is read, the file select shows no slot of the player's own, and a save made there
+  lands in `save/.profiles/<profile>/save/<user id>/` while the player's own `save/<user id>/` keeps its bytes. The
+  sandbox (Linux and Windows) lets the game make and write the dotted folder inside `save/`.

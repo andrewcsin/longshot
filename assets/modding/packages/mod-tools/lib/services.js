@@ -45,8 +45,45 @@ export const WRITES = JSON.parse(fs.readFileSync(path.join(path.dirname(fileURLT
  * @param {string} call     "game.flags.set" or "player.set"
  * @param {boolean} player  player.set: a missing flag is "not now" there, not UnknownNameError
  */
+// ---- storage.saves: the save profile, as game/crates/api's profiles choose it for this one mod (the fake game runs
+// one): its own profile when it declares "saves": "separate" or asks for save.flags, named by game.saveProfileName
+// (the name it chose for this start: null until a test sets it); profile(name) keeps the name for the next start in
+// game.saveProfileNext. ----
+
+function ownProfile(game) {
+  const m = game.manifest ?? {};
+  const asks = [...(m.permissions ?? []), ...(m.optionalPermissions ?? [])].includes("save.flags");
+  return { own: m.saves === "separate" || asks, flags: asks };
+}
+
+function savesCurrent(game) {
+  const { own, flags } = ownProfile(game);
+  if (!own)
+    return { id: "default", separate: false, vanillaCompatible: true, name: null };
+  const name = game.saveProfileName ?? null;
+  const id = String(game.manifest.id).replace(/[/\\:]/g, "~") + (name ? `@${name}` : "");
+  return { id, separate: true, vanillaCompatible: !flags, name };
+}
+
+function savesProfile(game, name) {
+  const where = "longshot/storage saves.profile()";
+  if (!ownProfile(game).own)
+    throw new ApiError("ContextError", `${where}: the mod plays in the player's own saves: declare "saves": "separate" in `
+      + "mod.json for profiles of its own");
+  if (name !== null) {
+    if (name.length < 1 || name.length > 64)
+      throw new ApiError("ArgumentError", `${where}: a profile's name is 1 to 64 characters`);
+    if (!/^[A-Za-z0-9._-]+$/.test(name))
+      throw new ApiError("ArgumentError", `${where}: a profile's name has only a-z, A-Z, 0-9, -, _ and .`);
+    if (name.startsWith(".") || name.endsWith("."))
+      throw new ApiError("ArgumentError", `${where}: a profile's name does not begin or end with .`);
+  }
+  game.saveProfileNext = name;
+  return (game.saveProfileName ?? null) === name;
+}
+
 // (how the game's messages name the two calls: host/modapi/bindings.c member_what)
-const WHAT = { "game.flags.set": "longshot/game flags.set()", "player.set": "longshot/player set()" };
+const WHAT = {"game.flags.set": "longshot/game flags.set()", "player.set": "longshot/player set()" };
 
 function checkWrite(game, call, name, value, player) {
   const record = { frame: game.frame, call, flag: name, before: null, value, result: "ok" };
@@ -181,6 +218,8 @@ export const services = {
   "storage.save.dataVersion": (game) => game._storage.dataVersion("save"),
   "storage.save.setDataVersion": (game, version) => game._storage.setDataVersion("save", version),
   "storage.save.slot": (game) => game._storage.slot,
+  "storage.saves.profile": (game, name) => savesProfile(game, name === "" ? null : name),
+  "storage.saves.current": (game) => savesCurrent(game),
 
   // (longshot/settings: the mod's declared settings, kept per scope beside its data; lib/fake-game.js holds them)
   "settings.get": (game, id) => game._settingValue(game._settingDeclOf(id)),

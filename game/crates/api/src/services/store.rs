@@ -4,7 +4,10 @@
 
 use std::sync::Arc;
 
-use crate::bindings::{PermissionsApi, SettingsApi, StorageSaveApi, StorageSaveFlagsApi, StoreApi, StoreBinding};
+use crate::bindings::{
+    PermissionsApi, SaveProfile, SettingsApi, StorageSaveApi, StorageSaveFlagsApi, StorageSavesApi, StoreApi,
+    StoreBinding,
+};
 use crate::call::{CallCx, Context, Promise};
 use crate::error::{ApiError, ApiResult};
 use crate::manifest::ModManifest;
@@ -114,6 +117,77 @@ impl StorageSaveFlagsApi for Services {
     }
 }
 
+impl Services {
+    /// Whether a mod's content stage may declare flags of the game's own save (`content.flag`'s `saved: true`, a
+    /// patch's bool64 flags): it holds `save.flags`, and the run plays in a profile of its own that is marked not
+    /// vanilla-compatible, as `api::profiles` chose it at `game_init` (spec 9.6). The content stage's caller passes
+    /// this to [`Services::content_begin`]'s `allow_saved`, so a game started without the profile never writes such
+    /// a flag into the player's own saves.
+    #[must_use]
+    pub fn saved_flags_allowed(&self, id: &str) -> bool {
+        let saves = self.saves.borrow();
+        let p = &saves.profile;
+        p.folder.is_some()
+            && !p.vanilla_compatible
+            && p.owners.contains_key(id)
+            && self.manifest(id).is_some_and(|m| crate::profiles::ProfileMod::of(&m).save_flags)
+    }
+}
+
+impl StorageSavesApi for Services {
+    fn profile(&self, cx: &mut CallCx<'_>, name: &str) -> ApiResult<bool> {
+        // ("": the mod's base profile)
+        let name = Some(name).filter(|n| !n.is_empty());
+        let m = self.manifest_of(cx)?;
+        if !crate::profiles::ProfileMod::of(&m).own_profile() {
+            return Err(ApiError::context(
+                "the mod plays in the player's own saves: declare \"saves\": \"separate\" in mod.json for profiles of \
+                 its own",
+            ));
+        }
+        if let Some(n) = name {
+            crate::profiles::check_name(n).map_err(ApiError::argument)?;
+        }
+        let id = cx.mod_id.as_str();
+        let run = self.saves.borrow();
+        let (Some(base), Some(dir)) = (run.base.as_deref(), run.dir()) else {
+            return Err(ApiError::context("the game has no saves folder in this run"));
+        };
+        let (mut names, newer) = crate::profiles::read_names(&*self.disk, base);
+        if newer {
+            return Err(ApiError::context(format!(
+                "{} is a newer Longshot's, kept as it is: the name cannot be changed here",
+                crate::profiles::NAMES_FILE
+            )));
+        }
+        let changed = match name {
+            Some(n) => names.insert(id.to_owned(), n.to_owned()).as_deref() != Some(n),
+            None => names.remove(id).is_some(),
+        };
+        // (a small file, on a call a mod makes when the player picks a seed: written at once, whole or not at all)
+        let text = crate::profiles::names_text(&names);
+        if changed
+            && !(self.disk.make_dirs(&dir)
+                && self.disk.write_atomic(&dir.join(crate::profiles::NAMES_FILE), text.as_bytes()))
+        {
+            return Err(ApiError::context("the profile's name could not be written to the saves folder"));
+        }
+        let now = run.profile.owners.get(id).cloned().flatten();
+        Ok(run.profile.owners.contains_key(id) && now.as_deref() == name)
+    }
+
+    fn current(&self, cx: &mut CallCx<'_>) -> ApiResult<SaveProfile> {
+        let run = self.saves.borrow();
+        let p = &run.profile;
+        Ok(SaveProfile {
+            id: p.id().to_owned(),
+            separate: p.folder.is_some(),
+            vanilla_compatible: p.vanilla_compatible,
+            name: p.owners.get(cx.mod_id.as_str()).cloned().flatten(),
+        })
+    }
+}
+
 impl SettingsApi for Services {
     fn get(&self, cx: &mut CallCx<'_>, id: &str) -> ApiResult<Json> {
         let m = self.manifest_of(cx)?;
@@ -145,5 +219,119 @@ impl PermissionsApi for Services {
         let main = cx.main()?;
         let m = self.manifest_of(cx)?;
         self.perms.borrow_mut().request(main, cx.mod_id.as_str(), &m, permission, promise)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::path::Path;
+
+    use game_sites::MainThread;
+
+    use super::*;
+    use crate::call::{CallHost, HeapCharge, HeapCounter, ModId};
+    use crate::disk::{Disk, MemDisk};
+    use crate::error::ErrorClass;
+    use crate::manifest::{Reader, parse};
+    use crate::profiles::{self, ProfileMod, Run};
+    use crate::value::{CallbackId, Value};
+
+    struct Host(Arc<HeapCounter>);
+
+    impl CallHost for Host {
+        fn promise(&mut self) -> Promise {
+            unreachable!("no call here makes a promise")
+        }
+        fn call_now(&mut self, _cb: CallbackId) -> ApiResult<Value> {
+            Err(ApiError::host("none"))
+        }
+        fn keep(&mut self, _cb: CallbackId) {}
+        fn release(&mut self, _cb: CallbackId) {}
+        fn charge(&mut self, bytes: usize) -> Option<HeapCharge> {
+            HeapCharge::take(&self.0, bytes)
+        }
+        fn fault(&mut self, _at: &str, _what: &str) {}
+    }
+
+    fn man(id: &str, saves: &str, perms: &str) -> Arc<ModManifest> {
+        let t = format!(
+            "{{\"id\":\"{id}\",\"name\":\"M\",\"version\":\"1.0.0\",\"api\":\"0.1\",\"runtime\":\"js\",\"entry\":\"m.js\",\
+             \"saves\":\"{saves}\",\"permissions\":[{perms}]}}"
+        );
+        Arc::new(parse(t.as_bytes(), Reader::Player).unwrap())
+    }
+
+    /// Services over a disk with these mods, playing in the profile their manifests choose with the names on the disk.
+    fn services(disk: &Arc<MemDisk>, mods: &[(&str, &str, &str)]) -> Services {
+        let mut s = Services::for_tests(Arc::clone(disk) as Arc<dyn Disk>);
+        let base = Path::new("/u");
+        let mut pm = Vec::new();
+        for (id, saves, perms) in mods {
+            let m = man(id, saves, perms);
+            pm.push(ProfileMod::of(&m));
+            s.set_manifest(&ModId::new(*id), Some(m));
+        }
+        let (names, _) = profiles::read_names(&**disk, base);
+        s.set_saves(Run { base: Some(base.into()), profile: profiles::choose(&pm, &names) });
+        s
+    }
+
+    fn call<R>(s: &Services, id: &str, f: impl FnOnce(&Services, &mut CallCx<'_>) -> R) -> R {
+        let main = MainThread::for_tests();
+        let me = ModId::new(id);
+        let mut host = Host(HeapCounter::new(1 << 20));
+        let mut cx = CallCx::on_main(&main, &me, &mut host);
+        f(s, &mut cx)
+    }
+
+    #[test]
+    fn a_separate_mod_names_its_profile_for_the_next_start() {
+        let disk = Arc::new(MemDisk::new());
+        let mods = [("a/rando", "separate", ""), ("b/shared", "shared", "")];
+        let s = services(&disk, &mods);
+        let cur = call(&s, "a/rando", StorageSavesApi::current).unwrap();
+        assert_eq!((cur.id.as_str(), cur.separate, cur.vanilla_compatible), ("a~rando", true, true));
+        assert_eq!(cur.name, None);
+        // (a seed's name: kept on the disk, not the profile of this run)
+        assert_eq!(call(&s, "a/rando", |s, cx| s.profile(cx, "seed-12")), Ok(false));
+        assert_eq!(call(&s, "a/rando", |s, cx| s.profile(cx, "")), Ok(true), "its base: the one playing now");
+        assert_eq!(call(&s, "a/rando", |s, cx| s.profile(cx, "seed-12")), Ok(false));
+        let names = profiles::read_names(&*disk, Path::new("/u")).0;
+        assert_eq!(names, BTreeMap::from([("a/rando".to_owned(), "seed-12".to_owned())]));
+        // (the next start plays in it)
+        let s = services(&disk, &mods);
+        let cur = call(&s, "a/rando", StorageSavesApi::current).unwrap();
+        assert_eq!((cur.id.as_str(), cur.name.as_deref()), ("a~rando@seed-12", Some("seed-12")));
+        assert_eq!(call(&s, "a/rando", |s, cx| s.profile(cx, "seed-12")), Ok(true));
+        // (the shared mod sees the same profile, and has none of its own to name)
+        let cur = call(&s, "b/shared", StorageSavesApi::current).unwrap();
+        assert_eq!((cur.id.as_str(), cur.name), ("a~rando@seed-12", None));
+        let e = call(&s, "b/shared", |s, cx| s.profile(cx, "x")).unwrap_err();
+        assert_eq!(e.class, ErrorClass::Context);
+        let e = call(&s, "a/rando", |s, cx| s.profile(cx, "../up")).unwrap_err();
+        assert_eq!(e.class, ErrorClass::Argument);
+    }
+
+    #[test]
+    fn the_players_own_saves_are_the_default_profile() {
+        let disk = Arc::new(MemDisk::new());
+        let s = services(&disk, &[("b/shared", "shared", "\"storage\"")]);
+        let cur = call(&s, "b/shared", StorageSavesApi::current).unwrap();
+        assert_eq!((cur.id.as_str(), cur.separate, cur.vanilla_compatible), ("default", false, true));
+        assert!(disk.list(Path::new("/u/save")).is_none(), "nothing of a profile written beside the player's saves");
+    }
+
+    #[test]
+    fn saved_flags_are_allowed_only_in_a_profile_that_is_not_vanilla_compatible() {
+        let disk = Arc::new(MemDisk::new());
+        let s = services(&disk, &[("f/flags", "shared", "\"save.flags\""), ("b/shared", "shared", "")]);
+        let cur = call(&s, "f/flags", StorageSavesApi::current).unwrap();
+        assert_eq!((cur.id.as_str(), cur.vanilla_compatible), ("f~flags", false));
+        assert!(s.saved_flags_allowed("f/flags"));
+        assert!(!s.saved_flags_allowed("b/shared"), "it does not hold save.flags");
+        // (a game whose profile was not chosen, as a test's: the player's own saves, never a flag of a mod's)
+        s.set_saves(Run::default());
+        assert!(!s.saved_flags_allowed("f/flags"));
     }
 }

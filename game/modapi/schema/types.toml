@@ -249,6 +249,17 @@ fields = [
   { name = "slot", type = "int?", doc = "The slot's number, from 0, or null: a new game not saved yet, or the title screen." },
 ]
 
+[[record]]
+name = "SaveProfile"
+since = "0.1"
+doc = "The save profile the game plays in (`storage.saves.current`). Frozen."
+fields = [
+  { name = "id", type = "string", doc = "`default` for the player's own saves; else the profile's folder name (under the saves folder's `save/.profiles/`), made from its mods' ids and their chosen names." },
+  { name = "separate", type = "bool", doc = "True in a mod's profile of its own; false in the player's own saves." },
+  { name = "vanillaCompatible", type = "bool", doc = "False when a mod of the profile adds flags to the game's own save (`save.flags`): its saves are never offered to the default profile." },
+  { name = "name", type = "string?", doc = "The name this mod chose with `profile(name)` that the game plays in now; null for its base profile, or in the player's own saves." },
+]
+
 [[enum]]
 name = "SettingSource"
 since = "0.1"

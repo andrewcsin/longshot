@@ -152,6 +152,8 @@ pub struct Services {
     pub(crate) start: RefCell<Option<native::StartInfo>>,
     /// Each native mod's manifest's sites (the only ones its handlers may use), set at its start.
     pub(crate) native_sites: RefCell<BTreeMap<ModId, Vec<&'static str>>>,
+    /// The save profile the run plays in (`storage.saves`), as `game_init` chose it ([`Services::set_saves`]).
+    pub(crate) saves: RefCell<crate::profiles::Run>,
     disk: Arc<dyn Disk>,
 }
 
@@ -202,8 +204,14 @@ impl Services {
             log_rings: inspect::LogRings::default(),
             start: RefCell::default(),
             native_sites: RefCell::default(),
+            saves: RefCell::default(),
             disk: Arc::clone(&cfg.disk),
         }
+    }
+
+    /// The save profile the run plays in, as `game_init` chose it (`api::profiles`): the player's own saves until set.
+    pub fn set_saves(&self, run: crate::profiles::Run) {
+        *self.saves.borrow_mut() = run;
     }
 
     /// Services for a test: the stores under `/u/modstore` of `disk`, an options file in memory.

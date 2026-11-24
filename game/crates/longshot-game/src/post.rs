@@ -61,7 +61,8 @@ unsafe impl Sync for Published {}
 
 struct Lists {
     current: Arc<Published>,
-    before: Option<Arc<Published>>,
+    /// The list before `current`, only held: a pointer the renderer took from it stays valid one generation more.
+    _before: Option<Arc<Published>>,
 }
 
 /// `GamePassKind` of a kind.
@@ -128,7 +129,7 @@ pub fn publish(passes: &[PostPass]) {
     let generation = g.as_ref().map_or(1, |l| l.current.list.generation + 1);
     let new = make(generation, passes);
     let before = g.take().map(|l| l.current);
-    *g = Some(Lists { current: new, before });
+    *g = Some(Lists { current: new, _before: before });
     drop(g);
     // (the reports of passes that are gone)
     REPORTS.lock().unwrap_or_else(PoisonError::into_inner).retain(|id, _| passes.iter().any(|p| p.id == *id));
@@ -138,7 +139,7 @@ pub fn publish(passes: &[PostPass]) {
 #[unsafe(no_mangle)]
 pub extern "C" fn game_post_passes() -> *const GamePassList {
     let mut g = LISTS.lock().unwrap_or_else(PoisonError::into_inner);
-    let l = g.get_or_insert_with(|| Lists { current: make(0, &[]), before: None });
+    let l = g.get_or_insert_with(|| Lists { current: make(0, &[]), _before: None });
     &raw const l.current.list
 }
 

@@ -70,7 +70,8 @@ unsafe impl Sync for Published {}
 
 struct Lists {
     current: Arc<Published>,
-    before: Option<Arc<Published>>,
+    /// The list before `current`, only held: a pointer the renderer took from it stays valid one generation more.
+    _before: Option<Arc<Published>>,
 }
 
 static LISTS: Mutex<Option<Lists>> = Mutex::new(None);
@@ -131,14 +132,14 @@ pub fn publish(shapes: &[WorldDraw]) {
     let generation = g.as_ref().map_or(1, |l| l.current.list.generation + 1);
     let new = make(generation, shapes);
     let before = g.take().map(|l| l.current);
-    *g = Some(Lists { current: new, before });
+    *g = Some(Lists { current: new, _before: before });
 }
 
 /// The world layer's shapes to draw this frame. Any thread; valid until the generation changes twice.
 #[unsafe(no_mangle)]
 pub extern "C" fn game_world_draws() -> *const GameWorldList {
     let mut g = LISTS.lock().unwrap_or_else(PoisonError::into_inner);
-    let l = g.get_or_insert_with(|| Lists { current: make(0, &[]), before: None });
+    let l = g.get_or_insert_with(|| Lists { current: make(0, &[]), _before: None });
     &raw const l.current.list
 }
 

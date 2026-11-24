@@ -77,7 +77,8 @@ unsafe impl Sync for Built {}
 
 struct Lists {
     current: Arc<Built>,
-    before: Option<Arc<Built>>,
+    /// The list before `current`, only held: a pointer the renderer took from it stays valid one generation more.
+    _before: Option<Arc<Built>>,
 }
 
 static HANDLE: OnceLock<MenuHandle> = OnceLock::new();
@@ -230,7 +231,7 @@ fn current() -> Arc<Built> {
     let generation = GENERATION.fetch_add(1, Ordering::AcqRel) + 1;
     let new = build(generation, snap);
     let before = g.take().map(|l| l.current);
-    *g = Some(Lists { current: Arc::clone(&new), before });
+    *g = Some(Lists { current: Arc::clone(&new), _before: before });
     new
 }
 

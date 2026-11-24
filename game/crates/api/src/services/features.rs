@@ -10,6 +10,8 @@ use oot::actors::Features as Actors;
 
 use crate::bindings::{Feature, FeatureKind};
 
+use super::host::Drawn;
+
 use super::Services;
 
 /// Features that are here, but Preview: built and tested without the game, absent until a game run shows them
@@ -36,21 +38,37 @@ impl Services {
     /// Whether this game build has the feature (the generated thunks' `has`).
     #[must_use]
     pub fn feature(&self, f: Feature) -> bool {
-        named(f.name(), f.kind(), self.audio_groups_known())
+        named(f.name(), f.kind(), self.audio_groups_known(), self.hosts().drawn)
     }
 }
 
-/// The names of the features this game build has, given whether the audio mix knows the game's groups: what the
-/// loader's resolve is given at the start, before the services are made (`Hosts::audio`'s `groups_known`).
+/// The names of the features this game build has, given whether the audio mix knows the game's groups and what the
+/// renderer draws: what the loader's resolve is given at the start, before the services are made (`Hosts::audio`'s
+/// `groups_known`, `Hosts::drawn`).
 #[must_use]
-pub fn present(audio_groups: bool) -> Vec<String> {
-    Feature::ALL.iter().filter(|f| named(f.name(), f.kind(), audio_groups)).map(|f| f.name().to_owned()).collect()
+pub fn present(audio_groups: bool, drawn: Drawn) -> Vec<String> {
+    Feature::ALL
+        .iter()
+        .filter(|f| named(f.name(), f.kind(), audio_groups, drawn))
+        .map(|f| f.name().to_owned())
+        .collect()
 }
 
-/// Whether the feature of that name and kind is here (`audio_groups`: the audio mix knows the game's groups).
-fn named(name: &str, kind: FeatureKind, audio_groups: bool) -> bool {
+/// Whether the renderer draws what the feature of that name asks of it (true for one that asks nothing of it).
+fn drawn_for(name: &str, drawn: Drawn) -> bool {
+    match name {
+        "permissions.request" => drawn.prompts,
+        "gfx.effect" => drawn.effects,
+        _ if name == "gfx.world" || name.starts_with("gfx.world.") => drawn.world,
+        _ => true,
+    }
+}
+
+/// Whether the feature of that name and kind is here (`audio_groups`: the audio mix knows the game's groups;
+/// `drawn`: what the renderer draws).
+fn named(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn) -> bool {
     use oot::state::field as st;
-    if PREVIEW_ABSENT.contains(&name) {
+    if PREVIEW_ABSENT.contains(&name) || !drawn_for(name, drawn) {
         return false;
     }
     if let Some(own) = host_own(name) {
@@ -131,7 +149,7 @@ fn named(name: &str, kind: FeatureKind, audio_groups: bool) -> bool {
             Feature::ALL
                 .iter()
                 .filter(|f| f.name().starts_with(&prefix) && !matches!(f.kind(), FeatureKind::Namespace))
-                .any(|f| named(f.name(), f.kind(), audio_groups))
+                .any(|f| named(f.name(), f.kind(), audio_groups, drawn))
         }
         _ => false,
     }

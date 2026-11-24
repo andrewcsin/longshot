@@ -271,6 +271,8 @@ pub struct Perms {
     running: BTreeMap<String, Grants>,
     /// `permissions.changed` to fire: (mod, permission, granted).
     changed: Vec<(String, String, bool)>,
+    /// The Mods tab draws the prompt (`Hosts::drawn`): without it nothing is asked, and a mod is told where to grant.
+    prompts_drawn: bool,
 }
 
 fn risk_name(i: &permission::Info) -> &'static str {
@@ -292,6 +294,17 @@ impl Perms {
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
         self.shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Whether the Mods tab draws the prompt and the player can answer it ([`crate::services::host::Drawn`]).
+    pub fn set_prompts_drawn(&mut self, drawn: bool) {
+        self.prompts_drawn = drawn;
+    }
+
+    /// Whether a mod can be asked for a permission: the Mods tab draws the prompt.
+    #[must_use]
+    pub fn prompts_drawn(&self) -> bool {
+        self.prompts_drawn
     }
 
     /// A handle for the menu's thread (the prompt and its answer).
@@ -344,6 +357,13 @@ impl Perms {
 
     /// The prompt asks for what a mod that waits at the start lacks (`update`: it had a `"granted"` list).
     pub fn prompt_start(&mut self, m: &ModManifest, missing: Vec<String>, update: bool) {
+        if !self.prompts_drawn {
+            host_sys::log::warn(&format!(
+                "mods: {}: it waits for permissions, and this Longshot cannot ask for them: grant them in mods.json",
+                m.id
+            ));
+            return;
+        }
         let ask: BTreeSet<String> = missing.iter().filter_map(|n| Grants::key(n)).collect();
         let kind = if update { PromptKind::Update } else { PromptKind::Start };
         let queued = self.lock().queue(kind, &m.id, ask, None).is_ok();
@@ -360,7 +380,7 @@ impl Perms {
     /// The prompt asks before a script mod is turned on, when it lacks what its manifest requires: `true` when it asks
     /// (the switch waits for the answer).
     pub fn prompt_enable(&mut self, m: &ModManifest) -> bool {
-        if m.runtime.is_none() {
+        if m.runtime.is_none() || !self.prompts_drawn {
             return false;
         }
         let have = self.granted(&m.id);
@@ -436,6 +456,11 @@ impl Perms {
         }
         if origin.is_some() && !optional {
             promise.resolve(Value::Bool(false)); // (a required origin it lacks: asked for at the start)
+            return Ok(());
+        }
+        if !self.prompts_drawn {
+            // (permissions.request is absent then, so its thunk throws first; a caller past it is told no)
+            promise.resolve(Value::Bool(false));
             return Ok(());
         }
         let key = origin.unwrap_or_else(|| name.to_owned());
@@ -711,11 +736,30 @@ mod tests {
         assert_eq!(p.lock().granted_json("a/b"), "[\"net:wss://x.org\",\"storage\",\"later.thing\"]");
     }
 
+    /// The service as it is with the Mods tab drawing the prompt.
+    fn prompting() -> Perms {
+        let mut p = Perms::new();
+        p.set_prompts_drawn(true);
+        p
+    }
+
+    #[test]
+    fn with_no_prompt_drawn_a_request_is_told_no_at_once() {
+        let main = MainThread::for_tests();
+        let m = man("", "\"ui.hud\"");
+        let mut p = Perms::new();
+        p.started("a/b", Grants::default());
+        let settled = Arc::new(Settlements::default());
+        p.request(&main, "a/b", &m, "ui.hud", settled.promise(1)).unwrap();
+        assert!(p.prompt_view(|_| None).is_none(), "nothing asked");
+        assert_eq!(settled.take(&main), [(1, Settled::Whole(Ok(Value::Bool(false))))]);
+    }
+
     #[test]
     fn a_request_is_answered_at_the_next_frame() {
         let main = MainThread::for_tests();
         let m = man("", "\"ui.hud\"");
-        let mut p = Perms::new();
+        let mut p = prompting();
         p.started("a/b", Grants::default());
         let settled = Arc::new(Settlements::default());
         p.request(&main, "a/b", &m, "ui.hud", settled.promise(1)).unwrap();
@@ -734,7 +778,7 @@ mod tests {
     fn a_declined_request_is_not_asked_again() {
         let main = MainThread::for_tests();
         let m = man("", "\"ui.hud\"");
-        let mut p = Perms::new();
+        let mut p = prompting();
         p.started("a/b", Grants::default());
         let settled = Arc::new(Settlements::default());
         p.request(&main, "a/b", &m, "ui.hud", settled.promise(1)).unwrap();

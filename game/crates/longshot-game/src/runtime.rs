@@ -201,7 +201,7 @@ pub fn loader_config(game_dir: &Path, hosts: &Hosts) -> LoaderConfig {
         longshot: release_of(&release),
         api: api_of(api::bindings::API_VERSION),
         game_build: (!build.is_empty()).then_some(build),
-        features: api::services::features::present(groups),
+        features: api::services::features::present(groups, crate::hosts::drawn()),
         system_table: system_table(),
         native: crate::NATIVE_MODS.iter().map(|&(_, ctor)| ctor).collect(),
         safe_start: switch_on("HOS_NO_MODS"),

@@ -104,6 +104,12 @@ fn script_mod(id: &str, perms: &str) -> String {
     )
 }
 
+/// The services as they are with the Mods tab drawing the permission prompt.
+fn prompting(services: &Services) {
+    use crate::services::host::{Drawn, Hosts};
+    services.set_hosts(Hosts { drawn: Drawn { prompts: true, ..Drawn::default() }, ..Hosts::default() });
+}
+
 #[test]
 fn rows_follow_the_list_and_scripts_start_one_a_frame() {
     let disk = Arc::new(MemDisk::new());
@@ -144,6 +150,7 @@ fn a_mod_without_its_grant_waits_and_the_prompt_asks() {
     disk.put("/u/mods.json", "{\"mods\":[{\"id\":\"a/hud\",\"enabled\":true}]}");
     let main = MainThread::for_tests();
     let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+    prompting(&services);
     let mut l = Loader::new(config(&disk, Vec::new()));
     l.start(&main, &mut services);
     let r = &l.rows()[0];
@@ -509,6 +516,7 @@ fn the_prompts_answer_is_an_edit_made_at_the_next_frame() {
     disk.put("/u/mods.json", "{\"mods\":[{\"id\":\"a/hud\",\"enabled\":true}]}");
     let main = MainThread::for_tests();
     let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+    prompting(&services);
     let mut l = Loader::new(config(&disk, Vec::new()));
     l.start(&main, &mut services);
     let serial = l.tab().snapshot(false).prompt.clone().expect("the game asks").serial;

@@ -240,7 +240,7 @@ pr::SendResult send_summary(const std::string& name) {
     // (a run the sandbox confines has no network: the broker posts it, to the same address, read by itself from the stamp;
     // -1 when no broker serves the game, and the renderer's curl does)
     int status = -1;
-    if (host && host->version >= 50 && host->broker_perf_send) {   // (both systems; the path as UTF-8, never the ANSI code page)
+    if (host && host->version >= 51 && host->broker_perf_send) {   // (both systems; the path as UTF-8, never the ANSI code page)
         const auto u8 = path.u8string();
         status = host->broker_perf_send(std::string(u8.begin(), u8.end()).c_str());
     }

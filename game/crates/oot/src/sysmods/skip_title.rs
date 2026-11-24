@@ -140,14 +140,15 @@ fn profile_save(profile: &Path) -> Option<NewestSave> {
     best
 }
 
-/// The newest `progress.sav` under `user_dir/save/<profile>/slot_*` (`hos_oot_newest_save`): `None` when there is
-/// none. Profiles whose name starts with a dot are not looked in.
+/// The newest `progress.sav` under `saves/save/<profile>/slot_*` (`hos_oot_newest_save`; `saves` the saves' folder:
+/// the profile's `saves/`, `LONGSHOT_PROFILE`, else the user folder): `None` when there is none. Profiles whose name starts with a dot are not
+/// looked in.
 #[must_use]
-pub fn newest_save(user_dir: &Path) -> Option<NewestSave> {
-    if user_dir.as_os_str().is_empty() {
+pub fn newest_save(saves_dir: &Path) -> Option<NewestSave> {
+    if saves_dir.as_os_str().is_empty() {
         return None;
     }
-    let saves = user_dir.join("save");
+    let saves = saves_dir.join("save");
     let mut best: Option<NewestSave> = None;
     for profile in folders(&saves)?.into_iter().filter(|p| !p.starts_with('.')) {
         if let Some(found) = profile_save(&saves.join(profile))
@@ -159,10 +160,11 @@ pub fn newest_save(user_dir: &Path) -> Option<NewestSave> {
     best
 }
 
-/// [`newest_save`] in the host's saves folder.
+/// [`newest_save`] in the run's saves folder (the profile's `saves/`, else the user folder).
 #[must_use]
 pub fn newest_save_here() -> Option<NewestSave> {
-    newest_save(&host_sys::paths::dir(host_sys::paths::Dir::User)?)
+    // (the saves' folder: a launcher profile's saves/, else the user folder)
+    newest_save(&host_sys::paths::dir(host_sys::paths::Dir::Saves)?)
 }
 
 #[cfg(test)]
@@ -206,6 +208,34 @@ mod tests {
         let found = newest_save(&root).expect("the save");
         assert_eq!(found.path, slot.join("progress.sav"));
         assert!(found.mtime > 0);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_newest_save_is_the_save_folders_not_the_user_folders() {
+        // (LONGSHOT_PROFILE: a launcher profile's saves, the host's hos_saves_root; the user folder's own saves are another
+        // profile's and never looked at)
+        let root = std::env::temp_dir().join(format!("longshot-skip-title-saves-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (user, profile) = (root.join("user"), root.join("profiles").join("two"));
+        for (base, text) in [(&user, b"user's".as_slice()), (&profile, b"profile's".as_slice())] {
+            let slot = base.join("save").join("0001").join("slot_00");
+            std::fs::create_dir_all(&slot).expect("a slot");
+            std::fs::write(slot.join("progress.sav"), text).expect("a save");
+        }
+        fake::reset();
+        fake::set_dir(host_sys::paths::Dir::User, &user);
+        assert_eq!(
+            newest_save_here().map(|s| s.path),
+            Some(user.join("save/0001/slot_00/progress.sav")),
+            "unset: the user folder's"
+        );
+        fake::set_dir(host_sys::paths::Dir::Saves, &profile);
+        assert_eq!(
+            newest_save_here().map(|s| s.path),
+            Some(profile.join("save/0001/slot_00/progress.sav")),
+            "a profile: its saves alone"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 }

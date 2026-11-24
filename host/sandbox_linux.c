@@ -29,7 +29,9 @@
 #include "romfs_index.h"   /* (hos_romfs_index_nup_of: the player's .nup the RomFS is read from in place) */
 #ifndef HOS_SANDBOX_TEST
 #include "hos_atomic_file.h"
-#else   /* (the test's own: it has no Win32 layer) */
+#include "save_dir.h"   /* (HOS_SAVE_DIR's folder, chosen and made before the rules: hos_main.c main) */
+#else
+const char *hos_save_dir_chosen(void);   /* (host/save_dir.h's; the test's own stand-in) */   /* (the test's own: it has no Win32 layer) */
 #define HOS_AF_NEW ".hosnew"
 int hos_atomic_write(const char *path, const void *data, size_t size);
 int hos_atomic_copy_file(const char *from, const char *to);
@@ -273,6 +275,14 @@ static void user_folders(int argc, char **argv, const char *game_dir, SbxInput *
         sync_dir(in->user_dirs[i]);
         char up[PATH_MAX];
         snprintf(up, sizeof up, "%s", in->user_dirs[i]);
+        char *last = strrchr(up, '/');
+        if (last && last != up) *last = 0, sync_dir(up);
+    }
+    /* (HOS_SAVE_DIR's folder, made by hos_save_dir_choose: synced as the user folder, and given the save tree's rights) */
+    if ((in->save_dir = hos_save_dir_chosen())) {
+        sync_dir(in->save_dir);
+        char up[PATH_MAX];
+        snprintf(up, sizeof up, "%s", in->save_dir);
         char *last = strrchr(up, '/');
         if (last && last != up) *last = 0, sync_dir(up);
     }

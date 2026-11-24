@@ -187,6 +187,21 @@ static void plan(void) {
     CHECK("plan: nothing at or above the player's folders", !above);
     CHECK("plan: nothing dropped", p.ndropped == 0);
 
+    /* HOS_SAVE_DIR (host/save_dir.h): a launcher profile's saves, its save\\ and save-work\\ written (made first), itself
+       listed; another profile's not granted */
+    in = layout();
+    in.save_dir = "D:\\Profiles\\two\\saves";
+    sbxw_plan(&in, &p);
+    CHECK("plan: HOS_SAVE_DIR listed", has(&p, "D:\\Profiles\\two\\saves", SBXW_FILE_READ));
+    CHECK("plan: HOS_SAVE_DIR's save\\ and save-work\\ written, made first",
+          has(&p, "D:\\Profiles\\two\\saves\\save", SBXW_WRITE) && find(&p, "D:\\Profiles\\two\\saves\\save")->make &&
+          has(&p, "D:\\Profiles\\two\\saves\\save-work", SBXW_WRITE));
+    CHECK("plan: HOS_SAVE_DIR: no other profile, nothing above it", !find(&p, "D:\\Profiles\\one\\saves\\save") &&
+                                                                  !find(&p, "D:\\Profiles\\two") && !find(&p, "D:\\Profiles"));
+    in.save_dir = "saves";
+    sbxw_plan(&in, &p);
+    CHECK("plan: a HOS_SAVE_DIR that is no whole path: not granted", !find(&p, "saves") && p.ndropped > 0);
+
     in = layout();
     in.romfs = "D:\\Dumps\\romfs", in.image = "D:\\Dumps\\image.bin", in.mods_dir = "E:\\Mods";
     sbxw_plan(&in, &p);

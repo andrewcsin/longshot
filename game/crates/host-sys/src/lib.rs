@@ -793,8 +793,11 @@ pub mod paths {
     pub enum Dir {
         /// The RomFS folder the game is served from, when it is a folder (a developer's unpacked dump).
         Romfs,
-        /// The saves' folder (the user folder: `--user`, the player's settings beside the saves).
+        /// The user folder (`--user`: the player's settings; the saves too, unless `HOS_SAVE_DIR` names their own).
         User,
+        /// The folder the saves are kept in (`save/<uid>/slot_NN/`, `save-work/`): `HOS_SAVE_DIR`'s, a launcher profile's,
+        /// else the user folder.
+        Saves,
         /// The game folder.
         Game,
         /// The player's mods folder: `HOS_MODS`, else `mods/` in the game folder (as game/mods.c finds it).
@@ -815,6 +818,8 @@ pub mod paths {
                 Dir::Romfs => crate::host_str(unsafe { crate::ffi::hos_romfs_dir }).map(PathBuf::from),
                 // SAFETY: as for Romfs.
                 Dir::User => crate::host_str(unsafe { crate::ffi::hos_user_dir }).map(PathBuf::from),
+                // SAFETY: a value call; the host's string, chosen once before any game thread and never freed.
+                Dir::Saves => crate::host_str(unsafe { crate::ffi::hos_saves_root() }).map(PathBuf::from),
                 // SAFETY: the host's string for the run, worked out once.
                 Dir::Game => crate::host_str(unsafe { crate::ffi::hos_game_folder() })
                     .filter(|g| !g.is_empty())

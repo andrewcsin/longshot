@@ -54,8 +54,8 @@ A mod with **its own hook sites** (a `sites.toml` in its folder) changes the gam
 3. If the build cannot find one of its sites in your game version, the Mods tab says "Not available for your game
    version" with the reason, and the mod stays off. A hook is never placed by guess.
 
-A mod with **ExeFS patches** (`exefs/*.ips`, `*.pchtxt`) is the same trust level and follows the same steps:
-[Using mods](../../../docs/user/using-mods.md) has them. A **code module** (`exefs/subsdk*`) is not loaded yet.
+A mod with **ExeFS patches** (`exefs/*.ips`, `*.pchtxt`) or a **code module** (`exefs/subsdk*`) is the same trust
+level and follows the same steps: [Using mods](../../../docs/user/using-mods.md) has them.
 
 ## For authors
 
@@ -239,9 +239,14 @@ The other unsafe code route is the one emulator mods already use, and it needs n
 - **Two mods writing the same bytes**: the one lower in the list wins each byte. Two patch mods that put their new code
   in the same free space after the game's code cannot both be had: the later wins (placing each mod's new code itself
   is not built).
-- **Code modules** (`exefs/subsdk*`, a compiled module beside the patches) are **not loaded yet**: the mod's other
-  files and patches are, and a patch that branches into the module will crash the game. Building them in (placed after
-  the game's own modules, translated, an exlaunch-style start-up run at build time) is the spec's 8.5, still to come.
+- **Code modules** (`exefs/subsdk0` .. `subsdk9`, a compiled module beside the patches) are built in with the game
+  when their mod is on (a manifest mod's under `exefs` with its code accepted: they are in its code's hash): placed
+  after the game's last module (no address of the game moves), relocated and bound as the game's, translated, and
+  started after the game's modules. A module is **left out**, with why, when it is not a module the loader reads, is
+  larger than 64 MB, or makes or maps code memory at its start-up (exlaunch and the like write branches into the game's
+  code then, and translated code has none to write into; running that start-up at build time in a confined emulator
+  is not built). A replacement `main`, `sdk` or `rtld` is never loaded. The Mods tab says for each module "built in",
+  "waits for a build" or "left out" (`exefs_modules.txt` in the game folder).
 
 The game presents them as it presents a mod's own sites: the same warning, the same acceptance by hash, the same
 "Waits for a build" and Rebuild for mods ([the loader's contract](../../../docs/dev/reference/mods.md)). A mod that

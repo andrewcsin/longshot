@@ -113,6 +113,14 @@ Longshot.exe mod import <the mod's folder>
 A mod's patches in a game folder's `mods` folder are never built in: their files and cheats load, their code does
 not, so such a mod can look half there (a menu page that does nothing). Import it.
 
+One kind needs no build to switch: a mod whose patches change only the game's data (a value, a table), not its code.
+The build puts those in whether the mod is on or off, and the game sets them as the mod is at each start. The Mods tab
+says "built into the game behind a switch" for them.
+
+A mod made for Longshot (a folder with `mod.json`) may bring an `exefs` folder too. Its patches are its own code: they
+go in only when its `mod.json` asks for the `exefs` permission and you accepted its warning in the Mods tab, and again
+after its patches change.
+
 A patch made for another version of the game is left out, and the tab says so.
 
 **Cheats** in a mod's `cheats` folder (Atmosphere's text format) are listed under the mod on the Mods tab and

@@ -40,8 +40,9 @@ type, and no host code runs from a mod.
 
 - **ExeFS patches** (`exefs/*.ips`, IPS32, `exefs/*.pchtxt`) are applied when the game is built, since its code is
   compiled ahead of time, and only a manifest mod's ([one mod format](#one-mod-format)): a mod in this layout has
-  them built in once it is imported. The build's read stage reads the patches of the mods that are on and writes them
-  into `main` before it relocates it, the lift translates the patched code, and `exefs_patches.txt` in the game folder lists what
+  them built in once it is imported. The build's read stage reads the patches of the mods that are on (and of mods off
+  whose patches write data only, behind a switch the game sets at its start: `exefs_switch.txt`, `game_files::switches`)
+  and writes them into `main` before it relocates it, the lift translates the patched code, and `exefs_patches.txt` in the game folder lists what
   was applied. A file is for the game when its build id (an IPS file's name, a pchtxt's `@nsobid`) is `main`'s. A new
   or changed patch file, or a mod switched on or off, applies at the next build (`longshot-builder update`); the Mods tab
   and the log say which files wait. A patch changes only the functions it writes, so the next build lifts and compiles

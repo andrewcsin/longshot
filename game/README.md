@@ -165,8 +165,13 @@ What stands in for something not in this tree yet, or binds what will move:
   plane (the lens site has the angle only), `collide` a ray at the view site (`world.ray` is the main thread's), and
   `drivePlayerFacing` a write of the player camera's yaw at `camera.update` (a host site today, `host/mouse_native.c`'s,
   at +0x1a4). A view on Link is his feet plus an offset turned by his facing.
-- The unsafe tier's build side: nothing in the builder places a mod's `sites.toml`, `loader::switch::apply` has no
-  caller, and a mod's `exefs/` and `vslot` sites are not built.
+- The unsafe tier is built and checked without the game, not yet played: a mod's `sites.toml` placed by the lift
+  (`sites::modsites`, `gen/mod_sites.txt` into the game folder, read at the start), a manifest mod's `exefs/` under
+  `exefs`, `vslot` sites (`game_sites::vslot`, a host call's thunk in the slot; no site of the supported build's table
+  is one), and switching without a build for mods whose ExeFS patches write data only (`exefs_switch.txt`,
+  `longshot-game`'s `switches.rs` over `loader::switch`). Not built: switching a mod whose patches write code (its
+  functions translated both ways), code modules (`exefs/subsdk*`, the spec's 8.5), reading a package's `sites.toml`
+  before the game has unpacked it, a table checker without a build and `longshot-mod sites port`.
 - The game's memory for the mod API (`longshot-game::hosts::Memory`) is `hos_mem_region` and the guest window: the
   image is its code and, after it, data (the host's map does not tell read-only data apart); the heap's and regions'
   extents are not listed. Its reads go through `hos_mem_copy_out` (`host/game_guest.c`), which refuses a page with

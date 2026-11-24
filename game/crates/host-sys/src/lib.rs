@@ -2094,6 +2094,27 @@ pub mod files {
             true
         }
     }
+
+    /// A change of the trust file (`mods-trust.json`) asked of the process sandbox's broker, for a confined game that
+    /// cannot write it: `Some(true)` kept, `Some(false)` refused or failed (the broker keeps only a narrowing, a grant
+    /// taken back), `None` no broker (the game writes the file itself). Waits for the answer, at most 5 s.
+    #[must_use]
+    pub fn trust_set(id: &str, key: &str, value: &str) -> Option<bool> {
+        #[cfg(not(feature = "fake"))]
+        {
+            let (i, k, v) = (crate::c_string(id), crate::c_string(key), crate::c_string(value));
+            // SAFETY: three NUL-terminated strings that outlive the call.
+            match unsafe { crate::ffi::hos_trust_set(i.as_ptr(), k.as_ptr(), v.as_ptr()) } {
+                r if r < 0 => None,
+                r => Some(r == 1),
+            }
+        }
+        #[cfg(feature = "fake")]
+        {
+            let _ = (id, key, value);
+            None
+        }
+    }
 }
 
 /// The mods' network engine (`host/net_link.c` over `host/broker_net.c`): WebSockets, HTTPS and the system mods' local

@@ -53,6 +53,12 @@ int hos_switch_set(const char *name, const char *value) {
 #include "hos_atomic_file.h"
 int hos_write_whole(const char *path, const void *data, size_t size) { return path && hos_atomic_write(path, data, size); }
 
+/* A change of the trust file asked of the process sandbox's broker (host/broker.h: host/broker.c, host/broker_windows.c) */
+int hos_trust_set(const char *id, const char *key, const char *value) {
+    int hos_broker_trust_set(const char *id, const char *key, const char *value);
+    return hos_broker_trust_set(id, key, value);
+}
+
 /* The options file written again (the Insert menu's writer, gpu/vk/vk_menu.cpp save, through rx_option_set's
    HOS_OPT_OPTIONS_SAVE), with the game side's own lines as it has them now (game.h's game_options_value): a setting kept in
    the file changed without the menu. On the calling thread, under the menu's lock */

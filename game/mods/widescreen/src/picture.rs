@@ -185,6 +185,82 @@ mod tests {
         assert_eq!(p.scene, (1920, 1200));
     }
 
+    /// A picture as tests/test_widescreen_shapes.py checks it: picture, scene, camera ratio, HUD width and movie
+    /// margin ("0x0 0x0 0.0000 0.0000 0.0000" for the game's own).
+    fn shape(p: Option<Picture>) -> String {
+        let p = p.unwrap_or(Picture { out: (0, 0), scene: (0, 0), ratio: 0.0, squeeze: 0.0, margin: 0.0 });
+        format!(
+            "{}x{} {}x{} {:.4} {:.4} {:.4}",
+            p.out.0,
+            p.out.1,
+            p.scene.0,
+            p.scene.1,
+            f64::from(p.ratio),
+            f64::from(p.squeeze),
+            f64::from(p.margin)
+        )
+    }
+
+    /// The screen's ratio as the host's start hands it over: a float (host/hos_main.c's `want`), widened.
+    fn screen(want: &str) -> f64 {
+        f64::from(want.parse::<f32>().unwrap())
+    }
+
+    // (tests/test_widescreen_shapes.py holds this table to its cases: the host's C compiled them before the math moved
+    // here)
+    #[test]
+    fn the_shapes_of_every_screen() {
+        // (screen ratio, output height at 16:9) -> picture, scene, camera ratio, HUD width, movie margin: 4:3
+        // (2048 x 1536, 1600 x 1200 CRTs), 16:10, 5:4, a square (no ratio from the screen), narrower than 5:4 (kept
+        // at 5:4), 4:3 at the 4K output, 16:9 (the game's own picture), 21:9 (3440 x 1440), 32:9, 48:9 at 1080 and at
+        // 1440 (5120 x 2160's pixels), Ultrawide off; at the 4K output a 21:9 screen's native picture (5120 x 2160,
+        // the most pixels), a 32:9 one kept to those pixels with its shape, and 48:9 exactly
+        let cases = [
+            ("1.3333", 1440, "1920x1440 1440x1080 1.3333 1.0000 0.0000"),
+            ("1.6", 1440, "2304x1440 1728x1080 1.6000 1.0000 0.0000"),
+            ("1.25", 1440, "1800x1440 1352x1080 1.2500 1.0000 0.0000"),
+            ("1.0", 1440, "0x0 0x0 0.0000 0.0000 0.0000"),
+            ("1.1", 1440, "1800x1440 1352x1080 1.2500 1.0000 0.0000"),
+            ("1.3333", 2160, "2880x2160 2160x1620 1.3333 1.0000 0.0000"),
+            ("1.7778", 1440, "0x0 0x0 0.0000 0.0000 0.0000"),
+            ("2.3889", 1440, "3440x1440 2584x1080 2.3889 0.7442 0.1279"),
+            ("3.5556", 1440, "5120x1440 3840x1080 3.5556 0.5000 0.2500"),
+            ("5.333333", 1080, "5760x1080 4320x810 5.3333 0.3333 0.3333"),
+            ("5.333333", 1440, "7680x1440 5760x1080 5.3333 0.3333 0.3333"),
+            ("5.3333", 1440, "7680x1440 5760x1080 5.3333 0.3333 0.3333"),
+            ("0", 1440, "0x0 0x0 0.0000 0.0000 0.0000"),
+            ("2.3704", 2160, "5120x2160 3840x1620 2.3704 0.7500 0.1250"),
+            ("3.5556", 2160, "6256x1760 4696x1320 3.5545 0.5001 0.2499"),
+            ("5.333333", 2160, "7680x1440 5760x1080 5.3333 0.3333 0.3333"),
+        ];
+        for (want, height, expect) in cases {
+            let got = shape(Picture::for_screen(screen(want), (height * 16 / 9, height), WIDE_MAX_PX));
+            assert_eq!(got, expect, "ratio {want} at {height}");
+        }
+        // (an output of a 48:9 shape of its own: a surround, whatever the screen says)
+        let surrounds = [
+            (5760, 1080, "5760x1080 4320x810 5.3333 0.3333 0.3333"),
+            (7680, 1440, "7680x1440 5760x1080 5.3333 0.3333 0.3333"),
+        ];
+        for (width, height, expect) in surrounds {
+            let got = shape(Picture::for_screen(screen("1.7778"), (width, height), WIDE_MAX_PX));
+            assert_eq!(got, expect, "explicit surround {width}x{height}");
+        }
+        // (HOS_WIDE_MAX_PX at 3840 x 2160's pixels, the cap before: 21:9 at the 4K output below native, and 48:9 at
+        // 1440 at its aligned 6528 x 1224)
+        let old_cap = oot::sysmods::widescreen::wide_max_px(Some("8294400"));
+        let capped = [
+            ("2.3704", (3840, 2160), "4416x1864 3312x1398 2.3691 0.7504 0.1248"),
+            ("5.333333", (2560, 1440), "6528x1224 4896x918 5.3333 0.3333 0.3333"),
+            ("5.3333", (2560, 1440), "6528x1224 4896x918 5.3333 0.3333 0.3333"),
+            ("1.7778", (7680, 1440), "6528x1224 4896x918 5.3333 0.3333 0.3333"),
+        ];
+        for (want, output, expect) in capped {
+            let got = shape(Picture::for_screen(screen(want), output, old_cap));
+            assert_eq!(got, expect, "HOS_WIDE_MAX_PX=8294400, ratio {want} at {output:?}");
+        }
+    }
+
     #[test]
     fn the_narrower_pictures_menus_are_never_kept_whole() {
         assert_eq!(present_mask(0x1f, None, 1.5), 0x1d);

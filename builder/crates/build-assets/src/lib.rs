@@ -127,7 +127,14 @@ impl<'a> Finish<'a> {
 /// The seed pipeline list (`<game>/cache/longshot_pipelines.bin`, the game's own cache, which the game adds to)
 /// placed from the tools' `longshot_pipelines_seed.bin` when it is another: once the game folder has the new build.
 pub fn seed_pipelines(root: &Path, game: &Path, r: &Reporter) -> Result<()> {
-    if pipelines::seed(&root.join("longshot_pipelines_seed.bin"), game)? {
+    seed_pipelines_in(root, &game.join("cache"), Some(game), r)
+}
+
+/// [`seed_pipelines`] into the shader cache folder `cache` (a game folder's `cache/`, or the shared one the game is
+/// told of: gpu/vk/vk_paths.h cache_path); `game`: the game folder whose loose list (a build before `cache/`) moves in
+/// first.
+pub fn seed_pipelines_in(root: &Path, cache: &Path, game: Option<&Path>, r: &Reporter) -> Result<()> {
+    if pipelines::seed_into(&root.join("longshot_pipelines_seed.bin"), cache, game)? {
         r.log("the seed pipeline list: placed, built before the first title");
     }
     Ok(())

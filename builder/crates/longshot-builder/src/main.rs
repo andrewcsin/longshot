@@ -746,7 +746,9 @@ fn run(a: &Args, r: &Reporter) -> Result<bool> {
         }
         "share" => {
             // (the zip a player attaches to the "Submit your pipelines" issue; its path, then the lines to paste)
-            let s = build_assets::share::make_zip(a.folder.as_deref().unwrap_or(Path::new(".")), a.out.as_deref())?;
+            let folder = a.folder.as_deref().unwrap_or(Path::new("."));
+            let cache = build_driver::shaders::shared_dir(folder, env);
+            let s = build_assets::share::make_zip_in(folder, cache.as_deref(), a.out.as_deref())?;
             r.send(Event::Shared {
                 zip: s.zip.display().to_string(),
                 pipelines: s.pipelines,

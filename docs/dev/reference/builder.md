@@ -115,7 +115,7 @@ flowchart TD
    library's size and time, whether NVIDIA's and AMD's shader cache folders are there, `LONGSHOT_SHADER_STORE`. A
    change to the game's code alone keeps it; so does a driver cache emptied by hand, which the game's first start
    finds and builds again itself.
-   When the game folder's caches are made from nothing (a first build, or its `cache/` deleted; Linux), the
+   When the game folder's caches are made from nothing (a first build, or its caches deleted; Linux), the
    preparation starts beside the compile instead (`shaders::Early`): the renderer's units and the preparation's
    driver's go first, both are linked as soon as they are compiled, and once the finish's assets are made the driver
    runs in `<work>/prepare/` (the assets, the renderer and the fetched files linked in) once the build's memory gate,
@@ -125,7 +125,9 @@ flowchart TD
    game is, since NVIDIA's driver files its shader cache by the program's name; `--prepare-shaders` returns before the
    image and the OS layer, so it runs the game's own code for this. Its lines wait until this step, so its progress
    never shows as the compile's; from the step on they are said as they come while the build waits for its end
-   ([events](build-events.md)). Its `cache/` is moved into the game folder's at this step, each entry put beside its
+   ([events](build-events.md)). A game folder built for a profile keeps its caches in the shared shader cache folder
+   ([where things are](build.md#where-things-are)): the early preparation writes there itself, and nothing moves.
+   Otherwise its `cache/` is moved into the game folder's at this step, each entry put beside its
    place first (renamed, or copied when the work folder is on another drive) and only then swapped for the old one;
    one that can't be moved leaves the preparation to run in the game folder now, as without it. A build that stops
    before this step (an error in the compile or the finish) stops the preparation with it: its game killed, its
@@ -425,6 +427,8 @@ own builder, compiled with the pack inside.
                                build; one no release used for a week goes, the last two kept
   runtimes/                    the upscalers' downloaded runtimes, by SHA-256; a file no pin of this builder names goes
                                after a build
+  shaders/<translator stamp>/<driver>/   a profile's game folder's shader and pipeline caches, shared by every build
+                               of that translator on these drivers (build.md, "Where things are")
   work/<folder name>-<hash>/   a game folder's work folder (--work names another); <hash>: of the game folder's absolute path
                                (on Windows both in lower case: one name however the folder's case is typed)
     longshot-builder.lock        one build at a time

@@ -1,9 +1,12 @@
 // The game folder's path for the files the game keeps there (the shader list, settings): host/hos_paths.h's rule, for this
 // DLL. The game is bin\longshot.exe beside its launcher since the launcher came; its files stay in the folder above bin.
 // game_module_path answers as GetModuleFileNameA(nullptr, ...) does, with the folder's path when the exe is in a "bin" folder
-// beside image.bin. What the game makes as it runs goes in two folders of the game folder: cache/ (cache_path: the shader and
-// pipeline caches, made for this build and this GPU, which can be deleted) and logs/ (log_path: the logs and traces). The host
-// makes both at its start and moves a build's from before into them (host/game_layout.c).
+// beside image.bin. What the game makes as it runs goes in two folders: the shader cache folder (cache_path: the shader and
+// pipeline caches, made for this translator and this GPU and driver, which can be deleted), and the game folder's logs/
+// (log_path: the logs and traces). The shader cache folder is LONGSHOT_SHADER_CACHE when longshot-builder started the game
+// (its play and its preparation: <the builder's cache>/shaders/<translator stamp>/<driver>/, one for every build of that
+// translator on this driver), else the game folder's cache/. The host makes cache/ and logs/ at its start and moves a build's
+// from before into them (host/game_layout.c).
 #pragma once
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -14,6 +17,7 @@
 #include <windows.h>
 #undef min
 #undef max
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <string>
@@ -64,8 +68,29 @@ inline std::string game_sub_path(const char* sub, const char* name) {
     if (GetFileAttributesA(dir.c_str()) == INVALID_FILE_ATTRIBUTES) CreateDirectoryA(dir.c_str(), nullptr);
     return dir + "/" + name;
 }
-/// <game folder>/cache/<name>: the shader and pipeline caches ("" for the folder itself, with its separator)
-inline std::string cache_path(const char* name) { return game_sub_path("cache", name); }
+/// The shader cache folder longshot-builder named (LONGSHOT_SHADER_CACHE: absolute, made when it is not there), with its
+/// separator at the end; "" when none is named, it is not absolute or it can't be made: the game folder's cache/ then. Read
+/// once: every file of the caches is in one folder for the whole run
+inline const std::string& shader_cache_dir() {
+    static const std::string dir = [] {
+        const char* v = std::getenv("LONGSHOT_SHADER_CACHE");
+        if (!v || !*v) return std::string();
+        const std::filesystem::path p(v);
+        std::error_code ec;
+        if (!p.is_absolute() || (!std::filesystem::create_directories(p, ec) && !std::filesystem::is_directory(p, ec)))
+            return std::string();
+        std::string d = v;
+        if (d.back() != '/' && d.back() != '\\') d += '/';
+        return d;
+    }();
+    return dir;
+}
+/// <shader cache folder>/<name>: the shader and pipeline caches ("" for the folder itself, with its separator): the folder
+/// LONGSHOT_SHADER_CACHE names (shader_cache_dir), else <game folder>/cache/
+inline std::string cache_path(const char* name) {
+    const std::string& shared = shader_cache_dir();
+    return shared.empty() ? game_sub_path("cache", name) : shared + name;
+}
 /// <game folder>/logs/<name>: the logs and traces a run writes
 inline std::string log_path(const char* name) { return game_sub_path("logs", name); }
 /// The player's settings, longshot_options.ini: the host's (MkwVkHost.options_path, host/options_path.c: in the user folder

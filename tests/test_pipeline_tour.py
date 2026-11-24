@@ -152,12 +152,13 @@ def source(tour, a):
             fail("%s: no Insert menu row writes it to longshot_options.ini" % key)
     if tour.BASE_INI["frame_rate_cap"] != "6" or "Uncapped" not in re.search(r"tx_fps_cap\(int v\) \{(.*?)\}", menu, re.S).group(1).split(",")[6]:
         fail("frame_rate_cap=6 is not Uncapped")
-    # the lists the tour moves aside and reads: the notes and play's lists in the game folder's cache/, the shipped one beside the
-    # game (and a build from before's loose ones, which the game's start moves into cache/)
+    # the lists the tour moves aside and reads: the notes and play's lists in the game folder's cache/ (the tour starts the game
+    # itself: no LONGSHOT_SHADER_CACHE, which only longshot-builder's play sets), the shipped one beside the game (and a build
+    # from before's loose ones, which the game's start moves into cache/)
     draw, paths, layout = text("gpu/vk/vk_draw.cpp"), text("gpu/vk/vk_paths.h"), text("host/game_layout.c")
     if 'return strstr(name, "_shipped") ? game_folder_path() + name : cache_path(name);' not in draw or \
             'std::string pipe_notes_path() { return cache_path("longshot_pipelines.bin"); }' not in draw or \
-            'cache_path(const char* name) { return game_sub_path("cache", name); }' not in paths:
+            'return shared.empty() ? game_sub_path("cache", name) : shared + name;' not in paths:
         fail("the pipeline notes and lists are no longer in the game folder's cache/ (vk_draw.cpp, vk_paths.h)")
     if tour.LIST != "cache/longshot_pipeline_states.bin" or tour.LIST not in tour.STATE_FILES:
         fail("the tour's list is not cache/longshot_pipeline_states.bin: %s" % tour.LIST)

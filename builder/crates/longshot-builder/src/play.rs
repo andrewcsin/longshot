@@ -343,6 +343,12 @@ impl Host for Player<'_> {
             .current_dir(program.parent().unwrap_or(Path::new(".")))
             .env(play::PROFILE_VAR, profile)
             .envs(self.env.iter().map(|(k, v)| (k, v)));
+        // (the shader caches in the builder's cache, shared by every build of this translator on this driver)
+        if let Some(dir) =
+            build_driver::shaders::shared_dir(program.parent().unwrap_or(Path::new(".")), build_driver::env)
+        {
+            c.env(build_driver::shaders::SHADER_CACHE_VAR, dir);
+        }
         // (Windows: out of the builder's job, which ends what is in it with the builder; Linux: SIGTERM and SIGINT
         // passed on to it. Its process and start for its crash records; its out-of-memory watch: after.rs)
         // (the progress window closes as the game starts; the game opens its own)

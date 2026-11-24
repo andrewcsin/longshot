@@ -198,8 +198,9 @@ command first, the builder plays:
    `settings.ini` goes, `mods/`, and `saves/save` and `saves/save-work`). One that can't be used is said by the builder
    (`profile_unwritable`: an `error` event, and a message box with `--output user`; exit status 121), and the game is
    not started.
-5. The game, in its folder, with the player's arguments (all after a `--`), `LONGSHOT_PROFILE=<profile>` (absolute) and
-   `LONGSHOT_BUILDER_CHANNEL` ([the channel](#the-games-channel-to-its-builder)) in its environment; nothing else. The builder waits for it (on Linux SIGTERM
+5. The game, in its folder, with the player's arguments (all after a `--`), `LONGSHOT_PROFILE=<profile>` (absolute),
+   `LONGSHOT_BUILDER_CHANNEL` ([the channel](#the-games-channel-to-its-builder)) and `LONGSHOT_SHADER_CACHE=<the shader
+   cache folder>` ([where things are](#where-things-are)) in its environment; nothing else. The builder waits for it (on Linux SIGTERM
    and SIGINT another program sends the builder are passed on) and exits with its status.
 
 **The launcher.** The builder knows nothing of launchers: no `--launcher`, no variable naming one in the game's
@@ -211,9 +212,10 @@ The game takes three things from `LONGSHOT_PROFILE` (`host/longshot_profile.h`, 
 its saves in `<profile>/saves/` (`save/`, `save-work/`), its settings in `<profile>/settings.ini`, and the save slot it
 starts on, `profile.json`'s `start_slot`. These three come from the profile alone: no switch and no command line
 names another place (a developer's or a test's run plays a throwaway profile of its own). The builder makes and tries the profile's folders before it starts the game (step 4 above); a saves folder the
-game cannot make or write after all is a plain fatal error of the game's. The rest
-stays where it is without a profile: the logs and the caches in the game folder (`builds/<build>/logs/`, `cache/`,
-made again by any build), the recordings and the mouse's sensitivity in the per-user place (`%APPDATA%\Longshot`,
+game cannot make or write after all is a plain fatal error of the game's. The
+shader and pipeline caches are in the builder's cache, shared by every build of the same shader translator on this
+PC's drivers ([where things are](#where-things-are)). The rest stays where it is without a profile: the logs in the
+game folder (`builds/<build>/logs/`), the recordings and the mouse's sensitivity in the per-user place (`%APPDATA%\Longshot`,
 `~/.local/share/longshot`).
 
 The profile and its `saves/` are made when missing. The first play of a profile whose `saves/` is empty copies the
@@ -746,7 +748,21 @@ elsewhere). `dev.py` sets `LONGSHOT_CACHE` (its `builder-cache`), so developers'
 <cache>/store/compile/v1/                    the object store
 <cache>/store/lifts/<key>/                   whole lifts
 <cache>/runtimes/                            the upscalers' downloaded runtimes, by SHA-256
+<cache>/shaders/<translator stamp>/<driver>/ the shader and pipeline caches of a game folder built for a profile
 ```
+
+**The shader cache folder.** The prepared programs, the pipeline cache and its play files, the pipeline notes, the
+preparation's record and the driver's faults of a game folder built for a profile (play's, `build --profile`) are in
+`<cache>/shaders/<translator stamp>/<driver>/` (`build_driver::shaders::shared_dir`): the shader translator's stamp of
+the build (`longshot_version.txt`'s `translator_stamp=`, `longshot-builder stamps`), and the first 16 hex digits of the
+SHA-1 of this PC's drivers and GPUs as the fast check reads them (`shaders::driver_id`: the driver manifests and their
+libraries' sizes and times, NVIDIA's version, each GPU, `LONGSHOT_SHADER_STORE`). They are what the caches are made
+from and for, so every build and version of that translator shares them on these drivers: a new build of an unchanged
+translator, a second profile's build of other code mods, or a version switched back to finds them prepared. A driver
+update or a new translator is a new folder; the old one stays until the cache is emptied. The builder
+tells the game the folder in `LONGSHOT_SHADER_CACHE` (play, and its preparation, early or not), and seeds the pipeline
+notes there. A game folder built for no profile (a developer's `build --out`, the Test Farm's) and a game started by
+itself keep them in the game folder's `cache/`, as before.
 
 What the player owns is in their profile, never in the cache: the licenses they accepted are its `profile.json`'s
 `licenses` ([play](#play-the-version-folder-and-the-profile)), so emptying the cache loses nothing of theirs. The game folder is taken by its real place everywhere (absolute, and on

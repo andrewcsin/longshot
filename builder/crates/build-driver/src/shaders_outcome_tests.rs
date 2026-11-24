@@ -35,7 +35,7 @@ fn each_exit_status_of_the_preparation_says_why() {
     for (exit, why) in [(3, "no usable Vulkan here"), (4, "the GPU driver stopped responding")] {
         let (exe, folder) = game_that_exits(&format!("shaders-outcome-{exit}"), exit);
         assert_eq!(
-            supervised(&exe, &folder, CompileShaders::Most, 1, &|_| {}, &|_| {}, &|| false),
+            supervised(&exe, &folder, &folder.join("cache"), CompileShaders::Most, 1, &|_| {}, &|_| {}, &|| false),
             Err(why.to_string()),
             "exit {exit}"
         );
@@ -59,8 +59,16 @@ fn the_build_warns_that_the_gpu_driver_stopped_responding_at_exit_status_4() {
 fn each_run_s_game_is_given_to_the_memory_gate_s_ticket() {
     let (exe, folder) = game_that_exits("shaders-outcome-pid", 0);
     let pids = Mutex::new(Vec::new());
-    let ok =
-        supervised(&exe, &folder, CompileShaders::Most, 1, &|_| {}, &|pid| pids.lock().unwrap().push(pid), &|| false);
+    let ok = supervised(
+        &exe,
+        &folder,
+        &folder.join("cache"),
+        CompileShaders::Most,
+        1,
+        &|_| {},
+        &|pid| pids.lock().unwrap().push(pid),
+        &|| false,
+    );
     assert_eq!(ok, Ok(()));
     let pids = pids.into_inner().unwrap();
     assert_eq!(pids.len(), 1, "one run, its game's pid");

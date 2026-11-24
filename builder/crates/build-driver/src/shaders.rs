@@ -3,6 +3,12 @@
 //! first start, in the game's folder and environment. It never fails a build: a PC whose Vulkan can't, a run silent
 //! for 15 minutes (then stopped), or any other failure leaves the work to the first start, said as a warning. A run
 //! that dies or hangs inside the driver's compiler is started again without that shader ([`crate::supervisor`]).
+//!
+//! The caches it makes (the prepared programs, the pipeline cache, the pipeline notes, the preparation's record) are in
+//! the shader cache folder: for a game folder built for a profile (play's), `<cache>/shaders/<translator stamp>/<driver>/`
+//! ([`shared_dir`]), shared by every build and version of that translator on this PC's drivers and told to the game in
+//! [`SHADER_CACHE_VAR`] (gpu/vk/vk_paths.h cache_path); for any other (a developer's, the Test Farm's), the game folder's
+//! `cache/`, where a game started by itself keeps them.
 
 use crate::options::CompileShaders;
 use build_core::report::{Reporter, Stage};
@@ -15,6 +21,45 @@ use std::time::Duration;
 /// How long the game may print nothing before it is stopped. Not its whole length: that is 25 minutes on some AMD
 /// GPUs, and the driver's own step near the end can sit at 99 % for minutes.
 pub const SILENCE: Duration = Duration::from_secs(15 * 60);
+
+/// The variable the game is told its shader cache folder in (gpu/vk/vk_paths.h cache_path; the switch's row in
+/// gpu/vk/switches.def): set for the game play starts and for the preparation, never read from longshot_env.txt.
+pub const SHADER_CACHE_VAR: &str = "LONGSHOT_SHADER_CACHE";
+/// The shader cache folders' folder in the builder's cache: `<cache>/shaders/<translator stamp>/<driver>/`.
+pub const SHADERS: &str = "shaders";
+
+/// The shader cache folder of the translator of stamp `translator` (`longshot-builder stamps`' second, the game folder's
+/// `translator_stamp=`) on drivers `driver` ([`driver_id`]) in the builder's cache `cache`: `<cache>/shaders/<translator
+/// stamp>/<the drivers' key>/`. What the caches in it are made from and for: a new translator or another driver (an
+/// update, another GPU) is another folder, the old one let go by the cache's budget (crate::storage). `None` for a stamp
+/// that is not one (it names a folder).
+pub fn cache_dir(cache: &Path, translator: &str, driver: &str) -> Option<PathBuf> {
+    let ok = !translator.is_empty() && translator.len() <= 128 && translator.bytes().all(|b| b.is_ascii_alphanumeric());
+    ok.then(|| cache.join(SHADERS).join(translator).join(&build_core::key::sha1_hex(driver.as_bytes())[..16]))
+}
+
+/// The translator stamp a build wrote in game folder `folder`'s `longshot_version.txt` (`translator_stamp=`).
+pub fn translator_of(folder: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(folder.join("longshot_version.txt")).ok()?;
+    text.lines().find_map(|l| l.trim().strip_prefix("translator_stamp=")).map(|v| v.trim().to_string())
+}
+
+/// The shader cache folder of the game in `dir` (its game folder, or the `bin/` in it an old build has), shared by
+/// every build ([`cache_dir`]), in the builder's cache: only for a game folder built for a profile (its record's
+/// `stamp`: play's), whose translator stamp is known and on a PC whose drivers are ([`driver_id`], `get` the
+/// environment). `None` otherwise: the game keeps its caches in its own folder's `cache/`, as one started by itself
+/// does (a developer's `build --out`, the Test Farm's).
+pub fn shared_dir(dir: &Path, get: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    let folder = if dir.join(crate::folder::RECORD_FILE).is_file() { dir } else { dir.parent()? };
+    crate::folder::Record::read(folder).ok()?.stamp?;
+    let translator = translator_of(folder)?;
+    cache_dir(&crate::layout::cache_root(crate::env_os), &translator, &driver_id(get)?)
+}
+
+/// Where the game run in `dir` keeps its shader caches: [`shared_dir`], else `dir`'s `cache/`.
+pub fn cache_of(dir: &Path, get: impl Fn(&str) -> Option<String>) -> PathBuf {
+    shared_dir(dir, get).unwrap_or_else(|| dir.join("cache"))
+}
 
 /// Why the build leaves the shaders to the game's first start, or `None`: it prepares them.
 pub fn skipped(asked: bool, windows_game: bool, get: impl Fn(&str) -> Option<String>) -> Option<&'static str> {
@@ -62,7 +107,8 @@ fn said(r: &Reporter, line: &str) {
 /// programs that driver is not asked for (`cache/longshot_driver_faults.txt`). Whether the shaders were prepared.
 pub fn prepare(exe: &Path, folder: &Path, level: CompileShaders, jobs: usize, r: &Reporter) -> bool {
     r.stage(Stage::Shaders, "Preparing the shaders");
-    match supervised(exe, folder, level, jobs, &|line| said(r, line), &|_| {}, &|| false) {
+    let cache = cache_of(folder, crate::env);
+    match supervised(exe, folder, &cache, level, jobs, &|line| said(r, line), &|_| {}, &|| false) {
         Ok(()) => {
             r.progress(1.0);
             true
@@ -73,22 +119,26 @@ pub fn prepare(exe: &Path, folder: &Path, level: CompileShaders, jobs: usize, r:
 
 /// [`prepare`]'s runs under the supervisor, each line of theirs (and the supervisor's) given to `line`, each run's
 /// game process given to `started` as it starts (the memory gate's ticket then counts what it holds, not its whole
-/// need on top), until `stop` says the build stopped: `Err` says why the shaders were not prepared.
+/// need on top), until `stop` says the build stopped: `Err` says why the shaders were not prepared. `cache`: the shader
+/// cache folder the game keeps them in ([`cache_of`]: told to it in [`SHADER_CACHE_VAR`] when it is not `folder`'s
+/// `cache/`), where the supervisor's files are too.
+#[allow(clippy::too_many_arguments)]
 fn supervised(
     exe: &Path,
     folder: &Path,
+    cache: &Path,
     level: CompileShaders,
     jobs: usize,
     line: &dyn Fn(&str),
     started: &dyn Fn(u32),
     stop: &dyn Fn() -> bool,
 ) -> std::result::Result<(), String> {
-    let cache = folder.join("cache");
-    let _ = std::fs::create_dir_all(&cache);
+    let _ = std::fs::create_dir_all(cache);
+    let shared = (cache != folder.join("cache")).then_some(cache);
     let limit = crate::supervisor::entry_limit(crate::env);
-    let start = |extra: &[String]| run_once(exe, folder, level, jobs, extra, line, started, stop);
+    let start = |extra: &[String]| run_once(exe, folder, shared, level, jobs, extra, line, started, stop);
     let say = |text: String| line(&text);
-    match crate::supervisor::supervise(start, &cache, say, limit, crate::supervisor::Policy::default()) {
+    match crate::supervisor::supervise(start, cache, say, limit, crate::supervisor::Policy::default()) {
         Err(e) => Err(e.to_string()),
         Ok((_, d)) if d.action == crate::supervisor::Action::Done => Ok(()),
         // (the supervisor's own reasons: its bounds, a shader of the renderer's own)
@@ -117,6 +167,7 @@ const DRAIN: Duration = Duration::from_secs(2);
 fn run_once(
     exe: &Path,
     folder: &Path,
+    shared: Option<&Path>,
     level: CompileShaders,
     jobs: usize,
     extra: &[String],
@@ -128,6 +179,9 @@ fn run_once(
     cmd.args(["--prepare-shaders", "--compile-shaders", level.name()]).args(extra).current_dir(folder);
     game_env(&mut cmd);
     cmd.env("LONGSHOT_JOBS", jobs.to_string());
+    if let Some(dir) = shared {
+        cmd.env(SHADER_CACHE_VAR, dir);
+    }
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = build_core::child::spawn(&mut cmd)?;
     started(child.id());
@@ -198,9 +252,13 @@ fn run_once(
 ///
 /// The staging folder is the work folder's, not the game folder's: what it is made of (the finish's assets, the
 /// renderer, the driver) is the work folder's and is hard-linked in, never copied; only what the preparation made
-/// crosses to the game folder at the end, copied when the two are on different drives ([`move_into`]).
+/// crosses to the game folder at the end, copied when the two are on different drives ([`move_into`]). A game folder
+/// built for a profile has its caches in the shared shader cache folder ([`shared_dir`]): the preparation writes them
+/// there itself, and nothing crosses.
 pub struct Early {
     staging: PathBuf,
+    /// The shared shader cache folder the game folder's caches are in ([`cache_dir`]), or `None`: its own `cache/`.
+    shared: Option<PathBuf>,
     /// The finish's assets' folder, and the files fetched for the game folder (source, its place there).
     finish: PathBuf,
     out: PathBuf,
@@ -229,16 +287,18 @@ struct Prepared {
 pub const PREPARE_MB: u64 = 9_500;
 
 impl Early {
-    /// An early preparation for game folder `out` (its assets made in `finish`), staged in `staging`, let in by the
-    /// build's memory `gate`, or `None` when the preparation is not for now ([`skipped`]), is not from nothing (the
-    /// folder has its program cache), the game is Windows' (its driver is not linked early yet), or
-    /// `LONGSHOT_PREPARE_EARLY=0` (after the finish, as before).
+    /// An early preparation for game folder `out` (its assets made in `finish`; its caches in `shared`, the shared
+    /// shader cache folder, or its own `cache/`), staged in `staging`, let in by the build's memory `gate`, or `None`
+    /// when the preparation is not for now ([`skipped`]), is not from nothing (the caches have their program cache),
+    /// the game is Windows' (its driver is not linked early yet), or `LONGSHOT_PREPARE_EARLY=0` (after the finish, as
+    /// before).
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         asked: bool,
         windows: bool,
         get: impl Fn(&str) -> Option<String>,
         out: &Path,
+        shared: Option<&Path>,
         finish: &Path,
         staging: &Path,
         fetched: &[(PathBuf, PathBuf)],
@@ -248,12 +308,13 @@ impl Early {
         gate: &std::sync::Arc<build_core::memory::Gate>,
     ) -> Option<std::sync::Arc<Early>> {
         let off = get("LONGSHOT_PREPARE_EARLY").is_some_and(|v| v == "0");
-        if off || windows || skipped(asked, windows, &get).is_some() || out.join("cache/longshot_programs.bin").exists()
-        {
+        let caches = shared.map_or_else(|| out.join("cache"), Path::to_path_buf);
+        if off || windows || skipped(asked, windows, &get).is_some() || caches.join("longshot_programs.bin").exists() {
             return None;
         }
         Some(std::sync::Arc::new(Early {
             staging: staging.to_path_buf(),
+            shared: shared.map(Path::to_path_buf),
             finish: finish.to_path_buf(),
             out: out.to_path_buf(),
             fetched: fetched.to_vec(),
@@ -354,7 +415,8 @@ impl Early {
                 return Prepared { result: Err(format!("its staging folder: {e}")), seconds: 0.0, unstaged: true };
             }
             let quiet = Reporter::to(build_core::report::Format::Text, Box::new(std::io::sink()));
-            let _ = build_assets::seed_pipelines(&me.root, &me.staging, &quiet);
+            let cache = me.shared.clone().unwrap_or_else(|| me.staging.join("cache"));
+            let _ = build_assets::seed_pipelines_in(&me.root, &cache, None, &quiet);
             let Some(room) = me.gate.enter_beside(PREPARE_MB, &|| me.stopping()) else { return stopped() };
             let t = std::time::Instant::now();
             let exe = me.staging.join("longshot");
@@ -364,8 +426,8 @@ impl Early {
             };
             // (each run's game given to the ticket: the gate then counts what it holds as it grows, and only the rest
             // of its need on top, not its whole need on top of the memory it already took from the free)
-            let result =
-                supervised(&exe, &me.staging, me.level, me.jobs, &line, &|pid| room.started(pid), &|| me.stopping());
+            let started = |pid| room.started(pid);
+            let result = supervised(&exe, &me.staging, &cache, me.level, me.jobs, &line, &started, &|| me.stopping());
             Prepared { result, seconds: t.elapsed().as_secs_f64(), unstaged: false }
         });
         *self.started.lock().unwrap_or_else(|e| e.into_inner()) = Some((handle, rx));
@@ -409,6 +471,12 @@ impl Early {
         ));
         if let Err(why) = p.result {
             return Some(not_prepared(r, &why));
+        }
+        if self.shared.is_some() {
+            // (made in the shared shader cache folder itself: nothing to move)
+            let _ = std::fs::remove_dir_all(&self.staging);
+            r.progress(1.0);
+            return Some(true);
         }
         let moved = move_into(&self.staging.join("cache"), &self.out.join("cache"));
         let _ = std::fs::remove_dir_all(&self.staging);
@@ -505,7 +573,7 @@ pub fn would_prepare(
     if skipped(true, windows, &get).is_some() {
         return false;
     }
-    let last = Record::read(folder);
+    let last = Record::read(folder, &cache_of(folder, &get));
     let now = driver_id(get).and_then(|d| Record::of(folder, windows, level, &d, &last));
     !(now.is_some_and(|n| !last.key.is_empty() && n.key == last.key))
 }
@@ -523,7 +591,7 @@ pub fn prepare_unless_kept(
     get: impl Fn(&str) -> Option<String>,
     r: &Reporter,
 ) -> bool {
-    let last = Record::read(folder);
+    let last = Record::read(folder, &cache_of(folder, &get));
     let now = driver_id(get).and_then(|d| Record::of(folder, windows, level, &d, &last));
     if let Some(now) = &now
         && !last.key.is_empty()
@@ -572,10 +640,9 @@ pub fn key_files(windows: bool) -> [&'static str; 3] {
     [renderer, "longshot_shaders.bin", "longshot_pipeline_states_shipped.bin"]
 }
 
-/// The caches a preparation leaves (gpu/vk: the program cache and its record, the pipeline cache): with one of them
-/// gone, the record says nothing.
-const LEFT: [&str; 3] =
-    ["cache/longshot_prepared.bin", "cache/longshot_programs.bin", "cache/longshot_vk_pipelines.bin"];
+/// The caches a preparation leaves in the shader cache folder ([`cache_of`]; gpu/vk: the program cache and its record,
+/// the pipeline cache): with one of them gone, the record says nothing.
+const LEFT: [&str; 3] = ["longshot_prepared.bin", "longshot_programs.bin", "longshot_vk_pipelines.bin"];
 
 /// A preparation's record: each key file's name, size, write time (ns) and SHA-1, and the key.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -610,9 +677,10 @@ impl Record {
         Some(rec)
     }
 
-    /// The record of the folder's last preparation (an empty one when there is none, or its caches are gone).
-    pub fn read(folder: &Path) -> Record {
-        if LEFT.iter().any(|f| !folder.join(f).is_file()) {
+    /// The record of the folder's last preparation (an empty one when there is none, or its caches, in `cache`, the
+    /// shader cache folder ([`cache_of`]), are gone).
+    pub fn read(folder: &Path, cache: &Path) -> Record {
+        if LEFT.iter().any(|f| !cache.join(f).is_file()) {
             return Record::default();
         }
         let text = std::fs::read_to_string(folder.join(PREPARED_KEY)).unwrap_or_default();
@@ -637,6 +705,10 @@ impl Record {
         text.push_str(&format!("key {}\n", self.key));
         let path = folder.join(PREPARED_KEY);
         let tmp = path.with_extension("txt.new");
+        // (its cache/ made: a game folder whose caches are in the shared folder has none of its own)
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
         if std::fs::write(&tmp, text).is_ok() {
             let _ = std::fs::rename(&tmp, &path);
         }
@@ -822,6 +894,38 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_profile_s_game_folder_keeps_its_shaders_in_the_shared_folder_of_its_translator_and_drivers() {
+        let d = crate::scratch("shared-shaders");
+        let cache = Path::new("/c");
+        let dir = cache_dir(cache, "abc123", "driver one").unwrap();
+        assert_eq!(dir.parent().unwrap(), cache.join(SHADERS).join("abc123"));
+        assert_eq!(dir.file_name().unwrap().len(), 16);
+        assert_ne!(cache_dir(cache, "abc123", "driver two").unwrap(), dir, "another driver: another folder");
+        assert!(cache_dir(cache, "../x", "d").is_none() && cache_dir(cache, "", "d").is_none(), "no stamp: none");
+        // (a game folder built for no profile, or of no known translator: its own cache/)
+        let game = crate::GameSource::Nup(d.join("g.nup"));
+        let mut rec = crate::folder::Record::new("v1", &game, &[]);
+        rec.write(&d).unwrap();
+        std::fs::write(d.join("longshot_version.txt"), "version=v1\ntranslator_stamp=abc123\n").unwrap();
+        assert_eq!(translator_of(&d).as_deref(), Some("abc123"));
+        assert_eq!(shared_dir(&d, |_| None), None, "built for no profile");
+        assert_eq!(cache_of(&d, |_| None), d.join("cache"));
+        // (the preparation's record is the game folder's, its cache/ made for it when the caches are elsewhere)
+        let rec_key = Record { files: vec![], key: "k".into() };
+        rec_key.write(&d);
+        assert!(d.join(PREPARED_KEY).is_file());
+        rec.stamp =
+            Some(crate::folder::Stamp { builder: "b".into(), profile: "p".into(), game: "g".into(), mods: None });
+        rec.write(&d).unwrap();
+        if let Some(driver) = driver_id(|_| None) {
+            let want = cache_dir(&crate::layout::cache_root(crate::env_os), "abc123", &driver);
+            assert_eq!(shared_dir(&d, |_| None), want, "a profile's");
+            assert_eq!(shared_dir(&d.join("bin"), |_| None), want, "from an old build's bin/ too");
+        }
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
     fn when_the_preparation_is_left_to_the_game() {
         assert_eq!(skipped(true, cfg!(windows), |_| None), None);
         assert!(skipped(false, false, |_| None).is_some());
@@ -837,7 +941,7 @@ mod tests {
             std::fs::write(d.join(f), f.as_bytes()).unwrap();
         }
         for f in LEFT {
-            std::fs::write(d.join(f), b"made").unwrap();
+            std::fs::write(d.join("cache").join(f), b"made").unwrap();
         }
         d
     }
@@ -851,7 +955,7 @@ mod tests {
             assert_eq!(first.files[0].0, renderer, "the game's own renderer");
             assert_eq!(Record::of(&d, !windows, CompileShaders::Most, "driver 1", &none), None, "the other's missing");
             first.write(&d);
-            let read = Record::read(&d);
+            let read = Record::read(&d, &d.join("cache"));
             assert_eq!(read, first);
             let of = |level, driver: &str| Record::of(&d, windows, level, driver, &read);
             // (the same: the same key, the hashes taken from the record)
@@ -868,17 +972,17 @@ mod tests {
         let d = prepared_folder("shaders-key", false);
         let first = Record::of(&d, false, CompileShaders::Most, "driver 1", &Record::default()).unwrap();
         first.write(&d);
-        let read = Record::read(&d);
+        let read = Record::read(&d, &d.join("cache"));
         // (a key file missing: no key)
         std::fs::remove_file(d.join("longshot_shaders.bin")).unwrap();
         assert_eq!(Record::of(&d, false, CompileShaders::Most, "driver 1", &read), None);
         // (a cache it made gone, or the record forgotten: nothing kept)
         std::fs::remove_file(d.join("cache/longshot_vk_pipelines.bin")).unwrap();
-        assert_eq!(Record::read(&d), Record::default());
+        assert_eq!(Record::read(&d, &d.join("cache")), Record::default());
         std::fs::write(d.join("cache/longshot_vk_pipelines.bin"), b"made").unwrap();
-        assert_eq!(Record::read(&d), first);
+        assert_eq!(Record::read(&d, &d.join("cache")), first);
         Record::forget(&d);
-        assert_eq!(Record::read(&d).key, "");
+        assert_eq!(Record::read(&d, &d.join("cache")).key, "");
     }
 
     /// A memory gate that lets everything in at once (a test's).
@@ -923,7 +1027,20 @@ mod tests {
         let staging = out.parent().unwrap().join("work/prepare");
         let r = Reporter::to(build_core::report::Format::Text, Box::new(std::io::sink()));
         let new = |asked: bool, windows: bool| {
-            Early::new(asked, windows, |_| None, &out, &finish, &staging, &[], &out, CompileShaders::Most, 2, &gate())
+            Early::new(
+                asked,
+                windows,
+                |_| None,
+                &out,
+                None,
+                &finish,
+                &staging,
+                &[],
+                &out,
+                CompileShaders::Most,
+                2,
+                &gate(),
+            )
         };
         assert!(new(false, false).is_none(), "not asked for");
         assert!(new(true, true).is_none(), "a Windows game");
@@ -950,16 +1067,40 @@ mod tests {
         let (out, finish, module, driver) = early_folder("shaders-early-fails", 1);
         let staging = out.parent().unwrap().join("work/prepare");
         let r = Reporter::to(build_core::report::Format::Text, Box::new(std::io::sink()));
-        let early =
-            Early::new(true, false, |_| None, &out, &finish, &staging, &[], &out, CompileShaders::Most, 2, &gate())
-                .unwrap();
+        let early = Early::new(
+            true,
+            false,
+            |_| None,
+            &out,
+            None,
+            &finish,
+            &staging,
+            &[],
+            &out,
+            CompileShaders::Most,
+            2,
+            &gate(),
+        )
+        .unwrap();
         early.start(&module, &driver);
         early.assets_made(true);
         assert_eq!(early.finish(&r), Some(false));
         assert!(!out.join("cache/longshot_programs.bin").exists());
-        let early =
-            Early::new(true, false, |_| None, &out, &finish, &staging, &[], &out, CompileShaders::Most, 2, &gate())
-                .unwrap();
+        let early = Early::new(
+            true,
+            false,
+            |_| None,
+            &out,
+            None,
+            &finish,
+            &staging,
+            &[],
+            &out,
+            CompileShaders::Most,
+            2,
+            &gate(),
+        )
+        .unwrap();
         early.start(&module, &driver);
         early.assets_made(false);
         assert_eq!(early.finish(&r), Some(false));
@@ -972,6 +1113,7 @@ mod tests {
             false,
             |_| None,
             &out,
+            None,
             &finish,
             &blocked.join("prepare"),
             &[],
@@ -1009,9 +1151,21 @@ mod tests {
         .unwrap();
         std::fs::set_permissions(&driver, std::fs::Permissions::from_mode(0o755)).unwrap();
         let staging = d.join("work/prepare");
-        let early =
-            Early::new(true, false, |_| None, &out, &finish, &staging, &[], &out, CompileShaders::Most, 2, &gate())
-                .unwrap();
+        let early = Early::new(
+            true,
+            false,
+            |_| None,
+            &out,
+            None,
+            &finish,
+            &staging,
+            &[],
+            &out,
+            CompileShaders::Most,
+            2,
+            &gate(),
+        )
+        .unwrap();
         let said = Said::default();
         let r = std::sync::Arc::new(Reporter::to(build_core::report::Format::Json, Box::new(said.clone())));
         r.stage(Stage::Compile, "Compiling the game");
@@ -1061,8 +1215,21 @@ mod tests {
         std::fs::set_permissions(&driver, std::fs::Permissions::from_mode(0o755)).unwrap();
         let staging = d.join("work/prepare");
         let new = || {
-            Early::new(true, false, |_| None, &out, &finish, &staging, &[], &out, CompileShaders::Most, 2, &gate())
-                .unwrap()
+            Early::new(
+                true,
+                false,
+                |_| None,
+                &out,
+                None,
+                &finish,
+                &staging,
+                &[],
+                &out,
+                CompileShaders::Most,
+                2,
+                &gate(),
+            )
+            .unwrap()
         };
         let early = new();
         early.start(&module, &driver);

@@ -1,7 +1,8 @@
 # Screen effects
 
-> **Preview.** Built and tested without the game (the template's check, the host's list, the fake game); not yet drawn in
-> a game run. What a run must confirm is at the end of this page.
+> **Preview.** The renderer draws them, and it is tested without the game (the template's check, the game side's list,
+> the renderer's taking of it, the fake game); not yet seen in a game run. What a run must confirm is at the end of this
+> page.
 
 A mod can run **its own GLSL fragment shader over the picture**: a colour grade, a sepia print for photos, a vignette, a
 CRT look, an underwater tint. The renderer draws it as one full-screen pass at the point the mod names, before or after
@@ -104,7 +105,15 @@ picture (into the effects' own image and back). Its GPU time is measured each fr
 session** (`state: "stopped"`, `reason` saying so, and the log). Making a new effect starts it again. With no effect on,
 the renderer does nothing extra. A GPU without timestamps runs effects unmeasured (`gpuMs` null).
 
-Limits: 8 effects a mod at once (`LimitError`), 32 of all mods, 256 KB of SPIR-V a shader.
+Limits: 8 effects a mod at once (`LimitError`), 64 of all mods, 256 KB of SPIR-V a shader.
+
+## The player's switch
+
+A mod's page in the Mods tab lists its effects under **Screen effects**, each with its state (running, waiting, stopped,
+not drawn here) and a switch of the player's. Its help gives the effect's GPU time a frame, and the mod's line gives its
+effects' GPU time beside its script's. Switched off there, the effect is not drawn until the player switches it on again
+or the game closes (the switch is not saved), and `info().state` says `waiting`: a mod should not make its effect again
+to get round it.
 
 ## The permission
 
@@ -125,13 +134,14 @@ them) and plays the renderer with `game.gfx.report(effect, { state, reason, gpuM
 
 The game side's half is `api::services::gfx` (`game/crates/api/src/services/gfx.rs`: the list, its checks), published
 to the renderer by `longshot-game::post` (`game_post_passes`, `game_post_report`) and checked against the template by
-`longshot-game::spirv`; the renderer's
-`gpu/vk/vk_effects.cpp`, the template `gpu/vk/fx_spirv.h`; the renderer's rules are
-[architecture: screen effects](../../../docs/dev/reference/architecture.md#screen-effects). Checked by `api::services::gfx`'s tests.
+`longshot-game::spirv`; the renderer takes the shader passes with `gpu/vk/fx_list.h`, checks them again with the template
+`gpu/vk/fx_spirv.h` and draws them in `gpu/vk/vk_effects.cpp`; the renderer's rules are
+[architecture: screen effects](../../../docs/dev/reference/architecture.md#screen-effects). Checked by
+`api::services::gfx`'s tests and `tests/test_gfx_effects.py`. `RX_VK_FX=0` draws no mod's effect, for an A/B.
 
 ### What a game run must confirm
 
-None of this has been drawn yet. One run on each upscaler path (the game's own network, Off, DLSS, FSR 3.1, FSR 4, XeSS;
+None of this has been seen in a game run yet. One run on each upscaler path (the game's own network, Off, DLSS, FSR 3.1, FSR 4, XeSS;
 a 75% and a 50% Render resolution), with [sepia-photo](../examples/sepia-photo) and a second effect at
 `beforeUpscale`:
 
@@ -143,3 +153,5 @@ a 75% and a 50% Render resolution), with [sepia-photo](../examples/sepia-photo) 
    and that the copies add well under a millisecond; with no effect, a frame time inside the 2% band against `main`.
 4. **`beforeUpscale` where it is refused** (50%) says `unsupported` and draws nothing wrong; with native HDR (PsychoV35),
    both points on the RGBA16F picture.
+5. **The Mods tab**: the mod's page lists the effect with its state and GPU time; its switch turns it off and on at once,
+   and `info().state` follows.

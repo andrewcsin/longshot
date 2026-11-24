@@ -263,7 +263,7 @@ to the middle 1920x1080. On a narrower screen it is taller than 1080.
 | Debug page | `["mount", id, "debug"]` | none; one a mod, `ui.settings`'s | closed until the player opens it (`open`); then over the whole screen as a fullscreen window with the focus. The snapshot (version 10) lists it whether open or not (`MKWVK_UI_SURFACE_DEBUG`, after the settings pages): closed, its `root` is -1 and nothing of its tree is in it, `node` naming it for the renderer's `MKWVK_UI_EVENT_OPEN`; open, its root with `fullscreen`, `focus`, `title` (the DebugPage's) and `key` `MKWVK_UI_DEBUG_KEY` set, drawn and closed as a window (`vk_modui.cpp` `is_window`) |
 | Slot | `["mount", id, "slot", opts]` | `mod` (the owning mod's id), `name` (its slot) | inside another mod's (or its own) tree |
 
-A mount needs its surface's permission (`ui.hud` for the HUD and World, `ui.window`, `ui.settings`; a slot any one of them): the host
+A mount needs its surface's permission (`ui.hud` for the HUD, `gfx.world` for a World, `ui.window`, `ui.settings`; a slot any one of them): the host
 refuses the batch without it, naming the permission (`api::services::ui`), after the reconciler has thrown
 `PermissionError` at the `mount()` call. A mounted settings page is drawn by the Mods tab
 (`modui_draw_settings`, focused: its controls take the menu's keys through `modui_settings_input`).

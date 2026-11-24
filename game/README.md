@@ -121,8 +121,6 @@ What stands in for something not in this tree yet, or binds what will move:
   the renderer's (`host/render_sites.c`: the scene format, dynamic resolution, the fixed scale), all declared in
   `game_host.h`.
 - `game.h` is one header for both host and renderer; every function in it is `longshot-game`'s.
-- The mods' UI: a World root is drawn over the picture and never hidden by the scene (`gpu/vk/modui_world_off.cpp`:
-  the world layer's depth test and labels are not in this tree).
 - Host functions the Rust needs that the host's C did not have, in `host/game_host.h` (or the host headers it
   re-exports): `game_run` (`host/game_call.c`, a call on a hook's context with no registers put back); `hos_locations_resolved`, the build's named
   locations, which the lift writes into `gen/locations.c` from the build's `locations.toml`; `hos_input_movie_clock`
@@ -176,8 +174,10 @@ What stands in for something not in this tree yet, or binds what will move:
   extents are not listed. Its reads go through `hos_mem_copy_out` (`host/game_guest.c`), which refuses a page with
   nothing behind it on Windows instead of faulting it in.
 - The game's sub mixes are not known as groups (`has("audio.setGroupVolume")` and `has("audio.duck")` are false).
-- The renderer reads `game_post_passes` and `game_world_draws` once its effects and world layer join this tree (they
-  are on the mod API's branch); the reports come back through `game_post_report`.
+- A mod's screen effects and world layer are drawn by the renderer (`gpu/vk/vk_effects.cpp` over `game_post_passes`'
+  shader passes, reported back through `game_post_report`; `gpu/vk/vk_world_layer.cpp` over `game_world_draws`, with
+  the World roots' depth test and `occlude="depth"` labels), but have not been seen in a game run yet. The player's
+  switch of an effect (the Mods tab, a mod's page) lasts for the session: it is the renderer's, not saved.
 - The mods are found in `game_init` (the loader's scan, which needs no main thread), but the mod runtime is made at the
   first acquire phase (it belongs to the main thread), which starts them; `game_shutdown`
   writes the mods' stores but does not tell the mods (no main thread there). Workers get services of their own over

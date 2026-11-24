@@ -11,6 +11,18 @@
 //      two weight planes, a weight grid as big as the footprint, LDR colour modes 0, 4, 6, 8, 10, 12, 13).
 // An illegal block, and an HDR void extent, decode to transparent black, the renderer's colour (upload_inner's texdecode call);
 // a partition with an HDR endpoint mode to magenta, as texdecode and astcenc do.
+// Then the one-pass converter (the same source built with ASTC_TO_BC3: ASTC_BC3_COMP_SPV, gpu/vk/astc_convert.h) and the image
+// encoder (BC3_ENCODER_COMP_SPV), through the interfaces the renderer gives them, on the same levels:
+//   4. the converter's tile (its kTexels mode: each BC block's 16 texels as the encode half reads them) against texdecode with no
+//      tolerance: the vector levels in both decode modes, the whole levels, the hand-built levels, the edge rule included;
+//   5. its BC3 blocks (kBc3) byte for byte the blocks of the same module fed texdecode's decode as a separate pass (kFromTexels),
+//      and decoded by the BC3 decoder below (the format's definition: the alpha ramps and the colour thirds exact) to within the
+//      stated PSNR of the exact decode, per footprint, on the vector levels and on synthetic gradients, flats and edges;
+//   6. tile edges: every footprint, levels of 1 x 1 up to sizes past two tiles in odd steps, 1 and 3 layers, both tile classes,
+//      the output buffer untouched before and after the level's blocks;
+//   7. the image encoder (an RGBA8 image region, the source's offset, layer and edge): within the same floors, and the encode
+//      half's promises (one colour within the table's error, two colours on the 5:6:5 grid and alpha 0/255 exact, the alpha
+//      ramps within half a step).
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan_core.h>
 
@@ -18,6 +30,7 @@
 #include <array>
 #include <atomic>
 #include <cctype>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -36,8 +49,11 @@
 #include <dlfcn.h>
 #endif
 
+#include "astc_convert.h"
 #include "astc_hand_blocks.h"
+#include "host_shaders/astc_bc3_comp_spv.h"
 #include "host_shaders/astc_decoder_comp_spv.h"
+#include "host_shaders/bc3_encoder_comp_spv.h"
 #include "texdecode/texdecode.h"
 
 #define CHECK(x)                                                                                                      \
@@ -47,6 +63,16 @@
             std::exit(1);                                                                                             \
         }                                                                                                             \
     } while (0)
+
+// The PSNR floors (dB) the converter's BC3 (and the image encoder's) must reach against the exact decode in every footprint: colour,
+// alpha, the worst block (99: exact). Set 2026-11-24 half a dB or so under what lavapipe measured, the lowest footprint of each case
+// (colour, alpha, worst): vectors 25.66 (5x5), 43.05 (10x5), 12.17 (6x6); gradients 43.99 (12x12), 62.15 (10x8), 38.46 (5x5);
+// flats 51.90, exact, 49.89 (every footprint); edges 28.49 (5x5, where a BC block meets three colours), exact, 11.75 (5x5). The
+// vectors are astcenc's test blocks, close to noise, so their figures are low for any BC encoder
+#define BC3_FLOOR_VECTORS 25.0, 42.5, 11.5
+#define BC3_FLOOR_GRADIENTS 43.5, 61.5, 38.0
+#define BC3_FLOOR_FLATS 51.5, 99.0, 49.5
+#define BC3_FLOOR_EDGES 27.5, 99.0, 11.0
 
 namespace {
 
@@ -387,6 +413,7 @@ struct Table {
     X(vkCmdDispatch)                                                                                                  \
     X(vkCmdPipelineBarrier)                                                                                           \
     X(vkCmdCopyImageToBuffer)                                                                                         \
+    X(vkCmdCopyBufferToImage)                                                                                         \
     X(vkCreateFence)                                                                                                  \
     X(vkDestroyFence)                                                                                                 \
     X(vkResetFences)                                                                                                  \
@@ -520,6 +547,12 @@ struct Gpu {
     VkDebugUtilsMessengerEXT messenger{};
     PFN_vkDestroyDebugUtilsMessengerEXT destroy_messenger = nullptr;
     bool uint_view = false;
+    // (the converter: binding 0 the blocks, 1 the output; a pipeline for each tile class, specialization constant 0 its tile's
+    // texels. The image encoder: binding 0 the RGBA8 image's UINT view, 1 the output)
+    VkDescriptorSetLayout conv_set_layout{}, enc_set_layout{};
+    VkPipelineLayout conv_layout{}, enc_layout{};
+    VkPipeline conv_small{}, conv_large{}, enc_pipe{};
+    VkDescriptorSet conv_set{}, enc_set{};
 
     // 0: ready, 1: failed, 2: unavailable
     int open(const char* requested) {
@@ -616,7 +649,8 @@ struct Gpu {
             return unavailable("no Vulkan compute physical device found");
         }
         std::printf("Device: %s\n", chosen.deviceName);
-        std::printf("validation: %s\n", validation ? (messenger ? "enabled" : "enabled; debug utils unavailable") : "unavailable");
+        // (not "validation: ...": run_vulkan_fixtures.py takes a line that starts so for a validation error, as the callback prints them)
+        std::printf("Khronos validation layer: %s\n", validation ? (messenger ? "enabled" : "enabled; debug utils unavailable") : "unavailable");
 
         const float prio = 1.0f;
         VkDeviceQueueCreateInfo qci{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
@@ -652,13 +686,14 @@ struct Gpu {
         cpci.layout = pipe_layout;
         CHECK(vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &cpci, nullptr, &pipeline) == VK_SUCCESS);
         vkDestroyShaderModule(device, shader, nullptr);
-        const VkDescriptorPoolSize sizes[2] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1}};
+        const VkDescriptorPoolSize sizes[2] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 4}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 2}};
         VkDescriptorPoolCreateInfo dpci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-        dpci.maxSets = 1, dpci.poolSizeCount = 2, dpci.pPoolSizes = sizes;
+        dpci.maxSets = 3, dpci.poolSizeCount = 2, dpci.pPoolSizes = sizes;
         CHECK(vkCreateDescriptorPool(device, &dpci, nullptr, &pool) == VK_SUCCESS);
         VkDescriptorSetAllocateInfo dsai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
         dsai.descriptorPool = pool, dsai.descriptorSetCount = 1, dsai.pSetLayouts = &set_layout;
         CHECK(vkAllocateDescriptorSets(device, &dsai, &set) == VK_SUCCESS);
+        make_converter();
         VkCommandPoolCreateInfo cmdpci{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
         cmdpci.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, cmdpci.queueFamilyIndex = queue_family;
         CHECK(vkCreateCommandPool(device, &cmdpci, nullptr, &cmd_pool) == VK_SUCCESS);
@@ -675,6 +710,197 @@ struct Gpu {
     int unavailable(const char* why) {
         std::printf("SKIP: %s\n", why);
         return 2;
+    }
+
+    VkPipeline compute_pipeline(const uint32_t* code, size_t bytes, VkPipelineLayout layout, const VkSpecializationInfo* spec) {
+        VkShaderModuleCreateInfo smci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+        smci.codeSize = bytes, smci.pCode = code;
+        VkShaderModule shader{};
+        CHECK(vkCreateShaderModule(device, &smci, nullptr, &shader) == VK_SUCCESS);
+        VkComputePipelineCreateInfo cpci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+        cpci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+        cpci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT, cpci.stage.module = shader, cpci.stage.pName = "main";
+        cpci.stage.pSpecializationInfo = spec;
+        cpci.layout = layout;
+        VkPipeline pipe{};
+        CHECK(vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &cpci, nullptr, &pipe) == VK_SUCCESS);
+        vkDestroyShaderModule(device, shader, nullptr);
+        return pipe;
+    }
+
+    void make_converter() {
+        using namespace mkwvk::astc_convert;
+        const VkDescriptorSetLayoutBinding cb[2] = {
+            {0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+            {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+        };
+        const VkDescriptorSetLayoutBinding eb[2] = {
+            {0, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+            {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+        };
+        VkDescriptorSetLayoutCreateInfo dslci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+        dslci.bindingCount = 2, dslci.pBindings = cb;
+        CHECK(vkCreateDescriptorSetLayout(device, &dslci, nullptr, &conv_set_layout) == VK_SUCCESS);
+        dslci.pBindings = eb;
+        CHECK(vkCreateDescriptorSetLayout(device, &dslci, nullptr, &enc_set_layout) == VK_SUCCESS);
+        VkPushConstantRange pcr{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(Push)};
+        VkPipelineLayoutCreateInfo plci{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+        plci.setLayoutCount = 1, plci.pSetLayouts = &conv_set_layout, plci.pushConstantRangeCount = 1, plci.pPushConstantRanges = &pcr;
+        CHECK(vkCreatePipelineLayout(device, &plci, nullptr, &conv_layout) == VK_SUCCESS);
+        pcr.size = sizeof(ImagePush);
+        plci.pSetLayouts = &enc_set_layout;
+        CHECK(vkCreatePipelineLayout(device, &plci, nullptr, &enc_layout) == VK_SUCCESS);
+        for (const uint32_t cap : {kTileSmall, kTileLarge}) {
+            const VkSpecializationMapEntry entry{0, 0, sizeof(uint32_t)};
+            const VkSpecializationInfo spec{1, &entry, sizeof cap, &cap};
+            (cap == kTileSmall ? conv_small : conv_large) = compute_pipeline(ASTC_BC3_COMP_SPV, sizeof(ASTC_BC3_COMP_SPV), conv_layout, &spec);
+        }
+        enc_pipe = compute_pipeline(BC3_ENCODER_COMP_SPV, sizeof(BC3_ENCODER_COMP_SPV), enc_layout, nullptr);
+        VkDescriptorSetAllocateInfo dsai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+        dsai.descriptorPool = pool, dsai.descriptorSetCount = 1, dsai.pSetLayouts = &conv_set_layout;
+        CHECK(vkAllocateDescriptorSets(device, &dsai, &conv_set) == VK_SUCCESS);
+        dsai.pSetLayouts = &enc_set_layout;
+        CHECK(vkAllocateDescriptorSets(device, &dsai, &enc_set) == VK_SUCCESS);
+    }
+
+    void submit_and_wait() {
+        CHECK(vkEndCommandBuffer(cmd) == VK_SUCCESS);
+        CHECK(vkResetFences(device, 1, &fence) == VK_SUCCESS);
+        VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+        si.commandBufferCount = 1, si.pCommandBuffers = &cmd;
+        CHECK(vkQueueSubmit(queue, 1, &si, fence) == VK_SUCCESS);
+        CHECK(vkWaitForFences(device, 1, &fence, VK_TRUE, 60000000000ull) == VK_SUCCESS);
+    }
+    void begin() {
+        CHECK(vkResetCommandBuffer(cmd, 0) == VK_SUCCESS);
+        VkCommandBufferBeginInfo cbbi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+        cbbi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        CHECK(vkBeginCommandBuffer(cmd, &cbbi) == VK_SUCCESS);
+    }
+    void to_host(VkPipelineStageFlags from) {
+        VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+        mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT, mb.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+        vkCmdPipelineBarrier(cmd, from, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
+    }
+
+    /// The converter over a level as the renderer binds it (its swizzled blocks; in kFromTexels mode `texels`, w x h x layers RGBA8,
+    /// in the input buffer instead), its whole grid in one dispatch; large: the large class's pipeline whatever the footprint.
+    /// Returns the words of the level's blocks: 4 a BC3 block, 16 a block in kTexels mode. The output buffer's words before and
+    /// after them must stay as they were (0xEEEEEEEE): `guards` counts those that did not
+    std::vector<uint32_t> convert(const Level& l, uint32_t mode, const std::vector<uint8_t>* texels, bool large, uint64_t& guards) {
+        using namespace mkwvk::astc_convert;
+        const Tile t = tile_of(l.bw, l.bh);
+        CHECK(t.gx);
+        const uint32_t cols = (l.w + 3) / 4, rows = (l.h + 3) / 4, per = mode == kTexels ? 16u : 4u, pre = 3;
+        const size_t blocks = (size_t)cols * rows * l.layers, out_words = (pre + blocks + 2) * per;
+        const std::vector<uint8_t>& input = mode == kFromTexels ? *texels : l.swz;
+        const size_t in_bytes = (input.size() + 15) & ~(size_t)15;
+        Buf in = make_buf(in_bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+        std::memset(in.ptr, 0, in_bytes);
+        std::memcpy(in.ptr, input.data(), input.size());
+        Buf out = make_buf(out_words * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+        std::memset(out.ptr, 0xEE, out_words * 4);
+        VkDescriptorBufferInfo bi[2] = {{in.buffer, 0, mode == kFromTexels ? in_bytes : l.swz.size()}, {out.buffer, 0, out_words * 4}};
+        VkWriteDescriptorSet writes[2]{};
+        for (int i = 0; i < 2; i++) {
+            writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, writes[i].dstSet = conv_set, writes[i].dstBinding = (uint32_t)i;
+            writes[i].descriptorCount = 1, writes[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, writes[i].pBufferInfo = &bi[i];
+        }
+        vkUpdateDescriptorSets(device, 2, writes, 0, nullptr);
+        Push pc{};
+        std::memcpy(&pc, &l.push, sizeof l.push);   // (the decoder's eleven words first)
+        pc.width = l.w, pc.height = l.h, pc.tile_w = t.gx, pc.tile_h = t.gy, pc.out_offset = pre, pc.mode = mode;
+        begin();
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, large || t.cap == kTileLarge ? conv_large : conv_small);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, conv_layout, 0, 1, &conv_set, 0, nullptr);
+        vkCmdPushConstants(cmd, conv_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
+        vkCmdDispatch(cmd, (l.bx + t.gx - 1) / t.gx, (l.by + t.gy - 1) / t.gy, l.layers);
+        to_host(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+        submit_and_wait();
+        const uint32_t* w = static_cast<const uint32_t*>(out.ptr);
+        for (size_t i = 0; i < out_words; i++)
+            if ((i < pre * per || i >= (pre + blocks) * per) && w[i] != 0xEEEEEEEEu) guards++;
+        std::vector<uint32_t> result(w + pre * per, w + (pre + blocks) * per);
+        free_buf(out);
+        free_buf(in);
+        return result;
+    }
+
+    /// The image encoder over a w x h region at (sx, sy) of layers [layer0, layer0 + layers) of an iw x ih x il RGBA8 image holding
+    /// `image` (iw x ih x il texels), as the renderer would run it on a decoded texture's UINT view; returns the region's BC3 words
+    std::vector<uint32_t> encode_image(const std::vector<uint8_t>& image, uint32_t iw, uint32_t ih, uint32_t il, int32_t sx, int32_t sy,
+                                       uint32_t layer0, uint32_t w, uint32_t h, uint32_t layers, uint64_t& guards) {
+        using namespace mkwvk::astc_convert;
+        CHECK(image.size() == (size_t)iw * ih * il * 4);
+        const uint32_t cols = (w + 3) / 4, rows = (h + 3) / 4, pre = 5;
+        const size_t blocks = (size_t)cols * rows * layers, out_words = (pre + blocks + 2) * 4;
+        Buf up = make_buf(image.size(), VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+        std::memcpy(up.ptr, image.data(), image.size());
+        Buf out = make_buf(out_words * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+        std::memset(out.ptr, 0xEE, out_words * 4);
+        VkImageCreateInfo imci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+        imci.flags = VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;   // (as a decoded ASTC texture: UNORM, viewed as UINT for storage)
+        imci.imageType = VK_IMAGE_TYPE_2D, imci.format = VK_FORMAT_R8G8B8A8_UNORM;
+        imci.extent = {iw, ih, 1u}, imci.mipLevels = 1u, imci.arrayLayers = il;
+        imci.samples = VK_SAMPLE_COUNT_1_BIT, imci.tiling = VK_IMAGE_TILING_OPTIMAL;
+        imci.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        imci.sharingMode = VK_SHARING_MODE_EXCLUSIVE, imci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        VkImage img{};
+        CHECK(vkCreateImage(device, &imci, nullptr, &img) == VK_SUCCESS);
+        VkMemoryRequirements req{};
+        vkGetImageMemoryRequirements(device, img, &req);
+        uint32_t type = find_memory_type(mem, req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        if (type == UINT32_MAX) type = find_memory_type(mem, req.memoryTypeBits, 0);
+        CHECK(type != UINT32_MAX);
+        VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+        mai.allocationSize = req.size, mai.memoryTypeIndex = type;
+        VkDeviceMemory img_mem{};
+        CHECK(vkAllocateMemory(device, &mai, nullptr, &img_mem) == VK_SUCCESS);
+        CHECK(vkBindImageMemory(device, img, img_mem, 0) == VK_SUCCESS);
+        VkImageViewCreateInfo ivci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        ivci.image = img, ivci.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY, ivci.format = VK_FORMAT_R8G8B8A8_UINT;
+        ivci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, il};
+        VkImageView view{};
+        CHECK(vkCreateImageView(device, &ivci, nullptr, &view) == VK_SUCCESS);
+        VkDescriptorImageInfo dii{VK_NULL_HANDLE, view, VK_IMAGE_LAYOUT_GENERAL};
+        VkDescriptorBufferInfo dbi{out.buffer, 0, out_words * 4};
+        VkWriteDescriptorSet writes[2]{};
+        writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, writes[0].dstSet = enc_set, writes[0].dstBinding = 0;
+        writes[0].descriptorCount = 1, writes[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, writes[0].pImageInfo = &dii;
+        writes[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, writes[1].dstSet = enc_set, writes[1].dstBinding = 1;
+        writes[1].descriptorCount = 1, writes[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, writes[1].pBufferInfo = &dbi;
+        vkUpdateDescriptorSets(device, 2, writes, 0, nullptr);
+        begin();
+        VkImageMemoryBarrier barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+        barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED, barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        barrier.image = img, barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, il};
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &barrier);
+        VkBufferImageCopy region{};
+        region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, il};
+        region.imageExtent = {iw, ih, 1u};
+        vkCmdCopyBufferToImage(cmd, up.buffer, img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+        barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT, barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, barrier.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 1, &barrier);
+        const ImagePush pc{sx, sy, layer0, w, h, pre};
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, enc_pipe);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, enc_layout, 0, 1, &enc_set, 0, nullptr);
+        vkCmdPushConstants(cmd, enc_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
+        vkCmdDispatch(cmd, (cols + 7) / 8, (rows + 7) / 8, layers);
+        to_host(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+        submit_and_wait();
+        const uint32_t* wds = static_cast<const uint32_t*>(out.ptr);
+        for (size_t i = 0; i < out_words; i++)
+            if ((i < pre * 4 || i >= (pre + blocks) * 4) && wds[i] != 0xEEEEEEEEu) guards++;
+        std::vector<uint32_t> result(wds + pre * 4, wds + (pre + blocks) * 4);
+        vkDestroyImageView(device, view, nullptr);
+        vkDestroyImage(device, img, nullptr);
+        vkFreeMemory(device, img_mem, nullptr);
+        free_buf(out);
+        free_buf(up);
+        return result;
     }
 
     Buf make_buf(VkDeviceSize size, VkBufferUsageFlags usage) {
@@ -792,6 +1018,12 @@ struct Gpu {
             vkDestroyPipeline(device, pipeline, nullptr);
             vkDestroyPipelineLayout(device, pipe_layout, nullptr);
             vkDestroyDescriptorSetLayout(device, set_layout, nullptr);
+            for (VkPipeline p : {conv_small, conv_large, enc_pipe})
+                if (p) vkDestroyPipeline(device, p, nullptr);
+            if (conv_layout) vkDestroyPipelineLayout(device, conv_layout, nullptr);
+            if (enc_layout) vkDestroyPipelineLayout(device, enc_layout, nullptr);
+            if (conv_set_layout) vkDestroyDescriptorSetLayout(device, conv_set_layout, nullptr);
+            if (enc_set_layout) vkDestroyDescriptorSetLayout(device, enc_set_layout, nullptr);
             vkDestroyDevice(device, nullptr);
         }
         if (messenger && destroy_messenger) destroy_messenger(instance, messenger, nullptr);
@@ -822,6 +1054,192 @@ uint64_t compare(const char* label, const std::vector<uint8_t>& got, const std::
         }
     }
     return bad;
+}
+
+
+// ---- the converter's checks (sections 4 to 7)
+
+/// The texel of an RGBA8 level (w x h x layers) at (x, y) of layer z
+const uint8_t* texel_at(const std::vector<uint8_t>& rgba, uint32_t w, uint32_t h, uint32_t x, uint32_t y, uint32_t z) {
+    return &rgba[(((size_t)z * h + y) * w + x) * 4];
+}
+
+/// The converter's kTexels output against the exact decode: each BC block's 16 words must be the level's texels at the block's
+/// texel positions, a position past the last column or row read at that column or row. Returns the texels that differ; ok_blocks
+/// (when given) gets, per ASTC block of layer 0, whether all its texels were right
+uint64_t check_tile(const char* label, const std::vector<uint32_t>& got, const std::vector<uint8_t>& want, const Level& l,
+                    std::vector<uint8_t>* ok_blocks = nullptr) {
+    const uint32_t cols = (l.w + 3) / 4, rows = (l.h + 3) / 4;
+    CHECK(got.size() == (size_t)cols * rows * l.layers * 16);
+    if (ok_blocks) ok_blocks->assign((size_t)l.bx * l.by, 1);
+    uint64_t bad = 0;
+    for (uint32_t z = 0; z < l.layers; z++)
+        for (uint32_t by = 0; by < rows; by++)
+            for (uint32_t bx = 0; bx < cols; bx++)
+                for (uint32_t k = 0; k < 16; k++) {
+                    const uint32_t x = std::min(bx * 4 + k % 4, l.w - 1), y = std::min(by * 4 + k / 4, l.h - 1);
+                    const uint8_t* e = texel_at(want, l.w, l.h, x, y, z);
+                    const uint32_t word = got[(((size_t)z * rows + by) * cols + bx) * 16 + k];
+                    const uint32_t expect = e[0] | e[1] << 8 | e[2] << 16 | (uint32_t)e[3] << 24;
+                    if (word == expect) continue;
+                    if (ok_blocks && z == 0) (*ok_blocks)[(size_t)(y / l.bh) * l.bx + x / l.bw] = 0;
+                    if (bad++ < 1)
+                        std::fprintf(stderr, "MISMATCH %s %ux%u level %ux%u: BC block (%u,%u) layer %u texel %u (level %u,%u): tile=%08x "
+                                     "texdecode=%08x\n", label, l.bw, l.bh, l.w, l.h, bx, by, z, k, x, y, word, expect);
+                }
+    return bad;
+}
+
+// A BC3 block decoded from the format's definition: the alpha block (eight values when a0 > a1, else six and 0 and 255; the
+// ramps exact) and the colour block in the four-colour mode BC3 always decodes (5:6:5 widened by repeating the top bits, the
+// thirds exact)
+void bc3_decode(const uint32_t w[4], float out[16][4]) {
+    const uint32_t a0 = w[0] & 255, a1 = (w[0] >> 8) & 255;
+    float ap[8];
+    ap[0] = (float)a0, ap[1] = (float)a1;
+    if (a0 > a1) {
+        for (int k = 2; k < 8; k++) ap[k] = ((8 - k) * ap[0] + (k - 1) * ap[1]) / 7.0f;
+    } else {
+        for (int k = 2; k < 6; k++) ap[k] = ((6 - k) * ap[0] + (k - 1) * ap[1]) / 5.0f;
+        ap[6] = 0, ap[7] = 255;
+    }
+    const uint64_t abits = (uint64_t)w[0] >> 16 | (uint64_t)w[1] << 16;
+    float p[4][3];
+    for (int e = 0; e < 2; e++) {
+        const uint32_t c = e ? w[2] >> 16 : w[2] & 0xFFFF, r = c >> 11, g = (c >> 5) & 63, b = c & 31;
+        p[e][0] = (float)(r << 3 | r >> 2), p[e][1] = (float)(g << 2 | g >> 4), p[e][2] = (float)(b << 3 | b >> 2);
+    }
+    for (int k = 0; k < 3; k++) p[2][k] = (2 * p[0][k] + p[1][k]) / 3.0f, p[3][k] = (p[0][k] + 2 * p[1][k]) / 3.0f;
+    for (int i = 0; i < 16; i++) {
+        const uint32_t ci = (w[3] >> (2 * i)) & 3;
+        for (int k = 0; k < 3; k++) out[i][k] = p[ci][k];
+        out[i][3] = ap[(abits >> (3 * i)) & 7];
+    }
+}
+
+/// Squared errors of BC3 blocks (cols x rows x layers, 4 words each) against the exact texels (w x h x layers), colour and alpha
+struct Psnr {
+    double sse_colour = 0, sse_alpha = 0, worst_block = 0;
+    uint64_t texels = 0;
+    void add(const std::vector<uint32_t>& blocks, const std::vector<uint8_t>& want, uint32_t w, uint32_t h, uint32_t layers) {
+        const uint32_t cols = (w + 3) / 4, rows = (h + 3) / 4;
+        CHECK(blocks.size() == (size_t)cols * rows * layers * 4);
+        for (uint32_t z = 0; z < layers; z++)
+            for (uint32_t by = 0; by < rows; by++)
+                for (uint32_t bx = 0; bx < cols; bx++) {
+                    float d[16][4];
+                    bc3_decode(&blocks[(((size_t)z * rows + by) * cols + bx) * 4], d);
+                    double block = 0;
+                    uint32_t n = 0;
+                    for (uint32_t k = 0; k < 16; k++) {
+                        const uint32_t x = bx * 4 + k % 4, y = by * 4 + k / 4;
+                        if (x >= w || y >= h) continue;
+                        const uint8_t* e = texel_at(want, w, h, x, y, z);
+                        for (int c = 0; c < 3; c++) {
+                            const double diff = d[k][c] - e[c];
+                            sse_colour += diff * diff, block += diff * diff;
+                        }
+                        sse_alpha += (d[k][3] - e[3]) * (d[k][3] - e[3]);
+                        texels++, n++;
+                    }
+                    worst_block = std::max(worst_block, block / (3.0 * n));
+                }
+    }
+    static double db(double mse) { return mse <= 0 ? 99.0 : 10.0 * std::log10(255.0 * 255.0 / mse); }
+    double colour() const { return db(sse_colour / (3.0 * (double)std::max<uint64_t>(1, texels))); }
+    double alpha() const { return db(sse_alpha / (double)std::max<uint64_t>(1, texels)); }
+    double worst() const { return db(worst_block); }
+};
+
+/// A legal one-partition LDR block with a 3 x 3 weight grid (32 weight levels: 45 bits, the specification wants 24 to 96) and RGBA
+/// endpoints (colour mode 12, 8-bit values: 64 bits): the decoder fills the block bilinearly from the grid. e0 and e1 are the
+/// endpoints (weight 0 and 31), w the grid's weights, row by row. Endpoints whose RGB sum falls are swapped and the weights turned,
+/// so blue contraction never applies
+hand::Block ramp_block(uint8_t e0[4], uint8_t e1[4], uint32_t w[9]) {
+    if (e1[0] + e1[1] + e1[2] < e0[0] + e0[1] + e0[2]) {
+        for (int c = 0; c < 4; c++) std::swap(e0[c], e1[c]);
+        for (int i = 0; i < 9; i++) w[i] = 31 - w[i];
+    }
+    hand::Block blk;
+    hand::set_bits(blk, 0, 11, hand::encode_block_mode(3, 3, 7, true, false));   // (3 x 3 grid; range 7 with the high bit: 32 levels)
+    hand::set_bits(blk, 11, 2, 0);                                                  // (one partition)
+    hand::set_bits(blk, 13, 4, 12);                                                 // (colour mode 12: RGBA direct)
+    const uint8_t v[8] = {e0[0], e1[0], e0[1], e1[1], e0[2], e1[2], e0[3], e1[3]};
+    for (int i = 0; i < 8; i++) hand::set_bits(blk, 17 + 8 * i, 8, v[i]);
+    for (uint32_t i = 0; i < 9; i++)   // (the weights from the top bit down, each value's lowest bit first)
+        for (uint32_t k = 0; k < 5; k++) hand::set_bits(blk, 127 - (5 * i + k), 1, (w[i] >> k) & 1);
+    return blk;
+}
+
+std::vector<uint8_t> synthetic_blocks(int kind, uint32_t bw, uint32_t bh, uint32_t w, uint32_t h, uint32_t layers);
+/// A synthetic level is what it says: no illegal block; gradients smooth (no step over 6 between neighbours) yet never flat (a
+/// layer's texels span 64 or more in some channel, the faint third layer 8); flats one colour a layer; edges two colours or more
+void check_synthetic(int kind, const Level& l, const std::vector<uint8_t>& rgba) {
+    std::vector<uint8_t> scratch(rgba.size());
+    CHECK(mkwvk::texdecode::astc_decode(l.linear, l.w, l.h, l.layers, l.bw, l.bh, false, scratch, mkwvk::texdecode::kErrorMagenta) == 0);
+    for (uint32_t z = 0; z < l.layers; z++) {
+        int lo[4] = {255, 255, 255, 255}, hi[4] = {}, step = 0;
+        std::set<uint32_t> colours;
+        for (uint32_t y = 0; y < l.h; y++)
+            for (uint32_t x = 0; x < l.w; x++) {
+                const uint8_t* t = texel_at(rgba, l.w, l.h, x, y, z);
+                colours.insert(t[0] | t[1] << 8 | t[2] << 16 | (uint32_t)t[3] << 24);
+                for (int c = 0; c < 4; c++) {
+                    lo[c] = std::min(lo[c], (int)t[c]), hi[c] = std::max(hi[c], (int)t[c]);
+                    if (x) step = std::max(step, std::abs((int)t[c] - (int)texel_at(rgba, l.w, l.h, x - 1, y, z)[c]));
+                    if (y) step = std::max(step, std::abs((int)t[c] - (int)texel_at(rgba, l.w, l.h, x, y - 1, z)[c]));
+                }
+            }
+        const int span = std::max({hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2], hi[3] - lo[3]});
+        if (kind == 0) CHECK(step <= 6 && span >= (z % 3 == 2 ? 8 : 64));
+        if (kind == 1) CHECK(colours.size() == 1);
+        if (kind == 2) CHECK(colours.size() >= 2);
+    }
+}
+
+/// Synthetic levels of ASTC blocks (bw x bh, w x h x 3 layers): kind 0 gradients (a smooth ramp a layer, colour, colour and alpha,
+/// a faint one), 1 flats (one colour a layer: opaque, half and fully transparent), 2 edges (void extents in stripes and checks of
+/// three colours, alpha 255, 0 and 128: sharp edges wherever the ASTC grid is not the BC grid)
+std::vector<uint8_t> synthetic_blocks(int kind, uint32_t bw, uint32_t bh, uint32_t w, uint32_t h, uint32_t layers) {
+    const uint32_t bx = (w + bw - 1) / bw, by = (h + bh - 1) / bh;
+    std::vector<uint8_t> out((size_t)bx * by * layers * 16);
+    for (uint32_t z = 0; z < layers; z++)
+        for (uint32_t j = 0; j < by; j++)
+            for (uint32_t i = 0; i < bx; i++) {
+                hand::Block blk;
+                if (kind == 0) {
+                    static const uint8_t kFrom[3][4] = {{10, 40, 220, 255}, {200, 30, 60, 20}, {120, 128, 110, 255}};
+                    static const uint8_t kTo[3][4] = {{250, 200, 30, 255}, {40, 230, 90, 240}, {136, 140, 120, 255}};
+                    static const float kDir[3][2] = {{1.0f, 0.15f}, {0.6f, 0.8f}, {0.1f, 1.0f}};
+                    const float* dir = kDir[z % 3];
+                    const float span = dir[0] * (float)(w - 1) + dir[1] * (float)(h - 1);
+                    float sc[9];   // (the ramp's position at each grid point: the block's corners, edges' middles and centre)
+                    for (int c = 0; c < 9; c++) {
+                        const float x = (float)i * bw + (float)(c % 3) * (bw - 1) / 2.0f, y = (float)j * bh + (float)(c / 3) * (bh - 1) / 2.0f;
+                        sc[c] = std::clamp((dir[0] * x + dir[1] * y) / span, 0.0f, 1.0f);
+                    }
+                    const float lo = *std::min_element(sc, sc + 9), hi = *std::max_element(sc, sc + 9);
+                    uint8_t e0[4], e1[4];
+                    for (int c = 0; c < 4; c++) {
+                        e0[c] = (uint8_t)std::lround(kFrom[z % 3][c] + (kTo[z % 3][c] - kFrom[z % 3][c]) * lo);
+                        e1[c] = (uint8_t)std::lround(kFrom[z % 3][c] + (kTo[z % 3][c] - kFrom[z % 3][c]) * hi);
+                    }
+                    uint32_t wt[9];
+                    for (int c = 0; c < 9; c++) wt[c] = hi > lo ? (uint32_t)std::lround(31.0f * (sc[c] - lo) / (hi - lo)) : 0;
+                    blk = ramp_block(e0, e1, wt);
+                } else if (kind == 1) {
+                    static const uint16_t kFlat[3][4] = {{0x3A3A, 0x9C9C, 0xD1D1, 0xFFFF}, {0xF0F0, 0x2020, 0x6464, 0x8080}, {0x5555, 0x5555, 0x5555, 0}};
+                    const uint16_t* c = kFlat[z % 3];
+                    blk = hand::make_void_extent(c[0], c[1], c[2], c[3]);
+                } else {
+                    static const uint16_t kEdge[3][4] = {{0xFFFF, 0x1010, 0x1010, 0xFFFF}, {0x0000, 0x0000, 0x0000, 0x0000}, {0x2020, 0xE0E0, 0x8080, 0x8080}};
+                    const uint32_t pick = z == 0 ? i % 3 : z == 1 ? (i + j) % 2 : (i / 2 + j) % 3;
+                    const uint16_t* c = kEdge[pick];
+                    blk = hand::make_void_extent(c[0], c[1], c[2], c[3]);
+                }
+                std::memcpy(&out[(((size_t)z * by + j) * bx + i) * 16], blk.b, 16);
+            }
+    return out;
 }
 
 /// The vector blocks of one footprint, as a level 32 blocks wide with no clipping (the last row repeats the first block)
@@ -873,23 +1291,36 @@ void check_hand_blocks_cpu() {
     CHECK(texels > 0);
 }
 
+/// The synthetic levels (sections 5 and 7) are legal and what they say, every footprint, on the CPU
+void check_synthetic_cpu() {
+    for (const auto& fp : kFootprints)
+        for (int kind = 0; kind < 3; kind++) {
+            const Level l = make_level(fp[0], fp[1], 102, 75, 3, 1, true, false, synthetic_blocks(kind, fp[0], fp[1], 102, 75, 3));
+            check_synthetic(kind, l, reference(l));
+        }
+}
+
 int run_cpu_only(const std::vector<Vector>& vectors) {
     CHECK(sizeof(ASTC_DECODER_COMP_SPV) >= 20u && sizeof(ASTC_DECODER_COMP_SPV) % 4u == 0u && ASTC_DECODER_COMP_SPV[0] == 0x07230203u);
+    CHECK(sizeof(ASTC_BC3_COMP_SPV) >= 20u && sizeof(ASTC_BC3_COMP_SPV) % 4u == 0u && ASTC_BC3_COMP_SPV[0] == 0x07230203u);
+    CHECK(sizeof(BC3_ENCODER_COMP_SPV) >= 20u && sizeof(BC3_ENCODER_COMP_SPV) % 4u == 0u && BC3_ENCODER_COMP_SPV[0] == 0x07230203u);
     (void)shader_stores_uint();
     check_vectors_cpu(vectors);
     check_hand_blocks_cpu();
+    check_synthetic_cpu();
     // the level builder's layout is texdecode's block-linear one
     std::vector<uint8_t> blocks(8 * 9 * 3 * 16, 7);
     (void)make_level(5, 5, 40, 45, 3, 2, true, false, blocks);
-    std::printf("PASS: the vectors (%zu blocks) equal astcenc on the CPU, the hand-built blocks mean what they were built to, SPIR-V valid "
-                "(%zu bytes); GPU execution not requested\n",
-                vectors.size(), sizeof(ASTC_DECODER_COMP_SPV));
+    std::printf("PASS: the vectors (%zu blocks) equal astcenc on the CPU, the hand-built and synthetic blocks mean what they were built "
+                "to, SPIR-V valid (%zu, %zu and %zu bytes); GPU execution not requested\n",
+                vectors.size(), sizeof(ASTC_DECODER_COMP_SPV), sizeof(ASTC_BC3_COMP_SPV), sizeof(BC3_ENCODER_COMP_SPV));
     return 0;
 }
 
 int run_gpu(const std::vector<Vector>& vectors, const char* device, bool print_table) {
     check_vectors_cpu(vectors);
     check_hand_blocks_cpu();
+    check_synthetic_cpu();
     Gpu gpu;
     const int opened = gpu.open(device);
     if (opened) {
@@ -933,7 +1364,8 @@ int run_gpu(const std::vector<Vector>& vectors, const char* device, bool print_t
         std::printf("PASS: %llu astcenc vector block decodes bit-exact on the GPU, 14 footprints, linear and sRGB\n", (unsigned long long)decodes);
     }
 
-    // 2. whole levels made of vector blocks
+    // 2. whole levels made of vector blocks (kept, with the hand-built ones of 3, for the converter's sections)
+    std::vector<Level> kept_levels;
     {
         uint64_t levels = 0, bad = 0;
         for (const auto& fp : kFootprints) {
@@ -951,6 +1383,7 @@ int run_gpu(const std::vector<Vector>& vectors, const char* device, bool print_t
                 }
                 const Level l = make_level(bw, bh, w, h, layers, tile_h, true, srgb, std::move(blocks));
                 bad += compare(srgb ? "level sRGB" : "level linear", gpu.decode(l), reference(l), l);
+                kept_levels.push_back(l);
                 levels++;
             }
         }
@@ -965,6 +1398,7 @@ int run_gpu(const std::vector<Vector>& vectors, const char* device, bool print_t
             l.swz.resize(512);   // (the second GOB of the row, blocks 4..7, is not there)
             for (uint32_t y = 0; y < 8; y++) std::memset(&l.linear[((size_t)y * 8 + 4) * 16], 0, 4 * 16);
             bad += compare("short binding", gpu.decode(l), reference(l), l);
+            kept_levels.push_back(l);
             levels++;
         }
         if (bad) {
@@ -987,6 +1421,7 @@ int run_gpu(const std::vector<Vector>& vectors, const char* device, bool print_t
                 const Level l = make_level(bw, bh, w, h, 1, v.tile_h, v.native, v.srgb,
                                            hand::image_blocks(bw, bh, bx, by, (uint32_t)d * 2u + (v.native ? 1u : 0u)));
                 bad += compare(v.srgb ? "hand sRGB" : "hand linear", gpu.decode(l), reference(l), l);
+                kept_levels.push_back(l);
                 levels++;
             }
         }
@@ -999,13 +1434,249 @@ int run_gpu(const std::vector<Vector>& vectors, const char* device, bool print_t
         }
     }
 
+
+    // 4.-7. the one-pass converter (and the image encoder), on the same levels and more
+    {
+        using namespace mkwvk::astc_convert;
+        uint64_t guards = 0, tile_bad = 0, tile_levels = 0, differ = 0, bc3_levels = 0, bc3_blocks = 0;
+        std::map<std::string, Psnr> psnr;   // (by case and footprint)
+        /// tile (kTexels) against the exact decode; BC3 (kBc3) against the same module fed the exact decode (kFromTexels)
+        auto run_level = [&](const char* label, const Level& l, const std::vector<uint8_t>& want, bool large,
+                             std::vector<uint8_t>* ok, Psnr* into) {
+            tile_bad += check_tile(label, gpu.convert(l, kTexels, nullptr, large, guards), want, l, ok);
+            tile_levels++;
+            const std::vector<uint32_t> one = gpu.convert(l, kBc3, nullptr, large, guards);
+            const std::vector<uint32_t> two = gpu.convert(l, kFromTexels, &want, large, guards);
+            uint64_t d = 0;
+            for (size_t b = 0; b < one.size() / 4; b++) d += std::memcmp(&one[b * 4], &two[b * 4], 16) != 0;
+            if (d && !differ)
+                std::fprintf(stderr, "MISMATCH %s %ux%u level %ux%u x%u: %llu BC3 blocks differ from the separate pass's\n", label, l.bw,
+                             l.bh, l.w, l.h, l.layers, (unsigned long long)d);
+            differ += d, bc3_levels++, bc3_blocks += one.size() / 4;
+            if (into) into->add(one, want, l.w, l.h, l.layers);
+            return one;
+        };
+        auto key = [](const char* what, uint32_t bw, uint32_t bh) {
+            char k[64];
+            std::snprintf(k, sizeof k, "%s %2ux%-2u", what, bw, bh);
+            return std::string(k);
+        };
+
+        // 4 and 5 on the vectors: each vector block's texels in the tile, per footprint and decode mode
+        uint64_t decodes = 0, exact = 0;
+        for (const auto& fp : kFootprints) {
+            for (int mode = 0; mode < 2; mode++) {
+                std::vector<uint32_t> index;
+                const Level l = vector_level(vectors, fp[0], fp[1], mode == 1, index);
+                std::vector<uint8_t> ok;
+                run_level(mode ? "vectors sRGB" : "vectors linear", l, reference(l), false, &ok, &psnr[key("vectors", fp[0], fp[1])]);
+                for (size_t k = 0; k < index.size(); k++) decodes++, exact += ok[k];
+            }
+        }
+        if (exact != decodes || tile_bad) {
+            std::printf("FAIL: %llu of %llu astcenc vector block decodes differ in the one-pass converter's tile\n",
+                        (unsigned long long)(decodes - exact), (unsigned long long)decodes);
+            failed = true;
+        } else {
+            std::printf("PASS: %llu astcenc vector block decodes bit-exact in the one-pass converter's tile, 14 footprints, linear and sRGB\n",
+                        (unsigned long long)decodes);
+        }
+        // 4 and 5 on the whole and the hand-built levels
+        {
+            const uint64_t before = tile_bad, levels_before = tile_levels;
+            for (const Level& l : kept_levels) run_level(l.push.srgb ? "level sRGB" : "level linear", l, reference(l), false, nullptr, nullptr);
+            if (tile_bad != before) {
+                std::printf("FAIL: %llu texels of %llu whole and hand-built levels differ in the converter's tile\n",
+                            (unsigned long long)(tile_bad - before), (unsigned long long)(tile_levels - levels_before));
+                failed = true;
+            } else {
+                std::printf("PASS: %llu whole and hand-built levels bit-exact in the converter's tile, the edge rule included\n",
+                            (unsigned long long)(tile_levels - levels_before));
+            }
+        }
+        // 6. tile edges: every footprint, sizes from 1 x 1 to past two tiles, 1 and 3 layers, both tile classes
+        {
+            const uint64_t before = tile_bad, levels_before = tile_levels;
+            uint32_t at = 3;
+            for (const auto& fp : kFootprints) {
+                const uint32_t bw = fp[0], bh = fp[1];
+                const Tile t = tile_of(bw, bh);
+                const uint32_t tw = t.gx * bw, th = t.gy * bh;
+                const uint32_t sizes[][2] = {{1, 1}, {2, 3}, {3, 1}, {bw + 1, bh + 2}, {4, 4}, {7, 5}, {tw - 1, th + 1},
+                                             {tw + 1, th - 1}, {tw, th}, {2 * tw + 3, 2 * th - 5}, {3 * tw - 1, 9}};
+                int n = 0;
+                for (const auto& sz : sizes)
+                    for (uint32_t layers : {1u, 3u})
+                        for (int cls = 0; cls < (t.cap == kTileSmall ? 2 : 1); cls++, n++) {
+                            const uint32_t w = sz[0], h = sz[1], bx = (w + bw - 1) / bw, by = (h + bh - 1) / bh;
+                            std::vector<uint8_t> blocks;
+                            for (uint32_t k = 0; k < bx * by * layers; k++) {
+                                while (vectors[at].bw != bw || vectors[at].bh != bh) at = (at + 1) % (uint32_t)vectors.size();
+                                blocks.insert(blocks.end(), vectors[at].block, vectors[at].block + 16);
+                                at = (at + 5) % (uint32_t)vectors.size();
+                            }
+                            const Level l = make_level(bw, bh, w, h, layers, (uint32_t)n % 3, true, n % 2 == 1, std::move(blocks));
+                            run_level(cls ? "edge, large class" : "edge", l, reference(l), cls == 1, nullptr, nullptr);
+                        }
+            }
+            if (tile_bad != before || guards) {
+                std::printf("FAIL: tile edges: %llu texels differ in %llu levels; %llu output words written outside the levels' blocks\n",
+                            (unsigned long long)(tile_bad - before), (unsigned long long)(tile_levels - levels_before), (unsigned long long)guards);
+                failed = true;
+            } else {
+                std::printf("PASS: %llu tile-edge levels: every footprint, 1x1 to past two tiles, 1 and 3 layers, both tile classes, "
+                            "nothing written around them\n", (unsigned long long)(tile_levels - levels_before));
+            }
+        }
+        // 5 and 7 on synthetic levels: gradients, flats, edges; then the image encoder on the same exact decode, a region of a
+        // larger image (other texels around it, other layers before and after)
+        uint64_t image_levels = 0, image_same = 0, image_blocks = 0, image_guards = 0, image_moved = 0;
+        std::map<std::string, Psnr> image_psnr;
+        static const char* const kKinds[3] = {"gradients", "flats", "edges"};
+        for (const auto& fp : kFootprints) {
+            const uint32_t bw = fp[0], bh = fp[1], w = 102, h = 75, layers = 3;   // (not whole BC blocks either way: the edge rule)
+            for (int kind = 0; kind < 3; kind++) {
+                const Level l = make_level(bw, bh, w, h, layers, 1, true, false, synthetic_blocks(kind, bw, bh, w, h, layers));
+                const std::vector<uint8_t> want = reference(l);
+                check_synthetic(kind, l, want);
+                const std::vector<uint32_t> one = run_level(kKinds[kind], l, want, false, nullptr, &psnr[key(kKinds[kind], bw, bh)]);
+                const uint32_t iw = w + 9, ih = h + 5, il = layers + 2, sx = 5, sy = 3;
+                std::vector<uint8_t> image((size_t)iw * ih * il * 4);
+                uint32_t st = 12345u + (uint32_t)kind;
+                for (uint8_t& b : image) st ^= st << 13, st ^= st >> 17, st ^= st << 5, b = (uint8_t)st;
+                for (uint32_t z = 0; z < layers; z++)
+                    for (uint32_t y = 0; y < h; y++)
+                        std::memcpy(&image[(((size_t)(z + 1) * ih + y + sy) * iw + sx) * 4], texel_at(want, w, h, 0, y, z), (size_t)w * 4);
+                const std::vector<uint32_t> enc = gpu.encode_image(image, iw, ih, il, (int32_t)sx, (int32_t)sy, 1, w, h, layers, image_guards);
+                image_psnr[key(kKinds[kind], bw, bh)].add(enc, want, w, h, layers);
+                // (the same region as an image of its own: the same blocks, so nothing outside the region was read)
+                image_moved += enc != gpu.encode_image(want, w, h, layers, 0, 0, 0, w, h, layers, image_guards);
+                for (size_t b = 0; b < enc.size() / 4; b++) image_same += !std::memcmp(&enc[b * 4], &one[b * 4], 16);
+                image_blocks += enc.size() / 4, image_levels++;
+            }
+        }
+        if (differ) {
+            std::printf("FAIL: %llu of %llu BC3 blocks from the converter differ from the same encode half fed texdecode's decode\n",
+                        (unsigned long long)differ, (unsigned long long)bc3_blocks);
+            failed = true;
+        } else {
+            std::printf("PASS: %llu levels of BC3 from the converter byte-equal to the same encode half fed texdecode's decode as a separate pass\n",
+                        (unsigned long long)bc3_levels);
+        }
+        // the floors: colour, alpha and worst-block PSNR (dB) every footprint's level must reach, against the exact decode
+        struct Floor { const char* what; double colour, alpha, worst; };
+        static const Floor kFloors[] = {{"vectors", BC3_FLOOR_VECTORS}, {"gradients", BC3_FLOOR_GRADIENTS}, {"flats", BC3_FLOOR_FLATS},
+                                        {"edges", BC3_FLOOR_EDGES}};
+        auto below = [&](const std::map<std::string, Psnr>& table, const char* who) {
+            int n = 0;
+            for (const auto& [name, v] : table)
+                for (const Floor& f : kFloors)
+                    if (name.rfind(f.what, 0) == 0 && (v.colour() < f.colour || v.alpha() < f.alpha || v.worst() < f.worst)) {
+                        if (n++ < 6)
+                            std::printf("  %s %s: colour %.2f dB, alpha %.2f, worst block %.2f (floors %.1f, %.1f, %.1f)\n", who, name.c_str(),
+                                        v.colour(), v.alpha(), v.worst(), f.colour, f.alpha, f.worst);
+                    }
+            return n;
+        };
+        const int low = below(psnr, "converter"), low_image = below(image_psnr, "image encoder");
+        if (print_table || low || low_image) {
+            std::printf("BC3 against the exact decode (dB): case, colour, alpha, worst block; the image encoder's beside it\n");
+            for (const auto& [name, v] : psnr) {
+                const Psnr& im = image_psnr.count(name) ? image_psnr[name] : v;
+                std::printf("  %-16s %6.2f %6.2f %6.2f   %6.2f %6.2f %6.2f\n", name.c_str(), v.colour(), v.alpha(), v.worst(), im.colour(),
+                            im.alpha(), im.worst());
+            }
+        }
+        if (low) {
+            std::printf("FAIL: BC3 below the stated PSNR floors in %d cases\n", low);
+            failed = true;
+        } else {
+            std::printf("PASS: BC3 within the stated PSNR of the exact decode on %zu footprint cases: vectors, gradients, flats, edges, 14 footprints\n",
+                        psnr.size());
+        }
+        // 7. the encode half's promises, through the image encoder
+        int promises = 0;
+        {
+            // one colour a block, every value in every channel: within the table's error (4/3 for 5 bits, 2/3 for 6), alpha exact
+            const uint32_t w = 64 * 4, h = 4 * 4;
+            std::vector<uint8_t> t((size_t)w * h * 4);
+            for (uint32_t y = 0; y < h; y++)
+                for (uint32_t x = 0; x < w; x++) {
+                    const uint32_t k = (y / 4) * 64 + x / 4;
+                    uint8_t* q = &t[((size_t)y * w + x) * 4];
+                    q[0] = (uint8_t)k, q[1] = (uint8_t)(255 - k), q[2] = (uint8_t)(k * 7), q[3] = (uint8_t)k;
+                }
+            const std::vector<uint32_t> b = gpu.encode_image(t, w, h, 1, 0, 0, 0, w, h, 1, image_guards);
+            float worst[4] = {};
+            for (uint32_t i = 0; i < b.size() / 4; i++) {
+                float d[16][4];
+                bc3_decode(&b[i * 4], d);
+                const uint8_t* q = &t[((size_t)(i / 64) * 4 * w + (i % 64) * 4) * 4];
+                for (int c = 0; c < 4; c++) worst[c] = std::max(worst[c], std::fabs(d[0][c] - q[c]));
+            }
+            promises += worst[0] <= 4.0f / 3 + 1e-3f && worst[2] <= 4.0f / 3 + 1e-3f && worst[1] <= 2.0f / 3 + 1e-3f && worst[3] == 0;
+            // two colours on the 5:6:5 grid in a block, alpha 0 and 255 only: exact
+            const uint32_t w2 = 32, h2 = 32;
+            std::vector<uint8_t> t2((size_t)w2 * h2 * 4);
+            uint32_t st = 99;
+            auto rnd = [&] { st ^= st << 13, st ^= st >> 17, st ^= st << 5; return st; };
+            std::vector<uint32_t> c565(64 * 2);
+            for (auto& c : c565) c = rnd() & 0xFFFF;
+            for (uint32_t y = 0; y < h2; y++)
+                for (uint32_t x = 0; x < w2; x++) {
+                    const uint32_t blk = (y / 4) * 8 + x / 4, c = c565[blk * 2 + (x + 3 * y + blk) % 2];
+                    const uint32_t r = c >> 11, g = (c >> 5) & 63, bl = c & 31;
+                    uint8_t* q = &t2[((size_t)y * w2 + x) * 4];
+                    q[0] = (uint8_t)(r << 3 | r >> 2), q[1] = (uint8_t)(g << 2 | g >> 4), q[2] = (uint8_t)(bl << 3 | bl >> 2);
+                    q[3] = (x ^ y) & 1 ? 255 : 0;
+                }
+            Psnr two;
+            two.add(gpu.encode_image(t2, w2, h2, 1, 0, 0, 0, w2, h2, 1, image_guards), t2, w2, h2, 1);
+            promises += two.sse_colour == 0 && two.sse_alpha == 0;
+            // alpha: 0, 255 and values between (the six-value block) within half a step, 0 and 255 exact; a smooth ramp (eight values)
+            std::vector<uint8_t> t3((size_t)64 * 64 * 4);
+            std::vector<uint32_t> lo(256), span(256);
+            for (uint32_t blk = 0; blk < 256; blk++) lo[blk] = 40 + rnd() % 120, span[blk] = 5 + rnd() % 40;
+            for (uint32_t y = 0; y < 64; y++)
+                for (uint32_t x = 0; x < 64; x++) {
+                    const uint32_t blk = (y / 4) * 16 + x / 4, i = (y % 4) * 4 + x % 4;
+                    uint8_t* q = &t3[((size_t)y * 64 + x) * 4];
+                    q[0] = q[1] = q[2] = 128;
+                    q[3] = blk < 128 ? (i == 0 ? 0 : i == 5 ? 255 : (uint8_t)(lo[blk] + rnd() % (span[blk] + 1))) : (uint8_t)(lo[blk] + span[blk] * i / 15);
+                }
+            const std::vector<uint32_t> b3 = gpu.encode_image(t3, 64, 64, 1, 0, 0, 0, 64, 64, 1, image_guards);
+            int bad = 0;
+            for (uint32_t blk = 0; blk < 256; blk++) {
+                float d[16][4];
+                bc3_decode(&b3[blk * 4], d);
+                for (uint32_t i = 0; i < 16; i++) {
+                    const float want = t3[((size_t)((blk / 16) * 4 + i / 4) * 64 + (blk % 16) * 4 + i % 4) * 4 + 3];
+                    const float step = blk < 128 ? span[blk] / 5.0f : span[blk] / 7.0f;
+                    bad += std::fabs(d[i][3] - want) > step / 2 + 0.01f || ((want == 0 || want == 255) && d[i][3] != want);
+                }
+            }
+            promises += bad == 0;
+        }
+        if (low_image || image_guards || image_moved || promises != 3) {
+            std::printf("FAIL: the image encoder: %d cases below the floors, %llu words written outside its blocks, %llu regions not as "
+                        "their own image, %d of 3 promises kept\n", low_image, (unsigned long long)image_guards,
+                        (unsigned long long)image_moved, promises);
+            failed = true;
+        } else {
+            std::printf("PASS: the image encoder within the same floors on %llu levels, regions of larger images and their layers, and the encode half's promises\n",
+                        (unsigned long long)image_levels);
+        }
+        std::printf("(the image encoder's blocks equal to the converter's: %llu of %llu)\n", (unsigned long long)image_same,
+                    (unsigned long long)image_blocks);
+    }
+
     gpu.close();
     if (validation_errors.load() != 0) {
         std::fprintf(stderr, "FAIL: %d Vulkan validation error(s)\n", validation_errors.load());
         return 1;
     }
     if (failed) return 1;
-    std::printf("PASS: the GPU ASTC decoder equals astcenc and texdecode on the GPU\n");
+    std::printf("PASS: the GPU ASTC decoder and the one-pass converter equal astcenc and texdecode on the GPU\n");
     return 0;
 }
 

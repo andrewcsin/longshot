@@ -36,7 +36,13 @@ FIXTURES = (
         r"PASS: [1-9][0-9]* astcenc vector block decodes bit-exact on the GPU, 14 footprints, linear and sRGB",
         r"PASS: [1-9][0-9]* whole levels bit-exact against texdecode: layers, edge blocks, GOB tiles, a short binding",
         r"PASS: [1-9][0-9]* hand-built levels bit-exact against texdecode: void extents, illegal blocks, 1-4 partitions, two planes, grids",
-    ), "PASS: the GPU ASTC decoder equals astcenc and texdecode on the GPU"),
+        r"PASS: [1-9][0-9]* astcenc vector block decodes bit-exact in the one-pass converter's tile, 14 footprints, linear and sRGB",
+        r"PASS: [1-9][0-9]* whole and hand-built levels bit-exact in the converter's tile, the edge rule included",
+        r"PASS: [1-9][0-9]* tile-edge levels: every footprint, 1x1 to past two tiles, 1 and 3 layers, both tile classes, nothing written around them",
+        r"PASS: [1-9][0-9]* levels of BC3 from the converter byte-equal to the same encode half fed texdecode's decode as a separate pass",
+        r"PASS: BC3 within the stated PSNR of the exact decode on [1-9][0-9]* footprint cases: vectors, gradients, flats, edges, 14 footprints",
+        r"PASS: the image encoder within the same floors on [1-9][0-9]* levels, regions of larger images and their layers, and the encode half's promises",
+    ), "PASS: the GPU ASTC decoder and the one-pass converter equal astcenc and texdecode on the GPU"),
 )
 VALIDATION_ERROR = re.compile(r"validation error|\bVUID-|^validation:", re.I | re.M)
 

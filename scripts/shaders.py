@@ -12,8 +12,8 @@ include the headers and need neither glslang nor this script.
         third_party/fidelityfx-sdk (frame interpolation's GPU headers patched on a copy: FI_PATCHES). --spirv-val validates
         each module too
     python -I -B scripts/shaders.py host [--check] [--glslang <exe>]
-        gpu/vk/host_shaders/*_comp_spv.h: the renderer's texture shaders (Eglantine's, nx2), keeping each header's opening
-        comment with the shader's authors and licenses
+        gpu/vk/host_shaders/*_comp_spv.h: the renderer's texture shaders (Eglantine's, nx2, and Longshot's own), keeping each
+        header's opening comment with the shader's authors and licenses; HOST_VARIANTS builds a shader again with defines
     python -I -B scripts/shaders.py all  [--check] [--glslang <exe>] [--spirv-val <exe>]
         crt, fsr3 and host, in that order
     python -I scripts/shaders.py spirv-operands <spirv.core.grammar.json> [<out>, default gpu/vk/spirv_operands.h]
@@ -179,7 +179,13 @@ def crt(glslang_path=None, check=False):
 # ---- host: gpu/vk/host_shaders/*_comp_spv.h ----
 
 HOST_DIR = ROOT / "gpu/vk/host_shaders"
-HOST_SHADERS = ("astc_decoder", "bc7_encoder", "bc_encoder", "block_linear_unswizzle_2d")
+HOST_SHADERS = ("astc_decoder", "bc3_encoder", "bc7_encoder", "bc_encoder", "block_linear_unswizzle_2d")
+# (longshot) A shader built again from another's source with defines: (its name, the source's name, the defines). Its header's
+# opening comment is the source's header's, then a line saying which build it is
+HOST_VARIANTS = (
+    ("astc_bc3", "astc_decoder", ("-DASTC_TO_BC3",),
+     "the one-pass ASTC to BC3 converter, whose encode half (bc3_encode.glsl) is Longshot's own"),
+)
 HOST_TARGET_ENV = "vulkan1.1"   # (as Eden builds them: the bytes match only with this target)
 
 
@@ -189,20 +195,41 @@ def host_opening(text):
     return text[:i] if i > 0 else ""
 
 
+def comp_opening(comp):
+    """A new shader's header opening: the .comp's own opening comment (its first lines that are comments)"""
+    lines = []
+    for line in comp.read_text(encoding="utf-8").splitlines():
+        if not line.startswith("//"):
+            break
+        lines.append(line + "\n")
+    return "".join(lines)
+
+
+def host_builds():
+    """(name, source name, defines, what the build is) of each header host makes: the shaders, then the variants"""
+    return [(name, name, (), None) for name in HOST_SHADERS] + list(HOST_VARIANTS)
+
+
 def host(glslang_path=None, check=False):
     glslang = need_glslang(glslang_path)
     bad, made = [], {}
+    builds = host_builds()
     with tempfile.TemporaryDirectory(prefix="host-shaders-") as tmp:
-        for name in HOST_SHADERS:
+        for name, source, defines, what in builds:
             header = HOST_DIR / (name + "_comp_spv.h")
             out = Path(tmp) / header.name
-            comp = HOST_DIR / (name + ".comp")
-            run_glslang([glslang, "-V", "--quiet", "--target-env", HOST_TARGET_ENV, "--vn", name.upper() + "_COMP_SPV",
-                         "-o", str(out), str(comp)], comp.name)
+            comp = HOST_DIR / (source + ".comp")
+            run_glslang([glslang, "-V", "--quiet", "--target-env", HOST_TARGET_ENV, *defines, "--vn",
+                         name.upper() + "_COMP_SPV", "-o", str(out), str(comp)], comp.name)
             new = out.read_text(encoding="utf-8")
             old = header.read_text(encoding="utf-8") if header.exists() else ""
             if not check:
-                made[header] = host_opening(old) + new
+                if what:   # (a variant: its source's header's opening, then which build it is)
+                    base = (HOST_DIR / (source + "_comp_spv.h")).read_text(encoding="utf-8")
+                    opening = host_opening(base) + f"// This header: {comp.name} built with {' '.join(defines)}, {what}.\n"
+                else:
+                    opening = host_opening(old) if old else comp_opening(comp)
+                made[header] = opening + new
             elif spirv_words(new) != spirv_words(old) and not other_version(header.name, old, new):
                 bad.append(header.name)
     if bad:
@@ -210,7 +237,7 @@ def host(glslang_path=None, check=False):
                          % ", ".join(bad))
     for header, text in made.items():
         header.write_text(text, encoding="utf-8", newline="\n")
-    print(f"host shaders: {len(HOST_SHADERS)} {'match' if check else 'written'}")
+    print(f"host shaders: {len(builds)} {'match' if check else 'written'}")
 
 
 # ---- fsr3: gpu/vk/shaders/fsr3_*_comp_spv.h ----

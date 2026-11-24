@@ -4,7 +4,17 @@
 // SPDX-FileCopyrightText: Copyright 2021 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+// (Longshot) Built twice by scripts/shaders.py host: as it is, the decoder of the RGBA8 route (astc_decoder_comp_spv.h), and with
+// ASTC_TO_BC3, the one-pass converter of the BC3 route (astc_bc3_comp_spv.h): a workgroup decodes a tile of ASTC blocks into
+// shared memory with the same DecompressBlock, then encodes the tile's 4x4 blocks to BC3 (bc3_encode.glsl, Longshot's own) into a
+// buffer, with no RGBA8 image between the two. Every line of the converter is under ASTC_TO_BC3: the decoder's build sees the
+// text it had, and its SPIR-V is the same word for word. The tile's shape, the push constants and the modes are in
+// gpu/vk/astc_convert.h; the design in the converter's main() below.
+
 #version 450
+#ifdef ASTC_TO_BC3
+#extension GL_GOOGLE_include_directive : require
+#endif
 
 #ifdef VULKAN
 
@@ -24,7 +34,11 @@
 
 #endif
 
+#ifdef ASTC_TO_BC3
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;   // (astc_convert::kLanes)
+#else
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+#endif
 
 BEGIN_PUSH_CONSTANTS
 UNIFORM(1) uvec2 block_dims;
@@ -37,15 +51,38 @@ UNIFORM(7) uint native_tiling;
 UNIFORM(8) uint blocks_x;
 UNIFORM(9) uint blocks_y;
 UNIFORM(10) uint srgb;
+#ifdef ASTC_TO_BC3
+UNIFORM(11) uint width;        // the level's texels: the decode's clip and the encode's edge
+UNIFORM(12) uint height;
+UNIFORM(13) uint tile_w;       // ASTC blocks a workgroup's tile spans (astc_convert::tile_of)
+UNIFORM(14) uint tile_h;
+UNIFORM(15) uint out_offset;   // 16-byte units into out_blocks
+UNIFORM(16) uint mode;         // 0 BC3; 1 and 2 the fixture's (astc_convert.h)
+#endif
 END_PUSH_CONSTANTS
 
 layout(binding = BINDING_INPUT_BUFFER, std430) readonly restrict buffer InputBufferU32 {
     uvec4 astc_data[];
 };
 
+#ifdef ASTC_TO_BC3
+// (the converter) BC3 blocks, 16 bytes each, layer after layer, row after row of whole blocks, from out_offset: the layout the
+// renderer's copy into the image reads
+layout(binding = BINDING_OUTPUT_IMAGE, std430) writeonly restrict buffer OutputBlocks {
+    uvec4 out_blocks[];
+};
+// The tile's texels, RGBA8 packed in a word, by BC block: texel k (y * 4 + x inside its BC block) of the tile's BC block b
+// (row-major) is s_tile[k * tile_nbc + b], so the encode half's lanes read consecutive words. Its size is the class's cap
+// (astc_convert::kTileSmall or kTileLarge), the pipeline's specialization constant 0.
+layout(constant_id = 0) const uint kTileTexels = 2560u;
+shared uint s_tile[kTileTexels];
+#define STORE_TEXEL(at, value) TileStore(at, value)
+#else
 // The texels are stored as their bytes, through an R8G8B8A8_UINT view of the (R8G8B8A8_UNORM, MUTABLE_FORMAT) image: an integer
 // store keeps the bits as they are, where a UNORM store of n / 255.0 is exact only on a driver that rounds to nearest.
 layout(binding = BINDING_OUTPUT_IMAGE, rgba8ui) uniform writeonly restrict uimage2DArray dest_image;
+#define STORE_TEXEL(at, value) imageStore(dest_image, at, value)
+#endif
 
 const uint GOB_SIZE_X_SHIFT = 6u;
 const uint GOB_SIZE_Y_SHIFT = 3u;
@@ -803,10 +840,22 @@ int FindLayout(uint mode) {
 // fault), where NVIDIA dropped them.
 ivec3 image_extent;
 
+#ifdef ASTC_TO_BC3
+ivec2 tile_origin;   // (the tile's first texel in the level)
+uint tile_bcw, tile_nbc;   // (its BC blocks a row, and in all)
+
+// A decoded texel (at: the level's texel, layer) into the tile
+void TileStore(ivec3 at, uvec4 value) {
+    const uint x = uint(at.x - tile_origin.x), y = uint(at.y - tile_origin.y);
+    s_tile[((y & 3u) * 4u + (x & 3u)) * tile_nbc + (y >> 2u) * tile_bcw + (x >> 2u)] =
+        value.x | (value.y << 8u) | (value.z << 16u) | (value.w << 24u);
+}
+#endif
+
 void FillError(ivec3 coord, uint max_x, uint max_y) {
     for (uint j = 0u; j < max_y; ++j) {
         for (uint i = 0u; i < max_x; ++i) {
-            imageStore(dest_image, coord + ivec3(int(i), int(j), 0), uvec4(0u));
+            STORE_TEXEL(coord + ivec3(int(i), int(j), 0), uvec4(0u));
         }
     }
 }
@@ -821,7 +870,7 @@ void FillVoidExtentLDR(ivec3 coord, uint max_x, uint max_y) {
     const uvec4 color = uvec4(r, g, b, a);
     for (uint j = 0u; j < max_y; ++j) {
         for (uint i = 0u; i < max_x; ++i) {
-            imageStore(dest_image, coord + ivec3(int(i), int(j), 0), color);
+            STORE_TEXEL(coord + ivec3(int(i), int(j), 0), color);
         }
     }
 }
@@ -1166,7 +1215,7 @@ void DecompressBlock(ivec3 coord, uint tid) {
             const uvec4 Cf = (C0 * (uvec4(64u) - wv) + C1 * wv + uvec4(32u)) >> 6u;
             // The texel is the top eight bits of the 16-bit result (astcenc's 8-bit decode truncates), channels (a, r, g, b) to (r, g, b, a).
             const uvec4 out_rgba = Cf.yzwx >> 8u;
-            imageStore(dest_image, ivec3(coord.x + int(i), y, coord.z), out_rgba);
+            STORE_TEXEL(ivec3(coord.x + int(i), y, coord.z), out_rgba);
         }
     }
 }
@@ -1179,6 +1228,7 @@ uint SwizzleOffset(uvec2 pos) {
            (pos.x & 15u);
 }
 
+#ifndef ASTC_TO_BC3
 void main() {
     uvec3 pos = gl_GlobalInvocationID;
     // The shared BC scratch can be much larger than the mip being decoded.
@@ -1207,3 +1257,75 @@ void main() {
     local_buff = offset / 16u < uint(astc_data.length()) ? astc_data[offset / 16u] : uvec4(0u);
     DecompressBlock(coord, gl_LocalInvocationIndex);
 }
+#else
+#include "bc3_encode.glsl"
+
+// The one-pass converter. A workgroup takes a tile of tile_w x tile_h ASTC blocks, a whole number of 4x4 BC blocks both ways
+// (astc_convert::tile_of), of layer gl_WorkGroupID.z:
+//   1. decode: lane l < tile_w * tile_h decodes the tile's ASTC block (l % tile_w, l / tile_w), addressed in the block-linear
+//      storage as the decoder's main() above addresses it, into the tile (texels past the level's width or height clipped, as the
+//      decoder clips at its image's extent); mode 2 (the fixture's) fills the tile from RGBA8 texels in the input buffer instead,
+//      level after level, row after row (texdecode's decode, so the encode half below is checked against a separate pass);
+//   2. barrier: every lane reaches it (no lane returns before it);
+//   3. encode: lane l takes the tile's BC blocks l, l + 64, ... that start inside the level; its 16 texels are read with the
+//      encoders' edge rule (a texel past the level's last column or row repeats it: always one of the block's own), encoded
+//      (bc3_encode_block) and written at out_offset + (layer * rows + by) * columns + bx; mode 1 (the fixture's) writes the 16
+//      texels instead, four uvec4 a block, so the tile itself is checked against texdecode with no tolerance.
+void main() {
+    const uint lane = gl_LocalInvocationIndex;
+    const uint tile_texels_w = tile_w * block_dims.x;
+    tile_origin = ivec2(gl_WorkGroupID.xy * uvec2(tile_texels_w, tile_h * block_dims.y));
+    tile_bcw = tile_texels_w >> 2u;
+    tile_nbc = tile_bcw * ((tile_h * block_dims.y) >> 2u);
+    image_extent = ivec3(int(width), int(height), 0x40000000);
+    if (mode == 2u) {
+        for (uint t = lane; t < tile_nbc * 16u; t += 64u) {
+            const ivec2 at = tile_origin + ivec2(int(t % tile_texels_w), int(t / tile_texels_w));
+            if (at.x < int(width) && at.y < int(height)) {
+                const uint i = (gl_WorkGroupID.z * height + uint(at.y)) * width + uint(at.x);
+                const uint v = Uvec4At(astc_data[i >> 2u], int(i & 3u));
+                STORE_TEXEL(ivec3(at, 0), uvec4(v & 0xFFu, (v >> 8u) & 0xFFu, (v >> 16u) & 0xFFu, v >> 24u));
+            }
+        }
+    } else if (lane < tile_w * tile_h) {
+        uvec3 pos = uvec3(gl_WorkGroupID.x * tile_w + lane % tile_w, gl_WorkGroupID.y * tile_h + lane / tile_w, gl_WorkGroupID.z);
+        const ivec3 coord = ivec3(pos * uvec3(block_dims, 1u));
+        if (pos.x < blocks_x && pos.y < blocks_y && coord.x < image_extent.x && coord.y < image_extent.y) {
+            // (the block's place in the storage: the decoder's main() above, line for line)
+            pos.x <<= BYTES_PER_BLOCK_LOG2;
+            uint swizzle = SwizzleOffset(pos.xy);
+            if (native_tiling != 0u) {
+                const uint difference = ((swizzle >> 5u) ^ (swizzle >> 6u)) & 1u;
+                swizzle ^= (difference << 5u) | (difference << 6u);
+            }
+            const uint block_y = pos.y >> GOB_SIZE_Y_SHIFT;
+            uint offset = 0u;
+            offset += pos.z * layer_stride;
+            offset += (block_y >> block_height) * block_size;
+            offset += (block_y & block_height_mask) << GOB_SIZE_SHIFT;
+            offset += (pos.x >> GOB_SIZE_X_SHIFT) << x_shift;
+            offset += swizzle;
+            local_buff = offset / 16u < uint(astc_data.length()) ? astc_data[offset / 16u] : uvec4(0u);
+            DecompressBlock(coord, lane);
+        }
+    }
+    memoryBarrierShared();
+    barrier();
+    const uint columns = (width + 3u) >> 2u, rows = (height + 3u) >> 2u;
+    for (uint b = lane; b < tile_nbc; b += 64u) {
+        const uint bx = gl_WorkGroupID.x * tile_bcw + b % tile_bcw, by = gl_WorkGroupID.y * (tile_nbc / tile_bcw) + b / tile_bcw;
+        if (bx >= columns || by >= rows) continue;
+        // (the block's last texel inside the level, both ways: the texels past it repeat that column and row)
+        const uint last_x = min(3u, width - 1u - bx * 4u), last_y = min(3u, height - 1u - by * 4u);
+        uint texels[16];
+        for (uint k = 0u; k < 16u; k++) texels[k] = s_tile[(min(k >> 2u, last_y) * 4u + min(k & 3u, last_x)) * tile_nbc + b];
+        const uint at = out_offset + (gl_WorkGroupID.z * rows + by) * columns + bx;
+        if (mode == 1u) {
+            for (uint q = 0u; q < 4u; q++)
+                out_blocks[at * 4u + q] = uvec4(texels[q * 4u], texels[q * 4u + 1u], texels[q * 4u + 2u], texels[q * 4u + 3u]);
+        } else {
+            out_blocks[at] = bc3_encode_block(texels);
+        }
+    }
+}
+#endif

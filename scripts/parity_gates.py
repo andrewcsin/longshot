@@ -97,7 +97,7 @@ BASE_ENV = {
     "HOS_OOT_TRACE_SAVES": "1",       # (save trace: a line each save request)
     "RX_VK_FRAMEGEN": "0",
 }
-# The game's settings a run sets in its own options file (HOS_OPTIONS_FILE), where no switch sets them any more: text at
+# The game's settings a run sets in its profile's settings.ini (start_session's options), where no switch sets them: text at
 # once (the Text speed system mod's row, which HOS_TEXT_SPEED=3 set before the mods' port)
 BASE_OPTIONS = "text_speed=3\n"
 # (the caller's own switches of these families never reach the game: only BASE_ENV, --env and what the run sets)
@@ -179,7 +179,11 @@ MODS_LOADED = re.compile(r"\bmods: (\d+ mods from |.+ <- |.+: \d+ RomFS files)")
 RESERVED_LOG = re.compile(r"(?:^|\] |: )(script runtime|mod runtime|modcache|merged files|broker|texture packs): ", re.I)
 CACHE_NAMES = ("modcache",)
 RESERVED_THREADS = ("lsmod",)
-RESERVED_PROCESSES = ("longshot-broker", "lsmod")
+RESERVED_PROCESSES = ("lsmod",)
+# (the sandbox's broker: every confined run starts it before it confines itself, mods or none, for crash reports,
+# links and folders opened as well as mods' network; listed, never a fail. Its mods' lines, "broker: mods-trust: ",
+# stay RESERVED_LOG's)
+SANDBOX_PROCESSES = ("longshot-broker",)
 CACHE_WALK_SKIP = ("romfs", "exefs")   # (the game's own files: large, read-only, never a cache)
 
 
@@ -630,7 +634,6 @@ def run(args):
     options = os.path.join(run_dir, "longshot_options.ini")
     with open(options, "w", encoding="utf-8", newline="\n") as f:
         f.write(BASE_OPTIONS)
-    env["HOS_OPTIONS_FILE"] = options
     result = {"schema": SCHEMA, "scenario": SCENARIO_VERSION, "scenario_hash": scenario_hash(), "name": args.name,
               "game": game, "save": args.save, "boot_save": bool(args.boot_save), "environment": env,
               "dropped_switches": drop_callers_switches(env), "steps": len(SCENARIO),
@@ -649,7 +652,8 @@ def drive(args, game, run_dir, env, watch, result):
     try:
         t, c = tour(), ctl()
         session = c.start_session(game, run=os.path.join(run_dir, "session"), profile="test", repo_save=args.save,
-                                  repo=ROOT, env=env, ready="bridge", timeout=FIRST_FRAME_S)
+                                  repo=ROOT, options=os.path.join(run_dir, "longshot_options.ini"), env=env,
+                                  ready="bridge", timeout=FIRST_FRAME_S)
         info = session.info()
         result.update(session=os.path.relpath(info["run"], run_dir), user=info["user"], cwd=info["cwd"],
                       log=os.path.relpath(info["log"], run_dir), pid=info["pid"])
@@ -1043,7 +1047,9 @@ def nothing_started(result, run_dir):
             v.bad("fail", "a mod system thread: %s" % name)
     for child in ev.get("children") or ():
         name = (child.get("name") or "").lower()
-        if name.startswith(RESERVED_PROCESSES):
+        if name.startswith(SANDBOX_PROCESSES):
+            v.say("the sandbox's broker, which every confined run starts: %s (pid %s)" % (child.get("name"), child.get("pid")))
+        elif name.startswith(RESERVED_PROCESSES):
             v.bad("fail", "a mod system process: %s (pid %s)" % (child.get("name"), child.get("pid")))
         else:
             v.say("a child process, not the mod system's: %s (pid %s)" % (child.get("name"), child.get("pid")))

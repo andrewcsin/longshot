@@ -217,7 +217,7 @@ the game's threads and child processes (`/proc`).
 | the mods' folder | `modcache` (the loader's note of the list's place and its unpacked packages, with mods only): no `modcache: ` log line, and no such folder in the game folder, the run's user folder or its working folder |
 | reserved names | a log line beginning with one of `RESERVED_LOG`'s names, a thread named `lsmod-<what>` (`RESERVED_THREADS`) or a child process of `RESERVED_PROCESSES`' names: none. Nothing in the game uses them yet; they are held for parts to come, whose pull requests say when they start in these words |
 
-A child process of another name is listed and does not fail the gate. Threads and children that could not be read (a
+A child process of another name is listed and does not fail the gate; so is the sandbox's broker (`longshot-broker`, `SANDBOX_PROCESSES`), which every confined run starts before it confines itself, mods or none (crash reports, links and folders opened go through it too). Threads and children that could not be read (a
 kernel without `/proc/<pid>/task/<tid>/children`, say) fail it: the gate does not pass on what it did not see. A pull
 request that starts using a reserved name changes it here and in the script's `RESERVED_LOG`, `CACHE_NAMES`,
 `RESERVED_THREADS` and `RESERVED_PROCESSES` together, and adds a positive line to `REQUIRED_LOG` if it has one to give

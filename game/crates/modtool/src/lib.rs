@@ -35,6 +35,7 @@ pub mod service;
 pub mod sources;
 mod report;
 mod scan;
+mod zip;
 
 use std::ffi::OsString;
 use std::process::ExitCode;

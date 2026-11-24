@@ -21,6 +21,8 @@ serde.workspace = true
 # (raw_value: a profile.json's values kept as their text, so what the tools do not know is written back as it was)
 serde_json = { workspace = true, features = ["raw_value"] }
 thiserror.workspace = true
+# (mod pack: a package's deflate, the archive reader's own)
+miniz_oxide.workspace = true
 # (mod check: a module's imports and the API members it uses, read by the game compiler's parser)
 oxc_allocator.workspace = true
 oxc_diagnostics.workspace = true

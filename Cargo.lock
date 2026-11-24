@@ -3014,6 +3014,7 @@ dependencies = [
  "build-core",
  "content",
  "ed25519-dalek",
+ "miniz_oxide 0.8.9",
  "mod-format",
  "mod-store",
  "mods-stamp",

@@ -110,7 +110,18 @@ mod tests {
         assert_eq!(status, IN_USE);
         assert!(hold(&d.join("bo")).unwrap().is_some(), "another profile plays at once");
         drop(first);
-        assert!(hold(&d.join("ann")).unwrap().is_some(), "free again once the first ends");
+        // (a lock is an open file description: a test running beside this one that starts a process gives the child a
+        // copy of it for the moments before its exec, so the lock lets go a few microseconds after the drop, not at it:
+        // tried again until then)
+        let mut again = None;
+        for _ in 0..200 {
+            again = ProfileLock::take(&d.join("ann")).unwrap();
+            if again.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(again.is_some(), "free again once the first ends");
         std::fs::remove_dir_all(&d).unwrap();
     }
 }

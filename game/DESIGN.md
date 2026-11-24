@@ -38,7 +38,7 @@ runtime is `game-sites`, since the builder has a crate `sites` already: the tabl
 | Crate | Path | Owns | `unsafe` |
 |---|---|---|---|
 | `guest` | `game/crates/guest` | `GuestCtx` (a guest thread's registers, borrowed for one call), `GuestPtr<T>` (a checked guest address of a `Pod` type), `GuestAddr`, vector registers. The only crate that touches guest memory. | yes, each block with `// SAFETY:` |
-| `host-sys` | `game/crates/host-sys` | The FFI to `host/game_host.h`: raw `extern "C"` declarations by the header's names, the `Ctx` layout, and thin safe wrappers (log, options, clocks, input, keys and input movies, the menus' mouse, RomFS and `.zs` reads, named locations, the host's features and C site callbacks on game sites, guest ranges, words and marks, system-region allocations, word waits and virtual cores, folders and switches), each with a `fake` branch for tests. What the header has no function for (the network engine, the controller watch, rumble, the pointer capture) answers as a host without it. | yes, FFI only |
+| `host-sys` | `game/crates/host-sys` | The FFI to `host/game_host.h`: raw `extern "C"` declarations by the header's names, the `Ctx` layout, and thin safe wrappers (log, options, clocks, input, keys and input movies, the menus' mouse, RomFS and `.zs` reads, named locations, the host's features and C site callbacks on game sites, guest ranges, words and marks, system-region allocations, word waits and virtual cores, folders and switches), each with a `fake` branch for tests. What the header has no function for yet (the network engine, the folder watch, the controller watch, rumble, the pointer capture: "Still to port" below) answers as a host without it. | yes, FFI only |
 | `oot` | `game/crates/oot` | The game itself, typed: named addresses and field offsets, `#[repr(C)]` mirrors of the game's structs, `game_call` bindings, and the game services the API reads through (flags, actors, items, camera, pad, player, state, texts, pause, spawn, attach, rays, rewards, watch). Also the core fixes. No raw offset outside `oot::layout`. | no |
 | `game-sites` | `game/crates/game-sites` | The hook-site runtime: each site's flag and slot (exported to the lifted code), handler chains, data-rule values and tables, outcome sites, retiring and reclaiming, the frame phases and the `MainThread` token. | yes: exports read by the lifted code |
 | `api` | `game/crates/api` | The mod API: the `Mod` trait, the value model, the bindings generated from the schema, every service, permissions, the undo journal, storage, settings, events, claims, the mod registry and loader. | no |
@@ -93,19 +93,21 @@ has a `// SAFETY:` line. The profile that links into the game has `panic = "abor
 | Thread | What runs there | What it may touch |
 |---|---|---|
 | the game's main thread, at the acquire phase | the mod runtime: every script callback, every native mod's `frame`, the services' frame steps, settings and permission changes, the journal | everything, through `&MainThread` |
+| the game's main thread, at a serial hook site outside the phase | a mod's own serial site's listeners, in place ("Serial in-place listeners" below) | everything, through the `&MainThread` `phase::in_place` lends |
 | any game thread, at a hook site | site handlers | its own `GuestCtx`, atomics, a handler's own `Sync` state, published tables |
-| host threads (the decoder, workers, net, the TypeScript compile at start-up) | what a service hands them | channels and `Arc`s only |
+| host threads (the decoders, workers, the folder watch, the TypeScript compile at start-up) | what a service hands them | channels and `Arc`s only |
 | the renderer's threads (the menu) | reading published snapshots, setting a setting | `api::settings::Published`, atomics |
 
 `game_sites::MainThread` is a zero-sized token that is neither `Send` nor `Sync`. Only the frame phase creates one, on the
-main thread, for the length of the phase; tests make one with `MainThread::for_tests()` (feature `test-support`).
+main thread, for the length of the phase (and `phase::in_place`, for a serial site's visit on that same thread);
+tests make one with `MainThread::for_tests()` (feature `test-support`).
 Every service method that needs the main thread takes `&MainThread` (or a `ModCx`, which holds it), so calling one from
 a site handler or a host thread does not compile. State that the main thread owns lives in a `MainCell<T>`, which is
 `Sync` but lends its value only to a holder of the token.
 
 A site handler gets a `&mut GuestCtx` and nothing else. What it reads is either its own atomics or a table published
 whole (an `Arc` swapped in, the old one retired). Rules a script sets reach the game this way: never a script call on a
-game thread.
+game thread, but a mod's own serial site reached on the main thread.
 
 ## Site chains
 
@@ -274,6 +276,666 @@ The CRT and colour-vision system mods publish a `Crt` or `ColourVision` pass thr
 effect is a `Shader` pass. Today's C++ stays where it is: the renderer's CRT and colour-vision code reads its
 parameters from the list instead of from `opts`. No renderer code is rewritten here.
 
+## Still to port
+
+The parts of the mod API the Rust does not have yet, designed here for whoever builds them. The players' guides
+(`assets/modding/docs/`) are the contract: every limit, error and order below is theirs or the C's, unless a line says
+"Changed from the C". Each part names its module, its state, its threads, its new `game_host.h` and `game.h`
+functions (exact C), and what it deletes. The C named is the mod API branch's (`host/modapi/`, `host/broker_net.c`,
+`host/mod_watch.c`, `host/game/pad.c`), read for the behaviour; only host C (the network engine, the folder watch, the
+pad hook) comes into this tree, and then as the host's.
+
+What the parts share:
+
+- **The engine's new methods** are `api::script::ScriptHost`'s, each with a default that does nothing (as the ones
+  there), so `api` builds before `script` takes them. `NativeSpec` members are added to `script::NATIVES` as their
+  service side lands; the sources' tests for a missing member then pass by themselves.
+- **`CallHost` grows two methods**, which the engine implements for the running call: `fn charge(&mut self, bytes:
+  usize) -> Option<HeapCharge>` (bytes counted against the calling mod's heap, `None` when they do not fit; the
+  `HeapCharge` gives them back when dropped, from any thread: it holds an `Arc` of the mod's `HeapCounter`) and `fn
+  fault(&mut self, at: &str, what: &str)` (a fault of the calling mod's, counted as a thrown error is, without
+  throwing).
+- **A native member that answers with a promise** (`load`, `call`, `netConnect`, `netFetch`) makes it with
+  `cx.host.promise()`, and the together step settles it. `NativeSpec` gains `rejects: bool`: set, an `Err` the call
+  returns is a promise rejected with it in the caller's runtime (its reactions this callback's jobs), not a throw, so a
+  `mod:` import's function always answers a promise, as `together.c`'s `rejected_now` did.
+- **The together step** (`Services::together_step`) runs in `Services::frame` after `game_events_step`, and the UI's
+  `ui_update_end` after it. *Changed from the C's Rust port:* the writes, memory and actor-writes steps and the
+  journal's frame move to after `ui_update_end`, where the C's `on_update` had them, so what an export, an event's
+  listener or a flush asks to write is made in the same frame.
+- **A mod's stop** (`Services::mod_stopped`) calls each new service's `*_gone(id)`, which clears its per-mod state;
+  everything a mod set up that outlives the call is a journal `Live`, undone with the rest.
+
+### 1. Mod-to-mod exports and calls
+
+`api::services::together` (`together.rs`), its state `TogetherService` in `Services::together`
+(`RefCell`, main thread):
+
+```rust
+pub(crate) struct TogetherService {
+    queue: VecDeque<Queued>,                 // calls, answers and loads, in the order made
+    later: VecDeque<Queued>,                 // those whose caller's frame budget was spent: first next frame
+    emits: VecDeque<Emit>,                   // events emitted, in order
+    registries: Vec<Registry>,               // by name; Longshot's seven made at the start
+    awaiting: BTreeMap<u64, Awaiting>,       // exports whose answer is a promise still pending, by key
+    mods: BTreeMap<ModId, ModTogether>,      // listens, emits this frame, live keys of its entries
+    resolved: BTreeMap<ModId, Arc<ModManifest>>,   // what an import or a call links against (below)
+}
+pub enum Queued {
+    Call { caller: ModId, callee: ModId, name: String, args: Json, promise: u64, raw: bool,
+           charge: Option<HeapCharge> },
+    Answer { caller: ModId, callee: ModId, name: String, promise: u64, result: Result<Json, ApiError>, raw: bool,
+             charge: Option<HeapCharge> },
+    Load { caller: ModId, callee: ModId, promise: u64 },
+}
+```
+
+A failed call's `ApiError` is a `ModCallError` (fields `mod`, the callee, and `reason`: `not-running`, `no-export`,
+`value`, `threw`, `refused`; `ApiError::mod_call(callee, reason, message)`), or the API's own error the export threw
+(by its `name`, but `HostError` and `ModCallError`), its class and fields kept.
+
+**Values cross as JSON text.** A call's arguments (an array, a trailing `undefined` left out, at most 16), an answer
+(`undefined` is `null`), an event's data and a registry entry are converted by the adapter as any API value (the
+storage's rules: no function, class instance, `Map` or `undefined` inside) and written as `api::value::Json`, at most
+`VALUE_BYTES` (256 KiB). The receiving runtime parses the text itself (`JS_ParseJSON`): no `Value` tree is built on the
+way. A value refused is `ModCallError` `value` for a call or an answer, `ArgumentError` for an event or an entry.
+
+**The native members** (group `Together`, each refused in a worker with `ContextError` "longshot/mods X: a worker has
+no mods API", as `CallCx::main` does): `load(id)` and `call(id, name, args)` return a promise (`cx.host.promise()`);
+`listen(name, on)`, `emit(local, data)`, `regAdd(name, entry)` (the entry's number), `regRemove(name, n)`,
+`regList(name)` (`[{mod, entry}]` in load order, then the order added), `regWatch(name, on)`. The engine's own
+`caller()` is the calling mod's id while an export runs (`ModState::caller`, set for its synchronous part), and
+`callerHas(p)` asks `Services::holds_by_name(caller, p)` (a `net:<origin>` too); both answer as now outside a call.
+
+**`mod:` imports.** `script::modules` resolves `mod:<id>` through `Services::import_ok(importer, id) ->
+Result<Vec<String>, String>`: refused in a worker and in the content module, and unless `id` is a required or unordered
+dependency of the importer's manifest, or an optional one on a system mod (the build's table: its exports are known
+while it is off); the answer is the callee's `exports`. The module is synthetic (`ModuleKind::Synthetic`), each export a
+function of the import's id and name over the `call` path. `resolved` holds the manifest of every mod the resolver
+chose and of every system mod of the build's table, set by the loader after each resolve
+(`Services::set_resolved`).
+
+**Two runtimes on one thread.** The step crosses runtimes through these new `ScriptHost` methods; the service holds no
+borrow across them:
+
+```rust
+/// What is left of a mod's budget for what it asks of other mods: min(CALLBACK_NS, MOD_FRAME_FAULT_NS - its frame's
+/// time), 0 when spent.
+fn caller_left_ns(&self, id: &ModId) -> i64 { 0 }
+/// An export called in the callee's runtime, under `budget_ns`, with `caller` set; its time moved from the callee's
+/// frame to the caller's, and a fault for time or memory (in the call or in its answer's conversion, at least 1 ms
+/// left for that) charged to the caller ("a call of another mod's export").
+fn export_call(&mut self, main: &MainThread, services: &mut Services, call: &ExportCall<'_>) -> ExportOutcome {
+    ExportOutcome::NotRunning
+}
+/// A promise of `id`'s settled now (a `Value::Json` parsed in its runtime, `Value::Bytes` made a `Uint8Array`), its
+/// reactions run under the callback budget. `false`: `id` is not running.
+fn settle_now(&mut self, main: &MainThread, services: &mut Services, id: &ModId, promise: u64,
+              result: Result<Value, ApiError>) -> bool { false }
+/// `ns` of CPU time moved onto `id`'s frame (what the step spent on its behalf: an emit's copies).
+fn charge_ns(&mut self, id: &ModId, ns: i64) {}
+
+pub struct ExportCall<'a> {
+    pub caller: &'a ModId, pub callee: &'a ModId, pub name: &'a str, pub args: &'a Json,
+    pub key: u64,          // names the call while its answer is a pending promise
+    pub budget_ns: i64,    // caller_left_ns(caller)
+}
+pub enum ExportOutcome { Answered(Result<Json, ApiError>), Pending, NotRunning }
+```
+
+`ExportCall::key` names the call when its answer is a promise still pending: the engine attaches `then` reactions in
+the callee's runtime that call `Services::together_answer(key, result)` when it settles (a job, on the main thread, the
+services lent), which queues the answer while `awaiting` still has the key. The export is read from the entry's
+namespace (`ModState::exports`); none there is `no-export`, a throw is `threw` (or the API's own class it threw), a
+fault of the callee's own is `threw` with its stop's reason.
+
+**The step** (`together_step`): the network's events (§2), then the workers' messages (`scripts.workers`, moved here
+from `runtime::frame`), then at most 8 rounds while anything waits. Each round delivers the emits in order
+(`scripts.deliver(to, "event", [name, data, from])`, the listeners in load order), tells each watcher of a registry
+that changed (`"registry", [name]`), then runs the queue: a call goes to `export_call` with `caller_left_ns(caller)`
+(0: it waits in `later`), an answer to `settle_now` (its caller's budget spent: `later`), a load settles with the
+callee's export names or `null`. What a round's callbacks emit, change or call is the next round's.
+
+**Fault charging.** The caller pays: an export's CPU time, its answer's conversion (a getter, a `then`), and the copy
+of an emit to each listener (the step times each `deliver` and gives it to the emitter with `charge_ns`). A call or an
+answer of a caller with no budget left waits for its next frame. What waits in the service (a call's arguments, an
+answer, an event's data) holds a `HeapCharge` of its sender's, given back when it is delivered or dropped.
+
+**Game data stays on the PC** (spec 12.5). `Services::raw_data(id)`: its manifest holds `memory.read` or `romfs.read`
+(in either list). `Services::has_net(id)`: granted any origin, `net:*`, or a permission whose `off_pc` is set. A call
+from a raw mod to a net mod, its answer or error to a net caller (text and fields dropped), its events to a net
+listener and its entries to a net lister are refused (`ModCallError` `refused`, or not delivered).
+
+**A mod's stop.** `regAdd`, `listen(on)` and `regWatch(on)` each make a journal `Live` whose undo takes the entry, the
+listen or the watch away (marking the registry changed); `regRemove`, `listen(off)` and `regWatch(off)` end it with
+`live_done`. So the journal takes a stopped mod's registrations down with its other effects. `together_gone(id)`
+clears what is queued: its own calls, answers and emits dropped (their charges with them), calls to it and awaited
+answers from it answered `not-running` ("X stopped before it answered"), its `mods` entry gone. Its exports go with
+its runtime: a later call is `not-running`. A registry it made stays (other mods' entries in it).
+
+| Limit | Value | Error |
+|---|---|---|
+| a call's arguments, an answer, an event's data | 256 KiB as JSON | `ModCallError value`, `ArgumentError` |
+| a registry entry | 64 KiB as JSON | `LimitError` |
+| calls, loads and connections waiting for an answer, a mod | 256 (`script::limits::PROMISES`) | `LimitError` |
+| events a mod emits a frame; event names it listens to | 256; 256 | `LimitError` |
+| registries in all; made by one mod | 4096; 16 | `LimitError` |
+| a mod's entries in one registry; in all registries | 256; 1 MiB as JSON | `LimitError` |
+| arguments of a call | 16 | `ArgumentError` |
+| rounds a step | 8 | (the rest wait) |
+
+Names: an event's or registry's own part is a lower-case letter, then letters and digits, at most 64; a full name is
+`<owner>/<name>:<local>`; Longshot's registries are `keybinds`, `hud`, `markers`, `commands`, `items`, `locations`,
+`actors`. A mod's registry exists once it adds to it or watches it (`ArgumentError` "no such registry" before).
+
+### 2. The together step's network and IPC
+
+`api::services::net` (`net.rs`): the game's side of `longshot/net` and `longshot/ipc`, over the host's engine.
+`NetService` in `Services::net` (main thread):
+
+```rust
+pub(crate) struct NetService {
+    conns: BTreeMap<u32, Conn>,              // by the game's number (never 0), every mod's
+    mods: BTreeMap<ModId, NetMod>,           // its number for the engine, granted, the rate windows, ipc tries
+    gone_until: i64,                         // the engine went: no link before this (now + 10 s)
+}
+struct Conn { owner: ModId, kind: Kind, promise: u64, opened: bool, dead: bool, url: String, fetch: Option<Fetched> }
+struct NetMod { no: u32, granted: bool, second: i64, sent: usize, ipc_second: i64, ipc_sent: usize,
+                tries: VecDeque<i64> }   // the last 40 connects' times (ms)
+```
+
+Its natives (group `Together`, refused in a worker with `ContextError`): `netConnect(url, protocols)` and
+`netFetch(url, method, headers, body, timeout)` (promises), `netSend(conn, data)`, `netClose(conn, code, reason)`,
+`netLimits()`, `ipcConnect(endpoint)` (a number at once, no promise), `ipcSend(conn, bytes)` (`false` once closed),
+`ipcClose(conn)`, `ipcConnected(conn)`, `ipcLimits()`, `ipcPid()` (`std::process::id()`). `has("net")` is
+`hos_net_available(HOS_NET_WEBSOCKET)`, `has("ipc")` is `hos_net_available(HOS_NET_IPC)`. The checks are the C's
+(`net.c`): the origin granted (`permission::origin_of`; else `PermissionError` with `net:<origin>`), the scheme
+(`wss:` for connect, `https:` for fetch; else `ArgumentError`), the headers and method (`bnet_headers_ok`,
+`bnet_method_ok`, ported beside `origin_of`), the limits, `ipc` held with the endpoint declared
+(`permission::ipc_pattern_ok` and its match). A grant is sent before a mod's first connection and again when its
+grants change (`Services::net_regrant(id)`, from the permission service).
+
+At the together step `net_step` polls at most 512 events (`hos_net_poll`), settles promises with `settle_now` and
+delivers the rest (`net-message` (conn, text, bytes), `net-close` (conn, code, reason, error), `ipc-open`, `ipc-data`,
+`ipc-closed`), as `net.c`'s `on_event`. The engine gone (`-1`): every connection ends (`net-close` 1006 or a rejection
+`unavailable`, `ipc-closed`), every grant is marked unsent, and no link is asked for for 10 s. `net_gone(id)` closes
+its connections (1001, "the mod stopped") and withdraws its grant (`hos_net_grant` with nothing).
+
+| Limit (per mod) | Value | Error |
+|---|---|---|
+| sockets and requests at once | 8 | `LimitError` |
+| a message, a request's or a response's body | 1 MiB | `LimitError` |
+| bytes sent a second | 1 MiB | `LimitError` |
+| a URL; request headers | 2048 bytes; 16 KiB | `ArgumentError` |
+| a fetch's timeout | 30 s by default, at most 120 s | (clamped) |
+| a protocol | a token of at most 63 bytes, 16 of them | `ArgumentError` |
+| IPC connections; a send; bytes a second | 4; 64 KiB; 256 KiB | `LimitError` |
+| IPC connects | 40 in 10 s; each waits 2 s | `LimitError` |
+
+`NetError`'s fields are `url` and `reason`: `refused`, `address`, `redirect`, `failed`, `timeout`, `limit`,
+`not-text`, `unavailable` (`HOS_NET_E_*` by name).
+
+**The host's side.** `host/broker_net.c`, `broker_net.h`, `broker_net_frame.h`, `broker_grants.c/h` and
+`ipc_endpoint.h` come from the mod API branch unchanged but for one line: `bnet_ipc_allowed` reads the build's
+system mods' endpoints from `game_system_ipc` (below) instead of `modapi/system_mods.h`. The engine reads the game's
+messages on one thread and runs each connection on a thread of its own: TLS by the system's libcurl on Linux (loaded
+with `dlopen` at the first use, curl 7.86 or later for WebSockets; each host's checked address pinned with
+`CURLOPT_RESOLVE`), WinHTTP on Windows (8 or later); IPC over `AF_UNIX` sockets on Linux and named pipes on Windows,
+with no TLS library. It checks every rule again whatever the game asks. When the sandbox confines the game the engine
+runs in the broker process and the game has no network; otherwise on a thread of the game's. A new
+`host/net_link.c` holds the one link and gives the game these (`game_host.h`):
+
+```c
+/* ---- the mods' network and local IPC (host/net_link.c, over host/broker_net.c's engine). Called by the game side at
+   the acquire phase, one call at a time; none waits on the network. The link to the engine is opened at the first
+   grant or open (the broker's channel in a confined game, else the in-process engine's thread), never before. Strings
+   and bytes given are copied before the call returns */
+enum { HOS_NET_FETCH = 0, HOS_NET_WEBSOCKET = 1, HOS_NET_IPC = 2 };
+enum { HOS_NET_OK = 0, HOS_NET_E_REFUSED = 1, HOS_NET_E_ADDRESS = 2, HOS_NET_E_REDIRECT = 3, HOS_NET_E_FAILED = 4,
+       HOS_NET_E_TIMEOUT = 5, HOS_NET_E_LIMIT = 6, HOS_NET_E_UNAVAILABLE = 7 };
+enum { HOS_NET_EV_OPENED = 1, HOS_NET_EV_DATA = 2, HOS_NET_EV_CLOSED = 3 };
+typedef struct HosNetEvent {
+    int type;                  /* HOS_NET_EV_* */
+    uint32_t conn;
+    int result;                /* HOS_NET_OK or HOS_NET_E_* */
+    int status;                /* (OPENED, a fetch) the HTTP status */
+    int code;                  /* (CLOSED, a WebSocket) the close code, 1006 when not closed cleanly */
+    int binary;                /* (DATA) a binary message (an IPC connection's bytes always are) */
+    char *url, *headers, *protocol, *reason;   /* the host's, or NULL: headers "name: value\n", names lower case */
+    uint8_t *data;             /* (DATA) the host's */
+    size_t len;
+} HosNetEvent;
+/* Whether that kind can be had here: 1 or 0 (a fetch or a WebSocket needs libcurl or WinHTTP, or the broker) */
+int hos_net_available(int kind);
+/* What mod (the game's number, never 0) may reach: its id ("owner/name"), any origin, net.lan, its granted origins
+   ("wss://host[:port]", lower case) and its IPC endpoints' patterns; n 0 and any 0 withdraws it. The broker holds it to
+   the mod's own mod.json (a raw-data manifest is granted nothing). 1 sent, 0 no engine */
+int hos_net_grant(uint32_t mod, const char *id, int any, int lan, const char *const *origins, int norigins,
+                  const char *const *ipc, int nipc);
+/* A connection: kind, url (an endpoint for IPC), a fetch's method, headers and body, a WebSocket's protocols ("a, b"),
+   timeout_ms (a fetch's whole request, a handshake, an IPC connect). 1 sent (an OPENED event answers), 0 no engine */
+int hos_net_open(uint32_t mod, uint32_t conn, int kind, const char *url, const char *method, const char *headers,
+                 const char *protocols, const uint8_t *body, size_t body_len, uint32_t timeout_ms);
+/* A WebSocket message or an IPC connection's bytes, queued in order: 1, 0 no engine */
+int hos_net_send(uint32_t conn, int binary, const uint8_t *data, size_t n);
+/* A connection closed (a WebSocket with code and reason, at most 123 bytes; a fetch abandoned): a CLOSED follows */
+int hos_net_close(uint32_t conn, int code, const char *reason);
+/* The next event without waiting: 1 (*ev filled: free it with hos_net_event_free), 0 none now, -1 the engine went
+   (once: every connection with it, and no new link for 10 s). Every connection's events end with one CLOSED */
+int hos_net_poll(HosNetEvent *ev);
+void hos_net_event_free(HosNetEvent *ev);
+```
+
+The game side copies an event's strings and bytes and frees it at once. `hos_close_finish` closes the link and waits
+for the engine's threads (at most 2 s, `bnet_shutdown`): the game side has no shutdown call. `host-sys` binds them as
+`host_sys::net` (`available`, `grant`, `open`, `send`, `close`, `poll -> Poll::{Event(NetEvent), None, Gone}`), its
+`fake` an in-memory engine a test scripts.
+
+**The sandbox's rule.** A manifest holding raw game data (`memory.read`, `romfs.read`) with a way off the PC (`net:`,
+`net.lan`, `session`, `ipc`, `discord.status`) is refused by the manifest reader (as now); values never cross from a
+raw mod to a net mod (§1); the broker's engine, reading each mod's `mod.json` itself, grants such a manifest nothing.
+A confined game reaches the network only through the broker.
+
+`game.h` gains, for the engine (the broker too: it is the same binary, and reads the table, not the game's memory):
+
+```c
+/* The build's system mods' IPC endpoints' patterns (their mod.json's "ipc"), the only endpoints the network engine
+   opens: pattern i (static), 0 past the last. Any thread, any process */
+int game_system_ipc(int i, const char **pattern);
+```
+
+### 3. The UI channel, the inspector and the switches
+
+**The UI.** `api::services::ui` (`ui/mod.rs`, with `tree.rs` (a mod's arena), `ops.rs` (a batch checked and applied),
+`props.rs` (the elements and their props, `ui.c`'s table), `canvas.rs` (draw lists), `images.rs`, `snapshot.rs`). Its
+state `UiService` in `Services::ui`: a `ModUi` a mod (nodes by the mod's ids, props and texts, mounts, slots, its
+images, its `onEvents` and `requestFlush` callbacks, its first flush done or not), the events waiting, and the last
+snapshot's serials. Its natives (group `Ui`): `commit(ops)` (an array or its JSON text, at most 1 MiB; `true` applied,
+`false` refused: the batch is checked op by op with an undo, applied whole or not at all, and a refusal is a fault
+through `cx.host.fault("longshot/ui commit", "op 3 (insert): ...")`), `onEvents(fn)` and `requestFlush(fn)` (kept
+callbacks, one each, let go with the mod). Its points in `Services::frame`: `ui_frame_begin` before the `frame` event
+(each mod's events of the last frame to its `onEvents`, `[[nodeId, eventName, payload], ...]`, through `call_kept`),
+`ui_update_end` after the together step (each mod's `requestFlush` callback once, in load order; one asked during it is
+the next frame's; a mod's first flush may run 50 ms, not counted in its frame), and `ui_frame_end` at the frame's end
+(a new snapshot when anything changed). The caps are `ui.h`'s (`MODUI_*`: 2000 nodes, 4 windows, 8 HUD roots, 64 World
+roots, 16 slot fills, 64 slots, depth 64, 4 KiB a text, 8 KiB a node's props, 256 events waiting, the canvas caps).
+A mod's mounts are a journal `Live`: its stop unmounts them, and `ui_gone(id)` gives its arena back.
+
+The snapshot crosses to the renderer as `ui.c` built it: one immutable block in the layout of
+`gpu/vk/modui_snapshot.h` (`MKWVK_UI_SNAPSHOT_VERSION` 10), which joins this tree with the renderer's mod UI
+(`gpu/vk/vk_modui.cpp`, `modui_layout.cpp`) from the mod API branch, unchanged. `api` builds a typed
+`ui::Snapshot` (`Arc`) and hands it to a new host trait, `UiSink: Send + Sync { fn publish(&self, s: Arc<Snapshot>);
+fn take_events(&self) -> Vec<UiEvent>; }` in `Hosts`. `longshot-game::ui` implements it: it writes the block
+(`#[repr(C)]` mirrors of `MkwVkUiSnapshot`, `MkwVkUiNode`, `MkwVkUiSurface`, `MkwVkUiMod`, `MkwVkUiImage` and the
+draw lists, one allocation with every string in it, and a layout test against the header's sizes and offsets) and
+publishes it with an atomic exchange. `game.h`:
+
+```c
+struct MkwVkUiSnapshot;   /* (gpu/vk/modui_snapshot.h) */
+struct MkwVkUiEvent;
+/* The mods' UI to draw: the newest snapshot, the one returned before until a newer one is published (the older one
+   then goes back to the game side, freed at its next build on the main thread). NULL while no mod has mounted
+   anything; one relaxed load while nothing changed. The renderer's thread that presents, one caller */
+const struct MkwVkUiSnapshot *game_ui_snapshot(void);
+/* An event of the renderer's for the mod that owns a node, copied (its text too) for the next frame: at most 256
+   waiting, the rest dropped and counted. Any thread */
+void game_ui_post(const struct MkwVkUiEvent *event);
+```
+
+A returned block goes on a lock-free stack (pushed by the renderer's thread, taken whole by the main thread with one
+swap), so `game_ui_snapshot` never blocks. Events are kept under a `Mutex` the renderer holds for one copy.
+
+**Images.** An Image's `src` or a canvas's image names a PNG of the mod's folder. One decoding thread
+(`lsmod-images`, made at the first image, `hos_thread_background()` at its start) reads and decodes with
+`content::assets::png::decode_rgba`; the main thread takes results at `ui_frame_end`, so a snapshot's view of an image
+never changes. A file past 4 MiB, a side past 2048, an image past 4 MiB decoded, a missing file or not a PNG fails
+(its place shown, logged once), not refused; 64 files a mod, 16 MiB decoded a mod (the image that would pass it fails).
+The snapshot holds its images' pixels (`Arc<[u8]>`) until it is freed. `game_host.h` gains:
+
+```c
+/* (host/hos_thread.c) The calling thread runs below the game's: below normal priority on Windows, nice 10 on Linux */
+void hos_thread_background(void);
+```
+
+**The inspector, `logs`, `restart`, `setEnabled`, `reload`.** `api::services::inspect`, natives of group `Together`:
+`inspect()` and `logs(id)` (`mods.inspect`), `restart(id)`, `setEnabled(id, on)` and `reload(id)` (`mods.control`);
+both permissions are a system mod's alone (`PermissionError` otherwise; the loader refuses a player's mod that asks).
+Its state:
+
+- **the last lines** (`LogRings`, an `Arc<Mutex<..>>`, any thread: a worker's lines are its mod's): 64 mods, 50 lines
+  each (4000 in the test mode), 240 bytes a line cut at a character's start, at most 100 a second a mod; fed by the
+  `log` service and the engine's `InspectLog` (faults and stops). The control bridge's `mod_logs` reads the same rings.
+- **the view** (`InspectView`): each row of the loader's (state, why, system, required, live, `canRestart`,
+  `canReload`), the script's numbers (`QuickJsHost::stats` and `inspect`: frame times, history, faults, warnings,
+  `lastSlow`, heap, subscriptions), its UI's nodes and its claims, set by `longshot-game::runtime` after the loader's
+  frame, and only while a mod holding `mods.inspect` runs. `inspect()` gives the same frozen value for the rest of a
+  frame (`cx.result_key`).
+- **the asks** (`ControlAsk::{Restart(id), SetEnabled(id, on), Reload(id)}`), queued and taken by
+  `longshot-game::runtime` after the services' frame: `Loader::restart`, `Loader::control_set`, `Watch::request`
+  (§4). An id the loader has no row of is `ArgumentError`; a reload of what is not a folder script mod is refused with
+  why.
+
+### 4. Hot reload and settling in parts
+
+**The watch.** `api::watch` (`watch.rs`), from `host/modapi/watch.c`. `HOS_MODS_WATCH` stays a switch (an A/B one,
+`gpu/vk/switches.def`): `0` off, `poll` a walk every 2 s, else the system's notices. One thread, `lsmod-watch`, made
+at the loader's start (with no mods too, so a mod the launcher adds is found), waits on the notices of the mods folder
+and `mods.json`'s folder and sleeps while nothing changes. It places each notice by its path in a table under a
+`Mutex` (256 folders): a script folder mod's files (`dev.md`'s rule: not dot files, `node_modules`, nor `src/` or
+`test/` at the top unless the entry is there; due once quiet 0.3 s and its files' hash (name, size, time; 4096 files)
+changed); a served folder's `romfs/` or `patches/`, or any file of one with a content module (the layers rebuilt);
+anything else (a folder made, moved or deleted, a package, `mod.json`, `exefs/`, `native/`, `sites.toml`, `cheats/`:
+the mods folder looked at again); `mods.json` (read again). An overflow is a look at everything once.
+`Watch::frame(&self, main) -> Due` hands the main thread what is due; `Watch::request(id)` (the inspector's Reload,
+`mod_reload`), `Watch::all()` (Shift+F8: every watched folder mod; read at the acquire phase from `key_down`, an edge,
+never while the input is not the game's) and `Watch::hold(on)` (a co-op room holding the mods) are any thread's.
+
+The OS part is the host's: `host/mod_watch.c` and `mod_watch.h` from the mod API branch, unchanged (inotify on
+Linux, `ReadDirectoryChangesW` on Windows; game-free), re-exported by `game_host.h` (`#include "mod_watch.h"`) and
+bound by `host_sys::watch`. Its functions, as that header has them:
+
+```c
+typedef struct ModWatch ModWatch;
+enum { MOD_WATCH_ROOT, MOD_WATCH_LIST, MOD_WATCH_OVERFLOW };
+typedef void ModWatchFn(void *user, int what, const char *rel);
+typedef struct ModWatchStats {
+    int root_notify, list_notify, dirs, overflows;
+    int64_t notices, wakeups;
+    size_t bytes;
+} ModWatchStats;
+ModWatch *mod_watch_open(const char *root, const char *list_file, int max_dirs, int force_poll);   /* max_dirs 8192 */
+int mod_watch_wait(ModWatch *w, int timeout_ms, ModWatchFn *fn, void *user);   /* the watch thread's alone */
+void mod_watch_wake(ModWatch *w);                                                /* any thread */
+void mod_watch_stats(const ModWatch *w, ModWatchStats *out);
+void mod_watch_close(ModWatch *w);
+```
+
+**A reload** (`Loader::reload(main, services, scripts, id, Reason::{Files, Request})`), at the end of a frame: the
+mod's `dev.reloading` (order 17, to it alone, `{reason: "files" | "request"}`); its `dev.keep` values taken as JSON as
+the instance holds them now (a new `ScriptHost::take_kept(&mut self, id) -> Vec<(String, Result<Json, String>)>`: a
+value that cannot be JSON keeps its last copy, logged); then the stop of a switch, without `lifecycle.stopping`, its
+writes asked by the `dev.reloading` listener dropped (`writes_drop(id)`); then at the next frame a start from its
+files in a new runtime (`script runtime: <id>: reloading (its files changed)`), its manifest not read again, with the
+grants of now. `dev.keep` hands the values to the new instance (`Dev::kept`). A failed or stopped watched mod starts
+again at its next change. A package replaced is unpacked again and reloaded when its switch is live and its
+`mod.json` the same; otherwise its row says to restart. The layers' rebuild is `content::layers`' (a copy
+published), and offers the map's reload: `api::services::reload` (from `reload.c`: the map entered again through its
+destination and Link put back; dev mode does it at once).
+
+The control bridge's `mod_reload` (`{"cmd":"mod_reload","mod":id}`) answers `{}` when queued, or `{"code":"refused",
+"why"}` for no such mod, one that is no folder script mod (a package or a system mod), or 32 waiting already.
+
+**Settling in parts.** `api::call::Settlements` takes an answer in parts, so no one large answer (a map's placements)
+is parsed whole on the main thread:
+
+```rust
+impl Settlements {
+    /// A part of `id`'s answer, from any thread: `json` is a JSON array whose members follow the parts before it; at
+    /// `last` the promise resolves with every part's members. A rejection after parts drops them.
+    pub fn part(&self, id: u64, json: Json, last: bool);
+    /// The bytes settled and not yet handed to the mods (a reader waits past its own bound).
+    pub fn pending_bytes(&self) -> usize;
+    /// Told on the main thread: `gone(id)` when a promise is let go unsettled (its mod stopped), `taken()` after a
+    /// settle took answers. One pair (the content reader's).
+    pub fn set_hooks(&self, gone: Box<dyn Fn(u64) + Send + Sync>, taken: Box<dyn Fn() + Send + Sync>);
+}
+```
+
+The queue holds `Settled::{Whole(ApiResult<Value>), Part { json: Json, last: bool }}`. The engine's `settle` parses
+each part in the mod's runtime and appends its members to the promise's array (defined, not set: no setter runs); each
+part counts as one settlement in the frame's 64 or 2 ms. A part that does not fit in the mod's heap rejects the
+promise with `LimitError` ("the answer does not fit in the mod's heap (64 MB): ask for less") and lets the parts go.
+`longshot-game::reader` sends a map's placements in parts of 64 KiB, waiting while `pending_bytes` is past 8 MiB
+(woken by `taken`), and stops a read whose promise is `gone`.
+
+### 5. Serial in-place listeners and engine rows
+
+*Changed from the C's Rust port, back to the C:* a mod's own **serial** site reached **on the game's main thread**
+runs its listeners there and then, inside the game's code; the visit's registers are written back from a filter's
+draft, and its answer is the site's. A worker site, or a serial one reached on another thread, is recorded and told at
+the next frame, as now.
+
+- **The token.** `game_sites::phase::in_place<R>(f: impl FnOnce(&MainThread) -> R) -> Option<R>` is the second and
+  last maker of a `MainThread`: `Some` only on the acquire phase's thread (`on_thread(Phase::Acquire)`), outside the
+  phase's run and outside another `in_place`. `longshot-game` takes the runtime with `runtime::with`'s `try_lock`:
+  held (a script's host call reached the site) is a missed visit, counted, answering 0.
+- **The visit.** `HooksService::visit_now(main, scripts, row, visit: &mut Visit) -> Answer`: an event's listeners get
+  a frozen record of the named arguments (`call_kept`, under the callback budget, `at` "its hook site <name>"); a
+  filter's get a sealed draft and the answer so far through a new `ScriptHost::hook_filter(&mut self, main, services,
+  id, cb, draft: Value, answer: bool, at: &str) -> Option<(Value, Option<bool>)>` (the draft as the listener left it,
+  and its answer: `None` passes the answer on). A field of the wrong type is a fault and nothing is written. Two mods'
+  rows on one slot are one chain, each row's listeners in turn.
+- **How the dispatcher reaches it.** `api` cannot reach the runtime, so `Hosts` gains `in_place: Option<Arc<dyn
+  InPlace>>`, `trait InPlace: Send + Sync { fn visit(&self, row: usize, visit: &mut Visit) -> Option<Answer>; }`
+  (`None`: not on the main thread, or missed: record it). `longshot-game` implements it as
+  `phase::in_place(|main| runtime::with(main, |main, rt| rt.services.visit_now(main, &mut rt.scripts, row, visit)))`.
+  The mod-site handler (`modsite::set_handler`) tries it for a serial row before recording.
+- **Engine rows** (a row whose `engine` column names one of the game's sites, `site = "items.pouchAdd"`): its first
+  listener adds a `Handler::Shared` closure to that site's chain (`chain::add(site, chain::order::MOD + load order,
+  ..)`), its last one gone removes it (the `Retired` guard kept until the grace period, as for every handler). The
+  closure reads the row's arguments from the `SiteCx`'s registers; on the main thread at a serial filter it runs the
+  listeners in place and passes their answer to the next mod's handler of the site (a thread-local note), else it
+  records the visit; either way it runs the rest of the chain with `cx.next()`, and the last answer given is the
+  site's. Two mods answering in one chain, or a mod's answer over the game's own where they differ, is a clash: said
+  once in the log (`chain::ClashFn`), and each mod's row names the site and the other side. An outcome site refuses the
+  handler (`SiteError::Outcome`): the row is listed with that note and never hooked.
+
+### 6. Audio streaming and Ogg
+
+**`lewton`**, not stb_vorbis: a pure, safe Rust decoder whose packet reader decodes a stream a block at a time and
+seeks by granule, which streamed voices need, with no C to vendor or `unsafe` to wrap. (`lewton` 0.10 with its `ogg`
+dependency; a one-line reason in the commit, as the libraries' rule asks.)
+
+`longshot-game::hosts::Ogg` implements `AudioDecode` (a whole file, ≤ 16 MiB) and a new trait for streams:
+
+```rust
+pub trait AudioStreams: Send + Sync {
+    /// A streamed file checked (Ogg Vorbis, 1 or 2 channels, 8000 to 192000 Hz): a decoder over its bytes, or why not.
+    fn open(&self, file: Arc<[u8]>) -> Result<Box<dyn StreamDecoder>, String>;
+}
+pub trait StreamDecoder: Send {
+    /// Its channels, rate, and frames (`None`: the last page gives no length).
+    fn info(&self) -> StreamInfo;
+    /// Up to `frames` frames, interleaved stereo at `RATE`, appended to `out`: how many (0 at the end).
+    fn read(&mut self, out: &mut Vec<f32>, frames: usize) -> Result<usize, String>;
+    /// Back to the start (a looping voice).
+    fn rewind(&mut self) -> Result<(), String>;
+}
+```
+
+The length is the last Ogg page's granule position (the file scanned back from its end for `OggS`). `audio_mix`
+streams as `audio_mix.c` did: a streamed sound keeps its file's bytes (`Arc<[u8]>`, counted against its mod's 32 MiB),
+each of its voices gets a stream (a decoder of its own and a ring of 1.5 s), the decoding thread makes them (a voice
+waits for its first block), tops each ring up 4096 frames at a time with no lock held, rewinds a looping one, and frees
+a stream whose voice ended; the mixer reads a ring by the frame's number and gives silence on an underrun (counted).
+With a stream live the decoding thread wakes every 10 ms and when the mixer has used half a ring. Limits: a streamed
+file 32 MiB, 8 streamed voices a mod, 64 in all. `has()` and the guide's "Streaming long music" hold as written; the
+stand-in line in `game/README.md` goes.
+
+### 7. Batch `--mod-tests`
+
+`longshot-game::mod_tests` drives the test mode over the live run's runner (`QuickJsHost::start_tests`, one run at a
+time: a live `mod_test` in the test mode is refused, "the game runs its test mode").
+
+- **The start.** `game.h` gains `int game_start_args(int argc, char **argv);`: the host's main calls it after
+  `game_mod_tool` returned -1, before the options file, the sandbox and the mods are looked at. It reads `--mod-tests
+  <folder>` (else `HOS_MOD_TESTS`) and `--mod-dev`, and sets, through a new host function, the switches the rest of
+  the start follows, as `modrt_tests_args` did: `HOS_MOD_TESTS` (the folder made whole), `HOS_MODS` (the folder, or
+  its parent with `HOS_MOD_TESTS_ONLY` its name when it holds `mod.json`), `HOS_MODS_LIST`
+  (`<game>/modcache/mod-tests/mods.json`, written empty), `HOS_MOD_TESTS_PLAYER_LIST` (the list the run was started
+  with, whose trust file grants the unsafe tier), and the results' folder (`HOS_MOD_TESTS_OUT`, else
+  `<game>/logs/mod-tests`), made and emptied of `results.json` and `junit.xml`. It returns -1 to go on, or 2 for a
+  path too long (said on stderr; the host exits with it before starting anything).
+- **The rows.** Every mod tested is on and granted what its manifest lists (unsafe-tier permissions only as the
+  player's trust file grants them); system mods run as configured, and Skip title's `skip_title_screen` is on for the
+  run (the loader's `setting_switch`), so the newest save loads. `Loader::test_row(k) -> TestRow::{Starting,
+  Started { id, root }, Failed { id, why }, End}` walks the tested rows in load order.
+- **Each mod.** Its runner `tests:<id>` (grants `testing::RUNNER_GRANTS`) is started once it runs; a mod that did not
+  start, has no test file, or whose runner stopped before its report is one error result (`keep_error`'s shapes:
+  `(the start)`, `(the tests)`, `(the runner)`). Each report (`testing::Report`) is kept: its `results.json` object and
+  its JUnit `<testsuite>`.
+- **The end.** `junit.xml`, then `results.json` (`{"where":"game","passed","failed","skipped","exit","error"?,
+  "mods":[...]}`), each written whole with `hos_write_whole`; a log line; then the exit code: 0 all passed, 1 one
+  failed, 2 the run did not finish (no mod found, `HOS_MOD_TESTS_TIMEOUT` seconds passed (3600 unset), results lost,
+  or the report not written). The runtime records it, and `runtime::frame` quits after it lets the runtime go:
+  `hos_quit(code)`.
+- **Switches** (`gpu/vk/switches.def`, `tune`): `HOS_MOD_TESTS`, `HOS_MOD_TESTS_ONLY`, `HOS_MOD_TESTS_OUT`,
+  `HOS_MOD_TESTS_TIMEOUT`, `HOS_MOD_TESTS_SAVE`, `HOS_MOD_TESTS_PLAYER_LIST` are kept: `HOS_MOD_TESTS`, `_TIMEOUT`
+  and `_SAVE` are the guide's, `_OUT` a runner's (`dev.py game-tests`), the others set by `game_start_args`.
+
+`game_host.h` gains:
+
+```c
+/* (host/game_host.c) An environment switch set for the rest of the run (setenv; _putenv_s on Windows, UTF-8): the
+   host's main thread at the start, before any other thread. 1 set, 0 refused */
+int hos_switch_set(const char *name, const char *value);
+/* (host/hos_relaunch.c) The game quits with code: rx_close_asked, hos_close_finish (the mods' stores written), then
+   ExitProcess(code). The main thread, outside the game side's runtime; it does not return */
+void hos_quit(int code);
+```
+
+### 8. The controller
+
+The pad hook is the host's (the HID read is the Switch's, not the game's): `host/game/pad.c` of the mod API branch
+moves to `host/pad_mods.c` as `hos_pad_*`, and `host/nn_hid.c`'s `npad_states` calls its hook
+(`hos_pad_hook(connected, &buttons, stick)`, host-internal) on whichever thread reads the controller. Records cross
+under a sequence count in 8-byte relaxed atomics (readers retry a torn copy), and with nothing watched, set or pressed
+the hook is one load. A set lapses 250 ms after it was made, so the player's own input is back if the acquire phase
+stops. `game_host.h` gains:
+
+```c
+/* ---- the mods' controller (host/pad_mods.c, host/pad_sdl.c, host/display.c). Buttons are the HID's bits (A 0, B 1,
+   X 2, Y 3, LS 4, RS 5, L 6, R 7, ZL 8, ZR 9, Plus 10, Minus 11, Left 12, Up 13, Right 14, Down 15); sticks -32767 to
+   32767 an axis, y up. Main thread (the acquire phase) unless a line says otherwise */
+typedef struct HosPad { int32_t connected; uint32_t buttons; int32_t stick[4]; } HosPad;   /* left x, y, right x, y */
+/* Recording (1) or not (0) the player's read at each read of the game's, before any mod */
+void hos_pad_watch(int on);
+/* That read: 1 with *out, 0 none since watching began, -1 every copy torn (keep the last) */
+int hos_pad_last(HosPad *out);
+/* What the game reads from now on: *pad in place of the player's when replace, the consume buttons kept from it
+   either way; replace 0 and consume 0 give the player's own back. Lapses 250 ms after it was set */
+void hos_pad_set(int replace, const HosPad *pad, uint32_t consume);
+/* A button held for the game until until_ns (hos_now_ns's clock), the later of this and what it had; _set to exactly
+   that (0: let go) */
+void hos_pad_press(int button, int64_t until_ns);
+void hos_pad_press_set(int button, int64_t until_ns);
+/* A mod takes the mouse's movement (1): the mouse look (nn_hid.c mouse_stick, mouse_native.c) leaves it while held */
+void hos_pointer_hold(int on);
+/* The mouse's movement since the last call, the sensitivity applied: 1 while the window captures the mouse, else 0 */
+int hos_pointer_take(double *dx, double *dy);
+/* (host/pad_sdl.c) A mod's rumble, strength 0 to 1 for ms (0 ends it), over the game's own, which resumes after it;
+   played by the pads' poll at the Rumble strength row's scale */
+void hos_rumble_mod(double strength, int ms);
+```
+
+`host_sys::input` maps the HID's bits to the API's button order and the sticks to -1..1 (its `Pad` stays the API's),
+and its stand-ins (`pad_watch`, `pad_read`, `pad_publish`, `pad_press`, `rumble`, `pointer_take`, `pointer_hold`) call
+these. The input service's rules are the C's (`input.c`): 64 actions (16 a mod), 256 presses held, 64 `press` calls a
+mod a frame (`LimitError`), 10 rumbles a mod a second (more dropped, not refused), one pointer capture a mod (64 in
+all), applied only while its mod has an open window or holds the camera; a stopped mod's presses are let go
+(`press_set(b, 0)`), its rumble ended, its capture released.
+
+### 9. The Mods page in Rust
+
+One list: the loader's. `game/mods.c`, `mods_list.c` and `mods_list.h` are deleted, with `hos_mods_init`,
+`hos_mod_info`, `hos_mod_edit` and `hos_mods_changed` (the `(C)` lines of `game.h`).
+
+- **The list at the start.** The loader's finding part (the folders, `mods.json`, packages, the resolve, the layers
+  published, the cheats' files) needs no `MainThread`: it moves to `Loader::scan`, run by `game_init` on the host's
+  main thread where `hos_mods_init` ran (after the RomFS index, before the guest's first instruction), so the mods'
+  files are served from the game's first read and the tab has rows before the first frame. The runtime, made at the
+  first acquire phase, takes the scanned loader and starts its mods.
+- **What `mods.c` did besides**, now the loader's: the ExeFS patches' state against the build's
+  `exefs_patches.txt` (a patch the list lacks with the same contents waits for the next build, and the row says so),
+  `modcache/mods_json.txt` naming the list's place for the builder, `longshot_mods.txt` read once when there is no
+  `mods.json` (then put aside), the game folder's `mods.json` carried into the user folder once, and a list that is not
+  one (said, never written over).
+- **The snapshot.** `TabSnapshot` gains `changed: u64` (0 while the order and switches are the start's, else a number
+  for them: the restart question), each row `asks`/`warning` (code waiting for the player's acceptance) and `build`
+  (waits for a build), and `list_bad`/`unsaved`. `longshot-game::mods_page` turns the newest one into a C block the
+  renderer reads.
+
+`game.h` (the structs are the mod API branch's `MkwVkMod*` of `gpu/vk/modpage.h`, field for field, under the game
+side's names, so the branch's page drawing reads them by a rename):
+
+```c
+/* ---- the Insert menu's Mods tab: the loader's rows (game/crates/api loader::tab), one snapshot at a time. Every
+   string and array is the snapshot's and stays valid until the next game_mods_snapshot call */
+enum { GAME_MOD_OFF, GAME_MOD_STARTING, GAME_MOD_RUNNING, GAME_MOD_WAITING, GAME_MOD_STOPPED, GAME_MOD_FAILED,
+       GAME_MOD_NOT_LOADED, GAME_MOD_CANNOT, GAME_MOD_FILES };                       /* GameModPage.status */
+enum { GAME_MOD_SETTING_TOGGLE, GAME_MOD_SETTING_CHOICE, GAME_MOD_SETTING_SLIDER, GAME_MOD_SETTING_NUMBER,
+       GAME_MOD_SETTING_TEXT, GAME_MOD_SETTING_KEYBIND, GAME_MOD_SETTING_COLOR };
+enum { GAME_MOD_SCOPE_GLOBAL, GAME_MOD_SCOPE_PROFILE, GAME_MOD_SCOPE_SAVE };
+enum { GAME_PROMPT_ENABLE, GAME_PROMPT_START, GAME_PROMPT_UPDATE, GAME_PROMPT_REQUEST };
+typedef struct GameModSetting {
+    const char *id, *label, *help;             /* help "" none */
+    int type, scope;                           /* GAME_MOD_SETTING_*, GAME_MOD_SCOPE_* */
+    int restart, secret, editable;
+    int noptions; const char *const *options;
+    double min, max, step; int has_min, has_max;
+    const char *unit; int max_length;
+    int on; double number; const char *text, *key, *pad;   /* its value now, by type */
+    int is_default;
+} GameModSetting;
+typedef struct GameModPermission {
+    const char *name, *told;                   /* as the manifest names it; what the player is told */
+    int risk;                                  /* 0 low, 1 medium, 2 high, 3 unsafe */
+    int optional, granted;
+} GameModPermission;
+typedef struct GameModPage {
+    const char *id, *name, *version, *author, *state;
+    int running, settings, permissions;
+    double frame_ms, frame_avg_ms;
+    int status, live, can_restart;             /* GAME_MOD_* */
+} GameModPage;
+typedef struct GameModPrompt {
+    const char *mod_id, *mod_name, *version;
+    int kind, count;                           /* GAME_PROMPT_*; the permissions asked for */
+    const char *const *names; const char *const *told; const int *risks;
+    uint32_t serial;                           /* the answer names it (never 0) */
+} GameModPrompt;
+typedef struct GameModRow {
+    const char *id, *detail, *note;            /* id: what an edit names it by */
+    int enabled, live, system, required;
+    int asks; const char *warning;             /* its code waits for the player's acceptance (edit op 4) */
+    int build;                                 /* waits for a build (its sites, its ExeFS patches) */
+    int ndependents; const char *const *dependents;   /* running mods that need it: asked before it goes off */
+    int has_page; GameModPage page;            /* a manifest mod's */
+    int nsettings; const GameModSetting *settings;
+    int has_debug_key; GameModSetting debug_key;
+    int npermissions; const GameModPermission *permissions;   /* required, then optional */
+} GameModRow;
+typedef struct GameModsSnapshot {
+    uint64_t serial;                           /* one more each one published */
+    uint64_t edits;                            /* the menu's edits taken when it was built */
+    uint64_t changed;                          /* 0, or a number for the order and switches (restart to apply) */
+    int list_bad, unsaved;                     /* mods.json is not a list; the last change could not be written */
+    int count; const GameModRow *rows;         /* the list's order, system mods first */
+    int has_prompt; GameModPrompt prompt;      /* the permission prompt waiting, drawn above everything */
+} GameModsSnapshot;
+/* The newest rows (reading 1: the tab is open, its rows built again each frame while it is). The renderer's menu
+   thread, one caller */
+const GameModsSnapshot *game_mods_snapshot(int reading);
+/* An edit, queued for the next acquire phase (the menu's thread): op 0 off, 1 on, 2 up a place, 3 down a place, 4
+   accept its code's warning, 5 start again (a mod stopped or failed) */
+void game_mod_edit(const char *id, int op);
+/* A mod's setting's new value as JSON (NULL: its default again): 1 queued, 0 not one of its values. Its debug key's
+   row is key "$debugKey" */
+int game_mod_setting_set(const char *id, const char *key, const char *json);
+/* An optional permission switched on its page */
+void game_mod_permission_set(const char *id, const char *name, int on);
+/* The player's answer to the prompt numbered serial (ignored when it is not the one waiting any more) */
+void game_mod_prompt_answer(uint32_t serial, int allow);
+```
+
+**`MkwVkHost` version 50** (`gpu/vk/vk_api.h`, `host/rx_backend.c`): `mod_info`, `mod_edit` and `mods_changed` are
+replaced by `mods_snapshot`, `mod_edit_id`, `mod_setting_set`, `mod_permission_set`, `mod_prompt_answer` (the five
+above), and `ui_snapshot`, `ui_post` (`game_ui_snapshot`, `game_ui_post`: §3) are added; `cheat_info` and `cheat_set`
+stay. `gpu/vk/vk_menu.cpp`'s Mods page reads its lines from the snapshot by id, its edits by id; the prompt and a
+script mod's page are drawn when the branch's `modpage` drawing joins, from the same snapshot.
+`gpu/vk/menu/pipeline_list.cpp`'s own walk of the mods folder is left as it is (the pipelines' list, not the Mods
+page).
+
 ## Errors
 
 Every fallible public function returns a `thiserror` enum. API errors (`api::ApiError`) carry the schema's error class
@@ -389,7 +1051,7 @@ Ported, not fixed here: #2272's self-review fixes, which #2286's head has in C, 
 
 The C is replaced, not kept beside the Rust: every file on the left is deleted. What is left of the game side's C is
 the Insert menu's Mods page (`game/mods.c`, `mods_list.c`: the list, its order and switches, the ExeFS patches' state),
-marked `(C)` in `game.h`. "Ported from untested C" in a
+marked `(C)` in `game.h`, until "The Mods page in Rust" (Still to port, 9) deletes it. "Ported from untested C" in a
 commit means its C (Phase 5 of the mod API: audio and audio groups, saved flags, pause-menu slots, behaviour-tree
 calls) never ran in the game.
 
@@ -429,7 +1091,7 @@ hooks generic names (`hos_oot_state` is `game_state`). The Rust exports those na
 | `game/discord_activity.c/h`, `discord_rpc.c` | the `discord` script system mod (`game/mods/discord`), which already did this over `longshot/ipc` |
 | `game/texts.c` | `content::texts` (the console's wording made the PC's) |
 | `game/game_layout.c/h` | `longshot-game::layout` |
-| `game/mods.c`'s RomFS index, size table and cheats' part | `api::loader`, `content::layers` through `longshot-game::romfs` (`hos_mods_romfs`, `hos_mods_file`, `hos_mods_dir_extras`); the cheat files and their switches `mods/cheats`. The Mods page (`hos_mods_init`, `hos_mod_info`, `hos_mod_edit`, `hos_mods_changed`) and `mods_list.c/h` stay C |
+| `game/mods.c`'s RomFS index, size table and cheats' part | `api::loader`, `content::layers` through `longshot-game::romfs` (`hos_mods_romfs`, `hos_mods_file`, `hos_mods_dir_extras`); the cheat files and their switches `mods/cheats`. The Mods page (`hos_mods_init`, `hos_mod_info`, `hos_mod_edit`, `hos_mods_changed`) and `mods_list.c/h` stay C until Still to port, 9 |
 | `game/menu/rows.c` (the game's static rows) | each system mod's settings through `MenuHandle`, laid out by `mods/game-settings` |
 | the game parts of `host/nn_hid.c`, `nn_vi.c`, `hos_thread.c`, `control.c`, `input_movie.c`: the walk (`walk_held`, `walk_percent`, `move_keys_stick`), the ocarina's note wait (`hos_oc_wait`, `hos_oc_last_kind`, `hos_oc_beat`), `realtime_step`'s game part, `hos_camera_scale`, `hos_text_scale`, `hos_movie_frames`, the whole-frame counters and the loops' step (`host/frame_whole.h`, `loop_step.h`), `hos_gfx_module`, `hos_input_movie_option` | `longshot-game::{input,sysmods,runtime,control}` through `game.h` (`game_walk_read`, `game_walk_stick`, `game_note_wait`, `game_note_wait_poll`, `game_note_kind`, `game_presented`, `game_camera_scale`, `game_clock_read`, `game_movie_seen_ns`, `game_movie_setting`, `game_movie_setting_value`), over `oot::video` and `mods/sprint-walk` |
 | `gpu/vk/menu/{sprint,walk,widescreen,discord}.cpp`, the cheat and debug rows of `debug_tools.cpp`, `camera.cpp`'s game rows | each system mod's settings; laid out by `mods/game-settings` |
@@ -451,7 +1113,7 @@ hooks generic names (`hos_oot_state` is `game_state`). The Rust exports those na
 | `host/modapi/perms.c`, `claims.c` | `api::perms`, `api::claims` |
 | `host/modapi/settings.c` | `api::settings` |
 | `host/modapi/storage.c/h` | `api::storage` |
-| `host/modapi/timers.c`, `dev.c`, `watch.c`, `mod_watch.c/h` | `api::services::time`, `api::dev`, `api::watch` |
+| `host/modapi/timers.c`, `dev.c`, `watch.c`, `mod_watch.c/h` | `api::services::time`, `api::dev`; `api::watch` over the host's `host/mod_watch.c` (Still to port, 4) |
 | `host/modapi/items.c`, `actors.c`, `attach.c`, `spawn.c` | `api::services::{items,actors}` |
 | `host/modapi/rules.c` | `api::services::rules` |
 | `host/modapi/game_events.c`, `text_shown.c`, `worldstate.c`, `world.c`, `travel.c`, `reload.c` | `api::services::{game,world}` |
@@ -459,12 +1121,12 @@ hooks generic names (`hos_oot_state` is `game_state`). The Rust exports those na
 | `host/modapi/gfx.c`, `gfx_world.c`, `recipes.c` | `api::services::gfx` (post-process passes, the world layer, recipes); the renderer's lists in `longshot-game::{post,world}` (`game_post_passes`, `game_post_report`, `game_world_draws`) |
 | `gpu/vk/fx_spirv.h` (`fx_spirv_check`, `fx_spirv_source`), as the host's check | `longshot-game::spirv` (the renderer keeps its header for its own check) |
 | `host/modapi/audio.c`, `audio_mix.c/h`, `audio_groups.c/h` | `api::services::audio` (ported from untested C) |
-| `host/modapi/ui.c/h`, `ui_images.c/h` | `api::services::ui` |
-| `host/modapi/together.c/h`, `net.c`, `inspect.c` | `api::services::{together,net,inspect}` |
+| `host/modapi/ui.c/h`, `ui_images.c/h` | `api::services::ui`, `longshot-game::ui` (Still to port, 3) |
+| `host/modapi/together.c/h`, `net.c`, `inspect.c` | `api::services::{together,net,inspect}` (Still to port, 1 to 3); the engine, `host/broker_net.c`, the host's |
 | `host/modapi/control_mods.c` | `longshot-game::control_mods` (`game_control_mods`, one JSON request and answer) |
 | `host/modapi/files.c`, `content.c`, `content_read.c` | `api::services::{files,content}` over `content`; `content_read.c`'s reader thread's reads in `longshot-game::reader` |
 | `host/modapi/audio_mix.c`'s `modaudio_mix` call in `nn_audio.c` | `game_audio_mix` (`longshot-game::hosts`) over `api::services::audio_mix::Mixer` |
-| `host/modapi/testing.c` | `script::testing` |
+| `host/modapi/testing.c` | `script::testing`, `longshot-game::mod_tests` (Still to port, 7) |
 | `host/romfs_layers.c/h`, `mod_read.c/h`, `mod_assets.c/h` | `content::{layers,read,assets}` |
 | `host/mod_text.c/h` (`336075ba`, the named tags) | `content::text` |
 | `host/mod_content.c/h`, `mod_content_pack.c`, `mod_archive.c/h`, `mod_patch.c/h` | `content::{plan,pack,archive,patch}` |

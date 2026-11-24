@@ -16,7 +16,9 @@ impl Services {
     /// One phase of the game's frame (the acquire phase, once a game frame on the main thread): every service's step
     /// and every event, in the events' order (`frame` 0, `storage.save.loaded` 1, `update` 2, the items' and actors'
     /// 3 to 11, `settings.changed` 12, `permissions.changed` 13, the actions' and the pointer's 14 to 16, the game's
-    /// moments 19 to 23), the filters at their points, and the frame's end (the rules' tables, the world's answers,
+    /// moments 19 to 23), the filters at their points, the together step (calls between mods, their events and
+    /// registries, the network's and the workers' deliveries), the writes asked this frame, and the frame's end (the
+    /// rules' tables, the world's answers,
     /// the placed sounds, the passes and the world layer published). `dt`: the frame's seconds. The loader's own
     /// frame (`Loader::frame`: the Mods tab, starts, switches, the native mods' `frame`) runs before it.
     pub fn frame(&mut self, main: &MainThread, phase: Phase, frame: u64, dt: f64, scripts: &mut dyn ScriptHost) {
@@ -49,7 +51,21 @@ impl Services {
         }
         self.timers_step(main, dt, scripts);
         self.fire_all(main, scripts, EventId::GameUpdate, &f);
-        // (after the update listeners: the writes, in the order asked; then the journal's undos asked)
+        self.items_step(main, scripts);
+        self.actors_step(main, scripts);
+        self.hooks_step(main, scripts);
+        for ev in self.changed_events(main) {
+            if let Some(n) = super::event_number(ev.path) {
+                scripts.fire(main, self, n, &ev.payload, ev.to.as_ref());
+            }
+        }
+        self.input_step(main, scripts);
+        self.game_events_step(main, scripts);
+        // (the calls between mods, their answers, events and registries, the network's and the workers' deliveries)
+        self.together_step(main, scripts);
+        // (after everything a mod's code ran this frame: the writes, in the order asked; then the journal's undos
+        // asked. What an export, an event's listener or a flush asked to write is made in the same frame, as the C's
+        // on_update had it)
         self.writes_apply_step(main);
         self.memory_step(main);
         self.actor_writes_step(main);
@@ -61,16 +77,6 @@ impl Services {
                 ));
             }
         }
-        self.items_step(main, scripts);
-        self.actors_step(main, scripts);
-        self.hooks_step(main, scripts);
-        for ev in self.changed_events(main) {
-            if let Some(n) = super::event_number(ev.path) {
-                scripts.fire(main, self, n, &ev.payload, ev.to.as_ref());
-            }
-        }
-        self.input_step(main, scripts);
-        self.game_events_step(main, scripts);
         // (the frame's end)
         self.rules_step(main);
         self.world_step(main);

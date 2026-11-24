@@ -59,6 +59,7 @@ pub mod rules;
 mod slots;
 mod store;
 pub mod time;
+pub mod together;
 pub mod world;
 pub mod writes;
 
@@ -133,6 +134,7 @@ pub struct Services {
     files: RefCell<files::FilesService>,
     content: RefCell<content::ContentService>,
     audio: RefCell<audio::AudioService>,
+    together: RefCell<together::TogetherService>,
     pub(crate) start: RefCell<Option<native::StartInfo>>,
     /// Each native mod's manifest's sites (the only ones its handlers may use), set at its start.
     pub(crate) native_sites: RefCell<BTreeMap<ModId, Vec<&'static str>>>,
@@ -178,6 +180,7 @@ impl Services {
             files: RefCell::default(),
             content: RefCell::default(),
             audio: RefCell::default(),
+            together: RefCell::default(),
             start: RefCell::default(),
             native_sites: RefCell::default(),
             disk: Arc::clone(&cfg.disk),
@@ -289,6 +292,7 @@ impl Services {
         self.memory_gone(id);
         self.hooks_gone(id);
         self.audio_gone(main, id);
+        self.together_gone(id);
     }
 
     /// At the acquire phase, before the mods' frame event: the save's moments (the journal follows them), and the

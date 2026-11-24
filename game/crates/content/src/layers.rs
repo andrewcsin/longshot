@@ -914,8 +914,7 @@ mod tests {
     fn the_fitted_size_table_is_served_whole() {
         use crate::restbl::tests::{FakeSizes, GAME_TABLE, table};
         host_sys::fake::reset();
-        let mut h = FakeSizes::default();
-        h.table = Some(GAME_TABLE.to_owned());
+        let mut h = FakeSizes { table: Some(GAME_TABLE.to_owned()), ..FakeSizes::default() };
         h.game.insert(GAME_TABLE.to_owned(), table(&[("Model/A.bfres", 3000)], &[], 160));
         h.game.insert("Model/A.bfres.zs".to_owned(), vec![0; 1000]);
         h.host.insert(PathBuf::from("/m0/A.bfres.zs"), vec![0; 2000]);
@@ -940,8 +939,7 @@ mod tests {
     #[test]
     fn a_rebuild_that_fits_drops_the_merged_table() {
         use crate::restbl::tests::{FakeSizes, GAME_TABLE, table};
-        let mut h = FakeSizes::default();
-        h.table = Some(GAME_TABLE.to_owned());
+        let mut h = FakeSizes { table: Some(GAME_TABLE.to_owned()), ..FakeSizes::default() };
         h.game.insert(GAME_TABLE.to_owned(), table(&[("A", 10)], &[], 160));
         h.host.insert(PathBuf::from("/m0/New.bfres"), vec![0; 1]);
         let layers = Box::new(Layers::new());

@@ -461,13 +461,13 @@ impl Ainb {
         put_str(o, &self.text_at(self.u32(nd + 8)));
         o.push_str(&format!(", \"flags\": {}, \"params\": [", self.byte(nd + 6)));
         let mut any = false;
-        for t in 0..TYPES {
+        for (t, ptype) in PTYPE.iter().enumerate() {
             let (first, count) = self.pair(i, 8 * t);
             for k in 0..count {
                 let Some(e) = self.imm_entry(t, first + k) else { continue };
                 o.push_str(if any { ", " } else { "" });
                 any = true;
-                o.push_str(&format!("{{\"type\": \"{}\", \"name\": ", PTYPE[t]));
+                o.push_str(&format!("{{\"type\": \"{}\", \"name\": ", ptype));
                 put_str(o, &self.text_at(self.u32(e)));
                 if t == USER_DEFINED {
                     o.push_str(", \"class\": ");
@@ -482,14 +482,14 @@ impl Ainb {
         }
         o.push_str("], \"inputs\": [");
         any = false;
-        for t in 0..TYPES {
+        for (t, ptype) in PTYPE.iter().enumerate() {
             let (first, count) = self.pair(i, 0x30 + 16 * t);
             for k in 0..count {
                 let Some(e) = self.io_entry(2 * t, first + k) else { continue };
                 let src = if t == USER_DEFINED { e + 8 } else { e + 4 };
                 o.push_str(if any { ", " } else { "" });
                 any = true;
-                o.push_str(&format!("{{\"type\": \"{}\", \"name\": ", PTYPE[t]));
+                o.push_str(&format!("{{\"type\": \"{}\", \"name\": ", ptype));
                 put_str(o, &self.text_at(self.u32(e)));
                 o.push_str(&format!(
                     ", \"from\": {}, \"output\": {}, \"flags\": {}",
@@ -506,13 +506,13 @@ impl Ainb {
         }
         o.push_str("], \"outputs\": [");
         any = false;
-        for t in 0..TYPES {
+        for (t, ptype) in PTYPE.iter().enumerate() {
             let (first, count) = self.pair(i, 0x30 + 16 * t + 8);
             for k in 0..count {
                 let Some(e) = self.io_entry(2 * t + 1, first + k) else { continue };
                 o.push_str(if any { ", " } else { "" });
                 any = true;
-                o.push_str(&format!("{{\"type\": \"{}\", \"name\": ", PTYPE[t]));
+                o.push_str(&format!("{{\"type\": \"{}\", \"name\": ", ptype));
                 put_str(o, &self.text_at(self.u32(e) & 0x7FFF_FFFF));
                 o.push('}');
             }

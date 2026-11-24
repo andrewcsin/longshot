@@ -47,6 +47,9 @@ pub struct Applied {
     pub failures: Vec<OpFailure>,
 }
 
+/// A message file written: its name, its bytes, whether it is new, and the ops (use, op) that applied to it.
+type Written<'a> = (&'a str, Vec<u8>, bool, Vec<(usize, usize)>);
+
 /// The text archive `sarc` (a decompressed SARC) with the texts patches of `uses` applied in order, each to its own
 /// message file, their texts written with `tags`.
 ///
@@ -71,8 +74,8 @@ pub fn apply(sarc: &[u8], uses: &[PatchUse<'_>], tags: Tags<'_>) -> Applied {
     let first_encoding = members.as_ref().and_then(|ms| {
         ms.iter().map(|m| m.data).find(|d| d.len() >= 0x20 && d.starts_with(b"MsgStdBn") && d[12] <= 1).map(|d| d[12])
     });
-    // (each file written: its name, its bytes, whether it is new, and the ops that applied to it)
-    let mut made: Vec<(&str, Vec<u8>, bool, Vec<(usize, usize)>)> = Vec::new();
+    // (each file written)
+    let mut made: Vec<Written<'_>> = Vec::new();
     for &file in &files {
         let create = uses.iter().any(|u| u.patch.create && u.patch.file.as_deref() == Some(file));
         let found: Vec<&[u8]> = members

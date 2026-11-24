@@ -737,8 +737,15 @@ fn walk_inherited<'n>(doc: &'n Document, parents: &'n [Document], parts: &[Strin
 /// One op on `doc`: a set where the file has its path, else an add (a key its parent gives). The op's failure's
 /// reason when neither applies.
 fn apply_one(doc: &mut Document, p: &Patch, op: &PatchOp) -> Result<(), String> {
-    let mut single = p.clone();
-    single.ops = vec![op.clone()];
+    // (the patch's fields with this op alone: never a copy of its other ops, which are up to 10k)
+    let mut single = Patch {
+        target: p.target.clone(),
+        ops: vec![op.clone()],
+        kind: p.kind,
+        column: p.column.clone(),
+        file: p.file.clone(),
+        create: p.create,
+    };
     if matches!(op.op, OpKind::Set) {
         if patch::apply(doc, &[PatchUse { patch: &single, layer: 0 }]).applied == 1 {
             return Ok(());

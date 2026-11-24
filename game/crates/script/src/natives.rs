@@ -667,6 +667,10 @@ mod tests {
         }
         fn keep(&mut self, _cb: api::CallbackId) {}
         fn release(&mut self, _cb: api::CallbackId) {}
+        fn charge(&mut self, _bytes: usize) -> Option<api::call::HeapCharge> {
+            None
+        }
+        fn fault(&mut self, _at: &str, _what: &str) {}
     }
 
     #[test]

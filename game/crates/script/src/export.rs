@@ -133,6 +133,8 @@ fn answer(callee: &ModState, call: &ExportCall<'_>, called: Called) -> ExportOut
     }
     match cx.promise_state(&r) {
         PromiseState::Fulfilled => ExportOutcome::Answered(answer_value(callee, name, &cx.promise_result(&r))),
+        // (is_promise said it is one: never here, but a value is its own answer)
+        PromiseState::NotAPromise => ExportOutcome::Answered(answer_value(callee, name, &r)),
         PromiseState::Rejected => ExportOutcome::Answered(Err(thrown_error(callee, name, &cx.promise_result(&r)))),
         PromiseState::Pending => {
             // (it waits: its reactions answer, whenever the callee's promise settles)

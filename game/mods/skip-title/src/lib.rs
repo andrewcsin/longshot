@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use api::mods::{Enabled, Manifest, Mod, ModCx, ModError};
 use api::settings::{Section, SettingDecl, SettingKind, SettingValue, Store};
 use api::services::native::SiteHandler;
-use game_sites::{SiteCx, SiteId};
+use game_sites::SiteCx;
 use oot::sysmods::skip_title as game;
 
 use crate::machine::{Env, Machine, Wait};

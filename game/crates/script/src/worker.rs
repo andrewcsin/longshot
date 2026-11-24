@@ -207,7 +207,7 @@ impl Pool {
         owner: u64,
         id: i32,
     ) -> (Option<Detached<WorkerRt>>, Option<(String, bool)>) {
-        let Some(Detached(mut wr)) = rt else {
+        let Some(Detached(wr)) = rt else {
             let shared = Shared::new(self.tables, self.natives, Box::new(ServiceHooks), Arc::default());
             *shared.pool.borrow_mut() = Some(Arc::clone(self));
             shared.worker.set(Some((owner, id)));
@@ -219,7 +219,7 @@ impl Pool {
                 system: spec.system,
                 heap: Some(Arc::clone(&spec.heap)),
             };
-            let mut services = (self.services)();
+            let services = (self.services)();
             let made = shared.services.lend(&*services, || {
                 let m = crate::runtime::make(host, &Limits::default(), &shared).map_err(|e| e.to_string())?;
                 // (its runtime is the worker's before its entry runs: its mod may stop it meanwhile)

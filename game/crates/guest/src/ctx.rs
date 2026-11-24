@@ -1,5 +1,8 @@
 //! A guest thread's registers, and calls into the game.
 
+use core::marker::PhantomData;
+use core::ptr::NonNull;
+
 use host_sys::Ctx;
 
 /// A function of the game, by its guest address in this build.
@@ -59,15 +62,20 @@ pub struct CallOpts {
 /// A hook site's callback is handed the thread's context by the lifted code; it may read and write the registers
 /// its site's table entry names. This wraps it so that reads and writes are by register number, and a vector
 /// register's float is written as the A64 instruction would (the rest of the register zeroed).
+///
+/// It holds a pointer, not a `&mut Ctx`: the host sets the context's `poll` from another thread while the hook runs,
+/// so the context is never this thread's alone. The registers are (the lifted code on this thread is paused in the
+/// call), and they are reached field by field.
 pub struct GuestCtx<'a> {
-    raw: &'a mut Ctx,
+    raw: NonNull<Ctx>,
+    _borrow: PhantomData<&'a mut Ctx>,
 }
 
 impl<'a> GuestCtx<'a> {
     /// Wraps a context the caller owns (a test's, or the stand-in host's).
     #[must_use]
     pub fn new(raw: &'a mut Ctx) -> Self {
-        Self { raw }
+        Self { raw: NonNull::from(raw), _borrow: PhantomData }
     }
 
     /// Wraps the context the lifted code handed a hook, `None` for null.
@@ -75,17 +83,46 @@ impl<'a> GuestCtx<'a> {
     /// # Safety
     ///
     /// `c` must be null or the context the lifted code passed to the `extern "C"` function now running on this
-    /// thread, which nothing else reads or writes until that function returns; the borrow must not outlive it.
+    /// thread, whose registers nothing else reads or writes until that function returns (another thread may set its
+    /// `poll`, an atomic); the borrow must not outlive it.
     #[must_use]
     pub unsafe fn from_raw(c: *mut Ctx) -> Option<Self> {
-        // SAFETY: the caller's contract: c is null or this call's context, ours alone for 'a.
-        unsafe { c.as_mut() }.map(|raw| Self { raw })
+        NonNull::new(c).map(|raw| Self { raw, _borrow: PhantomData })
     }
 
     /// The raw context, for the host's functions that take it (a call into the game).
     #[must_use]
     pub fn as_raw(&mut self) -> *mut Ctx {
-        core::ptr::from_mut(self.raw)
+        self.raw.as_ptr()
+    }
+
+    /// The X registers (X0 to X30, SP), the field alone.
+    fn xs(&self) -> &[u64; 32] {
+        // SAFETY: new's or from_raw's contract: the context is valid for 'a and its registers this thread's; a
+        // reference to this field covers none of `poll`.
+        unsafe { &(*self.raw.as_ptr()).x }
+    }
+
+    fn xs_mut(&mut self) -> &mut [u64; 32] {
+        // SAFETY: as xs; `&mut self` makes this the only reference to the field.
+        unsafe { &mut (*self.raw.as_ptr()).x }
+    }
+
+    /// The vector registers, the field alone.
+    fn vs(&self) -> &[[u64; 2]; 32] {
+        // SAFETY: as xs.
+        unsafe { &(*self.raw.as_ptr()).vreg }
+    }
+
+    fn vs_mut(&mut self) -> &mut [[u64; 2]; 32] {
+        // SAFETY: as xs_mut.
+        unsafe { &mut (*self.raw.as_ptr()).vreg }
+    }
+
+    /// The whole context, shared: `poll` is an atomic, so another thread's store beside a shared reference is sound.
+    fn shared(&self) -> &Ctx {
+        // SAFETY: as xs; nothing writes the registers while this borrow of self lives.
+        unsafe { self.raw.as_ref() }
     }
 
     /// X register `n` (0 to 30; 31 is SP).
@@ -95,7 +132,7 @@ impl<'a> GuestCtx<'a> {
     /// When `n` is above 31: a register number is a constant of the caller's.
     #[must_use]
     pub fn x(&self, n: usize) -> u64 {
-        self.raw.x[n]
+        self.xs()[n]
     }
 
     /// Sets X register `n`.
@@ -104,93 +141,93 @@ impl<'a> GuestCtx<'a> {
     ///
     /// When `n` is above 31.
     pub fn set_x(&mut self, n: usize, v: u64) {
-        self.raw.x[n] = v;
+        self.xs_mut()[n] = v;
     }
 
     /// W register `n`: the low 32 bits of X register `n`.
     #[must_use]
     pub fn w(&self, n: usize) -> u32 {
-        self.raw.x[n] as u32
+        self.xs()[n] as u32
     }
 
     /// Sets W register `n` (the upper 32 bits of X register `n` zeroed, as a W write does).
     pub fn set_w(&mut self, n: usize, v: u32) {
-        self.raw.x[n] = u64::from(v);
+        self.xs_mut()[n] = u64::from(v);
     }
 
     /// The stack pointer.
     #[must_use]
     pub fn sp(&self) -> u64 {
-        self.raw.x[31]
+        self.xs()[31]
     }
 
     /// The link register (X30).
     #[must_use]
     pub fn lr(&self) -> u64 {
-        self.raw.x[30]
+        self.xs()[30]
     }
 
     /// The low 64 bits of vector register `n`.
     #[must_use]
     pub fn vreg_u64(&self, n: usize) -> u64 {
-        self.raw.vreg[n][0]
+        self.vs()[n][0]
     }
 
     /// The float in the low 32 bits of vector register `n` (`s<n>`).
     #[must_use]
     pub fn vreg_f32(&self, n: usize) -> f32 {
-        f32::from_bits(self.raw.vreg[n][0] as u32)
+        f32::from_bits(self.vs()[n][0] as u32)
     }
 
     /// The double in the low 64 bits of vector register `n` (`d<n>`).
     #[must_use]
     pub fn vreg_f64(&self, n: usize) -> f64 {
-        f64::from_bits(self.raw.vreg[n][0])
+        f64::from_bits(self.vs()[n][0])
     }
 
     /// Vector register `n` whole: its low and high 64 bits.
     #[must_use]
     pub fn vreg(&self, n: usize) -> [u64; 2] {
-        self.raw.vreg[n]
+        self.vs()[n]
     }
 
     /// Sets vector register `n` whole.
     pub fn set_vreg(&mut self, n: usize, v: [u64; 2]) {
-        self.raw.vreg[n] = v;
+        self.vs_mut()[n] = v;
     }
 
     /// The Z flag (the last compare found equal).
     #[must_use]
     pub fn z(&self) -> bool {
-        self.raw.z != 0
+        self.shared().z != 0
     }
 
     /// `addend + a * b` rounded once, single precision, each a float's bits, exactly as the lifted code computes it
     /// under this thread's FPCR: for a hook that replaces an `fmul` or `fmadd`.
     #[must_use]
     pub fn fpe_fma32(&self, a: u32, b: u32, addend: u32) -> u32 {
-        host_sys::fpe::fma32(&*self.raw, a, b, addend)
+        host_sys::fpe::fma32(self.shared(), a, b, addend)
     }
 
     /// `a / b`, single precision, as [`fpe_fma32`](Self::fpe_fma32): for a hook that replaces an `fdiv`.
     #[must_use]
     pub fn fpe_div32(&self, a: u32, b: u32) -> u32 {
-        host_sys::fpe::div32(&*self.raw, a, b)
+        host_sys::fpe::div32(self.shared(), a, b)
     }
 
     /// Sets `s<n>`: the float's bits in the low 32 bits, the rest of the register zeroed, as an A64 scalar write.
     pub fn set_vreg_f32(&mut self, n: usize, v: f32) {
-        self.raw.vreg[n] = [u64::from(v.to_bits()), 0];
+        self.vs_mut()[n] = [u64::from(v.to_bits()), 0];
     }
 
     /// Sets `d<n>`, the rest of the register zeroed.
     pub fn set_vreg_f64(&mut self, n: usize, v: f64) {
-        self.raw.vreg[n] = [v.to_bits(), 0];
+        self.vs_mut()[n] = [v.to_bits(), 0];
     }
 
     /// Sets the low 64 bits of vector register `n`, the rest zeroed.
     pub fn set_vreg_u64(&mut self, n: usize, v: u64) {
-        self.raw.vreg[n] = [v, 0];
+        self.vs_mut()[n] = [v, 0];
     }
 
     /// Calls the game's function on this thread, with up to 8 integer arguments: its x0.

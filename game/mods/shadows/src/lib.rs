@@ -138,12 +138,26 @@ pub fn auto_resolution(tier: Option<Tier>) -> ShadowRes {
 /// The size the row's choice draws at (0 Auto, 1 Game's, 2 High, 3 Highest; anything else Auto, as the menu read it).
 #[must_use]
 pub fn resolution(choice: i64, tier: Option<Tier>) -> ShadowRes {
-    match choice {
-        1 => ShadowRes::Game,
-        2 => ShadowRes::High,
-        3 => ShadowRes::Highest,
+    resolution_with(choice, tier, None)
+}
+
+/// [`resolution`], a render-target recipe's size for `sunShadow` standing in for Auto (`recipe`: its level, 0 the
+/// game's 1600, 1 2200, 2 3072; assets/modding/docs/textures.md#recipes). A size the player chose wins.
+#[must_use]
+pub fn resolution_with(choice: i64, tier: Option<Tier>, recipe: Option<usize>) -> ShadowRes {
+    match (choice, recipe) {
+        (1, _) => ShadowRes::Game,
+        (2, _) => ShadowRes::High,
+        (3, _) => ShadowRes::Highest,
+        (_, Some(level)) => ShadowRes::from_choice(i32::try_from(level).unwrap_or(0)),
         _ => auto_resolution(tier),
     }
+}
+
+/// The level a mod's render-target recipe gave the sun's shadows (`api::textures`), `None` when none sizes them.
+#[must_use]
+pub fn recipe_level() -> Option<usize> {
+    api::textures::target_level(api::textures::SUN_SHADOW).map(|(level, _)| level)
 }
 
 /// The fit's mode for Steady sun shadows' choice (0 Off, 1 With Highest, 2 Always; anything else the default).
@@ -309,7 +323,7 @@ impl Shadows {
             SettingValue::Int(i) => i,
             _ => 0,
         };
-        let res = resolution(int(cx.settings().get(RESOLUTION)?), memory_tier());
+        let res = resolution_with(int(cx.settings().get(RESOLUTION)?), memory_tier(), recipe_level());
         let mode = fit_mode(int(cx.settings().get(STEADY)?));
         self.shared.set(res, mode);
         Ok(())
@@ -412,6 +426,17 @@ mod tests {
         assert_eq!(resolution(2, None), ShadowRes::High);
         assert_eq!(resolution(3, Some(1)), ShadowRes::Highest);
         assert_eq!(resolution(9, Some(4)), ShadowRes::Highest, "past the last: Auto");
+    }
+
+    #[test]
+    fn a_render_target_recipe_stands_in_for_auto_and_the_players_choice_wins() {
+        assert_eq!(resolution_with(0, Some(1), Some(2)), ShadowRes::Highest, "a recipe's 3072 over the tier's Auto");
+        assert_eq!(resolution_with(0, Some(6), Some(0)), ShadowRes::Game, "a recipe's 1600, even on a large card");
+        assert_eq!(resolution_with(9, None, Some(1)), ShadowRes::High);
+        assert_eq!(resolution_with(1, Some(6), Some(2)), ShadowRes::Game, "the player's choice wins");
+        assert_eq!(resolution_with(3, None, Some(0)), ShadowRes::Highest);
+        assert_eq!(resolution_with(0, Some(3), None), ShadowRes::High, "no recipe: Auto");
+        assert_eq!(recipe_level(), None, "no recipe read in a test");
     }
 
     #[test]

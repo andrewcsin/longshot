@@ -1,0 +1,622 @@
+//! The fake game's world: the game's own records in the stand-in host's guest memory, laid out as `oot` reads them
+//! (`oot::layout`), so the API's services read the game through the same code they do in the game.
+//!
+//! What is there: GameDataMgr's flag containers (Bool, Int, Float and String64, hashed as the game hashes a flag's
+//! name), which hold the map, Link's age, a map's load, Link's life, rupees and facing and every flag a test sets;
+//! Link's actor (his class, his movement pointing back at him, his position), updated each frame of play as his own
+//! update tells `oot::player::seen`; the world's clock (the time of day); the event manager (a cutscene). The host's
+//! clock moves on a frame at a time.
+//!
+//! Every address here is the fake game's own; nothing comes from the game.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicI64, Ordering};
+
+use oot::flags::{FlagKind, hash};
+use oot::layout::{actors as la, flags as lf, player as lp, state as ls};
+use oot::locations::{Location, fake as locations};
+
+/// The first address the fake game maps (above the guest's null page).
+const BASE: u64 = 0x10_0000_0000;
+/// Flags of one kind a fake game holds.
+pub const FLAGS: u32 = 1024;
+/// A container's table's slots (twice the flags: a probe ends soon).
+const SLOTS: u32 = 2 * FLAGS;
+/// A String64 flag's text: 63 bytes and its NUL.
+const TEXT: u64 = 64;
+/// Nanoseconds of one frame of the fake game (60 a second).
+pub const FRAME_NS: i64 = 16_666_667;
+/// A fake vtable's methods, at most (a method the services compare is one of its slots).
+const VTABLE: u64 = 0x200;
+/// An actor's file name's bytes, its NUL included.
+const NAME: u64 = 64;
+
+/// A name as the game keeps it: its bytes and a NUL, [`NAME`] at most.
+fn name_bytes(name: &str) -> Vec<u8> {
+    let mut b: Vec<u8> = name.bytes().take(NAME as usize - 1).collect();
+    b.push(0);
+    b
+}
+
+/// Floats as the game keeps them, little-endian.
+fn floats(v: &[f32]) -> Vec<u8> {
+    v.iter().flat_map(|f| f.to_le_bytes()).collect()
+}
+
+/// What the game is doing, as a test sets it (`setState`'s `mode`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// The title screen: no map, no Link.
+    Title,
+    /// A map loads.
+    Loading,
+    /// Link plays.
+    Play,
+    /// The game is paused: Link is there, his update stopped.
+    Paused,
+    /// A cutscene plays.
+    Movie,
+}
+
+impl Mode {
+    /// The mode of a `GameState`'s name.
+    pub fn by_name(s: &str) -> Option<Self> {
+        Some(match s {
+            "title" => Mode::Title,
+            "loading" => Mode::Loading,
+            "play" => Mode::Play,
+            "paused" => Mode::Paused,
+            "movie" => Mode::Movie,
+            _ => return None,
+        })
+    }
+}
+
+/// A flag's value as a test sets it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum FlagValue {
+    /// A Bool flag.
+    Bool(bool),
+    /// An Int flag.
+    Int(i32),
+    /// A Float flag.
+    Float(f32),
+    /// A String64 flag (63 bytes at most are kept).
+    Text(String),
+}
+
+/// One of GameDataMgr's containers, as the fake game made it.
+#[derive(Debug)]
+struct Container {
+    kind: FlagKind,
+    head: u64,
+    entries: u64,
+    table: u64,
+    /// A String64's texts: [`TEXT`] bytes each, by entry.
+    texts: u64,
+    count: u32,
+    /// Each flag's entry, by its hash.
+    index: HashMap<u32, u32>,
+}
+
+/// The fake game's records.
+#[derive(Debug)]
+pub struct World {
+    next: u64,
+    containers: Vec<Container>,
+    link: u64,
+    clock_record: u64,
+    events: u64,
+    /// What the game is doing.
+    pub mode: Mode,
+    /// Link is in the game (play, paused, a cutscene).
+    pub link_here: bool,
+    /// Link's position, metres.
+    pub position: [f32; 3],
+    /// The frames stepped.
+    pub frame: u64,
+    /// The actors a test placed, by its key, in the order placed.
+    actors: Vec<(String, Actor)>,
+    /// The next actor's serial (the game's own number for an actor, never reused).
+    serial: u32,
+}
+
+/// An actor a test placed, in the game's memory.
+#[derive(Debug, Clone)]
+pub struct Actor {
+    /// The GameActor.
+    pub address: u64,
+    components: u64,
+    /// Its life component's parameters (0: none).
+    life: u64,
+    max: u64,
+    /// In the map: updated each frame of play.
+    pub here: bool,
+}
+
+/// What a test gives of an actor (`setActor`'s spec): each field left out is kept (or its default, for a new one).
+#[derive(Debug, Clone, Default)]
+pub struct ActorSpec {
+    /// Its life parameters' name ("Enemy_Octorok"): the life component's resource.
+    pub type_name: Option<String>,
+    /// Its actor file's name.
+    pub file: Option<String>,
+    /// Its life (`Some(None)`: none).
+    pub life: Option<Option<i32>>,
+    /// Its most life (`Some(None)`: none).
+    pub max_life: Option<Option<i32>>,
+    /// Its position, metres.
+    pub position: Option<[f32; 3]>,
+    /// Its rotation: yaw, pitch and roll, degrees.
+    pub rotation: Option<[f64; 3]>,
+    /// Its scale.
+    pub scale: Option<[f32; 3]>,
+}
+
+/// Each new world's clock starts here, a day later than the one before in this process: oot keeps Link's last update
+/// in a global, which must never read as recent in a new world.
+static CLOCK: AtomicI64 = AtomicI64::new(1_000_000_000_000);
+
+impl World {
+    /// A new world on this thread's stand-in host (emptied first): the title screen, the game's flags made.
+    pub fn new() -> Self {
+        host_sys::fake::reset();
+        locations::reset();
+        let start = CLOCK.fetch_add(86_400_000_000_000, Ordering::Relaxed);
+        host_sys::fake::set_now(start);
+        // (each read of the clock moves it on a microsecond: a script that never returns reaches its deadline, as the
+        // CPU time it spends would take it there in the game)
+        host_sys::fake::set_tick(1_000);
+        let mut w = World {
+            next: BASE,
+            containers: Vec::new(),
+            link: 0,
+            clock_record: 0,
+            events: 0,
+            mode: Mode::Title,
+            link_here: false,
+            position: [0.0; 3],
+            frame: 0,
+            actors: Vec::new(),
+            serial: 1,
+        };
+        // (every hook site of the game's build placed, so a feature is here when the fake game has what it reads)
+        host_sys::fake::set_build("fake", oot::layout::queries::BUILD);
+        w.make_flags();
+        w.make_link();
+        w.make_clock();
+        w.make_events();
+        w.set_mode(Mode::Title);
+        w
+    }
+
+    /// `len` bytes of zeroed guest memory at an address of the fake game's own (page aligned, a page apart).
+    fn alloc(&mut self, len: u64) -> u64 {
+        let at = self.next;
+        let len = len.max(8).next_multiple_of(0x1000);
+        host_sys::fake::map(at, usize::try_from(len).unwrap_or(usize::MAX));
+        self.next = at + len + 0x1000;
+        at
+    }
+
+    /// A pointer-sized global of the game's, named by `loc`, holding `value`.
+    fn global(&mut self, loc: Location, value: u64) {
+        let at = self.alloc(8);
+        host_sys::fake::write_u64(at, value);
+        locations::set(loc, at);
+    }
+
+    /// A fake function's address for `loc` (a method a service compares, never called).
+    fn method(&mut self, loc: Location) -> u64 {
+        let at = self.alloc(8);
+        locations::set(loc, at);
+        at
+    }
+
+    fn make_flags(&mut self) {
+        let mgr = self.alloc(lf::BOOL64_AT + 16);
+        // (the global holds a holder, the holder the manager: oot::flags::GameData::current)
+        let holder = self.alloc(8);
+        host_sys::fake::write_u64(holder, mgr);
+        self.global(Location::flags_manager, holder);
+        for kind in [FlagKind::Bool, FlagKind::Int, FlagKind::Float, FlagKind::Text] {
+            let c = kind.container();
+            let entries = self.alloc(u64::from(FLAGS) * c.stride);
+            let table = self.alloc(u64::from(SLOTS) * lf::SLOT_SIZE);
+            let texts = if kind == FlagKind::Text { self.alloc(u64::from(FLAGS) * TEXT) } else { 0 };
+            let head = mgr + c.at;
+            host_sys::fake::write_u64(head + lf::HEADER_ENTRIES.offset(), entries);
+            host_sys::fake::write_u64(head + lf::HEADER_TABLE.offset(), table);
+            host_sys::fake::write_u32(head + lf::HEADER_SIZE.offset(), SLOTS);
+            host_sys::fake::write_u32(head + lf::HEADER_COUNT.offset(), 0);
+            self.containers.push(Container { kind, head, entries, table, texts, count: 0, index: HashMap::new() });
+        }
+    }
+
+    /// A function of the game's for `loc` that does nothing: what tells a feature the game has it.
+    fn function(&mut self, loc: Location) {
+        let at = self.alloc(8);
+        host_sys::fake::add_function(at, |_| host_sys::call::CallResult::default());
+        locations::set(loc, at);
+    }
+
+    fn make_link(&mut self) {
+        // (his class's vtable, his components, his movement pointing back at him: oot::player::is_link; GameActor's
+        // update, which the actors' list is made from, and the life apply, by which an actor's life is read)
+        let vtable = self.alloc(VTABLE);
+        locations::set(Location::actors_vtable, vtable);
+        self.function(Location::actors_update);
+        self.function(Location::rules_lifeApply);
+        let link = self.alloc(0x1000);
+        let components = self.alloc(0x400);
+        let movement = self.alloc(0x100);
+        host_sys::fake::write_u64(link + lp::COMPONENTS.offset(), components);
+        host_sys::fake::write_u64(components + lp::COMPONENTS_MOVEMENT.offset(), movement);
+        host_sys::fake::write_u64(movement + lp::MOVEMENT_ACTOR.offset(), link);
+        self.link = link;
+    }
+
+    fn make_clock(&mut self) {
+        // (the world's clock, as QueryWorldGetCurrentTime reads it: oot::state::hours)
+        let world = self.alloc(ls::WORLD_CLOCK.offset() + 8);
+        let holder = self.alloc(8);
+        host_sys::fake::write_u64(holder, world);
+        self.global(Location::state_world, holder);
+        let clock = self.alloc(ls::CLOCK_RECORD.offset() + 8);
+        let vtable = self.alloc(VTABLE);
+        let time = self.method(Location::state_worldClockTime);
+        host_sys::fake::write_u64(world + ls::WORLD_CLOCK.offset(), clock);
+        host_sys::fake::write_u64(clock + ls::CLOCK_VTABLE.offset(), vtable);
+        host_sys::fake::write_u64(vtable + ls::CLOCK_TIME_METHOD.offset(), time);
+        let record = self.alloc(0x100);
+        host_sys::fake::write_u64(clock + ls::CLOCK_RECORD.offset(), record);
+        self.clock_record = record;
+    }
+
+    fn make_events(&mut self) {
+        let events = self.alloc(ls::EVENTMGR_EVENT.offset() + 8);
+        let holder = self.alloc(8);
+        host_sys::fake::write_u64(holder, events);
+        self.global(Location::state_eventMgr, holder);
+        self.events = events;
+    }
+
+    fn container(&mut self, kind: FlagKind) -> Option<&mut Container> {
+        self.containers.iter_mut().find(|c| c.kind == kind)
+    }
+
+    /// The entry of flag `hash` in its kind's container, made when it is not there: `None` when the container is full.
+    fn entry(&mut self, kind: FlagKind, hash: u32) -> Option<(u64, &mut Container)> {
+        let c = self.container(kind)?;
+        let stride = kind.container().stride;
+        if let Some(&i) = c.index.get(&hash) {
+            return Some((c.entries + u64::from(i) * stride, c));
+        }
+        if c.count >= FLAGS || hash == 0 {
+            return None;
+        }
+        let i = c.count;
+        let mut slot = hash % SLOTS;
+        loop {
+            let at = c.table + u64::from(slot) * lf::SLOT_SIZE;
+            let taken = host_sys::fake::read(at, 4);
+            if taken == [0, 0, 0, 0] {
+                host_sys::fake::write_u32(at, hash);
+                host_sys::fake::write_u32(at + 4, i);
+                break;
+            }
+            slot = (slot + 1) % SLOTS;
+        }
+        c.count += 1;
+        c.index.insert(hash, i);
+        host_sys::fake::write_u32(c.head + lf::HEADER_COUNT.offset(), c.count);
+        if kind == FlagKind::Text {
+            let text = c.texts + u64::from(i) * TEXT;
+            host_sys::fake::write_u64(c.entries + u64::from(i) * stride + kind.container().value, text);
+        }
+        Some((c.entries + u64::from(i) * stride, c))
+    }
+
+    /// A flag set by its hash (made when it is not there): `false` when its kind's container is full.
+    pub fn set_flag_hash(&mut self, hash: u32, value: &FlagValue) -> bool {
+        let kind = match value {
+            FlagValue::Bool(_) => FlagKind::Bool,
+            FlagValue::Int(_) => FlagKind::Int,
+            FlagValue::Float(_) => FlagKind::Float,
+            FlagValue::Text(_) => FlagKind::Text,
+        };
+        let at = kind.container().value;
+        let Some((entry, c)) = self.entry(kind, hash) else { return false };
+        match value {
+            FlagValue::Bool(b) => host_sys::fake::write(entry + at, &[u8::from(*b)]),
+            FlagValue::Int(n) => host_sys::fake::write(entry + at, &n.to_le_bytes()),
+            FlagValue::Float(f) => host_sys::fake::write(entry + at, &f.to_le_bytes()),
+            FlagValue::Text(t) => {
+                let i = c.index.get(&hash).copied().unwrap_or(0);
+                let text = c.texts + u64::from(i) * TEXT;
+                let mut buf = [0u8; TEXT as usize];
+                let mut n = t.len().min(TEXT as usize - 1);
+                while !t.is_char_boundary(n) {
+                    n -= 1;
+                }
+                buf[..n].copy_from_slice(&t.as_bytes()[..n]);
+                host_sys::fake::write(text, &buf);
+            }
+        }
+        true
+    }
+
+    /// A flag set by its name.
+    pub fn set_flag(&mut self, name: &str, value: &FlagValue) -> bool {
+        self.set_flag_hash(hash(name.as_bytes()), value)
+    }
+
+    /// A flag's value by its name, as the game holds it now (a mod's write included): `None` when there is none.
+    pub fn flag(&self, name: &str) -> Option<FlagValue> {
+        let h = hash(name.as_bytes());
+        for c in &self.containers {
+            let Some(&i) = c.index.get(&h) else { continue };
+            let lay = c.kind.container();
+            let at = c.entries + u64::from(i) * lay.stride + lay.value;
+            return Some(match c.kind {
+                FlagKind::Bool => FlagValue::Bool(host_sys::fake::read(at, 1)[0] & 1 != 0),
+                FlagKind::Float => {
+                    let b = host_sys::fake::read(at, 4);
+                    FlagValue::Float(f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+                }
+                FlagKind::Text => {
+                    let b = host_sys::fake::read(c.texts + u64::from(i) * TEXT, TEXT as usize);
+                    let end = b.iter().position(|&x| x == 0).unwrap_or(b.len());
+                    FlagValue::Text(String::from_utf8_lossy(&b[..end]).into_owned())
+                }
+                _ => {
+                    let b = host_sys::fake::read(at, 4);
+                    FlagValue::Int(i32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+                }
+            });
+        }
+        None
+    }
+
+    // ---- the state ----
+
+    /// The map set (`""`: none).
+    pub fn set_map(&mut self, map: &str) {
+        self.set_flag_hash(ls::FLAG_CURRENT_BANC, &FlagValue::Text(map.to_owned()));
+    }
+
+    /// Link's age: the child (`true`) or the adult.
+    pub fn set_child(&mut self, child: bool) {
+        self.set_flag_hash(ls::FLAG_CHILDHOOD, &FlagValue::Bool(child));
+    }
+
+    /// The time of day, 0 up to 24.
+    pub fn set_hours(&mut self, hours: f64) {
+        let seconds = (hours.clamp(0.0, 24.0) * 3600.0) as i32;
+        host_sys::fake::write(self.clock_record + ls::RECORD_FLAGS.offset(), &[0]);
+        host_sys::fake::write_u32(self.clock_record + ls::RECORD_SECONDS.offset(), seconds as u32);
+    }
+
+    /// What the game does from now on: the load flag, the event, the map left on the title screen; a pause stops
+    /// Link's update (it reads paused at once: his last update a second ago).
+    pub fn set_mode(&mut self, mode: Mode) {
+        self.mode = mode;
+        self.set_flag_hash(ls::FLAG_LOADING_BANC, &FlagValue::Bool(mode == Mode::Loading));
+        host_sys::fake::write_u64(self.events + ls::EVENTMGR_EVENT.offset(), u64::from(mode == Mode::Movie));
+        if mode == Mode::Title {
+            self.set_map("");
+        }
+        self.seen();
+    }
+
+    /// Link in the game or not: his actor's class (gone, he reads absent at once), and his update.
+    pub fn set_link(&mut self, here: bool) {
+        self.link_here = here;
+        let vtable = if here { Location::actors_vtable.addr() } else { 0 };
+        host_sys::fake::write_u64(self.link + lp::ACTOR_VTABLE.offset(), vtable);
+        self.write_position();
+        self.seen();
+    }
+
+    /// Link's update as the mode has it: now while he plays, a second ago while paused.
+    fn seen(&self) {
+        if !self.link_here {
+            return;
+        }
+        if self.mode == Mode::Paused {
+            let now = host_sys::time::now_ns();
+            host_sys::fake::set_now(now - 1_000_000_000);
+            oot::player::seen(self.link);
+            host_sys::fake::set_now(now);
+        } else {
+            oot::player::seen(self.link);
+        }
+    }
+
+    /// Link's position set.
+    pub fn set_position(&mut self, p: [f32; 3]) {
+        self.position = p;
+        self.write_position();
+    }
+
+    fn write_position(&self) {
+        let mut b = [0u8; 12];
+        for (i, v) in self.position.iter().enumerate() {
+            b[4 * i..4 * i + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        host_sys::fake::write(self.link + lp::POS_AT, &b);
+    }
+
+    /// Link's position as the game holds it (a mod's write included).
+    pub fn position(&self) -> [f32; 3] {
+        let b = host_sys::fake::read(self.link + lp::POS_AT, 12);
+        core::array::from_fn(|i| f32::from_le_bytes([b[4 * i], b[4 * i + 1], b[4 * i + 2], b[4 * i + 3]]))
+    }
+
+    /// One of Link's numbers (`life`, `maxLife`, `rupees`, `maxRupees`) set, quarter hearts for life.
+    pub fn set_number(&mut self, flag: u32, value: i64) {
+        let v = i32::try_from(value).unwrap_or(if value < 0 { i32::MIN } else { i32::MAX });
+        self.set_flag_hash(flag, &FlagValue::Int(v));
+    }
+
+    /// One of Link's numbers as the game holds it now.
+    pub fn number(&self, flag: u32) -> Option<i64> {
+        let c = self.containers.iter().find(|c| c.kind == FlagKind::Int)?;
+        let &i = c.index.get(&flag)?;
+        let lay = FlagKind::Int.container();
+        let b = host_sys::fake::read(c.entries + u64::from(i) * lay.stride + lay.value, 4);
+        Some(i64::from(i32::from_le_bytes([b[0], b[1], b[2], b[3]])))
+    }
+
+    /// The flags of Link's numbers.
+    pub const LIFE: u32 = lp::FLAG_LIFE;
+    /// His most life.
+    pub const MAX_LIFE: u32 = lp::FLAG_MAX_LIFE;
+    /// His rupees.
+    pub const RUPEES: u32 = lp::FLAG_RUPEES;
+    /// His wallet.
+    pub const MAX_RUPEES: u32 = lp::FLAG_MAX_RUPEES;
+
+    // ---- the actors ----
+
+    /// The actor a test placed under `key`.
+    pub fn actor(&self, key: &str) -> Option<&Actor> {
+        self.actors.iter().find(|(k, _)| k == key).map(|(_, a)| a)
+    }
+
+    /// An actor placed, or changed: a new one is in the game from the next frame on (the list spawns it at its poll).
+    pub fn set_actor(&mut self, key: &str, spec: &ActorSpec) {
+        if self.actor(key).is_none() {
+            let a = self.make_actor();
+            self.actors.push((key.to_owned(), a));
+        }
+        let Some(a) = self.actor(key).cloned() else { return };
+        if let Some(name) = &spec.file {
+            let at = host_sys::fake::read(a.address + la::FILE.offset(), 8);
+            let p = u64::from_le_bytes([at[0], at[1], at[2], at[3], at[4], at[5], at[6], at[7]]);
+            host_sys::fake::write(p, &name_bytes(name));
+        }
+        if let Some(name) = &spec.type_name {
+            let lc = self.life_component(&a);
+            let resource = host_sys::fake::read(lc + la::LIFE_RESOURCE.offset(), 8);
+            let r = u64::from_le_bytes([
+                resource[0],
+                resource[1],
+                resource[2],
+                resource[3],
+                resource[4],
+                resource[5],
+                resource[6],
+                resource[7],
+            ]);
+            host_sys::fake::write(r + la::RESOURCE_NAME, &name_bytes(name));
+        }
+        if let Some(life) = spec.life {
+            self.life_component(&a);
+            let p = if life.is_some() { a.life } else { 0 };
+            let lc = self.life_of(&a);
+            host_sys::fake::write_u64(lc + la::LIFE_CURRENT.offset(), p);
+            if let Some(v) = life {
+                host_sys::fake::write(a.life + la::LIFE_PARAM_VALUE.offset(), &v.to_le_bytes());
+            }
+        }
+        if let Some(max) = spec.max_life {
+            self.life_component(&a);
+            let p = if max.is_some() { a.max } else { 0 };
+            let lc = self.life_of(&a);
+            host_sys::fake::write_u64(lc + la::LIFE_MAX.offset(), p);
+            if let Some(v) = max {
+                host_sys::fake::write(a.max + la::LIFE_PARAM_VALUE.offset(), &v.to_le_bytes());
+            }
+        }
+        if let Some(p) = spec.position {
+            host_sys::fake::write(a.address + la::POS.offset(), &floats(&p));
+        }
+        if let Some([yaw, pitch, roll]) = spec.rotation {
+            host_sys::fake::write(
+                a.address + la::ROT.offset(),
+                &floats(&oot::actors::rotation_from_angles(yaw, pitch, roll)),
+            );
+        }
+        if let Some(s) = spec.scale {
+            host_sys::fake::write(a.address + la::SCALE.offset(), &floats(&s));
+        }
+    }
+
+    /// A new GameActor: its page, its components, its file's name (empty), no rotation, scale 1, its serial.
+    fn make_actor(&mut self) -> Actor {
+        let address = self.alloc(0x1000);
+        let components = self.alloc(0x400);
+        let file = self.alloc(NAME);
+        let life = self.alloc(0x10);
+        let max = self.alloc(0x10);
+        host_sys::fake::write_u64(address + la::VTABLE.offset(), Location::actors_vtable.addr());
+        host_sys::fake::write_u64(address + la::COMPONENTS.offset(), components);
+        host_sys::fake::write_u64(address + la::FILE.offset(), file);
+        host_sys::fake::write(address + la::ROT.offset(), &floats(&oot::actors::rotation_from_angles(0.0, 0.0, 0.0)));
+        host_sys::fake::write(address + la::SCALE.offset(), &floats(&[1.0, 1.0, 1.0]));
+        host_sys::fake::write_u32(address + la::SERIAL.offset(), self.serial);
+        self.serial += 1;
+        Actor { address, components, life, max, here: true }
+    }
+
+    /// The actor's life component, made at its first use (a resource, named as its type, and no parameters yet).
+    fn life_component(&mut self, a: &Actor) -> u64 {
+        let lc = self.life_of(a);
+        if lc != 0 {
+            return lc;
+        }
+        let lc = self.alloc(la::LIFE_MAX.offset() + 8);
+        let resource = self.alloc(la::RESOURCE_NAME + la::RESOURCE_NAME_SIZE as u64);
+        host_sys::fake::write_u64(lc + la::LIFE_RESOURCE.offset(), resource);
+        host_sys::fake::write_u64(a.components + la::LIFE_COMPONENT.offset(), lc);
+        lc
+    }
+
+    fn life_of(&self, a: &Actor) -> u64 {
+        let b = host_sys::fake::read(a.components + la::LIFE_COMPONENT.offset(), 8);
+        u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]])
+    }
+
+    /// The actor's life now (a mod's write included), `None` when it has none.
+    pub fn actor_life(&self, key: &str) -> Option<i32> {
+        let a = self.actor(key)?;
+        let lc = self.life_of(a);
+        if lc == 0 {
+            return None;
+        }
+        let p = host_sys::fake::read(lc + la::LIFE_CURRENT.offset(), 8);
+        if p.iter().all(|&b| b == 0) {
+            return None;
+        }
+        let v = host_sys::fake::read(a.life + la::LIFE_PARAM_VALUE.offset(), 4);
+        Some(i32::from_le_bytes([v[0], v[1], v[2], v[3]]))
+    }
+
+    /// The actor gone from the game (deleted: its class is gone at once, the list removes it at its next poll).
+    pub fn remove_actor(&mut self, key: &str) -> bool {
+        let Some(i) = self.actors.iter().position(|(k, _)| k == key) else { return false };
+        let (_, a) = self.actors.remove(i);
+        host_sys::fake::write_u64(a.address + la::VTABLE.offset(), 0);
+        true
+    }
+
+    /// A frame of `dt` seconds, before the mods' phase: the clock moved on, and Link's update (while he plays).
+    pub fn frame(&mut self, dt: f64) {
+        self.frame += 1;
+        // (at most an hour: a test's dt is checked by the caller's range)
+        let ns = (dt.clamp(0.0, 3600.0) * 1e9).round();
+        host_sys::fake::advance(ns as i64);
+        if self.link_here && self.mode != Mode::Paused {
+            oot::player::seen(self.link);
+        }
+        // (each actor's update, while the game plays: what the site `actors.update` records)
+        if matches!(self.mode, Mode::Play | Mode::Movie) {
+            for (_, a) in &self.actors {
+                if a.here {
+                    oot::actors::fake_update(a.address);
+                }
+            }
+        }
+    }
+}

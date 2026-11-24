@@ -21,7 +21,7 @@ export default {
     game.setSetting("threshold", 100);
     await game.frames(2);
     assert.deepEqual(texts(game), ["Spend some rupees! (150 rupees, past 100)"]);
-    assert.throws(() => game.setSetting("threshold", 105), /step of 10/);
+    assert.throws(() => game.setSetting("threshold", 105), /not one of the setting's values/);
   },
 
   "every 30 seconds, in real time, when chosen": async (game, assert) => {

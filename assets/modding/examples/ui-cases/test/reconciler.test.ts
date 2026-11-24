@@ -53,7 +53,7 @@ export default {
     await start(game, "hang");
     assert.equal(game.ui.text(), "waiting Hang");
     game.ui.press("Hang");
-    await assert.rejects(game.frames(1), /Timeout/);   // (cut in the middle of a render: nothing committed)
+    await assert.rejects(game.frames(1), /interrupted: it ran past the 5 ms of CPU/);   // (cut in the middle of a render: nothing committed)
     assert.equal(game.ui.text(), "waiting Hang");
     game.ui.press("Hang");   // (the next request: the trees made again from their elements, the host reset)
     await game.frames(1);
@@ -167,7 +167,7 @@ export default {
   "a batch the host refuses is a fault, and nothing of it is kept": async (game, assert) => {
     await start(game, "refused");
     game.ui.press("Break");
-    await assert.rejects(game.frames(1), /Refused: op 0 \(set\): Text's "size" is "small", "body", "large", "title"/);
+    await assert.rejects(game.frames(1), /op 0 \(set\): Text's "size" is "small", "body", "large", "title"/);
     assert.equal(game.ui.find("x").props.size, undefined);
   },
 

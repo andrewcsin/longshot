@@ -19,6 +19,11 @@ mod-format.workspace = true
 mod-store.workspace = true
 mods-stamp.workspace = true
 script.workspace = true
+# (`mod test`'s fake game: the game under the API's services as the stand-in host, guest memory laid out as the game's
+#  and the main thread's token, the same stand-ins the game's crates test with)
+host-sys = { workspace = true, features = ["fake"] }
+game-sites = { workspace = true, features = ["fake"] }
+oot = { workspace = true, features = ["fake"] }
 serde.workspace = true
 # (raw_value: a profile.json's values kept as their text, so what the tools do not know is written back as it was)
 serde_json = { workspace = true, features = ["raw_value"] }

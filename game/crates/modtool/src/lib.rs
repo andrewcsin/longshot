@@ -36,6 +36,7 @@ mod report;
 mod scan;
 pub mod service;
 pub mod sources;
+pub mod testing_game;
 mod zip;
 
 use std::ffi::OsString;
@@ -53,7 +54,8 @@ pub const USAGE: &str = "usage: Longshot.exe [--profile DIR] [--output text|json
     types [folder]                      the API types (types/longshot.d.ts) refreshed
     check [folder] [--types]            manifest, TypeScript, lint, sites, assets, permissions (--types: tsgo too)
     format [folder] [--check]           the sources formatted with oxc's formatter
-    test [folder] [--filter TEXT]       the mod's tests, headless, against a fake game
+    test [folder] [--filter TEXT] [--echo]
+                                        the mod's tests, headless, in the game's engine over a fake game
     run [folder]                        play the profile with this mod linked in, reloaded on change
     vendor [folder] [--condition NAME]  the npm packages it imports copied into vendor/
     pack [folder] [--out FILE]          an .lsmod of the mod

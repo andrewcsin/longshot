@@ -1,0 +1,331 @@
+//! One fake game: the mod under test in the real script engine over the real services, the game under them faked
+//! ([`World`], the stand-in host, [`FakeRenderer`]), and the game's own test runner (`longshot/testing`, runner.js in
+//! its fake mode) running one of the mod's tests in it. A game is made for each test and let go after it.
+//!
+//! A frame here is the game's: the world's frame (the clock, Link's update), the permissions' switches, the services'
+//! acquire phase with every event, the mods that stopped reaped; then the runner is told, and the test's code goes on
+//! until it waits again. The mod starts when the test asks (`game.start()`, or its first `frames()`), after the
+//! test's setup; the runner reports once its test ended.
+
+use std::cell::RefCell;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
+
+use api::ModId;
+use api::manifest::ModManifest;
+use api::perms::Grants;
+use api::script::{ScriptHost, ScriptMod};
+use api::services::inspect::LogRings;
+use api::services::{LogLevel, Services, ServicesConfig};
+use game_sites::{MainThread, Phase};
+use script::testing::RUNNER_GRANTS;
+use script::{QuickJsHost, ReportPoll};
+
+use super::disk::TestDisk;
+use super::hooks::FakeHooks;
+use super::ui::FakeRenderer;
+use super::world::{FRAME_NS, World};
+
+/// A test's code between two of the game's steps runs this long at most (its own budget: a mod's 5 ms would fail a
+/// slow PC's test, which the game's own watchdog never sees).
+const STEP_NS: i64 = 10_000_000_000;
+/// Frames past a test's own timeout the game steps before it gives up on the runner (which times the test out).
+const FRAMES_AFTER: u64 = 600;
+
+/// What a test sets before the game starts, and what the game holds of its mod: shared by the test's calls
+/// ([`FakeHooks`]) and the game's steps.
+pub struct Game {
+    /// The world.
+    pub world: World,
+    /// The mod's id.
+    pub id: String,
+    /// Its folder.
+    pub root: PathBuf,
+    /// Its manifest.
+    pub manifest: Arc<ModManifest>,
+    /// The permissions it starts with: its manifest's, less what the test took back, plus what it granted.
+    pub grants: BTreeSet<String>,
+    /// The start was made: `Some(Ok)` it runs, `Some(Err(why))` it did not start.
+    pub started: Option<Result<(), String>>,
+    /// The test asked for the mod's stop.
+    pub stop_wanted: bool,
+    /// The mod stopped (its faults, or the test's stop), and why.
+    pub stopped: Option<String>,
+    /// The settings the test set before the start, applied once it starts (id, JSON).
+    pub settings_waiting: Vec<(String, String)>,
+    /// Dev mode (`dev.enabled()`).
+    pub dev: bool,
+    /// The controller, the keyboard and the mouse.
+    pub input: super::input::Input,
+    /// The camera.
+    pub camera: super::camera::Camera,
+    /// The mods' last lines (the mod's whole log in a test).
+    pub rings: LogRings,
+    /// The features the test took away (`removeFeature`).
+    pub removed: Vec<String>,
+    /// The seconds of each frame from now on (`frames(n, { dt })`), `None` the game's 1/60.
+    pub dt: Option<f64>,
+    /// The renderer.
+    pub renderer: Arc<FakeRenderer>,
+}
+
+/// The runner's report of one test: its JSON (runner.js's result, with `total`, the tests the filter keeps).
+pub type RunnerReport = serde_json::Value;
+
+/// One fake game.
+pub struct Session {
+    main: MainThread,
+    // (the engine first: its runtimes go before the services they were lent)
+    scripts: QuickJsHost,
+    services: Services,
+    game: Rc<RefCell<Game>>,
+    rings: LogRings,
+    /// The mod's log lines told so far (`--echo`).
+    echoed: u64,
+}
+
+impl Session {
+    /// A new game for the mod at `root` (its manifest read), nothing started.
+    pub fn new(root: &Path, manifest: Arc<ModManifest>) -> Self {
+        let world = World::new();
+        super::ui::clear_batches();
+        let disk = Arc::new(TestDisk::new());
+        let main = MainThread::for_tests();
+        let config = |disk: &Arc<TestDisk>| ServicesConfig {
+            disk: Arc::clone(disk) as Arc<dyn api::disk::Disk>,
+            storage_root: TestDisk::user().join("modstore"),
+            save_storage_root: None,
+            mods_list: None,
+            save_user: Box::new(|| None),
+            options: Arc::new(api::settings::options::MemOptions::default()),
+            setting_switch: Box::new(|_, _| None),
+        };
+        let mut services = Services::new(config(&disk));
+        let rings = LogRings::new(true);
+        services.set_log_rings(rings.clone());
+        let renderer = Arc::new(FakeRenderer::default());
+        services.set_hosts(api::services::host::Hosts {
+            ui: Some(Arc::clone(&renderer) as Arc<dyn api::services::host::UiSink>),
+            ..Default::default()
+        });
+        let worker_disk = Arc::clone(&disk);
+        let worker_rings = rings.clone();
+        let workers: script::worker::WorkerServices = Arc::new(move || {
+            let mut s = Services::new(config(&worker_disk));
+            s.set_log_rings(worker_rings.clone());
+            Box::new(s) as Box<dyn api::bindings::ApiServices>
+        });
+        let scripts = QuickJsHost::new(super::ui::natives(), Box::new(script::ServiceHooks), workers);
+        let fault_rings = rings.clone();
+        scripts.set_inspect_log(Box::new(move |id, level, line| {
+            let level = match level {
+                host_sys::log::Level::Error => LogLevel::Error,
+                host_sys::log::Level::Warn => LogLevel::Warn,
+                host_sys::log::Level::Debug | host_sys::log::Level::Trace => LogLevel::Debug,
+                host_sys::log::Level::Info => LogLevel::Info,
+            };
+            fault_rings.push(id, level, line);
+        }));
+        let grants = default_grants(&manifest);
+        let game = Game {
+            world,
+            id: manifest.id.clone(),
+            root: root.to_path_buf(),
+            manifest,
+            grants,
+            started: None,
+            stop_wanted: false,
+            stopped: None,
+            settings_waiting: Vec::new(),
+            dev: false,
+            dt: None,
+            removed: Vec::new(),
+            input: super::input::Input::default(),
+            camera: super::camera::Camera::default(),
+            rings: rings.clone(),
+            renderer,
+        };
+        Self { main, services, scripts, game: Rc::new(RefCell::new(game)), rings, echoed: 0 }
+    }
+
+    /// Runs the test numbered `k` of `files` (the filter's): its report, or why the runner gave none. `echo` gets the
+    /// mod's log lines as they are written.
+    pub fn run(
+        &mut self,
+        files: Vec<String>,
+        filter: Option<&str>,
+        k: usize,
+        echo: &mut dyn FnMut(&str),
+    ) -> Result<RunnerReport, String> {
+        let (id, root) = {
+            let g = self.game.borrow();
+            (ModId::new(g.id.as_str()), g.root.clone())
+        };
+        let hooks = Rc::new(FakeHooks::new(Rc::clone(&self.game), k));
+        self.services
+            .perms
+            .get_mut()
+            .started(&format!("tests:{id}"), Grants::from_names(RUNNER_GRANTS.iter().copied()));
+        self.scripts.start_fake_tests(&self.main, &mut self.services, &id, &root, files, filter, hooks)?;
+        let mut frames: u64 = 0;
+        let cap = 216_000 + FRAMES_AFTER;
+        loop {
+            self.scripts.tests_frame();
+            match self.scripts.poll_report() {
+                ReportPoll::Running => {}
+                ReportPoll::Done(r) => {
+                    self.echo(&id, echo);
+                    return serde_json::from_str(&r.json).map_err(|e| format!("the runner's report: {e}"));
+                }
+                ReportPoll::Failed(why) => return Err(why),
+                ReportPoll::None => return Err("the test runner went before its test ended".into()),
+            }
+            let start = {
+                let g = self.game.borrow();
+                g.started.is_none() && g.stopped.is_none()
+            };
+            if start {
+                let outcome = self.start_mod();
+                let info = match &outcome {
+                    Ok(()) => serde_json::json!({ "ok": true }),
+                    Err(why) => serde_json::json!({ "ok": false, "error": why }),
+                };
+                self.game.borrow_mut().started = Some(outcome);
+                self.echo(&id, echo);
+                self.step("start", &info.to_string());
+                continue;
+            }
+            if std::mem::take(&mut self.game.borrow_mut().stop_wanted) {
+                self.stop_mod("the test stopped it");
+            }
+            self.frame();
+            self.echo(&id, echo);
+            frames += 1;
+            if frames > cap {
+                return Err(format!("the test did not end within {cap} frames"));
+            }
+        }
+    }
+
+    fn step(&mut self, kind: &str, info: &str) {
+        self.scripts.tests_step(&self.main, &mut self.services, kind, info, STEP_NS);
+    }
+
+    /// The mod's start, as the loader makes it: its grants, its services' state, its entry run.
+    fn start_mod(&mut self) -> Result<(), String> {
+        let (id, root, manifest, grants, entry, settings) = {
+            let mut g = self.game.borrow_mut();
+            let entry = g.manifest.entry.clone().unwrap_or_default();
+            let settings = std::mem::take(&mut g.settings_waiting);
+            (ModId::new(g.id.as_str()), g.root.clone(), Arc::clone(&g.manifest), g.grants.clone(), entry, settings)
+        };
+        let names: Vec<&str> = grants.iter().map(String::as_str).collect();
+        let list = serde_json::to_string(&names).unwrap_or_else(|_| "[]".into());
+        let grants = Grants::from_names(names.iter().copied());
+        self.services.set_dev_mode(self.game.borrow().dev);
+        self.services.set_start(&root, true, Vec::new());
+        self.services.set_resolved(vec![(id.clone(), Arc::clone(&manifest))]);
+        self.services.perms.get_mut().listed(id.as_str(), Some(list.as_str()), false);
+        self.services.set_mod_root(&id, Some(root.clone()));
+        self.services.mod_starting(&self.main, &id, &manifest, &grants, false);
+        for (key, json) in settings {
+            self.services.menu_setting(&self.main, id.as_str(), &key, Some(json.as_str()));
+        }
+        if entry.is_empty() {
+            return Ok(());
+        }
+        // (a mod that reads the actors has the list watched from its start, as the game's has it once the loader
+        // starts it: the first frame's poll then sees the actors already there)
+        if self.services.holds(&id, "actors.read") {
+            oot::actors::watch(&self.main, true);
+        }
+        let sm = ScriptMod { id: id.clone(), root, entry, system: false };
+        match self.scripts.start(&self.main, &mut self.services, &sm) {
+            Ok(()) => Ok(()),
+            Err(e) => {
+                self.services.mod_stopped(&self.main, &id);
+                Err(e.0)
+            }
+        }
+    }
+
+    fn stop_mod(&mut self, why: &str) {
+        let id = ModId::new(self.game.borrow().id.as_str());
+        self.scripts.stop(&self.main, &id, why);
+    }
+
+    /// One frame of the game.
+    fn frame(&mut self) {
+        let (n, dt) = {
+            let mut g = self.game.borrow_mut();
+            let dt = g.dt.unwrap_or(FRAME_NS as f64 / 1e9);
+            g.world.frame(dt);
+            g.input.before_frame();
+            (g.world.frame, dt)
+        };
+        let _ = self.services.perms.get_mut().frame(&self.main);
+        self.services.frame(&self.main, Phase::Acquire, n, dt, &mut self.scripts);
+        {
+            // (the game builds its view after the mods' phase: a rig set this frame is drawn this frame)
+            let mut g = self.game.borrow_mut();
+            g.input.after_frame(n);
+            g.camera.build();
+        }
+        let id = self.game.borrow().id.clone();
+        for (gone, why) in self.scripts.reap(&self.main) {
+            self.services.mod_stopped(&self.main, &gone);
+            if gone.as_str() == id {
+                self.game.borrow_mut().stopped = Some(why);
+            }
+        }
+        self.step("frame", &serde_json::json!({ "frame": n }).to_string());
+    }
+
+    /// The mod's log lines written since the last call, to `echo`.
+    fn echo(&mut self, id: &ModId, echo: &mut dyn FnMut(&str)) {
+        let lines = self.rings.lines_since(id, self.echoed);
+        self.echoed += lines.len() as u64;
+        for l in lines {
+            echo(&format!("    [{}] {}", level_name(l.level), l.text));
+        }
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        // (every mod and the runner stopped, and one more frame: the services let go of what they watch in the game,
+        // which oot keeps across games in this process)
+        let id = ModId::new(self.game.borrow().id.as_str());
+        self.scripts.cancel_tests();
+        self.scripts.stop(&self.main, &id, "the test ended");
+        for (gone, _) in self.scripts.reap(&self.main) {
+            self.services.mod_stopped(&self.main, &gone);
+        }
+        self.game.borrow_mut().world.frame(0.0);
+        self.services.frame(&self.main, Phase::Acquire, u64::MAX / 2, 0.0, &mut self.scripts);
+    }
+}
+
+/// What a mod is granted when a test takes nothing back: its manifest's required permissions, and the network's for
+/// each origin of its `net` that is not optional (what the player grants at its first start).
+pub fn default_grants(m: &ModManifest) -> BTreeSet<String> {
+    let mut out: BTreeSet<String> = m.permissions.iter().cloned().collect();
+    for o in &m.net {
+        let p = format!("net:{o}");
+        if !m.optional_permissions.contains(&p) {
+            out.insert(p);
+        }
+    }
+    out
+}
+
+fn level_name(l: LogLevel) -> &'static str {
+    match l {
+        LogLevel::Debug => "debug",
+        LogLevel::Info => "info",
+        LogLevel::Warn => "warn",
+        LogLevel::Error => "error",
+    }
+}

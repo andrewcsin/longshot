@@ -68,6 +68,10 @@ export default {
   linkModules: inNode && typeof vmOf().SourceTextModule === "function" ? linkModules : null,
   /** node:vm itself (lib/vm.js): the fake game's realms, the link check's, the tests' */
   vm: () => vmOf(),
+  // (a context of Node's is freed by its collector once nothing holds it: nothing to dispose)
+  disposeContext() {},
+  contextMark: () => 0,
+  disposeContexts() {},
   /** A script's completion value, run in a realm of its own */
   runScript: (text, filename) => new (vmOf().Script)(text, { filename }).runInContext(vmOf().createContext(Object.create(null))),
   compiler: () => null,     // (Node's is oxc-transform: lib/compile.js finds it)

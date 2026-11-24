@@ -272,6 +272,8 @@ fn finished_files(
         }
     }
     files.push((p.work.image.join("image.bin"), p.out.join("image.bin")));
+    // (the SDK's mod tools, which the game's `longshot mod` runs: sdk/tools/)
+    files.extend(crate::sdk::files(&p.root, &p.out)?);
     for (vendor, licence) in [("reshade_fx", "LICENSE.md"), ("stb_image", "LICENSE")] {
         for name in [licence, "PROVENANCE.md"] {
             let src = p.root.join("third_party").join(vendor).join(name);
@@ -536,7 +538,7 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
     let (mut files, exe) = finished_files(p, &compiled, windows)?;
     files.extend(fetched.files.iter().cloned());
     // (the assets, made beside the compile into the work folder's finish/: in with the rest, and those made no more
-    // (a language no longer reworded) taken out)
+    // (a language no longer reworded) taken out; the SDK's tools the same: finished_files has them)
     let finish = p.work.finish();
     let assets: Vec<PathBuf> = if finish.is_dir() { fsx::files_under(&finish)? } else { Vec::new() };
     for rel in &assets {
@@ -544,7 +546,10 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
     }
     let mut remove: Vec<PathBuf> = folder::installed(&p.out)
         .into_iter()
-        .filter(|rel| crate::assets::MADE.iter().any(|m| rel == m || rel.starts_with(&format!("{m}/"))))
+        .filter(|rel| {
+            let made = crate::assets::MADE.iter().any(|m| rel == m || rel.starts_with(&format!("{m}/")));
+            made || crate::sdk::is_tools(rel)
+        })
         .map(|rel| p.out.join(rel))
         .filter(|dst| !files.iter().any(|f| &f.1 == dst))
         .collect();

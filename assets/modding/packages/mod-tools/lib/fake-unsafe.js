@@ -354,7 +354,8 @@ export class FakeSites {
   }
 
   /**
-   * The game reaches one of the mod's sites with these arguments (by name; 64-bit integers as BigInt). A serial site's
+   * The game reaches one of the mod's sites with these arguments (by name; 64-bit integers as BigInt, which the listener
+   * gets as their decimal text, as the game gives them). A serial site's
    * listeners run now, in the order they listened, each filter seeing the arguments as the one before left them and the
    * answer so far: { answer, args } (a filter's changed arguments; null when nothing came back). A worker site's are told
    * at the next frame: { answer: false, args: null }. With no listener the site is off. answer: the answer before the

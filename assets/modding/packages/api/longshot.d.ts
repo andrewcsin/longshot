@@ -6464,7 +6464,7 @@ declare module "longshot/hooks" {
    * Listens to one of the mod's sites. The listener gets the site's named arguments (`args` in `sites.toml`): a
    * frozen object for an event, a sealed draft for a filter, whose writable fields are written back to the
    * game's registers. A filter's answer (true or false) is the site's for forms that ask one (`can_return`,
-   * `branch`, `allow`, `jump`). 64-bit integers come as BigInt, pointers as numbers. A site takes several
+   * `branch`, `allow`, `jump`). 64-bit integers come as digits, pointers as numbers. A site takes several
    * listeners (at most 8 a mod), called in the order they listen; where several mods' sites are at one point (or
    * hook one of the game's sites by name), the mods' come in load order, one chain: each filter sees the
    * arguments as the one before it left them, and the answer so far, and returns its own (true or false) or

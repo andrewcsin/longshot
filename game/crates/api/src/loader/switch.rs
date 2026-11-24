@@ -1,13 +1,13 @@
 //! The mods' ExeFS patches, switched at a start without a build (the Modding API spec's 8.4).
 //!
-//! A mod's ExeFS patches are written into the game's image before its code is translated, so what a mod changes is
-//! fixed when the game is built. The build takes a mod whose patches write only the game's data whether it is on or
-//! off (the builder's `game_files::switches`): each such mod is a switch, and the image holds the game as with every
-//! switch on. Its table, `exefs_switch.txt` in the game folder, has for every byte a switch writes first what is
-//! there with every switch off, then each byte written there in the mods' order, with its switch (or "always": a mod
-//! built in for good). The switches are set once, before any of the game's code runs: the bytes of each switch on,
-//! and the game's own where none is. (A mod whose patches write code is not a switch yet: its code is translated as
-//! the build found the mod, and switching it needs a build.)
+//! A mod's ExeFS patches are written into the game's image before its code is translated. The build takes a mod's
+//! patches whether it is on or off (the builder's `game_files::switches`): each such mod is a switch, and the image
+//! holds the game as with every switch on. Its table, `exefs_switch.txt` in the game folder, has for every byte a
+//! switch writes first what is there with every switch off, then each byte written there in the mods' order, with its
+//! switch (or "always": a mod built in for good). The switches are set once, before any of the game's code runs: the
+//! bytes of each switch on, the game's own where none is, and each switch's byte (`hos_patch_on[n]`, [`Applied::on`]):
+//! a function a switched mod's code changes was translated for every state of its switches, and picks its version at
+//! its entry by them.
 //!
 //! What lives here is the decision, as data: [`parse`] reads the build's table, [`apply`] says which bytes to set;
 //! `longshot-game` writes them into guest memory. Which switch is on is the loader's ([`super::Loader::switch_on`]:

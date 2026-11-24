@@ -504,7 +504,7 @@ since = "0.1"
 # Volume still applies, and the mod's stop gives every group back.
 
 # The surfaces of longshot/ui (spec 11.6), checked by the game when a mod mounts a tree there (the UI's
-# service, api::services::ui, still to port: game/DESIGN.md, "Still to port", 3):
+# service, api::services::ui):
 # JavaScript the host ships, so no schema member names them.
 
 [[permission]]
@@ -573,8 +573,7 @@ off_pc = true
 # System-only permissions (docs/modding/system-mods.md): held only by a system mod, one that ships with Longshot and is
 # installed by its build (game/mods/, the game folder's system_mods/), and granted to it without a prompt. A mod the
 # player installs that lists one is refused before it starts (its row says why), whatever its manifest claims. Checked by
-# the loader (api::loader) and by longshot/mods' members that need one (api::services::inspect, still to port:
-# game/DESIGN.md, "Still to port", 3).
+# the loader (api::loader) and by longshot/mods' members that need one (api::services::inspect).
 
 [[permission]]
 name = "mods.inspect"

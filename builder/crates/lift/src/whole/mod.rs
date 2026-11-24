@@ -314,6 +314,15 @@ pub fn discover(o: &LiftOptions, image: &image::Image) -> Result<cfg::plan::Plan
     Ok(plan)
 }
 
+/// The lift stops, before anything is lifted, at a setjmp owner with more setjmp calls than a host setjmp slot holds
+/// (each call of it would be refused as its unit is lifted, [`Skip::SetjmpReturns`]).
+fn check_setjmp_owners(plan: &cfg::plan::Plan) -> Result<()> {
+    match plan.setjmp_owners.iter().find(|(_, rets)| rets.len() > mir::SETJMP_RETS) {
+        Some((&owner, rets)) => Err(Error::format("the lift", Skip::setjmp_returns_text(owner, rets.len()))),
+        None => Ok(()),
+    }
+}
+
 /// The edits of a lift: the sites placed (with `o.tables`), the host's entry hooks, the patches for the image's build.
 pub fn edits(o: &LiftOptions, image: &image::Image, host: &Host, plan: &cfg::plan::Plan) -> Result<Edits> {
     let placement = match &o.tables {
@@ -384,6 +393,7 @@ impl Session {
     ) -> Result<Session> {
         let t0 = Instant::now();
         let plan = discover(o, &image)?;
+        check_setjmp_owners(&plan)?;
         r.log(format!(
             "lift: {} functions, {} instructions, {} jump tables ({:.1} s)",
             plan.functions.len(),
@@ -482,6 +492,9 @@ impl Session {
                 Err(Skip::NoFunction) => unreachable!("a discovered function"),
                 Err(Skip::Edit { pc, what }) => {
                     return Err(Error::format(format!("f_{entry:08x}"), format!("an edit at {pc:#x}: {what}")));
+                }
+                Err(Skip::SetjmpReturns { owner, count }) => {
+                    return Err(Error::format(format!("f_{entry:08x}"), Skip::setjmp_returns_text(owner, count)));
                 }
             };
             for &form in &lifted.unsupported {

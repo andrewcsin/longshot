@@ -40,6 +40,33 @@ pub enum Skip {
         /// What is wrong.
         what: &'static str,
     },
+    /// A call of a setjmp owner with more setjmp calls than the host's slot holds ([`mir::SETJMP_RETS`]): a longjmp to
+    /// one past the slot's would miss, so the lift stops rather than leave them out.
+    SetjmpReturns {
+        /// The owner's entry.
+        owner: u64,
+        /// Its setjmp calls.
+        count: usize,
+    },
+}
+
+impl Skip {
+    /// The internal error of a setjmp owner with more setjmp calls than the host's slot holds.
+    pub fn setjmp_returns_text(owner: u64, count: usize) -> String {
+        format!(
+            "the setjmp owner f_{owner:08x} has {count} setjmp calls, past the {} a host setjmp slot holds \
+             (host/hos_setjmp.c SjSlot.rets, mir::SETJMP_RETS): an internal error of the lifter, report it",
+            mir::SETJMP_RETS
+        )
+    }
+}
+
+/// The return addresses of a setjmp owner's calls as an [`Op::SetjmpCall`] carries them (the rest 0), or None when
+/// there are more than [`mir::SETJMP_RETS`].
+pub fn setjmp_rets(owned: &[u64]) -> Option<[u64; mir::SETJMP_RETS]> {
+    let mut rets = [0u64; mir::SETJMP_RETS];
+    rets.get_mut(..owned.len())?.copy_from_slice(owned);
+    Some(rets)
 }
 
 /// A lifted function: its body, and the wrapper of its name when it has one (the body is then named for the wrapper
@@ -401,10 +428,8 @@ impl<'p, 'a> Builder<'p, 'a> {
                     self.set_link(b, pc);
                     match self.program.plan.setjmp_owners.get(&t) {
                         Some(owned) => {
-                            let mut rets = [0u64; 4];
-                            for (r, &a) in rets.iter_mut().zip(owned) {
-                                *r = a;
-                            }
+                            let rets =
+                                setjmp_rets(owned).ok_or(Skip::SetjmpReturns { owner: t, count: owned.len() })?;
                             self.f.push(b, Op::SetjmpCall { target: t, rets })
                         }
                         None => self.f.push(b, Op::Call { target: t }),

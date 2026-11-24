@@ -106,6 +106,10 @@ pub enum Type {
 /// A SIMD and FP register's type: two doublewords (any other vector of 128 bits is a bitcast away).
 pub const V128: Type = Type::Vec(2, Elem::I64);
 
+/// The most setjmp return addresses an [`Op::SetjmpCall`] carries: the host's slot holds this many
+/// (host/hos_setjmp.c `SjSlot.rets`). A setjmp owner with more is refused by the lift, not cut short.
+pub const SETJMP_RETS: usize = 4;
+
 impl Type {
     /// Its width in bits (a vector's: all its elements').
     pub fn bits(self) -> u32 {
@@ -793,13 +797,13 @@ pub enum Op {
     },
     /// A call of a function that calls `__setjmp` (a setjmp owner, whose X30 the semantics have set): the host takes a
     /// setjmp of its own around it (host/hos_setjmp.c), so that a guest longjmp to one of `rets`, the owner's setjmp
-    /// return addresses (the first four, the rest 0), comes back here and runs the owner's code from there. The whole
-    /// guest state is reloaded after it.
+    /// return addresses (at most [`SETJMP_RETS`], the rest 0), comes back here and runs the owner's code from there. The
+    /// whole guest state is reloaded after it.
     SetjmpCall {
         /// The owner's entry.
         target: u64,
         /// Its setjmp calls' return addresses.
-        rets: [u64; 4],
+        rets: [u64; SETJMP_RETS],
     },
     /// A call through a register (BLR), `usual`: the target it is called directly for (A64_DEVIRT), if any.
     CallIndirect {

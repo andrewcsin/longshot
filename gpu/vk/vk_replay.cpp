@@ -8418,6 +8418,14 @@ void fill_replay_table(MkwVkRenderer& t) {
     t.shot = shot_ask;
     t.setting = menu_setting;
     t.setting_set = menu_setting_set;
+    t.renderer_settings_generation = menu_decl_generation;
+    t.renderer_setting_count = menu_decl_count;
+    t.renderer_setting_decl = menu_decl;
+    t.renderer_setting_state = menu_decl_state;
+    t.renderer_setting_text = menu_decl_text;
+    t.renderer_setting_set = menu_decl_set;
+    t.renderer_setting_press = menu_decl_press;
+    t.renderer_setting_put_text = menu_decl_put_text;
     t.nvn_register_sampler = register_sampler_queued;
     t.nvn_set_texture_pool_size = set_texture_pool_size;
     t.nvn_texture_released = texture_released_of;

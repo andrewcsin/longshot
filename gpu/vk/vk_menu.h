@@ -201,6 +201,15 @@ int resolution_scale();       // (the fixed path's scale in 1/10000: the Resolut
 void menu_option_set(int id, int value);   // (from the game's side: 7 the mouse's sensitivity, the - and = keys)
 int menu_setting(int index, MkwVkSetting* out);   // (the control bridge, host/control.c: the rows with a value)
 int menu_setting_set(const char* key, int value, MkwVkSetting* out);
+/// (version 57) The menu's settings as declarations, for the Settings system mod (vk_api.h MkwVkRenderer renderer_setting_*)
+uint64_t menu_decl_generation();
+int menu_decl_count();
+const MkwVkSettingDecl* menu_decl(int i);
+int menu_decl_state(const char* key, MkwVkSettingState* out);
+void menu_decl_text(const char* key, int value, char* out, size_t cap);
+int menu_decl_set(const char* key, int value);
+int menu_decl_press(const char* key);
+int menu_decl_put_text(const char* key, const char* utf8);
 int menu_transition_autosave();
 /// The memory tier the settings go by (1 Minimum ... 5 Ultra): the preset Custom came from (memory_budget), else the preset's,
 /// else, for Custom with none (Custom chosen on the preset row, or an options file from before memory_budget), Auto (this PC)'s

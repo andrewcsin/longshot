@@ -1169,6 +1169,7 @@ def test_game_told():
     main = (ROOT / "host/hos_main.c").read_text(encoding="utf-8")
     told = "game_set_confined(hos_sandbox_lets_scripts());"
     check(told in main, "host/hos_main.c does not tell the game side whether a player's script may start: %s" % told)
+    check("game_set_held_why(hos_sandbox_held_why());" in main, "host/hos_main.c hands the game side the held reason")
     linux = (ROOT / "host/sandbox_linux.c").read_text(encoding="utf-8")
     check("lets_scripts = sbx_lets_scripts(fs, net, plan.abi, hidden)" in linux,
           "Linux: files, the network and the local services (ABI 9, or the private folders)")

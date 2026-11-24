@@ -94,6 +94,7 @@ fn config(disk: &Arc<MemDisk>, native: Vec<ModCtor>) -> LoaderConfig {
         own_list: false,
         switch: no_switch,
         confined,
+        held_why: String::new,
     }
 }
 
@@ -108,6 +109,31 @@ fn script_mod(id: &str, perms: &str) -> String {
 fn prompting(services: &Services) {
     use crate::services::host::{Drawn, Hosts};
     services.set_hosts(Hosts { drawn: Drawn { prompts: true, ..Drawn::default() }, ..Hosts::default() });
+}
+
+/// A player's script in a game the sandbox could not confine is held with the sandbox's own reason (what was not
+/// confined and what lets it), not a general line.
+#[test]
+fn a_script_held_by_the_sandbox_says_the_sandboxs_reason() {
+    let disk = Arc::new(MemDisk::new());
+    disk.put("/g/mods/a/lib/mod.json", script_mod("a/lib", ""));
+    disk.put("/g/mods/a/lib/main.js", "");
+    disk.put("/u/mods.json", "{\"mods\":[{\"id\":\"a/lib\",\"enabled\":true}]}");
+    let main = MainThread::for_tests();
+    let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+    let mut l = Loader::new(LoaderConfig {
+        confined: || false,
+        held_why: || "user namespaces are blocked (sysctl user.max_user_namespaces=0)".to_owned(),
+        ..config(&disk, Vec::new())
+    });
+    l.start(&main, &mut services);
+    let mut s = Scripts::default();
+    for _ in 0..3 {
+        l.frame(&main, &mut services, &mut s);
+    }
+    let row = &l.rows()[l.row("a/lib").unwrap()];
+    assert_eq!(row.state, State::Cannot);
+    assert!(row.why.contains("user.max_user_namespaces=0"), "{}", row.why);
 }
 
 #[test]

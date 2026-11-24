@@ -34,6 +34,10 @@ void game_shutdown(void);                   /* (host/hos_relaunch.c) the host is
 /* The host's sandbox confines the game (1) or not (0): a player's script mod starts only in a confined game, or with
    HOS_SANDBOX=0. Any thread, before or after game_init; not confined until it is called */
 void game_set_confined(int on);
+/* why a player's script mod is held, as the host's sandbox says it (host/sandbox.h hos_sandbox_held_why: what was not
+   confined, and what lets it: a sysctl, an AppArmor profile, a newer kernel), for the Mods tab and the log; "" or NULL
+   when one may start. Copied; any thread, before or after game_init */
+void game_set_held_why(const char *why);
 void hos_game_layout(void);                 /* the game folder's cache/ and logs/, before anything writes there */
 void hos_game_layout_log(void);             /* what it moved or made, once the log is open */
 /* `longshot mod <command> ...`, `longshot --version [--json]` and `longshot --help`: the host's main calls it first, with

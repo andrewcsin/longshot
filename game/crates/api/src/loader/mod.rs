@@ -168,6 +168,8 @@ pub struct LoaderConfig {
     pub switch: fn(&str) -> Option<String>,
     /// Whether a player's script may start now: the game is confined, or its sandbox was turned off on purpose.
     pub confined: fn() -> bool,
+    /// Why a player's script is held when it may not start, as the host's sandbox says it (empty: no reason given).
+    pub held_why: fn() -> String,
 }
 
 /// Where `mods.json` is: `HOS_MODS_LIST` when it is set (the launcher's list of an instance); else beside the player's
@@ -485,6 +487,17 @@ fn package_name(name: &str) -> bool {
 }
 
 impl Loader {
+    /// Why a player's script is not started in this game: the sandbox's own reason when it gave one (what was not
+    /// confined and what lets it), else the general one.
+    fn held_text(&self) -> String {
+        let why = (self.cfg.held_why)();
+        if why.trim().is_empty() {
+            "the game is not confined (its sandbox could not confine it, or was not asked to: the log's sandbox lines say which), and a mod's script runs only in a confined game, or with HOS_SANDBOX=0".to_owned()
+        } else {
+            format!("{} (or HOS_SANDBOX=0, unconfined: the player's own choice)", why.trim())
+        }
+    }
+
     /// A loader with nothing found yet.
     #[must_use]
     pub fn new(cfg: LoaderConfig) -> Self {
@@ -2197,9 +2210,9 @@ impl Loader {
         }
         let system = self.rows[i].system;
         if !system && !(self.cfg.confined)() {
-            let why = "the game is not confined (its sandbox could not confine it, or was not asked to: the log's sandbox lines say which), and a mod's script runs only in a confined game, or with HOS_SANDBOX=0";
+            let why = self.held_text();
             warn(&format!("mods: {id}: its script is not started: {why}"));
-            self.rows[i].set(State::Cannot, why);
+            self.rows[i].set(State::Cannot, &why);
             services.claims.get_mut().undeclare(id.as_str());
             return true;
         }
@@ -2456,15 +2469,10 @@ impl Loader {
                 let runs = self.manifest(&r.id).is_some_and(|m| m.has_script() || m.content.is_some());
                 if runs && !r.system && !(self.cfg.confined)() {
                     if !r.confine_wait {
-                        warn(&format!(
-                            "mods: {}: turned on while the game runs, not started: the game is not confined (its sandbox could not confine it: the log's sandbox lines say why), and a player's script runs only in a confined game, or with HOS_SANDBOX=0",
-                            r.id
-                        ));
+                        let why = self.held_text();
+                        warn(&format!("mods: {}: turned on while the game runs, not started: {why}", r.id));
                         self.rows[i].confine_wait = true;
-                        self.rows[i].set(
-                            State::Cannot,
-                            "the game is not confined: a script mod waits (the log's sandbox lines say why)",
-                        );
+                        self.rows[i].set(State::Cannot, &why);
                     }
                     continue;
                 }

@@ -1139,11 +1139,22 @@ impl crate::engine::Runtime for QjsRuntime {
             }
         }
         match s.call_ex(&f, &s.cx.undefined(), &js, at, deadline.budget_ns, false) {
-            Called::Returned(v) => match crate::bind::values::to_value(s, &v) {
-                Ok(crate::bind::values::Arg::Ok(v)) => Ok(v),
-                Ok(crate::bind::values::Arg::Refused(why)) => Err(Fault::new(FaultKind::Threw, at, why)),
-                Err(Thrown) => Err(Fault::new(FaultKind::Threw, at, s.describe_pending())),
-            },
+            Called::Returned(v) => {
+                // (its toJSON and getters are the mod's code: under a deadline of their own)
+                let saved = s.deadline_in(DESCRIBE_NS);
+                let conv = crate::bind::values::to_value(s, &v);
+                s.deadline_restore(saved);
+                let cut = s.interrupted.replace(Interrupt::No) != Interrupt::No;
+                match conv {
+                    Ok(crate::bind::values::Arg::Ok(v)) => Ok(v),
+                    Ok(crate::bind::values::Arg::Refused(why)) => Err(Fault::new(FaultKind::Threw, at, why)),
+                    Err(Thrown) if cut => {
+                        s.cx.clear_exception();
+                        Err(Fault::new(FaultKind::OverBudget, at, "its result's toJSON or getters ran out of time"))
+                    }
+                    Err(Thrown) => Err(Fault::new(FaultKind::Threw, at, s.describe_pending())),
+                }
+            }
             Called::Threw(_) | Called::Faulted => Err(self.fault(at)),
         }
     }

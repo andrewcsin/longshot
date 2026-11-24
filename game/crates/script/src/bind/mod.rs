@@ -1774,6 +1774,25 @@ mod tests {
     }
 
     #[test]
+    fn a_draft_that_holds_itself_is_refused_not_followed() {
+        let m = runtime(
+            "globalThis.cycle = { a: 1, n: { b: 2 } };\n\
+             cycle.n.back = cycle;\n\
+             globalThis.wide = {};\n\
+             let o = wide;\n\
+             for (let i = 0; i < 48; i++) { const x = { s: 'x'.repeat(64) }; o.a = x; o.b = x; o = x; }\n",
+        );
+        let cycle = m.cx.get(&m.cx.global(), "cycle").expect("the global");
+        let got = values::draft_back(&m.cx, &cycle, "").expect("no throw");
+        assert!(got.as_ref().is_err_and(|why| why.contains("deeper than")), "{got:?}");
+        // (each object twice, 48 deep: 2^48 visits unless the reading stops at a size)
+        let wide = m.cx.get(&m.cx.global(), "wide").expect("the global");
+        let got = values::draft_back(&m.cx, &wide, "").expect("no throw");
+        assert!(got.as_ref().is_err_and(|why| why.contains("bytes")), "{got:?}");
+        m.destroy();
+    }
+
+    #[test]
     fn a_filter_takes_payloads_whose_fields_it_names() {
         let payload = Value::Record(vec![("flag".into(), Value::String("A".into())), ("value".into(), Value::Int(1))]);
         let f = |v: Value| Value::Record(vec![("flag".into(), v)]);

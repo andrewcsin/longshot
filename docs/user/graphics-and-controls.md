@@ -348,7 +348,7 @@ held before are read once as their first values:
 | Line | What it sets | Default |
 |---|---|---|
 | `discord_text=` | the status's two lines | `{location\|{location} - {age}{break}{hearts\|❤️ {hearts}/{max_hearts} · }{skulltulas\|🕷️ {skulltulas} · }{heart_pieces\|💗 {heart_pieces}}}{!location\|{version} {build}{!version\| {commit}}}` |
-| `discord_image=` | the large picture: an art asset's name in the Discord application, or an `https://` link to a picture | `longshot` |
+| `discord_image=` | the large picture: an art asset's name in the Discord application (1 to 32 letters, digits, `_` and `-`). A link (`https://...`), which older builds sent, is no longer sent: Discord would fetch it from outside the PC. The log says so once, and `longshot` shows | `longshot` |
 | `discord_image_text=` | the picture's text, shown on hover | `Longshot {version} {build}{!version\| {commit}}` |
 | `discord_app_id=` | the Discord application: the bold name and its art | Longshot's |
 

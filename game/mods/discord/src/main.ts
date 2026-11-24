@@ -31,7 +31,7 @@ import { caller, guard, running } from "longshot/mods";
 import player from "longshot/player";
 import settings from "longshot/settings";
 import { after, every, gameStarted } from "longshot/time";
-import { Frames, OP_CLOSE, OP_FRAME, OP_HANDSHAKE, OP_PING, OP_PONG, appIdOk, frame, handshake,
+import { Frames, OP_CLOSE, OP_FRAME, OP_HANDSHAKE, OP_PING, OP_PONG, appIdOk, frame, handshake, imageOk,
   setActivity as setActivityJson } from "./discord.js";
 import { CALL_WINDOW_S, CALLS_PER_WINDOW, slotOf, winner } from "./mods.js";
 import type { Reason, Slot } from "./mods.js";
@@ -223,6 +223,13 @@ function look(): void {
     stats = { life: p.life, maxLife: p.maxLife, rupees: p.rupees, skulltulas: p.skulltulas, heartPieces: p.heartPieces };
   }
   const inMap = map !== null && seenAt !== null && clock - seenAt < IN_MAP_MS;
+  const image = settings.get("image");
+  if (typeof image === "string" && image !== "" && !imageOk(image) && image !== saidImage) {
+    // (a link from an older discord_image=: Discord would fetch it off the PC itself, so only an art key is sent)
+    log.warn(`Discord: the picture "${image.slice(0, 80)}" is not one of the application's art keys (1 to 32 letters, ` +
+      `digits, _ and -; a link is no longer sent): "longshot" shows`);
+    saidImage = image;
+  }
   own = activity({ map, place: placeOf(map), inMap, age, ...stats, version: version.longshot,
     options: { text: settings.get("text"), image: settings.get("image"), imageText: settings.get("imageText"),
       gameStarted: gameStarted() } });
@@ -243,6 +250,7 @@ let sweeping = false;
 const unavailable = new Set<string>();   // bases this system does not have (a variable unset; pipe: on Linux)
 let unixBase: string | null = null;      // the first unix base set here (as discord_rpc.c, the only one tried after)
 let saidNoClient = false, saidRefused = false, saidSet = false, saidNoApp = false;
+let saidImage: string | null = null;   // the picture setting last said to be no art key
 
 function stopPending(): void {
   for (const p of pending.splice(0)) p.off();

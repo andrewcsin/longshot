@@ -21,6 +21,7 @@ members = [
     "builder/crates/lift",
     "builder/crates/passes",
     "builder/crates/profile",
+    "builder/crates/release",
     "builder/crates/steam",
     "builder/crates/launcher-profile",
     "builder/crates/longshot-builder",
@@ -55,6 +56,7 @@ llvm = { path = "builder/crates/llvm" }
 lift = { path = "builder/crates/lift" }
 passes = { path = "builder/crates/passes" }
 profile = { path = "builder/crates/profile" }
+release = { path = "builder/crates/release" }
 steam = { path = "builder/crates/steam" }
 ui = { path = "builder/crates/ui" }
 launcher-profile = { path = "builder/crates/launcher-profile" }
@@ -68,6 +70,8 @@ toml = "1.1"
 ruzstd = "=0.8.3"
 lz4_flex = { version = "=0.14.0", default-features = false, features = ["std", "safe-decode", "checked-decode"] }
 sha2 = "=0.10.9"
+# (release: the release key's ECDSA P-256 signature of SHA256SUMS checked, pure Rust)
+p256 = { version = "=0.13.2", default-features = false, features = ["ecdsa", "std"] }
 libc = "=0.2.191"
 # (build-assets: the button prompts' fonts and pictures, the pipeline lists' xz, the icon's JPEG, all pure Rust)
 ab_glyph_rasterizer = "=0.1.10"

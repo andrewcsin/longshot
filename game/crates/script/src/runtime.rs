@@ -273,6 +273,12 @@ pub(crate) struct ModState {
     pub testing: RefCell<crate::testing::TestState>,
     /// The control bridge's last eval.
     pub eval: RefCell<crate::eval::EvalState>,
+    // ---- calls between mods
+    /// The mod whose call of an export runs now (`longshot/mods` `caller()`), for its synchronous part.
+    pub caller: RefCell<Option<ModId>>,
+    /// While another mod's call of an export runs here: that mod, whose fault a fault of the call is (out of time or
+    /// memory, in the call or its answer's conversion).
+    pub fault_to: RefCell<Option<Weak<ModState>>>,
     // (last: the context goes after every value above)
     pub cx: Context,
 }
@@ -334,6 +340,8 @@ impl ModState {
             tests: Cell::new(false),
             testing: RefCell::new(crate::testing::TestState::default()),
             eval: RefCell::new(crate::eval::EvalState::default()),
+            caller: RefCell::new(None),
+            fault_to: RefCell::new(None),
             cx,
         });
         *state.me.borrow_mut() = Rc::downgrade(&state);
@@ -782,8 +790,14 @@ impl ModState {
 
     // ---- faults and stops
 
-    /// A fault: logged and counted; the mod is stopped at 3 in a minute.
+    /// A fault: logged and counted; the mod is stopped at 3 in a minute. While another mod's call of an export runs
+    /// here, the fault is that caller's ("a call of another mod's export": the caller pays, spec 9.8).
     pub fn fault(&self, kind: FaultKind, at: &str, what: &str) {
+        let to = self.fault_to.borrow().as_ref().and_then(Weak::upgrade);
+        if let Some(caller) = to {
+            caller.fault(kind, "a call of another mod's export", &format!("{} ({at}): {what}", self.label));
+            return;
+        }
         let now = now_ns();
         self.frame_faulted.set(true);
         self.faults_total.set(self.faults_total.get() + 1);

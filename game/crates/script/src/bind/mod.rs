@@ -752,6 +752,11 @@ pub(crate) fn run_filter(m: &ModState, fi: usize, f: &Val, draft: &mut Value, at
 /// A promise settled: its mod's continuation called with the value (or an instance of its own error class). `false`
 /// when this mod has no such promise.
 pub(crate) fn settle(m: &ModState, id: u64, result: &ApiResult<Value>) -> bool {
+    settle_as(m, id, result, false)
+}
+
+/// The same; with `delivered`, a value made as a delivery's is ([`values::to_js_delivered`]: bytes a `Uint8Array`).
+pub(crate) fn settle_as(m: &ModState, id: u64, result: &ApiResult<Value>, delivered: bool) -> bool {
     if m.stopped.get() {
         return false;
     }
@@ -762,6 +767,7 @@ pub(crate) fn settle(m: &ModState, id: u64, result: &ApiResult<Value>) -> bool {
     };
     m.cx.update_stack_top();
     let arg = match result {
+        Ok(v) if delivered => values::to_js_delivered(m, v),
         Ok(v) => values::to_js(m, v, false),
         Err(e) => make_error(m, e.class, &e.message, &e.fields),
     };
@@ -858,6 +864,55 @@ impl CallHost for CallHostImpl<'_> {
     fn fault(&mut self, at: &str, what: &str) {
         self.m.fault(FaultKind::Threw, at, what);
     }
+}
+
+/// What a native member's call came to ([`native_call`]): its result, and the promise it made (or why it could not).
+pub(crate) struct NativeOut {
+    /// The service's answer.
+    pub result: ApiResult<Value>,
+    /// The promise the call made (`CallHost::promise`), and its number.
+    pub promise: Option<(Val, u64)>,
+    /// Why the promise it asked for could not be made (the limit, out of memory).
+    pub refused: Option<String>,
+}
+
+/// A native member's call over the game's services (`crate::natives`): run with this mod's call host (its promise,
+/// its heap, its faults) as an API call is, on the main thread in its own runtime, elsewhere (a worker) refused.
+pub(crate) fn native_call(
+    m: &ModState,
+    call: impl FnOnce(&api::services::Services, &mut CallCx<'_>) -> ApiResult<Value>,
+) -> NativeOut {
+    let outer = std::mem::take(&mut m.bind.borrow_mut().call);
+    let result = m.shared.full.with(|svc| {
+        let Some(svc) = svc else {
+            return Err(ApiError::context("only a mod's own runtime on the game's thread reaches this, not a worker"));
+        };
+        let mut host = CallHostImpl { m };
+        m.shared.main.with(|main| {
+            let mut cx = match (main, m.place) {
+                (Some(main), Place::Mod) => CallCx::on_main(main, &m.id, &mut host),
+                (_, place) => CallCx::elsewhere(place, &m.id, &mut host),
+            };
+            call(svc, &mut cx)
+        })
+    });
+    let frame = std::mem::replace(&mut m.bind.borrow_mut().call, outer);
+    NativeOut { result, promise: frame.promise, refused: frame.promise_refused }
+}
+
+/// A promise of the mod's already rejected with `e` (an instance of its own class): its reactions are this callback's
+/// jobs.
+pub(crate) fn rejected(m: &ModState, e: &ApiError) -> JsResult<Val> {
+    let cx = &m.cx;
+    let (p, _resolve, reject) = cx.promise_capability()?;
+    let err = make_error(m, e.class, &e.message, &e.fields)?;
+    cx.call(&reject, &cx.undefined(), &[err])?;
+    Ok(p)
+}
+
+/// A promise of the mod's let go before it was handed out (its call failed after making it).
+pub(crate) fn promise_drop(m: &ModState, id: u64) {
+    m.bind.borrow_mut().promises.retain(|p| p.id != id);
 }
 
 /// A thunk run with the lent services and the main thread's token (none on a worker: its calls are made elsewhere):

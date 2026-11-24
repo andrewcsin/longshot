@@ -12,7 +12,8 @@ use std::sync::Arc;
 use api::bindings::ApiServices;
 use api::call::Settlements;
 use api::error::ApiResult;
-use api::script::{ScriptHost, ScriptMod, StartError};
+use api::call::HeapCharge;
+use api::script::{ExportCall, ExportOutcome, ScriptHost, ScriptMod, StartError};
 use api::services::Services;
 use api::value::Handle;
 use api::{CallbackId, ModId, Value};
@@ -21,7 +22,9 @@ use host_sys::time::now_ns;
 
 use crate::bind;
 use crate::engine::{Limits, RuntimeHost};
-use crate::limits::{ALL_FRAME_WARN_NS, ENTRY_NS, SETTLE_A_FRAME, SETTLE_NS, WARN_EVERY_NS};
+use crate::limits::{
+    ALL_FRAME_WARN_NS, CALLBACK_NS, ENTRY_NS, MOD_FRAME_FAULT_NS, SETTLE_A_FRAME, SETTLE_NS, WARN_EVERY_NS,
+};
 use crate::natives::NativeSpec;
 use crate::runtime::{HostHooks, InspectLog, InspectNumbers, ModState, ModStats, Shared};
 use crate::worker::{Pool, WorkerServices};
@@ -93,6 +96,11 @@ impl QuickJsHost {
 
     fn find(&self, id: &ModId) -> Option<&Rc<ModState>> {
         self.running.iter().find(|m| &m.id == id)
+    }
+
+    /// A running mod's runtime that is not stopped.
+    fn find_live(&self, id: &ModId) -> Option<&Rc<ModState>> {
+        self.running.iter().find(|m| &m.id == id && !m.stopped.get())
     }
 
     /// The running mods, in load order.
@@ -485,7 +493,7 @@ impl ScriptHost for QuickJsHost {
             m.cx.update_stack_top();
             let mut js = Vec::with_capacity(args.len());
             for a in args {
-                match bind::values::to_js(&m, a, false) {
+                match bind::values::to_js_delivered(&m, a) {
                     Ok(v) => js.push(v),
                     Err(_) => {
                         m.cx.clear_exception();
@@ -495,6 +503,49 @@ impl ScriptHost for QuickJsHost {
             }
             bind::deliver(&m, kind, &js);
         });
+    }
+
+    fn caller_left_ns(&self, id: &ModId) -> i64 {
+        self.find_live(id).map_or(0, |m| {
+            let left = MOD_FRAME_FAULT_NS - m.frame_ns.get();
+            if left <= 0 { 0 } else { left.min(CALLBACK_NS) }
+        })
+    }
+
+    fn export_call(&mut self, main: &MainThread, services: &mut Services, call: &ExportCall<'_>) -> ExportOutcome {
+        let Some(callee) = self.find_live(call.callee).cloned() else { return ExportOutcome::NotRunning };
+        let caller = self.find_live(call.caller).cloned();
+        self.lend(main, services, || crate::export::call(&callee, caller.as_ref(), call))
+    }
+
+    fn settle_now(
+        &mut self,
+        main: &MainThread,
+        services: &mut Services,
+        id: &ModId,
+        promise: u64,
+        result: ApiResult<Value>,
+    ) -> bool {
+        let Some(m) = self.find_live(id).cloned() else { return false };
+        self.lend(main, services, || {
+            m.cx.update_stack_top();
+            bind::settle_as(&m, promise, &result, true);
+        });
+        true
+    }
+
+    fn charge_ns(&mut self, id: &ModId, ns: i64) {
+        if let Some(m) = self.find(id) {
+            m.frame_ns.set(m.frame_ns.get() + ns);
+        }
+    }
+
+    fn heap_charge(&self, id: &ModId, bytes: usize) -> Option<HeapCharge> {
+        HeapCharge::take(self.find_live(id)?.cx.heap(), bytes)
+    }
+
+    fn workers(&mut self, main: &MainThread, services: &mut Services) {
+        QuickJsHost::workers(self, main, services);
     }
 }
 

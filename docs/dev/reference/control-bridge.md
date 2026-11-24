@@ -165,6 +165,11 @@ listed.
 | `mem_read_many` | `ranges` (list of `{addr, size}`), `format`, `timeout` (10) | `format`, `ranges` (each `addr`, `size`, `data`); a single range replies like `mem_read` |
 | `mem_write` | `addr`, `hex` or `base64`, `timeout` (10) | `wrote`, `addr` |
 
+A shot to a `path`: the client library (`longshot_bridge.py`) asks the game to write it into the control socket's own
+folder, the one folder a confined game may write besides its own ([sandbox](sandbox.md)), under a name of the client's,
+then moves it to the path, reading it through no link; its reply's `path` is the asked one, `game_path` where the game
+wrote it. A client of its own that asks the game for a path elsewhere gets a shot the sandbox refuses.
+
 `symbols` and any other `mem_*` name reply `unavailable`.
 
 ### status

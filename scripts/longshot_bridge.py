@@ -83,6 +83,51 @@ def open_windows_pipe(name, timeout):
         time.sleep(min(0.02, max(0, deadline - time.monotonic())))
 
 
+SHOT_MAX = 256 << 20   # (a staged shot's bytes, at most: a 8K PNG is far under it)
+
+
+def shot_stage(sock):
+    """Where the game writes a shot the client asked for: the control socket's own folder, the one folder a confined game
+    may write besides its own (host/sandbox_plan.h control_dir; docs/dev/reference/sandbox.md), under a name of the
+    client's. None on Windows (a named pipe, no folder) or for a socket with no folder"""
+    folder = os.path.dirname(os.path.abspath(sock)) if sock and not WINDOWS else ""
+    return os.path.join(folder, "shot-" + uuid.uuid4().hex + ".png") if folder else None
+
+
+def take_shot(stage, want):
+    """The staged shot moved to `want`, the path the caller asked for: read through no link (the game can write the
+    folder, so it could put one there), a plain file of at most SHOT_MAX bytes, written whole at `want` (.part, then a
+    rename), the staged file removed either way. False when there was nothing to take"""
+    try:
+        fd = os.open(stage, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    except OSError:
+        with contextlib.suppress(OSError):
+            os.unlink(stage)
+        return False
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > SHOT_MAX:
+            return False
+        with os.fdopen(fd, "rb") as f:
+            fd = None
+            data = f.read(SHOT_MAX + 1)
+        if len(data) > SHOT_MAX:
+            return False
+        folder = os.path.dirname(os.path.abspath(want))
+        if folder:
+            os.makedirs(folder, exist_ok=True)
+        part = want + ".part"
+        with open(part, "wb") as out:
+            out.write(data)
+        os.replace(part, want)
+        return True
+    finally:
+        if fd is not None:
+            os.close(fd)
+        with contextlib.suppress(OSError):
+            os.unlink(stage)
+
+
 class Bridge:
     """One connection: requests with ids, replies matched to them, events kept for watch"""
 
@@ -184,6 +229,14 @@ class Bridge:
         if cmd == "sequence" and args.get("units") == "hos" and "script" in args:
             args["steps"] = hos_steps(args.pop("script"))
             args.pop("units")
+        # (a shot to a path: written by the game into the control socket's folder, which a confined game may write, and
+        # moved to the path here, by the client, which may write it)
+        stage = want = None
+        if cmd == "shot" and args.get("path"):
+            stage = shot_stage(self.path)
+            if stage:
+                want = os.path.abspath(args["path"])
+                args = dict(args, path=stage)
         self.next_id += 1
         rid = self.next_id
         req = {"id": rid, "cmd": cmd}
@@ -204,6 +257,15 @@ class Bridge:
                     return {"id": rid, "ok": True, "quitting": True}
                 raise Failed("the game closed the connection", 2)
             if msg.get("id") == rid and "ok" in msg:
+                if stage:
+                    if msg.get("ok") and not take_shot(stage, want):
+                        msg = {"id": rid, "ok": False, "frame": msg.get("frame"), "error": "shot_missing",
+                               "message": "the game said the shot was written, but %s held no picture" % stage}
+                    elif msg.get("ok"):
+                        msg = dict(msg, path=want, game_path=stage)
+                    else:
+                        with contextlib.suppress(OSError):
+                            os.unlink(stage)
                 if session and msg.get("ok"):
                     session.record(cmd, msg)
                 return msg

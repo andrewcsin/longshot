@@ -290,6 +290,50 @@ fn a_second_build_into_the_same_game_folder_from_another_work_folder_is_refused(
     drop(held);
 }
 
+/// `index` points a game folder at its .nup moved elsewhere: the same .nup (its size and its TOC's SHA-256, as the
+/// folder's index names them) is indexed and the record names it after, so `update` builds from it; another .nup is
+/// refused (`not_the_same_nup`), nothing indexed and the record left naming the old place.
+#[test]
+fn index_takes_the_same_nup_moved_and_names_it_in_the_record() {
+    let d = scratch("index-moved");
+    let nup = |romfs: &[u8]| game_files::testkit::NupBuilder {
+        titles: vec![(
+            0x0400486024dec000,
+            0,
+            vec![("main".into(), b"NSO0".to_vec(), 0)],
+            vec![("a".into(), romfs.to_vec(), 0)],
+        )],
+    };
+    let (old, moved, other) = (d.join("old.nup"), d.join("moved").join("game.nup"), d.join("other.nup"));
+    std::fs::write(&old, nup(b"one").build()).unwrap();
+    std::fs::create_dir_all(d.join("moved")).unwrap();
+    std::fs::copy(&old, &moved).unwrap();
+    std::fs::write(&other, nup(b"another").build()).unwrap();
+    let out = d.join("Longshot");
+    std::fs::create_dir_all(&out).unwrap();
+    {
+        let n = game_files::nup::Nup::open(&old).unwrap();
+        let t = n.pick_title(None).unwrap().clone();
+        game_files::romfs::index(&n, &t, &out, &mut |_| {}).unwrap();
+    }
+    build_driver::folder::Record::new("test", &GameSource::Nup(old.clone()), &[], None).write(&out).unwrap();
+    let game = FakeGame { romfs_done: AtomicBool::new(false) };
+    let compile = FakeCompile { fail: AtomicBool::new(false) };
+    let lift = build_driver::stages::LiftStage;
+    let st = Stages { game: &game, lift: &lift, compile: &compile, assets: &PendingAssets };
+    let r = || Reporter::to(Format::Json, Box::new(Buf::default()));
+    let named = || build_driver::folder::Record::read(&out).unwrap().game;
+
+    let e = build::index_only(&GameSource::from_path(&other).unwrap(), &out, &st, &r()).unwrap_err();
+    assert!(matches!(e, Error::Player { code: "not_the_same_nup", .. }), "{e}");
+    assert!(!game.romfs_done.load(Ordering::SeqCst), "nothing indexed from another .nup");
+    assert_eq!(named(), GameSource::Nup(old.clone()));
+
+    build::index_only(&GameSource::from_path(&moved).unwrap(), &out, &st, &r()).unwrap();
+    assert!(game.romfs_done.load(Ordering::SeqCst));
+    assert_eq!(named(), GameSource::Nup(std::path::absolute(&moved).unwrap()));
+}
+
 /// Assets standing in: the texts as `TEXT` says, written where the finish's assets go.
 struct TextAssets(Mutex<&'static str>);
 

@@ -20,5 +20,9 @@ ruzstd.workspace = true
 sha1_smol.workspace = true
 sites.workspace = true
 
+[dev-dependencies]
+# (the synthetic .nup builder, for tests/driver.rs's index of a moved .nup)
+game-files = { workspace = true, features = ["testkit"] }
+
 [lints]
 workspace = true

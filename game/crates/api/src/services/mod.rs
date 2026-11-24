@@ -267,13 +267,14 @@ impl Services {
     }
 
     /// A mod stopped (its faults, a switch, its start failed): every live effect it made undone, newest first, its
-    /// claims free, its grants and requests gone. Its writes to the saved state wait for the player's undo (the Mods
-    /// tab), as the journal keeps them.
+    /// unsaved writes to the game's state put back at the next frame's writes (each only where the game still holds
+    /// what the mod wrote: game/DESIGN.md, "The undo journal"), its claims free, its grants and requests gone.
     pub fn mod_stopped(&mut self, main: &MainThread, id: &ModId) {
         let live = self.journal.get_mut().take_live(id);
         for l in live {
             (l.undo)(self, main);
         }
+        self.journal.get_mut().undo(id);
         self.claims.get_mut().gone(id.as_str());
         self.perms.get_mut().gone(id.as_str());
         self.running.get_mut().remove(id);

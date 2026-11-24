@@ -35,7 +35,9 @@ pub const RESOLUTION: &str = "shadow_resolution";
 /// Steady sun shadows' key (new: the switch `HOS_SHADOW_STABLE` had no row).
 pub const STEADY: &str = "shadow_steady_fit";
 
-/// `HOS_OPT_SHADOW_RES`, for input movies recorded before.
+/// `HOS_OPT_SHADOW_RES`, the row's old number. Not the row's legacy id: the old renderer answered it with the size
+/// resolved (0 the game's, 1 2200, 2 3072), not the row's choice, and no input movie holds it (host/input_movie.c's
+/// `MOVIE_OPTION_IDS`), so nothing maps one onto the other.
 pub const LEGACY_RESOLUTION: u16 = 56;
 
 /// The sites the mod's handlers use.
@@ -94,7 +96,7 @@ pub fn settings() -> Vec<SettingDecl> {
             // (a quality preset sets it back to Auto, as the menu's preset did: it is the preset's row)
             preset_exempt: false,
             store: Store::Options,
-            legacy_id: Some(LEGACY_RESOLUTION),
+            legacy_id: None,
             shown_if: None,
             format: Format::PLAIN,
         },
@@ -489,7 +491,7 @@ mod tests {
     fn its_rows_keys_and_sites() {
         let s = settings();
         assert_eq!(s[0].key, RESOLUTION);
-        assert_eq!(s[0].legacy_id, Some(56));
+        assert_eq!(s[0].legacy_id, None, "56 was a resolved size, not the row's choice");
         assert_eq!(s[1].key, STEADY);
         assert!(s.iter().all(|d| d.store == Store::Options));
         for site in SITES {

@@ -266,6 +266,26 @@ class Facts(unittest.TestCase):
                          {"A": "/rt", "B": "/rt"}, "/runs/x", ["upscaler"])
         self.assertEqual(p["allow"], ["frame_rate_cap", "upscaler"])
 
+    def test_unready_area_rows_not_compared(self):
+        """A per-area row still locked with 'Load an area' does not make runs differ, while unlocked runs still compare
+        against each other and hardware-locked rows (such as upscaler 'Off') still report a difference (#2349)"""
+        status = {"renderer": "r", "window": None}
+        facts = ab.log_facts(LOG)
+        a1 = dict(ab.what_ran(status, [{"key": "sim_turf_density", "text": "Load an area", "fixed": True}], facts), version="v")
+        a2 = dict(ab.what_ran(status, [{"key": "sim_turf_density", "text": "150", "fixed": False}], facts), version="v")
+        b1 = dict(ab.what_ran(status, [{"key": "sim_turf_density", "text": "150", "fixed": False}], facts), version="v")
+        b2 = dict(ab.what_ran(status, [{"key": "sim_turf_density", "text": "200", "fixed": False}], facts), version="v")
+        self.assertEqual(ab.differences({("A", 1): a1, ("A", 2): a2, ("B", 1): b1}), [])
+        self.assertEqual(ab.differences({("A", 1): a2, ("A", 2): a1}), [])
+        diff = ab.differences({("A", 1): a1, ("A", 2): a2, ("B", 1): b2})
+        self.assertEqual(len(diff), 1)
+        self.assertIn("options sim_turf_density", diff[0])
+        u_a = dict(ab.what_ran(status, [{"key": "upscaler", "text": "FSR 3.1", "fixed": False}], facts), version="v")
+        u_b = dict(ab.what_ran(status, [{"key": "upscaler", "text": "Off", "fixed": True}], facts), version="v")
+        u_diff = ab.differences({("A", 1): u_a, ("B", 1): u_b})
+        self.assertEqual(len(u_diff), 1)
+        self.assertIn("options upscaler", u_diff[0])
+
 
 class Timing(unittest.TestCase):
     """Where a job's time goes: each run's phases, the job's medians"""
@@ -468,8 +488,14 @@ class CommandPath(unittest.TestCase):
             session.stop.side_effect = stop
             session.log.side_effect = AssertionError("live log read")
             game = mock.Mock()
+            warmed = [False]
             game.status.return_value = {"map": 1, "fresh": True, "event": False, "loading": False}
-            game.must.side_effect = lambda name, **kw: {"options": []} if name == "option_get" else {}
+            def must(name, **kw):
+                if name == "option_get":
+                    self.assertTrue(warmed[0], "option_get read before warm-up settled")
+                    return {"options": []}
+                return {}
+            game.must.side_effect = must
             rows = [{"at_ns": "0", "ms": "50"}, {"at_ns": "10000000000", "ms": "50"}]
             real_open = open
             real_copyfile = shutil.copyfile
@@ -477,9 +503,12 @@ class CommandPath(unittest.TestCase):
                 if os.fspath(path) == log and running[0]:
                     raise AssertionError("live log read")
                 return real_open(path, *args, **kwargs)
+            def on_settled(_rows):
+                warmed[0] = True
+                return True
             with mock.patch.object(longshot_bridge, "start_session", return_value=session), mock.patch.object(drive, "Game", return_value=game), \
                  mock.patch.object(ab.time, "sleep"), \
-                 mock.patch.object(ab, "read_trace", side_effect=[[rows[0]], [rows[0]], rows]), mock.patch.object(ab, "settled", return_value=True), \
+                 mock.patch.object(ab, "read_trace", side_effect=[[rows[0]], [rows[0]], rows]), mock.patch.object(ab, "settled", side_effect=on_settled), \
                  mock.patch.object(ab.shutil, "copyfile") as copy, mock.patch("builtins.open", side_effect=guarded_open):
                 copy.side_effect = lambda src, dst: None if src.endswith(ab.TRACE) else real_copyfile(src, dst)
                 result = ab.run_one(p, "A", 1, pinned)

@@ -22,7 +22,7 @@ from unittest import mock
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPT = os.path.join(ROOT, "scripts", "devtools", "build.py")
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
-from devtools import build as db, common, jobqueue, packs  # noqa: E402
+from devtools import build as db, common, jobqueue, packs, procs  # noqa: E402
 
 
 def load(name, path):
@@ -232,6 +232,57 @@ class Linux(OnSystem):
         with open(os.path.join(self.tmp, "a-file"), "w"):
             pass
         self.assertFalse(jobqueue.writable())
+
+    def test_vk_inside_a_job_never_queues_its_builder(self):
+        """`dev.py vk` inside a job (grsp-v1, 2026-11-24): its build environment drops the job's markers, yet the `dev.py
+        packs run` it runs directly gets them back, so packs' longshot-builder compile and build run directly too. Before,
+        that compile queued a ticket of its own behind a timed run waiting for the job around it: a deadlock"""
+        os.environ.update(LONGSHOT_JOB="4242", LONGSHOT_JOB_NAME="grsp-v1", LONGSHOT_JOB_MODE="build",
+                          LONGSHOT_QUEUE_DIR=os.path.join(self.tmp, "queue-tickets"))
+        ran = []
+
+        class Ran(Exception):
+            pass
+
+        def call(cmd, cwd=None, env=None, **k):
+            ran.append(env)
+            raise Ran
+
+        with mock.patch.object(db, "own_dir", return_value=self.tmp), mock.patch.object(db, "not_on_ram"), \
+                mock.patch.object(db, "config", return_value={}), mock.patch.object(db, "toolchain", return_value={}), \
+                mock.patch.object(jobqueue, "write_ticket", side_effect=AssertionError("a ticket inside a job")), \
+                mock.patch.object(jobqueue.subprocess, "call", call), contextlib.redirect_stderr(io.StringIO()), \
+                self.assertRaises(Ran):
+            db.cmd_vk(mock.Mock())
+        self.assertEqual((ran[-1].get("LONGSHOT_JOB"), ran[-1].get("LONGSHOT_JOB_NAME")), ("4242", "grsp-v1"))
+        # (that packs run, in the environment it got: its own build environment drops them once more, its builds still
+        # run directly, with them)
+        with mock.patch.dict(os.environ, ran[-1], clear=True), mock.patch.object(db, "config", return_value={}), \
+                mock.patch.object(db, "toolchain", return_value={}), mock.patch.object(db, "not_on_ram"):
+            env = db.environment(quiet=True)
+            for k in jobqueue.JOB_MARKERS:
+                self.assertNotIn(k, env)
+            self.assertEqual(packs.why_direct(env), "inside a job")
+            self.assertEqual(env.get("LONGSHOT_JOB_NAME"), "grsp-v1")
+
+    def test_a_job_above_with_no_marker_left(self):
+        """packs' builds inside a job whose markers are gone (`env -i`, a caller's own environment) still run directly: a
+        running job's ticket, any version's (as main's runner writes it), whose runner is above this process says so"""
+        qdir = os.path.join(self.tmp, "queue-tickets")
+        os.environ["LONGSHOT_QUEUE_DIR"] = qdir
+        self.assertIsNone(packs.why_direct(dict(os.environ)))
+        parent = os.getppid()
+        jobqueue.write_ticket(qdir, {"name": "grsp-v1", "pid": parent, "start": procs.proc_start(parent), "ns": procs.pidns(),
+                                     "mode": "build", "gpu": None, "cpu": "heavy", "prio": "normal", "t": 0,
+                                     "state": "active", "ready": True, "idle": False, "group": "", "cmd": "sh v.sh", "cwd": "/"})
+        env = dict(os.environ)
+        self.assertEqual(packs.why_direct(env), "inside a job")
+        self.assertEqual((env["LONGSHOT_JOB"], env["LONGSHOT_JOB_NAME"]), (str(parent), "grsp-v1"))
+        with mock.patch.object(jobqueue, "run", side_effect=AssertionError("queued inside a job")), \
+                mock.patch.object(packs.subprocess, "call", return_value=0) as call, \
+                contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(packs.build_job("lb", ["x"], dict(os.environ), self.tmp, "d"), 0)
+        self.assertEqual(call.call_args.kwargs["env"]["LONGSHOT_JOB_NAME"], "grsp-v1")
 
     def test_a_work_folder_per_checkout(self):
         a, b = os.path.join(self.tmp, "one", "Longshot"), os.path.join(self.tmp, "two", "Longshot")

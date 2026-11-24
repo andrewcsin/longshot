@@ -233,6 +233,122 @@ class Environment(unittest.TestCase):
         self.assertEqual(q.cpu_sets(s, domains=[frozenset({0})]), (None, None))   # (one L3 domain: no pinning)
 
 
+class InsideAJob(unittest.TestCase):
+    """A process inside a job never queues again, whatever reached it: a ticket of its own would wait for jobs that wait for
+    the job around it. On 2026-11-24 a build job ran `dev.py vk`, whose build environment dropped LONGSHOT_JOB on its way to
+    `dev.py packs run`; that queued longshot-builder's compile as a ticket, which waited behind a queued timed run, which
+    waited for the build job to end: neither went on. Any queue's marker (main's, scripts/job_queue.py's OOT_STATUS_LOCK)
+    says so, and so does a running job's ticket, any version's, whose runner or command is above the process"""
+    CHAIN = [(300, 30), (200, 20), (100, 10), (1, 1)]   # (this process, its parent, ...: (pid, start))
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d, True)
+        self.q = os.path.join(self.d, "q")
+        self.s = dict(q.DEFAULTS, LONGSHOT_QUEUE_DIR=self.q)
+        alive = mock.patch.object(q, "alive", return_value=True)   # (the made-up pids below: running)
+        alive.start()
+        self.addCleanup(alive.stop)
+
+    def ticket(self, pid=200, start=20, name="outer", mode="build", state="active", **k):
+        """A ticket as main's runner writes it: its own pid and start, its pid namespace, its command's pid and start"""
+        t = T(pid, name, mode, state, start=start, ns=k.pop("ns", procs.pidns()), **k)
+        q.write_ticket(self.q, t)
+        return t
+
+    def test_every_marker_a_queue_set(self):
+        for k in q.JOB_MARKERS:
+            self.assertTrue(q.inside_job({k: "x"}), k)
+        self.assertIsNone(q.inside_job({"LONGSHOT_JOBS": "8", "LONGSHOT_JOB": " "}))   # (LONGSHOT_JOBS is the build's)
+        self.assertEqual(q.inside_job({"LONGSHOT_JOB": "7", "LONGSHOT_JOB_NAME": "grsp"}), "grsp")
+
+    def test_a_running_job_above(self):
+        self.assertIsNone(q.job_above(self.q, self.CHAIN))   # (no ticket)
+        self.ticket()   # (its runner: this process's parent)
+        self.assertEqual(q.job_above(self.q, self.CHAIN)["name"], "outer")
+        self.assertIsNone(q.job_above(self.q, [(300, 30), (150, 15), (1, 1)]))   # (another branch of the tree)
+
+    def test_its_command_above(self):
+        self.ticket(pid=999, start=99, child=100, child_start=10)
+        self.assertEqual(q.job_above(self.q, self.CHAIN)["name"], "outer")
+
+    def test_a_pid_used_again_or_another_namespace_is_not_it(self):
+        self.ticket(start=21)
+        self.assertIsNone(q.job_above(self.q, self.CHAIN))
+        shutil.rmtree(self.q)
+        self.ticket(ns="pid:[1]" if procs.pidns() != "pid:[1]" else "pid:[2]")
+        self.assertIsNone(q.job_above(self.q, self.CHAIN))
+
+    def test_a_waiting_ticket_is_not_a_job(self):
+        self.ticket(name="waits", mode="timing", state="waiting")
+        self.assertIsNone(q.job_above(self.q, self.CHAIN))
+
+    def test_unsure_is_inside(self):
+        """A job runs and this process's parents can't be read: inside one, for all it can tell (directly, no ticket)"""
+        self.ticket()
+        self.assertIs(q.job_above(self.q, []), q.UNSURE)
+        env = {k: v for k, v in os.environ.items() if k not in q.JOB_MARKERS}
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(procs, "ancestors", return_value=None):
+            self.assertEqual(q.job_here({}, self.s), (q.UNSURE["name"], {}))
+
+    def test_job_here_gives_the_markers_back(self):
+        env = {k: v for k, v in os.environ.items() if k not in q.JOB_MARKERS}
+        with mock.patch.dict(os.environ, env, clear=True):
+            self.assertIsNone(q.job_here({}, self.s))
+            # (this process's own environment, when the one it would give its command dropped them: the build's)
+            with mock.patch.dict(os.environ, {"LONGSHOT_JOB": "42", "LONGSHOT_JOB_NAME": "grsp-v1"}):
+                self.assertEqual(q.job_here({}, self.s), ("grsp-v1", {"LONGSHOT_JOB": "42", "LONGSHOT_JOB_NAME": "grsp-v1"}))
+            # (none left anywhere: the running job above it, its markers made from its ticket)
+            with mock.patch.object(procs, "ancestors", return_value=self.CHAIN):
+                self.ticket(name="grsp-v1")
+                self.assertEqual(q.job_here({}, self.s), ("grsp-v1", {"LONGSHOT_JOB": "200", "LONGSHOT_JOB_NAME": "grsp-v1",
+                                                                      "LONGSHOT_JOB_MODE": "build"}))
+
+    def test_run_inside_carries_the_markers(self):
+        """run() inside a job runs its command directly, with the job's markers though environ dropped them (build.py's
+        environment does), and writes no ticket: what that command runs knows it is inside a job too"""
+        env = {k: v for k, v in os.environ.items() if k not in q.JOB_MARKERS}
+        env.update(LONGSHOT_JOB="42", LONGSHOT_JOB_NAME="grsp-v1", LONGSHOT_JOB_MODE="build")
+        given = {k: v for k, v in env.items() if k not in q.JOB_MARKERS}
+        with mock.patch.dict(os.environ, env, clear=True), \
+                mock.patch.object(q.subprocess, "call", return_value=0) as call, \
+                mock.patch.object(q, "write_ticket", side_effect=AssertionError("a ticket inside a job")), \
+                contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(q.run("vk-x", "light", ["true"], environ=given, s=self.s), 0)
+        got = call.call_args.kwargs["env"]
+        self.assertEqual((got["LONGSHOT_JOB"], got["LONGSHOT_JOB_NAME"]), ("42", "grsp-v1"))
+
+
+@unittest.skipIf(os.name == "nt", "the shell commands below")
+class NoTicketInsideAJob(unittest.TestCase):
+    """Real processes: a job started by main's runner (only its ticket, as main writes it: this test process stands in
+    for the runner) runs `env -i ... sh -c 'dev.py queue run inner ...'`, every marker gone, while a timed run waits in
+    the queue for that job to end. The inner run starts at once, directly, and writes no ticket; before, it queued behind
+    the timed run and neither ever went on (here: the time limit)"""
+
+    def test_through_env_and_sh(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        qdir, me = os.path.join(d, "q"), os.getpid()
+        q.write_ticket(qdir, T(me, "outer", "build", "active", start=procs.proc_start(me), ns=procs.pidns(), t=0,
+                               since=time.time(), cmd="env SNAP=x sh verify.sh", cwd=d))
+        # (a timed run queued after it: it waits for the build to end; a build queued after it would wait for it. Its
+        # runner: this process too, so that it reads as alive)
+        with open(os.path.join(qdir, "b3.json"), "w") as f:
+            json.dump(T(me, "meas-b3", "timing", "waiting", start=None, ns=procs.pidns(), t=1), f)
+        ran = os.path.join(d, "ran")
+        inner = "exec %s -I %s queue run inner --mode build -- %s -c \"open('%s', 'w').write('ok')\"" % (
+            sys.executable, SCRIPT, sys.executable, ran)
+        env = ["PATH=" + os.environ.get("PATH", ""), "HOME=" + d, "TMPDIR=" + d, "LONGSHOT_QUEUE_DIR=" + qdir,
+               "LONGSHOT_QUEUE_STATE=" + os.path.join(d, "s"), "LONGSHOT_QUEUE_SCOPE=0"]
+        r = subprocess.run(["env", "-i"] + env + ["sh", "-c", inner], capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("inside job outer", r.stderr)
+        with open(ran) as f:
+            self.assertEqual(f.read(), "ok")
+        self.assertEqual(sorted(t["name"] for t in q.read_tickets(qdir, clean=False)), ["meas-b3", "outer"])
+
+
 @unittest.skipIf(os.name == "nt", "the shell commands below")
 class RealQueue(unittest.TestCase):
     def run_two(self, mode):

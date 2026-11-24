@@ -353,8 +353,12 @@ NO_QUEUE = False
 def why_direct(environ):
     """Why a build here runs directly rather than as a job of the PC's queue, or None (queued): inside a job already (it
     holds what this needs), --no-queue or LONGSHOT_QUEUE=0, the Test Farm's (Beanstalk: LONGSHOT_BUILD, its own program,
-    with LONGSHOT_BUILD_JSON=1, in a sandbox of its own), or a queue this process can't write"""
-    if jobqueue.inside_job(os.environ) or jobqueue.inside_job(environ):
+    with LONGSHOT_BUILD_JSON=1, in a sandbox of its own), or a queue this process can't write. Inside a job (jobqueue.
+    job_here: a marker in this process's environment or environ, or a running job's process above this one, as when the
+    build's environment dropped the markers on the way here) environ gains the job's markers, for what runs directly"""
+    found = jobqueue.job_here(environ)
+    if found:
+        environ.update(found[1])
         return "inside a job"
     if NO_QUEUE:
         return "--no-queue"

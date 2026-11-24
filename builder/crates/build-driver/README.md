@@ -14,7 +14,9 @@ folder; `longshot-builder` is a thin command over it.
 - [`src/read.rs`](src/read.rs): `ReadStage`, the read stage over `game-files` and `image`;
   [`src/hle.rs`](src/hle.rs): the symbols the image binds to the host; [`src/clashes.rs`](src/clashes.rs): a mod's
   ExeFS patch that would stop a hook site refused, naming it.
-- [`src/folder.rs`](src/folder.rs): the game folder's checks, the files swapped in, `longshot_builder.json` for `update`.
+- [`src/folder.rs`](src/folder.rs): the game folder's checks, the files swapped in, `longshot_builder.json` for `update`;
+  [`src/verify.rs`](src/verify.rs): `longshot-builder verify`, the folder checked against the installed note, and
+  repaired.
 - [`src/assets.rs`](src/assets.rs): the finish's assets over `build_assets::Finish`; [`src/shaders.rs`](src/shaders.rs):
   `longshot --prepare-shaders` under the builder's progress bar.
 - [`src/layout.rs`](src/layout.rs): the per-user cache, a work folder per game folder, the shared stores.

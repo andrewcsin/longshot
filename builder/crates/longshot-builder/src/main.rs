@@ -13,6 +13,7 @@
 //! longshot-builder perf-report <folder> [--send | --tick on|off [--keep-sent on|off]]  (the performance statistics)
 //! longshot-builder stamps [--root <tools>]                            (what a launcher keys shader caches by)
 //! longshot-builder play [--game <file.nup | dump folder>] [game arguments]  (the folder beside it updated, the game started)
+//! longshot-builder verify --out <folder> [--repair]                   (its files checked against what the build put there)
 //! ```
 //!
 //! Named `Longshot.exe` or `Longshot.x86_64` (RecompLauncher's zip) and given no command, it plays (play.rs).
@@ -54,6 +55,8 @@ const USAGE: &str =
        longshot-builder sources [--json]
        longshot-builder perf-report <game folder> [--send | --tick on|off [--keep-sent on|off]] [--json]
        longshot-builder stamps [--root <tools>] [--json]
+       longshot-builder verify --out <folder> [--repair] [--work <dir>] [--store <dir>] [--root <tools>] [--jobs N]
+                            [--json]
        longshot-builder play [--game <file.nup | dump folder>] [game arguments]
                             (the game folder Longshot beside this program updated or built, then the game started;
                             by the name Longshot.exe or Longshot.x86_64, with no command, it plays)
@@ -96,6 +99,8 @@ struct Args {
     tick: Option<bool>,
     /// `perf-report --tick on --keep-sent on|off`.
     keep_sent: Option<bool>,
+    /// `verify --repair`: the damaged files put back.
+    repair: bool,
     /// The settings once given only as variables (docs/dev/reference/build.md, "Build switches"), by variable:
     /// `--cache` (LONGSHOT_CACHE), `--ngx-sdk` (LONGSHOT_NGX_SDK), `--builder-exe` (LONGSHOT_BUILDER_EXE).
     flags: Vec<(&'static str, String)>,
@@ -165,6 +170,7 @@ fn parse(args: &[String]) -> std::result::Result<Args, Usage> {
             "--third-party-objects" if a.command == "compile" => a.third_party_objects = Some(value()?.into()),
             "--guest-profile" if a.command == "build" => a.guest_profile = Some(GuestProfile::parse(&value()?)),
             "--send" if a.command == "perf-report" => a.send = true,
+            "--repair" if a.command == "verify" => a.repair = true,
             "--tick" | "--keep-sent" if a.command == "perf-report" => {
                 let on = match value()?.as_str() {
                     "on" => true,
@@ -196,6 +202,7 @@ fn parse(args: &[String]) -> std::result::Result<Args, Usage> {
         "check" => need(&a.game, "--game"),
         "image" => need(&a.game, "--game").or_else(|| need(&a.work, "--work")),
         "index" => need(&a.game, "--game").or_else(|| need(&a.out, "--out")),
+        "verify" => need(&a.out, "--out"),
         "lift" | "compile" => need(&a.work, "--work"),
         "sources" => None,
         "stamps" => None,
@@ -313,6 +320,47 @@ fn run_build(o: &BuildOptions, format: Format) -> std::result::Result<(), String
     }
     let r = Reporter::to(format, Box::new(build_driver::log::Tee::new(Box::new(std::io::stdout()), &files)));
     build::build(o, &p, &Stages::real(), &r).map(|_| ()).map_err(|e| say_error(&r, e, Some(&log)))
+}
+
+/// `verify`: the game folder's files checked against what the builder put there. With `--repair`, the damaged ones
+/// put back from the work folder where it still has them, and an update for the rest (its events before the
+/// `verify` event). Exit status 0: every file as the builder put it (after the repair); 1: not, or stopped.
+fn verify_cmd(a: &Args) -> ExitCode {
+    use build_driver::verify;
+    let r = Reporter::stdout(format(a));
+    let out = layout::game_folder(a.out.as_deref().unwrap_or(Path::new(".")));
+    let fail = |e: Error| say_error(&r, e, None);
+    let checked = (|| -> std::result::Result<bool, String> {
+        let jobs = build_core::jobs::chosen(a.jobs, env("LONGSHOT_JOBS").as_deref()).map_err(fail)?;
+        let mut v = verify::verify(&out, jobs).map_err(fail)?;
+        let mut repaired = Vec::new();
+        if a.repair && !v.intact() {
+            let cache = layout::cache_root(build_driver::env_os);
+            let work = a.work.clone().unwrap_or_else(|| layout::default_work(&cache, &out));
+            repaired = verify::repair(&out, &work, &v, &r).map_err(fail)?;
+            let left = verify::verify(&out, jobs).map_err(fail)?;
+            if !left.intact() {
+                r.log(format!(
+                    "{} files the work folder has no copy of: an update puts them back",
+                    left.damaged().len() + left.unchecked.len()
+                ));
+                let mut o = build::update_options(&out).map_err(fail)?;
+                (o.work, o.store, o.root, o.jobs, o.log) =
+                    (a.work.clone(), a.store.clone(), a.root.clone(), a.jobs, a.log.clone());
+                o.prepare_shaders = !a.no_prepare;
+                run_build(&o, format(a))?;
+                let after = verify::verify(&out, jobs).map_err(fail)?;
+                let damaged = |rel: &String| after.missing.contains(rel) || after.changed.contains(rel);
+                repaired.extend(left.damaged().into_iter().filter(|rel| !damaged(rel)));
+                v = after;
+            } else {
+                v = left;
+            }
+        }
+        verify::say(&v, &repaired, &r);
+        Ok(v.intact())
+    })();
+    if checked == Ok(true) { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }
 
 /// The places of a developer's one-stage command in `--work`.
@@ -576,6 +624,10 @@ fn main() -> ExitCode {
     if matches!(a.command.as_str(), "build" | "update") {
         return build_cmd(&a);
     }
+    if a.command == "verify" {
+        on_panic(format(&a), a.log.iter().cloned().collect());
+        return verify_cmd(&a);
+    }
     on_panic(format(&a), a.log.iter().cloned().collect());
     let r = Reporter::stdout(format(&a));
     match run(&a, &r) {
@@ -661,6 +713,9 @@ mod tests {
         .unwrap();
         assert_eq!(a.upscalers, Some(vec![Upscaler::Dlss, Upscaler::Xess]), "each --upscaler adds its own");
         assert_eq!(a.licenses.map(|l| l.len()), Some(2));
+        assert!(args("verify --out /games/L --repair --json").ok().unwrap().repair);
+        assert!(args("verify --repair").is_err(), "--out is needed");
+        assert!(args("update /games/L --repair").is_err(), "verify's alone");
     }
 
     /// recomplauncher.json's prepare (RecompLauncher's build step) is a command line this program takes, with every

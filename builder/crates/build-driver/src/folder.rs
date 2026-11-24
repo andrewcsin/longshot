@@ -94,13 +94,23 @@ pub fn check_places(out: &Path, work: &Path, builder: &[(&str, &Path)], game: &G
 
 // ---- installing
 
-/// What the last finish copied in, each file's hash and stat (`<out>/.longshot_installed.json`).
+/// What the last finish copied in, each file's hash and stat (`<out>/.longshot_installed.json`): what `verify` checks
+/// the folder against.
 pub const INSTALLED_NOTE: &str = ".longshot_installed.json";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Installed {
-    sha1: String,
+    /// The file's SHA-256, lower-case hex, as it was copied in ([`TREE`] for a folder's entry). A builder before
+    /// wrote a SHA-1 under `sha1`: read here, it matches no file, so the next finish copies each once again, and
+    /// `verify` says it can't check it until then.
+    #[serde(alias = "sha1")]
+    sha256: String,
     stat: (u64, u128, u64),
+}
+
+/// Whether `h` is a SHA-256's hex (not an older note's SHA-1, nor [`TREE`]).
+fn is_sha256(h: &str) -> bool {
+    h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 /// What says a file in the game folder is still the one the finish put there: nothing but a write that keeps its size
@@ -141,7 +151,7 @@ fn read_note(out: &Path) -> BTreeMap<String, Installed> {
 /// note not written leaves the folder taken for the player's, kept, unless every file is a link of the dump's).
 pub fn note_romfs_made(out: &Path) {
     let mut note = read_note(out);
-    note.insert("romfs/".into(), Installed { sha1: TREE.into(), stat: (0, 0, 0) });
+    note.insert("romfs/".into(), Installed { sha256: TREE.into(), stat: (0, 0, 0) });
     let _ = write_note(out, &note);
 }
 
@@ -149,7 +159,7 @@ pub fn note_romfs_made(out: &Path) {
 /// build before the note said so) every file in it is a hard link of the file of the same place in the dump the
 /// folder's record says it was last built from. Never a folder of the player's own.
 pub fn romfs_made_here(out: &Path) -> bool {
-    if read_note(out).get("romfs/").is_some_and(|i| i.sha1 == TREE) {
+    if read_note(out).get("romfs/").is_some_and(|i| i.sha256 == TREE) {
         return true;
     }
     let Ok(Record { game: GameSource::Folder { romfs: from, .. }, .. }) = Record::read(out) else { return false };
@@ -268,6 +278,84 @@ pub fn installed(out: &Path) -> Vec<String> {
     read_note(out).into_keys().collect()
 }
 
+/// A file the installed note lists, as `verify` checks it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Noted {
+    /// Its name in the game folder (`/` between folders).
+    pub rel: String,
+    /// Its size as it was put there.
+    pub size: u64,
+    /// Its SHA-256 as it was put there; `None` in a note of a builder before (a SHA-1), which nothing checks.
+    pub sha256: Option<String>,
+}
+
+/// The files the installed note lists, and the folders it lists whole (`romfs/`, a dump's: no file's hash).
+pub fn noted(out: &Path) -> (Vec<Noted>, Vec<String>) {
+    let (mut files, mut trees) = (Vec::new(), Vec::new());
+    for (rel, i) in read_note(out) {
+        if rel.ends_with('/') {
+            trees.push(rel);
+        } else {
+            let sha256 = is_sha256(&i.sha256).then_some(i.sha256);
+            files.push(Noted { rel, size: i.stat.0, sha256 });
+        }
+    }
+    (files, trees)
+}
+
+/// The files the finish writes itself after the swap, noted by [`note_written`].
+pub const WRITTEN: [&str; 2] = ["exefs_patches.txt", "longshot_version.txt"];
+
+/// Files the finish wrote itself after the swap ([`WRITTEN`]), noted as the builder's with their hash, so `verify`
+/// checks them too; one that is not there taken out of the note. Best effort, as the note is: why it could not be
+/// written, if it could not.
+pub fn note_written(out: &Path, rels: &[&str]) -> std::result::Result<(), String> {
+    let mut note = read_note(out);
+    for rel in rels {
+        let path = out.join(rel);
+        match (sha256_file(&path), stat_of(&path)) {
+            (Some(sha256), Some(stat)) => note.insert(rel.to_string(), Installed { sha256, stat }),
+            _ => note.remove(*rel),
+        };
+    }
+    write_note(out, &note)
+}
+
+/// The file `rel` of the game folder put back from `src` (a copy of the bytes the note lists for it), whole: copied
+/// in beside it as `<rel>.new`, then renamed over it, and its stat noted so the next finish keeps it. The caller holds
+/// the game folder ([`build_core::lock::GameLock`]) and has checked `src`'s bytes.
+pub fn put_back(out: &Path, rel: &str, src: &Path) -> Result<()> {
+    if !fsx::relative_ok(rel) {
+        return Err(Error::format(rel, "not a name inside the game folder"));
+    }
+    let dst = out.join(rel);
+    let new = with_suffix(&dst, ".new");
+    let _ = std::fs::remove_file(&new);
+    let copied = new.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| {
+        let mut to = std::fs::OpenOptions::new().write(true).create_new(true).open(&new)?;
+        let mut from = std::fs::File::open(src)?;
+        std::io::copy(&mut from, &mut to)?;
+        to.set_permissions(writable(from.metadata()?.permissions()))
+    });
+    if let Err(e) = copied {
+        let _ = std::fs::remove_file(&new);
+        if build_core::is_disk_full(&e) {
+            return Err(build_core::disk_full(&new));
+        }
+        return Err(Error::io(&new, e));
+    }
+    if let Err(e) = fsx::rename(&new, &dst) {
+        let _ = std::fs::remove_file(&new);
+        return Err(locked(&dst, &e));
+    }
+    let mut note = read_note(out);
+    if let (Some(i), Some(stat)) = (note.get_mut(rel), stat_of(&dst)) {
+        i.stat = stat;
+        write_note(out, &note).map_err(|e| Error::format(out.join(INSTALLED_NOTE).display().to_string(), e))?;
+    }
+    Ok(())
+}
+
 /// What a swap that stopped part way (the builder stopped, the PC lost power) left beside `dst`, made whole: a
 /// `<dst>.old` whose `dst` is missing put back (the swap had moved it aside and not put the new one in yet); any other
 /// `.old` removed (on Windows, one a running game holds: by the next build, or at the PC's restart for an administrator,
@@ -301,6 +389,16 @@ pub struct InstallCount {
 
 fn sha256_file(path: &Path) -> Option<String> {
     crate::sha256_file(path).ok().map(|(sha, _)| sha)
+}
+
+/// The SHA-256 of a file, lower-case hex.
+fn sha256_of(path: &Path) -> Result<String> {
+    use build_core::IoContext;
+    use sha2::Digest;
+    let mut f = std::fs::File::open(path).at(path)?;
+    let mut h = sha2::Sha256::new();
+    std::io::copy(&mut f, &mut h).at(path)?;
+    Ok(build_core::key::to_hex(&h.finalize()))
 }
 
 fn locked(dst: &Path, e: &std::io::Error) -> Error {
@@ -341,10 +439,11 @@ pub fn install(
         }
     };
     for (src, dst) in files {
-        let sha1 = build_core::key::file_sha1(src)?;
+        // (SHA-256, which the CPU's own instructions make faster than sha1_smol's SHA-1: `verify` checks by it)
+        let sha = sha256_of(src)?;
         let had = note.get(&rel_name(out, dst));
         // (the destination itself is never read: on a cold cache that read took longer than the copy)
-        if had.is_some_and(|h| h.sha1 == sha1 && Some(h.stat) == stat_of(dst)) {
+        if had.is_some_and(|h| h.sha256 == sha && Some(h.stat) == stat_of(dst)) {
             count.kept += 1;
             continue;
         }
@@ -384,7 +483,7 @@ pub fn install(
                 ));
             }
         }
-        staged.push((dst.clone(), Some(new), sha1));
+        staged.push((dst.clone(), Some(new), sha));
     }
     for dst in remove.iter().filter(|d| owned(&note, out, d)) {
         staged.push((dst.clone(), None, String::new()));
@@ -437,7 +536,7 @@ pub fn install(
             fsx::remove_or_later(old); // (a running exe's old file: gone at the next build's sweep)
         }
     }
-    for (dst, new, sha1) in staged {
+    for (dst, new, sha256) in staged {
         let rel = rel_name(out, &dst);
         if new.is_none() {
             note.remove(&rel);
@@ -448,7 +547,7 @@ pub fn install(
             continue;
         }
         if let Some(stat) = stat_of(&dst) {
-            note.insert(rel, Installed { sha1, stat });
+            note.insert(rel, Installed { sha256, stat });
         }
         count.copied += 1;
     }

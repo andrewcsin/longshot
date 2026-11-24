@@ -604,6 +604,10 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
         version.push_str(&format!("compiler_stamp={compiler}\ntranslator_stamp={translator}\n"));
     }
     fsx::write_if_changed(&p.out.join("longshot_version.txt"), version.as_bytes())?;
+    // (the two the finish wrote itself, in the note beside what the swap put in: `verify` checks them too)
+    if let Err(why) = folder::note_written(&p.out, &folder::WRITTEN) {
+        r.log(format!("the note of what the builder put in the game folder could not be written ({why})"));
+    }
     let mut record = Record::new(&release, &o.game, &o.upscalers, o.user.as_deref());
     record.accepted = folder::Accepted::of(&o.licenses);
     let (data, cache) = (layout::data_root(crate::env_os), layout::cache_root(crate::env_os));

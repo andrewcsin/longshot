@@ -23,6 +23,7 @@ longshot-builder share <game folder> [--out <dir>]               # the pipeline 
 longshot-builder sources                                         # unpack the pack it carries now, and print the folders
 longshot-builder stamps                                          # the compiler's and the shader translator's stamps
 longshot-builder perf-report <game folder> [--send | --tick on|off]   # the performance statistics (profiling.md)
+longshot-builder verify --out <game folder> [--repair]           # its files checked against what the build put there
 longshot-builder --version                                       # the release it carries and its tree's hash
 longshot-builder --help                                          # the usage (also -h, help)
 ```
@@ -53,6 +54,38 @@ from (`not_the_same_nup` otherwise: build again). See [the romfs, read in place]
 
 Exit status: 0 done, 1 stopped (the `error` event says why), 2 a command line it does not take (said on stderr with the
 usage).
+
+### Verify a game folder
+
+`longshot-builder verify --out <game folder>` checks every file the build put in the game folder against the note the
+finish wrote at its swap (`.longshot_installed.json`: each file's size and SHA-256, [the
+builder](builder.md#the-game-folder)), and says what it found: a `game_file_missing` or `game_file_changed` warning
+for each damaged file, then one [`verify` event](build-events.md#the-events) with the lists. It only reads: nothing in
+the folder is written, not even its lock. Exit status 0 when every file is as the build put it, 1 when not.
+
+- **Missing**: a file the note lists is not there. **Changed**: another size, or the same size and another SHA-256.
+- **Extra**: a file neither the build's nor the game's or the player's data (a `<name>.old` a stopped swap left, a
+  ReShade preset): listed, never touched.
+- **Excluded**: what the game and the player write there, never read nor touched: the saves (`user/`), the mods
+  (`mods/`, `mods.json`, `modcache/`), the settings (`longshot_options.ini`, `language.txt`, `longshot_env.txt`,
+  `mouse_sens.txt`), the caches and logs the game makes (`cache/`, `logs/`, `bug-reports/`, `saves-moved.txt`), the
+  performance statistics (`longshot_perf.ini`, `perf_pending/`, `perf_sent/`), and any `<name>.hosnew`
+  (`build_driver::verify::USER_DATA`).
+- **Not checked**: a folder an older builder made noted SHA-1s, not SHA-256s (`game_files_unchecked`): the next update
+  notes them (and copies each file in once more), and `verify` checks them from then on. The record
+  (`longshot_builder.json`), the note itself and the lock are the builder's own and not hashed; a dump's `romfs/`,
+  linked in, is not checked file by file.
+
+| Option | What it does |
+|---|---|
+| `--repair` | The damaged files put back, holding the game folder (`game_folder_busy` while a build writes it): each from the work folder's copy (`finish/`, the compile's `build/`, the image's `image/`) when that copy still has the noted SHA-256, else by an update (its events come before `verify`'s), which copies in every file not as the note says. Nothing else in the folder is written. Exit status 0 when the folder is whole after it |
+| `--work <dir>` | The work folder to repair from, and the update's. Default: the game folder's, as a build's |
+| `--store <dir>`, `--root <tools>`, `--jobs N`, `--log <file>`, `--no-prepare-shaders` | The update's, as `update` takes them; `--jobs` also the files hashed side by side |
+| `--json` | Events as JSON Lines, as a build's |
+
+On this PC (Ryzen 9 7900X, NVMe) the SHA-256 of a game folder's 1.6 GB takes 0.6 s from the disk cache (2.5 GB/s, the
+CPU's SHA instructions); the SHA-1 the note held before took 1.6 s, so the finish, which hashes each file it would copy,
+got faster, not slower.
 
 An update trusts the game folder's `longshot_builder.json` for its game files, upscalers and user folder: they are
 checked as a build's are (the places apart: `game_folder_overlaps`, `game_files_overlap`; the game files read and

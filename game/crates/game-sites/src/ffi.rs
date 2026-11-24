@@ -8,7 +8,7 @@ use std::sync::Arc;
 use host_sys::Ctx;
 
 use crate::SiteId;
-use crate::chain::{self, Handler, HandlerHandle, SubFlags, SubHandle};
+use crate::chain::{self, Handler, HandlerHandle};
 use crate::phase::{self, Phase, PhaseHandle};
 use crate::rules::{self, TableId, ValueId};
 use crate::table::{CSiteFn, SITE_COUNT, SITES};
@@ -101,55 +101,6 @@ pub unsafe extern "C" fn hos_site_remove_then(
 #[unsafe(no_mangle)]
 pub extern "C" fn hos_site_next(c: *mut Ctx) -> c_int {
     chain::next_for_c(c)
-}
-
-/// A C subscriber: the context, its user pointer, the site's index and whether it answers.
-pub type CSubFn = unsafe extern "C" fn(*mut Ctx, *mut c_void, c_int, c_int) -> c_int;
-
-struct CSub {
-    f: CSubFn,
-    user: *mut c_void,
-}
-// SAFETY: sites.h's contract: a subscriber is called on any thread with its user pointer.
-unsafe impl Send for CSub {}
-// SAFETY: as Send: the C side owns what user points at and its own synchronisation.
-unsafe impl Sync for CSub {}
-
-/// `hos_site_subscribe`: a handle above 0, or 0 when refused.
-///
-/// # Safety
-///
-/// `who` must be null or a NUL-terminated string; `f` callable on any thread with `user`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn hos_site_subscribe(
-    site: c_int,
-    order: u32,
-    who: *const c_char,
-    flags: c_int,
-    f: Option<CSubFn>,
-    user: *mut c_void,
-) -> c_int {
-    let (Ok(i), Some(f)) = (usize::try_from(site), f) else { return 0 };
-    if i >= SITE_COUNT {
-        return 0;
-    }
-    // SAFETY: the caller's contract.
-    let who = unsafe { self::name(who) }.unwrap_or("?").to_owned();
-    let sub = Arc::new(CSub { f, user });
-    let handler = Handler::Shared(Arc::new(move |cx| {
-        let raw = cx.guest().as_raw();
-        let answers = c_int::from(cx.answers());
-        // SAFETY: raw is the running hook's context; the subscriber's contract is the caller's.
-        unsafe { (sub.f)(raw, sub.user, site, answers) }
-    }));
-    let flags = SubFlags { answer: flags & 1 != 0, read_if_outranked: flags & 2 != 0 };
-    chain::subscribe(SiteId(i), order, &who, flags, handler).map_or(0, |h| h.0 as c_int)
-}
-
-/// `hos_site_unsubscribe`: 1 when there was one.
-#[unsafe(no_mangle)]
-pub extern "C" fn hos_site_unsubscribe(handle: c_int) -> c_int {
-    c_int::from(handle > 0 && chain::unsubscribe(SubHandle(handle as u64)))
 }
 
 /// `hos_site_index`: the site's index, -1 for none.

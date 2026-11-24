@@ -55,6 +55,16 @@ pub fn env(name: &str) -> Option<String> {
     flag.or_else(|| std::env::var(name).ok())
 }
 
+/// The SHA-256 of a file, lower-case hex, and its size: the one helper the vendors' files, the tools' archives and the
+/// game folder's pinned files are checked with.
+pub fn sha256_file(path: &std::path::Path) -> std::result::Result<(String, u64), String> {
+    use sha2::Digest;
+    let mut f = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut h = sha2::Sha256::new();
+    let n = std::io::copy(&mut f, &mut h).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok((build_core::key::to_hex(&h.finalize()), n))
+}
+
 /// A test's own empty folder (`<temp>/build-driver-<name>-<pid>`).
 #[cfg(test)]
 pub(crate) fn scratch(name: &str) -> std::path::PathBuf {

@@ -98,48 +98,7 @@ fn bad(why: impl Into<String>) -> Error {
     )
 }
 
-/// A path a member may name: relative, /-separated, with no `..`, drive or stream in it.
-fn path_ok(p: &str) -> bool {
-    !p.is_empty()
-        && !p.starts_with('/')
-        && !p.contains('\\')
-        && !p.contains(':')
-        && p.split('/').all(|c| !c.is_empty() && c != "." && c != "..")
-}
-
-/// The first folder of `rel` under `dir` that is a symbolic link already there: nothing is written through a link a
-/// member wrote (`a/b -> ..`, then `a/b/c -> ..`, would escape the folder).
-fn through_link(dir: &Path, rel: &str) -> Option<String> {
-    let mut at = dir.to_path_buf();
-    let mut so_far = Vec::new();
-    for part in rel.split('/') {
-        at.push(part);
-        so_far.push(part);
-        if std::fs::symlink_metadata(&at).is_ok_and(|m| m.file_type().is_symlink()) {
-            return Some(so_far.join("/"));
-        }
-    }
-    None
-}
-
-/// A link at `rel` to `target` stays inside its folder: relative, its `..` never climbing above the folder.
-fn link_inside(rel: &str, target: &str) -> bool {
-    if target.is_empty() || target.starts_with('/') || target.contains('\\') || target.contains(':') {
-        return false;
-    }
-    let mut depth = rel.split('/').count() as i64 - 1;
-    for c in target.split('/') {
-        match c {
-            "" | "." => {}
-            ".." => depth -= 1,
-            _ => depth += 1,
-        }
-        if depth < 0 {
-            return false;
-        }
-    }
-    true
-}
+use build_core::fsx::{link_inside, relative_ok as path_ok, through_link};
 
 fn read_exact(r: &mut impl Read, n: usize) -> Result<Vec<u8>> {
     let mut b = vec![0; n];

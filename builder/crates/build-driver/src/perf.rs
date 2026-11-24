@@ -110,12 +110,10 @@ fn env_number(env: Env<'_>, name: &str, default: u64, low: u64, high: u64) -> u6
     }
 }
 
+/// A switch set on or off; `None` unset or not a word [`build_core::switch`] knows (then the default). Set but empty is
+/// off, as the game reads it (the stricter of the two rules this had: it took empty for unset).
 fn env_switch(env: Env<'_>, name: &str) -> Option<bool> {
-    match env(name)?.trim().to_ascii_lowercase().as_str() {
-        "1" | "on" | "yes" | "true" => Some(true),
-        "0" | "off" | "no" | "false" => Some(false),
-        _ => None,
-    }
+    build_core::switch(&env(name)?)
 }
 
 fn choices(folder: &Path) -> BTreeMap<String, String> {

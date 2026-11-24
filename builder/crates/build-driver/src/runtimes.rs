@@ -17,7 +17,6 @@
 use crate::options::Upscaler;
 use build_core::report::Reporter;
 use build_core::{Error, IoContext, Result, fsx};
-use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
 /// A vendor whose license a download needs.
@@ -347,10 +346,7 @@ pub struct Fetched {
 
 /// A file's SHA-256, streamed (the DLSS runtime is 60 MB), as hex.
 fn sha256_of(path: &Path) -> Option<String> {
-    let mut f = std::fs::File::open(path).ok()?;
-    let mut h = Sha256::new();
-    std::io::copy(&mut f, &mut h).ok()?;
-    Some(build_core::key::to_hex(&h.finalize()))
+    crate::sha256_file(path).ok().map(|(sha, _)| sha)
 }
 
 /// curl's options: no .curlrc read (`-q`, first), the URL taken as it is (`--globoff`), HTTPS alone and on every

@@ -15,7 +15,7 @@ slint = { workspace = true }
 rfd = { workspace = true }
 
 # (Slint's fonts (fontique) ask fontconfig for the system's fonts: opened at run time, not linked, so the builder loads
-# glibc's libraries only; without fontconfig the windows draw with their own embedded Inter)
+# glibc's libraries only; without fontconfig the windows draw with their own embedded Inter and Noto Sans Black)
 [target.'cfg(target_os = "linux")'.dependencies]
 fontique = { workspace = true }
 

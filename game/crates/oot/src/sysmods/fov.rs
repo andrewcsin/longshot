@@ -230,22 +230,35 @@ mod tests {
         assert_eq!(v0_after(0, 150, 1.0), game(1.0), "no camera");
         fake::write_u64(crate::layout::sysmods::shared::EVENT_ACTIVE.offset() + w.events, 1);
         assert_eq!(v0_after(w.camera, 150, 1.0), game(1.0), "an event runs");
-        let breaks: [(u64, u64); 6] = [
+        let breaks: [(u64, u64); 7] = [
             (w.view, 0),
             (w.camera + layout::CAMERA_VIEWS.offset(), 0),
             (w.views + layout::VIEWS_FIRST.offset(), 0),
             (layout::CAMERA_MGR_HOLDER, 0),
             (w.holder, 0),
             (w.mgr + layout::CAMERA_MGR_CAMERAS.offset(), 0),
+            (w.cameras, 0), // (a null first camera)
         ];
         for (at, value) in breaks {
             let w = world();
             fake::write_u64(at, value);
             assert_eq!(v0_after(w.camera, 150, 1.0), game(1.0), "the link at {at:#x} broken");
-            let _ = w.cameras;
         }
         let w = world();
         fake::write_u32(w.mgr + layout::CAMERA_MGR_COUNT.offset(), 0);
         assert_eq!(v0_after(w.camera, 150, 1.0), game(1.0), "no camera in the manager");
+    }
+
+    /// (as #2411's parity check had it of the C) with no EventMgr, or its slot holding null, no event is known to run:
+    /// the angle is the row's, whatever an event word behind it holds.
+    #[test]
+    fn no_event_manager_is_no_event() {
+        let shared = crate::layout::sysmods::shared::EVENT_MGR_HOLDER;
+        for (what, at) in [("no EventMgr", shared), ("EventMgr's slot holding null", 0x9000_0a00)] {
+            let w = world();
+            fake::write_u64(crate::layout::sysmods::shared::EVENT_ACTIVE.offset() + w.events, 1);
+            fake::write_u64(at, 0);
+            assert!((angle_of(v0_after(w.camera, 150, 1.0)) - 1.5).abs() < 1e-6, "{what}: the row's angle");
+        }
     }
 }

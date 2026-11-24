@@ -196,7 +196,7 @@ named.
 
 ```toml
 [[site]]
-site = "items.pouchAdd"   # (host/game/sites.toml names them; their form, thread and arguments are that site's)
+site = "items.pouchAdd"   # (game/sites/sites.toml names them; their form, thread and arguments are that site's)
 name = "pouch"            # (optional: its name in your calls; the game's name when left out)
 ```
 
@@ -255,12 +255,12 @@ The examples: [memory-viewer](../examples/memory-viewer) (a window that shows me
 
 | Part | Where |
 |---|---|
-| The schema | `modapi/schema/memory.toml`, `romfs.toml`, `hooks.toml`; the permissions and `MemoryError` in `api.toml`; the generator's `bytes` parameters and results (a frozen `ArrayBuffer` out, a `Uint8Array` or `ArrayBuffer` in) |
-| The host's services | `host/modapi/memory.c` (memory over `host/hos_mem.c` `hos_mem_part`, by the image's segments; the RomFS over `hos_romfs_resolve`), `host/modapi/hooks.c` (`mod_sites.txt`, the listeners, the handler) |
-| The slots the lifted code reads | `host/game/modsites.c`, `modsites.h`: `hos_modsite_on`, `hos_modsite_value`, `hos_modsite_call` |
+| The schema | `game/modapi/schema/memory.toml`, `romfs.toml`, `hooks.toml`; the permissions and `MemoryError` in `api.toml`; the generator's `bytes` parameters and results (a frozen `ArrayBuffer` out, a `Uint8Array` or `ArrayBuffer` in) |
+| The services | `api::services::memory` (memory over the host's map, `longshot-game::hosts::Memory`: `host/hos_mem.c`'s `hos_mem_region` and the main module's image; the RomFS over the files the game is served, `longshot-game::hosts::Served` over `content::layers`), `api::services::hooks` (`mod_sites.txt`, the listeners, the handler) |
+| The slots the lifted code reads | `game_sites::modsite` (`game/crates/game-sites/src/modsite.rs`): `hos_modsite_on`, `hos_modsite_value`, `hos_modsite_call` |
 | The build | `nx2/mod_sites.py` (collect, the mods' rules, resolve, place each mod whole), called by `nx2/hooks.py` `apply` in the lift and by `nx2/make_game.py`; the lift's key `OOT_MOD_SITES_SHA1` |
-| The Mods tab | `host/mods.c` (a manifest mod's `sites.toml` hashed and accepted, `sites_status` holds it back), `host/modapi/loader.c` (`modrt_hold`, the "Unsafe" line) |
+| The Mods tab | `api::loader` (a manifest mod's `sites.toml` hashed, accepted and held back until the build has its sites; the "Unsafe" line) |
 | The fake game | `assets/modding/packages/mod-tools/lib/fake-unsafe.js` |
-| The checks | `tests/test_mod_sites.py`, `tests/test_modrt.py` (`check_unsafe`), the examples' tests |
+| The checks | the crates' own tests (`api::services::memory`, `api::services::hooks`, `game_sites::modsite`), the examples' tests |
 
 Not built yet: placing a patch's code by Longshot's own pchtxt words (`@cave`, `@label`): a patch names its addresses.

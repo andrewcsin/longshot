@@ -102,7 +102,7 @@ assets/modding/                          what the build ships to mod authors (in
     lib/fake-ui.js                       the fake game's UI host: a mod's batches applied, read and pressed by tests
     lib/fake-input.js                    the fake game's controller and camera (game.input, game.camera)
     lib/fake-audio.js                    the fake game's longshot/audio: plays recorded, files' headers read (game.audio)
-    lib/ui-runtime.js                    longshot/ui's reconciler, for the fake game (generated from modapi/ui/runtime.js)
+    lib/ui-runtime.js                    longshot/ui's reconciler, for the fake game (made from game/modapi/ui/runtime.js)
     lib/compile.js, ts-hooks.js          TypeScript: oxc-transform with the game's options; the mod's tsc for check
     lib/source-maps.js                   the fake game's twin of script::sourcemap (Node's SourceMap)
     lib/check.js, pack.js                longshot-mod check and pack

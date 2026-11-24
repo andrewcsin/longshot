@@ -6,7 +6,7 @@ for mod authors; [For contributors](#for-contributors) at the end says how the h
 [Modding API Spec](https://git.magicbean.dev/MagicBeanDev/Longshot/wiki/Modding-API-Spec), section 9.8.
 
 The module is `longshot/mods`. It needs no permission. Its types are in `@longshot/api`
-(`modapi/together/longshot-together.d.ts`).
+(`game/modapi/together/longshot-together.d.ts`).
 
 ## A library and a mod that uses it
 
@@ -233,19 +233,22 @@ and its tests (`game.addMod(folder)`, and `game.fakeMod(id, { exports })` to sta
 
 ## For contributors
 
-The module is JavaScript Longshot ships, `modapi/together/runtime.js` (one source for `longshot/mods`, `longshot/net`,
-`longshot/ipc` and `longshot/worker`), made into `host/modapi/together_js.h` by `schema-gen` (game/tools/schema-gen) and evaluated in a mod's runtime
-at its first import of one of them (`host/modapi/ui_module.c`). It is a thin layer: every check is the host's, in C.
+The module is JavaScript Longshot ships, `game/modapi/together/runtime.js` (one source for `longshot/mods`,
+`longshot/net`, `longshot/ipc` and `longshot/worker`), embedded in the game by the API's generated bindings and
+evaluated in a mod's runtime at its first import of one of them (`script::modules`). It is a thin layer: every check
+is the game's, in Rust.
 
 | File | What it holds |
 |---|---|
-| `host/modapi/together.h` | The interface and the limits |
-| `host/modapi/together.c` | The native object; exports and their calls, `load()`, events, registries; the together step |
-| `host/modapi/claims.c` | The claims at run time: `modrt_claim_take`/`release`/`holder`, `modrt_claims_gone`, `modrt_claims_note` (the same file and interface as the input branch's, so the two join as one) |
-| `host/modapi/worker.c` | Workers ([workers.md](workers.md)) |
-| `host/modapi/net.c` | The network, the game's side ([net.md](net.md); the engine is `host/broker_net.c`, [broker-net.md](../../../docs/dev/reference/broker-net.md)) |
-| `host/mod_manifest.c` | `exports` and `net` in mod.json ([manifest.md](manifest.md)) |
-| `tests/test_mods_together.py` | The runtime with the stub host: calls, errors, events, registries, claims, workers, the network's refusals |
+| `game/crates/api/src/services/together.rs` (`api::services::together`) | Exports and their calls, `load()`, events, registries, their limits; the together step |
+| `game/crates/script/src/natives.rs`, `natives/together.rs` | The native object's members, over the services |
+| `game/crates/script/src/export.rs` | One mod's call of another's export, in the callee's runtime |
+| `game/crates/api/src/claims.rs` (`api::claims`) | The claims at run time: `take`, `release`, `holder`, `declarer`, `gone`, `note` |
+| `game/crates/script/src/worker.rs` (`script::worker`) | Workers ([workers.md](workers.md)) |
+| `game/crates/api/src/services/net.rs` (`api::services::net`) | The network, the game's side ([net.md](net.md); the engine is `host/broker_net.c`, [broker-net.md](../../../docs/dev/reference/broker-net.md)) |
+| `game/crates/api/src/manifest/` (`api::manifest`) | `exports` and `net` in mod.json ([manifest.md](manifest.md)) |
+
+The services' tests are beside them (`services/together/tests.rs`, `services/net/tests.rs`).
 
 The native object's members, which the fake game's copy (`assets/modding/packages/mod-tools/lib/`) implements too:
 
@@ -258,29 +261,29 @@ The native object's members, which the fake game's copy (`assets/modding/package
 | `load(id)`, `call(id, name, args)` | Promises: the export names (or null), a call's answer |
 | `listen(name, on)`, `emit(local, data)` | The event names this mod hears; an event of its own, queued |
 | `regAdd`, `regRemove`, `regList`, `regWatch` | A registry's entries, and whether this mod hears its changes |
-| `claimant(c)`, `claims()` | `host/modapi/claims.c`'s holder, else `loader.c`'s `modrt_claim_declarer`; the manifest's `claims` |
-| `netConnect`, `netFetch`, `netSend`, `netClose`, `netLimits` | `host/modapi/net.c` |
-| `ipcConnect`, `ipcSend`, `ipcClose`, `ipcConnected`, `ipcLimits`, `ipcPid` | `host/modapi/net.c` ([ipc.md](ipc.md)) |
-| `workerStart`, `workerPost`, `workerStop`, `parentPost`, `workerLimits` | `host/modapi/worker.c` |
+| `claimant(c)`, `claims()` | `api::claims`' holder, else its declarer; the manifest's `claims` |
+| `netConnect`, `netFetch`, `netSend`, `netClose`, `netLimits` | `api::services::net` |
+| `ipcConnect`, `ipcSend`, `ipcClose`, `ipcConnected`, `ipcLimits`, `ipcPid` | `api::services::net` ([ipc.md](ipc.md)) |
+| `workerStart`, `workerPost`, `workerStop`, `parentPost`, `workerLimits` | `script::worker` |
 
-**The together step** (`modtogether_frame`, from `host/modapi/loader.c`'s `on_update`, after `update` and the game's
-events of that phase (items, actors, settings, permissions, input), before the UI's flush and the writes): the network's
+**The together step** (`Services::together_step`, in the services' frame after `update` and the game's events of that
+phase (items, actors, settings, permissions, input, the game's moments), before the writes): the network's
 and the IPC's events and the workers' messages, then up to 8 rounds while
 anything waits. Each round hears the mods' events in the order emitted, tells the watchers of the registries that changed,
 then makes the calls between mods and settles their answers. What a round's callbacks emit, change or call is the next
 round's; what is left after 8 waits for the next frame. The fake game steps the same way.
 
 **A call**: the caller's `call()` converts the arguments to JSON text in the caller's runtime and queues them with the
-caller's promise. At the step the callee's export is read from its entry module's namespace (kept by `modrt_run_entry`),
-the arguments are parsed in the callee's runtime, and the function runs with `modrt_call_ex` under 5 ms with `caller`
-set, under the caller's budget (`caller_left`: 5 ms, or what is left of its frame's 8 ms; a call or answer of a caller
+caller's promise. At the step the callee's export is read from its entry module's namespace (`script::export`),
+the arguments are parsed in the callee's runtime, and the function runs under 5 ms with `caller`
+set, under the caller's budget (`ScriptHost::caller_left_ns`: 5 ms, or what is left of its frame's 8 ms; a call or answer of a caller
 with none left waits for the next frame's step). A throw is the caller's rejection and nobody's fault; an interrupt or
-running out of memory is a fault of the caller's (`fault_to`). The
+running out of memory is a fault of the caller's. The
 answer's conversion runs the library's code too, under what is left of the call's budget (at least 1 ms), charged to the
 caller's frame, and an overrun there is a fault the same way. An answer
 that is a promise still waiting gets reactions (`then`) that queue the answer when it settles. The answer is JSON again,
-parsed in the caller's runtime. A mod that stops answers what it owed with `not-running` (`modtogether_gone`, from
-`modrt_destroy`).
+parsed in the caller's runtime. A mod that stops answers what it owed with `not-running` (`together_gone`, from
+`Services::mod_stopped`).
 
 **Decided here, where the spec was silent**:
 
@@ -290,7 +293,7 @@ parsed in the caller's runtime. A mod that stops answers what it owed with `not-
   the same in every language later.
 - `caller()` is a function, not a property, because module objects are frozen.
 - (2026-11-20) A system mod is a library like any other; an optional dependency on one is imported (its
-  manifest, trusted by the build's table, gives the exports whether it loads or not: `modrt_system_manifest`), its calls
+  manifest, trusted by the build's table, gives the exports whether it loads or not: `api::services::together`'s `set_resolved`), its calls
   refused `not-running` while it is off. No new `ModCallError` reason: `not-running` already says "not installed, off,
   failed or stopped". A dependency's range on a system mod is against its own version, not Longshot's.
 - Mods' events are named `<owner>/<name>:<event>`, and a mod's registries `<owner>/<name>:<registry>`.

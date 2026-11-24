@@ -227,15 +227,15 @@ These need a run in the game before the writes leave preview:
 ## For people working on Longshot
 
 The rules are `[[writable]]`, `[[deny]]` and `[[range]]` in
-[`modapi/schema/game.flags.toml`](../../../modapi/schema/game.flags.toml), each entry with its reason. The generator
-puts them into `host/modapi/longshot_api.h` (`lsapi_flag_kinds`, `lsapi_flag_deny`, `lsapi_flag_ranges`), into the
-fake game's `schema.json` and into the reference; `host/modapi/writes.c` and the fake game's `lib/services.js` apply
-them in the same order, queue what passes and make it after `update` (`modrt_writes_apply`, which the loader calls after
-the update event; the fake game's `_applyWrites`). The writes themselves are `host/game/`'s: `game_flag_set_bool_queued` (`flag_set.c`, the
-game's Bool setter through `game_call`) and `game_flag_set_int` (`flags.c`), reached through
-`host/modapi/services_game.c`. To deny a flag or bound one, add an entry with its reason and run
-`cargo run -p schema-gen`; `tests/test_modrt.py` checks that each name hashes to a flag the host's source knows, so
-a misspelt entry, which would deny nothing, fails there. `player.set` takes the options record `PlayerChanges`, whose
-fields must be exactly the ranges' `field`s (the generator checks both ways); a record parameter is the generator's
-(an options record whose fields the adapter hands over by name, `LSAPI_V_FIELDS`, and the thunk checks:
-[the API schema](api-schema.md#rules-the-generator-enforces)).
+[`game/modapi/schema/game.flags.toml`](../../../game/modapi/schema/game.flags.toml), each entry with its reason. The
+schema crate puts them into the API's generated bindings (`api::bindings`: `FLAG_KINDS`, `FLAG_DENY`, `FLAG_RANGES`),
+into the fake game's `schema.json` and into the reference. The game applies them in `api::services::writes`
+(`game/crates/api/src/services/writes.rs`), from its own copy of the tables (`DENY`, `RANGES`), which a change of the
+rules changes in the same commit; the fake game's `lib/services.js` applies them in the same order. Both queue what
+passes and make it after `update` (`Services::writes_apply_step`, in the services' frame after the update event; the
+fake game's `_applyWrites`). The writes themselves are `oot::flags`': `set_bool_queued` (the game's Bool setter,
+through `game_call`) and `set_int`, called by `api::services::writes`. To deny a flag or bound one, add an entry
+with its reason to the schema and to `api::services::writes`' table, and run `cargo run -p schema-gen`. `player.set`
+takes the options record `PlayerChanges`, whose fields must be exactly the ranges' `field`s (the generator checks both
+ways); a record parameter is the generator's (an options record whose fields the adapter hands over by name, as a
+`Value::Record`, and the thunk checks: [the API schema](api-schema.md#rules-the-generator-enforces)).

@@ -670,7 +670,7 @@ show each helper.
 
 ## How it works
 
-`longshot/ui` is JavaScript Longshot ships (`modapi/ui/runtime.js`), run inside the mod's own runtime the first time
+`longshot/ui` is JavaScript Longshot ships (`game/modapi/ui/runtime.js`), run inside the mod's own runtime the first time
 the mod imports it, so a bug in it harms only that mod and it adds no trusted native code. It keeps a tree of fibers
 (one per element), runs the components that changed, compares their output with the last render's (by key, or place),
 and turns the difference into the channel's ops: `create`, `set` (only the props that changed), `text`, `insert` (the

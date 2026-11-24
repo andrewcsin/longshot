@@ -6,8 +6,8 @@ own rows: the player changes them there (or in the launcher, with the game close
 `SettingsPage` ([Surfaces](ui.md#surfaces-mount)) and the Mods tab shows it under the declared ones; one that wants a page
 for testing mounts a `DebugPage` ([A debug page](ui.md#a-debug-page)), which the Mods tab opens from its Debug line.
 
-The example is [rupee-alarm](../examples/rupee-alarm). The rules here are the game's manifest reader's
-(`host/mod_manifest.c`), which the launcher and the fake game (`assets/modding/packages/mod-tools/lib/settings.js`) keep too:
+The example is [rupee-alarm](../examples/rupee-alarm). The rules here are the game's manifest reader's,
+which the launcher and the fake game (`assets/modding/packages/mod-tools/lib/settings.js`) keep too:
 `tests/mod_vectors/manifest.json` holds all three to the same cases.
 
 ## Declaring them

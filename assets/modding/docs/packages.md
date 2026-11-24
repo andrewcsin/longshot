@@ -12,8 +12,8 @@ What goes in `mod.json` is in [manifest.md](manifest.md).
 - [Every refusal, and what to do about it](#every-refusal-and-what-to-do-about-it)
 - [Where unpacked mods go](#where-unpacked-mods-go)
 
-> **Where this stands.** The archive reader is in Longshot's source (`host/mod_archive.c`, over miniz 3.1.2), and the
-> game's `mods` folder scan reads packages with it (`host/mods.c`). The launcher's **Add a .zip…** still checks a zip
+> **Where this stands.** The archive reader is in Longshot's source, and the game's `mods` folder scan reads packages
+> with it. The launcher's **Add a .zip…** still checks a zip
 > with its own first version of these rules, until this reader is shared with it.
 
 ## What the mods folder can hold

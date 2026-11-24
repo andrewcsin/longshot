@@ -330,22 +330,48 @@ pub fn check_accepted(needed: &[Vendor], accepted: &[Vendor]) -> Result<()> {
     }
 }
 
+/// How long a download's temporary (`*.tmp`) is left: another build may be downloading it now.
+const TMP_AFTER: std::time::Duration = std::time::Duration::from_secs(86_400);
+
+/// How long a DLSS SDK folder of another commit is left unused (another builder's release, on the same cache, may be
+/// compiling with it now): its `.used` mark, written by each build that reads it, else the folder's own time.
+const SDK_AFTER: std::time::Duration = std::time::Duration::from_secs(14 * 86_400);
+
+/// The mark a build that reads a DLSS SDK folder leaves in it (its time: when the folder was last read).
+const SDK_USED: &str = ".used";
+
 /// The cached vendor files (`<cache>/runtimes/`) no pin of this builder names removed: a file whose SHA-256 none of
-/// its lists has, a DLSS SDK folder of another commit, and a download's temporary left by a stopped build: their
-/// names. A game folder keeps its own copies; a newer builder that pins them again downloads them again.
+/// its lists has, a DLSS SDK folder of another commit unused for two weeks, and a download's temporary left by a
+/// stopped build a day ago: their names. A game folder keeps its own copies; a newer builder that pins them again
+/// downloads them again.
 pub fn prune(cache: &Path) -> Vec<String> {
+    prune_at(cache, std::time::SystemTime::now())
+}
+
+/// [`prune`] as at time `now` (the tests).
+fn prune_at(cache: &Path, now: std::time::SystemTime) -> Vec<String> {
     let dir = cache.join("runtimes");
     let lists: [&[File]; 5] = [DLSS_COMMON, &DLSS_WINDOWS, &DLSS_LINUX, FSR_FILES, XESS_FILES];
     let pinned = |sha: &str| lists.iter().any(|l| l.iter().any(|f| f.sha256 == sha));
     let sdk = |name: &str| ["windows", "linux"].iter().any(|p| name == format!("ngx-{p}-{}", &DLSS_REPO.1[..12]));
+    let older = |p: &Path, than: std::time::Duration| {
+        std::fs::metadata(p)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| now.duration_since(t).ok())
+            .is_some_and(|age| age >= than)
+    };
     let mut gone = Vec::new();
     for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
         let p = e.path();
         let keep = if p.is_dir() {
-            !name.starts_with("ngx-") || sdk(&name)
+            let used = if p.join(SDK_USED).is_file() { p.join(SDK_USED) } else { p.clone() };
+            !name.starts_with("ngx-") || sdk(&name) || !older(&used, SDK_AFTER)
+        } else if name.ends_with(".tmp") {
+            !older(&p, TMP_AFTER)
         } else {
-            !name.ends_with(".tmp") && name.split_once('-').is_some_and(|(sha, _)| pinned(sha))
+            name.split_once('-').is_some_and(|(sha, _)| pinned(sha))
         };
         let removed = !keep && if p.is_dir() { fsx::remove_tree(&p).is_ok() } else { std::fs::remove_file(&p).is_ok() };
         if removed {
@@ -567,6 +593,8 @@ pub fn fetch(
                         fsx::link_or_copy(&from, &to)?;
                     }
                 }
+                // (its time of use, for another release's prune: a folder this build reads is not old)
+                let _ = fsx::write_atomic(&sdk.join(SDK_USED), b"");
                 got.ngx_sdk = Some(sdk.clone());
                 sdk
             }
@@ -609,16 +637,24 @@ mod tests {
     fn the_vendor_files_no_pin_names_go() {
         let d = crate::scratch("runtimes-prune");
         let dir = d.join("runtimes");
+        let other_sdk = dir.join("ngx-linux-000000000000");
         std::fs::create_dir_all(dir.join(format!("ngx-linux-{}", &DLSS_REPO.1[..12]))).unwrap();
-        std::fs::create_dir_all(dir.join("ngx-linux-000000000000")).unwrap();
+        std::fs::create_dir_all(&other_sdk).unwrap();
         let pinned = format!("{}-LICENSE.txt", DLSS_COMMON[0].sha256);
         for f in [pinned.as_str(), "00ff-old.dll", "x.dll.123-4.tmp"] {
             std::fs::write(dir.join(f), b"x").unwrap();
         }
-        let mut gone = prune(&d);
-        gone.sort();
-        assert_eq!(gone, ["00ff-old.dll", "ngx-linux-000000000000", "x.dll.123-4.tmp"]);
-        assert!(dir.join(&pinned).is_file());
+        let now = std::time::SystemTime::now();
+        // (now: another build's download, another release's SDK folder, maybe in use: kept)
+        assert_eq!(prune_at(&d, now), ["00ff-old.dll"]);
+        // (two days on: the temporary is a stopped build's; the SDK folder, read a day on, is not old)
+        let day = std::time::Duration::from_secs(86_400);
+        fsx::write_atomic(&other_sdk.join(SDK_USED), b"").unwrap();
+        std::fs::File::options().write(true).open(other_sdk.join(SDK_USED)).unwrap().set_modified(now + day).unwrap();
+        assert_eq!(prune_at(&d, now + 2 * day), ["x.dll.123-4.tmp"]);
+        // (two weeks after it was last read: let go; this builder's own stays)
+        assert_eq!(prune_at(&d, now + 16 * day), ["ngx-linux-000000000000"]);
+        assert!(dir.join(&pinned).is_file() && dir.join(format!("ngx-linux-{}", &DLSS_REPO.1[..12])).is_dir());
         let _ = std::fs::remove_dir_all(&d);
     }
 

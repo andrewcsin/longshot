@@ -563,6 +563,20 @@ impl ScriptHost for QuickJsHost {
         self.lend(main, services, || bind::callback_call(&m, cb.0, args, at))
     }
 
+    fn call_kept_long(
+        &mut self,
+        main: &MainThread,
+        services: &mut Services,
+        id: &ModId,
+        cb: CallbackId,
+        args: &[Value],
+        at: &str,
+        budget_ns: i64,
+    ) -> Option<Value> {
+        let m = self.find(id).cloned()?;
+        self.lend(main, services, || bind::callback_call_long(&m, cb.0, args, at, budget_ns))
+    }
+
     fn callback_live(&self, id: &ModId, cb: CallbackId) -> bool {
         self.find(id).is_some_and(|m| bind::callback_live(m, cb.0))
     }

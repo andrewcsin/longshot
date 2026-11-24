@@ -232,6 +232,8 @@ pub(crate) struct ModState {
     pub budget_ns: Cell<i64>,
     pub interrupted: Cell<Interrupt>,
     pub depth: Cell<u32>,
+    /// The call being made is not counted in the frame (a first UI flush): no frame cut, its time not the frame's.
+    pub uncounted: Cell<bool>,
     pub ts_ns: Cell<i64>,
     rejected: RefCell<Vec<(Val, Val)>>,
     rejected_more: Cell<u32>,
@@ -309,6 +311,7 @@ impl ModState {
             budget_ns: Cell::new(0),
             interrupted: Cell::new(Interrupt::No),
             depth: Cell::new(0),
+            uncounted: Cell::new(false),
             ts_ns: Cell::new(0),
             rejected: RefCell::new(Vec::new()),
             rejected_more: Cell::new(0),
@@ -554,7 +557,7 @@ impl ModState {
         // 8 ms, so the interrupt cuts the call that crosses it; once it is spent, the mod's callbacks are not run until
         // the next frame, with one fault for the frame. Not a worker's: its pool thread has budgets of its own)
         let mut frame_cut = false;
-        if self.depth.get() == 0 && !self.is_worker() {
+        if self.depth.get() == 0 && !self.is_worker() && !self.uncounted.get() {
             let left = MOD_FRAME_FAULT_NS - self.frame_ns.get();
             if left <= 0 {
                 if !self.frame_faulted.get() {
@@ -627,7 +630,9 @@ impl ModState {
         self.deadline_restore(saved);
         self.budget_ns.set(saved_budget);
         if outer {
-            self.frame_ns.set(self.frame_ns.get() + took);
+            if !self.uncounted.get() {
+                self.frame_ns.set(self.frame_ns.get() + took);
+            }
             let mut c = self.cost.borrow_mut();
             c.cpu_ns += took;
             c.wall_ns += wall;

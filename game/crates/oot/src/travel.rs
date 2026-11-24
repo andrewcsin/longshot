@@ -770,7 +770,7 @@ impl Traveller {
             mgr.and_then(|m| m.number(FlagKind::Int, hash)).filter(|v| (0..100_000).contains(v)).map(|v| v as i32)
         };
         let max_life = number(layout::PLAYER_MAX_LIFE);
-        if self.refreshes % 8 == 0 {
+        if self.refreshes.is_multiple_of(8) {
             // (the Gold Skulltula tokens, as the Inventory page counts them; the pieces of heart he found: from those
             // he holds, 0-3, his most life and the boss containers he took)
             self.tokens = pouch_count(g, "Item_Token_Gold");
@@ -1443,7 +1443,7 @@ mod tests {
     #[test]
     fn the_pieces_of_heart_add_up() {
         assert_eq!(heart_pieces_total(Some(12), Some(0), Some(0)), Some(0));
-        assert_eq!(heart_pieces_total(Some(20), Some(1), Some(3)), Some(4 * (5 - 3 - 1) + 3));
+        assert_eq!(heart_pieces_total(Some(20), Some(1), Some(3)), Some(4 + 3));
         assert_eq!(heart_pieces_total(Some(13), Some(0), Some(0)), None, "not whole hearts");
         assert_eq!(heart_pieces_total(Some(12), Some(1), Some(0)), None, "fewer than none");
         assert_eq!(heart_pieces_total(Some(80), Some(9), Some(0)), None, "nine containers");

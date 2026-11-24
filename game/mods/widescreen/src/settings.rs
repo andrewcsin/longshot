@@ -242,6 +242,6 @@ mod tests {
             _ => panic!("{k}"),
         };
         assert_eq!(packed(get(HEALTH[0]), get(HEALTH[1]), get(HEALTH[2])), DEFAULT_PLACEMENT);
-        assert_eq!(packed(-15, 15, 125), -15 + 16 | (31 << 6) | (125 << 12));
+        assert_eq!(packed(-15, 15, 125), (-15 + 16) | (31 << 6) | (125 << 12));
     }
 }

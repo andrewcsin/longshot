@@ -169,7 +169,7 @@ fn timeout_arg(cx: &Context, args: &[Val], i: usize) -> JsResult<Option<u64>> {
         return Ok(None);
     }
     let ms = cx.to_f64(&args[i])?;
-    Ok((ms.is_finite() && ms > 0.0).then(|| ms as u64))
+    Ok((ms.is_finite() && ms > 0.0).then_some(ms as u64))
 }
 
 /// `f` run with the tool's deadline `ms` from now (a deadline set already and sooner is kept); when it ran out the

@@ -582,11 +582,10 @@ fn define_together(m: &ModState, native: &Val) -> JsResult<()> {
     cx.define(native, "context", cx.string(context)?, JS_PROP_ENUMERABLE)?;
     let w = m.weak();
     let on_deliver = cx.new_function("onDeliver", 1, move |cx, _this, args| {
-        if let (Some(m), Some(f)) = (w.upgrade(), args.first()) {
-            if cx.is_function(f) {
+        if let (Some(m), Some(f)) = (w.upgrade(), args.first())
+            && cx.is_function(f) {
                 m.bind.borrow_mut().deliver = Some(f.clone());
             }
-        }
         Ok(cx.undefined())
     })?;
     cx.define(native, "onDeliver", on_deliver, JS_PROP_ENUMERABLE)?;

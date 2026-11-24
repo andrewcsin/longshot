@@ -405,7 +405,7 @@ impl ScaleTable {
     #[must_use]
     pub fn new(rules: &[ScaleRule]) -> Option<Self> {
         let rules: Box<[ScaleRule]> = rules.iter().take(layout::SCALE_RULES_MAX).copied().collect();
-        (!rules.is_empty()).then(|| Self { n: rules.len() as u32, pad: 0, rules })
+        (!rules.is_empty()).then_some(Self { n: rules.len() as u32, pad: 0, rules })
     }
 
     /// Its rules.

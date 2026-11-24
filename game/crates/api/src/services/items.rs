@@ -468,7 +468,7 @@ impl Services {
         let g = &mut it.grants[i];
         g.tag = tag;
         match oot::items::give(main, &g.item, g.count, tag) {
-            Err(oot::items::GiveError::NotNow) => return,
+            Err(oot::items::GiveError::NotNow) => (),
             Ok(oot::items::Given::Full) => {
                 g.retry = frames + FULL_RETRY_FRAMES;
                 g.tag = 0;
@@ -479,7 +479,6 @@ impl Services {
                         g.count, g.item, g.owner
                     ));
                 }
-                return;
             }
             Ok(oot::items::Given::Taken) => {
                 g.state = GrantState::Given;

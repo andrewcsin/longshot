@@ -211,11 +211,10 @@ impl Services {
                     }
                     out.push(path);
                 }
-                EntryKind::Dir if depth < LIST_DEPTH => {
-                    if !self.walk(root, &path, depth + 1, out) {
+                EntryKind::Dir if depth < LIST_DEPTH
+                    && !self.walk(root, &path, depth + 1, out) => {
                         return false;
                     }
-                }
                 _ => {}
             }
         }

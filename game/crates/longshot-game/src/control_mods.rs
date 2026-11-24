@@ -353,7 +353,7 @@ impl Jobs {
                 JobState::Done(_) => {}
             }
         }
-        if frame % LIST_EVERY == 0 {
+        if frame.is_multiple_of(LIST_EVERY) {
             publish(services, loader, scripts);
         }
     }

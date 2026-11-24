@@ -256,7 +256,7 @@ impl MemoryApi for Services {
                     // (Longshot's own: never listed)
                     MemPart::System | MemPart::Unmapped => return None,
                 };
-                (size != 0 && start <= max && size <= max).then(|| MemoryRegion {
+                (size != 0 && start <= max && size <= max).then_some(MemoryRegion {
                     start: start as i64,
                     size: size as i64,
                     kind,

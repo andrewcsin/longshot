@@ -266,7 +266,7 @@ impl Sink {
     }
     /// A tag's bytes (only checked when there is no buffer).
     fn tag(&mut self, end: bool, group: u16, ty: u16, params: &[u8]) -> Result<(), TagError> {
-        if self.utf16() && params.len() % 2 != 0 {
+        if self.utf16() && !params.len().is_multiple_of(2) {
             return Err(TagError::OddParams);
         }
         if self.out.is_none() {

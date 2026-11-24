@@ -672,11 +672,10 @@ impl Archive {
             // (another unpack of the same package put its folder there first: ours goes)
             let _ = fs::remove_dir_all(&fresh);
         }
-        if let Err(e) = placed {
-            if !fs::symlink_metadata(&done).is_ok_and(|m| m.is_dir()) {
+        if let Err(e) = placed
+            && !fs::symlink_metadata(&done).is_ok_and(|m| m.is_dir()) {
                 return Err(ArchiveError::NotPlaced { reason: e.to_string() });
             }
-        }
         let _ = sync_dir(cache);
         Ok(done)
     }

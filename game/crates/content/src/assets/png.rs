@@ -279,11 +279,11 @@ pub fn decode_rgba(data: &[u8], max_side: u32) -> Result<Image, PngError> {
                 }
             }
             b"PLTE" => {
-                if seen_idat || npalette != 0 || len % 3 != 0 || len == 0 || len / 3 > 256 {
+                if seen_idat || npalette != 0 || !len.is_multiple_of(3) || len == 0 || len / 3 > 256 {
                     return Err(PngError::Plte);
                 }
                 npalette = len / 3;
-                for (i, rgb) in body.chunks_exact(3).enumerate() {
+                for (i, rgb) in body.as_chunks::<3>().0.iter().enumerate() {
                     palette[i] = [rgb[0], rgb[1], rgb[2], 255];
                 }
             }

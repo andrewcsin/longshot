@@ -248,7 +248,7 @@ fn make(main: &MainThread, start: Start) -> Option<Runtime> {
         };
         rings.push(id, level, line);
     }));
-    let mut rt = Runtime { services, loader, scripts, control: crate::control_mods::Jobs::default(), last_ns: 0 };
+    let mut rt = Runtime { services, loader, scripts, control: crate::control_mods::Jobs, last_ns: 0 };
     rt.loader.start(main, &mut rt.services);
     host_sys::log::info(&format!(
         "game: the mod runtime is made ({} native system mods, dev mode {})",

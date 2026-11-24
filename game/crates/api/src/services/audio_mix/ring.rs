@@ -92,7 +92,7 @@ mod tests {
             n += 1;
             assert!(n < 100);
         }
-        assert!(r.wpos >= r.cap - STREAM_BLOCK as u64 / 4 - 1 && r.wpos <= r.cap - 1);
+        assert!(r.wpos >= r.cap - STREAM_BLOCK as u64 / 4 - 1 && r.wpos < r.cap);
         assert!(!r.half_used());
         r.need = r.wpos - 10;
         assert!(r.half_used());

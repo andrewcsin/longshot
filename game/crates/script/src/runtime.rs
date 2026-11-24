@@ -611,18 +611,16 @@ impl ModState {
                 }
             }
         };
-        if ok && self.interrupted.get() == Interrupt::No {
-            if let Err(w) = self.run_jobs() {
+        if ok && self.interrupted.get() == Interrupt::No
+            && let Err(w) = self.run_jobs() {
                 what = w;
                 ok = false;
             }
-        }
-        if ok {
-            if let Some(w) = self.rejection_fault() {
+        if ok
+            && let Some(w) = self.rejection_fault() {
                 what = w;
                 ok = false;
             }
-        }
         self.drop_rejections();
         let took = thread_cpu_ns() - t0;
         let wall = now_ns() - w0;
@@ -748,29 +746,26 @@ impl ModState {
                 }
             }
         }
-        if ok {
-            if let Err(w) = self.run_jobs() {
+        if ok
+            && let Err(w) = self.run_jobs() {
                 why = w;
                 ok = false;
             }
-        }
-        if ok {
-            if let Some(p) = promise.as_ref().filter(|p| self.cx.promise_state(p) == PromiseState::Rejected) {
+        if ok
+            && let Some(p) = promise.as_ref().filter(|p| self.cx.promise_state(p) == PromiseState::Rejected) {
                 let r = self.cx.promise_result(p);
                 why = self.describe(&r);
                 ok = false;
             }
-        }
         drop(promise);
         // its namespace: what another mod calls (its exports), read by name at each call
-        if ok {
-            if let Some(d) = def {
+        if ok
+            && let Some(d) = def {
                 match self.cx.module_namespace(d) {
                     Ok(ns) => *self.exports.borrow_mut() = Some(ns),
                     Err(Thrown) => self.cx.clear_exception(),
                 }
             }
-        }
         self.depth.set(self.depth.get() - 1);
         // (compiling aside: the TypeScript compiler's time is no budget's)
         let took = thread_cpu_ns() - t0 - (self.ts_ns.get() - ts0);
@@ -785,12 +780,11 @@ impl ModState {
             );
             ok = false;
         }
-        if ok {
-            if let Some(w) = self.rejection_fault() {
+        if ok
+            && let Some(w) = self.rejection_fault() {
                 why = w;
                 ok = false;
             }
-        }
         self.drop_rejections();
         if self.cx.heap_refused(true) && !ok {
             why = format!("out of memory: its heap is at the {} MB a mod may use", self.cx.heap().limit() >> 20);

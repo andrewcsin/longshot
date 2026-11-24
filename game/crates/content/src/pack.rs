@@ -837,13 +837,11 @@ fn patch_doc(b: &mut Build<'_>, doc: &mut Document, p: &Patch, what: &str, depth
                 && op.parts.len() == 2
                 && matches!(doc.root, Some(Node::Dict(_)))
                 && walk(doc.root.as_ref(), &op.parts[..1]).is_none()
-            {
-                if let Some(list @ Node::Array(_)) = walk_inherited(doc, &parents, &op.parts[..1]).cloned()
+                && let Some(list @ Node::Array(_)) = walk_inherited(doc, &parents, &op.parts[..1]).cloned()
                     && let Some(Node::Dict(root)) = doc.root.as_mut()
                 {
                     root.insert(op.parts[0].as_str(), list);
                 }
-            }
             let applied = match &rel {
                 Some(rel) => apply_relative(doc, &parents, op, rel),
                 None => apply_one(doc, p, op),
@@ -1138,11 +1136,10 @@ pub fn make(base: &[u8], spec: &[u8], read: &mut Read<'_>) -> Result<Vec<u8>, Pa
             .map_err(|e| PackError::Tree { tree: l.reference.clone(), why: e.to_string() })?;
         b.put_file(&l.arg2, made)?;
     }
-    if had_components || !comps.is_empty() {
-        if let Some(Node::Dict(root)) = doc.root.as_mut() {
+    if (had_components || !comps.is_empty())
+        && let Some(Node::Dict(root)) = doc.root.as_mut() {
             root.insert("Components", Node::Dict(comps));
         }
-    }
     b.put_doc(&new_param, &doc)?;
     let puts: Vec<Put<'_>> = b
         .puts

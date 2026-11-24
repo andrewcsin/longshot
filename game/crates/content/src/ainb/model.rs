@@ -442,7 +442,7 @@ impl Model {
                 }
                 let a = r.u32(hv(h::IMM) + 4 * t) as usize;
                 let e = if t < 5 { r.u32(hv(h::IMM) + 4 * (t + 1)) as usize } else { hv(h::IO) };
-                if e < a || (e - a) % IMM_SIZE[t] != 0 {
+                if e < a || !(e - a).is_multiple_of(IMM_SIZE[t]) {
                     r.fail("an immediate array is not whole entries", a);
                 } else {
                     m.imm[t] = r.blob(a, e - a, "an immediate array");
@@ -457,7 +457,7 @@ impl Model {
                 let a = r.u32(hv(h::IO) + 4 * j) as usize;
                 let e = if j < 11 { r.u32(hv(h::IO) + 4 * (j + 1)) as usize } else { hv(h::MULTI) };
                 let sz = if j & 1 == 1 { OUT_SIZE[j / 2] } else { IN_SIZE[j / 2] };
-                if e < a || (e - a) % sz != 0 {
+                if e < a || !(e - a).is_multiple_of(sz) {
                     r.fail("an io array is not whole entries", a);
                 } else {
                     m.io[j] = r.blob(a, e - a, "an io array");

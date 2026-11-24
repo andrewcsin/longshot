@@ -111,7 +111,7 @@ impl Sha256 {
 
     fn block(&mut self, p: &[u8; 64]) {
         let mut w = [0u32; 64];
-        for (i, c) in p.chunks_exact(4).enumerate() {
+        for (i, c) in p.as_chunks::<4>().0.iter().enumerate() {
             w[i] = u32::from_be_bytes([c[0], c[1], c[2], c[3]]);
         }
         for i in 16..64 {
@@ -152,7 +152,7 @@ impl Sha256 {
         }
         self.update(&bits.to_be_bytes());
         let mut out = [0u8; 32];
-        for (o, h) in out.chunks_exact_mut(4).zip(self.h) {
+        for (o, h) in out.as_chunks_mut::<4>().0.iter_mut().zip(self.h) {
             o.copy_from_slice(&h.to_be_bytes());
         }
         out

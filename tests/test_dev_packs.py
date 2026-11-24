@@ -409,6 +409,16 @@ def test_rt_refresh(d):
     check("an older runtime's unknown file goes", not (rt / "stale-from-an-old-pack.bin").exists())
     check("...its caches and saves stay", (rt / "cache" / "longshot_programs.bin").read_bytes() == b"grown in play" and
           (rt / "user" / "save0.bin").exists())
+    # (the base moved: what the runtime's game made for the old one is dropped, the base's caches taken instead)
+    made = json.loads((rt / "dev_packs.json").read_text())
+    made["base"] = "0" * 40
+    (rt / "dev_packs.json").write_text(json.dumps(made))
+    write(game / "cache" / "longshot_programs.idx", b"the base's")
+    packs_main(["rt", str(base_dir), str(rt)])
+    grown = rt / "cache" / "longshot_programs.bin"
+    check("a moved base's caches are dropped", not grown.exists() or grown.read_bytes() != b"grown in play")
+    check("...the base's taken", (rt / "cache" / "longshot_programs.idx").read_bytes() == b"the base's")
+    check("...the saves stay", (rt / "user" / "save0.bin").exists())
     write(d / "not-a-runtime" / "precious.txt", b"mine")
     refused("a folder that is not a runtime", ["rt", str(base_dir), str(d / "not-a-runtime")], "not a runtime")
     check("...untouched", (d / "not-a-runtime" / "precious.txt").read_bytes() == b"mine")

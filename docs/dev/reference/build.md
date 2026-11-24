@@ -366,22 +366,29 @@ part; `dev.py paths <part>` prints one, for scripts.
 | `cargo/` | The cargo target folder `longshot-builder` is compiled in, for every checkout | |
 | `queue/` | The job queue's `history.jsonl`, jobs' `tmp/`, `nvcache/` | `LONGSHOT_QUEUE_STATE` |
 | `config/` | `dev_build.json`, `job_queue.json` | |
-| `work/` | `mise run build`'s work folder (`work-windows/`: `RX_TARGET=windows`) | `--work` |
+| `builder-cache/` | `longshot-builder`'s per-user cache for every dev build (runtimes, licence notes): `dev.py` sets it, so a dev build never fills the player's `~/.cache/longshot-builder` | `LONGSHOT_CACHE` |
+| `work/` | `mise run build`'s work folders, one per checkout (`work/<checkout>-<hash>`; `work-windows/`: `RX_TARGET=windows`), for a build, an update, a lift or a compile | `--work` |
 | `sdk/` | `scripts/fetch.py`'s SDKs: `ngx-linux/`, `ngx-windows/`, `ffx/`, `xess/` | `LONGSHOT_NGX_SDK` |
 | `runs/` | Game runs: `control/` (`longshot_ctl.py`), `memtour-*`, `cover-*` | `--root`, `--out` |
 | `update/` | `dev.py update`'s worktree `tree/`, `work/`, the game folder's `backups/`, `history.md` | |
 | `tools/` | glslang (`mise run setup`) and Tracy's capture tools (`mise run tracy-tools`) | |
 
 `mise run build -- <longshot-builder args>` is `dev.py packs run -- <args>`: it compiles this checkout's `longshot-builder`
-(into `cargo/`, or takes `LONGSHOT_BUILD`, a ready-made one), and runs it with the tree, the store and `work/` as its
-`--work` unless you give one. `mise run build-dev` is `packs run -- compile`.
+(into `cargo/`, or takes `LONGSHOT_BUILD`, a ready-made one), and runs it with the tree, the store and its `work/` folder
+as its `--work` unless you give one. `mise run build-dev` is `packs run -- compile`. Both the compile of
+`longshot-builder` and its build, update, lift or compile are jobs of the PC's queue (mode `build`), run directly when
+they are inside a job already (`dev.py base`, `pack`, `vk`).
 
 The queue's tickets are in `$XDG_RUNTIME_DIR/longshot-queue` (Windows: `%LOCALAPPDATA%\Longshot\queue\tickets`).
 Tooling's sign-in and chat files stay in `~/.config/longshot` (`%APPDATA%\Longshot`). A checkout keeps its own
 `build-linux/` (`build-windows\`: runtimes, `dev.py game`'s folders, `deps/`). On a PC set up before the development
 folder, run `python -I scripts/dev.py migrate` once, with no job in the queue (`--dry-run` says what would move). The
 development folder's `builder/` is the build tools' folder of the `dev.py` before `tools-store/`: `migrate` says when it
-is there, and you delete it once no checkout of yours is that old (it holds downloads only). The Test Farm sets its stores
+is there, and you delete it once no checkout of yours is that old (it holds downloads only). `dev.py bases --prune` lists
+what nothing reads any more, with its size: an older `dev.py`'s bases, `builder/`, `stores/` (the objects and lifts
+before `store/`) and `~/.cache/longshot-objects` and `-lifts` (`%LOCALAPPDATA%\Longshot\objects`, `lifts`); `--prune
+--yes` removes them, with no job in the queue. A runtime made again over a base that moved, or whose build's shader
+translator changed, drops its game caches and takes the base's. The Test Farm sets its stores
 and `HOME` itself.
 
 ## Tools

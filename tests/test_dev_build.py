@@ -200,6 +200,47 @@ class Linux(OnSystem):
         self.assertEqual(env.get("LONGSHOT_JOBS"), "14")
         for name in ("LONGSHOT_JOB", "LONGSHOT_JOB_NAME", "LONGSHOT_JOB_MODE"):
             self.assertNotIn(name, env)
+        # (longshot-builder's per-user cache: the development folder's, never the player's ~/.cache/longshot-builder)
+        self.assertEqual(env.get("LONGSHOT_CACHE"), common.dev_path("builder-cache"))
+
+    def test_a_work_folder_per_checkout(self):
+        a, b = os.path.join(self.tmp, "one", "Longshot"), os.path.join(self.tmp, "two", "Longshot")
+        self.assertNotEqual(common.work_dir(a), common.work_dir(b))
+        self.assertEqual(os.path.dirname(common.work_dir(a)), os.path.join(common.dev_home(), "work"))
+        self.assertTrue(os.path.basename(common.work_dir(a)).startswith("Longshot-"))
+        self.assertEqual(os.path.dirname(common.work_dir(a, windows=True)), os.path.join(common.dev_home(), "work-windows"))
+        with open(os.path.join(db.ROOT, "scripts", "devtools", "packs.py"), encoding="utf-8") as f:
+            src = f.read()
+        self.assertIn('args += ["--work", common.work_dir(tree)]', src)
+        self.assertIn("if args[0] in RUNS_IN_TREE and not any(", src, "an update gets the dev work folder too")
+
+    def test_prune_lists_then_removes_what_nothing_reads(self):
+        os.environ["LONGSHOT_QUEUE_DIR"] = os.path.join(self.tmp, "queue-tickets")
+        home = common.dev_home()
+        old_base, new_base = os.path.join(home, "bases", "aaaaaaaaaaaa"), os.path.join(home, "bases", "bbbbbbbbbbbb")
+        for d, b in ((old_base, {"commit": "a" * 40}), (new_base, {"commit": "b" * 40, "game_source": "g.nup"})):
+            os.makedirs(d)
+            with open(os.path.join(d, "base.json"), "w") as f:
+                f.write(__import__("json").dumps(b))
+        for d in ("builder/k", "stores/objects", "tools-store/k"):
+            os.makedirs(os.path.join(home, d))
+            with open(os.path.join(home, d, "f"), "w") as f:
+                f.write("x" * 10)
+        os.makedirs(os.path.join(self.tmp, "xdg", "longshot-lifts"))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            db.cmd_bases(mock.Mock(prune=True, yes=False))
+        listed = out.getvalue()
+        for p in (old_base, os.path.join(home, "builder"), os.path.join(home, "stores"),
+                  os.path.join(self.tmp, "xdg", "longshot-lifts")):
+            self.assertIn(p, listed)
+            self.assertTrue(os.path.isdir(p), "a dry run removes nothing")
+        self.assertNotIn(new_base, listed)
+        self.assertNotIn(os.path.join(home, "tools-store"), listed)
+        with contextlib.redirect_stdout(io.StringIO()):
+            db.cmd_bases(mock.Mock(prune=True, yes=True))
+        self.assertFalse(os.path.exists(old_base) or os.path.exists(os.path.join(home, "builder")))
+        self.assertTrue(os.path.isdir(new_base) and os.path.isdir(os.path.join(home, "tools-store")))
 
 
 class Windows(OnSystem):

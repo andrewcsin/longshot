@@ -228,6 +228,9 @@ def environment(quiet=False, tree=ROOT):
             env[k] = str(v)
     env.setdefault("LONGSHOT_STORE", packs.store())
     not_on_ram(env["LONGSHOT_STORE"], "the store")
+    # (longshot-builder's per-user cache, its runtimes and licence notes: the development folder's, never the player's
+    # ~/.cache/longshot-builder or %LOCALAPPDATA%\Longshot\Builder that the launcher's builds use)
+    env.setdefault("LONGSHOT_CACHE", common.dev_path("builder-cache"))
     return env
 
 
@@ -448,7 +451,54 @@ def cmd_env(a):
     return 0
 
 
+def prunable():
+    """[(path, what)]: what nothing reads any more: the bases an older dev.py made (no game_source; base_for skips them),
+    and common.old_data()'s folders"""
+    old = [(p, "a base of an older dev.py (%s), never used now" % short(b.get("commit", "?")))
+           for p, b in bases() if "game_source" not in b]
+    return old + common.old_data()
+
+
+def cmd_prune(a):
+    found = prunable()
+    if not found:
+        print("nothing to prune")
+        return 0
+    total = 0
+    for p, what in found:
+        n = common.tree_size(p)
+        total += n
+        print("%s  %.1f GB  %s" % (p, n / common.GB, what))
+    if not a.yes:
+        print("%.1f GB in all: `dev.py bases --prune --yes` removes them" % (total / common.GB))
+        return 0
+    s = jobqueue.settings()
+    qdir = jobqueue.queue_dir(s)
+    with common.Lock(os.path.join(qdir, ".lock"), waiting="dev.py bases: waiting for the job queue's lock"):
+        jobs = jobqueue.read_tickets(qdir, clean=False)
+        if jobs:
+            die("the job queue has %d job(s): prune when `dev.py queue status` shows none" % len(jobs))
+        for p, _ in found:
+            if os.path.dirname(p) == common.dev_path("bases"):
+                try:
+                    with common.Lock(p + ".lock", wait=False):
+                        shutil.rmtree(p)
+                except BlockingIOError:
+                    say("%s is in use: left" % p)
+                    continue
+                try:
+                    os.remove(p + ".lock")
+                except OSError:
+                    pass
+            else:
+                shutil.rmtree(p)
+            say("removed %s" % p)
+    return 0
+
+
 def cmd_bases(a):
+    if a.prune:
+        return cmd_prune(a)
     now = time.time()
     found = bases()
     if not found:
@@ -482,4 +532,7 @@ def add_commands(sub):
     s.add_argument("--fsr", action="store_true", help="with AMD FSR 4 (\"fsr\": true in dev_build.json: always)")
     add("vk", cmd_vk, "the renderer alone, its exports checked")
     add("env", cmd_env, "the build environment, as shell lines")
-    add("bases", cmd_bases, "the shared bases, their packs and when each was last used")
+    s = add("bases", cmd_bases, "the shared bases, their packs and when each was last used")
+    s.add_argument("--prune", action="store_true", help="list what nothing reads any more (an older dev.py's bases, builder/, "
+                   "stores/, ~/.cache/longshot-objects and -lifts) and its size; with --yes, remove it")
+    s.add_argument("--yes", action="store_true", help="with --prune: remove what it lists")

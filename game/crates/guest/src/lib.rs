@@ -86,7 +86,7 @@ fn checked(addr: u64, len: u64, align: usize) -> Result<core::ptr::NonNull<u8>, 
     if addr < NULL_PAGE_END {
         return Err(GuestError::Null { addr });
     }
-    if align > 1 && addr % align as u64 != 0 {
+    if align > 1 && !addr.is_multiple_of(align as u64) {
         return Err(GuestError::Misaligned { addr, align });
     }
     host_sys::mem::range(addr, len).ok_or(GuestError::Unmapped { addr, len })

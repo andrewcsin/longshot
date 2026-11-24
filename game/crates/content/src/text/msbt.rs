@@ -377,7 +377,7 @@ mod tests {
     #[test]
     fn labels_go_in_their_slots() {
         assert_eq!(slot(b"", 101), 0);
-        assert_eq!(slot(b"A", 101), 65 % 101);
+        assert_eq!(slot(b"A", 101), 65);
         assert_eq!(slot(b"AB", 101), (65 * 0x492 + 66) % 101);
         assert_eq!(slot(b"x", 0), 0);
     }

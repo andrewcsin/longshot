@@ -153,7 +153,7 @@ pub fn name_hash(name: &[u8], key: u32) -> u32 {
 
 /// The alignment an offset says a member had (see the module's doc).
 fn align_of(offset: u32) -> u32 {
-    let mut a = offset & offset.wrapping_neg();
+    let mut a = offset.isolate_lowest_one();
     if a == 0 || a > ALIGN_MAX {
         a = ALIGN_MAX;
     }

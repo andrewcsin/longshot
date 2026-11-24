@@ -334,7 +334,7 @@ pub fn layer_of(name: u32) -> Option<u64> {
         let cap = layout::LIST_CAP.read(list).unwrap_or(0);
         let hashes = layout::LIST_HASHES.read_ptr(list)?;
         // (as the action: 1 to cap names)
-        if n < 1 || n - 1 >= cap || n > layout::LAYER_NAMES_MAX {
+        if n < 1 || n > cap || n > layout::LAYER_NAMES_MAX {
             return None;
         }
         for k in 0..u64::from(n) {

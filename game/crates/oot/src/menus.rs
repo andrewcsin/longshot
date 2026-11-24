@@ -153,8 +153,8 @@ fn button_rect(button: u64) -> Option<Rect> {
     let mut r =
         Rect { x0: tx + sx * b[0], x1: tx + sx * (b[0] + b[2]), y0: ty + sy * b[1], y1: ty + sy * (b[1] + b[3]) };
     let s2 = mem::read::<f32>(bx, layout::BOX2_SCALE);
-    if let (Some(s2), Some(c)) = (s2, peek_f32s::<2>(bx.wrapping_add(layout::BOX2_CENTRE))) {
-        if s2 > 1e-3 {
+    if let (Some(s2), Some(c)) = (s2, peek_f32s::<2>(bx.wrapping_add(layout::BOX2_CENTRE)))
+        && s2 > 1e-3 {
             let (w, h) = (r.x1 - r.x0, r.y1 - r.y0);
             let (cx, cy) = ((r.x0 + r.x1) / 2.0, (r.y0 + r.y1) / 2.0);
             // (the picture's centre near the box)
@@ -166,7 +166,6 @@ fn button_rect(button: u64) -> Option<Rect> {
                 r.y1 = r.y1.max(y1);
             }
         }
-    }
     Some(r)
 }
 
@@ -210,10 +209,10 @@ fn list_boxes(h: &mut Hit) {
                 continue;
             }
             let (up, down) = (o.y0 - r.y1, r.y0 - o.y1);
-            if up >= 0.0 && up < 240.0 && (above < 0.0 || up < above) {
+            if (0.0..240.0).contains(&up) && (above < 0.0 || up < above) {
                 above = up;
             }
-            if down >= 0.0 && down < 240.0 && (below < 0.0 || down < below) {
+            if (0.0..240.0).contains(&down) && (below < 0.0 || down < below) {
                 below = down;
             }
         }
@@ -237,7 +236,7 @@ fn list_boxes(h: &mut Hit) {
 
 /// Whether the mouse is on the "Back" prompt at the bottom right (no button's).
 fn on_back_prompt(x: f32, y: f32) -> bool {
-    y > -1080.0 && y < -960.0 && x >= 1600.0 && x < 1900.0
+    y > -1080.0 && y < -960.0 && (1600.0..1900.0).contains(&x)
 }
 
 /// The buttons shown and the smallest under the mouse (a slot inside a panel).
@@ -245,13 +244,12 @@ fn hit_test(screen: u64, h: &mut Hit) {
     h.n = 0;
     h.hit = 0;
     each_entry(screen, 400, |button| {
-        if h.n < 128 {
-            if let Some(r) = button_rect(button) {
+        if h.n < 128
+            && let Some(r) = button_rect(button) {
                 h.rect[h.n] = r;
                 h.button[h.n] = button;
                 h.n += 1;
             }
-        }
     });
     list_boxes(h);
     if on_back_prompt(h.x, h.y) {
@@ -1293,7 +1291,7 @@ impl Screens {
         // (whether a screen has a focused button is looked at 10 times a second: each look reads its list)
         let n = self.seen[me].n;
         self.seen[me].n = n.wrapping_add(1);
-        if n % 6 == 0 {
+        if n.is_multiple_of(6) {
             let had = self.seen[me].focus;
             let ctl = layout::SCREEN_CONTROLLER.read(screen).unwrap_or(0);
             let mut focus = false;

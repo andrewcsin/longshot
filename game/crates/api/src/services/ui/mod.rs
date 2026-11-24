@@ -248,7 +248,7 @@ impl Services {
         self.ui_made(main, &id);
         let old = {
             let mut g = self.ui.borrow_mut();
-            std::mem::replace(&mut g.ui_of(&id).0.flush, Some(f))
+            g.ui_of(&id).0.flush.replace(f)
         };
         cx.host.keep(f);
         if let Some(old) = old.filter(|o| *o != f) {

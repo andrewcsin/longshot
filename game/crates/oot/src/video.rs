@@ -544,7 +544,7 @@ impl WholeSeen {
         self.asked += f64::from(amount) * f64::from(times);
         self.given += u64::from(whole);
         self.calls += 1;
-        if self.calls % 3000 != 0 {
+        if !self.calls.is_multiple_of(3000) {
             return None;
         }
         let line = format!(
@@ -1165,7 +1165,7 @@ impl Realtime {
         let Some(mut limit) = layout::LIMITER.read(m) else { return };
         let was = limit;
         if sw.fps_log {
-            let due = self.log_n % 300 == 0;
+            let due = self.log_n.is_multiple_of(300);
             self.log_n += 1;
             if due {
                 let r = |f: crate::mem::Field<i32>| f.read(m).unwrap_or(0);
@@ -1287,7 +1287,7 @@ impl Realtime {
         self.carry = if timed { 0.0 } else { frame_carry };
         let _ = layout::NOMINAL_RATE.write(m, fps);
         self.slot_set = fps;
-        if self.steps % 3000 == 0 {
+        if self.steps.is_multiple_of(3000) {
             out.lines.push(format!("vi: real-time step on: ratio {ratio:.3}, game's frame rate {fps}"));
         }
         self.steps += 1;

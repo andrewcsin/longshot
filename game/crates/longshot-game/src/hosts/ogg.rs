@@ -58,7 +58,7 @@ fn gains(n: usize, c: usize) -> (f32, f32) {
     table.get(c).copied().unwrap_or(match c {
         0 => L,
         1 => R,
-        _ if c % 2 == 0 => SL,
+        _ if c.is_multiple_of(2) => SL,
         _ => SR,
     })
 }

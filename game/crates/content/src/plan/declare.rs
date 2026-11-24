@@ -647,7 +647,7 @@ fn place_ok(c: &Content, d: &Json) -> R<String> {
         let rest = &actor.as_bytes()[at..];
         let hex =
             rest.len() >= 11 && rest[10] == b'_' && rest[2..10].iter().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'));
-        if hex && &actor[at + 1..at + 10] != c.word {
+        if hex && actor[at + 1..at + 10] != c.word {
             bail!("a placement's actor \"{}\" is another mod's: a mod places its own and the game's", cut(actor, 63));
         }
     }

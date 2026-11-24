@@ -1232,7 +1232,7 @@ impl Loader {
     /// `mods.json` read: the rows in its order (an id twice: its first entry counts), the others after it by name and
     /// on (a manifest mod it does not name: off, the player has not seen what it asks for).
     fn read_state(&mut self) {
-        self.rows.sort_by(|a, b| a.id.to_ascii_lowercase().cmp(&b.id.to_ascii_lowercase()));
+        self.rows.sort_by_key(|a| a.id.to_ascii_lowercase());
         let path = self.cfg.list_path.clone();
         let mut imported = false;
         match self.cfg.disk.read(&path, list::LIST_MAX - 1) {

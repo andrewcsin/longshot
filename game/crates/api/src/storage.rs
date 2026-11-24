@@ -635,8 +635,8 @@ impl FlushHandle {
         }
         {
             let mut inner = self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            let mut j = journal;
-            inner.act_on_notes(&self.notes, &self.writer, j.as_deref_mut());
+            let j = journal;
+            inner.act_on_notes(&self.notes, &self.writer, j);
             inner.hand_over(&self.writer, true, 0);
         }
         if !self.writer.wait(timeout_ns) {

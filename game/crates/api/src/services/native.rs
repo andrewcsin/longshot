@@ -123,7 +123,7 @@ impl ModApi<'_> {
     ) -> ApiResult<SiteHandler> {
         self.system_only("a handler on the game's sites")?;
         self.require("hooks.unsafe")?;
-        let listed = self.services.native_sites.borrow().get(self.id).is_some_and(|v| v.iter().any(|s| *s == site));
+        let listed = self.services.native_sites.borrow().get(self.id).is_some_and(|v| v.contains(&site));
         if !listed {
             return Err(ApiError::argument(format!("the site {site} is not one of the mod's manifest's sites")));
         }

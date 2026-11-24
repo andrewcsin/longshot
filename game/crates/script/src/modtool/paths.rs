@@ -98,11 +98,10 @@ pub fn normalize_specifier(base: &str, name: &str, resolve: impl Fn(&str) -> Opt
         return name.to_string();
     }
     let joined = join_relative(dir_of(base), name);
-    if is_typescript(base) {
-        if let Some(found) = resolve(&joined) {
+    if is_typescript(base)
+        && let Some(found) = resolve(&joined) {
             return found;
         }
-    }
     joined
 }
 
@@ -128,10 +127,9 @@ pub fn resolve_source(target: &str) -> Option<String> {
         (s, &[".ts", ".tsx"])
     } else if let Some(s) = target.strip_suffix(".mjs") {
         (s, &[".mts"])
-    } else if let Some(s) = target.strip_suffix(".cjs") {
-        (s, &[".cts"])
     } else {
-        return None;
+        let s = target.strip_suffix(".cjs")?;
+        (s, &[".cts"])
     };
     sources.iter().map(|e| format!("{stem}{e}")).find(|p| Path::new(p).is_file())
 }
@@ -191,13 +189,11 @@ pub fn file_url_to_path(url: &str) -> Option<String> {
 pub fn game_dir_of(exe: &Path) -> PathBuf {
     let dir = exe.parent().map(Path::to_path_buf).unwrap_or_default();
     let in_bin = dir.file_name().and_then(|n| n.to_str()).is_some_and(|n| n == "bin" || n == "BIN");
-    if in_bin {
-        if let Some(parent) = dir.parent() {
-            if parent.join("image.bin").is_file() {
+    if in_bin
+        && let Some(parent) = dir.parent()
+            && parent.join("image.bin").is_file() {
                 return parent.to_path_buf();
             }
-        }
-    }
     dir
 }
 

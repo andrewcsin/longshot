@@ -348,7 +348,7 @@ fn a_cut_out_keeps_its_alpha() {
     let src = block(|i| if i % 2 == 0 { [180, 90, 30, 255] } else { [10, 120, 250, 0] });
     for srgb in [false, true] {
         let (mode, out) = decode(super::block(&src, srgb));
-        assert!(matches!(mode, 5 | 6 | 7));
+        assert!(matches!(mode, 5..=7));
         for i in 0..16 {
             assert_eq!(out[i][3], src[i * 4 + 3], "pixel {i}'s alpha, srgb {srgb}");
         }
@@ -363,7 +363,7 @@ fn every_block_reads_back_whole() {
             for srgb in [false, true] {
                 let (mode, _) = decode(super::block(&b, srgb));
                 if has_alpha(&b) {
-                    assert!(matches!(mode, 5 | 6 | 7), "{}: a block with alpha in mode {mode}", img.name);
+                    assert!(matches!(mode, 5..=7), "{}: a block with alpha in mode {mode}", img.name);
                 } else {
                     assert!(matches!(mode, 1 | 6), "{}: an opaque block in mode {mode}", img.name);
                 }

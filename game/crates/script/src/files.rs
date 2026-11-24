@@ -298,7 +298,8 @@ impl Scan<'_> {
 
     fn value(&mut self, depth: usize) -> bool {
         self.ws();
-        let ok = match self.peek() {
+        
+        match self.peek() {
             Some(b'"') => self.string(),
             Some(b't') => self.lit(b"true"),
             Some(b'f') => self.lit(b"false"),
@@ -361,8 +362,7 @@ impl Scan<'_> {
             }
             Some(b'-' | b'0'..=b'9') => self.number(),
             _ => false,
-        };
-        ok
+        }
     }
 }
 

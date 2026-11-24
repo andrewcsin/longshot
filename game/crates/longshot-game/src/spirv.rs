@@ -1104,7 +1104,7 @@ mod tests {
         let mut m = header();
         let text = b"// pre\n#line 1\nvoid main(){}\0";
         let mut bytes = text.to_vec();
-        while bytes.len() % 4 != 0 {
+        while !bytes.len().is_multiple_of(4) {
             bytes.push(0);
         }
         let n = bytes.len() / 4;

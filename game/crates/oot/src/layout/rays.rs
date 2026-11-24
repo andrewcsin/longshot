@@ -62,6 +62,8 @@ pub const PRESET_SCENERY: u32 = 48;
 /// The ray's own layer, as the ground check sets it.
 pub const RAY_LAYER: u32 = 3;
 
+const _: () = assert!(Q_FILTER_PTR + 8 <= Q_ONE_90 && Q_FILTER > Q_FLAGS, "the filter's pointer and the filter apart");
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -73,5 +75,3 @@ mod tests {
         }
     }
 }
-
-const _: () = assert!(Q_FILTER_PTR + 8 <= Q_ONE_90 && Q_FILTER > Q_FLAGS, "the filter's pointer and the filter apart");

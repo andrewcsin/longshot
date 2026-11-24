@@ -585,7 +585,7 @@ mod tests {
     fn a_torn_header_pointer_does_not_wrap() {
         container(FlagKind::Int, 1, 8, &[]);
         fake::write_u64(MGR + FlagKind::Int.container().at + 16, u64::MAX);
-        fake::write_u32(TABLE + (5 % 8) * 8, 5);
+        fake::write_u32(TABLE + 5 * 8, 5);
         assert_eq!(GameData::at(MGR).entry(FlagKind::Int, 5), None);
     }
 

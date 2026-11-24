@@ -904,7 +904,7 @@ pub fn drive_target(controller: u64, body: u64) {
         return;
     }
     let mut out = [0u8; 12];
-    for (o, v) in out.chunks_exact_mut(4).zip(target) {
+    for (o, v) in out.as_chunks_mut::<4>().0.iter_mut().zip(target) {
         o.copy_from_slice(&v.to_le_bytes());
     }
     if !mem::write_bytes(controller, t, &out) {

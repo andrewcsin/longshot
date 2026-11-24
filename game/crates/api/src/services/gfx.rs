@@ -607,7 +607,7 @@ impl GfxApi for Services {
         if spv.len() % 4 != 0 {
             return Err(ApiError::argument(format!("{rel:.200}: its .spv is not SPIR-V")));
         }
-        let words: Arc<[u32]> = spv.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+        let words: Arc<[u32]> = spv.as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
         let Some(post) = self.hosts().post else {
             return Err(ApiError::not_available("gfx.effect (no renderer takes effects)"));
         };

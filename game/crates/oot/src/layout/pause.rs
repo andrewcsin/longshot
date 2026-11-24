@@ -85,6 +85,10 @@ pub const EVENT_LAYER: Field<u32> = Field::new(0x40);
 /// ... the visibility itself, 1 shown (where [`EVENT_VISIBLE_PTR`] points).
 pub const EVENT_VISIBLE: Field<u32> = Field::new(0x48);
 
+// (an entry holds its fields: the mask's four words, then the count; the event's parameters fit their space)
+const _: () = assert!(ENTRY_MASK_AT + 16 == ENTRY_COUNT.offset() && ENTRY_COUNT.offset() + 4 <= ENTRY_SIZE);
+const _: () = assert!(EVENT_VISIBLE.offset() + 4 <= EVENT_SIZE);
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -96,7 +100,3 @@ mod tests {
         assert_eq!(crate::flags::hash(b"Layer2D"), LAYER_2D);
     }
 }
-
-// (an entry holds its fields: the mask's four words, then the count; the event's parameters fit their space)
-const _: () = assert!(ENTRY_MASK_AT + 16 == ENTRY_COUNT.offset() && ENTRY_COUNT.offset() + 4 <= ENTRY_SIZE);
-const _: () = assert!(EVENT_VISIBLE.offset() + 4 <= EVENT_SIZE);

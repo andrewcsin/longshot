@@ -197,7 +197,7 @@ fn start(args: &[String]) -> c_int {
         .zip(args.iter().skip(2))
         .filter(|(a, _)| *a == "--mod-tests")
         .map(|(_, v)| v.clone())
-        .last()
+        .next_back()
         .or_else(|| paths::switch("HOS_MOD_TESTS"));
     let Some(asked) = asked.filter(|a| !a.is_empty() && a != "0") else { return -1 };
     let whole = made_whole(&asked);

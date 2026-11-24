@@ -41,7 +41,7 @@ fn allowed(key: &str, known: &[&str]) -> bool {
 }
 
 /// An object's members, or the C's refusal of an op that is not one.
-fn members<'v>(o: &'v Value) -> Result<&'v [(String, Value)], Why> {
+fn members(o: &Value) -> Result<&[(String, Value)], Why> {
     match o {
         Value::Obj(m) => Ok(m),
         _ => Err("an op is not an object".to_owned()),

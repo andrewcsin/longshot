@@ -1416,7 +1416,7 @@ pub fn check(src: &[u8], made: &[u8], nadd: usize, touched: &[bool], bb_changed:
     if a.cmds.len() != b.cmds.len() {
         return fail("the tree's commands changed".to_owned());
     }
-    for (c, (p, q)) in a.cmds.chunks_exact(COMMAND).zip(b.cmds.chunks_exact(COMMAND)).enumerate() {
+    for (c, (p, q)) in a.cmds.as_chunks::<COMMAND>().0.iter().zip(b.cmds.chunks_exact(COMMAND)).enumerate() {
         if p[..0x14] != q[..0x14] || p[0x16..0x18] != q[0x16..0x18] {
             return fail(format!("command {c} changed"));
         }
@@ -1456,7 +1456,7 @@ pub fn check(src: &[u8], made: &[u8], nadd: usize, touched: &[bool], bb_changed:
         }
     }
     let roots: Vec<usize> =
-        b.cmds.chunks_exact(COMMAND).map(|c| usize::from(u16::from_le_bytes([c[0x14], c[0x15]]))).collect();
+        b.cmds.as_chunks::<COMMAND>().0.iter().map(|c| usize::from(u16::from_le_bytes([c[0x14], c[0x15]]))).collect();
     if let Some(c) = roots.iter().position(|&r| r >= nb) {
         return fail(format!("command {c} starts at no node"));
     }

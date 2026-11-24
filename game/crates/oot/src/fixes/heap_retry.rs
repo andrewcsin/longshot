@@ -260,7 +260,7 @@ fn count_moved(site: Site, bytes: u64, say: bool) {
     let i = site as usize;
     let n = MOVED[i].fetch_add(1, Ordering::Relaxed) + 1;
     let b = BYTES[i].fetch_add(bytes, Ordering::Relaxed).wrapping_add(bytes);
-    if say || n % 16 == 0 {
+    if say || n.is_multiple_of(16) {
         host_sys::log::info(&format!(
             "oot: heap-full retries so far: {} {n} blocks, {} KB in parent heaps",
             site.name(),

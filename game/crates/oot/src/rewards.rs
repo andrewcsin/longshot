@@ -299,7 +299,7 @@ impl GiftTable {
     #[must_use]
     pub fn new(gifts: &[Gift]) -> Option<Self> {
         let gifts: Box<[Gift]> = gifts.iter().take(layout::GIFTS_MAX).copied().collect();
-        (!gifts.is_empty()).then(|| Self { n: gifts.len() as u32, pad: 0, gifts })
+        (!gifts.is_empty()).then_some(Self { n: gifts.len() as u32, pad: 0, gifts })
     }
 
     /// Its gifts.
@@ -447,7 +447,7 @@ impl PriceTable {
             .take(layout::PRICES_MAX)
             .map(|p| Price { price: p.price.min(layout::PRICE_MAX), ..*p })
             .collect();
-        (!prices.is_empty()).then(|| Self { n: prices.len() as u32, pad: 0, prices })
+        (!prices.is_empty()).then_some(Self { n: prices.len() as u32, pad: 0, prices })
     }
 
     /// Its prices.
@@ -523,7 +523,7 @@ fn entry_item(entry: u64) -> Vec<u8> {
 /// the game's.
 #[must_use]
 pub fn price(table: &PriceTable, node: u64, shop: u64, at: u64, price: u32) -> u32 {
-    if table.prices.is_empty() || shop == 0 || at % layout::SHOP_ENTRY_SIZE != 0 {
+    if table.prices.is_empty() || shop == 0 || !at.is_multiple_of(layout::SHOP_ENTRY_SIZE) {
         return price;
     }
     // (not an entry of this shop's: the game's)

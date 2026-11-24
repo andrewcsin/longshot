@@ -170,6 +170,10 @@ pub enum TagError {
     /// A NUL in the text.
     #[error("a text holds a NUL")]
     Nul,
+    /// A control character other than a tab or a line break: the game reads 0x0E and 0x0F as a tag's start, and
+    /// would read past the text.
+    #[error("a text holds the control character U+{0:04X}: only tabs and line breaks (tags are written {{...}})")]
+    Control(u32),
 }
 
 /// `tag` or `/tag`, for [`TagError::Numbers`].
@@ -201,6 +205,7 @@ impl TagError {
             TagError::StrayClose => "text.stray_close",
             TagError::StrayOpen => "text.stray_open",
             TagError::Nul => "text.nul",
+            TagError::Control(_) => "text.control",
         }
     }
 }
@@ -404,10 +409,14 @@ fn tagged(s: &str, sink: &mut Sink, tags: Tags<'_>) -> Result<(), TagError> {
             }
             continue;
         }
-        // (the text is a str, so every sequence is UTF-8; a NUL is all that is refused)
+        // (the text is a str, so every sequence is UTF-8; a NUL and the C0 controls but tab and line breaks are
+        // refused: the game's reader takes 0x0E and 0x0F as a tag's header and reads its size from the text after)
         let (k, cp) = utf8_at(&b[i..]).unwrap_or((1, u32::from(c)));
         if cp == 0 {
             return Err(TagError::Nul);
+        }
+        if cp < 0x20 && !matches!(cp, 0x09 | 0x0A | 0x0D) {
+            return Err(TagError::Control(cp));
         }
         sink.char(&b[i..i + k], cp);
         i += k;
@@ -618,5 +627,12 @@ mod tests {
         assert_eq!(tagged_text(&[b'a', 0x0E, 1, 0], Encoding::Utf8, Tags::game()), "a");
         // a lone surrogate
         assert_eq!(tagged_text(&[0x00, 0xD8, b'a', 0], Encoding::Utf16, Tags::game()), "\u{FFFD}a");
+    }
+
+    #[test]
+    fn a_control_character_is_refused_but_tabs_and_line_breaks() {
+        assert_eq!(check_with("a\u{e}\u{2}\u{0}b", Tags::game()), Err(TagError::Control(0x0E)));
+        assert_eq!(check_with("a\u{f}", Tags::game()).map_err(|e| e.code()), Err("text.control"));
+        assert_eq!(check_with("a\tb\r\nc", Tags::game()), Ok(()));
     }
 }

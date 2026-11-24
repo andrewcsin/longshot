@@ -34,9 +34,18 @@ bool modui_has_settings(const char* mod_id);
 void modui_draw_settings(ui::Ctx& c, const char* mod_id, float x0, float y0, float x1, float y1, float scroll, float* content_h,
                          bool focused = false);
 /// The Mods tab's keys for the settings page drawn focused last (the menu is open, so no mod window has the input): Up, Down,
-/// Left and Right move the focus or change a Choice, Slider or Toggle, ok presses a Button or a List's item. A TextInput and
-/// a Keybind are typed and bound in windows, not here yet. 1 when a key was used
+/// Left and Right move the focus or change a Choice, Slider or Toggle, ok presses a Button or a List's item. A TextInput is
+/// typed by the menu's own field (modui_settings_text below); a Keybind is bound in windows, not here yet. 1 when a key was used
 bool modui_settings_input(bool up, bool down, bool left, bool right, bool ok);
+/// The settings page's focused control (the page drawn focused last) is a TextInput: true, with its text now and its
+/// maxLength (0 the default). The menu types it in its own field (vk_menu.cpp mods_settings_type)
+bool modui_settings_text(std::string* text, int* max_length);
+/// The menu's field's text set into that TextInput, as a window's Enter does: a change and a submit, to the mod that
+/// listens for them. False when the focus is on no TextInput any more
+bool modui_settings_text_set(const char* text);
+/// While the menu's field types into that TextInput, its text and caret, drawn in the TextInput's place (nullptr: its own
+/// text again). Set before each modui_draw_settings, which uses it for that drawing alone
+void modui_settings_typing(const char* text, size_t caret);
 /// (snapshot version 10) The mod (its manifest id) has a debug page mounted, open or not: its page in the Mods tab has the
 /// Debug line and the Open debug page key (gpu/vk/modpage.h MKWVK_MOD_SETTING_DEBUG_KEY)
 bool modui_has_debug(const char* mod_id);

@@ -266,8 +266,11 @@ every call does; the game refuses the batch too. A mod that only sometimes shows
 `optionalPermissions` and ask for it with `permissions.request` ([Permissions](scripting.md#permissions)) before it
 mounts. A settings page opens from a line of the mod's page in the Mods tab, beside its
 [declared settings](settings.md), and is drawn in their place; there the Up and Down keys (and the controller) move its focus, Left and Right change a `Choice`, `Slider` or `Toggle`, Enter
-presses, and Esc goes back to the generated rows. A `TextInput` or a `Keybind` on a settings page is shown but typed
-into only in a window, for now.
+presses, and Esc goes back to the generated rows. A `TextInput` is typed there in the menu's own field (printable
+ASCII, up to 63 characters or its `maxLength`; the controller's Up and Down choose a character at the caret, its
+shoulders add and remove one): Enter sends a change and a submit, as a window's Enter does. Longer text, or text that
+is not plain ASCII, is typed in a window, and the page says so. A `Keybind` on a settings page is bound only in a
+window, for now. In a window, a `TextInput` takes a keyboard's typing; opened with the controller, its prompts say so.
 
 `<SettingRow id>` places one of the mod's declared settings on a page as its standard row: its label and the input its
 type takes (a toggle a `Toggle`, a choice a `Choice`, a slider a `Slider`, a keybind a `Keybind`; a number, a text and a

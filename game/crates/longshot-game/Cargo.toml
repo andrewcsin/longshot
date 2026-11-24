@@ -18,6 +18,7 @@ content.workspace = true
 script.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+lewton.workspace = true
 # (the native system mods: each sysmod_<name> crate goes here as it joins NATIVE_MODS, src/lib.rs)
 sysmod-area-names.workspace = true
 sysmod-cheats.workspace = true

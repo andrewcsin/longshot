@@ -908,7 +908,8 @@ fn links(
         link::response_file(&rsp, &objs(Module::Game))?;
         // (the game's Rust, longshot-rs: the tree's prebuilt library of its sources, else cargo's build: rust.rs)
         let rust_target = rust::Target::of(tc);
-        let rust_lib = rust::library(&l.root, &l.work, rust_target, s.cargo.as_deref(), r)?;
+        let cc = rust::cc_env(rust_target, tc, s);
+        let rust_lib = rust::library(&l.root, &l.work, rust_target, s.cargo.as_deref(), &cc, r)?;
         let rust_link: Vec<String> = rust_lib
             .iter()
             .map(|p| p.display().to_string())

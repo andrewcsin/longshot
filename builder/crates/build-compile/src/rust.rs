@@ -15,6 +15,7 @@
 use build_core::key::Key;
 use build_core::report::Reporter;
 use build_core::{Error, IoContext, Result};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 /// The file beside a prebuilt library that holds the key of the sources it was built from.
@@ -162,6 +163,7 @@ pub fn library(
     work: &Path,
     target: Target,
     cargo: Option<&Path>,
+    cc: &[(String, OsString)],
     r: &Reporter,
 ) -> Result<Option<PathBuf>> {
     if !has_rust(root) {
@@ -193,6 +195,7 @@ pub fn library(
         .arg("--manifest-path")
         .arg(root.join("Cargo.toml"))
         .env("CARGO_TARGET_DIR", &target_dir)
+        .envs(cc.iter().map(|(k, v)| (k, v)))
         .output()
         .at(&cargo)?;
     if !out.status.success() {
@@ -214,6 +217,54 @@ pub fn library(
     }
     r.log(format!("the game's Rust: built with cargo for {} ({:.1} s)", target.triple(), t.elapsed().as_secs_f64()));
     Ok(Some(lib))
+}
+
+/// The C compilers the build scripts' `cc` takes for `target` (cargo's variables for its run): for llvm-mingw's
+/// Windows, the toolchain's own clang and clang++ with its target flags, and an `llvm-ar` (llvm-mingw's, else the
+/// LLVM's the settings name); otherwise none, the PATH's as before. (Without them cc looks for
+/// `x86_64-w64-mingw32-clang` on the PATH, which a cross build on Linux need not have and the trimmed llvm-mingw of
+/// the Windows builder does not.)
+pub fn cc_env(
+    target: Target,
+    tc: &crate::toolchain::Toolchain,
+    s: &crate::options::Settings,
+) -> Vec<(String, OsString)> {
+    if target != Target::WindowsGnu {
+        return Vec::new();
+    }
+    let t = target.triple().replace('-', "_");
+    let flags = OsString::from(tc.native_target.join(" "));
+    let mut cxx = tc.cxx_mode.join(" ");
+    if !cxx.is_empty() {
+        cxx.push(' ');
+    }
+    cxx.push_str(&tc.native_target.join(" "));
+    let mut env = vec![
+        (format!("CC_{t}"), tc.cc.clone().into_os_string()),
+        (format!("CFLAGS_{t}"), flags),
+        (format!("CXX_{t}"), tc.cxx.clone().into_os_string()),
+        (format!("CXXFLAGS_{t}"), OsString::from(cxx)),
+    ];
+    let ar = crate::toolchain::find("llvm-ar", s);
+    if ar.is_file() {
+        env.push((format!("AR_{t}"), ar.into_os_string()));
+    }
+    // (the linker of what cargo links for the target (a dependency's cdylib): llvm-mingw's driver for it, else its
+    // clang told the target)
+    let upper = t.to_ascii_uppercase();
+    let exe = if cfg!(windows) { ".exe" } else { "" };
+    let driver = tc.mingw.as_ref().map(|m| m.join("bin").join(format!("x86_64-w64-mingw32-clang{exe}")));
+    match driver.filter(|d| d.is_file()) {
+        Some(d) => env.push((format!("CARGO_TARGET_{upper}_LINKER"), d.into_os_string())),
+        None => {
+            env.push((format!("CARGO_TARGET_{upper}_LINKER"), tc.cc.clone().into_os_string()));
+            env.push((
+                format!("CARGO_TARGET_{upper}_RUSTFLAGS"),
+                OsString::from("-Clink-arg=--target=x86_64-w64-mingw32"),
+            ));
+        }
+    }
+    env
 }
 
 #[cfg(test)]

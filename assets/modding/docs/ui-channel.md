@@ -1,7 +1,7 @@
 # Mods' UI: the channel, for contributors
 
 How a script mod's UI gets from its script to the screen and back (the Modding API spec, section 11).
-This page is for people working on Longshot: the host's side (`host/modapi/ui.c`, `ui.h`), the renderer's
+This page is for people working on Longshot: the game side's (`api::services::ui`, `game/crates/api/src/services/ui/`), the renderer's
 (`gpu/vk/vk_modui.cpp`, `gpu/vk/modui_layout.cpp`) and the contract between them and the JavaScript side (the module
 `longshot/ui`, its reconciler, `longshot/ui/jsx-runtime`, the elements and hooks), which is written against this page.
 The renderer's rules are [architecture: mod UI in the renderer](../../../docs/dev/reference/architecture.md#mod-ui-in-the-renderer).
@@ -24,7 +24,7 @@ A mod never gets ImGui, a Vulkan handle, a font atlas or a pixel: it sends plain
 
 The reconciler commits at most one batch a frame: an array of ops, plain JSON-like data. The host applies a batch whole or
 not at all: it is applied op by op with an undo journal, and the first op that breaks a rule (or a cap) rolls the whole
-batch back. **A refused batch is a fault** (`modrt_fault`, "fault in longshot/ui commit: op 3 (insert): ..."), counted
+batch back. **A refused batch is a fault** (`CallHost::fault`, "fault in longshot/ui commit: op 3 (insert): ..."), counted
 like a thrown error: three in a minute stop the mod.
 
 | Op | Does |
@@ -82,30 +82,30 @@ At most 256 events wait for the next frame, all mods together; more are dropped 
 ### The host's entry points
 
 - `Services::ui_commit_text(main, id, grants, text)` (`api::services::ui`): a batch as JSON text. The script's side is
-  `modui_js_define(m, obj)`, which puts three functions on an object of the mod's context (the native part of
-  `longshot/ui`, [Modules implemented in JavaScript](api-schema.md#modules-implemented-in-javascript)):
+  three members of `script::natives`' `Ui` group, the native part of `longshot/ui`
+  ([Modules implemented in JavaScript](api-schema.md#modules-implemented-in-javascript)):
   - `commit(ops)`: ops an array (or its JSON text); `true` when applied, `false` when refused (a fault; the log says why).
-    The array is turned into JSON text by the engine's own `JSON.stringify` and read by the host's strict reader
-    (`api::json`, `mod.json`'s rules: UTF-8 checked, no key twice, 64 deep): one reader the host already trusts for untrusted text, one
+    The array is turned into JSON text by the engine's own `JSON.stringify` and read by the game's strict reader
+    (`api::json`, `mod.json`'s rules: UTF-8 checked, no key twice, 64 deep): one reader the game already trusts for untrusted text, one
     size that bounds everything (1 MiB a batch), and the script's getters (`toJSON`) run once, inside the callback's
-    budget, not at arbitrary points of a walk in C.
+    budget, not at arbitrary points of a walk over the value.
   - `onEvents(fn)`: `fn([[nodeId, eventName, payload], ...])` once a frame with the frame's events, under the callback
     budget (a throw is a fault, as any callback's); `onEvents(null)` lets it go.
-  - `requestFlush(fn)`: `fn()` once, at the end of this frame's update round (`modui_update_end`, after the `update`
-    event's listeners and before the frame's writes are made and `modui_frame_end` builds the snapshot), under the
+  - `requestFlush(fn)`: `fn()` once, at the end of this frame's update round (`ui_update_end`, after the together step
+    and before the frame's writes are made and `ui_frame_end` builds the snapshot), under the
     callback budget. Asked again before then, the newest `fn` is called, still once; asked while `fn` runs (an effect
     that sets state), it is the next frame's. The reconciler commits one batch a frame this way; the fake game does the
     same (`lib/prelude.js`).
 - `ModApi::ui_commit(ops)`: the same batch from a native system mod, checked against its grants.
 
-`host/modapi/ui_module.c` also gives the reconciler `native.settings` (`longshot/settings`' `get` and `set`, and
+`script::natives` (`define_settings`) also gives the reconciler `native.settings` (`longshot/settings`' `get` and `set`, and
 `onChange` over its `changed` event), which `useSetting` reads; a build without it makes `useSetting` throw
 `NotAvailableError`.
 
 ## The caps
 
 Checked by the host before anything is kept; a batch over one is refused whole (a fault). Values to be tuned
-(`host/modapi/ui.h`):
+(`api::services::ui`'s constants):
 
 | Cap | Value |
 |---|---|
@@ -185,13 +185,13 @@ horizontal]` or `[top, right, bottom, left]`, 0 to 512; `gap` 0 to 512; `color` 
 
 ### Images
 
-An Image's `src`, or a draw list's image command, names a PNG of the mod's folder (`host/modapi/ui_images.c`). Its path is
+An Image's `src`, or a draw list's image command, names a PNG of the mod's folder (`api::services::ui::images`). Its path is
 checked when the op is applied (1 to 256 bytes of `a-z A-Z 0-9 . _ -` parts split by `/`, no `.` or `..` part, ending
-`.png`; else the batch is refused); its file is read later, as a module is (`modrt_read_file`: inside the folder, no link).
+`.png`; else the batch is refused); its file is read later, as a module is (inside the folder, no link).
 Every node and draw list of the mod naming one file shares one image, decoded once and let go when the last lets go.
 
-- **Off the main thread.** An image made in a frame is queued at that frame's end (`modui_frame_end`), read and decoded
-  by `host/png_decode.c` (the texture packs' decoder, for untrusted files) on one thread of the host's, made at the first
+- **Off the main thread.** An image made in a frame is queued at that frame's end (`ui_frame_end`), read and decoded
+  by `content::assets::png::decode_rgba` on one thread of the game side's (`lsmod-images`), made at the first
   image, below normal priority. The main thread takes the results at a later frame's end and makes each image ready or
   failed there, so a snapshot's view of an image never changes; a change publishes a new snapshot.
 - **Caps.** A file past 4 MiB, a side past 2,048 or an image past 4 MiB decoded fails, as do a missing file and one that
@@ -264,7 +264,7 @@ to the middle 1920x1080. On a narrower screen it is taller than 1080.
 | Slot | `["mount", id, "slot", opts]` | `mod` (the owning mod's id), `name` (its slot) | inside another mod's (or its own) tree |
 
 A mount needs its surface's permission (`ui.hud` for the HUD and World, `ui.window`, `ui.settings`; a slot any one of them): the host
-refuses the batch without it, naming the permission (`host/modapi/ui.c`), after the reconciler has thrown
+refuses the batch without it, naming the permission (`api::services::ui`), after the reconciler has thrown
 `PermissionError` at the `mount()` call. A mounted settings page is drawn by the Mods tab
 (`modui_draw_settings`, focused: its controls take the menu's keys through `modui_settings_input`).
 
@@ -276,9 +276,9 @@ in load order (each mod's in the order mounted), from the top in the top row, fr
 bottom in the bottom row, never over each other, each no wider than its cell; what passes its cell is cut.
 
 **World roots.** Each frame, at the acquire phase on the main thread after the update round, the host places each running
-mod's World roots (`host/modapi/ui.c` `world_resolve`): its point is `at` (an actor's position as the actor service read
-it this frame, `host/modapi/actors.c` `modrt_actor_position`) plus `offset`, projected through the view the game
-recorded for the frame (`host/modapi/camera.c` `modrt_camera_project`: the game's own view matrix, its projection's
+mod's World roots (`api::services::ui` `world_resolve`): its point is `at` (an actor's position as the actor service read
+it this frame) plus `offset`, projected through the view the game
+recorded for the frame (`api::services::camera` `project`: the game's own view matrix, its projection's
 vertical angle and the picture's ratio; docs/dev/reference/camera.md). The root's surface in the snapshot carries the
 result: `fx`, `fy` (fractions of the picture), `depth`, `alpha`, `visible` (0 behind the camera, off the picture with a
 margin of a tenth across and a fifth below, past `maxDistance`, its actor gone, no view). The renderer never reads the
@@ -308,7 +308,7 @@ root is not copied for the point test above and posts no `OCCLUDED`. One that fi
 draw it in the scene (an HDR window, `RX_VK_WORLD=0`), draws it over the picture as `hide`.
 
 The surface carries `billboard` and `metres_px` too (snapshot version 5). `metres_px` is, for a root with `metres`, that
-height in virtual px at its point this frame (the host's `modrt_camera_project`: the picture's lines over the height in
+height in virtual px at its point this frame (the camera service's `project`: the picture's lines over the height in
 metres its view spans at the point's depth), 0 without; the renderer lays the root out at its own size and scales what it
 drew (its vertices and its clips) about its point by `metres_px` over its measured height, from 0.05 to 8
 (`modui_layout.h` `world_scale`), and draws nothing under 2 px. `billboard` is the prop as given: every World root faces
@@ -355,7 +355,7 @@ composed tree is held to 64.
 
 ## The snapshot, and the handoff
 
-At the end of each acquire phase (`host/modapi/loader.c` on_update, after the reap), when anything changed, the host
+At the end of each acquire phase (`Services::frame`'s `ui_frame_end`), when anything changed, the game side
 builds one snapshot (`gpu/vk/modui_snapshot.h`) into one block: every mounted tree, the slots filled, the mods in load
 order, every string, the images its nodes name (their pixels held for it) and the canvases' draw lists (held for it, not
 copied: a list never changes once made). It never changes after that (`MKWVK_UI_SNAPSHOT_VERSION` 6 since a window's place

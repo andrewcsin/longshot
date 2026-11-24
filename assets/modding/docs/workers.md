@@ -77,12 +77,12 @@ The fake game runs a worker in a realm of its own and its turns between frames, 
 
 ## For contributors
 
-`host/modapi/worker.c`: a worker is a `ModRt` made by `modrt_create_worker` (context `worker`, no grants, its heap's
-allocations charged to its mod's), on a pool thread. Only one thread runs a worker at a time, and each entry anchors the
-interpreter's stack check (`JS_UpdateStackTop`). The mod's thread stops a worker by setting `cancel`, which the interrupt
-handler reads (the watchdog has the interpreter look at it at its next step). A worker between turns is destroyed at once
-(`modworker_gone`, from `modrt_destroy`); one in a turn is never waited for, since it may be in one long builtin that
-nothing interrupts: it is left to its pool thread, which destroys it when the turn ends, and the mod's struct (its heap's
-counter, which the worker still charges) is freed with the last such worker. The
-mod hears what its workers posted at the together step ([mods together](mods-together.md#for-contributors)).
-`tests/test_mods_together.py` runs workers on the real pool.
+`script::worker` (`game/crates/script/src/worker.rs`): a worker is another QuickJS-ng runtime of the same mod (context
+`worker`, no grants, its allocations charged to its mod's heap counter), on a thread of a small pool the host owns. Only
+one thread runs a worker at a time, and each entry anchors the interpreter's stack check. The mod's thread stops a
+worker by cancelling it, which the interrupt handler reads (the watchdog, `script::watchdog`, has the interpreter look
+at it at its next step). When a mod's runtime goes, a worker between turns is stopped at once; one in a turn is never
+waited for, since it may be in one long builtin that nothing interrupts: it is cancelled and left to its pool thread
+to end its turn, and the heap counter it still charges is shared (`Arc`), so it outlives the mod's runtime. The mod
+hears what its workers posted at the together step ([mods together](mods-together.md#for-contributors)). The pool's
+tests are beside it in the crate.

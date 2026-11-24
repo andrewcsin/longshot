@@ -123,9 +123,11 @@ them) and plays the renderer with `game.gfx.report(effect, { state, reason, gpuM
 
 ## For contributors
 
-The host's half is `host/modapi/gfx.c` (the list, its checks, MkwVkHost version 45's `fx_*`), the renderer's
+The game side's half is `api::services::gfx` (`game/crates/api/src/services/gfx.rs`: the list, its checks), published
+to the renderer by `longshot-game::post` (`game_post_passes`, `game_post_report`) and checked against the template by
+`longshot-game::spirv`; the renderer's
 `gpu/vk/vk_effects.cpp`, the template `gpu/vk/fx_spirv.h`; the renderer's rules are
-[architecture: screen effects](../../../docs/dev/reference/architecture.md#screen-effects). Checked by `tests/test_gfx_effects.py`.
+[architecture: screen effects](../../../docs/dev/reference/architecture.md#screen-effects). Checked by `api::services::gfx`'s tests.
 
 ### What a game run must confirm
 

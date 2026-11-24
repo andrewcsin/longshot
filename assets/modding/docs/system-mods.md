@@ -40,8 +40,8 @@ The game never takes a mod's word that it is a system mod. A folder of `system_m
    `game/mods/`. The table holds each system mod's name, the hash of its shipped files, and its `system` defaults. That table is compiled into
    the game.
 2. **Its files hash to the table's entry.** The hash is sha256 over `<path>\n<sha256 of the file>\n` for each file,
-   with the paths sorted bytewise ([`nx2/system_mods.py`](../../../nx2/system_mods.py) `tree_hash`;
-   [`host/modapi/system.c`](../../../host/modapi/system.c) computes the same). Any of these fails the check: a file that
+   with the paths sorted bytewise (the schema crate's `system_mods::tree_hash` makes the table's;
+   `api::system::tree_hash` computes the same in the game). Any of these fails the check: a file that
    was added, changed or removed, a link, or a hidden file.
 
 The same table is in the game folder's `longshot_version.txt`, as a line
@@ -75,7 +75,9 @@ mod the player installs, or copies in, passing for one of Longshot's own.
 | `ipc` | Can talk to other programs on this PC through the local sockets or pipes it names | [`longshot/ipc`](ipc.md)'s `connect()`, to the endpoints its manifest's `"ipc"` declares |
 
 They are in the [permission table](permissions.md), marked *system mods only*. A system mod is never asked about them:
-it holds what its manifest lists. The host checks each call in C (`host/modapi/inspect.c`, `host/modapi/net.c`).
+it holds what its manifest lists. The game checks each call: `api::services::net` for `ipc`, and the inspector's
+members for the other two (their service, `api::services::inspect`, is still to port: game/DESIGN.md, "Still to
+port", 3).
 The check needs both a system mod and the grant, so a mod that is not a system mod cannot call them, whatever it holds.
 
 ## On, off and required
@@ -90,8 +92,8 @@ It may also name a `"legacySwitch"`, the `longshot_options.ini` key whose line w
 ([below](#a-switch-that-was-an-options-line)), an `"offSwitch"`, a switch of `gpu/vk/switches.def` whose `0` (or `false`)
 leaves it unread and unstarted for the run, and `"settingSwitches"`, `{ "<setting id>": "<switch>" }`: each switch, set
 to one of that text, number or toggle setting's values, is the setting's value for the run (what the mod reads; the
-Mods tab keeps the player's). Both are system-only, the build's table's (`host/modapi/system_mods.h`
-`modrt_system_switch_of`), for switches kept from before the mod was one.
+Mods tab keeps the player's). Both are system-only, the build's table's (`api::system::built`'s
+`SYSTEM_SWITCHES` and `system_switch_of`), for switches kept from before the mod was one.
 
 | `enabled` | Means |
 |---|---|
@@ -136,12 +138,12 @@ import { inspect, logs, restart, setEnabled, reload } from "longshot/mods";
 An id that is no mod's is `ArgumentError`. A call without the permission is `PermissionError`. The types are in
 `@longshot/api` (`InspectedMod`, `ModsSnapshot`, `ModLogLine`, `SlowFrame`).
 
-**What it costs.** The numbers are counters the runtime keeps anyway at each frame's end (`host/modapi/runtime.c`):
-a ring of the last 120 frames' times, the frames over the warning, the collector's time, and the last fault's breakdown.
-`lastSlow` is that frame's cost
-counters (`ModRtCost`, which the budget keeps to say where a slow moment's time went), copied at the frame's end only when
-the frame was over the warning (`runtime.c` `modrt_slow_keep`). A native mod's time is what its loader measures anyway to warn about slow callbacks (`host/modapi/native_core.c`),
-summed at each frame point. Nothing more is measured. `inspect()` builds its snapshot only when it is called, at most once per frame. The log lines
+**What it costs.** The numbers are counters the script runtime keeps anyway at each frame's end (`script::budget`):
+a ring of the last 120 frames' times (`History`), the frames over the warning, the collector's time, and the last
+fault's breakdown. `lastSlow` is that frame's cost counters (`Cost`, which the budget keeps to say where a slow
+moment's time went), kept as a `Slow` at the frame's end only when the frame was over the warning. Nothing more is
+measured. (The service that hands them to `inspect()`, `api::services::inspect`, is still to port.) `inspect()`
+builds its snapshot only when it is called, at most once per frame. The log lines
 are copied as they are written, at most 100 a second per mod.
 
 ## System mods as libraries
@@ -154,8 +156,8 @@ system mod's own permissions. The caller never holds `ipc`, `mods.inspect` or `m
 what its own manifest was granted. What a system mod exports is its API to other mods, so it guards what needs a
 permission of the caller's (`guard`), keys what it keeps by `caller()`, and limits each caller.
 
-- The resolver takes the build's system mods as installed (`host/modapi/system.c` found them in the game folder and
-  trusts them by the build's table): nothing is fetched. A range is against the system mod's own `version`.
+- The resolver takes the build's system mods as installed (`api::system` found them in the game folder and trusts
+  them by the build's table): nothing is fetched. A range is against the system mod's own `version`.
 - Switched off by the player, a system mod is a mod that is off: a required dependent does not load
   (`dependency-disabled`), an optional one runs and its calls are refused (`ModCallError`, `not-running`).
 - Its types are its `mod.d.ts` beside `mod.json`, written by `longshot-mod types` (committed), and
@@ -220,9 +222,8 @@ is the name the player's game shows for it, in the game's language: the mod read
 is in. A map the game names no place for, or one whose name is still being read, shows the map's own name
 (`SomePlace_Adult`). The mod keeps no list of the game's maps or places.
 
-It is the whole of the status: the engine has no Discord code (`tests/test_no_discord_engine.py`: nothing under `host/`
-or `gpu/` names it but the generated `system_mods.h`). The mod talks to the Discord client on the PC itself, over
-[`longshot/ipc`](ipc.md):
+It is the whole of the status: the engine has no Discord client of its own. The mod talks to the Discord client on
+the PC itself, over [`longshot/ipc`](ipc.md):
 
 | | Where | What |
 |---|---|---|
@@ -264,7 +265,7 @@ ran there before). It is kept to almost nothing while Discord is not running:
   made by the engine of mods' network on a thread of its own that ends with it, beside the engine's own thread (each
   512 KiB, no name: [gate 5](../../../docs/dev/reference/parity-gates.md#gate-5-nothing-started) lists them); no look at the game,
   no event but its settings' `changed`;
-- measured in the game-free harness (`tests/test_modrt.py` `check_discord_idle`, 2026-11-20): its heap 625 KB after the
+- measured in the C runtime's game-free harness (2026-11-20, before the game side moved to Rust): its heap 625 KB after the
   first sweep and 629 KB after the second; a frame with nothing due costs it 0 ns of script CPU, and the runtime's frame
   step about 0.4 µs against 2 ns with no mod at all; the frames of a sweep about 2.6 µs each;
 - switched off in the Mods tab: it does not run at all;
@@ -348,12 +349,12 @@ ever had a line there. The fake game takes the lines from `game.optionsFile` ([t
 
 A system mod's `"system"` may name `"legacySwitch"`: a key of `longshot_options.ini` (a-z, 0-9 and `_`, at most 64)
 whose line, `0`/`1` (or `false`/`true`), was its switch before it was a mod: the Discord status's
-`"legacySwitch": "discord_status"`. At the start, while `mods.json` has no entry for the mod, `host/mods.c`
-(`put_systems`) reads that line; when it is not the manifest's default, it is the mod's switch, and it is written as its
+`"legacySwitch": "discord_status"`. At the start, while `mods.json` has no entry for the mod, the loader
+(`api::loader`'s `put_systems`) reads that line; when it is not the manifest's default, it is the mod's switch, and it is written as its
 `mods.json` entry then (once: from then on the entry is the switch, and the line is never read again). A line that says
 the default changes nothing and writes nothing; one that is not a switch is left. Safe start takes the line for that
-start alone (it writes nothing). It is system-only: the key is in the build's table (`host/modapi/system_mods.h`, its
-`legacy_switch`), made by `schema-gen` (game/tools/schema-gen) from the trusted manifest, never from a player's `mod.json` (whose
+start alone (it writes nothing). It is system-only: the key is in the build's table (`api::system::built`'s `SYSTEM_MODS`, its
+`legacy_switch`), made by the schema crate at `api`'s build from the trusted manifest, never from a player's `mod.json` (whose
 `"system"` is never read). The fake game takes the line from `game.optionsFile` and keeps the switches in
 `game.switches`.
 
@@ -372,10 +373,9 @@ Why the engine and not the mod: a mod that is off does not run, so it cannot rea
    a stand-in's log lines for `logs()`: `{ logs: [{ frame, level, text }] }`, and its `lastSlow`, what is left out
    worked out as the host does).
    It records what `mods.control` asked (`game.controls`) without switching anything.
-   `tests/test_modapi_schema.py` runs every system mod's tests with the examples'.
-3. After a change, run `cargo run -p schema-gen` (and `longshot-mod check` for the types). Every change to a system mod's files changes its hash in
-   `host/modapi/system_mods.h`, and `--check` fails until the header is written again. The header is part of the game
-   build, so testing a change in the game takes a pack (`dev.py pack`, `dev.py rt`), as any change of `host/` does.
+3. After a change, run `cargo run -p schema-gen` (and `longshot-mod check` for the types). Every change to a system
+   mod's files changes its hash in the build's table, which `api`'s build script makes again at the next build of the
+   game side (`liblongshot_rs.a`), so testing a change in the game takes that build.
 4. A menu row of its own is not needed: its declared settings are its page in the Mods tab.
 
 ## For contributors
@@ -384,26 +384,21 @@ Why the engine and not the mod: a mod that is off does not run, so it cannot rea
   `nx2/system_mods.py` `install`. It removes what is no longer shipped. The launcher's builds run `make_game.py`, and
   the builder and the AppImage carry `game/mods/`. A dev runtime gets them from its base, and a pack carries the
   changed files (`generated_changes`).
-- **Loader.** `host/modapi/system.c` scans and checks the folder. `host/modapi/loader.c` `modrt_found_system` makes the
-  row: its grants, its required flag, the system-only refusal for every other row, the check again at each start, no dev
-  watch. `host/mods.c` puts system mods first, keeps them from being moved, and writes their switch only once changed (or
-  carried over from its `legacySwitch` line); it reads `mods.json` for their switches with no mod of the player's and in
-  Safe start too (`read_system_switches`, Safe start never writing).
-  The Mods tab (`gpu/vk/vk_menu.cpp` `mod_lines`) groups them under **Built in**, by their `system/` id: only the
-  loader gives one.
+- **Loader.** `api::system` scans and checks the folder (`verify`, again before each start). `api::loader`
+  (`scan_systems`) makes the row: its grants, its required flag, the system-only refusal for every other row, no dev
+  watch; native system mods come from the compile-time list in `longshot-game`. The loader puts system mods first,
+  keeps them from being moved, and writes their switch only once changed (or carried over from its `legacySwitch` line,
+  `put_systems`); it reads `mods.json` for their switches with no mod of the player's and in Safe start too (Safe start
+  never writing). The Mods tab (`gpu/vk/vk_menu.cpp` `mod_lines`) groups them under **Built in**, by their `system/`
+  id: only the loader gives one.
 - **The Discord status.** All of it is `game/mods/discord` (TypeScript: `src/` ships as it is, and the game compiles it); its
   tests, in the fake game against a fake Discord (`game.ipc`), are `test/`. The engine's part is generic:
-  [`longshot/ipc`](ipc.md) (`host/modapi/net.c`, the engine `host/broker_net.c`), the `"always"` start
-  (`host/modapi/system.c`), `legacyOption` (`host/modapi/settings.c` `modrt_settings_migrate`), `legacySwitch`
-  (`host/mods.c` `put_systems`), a system mod as a library (`host/modapi/together.c` `exports_of`, `host/modapi/loader.c`
-  `modrt_system_manifest`) and `time.gameStarted()` (`host/modapi/timers.c`, noted by `host/hos_main.c`). Its API to
+  [`longshot/ipc`](ipc.md) (`api::services::net`, the engine `host/broker_net.c`), the `"always"` start
+  (`api::system`, `api::loader`), `legacyOption` (`api::settings::options`), `legacySwitch` (`api::loader`'s
+  `put_systems`), a system mod as a library (`api::services::together`: the exports of the build's system mods are
+  known while they are off) and `time.gameStarted()` (`api::services::time`). Its API to
   other mods is `src/mods.ts` (the slots) and `src/main.ts`'s exports; its tests' callers are `test/callers/`, and
-  `test/fake-discord.js` the fake Discord client a dependent's tests use too. `tests/test_modrt.py` `check_ipc` (a fake program on a Unix
-  socket) and `check_discord_idle` (the real mod with no Discord: its cost, and `legacyOption`).
-- **Tests.** `tests/test_modrt.py` `check_system`: a trusted system mod with `inspect()` from the C counters, `logs()`,
-  `setEnabled()`; a mod the player installs asking for `mods.inspect` (and an optional `mods.control`) refused; a
-  `system/` id in `mods/` refused; a folder copied into `system_mods/` never loaded; a file added refused; a file changed
-  after the start's check refused at start. `tests/test_mods_together.py` `check_system_lib`: a system mod as a library
-  (its export called by a required and an optional dependent, `caller()`, its own permission used, the caller's refused;
-  switched off). `game/crates/api/src/loader/tests.rs`: the switch from `mods.json`, and `legacySwitch` carried once. `tests/mod_vectors/resolve.json`'s "system mods:" cases. `tests/test_mods_menu.py`: the Built in group. `tests/mod_vectors`: a
+  `test/fake-discord.js` the fake Discord client a dependent's tests use too.
+- **Tests.** `api::system`'s: the tree hash's vectors, a system mod trusted only when its tree is the build's (a file
+  added or changed refused). `game/crates/api/src/loader/tests.rs`: the switch from `mods.json`, and `legacySwitch` carried once. `tests/mod_vectors/resolve.json`'s "system mods:" cases. `tests/test_mods_menu.py`: the Built in group. `tests/mod_vectors`: a
   `system/` id refused by the manifest reader. The inspector's own tests: `game/mods/mod-inspector/test/`.

@@ -115,12 +115,12 @@ renderer this frame (a box as its 12 lines, a shape that follows an actor at the
 
 ## For contributors
 
-The host's half is `host/modapi/gfx_world.c` (the shapes, their checks and caps, the frame's list, MkwVkHost version 45's
-`world_take` and `world_give`), the list's layout `gpu/vk/mod_world.h`, the renderer's `gpu/vk/vk_world_layer.cpp` with
+The game side's half is `api::services::gfx` (`game/crates/api/src/services/gfx.rs`: the shapes, their checks and
+caps), its frame's list handed to the renderer by `longshot-game::world` (`game_world_draws`); the list's layout `gpu/vk/mod_world.h`, the renderer's `gpu/vk/vk_world_layer.cpp` with
 its math in `gpu/vk/world_layer.h` and its shaders `gpu/vk/shaders/world.vert` and `world.frag`. The same pass draws the
 World roots of `occlude="depth"` from the atlas the overlays draw them into (`world_labels_*` in
 `gpu/vk/vk_world_layer.h`; `gpu/vk/vk_modui.cpp`, `gpu/vk/vk_imgui.h` `offscreen`). The rules are
-[architecture: the world layer](../../../docs/dev/reference/architecture.md#the-world-layer). Checked by `tests/test_gfx_world.py`.
+[architecture: the world layer](../../../docs/dev/reference/architecture.md#the-world-layer). Checked by `api::services::gfx`'s tests.
 `RX_VK_WORLD=0` draws no mod's shapes, for an A/B.
 
 ### What a game run must confirm

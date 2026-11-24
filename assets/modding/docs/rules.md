@@ -261,7 +261,7 @@ skips.add({ event: "Opening_Introduction" });
 
 In the fake game, `game.requestEvent(name)` answers `"skipped"` or `"played"` by the skips of the last frame's table,
 and `game.skips` lists them. Where the sites are and what a run has to confirm:
-[docs/dev/reference/hooks.md](../../../docs/dev/reference/hooks.md) (the opening sites) and host/game/skips.h.
+[docs/dev/reference/hooks.md](../../../docs/dev/reference/hooks.md) (the opening sites).
 
 ## Not yet
 

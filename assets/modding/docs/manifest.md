@@ -8,8 +8,8 @@ This page is for mod authors. It covers every field, the version and dependency 
 loads, with worked examples. How to pack a mod into a `.lsmod` file, and every reason an archive can be refused, is in
 [packages.md](packages.md).
 
-> **Where this stands.** The reader and the resolver described here are Longshot's own (`host/mod_manifest.c`,
-> `host/mod_resolve.c`), and the game's loader applies them at every start and whenever the mod list changes. The
+> **Where this stands.** The reader and the resolver described here are Longshot's own, and the game's loader applies
+> them at every start and whenever the mod list changes. The
 > launcher applies the same rules with its own resolver ([below](#for-the-launcher-one-set-of-rules-two-implementations)).
 
 - [Three examples](#three-examples)
@@ -201,8 +201,8 @@ replace.
 
 ## Permissions
 
-Permission names are the API's (`modapi/schema/api.toml`), each with what the player is told in the permission prompt and its
-risk ([the permission table](permissions.md)); `host/mod_manifest.c` takes those and no other:
+Permission names are the API's, each with what the player is told in the permission prompt and its risk ([the
+permission table](permissions.md)); the game's manifest reader takes those and no other:
 
 | Permission | |
 |---|---|
@@ -376,7 +376,8 @@ are the operating system's), and one would mean building and signing a C library
 pipeline with no C compiler. The resolver is a few hundred lines over small data, with no system calls, so writing it
 twice is cheap, and the vectors pin every rule both must agree on: the steps, the reason codes and the order. The
 launcher also does more than the game (it picks versions to fetch from the portal), so its resolver is a superset run
-over the same steps. The archive reader is the opposite case: it guards the file system, so it is one C implementation
-with a plain C interface (`host/mod_archive.h`) the launcher can call as it is.
+over the same steps. The archive reader is the opposite case: it guards the file system, so it is meant to be one
+implementation, the game's (`content::archive`, in Rust), shared with the launcher ([packages.md](packages.md) says
+where that stands).
 
 A change to a rule is a change to this page, to the vectors, and to both implementations, together.

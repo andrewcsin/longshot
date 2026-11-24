@@ -2,8 +2,7 @@
 
 The player switches mods on and off in the game's Mods tab **while they play**, with no restart (Modding API spec
 7.6). This page is what that means for a mod's code: what runs when it is turned off, what is kept, and what is
-not. The module is `longshot/lifecycle` (its [reference](reference.md#longshotlifecycle)); the host's side is
-`host/modapi/loader.c` ("switched while the game runs").
+not. The module is `longshot/lifecycle` (its [reference](reference.md#longshotlifecycle)).
 
 ## Which mods switch at once
 
@@ -25,8 +24,7 @@ These still take effect at the **next start**, and the Mods tab says "Takes effe
 - **code**: ExeFS patches or code modules (`exefs/`), a mod's own hook sites
   (`sites.toml`). The game's code is translated ahead of time with them in it; a mod's patches that the build made a
   switch are chosen once, before any of the game's code runs, and what they wrote into the game's data cannot be taken
-  back while it runs (`host/mod_switch.c`). Turning a native mod off stops its callbacks at once; its library stays
-  loaded until the next start;
+  back while it runs;
 - a **texture pack** (`gfx.textures`): the renderer chooses its replacements, and makes their textures, at the start;
 - a mod that a mod of those needs (a required dependency): the one that needs it cannot stop while the game runs, so
   neither can it. Between mods that switch, turning one off stops the mods that need it first, as below;

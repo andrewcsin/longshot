@@ -1,6 +1,6 @@
 {
  "generated": "modapi/generate.py from modapi/schema/*.toml; do not edit",
- "schemaSha256": "578ee2de5a5e8589e53763c9aec0cbfbf98caba575b932527c162fd1e82d0d38",
+ "schemaSha256": "2115cce5a669f9c0d4e7bfc0ea4dbc423f947e31f31877775680b49405d709e3",
  "version": "0.1",
  "modules": [
   {
@@ -1461,6 +1461,10 @@
    "kind": "function"
   },
   {
+   "name": "world.rayAll",
+   "kind": "function"
+  },
+  {
    "name": "world.setState",
    "kind": "function"
   },
@@ -1631,6 +1635,16 @@
     "dpadUp",
     "dpadRight",
     "dpadDown"
+   ]
+  },
+  {
+   "name": "RayKind",
+   "values": [
+    "ground",
+    "object",
+    "character",
+    "player",
+    "water"
    ]
   },
   {
@@ -4753,6 +4767,54 @@
    ]
   },
   {
+   "name": "RayOptions",
+   "options": true,
+   "fields": [
+    {
+     "name": "ground",
+     "type": {
+      "kind": "bool"
+     },
+     "feature": null
+    },
+    {
+     "name": "objects",
+     "type": {
+      "kind": "bool"
+     },
+     "feature": null
+    },
+    {
+     "name": "characters",
+     "type": {
+      "kind": "bool"
+     },
+     "feature": null
+    },
+    {
+     "name": "player",
+     "type": {
+      "kind": "bool"
+     },
+     "feature": null
+    },
+    {
+     "name": "water",
+     "type": {
+      "kind": "bool"
+     },
+     "feature": null
+    },
+    {
+     "name": "ignore",
+     "type": {
+      "kind": "string"
+     },
+     "feature": null
+    }
+   ]
+  },
+  {
    "name": "RayHit",
    "options": false,
    "fields": [
@@ -4786,6 +4848,34 @@
      "name": "distance",
      "type": {
       "kind": "number"
+     },
+     "feature": null
+    },
+    {
+     "name": "kind",
+     "type": {
+      "kind": "optional",
+      "of": {
+       "kind": "enum",
+       "name": "RayKind"
+      }
+     },
+     "feature": null
+    },
+    {
+     "name": "actorKey",
+     "type": {
+      "kind": "optional",
+      "of": {
+       "kind": "string"
+      }
+     },
+     "feature": null
+    },
+    {
+     "name": "inside",
+     "type": {
+      "kind": "bool"
      },
      "feature": null
     }
@@ -9304,6 +9394,17 @@
        "structured": false,
        "record": "Vec3",
        "optional": false
+      },
+      {
+       "name": "options",
+       "type": {
+        "kind": "record",
+        "name": "RayOptions"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": "RayOptions",
+       "optional": true
       }
      ],
      "returns": {
@@ -9311,6 +9412,75 @@
       "of": {
        "kind": "record",
        "name": "RayHit"
+      }
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "rayAll",
+     "path": "world.rayAll",
+     "permission": "state.read",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "world.rayAll",
+     "params": [
+      {
+       "name": "from",
+       "type": {
+        "kind": "record",
+        "name": "Vec3"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": "Vec3",
+       "optional": false
+      },
+      {
+       "name": "to",
+       "type": {
+        "kind": "record",
+        "name": "Vec3"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": "Vec3",
+       "optional": false
+      },
+      {
+       "name": "options",
+       "type": {
+        "kind": "record",
+        "name": "RayOptions"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": "RayOptions",
+       "optional": true
+      }
+     ],
+     "returns": {
+      "kind": "optional",
+      "of": {
+       "kind": "list",
+       "of": {
+        "kind": "record",
+        "name": "RayHit"
+       }
       }
      },
      "async": false,

@@ -237,7 +237,8 @@ export const services = {
   "input.pointer.capture": (game) => game.input._capture(),
   "camera.state": (game) => game.camera._state(),
   "camera.override": (game, rig = {}) => game.camera._overrideStart(rig),
-  "world.ray": (game, from, to) => game._castRay(from, to),
+  "world.ray": (game, from, to, options) => game._castRay(from, to, options),
+  "world.rayAll": (game, from, to, options) => game._castRays(from, to, options),
   // (the world's state by name: the game's flags, host/modapi/worldstate.c's table, WORLD_STATES; a flag exists in the fake
   //  game once a test sets it, game.setFlag(name, v, { kind: "bool" }))
   "world.states": () => WORLD_STATES.map((s) => s.name),

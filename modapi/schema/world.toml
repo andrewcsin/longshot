@@ -1,27 +1,47 @@
 # The module "longshot/world": questions about the game's world itself (spec 9's longshot/world), and travel through it. A
-# ray against the game's own collision first (host/modapi/world.c). No game build answers it yet: the game's synchronous query takes its physics
-# world's lock, and whether the main thread may take it at the acquire phase is not known (docs/dev/reference/world.md),
-# so has("world.ray") is false and ray() throws NotAvailableError until a build's run has shown it.
+# ray against the game's own collision first (host/modapi/world.c over host/game/world.c): the game's synchronous query,
+# run at the call under its physics world's lock, which is taken only when that never waits (docs/dev/reference/world.md),
+# against the layers the options choose (the game's own collision layers, grouped by RayKind), skipping an actor if asked;
+# a hit says what it hit (its kind, and its actor). rayAll is the same ray, every hit along it.
 
 [namespace]
 name = "world"
 since = "0.1"
-doc = "The game's world: a ray against its own collision, and travel to its maps."
+doc = "The game's world: rays against its own collision, and travel to its maps."
 
 [[function]]
 name = "ray"
 since = "0.1"
 permission = "state.read"
 contexts = ["mod"]
-doc = """Casts a ray from `from` to `to` against the game's own collision (the ground, walls, the scenery Link stands on \
-and bumps into), as the game's own checks see it this frame, and gives where it first hits. A ray that hits nothing \
-gives `hit` false with `to`, no normal and the whole length. Null when the game has no world to ask (the title screen, \
-a load). No game build has it yet: `has("world.ray")` says so."""
+doc = """Casts a ray from `from` to `to` against the game's own collision, as its own checks see it this frame, and gives \
+where it first hits and what it hit. Left out, the options hit the ground (terrain, floors, walls, buildings, trees, fixed \
+furniture), objects (doors, chests, pots, rocks), characters (enemies and people) and water's surface, but not Link (so \
+a ray cast from him does not stop on him): each can be turned on or off. The game's invisible walls are never hit (its \
+own ray queries never meet them). A ray that hits nothing gives `hit` false with `to`, no normal and the whole length. Null when the game has no \
+world to ask (the title screen, a load), or, rarely, when its physics is changing the world for longer than the cast \
+may wait (about a millisecond a frame, never the mod's CPU): ask again next frame."""
 params = [
   { name = "from", type = "Vec3", doc = "Where the ray starts, in metres." },
   { name = "to", type = "Vec3", doc = "Where it ends, in metres." },
+  { name = "options", type = "RayOptions", optional = true, doc = "What it hits, and an actor it passes through; left out, the defaults above." },
 ]
-returns = { type = "RayHit?", doc = "Where it hit, or null with no world to ask." }
+returns = { type = "RayHit?", doc = "Where it first hit and what, or null with no world to ask now." }
+
+[[function]]
+name = "rayAll"
+since = "0.1"
+permission = "state.read"
+contexts = ["mod"]
+doc = """The same ray as `ray`, with the same options, giving every hit along it, nearest first: each thing it passes \
+through once (an actor's body, a surface of the ground, the water's surface), at most 16. Empty when it hits nothing; null as \
+`ray` is. Each hit costs about as much as a `ray`."""
+params = [
+  { name = "from", type = "Vec3", doc = "Where the ray starts, in metres." },
+  { name = "to", type = "Vec3", doc = "Where it ends, in metres." },
+  { name = "options", type = "RayOptions", optional = true, doc = "What it hits, and an actor it passes through; left out, `ray`'s defaults." },
+]
+returns = { type = "list<RayHit>?", doc = "Every hit, nearest first (`hit` true in each), or null with no world to ask now." }
 
 # Travel (host/modapi/travel.c over the host's own map change, host/hos_main.c oot_teleport: the event request the game's
 # entrances send, built by the host, as the Debug tab's Teleport and Switch age and the control bridge's travel do). The

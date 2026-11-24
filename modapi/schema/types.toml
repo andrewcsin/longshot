@@ -961,15 +961,47 @@ fields = [
   { name = "fov", type = "Degrees", doc = "The vertical field of view, 5 to 140; left out, the game's." },
 ]
 
+[[enum]]
+name = "RayKind"
+since = "0.1"
+doc = """What a ray hit, by the game's own collision layers (docs/dev/reference/world.md, "The layers"), and what \
+`RayOptions` turns on or off. The game's invisible walls are no kind: its ray queries never meet them (their \
+collision is its character controllers' own), so neither does a ray."""
+values = [
+  { name = "ground", doc = "Terrain, floors, walls, buildings, trees and the fixed furniture in them: what Link stands on and climbs (the game's `GroundHighRes` layers, `GroundStaticTree`)." },
+  { name = "object", doc = "Doors, chests, pots, rocks and the like: things the game opens, moves or Link lifts (the game's `Object`, `SmallObject` and `GroundObject` layers)." },
+  { name = "character", doc = "Enemies and people (the `Character` layer). The small animals, Navi and the insects have no collision and are never hit." },
+  { name = "player", doc = "Link (the `Player` layer)." },
+  { name = "water", doc = "Water's surface (the `Water` layer)." },
+]
+
+[[record]]
+name = "RayOptions"
+since = "0.1"
+options = true
+doc = """What a ray hits (`world.ray`, `world.rayAll`): each kind on or off, a field left out at its default, and an \
+actor whose bodies it passes through."""
+fields = [
+  { name = "ground", type = "bool", doc = "Terrain, floors, walls, buildings, trees and fixed furniture; left out, true." },
+  { name = "objects", type = "bool", doc = "Doors, chests, pots, rocks and the like; left out, true." },
+  { name = "characters", type = "bool", doc = "Enemies and people; left out, true." },
+  { name = "player", type = "bool", doc = "Link; left out, false (a ray that starts inside him hits him at once, distance 0)." },
+  { name = "water", type = "bool", doc = "Water's surface; left out, true. Off, the ray goes on to what is under the water." },
+  { name = "ignore", type = "string", doc = "An actor's key (`ActorInfo.key`): the ray passes through its bodies, as through the actor it is cast from. A key of no live actor is no actor." },
+]
+
 [[record]]
 name = "RayHit"
 since = "0.1"
-doc = "Where a ray against the game's collision first hit (`world.ray`). Frozen."
+doc = "Where a ray against the game's collision hit, and what (`world.ray`, `world.rayAll`). Frozen."
 fields = [
   { name = "hit", type = "bool", doc = "True when the ray hit something before its end." },
   { name = "position", type = "Vec3", doc = "Where it hit, in metres; the ray's end when it hit nothing." },
   { name = "normal", type = "Vec3?", doc = "The surface's direction there (unit length, away from the surface); null when it hit nothing." },
   { name = "distance", type = "number", doc = "Metres from the ray's start to `position`." },
+  { name = "kind", type = "RayKind?", doc = "What it hit; null when it hit nothing." },
+  { name = "actorKey", type = "string?", doc = "The key (`ActorInfo.key`) of the actor whose body it hit (an enemy, a person, Link, a chest, a pot): `actors.list({ key })` gives it. Null for the ground, the water, a miss, a mod without `actors.read`, or a body the host cannot tie to its actor (some objects' extra parts: the host knows an actor's main body and its character controller's)." },
+  { name = "inside", type = "bool", doc = "True when the ray started inside what it hit (it hit at once, distance 0)." },
 ]
 
 # ---- handles a call gives that the mod releases (the grammar: the handles above) ----

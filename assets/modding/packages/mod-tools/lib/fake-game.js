@@ -222,10 +222,10 @@ export class FakeGame {
     // (game.pause and hideGameHud: the game's pause manager and its 2D layer, docs/dev/reference/camera.md; a build
     // without them is a test's pausable: false, hudHidable: false)
     this.removed = new Set(options.pausable === false ? ["game.pause"] : []);
-    // (world.ray: no game build answers it yet, docs/dev/reference/world.md: absent here too unless a test gives the world
-    // to cast against, options.ray or allowRay)
+    // (world.ray and rayAll: the fake game has no world to cast against, so they are absent unless a test gives one,
+    // options.ray or allowRay, as on a game build without the game's ray query: docs/dev/reference/world.md)
     this._ray = options.ray ?? null;
-    if (!this._ray) this.removed.add("world.ray");
+    if (!this._ray) this.removed.add("world.ray").add("world.rayAll");
     // (game.textShown's place in the game is not found yet: absent here too unless a test says the game has it,
     // docs/dev/reference/game-events.md)
     if (!options.textShown)
@@ -561,27 +561,51 @@ export class FakeGame {
   }
 
   /**
-   * world.ray as a later game would answer it: cast(from, to) gives the first hit as { position, normal, distance? }, null
-   * for none (the miss then reads as the game's: the ray's end, no normal, the whole length), or undefined for no world to
-   * ask. Without it world.ray is absent, as in every game build today (has("world.ray") false: docs/dev/reference/world.md).
-   * Call before the first frames().
+   * world.ray and rayAll against a test's world: cast(from, to, options) gives what lies along the ray, one hit or a list,
+   * each { position, normal, kind?, actorKey?, distance? } (kind "ground" when left out), null or [] for nothing (the
+   * miss reads as the game's: the ray's end, no normal, the whole length), or undefined for no world to ask. The fake does
+   * what the game does with the call's options: the kinds turned off (by default the player) and the
+   * ignored actor's hits are left out, ray gives the nearest of the rest, rayAll all of them, nearest first (at most 16).
+   * options is the call's, its defaults filled in. Without it both are absent, as on a game build without the game's ray
+   * query (has("world.ray") false). Call before the first frames().
    */
   allowRay(cast) {
     this._ray = cast;
     this.removed.delete("world.ray");
+    this.removed.delete("world.rayAll");
     return this;
   }
 
-  // (world.ray's fake: the test's cast)
-  _castRay(from, to) {
+  // (world.ray and rayAll's fake: the test's cast, filtered by the call's options as the game filters by layer)
+  _castRays(from, to, options) {
+    const o = options ?? {};
+    const opts = { ground: o.ground ?? true, objects: o.objects ?? true, characters: o.characters ?? true,
+      player: o.player ?? false, water: o.water ?? true, ignore: o.ignore ?? null };
+    const on = { ground: opts.ground, object: opts.objects, character: opts.characters, player: opts.player,
+      water: opts.water };
+    const got = this._ray ? this._ray(from, to, opts) : undefined;
+    if (got === undefined) return null;
+    const list = got === null || got === false ? [] : Array.isArray(got) ? got : [got];
+    const hits = [];
+    for (const h of list) {
+      const kind = h.kind ?? "ground";
+      if (!on[kind] || (opts.ignore !== null && h.actorKey === opts.ignore)) continue;
+      const p = h.position;
+      const distance = h.distance ?? Math.hypot(p.x - from.x, p.y - from.y, p.z - from.z);
+      hits.push({ hit: true, position: { x: p.x, y: p.y, z: p.z },
+        normal: h.normal ? { x: h.normal.x, y: h.normal.y, z: h.normal.z } : null, distance, kind,
+        actorKey: h.actorKey ?? null, inside: distance === 0 });
+    }
+    return hits.sort((a, b) => a.distance - b.distance).slice(0, 16);
+  }
+
+  _castRay(from, to, options) {
+    const hits = this._castRays(from, to, options);
+    if (hits === null) return null;
+    if (hits.length) return hits[0];
     const len = Math.hypot(to.x - from.x, to.y - from.y, to.z - from.z);
-    const h = this._ray ? this._ray(from, to) : undefined;
-    if (h === undefined) return null;
-    if (!h) return { hit: false, position: { x: to.x, y: to.y, z: to.z }, normal: null, distance: len };
-    const p = h.position;
-    return { hit: true, position: { x: p.x, y: p.y, z: p.z },
-      normal: h.normal ? { x: h.normal.x, y: h.normal.y, z: h.normal.z } : null,
-      distance: h.distance ?? Math.hypot(p.x - from.x, p.y - from.y, p.z - from.z) };
+    return { hit: false, position: { x: to.x, y: to.y, z: to.z }, normal: null, distance: len, kind: null, actorKey: null,
+      inside: false };
   }
 
   /** Another mod holds a claim (spec 9.8): this mod's call that needs it is refused with ClaimError naming it. */

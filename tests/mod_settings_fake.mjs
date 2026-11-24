@@ -4,7 +4,7 @@
 // game time, once and every, cancelled and delivered in order; permissions.request answered and settled at the next
 // frame; dev.keep across hotReload with dev.reloading first; lifecycle.stopping as the player turns a mod off while the
 // game runs, and the mod on again afresh with its storage; a surface's mount refused without its permission; world.ray
-// absent as in the game, and against a test's floor (allowRay); a World's occlude as the host takes it; and a function
+// absent as on a build without it, and against a test's floor (allowRay); a World's occlude as the host takes it; and a function
 // with no result giving null, as the game's does; the content module reading a setting (and refused a set); items.remove.
 //
 //   node tests/mod_settings_fake.mjs <repo root> <temporary folder>
@@ -204,7 +204,7 @@ const RAY = `
 `;
 await run("world.ray absent", mod(RAY, { permissions: ["state.read"] }), {}, async (game) => {
   await game.frames(1);
-  check(eq(texts(game), ["has false", "NotAvailableError world.ray"]), "world: ray absent, as in the game",
+  check(eq(texts(game), ["has false", "NotAvailableError world.ray"]), "world: ray absent, as on a build without it",
     JSON.stringify(texts(game)));
 });
 await run("world.ray against the test's floor", mod(RAY, { permissions: ["state.read"] }), {}, async (game) => {

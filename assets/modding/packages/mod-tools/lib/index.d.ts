@@ -300,6 +300,15 @@ export type DrawCommand =
   | { op: "clip"; x: number; y: number; w: number; h: number }
   | { op: "unclip" };
 
+/** One thing along a test's ray (FakeGame.allowRay). */
+export interface RayCastHit {
+  position: Vec3;
+  normal: Vec3 | null;
+  kind?: "ground" | "object" | "character" | "player" | "water";
+  actorKey?: string | null;
+  distance?: number;
+}
+
 export interface FakeGameOptions {
   modDir?: string;
   manifest?: Manifest;
@@ -772,9 +781,12 @@ export declare class FakeGame {
   dropFor(location: string, item: string): string;
   /** The rewards the game applies now, by placement id. */
   readonly rewards: { [id: string]: string };
-  /** world.ray as a later game would answer it (before the first frames): the first hit, null for none, undefined for
-   *  no world to ask. */
-  allowRay(cast: (from: Vec3, to: Vec3) => { position: Vec3; normal: Vec3; distance?: number } | null | undefined): this;
+  /** world.ray and rayAll against a test's world (before the first frames): what lies along the ray, one hit or a list
+   *  (each its kind, "ground" when left out, and its actor's key), null or [] for nothing, undefined for no world to ask.
+   *  The fake leaves out the kinds the call's options turn off and the ignored actor's hits, as the game does: ray gives
+   *  the nearest of the rest, rayAll all of them, nearest first. */
+  allowRay(cast: (from: Vec3, to: Vec3, options: { ground: boolean; objects: boolean; characters: boolean; player: boolean;
+    water: boolean; ignore: string | null }) => RayCastHit | readonly RayCastHit[] | null | undefined): this;
   /** The game's data longshot/content's read answers from (content.read): tables by name, each its rows (with
    *  `__RowId`); texts by an archive's code (`USen`), then message file, then label; the game's language (`en-US`). */
   contentData(data: {

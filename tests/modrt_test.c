@@ -729,6 +729,45 @@ int game_actor_can_write(uint32_t id, uint32_t generation, unsigned what) {
     if ((what & GAME_ACTOR_WRITE_SHOWN) && !strncmp(a->type, "Obj_", 4)) return 0;
     return 1;
 }
+/* (world.ray and rayAll: host/game/world.c's cast, as the game answers it. No world to ask (-1) until "rayfloor <y>" lays a
+   level floor (ground) at that height; "raywater <y>" a water surface, "raycharacter <y> <address>" a level body of
+   that listed actor's (a character). A ray that crosses one hits it there, facing up, if its kind is asked and it is not
+   the ignored actor's; the hits nearest first, the actor named only when asked (find_actor)) */
+#include "game/world.h"
+int game_actors_count(void);
+const GameActor *game_actors_at(int i);
+static int ray_floor_on, ray_water_on, ray_char_on;
+static float ray_floor_y, ray_water_y, ray_char_y;
+static uint64_t ray_char_actor;
+int game_world_cast(const GameRayRequest *r, GameRayHit *out, int max, int find_actor) {
+    if (!ray_floor_on) return -1;
+    const struct { int on; float y; int kind; uint64_t actor; } planes[] = {
+        {ray_char_on, ray_char_y, GAME_RAY_CHARACTER, ray_char_actor},
+        {ray_water_on, ray_water_y, GAME_RAY_WATER, 0},
+        {1, ray_floor_y, GAME_RAY_GROUND, 0},
+    };
+    int n = 0;
+    for (size_t i = 0; i < sizeof planes / sizeof planes[0] && n < max; i++) {   /* (top down: a ray down meets them so) */
+        if (!planes[i].on || !(r->kinds >> planes[i].kind & 1) || (planes[i].actor && planes[i].actor == r->ignore)) continue;
+        const float a = r->from[1] - planes[i].y, b = r->to[1] - planes[i].y;
+        if (!(a >= 0 && b < 0)) continue;
+        const float t = a / (a - b);
+        GameRayHit *o = &out[n++];
+        memset(o, 0, sizeof *o);
+        o->hit = 1;
+        for (int k = 0; k < 3; k++) o->position[k] = r->from[k] + (r->to[k] - r->from[k]) * t;
+        o->position[1] = planes[i].y, o->normal[1] = 1;
+        const float d[3] = {o->position[0] - r->from[0], o->position[1] - r->from[1], o->position[2] - r->from[2]};
+        o->distance = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+        o->kind = planes[i].kind;
+        o->inside = o->distance < 1e-3f;
+        if (find_actor && planes[i].actor)
+            for (int k = 0; k < game_actors_count(); k++)
+                if (game_actors_at(k)->address == planes[i].actor)
+                    o->actor_id = game_actors_at(k)->id, o->actor_generation = game_actors_at(k)->generation;
+    }
+    return n;
+}
 /* (player.setPosition: Link's actor, 0x4000 while the script says he is present ("player 1 ..."), with a controller;
    "nocontroller" takes it away) */
 static int link_no_controller;
@@ -1335,6 +1374,12 @@ int main(void) {
                 d->life = (uint32_t)atoi(argv[3]), d->hit = (uint32_t)atoi(argv[4]);
                 d->from = !strcmp(argv[5], "player") ? GAME_RULE_FROM_PLAYER : !strcmp(argv[5], "other") ? GAME_RULE_FROM_OTHER : -1;
             }
+        } else if (!strcmp(c, "rayfloor") && argc == 2) {   /* rayfloor <y>: world.ray's floor (game_world_cast above) */
+            ray_floor_on = 1, ray_floor_y = (float)atof(argv[1]);
+        } else if (!strcmp(c, "raywater") && argc == 2) {   /* raywater <y>: a water surface */
+            ray_water_on = 1, ray_water_y = (float)atof(argv[1]);
+        } else if (!strcmp(c, "raycharacter") && argc == 3) {   /* raycharacter <y> <address>: a listed actor's body */
+            ray_char_on = 1, ray_char_y = (float)atof(argv[1]), ray_char_actor = strtoull(argv[2], NULL, 0);
         } else if (!strcmp(c, "lifecopy") && argc == 1) {
             life_copy = 1;
         } else if (!strcmp(c, "nocontroller") && argc == 1) {

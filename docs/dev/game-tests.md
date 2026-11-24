@@ -14,7 +14,7 @@ A test that can run in both places reaches its state with the setup API (`game.l
 `game.teleport(map, position)`, `game.press`, `game.replay`, `game.waitFor`), never with the fake game's own helpers. A
 test that needs those is `{ fake: true, run }`; one that only means something in the game is `{ game: true, run }`.
 `tests/test_game_features.py` checks the markers as text: a both-places test that calls a fake-only helper without
-looking at `game.isReal` fails it. Features not confirmed in the game yet (textShown, world.ray, the bomb fuse,
+looking at `game.isReal` fails it. Features not confirmed in the game yet (textShown, the bomb fuse,
 player.setPosition, actors.damaged, rules.actorLife, maxRupees, timeOfDay, saved flags) have tests written to confirm
 them there; each says so in a comment, and one the build lacks (`has()` false) skips itself with the reason.
 

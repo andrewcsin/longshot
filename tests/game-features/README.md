@@ -49,8 +49,8 @@ Two tests skip in the game until each has a route that makes its moment happen (
   `setHeld`, `showText`, `game.ui`, `game.gfx`...). They throw `FakeOnlyError` in the game.
 - `{ game: true, run }`: the game only (a route that only means something there). Skipped in the fake game.
 - A test marked `UNCONFIRMED in the game` in a comment checks a feature no game run has confirmed yet; its first run in
-  the game does. Some skip themselves with a reason (`game.skip`): `world.ray` and `game.textShown` while `has()` is false
-  for them, the bomb fuse when no bomb comes out, `actors.damaged` and `actorLife` when nothing near the route has health.
+  the game does. Some skip themselves with a reason (`game.skip`): `game.textShown` while `has()` is false for it (and
+  `world.ray` on a build without it), the bomb fuse when no bomb comes out, `actors.damaged` and `actorLife` when nothing near the route has health.
 
 ## Running it
 

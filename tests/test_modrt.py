@@ -2341,18 +2341,58 @@ def check_world(exe, tmp, c):
                        'try { mount(h(World, { at: { x: 0, y: 0, z: 0 } }, h(Text, null, "x"))); } catch (e) { log.info(e.name); }\n',
                        grant=("state.read",), after=["frames 2"])
     c.eq("world: a World needs ui.hud", mod_lines(lines, "local/worldn"), ["PermissionError"])
-    # longshot/world's ray (host/modapi/world.c): no game build casts one yet. The export is there; a build without it says
-    # has() false and throws NotAvailableError naming world.ray (the feature check); the host's own answer, reached only
-    # where a stand-in game says the feature is there, is null (no world to ask)
+    # longshot/world's ray (host/modapi/world.c over host/game/world.c's cast, the stand-in's game_world_ray here). A build
+    # without it says has() false and throws NotAvailableError naming world.ray (the feature check); with no world to ask
+    # it is null; over the stand-in's floor ("rayfloor") a hit is the record the API gives, a miss the ray's end; a place
+    # that is not finite, or past 1e6 m, is an ArgumentError
     ray = ('import world, { ray } from "longshot/world";\n'
            'log.info(typeof ray, world.ray === ray, has("world.ray"));\n'
            'try { log.info(String(ray({ x: 0, y: 1, z: 0 }, { x: 0, y: -5, z: 0 }))); } catch (e) { log.info(e.name, e.feature); }\n')
     lines = run_direct(exe, tmp / "ray", "worldray", ray, grant=("state.read",), before=["remove world.ray"])
-    c.eq("world: ray is absent on this build (has() false, NotAvailableError naming it)", mod_lines(lines, "local/worldray"),
-         ["function true false", "NotAvailableError world.ray"])
+    c.eq("world: ray is absent on a build without it (has() false, NotAvailableError naming it)",
+         mod_lines(lines, "local/worldray"), ["function true false", "NotAvailableError world.ray"])
     lines = run_direct(exe, tmp / "ray2", "worldray2", ray, grant=("state.read",))
-    c.eq("world: the host's own world.ray answers null (no world to ask)", mod_lines(lines, "local/worldray2"),
+    c.eq("world: with no world to ask, world.ray is null", mod_lines(lines, "local/worldray2"),
          ["function true true", "null"])
+    floor = ('import { ray } from "longshot/world";\n'
+             'const f = (r) => r === null ? "null" : [r.hit, r.position.x, r.position.y, r.position.z, '
+             'r.normal === null ? "-" : r.normal.y, r.distance.toFixed(3), Object.isFrozen(r)].join(" ");\n'
+             'log.info(f(ray({ x: 1, y: 3, z: 2 }, { x: 1, y: -5, z: 2 })));\n'
+             'log.info(f(ray({ x: 0, y: 3, z: 0 }, { x: 4, y: 3, z: 0 })));\n'
+             'for (const bad of [{ x: NaN, y: 0, z: 0 }, { x: 0, y: 2e6, z: 0 }])\n'
+             '  try { ray(bad, { x: 0, y: 0, z: 0 }); log.info("taken"); } catch (e) { log.info(e.name); }\n'
+             'try { ray({ x: 0, y: 0, z: 0 }, { x: 0, y: -Infinity, z: 0 }); log.info("taken"); } catch (e) { log.info(e.name); }\n')
+    lines = run_direct(exe, tmp / "ray3", "worldray3", floor, grant=("state.read",), before=["rayfloor 0.5"])
+    c.eq("world: a hit at the floor facing up, a miss at the ray's end; non-places refused", mod_lines(lines, "local/worldray3"),
+         ["true 1 0.5 2 1 2.500 true", "false 4 3 0 - 4.000 true", "ArgumentError", "ArgumentError", "ArgumentError"])
+    # the options and what a hit says (the stand-in's planes, top down: an Octorok's body at 2, water at 1, the floor at
+    # 0.5): the nearest of the kinds asked, its actor's key for a mod that reads the actors; an actor ignored; every hit
+    # with rayAll; nothing asked, a miss
+    kinds = ('import { ray, rayAll } from "longshot/world";\n'
+             'import { list } from "longshot/actors";\n'
+             'const f = (r) => r === null ? "null" : r.hit ? [r.kind, r.position.y, r.actorKey ?? "-"].join(":") : "miss";\n'
+             'let n = 0;\n'
+             'game.update.on(() => {\n'
+             '  if (++n !== 2) return;\n'
+             '  const k = list({ type: "Enemy_Octorok" })[0].key, a = { x: 0, y: 5, z: 0 }, b = { x: 0, y: -5, z: 0 };\n'
+             '  log.info(k, f(ray(a, b)), f(ray(a, b, { characters: false })), f(ray(a, b, { characters: false, water: false })),\n'
+             '    f(ray(a, b, { ignore: k })), rayAll(a, b).map(f).join(","),\n'
+             '    f(ray(a, b, { ground: false, characters: false, water: false, objects: false })));\n'
+             '});\n')
+    lines = run_direct(exe, tmp / "rayk", "worldrayk", kinds, grant=("state.read", "actors.read"),
+                       before=["actor 0x100 Enemy_Octorok 8 8", "rayfloor 0.5", "raywater 1", "raycharacter 2 0x100"],
+                       after=["frames 3"])
+    said = mod_lines(lines, "local/worldrayk")
+    k = said[0].split()[0] if said else "?"
+    c.eq("world: the nearest kind asked and its actor's key; characters off, water off; ignore; rayAll; none asked, a miss",
+         said, ["%s character:2:%s water:1:- ground:0.5:- water:1:- character:2:%s,water:1:-,ground:0.5:- miss" % (k, k, k)])
+    nokey = ('import { ray } from "longshot/world";\n'
+             'let n = 0;\n'
+             'game.update.on(() => { if (++n === 2) { const r = ray({ x: 0, y: 5, z: 0 }, { x: 0, y: -5, z: 0 });\n'
+             '  log.info(r.kind, String(r.actorKey)); } });\n')
+    lines = run_direct(exe, tmp / "rayn", "worldrayn", nokey, grant=("state.read",),
+                       before=["actor 0x100 Enemy_Octorok 8 8", "rayfloor 0.5", "raycharacter 2 0x100"], after=["frames 3"])
+    c.eq("world: without actors.read, a hit names no actor", mod_lines(lines, "local/worldrayn"), ["character null"])
 
 
 def check_enemy_names(exe, tmp, c):

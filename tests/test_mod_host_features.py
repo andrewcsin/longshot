@@ -31,13 +31,11 @@ from srccut import block   # noqa: E402
 # a feature the schema has and the game does not, yet: its reason (and where it is said to players)
 ABSENT = {
     "game.textShown": "its place in the game is not found (host/modapi/services_game.c, docs/dev/reference/game-events.md)",
-    "world": "world.ray's collision query is not shown safe at the acquire phase (host/modapi/world.c, docs/dev/reference/world.md)",
-    "world.ray": "the same (host/modapi/world.c)",
 }
 # (the network engine's, host/broker_net.h, asked through host/modapi/net.c: net.* needs its TLS library, ipc.* the engine)
 
 GAME_HEADERS = ["actors.h", "attach.h", "camera.h", "flags.h", "game.h", "items.h", "pad.h", "pause.h", "player.h",
-                "queries.h", "rewards.h", "rules.h", "spawn.h", "state.h", "watch.h"]
+                "queries.h", "rewards.h", "rules.h", "spawn.h", "state.h", "watch.h", "world.h"]
 ALL = ["state", "player", "items", "rules", "rewards", "actors", "pause", "attach", "spawn", "queries"]
 
 
@@ -50,7 +48,9 @@ def program():
     parts.append(block(api, "lsapi_feature lsapi_feature_find(lsapi_str name)\n{"))
     # (a game whose every service was found; the network engine as the run says)
     parts += ["unsigned game_%s_features(void) { return ~0u; }" % n for n in ALL]
-    parts += ["int game_has(uint64_t fn) { (void)fn; return 1; }", "static int engine;",
+    parts += ["int game_has(uint64_t fn) { (void)fn; return 1; }", "int game_world_ray_ready(void) { return 1; }",
+              "int hos_game_is_mkw(void) { return 0; }",
+              "static int engine;",
               "int modnet_available(void) { return engine >= 2; }", "int modnet_ipc_available(void) { return engine >= 1; }",
               "bool modrt_game_has(lsapi_feature f);", "bool modrt_input_game_has(lsapi_feature f);",
               "int modstore_has(int feature);", "bool modrt_service_has(lsapi_feature f);",

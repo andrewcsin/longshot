@@ -68,6 +68,7 @@
 #include "../oot_heart_containers.h"   /* (hos_oot_heart_containers_want: heartPieces' ids) */
 #include "game/spawn.h"
 #include "game/attach.h"
+#include "game/world.h"
 #include "game/queries.h"
 #include "game/rewards.h"
 #include "game/rules.h"
@@ -167,9 +168,11 @@ bool modrt_game_has(lsapi_feature f) {
     /* (spawning: the spawner's build and routines, host/game/spawn.h; the made actor's key is the list's) */
     case LSAPI_FEATURE_ACTORS_SPAWN:
     case LSAPI_FEATURE_ACTORS_REMOVE: return game_spawn_features() && (game_actors_features() & GAME_ACTORS_LIST);
-    /* the world (host/modapi/world.c): no build casts a ray yet (docs/dev/reference/world.md); travel and the age switch
-       are the host's own map change (host/modapi/travel.c over host/hos_main.c), in every Ocarina of Time build */
-    case LSAPI_FEATURE_WORLD_RAY: return false;
+    /* the world (host/modapi/world.c): the ray is the game's own query, in the build it was read in (host/game/world.h,
+       docs/dev/reference/world.md); travel and the age switch are the host's own map change (host/modapi/travel.c over
+       host/hos_main.c), in every Ocarina of Time build */
+    case LSAPI_FEATURE_WORLD_RAY:
+    case LSAPI_FEATURE_WORLD_RAY_ALL: return game_world_ray_ready();
     case LSAPI_FEATURE_WORLD:
     case LSAPI_FEATURE_WORLD_DESTINATIONS:
     case LSAPI_FEATURE_WORLD_TRAVEL:

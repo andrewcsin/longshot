@@ -1650,9 +1650,12 @@ def emit_header(s):
       % (s["handles"][0]["name"] if s["handles"] else "Actor"))
     w("extern const lsapi_handle_type_info lsapi_handle_types[LSAPI_HANDLE_COUNT + 1];\n\n")
     w("/* ---- types (modapi/schema/types.toml); a unit is its number type here ---- */\n\n")
-    listed_records = {f["returns"]["type"]["of"]["name"] for n in nss for f in n["functions"]
-                      if f["returns"] and f["returns"]["type"]["kind"] == "list"
-                      and f["returns"]["type"]["of"]["kind"] == "record"}
+    def returned_list(f):   # (a list result, `list<T>` or `list<T>?`: the list type either way)
+        t = f["returns"]["type"] if f["returns"] else None
+        t = t["of"] if t and t["kind"] == "optional" else t
+        return t if t and t["kind"] == "list" else None
+    listed_records = {returned_list(f)["of"]["name"] for n in nss for f in n["functions"]
+                      if returned_list(f) and returned_list(f)["of"]["kind"] == "record"}
     for e in s["enums"]:
         w(c_comment(e["doc"] + " Since " + e["since"] + "."))
         enum_block("lsapi_" + c_ident(e["name"]), "LSAPI_%s_" % c_upper(e["name"]),

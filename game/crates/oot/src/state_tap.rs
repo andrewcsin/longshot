@@ -475,7 +475,7 @@ fn camera_yaw() -> Option<f64> {
     let eye = mem::read_pod::<[f64; 3]>(view, layout::VIEW_EYE).or_else(|| read_f64s(view, layout::VIEW_EYE))?;
     let at = mem::read_pod::<[f64; 3]>(view, layout::VIEW_AT).or_else(|| read_f64s(view, layout::VIEW_AT))?;
     let (x, z) = (at[0] - eye[0], at[2] - eye[2]);
-    if !(x * x + z * z > 1e-9) || !x.is_finite() || !z.is_finite() {
+    if !(x.is_finite() && z.is_finite() && x * x + z * z > 1e-9) {
         return None;
     }
     Some(x.atan2(z) * 57.295_779_513_082_32)

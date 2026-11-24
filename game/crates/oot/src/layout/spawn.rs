@@ -108,9 +108,9 @@ mod tests {
 
     #[test]
     fn the_cells_do_not_overlap() {
-        assert!(BLOCK_PLACE + PLACE_IN_PLAY < BLOCK_MATCHER);
-        assert!(BLOCK_MATCHER + 16 <= BLOCK_TEXT);
-        assert!(BLOCK_TEXT + 64 <= BLOCK_SIZE, "an actor file's name, its NUL included");
+        const { assert!(BLOCK_PLACE + PLACE_IN_PLAY < BLOCK_MATCHER) }
+        const { assert!(BLOCK_MATCHER + 16 <= BLOCK_TEXT) }
+        const { assert!(BLOCK_TEXT + 64 <= BLOCK_SIZE, "an actor file's name, its NUL included") }
         assert!(ACTOR_SERIAL.offset() + 4 <= ACTOR_SIZE);
     }
 }

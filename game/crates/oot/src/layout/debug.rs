@@ -85,7 +85,7 @@ mod tests {
     #[test]
     fn the_matrix_rows_fit_the_view() {
         assert_eq!(VIEW_RIGHT_X.offset(), VIEW_MATRIX);
-        assert!(VIEW_MATRIX + 48 <= VIEW_EYE, "the matrix is before the eye");
+        const { assert!(VIEW_MATRIX + 48 <= VIEW_EYE, "the matrix is before the eye") }
         assert_eq!(VIEW_TARGET, VIEW_EYE + 24);
         assert_eq!(ACTOR_POS, 0x31c);
     }

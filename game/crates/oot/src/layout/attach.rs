@@ -120,8 +120,8 @@ mod tests {
     fn the_cells_do_not_overlap() {
         assert!(BLOCK_REQUEST + REQ_SIZE as u64 <= BLOCK_LINK);
         assert!(BLOCK_LINK + LINK_SIZE as u64 <= BLOCK_BONE);
-        assert!(BLOCK_BONE + 64 <= BLOCK_SIZE, "a bone's name, its NUL included");
-        assert!(REQ_OFFSET + 48 <= REQ_ROT);
-        assert!(REQ_SCALE + 4 <= REQ_SIZE);
+        const { assert!(BLOCK_BONE + 64 <= BLOCK_SIZE, "a bone's name, its NUL included") }
+        const { assert!(REQ_OFFSET + 48 <= REQ_ROT) }
+        const { assert!(REQ_SCALE + 4 <= REQ_SIZE) }
     }
 }

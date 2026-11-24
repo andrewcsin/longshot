@@ -108,12 +108,11 @@ pub fn hash(name: &[u8]) -> u32 {
         k.wrapping_mul(C2)
     };
     let mut h = 0u32;
-    let mut chunks = name.chunks_exact(4);
-    for c in &mut chunks {
-        h ^= mix(u32::from_le_bytes([c[0], c[1], c[2], c[3]]));
+    let (chunks, tail) = name.as_chunks::<4>();
+    for &c in chunks {
+        h ^= mix(u32::from_le_bytes(c));
         h = h.rotate_left(13).wrapping_mul(5).wrapping_add(0xe654_6b64);
     }
-    let tail = chunks.remainder();
     if !tail.is_empty() {
         let mut k = 0u32;
         for (i, &b) in tail.iter().enumerate() {

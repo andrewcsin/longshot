@@ -1204,9 +1204,12 @@ mod tests {
     const MADE_ACTOR: u64 = ACTORS + 0x8_0000;
     const REQUEST: u64 = MISC + 0x6_0000;
 
+    /// The routines' calls, in order: each one's name and arguments.
+    type CallLog = Rc<RefCell<Vec<(&'static str, Vec<u64>)>>>;
+
     /// A spawner build: the routines, each call written down (its name and arguments); the create puts a request in
     /// its cell, the take hands over `MADE_ACTOR`.
-    fn spawn_world() -> Rc<RefCell<Vec<(&'static str, Vec<u64>)>>> {
+    fn spawn_world() -> CallLog {
         world();
         fake::set_build("t", layout::BUILD);
         let calls = Rc::new(RefCell::new(Vec::new()));

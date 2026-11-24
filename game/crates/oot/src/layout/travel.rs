@@ -132,8 +132,8 @@ mod tests {
     #[test]
     fn the_name_links_and_values_are_inside_their_records() {
         assert!(ARG_EVENT_NAME_CAP.offset() + 4 <= EVENT_ARG_SIZE);
-        assert!(ARG_OTHER_LINK + 8 <= EVENT_ARG_SIZE);
+        const { assert!(ARG_OTHER_LINK + 8 <= EVENT_ARG_SIZE) }
         assert!(ENTRY_VALUE.offset() + 8 <= ARG_ENTRY_SIZE);
-        assert!(STRINGS_BOOT_AT + 128 <= STRINGS_SIZE);
+        const { assert!(STRINGS_BOOT_AT + 128 <= STRINGS_SIZE) }
     }
 }

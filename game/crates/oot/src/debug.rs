@@ -18,6 +18,7 @@
 //! sites that read it (player.pose and player.flightRotation) run inside the same update, on the same thread.
 
 use std::cell::Cell;
+use std::f32::consts::TAU;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
 
@@ -527,12 +528,12 @@ fn step_flight(f: &mut Flight, desired: [f32; 3], dt: f32) {
     let length = (desired[0] * desired[0] + desired[1] * desired[1] + desired[2] * desired[2]).sqrt();
     let speed = 4.0 / length.max(1.0);
     let blend = 1.0 - (-12.0 * dt).exp();
-    for i in 0..3 {
-        f.velocity[i] += (desired[i] * speed - f.velocity[i]) * blend;
-        f.target[i] += f.velocity[i] * dt;
+    for ((v, t), d) in f.velocity.iter_mut().zip(&mut f.target).zip(desired) {
+        *v += (d * speed - *v) * blend;
+        *t += *v * dt;
     }
     if desired[0].hypot(desired[2]) > 0.08 {
-        let delta = remainder(desired[0].atan2(desired[2]) - f.yaw, 6.283_185_3);
+        let delta = remainder(desired[0].atan2(desired[2]) - f.yaw, TAU);
         f.yaw += (8.0 * dt).min(delta).max(-8.0 * dt);
     }
 }
@@ -831,8 +832,8 @@ impl FreeCamera {
             let (right, forward) = (axis(0), axis(16));
             let keys = key_axis("PageUp", "PageDown");
             self.eye[1] += step * f64::from(if keys != 0 { keys } else { height });
-            for i in 0..3 {
-                self.eye[i] += step * (right * axes[0][i] - forward * axes[2][i]);
+            for ((e, r), f) in self.eye.iter_mut().zip(axes[0]).zip(axes[2]) {
+                *e += step * (right * r - forward * f);
             }
         }
         write_matrix(out, &view_matrix(self.eye, axes));
@@ -1097,8 +1098,8 @@ mod tests {
         assert!((f.yaw - 0.4).abs() < 1e-6, "turned 8 * dt toward +x");
         assert!(moved_away([3.0, 0.0, 0.0], [0.0, 0.0, 0.0]));
         assert!(!moved_away([1.0, 1.0, 1.0], [0.0, 0.0, 0.0]));
-        assert!((remainder(7.0, 6.283_185_3) - 0.716_814_7).abs() < 1e-5);
-        assert!((remainder(-4.0, 6.283_185_3) - 2.283_185_3).abs() < 1e-5);
+        assert!((remainder(7.0, TAU) - 0.716_814_7).abs() < 1e-5);
+        assert!((remainder(-4.0, TAU) - 2.283_185_3).abs() < 1e-5);
     }
 
     #[test]

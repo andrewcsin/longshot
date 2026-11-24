@@ -2548,6 +2548,10 @@ void mods_tick(const bool* press, bool& changed) {
     if (!mod_line_chosen(lines[mods_sel])) mods_sel = mods_step(lines, mods_sel, 1);
     const ModLine l = lines[mods_sel];
     if (mods_grab >= 0) {   // (a mod picked up: Up and Down move it a place, Enter or Esc put it down)
+        if (!m || m->count <= 0) {   // (no rows any more: nothing to hold, and no place to clamp to)
+            mods_grab = -1, mods_grab_id.clear(), changed = true;
+            return;
+        }
         if (m->edits >= mods_sent)   // (every move made: its place is the snapshot's)
             for (int i = 0; i < m->count; i++)
                 if (mods_grab_id == m->rows[i].id) mods_grab = mods_sel = i;

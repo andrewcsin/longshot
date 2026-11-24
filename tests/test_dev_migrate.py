@@ -95,7 +95,11 @@ class Migrate(unittest.TestCase):
         # (what the tools use now, and nothing left to move)
         self.assertEqual(jobqueue.settings()["LONGSHOT_QUEUE_BUILD_SLOTS"], "3")
         self.assertEqual(home.plan(jobqueue.queue_dir(jobqueue.settings())), [])
-        self.assertIn("nothing to move", self.migrate()[1])
+        rc, said = self.migrate()
+        self.assertIn("nothing to move", said)
+        # (the build tools' old folder, moved with the rest: said, never deleted, since an older dev.py still reads it)
+        self.assertIn("%s holds the build tools of dev.py before tools-store/" % os.path.join(h, "builder"), said)
+        self.assertTrue(os.path.isdir(os.path.join(h, "builder")))
 
     def test_dry_run_moves_nothing(self):
         rc, said = self.migrate(dry_run=True)
@@ -180,6 +184,8 @@ class Migrate(unittest.TestCase):
         lines = out.getvalue().splitlines()
         self.assertEqual(lines[:2], [os.path.join(self.home, "work"), self.old["queue"]])
         self.assertIn("dev.py migrate moves", out.getvalue())
+        self.assertIn("tools-store", [rel for rel, _ in common.LAYOUT])
+        self.assertNotIn("builder", [rel for rel, _ in common.LAYOUT], "builder/ is the old folder, not a part")
         with mock.patch.dict(os.environ, RX_TARGET="windows"):
             self.assertEqual(home.work_dir(), os.path.join(self.home, "work-windows"))
 

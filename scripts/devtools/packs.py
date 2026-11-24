@@ -931,7 +931,9 @@ def cmd_run(a):
     env = os.environ
     if args[0] in RUNS_IN_TREE:
         from . import build
-        env = build.environment(quiet=True)
+        # (the tools of the tree's own tools.lock, which its builder reads with --root tree: not this checkout's when
+        # --tree names another)
+        env = build.environment(quiet=True, tree=tree)
         args += setting_flags(env, args)
     if JSON and "--json" not in args:
         args.append("--json")

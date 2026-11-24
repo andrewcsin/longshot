@@ -46,7 +46,7 @@ def dev_home():
 # (what dev_home() holds, as `dev.py paths` prints it; docs/dev/reference/build.md, Where dev data lives)
 LAYOUT = (
     ("bases", "the shared bases, one per commit of main (`dev.py base`)"),
-    ("builder", "tools.lock's build tools, one folder per tools.lock, and their downloads"),
+    ("tools-store", "tools.lock's build tools, one folder per tools.lock, and their downloads (`longshot-builder dev tools install`)"),
     ("store", "longshot-builder's stores every base and pack shares: compile/ (the objects), lifts/ (LONGSHOT_STORE)"),
     ("cargo", "the cargo target folder longshot-builder is compiled in, for every checkout (`dev.py packs run`)"),
     ("queue", "the job queue's history.jsonl, jobs' tmp/ and NVIDIA shader cache nvcache/ (LONGSHOT_QUEUE_STATE)"),

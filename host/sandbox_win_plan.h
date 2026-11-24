@@ -133,6 +133,9 @@ typedef struct {
     const char *nup;             /* the player's .nup the RomFS is read from in place (the index's), read alone */
     const char *local_appdata;   /* %LOCALAPPDATA%: the drivers' shader caches, the NFC tags' folder */
     const char *nfc_dir;         /* LONGSHOT_NFC_DIR, else %LOCALAPPDATA%\Longshot\nfc */
+    const char *shader_store;    /* the renderer's shader store (gpu/vk/spirv_pack.h): LONGSHOT_SHADER_STORE, else
+                                    %LOCALAPPDATA%\Longshot\shaders */
+    const char *dlss_dirs[2];    /* DLSS's runtime: %LOCALAPPDATA%\Longshot\ngx and RX_VK_DLSS_DIR, read */
     const char *never[8];        /* folders never granted, nor anything above them: the profile, %APPDATA%, %LOCALAPPDATA%,
                                     %USERPROFILE%, the Windows folder, Program Files... (NULL ends the list) */
     const char *extra_read[4];   /* other files the game reads, given whole: HOS_ENV_FILE, SDL_GAMECONTROLLERCONFIG_FILE */
@@ -256,6 +259,8 @@ static inline int sbxw_plan(const SbxwInput *in, SbxwPlan *p) {
     for (size_t i = 0; in->local_appdata && i < sizeof sbxw_driver_caches / sizeof *sbxw_driver_caches; i++)
         sbxw_add_in(p, in, in->local_appdata, sbxw_driver_caches[i], SBXW_WRITE, 1, "a driver's shader cache");
     sbxw_add(p, in, in->nfc_dir, SBXW_WRITE, 1, "the NFC tags");
+    sbxw_add(p, in, in->shader_store, SBXW_WRITE, 1, "the renderer's shader store");
+    for (int i = 0; i < 2; i++) sbxw_add(p, in, in->dlss_dirs[i], SBXW_READ, 0, "DLSS's runtime");
     for (int i = 0; i < 4; i++) sbxw_add(p, in, in->extra_read[i], SBXW_FILE_READ, 0, "a file the game reads");
     return 1;
 }

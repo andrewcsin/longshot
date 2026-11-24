@@ -259,6 +259,7 @@ typedef struct {
     const char *control_dir;                  /* HOS_CONTROL's socket's folder: the socket is made there, and shots */
     const char *mesa_cache_dir;               /* MESA_SHADER_CACHE_DIR (else MESA_GLSL_CACHE_DIR) */
     const char *nv_cache_dir;                 /* __GL_SHADER_DISK_CACHE_PATH */
+    const char *shader_store;                 /* the renderer's shader store every game folder shares (gpu/vk/spirv_pack.h) */
     int nvidia;                               /* /dev/nvidiactl is there */
     const char *dev_nodes[SBX_LIST_MAX];      /* /dev/nvidia*, /dev/hidraw*, /dev/udmabuf: devices with their ioctls */
     const char *vk_paths;                     /* the Vulkan loader's variables' lists, joined with ':' */
@@ -405,6 +406,7 @@ static inline int sbx_rules_build(const SbxInput *in, uint64_t handled, SbxRule 
         for (size_t i = 0; i < sizeof mesa / sizeof *mesa; i++) sbx_add_in(&r, base, mesa[i], SBX_RW, "Mesa's shader cache");
     }
     sbx_add_in(&r, base, "AMD/VkCache", SBX_RW, "AMDVLK's shader cache");
+    sbx_add(&r, in->shader_store, SBX_RW, "the renderer's shader store (gpu/vk/spirv_pack.h, LONGSHOT_SHADER_STORE)");
     if (in->nv_cache_dir && *in->nv_cache_dir) sbx_add(&r, in->nv_cache_dir, SBX_RW, "NVIDIA's shader cache (__GL_SHADER_DISK_CACHE_PATH)");
     else if (in->nvidia) {
         sbx_add_in(&r, base, "nvidia", SBX_RW, "NVIDIA's shader cache");

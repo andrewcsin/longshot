@@ -112,7 +112,7 @@ static wchar_t *wide_of(const char *s) {
 static int utf8_into(const wchar_t *w, char *out, size_t cap) {
     return w && WideCharToMultiByte(CP_UTF8, 0, w, -1, out, (int)cap, NULL, NULL) > 0;
 }
-static char pool[64][SBXW_PATH_MAX];   /* (the paths found: a few dozen; a full pool leaves a path out, which only denies more) */
+static char pool[96][SBXW_PATH_MAX];   /* (the paths found: a few dozen; a full pool leaves a path out, which only denies more) */
 static int pooled;
 static const char *keep(const char *fmt, ...) {
     if (pooled >= (int)(sizeof pool / sizeof *pool)) return NULL;
@@ -599,6 +599,13 @@ static int relaunch(int argc, char **argv, const char *game, const char **why) {
     in.nup = nup_of(f.image, game);
     in.local_appdata = env("LOCALAPPDATA");
     in.nfc_dir = whole(hos_nfc_dir());
+    /* (the renderer's shader store, as gpu/vk/spirv_pack.h default_dir finds it; 0: none) */
+    const char *store = env("LONGSHOT_SHADER_STORE");
+    in.shader_store = store ? (strcmp(store, "0") ? whole(store) : NULL)
+                            : env("LOCALAPPDATA") ? keep("%s\\Longshot\\shaders", env("LOCALAPPDATA")) : NULL;
+    const char *ngx = env("LOCALAPPDATA") ? keep("%s\\Longshot\\ngx", env("LOCALAPPDATA")) : NULL;
+    in.dlss_dirs[0] = is_dir(ngx) ? ngx : NULL;
+    in.dlss_dirs[1] = is_dir(whole(env("RX_VK_DLSS_DIR"))) ? whole(env("RX_VK_DLSS_DIR")) : NULL;
     static const char *const never[] = {"USERPROFILE", "APPDATA", "LOCALAPPDATA", "SystemRoot", "ProgramFiles", "ProgramFiles(x86)",
                                         "ProgramData", "PUBLIC"};
     int nv = 0;

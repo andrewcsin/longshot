@@ -21,7 +21,10 @@
 //! - [`restbl`]: the resource size table, fitted to the files the layers serve.
 //! - [`archive`]: mods' zip packages checked whole, read and unpacked once into the cache; SHA-256.
 //! - [`patch`]: typed patches (keys, rows, placements, texts, flags) read and applied to BYML documents.
-//! - [`assets`]: a mod's skins, models and animations checked and made into the game's files (BFRES, BNTX, PNG).
+//! - [`assets`]: a mod's skins, models, animations and sounds checked and made into the game's files (BFRES, BNTX, PNG,
+//!   KTX2, BWAV), and the output recipes that make them.
+//! - [`textures`]: texture packs' and recipes' rules: the texture index, the numbers the renderer knows an upload by,
+//!   `recipe.json`, an upscale recipe's job.
 //! - [`text`]: the game's message files (MSBT), a text's control tags, and texts patches applied to a text archive.
 //! - [`read`]: what content.read reads of the game's data: table rows, documents, placements and texts.
 //! - [`ainb`]: behaviour trees (AINB) read, shown as JSON and changed in place, and a content stage's tree with its new nodes.
@@ -44,3 +47,4 @@ pub mod restbl;
 pub mod sarc;
 pub mod text;
 pub mod texts;
+pub mod textures;

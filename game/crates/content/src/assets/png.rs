@@ -186,6 +186,45 @@ pub fn crc32(bytes: &[u8]) -> u32 {
     !bytes.iter().fold(!0u32, |c, &b| CRC_TABLE[((c ^ u32::from(b)) & 0xFF) as usize] ^ (c >> 8))
 }
 
+/// An RGBA8 image (rows top first, `width * height * 4` bytes) as a PNG: 8-bit RGBA, each row filtered as Paeth, zlib
+/// at level 3, as the C's `tdefl_write_image_to_png_file_in_memory_ex` wrote the upscale runner's pictures. `None` when
+/// the sides do not match the bytes, or one is 0.
+#[must_use]
+pub fn encode_rgba(width: u32, height: u32, rgba: &[u8]) -> Option<Vec<u8>> {
+    let row = (width as usize).checked_mul(4)?;
+    if width == 0 || height == 0 || row.checked_mul(height as usize)? != rgba.len() {
+        return None;
+    }
+    let mut raw = Vec::with_capacity((row + 1) * height as usize);
+    for y in 0..height as usize {
+        raw.push(4);
+        let (cur, up) = (&rgba[y * row..(y + 1) * row], (y > 0).then(|| &rgba[(y - 1) * row..y * row]));
+        for x in 0..row {
+            let a = if x >= 4 { i32::from(cur[x - 4]) } else { 0 };
+            let b = up.map_or(0, |u| i32::from(u[x]));
+            let c = if x >= 4 { up.map_or(0, |u| i32::from(u[x - 4])) } else { 0 };
+            raw.push(cur[x].wrapping_sub(paeth(a, b, c) as u8));
+        }
+    }
+    let chunk = |out: &mut Vec<u8>, ty: &[u8; 4], body: &[u8]| {
+        out.extend_from_slice(&u32::try_from(body.len()).unwrap_or(u32::MAX).to_be_bytes());
+        let start = out.len();
+        out.extend_from_slice(ty);
+        out.extend_from_slice(body);
+        let crc = crc32(&out[start..]);
+        out.extend_from_slice(&crc.to_be_bytes());
+    };
+    let mut out = vec![0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1A, b'\n'];
+    let mut ihdr = Vec::with_capacity(13);
+    ihdr.extend_from_slice(&width.to_be_bytes());
+    ihdr.extend_from_slice(&height.to_be_bytes());
+    ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
+    chunk(&mut out, b"IHDR", &ihdr);
+    chunk(&mut out, b"IDAT", &miniz_oxide::deflate::compress_to_vec_zlib(&raw, 3));
+    chunk(&mut out, b"IEND", &[]);
+    Some(out)
+}
+
 /// A chunk's type for a refusal's text: each byte that is not an ASCII letter (a damaged file's) as '?', so the reason,
 /// which the log and the Mods tab show, stays plain ASCII.
 fn chunk_name(ty: &[u8]) -> String {

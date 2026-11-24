@@ -611,7 +611,8 @@ The renderer's module reaches the game side only through `MkwVkHost` (version 49
 `_set`, `_text`, `_hint` over [`game/game.h`](../../../game/game.h)'s `GameSettingRow`). One generic module,
 `gpu/vk/menu/game_rows.cpp`, adds every game setting to the menu in place, as any module adds its own: an unsaved row
 (the game side writes its line) that reads the game's value before it is drawn (`sync`) and sets it as the player does
-(`on_change`). The renderer only draws them. Its own reactions to a game setting stay its own: Sprint's controls laid
+(`on_change`). The renderer only draws them. The Mods tab's rows come the same way (version 50: `mods_snapshot`,
+`mod_edit_id` and the page's setters over `game.h`'s `game_mods_snapshot`, the loader's rows, edited by a mod's id). Its own reactions to a game setting stay its own: Sprint's controls laid
 out when the Sprint setting changes (`apply_sprint_layout`). The Debug tab's panel (`draw_debug_rows`) still draws the
 cheats mod's rows and Damage taken with its own actions, by their values through `menu_game_setting`; its actions
 (Mark position, Teleport, Inventory...) go to `game_cheat_action`. The menu's options file hands the game side every line

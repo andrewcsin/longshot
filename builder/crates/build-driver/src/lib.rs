@@ -34,6 +34,7 @@ pub mod runtimes;
 pub mod shaders;
 pub mod sources;
 pub mod stages;
+pub mod storage;
 pub mod supervisor;
 pub mod times;
 pub mod tools;

@@ -1027,9 +1027,9 @@ def add_commands(sub):
 
 
 RUNS_IN_TREE = ("build", "update", "lift", "compile")   # (longshot-builder's commands that take --root and --store)
-# TODO(lift store cap): longshot-builder keeps the lifts used in the last two weeks within LONGSHOT_LIFT_STORE_MB
-# (1024). If the PC's shared store needs more (many trees' lifts), pass a larger cap here and in longshot_builder() for
-# every build of the PC's store.
+# TODO(cache budget): longshot-builder keeps its cache and the stores it builds with (the PC's shared store among them)
+# within one budget, LONGSHOT_CACHE_MB (12288). If the PC's shared store needs more (many trees' objects and lifts),
+# set a larger one in the build's environment for every build of the PC's store.
 
 
 def cmd_run(a):

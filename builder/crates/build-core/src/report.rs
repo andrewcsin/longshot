@@ -206,6 +206,21 @@ pub enum Event {
         /// While the relay asked to be left alone: until when (Unix seconds).
         busy_until: Option<u64>,
     },
+    /// The builder's cache measured against its budget, and pruned (`longshot-builder storage [--prune]`).
+    Storage {
+        /// The cache's folder.
+        cache: String,
+        /// The budget, in bytes.
+        budget: u64,
+        /// The bytes it holds now (after the prune).
+        total: u64,
+        /// Each kind's part: `objects`, `lifts`, `shaders`, `runtimes`, `tools`, `sources`, `work`, `mods`.
+        kinds: Vec<StorageKind>,
+        /// How many entries the prune let go (0 without `--prune`).
+        removed: usize,
+        /// The bytes it freed.
+        freed: u64,
+    },
     /// A game folder checked against what the builder put there (`longshot-builder verify`).
     Verify {
         /// Whether every file the builder put there is as it put it (after the repair, with `--repair`).
@@ -372,6 +387,17 @@ pub struct DoctorCheck {
     pub text: String,
     /// What to do about it, for the player ("" when nothing).
     pub fix: String,
+}
+
+/// One kind's part of the builder's cache (the `storage` event).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct StorageKind {
+    /// Its name.
+    pub kind: String,
+    /// Its bytes.
+    pub bytes: u64,
+    /// Its entries (the parts the budget lets go whole).
+    pub entries: usize,
 }
 
 /// What a launcher keys shader caches by (the `stamps` event).
@@ -613,6 +639,18 @@ fn text_line(event: &Event, shown_percent: &mut i64, shown_eta: &mut u64) -> Opt
                 list("not the builder's (left as they are)", extra),
                 list("the game's and your data (not checked)", excluded)
             )
+        }
+        Event::Storage { cache, budget, total, kinds, removed, freed } => {
+            let mb = |b: u64| format!("{:.0} MB", b as f64 / f64::from(1u32 << 20));
+            let mut text = format!("the cache {cache}: {} of its budget of {}\n", mb(*total), mb(*budget));
+            for k in kinds {
+                text += &format!("  {:<9} {:>9}  ({} entries)\n", k.kind, mb(k.bytes), k.entries);
+            }
+            text + &if *removed > 0 {
+                format!("{removed} least recently used let go: {} freed", mb(*freed))
+            } else {
+                "nothing let go".to_string()
+            }
         }
         Event::SteamShortcut { action, name, app_id, library, command, artwork, steam_running } => {
             let mut line = format!("steam: {name} {action} ({library}, id {app_id}): {command}");

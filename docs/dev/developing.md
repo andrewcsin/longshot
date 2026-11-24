@@ -32,7 +32,7 @@ work folder already lifted.
   gen/ and the compile's objects, so the next build of that folder lifts and compiles only what changed. It stays until
   you delete it.
 - **The stores**, shared by every work folder: the object store (objects by key) and the lifts' store (whole lifts
-  by key, those used in the last two weeks within 1 GB). Under `dev.py` they are your development folder's `store/` ([where dev data
+  by key), kept by their last use within the cache's budget ([the build](reference/build.md#the-caches-budget)). Under `dev.py` they are your development folder's `store/` ([where dev data
   lives](reference/build.md#where-dev-data-lives)); otherwise `--store`, `LONGSHOT_STORE`, or the cache's `store/`. A
   work folder's objects are hard links to the store's, so keep the store on the drive your builds are on.
 

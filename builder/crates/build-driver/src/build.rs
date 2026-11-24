@@ -636,13 +636,6 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
     record.stamp = o.stamp.clone();
     record.features = folder::features(&features);
     record.write(&p.out)?;
-    // (the store's own clean-up: objects no build used for two weeks, then the oldest past 8 GB)
-    let store = build_compile::store::Store::open(&p.stores.compile());
-    let (removed, freed) =
-        store.prune(std::time::Duration::from_secs(14 * 86_400), 8 * GB, std::time::Duration::from_secs(3600));
-    if removed > 0 {
-        r.log(format!("object store: {removed} objects no build used lately let go ({} MB)", freed >> 20));
-    }
     r.progress(1.0);
     clock.done("finish");
     let total = clock.t0.elapsed().as_secs_f64();
@@ -658,16 +651,6 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
             stages: clock.stages.clone(),
         },
     );
-    // (a work folder of the cache's own: those beside it; one named with --work is the developer's to keep)
-    let works = layout::cache_root(crate::env_os).join("work");
-    let gone = if p.work.dir.parent() == Some(works.as_path()) {
-        layout::prune_work(&works, &p.work.dir, &folder::RECORD_FILES)
-    } else {
-        Vec::new()
-    };
-    if !gone.is_empty() {
-        r.log(format!("work folders of game folders that are gone, let go: {}", gone.join(", ")));
-    }
     // (the rest of the per-user folders' clean-up: what this build's own folders do not need, nothing it reads)
     let cache = layout::cache_root(crate::env_os);
     // (only in the builder's own cache: a launcher's own folder (LONGSHOT_CACHE, --cache) may hold anything)
@@ -678,14 +661,12 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
         let names: Vec<String> = swept.iter().map(|s| s.0.display().to_string()).collect();
         r.log(format!("the old builders' caches let go ({} MB): {}", freed >> 20, names.join(", ")));
     }
-    let old_pins = runtimes::prune(&cache);
-    if !old_pins.is_empty() {
-        r.log(format!("vendor files no pin names any more let go: {}", old_pins.join(", ")));
-    }
     let layouts = build_compile::store::Store::prune_layouts(&p.stores.compile());
     if !layouts.is_empty() {
         r.log(format!("object store layouts of earlier builders let go: {}", layouts.join(", ")));
     }
+    // (the cache's one budget: the least recently used of every kind let go while it is over, crate::storage)
+    crate::storage::prune_here(Some(&p.stores.root), r);
     let stages_text: Vec<String> = clock.stages.iter().map(|(k, v)| format!("{k} {}", times::clock(*v))).collect();
     r.log(format!(
         "the build took {} ({}){}",

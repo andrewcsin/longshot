@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 /// What this builder can do that a launcher may ask of it, a name a capability (never reused for something else).
-pub const BUILDER_CAPABILITIES: [&str; 11] = [
+pub const BUILDER_CAPABILITIES: [&str; 12] = [
     "play",
     "profiles",
     "fetch",
@@ -38,6 +38,7 @@ pub const BUILDER_CAPABILITIES: [&str; 11] = [
     "doctor",
     "mod",
     "channel",
+    "storage",
 ];
 
 /// Who is asked: this program and what it carries.

@@ -135,6 +135,9 @@ fn supervised(
 ) -> std::result::Result<(), String> {
     let _ = std::fs::create_dir_all(cache);
     let shared = (cache != folder.join("cache")).then_some(cache);
+    if let Some(dir) = shared {
+        crate::storage::mark_used(dir); // (its last use, for the cache's budget)
+    }
     let limit = crate::supervisor::entry_limit(crate::env);
     let start = |extra: &[String]| run_once(exe, folder, shared, level, jobs, extra, line, started, stop);
     let say = |text: String| line(&text);

@@ -44,7 +44,7 @@ const TITLE: &str = "Longshot";
 
 /// The builder's commands: under a play name, a first word that is none of these starts the game with it. Every
 /// command main.rs takes is here (main.rs's `every_command_it_takes_is_one_play_leaves_alone` checks it).
-pub const COMMANDS: [&str; 28] = [
+pub const COMMANDS: [&str; 29] = [
     "build",
     "update",
     "check",
@@ -58,6 +58,7 @@ pub const COMMANDS: [&str; 28] = [
     "sources",
     "perf-report",
     "stamps",
+    "storage",
     "dev",
     "play",
     "steam-shortcut",
@@ -347,6 +348,7 @@ impl Host for Player<'_> {
         if let Some(dir) =
             build_driver::shaders::shared_dir(program.parent().unwrap_or(Path::new(".")), build_driver::env)
         {
+            build_driver::storage::mark_used(&dir); // (its last use, for the cache's budget)
             c.env(build_driver::shaders::SHADER_CACHE_VAR, dir);
         }
         // (Windows: out of the builder's job, which ends what is in it with the builder; Linux: SIGTERM and SIGINT
@@ -604,6 +606,9 @@ pub fn run_with(
             FAILED
         }
     };
+    // (the cache's budget, as a build's end prunes it: build_driver::storage)
+    let said = build_core::report::Reporter::to(Format::Text, Box::new(std::io::stderr()));
+    build_driver::storage::prune_here(None, &said);
     crate::after::wait_sent();
     status
 }

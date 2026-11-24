@@ -14,7 +14,7 @@
 pub mod edits;
 pub mod files;
 pub mod host;
-mod store;
+pub mod store;
 pub mod units;
 
 use crate::{Program, Skip};

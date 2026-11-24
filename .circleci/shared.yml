@@ -427,7 +427,9 @@ jobs:
           when: always
 
   rust:
-    # (.forgejo/workflows/ci.yml rust: rustfmt's check, clippy with warnings as errors, cargo test)
+    # (.forgejo/workflows/ci.yml rust: rustfmt's check, clippy with warnings as errors, cargo test. Its tests compile and
+    # link with clang and ld.lld (build-compile's compile_link) and disassemble with llvm-mc (a64's llvm_mc), and fail
+    # without them: the distribution's clang, lld and llvm, LLVM_MC naming llvm-mc. Never LONGSHOT_NO_CLANG here)
     executor: ubuntu2404-large
     steps:
       - mb/get-source:
@@ -435,12 +437,16 @@ jobs:
           fork-sha: "<< pipeline.parameters.fork_sha >>"
           repo-url: "https://git.magicbean.dev/<< pipeline.git.repo_owner >>/<< pipeline.git.repo_name >>.git"
       - run:
-          name: Base packages
+          name: Base packages, clang, lld and llvm-mc
           command: |
             set -euo pipefail
             export DEBIAN_FRONTEND=noninteractive
             apt-get update -qq
-            apt-get install -y --no-install-recommends ca-certificates curl git build-essential python3
+            apt-get install -y --no-install-recommends ca-certificates curl git build-essential python3 clang lld llvm
+            mc=$(command -v llvm-mc || find /usr/lib -path '/usr/lib/llvm-*/bin/llvm-mc' 2>/dev/null | sort -V | tail -1)
+            if [ -z "$mc" ] || ! "$mc" --version > /dev/null; then echo "no llvm-mc"; exit 1; fi
+            clang --version && ld.lld --version
+            echo "export LLVM_MC=$mc" >> "$BASH_ENV"
       - rustup:
           components: rustfmt,clippy
       - restore_cache:

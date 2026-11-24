@@ -1,5 +1,6 @@
 # The light checks of every pull request to main and every push to it (docs/dev/reference/ci.md): the pull request's
-# title; the Rust workspace's checks (rustfmt, clippy, cargo test: the builder, its lifter and the game's crates); the builder end to end on a
+# title; the Rust workspace's checks (rustfmt, clippy, cargo test: longshot-builder's crates, its lifter among them, and
+# longshot-rs, with the distribution's clang, lld and llvm-mc for the tests that compile, link and disassemble); the builder end to end on a
 # synthetic game; the host's C compiled for Windows (scripts/check_host_compile.py, with llvm-mingw); actionlint; the
 # website's checks. No game data is involved. tests/run_all.py's game-free checks and the shader recompiler fixtures run
 # on CircleCI (.circleci/), not here. There is no Windows runner: what only Windows can check is in
@@ -54,7 +55,11 @@ jobs:
           print("ok: %s" % title)
           PY
 
-  # (the Rust workspace's checks: longshot-builder, its lifter, the game's crates and longshot-rs, as `mise run rust` runs them)
+  # (the Rust workspace's checks: longshot-builder's crates, its lifter among them, and longshot-rs, as `mise run rust` runs
+  # them. build-compile's compile_link test compiles and links with clang and ld.lld, a64's llvm_mc test compares the
+  # decoder with llvm-mc: both fail when their tool is missing (LONGSHOT_NO_CLANG=1 skips them, never here), so the
+  # distribution's clang, lld and llvm are installed and LLVM_MC names llvm-mc. tools.lock's llvm is trimmed to the
+  # compile's tools and has no llvm-mc)
   rust:
     name: Rust (rustfmt, clippy, cargo test)
     runs-on: ubuntu-24.04
@@ -67,6 +72,15 @@ jobs:
       # (mise.toml's pinned Rust, through a checksum-pinned rustup: scripts/ci_rust.sh)
       - name: Rust (mise.toml's; rustfmt and clippy)
         run: scripts/ci_rust.sh rustfmt,clippy
+      - name: clang, lld and llvm-mc
+        run: |
+          if ! command -v clang > /dev/null || ! command -v ld.lld > /dev/null || ! command -v llvm-mc > /dev/null; then
+            sudo apt-get update && sudo apt-get install -y --no-install-recommends clang lld llvm
+          fi
+          mc=$(command -v llvm-mc || find /usr/lib -path '/usr/lib/llvm-*/bin/llvm-mc' 2>/dev/null | sort -V | tail -1)
+          if [ -z "$mc" ] || ! "$mc" --version > /dev/null; then echo "::error::no llvm-mc"; exit 1; fi
+          clang --version && ld.lld --version
+          echo "LLVM_MC=$mc" >> "$GITHUB_ENV"
       - id: cache-restore
         uses: https://github.com/actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:

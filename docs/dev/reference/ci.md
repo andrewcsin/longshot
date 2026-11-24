@@ -33,7 +33,7 @@ The checks, in `.circleci/shared.yml`:
 | `third-party` | `scripts/check_third_party.py` |
 | `guide-screenshots` | the player guide's screenshots and their source review |
 | `test-linux` | `tests/run_all.py`, in 4 parts on x86-64 |
-| `rust` | `builder/`'s checks: rustfmt, clippy with warnings as errors, `cargo test` |
+| `rust` | the Rust workspace's checks (`builder/`'s crates and `longshot-rs/`): rustfmt, clippy with warnings as errors, `cargo test`, with the distribution's clang, lld and llvm-mc (`LLVM_MC`), which its compile, link and disassembler tests need |
 | `e2e` | the builder end to end on a synthetic game (`builder/crates/synthetic-game`): a made-up AArch64 program packed as a game, lifted, compiled, linked and run; no game data |
 | `host-windows` | every host unit a Windows game compiles, `-fsyntax-only` with llvm-mingw (`scripts/check_host_compile.py`) |
 | `spirv-fixtures` | the shaders' SPIR-V fixtures |
@@ -70,7 +70,7 @@ After 14 days with no push the label is removed.
 
 | Workflow | When | What it does |
 |---|---|---|
-| `ci.yml` | Pull request, push to `main` | The pull request's title; `rust`: rustfmt, clippy and `cargo test`; `e2e`: the synthetic game end to end; `host-windows`: the host's C for Windows with llvm-mingw; actionlint; the website's checks (`scripts/website_check.sh`). `tests/run_all.py` and the SPIR-V fixtures run on CircleCI only |
+| `ci.yml` | Pull request, push to `main` | The pull request's title; `rust`: rustfmt, clippy and `cargo test` (with clang, lld and llvm-mc); `e2e`: the synthetic game end to end; `host-windows`: the host's C for Windows with llvm-mingw; actionlint; the website's checks (`scripts/website_check.sh`). `tests/run_all.py` and the SPIR-V fixtures run on CircleCI only |
 | `pr-description.yml` | Pull request | The description against the template (`scripts/check_pr_description.py`) |
 | `third-party.yml` | Pull request, push, nightly | `scripts/check_third_party.py`, and the upstream comparison at night |
 | `guide-screenshots.yml` | Pull request, push | The guide screenshots' source review |

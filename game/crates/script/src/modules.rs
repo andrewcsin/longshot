@@ -16,8 +16,8 @@ fn worker_module(name: &str) -> bool {
     matches!(name, "longshot" | "longshot/log" | "longshot/worker" | "longshot/files")
 }
 
-/// What the content module may (spec 6.2).
-fn content_module(name: &str) -> bool {
+/// Whether the content module may import that API module (spec 6.2).
+pub fn content_module(name: &str) -> bool {
     matches!(name, "longshot" | "longshot/log" | "longshot/content" | "longshot/settings" | "longshot/files")
 }
 

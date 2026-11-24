@@ -12,15 +12,19 @@
 //! One implementation of each part: the manifest is `api`'s, TypeScript is `script`'s (oxc, as the game compiles
 //! it), formatting `mod-format`'s, packages and assets `content`'s.
 
+mod apitypes;
 pub mod args;
 mod cmd;
 pub mod cx;
 pub mod error;
 pub mod files;
 mod handle;
+mod gamedata;
 pub mod hash;
 pub mod import;
 pub mod media;
+mod lint;
+mod moddir;
 pub mod modhook;
 pub mod net;
 pub mod ops;
@@ -29,6 +33,8 @@ pub mod profile;
 pub mod repo;
 pub mod service;
 pub mod sources;
+mod report;
+mod scan;
 
 use std::ffi::OsString;
 use std::process::ExitCode;

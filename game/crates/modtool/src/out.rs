@@ -1,9 +1,9 @@
 //! What a command says: lines for a person, or with `--output json` one JSON document a launcher reads.
 //!
 //! The document is `{"ok": true, "command": "...", "result": {...}, "notes": ["..."]}`, or on a failure
-//! `{"ok": false, "command": "...", "error": {"code": "...", "text": "..."}, "notes": [...]}`: `result` is what the
-//! command made (each command documents its own), `notes` the lines a person would have read. Nothing else goes to
-//! stdout in that mode.
+//! `{"ok": false, "command": "...", "error": {"code": "...", "text": "..."}, "result": ..., "notes": [...]}`: `result`
+//! is what the command made or found (each command documents its own; `null` when nothing), `notes` the lines a person
+//! would have read. Nothing else goes to stdout in that mode.
 
 use std::io::Write;
 
@@ -72,9 +72,11 @@ impl Out {
                         "ok": true, "command": command,
                         "result": self.result.take().unwrap_or(Value::Null), "notes": self.notes,
                     }),
+                    // (what it found is kept: `check`'s problems are the failure's reason)
                     Err(e) => json!({
                         "ok": false, "command": command,
-                        "error": {"code": e.code(), "text": e.to_string()}, "notes": self.notes,
+                        "error": {"code": e.code(), "text": e.to_string()},
+                        "result": self.result.take().unwrap_or(Value::Null), "notes": self.notes,
                     }),
                 };
                 let _ = writeln!(self.sink, "{doc}");

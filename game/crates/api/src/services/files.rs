@@ -60,8 +60,9 @@ fn hidden(part: &str) -> bool {
     part.starts_with('.') || part == "node_modules"
 }
 
-/// A path checked as a path inside the mod's folder (`folder`: "" is the folder itself).
-pub(crate) fn path_ok(p: &str, folder: bool) -> ApiResult<String> {
+/// A path checked as a path inside the mod's folder (`folder`: "" is the folder itself), as `longshot/files` takes it
+/// (`mod check` checks a literal path of the source with it).
+pub fn path_ok(p: &str, folder: bool) -> ApiResult<String> {
     let p = if folder { p.trim_end_matches('/') } else { p };
     if folder && p.is_empty() {
         return Ok(String::new());

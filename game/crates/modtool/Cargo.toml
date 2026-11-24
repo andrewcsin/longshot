@@ -21,6 +21,13 @@ serde.workspace = true
 # (raw_value: a profile.json's values kept as their text, so what the tools do not know is written back as it was)
 serde_json = { workspace = true, features = ["raw_value"] }
 thiserror.workspace = true
+# (mod check: a module's imports and the API members it uses, read by the game compiler's parser)
+oxc_allocator.workspace = true
+oxc_diagnostics.workspace = true
+oxc_parser.workspace = true
+oxc_syntax.workspace = true
+# (mod check: a mod's sites.toml, by the builder's own reader of it)
+sites.workspace = true
 
 [lints]
 workspace = true

@@ -3017,9 +3017,14 @@ dependencies = [
  "mod-format",
  "mod-store",
  "mods-stamp",
+ "oxc_allocator",
+ "oxc_diagnostics",
+ "oxc_parser",
+ "oxc_syntax",
  "script",
  "serde",
  "serde_json",
+ "sites",
  "thiserror 2.0.21",
 ]
 

@@ -159,6 +159,8 @@ oxc_diagnostics = { version = "=0.157.0", default-features = false }
 oxc_parser = { version = "=0.157.0", default-features = false, features = ["regular_expression"] }
 oxc_semantic = { version = "=0.157.0", default-features = false }
 oxc_span = { version = "=0.157.0", default-features = false }
+# (modtool: the parser's module record, what `mod check` reads of a module's imports)
+oxc_syntax = { version = "=0.157.0", default-features = false }
 oxc_transformer = { version = "=0.157.0", default-features = false }
 # (mod-format: oxc's formatter, the engine of oxfmt, for `longshot mod format` in the game binary. It is not published
 # on crates.io (publish = false in oxc), so it comes from oxc's repository at the tag of the release the compiler above

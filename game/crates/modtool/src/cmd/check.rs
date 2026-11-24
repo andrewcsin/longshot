@@ -1,12 +1,562 @@
-//! `mod check`: the manifest, the TypeScript compile (oxc, as the game does), lint, sites, assets, permissions; --types runs tsgo too.
+//! `mod check [folder] [--types]`: the mod as the game would take it, without running it.
+//!
+//! - its manifest, by the game's own reader, and the rest of [`crate::lint`]'s rules (permissions, imports, data
+//!   reads, the package's files, budgets);
+//! - every module it ships compiled as the game compiles it (TypeScript by `script::ts`, oxc; JavaScript parsed), and
+//!   linked from its entry and its content module as the game links them: each import an API module this version has
+//!   (the content module's only those it may), a `mod:` dependency, or a file of the mod that ships;
+//! - its images (PNG, as the game decodes them) and its glTF models (as the world layer reads them);
+//! - its own hook sites (`sites.toml`), by the builder's reader of them;
+//! - with `--types`, its types: the API's types written (`mod types`) and TypeScript 7's `tsgo --noEmit -p <folder>`
+//!   run, when it is installed (the mod's `node_modules/.bin`, else the PATH); without it, it says so and exits 77.
+//!
+//! The result (`--output json`): `{"id", "version", "problems": [{file, line?, col?, severity, code, text}], "errors",
+//! "warnings", "types": "checked" | "not installed" | null}`. Errors fail it; warnings and hints do not.
 
+use std::collections::{BTreeSet, VecDeque};
 use std::ffi::OsString;
+use std::path::{Component, Path, PathBuf};
 
+use serde_json::json;
+
+use crate::args::Args;
 use crate::cx::BuilderCx;
 use crate::error::{Error, Result};
+use crate::files::{self, Shipped};
+use crate::lint;
+use crate::moddir::{self, ModDir};
 use crate::out::Out;
+use crate::report::{Pos, Report, Severity};
+use crate::scan::Scan;
+
+/// A module's source at most (the game's own limit is lower; this keeps a stray large file from being read whole).
+const SOURCE_MAX: u64 = 16 << 20;
 
 /// Runs `mod check`.
-pub(crate) fn run(_args: &[OsString], _cx: &BuilderCx<'_>, _out: &mut Out) -> Result<()> {
-    Err(Error::Failed("not built yet".into()))
+pub(crate) fn run(args: &[OsString], _cx: &BuilderCx<'_>, out: &mut Out) -> Result<()> {
+    let a = Args::parse("check", args, &["--types"], &[])?;
+    let dir = moddir::folder(a.at_most("check", 1)?);
+    let m = ModDir::open(&dir)?;
+    let mut report = Report::default();
+    check(&m, &mut report)?;
+    let types = if a.has("--types") { Some(types(&m, &mut report)?) } else { None };
+    report.print(out);
+    let (errors, warnings) = (report.count(Severity::Error), report.count(Severity::Warning));
+    let (id, version) = match &m.manifest {
+        Ok(man) => (Some(man.id.clone()), Some(man.version.to_string())),
+        Err(_) => (m.raw_str("id").map(str::to_owned), m.raw_str("version").map(str::to_owned)),
+    };
+    out.result(json!({
+        "id": id, "version": version, "problems": report.json(), "errors": errors, "warnings": warnings,
+        "types": types.map(|t| if t { "checked" } else { "not installed" }),
+    }));
+    let name = id.as_deref().unwrap_or("the mod");
+    let plural = if errors == 1 { "" } else { "s" };
+    if errors > 0 {
+        out.line(format!("check: {name}: {errors} problem{plural}"));
+        return Err(Error::Failed(format!("{errors} problem{plural} (above)")));
+    }
+    if types == Some(false) {
+        return Err(Error::Missing(
+            "--types: TypeScript 7's tsgo is not installed (npm install -g @typescript/native-preview, or in the \
+             mod's folder): everything else was checked"
+                .into(),
+        ));
+    }
+    out.line(format!("check: {name}: no problems"));
+    Ok(())
+}
+
+/// Everything but the types, into `report`.
+pub(crate) fn check(m: &ModDir, report: &mut Report) -> Result<()> {
+    let shipped = files::shipped(&m.dir)?;
+    lint::lint(m, &shipped, report);
+    compile(&shipped, report);
+    if let Ok(man) = &m.manifest {
+        for (key, module, content) in [("entry", &man.entry, false), ("content", &man.content, true)] {
+            let Some(rel) = module.as_deref() else { continue };
+            if shipped.iter().any(|f| f.rel == rel) {
+                link(m, &shipped, rel, content, report);
+            } else if m.dir.join(rel).is_file() {
+                report.error(
+                    "manifest.module",
+                    Some(moddir::MANIFEST),
+                    format!("\"{key}\" is \"{rel}\", which a package leaves out (a test or types only)"),
+                );
+            } else {
+                report.error(
+                    "manifest.module",
+                    Some(moddir::MANIFEST),
+                    format!(
+                        "\"{key}\" is \"{rel}\", and there is no such file (a TypeScript mod's entry is its source: \
+                         \"src/main.ts\")"
+                    ),
+                );
+            }
+        }
+    }
+    assets(m, &shipped, report);
+    sites(m, report);
+    Ok(())
+}
+
+/// A module's source, or why the game would not take it.
+fn source(f: &Shipped) -> Result<String, String> {
+    let len = std::fs::metadata(&f.path).map_err(|e| e.to_string())?.len();
+    if len > SOURCE_MAX {
+        return Err(format!("{len} bytes: a module is at most {SOURCE_MAX}"));
+    }
+    let bytes = std::fs::read(&f.path).map_err(|e| e.to_string())?;
+    match String::from_utf8(bytes) {
+        Ok(s) if !s.contains('\0') => Ok(s),
+        _ => Err("not UTF-8 text (a module is JavaScript or TypeScript source; bytecode is never loaded)".into()),
+    }
+}
+
+/// Every module the mod ships compiled as the game compiles it.
+fn compile(shipped: &[Shipped], report: &mut Report) {
+    for f in shipped.iter().filter(|f| lint::is_module(&f.rel)) {
+        let src = match source(f) {
+            Ok(s) => s,
+            Err(why) => {
+                report.error("compile", Some(&f.rel), why);
+                continue;
+            }
+        };
+        let failed = if script::modules::is_ts(&f.rel) {
+            script::ts::transform_caught(&src, &f.rel, f.rel.ends_with(".tsx")).err()
+        } else {
+            script::ts::syntax_error(&src, &f.rel)
+        };
+        if let Some(e) = failed {
+            report.compiler("compile", &f.rel, &e);
+        }
+    }
+}
+
+/// The module a relative import names, as the game finds it: `./x.js` is `./x.js` when the mod has it, else `./x.ts`,
+/// else `./x.tsx` (`.mjs`: `.mts`).
+fn find_module(shipped: &BTreeSet<&str>, path: &str) -> String {
+    let has = |p: &str| shipped.contains(p);
+    if !has(path) {
+        if let Some(stem) = path.strip_suffix(".js") {
+            for ext in [".ts", ".tsx"] {
+                if has(&format!("{stem}{ext}")) {
+                    return format!("{stem}{ext}");
+                }
+            }
+        } else if let Some(stem) = path.strip_suffix(".mjs")
+            && has(&format!("{stem}.mts"))
+        {
+            return format!("{stem}.mts");
+        }
+    }
+    path.to_owned()
+}
+
+/// The modules reached from `start` linked as the game links them. `content`: the content module's, which imports
+/// fewer of the API and no other mod (spec 6.2).
+fn link(m: &ModDir, shipped: &[Shipped], start: &str, content: bool, report: &mut Report) {
+    let names: BTreeSet<&str> = shipped.iter().map(|f| f.rel.as_str()).collect();
+    let mut seen = BTreeSet::from([start.to_owned()]);
+    let mut queue = VecDeque::from([start.to_owned()]);
+    while let Some(rel) = queue.pop_front() {
+        let Ok(src) = std::fs::read_to_string(m.dir.join(&rel)) else { continue };
+        // (a module that does not parse is the compile's to say)
+        let Ok(scan) = Scan::read(&src, &rel) else { continue };
+        for imp in scan.imports.iter().filter(|i| !i.type_only) {
+            let spec = imp.specifier.as_str();
+            let at = scan.pos(imp.at);
+            let mut refuse = |text: String| report.at(Severity::Error, "link", &rel, at, text);
+            if spec == "longshot" || spec.starts_with("longshot/") {
+                if content && lint::api_module(spec) && !script::modules::content_module(spec) {
+                    refuse(format!(
+                        "imports \"{spec}\" in the content module: it runs before the game, with no game API; it \
+                         imports \"longshot\", \"longshot/log\", \"longshot/content\", \"longshot/settings\", \
+                         \"longshot/files\" and its mod's own files (spec 6.2)"
+                    ));
+                }
+                continue;
+            }
+            if spec.starts_with("@oxc-project/runtime/") && script::ts::helper(spec).is_some() {
+                continue;
+            }
+            if spec.starts_with("mod:") {
+                if content {
+                    refuse(format!("imports \"{spec}\" in the content module: no other mod runs yet (spec 6.2)"));
+                }
+                continue;
+            }
+            if !spec.starts_with("./") && !spec.starts_with("../") {
+                refuse(format!(
+                    "imports \"{spec}\": a mod imports the API's modules (\"longshot/game\"), its own files by relative \
+                     path (\"./x.js\"), and nothing else (spec 7.2): copy an npm package into the mod first (mod \
+                     vendor)"
+                ));
+                continue;
+            }
+            let path = match script::modules::resolve_relative(&format!("/{rel}"), spec) {
+                Ok(p) => find_module(&names, p.trim_start_matches('/')),
+                Err(why) => {
+                    refuse(why);
+                    continue;
+                }
+            };
+            if imp.json || path.ends_with(".json") {
+                continue; // (the data's checks are lint's)
+            }
+            if !lint::is_module(&path) {
+                refuse(format!(
+                    "imports \"{spec}\": a module is a .js, .mjs, .ts, .tsx or .mts file (or a .json one, imported \
+                     with {{ type: \"json\" }})"
+                ));
+            } else if !names.contains(path.as_str()) {
+                refuse(if m.dir.join(&path).is_file() {
+                    format!("imports \"{spec}\" ({path}), which a package leaves out (a test or types only)")
+                } else {
+                    format!("imports \"{spec}\": no such file in the mod ({path})")
+                });
+            } else if seen.insert(path.clone()) {
+                queue.push_back(path);
+            }
+        }
+    }
+}
+
+/// The file a model names (by a path relative to its own folder) inside the mod's folder `root`, or `None` when it
+/// would be outside.
+fn inside(root: &Path, model_dir: &Path, uri: &str) -> Option<PathBuf> {
+    let mut out = model_dir.strip_prefix(root).ok()?.to_path_buf();
+    for c in Path::new(uri).components() {
+        match c {
+            Component::Normal(p) => out.push(p),
+            Component::ParentDir if out.pop() => {}
+            Component::CurDir => {}
+            _ => return None,
+        }
+    }
+    Some(root.join(out))
+}
+
+/// The mod's images and models, as the game reads them.
+fn assets(m: &ModDir, shipped: &[Shipped], report: &mut Report) {
+    for f in shipped {
+        let lower = f.rel.to_ascii_lowercase();
+        let png = lower.ends_with(".png");
+        if !png && !lower.ends_with(".gltf") && !lower.ends_with(".glb") {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(&f.path) else { continue };
+        if png {
+            if let Err(e) = content::assets::png::decode_rgba(&bytes, 4096) {
+                report.error(
+                    "asset.png",
+                    Some(&f.rel),
+                    format!("{e} (an image the game takes is a PNG of 1 to 4096 pixels a side)"),
+                );
+            }
+            continue;
+        }
+        // (a glTF with no mesh is an animation's source, not a model the world layer draws)
+        let has_mesh = if bytes.starts_with(b"glTF") {
+            bytes.windows(8).any(|w| w == b"\"meshes\"")
+        } else {
+            serde_json::from_slice::<serde_json::Value>(&bytes).is_ok_and(|v| v.get("meshes").is_some())
+        };
+        if !has_mesh {
+            continue;
+        }
+        let model_dir = f.path.parent().unwrap_or(&m.dir).to_path_buf();
+        let mut external = |uri: &str, max: usize| -> Result<Vec<u8>, String> {
+            let p = inside(&m.dir, &model_dir, uri).ok_or_else(|| format!("{uri}: outside the mod's folder"))?;
+            let len = std::fs::metadata(&p).map_err(|e| format!("{uri}: {e}"))?.len();
+            if len > max as u64 {
+                return Err(format!("{uri}: {len} bytes, more than the {max} it may have"));
+            }
+            std::fs::read(&p).map_err(|e| format!("{uri}: {e}"))
+        };
+        let limits = content::assets::gltf::Limits::default();
+        if let Err(e) = content::assets::gltf::read(&bytes, &mut external, &limits) {
+            report.error("asset.gltf", Some(&f.rel), format!("{e} (a model as the world layer reads it)"));
+        }
+    }
+}
+
+/// The mod's own hook sites, by the builder's reader of `sites.toml`.
+fn sites(m: &ModDir, report: &mut Report) {
+    const FILE: &str = "sites.toml";
+    let path = m.dir.join(FILE);
+    if !path.is_file() {
+        return;
+    }
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        report.error("sites", Some(FILE), "not UTF-8 text");
+        return;
+    };
+    match sites::modsites::parse_mod_table(&text, FILE) {
+        Ok(rows) => {
+            if let Ok(man) = &m.manifest
+                && !man.asks("hooks.unsafe")
+            {
+                report.error(
+                    "sites.permission",
+                    Some(FILE),
+                    format!(
+                        "{} site{} of the mod's own, and mod.json does not ask for hooks.unsafe, the permission a \
+                         listener of them needs",
+                        rows.len(),
+                        if rows.len() == 1 { "" } else { "s" }
+                    ),
+                );
+            }
+        }
+        Err(e) => {
+            let text = match &e.site {
+                Some(site) => format!("site {site}: {}", e.what),
+                None => e.what.clone(),
+            };
+            report.error("sites", Some(FILE), text);
+        }
+    }
+}
+
+/// The types (`--types`): the API's types written, then `tsgo --noEmit -p <folder>`, its errors as findings. Whether
+/// `tsgo` was there.
+fn types(m: &ModDir, report: &mut Report) -> Result<bool> {
+    crate::apitypes::write(&m.dir, m.manifest.as_ref().ok())?;
+    let Some(tsgo) = find_tsgo(&m.dir) else { return Ok(false) };
+    let run = std::process::Command::new(&tsgo)
+        .args(["--noEmit", "--pretty", "false", "-p"])
+        .arg(&m.dir)
+        .current_dir(&m.dir)
+        .output()
+        .map_err(|e| Error::Failed(format!("{}: did not start: {e}", tsgo.display())))?;
+    let text = String::from_utf8_lossy(&run.stdout).into_owned() + &String::from_utf8_lossy(&run.stderr);
+    let mut said = false;
+    for line in text.lines() {
+        if let Some((file, pos, code, msg)) = tsc_line(line) {
+            let file = Path::new(file)
+                .strip_prefix(&m.dir)
+                .map_or_else(|_| file.replace('\\', "/"), |p| p.to_string_lossy().replace('\\', "/"));
+            report.at(Severity::Error, "types", &file, pos, format!("{msg} ({code})"));
+            said = true;
+        }
+    }
+    if !run.status.success() && !said {
+        report.error("types", None, format!("tsgo --noEmit failed: {}", text.trim()));
+    }
+    Ok(true)
+}
+
+/// A line of tsc's plain output, `file(line,col): error TS2322: text`: the file, the place, the code and the text.
+fn tsc_line(line: &str) -> Option<(&str, Pos, &str, &str)> {
+    let (head, rest) = line.split_once("): error ")?;
+    let (file, place) = head.rsplit_once('(')?;
+    let (l, c) = place.split_once(',')?;
+    let (code, msg) = rest.split_once(": ")?;
+    Some((file, Pos { line: l.trim().parse().ok()?, col: c.trim().parse().ok()? }, code, msg))
+}
+
+/// TypeScript 7's `tsgo`: the mod's own (`node_modules/.bin`), else the first on the PATH.
+fn find_tsgo(dir: &Path) -> Option<PathBuf> {
+    let names: &[&str] = if cfg!(windows) { &["tsgo.exe", "tsgo.cmd"] } else { &["tsgo"] };
+    let local = dir.join("node_modules").join(".bin");
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    std::iter::once(local)
+        .chain(std::env::split_paths(&path))
+        .flat_map(|d| names.iter().map(move |n| d.join(n)))
+        .find(|p| p.is_file())
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::cx::OutputMode;
+    use crate::lint::test_mod;
+    use crate::testing::FakeBuilder;
+
+    /// `check`'s findings of the mod at `dir`, each as `<code> <file>:<line>: <text>`.
+    fn check_of(dir: &Path) -> Vec<String> {
+        let m = ModDir::open(dir).expect("a mod");
+        let mut r = Report::default();
+        check(&m, &mut r).expect("checked");
+        r.findings
+            .iter()
+            .filter(|f| f.severity == Severity::Error)
+            .map(|f| {
+                let line = f.line.map(|l| format!(":{l}")).unwrap_or_default();
+                format!("{} {}{line}: {}", f.code, f.file.as_deref().unwrap_or("-"), f.text)
+            })
+            .collect()
+    }
+
+    fn has(all: &[String], pieces: &[&str]) -> bool {
+        all.iter().any(|l| pieces.iter().all(|p| l.contains(p)))
+    }
+
+    #[test]
+    fn every_example_passes_but_the_one_that_breaks_every_rule_and_an_authored_animation() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../assets/modding/examples");
+        let mut mods = Vec::new();
+        let mut stack = vec![root.clone()];
+        while let Some(d) = stack.pop() {
+            if d.join("mod.json").is_file() {
+                mods.push(d);
+                continue;
+            }
+            for e in std::fs::read_dir(&d).expect("the examples").flatten() {
+                let name = e.file_name().to_string_lossy().into_owned();
+                if e.path().is_dir() && name != "node_modules" && name != "variants" && !name.starts_with('.') {
+                    stack.push(e.path());
+                }
+            }
+        }
+        assert!(mods.len() >= 30, "{} examples", mods.len());
+        let mut failed = Vec::new();
+        for d in &mods {
+            let errors = check_of(d);
+            let name = d.strip_prefix(&root).unwrap_or(d).display().to_string();
+            // (misbehaving breaks the API's rules at run time on purpose, for the tests of the game's limits)
+            if name == "misbehaving" {
+                continue;
+            }
+            // (puffed-cucco keeps the .anim.bfres `longshot-mod anim` made of its own glTF; telling that from a game
+            // file needs that glTF made into the same bytes again, a writer the builder does not have yet)
+            if name == "puffed-cucco"
+                && errors.len() == 1
+                && errors[0].starts_with("package.game_file anims/puff.anim.bfres: a BFRES model, outside romfs/")
+            {
+                continue;
+            }
+            if !errors.is_empty() {
+                failed.push(format!("{name}:\n  {}", errors.join("\n  ")));
+            }
+        }
+        assert!(failed.is_empty(), "{}", failed.join("\n"));
+    }
+
+    #[test]
+    fn a_module_that_does_not_compile_is_named_where_the_game_names_it() {
+        let s = test_mod(
+            "check-compile",
+            json!({"entry": "src/main.ts"}),
+            &[
+                ("src/main.ts", "import { helper } from \"./util.js\";\nhelper();\n"),
+                ("src/util.ts", "export function helper(): void {\n  let x: number = ;\n}\n"),
+            ],
+        );
+        let e = check_of(s.path());
+        assert!(has(&e, &["compile src/util.ts:2:"]), "{e:#?}");
+        assert!(!has(&e, &["link"]), "./util.js is ./util.ts: {e:#?}");
+    }
+
+    #[test]
+    fn the_link_follows_the_games_rules() {
+        let s = test_mod(
+            "check-link",
+            json!({
+                "entry": "src/main.ts", "content": "src/content.ts", "permissions": ["state.read", "content.add"],
+                "multiplayer": "all",
+            }),
+            &[
+                (
+                    "src/main.ts",
+                    "import { a } from \"./a.js\";\nimport x from \"lodash\";\nimport { b } from \"./gone.js\";\nimport \"./view.js\";\nexport { a, x, b };\n",
+                ),
+                ("src/a.ts", "export const a: number = 1;\n"),
+                ("src/view.tsx", "import { Text } from \"longshot/ui\";\nexport const v = <Text>hi</Text>;\n"),
+                (
+                    "src/content.ts",
+                    "import game from \"longshot/game\";\nimport log from \"longshot/log\";\nlog.info(String(game));\n",
+                ),
+            ],
+        );
+        let e = check_of(s.path());
+        assert!(has(&e, &["link src/main.ts:2", "\"lodash\"", "mod vendor"]), "{e:#?}");
+        assert!(has(&e, &["link src/main.ts:3", "no such file", "src/gone.js"]), "{e:#?}");
+        assert!(has(&e, &["link src/content.ts:1", "in the content module"]), "{e:#?}");
+        assert!(!has(&e, &["src/content.ts:2"]), "{e:#?}");
+        assert!(!has(&e, &["compile"]), "the .tsx compiles: {e:#?}");
+    }
+
+    #[test]
+    fn the_entry_must_be_there_and_ship() {
+        let s = test_mod("check-entry", json!({"entry": "src/main.test.ts"}), &[("src/main.test.ts", "export {};\n")]);
+        assert!(has(&check_of(s.path()), &["manifest.module", "a package leaves out"]));
+        let s = test_mod("check-entry-gone", json!({"entry": "src/none.ts"}), &[]);
+        assert!(has(&check_of(s.path()), &["manifest.module", "no such file"]));
+    }
+
+    #[test]
+    fn images_models_and_sites() {
+        let s = test_mod(
+            "check-assets",
+            json!({}),
+            &[
+                ("images/bad.png", "not a png"),
+                ("models/bad.glb", "glTF\u{2}\0\0\0\"meshes\": a header that says more than there is"),
+                ("anims/clip.gltf", "{\"asset\": {\"version\": \"2.0\"}, \"animations\": []}"),
+                ("sites.toml", "format = 1\n[[site]]\nname = \"x\"\n"),
+            ],
+        );
+        let e = check_of(s.path());
+        assert!(has(&e, &["asset.png images/bad.png"]), "{e:#?}");
+        assert!(has(&e, &["asset.gltf models/bad.glb"]), "{e:#?}");
+        assert!(!has(&e, &["anims/clip.gltf"]), "an animation's source is not a model: {e:#?}");
+        assert!(has(&e, &["sites sites.toml", "site x"]), "{e:#?}");
+        let good = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../assets/modding/examples/site-event/sites.toml"),
+        )
+        .expect("the example's sites");
+        let s = test_mod("check-sites", json!({}), &[("sites.toml", &good)]);
+        let e = check_of(s.path());
+        assert!(has(&e, &["sites.permission", "hooks.unsafe"]), "{e:#?}");
+        assert!(!has(&e, &["sites sites.toml"]), "{e:#?}");
+    }
+
+    #[test]
+    fn json_output_lists_the_problems_and_types_says_when_tsgo_is_missing() {
+        let s = test_mod("check-json", json!({}), &[("main.js", "import x from \"longshot/nothing\";\n")]);
+        let mut b = FakeBuilder::new("check-json");
+        b.output = OutputMode::Json;
+        let dir = s.path().to_string_lossy().into_owned();
+        let (r, text) = b.run(&["check", &dir]);
+        assert!(matches!(r, Err(Error::Failed(_))), "{text}");
+        let doc: serde_json::Value = serde_json::from_str(text.trim()).expect("one document");
+        assert_eq!(doc["ok"], false);
+        let problems = doc["result"]["problems"].as_array().expect("a list");
+        let p = problems.iter().find(|p| p["code"] == "import.api").expect("the import's problem");
+        assert_eq!((p["file"].as_str(), p["line"].as_u64(), p["col"].as_u64()), (Some("main.js"), Some(1), Some(15)));
+        assert_eq!(p["severity"], "error");
+        assert_eq!(doc["result"]["id"], "mooki/test-mod");
+        let ok = test_mod("check-types", json!({}), &[]);
+        let dir = ok.path().to_string_lossy().into_owned();
+        let (r, text) = b.run(&["check", &dir, "--types"]);
+        assert!(ok.path().join("types/longshot.d.ts").is_file());
+        if find_tsgo(ok.path()).is_none() {
+            assert!(matches!(r, Err(Error::Missing(_))), "{text}");
+            let doc: serde_json::Value = serde_json::from_str(text.trim()).expect("one document");
+            assert_eq!(doc["result"]["types"], "not installed");
+        }
+    }
+
+    #[test]
+    fn a_tsc_line_is_read() {
+        let (file, pos, code, msg) =
+            tsc_line("src/main.ts(3,7): error TS2322: Type 'string' is not assignable to type 'number'.").expect("one");
+        assert_eq!((file, pos.line, pos.col, code), ("src/main.ts", 3, 7, "TS2322"));
+        assert!(msg.starts_with("Type 'string'"));
+        assert!(tsc_line("Found 1 error.").is_none());
+    }
+
+    #[test]
+    fn a_models_file_stays_inside_the_mod() {
+        let root = Path::new("/m");
+        assert_eq!(inside(root, Path::new("/m/models"), "a.bin"), Some(PathBuf::from("/m/models/a.bin")));
+        assert_eq!(inside(root, Path::new("/m/models"), "../tex/a.png"), Some(PathBuf::from("/m/tex/a.png")));
+        assert_eq!(inside(root, Path::new("/m/models"), "../../etc/passwd"), None);
+        assert_eq!(inside(root, Path::new("/m"), "/etc/passwd"), None);
+    }
 }

@@ -94,8 +94,6 @@ pub const F_PLAY_CLOCK: u32 = 0xe573_f564;
 pub const F_LOADING: u32 = 0xf5de_ef0a;
 /// Bools: a scene change is in progress (#68's transition flags, not saved).
 pub const F_TRANSITIONS: [u32; 4] = [0x9a95_06e7, 0xf863_3c7f, 0xf969_89b6, 0xe19d_fdd6];
-/// Of the event manager (the named location `state.eventMgr` holds it): the event that plays now.
-pub const EVENT_PLAYING: Field<u64> = Field::new(104);
 
 // ---- a despawn's respawn record ----
 

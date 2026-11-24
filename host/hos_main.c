@@ -496,20 +496,30 @@ static void user_named_early(int argc, char **argv) {
         if (!strcmp(argv[i], "--romfs") || !strcmp(argv[i], "--compile-shaders") || hos_prepare_arg_switch(argv[i])) i++;
     }
 }
-/* (longshot, linux) The user folder chosen before the process sandbox (host/sandbox_linux.c), as game_main would choose it for
-   a game started with nothing beside its image.bin: saves_dir's, whose move of an older build's user/ into
-   $XDG_DATA_HOME/longshot must run before the sandbox (the confined game may write the folders inside that folder, never the
-   folder itself). game_main keeps it; --user, an image named or --prepare-shaders leave the choice to game_main. Its log
-   lines go to the stderr the game was started with: the log is not open yet */
+/* (longshot) The user folder chosen before the process sandbox (host/sandbox_linux.c, host/sandbox_windows.c), as game_main
+   would choose it for a game started with nothing beside its image.bin: saves_dir's, whose move of an older build's user/
+   into $XDG_DATA_HOME/longshot or %APPDATA%\Longshot must run before the sandbox (the confined game may write the folders
+   inside that folder, never the folder itself), and whose folder the sandbox grants. game_main keeps it; --user, an image
+   named or --prepare-shaders leave the choice to game_main. On Windows the confined game, started again by the broker,
+   takes the folder the broker chose and granted (LONGSHOT_SANDBOX_USER) rather than choosing again from inside the
+   container. Its log lines go to the stderr the game was started with: the log is not open yet */
 static void user_dir_early(int argc, char **argv) {
-    static char beside[MAX_PATH];
+    static char beside[HOS_PATH_CAP];
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--user") || !strcmp(argv[i], "--prepare-shaders")) return;
         if ((!strcmp(argv[i], "--romfs") || !strcmp(argv[i], "--compile-shaders") || hos_prepare_arg_switch(argv[i])) && i + 1 < argc) i++;
         else if (strcmp(argv[i], "--trace")) return;   /* (an image named: game_main's choice) */
     }
-    char dir[MAX_PATH], image[MAX_PATH + 16];
-    const DWORD len = hos_game_path_a(dir, MAX_PATH);
+#ifdef _WIN32
+    const char *granted = getenv("LONGSHOT_SANDBOX_USER");
+    if (granted && granted[0] && hos_sandbox_in_container()) {
+        snprintf(beside, sizeof beside, "%s", granted);
+        hos_user_dir = beside;
+        return;
+    }
+#endif
+    char dir[HOS_PATH_CAP], image[HOS_PATH_CAP + 16];
+    const DWORD len = hos_game_path_a(dir, HOS_PATH_CAP);
     char *slash = len ? strrchr(dir, SEP) : NULL;
     if (!slash) return;
     *slash = 0;
@@ -686,7 +696,7 @@ static int env_line_allowed(const char *name, const char *value) {
        host/sandbox_windows.c) must not be able to turn the next run's sandbox off through a file; only the real environment
        does (docs/dev/reference/sandbox.md) */
     if (!strcmp(name, "HOS_SANDBOX") || !strcmp(name, "LONGSHOT_BROKER_FD") || !strcmp(name, "LONGSHOT_BROKER_PIPE") ||
-        !strcmp(name, "LONGSHOT_SANDBOX_NOTE"))
+        !strcmp(name, "LONGSHOT_SANDBOX_NOTE") || !strcmp(name, "LONGSHOT_SANDBOX_USER"))
         return 0;
     /* (longshot) nor the libraries SDL loads by name (SDL_VULKAN_LIBRARY, SDL_OPENGL_LIBRARY, SDL_VIDEO_GL_DRIVER,
        SDL_VIDEO_EGL_DRIVER...): a bare file name is looked for beside the game and in the current folder on Windows */
@@ -1050,6 +1060,7 @@ static int game_main(int argc, char **argv) {
        preparation, which runs no game; HOS_SANDBOX=0 turns it off */
     {
         user_named_early(argc, argv);
+        user_dir_early(argc, argv);    /* (the saves' folder chosen and moved into before it is granted: %APPDATA%\Longshot) */
         (void)hos_save_dir_choose();   /* (the save folder made before its rule: game_main refuses an unusable one) */
         const int sandbox = hos_sandbox_start(argc, argv);
         if (sandbox < 0) return 1;

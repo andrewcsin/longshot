@@ -70,6 +70,7 @@
 void hos_language_txt_ensure(void);   /* (host/nn_applet.c) */
 #define LIST_MAX (1u << 20)                /* (a list's text at most: api::loader::list::LIST_MAX) */
 const char *hos_nfc_dir(void);        /* (host/nn_nfp.c) */
+extern const char *hos_user_dir;     /* (host/nn_fs.c: the saves' folder hos_main.c user_dir_early chose, before this) */
 
 static int confined, network_closed, exit_code;
 static char said[SBXW_NOTE_MAX + 1024];
@@ -238,6 +239,7 @@ static int in_app_container(void) {
     CloseHandle(t);
     return ok && v;
 }
+int hos_sandbox_in_container(void) { return in_app_container(); }
 /* how many capabilities the token holds: 0 is no network (internetClient and the private network's are capabilities); -1 not known */
 static int token_capabilities(void) {
     HANDLE t = NULL;
@@ -346,6 +348,7 @@ static int revoke(const char *path, PSID sid) {
 /* ---- the folders, as the game will find them ---- */
 typedef struct {
     const char *user, *romfs, *image;
+    int user_chosen;   /* (the user folder is the one the game chooses itself, not --user's: the confined game is told it) */
 } Found;
 static void found_of(int argc, char **argv, const char *game, Found *f) {
     const char *user = NULL, *image = NULL, *romfs = NULL;
@@ -358,8 +361,12 @@ static void found_of(int argc, char **argv, const char *game, Found *f) {
     }
     memset(f, 0, sizeof *f);
     const int beside = !image && exists(keep("%s\\image.bin", game));
-    /* (as hos_main.c's game_main: --user, else the game folder's user\ when started with nothing, else user\ in the working folder) */
-    f->user = user ? whole(user) : beside ? keep("%s\\user", game) : whole("user");
+    /* (as hos_main.c's game_main: --user, else, started with nothing, the saves' own folder user_dir_early chose before this
+       (saves_dir's: %APPDATA%\Longshot, or the game folder's user\ it kept), else user\ in the working folder) */
+    f->user = user ? whole(user)
+            : beside ? (hos_user_dir && *hos_user_dir ? whole(hos_user_dir) : keep("%s\\user", game))
+                     : whole("user");
+    f->user_chosen = !user && beside;
     f->romfs = romfs ? whole(romfs) : beside ? keep("%s\\romfs", game) : NULL;
     f->image = image ? whole(image) : NULL;
 }
@@ -490,7 +497,7 @@ static wchar_t *child_env(const char *const *sets) {
 }
 
 /* the game in the AppContainer, started: its process (and *job), NULL with why */
-static HANDLE start_confined(PSID sid, const char *temp, const char *pipe_name, HANDLE *job, const char **why) {
+static HANDLE start_confined(PSID sid, const char *temp, const char *user, const char *pipe_name, HANDLE *job, const char **why) {
     static char reason[160];
     *job = CreateJobObjectW(NULL, NULL);
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION lim;
@@ -502,13 +509,17 @@ static HANDLE start_confined(PSID sid, const char *temp, const char *pipe_name, 
         return *why = "the job object could not be made", NULL;
     }
     static char set_pipe[SBXW_PIPE_MAX + 32], set_note[SBXW_NOTE_MAX + 32], set_tmp[SBXW_PATH_MAX + 8], set_temp[SBXW_PATH_MAX + 8];
+    static char set_user[SBXW_PATH_MAX + 32];
     snprintf(set_pipe, sizeof set_pipe, "LONGSHOT_BROKER_PIPE=%s", pipe_name);
     snprintf(set_note, sizeof set_note, "LONGSHOT_SANDBOX_NOTE=%.*s", (int)(said_n < SBXW_NOTE_MAX ? said_n : SBXW_NOTE_MAX), said);
-    const char *sets[5] = {set_pipe, set_note, NULL, NULL, NULL};
+    const char *sets[6] = {set_pipe, set_note, NULL, NULL, NULL, NULL};
+    int nset = 2;
     if (temp && is_dir(temp)) {
         snprintf(set_tmp, sizeof set_tmp, "TMP=%s", temp), snprintf(set_temp, sizeof set_temp, "TEMP=%s", temp);
-        sets[2] = set_tmp, sets[3] = set_temp;
+        sets[nset++] = set_tmp, sets[nset++] = set_temp;
     }
+    /* (the user folder the game chose and this process granted: the confined game keeps it, hos_main.c user_dir_early) */
+    if (user && snprintf(set_user, sizeof set_user, "LONGSHOT_SANDBOX_USER=%s", user) < (int)sizeof set_user) sets[nset++] = set_user;
     wchar_t *envblock = child_env(sets);
     wchar_t exe[MAX_PATH * 4];
     const DWORD exe_n = GetModuleFileNameW(NULL, exe, MAX_PATH * 4);   /* (the real one: bin\longshot.exe, not hos_game_path_w's) */
@@ -660,7 +671,7 @@ static int relaunch(int argc, char **argv, const char *game, const char **why) {
     say("sandbox: confined (an AppContainer with no capabilities: no network; the game folder read, its own folders written; "
         "HOS_SANDBOX=0 turns it off, for debugging; docs/dev/reference/sandbox.md)");
     HANDLE job = NULL;
-    HANDLE game_process = start_confined(sid, f.user ? keep("%s\\temp", f.user) : NULL, name, &job, why);
+    HANDLE game_process = start_confined(sid, f.user ? keep("%s\\temp", f.user) : NULL, f.user_chosen ? f.user : NULL, name, &job, why);
     if (!game_process) {
         said_n = before, said[said_n] = 0;   /* (not confined after all) */
         CloseHandle((HANDLE)pipe);

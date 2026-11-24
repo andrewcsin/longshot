@@ -501,6 +501,17 @@ def test_source():
           "the broker's pipe and the note are refused from longshot_env.txt")
     table = (ROOT / "gpu/vk/switches.def").read_text(encoding="utf-8")
     check("SW(LONGSHOT_BROKER_PIPE," in table and "SW(LONGSHOT_SANDBOX_NOTE," in table, "the new variables have their rows")
+    # (the saves' folder: chosen (and an older user\ moved into it) before the grants, the confined game told the one granted)
+    check(win_main.index("user_dir_early(argc, argv);") < at, "the saves' folder is chosen before the sandbox grants it")
+    check('"LONGSHOT_SANDBOX_USER"' in allowed and "SW(LONGSHOT_SANDBOX_USER," in table,
+          "the granted user folder's variable is refused from longshot_env.txt and has its row")
+    early = block(main, "static void user_dir_early(int argc, char **argv) {")
+    check('getenv("LONGSHOT_SANDBOX_USER")' in early and "hos_sandbox_in_container()" in early,
+          "the confined game keeps the user folder the broker granted")
+    sbx = (ROOT / "host/sandbox_windows.c").read_text(encoding="utf-8")
+    found = block(sbx, "static void found_of(int argc, char **argv, const char *game, Found *f) {")
+    check("hos_user_dir && *hos_user_dir ? whole(hos_user_dir)" in found, "the sandbox grants the user folder the game chose")
+    check('"LONGSHOT_SANDBOX_USER=%s"' in sbx, "the broker tells the confined game the user folder it granted")
     if (ROOT / "host/broker_net.c").exists():   # (mods' network engine: in the tree once the network's port lands)
         net = (ROOT / "host/broker_net.c").read_text(encoding="utf-8")
         link = block(net, "BNetLink *bnet_link_open(void) {")

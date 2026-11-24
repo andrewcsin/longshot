@@ -36,7 +36,7 @@ The log says, near its top, what was done: one `sandbox: allowed ...` line per r
 then `sandbox: confined` or what was not.
 
 A mod's author runs it under the rules players run it under: the sandbox is the default. Nor can `longshot_env.txt` set
-the broker's own variables (`LONGSHOT_BROKER_FD`, `LONGSHOT_BROKER_PIPE`, `LONGSHOT_SANDBOX_NOTE`, which the game sets
+the broker's own variables (`LONGSHOT_BROKER_FD`, `LONGSHOT_BROKER_PIPE`, `LONGSHOT_SANDBOX_NOTE`, `LONGSHOT_SANDBOX_USER`, which the game sets
 for a restart, the crash window and the confined game) or the control bridge's (`HOS_CONTROL*`).
 
 **When something stops working only with the sandbox on**, run once with `HOS_SANDBOX=0`: if that fixes it, the game needs
@@ -221,7 +221,7 @@ again (`SetNamedSecurityInfoW`; the confined game cannot grant itself anything).
 | Read (and run) | Written |
 |---|---|
 | the game folder, and what is in it (`bin\`, `system_mods\`, `mods\`, `image.bin`, `longshot_romfs.idx`); never written | the game folder's `cache\`, `logs\`, `bug-reports\`, `modcache\`, `perf_pending\`, `perf_sent\`, `user\` |
-| your `.nup`, read alone; a `--romfs`, an image or `HOS_MODS` elsewhere; `HOS_ENV_FILE`, `SDL_GAMECONTROLLERCONFIG_FILE`; `mods-trust.json` beside `mods.json`, read alone (the broker only takes grants back in it); DLSS's runtime (`%LOCALAPPDATA%\Longshot\ngx`, `RX_VK_DLSS_DIR`) | the user folder's (`--user`, the launcher's `%APPDATA%\Longshot`, else the game folder's `user\`) `save\`, `save-work\`, `temp\`, `cache\`, `nfc\`, `recordings\`, `logs\`, `modcache\`, `modstore\`; the user folder itself is only listed (the launcher keeps its own `launcher\` there); with `HOS_SAVE_DIR`, that folder's `save\`, `save-work\` and `modstore\` the same, the folder itself listed |
+| your `.nup`, read alone; a `--romfs`, an image or `HOS_MODS` elsewhere; `HOS_ENV_FILE`, `SDL_GAMECONTROLLERCONFIG_FILE`; `mods-trust.json` beside `mods.json`, read alone (the broker only takes grants back in it); DLSS's runtime (`%LOCALAPPDATA%\Longshot\ngx`, `RX_VK_DLSS_DIR`) | the user folder's (`--user`, else `%APPDATA%\Longshot`, the launcher's and the place an older build's `user\` is moved to before the sandbox starts; the game folder's `user\` only when it is kept there, and the confined game is told the folder granted, `LONGSHOT_SANDBOX_USER`) `save\`, `save-work\`, `temp\`, `cache\`, `nfc\`, `recordings\`, `logs\`, `modcache\`, `modstore\`; the user folder itself is only listed (the launcher keeps its own `launcher\` there); with `HOS_SAVE_DIR`, that folder's `save\`, `save-work\` and `modstore\` the same, the folder itself listed |
 | what every AppContainer may read: Windows, Program Files, the drivers (`ALL APPLICATION PACKAGES`) | the settings file, `mods.json` (as on Linux), the mods' items journal in the user folder and the game folder's `language.txt`, written in place (made first when missing) |
 | | the drivers' shader caches under `%LOCALAPPDATA%`: `NVIDIA\DXCache`, `NVIDIA\GLCache`, `AMD\VkCache`, `AMD\DxCache`, `AMD\DxcCache`, `Intel\ShaderCache`, `D3DSCache`; the renderer's shader store (`%LOCALAPPDATA%\Longshot\shaders`, or `LONGSHOT_SHADER_STORE`); the NFC tags' folder (`%LOCALAPPDATA%\Longshot\nfc`, or `LONGSHOT_NFC_DIR`) |
 

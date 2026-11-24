@@ -73,8 +73,6 @@ pub struct LogFacts {
     pub device_lost: bool,
     /// Vulkan listed no GPU at all, and why.
     pub no_gpu: Option<NoGpu>,
-    /// The game refused to start (`start refused: ...`: refuse_start, save_dir_unusable): no crash.
-    pub refused: bool,
     /// The log's version line.
     pub version: String,
     /// The device chosen.
@@ -249,9 +247,6 @@ impl LogFacts {
         }
         if has("device lost") || has("VK_ERROR_DEVICE_LOST") {
             self.device_lost = true;
-        }
-        if has("start refused:") {
-            self.refused = true;
         }
         if self.version.is_empty()
             && let Some(v) = after("] longshot ")
@@ -503,18 +498,12 @@ pub struct Exit {
     pub code: Option<u32>,
 }
 
-/// The exit code that asks the builder for a rebuild (the Mods tab turned a code mod on): never a crash.
-pub const REBUILD: u32 = 122;
-/// The exit code of a start the game refused (`start refused: ...` in its log): never a crash.
-pub const REFUSED: u32 = 3;
-
-/// What to say once the game has ended. A rebuild asked for (exit [`REBUILD`]) or a refused start (exit [`REFUSED`]
-/// with its `start refused:` line) says nothing. A crash record of the run: it crashed, whatever came before it, a quit
+/// What to say once the game has ended. A normal exit (0) and a quit are not crashes. A crash record of the run: it crashed, whatever came before it, a quit
 /// included. A start the log says could not go on before a save was loaded: that, a quit included. An unclean end (the
 /// run's marker left with no crash record: killed, out of memory): only when the player had not asked to quit and the
 /// exit code (where there is one) is not 0. Anything else says nothing; nor does a run another took the place of.
 pub fn verdict(r: &Record, f: &LogFacts, exit: Exit, replaced: bool) -> Verdict {
-    if replaced || exit.code == Some(REBUILD) || (exit.code == Some(REFUSED) && f.refused) {
+    if replaced {
         return Verdict::Quiet;
     }
     if r.kind == Kind::Crash {

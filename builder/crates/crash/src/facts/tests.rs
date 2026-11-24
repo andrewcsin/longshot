@@ -451,18 +451,17 @@ fn crash_unclean_quit_clean_and_failed_starts() {
 }
 
 #[test]
-fn not_crashes_a_rebuild_a_refused_start() {
+fn a_normal_exit_is_no_crash() {
     let none = Record::default();
-    let crash = record("crash", &[("reason", "unhandled exception")]);
     let unclean = record("unclean", &[("reason", "ended without a clean exit")]);
-    let refused = facts(&["[hos host] start refused: the saves folder can't be written (save_dir_unusable)"]);
     let failed = facts(&["cannot open /g/image.bin"]);
-    assert_eq!(v(&crash, &facts(&[]), Some(REBUILD)).0, Verdict::Quiet, "exit 122: a rebuild asked for");
-    assert_eq!(v(&unclean, &facts(&[]), Some(REBUILD)).0, Verdict::Quiet);
-    assert_eq!(v(&none, &refused, Some(REFUSED)).0, Verdict::Quiet, "exit 3 with its start refused: line");
-    assert_eq!(v(&unclean, &refused, Some(REFUSED)).0, Verdict::Quiet);
-    assert_eq!(v(&unclean, &facts(&[]), Some(REFUSED)).0, Verdict::Unclean, "exit 3 alone is no refusal");
-    assert_eq!(v(&none, &failed, Some(REFUSED)).0, Verdict::Start, "exit 3 without the line: its failed start");
+    // (exit 0 with nothing left behind: nothing said; an unclean marker with exit 0: still nothing)
+    assert_eq!(v(&none, &facts(&[]), Some(0)).0, Verdict::Quiet);
+    assert_eq!(v(&unclean, &facts(&[]), Some(0)).0, Verdict::Quiet);
+    // (no code, or another: unclean; a start that failed: its own verdict, whatever the code)
+    assert_eq!(v(&unclean, &facts(&[]), Some(1)).0, Verdict::Unclean);
+    assert_eq!(v(&unclean, &facts(&[]), None).0, Verdict::Unclean);
+    assert_eq!(v(&none, &failed, Some(3)).0, Verdict::Start);
 }
 
 #[test]

@@ -5,8 +5,7 @@
 //! start ([`at_start`]).
 //!
 //! - [`after_run`]: once the game has ended, its record (a marker it left made into an unclean record), its log, the
-//!   verdict, when and why: a [`Shown`] to show, or None to say nothing (a clean end, a quit, exit 122's rebuild, exit
-//!   3's `start refused:`).
+//!   verdict, when and why: a [`Shown`] to show, or None to say nothing (a normal exit or a quit).
 //! - [`at_start`]: a record of an earlier run nobody showed (a day old at most).
 //! - [`flow::show`]: the window's pages, through a [`flow::Pages`] (the `ui` crate's window); [`Shown::text`] when
 //!   there is no window.

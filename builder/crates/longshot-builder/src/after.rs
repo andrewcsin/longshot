@@ -8,7 +8,7 @@
 //! - `text`, `recomplauncher`: what happened and where the record is, on stderr.
 //! - `json`: a `crash` event (docs/dev/reference/build-events.md).
 //!
-//! Not a crash: exit 122 (a rebuild: play's restart), exit 3 with its `start refused:` line, a quit. A record nobody
+//! Not a crash: a normal exit (0), a quit. A record nobody
 //! showed is shown at play's start ([`at_start`]).
 //!
 //! A build that failed: the error window under `user` has Send report (its report shown in full first: crash's

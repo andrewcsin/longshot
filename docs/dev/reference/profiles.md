@@ -91,18 +91,10 @@ The switch comes from the real environment: `longshot_env.txt` cannot set it (it
 keeps saves where it is told: `longshot_version.txt`'s `features=` lists `profile` (`game/features.txt`, [the game
 folder](builder.md#the-game-folder)). `save_dir`, which said the game took `HOS_SAVE_DIR`, is gone with that switch.
 
-## A refused start
+## An unusable profile folder
 
-A saves folder the game cannot use (the profile's: not a whole path, it cannot be made, or the
-game cannot write there) refuses the start rather than play on other saves (`host/hos_main.c` `refuse_start`):
-
-- the log's line `start refused: save_dir_unusable: <why>`, where `<why>` names the folder (`the profile's saves
-  folder <folder>: ...`, then `is not a whole path ...`, `the folder could not be made`,
-  `its save folder could not be made`, `the game cannot write there`);
-- `longshot: save_dir_unusable: <why>` on stderr;
-- a plain message, unless `HOS_HEADLESS`;
-- a clean end with exit status **3**: no crash record, and the crash window says nothing.
-
-Exit status 3 alone is not a refused start (a fatal error in `host/hos_thread.c` ends with 3 too, with a crash
-record): a launcher or the builder takes a run as refused, never a crash, when it ended with 3 **and** its log has the
-`start refused: ` line.
+The builder makes the profile's folders before it starts the game (`build_driver::play::prepare_profile`: the profile
+itself, `mods/`, `saves/save`, `saves/save-work`) and tries each for writing. One it can't use is the builder's to say:
+the `profile_unwritable` error (an event with `--output json`, a message box with `--output user`, exit status 121) names
+the folder and why, and the game is not started. A saves folder the game still can't use is a plain fatal error of the
+game's, never a fall back to another profile's saves.

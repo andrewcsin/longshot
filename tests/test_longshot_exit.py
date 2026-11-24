@@ -1,5 +1,4 @@
-"""The game's side of play (docs/dev/reference/build.md, "Play: the version folder and the profile"): the rebuild exit
-code the game and longshot-builder share (host/longshot_exit.h, build_driver::play::REBUILD_EXIT), the hand-over of
+"""The game's side of play (docs/dev/reference/build.md, "Play: the version folder and the profile"): the hand-over of
 a game started by itself in a version folder's game folder to the builder two folders up (longshot_handover, checked by
 behaviour on made-up paths; hos_main.c's use of it, by source), and the profile's paths and start slot as the game
 takes them from LONGSHOT_PROFILE (host/longshot_profile.h: by behaviour, the start slot by launcher_profile's rule;
@@ -94,7 +93,6 @@ int main(void) {
     assert(!wcscmp(longshot_cmdline_tail(L"longshot.exe\t-w"), L"-w"));
     assert(!wcscmp(longshot_cmdline_tail(L"longshot.exe"), L""));
     assert(!wcscmp(longshot_cmdline_tail(L"\"C:\\unclosed"), L""));
-    assert(LONGSHOT_EXIT_REBUILD == 122);
     /* (the profile's saves, settings and file: from LONGSHOT_PROFILE, a separator at its end left out) */
     static char saves[64];
     assert(longshot_profile_saves("/p/ann", '/', saves, sizeof saves) && !strcmp(saves, "/p/ann/saves"));
@@ -125,12 +123,14 @@ def sources():
     """The code agrees with itself: the builder's exit code, the variable and the builders' names"""
     header = (ROOT / "host" / "longshot_exit.h").read_text(encoding="utf-8")
     play = (ROOT / "builder" / "crates" / "build-driver" / "src" / "play.rs").read_text(encoding="utf-8")
-    code = re.search(r"#define LONGSHOT_EXIT_REBUILD (\d+)", header).group(1)
-    if f"pub const REBUILD_EXIT: i32 = {code};" not in play:
-        raise SystemExit("build_driver::play::REBUILD_EXIT is not host/longshot_exit.h's LONGSHOT_EXIT_REBUILD")
-    var = re.search(r'#define LONGSHOT_STARTED_BY "([A-Z_]+)"', header).group(1)
-    if f'pub const STARTED_BY: &str = "{var}";' not in play:
-        raise SystemExit("build_driver::play::STARTED_BY is not host/longshot_exit.h's")
+    # (a game the builder started has its channel and never hands over: the one variable, the builder's)
+    if f"getenv({'LONGSHOT_BUILDER_CHANNEL'})" not in (ROOT / "host" / "hos_main.c").read_text(encoding="utf-8"):
+        raise SystemExit("hos_main.c: the hand-over is not keyed on LONGSHOT_BUILDER_CHANNEL")
+    for gone in ("LONGSHOT_EXIT_REBUILD", "LONGSHOT_STARTED_BY"):
+        if gone in header:
+            raise SystemExit(f"host/longshot_exit.h: {gone} is gone: restart_to_apply is over the channel")
+    if "REBUILD_EXIT" in play or "STARTED_BY" in play:
+        raise SystemExit("build_driver::play still has the exit code or the variable the channel replaced")
     if '#define LONGSHOT_BUILDS "builds"' not in header or 'pub const BUILDS: &str = "builds";' not in play:
         raise SystemExit("the version folder's builds/ is not the same on both sides")
     names = (ROOT / "builder" / "crates" / "longshot-builder" / "src" / "play.rs").read_text(encoding="utf-8")

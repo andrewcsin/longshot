@@ -32,7 +32,7 @@ void hos_tracy_start(void) {
 #include "game_layout.h"
 #include "options_path.h"
 #include "save_dir.h"       /* (the profile's saves/: the run's save folder, refused at the start when unusable) */
-#include "longshot_exit.h"   /* (the rebuild exit code and the hand-over to a version folder's builder) */
+#include "longshot_exit.h"   /* (the hand-over to a version folder's builder) */
 #include "prepare_args.h"   /* (the supervised --prepare-shaders run's arguments) */
 #include "hos_wide_size.h"   /* (the widescreen picture's size, shared with the Insert menu) */
 #include "ws_floor.h"        /* (the game's memory kept in RAM: HOS_WS_FLOOR_MB) */
@@ -2166,34 +2166,6 @@ static char driver_env_said[1024];
 static void driver_env_log(void) {
     if (driver_env_said[0]) hos_log("%s", driver_env_said);
 }
-/* (longshot) A start the launcher, the builder or the player set up wrong (the save folder unusable): said in the log
-   (`start refused: <code>: <why>`, the line a launcher and the builder key on with the exit code), on stderr and in a
-   plain message unless headless, then a clean end with exit code 3: no crash record, the run's marker removed, so the
-   builder's crash window says nothing (builder/crates/crash/src/facts.rs verdict). Exit code 3 alone is no such refusal
-   (a fatal error's in host/hos_thread.c ends with 3 too, with a record): the line says it. Not hos_fatal, whose crash record made
-   it "Longshot closed unexpectedly" and offered to report a crash that was none */
-#define HOS_EXIT_REFUSED 3
-static void refuse_start(const char *code, const char *why) {
-    hos_log("start refused: %s: %s", code, why);
-    fprintf(stderr, "longshot: %s: %s\n", code, why);
-    hos_log_flush();
-    if (!env_on("HOS_HEADLESS")) {
-        char text[1600];
-        snprintf(text, sizeof text,
-                 "Longshot didn't start: %s.\n\nThis profile's save folder must be one Longshot can make and write. Move "
-                 "the profile to a folder you can write, or choose another in your launcher. Longshot did not start with "
-                 "other saves instead, so no other profile's saves were touched.", why);
-#ifndef _WIN32
-        int hos_sdl_load(void);
-        hos_sdl_load();   /* (host/posix MessageBoxA shows it through SDL) */
-#endif
-        MessageBoxA(NULL, text, "Longshot", MB_OK | MB_ICONWARNING);
-    }
-    void hos_crash_clean_end(void);
-    hos_crash_clean_end();   /* (the run's marker removed, as a quit's: no unclean end either) */
-    ExitProcess(HOS_EXIT_REFUSED);
-}
-
 /* (longshot) The profile's start slot (host/longshot_profile.h): with LONGSHOT_PROFILE, its profile.json's start_slot
    handed on to the game's side as HOS_START_SLOT (0-99), the slot the run starts on. The profile is its one source: a
    HOS_START_SLOT the environment or longshot_env.txt brought is taken away first, so the run starts on the profile's slot
@@ -2303,7 +2275,7 @@ static void hand_over(int argc, char **argv) {
     static char game[HOS_PATH_CAP], builder[HOS_PATH_CAP];
     const DWORD n = hos_game_path_a(game, HOS_PATH_CAP);
     if (!n || n >= HOS_PATH_CAP ||
-        !longshot_handover(game, getenv(LONGSHOT_STARTED_BY), argc, argv, hand_over_is_file, LONGSHOT_BUILDER_NAME,
+        !longshot_handover(game, getenv(LONGSHOT_BUILDER_CHANNEL), argc, argv, hand_over_is_file, LONGSHOT_BUILDER_NAME,
                            builder, sizeof builder))
         return;
 #ifdef _WIN32
@@ -2552,9 +2524,15 @@ static int game_main(int argc, char **argv) {
         hos_hle_stats_start();
     }
     if (!hos_user_dir) hos_user_dir = "user";
-    /* (longshot) The run's save folder (host/save_dir.h): the profile's saves/ (LONGSHOT_PROFILE). An unusable folder
-       refuses the start, and never falls back to the user folder's saves, which may be another profile's */
-    if (!hos_save_dir_choose()) refuse_start("save_dir_unusable", hos_save_dir_refused());
+    /* (longshot) The run's save folder (host/save_dir.h): the profile's saves/ (LONGSHOT_PROFILE). An unusable folder is a
+       plain fatal error (the builder makes and tries the profile's folders before it starts the game, and says so itself),
+       and never falls back to the user folder's saves, which may be another profile's */
+    if (!hos_save_dir_choose()) {
+        hos_log("fatal: the save folder can't be used: %s", hos_save_dir_refused());
+        fprintf(stderr, "longshot: the save folder can't be used: %s\n", hos_save_dir_refused());
+        hos_log_flush();
+        return 1;
+    }
     if (hos_save_dir_chosen()) hos_log("fs: the saves are kept in %s (%s)", hos_save_dir_chosen(), hos_save_dir_source());
     profile_note_log();
     recover_writes();   /* (what a write of a setting that a kill cut left: before anything reads the settings) */

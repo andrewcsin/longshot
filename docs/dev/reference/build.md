@@ -191,8 +191,12 @@ command first, the builder plays:
 3. `update` only when the check says so (not built, built for no profile, another builder, the profile's copy or
    upscalers changed, the copy itself changed, the shaders to prepare again), shown to a person while it goes on with
    `--output user` ([output](#output)). An update that fails leaves the game it had, which is started.
-4. The game, in its folder, with the player's arguments (all after a `--`), `LONGSHOT_STARTED_BY=builder` and
-   `LONGSHOT_PROFILE=<profile>` (absolute) in its environment; nothing else. The builder waits for it (on Linux SIGTERM
+4. The profile's folders made and tried for writing (`build_driver::play::prepare_profile`: the profile itself, where
+   `settings.ini` goes, `mods/`, and `saves/save` and `saves/save-work`). One that can't be used is said by the builder
+   (`profile_unwritable`: an `error` event, and a message box with `--output user`; exit status 121), and the game is
+   not started.
+5. The game, in its folder, with the player's arguments (all after a `--`), `LONGSHOT_PROFILE=<profile>` (absolute) and
+   `LONGSHOT_BUILDER_CHANNEL` ([the channel](#the-games-channel-to-its-builder)) in its environment; nothing else. The builder waits for it (on Linux SIGTERM
    and SIGINT another program sends the builder are passed on) and exits with its status.
 
 **The launcher.** The builder knows nothing of launchers: no `--launcher`, no variable naming one in the game's
@@ -203,8 +207,8 @@ builder does for a launcher comes from the generic flags it passes (`--output js
 The game takes three things from `LONGSHOT_PROFILE` (`host/longshot_profile.h`, [profiles](profiles.md#playing-a-profile-longshot_profile)):
 its saves in `<profile>/saves/` (`save/`, `save-work/`), its settings in `<profile>/settings.ini`, and the save slot it
 starts on, `profile.json`'s `start_slot`. These three come from the profile alone: no switch and no command line
-names another place (a developer's or a test's run plays a throwaway profile of its own). A saves folder the game cannot make or write refuses the start: exit 3 with
-`start refused: save_dir_unusable: ...` in the log, no crash ([a refused start](profiles.md#a-refused-start)). The rest
+names another place (a developer's or a test's run plays a throwaway profile of its own). The builder makes and tries the profile's folders before it starts the game (step 4 above); a saves folder the
+game cannot make or write after all is a plain fatal error of the game's. The rest
 stays where it is without a profile: the logs and the caches in the game folder (`builds/<build>/logs/`, `cache/`,
 made again by any build), the recordings and the mouse's sensitivity in the per-user place (`%APPDATA%\Longshot`,
 `~/.local/share/longshot`).
@@ -371,12 +375,13 @@ it reads none, in one `info` event; a few file reads, no hashing, no network:
 | `game` | the profile's copy, resolved (`path`), and whether it is there (`exists`) |
 | `upscalers` | the profile's |
 
-### The rebuild exit code
+### Building again for the game
 
-A game that needs a build (the Mods tab turned on a mod with code) exits with **122**, `LONGSHOT_EXIT_REBUILD` in
-`host/longshot_exit.h` (`build_driver::play::REBUILD_EXIT`). The builder that started it then updates the game folder
-and starts the game again with the same arguments, at most 3 times in a row; the fourth 122 is said and is the
-builder's exit status.
+A game that needs a build (the Mods tab turned on a mod with code) says `restart_to_apply` over
+[its channel](#the-games-channel-to-its-builder) and exits normally (0). The builder that started it, told so, then
+updates the game folder and starts the game again with the same arguments, at most 3 times in a row; the fourth ask is
+said and the game's exit status is the builder's. A game that asked and then ended with another status (a crash) is not
+started again. There is no exit code for it.
 
 ### The mod command
 
@@ -431,7 +436,7 @@ builder {"event":"progress","id":7,"fraction":0.4,"text":"..."}
 - The first request is `hello` (`v` the version the game speaks, 1; `id` optional): its answer has the version, the
   builder's stamp and `ops`, the built-in ops and the ones the hook serves.
 - Built in: `hello`; `profile` (the folder, and `name`, `color`, `version`, `game`, `start_slot`, `upscalers`, `mods`);
-  `set_mods`; `restart_to_apply` (the builder notes it; the game then exits 122 as above); `cancel` (`args.id`: stops that
+  `set_mods`; `restart_to_apply` (the builder notes it; the game then exits normally and the builder builds again, [as above](#building-again-for-the-game)); `cancel` (`args.id`: stops that
   pending request, which answers `cancelled`; the answer says whether one was pending). `set_mods` takes `args.mods`, a
   list of `{id, on}`: it changes the order of the profile's mod entries and each one's `on`, nothing else: every other
   key of an entry (`granted`, `version`, `hash`, `path`, ...) stays as it is whatever the request carries, a mod that is
@@ -454,11 +459,11 @@ is dead (Linux) or older than 30 s (everywhere) is stale and taken by the next e
 ### The game started by itself
 
 `builds/<build>/longshot` (or `longshot.exe`) started directly, the builder (`Longshot.x86_64`, `Longshot.exe`) two
-folders up and no `LONGSHOT_STARTED_BY` in its environment, hands over to the builder at its first line: `<builder>
+folders up and no `LONGSHOT_BUILDER_CHANNEL` in its environment, hands over to the builder at its first line: `<builder>
 play -- <its arguments>` (Linux: `exec`; Windows: started, then the game exits), so the folder is checked and the
 default profile used. A game folder with no builder two folders up (a developer's, `dev.py`'s, the Test Farm's), a
 `--prepare-shaders` run, or a game the builder started, runs as it always did (`host/longshot_exit.h`,
-`tests/test_longshot_exit.py`).
+`tests/test_longshot_exit.py`). A game the builder started has its channel, which is what stops it handing over.
 
 ## A builder from source
 

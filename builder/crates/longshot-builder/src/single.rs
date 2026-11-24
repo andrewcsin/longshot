@@ -89,9 +89,7 @@ mod tests {
             assert_eq!(second(o), Second::Refuse, "{o:?}");
         }
         assert!(in_use_text(Path::new("/p/ann")).contains("/p/ann"));
-        assert!(
-            ![0, 1, 2, crate::play::NOT_BUILT, crate::play::FAILED, build_driver::play::REBUILD_EXIT].contains(&IN_USE)
-        );
+        assert!(![0, 1, 2, crate::play::NOT_BUILT, crate::play::FAILED].contains(&IN_USE));
     }
 
     #[test]

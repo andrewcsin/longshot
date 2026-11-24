@@ -8,14 +8,14 @@
 //!   upscalers; the game's saves are its `saves/`.
 //! - The fast check (build_driver::play::check): up to date, the game at once; else an update first, quietly when it is
 //!   short, with a box while it goes on when it is not (a new build, the shaders).
-//! - The game exits with [`play::REBUILD_EXIT`] (it needs a build: a mod's code): an update, then the game again with
-//!   the same arguments, a few times in a row at most.
+//! - The game asks over its channel (`restart_to_apply`, build_driver::channel: it needs a build, a mod's code) and
+//!   exits normally: an update, then the game again with the same arguments, a few times in a row at most.
 //! - No copy in the profile: `--game <file.nup | dump folder>` (and `--upscaler`) writes it; else a message (run Easy
 //!   Setup, or pass `--game`), exit status [`NOT_BUILT`] (a file picker comes with the builder's own windows).
 //!
 //! The game starts in its folder with the game's arguments (every one but this program's own, all after a `--`), with
-//! `LONGSHOT_STARTED_BY=builder` and `LONGSHOT_PROFILE=<the profile>` in its environment (its saves folder the
-//! profile's), and this program waits for it (SIGTERM and SIGINT sent to this program are passed on to it); its exit
+//! `LONGSHOT_PROFILE=<the profile>` and `LONGSHOT_BUILDER_CHANNEL` in its environment (its saves folder the
+//! profile's; the profile's folders made and tried for writing first, `profile_unwritable`), and this program waits for it (SIGTERM and SIGINT sent to this program are passed on to it); its exit
 //! status is this program's. A build or an update that fails, or a game that cannot start, is said on stderr and, with
 //! `--output user` (output.rs), in a message box (Windows; zenity or kdialog on Linux, when there), exit status
 //! [`FAILED`]:
@@ -332,11 +332,10 @@ impl Host for Player<'_> {
         true
     }
 
-    fn start(&mut self, program: &Path, args: &[String], profile: &Path) -> std::io::Result<i32> {
+    fn start(&mut self, program: &Path, args: &[String], profile: &Path) -> std::io::Result<play::Started> {
         let mut c = std::process::Command::new(program);
         c.args(args)
             .current_dir(program.parent().unwrap_or(Path::new(".")))
-            .env(play::STARTED_BY, play::STARTED_BY_BUILDER)
             .env(play::PROFILE_VAR, profile)
             .envs(self.env.iter().map(|(k, v)| (k, v)));
         // (Windows: out of the builder's job, which ends what is in it with the builder; Linux: SIGTERM and SIGINT
@@ -363,14 +362,12 @@ impl Host for Player<'_> {
                 return Err(e);
             }
         };
-        if let Some(ch) = channel {
-            ch.end();
-        }
+        let restart = channel.is_some_and(GameChannel::end);
         if let Some((pid, watch)) = run {
             let paths = crate::after::paths(&crate::after::folder_of(program), profile);
             crate::after::after_game(&paths, pid, started, status, watch.oom());
         }
-        Ok(exit_status(status))
+        Ok(play::Started { status: exit_status(status), restart })
     }
 
     fn too_many_restarts(&mut self) {
@@ -451,16 +448,18 @@ struct GameChannel {
 }
 
 impl GameChannel {
-    /// The game ended: nothing more is served, and what it asked of the builder is noted.
-    fn end(self) {
+    /// The game ended: nothing more is served. Whether it asked to be built again (`restart_to_apply`).
+    fn end(self) -> bool {
         self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
         drop(self.child);
         // (the thread ends with the game's end of the pipe, which closed with it; one that something else holds open is
         // left, not waited for)
-        if let Ok(served) = self.served.recv_timeout(std::time::Duration::from_millis(500))
-            && served.restart_requested
-        {
-            eprintln!("longshot: the game asked to be built again");
+        match self.served.recv_timeout(std::time::Duration::from_millis(500)) {
+            Ok(served) if served.restart_requested => {
+                eprintln!("longshot: the game asked to be built again");
+                true
+            }
+            _ => false,
         }
     }
 }
@@ -579,6 +578,14 @@ pub fn run_with(
         Played::Exited(status) => status,
         Played::UpdateFailed(text) => {
             say(&text, true, true);
+            FAILED
+        }
+        Played::ProfileUnusable(text) => {
+            say(&text, true, true);
+            if crate::output::chosen().format() != build_core::report::Format::Text {
+                build_core::report::Reporter::stdout(crate::output::chosen().format())
+                    .error(&build_core::Error::player("profile_unwritable", text.clone()));
+            }
             FAILED
         }
         Played::StartFailed(why) => {

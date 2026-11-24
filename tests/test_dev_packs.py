@@ -65,7 +65,7 @@ def test_built_covers_what_rust_reads():
     is one packs.BUILT covers: a change there builds the game"""
     named = set()
     for f in (ROOT / "builder" / "crates").rglob("*.rs"):
-        if "/tests/" in f.as_posix() or f.name == "tests.rs":
+        if "/tests/" in f.as_posix() or f.name == "tests.rs" or f.name.endswith("_tests.rs"):   # (a module's tests' file)
             continue
         text = f.read_text(encoding="utf-8", errors="replace")
         named |= set(re.findall(r'root\.join\("([^"]+)"\)', text))

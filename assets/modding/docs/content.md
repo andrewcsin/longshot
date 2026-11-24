@@ -77,8 +77,13 @@ file, and never again in that session:
 What it declares is **data**: the same declarations make the same files on every PC. Longshot keeps them by the content
 of your script files (and by the path, size and time of writing of the mod's other files, the data it may read), so an
 unchanged mod runs no content script at the next start and makes nothing again. A change of
-a script file runs the content module again while the game runs ([hot reload](dev.md#files-content-and-patches)), and
-the files it changes are served from their next load.
+a script file runs the content module again at the next start (this Longshot does not rebuild the file layers while
+the game runs yet: [hot reload](dev.md#files-content-and-patches)). The log says what each mod's content came to, and
+whether its module ran or its kept plan was used:
+
+```
+mods: mooki/rupees: content: 1 actor, 1 item, 1 place (its module run, made now), 4 ms
+```
 
 ## Names: ids and game names
 
@@ -633,6 +638,15 @@ not there is the stage's error (`error`); without it every name is the model `<n
 `enum` flags are in the fake game's flags from the start (`game.flag(name)`), as they are in the game's.
 
 ## What is not yet
+
+Not made by this Longshot yet (its game side is the Rust rewrite's; the C before it made them):
+
+- A new actor's `skin` and `animations`, and the checks of a model of yours against its actor (its textures, its
+  skeleton): the actor is made with the copied actor's look, and the log says the skin is passed over.
+- A [sound](#sounds-the-games-music-replaced) (`sound`): the game's own stream plays.
+- A [tree](behaviour.md#trees) that adds nodes: refused until the game's tree schema is made on your PC.
+
+Not in the game at all yet:
 
 - A new slot in the pause menu (its layout's panes are the game's): an item goes into a slot the game has
   ([`slot: { with }`](#a-slot-and-an-icon-in-the-pause-menu)).

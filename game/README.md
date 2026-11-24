@@ -139,11 +139,14 @@ What stands in for something not in this tree yet, or binds what will move:
 - `longshot-game/src/host.rs` declares the host calls `host-sys` does not mirror yet (`hos_zs_read`,
   `hos_fs_save_root`, `hos_fs_save_end`, `hos_mem_region`, `hos_game_language`); `hos_game_language` is a new export of
   `host/nn_applet.c` (the language it already worked out). They move into `host-sys` with the boundary.
-- The content stage is not run: nothing calls `Services::content_begin`, a mod's content module or
-  `Services::content_end`, so the `content.*` declarations are not reached, `owner/name:id` names do not resolve and
-  `save.flags` is checked nowhere. Typed patches (`patches/`) are not applied either: the file layers serve each mod's
-  `romfs/` alone (`Loader::publish_layers`); `content::patch` is the library, and the C's `host/romfs_merge.c` has no
-  port.
+- The content stage runs at `game_init` (`Loader::content_stage`, `script::ContentModules`) and the merged-file step
+  at the layers' publish (`content::merge`): typed patches, member files and the stage's new packs are made into
+  `modcache/files/`. Not ported with them: several mods' whole copies of one archive are not made one (the last
+  layer's is served whole, `host/mods.c`'s `merge_archives`); a new actor's skin and the checks of a mod's model and
+  animations (the C's `RomfsAssets` makers) are not made, a pack spec's `skin` lines are passed over; the game's
+  behaviour-tree schema (`modcache/ainb-schema.txt`) is not made, so a tree that adds nodes is refused; a
+  `content.sound` is not made (no BWAV writer, below); `modcache/files/` is not swept. None of it has run in the
+  game yet.
 - The rule sites (`rules.lifeHit`, `rules.lifeInit*`, `rules.heal`/`fall`/`rupees`, `rewards.*`, `rules.price*`,
   `rules.bottle`, `actors.write`, `actors.bind`, `actors.answers.*`, `actors.lights`) are placed for the supported
   build, with the C era's rules over a table in the lifter (`builder/crates/edits`' rules), but no game run of this

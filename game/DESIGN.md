@@ -1342,9 +1342,9 @@ hooks generic names (`hos_oot_state` is `game_state`). The Rust exports those na
 | `host/modapi/timers.c`, `dev.c`, `watch.c`, `mod_watch.c/h` | `api::services::{time,dev}`; `api::watch` over the host's `host/mod_watch.c` (`host_sys::watch`), the reload `api::loader::Loader::reload`; the rescan, the layers' rebuild and `reload.c` not yet (Still to port, 4) |
 | `host/modapi/items.c`, `actors.c`, `attach.c`, `spawn.c` | `api::services::{items,actors}` |
 | `host/modapi/rules.c` | `api::services::rules` |
-| `host/modapi/game_events.c`, `text_shown.c`, `worldstate.c`, `world.c`, `travel.c`, `reload.c` | `api::services::{game,world}` |
+| `host/modapi/game_events.c`, `text_shown.c`, `worldstate.c`, `world.c`, `travel.c` | `api::services::{game,world}` (`reload.c`: not yet, above) |
 | `host/modapi/memory.c`, `hooks.c` | `api::services::{memory,hooks}`; the in-place visits through `longshot-game::hosts::InPlaceVisits` and `game_sites::phase::in_place`; `host/game/sites.c`'s `hos_modsite_engine_*` are `chain::add` and `chain::remove_retired` |
-| `host/modapi/gfx.c`, `gfx_world.c`, `recipes.c` | `api::services::gfx` (post-process passes, the world layer, recipes); the renderer's lists in `longshot-game::{post,world}` (`game_post_passes`, `game_post_report`, `game_world_draws`) |
+| `host/modapi/gfx.c`, `gfx_world.c` | `api::services::gfx` (post-process passes, the world layer; `recipes.c` is not ported, nor `host/texture_packs.c`, `host/romfs_merge.c` or `host/bwav_write.c`); the renderer's lists in `longshot-game::{post,world}` (`game_post_passes`, `game_post_report`, `game_world_draws`) |
 | `gpu/vk/fx_spirv.h` (`fx_spirv_check`, `fx_spirv_source`), as the host's check | `longshot-game::spirv` (the renderer keeps its header for its own check) |
 | `host/modapi/audio.c`, `audio_mix.c/h`, `audio_groups.c/h` | `api::services::audio`, `api::services::audio_mix` (`decode`: the WAV reader; `ring`: a streamed voice's ring; `groups`) (ported from untested C) |
 | `host/audio_dsp.h` (the mod API branch's: the biquad, the low pass and the reverb the mods' bus shares with `nn_audio.c`) | `api::services::audio_mix::dsp` (the mods' side; `nn_audio.c` keeps its own) |

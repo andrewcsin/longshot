@@ -1,8 +1,9 @@
 //! `longshot/content` (content.c, content_read.c): the content stage's declarations, the names they gave, and
 //! `content.read`, the game's data as the mods left it.
 //!
-//! **The stage.** A mod's content module runs once while the game starts, before the game opens its first file (the
-//! loader drives it: [`Services::content_begin`], the module run, [`Services::content_end`]). Its calls declare what the
+//! **The stage.** A mod's content module is to run once while the game starts, before the game opens its first file
+//! ([`Services::content_begin`], the module run, [`Services::content_end`]); nothing in the game drives it yet
+//! (game/README.md, Stand-ins), so these are reached by tests alone. Its calls declare what the
 //! mod adds into a `content::plan::Content`; the loader makes the outputs from it. Every mod's declarations are kept for
 //! the session ([`Services::content_added`]), so `items.grant("owner/name:id")`, `actors.list` and the others resolve a
 //! mod's own names ([`Services::content_resolve`]).

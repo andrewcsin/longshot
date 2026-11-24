@@ -4,8 +4,9 @@ A texture pack replaces the game's textures with your own images, at any resolut
 when the game uploads the texture: the game's files, memory and resource size table are not touched, so a pack cannot cause
 the endless loading screens that oversized RomFS textures do, and your images are decoded by Longshot, never by the game.
 
-> **Where this stands.** Longshot reads texture packs and the renderer replaces textures at upload, but no game run has
-> confirmed yet that every texture is recognised (spike S5: [below](#if-a-texture-is-not-replaced)). Packs of authored PNG
+> **Where this stands.** Not in this Longshot: the game side that reads texture packs and recipes is not yet in the
+> Rust game side ([How it works](#how-it-works)), so a pack is not applied. What follows is the format, kept for when it
+> is; no game run has confirmed yet that every texture is recognised (spike S5: [below](#if-a-texture-is-not-replaced)). Packs of authored PNG
 > or uncompressed KTX2 images; a pack may also carry a [recipe](#recipes): render targets sized, and an
 > [upscale recipe](#upscale-recipes), a model the launcher applies to the player's own textures. The game's half of
 > upscale recipes is built (the recipe checked, the runner's job written, its results used); the launcher's runner is not

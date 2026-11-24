@@ -67,6 +67,9 @@ while the game runs: the Mods tab says "Changed while the game runs: ... Restart
 
 ## Files, content and patches
 
+> **Not in this Longshot yet.** The file layers' rebuild while the game runs, the rescan and the map's reload are not
+> in the Rust game side: a change below is logged and applies at the next start. Folder script mods reload as above.
+
 A **folder** mod's files the game serves are rebuilt while it runs too: its `romfs/` files, its
 [typed patches](files.md) (`patches/`: by path, rows, placements, texts) and its [content module](content.md). Once a
 change in such a mod's folder has been still for 0.3 s the game builds the file layers again, on the main thread at the

@@ -133,8 +133,19 @@ What stands in for something not in this tree yet, or binds what will move:
 - `longshot-game/src/host.rs` declares the host calls `host-sys` does not mirror yet (`hos_zs_read`,
   `hos_fs_save_root`, `hos_fs_save_end`, `hos_mem_region`, `hos_game_language`); `hos_game_language` is a new export of
   `host/nn_applet.c` (the language it already worked out). They move into `host-sys` with the boundary.
-- `game_set_confined` stands in for the host's sandbox telling the game it is confined: until the host calls it, a
-  player's script mod starts only with `HOS_SANDBOX=0`.
+- The content stage is not run: nothing calls `Services::content_begin`, a mod's content module or
+  `Services::content_end`, so the `content.*` declarations are not reached, `owner/name:id` names do not resolve and
+  `save.flags` is checked nowhere. Typed patches (`patches/`) are not applied either: the file layers serve each mod's
+  `romfs/` alone (`Loader::publish_layers`); `content::patch` is the library, and the C's `host/romfs_merge.c` has no
+  port.
+- The rule sites (`rules.lifeHit`, `rules.lifeInit*`, `rules.heal`/`fall`/`rupees`, `rewards.*`, `rules.price*`,
+  `rules.bottle`, `actors.write`, `actors.bind`, `actors.answers.*`, `actors.lights`) are not placed: their sites need
+  rules the Rust lifter does not have yet (`builder/crates/sites` knows `mul_f32`, `scale_f32` and `note_u64`). Their
+  features are absent (`has()` false) until a build's site table places them (`game_sites::placed`).
+- Texture packs and upscale recipes (the C's `host/texture_packs.c`, `host/modapi/recipes.c`) and the BWAV writer
+  (`host/bwav_write.c`) are not ported.
+- The unsafe tier's build side: nothing in the builder places a mod's `sites.toml`, `loader::switch::apply` has no
+  caller, and a mod's `exefs/` and `vslot` sites are not built.
 - The game's memory for the mod API (`longshot-game::hosts::Memory`) is `hos_mem_region` and the guest window: the
   image is its code and, after it, data (the host's map does not tell read-only data apart); the heap's and regions'
   extents are not listed. Its reads go through `hos_mem_copy_out` (`host/game_guest.c`), which refuses a page with

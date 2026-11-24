@@ -38,13 +38,17 @@ pub(super) struct RealmModule {
     pub realm: usize,
     /// Its name in the realm (its identifier, made unique there).
     pub name: String,
-    /// The module.
-    pub def: ModuleDef,
-    /// A source module's compiled value (what linking and evaluating take); `None` for a synthetic one.
+    /// The module, once there is one: a synthetic module's at once, a source module's once it is compiled (at a link:
+    /// QuickJS loads a module's imports as it compiles it, so it is compiled while the linker can name them).
+    pub def: Option<ModuleDef>,
+    /// A source module's text until it is compiled ([`Tool::realm_compile`]).
+    pub source: Option<String>,
+    /// A source module's compiled value (what evaluating takes), once compiled; `None` for a synthetic one.
     pub compiled: Option<Val>,
     /// The promise its evaluation gave, once evaluated.
     pub evaluated: Option<Val>,
-    /// Whether its imports are loaded (`realmLink` held), which evaluating needs; a synthetic module has none.
+    /// Whether its imports are loaded (it is compiled: `realmLink` held, or an import of a module linked), which
+    /// evaluating needs; a synthetic module has none.
     pub linked: bool,
 }
 
@@ -187,8 +191,36 @@ impl Tool {
 
     fn realm_load(&self, cx: &Context, realm: usize, name: &str) -> JsResult<ModuleDef> {
         let mid = self.realms.borrow()[realm].as_ref().and_then(|r| r.by_name.get(name).copied());
-        let def = mid.and_then(|mid| self.modules.borrow().get(mid).and_then(Option::as_ref).map(|m| m.def));
-        def.ok_or_else(|| cx.throw_reference(&format!("no module {name} in this context")))
+        let Some(mid) = mid else { return Err(cx.throw_reference(&format!("no module {name} in this context"))) };
+        self.realm_compile(cx, mid)
+    }
+
+    /// The module of record `mid`, a source module compiled first when it is not yet: in its realm's context `cx`,
+    /// during a link (QuickJS loads and resolves its imports as it compiles it, each named by the linker). A module
+    /// that imports one being compiled finds it by its name, before the loader is asked, so a cycle compiles once.
+    pub(super) fn realm_compile(&self, cx: &Context, mid: usize) -> JsResult<ModuleDef> {
+        let (def, source, name) = {
+            let mut modules = self.modules.borrow_mut();
+            let Some(m) = modules.get_mut(mid).and_then(Option::as_mut) else {
+                return Err(cx.throw_type("this module's context is gone (disposed, or a link of it failed)"));
+            };
+            (m.def, m.source.take(), m.name.clone())
+        };
+        if let Some(def) = def {
+            return Ok(def);
+        }
+        let Some(source) = source else {
+            return Err(cx.throw_reference(&format!("no module {name} in this context (its compile failed)")));
+        };
+        // (no borrow held: the compile asks the linker, and this loader, for its imports)
+        let compiled = cx.compile_module(&source, &name)?;
+        let def = cx.module_def(&compiled).ok_or_else(|| cx.throw_internal("not a module"))?;
+        if let Some(m) = self.modules.borrow_mut().get_mut(mid).and_then(Option::as_mut) {
+            m.def = Some(def);
+            m.compiled = Some(compiled);
+            m.linked = true;
+        }
+        Ok(def)
     }
 }
 

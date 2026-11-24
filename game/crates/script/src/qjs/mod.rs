@@ -634,14 +634,6 @@ impl Context {
         Self::status(unsafe { sys::JS_AddPerformance(self.inner.cx) })
     }
 
-    /// A compiled module's imports loaded, all the way down (the hooks' normalize and load), without linking or running
-    /// it. On failure QuickJS frees every module of this context not resolved yet: a value the caller holds of one of
-    /// them must then be forgotten, never dropped.
-    pub fn resolve_module(&self, compiled: &Val) -> JsResult<()> {
-        // SAFETY: a value of this context, borrowed.
-        Self::status(unsafe { sys::JS_ResolveModule(self.inner.cx, compiled.v) })
-    }
-
     /// `import.meta[name] = v` of a module of this context.
     pub fn set_import_meta(&self, m: ModuleDef, name: &str, v: Val) -> JsResult<()> {
         // SAFETY: a module of this context; the meta object is a new reference, owned here.
@@ -1173,7 +1165,8 @@ impl Context {
         self.wrap(unsafe { sys::JS_Eval(self.inner.cx, bytes.as_ptr().cast(), src.len(), n.as_ptr(), flags) })
     }
 
-    /// A module compiled from source (not run): its value, which [`Context::module_def`] reads.
+    /// A module compiled from source (not run): its value, which [`Context::module_def`] reads. QuickJS loads and
+    /// resolves its imports as it compiles it (the hooks' normalize and load), all the way down.
     pub fn compile_module(&self, src: &str, name: &str) -> JsResult<Val> {
         self.eval(src, name, sys::JS_EVAL_TYPE_MODULE | sys::JS_EVAL_FLAG_COMPILE_ONLY)
     }

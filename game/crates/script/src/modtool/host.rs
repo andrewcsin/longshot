@@ -10,9 +10,10 @@
 //!
 //! - `realmNew(name)` -> `[id, global]`; `realmDispose(id)`;
 //! - `realmRun(id, code, filename, timeoutMs)`: a script's completion value (node:vm's `Script.runInContext`);
-//! - `realmModule(id, source, identifier)` -> a module's record (node:vm's `SourceTextModule`: compiled now, a
-//!   `SyntaxError` thrown now); `realmSynthetic(id, exports, identifier)` -> one whose exports are an object's own
-//!   members (`SyntheticModule`, its `init` run by `lib/vm.js` first);
+//! - `realmModule(id, source, identifier)` -> a module's record (node:vm's `SourceTextModule`: its syntax checked now,
+//!   a `SyntaxError` thrown now; compiled at its link, as QuickJS loads a module's imports while it compiles it);
+//!   `realmSynthetic(id, exports, identifier)` -> one whose exports are an object's own members (`SyntheticModule`,
+//!   its `init` run by `lib/vm.js` first);
 //! - `realmLink(record, linker)`: its imports, and theirs, each named by `linker(specifier, importer's identifier,
 //!   attributes)`, which gives a record (or an object whose `__mid` is one) at once;
 //! - `realmEvaluate(record, timeoutMs)` -> the promise of its evaluation (a link error thrown now, as QuickJS links at
@@ -267,13 +268,24 @@ fn push_module(tool: &Tool, cx: &Context, m: RealmModule) -> Val {
 }
 
 fn realm_module(tool: &Rc<Tool>, cx: &Context, args: &[Val]) -> JsResult<Val> {
-    let (id, realm) = realm_arg(tool, cx, args, 0)?;
+    let (id, _) = realm_arg(tool, cx, args, 0)?;
     let source = str_arg(cx, args, 1, "SourceTextModule: the source")?;
     let identifier = if given(cx, args, 2) { cx.to_string_lossy(&args[2])? } else { "vm:module".into() };
+    // (QuickJS would load its imports as it compiles it, and the linker is given at link(): the syntax is checked
+    //  now, as Node's constructor checks it, and the module compiled at its link)
+    if let Some(e) = crate::ts::syntax_error(&source, &identifier) {
+        return Err(cx.throw_syntax(&e));
+    }
     let name = unique_name(tool, id, &identifier);
-    let compiled = realm.compile_module(&source, &name)?;
-    let def = realm.module_def(&compiled).ok_or_else(|| cx.throw_internal("not a module"))?;
-    let m = RealmModule { realm: id, name, def, compiled: Some(compiled), evaluated: None, linked: false };
+    let m = RealmModule {
+        realm: id,
+        name,
+        def: None,
+        source: Some(source),
+        compiled: None,
+        evaluated: None,
+        linked: false,
+    };
     Ok(push_module(tool, cx, m))
 }
 
@@ -287,7 +299,15 @@ fn realm_synthetic(tool: &Rc<Tool>, cx: &Context, args: &[Val]) -> JsResult<Val>
     let name = unique_name(tool, id, &identifier);
     let names: Vec<String> = cx.own_keys(&exports)?.into_iter().filter_map(|k| k.name.ok()).collect();
     let def = realm.new_module(&name, ModuleKind::Own, exports, &names)?;
-    let m = RealmModule { realm: id, name, def, compiled: None, evaluated: None, linked: true };
+    let m = RealmModule {
+        realm: id,
+        name,
+        def: Some(def),
+        source: None,
+        compiled: None,
+        evaluated: None,
+        linked: true,
+    };
     Ok(push_module(tool, cx, m))
 }
 
@@ -311,10 +331,10 @@ fn realm_link(tool: &Rc<Tool>, cx: &Context, args: &[Val]) -> JsResult<Val> {
     if !cx.is_function(&linker) {
         return Err(cx.throw_type("link: a linker function"));
     }
-    if linked {
+    // (a synthetic module, or a source module compiled already, is linked)
+    if linked || compiled.is_some() {
         return Ok(cx.undefined());
     }
-    let Some(compiled) = compiled else { return Ok(cx.undefined()) };
     let rcx = {
         let mut realms = tool.realms.borrow_mut();
         let Some(r) = realms.get_mut(realm).and_then(Option::as_mut) else {
@@ -323,7 +343,7 @@ fn realm_link(tool: &Rc<Tool>, cx: &Context, args: &[Val]) -> JsResult<Val> {
         r.linker = Some(linker);
         r.cx.clone()
     };
-    let resolved = rcx.resolve_module(&compiled);
+    let resolved = tool.realm_compile(&rcx, mid).map(|_| ());
     if let Some(r) = tool.realms.borrow_mut().get_mut(realm).and_then(Option::as_mut) {
         r.linker = None;
         if resolved.is_err() {
@@ -338,9 +358,8 @@ fn realm_link(tool: &Rc<Tool>, cx: &Context, args: &[Val]) -> JsResult<Val> {
             Ok(cx.undefined())
         }
         Err(t) => {
-            // (QuickJS freed every module of the realm not resolved: their values are forgotten, never dropped, and
-            //  no record of the realm is used again)
-            std::mem::forget(compiled);
+            // (QuickJS freed the module whose compile failed, which others of the realm may point at: their values are
+            //  forgotten, never dropped, and no record of the realm is used again)
             let dead: Vec<RealmModule> = {
                 let mut modules = tool.modules.borrow_mut();
                 modules
@@ -360,12 +379,12 @@ fn realm_evaluate(tool: &Rc<Tool>, cx: &Context, args: &[Val]) -> JsResult<Val> 
     if let Some(p) = evaluated {
         return Ok(p);
     }
-    let Some(compiled) = compiled else {
-        return Err(cx.throw_type("evaluate: a synthetic module is evaluated by what imports it"));
-    };
     if !linked {
         return Err(cx.throw_type("evaluate: the module must be linked first (link())"));
     }
+    let Some(compiled) = compiled else {
+        return Err(cx.throw_type("evaluate: a synthetic module is evaluated by what imports it"));
+    };
     let rcx = tool.realms.borrow().get(realm).and_then(Option::as_ref).map(|r| r.cx.clone());
     let Some(rcx) = rcx else { return Err(cx.throw_type("this module's context is gone")) };
     let ms = timeout_arg(cx, args, 1)?;
@@ -381,11 +400,11 @@ fn realm_namespace(tool: &Rc<Tool>, cx: &Context, args: &[Val]) -> JsResult<Val>
     let found =
         tool.modules.borrow().get(mid).and_then(Option::as_ref).map(|m| (m.realm, m.def, m.evaluated.is_some()));
     let Some((realm, def, evaluated)) = found else { return Err(cx.throw_type("this module's context is gone")) };
-    if !evaluated {
+    let (true, Some(def)) = (evaluated, def) else {
         return Err(cx.throw_type(
             "namespace: under the game a module's namespace is there once it is evaluated (evaluate() first)",
         ));
-    }
+    };
     let rcx = tool.realms.borrow().get(realm).and_then(Option::as_ref).map(|r| r.cx.clone());
     let Some(rcx) = rcx else { return Err(cx.throw_type("this module's context is gone")) };
     rcx.module_namespace(def)

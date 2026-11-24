@@ -103,7 +103,9 @@
     "{install}/Longshot/user/save",
     "{install}/Longshot/user/mouse_sens.txt",
     "{local}/longshot/save",
-    "{local}/longshot/mouse_sens.txt"
+    "{local}/longshot/mouse_sens.txt",
+    "{config}/Longshot/save",
+    "{config}/Longshot/mouse_sens.txt"
   ],
   "folders": {
     "saves": [
@@ -114,6 +116,10 @@
       {
         "path": "{local}/longshot/save",
         "if": "{local}/longshot/save"
+      },
+      {
+        "path": "{config}/Longshot/save",
+        "if": "{config}/Longshot/save"
       },
       {
         "path": "{install}/Longshot"

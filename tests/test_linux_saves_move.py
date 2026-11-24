@@ -39,12 +39,13 @@ USER_ID = "5a3c9e1f0b7d24680000000000000001"
 def build(cc, tmp):
     source = (ROOT / "host" / "hos_main.c").read_text(encoding="utf-8")
     start = source.index("static int is_dir(const char *p) {")
-    end = source.index("#endif", source.index("static const char *saves_dir(const char *beside) {"))
+    end = source.index("/* (longshot) What a write of a setting", source.index("static const char *saves_dir(const char *beside) {"))
     program = r'''#include <windows.h>
 #include <stdarg.h>
 #include "hos_atomic_file.h"
 #define SEP '/'
 #define SEP_S "/"
+#define HOS_PATH_CAP MAX_PATH
 static void hos_log(const char *fmt, ...) { va_list ap; va_start(ap, fmt); vprintf(fmt, ap); va_end(ap); putchar(10); }
 ''' + source[start:end] + r'''
 int main(int argc, char **argv) { if (argc != 2) return 2; printf("uses %s\n", saves_dir(argv[1])); return 0; }

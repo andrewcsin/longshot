@@ -328,34 +328,49 @@ static void call_guest(Ctx *c, uint64_t addr, uint64_t sp, const char *what) {
     call_guest_args(c, addr, sp, what);
 }
 
-#ifndef _WIN32
-/* (linux) Saves live in $XDG_DATA_HOME/longshot (~/.local/share/longshot), so a rebuilt game folder still finds them.
+/* (longshot) Saves live outside the game folder, so a rebuilt or updated game folder still finds them: on Linux in
+   $XDG_DATA_HOME/longshot (~/.local/share/longshot); on Windows in %APPDATA%\Longshot, the folder the Longshot Launcher gives
+   every build as --user (LongshotLauncher Core/Saves.cs LongshotRoot), so a game started by itself (RecompLauncher, a shortcut)
+   keeps the same saves. The settings stay where options_path.c puts them (the game folder's longshot_options.ini, which
+   RecompLauncher writes, when there is no --user).
    A user/ folder beside the executable from before is moved there the first time, entry by entry. Anything that
-   cannot be moved keeps the old place. --user still wins.
-   A symbolic link in it, to saves the player keeps elsewhere (a synced folder, another drive), is made again in the
+   cannot be moved keeps the old place, and so does an entry the new place has already (a launcher's saves there: the two
+   are never mixed). --user still wins.
+   (linux) A symbolic link in it, to saves the player keeps elsewhere (a synced folder, another drive), is made again in the
    new place, to the same folder, and never entered. It was moved as it stood, and one written from where it stood
    ("../../saves") then named nothing; from another drive it was copied as the folder it names and delete_tree emptied
    that folder, which is not Longshot's: the next start found the link still here, kept the old place, and showed no
-   saves. A user/ that is a link itself is the player's choice of place, and is used as it is. */
+   saves. A user/ that is a link itself is the player's choice of place, and is used as it is. (Windows) A user\ that is a
+   link or a junction is used as it is too; one in it is not made again, so the old place keeps every entry. */
 static int is_dir(const char *p) {
     const DWORD a = GetFileAttributesA(p);
     return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY);
 }
 static int is_link(const char *p) {
+#ifdef _WIN32
+    /* (a symbolic link or a junction: on Windows the move does not make one again, and an entry that has one stays, with the
+       rest: see saves_dir) */
+    const DWORD a = GetFileAttributesA(p);
+    return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_REPARSE_POINT);
+#else
     struct stat st;
     return lstat(p, &st) == 0 && S_ISLNK(st.st_mode);
+#endif
 }
+#ifdef _WIN32
+static int copy_link(const char *from, const char *to) { (void)from, (void)to; return 0; }   /* (never reached: has_link keeps it) */
+#else
 static const char *move_old, *move_from, *move_new;   /* (the user folder on the move, as realpath names it and as given, and the new place) */
 static int moved_to(char *target, const char *dir) {   /* (a target under dir: named where it will be) */
-    char there[MAX_PATH];
+    char there[HOS_PATH_CAP];
     const size_t n = dir && dir[0] == SEP ? strlen(dir) : 0;
     if (!n || strncmp(target, dir, n) || target[n] != SEP) return 0;
     snprintf(there, sizeof there, "%s%s", move_new, target + n);
-    snprintf(target, MAX_PATH, "%s", there);
+    snprintf(target, HOS_PATH_CAP, "%s", there);
     return 1;
 }
 static int copy_link(const char *from, const char *to) {   /* (to what it names, in full; one that names nothing: as written) */
-    char target[MAX_PATH];
+    char target[HOS_PATH_CAP];
     if (!realpath(from, target)) {
         const ssize_t n = readlink(from, target, sizeof target - 1);
         if (n < 0) return 0;
@@ -366,10 +381,11 @@ static int copy_link(const char *from, const char *to) {   /* (to what it names,
     if (!moved_to(target, move_old)) moved_to(target, move_from);
     return symlink(target, to) == 0;
 }
+#endif
 static int has_link(const char *p) {
     if (is_link(p)) return 1;
     if (!is_dir(p)) return 0;
-    char pattern[MAX_PATH];
+    char pattern[HOS_PATH_CAP];
     snprintf(pattern, sizeof pattern, "%s" SEP_S "*", p);
     WIN32_FIND_DATAA fd;
     HANDLE h = FindFirstFileA(pattern, &fd);
@@ -377,7 +393,7 @@ static int has_link(const char *p) {
     if (h != INVALID_HANDLE_VALUE) {
         do {
             if (!strcmp(fd.cFileName, ".") || !strcmp(fd.cFileName, "..")) continue;
-            char a[MAX_PATH];
+            char a[HOS_PATH_CAP];
             snprintf(a, sizeof a, "%s" SEP_S "%s", p, fd.cFileName);
             found = has_link(a);
         } while (!found && FindNextFileA(h, &fd));
@@ -391,7 +407,7 @@ static int copy_tree(const char *from, const char *to) {
         return hos_atomic_copy_file(from, to);   /* (each file whole under its name, or not there) */
     }
     if (!CreateDirectoryA(to, NULL) && !is_dir(to)) return 0;
-    char pattern[MAX_PATH];
+    char pattern[HOS_PATH_CAP];
     snprintf(pattern, sizeof pattern, "%s" SEP_S "*", from);
     WIN32_FIND_DATAA fd;
     HANDLE h = FindFirstFileA(pattern, &fd);
@@ -399,7 +415,7 @@ static int copy_tree(const char *from, const char *to) {
     if (h != INVALID_HANDLE_VALUE) {
         do {
             if (!strcmp(fd.cFileName, ".") || !strcmp(fd.cFileName, "..")) continue;
-            char a[MAX_PATH], b[MAX_PATH];
+            char a[HOS_PATH_CAP], b[HOS_PATH_CAP];
             snprintf(a, sizeof a, "%s" SEP_S "%s", from, fd.cFileName);
             snprintf(b, sizeof b, "%s" SEP_S "%s", to, fd.cFileName);
             ok = copy_tree(a, b);
@@ -413,14 +429,14 @@ static void delete_tree(const char *p) {
         DeleteFileA(p);
         return;
     }
-    char pattern[MAX_PATH];
+    char pattern[HOS_PATH_CAP];
     snprintf(pattern, sizeof pattern, "%s" SEP_S "*", p);
     WIN32_FIND_DATAA fd;
     HANDLE h = FindFirstFileA(pattern, &fd);
     if (h != INVALID_HANDLE_VALUE) {
         do {
             if (!strcmp(fd.cFileName, ".") || !strcmp(fd.cFileName, "..")) continue;
-            char a[MAX_PATH];
+            char a[HOS_PATH_CAP];
             snprintf(a, sizeof a, "%s" SEP_S "%s", p, fd.cFileName);
             delete_tree(a);
         } while (FindNextFileA(h, &fd));
@@ -429,7 +445,7 @@ static void delete_tree(const char *p) {
     RemoveDirectoryA(p);
 }
 static int save_work_pending(const char *beside) {
-    char pattern[MAX_PATH];
+    char pattern[HOS_PATH_CAP];
     if (snprintf(pattern, sizeof pattern, "%s" SEP_S "save-work" SEP_S "*.journal", beside) >= (int)sizeof pattern) return 1;
     WIN32_FIND_DATAA fd;
     HANDLE h = FindFirstFileA(pattern, &fd);
@@ -438,11 +454,19 @@ static int save_work_pending(const char *beside) {
     return e != ERROR_FILE_NOT_FOUND && e != ERROR_PATH_NOT_FOUND;
 }
 static const char *saves_dir(const char *beside) {
-    static char dir[MAX_PATH];
-    const char *xdg = getenv("XDG_DATA_HOME"), *home = getenv("HOME");
+    static char dir[HOS_PATH_CAP];
     if (is_link(beside)) return beside;
     /* (a pending journal belongs with C; let the next save mount finish recovery before moving C) */
     if (save_work_pending(beside)) return beside;
+#ifdef _WIN32
+    /* (Windows: %APPDATA%\Longshot itself, as the launcher has it; an APPDATA that is no full path: the old place) */
+    const char *appdata = getenv("APPDATA");
+    if (!appdata || !appdata[0] || !(appdata[1] == ':' || (appdata[0] == '\\' && appdata[1] == '\\')) ||
+        snprintf(dir, sizeof dir, "%s\\Longshot", appdata) >= (int)sizeof dir)
+        return beside;
+    CreateDirectoryA(dir, NULL);
+#else
+    const char *xdg = getenv("XDG_DATA_HOME"), *home = getenv("HOME");
     if (xdg && xdg[0] == '/') snprintf(dir, sizeof dir, "%s", xdg);
     else if (home && home[0] == '/') {
         snprintf(dir, sizeof dir, "%s/.local", home);
@@ -452,12 +476,15 @@ static const char *saves_dir(const char *beside) {
     CreateDirectoryA(dir, NULL);
     snprintf(dir + strlen(dir), sizeof dir - strlen(dir), "/longshot");
     CreateDirectoryA(dir, NULL);
+#endif
     if (GetFileAttributesA(dir) == INVALID_FILE_ATTRIBUTES) return beside;
-    char pattern[MAX_PATH];
+    char pattern[HOS_PATH_CAP];
     snprintf(pattern, sizeof pattern, "%s" SEP_S "*", beside);
     int moved = 0, kept = 0;
-    char real[MAX_PATH];
+#ifndef _WIN32   /* (copy_link's: Linux only) */
+    char real[HOS_PATH_CAP];
     move_old = realpath(beside, real), move_from = beside, move_new = dir;
+#endif
     /* (looked at first, then moved: with an entry the new place has already, the old place is kept, and it keeps them all.
        The others used to go all the same, and the game then ran here without them. So does one that cannot go, a copy that
        fails (a full disk): the entries that went before it come back, and a copied one's old place goes only once all are
@@ -470,7 +497,7 @@ static const char *saves_dir(const char *beside) {
         if (h == INVALID_HANDLE_VALUE) return dir;
         do {
             if (!strcmp(fd.cFileName, ".") || !strcmp(fd.cFileName, "..") || !strcmp(fd.cFileName, "save-work") || (move && kept)) continue;
-            char from[MAX_PATH], to[MAX_PATH];
+            char from[HOS_PATH_CAP], to[HOS_PATH_CAP];
             snprintf(from, sizeof from, "%s" SEP_S "%s", beside, fd.cFileName);
             snprintf(to, sizeof to, "%s" SEP_S "%s", dir, fd.cFileName);
             if (!move) {
@@ -478,9 +505,12 @@ static const char *saves_dir(const char *beside) {
                 continue;
             }
             void *more = realloc(went, (n_went + 1) * sizeof *went);
-            char *name = more ? strdup(fd.cFileName) : NULL;
+            char *name = more ? _strdup(fd.cFileName) : NULL;
             if (more) went = more;
             if (!name) kept++;
+#ifdef _WIN32
+            else if (has_link(from)) free(name), kept++;   /* (a link is not made again on Windows: the old place keeps all) */
+#endif
             else if (!has_link(from) && MoveFileExA(from, to, 0)) went[n_went].name = name, went[n_went++].copied = 0;
             else if (copy_tree(from, to)) went[n_went].name = name, went[n_went++].copied = 1;
             else delete_tree(to), free(name), kept++;
@@ -488,7 +518,7 @@ static const char *saves_dir(const char *beside) {
         FindClose(h);
     }
     for (size_t i = 0; i < n_went; i++) {
-        char from[MAX_PATH], to[MAX_PATH];
+        char from[HOS_PATH_CAP], to[HOS_PATH_CAP];
         snprintf(from, sizeof from, "%s" SEP_S "%s", beside, went[i].name);
         snprintf(to, sizeof to, "%s" SEP_S "%s", dir, went[i].name);
         if (!kept) {
@@ -505,28 +535,27 @@ static const char *saves_dir(const char *beside) {
     }
     RemoveDirectoryA(beside);
     if (moved) {
-        char note[MAX_PATH];
+        char note[HOS_PATH_CAP];
         const char *sep = strrchr(beside, SEP);
         snprintf(note, sizeof note, "%.*s" SEP_S "saves-moved.txt", sep ? (int)(sep - beside) : 0, beside);
-        char text[MAX_PATH + 160];
+        char text[HOS_PATH_CAP + 160];
         const int n = snprintf(text, sizeof text, "Longshot's saves are now in\n%s\n\nThey moved there from the user folder that was here.\n", dir);
         if (n > 0 && (size_t)n < sizeof text) hos_atomic_write(note, text, (size_t)n);
         hos_log("saves: moved from %s to %s", beside, dir);
     }
     return dir;
 }
-#endif
 
 /* (longshot) What a write of a setting that a kill cut left (host/hos_atomic_file.h), at the start, before the game reads any
    setting: a "<name>.hosnew" beside the setting. language.txt is the game folder's; mouse_sens.txt is the user folder's; the
    settings file is where options_path.c chose it (the user folder's with --user, HOS_OPTIONS_FILE's, else the game folder's):
    the options' one-time copy into the user folder leaves its stand-in there. */
 static void recover_writes(void) {
-    char path[MAX_PATH];
-    const DWORD len = hos_game_path_a(path, MAX_PATH);
+    char path[HOS_PATH_CAP];
+    const DWORD len = hos_game_path_a(path, HOS_PATH_CAP);
     char *slash = len ? strrchr(path, SEP) : NULL;
     if (slash) {
-        snprintf(slash + 1, (size_t)(path + MAX_PATH - slash - 1), "language.txt");
+        snprintf(slash + 1, (size_t)(path + HOS_PATH_CAP - slash - 1), "language.txt");
         hos_atomic_remove_stale(path);
     }
     if (hos_options_file()[0]) hos_atomic_remove_stale(hos_options_file());
@@ -578,12 +607,12 @@ static int env_line_allowed(const char *name, const char *value) {
     return !strpbrk(value, "/\\") && !drive && value[0] != '~' && strcmp(value, ".") && strcmp(value, "..");
 }
 static void load_longshot_env(void) {
-    char path[MAX_PATH + 32];
+    char path[HOS_PATH_CAP + 32];
     const char *other = getenv("HOS_ENV_FILE");
     if (other && *other) {
         snprintf(path, sizeof path, "%s", other);
     } else {
-        DWORD n = hos_game_path_a(path, MAX_PATH);
+        DWORD n = hos_game_path_a(path, HOS_PATH_CAP);
         while (n && path[n - 1] != 92 && path[n - 1] != 47) n--;
         memcpy(path + n, "longshot_env.txt", 17);
     }
@@ -2037,20 +2066,20 @@ __declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
 /* (longshot) The game's paths are UTF-8 char strings through Windows' A functions and fopen: its manifest (builder/crates/build-compile/src/generated/res.rs)
    makes the process's code page UTF-8, from Windows 10 1903 on. Before that, or with the manifest missing, those take the system's
    ANSI code page, and a folder name it cannot spell (Japanese on a Western Windows, an emoji) comes back as "?": nothing opens and
-   the game closed with no window and no log. The exe's own path through GetModuleFileNameA must name the exe (a name past MAX_PATH
+   the game closed with no window and no log. The exe's own path through GetModuleFileNameA must name the exe (a name past HOS_PATH_CAP
    bytes fails the same way); when it does not, a message says why (none for the builder's --prepare-shaders run: its log has it). */
 static int narrow_paths_ok(int argc, char **argv) {
-    char a[MAX_PATH];
-    const DWORD n = GetModuleFileNameA(NULL, a, MAX_PATH);
-    if (n && n < MAX_PATH && GetFileAttributesA(a) != INVALID_FILE_ATTRIBUTES) return 1;
-    wchar_t w[MAX_PATH * 2] = L"";
-    GetModuleFileNameW(NULL, w, MAX_PATH * 2);
+    char a[HOS_PATH_CAP];
+    const DWORD n = GetModuleFileNameA(NULL, a, HOS_PATH_CAP);
+    if (n && n < HOS_PATH_CAP && GetFileAttributesA(a) != INVALID_FILE_ATTRIBUTES) return 1;
+    wchar_t w[HOS_PATH_CAP] = L"";
+    GetModuleFileNameW(NULL, w, HOS_PATH_CAP);
     fprintf(stderr, "longshot: this folder's path cannot be opened (code page %u, %s): move the game to a folder with a plain name\n",
-            GetACP(), n >= MAX_PATH ? "too long" : "has characters the code page lacks");
+            GetACP(), n >= HOS_PATH_CAP ? "too long" : "has characters the code page lacks");
     int quiet = env_on("HOS_HEADLESS");
     for (int i = 1; i < argc; i++) quiet |= !strcmp(argv[i], "--prepare-shaders");
     if (!quiet) {
-        wchar_t text[MAX_PATH * 2 + 640];
+        wchar_t text[HOS_PATH_CAP + 640];
         _snwprintf(text, sizeof text / sizeof text[0],
                    L"Longshot can't open its files in this folder:\n\n%ls\n\n"
                    L"%ls\n\nMove the game folder somewhere with a shorter name of plain letters and digits (for example C:\\Games\\Longshot), "
@@ -2143,10 +2172,10 @@ static int game_main(int argc, char **argv) {
                 (getenv("SteamGameId") || getenv("SteamAppId")) && !isatty(STDIN_FILENO))
 #endif
             ) {
-            char path[MAX_PATH + 32];
-            DWORD n = hos_game_path_a(path, MAX_PATH);
+            char path[HOS_PATH_CAP + 32];
+            DWORD n = hos_game_path_a(path, HOS_PATH_CAP);
             while (n && path[n - 1] != 92 && path[n - 1] != 47) n--;
-            if (n && n + 5 < MAX_PATH) {   /* (its logs/, which hos_game_layout made; else beside the game, as before) */
+            if (n && n + 5 < HOS_PATH_CAP) {   /* (its logs/, which hos_game_layout made; else beside the game, as before) */
                 memcpy(path + n, "logs", 5);
                 if (GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES) path[n + 4] = path[n - 1], n += 5;
             }
@@ -2154,7 +2183,7 @@ static int game_main(int argc, char **argv) {
             hos_crash_record_prepare(path);   /* recovery before rotation; keep this run's actual destination */
             /* (the four runs before stay as longshot_log.1.txt (the last) to .4.txt: a player who started the game again after a
                crash sent in the new run's log, and the crash was gone) */
-            char from[MAX_PATH + 32], to[MAX_PATH + 32];
+            char from[HOS_PATH_CAP + 32], to[HOS_PATH_CAP + 32];
             for (int k = 4; k >= 1; k--) {
                 if (k == 1) memcpy(from + n, "longshot_log.txt", 17), memcpy(from, path, n);
                 else memcpy(from, path, n), snprintf(from + n, 32, "longshot_log.%d.txt", k - 1);
@@ -2240,25 +2269,21 @@ static int game_main(int argc, char **argv) {
         hos_discord_start();
     }
 #endif
-    static char beside_image[MAX_PATH], beside_romfs[MAX_PATH], beside_user[MAX_PATH];
+    static char beside_image[HOS_PATH_CAP], beside_romfs[HOS_PATH_CAP], beside_user[HOS_PATH_CAP];
     if (!image) {   /* (longshot) started with nothing, as a game is: everything beside the executable (the builder's folder) */
-        char dir[MAX_PATH];
-        const DWORD len = hos_game_path_a(dir, MAX_PATH);
+        char dir[HOS_PATH_CAP];
+        const DWORD len = hos_game_path_a(dir, HOS_PATH_CAP);
         char *slash = len ? strrchr(dir, SEP) : NULL;
         if (slash) {
             *slash = 0;
             SetCurrentDirectoryA(dir);
-            snprintf(beside_image, MAX_PATH, "%s" SEP_S "image.bin", dir);
-            snprintf(beside_romfs, MAX_PATH, "%s" SEP_S "romfs", dir);
-            snprintf(beside_user, MAX_PATH, "%s" SEP_S "user", dir);
+            snprintf(beside_image, HOS_PATH_CAP, "%s" SEP_S "image.bin", dir);
+            snprintf(beside_romfs, HOS_PATH_CAP, "%s" SEP_S "romfs", dir);
+            snprintf(beside_user, HOS_PATH_CAP, "%s" SEP_S "user", dir);
             if (GetFileAttributesA(beside_image) != INVALID_FILE_ATTRIBUTES) {
                 image = beside_image;
                 if (!hos_romfs_dir) hos_romfs_dir = beside_romfs;
-#ifndef _WIN32
                 if (!hos_user_dir) hos_user_dir = saves_dir(beside_user);
-#else
-                if (!hos_user_dir) hos_user_dir = beside_user;
-#endif
             }
         }
     }

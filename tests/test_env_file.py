@@ -58,6 +58,7 @@ static int setenv(const char *name, const char *value, int overwrite) {
 static int unsetenv(const char *name) { return setenv(name, "", 1); }
 #endif
 #define MAX_PATH 260
+#define HOS_PATH_CAP MAX_PATH
 typedef unsigned long DWORD;
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); exit(1); } } while (0)
 static DWORD hos_game_path_a(char *out, DWORD size) {   /* (host/hos_paths.h: the game folder's path) */

@@ -32,7 +32,7 @@
 void hos_log(const char *fmt, ...);   /* (hos.h; declared here so a test builds this file alone) */
 
 static const char options_name[] = "longshot_options.ini";
-static char file[MAX_PATH];
+static char file[HOS_PATH_CAP];
 static int chosen;
 
 static int is_sep(char c) { return c == '/' || c == '\\'; }
@@ -54,13 +54,13 @@ static size_t game_folder(char *out, size_t cap) {
 /* folder/name (name NULL: folder itself) into file, made whole against base (with its separator; "" the working folder); file
    "" when too long */
 static void put(const char *base, const char *folder, const char *name) {
-    char whole[MAX_PATH];
+    char whole[HOS_PATH_CAP];
     file[0] = 0;
     if (!absolute(folder)) {
-        char cwd[MAX_PATH];
+        char cwd[HOS_PATH_CAP];
         if (!base[0]) {
-            const DWORD n = GetCurrentDirectoryA(MAX_PATH, cwd);
-            if (!n || n >= MAX_PATH - 1) return;
+            const DWORD n = GetCurrentDirectoryA(HOS_PATH_CAP, cwd);
+            if (!n || n >= HOS_PATH_CAP - 1) return;
             if (!is_sep(cwd[n - 1])) cwd[n] = SEP, cwd[n + 1] = 0;
             base = cwd;
         }
@@ -93,7 +93,7 @@ void hos_options_choose(int argc, char **argv) {
         else if (!strcmp(argv[i], "--trace") || !strcmp(argv[i], "--prepare-shaders")) continue;
         else if (!image) image = argv[i];
     }
-    char game[MAX_PATH], probe[MAX_PATH];
+    char game[HOS_PATH_CAP], probe[HOS_PATH_CAP];
     const size_t g = game_folder(game, sizeof game);
     if (!user) {
         if (g) put(game, options_name, NULL);   /* (beside the game, as before) */
@@ -130,7 +130,7 @@ void hos_options_carry(void) {
     /* (where it is, for a report: longshot-builder share reads it from this line) */
     hos_log("options: the settings file is %s", file[0] ? file : "none (every setting at its default, nothing saved)");
     if ((own && own[0]) || !file[0] || GetFileAttributesA(file) != INVALID_FILE_ATTRIBUTES) return;
-    char from[MAX_PATH];
+    char from[HOS_PATH_CAP];
     const size_t g = game_folder(from, sizeof from);
     if (!g || snprintf(from + g, sizeof from - g, "%s", options_name) >= (int)(sizeof from - g)) return;
 #ifdef _WIN32
@@ -139,7 +139,7 @@ void hos_options_carry(void) {
     if (!strcmp(from, file)) return;
 #endif
     if (!has_settings(from)) return;
-    char folder[MAX_PATH];
+    char folder[HOS_PATH_CAP];
     snprintf(folder, sizeof folder, "%s", file);
     char *slash = folder + strlen(folder);
     while (slash > folder && !is_sep(slash[-1])) slash--;

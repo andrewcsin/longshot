@@ -123,6 +123,10 @@ int64_t hos_now_ns(void) {
 #endif
 }
 void hos_sleep_ns(int64_t n) { (void)n; }
+int game_autoload_wants_file(const char *path) { (void)path; return 0; }
+void game_autoload_file(const char *path, uint8_t *data, uint64_t got, uint64_t file_size) {
+    (void)path; (void)data; (void)got; (void)file_size;
+}
 int hos_mods_romfs(const char *r, char *o, size_t n) { (void)r; (void)o; (void)n; return 0; }
 int hos_mods_dir_extras(const char *r, const char *b, void (*f)(void *, const char *, int, uint64_t), void *a) {
     (void)r; (void)b; (void)f; (void)a; return 0;

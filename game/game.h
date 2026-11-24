@@ -37,7 +37,7 @@ void hos_wide_ui_tick(void);                /* (host/rx_backend.c, each present)
 /* ---- input (host/nn_hid.c) */
 extern volatile int game_live_action;       /* (test runs) the live input file's "!cheat <action>" (oot_tools.c) */
 int game_flight_shortcut_ready(void);       /* Flight's shortcut may toggle: Link seen and no event */
-void game_autoload_input(void);             /* Skip title screen's presses, each input poll (oot_autoload.c) */
+void game_autoload_input(void);             /* select the startup save when ready (oot_autoload.c) */
 void hos_gameplay_hud_toggle(void);         /* the HUD shown or hidden (hos_wide_ui.c) */
 /* Sprint (oot_sprint.c): the buttons the game gets, with Sprint's dash held, toggled or let go */
 uint64_t hos_sprint_input(uint64_t buttons, int on, int down, int l3, int toggle, int reset, int blocked);
@@ -70,6 +70,8 @@ int hos_mods_romfs(const char *rel, char *out, size_t cap);
 int hos_mods_file(const char *rel, char *out, size_t cap);
 int hos_mods_dir_extras(const char *rel, int all, void (*fn)(void *, const char *, int, uint64_t), void *arg);
 int hos_stand_in_damaged(const char *guest, char *path, size_t cap);
+int game_autoload_wants_file(const char *path);   /* whether startup needs to inspect reads of this file */
+void game_autoload_file(const char *path, uint8_t *data, uint64_t got, uint64_t file_size);   /* a read from offset zero */
 
 /* ---- the Insert menu's rows of the game (game/menu/): plain data, which the renderer adds to its menu at the start, in
    place, as a module of gpu/vk/menu/ adds its own (gpu/vk/menu/game_rows.cpp, through MkwVkHost's game_menu_rows). A row is

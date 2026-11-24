@@ -14,7 +14,6 @@ wrote its line. What is done another way, and why, is [below](#what-is-done-anot
 | Each form as mid IR, over the host's ABI | `builder/crates/edits/src/site.rs`, written in by the function builder (`builder/crates/lift`) |
 | Each site's flag byte and callback slot, and the handlers on it | `game/sites.def` (the list), `game/sites.c`, `game/sites.h` |
 | The checks | `cargo test -p sites`, `cargo test -p edits`, `cargo test -p lift` (game-free tables and functions), and each feature's own: its callback run behind its hook as the lift lowers it (`tests/sitehooks.py`, `longshot-builder dev site-hooks`: [the builder](builder.md#building-and-checking-the-builder)) |
-| Skip title screen's (`menu.buttonWait`, `menu.buttonWaitNoDecideAnim`: the enter of the sequence nodes that wait for a screen's button, which tell the screen's name; the title's, the file list's and the check's get A, on every user of the skip: the row, `dev.py ab`, the game's test mode) | `game/oot_autoload.c`, `game/oot_sites.c`; how they were found: the table's comment |
 
 The build id is main's 40-digit build id in lower case, as the lift reads it from the image (the supported dump's is
 `e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348`, `e0f3ccfa` for short). A build with no locations file gets no hooks, and

@@ -40,6 +40,7 @@ extern "C" {
 /* ---- the options (host/rx_backend.c) */
 int rx_option(int id, int otherwise);   /* an option's value as the Insert menu has it, else otherwise */
 void rx_option_set(int id, int value);  /* the game's change of one, which the menu shows */
+void hos_restart_game(void);   /* flush renderer state and saves, then relaunch with the original command */
 int hos_dlss_jitter_clip(uint64_t projection, float out[2]);   /* the temporal upscalers' jitter, in the game's projection */
 
 /* ---- the frame's clock and the picture (host/nn_vi.c, host/display.c, host/hos_main.c, host/hos_thread.c) */

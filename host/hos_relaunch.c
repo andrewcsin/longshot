@@ -208,3 +208,11 @@ void hos_window_closed_exit(void) {
     if (again) relaunch();
     ExitProcess(0);
 }
+
+/* A restart requested outside the window's message loop (startup recovery). */
+void hos_restart_game(void) {
+    void rx_close_asked(void);
+    rx_close_asked();
+    hos_relaunch_ask();
+    hos_window_closed_exit();
+}

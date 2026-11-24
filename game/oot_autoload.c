@@ -1,37 +1,20 @@
-/* (longshot) The Insert menu's Skip title screen row (gpu/vk/vk_menu.cpp): start with the most recent save instead of the
-   title screen.
+/* (longshot) The Insert menu's Skip title screen row: start with the most recent compatible save without showing or
+   pressing through the title, its save list or its confirmation.
 
-   The remake has one save the player chooses (its slot_NN folders are the game's own autosave slots). The title screen and
-   its file list need a press of A to carry on with that save, so the host does not choose a slot: the game loads its save.
-   The newest progress.sav is looked up to know that there is one (a first launch is left on the title screen, where a new
-   game can start) and is logged.
+   The game's title is Sequence/NormalTitle.module.ainb. As the game reads it, oot_title_graph.c keeps the title setup and
+   UI teardown but points its button wait and result directly to the saved-game load. Once the title's game data is
+   ready, oot_autoload_runtime.c selects the newest eligible slot the same way the save list does. The game then performs its own
+   load. Every changed copy of the graph is restored once gameplay has remained active briefly, so the title sequence has
+   finished releasing its readers and Back to title remains a title screen.
 
-   The presses are the host's, in host/nn_hid.c's input script syntax (hos_hid_tap), added to whatever the player and a
-   test's script do, and they stop as soon as the player is running (game/oot_tools.c: the lifted player's movement) or after
-   120 s. When they come:
-
-   - The hook path (the supported build): the game says when it waits. Its title sequence waits for a button of the title
-     screen (Title_00), whose first button is the way on to the saves when there is one; then the file list waits
-     (SystemLoadList_00, open on the newest save), and then its check (SystemSaveLoad_00), whose Yes ends in the game's own
-     load of that save.
-     Each wait is a sequence node, and the sites menu.buttonWait and menu.buttonWaitNoDecideAnim (game/sites/sites.toml,
-     game/oot_sites.c) tell its screen as it begins. On those three screens alone A is pressed, 300 ms after the wait
-     begins (its screen's opening), again every 600 ms for the first 4 and every 2 s after, until the next wait begins; a
-     wait on any other screen gets nothing, and a screen waiting a 4th time (a press that leads back) ends the presses.
-     Once the check has had its A and a load begins after it (Sequence_IsLoadingBanc, game/oot_tools.c hos_oot_loading:
-     seen down since the press, then up once the A is released), no more: the press was taken, and more would land on
-     the load and the spawn. A flag already up at the press tells nothing of it (it can be: kokiri-start's run), so the
-     presses go on. The game still chooses: the press is the
-     player's, on what the game shows.
-   - The timed path: on another build, whose table does not have the sites, A from 20 s after the game's first controller
-     read (the intro and title), every 2 s, blind to what the game shows. On the supported build, when no wait on those
-     three screens was told by 45 s (none at all, or only others'), the same every 2 s from then, until one is told: then
-     the hook path again.
-
-   Each path is logged, and each wait and press with the frame it came at (hos_present_count), so a log tells the time to
-   play of either. */
+   With no save and caption, a partial or changed graph, or the option off, the file is untouched and the title
+   behaves normally. The file hook runs on loader threads and this tick runs on controller-reading threads: the state and
+   graph list are synchronized. */
 #include "oot_autoload.h"
-#include "game_host.h"   /* (what the host gives the game: host/game_host.h) */
+#include "oot_title_graph.h"
+#include "game.h"
+#include "game_host.h"
+#include <limits.h>
 #include <string.h>
 #include <sys/stat.h>
 #ifdef _WIN32
@@ -45,25 +28,9 @@
 #endif
 #endif
 
-extern const char *hos_saves_root(void);   /* (host/nn_fs.c: the profile's saves/, else the user folder) */
-extern void hos_log(const char *fmt, ...);
-extern int64_t hos_now_ns(void);   /* (host/hos_thread.c) */
-extern int rx_option(int id, int otherwise);   /* (host/rx_backend.c) */
 extern int hos_oot_player_seen(void);   /* (game/oot_tools.c) */
-extern int hos_oot_loading(void);       /* (game/oot_tools.c: the game is loading a map) */
-extern void hos_hid_tap(const char *presses);   /* (host/nn_hid.c) */
-extern int hos_oot_button_wait_sites(void);   /* (game/oot_sites.c: this build has menu.buttonWait's two sites) */
-extern volatile int64_t hos_present_count;   /* (host/display.c: the game's presents, the log's frame) */
 
-/* (the timed path: the wait before the first press, the gap between presses, and when to give up: the intro and title take
-   about 23 s on the supported build, and preparing the shaders comes before it) */
-enum { kFirstMs = 20000, kEveryMs = 2000, kGiveUpMs = 120000 };
-/* (the hook path: a press this long after a wait begins, again this often, at most this many a wait; no wait told by
-   kHookGraceMs after the first controller read, the timed path; a screen that waits more than kBeginsMost times, no more
-   presses: a press that leads back to it is not repeated) */
-enum { kSettleMs = 300, kAgainMs = 600, kPressesPerWait = 4, kHookGraceMs = 45000, kBeginsMost = 3 };
-/* (a press's A, "0:A/200": held 200 ms from the read after the tap, which is under a frame later; released by then) */
-enum { kReleasedMs = 250 };
+enum { kGiveUpMs = 120000, kRestoreDelayMs = 5000 };
 
 static uint64_t file_time(const char *path) {
     struct stat st;
@@ -85,6 +52,26 @@ static void path_copy(char *path, size_t size, const char *text) {
     path[0] = 0, path_part(path, size, text);
 }
 
+/* A slot_* folder with a numeric suffix. The timestamp, not this number, decides which save is newest. In a path the
+   suffix ends at its separator; as a directory name it ends at NUL. */
+static int save_slot(const char *name, int in_path) {
+    if (!name || strncmp(name, "slot_", 5)) return -1;
+    const char *p = name + 5;
+    if (*p < '0' || *p > '9') return -1;
+    int value = 0;
+    do {
+        const int digit = *p++ - '0';
+        if (value > (INT_MAX - digit) / 10) return -1;
+        value = value * 10 + digit;
+    } while (*p >= '0' && *p <= '9');
+    return (in_path ? *p == '/' || *p == '\\' : *p == 0) ? value : -1;
+}
+
+static int is_file(const char *path) {
+    struct stat st;
+    return stat(path, &st) == 0 && S_ISREG(st.st_mode);
+}
+
 #ifdef _WIN32
 /* The newest progress.sav in one profile's slots: the game writes a new save to a slot of its own choosing, so the file's
    mtime is the save's time. */
@@ -100,14 +87,21 @@ static uint64_t profile_save(const char *user_dir, const char *profile, char *pa
     uint64_t best = 0;
     char best_path[MAX_PATH] = "";
     do {
-        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
-        char progress[MAX_PATH];
+        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || save_slot(fd.cFileName, 0) < 0) continue;
+        char progress[MAX_PATH], caption[MAX_PATH];
         path_copy(progress, sizeof progress, user_dir);
         path_part(progress, sizeof progress, SEP_S "save" SEP_S);
         path_part(progress, sizeof progress, profile);
         path_part(progress, sizeof progress, SEP_S);
         path_part(progress, sizeof progress, fd.cFileName);
         path_part(progress, sizeof progress, SEP_S "progress.sav");
+        path_copy(caption, sizeof caption, user_dir);
+        path_part(caption, sizeof caption, SEP_S "save" SEP_S);
+        path_part(caption, sizeof caption, profile);
+        path_part(caption, sizeof caption, SEP_S);
+        path_part(caption, sizeof caption, fd.cFileName);
+        path_part(caption, sizeof caption, SEP_S "caption.sav");
+        if (!is_file(caption)) continue;
         const uint64_t time = file_time(progress);
         if (time > best) {
             best = time;
@@ -155,12 +149,17 @@ static uint64_t profile_save(const char *user_dir, const char *profile, char *pa
     char best_path[MAX_PATH] = "";
     struct dirent *e;
     while ((e = readdir(d))) {
-        if (strncmp(e->d_name, "slot_", 5)) continue;
-        char progress[MAX_PATH];
+        if (save_slot(e->d_name, 0) < 0) continue;
+        char progress[MAX_PATH], caption[MAX_PATH];
         path_copy(progress, sizeof progress, dir);
         path_part(progress, sizeof progress, SEP_S);
         path_part(progress, sizeof progress, e->d_name);
         path_part(progress, sizeof progress, SEP_S "progress.sav");
+        path_copy(caption, sizeof caption, dir);
+        path_part(caption, sizeof caption, SEP_S);
+        path_part(caption, sizeof caption, e->d_name);
+        path_part(caption, sizeof caption, SEP_S "caption.sav");
+        if (!is_file(caption)) continue;
         const uint64_t time = file_time(progress);
         if (time > best) {
             best = time;
@@ -197,178 +196,187 @@ uint64_t hos_oot_newest_save(const char *user_dir, char *path, size_t size) {
 }
 #endif
 
-/* The screens whose button waits get A on the hook path, in the order the game shows them (the file's comment has why) */
-static const char *const press_on[] = {"Title_00", "SystemLoadList_00", "SystemSaveLoad_00"};
-enum { kScreens = sizeof press_on / sizeof press_on[0] };
+enum { ST_OFF, ST_WAIT_GRAPH, ST_GRAPH_CHANGED, ST_SAVE_PICKED, ST_FAILED, ST_PLAYER_SEEN, ST_DONE };
+enum { MAX_GRAPHS = 4 };
 
-static int started, active, hooked;
-static int blind;          /* (the hook path's fallback: no wait on press_on's screens told by kHookGraceMs, the clock's presses) */
-static int pressable;      /* (a wait on one of press_on's screens has been told) */
-static int checked;        /* (the last screen's wait has had its A) */
-static int down_since;     /* (the loading flag seen down since that A's press, or as it was pressed) */
-static int64_t released_ms;   /* (when that A is released) */
-static int done_pressing;  /* (and a load began after it: no more presses) */
-static int64_t start_ms, next_ms;
-static char save_path[MAX_PATH];
-static uint32_t wait_seen;   /* (the input thread's: the last wait it took, its screen, when it began, its presses, and how
-                                many waits each screen has had) */
-static int wait_screen, wait_presses, wait_begins[kScreens];
-static int64_t wait_begun_ms;
+typedef struct {
+    uint8_t *data;
+    size_t size;
+    uint32_t old_nodes[2];
+} ChangedGraph;
 
-/* (the game's threads, at the sites, to the input thread: the latest wait's screen (its index in press_on, -1 another) and
-   when it began, under a sequence count: a site takes it from even to odd with a compare-and-swap (one site at a time, the
-   others wait their turn), writes both, and stores it even again; the input thread copies both between two equal even
-   counts, so a screen is never paired with another wait's time, and the waits told so far are the count / 2. finished:
-   the run's skip is over, so the sites read nothing more) */
-static volatile int told_screen, finished;
-static volatile int64_t told_ms;
-static uint32_t told_seq;   /* (atomics only) */
+static int initialized, state, slot, graph_lock, graph_count, restored;
+static int64_t first_ms, player_ms;
+static ChangedGraph changed[MAX_GRAPHS];
+
+static int slot_from_path(const char *path) {
+    const char *found = NULL;
+    if (!path) return -1;
+    for (const char *p = path; *p; p++)
+        if (!strncmp(p, "slot_", 5)) found = p;
+    return save_slot(found, 1);
+}
+
+static int ends_with_title(const char *path) {
+    static const char tail[] = "/sequence/normaltitle.module.ainb";
+    size_t n = 0, m = sizeof tail - 1;
+    if (!path) return 0;
+    while (path[n] && n < 4096) n++;
+    if (n < m || n == 4096) return 0;
+    for (size_t i = 0; i < m; i++) {
+        char a = path[n - m + i], b = tail[i];
+        if (a == '\\') a = '/';
+        if (a >= 'A' && a <= 'Z') a = (char)(a - 'A' + 'a');
+        if (a != b) return 0;
+    }
+    return 1;
+}
+
+static void graphs_take(void) {
+    while (__atomic_exchange_n(&graph_lock, 1, __ATOMIC_ACQUIRE)) {}
+}
+static void graphs_give(void) { __atomic_store_n(&graph_lock, 0, __ATOMIC_RELEASE); }
+
+static int move(int from, int to) {
+    return __atomic_compare_exchange_n(&state, &from, to, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+}
+
+/* Once per start: the restart-only option and the newest eligible save. */
+static int initialize(void) {
+    int status = __atomic_load_n(&initialized, __ATOMIC_ACQUIRE);
+    if (status == 2) return __atomic_load_n(&state, __ATOMIC_ACQUIRE) != ST_OFF;
+    int expected = 0;
+    if (__atomic_compare_exchange_n(&initialized, &expected, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        char path[MAX_PATH] = "";
+        int chosen = -1;
+        const int wanted = rx_option(HOS_OPT_SKIP_TITLE, 0) != 0;
+        if (wanted && hos_oot_newest_save(hos_saves_root(), path, sizeof path))
+            chosen = slot_from_path(path);
+        if (chosen >= 0) {
+            slot = chosen;
+            first_ms = hos_now_ns() / 1000000;
+            __atomic_store_n(&state, ST_WAIT_GRAPH, __ATOMIC_RELEASE);
+            hos_log("skip title: direct load will use the newest compatible save, slot_%02d", chosen);
+        } else if (wanted) {
+            rx_option_set(HOS_OPT_SKIP_TITLE, 0);
+            hos_log("skip title: no eligible save; turned the option off and kept the normal title screen");
+            hos_oot_autoload_no_save();
+        }
+        __atomic_store_n(&initialized, 2, __ATOMIC_RELEASE);
+    } else {
+        while (__atomic_load_n(&initialized, __ATOMIC_ACQUIRE) == 1) {}
+    }
+    return __atomic_load_n(&state, __ATOMIC_ACQUIRE) != ST_OFF;
+}
 
 void hos_oot_autoload_reset(void) {
-    started = active = hooked = 0;
-    blind = pressable = checked = down_since = done_pressing = 0;
-    released_ms = 0;
-    start_ms = next_ms = 0;
-    save_path[0] = 0;
-    wait_seen = 0, wait_screen = -1, wait_presses = 0, wait_begun_ms = 0;
-    memset(wait_begins, 0, sizeof wait_begins);
-    __atomic_store_n(&told_seq, 0, __ATOMIC_SEQ_CST);
-    __atomic_store_n(&finished, 0, __ATOMIC_SEQ_CST);
+    initialized = state = slot = graph_lock = graph_count = restored = 0;
+    first_ms = player_ms = 0;
+    memset(changed, 0, sizeof changed);
 }
 
-/* The Insert menu's row */
-static int skip_title_on(void) {
-    return rx_option(HOS_OPT_SKIP_TITLE, 0);
+int game_autoload_wants_file(const char *path) {
+    return ends_with_title(path);
 }
 
-static long long frame(void) { return (long long)__atomic_load_n(&hos_present_count, __ATOMIC_RELAXED); }
-
-static void finish(void) {
-    active = 0;
-    __atomic_store_n(&finished, 1, __ATOMIC_RELEASE);
-}
-
-int hos_oot_autoload_watching(void) {
-    return !__atomic_load_n(&finished, __ATOMIC_ACQUIRE) && skip_title_on();
-}
-
-void hos_oot_autoload_wait(const char *screen) {
-    if (!screen || !hos_oot_autoload_watching()) return;
-    int which = -1;
-    for (int i = 0; i < kScreens; i++)
-        if (!strcmp(screen, press_on[i])) which = i;
-    uint32_t s = __atomic_load_n(&told_seq, __ATOMIC_RELAXED);
-    while ((s & 1u) || !__atomic_compare_exchange_n(&told_seq, &s, s + 1u, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
-        s = __atomic_load_n(&told_seq, __ATOMIC_RELAXED);   /* (another site is telling its wait: it is two stores) */
-    __atomic_thread_fence(__ATOMIC_RELEASE);   /* (the odd count before the stores) */
-    __atomic_store_n(&told_screen, which, __ATOMIC_RELAXED);
-    __atomic_store_n(&told_ms, hos_now_ns() / 1000000, __ATOMIC_RELAXED);
-    __atomic_store_n(&told_seq, s + 2u, __ATOMIC_RELEASE);
-    hos_log("skip title: the game waits for a button of %.40s at frame %lld%s", screen, frame(),
-            which < 0 ? ": not pressed there" : "");
-}
-
-/* The hook path's press, if one is due now: the latest wait the game told, on one of press_on's screens */
-static void hook_input(int64_t now) {
-    const uint32_t seq = __atomic_load_n(&told_seq, __ATOMIC_ACQUIRE), count = seq >> 1;
-    if (!(seq & 1u) && count != wait_seen) {
-        const int screen = __atomic_load_n(&told_screen, __ATOMIC_RELAXED);
-        const int64_t begun = __atomic_load_n(&told_ms, __ATOMIC_RELAXED);
-        __atomic_thread_fence(__ATOMIC_ACQUIRE);
-        if (__atomic_load_n(&told_seq, __ATOMIC_RELAXED) != seq) return;   /* (another being told meanwhile: the next read) */
-        wait_seen = count, wait_screen = screen, wait_begun_ms = begun, wait_presses = 0;
-        next_ms = 0;   /* (a new wait's first press is kSettleMs after it began, whatever came before) */
-        if (screen >= 0 && ++wait_begins[screen] > kBeginsMost) {   /* (a press that leads back: not pressed in a loop) */
-            hos_log("skip title: the game waits on %s for the %dth time: no more presses", press_on[screen], wait_begins[screen]);
-            finish();
-            return;
-        }
-        if (screen >= 0) {
-            pressable = 1;
-            if (blind) {
-                blind = 0;
-                hos_log("skip title: the game waits on %s at frame %lld: pressing as it waits again", press_on[screen], frame());
-            }
-        }
-    }
-    if (done_pressing) return;
-    if (checked) {   /* (the check's A taken: a load that begins after its press, seen once the A is released) */
-        if (!hos_oot_loading())
-            down_since = 1;
-        else if (down_since && now >= released_ms) {
-            done_pressing = 1;
-            hos_log("skip title: the game is loading at frame %lld, after the check's A: no more presses", frame());
-            return;
-        }
-    }
-    if (!pressable && !blind) {
-        if (now - start_ms < kHookGraceMs) return;
-        blind = 1;
-        next_ms = now;
-        hos_log("skip title: the game told no button wait on the title, its list or its check in %.0f s: pressing A every %.0f s "
-                "until it does", kHookGraceMs / 1000.0, kEveryMs / 1000.0);
-    }
-    if (blind) {
-        if (now < next_ms) return;
-        hos_hid_tap("0:A/200");
-        next_ms = now + kEveryMs;
+void game_autoload_file(const char *path, uint8_t *data, uint64_t got, uint64_t file_size) {
+    if (got != file_size || got < 0x74 || got > 1024 * 1024 || !game_autoload_wants_file(path) || !initialize())
+        return;
+    int first = 0;
+    char why[160];
+    uint32_t old_nodes[2] = {0, 0};
+    graphs_take();
+    const int at = __atomic_load_n(&state, __ATOMIC_ACQUIRE);
+    if (at != ST_WAIT_GRAPH && at != ST_GRAPH_CHANGED) {
+        graphs_give();
         return;
     }
-    if (wait_screen < 0 || now < wait_begun_ms + kSettleMs || now < next_ms) return;
-    hos_hid_tap("0:A/200");
-    if (!wait_presses) hos_log("skip title: A on %s at frame %lld", press_on[wait_screen], frame());
-    wait_presses++;
-    if (wait_screen == kScreens - 1)   /* (the flag down as it is pressed counts: a load after it is the press's) */
-        checked = 1, down_since = !hos_oot_loading(), released_ms = now + kReleasedMs;
-    next_ms = now + (wait_presses < kPressesPerWait ? kAgainMs : kEveryMs);
+    const int result = hos_oot_title_graph_patch(data, (size_t)got, why, sizeof why, old_nodes);
+    if (!result) {
+        const int stopped = at == ST_WAIT_GRAPH && move(ST_WAIT_GRAPH, ST_OFF);
+        graphs_give();
+        if (stopped) hos_log("skip title: %s; the title screen stays", why);
+        return;
+    }
+    if (result == 1) {
+        if (graph_count >= MAX_GRAPHS) {
+            hos_oot_title_graph_unpatch(data, (size_t)got, old_nodes);
+            graphs_give();
+            return;
+        }
+        changed[graph_count].data = data;
+        changed[graph_count].size = (size_t)got;
+        changed[graph_count].old_nodes[0] = old_nodes[0];
+        changed[graph_count].old_nodes[1] = old_nodes[1];
+        graph_count++;
+    }
+    if (at == ST_WAIT_GRAPH) first = move(ST_WAIT_GRAPH, ST_GRAPH_CHANGED);
+    graphs_give();
+    if (first) hos_log("skip title: the title UI teardown now leads directly to the saved-game load");
+}
+
+static void restore_graphs(void) {
+    int expected = 0;
+    if (!__atomic_compare_exchange_n(&restored, &expected, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return;
+    graphs_take();
+    const int count = graph_count;
+    int undone = 0;
+    for (int i = 0; i < count; i++)
+        undone += hos_oot_title_graph_unpatch(changed[i].data, changed[i].size, changed[i].old_nodes);
+    graphs_give();
+    hos_log("skip title: gameplay settled; restored %d of %d title graph copies", undone, count);
 }
 
 void game_autoload_input(void) {
+    if (!initialize()) return;
     const int64_t now = hos_now_ns() / 1000000;
-    if (!started) {
-        started = 1;
-        start_ms = now, next_ms = now + kFirstMs;
-        if (!skip_title_on()) {
-            finish();
-            return;
+    const int at = __atomic_load_n(&state, __ATOMIC_ACQUIRE);
+    if (at == ST_WAIT_GRAPH) {
+        int stopped = 0;
+        if (now - first_ms >= kGiveUpMs) {
+            graphs_take();
+            stopped = move(ST_WAIT_GRAPH, ST_OFF);
+            graphs_give();
         }
-        if (!hos_oot_newest_save(hos_saves_root(), save_path, sizeof save_path)) {
-            hos_log("skip title: no saved game yet: the title screen stays");
-            finish();
-            return;
+        if (stopped)
+            hos_log("skip title: the title graph was not read within %.0f seconds; the title screen stays", kGiveUpMs / 1000.0);
+        return;
+    }
+    if (at == ST_GRAPH_CHANGED) {
+        const int result = hos_oot_autoload_pick((unsigned)slot);
+        int moved = 0;
+        if (result > 0) {
+            graphs_take();
+            moved = move(ST_GRAPH_CHANGED, ST_SAVE_PICKED);
+            graphs_give();
+            if (moved)
+                hos_log("skip title: slot_%02d selected; the game is loading it directly", slot);
+        } else if (result < 0 || now - first_ms >= kGiveUpMs) {
+            graphs_take();
+            moved = move(ST_GRAPH_CHANGED, ST_FAILED);
+            graphs_give();
+            if (moved) {
+                rx_option_set(HOS_OPT_SKIP_TITLE, 0);
+                hos_log("skip title: the chosen save could not be loaded; turned the option off and restarting");
+                hos_oot_autoload_restart();
+            }
         }
-        active = 1;
-        hooked = hos_oot_button_wait_sites();
-        if (hooked)
-            hos_log("skip title: %s is the most recent save: pressing A on the title, its file list and its check as the game "
-                    "waits on each (menu.buttonWait), from frame %lld", save_path, frame());
-        else
-            hos_log("skip title: %s is the most recent save: this build has no menu.buttonWait sites: pressing A from %.0f s, "
-                    "every %.0f s", save_path, kFirstMs / 1000.0, kEveryMs / 1000.0);
-    }
-    if (!active) return;
-    if (!rx_option(HOS_OPT_SKIP_TITLE, 0)) {
-        hos_log("skip title: the row was turned off while waiting");
-        finish();
         return;
     }
-    if (rx_option(1, 0)) return;   /* (the Insert menu is open: its presses are its own) */
-    if (hos_oot_player_seen()) {
-        hos_log("skip title: loaded, the player is running at frame %lld, %.1f s after the first controller read", frame(),
-                (now - start_ms) / 1000.0);
-        finish();
+    if (at == ST_SAVE_PICKED && hos_oot_player_seen()) {
+        graphs_take();
+        const int current = __atomic_load_n(&state, __ATOMIC_ACQUIRE);
+        if (current == ST_SAVE_PICKED) {
+            player_ms = now;
+            __atomic_store_n(&state, ST_PLAYER_SEEN, __ATOMIC_RELEASE);
+        }
+        graphs_give();
         return;
     }
-    if (now - start_ms >= kGiveUpMs) {
-        hos_log("skip title: gave up after %.0f s", kGiveUpMs / 1000.0);
-        finish();
-        return;
+    /* Link's first update and the title sequence's final module work can overlap. Do not rewrite the live graph until
+       gameplay has had time to settle; restoring on that first update races ModuleSystemWorker readers. */
+    if (at == ST_PLAYER_SEEN && now - player_ms >= kRestoreDelayMs) {
+        restore_graphs();
+        __atomic_store_n(&state, ST_DONE, __ATOMIC_RELEASE);
     }
-    if (hooked) {
-        hook_input(now);
-        return;
-    }
-    if (now < next_ms) return;
-    hos_hid_tap("0:A/200");
-    next_ms = now + kEveryMs;
 }

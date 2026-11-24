@@ -148,16 +148,15 @@ class Scenes(unittest.TestCase):
         with open(os.path.join(menu, "upscaler.cpp"), encoding="utf-8") as f:
             self.assertIn('.key = "resolution"', f.read())
 
-    def test_title_skipped_by_the_game_waits(self):
-        # (the bench's skip_title_screen=1 is the row's own key, and the row goes through game/oot_autoload.c's one entry,
-        # which presses as the game waits on the title, its list and its check where the build has the sites)
+    def test_title_skipped_by_direct_load(self):
+        # The benchmark uses the same restart-only option and direct startup path as the player's menu.
         self.assertEqual(ab.SKIP_TITLE, ("skip_title_screen", 1))
         with open(os.path.join(ROOT, "game", "oot_autoload.c"), encoding="utf-8") as f:
             autoload = f.read()
-        self.assertIn("hooked = hos_oot_button_wait_sites();", autoload)
-        self.assertIn('"Title_00", "SystemLoadList_00", "SystemSaveLoad_00"', autoload)
-        with open(ab.__file__, encoding="utf-8") as f:
-            self.assertIn("menu.buttonWait", f.read())
+        self.assertIn("rx_option(HOS_OPT_SKIP_TITLE, 0)", autoload)
+        self.assertIn('"/sequence/normaltitle.module.ainb"', autoload)
+        self.assertIn("hos_oot_autoload_pick((unsigned)slot)", autoload)
+        self.assertNotIn("hos_hid_tap", autoload)
 
 
 class Trace(unittest.TestCase):

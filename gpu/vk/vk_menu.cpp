@@ -4687,6 +4687,16 @@ void menu_option_set(int id, int value) {
         vibration_status_cache.store(value, std::memory_order_relaxed);
         return;
     }
+    if (int* game_value = menu_game_value(id)) {
+        std::lock_guard lk(menu_mu);
+        const GameMenuRow* row = menu_game_row(game_value);
+        const int next = row->kind == GAME_MENU_TOGGLE ? value != 0 : std::clamp(value, row->lo, row->hi);
+        if (*game_value != next) {
+            *game_value = next;
+            save();
+        }
+        return;
+    }
     if (id != 7) return;
     std::lock_guard lk(menu_mu);   // (the counts above are atomics: the game's thread waits for no menu frame for them)
     opts.mouse_sens = std::min(std::max(value, 10), 500);   // (the keys work while the menu is closed: it shows it when opened)

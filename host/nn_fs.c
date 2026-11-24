@@ -1336,6 +1336,13 @@ static uint64_t read_at(Ctx *c, uint64_t id, int64_t off, uint64_t buf, uint64_t
         done += got;
     }
     if (fh->save) ReleaseSRWLockShared(&save_lock);
+    if (off == 0 && done && !fh->writable && game_autoload_wants_file(fh->path)) {
+        LARGE_INTEGER whole;
+        if (fh->rom)
+            game_autoload_file(fh->path, GP(buf), done, hos_romfs_file_size(fh->rom));
+        else if (GetFileSizeEx(fh->h, &whole))
+            game_autoload_file(fh->path, GP(buf), done, (uint64_t)whole.QuadPart);
+    }
     HOS_WRITTEN(GP(buf), (size_t)done);   /* (into guest memory: the GPU may read it) */
     {   /* HOS_FS_WATCH=<lo hex>:<hi hex> (debugging): reads into that guest range, with the file */
         static int on = -1;

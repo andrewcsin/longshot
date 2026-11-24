@@ -224,16 +224,10 @@ def main():
         need(body in calls, "%s's callback is not hos_oot_opening as the text patch called it" % name)
     need(sites["opening.timeline"].can_return and not sites["opening.request"].can_return,
          "the timeline's hook does not return when told to, or the request's swallows the request")
-    # (Skip title screen's own sites, the button waits' enter, are its alone: the opening's callback names none of them, and
-    # theirs reads Skip title's state, not Skip opening's)
-    for name in ("menu.buttonWait", "menu.buttonWaitNoDecideAnim"):
-        x = sites.get(name)
-        need(x is not None and x.at == "entry" and not x.can_return and x.function not in ("f_80d9a820", "f_83b5bfb0", "f_80de6cb0"),
-             "%s is not an entry of its own that only looks" % name)
-    wait = block(calls, "int hos_site_menu_button_wait(Ctx *A64_NOESC c) {")
-    need("hos_oot_autoload_watching()" in wait and "HOS_OPT_SKIP_OPENING" not in wait and "hos_oot_opening" not in wait,
-         "the button waits' callback is not Skip title screen's alone")
-    need("buttonWait" not in fn, "Skip opening reads the title's button waits")
+    autoload = (ROOT / "game" / "oot_autoload.c").read_text(encoding="utf-8")
+    need("HOS_OPT_SKIP_OPENING" not in autoload and "hos_oot_opening" not in autoload,
+         "direct title loading depends on Skip opening")
+    need("game_autoload_" not in fn, "Skip opening calls the title bypass")
 
     cc = args.cc or shutil.which("gcc") or shutil.which("clang") or shutil.which("cc")
     if cc:

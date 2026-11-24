@@ -44,8 +44,8 @@ static const GameMenuRow rows[] = {
      .before = "bug_report", .order = 330, .preset_exempt = 1},
     {.key = "skip_title_screen",
      .label = "Skip title screen",
-     .help = "Starts a launch with the most recent saved game: presses A on the title screen, its file list and its Yes as "
-             "soon as the game waits on each. Does nothing until the game has a save. Applies after a restart.",
+     .help = "Loads your most recent saved game directly at startup, skipping the title screen and save selection. "
+             "Requires a compatible save. Applies after a restart.",
      .tab = "gameplay", .kind = GAME_MENU_TOGGLE, .option = HOS_OPT_SKIP_TITLE,   /* (game/oot_autoload.c) */
      .lo = 0, .hi = 1, .step = 1, .default_value = 0,
      .before = "bug_report", .order = 340, .restart = 1, .preset_exempt = 1},

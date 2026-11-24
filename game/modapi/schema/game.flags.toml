@@ -2,9 +2,9 @@
 #
 # The [[writable]], [[deny]] and [[range]] tables are the one copy of the write rules (spec 9.3: "Writes check type and
 # range, and a short deny list covers flags a mod must not write blind"). The schema crate puts them into the API's
-# generated bindings (api::bindings: FLAG_KINDS, FLAG_DENY, FLAG_RANGES, which api::services::writes applies), into
-# the fake game's schema.json (which lib/services.js applies the same way) and into the reference, so
-# the game, the fake game and the docs cannot say different things. docs/modding/writes.md explains them for authors.
+# generated bindings (api::bindings: FLAG_KINDS, FLAG_DENY, FLAG_RANGES), into the fake game's schema.json (which
+# lib/services.js applies) and into the reference. The game applies them in api::services::writes, from its own copy
+# of these tables (DENY, RANGES), which must be changed with them in the same commit. docs/modding/writes.md explains them for authors.
 # The names are the game's own flag names, as the host's source already gives them; no addresses, no values from the
 # game's files.
 

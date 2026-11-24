@@ -377,8 +377,9 @@ maxField = "maxLife"
 doc = "..."
 ```
 
-They become `FLAG_KINDS`, `FLAG_DENY` and `FLAG_RANGES` in the bindings (`api::bindings`, which
-`api::services::writes` applies), `writes` in the fake game's `schema.json`, and the reference's Writes. The generator checks that values
+They become `FLAG_KINDS`, `FLAG_DENY` and `FLAG_RANGES` in the bindings (`api::bindings`), `writes` in the fake
+game's `schema.json`, and the reference's Writes. The game applies them in `api::services::writes`, from its own copy
+of the tables (`DENY`, `RANGES`), which a change of the rules changes in the same commit. The generator checks that values
 fit 32 bits, that no flag is denied twice or both denied and ranged, that `field` and `maxField` are int fields of
 `PlayerState` (or units of one), and that `player.set` takes one options record (`PlayerChanges`) whose fields are
 exactly the ranges' fields, and returns a bool (false: not in play now).

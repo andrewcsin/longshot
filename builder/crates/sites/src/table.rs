@@ -353,7 +353,9 @@ pub enum Returns {
     Value(ArgType),
 }
 
-/// An inline data rule: the lifter's own code at the site, reading a host value (game/sites.def's HOS_VALUE).
+/// An inline data rule: the lifter's own code at the site, reading a host value (game/sites.def's HOS_VALUE) or a
+/// table (its HOS_TABLE). A rule over a table calls the game side's function for it only while a table is published,
+/// inside the table's reader count (docs/dev/reference/hooks.md#inline-data-rules).
 #[allow(missing_docs)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Rule {
@@ -363,10 +365,57 @@ pub enum Rule {
     ScaleF32,
     /// the value = a register: the game tells the host something, as data.
     NoteU64,
+    /// An actor's life about to be written lower: next = hos_rules_life(table, target, life, old, next, hit).
+    LifeRulesHit,
+    /// An actor about to be updated: hos_actor_writes(table, actor).
+    ActorWrites,
+    /// A query's answer about to be stored: state = hos_actor_lights(table, slot, state).
+    ActorLights,
+    /// A life component's maximum about to be stored: value = hos_rules_spawn_max(table, target, cell, value).
+    SpawnRulesMax,
+    /// A life component's life about to be stored: value = hos_rules_spawn_life(table, target, cell, value).
+    SpawnRulesLife,
+    /// An actor about to be updated: hos_actor_binds(table, actor).
+    ActorBinds,
+    /// A behaviour-tree query's answer about to be stored: answer = hos_query_answer(table, node, answer).
+    QueryAnswer,
+    /// A placement's drop just read: hos_rewards_drop(table, drop, info).
+    RewardRulesDrop,
+    /// An event about to give an item: hos_rewards_gift(table, frame, node).
+    RewardRulesGift,
+    /// That event's count: count = hos_rewards_gift_count(table, frame, count).
+    RewardRulesCount,
+    /// A shop entry's price just read: price = hos_rules_price(table, node, shop, at, price).
+    PriceRules,
+    /// An amount just worked out: value = hos_rules_scale(table, 0, value).
+    ScaleRules,
+    /// An amount of a kind just worked out: value = hos_rules_scale(table, key, value).
+    ScaleRulesBy,
+    /// A bottle about to be filled: content = hos_rules_bottle(table, content).
+    BottleRules,
 }
 
 impl Rule {
-    const ALL: [Rule; 3] = [Rule::MulF32, Rule::NoteU64, Rule::ScaleF32];
+    /// Every rule, by name.
+    pub const ALL: [Rule; 17] = [
+        Rule::ActorBinds,
+        Rule::ActorLights,
+        Rule::ActorWrites,
+        Rule::BottleRules,
+        Rule::LifeRulesHit,
+        Rule::MulF32,
+        Rule::NoteU64,
+        Rule::PriceRules,
+        Rule::QueryAnswer,
+        Rule::RewardRulesCount,
+        Rule::RewardRulesDrop,
+        Rule::RewardRulesGift,
+        Rule::ScaleF32,
+        Rule::ScaleRules,
+        Rule::ScaleRulesBy,
+        Rule::SpawnRulesLife,
+        Rule::SpawnRulesMax,
+    ];
 
     /// Its name in a table.
     pub fn name(self) -> &'static str {
@@ -374,29 +423,71 @@ impl Rule {
             Rule::MulF32 => "mul_f32",
             Rule::ScaleF32 => "scale_f32",
             Rule::NoteU64 => "note_u64",
+            Rule::LifeRulesHit => "life_rules_hit",
+            Rule::ActorWrites => "actor_writes",
+            Rule::ActorLights => "actor_lights",
+            Rule::SpawnRulesMax => "spawn_rules_max",
+            Rule::SpawnRulesLife => "spawn_rules_life",
+            Rule::ActorBinds => "actor_binds",
+            Rule::QueryAnswer => "query_answer",
+            Rule::RewardRulesDrop => "reward_rules_drop",
+            Rule::RewardRulesGift => "reward_rules_gift",
+            Rule::RewardRulesCount => "reward_rules_count",
+            Rule::PriceRules => "price_rules",
+            Rule::ScaleRules => "scale_rules",
+            Rule::ScaleRulesBy => "scale_rules_by",
+            Rule::BottleRules => "bottle_rules",
         }
     }
 
-    /// The C type of the host value it reads.
+    /// Whether it reads a table (a HOS_TABLE line), not a value.
+    pub fn reads_table(self) -> bool {
+        !matches!(self, Rule::MulF32 | Rule::ScaleF32 | Rule::NoteU64)
+    }
+
+    /// The C type of the host value it reads: `table` for a rule over a table (a HOS_TABLE line).
     pub fn host_type(self) -> &'static str {
         match self {
             Rule::MulF32 | Rule::ScaleF32 => "uint32_t",
             Rule::NoteU64 => "uint64_t",
+            _ => TABLE_TYPE,
         }
     }
 
     /// The arguments it reads, by name, and the class of register each must be.
     pub fn needs(self) -> &'static [(&'static str, RegClass)] {
+        use RegClass::{S, W, X};
         match self {
-            Rule::MulF32 => &[("in", RegClass::S), ("out", RegClass::S)],
-            Rule::ScaleF32 => &[("out", RegClass::S)],
-            Rule::NoteU64 => &[("what", RegClass::X)],
+            Rule::MulF32 => &[("in", S), ("out", S)],
+            Rule::ScaleF32 => &[("out", S)],
+            Rule::NoteU64 => &[("what", X)],
+            Rule::LifeRulesHit => &[("target", X), ("life", X), ("old", W), ("next", W), ("hit", W)],
+            Rule::ActorWrites | Rule::ActorBinds => &[("actor", X)],
+            Rule::ActorLights => &[("slot", X), ("state", W)],
+            Rule::SpawnRulesMax | Rule::SpawnRulesLife => &[("target", X), ("cell", X), ("value", W)],
+            Rule::QueryAnswer => &[("node", X), ("answer", W)],
+            Rule::RewardRulesDrop => &[("drop", X), ("info", X)],
+            Rule::RewardRulesGift => &[("frame", X), ("node", X)],
+            Rule::RewardRulesCount => &[("frame", X), ("count", W)],
+            Rule::PriceRules => &[("node", X), ("shop", X), ("at", X), ("price", W)],
+            Rule::ScaleRules => &[("value", W)],
+            Rule::ScaleRulesBy => &[("value", W), ("key", W)],
+            Rule::BottleRules => &[("content", W)],
         }
     }
 
     fn parse(s: &str) -> Option<Rule> {
         Rule::ALL.into_iter().find(|r| r.name() == s)
     }
+}
+
+/// The host type of a table (a HOS_TABLE line), as a rule over one names it ([`Rule::host_type`]).
+pub const TABLE_TYPE: &str = "table";
+
+/// The readers' counter of the table of this name: `hos_table_readers_<ident>`, as game/crates/game-sites/build.rs
+/// defines it from the table's HOS_TABLE line (whose identifier the lift checks is the name's).
+pub fn table_readers(name: &str) -> String {
+    format!("hos_table_readers_{}", ident(name))
 }
 
 /// Code elsewhere in a site's function that its callback relies on, checked where the site finds the function.
@@ -865,7 +956,8 @@ pub fn check_site(raw: &Table, engine: Option<&BTreeSet<String>>) -> Result<Site
         }
         Some(v) => {
             let rule = v.as_str().and_then(Rule::parse).ok_or_else(|| {
-                format!("rule {}: one of {}", repr(Some(v)), ["mul_f32", "note_u64", "scale_f32"].join(", "))
+                let names: Vec<&str> = Rule::ALL.iter().map(|r| r.name()).collect();
+                format!("rule {}: one of {}", repr(Some(v)), names.join(", "))
             })?;
             if shape != Shape::Data {
                 return Err("a rule is a data rule (shape = \"data\")".into());
@@ -883,7 +975,9 @@ pub fn check_site(raw: &Table, engine: Option<&BTreeSet<String>>) -> Result<Site
                 Some(v) if is_name(v) => v.to_string(),
                 _ => {
                     return Err(
-                        "value: the name of the host value the rule reads (game/sites.def's HOS_VALUE lines)".into()
+                        "value: the name of the host value the rule reads (game/sites.def's HOS_VALUE lines, or for a \
+                         rule over a table its HOS_TABLE line)"
+                            .into(),
                     );
                 }
             };

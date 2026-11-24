@@ -88,6 +88,7 @@ fn rule(p: &Placed, rule: Rule, symbol: &str) -> Vec<Stmt> {
             ]
         }
         Rule::NoteU64 => vec![Stmt::SetGlobal(g, Expr::x(arg(p, "what", RegClass::X)))],
+        _ => crate::rules::code(p, rule, symbol),
     }
 }
 

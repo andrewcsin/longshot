@@ -898,6 +898,44 @@ fn a_rule_needs_its_value_on_the_host() {
 }
 
 #[test]
+fn a_rule_over_a_table_needs_the_table_s_line_on_the_host() {
+    let fx = Fx::new().func(F, &[0xd100_43ff, 0x9100_43fd, 0xf940_0c08, NOP]);
+    let image = fx.image();
+    let bottles = rule(&[
+        ("rule", Some("\"bottle_rules\"")),
+        ("value", Some("\"rules.bottles\"")),
+        ("args", Some("[\"w2:u32:content\"]")),
+    ]);
+    let (defs, locs) = split(&table(&[&bottles]));
+    for (i, (host, ok)) in [
+        ("", false),
+        // (a value, not a table)
+        ("HOS_VALUE(rules_bottles, \"rules.bottles\", uint64_t, hos_rules_bottles_table)\n", false),
+        // (a table whose identifier is not its name's: its readers' counter would be another's than the rule names)
+        ("HOS_TABLE(bottles, \"rules.bottles\", hos_rules_bottles_table)\n", false),
+        ("HOS_TABLE(rules_bottles, \"rules.bottles\", hos_rules_bottles_table)\n", true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let t = TempTables::new(&format!("table-rule-{i}"), &defs, &locs, host);
+        let got = apply(&Tables::new(&t.0), &image, &fx.plan);
+        if ok {
+            let (_, p) = got.unwrap().unwrap();
+            assert!(
+                matches!(&p.sites[0].hook, Hook::Rule { rule: Rule::BottleRules, value, symbol }
+                    if value == "rules.bottles" && symbol == "hos_rules_bottles_table"),
+                "{:?}",
+                p.sites[0].hook
+            );
+        } else {
+            let e = got.unwrap_err().to_string();
+            assert!(e.contains("HOS_TABLE") && e.contains("test.step (rules.bottles)"), "{e}");
+        }
+    }
+}
+
+#[test]
 fn a_vslot_site_is_not_placed_yet() {
     let fx = Fx::new();
     let (defs, locs) = split(&table(&[VSLOT]));

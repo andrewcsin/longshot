@@ -297,17 +297,36 @@ any form may be any site's.
 ### Inline data rules
 
 A data rule on a hot path should cost a load and a branch, not a call. A site with `rule` is inlined: the lifter's own
-mid IR for that template (`edits::site`), reading a host value, with no flag and no callback (no `HOS_SITE` line; a `HOS_VALUE` line of the
-template's type instead). Off is a value of 0: one load and a predicted branch.
+mid IR for that template (`edits::site`, and `edits::rules` for a rule over a table), reading a host value, with no flag
+and no callback (no `HOS_SITE` line; a `HOS_VALUE` line of the template's type instead, or a `HOS_TABLE` line for a rule
+over a table). Off is a value of 0: one load and a predicted branch.
 
 | `rule` | Its `args` | Value | What it does |
 |---|---|---|---|
 | `mul_f32` | `sN:f32:out`, `sM:f32:in` | `uint32_t`, a float's bits | `out = in * value` when the value is not 0 (after a divide: the divide still runs, its flags as before) |
 | `scale_f32` | `sN:f32:out` | `uint32_t`, a float's bits | `out *= value` unless the value is 0 or 1.0 |
 | `note_u64` | `xN:...:what` | `uint64_t` | `value = what`: the game tells the host something with a store, no call |
+| `life_rules_hit` | `xN:ptr:target`, `xN:ptr:life`, `wN:u32:old`, `wN:u32:next`, `wN:u32:hit` | a table (`HOS_TABLE`) | for a write that lowers the life (`next < old`, tested first) while a table is published, `next = hos_rules_life(c, table, target, life, old, next, hit)`: the mods' damage rules at an actor's life write |
+| `actor_writes` | `xN:ptr:actor` | a table | while a table is published, `hos_actor_writes(c, table, actor)`: the mods' writes to an actor, made at the entry of its own update |
+| `actor_binds` | `xN:ptr:actor` | a table | while a table is published, `hos_actor_binds(c, table, actor)`: the mods' asked clears and binds of an actor's model bind, made at the entry of its own update |
+| `reward_rules_drop` | `xN:ptr:drop`, `xN:ptr:info` | a table | while a table is published, `hos_rewards_drop(c, table, drop, info)`: the mods' rewards, where a placement's drop was just read |
+| `reward_rules_gift` | `xN:ptr:frame`, `xN:ptr:node` | a table | while a table is published, `hos_rewards_gift(c, table, frame, node)`: the mods' gifts, where an event action is about to give an item by name |
+| `reward_rules_count` | `xN:ptr:frame`, `wN:u32:count` | a table | while a table is published, `count = hos_rewards_gift_count(c, table, frame, count)`: an event gift's count, after `reward_rules_gift` wrote the gift |
+| `scale_rules`, `scale_rules_by` | `wN:u32:value` (and `wM:u32:key`) | a table | while a table is published, `value = hos_rules_scale(c, table, key, value)` (`scale_rules`: key 0): the mods' scale rules (heals, falls, rupees by their reason) |
+| `bottle_rules` | `wN:u32:content` | a table | while a table is published, `content = hos_rules_bottle(c, table, content)`: the mods' bottles, where an event fills an empty bottle |
+| `price_rules` | `xN:ptr:node`, `xN:ptr:shop`, `xN:u64:at`, `wN:u32:price` | a table | while a table is published, `price = hos_rules_price(c, table, node, shop, at, price)`: the mods' prices, where a shop entry's price was just read |
+| `actor_lights` | `xN:ptr:slot`, `wN:u32:state` | a table | while a table is published, `state = hos_actor_lights(c, table, slot, state)`: a query's answer, 2 (lit) for an actor a mod lit |
+| `spawn_rules_max`, `spawn_rules_life` | `xN:ptr:target`, `xN:ptr:cell`, `wN:u32:value` | a table | while a table is published, `value = hos_rules_spawn_max(...)` / `hos_rules_spawn_life(...)`: the mods' actor-life rules at a life component's set-up |
+| `query_answer` | `xN:ptr:node`, `wN:u32:answer` | a table | while a table is published, `answer = hos_query_answer(c, table, node, answer)`: a behaviour-tree query's answer, the mods' for an actor a mod answered for (one table a query) |
 
 A table names a template and its registers, never code. Templates are added to `Rule` (`builder/crates/sites/src/table.rs`)
-and their lowering to `builder/crates/edits/src/site.rs` with their first user.
+and their lowering to `builder/crates/edits/src/site.rs` (a value's) or `builder/crates/edits/src/rules.rs` (a table's)
+with their first user. A rule over a table hands the context, the table and its registers to the game side's function
+for it (`game/crates/longshot-game`'s `tables.rs`, each a `#[no_mangle]` export that casts the table back to the `oot`
+type it was published as); one whose function answers a register's new value writes the answer's 32 bits,
+zero-extended, to that register. Off, it costs one relaxed load of the pointer and a branch (the life rule tests first
+that the write lowers the life, as most of the writes it sits at do not); on, the reader count around the call, as
+below.
 
 How the game side fills a rule, with no lock on the game's side (`game_sites::rules`):
 
@@ -317,8 +336,12 @@ How the game side fills a rule, with no lock on the game's side (`game_sites::ru
 - a **table** (`HOS_TABLE(<ident>, "<name>", <symbol>)`, for rules over many keys: rewards, damage by source) is built
   whole by the host, never written again, and published with one atomic exchange of the pointer
   (`hos_table_publish`); a hook that loaded the old pointer finishes with the old table, so the old one is retired and
-  freed only once no hook can still hold it (below). No template reads a table yet: the first is added with its first
-  user, and reads it through `hos_table_enter` / `hos_table_leave`.
+  freed only once no hook can still hold it (below). The rules over a table read it as `hos_table_enter` /
+  `hos_table_leave` do, written out in the lifter's own code: the count's sequentially consistent add, the pointer's
+  sequentially consistent load, the call, the count's release. The pointer is loaded once inside the count and its
+  value lives in that block alone (the mid IR's rule), so the call is made with it as loaded, and a table unpublished
+  between the relaxed look and that load reaches the game side's function as null, which answers the game's value or
+  does nothing (each of `tables.rs`'s functions does), the register then kept as it was.
 
 #### When a replaced table is freed
 
@@ -424,7 +447,7 @@ if (hos_site_on_text_letterStep) hos_site_fn_text_letterStep(c);    /* the state
 | `its signature finds f_..., the table names f_...` | the signature (or `in`, or the fingerprint) found a unique place, but in another function | the signature is wrong for this build |
 | `not located in this build, and game/sites/sites.toml requires it` | the build's locations leave a required site out | locate it, or `require = false` in its definition |
 | `... is a cbz, not a plain instruction` | the form needs another kind of instruction there | another form (`before`, `branch`), or the instruction before |
-| `... no HOS_VALUE line of the rule's type` | the host has no value for the rule, or one of another width | add the line, of the template's type |
+| `... no HOS_VALUE line of the rule's type` | the host has no value for the rule, or one of another width; for a rule over a table, no `HOS_TABLE` line, or one whose identifier is not the table's name with each dot an underscore (its readers' counter would be another's) | add the line, of the template's type |
 | `game/sites.def has no HOS_SITE line` | the host has no flag and slot for the site | add the line |
 | `vslot sites ... not implemented yet` | | take the site out for now |
 

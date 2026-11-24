@@ -1,4 +1,4 @@
-"""The left stick moves the Insert menu as the D-pad does.
+"""The left stick, and the keys bound to move, move the Insert menu as the D-pad and the arrows do.
 
 The game's own menus read the stick; the Insert menu read the D-pad's bits only (host->pad_raw), so a controller player
 had to reach for the D-pad there. host/nn_hid.c's stick_dirs turns the left stick (as the game has it: dead zone and rest
@@ -6,8 +6,12 @@ already applied, y up) into four directions past HOS_PAD_N, which hos_pad_raw ad
 most, once past half its travel, held until it comes back under 30 percent. They are no input the Controls page binds
 and the game never sees them (pad_raw_now, which the game's buttons come from, does not hold them).
 
+The keys bound to the Move rows (WASD by default) are the game's only while the menu is closed (host/nn_hid.c), so the
+menu reads them itself, as the arrows: not in a text field (they are letters there), not while the Controls page waits
+for a key, and a key that is one of the menu's own already (Q, E, an arrow) stays only that.
+
 stick_dirs is compiled alone and driven; vk_menu.cpp is read for the presses, the repeats, a text field keeping the
-D-pad its own, and the Controls page not binding a direction.
+D-pad and the letters its own, and the Controls page not binding a direction.
 
     python -I -B tests/test_menu_left_stick.py [--cxx clang++]
 """
@@ -100,6 +104,22 @@ int main(void) {
     need(tick, r"constexpr uint32_t bindable = \(1u << HOS_PAD_N\) - 1;.*?pad_press & [^;]*& bindable\)",
          "vk_menu.cpp: the Controls page binding can take a stick direction")
     print("PASS: the left stick moves the Insert menu as the D-pad, and is no binding")
+
+    # (the movement keys as bound, WASD by default: the game has no keys while the menu is open, so they are the arrows there)
+    moves = tick[tick.index("    bool move_down[5] = {};"):tick.index("    {   // holding an arrow or the D-pad repeats it:")]
+    need(moves, r"host->binding\(HOS_BIND_KEY, HOS_KEY_MOVE_UP \+ d - 1, slot\)",
+         "vk_menu.cpp: the menu does not read the keys bound to the Move rows")
+    need(moves, r"const bool moves = open_now\.load\(\) && !editing && listening == 0;",
+         "vk_menu.cpp: the movement keys move the menu while a text field types or a binding waits for its key")
+    need(moves, r"skip = keys\[k\] == code", "vk_menu.cpp: a movement key that is one of the menu's own keys does both")
+    need(moves, r"press\[d\] \|= pressed", "vk_menu.cpp: a movement key is no press")
+    need(moves, r"take_key_press\(code\)", "vk_menu.cpp: a quick tap of a movement key, between two ticks, is lost")
+    need(block(tick, "    {   // holding an arrow or the D-pad repeats it:"), r"held\[i\] \|\| move_down\[i\]",
+         "vk_menu.cpp: holding a movement key does not repeat")
+    need((ROOT / "gpu/vk/vk_api.h").read_text(encoding="utf-8"),
+         r"enum \{ HOS_KEY_MOVE_UP = HOS_SW_N, HOS_KEY_MOVE_DOWN, HOS_KEY_MOVE_LEFT, HOS_KEY_MOVE_RIGHT,",
+         "vk_api.h: the Move rows are no longer up, down, left, right in order (the menu's presses 1 to 4 follow them)")
+    print("PASS: the movement keys as bound move the Insert menu as the arrows, not in a text field or a binding")
 
 
 if __name__ == "__main__":

@@ -182,7 +182,7 @@ uint32_t pad_raw_now = 0, pad_stick_dirs = 0;   // (the left stick's directions:
 @@PAD_RAW@@
 void routed_tick() {
     const bool mine = true;
-    bool pad_last = false, held[5] = {};
+    bool pad_last = false, held[5] = {}, move_down[5] = {};   // (the movement keys: none here)
     const int listening = 0;
     std::fill(std::begin(press), std::end(press), false);
     @@PAD_POLL@@

@@ -5198,14 +5198,40 @@ void menu_tick() {
                            : opts.pad_menu == 3 ? (int)HOS_PAD_RPADDLE1 : -1;
         if ((menu_pad >= 0 && pad(menu_pad)) || chord_now) press[0] = true;
     }
+    // (longshot) the movement keys as bound (the Controls page's Move rows, WASD by default) as the arrows: while the menu
+    // is open the game has none of the keys (host/nn_hid.c), so the keys that move Link move the menu's choice, as the left
+    // stick does. Not in a text field (they are letters there) nor while a binding waits for its key; a key that is one of
+    // the menu's own already (an arrow, Q, E, ...) stays only that
+    bool move_down[5] = {};
+    {
+        static bool move_held[5];
+        const bool moves = open_now.load() && !editing && listening == 0;
+        for (int d = 1; d <= 4; d++) {
+            bool down = false, queued = false;
+            for (int slot = 0; slot < 2 && host && host->binding; slot++) {
+                const int code = host->binding(HOS_BIND_KEY, HOS_KEY_MOVE_UP + d - 1, slot);
+                bool skip = code < 8 || code > 255;   // (none, a mouse button)
+                for (int k = 0; k < K_N && !skip; k++) skip = keys[k] == code;
+                if (skip) continue;
+                down |= mine && (GetAsyncKeyState(code) & 0x8000) != 0;
+                queued |= host->take_key_press && host->take_key_press(code);   // (taken at every tick, as the arrows')
+            }
+            const bool pressed = host && host->take_key_press ? mine && queued : down && !move_held[d];
+            move_held[d] = down;
+            if (!moves) continue;
+            move_down[d] = down, press[d] |= pressed;
+            if (pressed) pad_last = false;
+        }
+    }
     {   // holding an arrow or the D-pad repeats it: after 0.35 s, 12 a second, then 30 a second after 1.5 s held (the left
-        // stick's directions too: host/nn_hid.c stick_dirs)
+        // stick's directions and the movement keys too: host/nn_hid.c stick_dirs, move_down above)
         static int64_t held_since[5], next_repeat[5];
         const int pads[5] = {0, HOS_PAD_UP, HOS_PAD_DOWN, HOS_PAD_LEFT, HOS_PAD_RIGHT};
         const int sticks[5] = {0, HOS_PAD_STICK_UP, HOS_PAD_STICK_DOWN, HOS_PAD_STICK_LEFT, HOS_PAD_STICK_RIGHT};
         const int64_t t = prof_now();
         for (int i = 1; i <= 4; i++) {
-            const bool down = held[i] || (open_now.load() && listening != 1 && ((raw >> pads[i] & 1) || (raw >> sticks[i] & 1)));
+            const bool down = held[i] || move_down[i] ||
+                              (open_now.load() && listening != 1 && ((raw >> pads[i] & 1) || (raw >> sticks[i] & 1)));
             if (!down) { held_since[i] = 0; continue; }
             if (!held_since[i]) { held_since[i] = t, next_repeat[i] = t + 350000000LL; continue; }
             if (t >= next_repeat[i] && open_now.load() && listening == 0) {

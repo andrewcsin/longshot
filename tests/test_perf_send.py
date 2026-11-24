@@ -38,6 +38,7 @@ def fixture():
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -60,6 +61,11 @@ static std::atomic<bool> shutting_down{false};
 constexpr int kMaxPending = 48, kDrainPerSummary = 12;
 static int post_status = 429, posts = 0;
 static void logf(const char*, ...) {}
+
+/* the host's table as far as send_summary reads it (vk_api.h MkwVkHost, version 51's broker_perf_send): no broker here,
+   so the renderer's own curl posts, as in a run the sandbox does not confine */
+struct StubHost { std::uint32_t version; int (*broker_perf_send)(const char* path); };
+namespace mkwvk { static const StubHost* host = nullptr; }
 
 namespace mkwvk { namespace perf_curl {
 int post(const fsys::path&, const fsys::path&, const fsys::path&, const std::string&) { posts++; return post_status; }

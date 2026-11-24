@@ -467,6 +467,7 @@ fn exefs_patches_from_the_builders_own_writer() {
         note: note.into(),
         on: true,
         writes: Vec::new(),
+        switch: None,
     };
     let files = [
         file("fps", "a.ips", "AAAA", Kind::Code, ""),
@@ -1172,4 +1173,57 @@ fn a_content_mods_changed_module_runs_again_and_its_outputs_are_served() {
     let more = services.content_resolve(&ModId::new("x/y"), "mooki/boots:more").expect("its new declaration resolves");
     assert_eq!(services.content_resolve(&ModId::new("x/y"), "mooki/boots:boots"), Some(first));
     assert!(served(&LAYERS, &disk, &format!("Pack/Actor/{more}.pack.zs")).is_some(), "its pack served anew");
+}
+
+#[test]
+fn a_mods_sites_the_build_could_not_place_hold_it_with_the_builds_reason() {
+    let disk = Arc::new(MemDisk::new());
+    disk.put("/g/mods/a/hook/mod.json", script_mod("a/hook", ""));
+    disk.put("/g/mods/a/hook/sites.toml", "format = 1\n");
+    disk.put("/u/mods.json", "{\"mods\":[{\"id\":\"a/hook\",\"enabled\":true}]}");
+    let hash = code_hash(&[("sites.toml".into(), b"format = 1\n".to_vec())]);
+    assert_eq!(hash, format!("sha256:{}", crate::system::hex(&crate::system::sha256(b"format = 1\n"))));
+    disk.put("/u/mods-trust.json", format!("{{\"mods\":[{{\"id\":\"a/hook\",\"accepted\":\"{hash}\"}}]}}"));
+    disk.put(
+        "/g/mod_sites.txt",
+        format!("# mod_sites.txt 2: test\na/hook\t{hash}\tone\t-\tworker\tevent\tafter\t0\t-\t-\t-\tone: not found in this game's code\n"),
+    );
+    let main = MainThread::for_tests();
+    let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+    let mut l = Loader::new(config(&disk, Vec::new()));
+    l.start(&main, &mut services);
+    assert_eq!(l.rows()[0].state, State::Held);
+    let row = l.tab().snapshot(false).rows[0].clone();
+    assert!(!row.asks && !row.build, "accepted, and built as it is: no build would change it");
+    assert!(row.note.contains("not available for your game version: one: not found"), "{}", row.note);
+}
+
+#[test]
+fn a_manifest_mods_exefs_is_its_code_under_the_permission_exefs() {
+    let disk = Arc::new(MemDisk::new());
+    disk.put("/g/mods/a/code/mod.json", script_mod("a/code", "\"exefs\""));
+    disk.put("/g/mods/a/code/exefs/E0.ips", "PATCHEOF");
+    disk.put("/g/mods/a/bare/mod.json", script_mod("a/bare", ""));
+    disk.put("/g/mods/a/bare/exefs/E0.ips", "PATCHEOF");
+    disk.put("/u/mods.json", "{\"mods\":[{\"id\":\"a/code\",\"enabled\":true},{\"id\":\"a/bare\",\"enabled\":true}]}");
+    let hash = code_hash(&[("exefs/E0.ips".into(), b"PATCHEOF".to_vec())]);
+    let main = MainThread::for_tests();
+    let start = |disk: &Arc<MemDisk>| {
+        let mut services = Services::for_tests(Arc::clone(disk) as Arc<dyn Disk>);
+        let mut l = Loader::new(config(disk, Vec::new()));
+        l.start(&main, &mut services);
+        l
+    };
+    let l = start(&disk);
+    let rows = l.tab().snapshot(false).rows.clone();
+    assert!(rows[0].asks, "its patches are its code: the warning first");
+    assert!(!rows[1].asks && l.rows()[1].code_hash.is_none(), "without the permission its exefs/ is not its code");
+    disk.put("/u/mods-trust.json", format!("{{\"mods\":[{{\"id\":\"a/code\",\"accepted\":\"{hash}\"}}]}}"));
+    let l = start(&disk);
+    assert!(l.tab().snapshot(false).rows[0].build, "accepted: it waits for a build that takes its patches");
+    disk.put("/g/exefs_patches.txt", format!("# test\na/code\tE0.ips\t{:08x}\tcode\t\n", fnv32(b"PATCHEOF")));
+    let l = start(&disk);
+    let row = l.tab().snapshot(false).rows[0].clone();
+    assert!(!row.asks && !row.build, "built in as it is");
+    assert_eq!(l.rows()[0].exefs.as_ref().map(|e| e.built), Some(1));
 }

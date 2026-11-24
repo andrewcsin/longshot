@@ -46,6 +46,7 @@ pub mod reader;
 pub mod romfs;
 pub mod runtime;
 pub mod spirv;
+pub mod switches;
 pub mod sysmods;
 pub mod tables;
 pub mod textures;
@@ -103,6 +104,8 @@ pub extern "C" fn game_init() -> c_int {
     loader.scan();
     // (the save profile before the game reads a save: a mod's own keeps the player's saves unopened)
     let saves = runtime::choose_saves(&loader);
+    // (the mods' ExeFS patches of data only, built in behind switches: set as their mods are at this start)
+    switches::apply(&loader, &game_dir);
     // (the mods' content modules, before the layers: their outputs are served as the mods' own files)
     let rom = content::merge::HostRom::new();
     runtime::content_stage(&mut loader, &rom, &saves);

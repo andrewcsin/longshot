@@ -1,16 +1,17 @@
-//! The mods' ExeFS patches, switched at a start without a build (`host/mod_switch.c`).
+//! The mods' ExeFS patches, switched at a start without a build (the Modding API spec's 8.4).
 //!
-//! A mod's ExeFS patches are written into the game's code before it is translated, so the code a mod changes is
-//! fixed when the game is built. For the mods that were in the mods folder then, the build translates that code both
-//! ways: each such mod is a switch, a byte of `hos_patch_on[]`, and every function its patches change looks at its
-//! switches when it is entered and runs the version for their state. The switches are set once, before any of the
-//! game's code runs: the image holds the game as with every switch on; the build's table has, for every byte a switch
-//! writes, first what is there with every switch off, then each byte written there in the mods' order, with its
-//! switch (or "always": a mod built in for good).
+//! A mod's ExeFS patches are written into the game's image before its code is translated, so what a mod changes is
+//! fixed when the game is built. The build takes a mod whose patches write only the game's data whether it is on or
+//! off (the builder's `game_files::switches`): each such mod is a switch, and the image holds the game as with every
+//! switch on. Its table, `exefs_switch.txt` in the game folder, has for every byte a switch writes first what is
+//! there with every switch off, then each byte written there in the mods' order, with its switch (or "always": a mod
+//! built in for good). The switches are set once, before any of the game's code runs: the bytes of each switch on,
+//! and the game's own where none is. (A mod whose patches write code is not a switch yet: its code is translated as
+//! the build found the mod, and switching it needs a build.)
 //!
-//! What lives here is the decision, as data: [`Tables`] are the build's (read by `longshot-game` from the lifted
-//! code's exports), [`apply`] says which bytes to set; `longshot-game` writes them into guest memory. Which switch is
-//! on is the loader's (a mod that is on and was built in as the build's list says).
+//! What lives here is the decision, as data: [`parse`] reads the build's table, [`apply`] says which bytes to set;
+//! `longshot-game` writes them into guest memory. Which switch is on is the loader's ([`super::Loader::switch_on`]:
+//! the mod it names is on at this start).
 
 /// A byte of the table that is the game's own (every switch off).
 pub const SET_GAME: u8 = 0xFF;
@@ -66,6 +67,70 @@ pub fn apply(t: &Tables<'_>, on: impl Fn(usize) -> bool) -> Applied {
     Applied { on, writes }
 }
 
+/// The table's name, in the game folder.
+pub const FILE: &str = "exefs_switch.txt";
+/// The most bytes of the table read.
+pub const FILE_MAX: usize = 64 << 20;
+
+/// The build's table, read: each switch's mod, and every byte's place, value and switch.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Parsed {
+    /// Each switch's mod, by number (`local/`'s name for a mod of the emulators' layout, else its id).
+    pub mods: Vec<String>,
+    /// Each byte's place (`hos_patch_write_off`).
+    pub offsets: Vec<u32>,
+    /// Each byte.
+    pub bytes: Vec<u8>,
+    /// Each byte's switch, or [`SET_GAME`].
+    pub sets: Vec<u8>,
+}
+
+impl Parsed {
+    /// The table as [`apply`] reads it.
+    #[must_use]
+    pub fn tables(&self) -> Tables<'_> {
+        Tables { count: self.mods.len(), offsets: &self.offsets, bytes: &self.bytes, sets: &self.sets }
+    }
+}
+
+/// The build's `exefs_switch.txt` (`switch <n> <mod>`, then `write <hex offset> <hex byte> <game or n>`, tab-separated),
+/// or why it cannot be used: a line out of shape, a switch not numbered in order, a byte of a switch it does not name,
+/// more than [`SWITCH_MAX`] switches, an offset past 32 bits. The whole table or none: a byte left out would leave a
+/// mod half switched.
+pub fn parse(text: &str) -> Result<Parsed, String> {
+    let mut p = Parsed::default();
+    for (k, line) in text.lines().enumerate() {
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let bad = || format!("line {}: not one of the build's ({line:?})", k + 1);
+        let f: Vec<&str> = line.split('\t').collect();
+        match f[..] {
+            ["switch", n, m] if !m.is_empty() => {
+                if n.parse::<usize>().ok() != Some(p.mods.len()) || p.mods.len() >= SWITCH_MAX || !p.offsets.is_empty()
+                {
+                    return Err(bad());
+                }
+                p.mods.push(m.to_owned());
+            }
+            ["write", off, byte, set] => {
+                let off = u32::from_str_radix(off, 16).map_err(|_| bad())?;
+                let byte = u8::from_str_radix(byte, 16).map_err(|_| bad())?;
+                let set = match set {
+                    "game" => SET_GAME,
+                    "always" => SET_ALWAYS,
+                    n => n.parse::<u8>().ok().filter(|&n| usize::from(n) < p.mods.len()).ok_or_else(bad)?,
+                };
+                p.offsets.push(off);
+                p.bytes.push(byte);
+                p.sets.push(set);
+            }
+            _ => return Err(bad()),
+        }
+    }
+    Ok(p)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -82,5 +147,27 @@ mod tests {
         assert_eq!(a.on, [false, true]);
         assert_eq!(a.writes, [(0x10, 0xAA), (0x10, 0x02), (0x20, 0x03)]);
         assert_eq!(a.count_on(), 1);
+    }
+
+    #[test]
+    fn the_builds_table_is_read_whole_or_not_at_all() {
+        let text = "# exefs_switch.txt 1: test\nswitch\t0\tdata\nswitch\t1\ta/mod\n\
+                    write\t330\taa\tgame\nwrite\t330\t07\t0\nwrite\t330\t09\t1\n";
+        let p = parse(text).unwrap();
+        assert_eq!(p.mods, ["data", "a/mod"]);
+        let a = apply(&p.tables(), |s| s == 0);
+        assert_eq!(a.writes, [(0x330, 0xaa), (0x330, 0x07)], "the game's byte, then the switch's that is on");
+        let none = apply(&p.tables(), |_| false);
+        assert_eq!(none.writes, [(0x330, 0xaa)], "every switch off: the game's own");
+        for bad in [
+            "switch\t1\tx\n",
+            "switch\t0\tx\nwrite\t10\t00\t1\n",
+            "write\t1_0000_0000\t00\tgame\n",
+            "switch\t0\tx\nwrite\t10\t100\t0\n",
+            "write\t10\t00\n",
+            "switch\t0\tx\nwrite\t10\t00\t0\nswitch\t1\ty\n",
+        ] {
+            assert!(parse(bad).is_err(), "{bad:?}");
+        }
     }
 }

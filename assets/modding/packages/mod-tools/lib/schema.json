@@ -648,7 +648,7 @@
    "risk": "unsafe",
    "told": "Changes the game's own code. Full access to the running game: only for mods you trust",
    "since": "0.1",
-   "host": "none yet: the manifest reader (api::manifest) takes it, and a manifest mod's exefs/ is not applied",
+   "host": "api::loader (a manifest mod's exefs/ is its code: hashed with its sites.toml, held until accepted and built) and the builder's game_files::code_mods (applied at the build only with this permission)",
    "system": false
   }
  ],

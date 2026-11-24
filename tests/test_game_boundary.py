@@ -183,13 +183,14 @@ def main():
     planted = (
         ("host/nn_hid.c", '#include "../game/oot_sprint.h"\n', "a game header's include"),
         ("host/nn_hid.c", "int oot_planted(void);\n", "an oot_ name"),
-        ("gpu/vk/menu/audio.cpp", '#include "../../game/flags.h"\n', "a game header through the renderer's -I gpu/vk"),
+        ("gpu/vk/menu/audio.cpp", '#include "../../game/oot_cheat_items.h"\n', "a game header through the renderer's -I gpu/vk"),
         ("game/crates/script/shim/qjs_shim.c", "#include <control.h>\n", "a host header through -I host, with <...>"),
-        ("game/crates/script/shim/qjs_shim.c", "extern const char *hos_romfs_dir;\n", "a host symbol host/game_host.h does not give"),
+        ("game/crates/script/shim/qjs_shim.c", "int hos_broker_launch(const char *game_dir);\n",
+         "a host symbol host/game_host.h does not give"),
     )
     given = "".join(comments_out(read(h)) for h in ("host/game_host.h", "host/hos.h", "host/romfs.h"))
-    if re.search(r"\bhos_romfs_dir\b", given):
-        raise SystemExit("FAIL: the planted side door, hos_romfs_dir, is given by host/game_host.h now: plant another")
+    if re.search(r"\bhos_broker_launch\b", given):
+        raise SystemExit("FAIL: the planted side door, hos_broker_launch, is given by host/game_host.h now: plant another")
     for at, line, what in planted:
         def read_planted(rel, at=at, line=line):
             return line + read(rel) if rel == at else read(rel)

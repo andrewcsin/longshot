@@ -172,20 +172,17 @@ pub fn tree_hash(disk: &dyn Disk, folder: &Path, keep: bool) -> Result<(String, 
         return Err("its folder is empty, or cannot be read".into());
     }
     rels.sort_unstable_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
-    let mut list = String::new();
-    let mut kept = Vec::new();
+    let mut kept = Vec::with_capacity(rels.len());
     for rel in rels {
         // (read as a mod's module is read: inside its folder, never through a link, at every part of the path)
         let data = disk.read_inside(folder, &rel, FILE_MAX).map_err(|e| format!("{rel}: {e}"))?;
-        list.push_str(&rel);
-        list.push('\n');
-        list.push_str(&hex(&sha256(&data)));
-        list.push('\n');
-        if keep {
-            kept.push(Kept { rel, data });
-        }
+        kept.push(Kept { rel, data });
     }
-    Ok((hex(&sha256(list.as_bytes())), kept))
+    let hash = mods_stamp::tree_hash(kept.iter().map(|k| (k.rel.as_str(), k.data.as_slice())));
+    if !keep {
+        kept.clear();
+    }
+    Ok((hash, kept))
 }
 
 /// Whether `folder` is the system mod `name` of this build.

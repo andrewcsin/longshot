@@ -125,3 +125,21 @@ pub fn hex(b: &[u8]) -> String {
         s
     })
 }
+
+/// The tree hash of a folder's files (`files`: each file's path relative to the folder, with `/`, and its bytes), in
+/// lower-case hex: SHA-256 over `"<path>\n<the file's SHA-256 in hex>\n"` for every file, in the order of the paths'
+/// bytes. One hash for a system mod's shipped files (`api::system::tree_hash`) and a mod's content in the store and in
+/// a repo's release (the `modtool` crate).
+#[must_use]
+pub fn tree_hash<'a>(files: impl IntoIterator<Item = (&'a str, &'a [u8])>) -> String {
+    let mut each: Vec<(&str, String)> = files.into_iter().map(|(rel, data)| (rel, hex(&sha256(data)))).collect();
+    each.sort_unstable_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
+    let mut list = String::new();
+    for (rel, digest) in each {
+        list.push_str(rel);
+        list.push('\n');
+        list.push_str(&digest);
+        list.push('\n');
+    }
+    hex(&sha256(list.as_bytes()))
+}

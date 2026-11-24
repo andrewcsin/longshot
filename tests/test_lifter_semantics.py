@@ -7,11 +7,22 @@ AES, SHA) runs the same word from the same state; every general register, SP, th
 FPSR.QC and the memory page must come out the same, and every 4 KB page of it the word changed must be marked written
 for the GPU (the runtime's a64_dirty), unless it wrote through SP. Game-free: every word is generated.
 
+Two more kinds of run use the same comparison. Fixed edge states (edge_cases), for what random states seldom reach:
+SDIV and UDIV of the most negative number by -1 and by 0, CMP and CMN of the signed extremes and their neighbours,
+CCMP and CCMN under every condition, TBL and TBX with indices at and past the table's end (and tables that wrap from
+V31 to V0), EXT at every position; each of those words must lift. And sequences (--sequences): random runs of 2 to
+SEQ_MAX of the covered words, lifted as one function (`dev words --seq`, `lift::straight`) and run by Unicorn from the
+first to the last, so that one word's result is the next one's input and the IR passes see more than one instruction.
+Each memory word's base register points at the page at the start; a run where Unicorn's accesses leave the page (an
+earlier word changed the base) is not made in the lifted code, and at least half the runs must stay. Sequences run
+with FPCR.FZ clear (see min_normal_kept below) and leave out LDSMAX and LDSMIN of less than 8 bytes (signed_minmax).
+
 The float operations have a fast path (the host's IEEE operation) and a slow one (the exact semantics, out of line:
 builder/crates/sem/src/fpfast.rs). The functions count how often each ran (`words --count-checks`), and the check fails
 unless both did: the NaN-rich and subnormal-rich lanes, with FZ at random, send many runs down the slow path.
 
-    python -I tests/test_lifter_semantics.py --cargo <cargo> --cxx <clang++> [--words N] [--trials N] [--seed N]
+    python -I tests/test_lifter_semantics.py --cargo <cargo> --cxx <clang++> [--words N] [--trials N]
+                                             [--sequences N] [--seed N]
 
 Not compared, because there the lifter follows the host model rather than the architecture (or Unicorn models what the
 Switch does not): pointer authentication and its hints (the identity here: PAC*, AUT*, XPAC*, LDRAA, LDRAB, HINT), the
@@ -50,6 +61,9 @@ RUN_ALL_SKIP = {"windows": "maps a page at a fixed host address (POSIX mmap): ch
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CODE = 0x80000000          # (the words' addresses: f_<CODE + 4 i>)
+SEQ_CODE = 0x90000000      # (the sequences' addresses: f_<SEQ_CODE + SEQ_STRIDE k>)
+SEQ_STRIDE = 0x40
+SEQ_MAX = 8                # (words in a sequence: 2 to this)
 PAGE = 0x20000000          # (the memory the accesses use, mapped in both)
 PAGE_SIZE = 0x40000
 BASE_AT = PAGE + 0x10000   # (where a base register points: offsets reach -0x1000 .. +0x10000 from it)
@@ -240,26 +254,243 @@ def signed_minmax(mnemonic, word, size, x, sp, rn, page):
     return page[:at] + (new & ((1 << bits) - 1)).to_bytes(size, "little") + page[at + size:]
 
 
-def build(a, tmp, word_list):
+MASK64 = (1 << 64) - 1
+MIN64, MAX64 = 1 << 63, (1 << 63) - 1
+EDGES = [0, 1, MASK64, MIN64, MAX64, MIN64 + 1, MAX64 - 1]   # (-1, the signed extremes and their neighbours)
+
+
+def edge_cases(rng):
+    """The fixed states: (word, what the state must hold) for the edges random states seldom reach. SDIV and UDIV of
+    the most negative number by -1, by 0 and by 1; CMP and CMN (SUBS and ADDS, to XZR and to a register) of every pair
+    of 0, 1, -1, the signed extremes and their neighbours, where the signed overflow sets V; CCMP and CCMN, register and
+    immediate, under every condition from flags that pass and fail it; TBL and TBX of one to four registers, with
+    indices just inside and just past the table (16 n - 1, 16 n), 255, and tables that wrap from V31 to V0 or hold the
+    index or the destination register; EXT at every position. A W form's operands carry garbage in their upper 32 bits,
+    which it must ignore. What is not given is drawn at random as for any word."""
+    cases = []
+
+    def width(value, sf):
+        return value if sf else rng.getrandbits(32) << 32 | value & 0xFFFFFFFF
+
+    for sf in (0, 1):
+        top = 1 << (63 if sf else 31)
+        pairs = [(top, MASK64), (top, 1), (top, 0), (1, 0), (MASK64, MASK64), (top, top), (top - 1, MASK64),
+                 (7, -2 & MASK64), (-7 & MASK64, 2)]
+        for base in (0x1AC00C00, 0x1AC00800):   # SDIV, UDIV
+            for n, m in pairs:
+                cases.append((base | sf << 31 | 2 << 16 | 1 << 5 | 0, {"x": {1: width(n, sf), 2: width(m, sf)}}))
+        edges = EDGES if sf else [0, 1, 0xFFFFFFFF, 0x80000000, 0x7FFFFFFF, 0x80000001, 0x7FFFFFFE]
+        for base in (0x6B000000, 0x2B000000):   # SUBS (CMP), ADDS (CMN)
+            for rd in (31, 0):
+                for n in edges:
+                    for m in edges:
+                        cases.append((base | sf << 31 | 2 << 16 | 1 << 5 | rd, {"x": {1: width(n, sf), 2: width(m, sf)}}))
+        for base in (0x7A400000, 0x3A400000):   # CCMP, CCMN (register)
+            for cond in range(16):
+                for flags in (0, 0xF, 0b0110, 0b1001):
+                    for n, m in ((top, 1), (top - 1, MASK64), (0, top), (top, top), (1, top - 1)):
+                        nzcv = rng.getrandbits(4)
+                        cases.append((base | sf << 31 | 2 << 16 | cond << 12 | 1 << 5 | nzcv,
+                                      {"x": {1: width(n, sf), 2: width(m, sf)}, "nzcv": flags}))
+                    for n, imm in ((top, 1), (top - 1, 31), (0, 0), (top + 1 & MASK64, 1)):
+                        nzcv = rng.getrandbits(4)
+                        cases.append((base | sf << 31 | imm << 16 | cond << 12 | 1 << 11 | 1 << 5 | nzcv,
+                                      {"x": {1: width(n, sf)}, "nzcv": flags}))
+    indices = [0, 1, 8, 15, 16, 17, 31, 32, 33, 47, 48, 49, 63, 64, 128, 255]
+    for q in (0, 1):
+        for length in range(4):
+            for op in (0, 1):   # TBL, TBX
+                for rn, rm, rd in ((1, 9, 0), (1, 2, 0), (30, 9, 0), (31, 9, 0), (31, 9, 1)):
+                    for _ in range(2):
+                        order = indices[:]
+                        rng.shuffle(order)
+                        vm = sum(b << 8 * k for k, b in enumerate(order))
+                        cases.append((0x0E000000 | q << 30 | rm << 16 | length << 13 | op << 12 | rn << 5 | rd,
+                                      {"v": {rm: vm}}))
+        for imm in range(16 if q else 8):
+            for rn, rm, rd in ((1, 2, 0), (1, 1, 0), (1, 2, 1), (1, 2, 2)):
+                cases.append((0x2E000000 | q << 30 | rm << 16 | imm << 11 | rn << 5 | rd, {}))
+    return cases
+
+
+def small_signed_minmax(mnemonic, size):
+    """LDSMAX* / LDSMIN* of a byte, halfword or word: Unicorn's are unsigned (see the docstring)"""
+    return mnemonic.startswith(("ldsmax", "ldsmin")) and (size or 0) < 8
+
+
+def sequences(rng, rows, count):
+    """`count` runs of 2 to SEQ_MAX words drawn from the lifted ones (no literal loads, nothing left out, no LDSMAX or
+    LDSMIN that Unicorn gets wrong), as lists of rows"""
+    pool = [r for r in rows if r[2] != "lit" and not left_out(r[6].split(" ")[0], r[6])
+            and not small_signed_minmax(r[6].split(" ")[0], r[5])]
+    return [[rng.choice(pool) for _ in range(rng.randint(2, SEQ_MAX))] for _ in range(count)]
+
+
+def build(a, tmp, word_list, seq_words):
     lifter = os.path.join(ROOT, "builder")
     subprocess.run([a.cargo, "build", "--locked", "--release", "-q", "-p", "longshot-builder"], cwd=lifter, check=True)
     exe = os.path.join(os.environ.get("CARGO_TARGET_DIR", os.path.join(ROOT, "target")), "release", "longshot-builder")
-    words_in, ll, listing = (os.path.join(tmp, n) for n in ("words.txt", "words.ll", "list.txt"))
+    words_in, seq_in, ll, listing = (os.path.join(tmp, n) for n in ("words.txt", "seq.txt", "words.ll", "list.txt"))
     with open(words_in, "w") as f:
         f.write("".join("%08x\n" % w for w in word_list))
+    with open(seq_in, "w") as f:
+        f.write("".join("%x %s\n" % (SEQ_CODE + SEQ_STRIDE * k, " ".join("%08x" % w for w in ws))
+                        for k, ws in enumerate(seq_words)))
     subprocess.run([exe, "dev", "words", "--in", words_in, "--pc", "%x" % CODE, "--out", ll, "--list", listing,
-                    "--count-checks"], check=True)
+                    "--seq", seq_in, "--count-checks"], check=True)
     so = os.path.join(tmp, "words.so")
     rt = os.path.join(ROOT, "tests", "lifter_semantics_rt.c")
     subprocess.run([a.cxx, "-shared", "-fPIC", "-O1", "-mcx16", "-Wno-override-module", "-x", "ir", ll, "-x", "c", rt,
                     "-o", so], check=True)
+    return ctypes.CDLL(so)
+
+
+def lift_listing(a, tmp, word_list):
+    """The listing of `dev words` for `word_list` alone: which words lift, and their operands"""
+    exe = os.path.join(os.environ.get("CARGO_TARGET_DIR", os.path.join(ROOT, "target")), "release", "longshot-builder")
+    subprocess.run([a.cargo, "build", "--locked", "--release", "-q", "-p", "longshot-builder"],
+                   cwd=os.path.join(ROOT, "builder"), check=True)
+    words_in, ll, listing = (os.path.join(tmp, n) for n in ("words.txt", "listing.ll", "list.txt"))
+    with open(words_in, "w") as f:
+        f.write("".join("%08x\n" % w for w in word_list))
+    subprocess.run([exe, "dev", "words", "--in", words_in, "--pc", "%x" % CODE, "--out", ll, "--list", listing],
+                   check=True, stdout=subprocess.DEVNULL)
     rows = []
     with open(listing) as f:
         for line in f:
             i, w, kind, rn, rm, size, text = line.rstrip("\n").split(" ", 6)
             rows.append((int(i), int(w, 16), kind, None if rn == "-" else int(rn), None if rm == "-" else int(rm),
                          None if size == "-" else int(size), text))
-    return ctypes.CDLL(so), rows
+    return rows
+
+
+def random_state(rng, fz=True):
+    """A random starting state: general registers, SP (in the page), flags, TPIDR_EL0, V registers, FPCR, the page"""
+    return {"x": [reg_value(rng) for _ in range(31)], "sp": BASE_AT + 16 * rng.randrange(0, 0x100),
+            "nzcv": rng.getrandbits(4), "tpidr": rng.getrandbits(64), "v": [vreg_value(rng) for _ in range(32)],
+            "fpcr": fpcr_value(rng) if fz else rng.choice([0, 0, FPCR_DN]),
+            "page": bytes(rng.getrandbits(8) for _ in range(256)) * (PAGE_SIZE // 256)}
+
+
+def place(rng, st, row):
+    """Points a memory word's base register at the page and its index register at a small offset"""
+    _, _, kind, rn, rm, _, text = row
+    if kind != "mem":
+        return
+    base = BASE_AT + 16 * rng.randrange(0, 0x100)
+    if rn == 31:
+        st["sp"] = base
+    else:
+        st["x"][rn] = base
+    if rm is not None and rm != 31:
+        st["x"][rm] = index_value(rng, text)   # (rm: a register offset's index)
+
+
+class Checker:
+    """Runs a function of the lifted module and Unicorn from one state, and compares what they leave"""
+
+    def __init__(self, lib, uc, A):
+        self.lib, self.uc, self.A = lib, uc, A
+        self.xregs = [getattr(A, "UC_ARM64_REG_X%d" % n) for n in range(31)]
+        self.qregs = [getattr(A, "UC_ARM64_REG_Q%d" % n) for n in range(32)]
+        self.checks = ctypes.c_uint64.in_dll(lib, "lifter_fast_checks")
+        self.slow_checks = ctypes.c_uint64.in_dll(lib, "lifter_slow_checks")
+        self.dirty = (ctypes.c_uint8 * (1 << 27)).in_dll(lib, "a64_dirty")
+        self.outside = False   # (set by the watch: an access left the page)
+        self.watch = None
+
+    def watch_page(self):
+        """From now on, note any access Unicorn makes outside the page (a sequence's base register an earlier word
+        changed): such a run is not made in the lifted code, which has nothing mapped there"""
+        from unicorn import UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE
+
+        def hook(uc, access, address, size, value, data):
+            if address < PAGE or address + size > PAGE + PAGE_SIZE:
+                self.outside = True
+        self.watch = self.uc.hook_add(UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE, hook)
+
+    def theirs(self, st, start, count):
+        """Unicorn's result from `st`, or None if it faulted (or, watching, went outside the page)"""
+        from unicorn import UcError
+        uc, A = self.uc, self.A
+        for n in range(31):
+            uc.reg_write(self.xregs[n], st["x"][n])
+        uc.reg_write(A.UC_ARM64_REG_SP, st["sp"])
+        uc.reg_write(A.UC_ARM64_REG_NZCV, st["nzcv"] << 28)
+        uc.reg_write(A.UC_ARM64_REG_TPIDR_EL0, st["tpidr"])
+        for n in range(32):
+            uc.reg_write(self.qregs[n], st["v"][n])
+        uc.reg_write(A.UC_ARM64_REG_FPCR, st["fpcr"])
+        uc.reg_write(A.UC_ARM64_REG_FPSR, 0)
+        uc.mem_write(PAGE, st["page"])
+        self.outside = False
+        try:
+            uc.emu_start(start, start + 4 * count, count=count)
+        except UcError:
+            return None
+        if self.outside:
+            return None
+        return {"x": [uc.reg_read(r) for r in self.xregs], "sp": uc.reg_read(A.UC_ARM64_REG_SP),
+                "nzcv": uc.reg_read(A.UC_ARM64_REG_NZCV) >> 28 & 15, "page": bytes(uc.mem_read(PAGE, PAGE_SIZE)),
+                "v": [uc.reg_read(r) for r in self.qregs], "qc": uc.reg_read(A.UC_ARM64_REG_FPSR) & FPSR_QC,
+                "tpidr": uc.reg_read(A.UC_ARM64_REG_TPIDR_EL0)}
+
+    def ours(self, st, start):
+        """The lifted function's result from `st`, with the float paths it ran and the pages it marked"""
+        lib = self.lib
+        fn = getattr(lib, "f_%08x" % start)
+        fn.argtypes = [ctypes.c_void_p]
+        ctx = (ctypes.c_uint8 * CTX_SIZE)()
+        nzcv = st["nzcv"]
+        struct.pack_into("<31Q", ctx, 0, *st["x"])
+        struct.pack_into("<Q", ctx, 31 * 8, st["sp"])
+        struct.pack_into("<4B", ctx, NZCV_AT, nzcv >> 3 & 1, nzcv >> 2 & 1, nzcv >> 1 & 1, nzcv & 1)
+        struct.pack_into("<Q", ctx, TPIDR_AT, st["tpidr"])
+        for n in range(32):
+            struct.pack_into("<QQ", ctx, VREG_AT + 16 * n, st["v"][n] & MASK64, st["v"][n] >> 64)
+        struct.pack_into("<QQ", ctx, FPCR_AT, st["fpcr"], 0)
+        lib.window_write(ctypes.c_uint64(PAGE), st["page"], ctypes.c_uint64(PAGE_SIZE))
+        ctypes.c_int.in_dll(lib, "trapped").value = 0
+        ctypes.memset(ctypes.addressof(self.dirty) + DIRTY_FIRST, 0, DIRTY_PAGES)
+        self.checks.value = self.slow_checks.value = 0
+        fn(ctypes.addressof(ctx))
+        f = struct.unpack_from("<4B", ctx, NZCV_AT)
+        page = ctypes.create_string_buffer(PAGE_SIZE)
+        lib.window_read(ctypes.c_uint64(PAGE), page, ctypes.c_uint64(PAGE_SIZE))
+        return {"x": list(struct.unpack_from("<31Q", ctx, 0)), "sp": struct.unpack_from("<Q", ctx, 31 * 8)[0],
+                "nzcv": (f[0] & 1) << 3 | (f[1] & 1) << 2 | (f[2] & 1) << 1 | (f[3] & 1),
+                "v": [lo | hi << 64 for lo, hi in (struct.unpack_from("<QQ", ctx, VREG_AT + 16 * n) for n in range(32))],
+                "qc": struct.unpack_from("<Q", ctx, FPSR_AT)[0] & FPSR_QC,
+                "tpidr": struct.unpack_from("<Q", ctx, TPIDR_AT)[0], "page": page.raw,
+                "marked": bytes(self.dirty[DIRTY_FIRST:DIRTY_FIRST + DIRTY_PAGES]),
+                "runs": self.checks.value, "slow": self.slow_checks.value}
+
+
+def differences(st, ours, theirs, check_marks):
+    """What differs between the two results, as text (empty: none); `check_marks`: also that every page the run
+    changed is marked written"""
+    diffs = ["x%d %#x, Unicorn %#x" % (n, ours["x"][n], theirs["x"][n]) for n in range(31)
+             if ours["x"][n] != theirs["x"][n]]
+    if ours["sp"] != theirs["sp"]:
+        diffs.append("sp %#x, Unicorn %#x" % (ours["sp"], theirs["sp"]))
+    diffs += ["v%d %#034x, Unicorn %#034x" % (n, ours["v"][n], theirs["v"][n]) for n in range(32)
+              if ours["v"][n] != theirs["v"][n]
+              and not (st["fpcr"] & FPCR_FZ and min_normal_kept(ours["v"][n], theirs["v"][n]))]
+    if ours["qc"] != theirs["qc"]:
+        diffs.append("FPSR.QC %d, Unicorn %d" % (ours["qc"] != 0, theirs["qc"] != 0))
+    if ours["tpidr"] != theirs["tpidr"]:
+        diffs.append("tpidr_el0 %#x, Unicorn %#x" % (ours["tpidr"], theirs["tpidr"]))
+    if ours["nzcv"] != theirs["nzcv"]:
+        diffs.append("nzcv %s, Unicorn %s" % (format(ours["nzcv"], "04b"), format(theirs["nzcv"], "04b")))
+    if ours["page"] != theirs["page"]:
+        at = next(k for k in range(PAGE_SIZE) if ours["page"][k] != theirs["page"][k])
+        diffs.append("memory differs from %#x" % (PAGE + at))
+    elif check_marks:
+        # (a store marks the pages it writes, for the GPU: unless through SP, whose stack the GPU never reads)
+        unmarked = sorted(changed_pages(st["page"], ours["page"]) - {k for k in range(DIRTY_PAGES) if ours["marked"][k]})
+        if unmarked:
+            diffs.append("page %#x written, not marked" % (PAGE + (unmarked[0] << 12)))
+    return diffs
 
 
 def main():
@@ -268,17 +499,29 @@ def main():
     ap.add_argument("--cxx", required=True)
     ap.add_argument("--words", type=int, default=3000, help="random words per encoding group (3000)")
     ap.add_argument("--trials", type=int, default=3, help="random states per word (3)")
+    ap.add_argument("--sequences", type=int, default=4000, help="random sequences of words (4000)")
     ap.add_argument("--seed", type=int, default=20261122)
     a = ap.parse_args()
     if "clang" not in os.path.basename(a.cxx):
         print("test_lifter_semantics: skipped, %s is no clang (the lifted code is LLVM IR)" % a.cxx)
         return 0
-    from unicorn import Uc, UcError, UC_ARCH_ARM64, UC_MODE_ARM
+    from unicorn import Uc, UC_ARCH_ARM64, UC_MODE_ARM
     from unicorn import arm64_const as A
 
     rng = random.Random(a.seed)
     tmp = tempfile.mkdtemp(prefix="longshot-lifter-sem-")
-    lib, rows = build(a, tmp, words(rng, a.words))
+    edges = edge_cases(rng)
+    edge_words = sorted({w for w, _ in edges})
+    word_list = words(rng, a.words) + edge_words
+    rows = lift_listing(a, tmp, word_list)
+    edge_at = {w: i for i, w, *_ in rows if i >= len(word_list) - len(edge_words)}
+    not_lifted = [w for w in edge_words if w not in edge_at]
+    if not_lifted:
+        print("test_lifter_semantics: %d edge words do not lift: %s" % (
+            len(not_lifted), " ".join("%08x" % w for w in not_lifted[:10])))
+        return 1
+    seqs = sequences(rng, [r for r in rows if r[0] < len(word_list) - len(edge_words)], a.sequences)
+    lib = build(a, tmp, word_list, [[r[1] for r in s] for s in seqs])
     if lib.map_window(ctypes.c_uint64(PAGE), ctypes.c_uint64(PAGE_SIZE)) != 0:
         print("test_lifter_semantics: could not map the window page at the host base")
         return 1
@@ -287,124 +530,113 @@ def main():
     code_end = CODE + 4 * (max(r[0] for r in rows) + 1)
     uc.mem_map(CODE, (code_end - CODE + 0xFFF) & ~0xFFF)
     uc.mem_map(PAGE, PAGE_SIZE)
+    uc.mem_map(SEQ_CODE, (SEQ_STRIDE * len(seqs) + 0xFFF) & ~0xFFF or 0x1000)
     for i, w, *_ in rows:
         uc.mem_write(CODE + 4 * i, struct.pack("<I", w))
-    xregs = [getattr(A, "UC_ARM64_REG_X%d" % n) for n in range(31)]
-    qregs = [getattr(A, "UC_ARM64_REG_Q%d" % n) for n in range(32)]
+    for k, s in enumerate(seqs):
+        uc.mem_write(SEQ_CODE + SEQ_STRIDE * k, b"".join(struct.pack("<I", r[1]) for r in s))
+    check = Checker(lib, uc, A)
 
     failures = collections.defaultdict(list)
     compared = skipped = emulator_faults = 0
-    checks = ctypes.c_uint64.in_dll(lib, "lifter_fast_checks")
-    dirty = (ctypes.c_uint8 * (1 << 27)).in_dll(lib, "a64_dirty")
-    slow_checks = ctypes.c_uint64.in_dll(lib, "lifter_slow_checks")
     # (fast paths run and slow paths taken, with FZ set and without)
     paths = {fz: collections.Counter() for fz in (False, True)}
     by_mnemonic = collections.defaultdict(collections.Counter)
     faulted = collections.Counter()
-    for i, w, kind, rn, rm, size, text in rows:
+
+    def tally(st, mnemonic, ours):
+        t = paths[bool(st["fpcr"] & FPCR_FZ)]
+        t["runs"] += ours["runs"]
+        t["slow"] += ours["slow"]
+        by_mnemonic[mnemonic]["runs"] += ours["runs"]
+        by_mnemonic[mnemonic]["slow"] += ours["slow"]
+
+    # Each word on its own, from random states.
+    edge_rows = set(edge_at.values())
+    for row in rows:
+        i, w, kind, rn, rm, size, text = row
         mnemonic = text.split(" ")[0]
+        if i in edge_rows:
+            continue
         if kind == "lit" or left_out(mnemonic, text):
             skipped += 1
             continue
-        fn = getattr(lib, "f_%08x" % (CODE + 4 * i))
-        fn.argtypes = [ctypes.c_void_p]
         for _ in range(a.trials):
-            x = [reg_value(rng) for _ in range(31)]
-            sp = BASE_AT + 16 * rng.randrange(0, 0x100)
-            if kind == "mem":
-                if rm is not None and rm == rn:
-                    continue
-                base = BASE_AT + 16 * rng.randrange(0, 0x100)
-                if rn == 31:
-                    sp = base
-                else:
-                    x[rn] = base
-                if rm is not None and rm != 31:
-                    x[rm] = index_value(rng, text)   # (rm: a register offset's index)
-            nzcv = rng.getrandbits(4)
-            tpidr = rng.getrandbits(64)
-            v = [vreg_value(rng) for _ in range(32)]
-            fpcr = fpcr_value(rng)
-            page = bytes(rng.getrandbits(8) for _ in range(256)) * (PAGE_SIZE // 256)
-
-            ctx = (ctypes.c_uint8 * CTX_SIZE)()
-            struct.pack_into("<31Q", ctx, 0, *x)
-            struct.pack_into("<Q", ctx, 31 * 8, sp)
-            struct.pack_into("<4B", ctx, NZCV_AT, nzcv >> 3 & 1, nzcv >> 2 & 1, nzcv >> 1 & 1, nzcv & 1)
-            struct.pack_into("<Q", ctx, TPIDR_AT, tpidr)
-            for n in range(32):
-                struct.pack_into("<QQ", ctx, VREG_AT + 16 * n, v[n] & (1 << 64) - 1, v[n] >> 64)
-            struct.pack_into("<QQ", ctx, FPCR_AT, fpcr, 0)
-            lib.window_write(ctypes.c_uint64(PAGE), page, ctypes.c_uint64(PAGE_SIZE))
-            ctypes.c_int.in_dll(lib, "trapped").value = 0
-            ctypes.memset(ctypes.addressof(dirty) + DIRTY_FIRST, 0, DIRTY_PAGES)
-            checks.value = slow_checks.value = 0
-            fn(ctypes.addressof(ctx))
-            tally = paths[bool(fpcr & FPCR_FZ)]
-            tally["runs"] += checks.value
-            tally["slow"] += slow_checks.value
-            by_mnemonic[mnemonic]["runs"] += checks.value
-            by_mnemonic[mnemonic]["slow"] += slow_checks.value
-            ours_x = list(struct.unpack_from("<31Q", ctx, 0))
-            ours_sp = struct.unpack_from("<Q", ctx, 31 * 8)[0]
-            f = struct.unpack_from("<4B", ctx, NZCV_AT)
-            ours_nzcv = (f[0] & 1) << 3 | (f[1] & 1) << 2 | (f[2] & 1) << 1 | (f[3] & 1)
-            ours_v = [lo | hi << 64 for lo, hi in (struct.unpack_from("<QQ", ctx, VREG_AT + 16 * n) for n in range(32))]
-            ours_qc = struct.unpack_from("<Q", ctx, FPSR_AT)[0] & FPSR_QC
-            ours_tpidr = struct.unpack_from("<Q", ctx, TPIDR_AT)[0]
-            marked = bytes(dirty[DIRTY_FIRST:DIRTY_FIRST + DIRTY_PAGES])
-            ours_page = ctypes.create_string_buffer(PAGE_SIZE)
-            lib.window_read(ctypes.c_uint64(PAGE), ours_page, ctypes.c_uint64(PAGE_SIZE))
-
-            for n in range(31):
-                uc.reg_write(xregs[n], x[n])
-            uc.reg_write(A.UC_ARM64_REG_SP, sp)
-            uc.reg_write(A.UC_ARM64_REG_NZCV, nzcv << 28)
-            uc.reg_write(A.UC_ARM64_REG_TPIDR_EL0, tpidr)
-            for n in range(32):
-                uc.reg_write(qregs[n], v[n])
-            uc.reg_write(A.UC_ARM64_REG_FPCR, fpcr)
-            uc.reg_write(A.UC_ARM64_REG_FPSR, 0)
-            uc.mem_write(PAGE, page)
-            try:
-                uc.emu_start(CODE + 4 * i, CODE + 4 * i + 4, count=1)
-            except UcError:
+            if kind == "mem" and rm is not None and rm == rn:
+                continue
+            st = random_state(rng)
+            place(rng, st, row)
+            theirs = check.theirs(st, CODE + 4 * i, 1)
+            if theirs is None:
                 emulator_faults += 1
                 faulted[mnemonic] += 1
                 continue
-            their_x = [uc.reg_read(r) for r in xregs]
-            their_sp = uc.reg_read(A.UC_ARM64_REG_SP)
-            their_nzcv = uc.reg_read(A.UC_ARM64_REG_NZCV) >> 28 & 15
-            their_page = bytes(uc.mem_read(PAGE, PAGE_SIZE))
-            their_v = [uc.reg_read(r) for r in qregs]
-            their_qc = uc.reg_read(A.UC_ARM64_REG_FPSR) & FPSR_QC
-            their_tpidr = uc.reg_read(A.UC_ARM64_REG_TPIDR_EL0)
-            their_page = signed_minmax(mnemonic, w, size or 0, x, sp, rn, page) or their_page
+            ours = check.ours(st, CODE + 4 * i)
+            tally(st, mnemonic, ours)
+            fixed = signed_minmax(mnemonic, w, size or 0, st["x"], st["sp"], rn, st["page"])
+            if fixed is not None:
+                theirs["page"] = fixed
             compared += 1
-            diffs = ["x%d %#x, Unicorn %#x" % (n, ours_x[n], their_x[n]) for n in range(31) if ours_x[n] != their_x[n]]
-            if ours_sp != their_sp:
-                diffs.append("sp %#x, Unicorn %#x" % (ours_sp, their_sp))
-            diffs += ["v%d %#034x, Unicorn %#034x" % (n, ours_v[n], their_v[n]) for n in range(32)
-                      if ours_v[n] != their_v[n] and not (fpcr & FPCR_FZ and min_normal_kept(ours_v[n], their_v[n]))]
-            if ours_qc != their_qc:
-                diffs.append("FPSR.QC %d, Unicorn %d" % (ours_qc != 0, their_qc != 0))
-            if ours_tpidr != their_tpidr:
-                diffs.append("tpidr_el0 %#x, Unicorn %#x" % (ours_tpidr, their_tpidr))
-            if ours_nzcv != their_nzcv:
-                diffs.append("nzcv %s, Unicorn %s" % (format(ours_nzcv, "04b"), format(their_nzcv, "04b")))
-            if ours_page.raw != their_page:
-                at = next(k for k in range(PAGE_SIZE) if ours_page.raw[k] != their_page[k])
-                diffs.append("memory differs from %#x" % (PAGE + at))
-            elif rn != 31:
-                # (a store marks the pages it writes, for the GPU: unless through SP, whose stack the GPU never reads)
-                unmarked = sorted(changed_pages(page, ours_page.raw) - {k for k in range(DIRTY_PAGES) if marked[k]})
-                if unmarked:
-                    diffs.append("page %#x written, not marked" % (PAGE + (unmarked[0] << 12)))
+            diffs = differences(st, ours, theirs, rn != 31)
             if diffs:
-                failures[mnemonic].append("%08x %s (fpcr %#x): %s" % (w, text, fpcr, "; ".join(diffs[:4])))
+                failures[mnemonic].append("%08x %s (fpcr %#x): %s" % (w, text, st["fpcr"], "; ".join(diffs[:4])))
                 break
+
+    # The edges, each from its fixed state.
+    edge_compared = 0
+    texts = {r[1]: r[6] for r in rows}
+    for w, given in edges:
+        text = texts[w]
+        mnemonic = text.split(" ")[0]
+        st = random_state(rng)
+        for n, value in given.get("x", {}).items():
+            st["x"][n] = value
+        for n, value in given.get("v", {}).items():
+            st["v"][n] = value
+        if "nzcv" in given:
+            st["nzcv"] = given["nzcv"]
+        at = CODE + 4 * edge_at[w]
+        theirs = check.theirs(st, at, 1)
+        if theirs is None:
+            failures["edge " + mnemonic].append("%08x %s: Unicorn faulted" % (w, text))
+            continue
+        ours = check.ours(st, at)
+        tally(st, mnemonic, ours)
+        edge_compared += 1
+        diffs = differences(st, ours, theirs, False)
+        if diffs:
+            failures["edge " + mnemonic].append("%08x %s from %s: %s" % (
+                w, text, ", ".join("x%d %#x" % kv for kv in given.get("x", {}).items()) or "the state drawn",
+                "; ".join(diffs[:4])))
+
+    # Sequences: each word's result the next one's input. FZ is left clear here, so that the one difference the check
+    # lets pass (min_normal_kept) cannot reach a register or a flag through a later word.
+    check.watch_page()
+    seq_compared = seq_outside = 0
+    for k, s in enumerate(seqs):
+        start = SEQ_CODE + SEQ_STRIDE * k
+        for _ in range(a.trials):
+            st = random_state(rng, fz=False)
+            for row in reversed(s):   # (the first word's base wins where two share a register)
+                place(rng, st, row)
+            theirs = check.theirs(st, start, len(s))
+            if theirs is None:
+                seq_outside += 1
+                continue
+            ours = check.ours(st, start)
+            tally(st, "sequence", ours)
+            seq_compared += 1
+            diffs = differences(st, ours, theirs, all(r[3] != 31 for r in s if r[2] == "mem"))
+            if diffs:
+                failures["sequence"].append("%s: %s" % (" ; ".join("%08x %s" % (r[1], r[6]) for r in s),
+                                                        "; ".join(diffs[:4])))
+                break
+
     print("test_lifter_semantics: %d runs compared over %d words, %d words left out, %d emulator faults" % (
-        compared, len(rows) - skipped, skipped, emulator_faults))
+        compared, len(rows) - skipped - len(edge_at), skipped, emulator_faults))
+    print("test_lifter_semantics: %d fixed edge states compared over %d words" % (edge_compared, len(edge_at)))
+    print("test_lifter_semantics: %d runs of %d sequences compared (%d left the page or faulted in Unicorn)" % (
+        seq_compared, len(seqs), seq_outside))
     if faulted:
         print("test_lifter_semantics: Unicorn faulted on %s" % ", ".join("%s %d" % kv for kv in faulted.most_common(12)))
     for fz in (False, True):
@@ -422,6 +654,10 @@ def main():
             print("  %s: %d" % (m, len(cases)))
             for c in cases[:3]:
                 print("    " + c)
+        return 1
+    if seqs and seq_compared < a.trials * len(seqs) // 2:
+        print("test_lifter_semantics: only %d of %d sequence runs stayed in the page: too few compared" % (
+            seq_compared, a.trials * len(seqs)))
         return 1
     for fz in (False, True):
         t = paths[fz]

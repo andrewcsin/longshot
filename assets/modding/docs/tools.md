@@ -117,8 +117,10 @@ Every command also reads the SDK's own files, and has a scratch folder of its ow
 with an error whose `code` is `ERR_ACCESS_DENIED` (as Node's permission model says it) and whose `reason` says why:
 `modtool.fence.outside`, `modtool.fence.dotdot`, `modtool.fence.link` (a link in the path leads outside, as a
 `node_modules` linked from elsewhere does) or `modtool.fence.loop`. So a test file, or a mod's code under the fake game,
-cannot read your other files or write outside its folder through `fs`. It is not a sandbox: the programs a command starts
-(`tsc`, `zstd`, the game, Python) run with your rights, and a test file can start one too.
+cannot read your other files or write outside its folder through `fs` by mistake. It is not a sandbox: the programs a command starts
+(`tsc`, `zstd`, the game, Python) run with your rights, and a test file, or the mod's code under the fake game, can start one
+too (it runs beside the tools, and can reach what they reach). Run `longshot mod` commands only on mods whose code you trust, as
+you would `npm test`.
 
 Each takes the mod's folder (with `mod.json`; default: here). The tools' own settings for a mod can go in
 `.longshot-mod.json` beside `mod.json`, a dot file that is never packed and that the game does not watch:

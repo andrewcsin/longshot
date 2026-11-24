@@ -15,7 +15,7 @@ use api::value::{Handle, Json, VALUE_BYTES, VALUE_DEPTH};
 use api::{CallbackId, Value};
 
 use crate::limits::{RECORD_DEPTH, RECORD_FIELDS};
-use crate::qjs::{Context, HandleData, JsResult, Own, Thrown, Val};
+use crate::qjs::{Context, HandleData, JsResult, Own, Val};
 use crate::runtime::ModState;
 
 /// A converted argument, or why the adapter refused it (the thunk is then given a value it refuses, and its error

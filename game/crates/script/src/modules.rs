@@ -8,7 +8,7 @@ use crate::bind;
 use crate::files;
 use crate::limits::MODULE_MAX;
 use crate::qjs::sys::JS_PROP_ENUMERABLE;
-use crate::qjs::{JsResult, ModuleDef, ModuleKind, Thrown, Val};
+use crate::qjs::{JsResult, ModuleDef, ModuleKind, Val};
 use crate::runtime::ModState;
 
 /// What a worker may import of the API (spec 7.4): no game, only the version and errors, the log, its own files.

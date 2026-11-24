@@ -36,11 +36,15 @@ function compiler() {
 // evaluated (not just linked); a link error (an export no module gives) is thrown by evaluate(), as QuickJS links at
 // evaluation; a linker must give its module at once (it may be async, with no await before its return); a
 // SyntheticModule's init runs when it is made; a context's sandbox object is copied onto its global, which
-// createContext gives back (DONT_CONTEXTIFY's way) ----
+// createContext gives back (DONT_CONTEXTIFY's way). A realm lives until disposeContext (or disposeContexts) lets it go:
+// the game's runtime keeps every realm it made, and its modules, until then, so a test run disposes those of each test
+// (lib/test-runner.js) and the fake game those it is done with ----
 
 const DONT_CONTEXTIFY = Symbol("vm_dont_contextify");
 const realmIds = new WeakMap();   // a context (its realm's global) -> its realm
 const moduleNames = new WeakMap(); // a context -> (a module's name in its realm -> the module object)
+const live = new Map();          // a context not disposed yet -> the count of contexts made before it
+let contextsMade = 0;
 const namesOf = (context) => {
   if (!moduleNames.has(context)) moduleNames.set(context, new Map());
   return moduleNames.get(context);
@@ -58,7 +62,31 @@ function createContext(sandbox, options = {}) {
   if (sandbox && typeof sandbox === "object")
     Object.assign(global, sandbox);
   realmIds.set(global, id);
+  live.set(global, contextsMade++);
   return global;
+}
+
+/** A context let go of: its realm disposed (its records with it), so the runtime frees it once nothing of it is left.
+    Code of it that is still held runs on, but makes nothing more in it (vm's calls on it throw). Nothing for a context
+    that is not one, or is gone already */
+function disposeContext(context) {
+  const id = realmIds.get(context);
+  if (id === undefined)
+    return;
+  realmIds.delete(context);
+  moduleNames.delete(context);
+  live.delete(context);
+  H.realmDispose(id);
+}
+
+/** The mark disposeContexts takes: the contexts made so far */
+const contextMark = () => contextsMade;
+
+/** Every context made since `mark` (contextMark's) and not disposed yet, disposed */
+function disposeContexts(mark = 0) {
+  for (const [context, n] of [...live])
+    if (n >= mark)
+      disposeContext(context);
 }
 
 class Script {
@@ -172,6 +200,14 @@ async function linkModules(entry, resolve) {
   const code = (r) => (r.code !== undefined ? r.code : "const v = undefined;\n"
     + (r.names.length ? `export { ${r.names.map((n) => `v as ${JSON.stringify(n)}`).join(", ")} };\n` : ""));
   const context = createContext(DONT_CONTEXTIFY, { name: "the link check" });
+  try {
+    await linkIn(context, entry, resolve, asked, code);
+  } finally {
+    disposeContext(context);   // (its records are done with: the check made them to link, never to run)
+  }
+}
+
+async function linkIn(context, entry, resolve, asked, code) {
   const stop = new SourceTextModule(`throw ${JSON.stringify(STOP)};\n`, { context, identifier: STOP });
   const made = new Map();
   const make = (r) => {
@@ -235,8 +271,19 @@ export default {
   linkModules,
   /** node:vm's subset over the game's realms (lib/vm.js): the fake game's, the link check's, the tests' */
   vm: () => vm,
-  /** A script's completion value, run in a realm of its own */
-  runScript: (text, filename) => new Script(text, { filename }).runInContext(createContext(DONT_CONTEXTIFY)),
+  /** A script's completion value, run in a realm of its own (disposed after: what it gave back runs on) */
+  runScript(text, filename) {
+    const context = createContext(DONT_CONTEXTIFY, { name: filename });
+    try {
+      return new Script(text, { filename }).runInContext(context);
+    } finally {
+      disposeContext(context);
+    }
+  },
+  /** A vm context let go of (its realm disposed); every one made since a mark (contextMark's); lib/vm.js's */
+  disposeContext,
+  contextMark,
+  disposeContexts,
   /** The game's data readers (longshot mod data's, lib/game-data.js): zstd (with a dictionary or null), and over a
    *  decompressed file's bytes byml (its JSON text, read.row's rules), sarc ([[name, ArrayBuffer]]), msbt ([[label,
    *  text]]: read.text's plain text) and bars (its assets' names); archiveCode(language) as read.text takes it, or null */

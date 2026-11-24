@@ -24,6 +24,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { register } from "node:module";
 import host from "./host.js";
+import { contextMark, disposeContexts } from "./vm.js";
 import { pathToFileURL } from "node:url";
 import { isTypeScript, isTypeScriptMod, loadCompiler, NoCompilerError, toolLine } from "./compile.js";
 import { FakeGame, readManifest, schema } from "./fake-game.js";
@@ -115,6 +116,7 @@ export async function runTests({ modDir = ".", filter, echo = false, print = (l)
         print(`ok - ${rel}: ${name} # skip ${t.skip}`);
         continue;
       }
+      const mark = contextMark();   // (the realms this test makes are disposed at its end)
       const game = new FakeGame({ modDir, manifest, echo });
       try {
         if (t.error)
@@ -132,7 +134,11 @@ export async function runTests({ modDir = ".", filter, echo = false, print = (l)
         print(`not ok - ${rel}: ${name}`);
         print(String(err.stack ?? err).split("\n").map((l) => "    " + l).join("\n"));
       } finally {
-        game.stop();
+        try {
+          game.stop();
+        } finally {
+          disposeContexts(mark);   // (its mods' and workers' realms: a run's memory does not grow with its tests)
+        }
       }
     }
   }

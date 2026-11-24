@@ -7,3 +7,11 @@ import host from "./host.js";
 
 const vm = host.vm();
 export default vm;
+
+/** A context (vm.createContext's) let go of: under the game its realm is disposed, which the game's runtime otherwise
+    keeps (with its modules) to the command's end; in Node nothing, as Node's collector frees it */
+export const disposeContext = (context) => host.disposeContext(context);
+/** A mark of the contexts made so far, for disposeContexts */
+export const contextMark = () => host.contextMark();
+/** Every context made since `mark` and not disposed yet, disposed (a test's, at its end) */
+export const disposeContexts = (mark) => host.disposeContexts(mark);

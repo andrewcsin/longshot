@@ -25,7 +25,7 @@ import { checkComponents, readComponentTypes } from "./components.js";
 import { checkTreeAdds, readTreeSchema } from "./ainb.js";
 import fs from "node:fs";
 import path from "node:path";
-import vm from "./vm.js";   // (node:vm in Node, the game's realms under the game: lib/host.js)
+import vm, { disposeContext } from "./vm.js";   // (node:vm in Node, the game's realms under the game: lib/host.js)
 import { randomUUID } from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { checkValue, zeroOf } from "./values.js";
@@ -1872,6 +1872,8 @@ export class FakeGame {
     this._behaviourModules = null;
     this.ui = this._newUi();
     this.reloads += 1;
+    disposeContext(this._context);   // (the old instance's realm: the new one gets a realm of its own)
+    this._context = null;
     this._ownStarted = false;   // (this mod's entry again, in a new realm: the other mods of the game keep running)
     await this._startOwn();
     return this;
@@ -3733,6 +3735,8 @@ class FakeWorker {
     if (this._realm)
       this._realm.dispose();
     this._realm = null;
+    disposeContext(this._context);   // (the worker is gone: nothing runs in its realm again)
+    this._context = null;
   }
 
   _bridge(op, a, b) {

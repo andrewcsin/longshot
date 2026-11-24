@@ -236,6 +236,8 @@ unsafe extern "C" {
 
     /// The host's or the renderer's option of that id: the renderer's own rows, which stay numbered.
     pub fn rx_option(id: c_int, otherwise: c_int) -> c_int;
+    /// The game side's change of an option the menu shows (`rx_option_set`: the Debug tab's inventory counts and age).
+    pub fn rx_option_set(id: c_int, value: c_int);
     /// `longshot_options.ini` written again by the Insert menu's writer, the game side's lines with it.
     pub fn hos_options_save();
 

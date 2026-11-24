@@ -761,6 +761,16 @@ pub(crate) fn on_actors_update(cx: &mut SiteCx<'_, '_>) -> i32 {
     0
 }
 
+/// The site `actors.update` as a fake game reaches it (the feature `fake`: `Longshot.exe mod test`'s game, whose actors
+/// no lifted code updates): `actor` about to be updated, recorded while the list is watched, as the site's handler
+/// records it.
+#[cfg(feature = "fake")]
+pub fn fake_update(actor: u64) {
+    if watching() {
+        SEEN.record(actor);
+    }
+}
+
 /// The site `actors.update`, found once (`None`: this host has none, and the list stays empty).
 fn update_site() -> Option<SiteId> {
     static SITE: OnceLock<Option<SiteId>> = OnceLock::new();

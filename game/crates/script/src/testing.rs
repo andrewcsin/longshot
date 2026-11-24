@@ -73,6 +73,33 @@ pub trait TestHooks {
         let _ = ticket;
         (-2, String::new(), String::new())
     }
+
+    // ---- a fake game's (`Longshot.exe mod test`: the game under the services faked, one game a test) ----
+
+    /// The fake game's part of the runner's `game`: a JavaScript function expression, called once with the runner's
+    /// `native`, whose result is `native.fakeGame` (runner.js's fake mode). `None`: the real game.
+    fn fake_source(&self) -> Option<&str> {
+        None
+    }
+
+    /// A call of the fake game's (`native.fake(op, args)`): `args` and the result are JSON texts; `Err`'s text is
+    /// handed to the script after a `!`, for the fake game's source to throw. The services and the main thread's token are lent while a test's code runs.
+    fn fake_call(
+        &self,
+        services: Option<&api::services::Services>,
+        main: Option<&game_sites::MainThread>,
+        op: &str,
+        args: &str,
+    ) -> Result<String, String> {
+        let _ = (services, main, args);
+        Err(format!("game.{op}: no fake game here"))
+    }
+
+    /// The one test to run (`native.only()`), by its number among the tests the filter keeps in file order: a fake
+    /// game's run makes a game for each test. `None`: every test.
+    fn only(&self) -> Option<usize> {
+        None
+    }
 }
 
 /// The hooks of a game that has none.
@@ -103,6 +130,9 @@ pub(crate) struct TestState {
     pub report: Option<Report>,
     /// The game's hooks.
     pub hooks: Option<Rc<dyn TestHooks>>,
+    /// A fake game's step listener (`native.onStep(fn)`): called by [`crate::QuickJsHost::tests_step`] after each
+    /// frame and each start the fake game made.
+    pub step: Option<Val>,
 }
 
 /// Whether a file's name is a test file's.
@@ -295,6 +325,38 @@ fn n_report(m: &ModState, args: &[Val]) -> JsResult<Val> {
     Ok(cx.undefined())
 }
 
+fn n_fake(m: &ModState, args: &[Val]) -> JsResult<Val> {
+    let cx = &m.cx;
+    let op = match args.first() {
+        Some(a) => cx.to_string_lossy(a)?,
+        None => String::new(),
+    };
+    let json = match args.get(1) {
+        Some(a) if !cx.is_undefined(a) => cx.to_string_lossy(a)?,
+        _ => String::from("null"),
+    };
+    let Some(h) = hooks(m) else { return Err(cx.throw_internal("no fake game")) };
+    let r = m.shared.full.with(|s| m.shared.main.with(|main| h.fake_call(s, main, &op, &json)));
+    // (a failure is its text after a `!`, which no JSON starts with: the fake game's source throws it as its own)
+    match r {
+        Ok(text) => cx.string(&text),
+        Err(why) => cx.string(&format!("!{why}")),
+    }
+}
+
+fn n_on_step(m: &ModState, args: &[Val]) -> JsResult<Val> {
+    let f = args.first().filter(|f| m.cx.is_function(f)).cloned();
+    m.testing.borrow_mut().step = f;
+    Ok(m.cx.undefined())
+}
+
+fn n_only(m: &ModState, _: &[Val]) -> JsResult<Val> {
+    match hooks(m).and_then(|h| h.only()) {
+        Some(k) => Ok(m.cx.uint32(u32::try_from(k).unwrap_or(u32::MAX))),
+        None => Ok(m.cx.null()),
+    }
+}
+
 /// `longshot/testing`, for a runner alone: the runner's `run` over its native part.
 pub(crate) fn module(m: &ModState) -> JsResult<ModuleDef> {
     let cx = &m.cx;
@@ -317,6 +379,20 @@ pub(crate) fn module(m: &ModState) -> JsResult<ModuleDef> {
     ];
     for (name, length, f) in fns {
         native_fn(m, &native, name, length, f)?;
+    }
+    // (a fake game's: its calls, its step and the one test, and its members of `game`, made of its own source)
+    let fake = hooks(m).and_then(|h| h.fake_source().map(str::to_owned));
+    if let Some(src) = fake {
+        let fns: [(&str, i32, Native); 3] = [("fake", 2, n_fake), ("onStep", 1, n_on_step), ("only", 0, n_only)];
+        for (name, length, f) in fns {
+            native_fn(m, &native, name, length, f)?;
+        }
+        let make = cx.eval_global(&src, "<longshot/testing fake game>", true)?;
+        if !cx.is_function(&make) {
+            return Err(cx.throw_internal("the fake game's source is not a function"));
+        }
+        let members = cx.call(&make, &cx.undefined(), std::slice::from_ref(&native))?;
+        cx.define(&native, "fakeGame", members, JS_PROP_ENUMERABLE)?;
     }
     let f = cx.eval_global(RUNNER_JS, "<longshot/testing>", true)?;
     if !cx.is_function(&f) {

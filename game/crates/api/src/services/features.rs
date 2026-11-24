@@ -41,7 +41,23 @@ impl Services {
         if is_stage_declaration(f.name()) && !self.content_staged() {
             return false;
         }
+        if self.removed_feature(f.name()) {
+            return false;
+        }
         named(f.name(), f.kind(), self.audio_groups_known(), self.hosts().drawn)
+    }
+
+    /// Features this game lacks whatever it has, as a build lacks a feature whose hook site is not placed yet: a fake
+    /// game's (`Longshot.exe mod test`, a test's `game.removeFeature`). A namespace's members go with it.
+    pub fn set_removed_features(&self, names: Vec<String>) {
+        *self.removed_features.borrow_mut() = names;
+    }
+
+    fn removed_feature(&self, name: &str) -> bool {
+        self.removed_features
+            .borrow()
+            .iter()
+            .any(|r| name == r || (name.starts_with(r.as_str()) && name[r.len()..].starts_with('.')))
     }
 }
 

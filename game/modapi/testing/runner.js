@@ -20,6 +20,12 @@
 //           skipped) the mod's results (the run goes on with the next mod, or ends), and filter() the text a test's name
 //           must hold to run, or null (a live run's, the control bridge's mod_test: the others are left out)
 //
+// and, on a fake game (`Longshot.exe mod test`: the game under the API faked in Rust, one game a test), also:
+// fakeGame its members of `game` ({ extend(game, runner), stepped(kind, info) }), fake(op, json) its calls, onStep(fn)
+// fn(kind, info) after each frame ("frame") and the mod's start ("start"), only() the number of the one test to run
+// among those the filter keeps. Then `game.isReal` is false, the run does not wait for the game to be in play, and the
+// report's `total` says how many tests the filter keeps.
+//
 // and returns { run(files, api), parseReplay, options, junit, AssertionError, assert }. run() takes the test files'
 // modules ([[name, module namespace], ...], their default exports the tests) and the API's modules, as the runner's
 // entry imports them.
@@ -374,6 +380,8 @@
 
     const say = (line) => native.say(line);
     const only = typeof native.filter === "function" ? native.filter() : null;   // (null: every test)
+    const fake = native.fakeGame ?? null;   // (a fake game's members, or null: the real game)
+    const pick = fake ? native.only() : null;   // (a fake game's one test, by its number; null: every test)
     const state = () => api.game.state();
     const playerState = () => api.player.state();
 
@@ -423,7 +431,11 @@
             + "frames, sets another)"), "error");
       }
     }
-    api.game.frame.on(tick);
+    // (a fake game steps the runner itself, after each whole frame: a test resumes once the frame is done)
+    if (fake)
+      native.onStep((kind, info) => kind === "frame" ? tick() : fake.stepped(kind, JSON.parse(info)));
+    else
+      api.game.frame.on(tick);
 
     // ---- the controller: one filter holds what the setup API presses, replays and holds ----
     let filter = null;
@@ -493,7 +505,7 @@
       const subs = [];
       let self = null;   // (the Proxy the test holds: what every call returns, so a chained call is refused the same way)
       const g = {
-        isReal: true,
+        isReal: !fake,
         get frame() { return state().frame; },
         get time() { return (Date.now() - started) / 1000; },
         get started() { return true; },
@@ -662,6 +674,8 @@
           });
         },
       };
+      if (fake)
+        fake.extend(g, { framesLater, until, self: () => self, hold, held, modId, frame: () => frame });
       g.cleanup = () => {
         for (const s of subs)
           try { s.off(); } catch { /* (gone already) */ }
@@ -697,8 +711,10 @@
       result.tests.push(t);
       if (o.error)
         return Object.assign(t, { status: "error", message: o.error });
-      if (!o.game)
+      if (!o.game && !fake)
         return Object.assign(t, { status: "skipped", message: "fake game only" });
+      if (!o.fake && fake)
+        return Object.assign(t, { status: "skipped", message: "real game only" });
       if (o.skip)
         return Object.assign(t, { status: "skipped", message: o.skip });
       const t0 = Date.now(), f0 = frame;
@@ -729,20 +745,26 @@
         + "play");
       let ready = true;
       try {
-        await inPlay("the run", 36000);
+        // (a fake game starts on its title screen, its mod not started yet: each test sets it up)
+        if (!fake)
+          await inPlay("the run", 36000);
       } catch (err) {
         ready = false;
         result.error = `the game was never in play (10 minutes): ${err.message}`;
       }
+      let n = 0;   // (the tests the filter keeps so far: a fake game's run takes the one numbered `pick`)
       for (const [file, ns] of files) {
         const tests = ns && ns.default;
         if (!tests || typeof tests !== "object") {
-          result.tests.push({ file, name: "(the file)", status: "error", frames: 0, ms: 0, stack: "",
-            message: "its default export must be an object of { \"test name\": async (game, assert) => {...} }" });
+          if (pick === null || n++ === pick)
+            result.tests.push({ file, name: "(the file)", status: "error", frames: 0, ms: 0, stack: "",
+              message: "its default export must be an object of { \"test name\": async (game, assert) => {...} }" });
           continue;
         }
         for (const [name, entry] of Object.entries(tests)) {
           if (only !== null && !name.includes(only))
+            continue;
+          if (pick !== null && n++ !== pick)
             continue;
           if (!ready) {
             result.tests.push({ file, name, status: "error", message: result.error, stack: "", frames: 0, ms: 0 });
@@ -752,6 +774,8 @@
         }
       }
       result.ms = Date.now() - started;
+      if (pick !== null)
+        result.total = n;
       const s = summary(result);
       native.report(JSON.stringify(s), junit(s), s.passed, s.failed, s.skipped);
     })().catch((err) => {

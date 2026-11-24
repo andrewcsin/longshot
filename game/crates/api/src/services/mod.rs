@@ -164,6 +164,8 @@ pub struct Services {
     pub(crate) native_sites: RefCell<BTreeMap<ModId, Vec<&'static str>>>,
     /// The save profile the run plays in (`storage.saves`), as `game_init` chose it ([`Services::set_saves`]).
     pub(crate) saves: RefCell<crate::profiles::Run>,
+    /// Features a fake game took away ([`Services::set_removed_features`]).
+    removed_features: RefCell<Vec<String>>,
     disk: Arc<dyn Disk>,
 }
 
@@ -220,6 +222,7 @@ impl Services {
             start: RefCell::default(),
             native_sites: RefCell::default(),
             saves: RefCell::default(),
+            removed_features: RefCell::default(),
             disk: Arc::clone(&cfg.disk),
             captures_root,
         }

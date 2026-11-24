@@ -970,6 +970,7 @@ impl ModState {
         self.display.borrow_mut().take();
         self.make_error.borrow_mut().take();
         self.eval.borrow_mut().clear();
+        self.testing.borrow_mut().step.take();
         let old = std::mem::take(&mut *self.bind.borrow_mut());
         old.release(&self.shared);
     }

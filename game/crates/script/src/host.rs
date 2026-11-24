@@ -279,7 +279,8 @@ impl QuickJsHost {
         filter: Option<&str>,
         hooks: Rc<dyn crate::testing::TestHooks>,
     ) -> Result<(), String> {
-        self.start_runner(main, services, id, root, filter, hooks, true)
+        let files = crate::testing::find_tests(root);
+        self.start_runner(main, services, id, root, files, filter, hooks, true)
     }
 
     /// A run of mod `id`'s tests for the game's test mode (`--mod-tests`): as [`Self::start_tests`], every test, its
@@ -292,7 +293,25 @@ impl QuickJsHost {
         root: &std::path::Path,
         hooks: Rc<dyn crate::testing::TestHooks>,
     ) -> Result<(), String> {
-        self.start_runner(main, services, id, root, None, hooks, false)
+        let files = crate::testing::find_tests(root);
+        self.start_runner(main, services, id, root, files, None, hooks, false)
+    }
+
+    /// A run of mod `id`'s tests on a fake game (`Longshot.exe mod test`, whose `hooks` are the fake game's): as
+    /// [`Self::start_batch_tests`], over the test `files` given (paths under `root`), `filter` the text a test's name
+    /// holds to run; the report taken with [`Self::poll_report`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_fake_tests(
+        &mut self,
+        main: &MainThread,
+        services: &mut Services,
+        id: &ModId,
+        root: &std::path::Path,
+        files: Vec<String>,
+        filter: Option<&str>,
+        hooks: Rc<dyn crate::testing::TestHooks>,
+    ) -> Result<(), String> {
+        self.start_runner(main, services, id, root, files, filter, hooks, false)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -302,6 +321,7 @@ impl QuickJsHost {
         services: &mut Services,
         id: &ModId,
         root: &std::path::Path,
+        files: Vec<String>,
         filter: Option<&str>,
         hooks: Rc<dyn crate::testing::TestHooks>,
         live: bool,
@@ -309,7 +329,6 @@ impl QuickJsHost {
         if self.live.as_ref().is_some_and(|l| l.runner.is_some()) {
             return Err(format!("the tests of {id} run now: one live run at a time"));
         }
-        let files = crate::testing::find_tests(root);
         if files.is_empty() {
             return Err(
                 "no test files: test/*.test.ts (or .js), run as they are: the game compiles TypeScript itself".into()
@@ -367,6 +386,32 @@ impl QuickJsHost {
             l.done = Some(Err(format!("the test runner stopped before its tests ended: {}", r.stop_why.borrow())));
             l.runner = None;
         }
+    }
+
+    /// A fake game's step told to its runner (`Longshot.exe mod test`): its `native.onStep` listener called with `kind`
+    /// (`"frame"` after a whole frame, `"start"` after the mod's start) and `info` (JSON text), under `budget_ns` and
+    /// outside the frame's budget (a test's own code between two of the fake game's steps). `false`: no runner, or no
+    /// listener.
+    pub fn tests_step(
+        &mut self,
+        main: &MainThread,
+        services: &mut Services,
+        kind: &str,
+        info: &str,
+        budget_ns: i64,
+    ) -> bool {
+        let Some(r) = self.live.as_ref().and_then(|l| l.runner.clone()) else { return false };
+        let Some(f) = r.testing.borrow().step.clone() else { return false };
+        self.lend(main, services, || {
+            let args = match (r.cx.string(kind), r.cx.string(info)) {
+                (Ok(k), Ok(i)) => [k, i],
+                _ => return false,
+            };
+            r.uncounted.set(true);
+            let ok = r.call(&f, &args, "the test runner's step", budget_ns);
+            r.uncounted.set(false);
+            ok
+        })
     }
 
     /// Where the live run is; a finished one is handed over once.

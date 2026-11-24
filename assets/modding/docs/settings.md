@@ -3,7 +3,8 @@
 A mod declares its settings in `mod.json`, and the game draws them in the mod's page of the Mods tab, with the menu's
 own rows: the player changes them there (or in the launcher, with the game closed), and the mod reads them with
 `longshot/settings`. There is no settings file to write and no menu to draw; a mod that wants a page of its own mounts a
-`SettingsPage` ([Surfaces](ui.md#surfaces-mount)) and the Mods tab shows it under the declared ones; one that wants a page
+`SettingsPage` ([Surfaces](ui.md#surfaces-mount)) and the Mods tab shows it under the declared ones (`<SettingRow id>` puts
+a declared setting on it as its standard row); one that wants a page
 for testing mounts a `DebugPage` ([A debug page](ui.md#a-debug-page)), which the Mods tab opens from its Debug line.
 
 The example is [rupee-alarm](../examples/rupee-alarm). The rules here are the game's manifest reader's,
@@ -149,16 +150,16 @@ The Mods tab is the list of mods; the player opens your mod's page from its line
 first, then **Permissions**, which opens a page of their own, then its settings under "Settings", one row each, drawn as
 the menu's own: a toggle's two halves, a choice's arrows,
 a slider, a number changed a step with Left and Right (Enter types one), a text field, a color typed as `#rrggbb`, a
-keybind that waits for a key after Enter (Backspace: none; Esc: no change). R or Delete puts back a setting's default
-(while a text field is being typed in, or a keybind waits for its key, R types or binds R), and a row changed from its
-default is marked. Its help box shows `help`, the scope and `restart`. A mod that asks for `audio`
+keybind that waits for a key after Enter (Backspace: none; Esc: no change). Delete puts back a setting's default, and a
+row changed from its default is marked. Its help box shows `help`, the scope and `restart`. A mod that asks for `audio`
 has one more row after its own, the game's: **Sound volume** (0 to 100%), how loud its sounds are
 ([Audio](audio.md#options)); the mod does not declare it and cannot read it. A mod with a debug page mounted has one
 more, the game's too: **Open debug page**, a keybind with no key until the player sets one, kept in the mod's settings
 store as `$debugKey` (not longshot_options.ini; for a mod that asks for `ui.settings`), which opens the page in play; the
-mod cannot read it either. Then its own settings page, when it mounts one, its cheats, and "About": its version and
-author, its state, its files and notes, and last, while it has a debug page mounted, **Debug**, which opens it. Its help box shows who made
-it and what its script costs a frame. The Permissions page lists each permission in its words with its risk; an optional
+mod cannot read it either. Then its own settings page, when it mounts one, and "About": its version and author, its
+state, its files and notes, **Start again** for a mod stopped by its faults or whose start failed, **Move in the list**,
+and last, while it has a debug page mounted, **Debug**, which opens it. A mod's cheats are on the list, under the mods.
+Its help box shows who made it and what its script costs a frame (the last frame's and the average). The Permissions page lists each permission in its words with its risk; an optional
 one is switched there ([Permissions](scripting.md#permissions)).
 
 In the menu, a text is typed in printable ASCII, up to 63 characters (the menu's own field), a secret's as stars; a

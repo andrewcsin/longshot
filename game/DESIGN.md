@@ -675,9 +675,9 @@ and `ui_post`, after the Mods tab's and the cheats' members). Where it differs f
   (`Loader::watch().request(id)`, made at the next frame's end), a refusal said in the log.
 - Not in this tree yet, so answered as absent by `gpu/vk/modui_world_off.cpp`: the World roots' depth test and the world
   layer's labels (`vk_world_depth.cpp`, `vk_world_layer.cpp`): a World root is drawn over the picture, never hidden by the
-  scene. The window's thread does not take `MKWVK_UI_RECT_MSG` yet (`host/display.c`), and the Mods tab draws no script
-  mod's settings or debug page yet (Still to port, 9): `menu_mod_keys` and `menu_mods_debug_closed` answer as a tab
-  without them.
+  scene. The window's thread takes `MKWVK_UI_RECT_MSG` (`host/display.c`, `host/posix/display_sdl.c`: a click on a
+  mod's window with no menu open is the renderer's), and the Mods tab's page answers `menu_mod_keys` (a mod's keybind
+  settings and its debug key) and `menu_mods_debug_closed` (back to the mod's page).
 
 ### 4. Hot reload and settling in parts
 
@@ -1023,10 +1023,12 @@ port departs from the design below:
 
 - `MkwVkHost` version 50 has no `ui_snapshot` or `ui_post`: their `game.h` functions are §3's, which does not exist
   yet; they join `MkwVkHost` with §3.
-- The permission prompt and a script mod's page are not drawn yet (the branch's `modpage` drawing): the snapshot has
-  them, and `gpu/vk/vk_menu.cpp` draws the rows, their switches, their moves and a code's acceptance (Enter on a row
-  that asks).
-- `GameModPage.frame_ms` and `frame_avg_ms` are 0: the loader has no frame times of a mod's. A native mod's button
+- `gpu/vk/vk_menu.cpp` draws the list (a mod's switch with Left and Right, Enter its page), a manifest mod's page (its
+  switch, a code's acceptance on it, its Permissions page, its declared settings, its debug key and Debug line, its
+  own SettingsPage, Start again, Move in the list) and the permission prompt, over the snapshot's rows by id, as the
+  branch's `modpage` drawing did over its index calls. The cheats stay on the list.
+- `GameModPage.frame_ms` and `frame_avg_ms` come from the script engine's stats (`script::ModStats`), which the
+  runtime publishes to `mods_page` each frame while the tab is read; the loader has none. A native mod's button
   setting has no row on its page (no `GAME_MOD_SETTING_*` kind for it; the game's settings draw it).
 - `changed` counts a live row as neither on nor off (its switch takes effect at once, so it asks for no restart).
 - The game folder's list is not carried and the build's note is left as it is with a list of the run's own: `HOS_OPTIONS_FILE`, as the C had it, and `HOS_MODS_LIST` (the launcher's instance list,

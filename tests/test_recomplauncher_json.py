@@ -152,12 +152,12 @@ class RecompLauncherJsonTests(unittest.TestCase):
         self.assertNotIn("--store", manifest["prepare"]["args"])
 
     def test_a_finished_build_is_told_by_its_record(self):
-        # (prepare.done: longshot_builder.json, the record a build writes when it finishes, what update builds from)
+        # (prepare.done: longshot_build.json, the record a build writes when it finishes, what update builds from)
         manifest = json.loads((ROOT / "recomplauncher.json").read_text(encoding="utf-8"))
         out = manifest["folders"]["game"][0]["path"]
-        self.assertEqual(manifest["prepare"]["done"], [out + "/longshot_builder.json"])
+        self.assertEqual(manifest["prepare"]["done"], [out + "/longshot_build.json"])
         folder = (ROOT / "builder" / "crates" / "build-driver" / "src" / "folder.rs").read_text(encoding="utf-8")
-        self.assertIn('pub const RECORD_FILE: &str = "longshot_builder.json";', folder)
+        self.assertIn('pub const RECORD_FILE: &str = "longshot_build.json";', folder)
 
     def test_the_release_zip_carries_it(self):
         # (longshot-builder dev release recomplauncher: the release's program as Longshot.exe (a windowed program) or

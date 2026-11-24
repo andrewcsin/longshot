@@ -37,8 +37,15 @@ pub const USER_DATA: [&str; 15] = [
     "saves-moved.txt",
 ];
 
-/// The builder's own files that no hash covers: the note itself, the folder's lock, the record `update` reads.
-const OWN: [&str; 3] = [folder::INSTALLED_NOTE, build_core::lock::GAME_FILE, folder::RECORD_FILE];
+/// The builder's own files that no hash covers: the note itself, the folder's lock, the record `update` reads (by any of
+/// its names, an earlier builder's among them).
+const OWN: [&str; 5] = [
+    folder::INSTALLED_NOTE,
+    build_core::lock::GAME_FILE,
+    folder::RECORD_FILES[0],
+    folder::RECORD_FILES[1],
+    folder::RECORD_FILES[2],
+];
 
 /// Whether `rel` (a name in the game folder, `/` between folders) is the game's or the player's ([`USER_DATA`]), or
 /// a file the game is writing whole (`<name>.hosnew`, beside a setting).

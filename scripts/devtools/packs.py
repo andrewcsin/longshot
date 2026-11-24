@@ -114,8 +114,9 @@ WRITTEN_IN_PLAY = ("longshot_options.ini", "longshot_log.txt", "longshot_log.1.t
                    "longshot_load_start.txt.waited", "longshot_pipeline_report.txt", "longshot_frames.csv",
                    "longshot_damaged_files.txt")
 # (longshot-builder's own notes in a game folder: what it copied there, and what `update` builds the folder again from.
-# Never a pack's change: another folder's notes name another folder's files)
-BUILDER_NOTES = (".longshot_installed.json", "longshot_builder.json")
+# Never a pack's change: another folder's notes name another folder's files. longshot_builder.json, longshot.json: the record's names
+# in a folder an earlier builder made)
+BUILDER_NOTES = (".longshot_installed.json", "longshot_build.json", "longshot_builder.json", "longshot.json")
 UPSCALERS = ("dlss", "fsr4", "xess")
 
 

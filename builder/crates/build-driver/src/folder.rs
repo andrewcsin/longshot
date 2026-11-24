@@ -656,9 +656,15 @@ pub fn read_addresses(path: &Path) -> BTreeMap<String, String> {
 
 // ---- the build record
 
-/// The record a build leaves in the game folder (`longshot_builder.json`): what `longshot-builder update` builds it
-/// again from.
-pub const RECORD_FILE: &str = "longshot_builder.json";
+/// The record a build leaves in the game folder (`longshot_build.json`): what `longshot-builder update` builds it again
+/// from.
+pub const RECORD_FILE: &str = "longshot_build.json";
+/// The record's names in a game folder an earlier development builder made (`longshot_builder.json`, then for a while
+/// `longshot.json`, which is now an instance's definition, beside the game folder: crate::instance): read in this order
+/// when [`RECORD_FILE`] is missing, and removed when the record is next written (only one that is a record).
+pub const OLD_RECORD_FILES: [&str; 2] = ["longshot_builder.json", "longshot.json"];
+/// Every name the record of a game folder can have, the current one first.
+pub const RECORD_FILES: [&str; 3] = [RECORD_FILE, OLD_RECORD_FILES[0], OLD_RECORD_FILES[1]];
 const RECORD_FORMAT: u32 = 1;
 
 /// What a game folder was built from and with.
@@ -852,7 +858,6 @@ impl Record {
 
     /// The record of game folder `out`, or the player told it was not built by this builder.
     pub fn read(out: &Path) -> Result<Record> {
-        let path = out.join(RECORD_FILE);
         let not_ours = || {
             Error::player(
                 "not_built_here",
@@ -863,18 +868,28 @@ impl Record {
                 ),
             )
         };
-        let bytes = std::fs::read(&path).map_err(|_| not_ours())?;
-        let r: Record = serde_json::from_slice(&bytes).map_err(|_| not_ours())?;
-        if r.format != RECORD_FORMAT {
-            return Err(not_ours());
-        }
-        Ok(r)
+        // (the first name there is the record: an old one only when the current one is missing)
+        let bytes = RECORD_FILES.iter().find_map(|n| std::fs::read(out.join(n)).ok()).ok_or_else(not_ours)?;
+        Self::parse(&bytes).ok_or_else(not_ours)
     }
 
-    /// The record written into `out`.
+    /// `bytes` as a record of this builder's format.
+    fn parse(bytes: &[u8]) -> Option<Record> {
+        serde_json::from_slice::<Record>(bytes).ok().filter(|r| r.format == RECORD_FORMAT)
+    }
+
+    /// The record written into `out` (one of an old name, [`OLD_RECORD_FILES`], removed once it is: only a record,
+    /// never another file of that name).
     pub fn write(&self, out: &Path) -> Result<()> {
         let bytes = serde_json::to_vec_pretty(self).map_err(|e| Error::format("the build record", e.to_string()))?;
-        fsx::write_if_changed(&out.join(RECORD_FILE), &bytes).map(|_| ())
+        fsx::write_if_changed(&out.join(RECORD_FILE), &bytes)?;
+        for old in OLD_RECORD_FILES {
+            let path = out.join(old);
+            if std::fs::read(&path).ok().and_then(|b| Self::parse(&b)).is_some() {
+                fsx::remove_file(&path)?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -1005,6 +1020,40 @@ mod tests {
         assert_eq!((c.copied, c.kept), (0, 2), "b is back as it was");
         assert_eq!(std::fs::read_to_string(out.join("b")).unwrap(), "b1");
         assert!(!out.join("a.new").exists() && !out.join("b.old").exists());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_record_of_an_old_name_is_read_and_written_again_under_the_new_one() {
+        assert_eq!(RECORD_FILE, "longshot_build.json");
+        let d = scratch("record-old-name");
+        let out = d.join("out");
+        let rec = Record::new("v1", &GameSource::Nup("/g/x.nup".into()), &[], None);
+        for old in OLD_RECORD_FILES {
+            let _ = std::fs::remove_dir_all(&out);
+            std::fs::create_dir_all(&out).unwrap();
+            assert_eq!(Record::read(&out).unwrap_err().code(), "not_built_here");
+            // (a folder an earlier builder made: its record of an old name is the folder's record)
+            std::fs::write(out.join(old), serde_json::to_vec(&rec).unwrap()).unwrap();
+            assert_eq!(Record::read(&out).unwrap(), rec, "{old}");
+            // (written again, as the swap does: under the new name alone)
+            rec.write(&out).unwrap();
+            assert!(out.join(RECORD_FILE).is_file() && !out.join(old).exists(), "{old}");
+            assert_eq!(Record::read(&out).unwrap(), rec);
+            // (both there: the new one is read)
+            let mut older = rec.clone();
+            older.builder = "v0".into();
+            std::fs::write(out.join(old), serde_json::to_vec(&older).unwrap()).unwrap();
+            assert_eq!(Record::read(&out).unwrap().builder, "v1", "{old}");
+        }
+        // (a longshot.json that is no record, an instance's definition: not read as one, and never removed)
+        let _ = std::fs::remove_dir_all(&out);
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::write(out.join("longshot.json"), br#"{"v":1,"game":"/g/x.nup"}"#).unwrap();
+        assert_eq!(Record::read(&out).unwrap_err().code(), "not_built_here");
+        rec.write(&out).unwrap();
+        assert!(out.join("longshot.json").is_file());
+        assert_eq!(Record::read(&out).unwrap(), rec);
         std::fs::remove_dir_all(&d).unwrap();
     }
 

@@ -138,7 +138,7 @@ pub const PARENT_GONE_AFTER: std::time::Duration = std::time::Duration::from_sec
 /// The work folders of `works` (the cache's `work/`; bar `current`) whose game folder is gone (no build record in it), none used for
 /// a day and none held by a build: removed, their names said. A work folder holds the lift and the build of a game
 /// folder (gigabytes) and has no use without it. Nothing here stops a build.
-pub fn prune_work(works: &Path, current: &Path, record: &str) -> Vec<String> {
+pub fn prune_work(works: &Path, current: &Path, records: &[&str]) -> Vec<String> {
     let mut gone = Vec::new();
     let Ok(entries) = std::fs::read_dir(works) else { return gone };
     let now = std::time::SystemTime::now();
@@ -158,7 +158,11 @@ pub fn prune_work(works: &Path, current: &Path, record: &str) -> Vec<String> {
         // a folder moved or deleted) says so only after a month unused)
         let parent_there = out.parent().is_some_and(|p| !p.as_os_str().is_empty() && p.is_dir());
         let long_unused = used.and_then(|t| now.duration_since(t).ok()).is_some_and(|a| a > PARENT_GONE_AFTER);
-        if out.as_os_str().is_empty() || out.join(record).is_file() || !old || (!parent_there && !long_unused) {
+        if out.as_os_str().is_empty()
+            || records.iter().any(|r| out.join(r).is_file())
+            || !old
+            || (!parent_there && !long_unused)
+        {
             continue;
         }
         // (moved aside while it is held, so a build starting in it meanwhile is refused by the lock (try_lock:
@@ -337,6 +341,9 @@ pub fn tree_root(given: Option<&Path>, get: impl Fn(&str) -> Option<String>) -> 
 mod tests {
     use super::*;
 
+    /// The record's names (crate::folder's, and an earlier builder's).
+    const RECORDS: &[&str] = &crate::folder::RECORD_FILES;
+
     #[test]
     fn a_work_folder_whose_game_folder_is_gone_goes_after_a_day() {
         let d = crate::scratch("layout-prune");
@@ -350,17 +357,22 @@ mod tests {
         };
         let kept_game = d.join("Longshot");
         std::fs::create_dir_all(&kept_game).unwrap();
-        std::fs::write(kept_game.join("longshot_builder.json"), "{}").unwrap();
+        std::fs::write(kept_game.join("longshot_build.json"), "{}").unwrap();
+        // (and one an earlier builder made, its record of the old name)
+        let old_game = d.join("Old");
+        std::fs::create_dir_all(&old_game).unwrap();
+        std::fs::write(old_game.join("longshot_builder.json"), "{}").unwrap();
+        let old = work("old", &old_game, 3);
         let (a, b, c) = (work("a", &d.join("gone"), 3), work("b", &kept_game, 3), work("c", &d.join("gone2"), 0));
         // (a game folder on a drive not there now: its parent is missing, so it is not called gone)
         let unplugged = work("unplugged", &d.join("no-such-drive/Longshot"), 3);
         let current = work("current", &d.join("gone3"), 3);
-        assert_eq!(prune_work(&d.join("work"), &current, "longshot_builder.json"), ["a"]);
-        assert!(!a.exists() && b.exists() && c.exists() && current.exists() && unplugged.exists());
+        assert_eq!(prune_work(&d.join("work"), &current, RECORDS), ["a"]);
+        assert!(!a.exists() && b.exists() && old.exists() && c.exists() && current.exists() && unplugged.exists());
         // (one a build holds is kept)
         let held = work("held", &d.join("gone4"), 3);
         let lock = build_core::lock::WorkLock::take(&held).unwrap();
-        assert!(prune_work(&d.join("work"), &current, "longshot_builder.json").is_empty());
+        assert!(prune_work(&d.join("work"), &current, RECORDS).is_empty());
         drop(lock);
         let _ = std::fs::remove_dir_all(&d);
     }
@@ -410,7 +422,7 @@ mod tests {
             w
         };
         let (recent, old) = (work("recent", 3), work("old", 40));
-        assert_eq!(prune_work(&d.join("work"), &d.join("work/none"), "longshot_builder.json"), ["old"]);
+        assert_eq!(prune_work(&d.join("work"), &d.join("work/none"), RECORDS), ["old"]);
         assert!(recent.exists() && !old.exists());
         assert_eq!(std::fs::read_dir(d.join("work")).unwrap().count(), 1, "nothing left aside");
         let _ = std::fs::remove_dir_all(&d);

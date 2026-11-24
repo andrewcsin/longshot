@@ -45,7 +45,7 @@ from (`not_the_same_nup` otherwise: build again). See [the romfs, read in place]
 | `--progress-lines` | RecompLauncher's lines: `progress <0..1> <the step>` and `error <text>`, the rest as text ([RecompLauncher](releases.md#recomplauncher)). `--json` wins |
 | `--language <code>` | The game's language (`en-US`, `en-GB`, `fr`, `fr-CA`, `de`, `it`, `es`, `es-419`, `pt-BR`, `nl`, `pl`, `ru`, `ja`, `ko`, `zh-Hans`, `zh-Hant`). Default: the folder's, else the system's (`LC_ALL`, `LC_MESSAGES`, `LANG`, `LANGUAGE`), else `en-US`. `update` keeps the folder's |
 | `--upscaler dlss,fsr4,xess\|none` | Upscalers built in and their vendors' runtimes put in the game folder ([below](#the-upscalers-runtimes)). `update` keeps the folder's unless given |
-| `--accept-licenses nvidia,amd,intel` | The vendors' licenses the player accepted: a runtime is downloaded only with its vendor's (`license_not_accepted` otherwise). Noted for `update` on this PC (`<data>/licenses/<the record's id>.json`, in the per-user data folder: [where things are](#where-things-are)) and in `longshot_builder.json`; an update takes a license only when both say so and its pin is the builder's, so a record copied or edited accepts nothing, and leaves out (`upscaler_dropped`, a warning) an upscaler whose license it can't take, rather than stop. The launcher passes it on `update` too |
+| `--accept-licenses nvidia,amd,intel` | The vendors' licenses the player accepted: a runtime is downloaded only with its vendor's (`license_not_accepted` otherwise). Noted for `update` on this PC (`<data>/licenses/<the record's id>.json`, in the per-user data folder: [where things are](#where-things-are)) and in `longshot_build.json`; an update takes a license only when both say so and its pin is the builder's, so a record copied or edited accepts nothing, and leaves out (`upscaler_dropped`, a warning) an upscaler whose license it can't take, rather than stop. The launcher passes it on `update` too |
 | `--compile-shaders most\|all` | What the shader preparation builds, written to `longshot_options.ini` (`compile_shaders=`): `most` (default), or `all`, the predicted pipelines too (about 40 % more time) |
 | `--no-prepare-shaders` | Leave the shader preparation to the game's first start |
 | `--user <folder>` | The user folder the game is started with: its `mods.json` says which mods' ExeFS patches go in |
@@ -73,7 +73,7 @@ the folder is written, not even its lock. Exit status 0 when every file is as th
   (`build_driver::verify::USER_DATA`).
 - **Not checked**: a folder an older builder made noted SHA-1s, not SHA-256s (`game_files_unchecked`): the next update
   notes them (and copies each file in once more), and `verify` checks them from then on. The record
-  (`longshot_builder.json`), the note itself and the lock are the builder's own and not hashed; a dump's `romfs/`,
+  (`longshot_build.json`), the note itself and the lock are the builder's own and not hashed; a dump's `romfs/`,
   linked in, is not checked file by file.
 
 | Option | What it does |
@@ -87,7 +87,7 @@ On this PC (Ryzen 9 7900X, NVMe) the SHA-256 of a game folder's 1.6 GB takes 0.6
 CPU's SHA instructions); the SHA-1 the note held before took 1.6 s, so the finish, which hashes each file it would copy,
 got faster, not slower.
 
-An update trusts the game folder's `longshot_builder.json` for its game files, upscalers and user folder: they are
+An update trusts the game folder's `longshot_build.json` for its game files, upscalers and user folder: they are
 checked as a build's are (the places apart: `game_folder_overlaps`, `game_files_overlap`; the game files read and
 checked again), and the licenses are this PC's note's, not the record's: the note of the record's id, written for this
 folder, or for a folder that no longer has that record (the folder moved, or reached through a link). An upscaler
@@ -367,7 +367,7 @@ the build log, `build.log` in the work folder.
 | `romfs_folder_theirs` | A build from an unpacked dump, into a game folder that has a `romfs` folder the builder did not make | Move that folder out of the game folder, or choose another game folder |
 | `game_running`, `stage_failed` | The new files could not replace the old (the game is running from there) or could not be written; the old game is untouched | Close the game, free room, build again |
 | `disk_full`, `drive_error` | No room, or the drive could not read its own files | Free room; repair the drive (`chkdsk <drive> /f` on Windows) |
-| `not_built_here` | `update` of a folder this builder did not build (no `longshot_builder.json`) | `build` into it once |
+| `not_built_here` | `update` of a folder this builder did not build (no `longshot_build.json`) | `build` into it once |
 | `tools_incomplete`, `stage_not_ready` | The program carries no pack (a developer's build) and is not in a checkout, or a build tool is missing | `--root <checkout>`, or a release's `longshot-builder` |
 | `tool_failed` | A tool the build ran failed | Read `build.log` |
 | `license_not_accepted`, `bad_license` | An upscaler's vendor files are needed without its license in `--accept-licenses`, or a name there is not `nvidia`, `amd` or `intel` | Accept the license, or build without that upscaler |

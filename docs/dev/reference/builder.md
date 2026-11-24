@@ -95,7 +95,7 @@ flowchart TD
    only the index's own removals (the damaged list, the dump's `romfs/`): it installs no game, so an old builder's
    game in `bin/` stays until a build replaces it. A file still as the last finish put it, with
    the same bytes, is not copied again (`.longshot_installed.json`). An asset that could not be made is an
-   `asset_not_made` warning (the game does without). Then the seed pipeline list, `language.txt`, `longshot_version.txt`, `exefs_patches.txt` and `longshot_builder.json`,
+   `asset_not_made` warning (the game does without). Then the seed pipeline list, `language.txt`, `longshot_version.txt`, `exefs_patches.txt` and `longshot_build.json`,
    what `update` builds the folder again from. The object store's clean-up, the times (`build_times.json`).
 6. **Shaders** (`shaders`): the built game run with `--prepare-shaders` (`build_driver::shaders`), in the game's own
    environment. It never fails a build: a PC whose Vulkan can't, a run silent for 15 minutes, `--no-prepare-shaders`,
@@ -135,7 +135,7 @@ running game holds stays until a build finds it free: Windows removes a file at 
 administrator) and copies in every file whose bytes are not the new build's, so it
 leaves the folder whole.
 
-`longshot-builder update <game folder>` is the same build from the folder's `longshot_builder.json`: its game, its
+`longshot-builder update <game folder>` is the same build from the folder's `longshot_build.json`: its game, its
 upscalers and its user folder; its language is kept. A folder this builder did not build is refused (`not_built_here`).
 
 ### The game folder
@@ -152,7 +152,7 @@ upscalers and its user folder; its language is kept. A folder this builder did n
 | `language.txt`, `longshot_options.ini` | The game's language; the shader preparation's level (`compile_shaders=`) when `--compile-shaders` was given |
 | `longshot_version.txt` | The release (`version=`), the sources' fingerprint (`source=`), the report addresses |
 | `exefs_patches.txt` | The mods' ExeFS patches applied, and those refused (the Mods tab reads it) |
-| `longshot_builder.json`, `.longshot_installed.json` | What `update` rebuilds from; what the last finish copied in (each file's SHA-256 and stat, written at the swap, then `longshot_version.txt`'s and `exefs_patches.txt`'s: a file the builder put there and nobody changed is its own to replace or remove, and what `longshot-builder verify` checks the folder against, [the build](build.md#verify-a-game-folder); `romfs/` when a build linked a dump's in). A name in the note outside the folder (absolute, `..`) is not read |
+| `longshot_build.json`, `.longshot_installed.json` | What `update` rebuilds from (the record: `longshot_builder.json` or `longshot.json` in a folder an earlier development builder made, read when `longshot_build.json` is missing and replaced by it at the next swap); what the last finish copied in (each file's SHA-256 and stat, written at the swap, then `longshot_version.txt`'s and `exefs_patches.txt`'s: a file the builder put there and nobody changed is its own to replace or remove, and what `longshot-builder verify` checks the folder against, [the build](build.md#verify-a-game-folder); `romfs/` when a build linked a dump's in). A name in the note outside the folder (absolute, `..`) is not read |
 | `.longshot-builder.lock`, `.longshot_romfs.json` | One build at a time into this folder; the rules and the .nup the romfs index was made by |
 | `licenses/` | The licences of the vendored code the game folder carries |
 
@@ -420,7 +420,7 @@ program is in (a developer's build, under `target/`, carries no pack). A program
   work/<folder name>-<hash>/   a game folder's work folder (--work names another); <hash>: of the game folder's absolute path
                                (on Windows both in lower case: one name however the folder's case is typed)
     longshot-builder.lock        one build at a time
-    game_folder.txt            the game folder it builds: a work folder whose game folder is gone (no longshot_builder.json,
+    game_folder.txt            the game folder it builds: a work folder whose game folder is gone (no longshot_build.json,
                                its parent there) and that no build used for a day, or whose game folder's parent has
                                not been there for a month, is removed after a build
     finish/                    the assets, the romfs index and its note, the title, as made, laid out as the game folder

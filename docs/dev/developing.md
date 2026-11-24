@@ -140,7 +140,7 @@ python -I scripts/dev.py update --gui               # all of it in a window: mer
   environment, through the [job queue](#share-a-pc-the-job-queue), sharing the stores
   ([what is kept between builds](#what-is-kept-between-builds)): only the units and files the new commits changed
   compile.
-- **The game files:** a folder with a `longshot_builder.json` is built again from the .nup it names
+- **The game files:** a folder with a `longshot_build.json` is built again from the .nup it names
   (`longshot-builder update`); any other folder is built from the game `dev.py` finds (`LONGSHOT_DEV_GAME`, else
   `"game"` in `dev_build.json`, below).
 - **What it keeps:** saves, mods, `longshot_options.ini` and `longshot_env.txt`, as a launcher update does. Before each

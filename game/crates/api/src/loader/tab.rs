@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use super::{Loader, RowKind, State};
 use crate::perms::{Grants, PermissionRow, PromptView};
 use crate::services::Services;
+use crate::services::shared::{HudPlace, SharedView};
 use crate::settings::SettingRow;
 
 /// A row's status, as the mod's page shows it.
@@ -104,6 +105,8 @@ pub struct TabSnapshot {
     pub list_bad: bool,
     /// The last change could not be written (it is kept for the next write).
     pub unsaved: bool,
+    /// Longshot's own registries as the game resolves them: the Keybinds, Commands and HUD pages.
+    pub shared: SharedView,
 }
 
 /// One edit from the menu, by its row's id (and a setting by its id, a permission by its name).
@@ -150,6 +153,24 @@ pub enum Edit {
     Accept {
         /// The mod.
         id: String,
+    },
+    /// A command of the palette run (the Commands page).
+    Command {
+        /// The mod.
+        id: String,
+        /// The command's id.
+        command: String,
+        /// Its arguments, a JSON object's text (null: every one its default).
+        args: String,
+    },
+    /// One of a mod's HUD roots moved or hidden (the HUD page).
+    Hud {
+        /// The mod.
+        id: String,
+        /// The root's key (`HudRoot::key`).
+        key: String,
+        /// Where the player put it.
+        place: HudPlace,
     },
     /// The player's answer to the permission prompt numbered `serial` (ignored when it is not the one waiting).
     Answer {

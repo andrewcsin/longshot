@@ -11,7 +11,7 @@ use crate::perms::Grants;
 use crate::value::CallbackId;
 
 /// A call's host: promises numbered from a counter, a heap of its own, faults kept.
-struct Host {
+pub(crate) struct Host {
     settlements: Arc<Settlements>,
     next: u64,
     made: Vec<u64>,
@@ -20,7 +20,7 @@ struct Host {
 }
 
 impl Host {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Host {
             settlements: Arc::default(),
             next: 0,
@@ -52,11 +52,11 @@ impl CallHost for Host {
 
 /// The engine's side, scripted: each export answers what the test set, every settle and delivery kept.
 #[derive(Default)]
-struct Engine {
+pub(crate) struct Engine {
     answers: BTreeMap<String, ExportOutcome>,
     calls: Vec<(String, String, String, String)>,
     settled: Vec<(String, u64, Result<Value, ApiError>)>,
-    delivered: Vec<(String, String, Vec<Value>)>,
+    pub(crate) delivered: Vec<(String, String, Vec<Value>)>,
     spent: Vec<String>,
 }
 
@@ -108,7 +108,7 @@ impl ScriptHost for Engine {
     }
 }
 
-fn manifest(json: &str, reader: Reader) -> Arc<ModManifest> {
+pub(crate) fn manifest(json: &str, reader: Reader) -> Arc<ModManifest> {
     Arc::new(parse(json.as_bytes(), reader).unwrap_or_else(|e| panic!("{json}: {e:?}")))
 }
 

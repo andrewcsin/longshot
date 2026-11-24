@@ -439,10 +439,13 @@ impl Services {
         Ok(())
     }
 
-    /// At the frame's end: the passes published when any changed, and the world layer when any shape changed or one
-    /// follows an actor.
+    /// At the frame's end: the passes published when any changed, and the world layer when any shape changed, one
+    /// follows an actor, or the marker layer changed.
     pub(crate) fn gfx_step(&mut self, main: &MainThread) {
         let hosts = self.hosts();
+        // (the marker layer's shapes, drawn with the mods' own: shared.rs)
+        let markers_moved = self.markers_step();
+        let markers = self.marker_shapes_now();
         let order = self.load_order.get_mut().clone();
         let place = |id: &ModId| order.iter().position(|o| o == id).unwrap_or(order.len());
         let g = self.gfx.get_mut();
@@ -496,7 +499,7 @@ impl Services {
             }
         }
         let following = g.shapes.iter().any(|(_, _, s)| s.follow.is_some());
-        if !(g.world_dirty || following) {
+        if !(g.world_dirty || following || markers_moved) {
             return;
         }
         g.world_dirty = false;
@@ -544,6 +547,7 @@ impl Services {
                 fade: s.fade.unwrap_or(s.far / 5.0) as f32,
             });
         }
+        out.extend(markers.iter().cloned());
         if out.is_empty() && !g.world_published {
             return;
         }

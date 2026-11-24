@@ -307,3 +307,43 @@ fn event_values_are_the_reconcilers() {
     assert_eq!(event_name(event::OPEN), "open");
     assert_eq!(event_name(99), "");
 }
+
+#[test]
+fn the_player_moves_and_hides_a_mods_hud_roots_by_their_keys() {
+    use crate::services::shared::HudPlace;
+    let (main, mut s, id) = setup(&["ui.hud"]);
+    let sink = Arc::new(Sink::default());
+    s.set_hosts(Hosts { ui: Some(sink.clone() as Arc<dyn UiSink>), ..Hosts::default() });
+    commit(
+        &s,
+        &main,
+        &id,
+        r#"[["create",1,"Hud",{"id":"tracker","title":"Item tracker","region":"top"}],["mount",1,"hud"],
+            ["create",2,"Text",null],["mount",2,"hud",{"region":"left"}]]"#,
+    )
+    .unwrap();
+    // (a root's key: its <Hud id>, else its place among the mod's HUD roots)
+    assert_eq!(
+        s.ui_hud_roots(&id),
+        vec![("tracker".to_owned(), Some("Item tracker".to_owned()), 1), ("#2".to_owned(), None, 3)]
+    );
+    s.ui_frame_end(&main);
+    assert!(s.hud_place_set(id.as_str(), "tracker", HudPlace { region: Some(8), hidden: false }));
+    assert!(s.hud_place_set(id.as_str(), "#2", HudPlace { region: None, hidden: true }));
+    s.ui_frame_end(&main);
+    let snaps = sink.got.lock().unwrap().clone();
+    assert_eq!(snaps.len(), 2, "a new snapshot for the player's change");
+    assert_eq!(snaps[0].surfaces.iter().map(|x| x.region).collect::<Vec<_>>(), vec![1, 3]);
+    assert_eq!(snaps[1].surfaces.iter().map(|x| x.region).collect::<Vec<_>>(), vec![8], "moved, and the other hidden");
+    let view = s.shared_view();
+    assert_eq!(view.hud.len(), 2);
+    assert_eq!(view.hud[0].label, "Item tracker");
+    assert_eq!(view.hud[0].place, HudPlace { region: Some(8), hidden: false });
+    assert_eq!(view.hud[1].label, "HUD");
+    // (kept in the mod's store: read from it again)
+    s.shared.borrow_mut().hud.clear();
+    assert_eq!(s.hud_layout(&id).get("#2"), Some(&HudPlace { region: None, hidden: true }));
+    // (back to the mod's own place)
+    assert!(s.hud_place_set(id.as_str(), "#2", HudPlace::default()));
+    assert!(s.hud_layout(&id).get("#2").is_none());
+}

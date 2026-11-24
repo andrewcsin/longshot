@@ -121,6 +121,12 @@
         e.deliver(b);
       return;
     }
+    case "command": {   // (a command of this mod's the player ran from the palette: its id, its arguments)
+      const run = commandRuns.get(a);
+      if (run)
+        run(b);
+      return;
+    }
     case "registry": {
       const r = onRegistry.get(a);
       if (r)
@@ -304,6 +310,38 @@
     return reg;
   }
 
+  // A command of the palette (the built-in registry "commands"): its entry added, and its function run when the player
+  // chooses it (the host delivers "command" with its id and its arguments, checked against the entry's). The host checks
+  // the entry again: one it cannot read is left out of the palette
+  const commandRuns = new MapC();   // command id -> its function
+  function command(entry, run) {
+    if (inWorker)
+      throw contextError("longshot/mods command()", "a worker has no mods API");
+    if (entry === null || typeof entry !== "object" || isArray(entry))
+      throw argError("longshot/mods command()", "its first argument is the command: { id, label, help?, args? }");
+    if (typeof run !== "function")
+      throw argError("longshot/mods command()", "needs the function the command runs as its second argument");
+    const id = text("longshot/mods command()", entry.id, "the command's id");
+    if (!LOCAL.test(id))
+      throw argError("longshot/mods command()", "\"" + id + "\" is not a command's id (a letter, then letters and digits)");
+    if (commandRuns.has(id))
+      throw argError("longshot/mods command()", "this mod has a command \"" + id + "\" already");
+    const handle = registry("commands").add(entry);
+    commandRuns.set(id, run);
+    let done = false;
+    function remove() {
+      if (done)
+        return;
+      done = true;
+      commandRuns.delete(id);
+      handle.remove();
+    }
+    const h = { remove };
+    if (DISPOSE)
+      define(h, DISPOSE, { value: remove });
+    return freezeOne(h);
+  }
+
   // An object of another mod's exports, each an async function calling it through the host
   function imports(id, names) {
     const o = create(null);
@@ -385,6 +423,7 @@
     event,
     emit,
     registry,
+    command,
     claimant(claim) { inMod("claimant()"); return native.claimant(text("longshot/mods claimant()", claim, "the claim")); },
     claims() { inMod("claims()"); return freezeOne(native.claims()); },
   };

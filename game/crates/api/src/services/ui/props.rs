@@ -382,7 +382,7 @@ static PROPS: [Prop; P_COUNT] = [
         0.0,
         256.0,
         &[],
-        e(El::Section) | e(El::Tab) | e(El::Window) | e(El::DebugPage),
+        e(El::Section) | e(El::Tab) | e(El::Window) | e(El::DebugPage) | e(El::Hud),
     ),
     pr(
         "label",
@@ -421,7 +421,7 @@ static PROPS: [Prop; P_COUNT] = [
     pr("region", K::Enum, None, 0.0, 0.0, REGION_NAMES, e(El::Hud)),
     pr("anchor", K::Enum, None, 0.0, 0.0, ANCHOR_NAMES, e(El::Hud)),
     pr("margin", K::Num, None, 0.0, 512.0, &[], e(El::Hud)),
-    pr("id", K::Str, Some(S::Id), 1.0, 64.0, &[], e(El::Window)),
+    pr("id", K::Str, Some(S::Id), 1.0, 64.0, &[], e(El::Window) | e(El::Hud)),
     pr("at", K::At, None, 0.0, 0.0, &[], e(El::World)),
     pr("offset", K::Vec, None, -100.0, 100.0, &[], e(El::World)),
     pr("maxDistance", K::Num, None, 0.5, WORLD_FAR, &[], e(El::World)),

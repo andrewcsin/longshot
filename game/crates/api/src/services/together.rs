@@ -629,6 +629,18 @@ impl Services {
         ))
     }
 
+    /// A registry's entries as the engine reads them (`shared.rs`, Longshot's own registries): each mod's, in load
+    /// order, then the order added, with its number.
+    pub(crate) fn registry_entries(&self, name: &str) -> Vec<(ModId, u32, Json)> {
+        let order = self.load_order.borrow();
+        let place = |id: &ModId| order.iter().position(|o| o == id).unwrap_or(usize::MAX);
+        let t = self.together.borrow();
+        let Some(i) = t.registry(name) else { return Vec::new() };
+        let mut entries: Vec<&Entry> = t.registries[i].entries.iter().collect();
+        entries.sort_by_key(|e| (place(&e.owner), e.n));
+        entries.into_iter().map(|e| (e.owner.clone(), e.n, e.json.clone())).collect()
+    }
+
     /// `regWatch(name, on)`: the mod told (or no longer) when the registry changes, at the step.
     pub fn together_reg_watch(&self, cx: &mut CallCx<'_>, name: &str, on: bool) -> ApiResult<Value> {
         let main = in_mod(cx, "registry()")?;
@@ -689,10 +701,12 @@ impl Services {
 
     // ---- the step
 
-    /// The together step (after the game's events, before the UI's flushes and the writes): the network's events,
+    /// The together step (after the game's events, before the UI's flushes and the writes): the commands the player
+    /// ran from the palette (`shared.rs`), the network's events,
     /// the workers' messages, then at most [`ROUNDS`] rounds while anything waits, each delivering the emits in
     /// order, telling the watchers of each registry that changed, and running the queue.
     pub fn together_step(&mut self, main: &MainThread, scripts: &mut dyn ScriptHost) {
+        self.commands_deliver(main, scripts);
         self.net_step(main, scripts);
         scripts.workers(main, self);
         for _ in 0..ROUNDS {
@@ -947,4 +961,4 @@ fn in_mod<'a>(cx: &CallCx<'a>, what: &str) -> ApiResult<&'a MainThread> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

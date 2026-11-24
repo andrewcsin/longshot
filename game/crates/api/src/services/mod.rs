@@ -59,6 +59,7 @@ pub mod native;
 pub mod net;
 pub mod reload;
 pub mod rules;
+pub mod shared;
 mod slots;
 mod store;
 pub mod time;
@@ -142,6 +143,7 @@ pub struct Services {
     content: RefCell<content::ContentService>,
     audio: RefCell<audio::AudioService>,
     together: RefCell<together::TogetherService>,
+    shared: RefCell<shared::SharedService>,
     net: RefCell<net::NetService>,
     /// The mods' UI.
     pub(crate) ui: RefCell<ui::UiService>,
@@ -198,6 +200,7 @@ impl Services {
             content: RefCell::default(),
             audio: RefCell::default(),
             together: RefCell::default(),
+            shared: RefCell::default(),
             net: RefCell::default(),
             ui: RefCell::default(),
             inspect: RefCell::default(),

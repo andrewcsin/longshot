@@ -24,6 +24,8 @@ turns into mid IR.
 - [`src/modsites.rs`](src/modsites.rs): the mods' own sites (a manifest mod's `sites.toml`, the unsafe tier): the
   mods' rules, each mod's sites found and placed after the game's, whole or not at all, a slot of the game side's pool
   each (`modsite.s<k>`), and the game folder's `mod_sites.txt`.
+- [`src/vslot.rs`](src/vslot.rs): `vslot` sites: each slot checked against the image and the lift, and named
+  (`vslot.<site>`) for the game to put its thunk in.
 
 ## Used by / uses
 

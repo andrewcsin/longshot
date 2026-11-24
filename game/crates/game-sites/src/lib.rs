@@ -14,6 +14,7 @@
 //! - [`rules`]: data rules' values and tables, which the lifted code reads in C without calling back;
 //! - [`retire`]: what was replaced while a hook may still read it, let go once no hook can;
 //! - [`modsite`]: the pool of slots for the mods' own sites;
+//! - [`vslot`]: the `vslot` sites, a host thunk put in a vtable's slot at the start;
 //! - [`phase`]: the frame phases, and the [`MainThread`] token only the acquire phase makes (and `phase::in_place`, for
 //!   a mod's serial site reached on that thread between two phases);
 //! - `ffi`: the same as C functions, for the host's own C features on sites, and `game_phase_run`.
@@ -30,6 +31,7 @@ pub mod retire;
 pub mod rules;
 mod slot;
 mod table;
+pub mod vslot;
 
 pub use chain::{Handler, HandlerHandle, Retired, SharedSiteFn, SiteCx, SiteFn, SubFlags, SubHandle};
 pub use phase::{MainCell, MainThread, Phase, PhaseFn, PhaseHandle};

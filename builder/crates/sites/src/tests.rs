@@ -938,12 +938,32 @@ fn a_rule_over_a_table_needs_the_table_s_line_on_the_host() {
 }
 
 #[test]
-fn a_vslot_site_is_not_placed_yet() {
-    let fx = Fx::new();
-    let (defs, locs) = split(&table(&[VSLOT]));
+fn a_vslot_sites_slot_is_checked_and_named_for_the_game() {
+    use crate::table::tests::BUILD;
+    // (main from 0x80000000: its data before the code at F, the vtable at 0x80000100, slot 5 holding G)
+    let fx = Fx::new().func(G, &straight(G, 2));
+    let base = 0x8000_0000u64;
+    let at = base + 0x100 + 5 * 8;
+    let mut mem = vec![0u8; (F - base) as usize];
+    mem[(at - base) as usize..(at - base) as usize + 8].copy_from_slice(&G.to_le_bytes());
+    mem.extend(fx.code().iter().flat_map(|w| w.to_le_bytes()));
+    let module = image::Module {
+        name: "main".into(),
+        base,
+        size: HI - base,
+        build_id: BUILD.into(),
+        segments: vec![image::Segment { name: ".text".into(), addr: F, size: HI - F }],
+    };
+    let image = Image::new(base, mem, vec![module]).unwrap();
+    let (defs, locs) = split(&table(&[&VSLOT.replace("vtable = 0x84000000", "vtable = 0x80000100")]));
     let t = TempTables::new("vslot", &defs, &locs, "HOS_SITE(actor_update, \"actor.update\")\n");
-    let e = apply(&Tables::new(&t.0), &fx.image(), &fx.plan).unwrap_err().to_string();
-    assert!(e.contains("actor.update") && e.contains("not implemented"), "{e}");
+    let placed = apply(&Tables::new(&t.0), &image, &fx.plan).unwrap().unwrap();
+    assert!(placed.1.sites.is_empty(), "nothing in the code");
+    let named = crate::named(&Tables::new(&t.0), &image, &fx.plan).unwrap();
+    assert_eq!(named, [Named { name: "vslot.actor.update".into(), kind: NamedKind::Data, address: at }]);
+    // (a slot that holds no function of the lift's stops the lift, naming the site)
+    let e = apply(&Tables::new(&t.0), &image, &Fx::new().plan).unwrap_err().to_string();
+    assert!(e.contains("actor.update") && e.contains("not a function the lift found"), "{e}");
 }
 
 #[test]

@@ -144,9 +144,9 @@ What stands in for something not in this tree yet, or binds what will move:
   `modcache/files/`. Not ported with them: several mods' whole copies of one archive are not made one (the last
   layer's is served whole, `host/mods.c`'s `merge_archives`); a new actor's skin and the checks of a mod's model and
   animations (the C's `RomfsAssets` makers) are not made, a pack spec's `skin` lines are passed over; the game's
-  behaviour-tree schema (`modcache/ainb-schema.txt`) is not made, so a tree that adds nodes is refused; a
-  `content.sound` is not made (the writer does not call the BWAV maker yet); `modcache/files/` is not swept. None of it has run in the
-  game yet.
+  behaviour-tree schema (`modcache/ainb-schema.txt`) is not made, so a tree that adds nodes is refused;
+  `modcache/files/` is not swept. The output recipes are made (`bntx:` a texture, `bwav:` a `content.sound` made the
+  game's stream, `zs:`). None of it has run in the game yet.
 - The rule sites (`rules.lifeHit`, `rules.lifeInit*`, `rules.heal`/`fall`/`rupees`, `rewards.*`, `rules.price*`,
   `rules.bottle`, `actors.write`, `actors.bind`, `actors.answers.*`, `actors.lights`) are placed for the supported
   build, with the C era's rules over a table in the lifter (`builder/crates/edits`' rules), but no game run of this

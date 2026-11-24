@@ -35,6 +35,7 @@ use crate::manifest::{ModManifest, permission};
 use crate::perms::Grants;
 use crate::script::{ContentModule, ContentRunner};
 use crate::services::Services;
+use crate::services::host::AudioDecode;
 
 /// The stage's folder in `modcache/`.
 pub const CONTENT_DIR: &str = "content";
@@ -44,6 +45,8 @@ const PLAN_FILES: usize = 512;
 const SCRIPT_MAX: usize = 8 << 20;
 /// A file of the mod's the outputs copy (a model, a texture, an animation), at most.
 const ASSET_MAX: usize = 64 << 20;
+/// A `bwav:` sound's samples, decoded, at most (128 MiB: about 11 minutes of 48 kHz stereo).
+const SOUND_MAX: usize = 128 << 20;
 /// A kept plan's most bytes.
 const PLAN_MAX: usize = 16 << 20;
 /// How deep the mod's folder is walked for the key.
@@ -381,7 +384,8 @@ impl Loader {
             }
             c
         };
-        let Some((dir, made)) = self.stage_outputs(&id, &root, &c, rom) else {
+        let decoder = services.hosts().decode;
+        let Some((dir, made)) = self.stage_outputs(&id, &root, &c, rom, decoder.as_deref()) else {
             services.content_forget(&id);
             return false;
         };
@@ -409,7 +413,14 @@ impl Loader {
 
     /// A stage's outputs made in `modcache/content/<key>/` (found made before, or written now, `plan.json` last): the
     /// folder, and how many files were written now (`None`: made before). `None` when they cannot be made.
-    fn stage_outputs(&self, id: &ModId, root: &Path, c: &Content, rom: &dyn Rom) -> Option<(PathBuf, Option<usize>)> {
+    fn stage_outputs(
+        &self,
+        id: &ModId,
+        root: &Path,
+        c: &Content,
+        rom: &dyn Rom,
+        decoder: Option<&dyn AudioDecode>,
+    ) -> Option<(PathBuf, Option<usize>)> {
         let disk = self.cfg.disk.as_ref();
         let f = facts(rom);
         let mals: Vec<&str> = f.mals.iter().map(String::as_str).collect();
@@ -458,7 +469,7 @@ impl Loader {
             let path = dir.join(&o.path);
             let made = match &o.file {
                 OutputFile::Bytes(b) => path.parent().is_some_and(|p| disk.make_dirs(p)) && disk.write_atomic(&path, b),
-                OutputFile::Copy { from } => match self.make_copy(root, &o.path, from, &path, rom) {
+                OutputFile::Copy { from } => match self.make_copy(root, &o.path, from, &path, rom, decoder) {
                     Ok(()) => true,
                     Err(why) => {
                         // (the rest is still made: a missing model leaves the actor with its own)
@@ -476,10 +487,18 @@ impl Loader {
         Some((dir, Some(written)))
     }
 
-    /// One copied or made output: a file of the mod's as it is (`<file>`), as a zstd frame (`zs:<file>`), or a PNG
-    /// made a BNTX texture (`bntx:<bc7|rgba8>-<srgb|unorm>:<file>`). A sound (`bwav:`) is not made: the BWAV writer is
-    /// not ported (the game's stream plays).
-    fn make_copy(&self, root: &Path, rel: &str, from: &str, path: &Path, rom: &dyn Rom) -> Result<(), String> {
+    /// One copied or made output: a file of the mod's as it is (`<file>`), as a zstd frame (`zs:<file>`), a PNG or KTX2
+    /// made a BNTX texture (`bntx:<bc7|rgba8>-<srgb|unorm>:<file>`), or a WAV or Ogg Vorbis sound made the game's
+    /// stream at `rel` (`bwav:<game|none|sample>:<file>`: its channels, and its loop as asked).
+    fn make_copy(
+        &self,
+        root: &Path,
+        rel: &str,
+        from: &str,
+        path: &Path,
+        rom: &dyn Rom,
+        decoder: Option<&dyn AudioDecode>,
+    ) -> Result<(), String> {
         let disk = self.cfg.disk.as_ref();
         let read =
             |file: &str| disk.read_inside(root, file, ASSET_MAX).map_err(|e| format!("{file} cannot be read: {e}"));
@@ -490,27 +509,23 @@ impl Loader {
             let data = read(file)?;
             return if rom.write(path, &data, true) { Ok(()) } else { Err("it cannot be written".into()) };
         }
-        if let Some(rest) = from.strip_prefix("bntx:") {
-            use content::assets::bntx::format;
-            let (fmt, file) = rest.split_once(':').ok_or("not a texture's recipe")?;
-            let srgb = fmt.ends_with("-srgb");
-            let format = match (fmt.starts_with("bc7-"), srgb) {
-                (true, true) => format::BC7_SRGB,
-                (true, false) => format::BC7_UNORM,
-                (false, true) => format::RGBA8_SRGB,
-                (false, false) => format::RGBA8_UNORM,
-            };
-            let png = read(file)?;
-            let img =
-                content::assets::png::decode_rgba(&png, content::assets::SIDE).map_err(|e| format!("{file}: {e}"))?;
-            let leafname = rel.rsplit('/').next().unwrap_or(rel);
-            let name = leafname.strip_suffix(".bntx.zs").unwrap_or(leafname);
-            let bntx = content::assets::bntx::from_rgba(name, format, [2, 3, 4, 5], &img.rgba, img.width, img.height)
-                .map_err(|e| format!("{file}: {e}"))?;
-            return if rom.write(path, &bntx, true) { Ok(()) } else { Err("it cannot be written".into()) };
-        }
-        if from.starts_with("bwav:") {
-            return Err("a sound is not made yet (the BWAV writer is not ported): the game's own plays".into());
+        match content::assets::recipe::Recipe::parse(from) {
+            Some(content::assets::recipe::Recipe::Bntx { bc7, srgb, file }) => {
+                let bntx = content::assets::recipe::make_bntx(rel, bc7, srgb, file, &read(file)?)?;
+                return if rom.write(path, &bntx, true) { Ok(()) } else { Err("it cannot be written".into()) };
+            }
+            Some(content::assets::recipe::Recipe::Bwav { how, file }) => {
+                // (the game's stream it replaces says the channels and whether it loops)
+                let game = rel.strip_prefix("romfs/").unwrap_or(rel);
+                let head = rom.game(game).ok_or_else(|| format!("the game has no {game} for {file} to replace"))?;
+                let stream = content::assets::bwav::stream(game, &head)?;
+                let pcm = crate::services::audio_mix::decode_whole(&read(file)?, SOUND_MAX, decoder)
+                    .map_err(|e| format!("{file}: {e}"))?;
+                let bwav = content::assets::bwav::from_sound(&pcm.samples, usize::from(pcm.channels), pcm.rate, stream, how)
+                    .map_err(|e| format!("{file}: {e}"))?;
+                return if rom.write(path, &bwav, false) { Ok(()) } else { Err("it cannot be written".into()) };
+            }
+            _ => {}
         }
         let data = read(from)?;
         if disk.write_atomic(path, &data) { Ok(()) } else { Err("it cannot be written".into()) }

@@ -472,7 +472,7 @@ fn warn(owner: &str, what: &str, why: &str) {
 // ---- the decoding thread ----
 
 /// A file decoded whole (told apart by its first bytes) within `left` bytes.
-fn decode_whole(bytes: &[u8], left: usize, decoder: Option<&dyn AudioDecode>) -> Result<Pcm, String> {
+pub(crate) fn decode_whole(bytes: &[u8], left: usize, decoder: Option<&dyn AudioDecode>) -> Result<Pcm, String> {
     if bytes.starts_with(b"RIFF") {
         return decode_wav(bytes, left);
     }

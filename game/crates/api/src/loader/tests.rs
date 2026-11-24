@@ -850,6 +850,7 @@ impl crate::script::ContentRunner for Declares {
             let r = match kind {
                 "item" => ContentApi::item(services, &mut cx, &def).map(drop),
                 "patch" => ContentApi::patch(services, &mut cx, &def),
+                "sound" => ContentApi::sound(services, &mut cx, &def).map(drop),
                 _ => return Err(format!("no kind {kind}")),
             };
             r.map_err(|e| e.message)?;
@@ -941,6 +942,55 @@ fn a_content_mod_s_item_is_declared_its_outputs_served_and_its_name_resolves() {
     l.start(&main, &mut services);
     assert_eq!(services.content_resolve(&ModId::new("other/mod"), "mooki/boots:boots"), Some(name));
     assert_eq!(l.rows()[l.row("mooki/boots").unwrap()].state, State::Content);
+}
+
+/// A WAV file of 16-bit mono PCM at `rate`: `frames` samples of a ramp.
+fn wav(rate: u32, frames: usize) -> Vec<u8> {
+    let data: Vec<u8> = (0..frames).flat_map(|i| ((i as i16).wrapping_mul(64)).to_le_bytes()).collect();
+    let mut w = Vec::new();
+    w.extend_from_slice(b"RIFF");
+    w.extend_from_slice(&(36 + data.len() as u32).to_le_bytes());
+    w.extend_from_slice(b"WAVEfmt ");
+    w.extend_from_slice(&16u32.to_le_bytes());
+    w.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    w.extend_from_slice(&1u16.to_le_bytes()); // mono
+    w.extend_from_slice(&rate.to_le_bytes());
+    w.extend_from_slice(&(rate * 2).to_le_bytes());
+    w.extend_from_slice(&2u16.to_le_bytes());
+    w.extend_from_slice(&16u16.to_le_bytes());
+    w.extend_from_slice(b"data");
+    w.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    w.extend_from_slice(&data);
+    w
+}
+
+/// content.sound: the mod's WAV made the game's stream (its stereo and its loop), a BWAV served in the stream's place.
+#[test]
+fn a_content_sound_is_made_the_games_stream_and_served() {
+    const STREAM: &str = "Sound/Resource/Stream/BGM_Field.bwav";
+    let disk = Arc::new(MemDisk::new());
+    content_mod(
+        &disk,
+        "mooki/tune",
+        "sound {\"replace\": \"BGM_Field\", \"file\": \"tune.wav\"}",
+        "\"content.add\"",
+    );
+    disk.put("/g/mods/mooki/tune/tune.wav", wav(24_000, 2400));
+    disk.put("/u/mods.json", "{\"mods\":[{\"id\":\"mooki/tune\",\"granted\":[\"content.add\"]}]}");
+    let mut rom = boots_game(&disk);
+    // (the game's stream: stereo, looping from its start)
+    let game_pcm = vec![0i16; 2 * 4800];
+    rom.game.insert(STREAM.to_owned(), content::assets::bwav::write(&game_pcm, 2, Some(0)).unwrap());
+    let mut stage = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+    let mut run = Declares { disk: Arc::clone(&disk), ran: Vec::new() };
+    let mut l = Loader::new(config(&disk, Vec::new()));
+    l.scan();
+    assert_eq!(l.content_stage(&mut stage, &mut run, &rom), 1);
+    let layers = content::layers::Layers::new();
+    l.publish_layers(&layers, Some(&rom), None);
+    let made = served(&layers, &disk, STREAM).expect("the stream is served the mod's");
+    let s = content::assets::bwav::stream(STREAM, &made).expect("a stream's BWAV");
+    assert_eq!(s, content::assets::bwav::Stream { channels: 2, loops: true }, "the game's channels and loop");
 }
 
 #[test]

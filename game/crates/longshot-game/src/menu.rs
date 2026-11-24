@@ -59,6 +59,7 @@ pub struct GameSettingRow {
     preset_exempt: c_int,
     shown: c_int,
     mod_id: *const c_char,
+    default_value: c_int,
 }
 
 /// One list made for the C, and the memory its pointers point into.
@@ -217,6 +218,7 @@ fn build(generation: u64, from: Arc<Vec<MenuRow>>) -> Arc<Built> {
             preset_exempt: c_int::from(r.preset_exempt),
             shown: c_int::from(r.shown),
             mod_id: text(&r.mod_id),
+            default_value: int_of(&r.default),
         });
         choices.push(choice_ptrs);
     }

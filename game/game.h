@@ -247,6 +247,7 @@ typedef struct GameSettingRow {
     int restart, preset_exempt;
     int shown;                 /* shown now (a row with a shown_if setting off is not) */
     const char *mod_id;        /* the system mod whose setting it is ("system/<name>") */
+    int default_value;         /* its default, as game_setting_get gives a value (a bug report's "default:") */
 } GameSettingRow;
 /* The rows: valid until game_settings_generation has changed twice. Any thread */
 uint64_t game_settings_generation(void);

@@ -62,16 +62,24 @@ def fixture(source):
     rows = "\n".join('    {TAB_GRAPHICS, "%s", &opts.%s, 0, 100, 1, %s, nullptr},' %
                      (names[member], member, text_functions.get(member, "tx_number")) for member in members)
     # (Field of view: a setting of the fov system mod now, its value kept by the game side outside opts (game/game.h
-    # game_setting_get), and its default the game side's: the report does not list it, nor change it. In an older
-    # checkout, opts.fov, a row of the menu's own whose change is reported)
+    # game_setting_get) and its default the game side's (GameSettingRow default_value), as gpu/vk/menu/game_rows.cpp
+    # menu_game_row_values gives both: a change of it is listed as any row's, and the report changes nothing. In an older
+    # checkout, opts.fov, a row of the menu's own)
     fov = "game_fov" if "fov" not in names else "opts.fov"
     if fov == "game_fov":
-        rows += '\n    {TAB_GAMEPLAY, "Field of view", &game_fov, 70, 130, 1, tx_number, nullptr},'
+        rows += '\n    {TAB_GAMEPLAY, "Field of view", &game_fov_shown, 70, 130, 1, tx_number, nullptr},'
         game_stand_in = ("""
-int game_fov = 100;   // (the game side's Field of view, as gpu/vk/menu/game_rows.cpp reads it: outside opts)
-""", "game_fov = 100;", " && game_fov == fov_before",
-                         'CHECK(changed.find("Field of view: ") == std::string::npos && pc.find("Field of view: ") == '
-                         'std::string::npos, "a game setting, its default the game side\'s, listed");')
+int game_fov = 100;        // (the game side's Field of view, game_setting_get's)
+int game_fov_shown = 100;  // (the menu's copy of it, gpu/vk/menu/game_rows.cpp Kept::value: synced only when drawn)
+bool menu_game_row_values(const int* value, int* now, int* fallback) {
+    if (value != &game_fov_shown) return false;
+    *now = game_fov, *fallback = 100;
+    return true;
+}
+""", "game_fov = 100; game_fov_shown = 100;", " && game_fov == fov_before",
+                         'CHECK(changed.find("Field of view: 110 (default: 100)\\n") != std::string::npos, '
+                         '"a system mod\'s setting changed (the game side\'s value, not the menu\'s stale copy) not listed");\n'
+                         '        CHECK(pc.find("Field of view: ") == std::string::npos, "a system mod\'s setting put in the PC section");')
     else:
         game_stand_in = ("", "", "", 'CHECK(changed.find("Field of view: 110 (default: 100)") != std::string::npos, '
                                      '"fixed default stopped reporting a real change");')
@@ -234,6 +242,8 @@ int main(int argc, char** argv) {
         CHECK(pc.find("(default: ") == std::string::npos, "invented a numeric/context-free default");
         std::printf("CONTEXT %s: fresh=<%s> current=<%s>\n", case_name, fresh_default.c_str(), expected_current.c_str());
     }
+    if (which != "stable-sentinels")
+        CHECK(changed.find("Field of view: ") == std::string::npos, "a setting at its default listed");
     for (const std::string& name : at_default)
         CHECK(changed.find(name) == std::string::npos && pc.find(name) == std::string::npos, "a row at its known default listed");
     for (const std::string& line : known) {

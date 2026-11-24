@@ -144,6 +144,9 @@ extern Options opts;
 // player does, made at the game's next frame)
 bool menu_game_setting(const char* key, int* out);   // (its value now as an int; false: no such setting, or no game side)
 void menu_game_set(const char* key, int value);
+// (a row of the game's settings by its value's pointer, as the menu's table holds it: its value now and its default, the game
+// side's; false: no such row, or no game side. A bug report's "Changes from the defaults")
+bool menu_game_row_values(const int* value, int* now, int* fallback);
 int menu_game_action(int code);   // (a Debug tab action, game_cheat_action: 1 taken, 0 refused or nothing)
 // (the options file's game lines: each line read handed over; the game's keys and their text written back from it)
 void menu_game_options_load(const char* key, const char* value);

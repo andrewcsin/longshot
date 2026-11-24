@@ -654,13 +654,16 @@ Skip opening, Discord status, Sprint, Walk mode and speed, Ultrawide menus, the 
 filter, Colour vision, Shadow resolution, Damage taken and the Debug tools' cheat rows. Each is a setting of the system
 mod that owns the feature (`game/mods/<name>`, a `SettingDecl` with the row's key: [game/DESIGN.md](../../../game/DESIGN.md),
 "Settings"), and the Game settings system mod (`game/mods/game-settings`) says where it goes: its tab, section, `after` or
-`before` a key, and its `order`. The game side keeps the value and writes the line of `longshot_options.ini`.
+`before` a key, and its `order`. The game side keeps the value and writes the line of `longshot_options.ini`. A slider's
+value reads in the setting's `Format`: its unit (`"%"`), and the default's own text where it has one (Field of view's
+`"100% (original)"`), which `game_setting_text` gives the menu.
 
 The renderer's module reaches the game side only through `MkwVkHost` (version 49: `game_setting_count`, `_row`, `_get`,
 `_set`, `_text`, `_hint` over [`game/game.h`](../../../game/game.h)'s `GameSettingRow`). One generic module,
 `gpu/vk/menu/game_rows.cpp`, adds every game setting to the menu in place, as any module adds its own: an unsaved row
 (the game side writes its line) that reads the game's value before it is drawn (`sync`) and sets it as the player does
-(`on_change`). The renderer only draws them. The Mods tab's rows come the same way (version 50: `mods_snapshot`,
+(`on_change`). The renderer only draws them. The bug report lists a game setting away from its default as any row
+(`menu_game_row_values`: the game side's value now and its default, version 53's `GameSettingRow.default_value`). The Mods tab's rows come the same way (version 50: `mods_snapshot`,
 `mod_edit_id` and the page's setters over `game.h`'s `game_mods_snapshot`, the loader's rows, edited by a mod's id). Its own reactions to a game setting stay its own: Sprint's controls laid
 out when the Sprint setting changes (`apply_sprint_layout`). The Debug tab's panel (`draw_debug_rows`) still draws the
 cheats mod's rows and Damage taken with its own actions, by their values through `menu_game_setting`; its actions

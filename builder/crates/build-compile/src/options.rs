@@ -138,9 +138,10 @@ pub struct Settings {
     pub version: Option<String>,
 }
 
-/// An on/off switch, the game's rule (`gpu/vk/compat/longshot_env.h`): unset, empty, 0, false, off or no is off.
+/// An on/off switch, the game's rule (`gpu/vk/compat/longshot_env.h`): unset or off ([`build_core::switch`]) is off,
+/// any other value on.
 pub fn on(value: Option<&str>) -> bool {
-    !matches!(value.map(|v| v.trim().to_ascii_lowercase()).as_deref(), None | Some("" | "0" | "false" | "off" | "no"))
+    value.is_some_and(|v| build_core::switch(v) != Some(false))
 }
 
 fn path(value: Option<String>) -> Option<PathBuf> {
@@ -190,10 +191,8 @@ impl Settings {
             release: get("RX_RELEASE").as_deref() == Some("1"),
             vk_pgo: Pgo::from(get("RX_VK_PGO")),
             hot_level: level("RX_HOT_OPT", Level::O2),
-            a64_rt_o2: !matches!(
-                get("RX_A64_RT_O2").map(|v| v.trim().to_ascii_lowercase()).as_deref(),
-                Some("" | "0" | "false" | "off" | "no")
-            ),
+            // (on unless set off)
+            a64_rt_o2: get("RX_A64_RT_O2").is_none_or(|v| build_core::switch(&v) != Some(false)),
             ir_level: level("LONGSHOT_IR_LEVEL", Level::O1),
             cold_level: level("RX_COLD_OPT", Level::O0),
             mem_gate: get("LONGSHOT_MEM_GATE").as_deref() != Some("0"),

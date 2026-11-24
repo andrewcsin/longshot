@@ -8,7 +8,6 @@
 //! before this reader and writer were Python's.
 
 use super::lock::{EXT, Tool, path_ok};
-use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -31,38 +30,9 @@ pub fn zstd() -> Result<PathBuf, String> {
         .ok_or_else(|| "no zstd program (scripts/linux/deps.sh builds the pinned one: ZSTD)".into())
 }
 
-/// The SHA-256 of a file, lower-case hex, and its size.
-pub fn sha256_file(path: &Path) -> Result<(String, u64), String> {
-    let mut f = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let mut h = Sha256::new();
-    let n = std::io::copy(&mut f, &mut h).map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok((build_core::key::to_hex(&h.finalize()), n))
-}
+pub use crate::sha256_file;
 
-/// A link at `rel` (inside the folder) to `target`: relative, its `..` first, and landing inside the folder.
-pub fn link_ok(rel: &str, target: &str) -> bool {
-    let parts: Vec<&str> = target.split('/').collect();
-    let ups = parts.iter().take_while(|p| **p == "..").count();
-    if target.is_empty() || target.starts_with('/') || target.contains('\\') || parts[ups..].contains(&"..") {
-        return false;
-    }
-    ups < rel.split('/').count()
-}
-
-/// The first folder of `rel` under `dir` that is a symbolic link already there: an unpacker writes nothing whose path
-/// goes through a link it wrote (`a/b -> ..`, then `a/b/c -> ..`, escapes).
-pub fn through_link(dir: &Path, rel: &str) -> Option<String> {
-    let mut at = dir.to_path_buf();
-    let mut so_far = Vec::new();
-    for part in rel.split('/') {
-        at.push(part);
-        so_far.push(part);
-        if std::fs::symlink_metadata(&at).is_ok_and(|m| m.file_type().is_symlink()) {
-            return Some(so_far.join("/"));
-        }
-    }
-    None
-}
+pub use build_core::fsx::{link_inside as link_ok, through_link};
 
 // ---- the tar format ----
 

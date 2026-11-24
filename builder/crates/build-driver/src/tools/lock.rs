@@ -98,15 +98,11 @@ fn version_ok(s: &str) -> bool {
         && b.iter().all(|c| c.is_ascii_alphanumeric() || b"._+-".contains(c))
 }
 
-/// A relative path with `/` that stays inside the folder it is under, each part of `[0-9A-Za-z._+-]`.
+/// A relative path with `/` that stays inside the folder it is under ([`build_core::fsx::relative_ok`]), each part of
+/// `[0-9A-Za-z._+-]`: a tool's folders and its archive's members (the carried tree's members take any name the
+/// shared rule does: a font of the tree has a `&` in its name).
 pub fn path_ok(p: &str) -> bool {
-    !p.is_empty()
-        && p.split('/').all(|x| {
-            !x.is_empty()
-                && x != "."
-                && x != ".."
-                && x.bytes().all(|c| c.is_ascii_alphanumeric() || b"._+-".contains(&c))
-        })
+    build_core::fsx::relative_ok(p) && p.bytes().all(|c| c == b'/' || c.is_ascii_alphanumeric() || b"._+-".contains(&c))
 }
 
 /// The lock's lines, each checked (name, version, system, SHA-256, size, a path that leaves the bundle, a link that is
@@ -115,7 +111,8 @@ pub fn path_ok(p: &str) -> bool {
 pub fn parse(text: &str) -> Result<Vec<Tool>, String> {
     let mut tools: Vec<Tool> = Vec::new();
     for (n, line) in text.lines().enumerate().map(|(i, l)| (i + 1, l)) {
-        if line.trim().is_empty() || line.starts_with('#') {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
             continue;
         }
         let w: Vec<&str> = line.split_whitespace().collect();
@@ -263,6 +260,9 @@ pub(crate) mod tests {
     fn a_bad_line_is_refused() {
         let good = line("zstd", "1.0", "windows-x64", &"a".repeat(64), 10);
         assert_eq!(parse(&good).unwrap()[0].prefix, "-");
+        // (an indented comment is a comment, and an indented line a line)
+        assert_eq!(parse(&format!("  # a note\n\t{good}")).unwrap().len(), 1);
+        assert!(!path_ok("a:b") && !path_ok("a/../b") && !path_ok("a\\b") && path_ok("tools/llvm-22"));
         assert_eq!(parse(&format!("{good} https://mirror/z.tar.zst")).unwrap()[0].urls.len(), 3, "a mirror after");
         let a64 = "a".repeat(64);
         for bad in [

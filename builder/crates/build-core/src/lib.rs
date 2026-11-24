@@ -27,4 +27,15 @@ mod error;
 mod sys;
 
 pub use error::{Error, IoContext, Result};
+
+/// An on/off switch's value, as the game reads one (`gpu/vk/compat/longshot_env.h`): `1`, `on`, `yes`, `true` on;
+/// empty, `0`, `off`, `no`, `false` off (any case, spaces around); `None` for any other word. The one parser of the
+/// builder's switches: what an unknown word means is each switch's own default.
+pub fn switch(value: &str) -> Option<bool> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "1" | "on" | "yes" | "true" => Some(true),
+        "" | "0" | "off" | "no" | "false" => Some(false),
+        _ => None,
+    }
+}
 pub use sys::{hidden_console, machine_registry, message_box, stay_awake};

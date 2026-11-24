@@ -4,12 +4,13 @@
 use build_core::res;
 pub use build_core::res::{ico_images, without_icons};
 
-/// The game's manifest: UTF-8 as the process's code page, and the segment heap.
+/// The game's manifest: UTF-8 as the process's code page, the segment heap, and paths past MAX_PATH.
 ///
 /// host/ and gpu/vk keep paths as UTF-8 and call Windows' A functions: without it a folder name the system code page
 /// cannot spell came back as "?", and the game found nothing. The segment heap: the shader preparation's workers
 /// allocate in the driver from all threads at once, and on the NT heap they queued on its one lock
-/// (gpu/vk/prepare_workers.h has the measurements).
+/// (gpu/vk/prepare_workers.h has the measurements). longPathAware: where Windows' LongPathsEnabled is on, the A functions
+/// take a path of more than 260 units (host/hos_paths.h's buffers hold HOS_PATH_CAP bytes).
 pub const MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
   <assemblyIdentity type="win32" name="Longshot.Game" version="1.0.0.0"/>
@@ -17,6 +18,7 @@ pub const MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="y
     <windowsSettings>
       <activeCodePage xmlns="http://schemas.microsoft.com/SMI/2019/WindowsSettings">UTF-8</activeCodePage>
       <heapType xmlns="http://schemas.microsoft.com/SMI/2020/WindowsSettings">SegmentHeap</heapType>
+      <longPathAware xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">true</longPathAware>
     </windowsSettings>
   </application>
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">

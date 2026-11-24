@@ -35,6 +35,7 @@ FIXTURE = r'''#include <errno.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #define MAX_PATH 4096
+#define HOS_PATH_CAP MAX_PATH
 typedef unsigned long DWORD;
 typedef void *HANDLE;
 #define STD_ERROR_HANDLE ((DWORD)-12)

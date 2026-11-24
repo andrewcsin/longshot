@@ -30,7 +30,7 @@ Longshot and Hookshot build (`user_uid` in `host/nn_applet.c`; `host/nn_fs.c` mo
 |---|---|
 | Linux | `$XDG_DATA_HOME/longshot` (`~/.local/share/longshot`), so every build shares it (`saves_dir` in `host/hos_main.c` moves an old `user/` beside the executable there once) |
 | Windows, launched by the launcher | `%APPDATA%\Longshot` (the launcher passes `--user`) |
-| Windows, started directly | `<game folder>\user` |
+| Windows, started directly | `%APPDATA%\Longshot` too (`saves_dir` moves an old `<game folder>\user` there once, unless the folder holds those entries already or one is a link; then `<game folder>\user` stays) |
 | Any, with `--user <folder>` | `<folder>` |
 
 ## The script

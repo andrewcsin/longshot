@@ -52,19 +52,24 @@ class RecompLauncherJsonTests(unittest.TestCase):
 
     def test_saves_are_the_save_folders_on_both_systems(self):
         # (RecompLauncher's backups and cloud saves copy what "saves" names. Started by the launcher's Play, the game keeps
-        # its saves in <user>/save: <game folder>/user on Windows, $XDG_DATA_HOME/longshot ({local}/longshot) on Linux. That
+        # its saves in <user>/save: on Windows %APPDATA%\Longshot ({config}/Longshot, RecompLauncher's AppData\Roaming), where
+        # hos_main.c's saves_dir moves <game folder>/user once, or <game folder>/user when that could not move;
+        # $XDG_DATA_HOME/longshot ({local}/longshot) on Linux. That
         # Linux folder, and %LOCALAPPDATA%\Longshot on Windows, also hold the builder, the launcher, NVIDIA's DLSS files, the
         # NFC tags and the save backups, none of which a save copy may carry: so the save folder, never the whole data folder)
         # (save-work beside it holds a save while it is being written: the game moves it into save at Commit, host/nn_fs.c)
         manifest = json.loads((ROOT / "recomplauncher.json").read_text(encoding="utf-8"))
         out = manifest["folders"]["game"][0]["path"]
-        windows, linux = out + "/user", "{local}/longshot"
+        windows, linux, roaming = out + "/user", "{local}/longshot", "{config}/Longshot"
         self.assertEqual(manifest["saves"], [windows + "/save", windows + "/mouse_sens.txt",
-                                             linux + "/save", linux + "/mouse_sens.txt"])
+                                             linux + "/save", linux + "/mouse_sens.txt",
+                                             roaming + "/save", roaming + "/mouse_sens.txt"])
         self.assertIn('"%s\\\\save\\\\%016llx%016llx"', (ROOT / "host" / "nn_fs.c").read_text(encoding="utf-8"))
         main = (ROOT / "host" / "hos_main.c").read_text(encoding="utf-8")
-        self.assertIn('snprintf(beside_user, MAX_PATH, "%s" SEP_S "user", dir);', main)
+        self.assertIn('snprintf(beside_user, HOS_PATH_CAP, "%s" SEP_S "user", dir);', main)
+        self.assertIn('if (!hos_user_dir) hos_user_dir = saves_dir(beside_user);', main)
         self.assertIn('"/longshot"', main)
+        self.assertIn('"%s\\\\Longshot", appdata', main)
         self.assertIn('"%s/mouse_sens.txt", hos_user_dir', (ROOT / "host" / "nn_hid.c").read_text(encoding="utf-8"))
 
     def test_old_save_copies_go_back_where_they_came_from(self):
@@ -79,8 +84,9 @@ class RecompLauncherJsonTests(unittest.TestCase):
         manifest = json.loads((ROOT / "recomplauncher.json").read_text(encoding="utf-8"))
         out = manifest["folders"]["game"][0]["path"]
         places = manifest["folders"]["saves"]
-        self.assertEqual([p.get("if") for p in places[:2]], [p["path"] for p in places[:2]])
-        self.assertEqual([p["path"] for p in places], [out + "/user/save", "{local}/longshot/save", out])
+        self.assertEqual([p.get("if") for p in places[:3]], [p["path"] for p in places[:3]])
+        self.assertEqual([p["path"] for p in places],
+                         [out + "/user/save", "{local}/longshot/save", "{config}/Longshot/save", out])
 
     def test_longshot_builder_builds_it(self):
         # (the release's program, longshot-builder, as recomplauncher.json's zip holds it: its build, with RecompLauncher's

@@ -400,8 +400,8 @@ shape = "data"
 thread = "worker"
 args = ["x22:ptr:context", "s0:f32:seconds"]
 
-# Counters that add the frame step, or the step times a whole number, cut to whole frames (host/frame_whole.h,
-# host/nn_vi.c hos_frame_whole, through game/oot_sites.c).
+# Counters that add the frame step, or the step times a whole number, cut to whole frames (game/crates/oot/src/video.rs
+# frame_whole, frame_whole_times; registered in game/crates/oot/src/engine.rs).
 [[site]]
 name = "frame.wholePickup"
 doc = "The pick-up indicator's step toward the wallet has been made (s0), before its cut to whole frames (fcvtzs w12, s0)"
@@ -672,7 +672,7 @@ shape = "event"
 thread = "worker"
 
 # A looping animation one frame long (the frozen Zoras under the ice in adult Zora's Domain: start 0, end 1) is one pose
-# (issue 988; host/loop_step.h through host/nn_vi.c's hos_loop_step and hos_loop_pose and game/oot_sites.c).
+# (issue 988; game/crates/oot/src/video.rs on_anim_loop_step, registered in game/crates/oot/src/engine.rs).
 [[site]]
 name = "anim.loopStep"
 doc = "An animation entry's clock multiplies its step (s8) by the speed (fmul s2, s8, s1; x20 the entry): the callback makes it with the host's step"

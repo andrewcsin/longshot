@@ -353,11 +353,11 @@ What the renderer's frame and timing lines mean: [profiling](reference/profiling
 After a crash the game writes `bug-reports/pending/crash-<UTC time>.txt` beside the log: version, time, exception or
 signal, thread, module offsets (the same numbers as the log's `CRASH:` lines) and bounded host and guest backtraces. A
 run that ended without a record (killed, power cut, out of memory) leaves an `unclean-<UTC time>.txt` at the next
-start. The newest 15 are kept. A helper then shows the [crash window](reference/crash-window.md).
+start. The newest 15 are kept. The builder that started the game (`longshot-builder play`) reads them once the game has
+ended and shows the [crash window](reference/crash-window.md); a game started on its own writes them with no window.
 
 | Switch | What it does |
 |---|---|
-| `HOS_CRASH_WATCH=0` | No helper and no window after a crash |
 | `HOS_CRASH_TEST=start` or `<seconds>` | Crash on purpose at the start or after that many seconds (environment only) |
 | `HOS_CRASH_MINIDUMP=1` | Windows: also a minidump in `bug-reports/local-only/`. It holds game and private data: **never share it** |
 

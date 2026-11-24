@@ -419,17 +419,21 @@ mod json {
 }
 
 #[cfg(test)]
+#[path = "build_tests.rs"]
+mod relocation_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
-    fn module(name: &str) -> Nso {
+    pub(super) fn module(name: &str) -> Nso {
         // (the synthetic module of game-files' tests is not public: a module of this crate's own, through its bytes)
         Nso::parse(name.into(), &synthetic()).unwrap()
     }
 
     /// A small module: MOD0, a dynamic section with a symbol table (an export `exp`, an import `imp` and a weak
     /// import `wk`), relocations of every kind the image takes, and an init array.
-    fn synthetic() -> Vec<u8> {
+    pub(super) fn synthetic() -> Vec<u8> {
         let mut img = vec![0u8; 0x400];
         let w32 = |img: &mut [u8], at: usize, v: u32| img[at..at + 4].copy_from_slice(&v.to_le_bytes());
         let w64 = |img: &mut [u8], at: usize, v: u64| img[at..at + 8].copy_from_slice(&v.to_le_bytes());

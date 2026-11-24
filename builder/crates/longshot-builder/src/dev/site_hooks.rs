@@ -15,7 +15,8 @@
 //! | every other form, and the rules | 0 |
 //!
 //! The paths are told apart by an `svc` on one of them (the module's own `a64_svc`): nothing of the context but what
-//! the hook itself does changes. A replaced call (`<site>@<pc>:<callee>`) is a `bl` at the site's own address, so the
+//! the hook itself does changes. A replaced call (`<site>@<pc>:<callee>`, or `<site>@<pc>:` for a call with no callee
+//! told, a `blr`'s) is a `bl` at the site's own address, so the
 //! hook sets X30 to the return address the game's call would; when the instruction is the caller's to run, X30 is
 //! put back. Everything the module defines is internal but the wrappers; it refers to the site's flag
 //! `hos_site_on_<ident>`, slot `hos_site_fn_<ident>`, `hos_site_callee` and a rule's value, which the test defines.
@@ -29,7 +30,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 const USAGE: &str = "usage: longshot-builder dev site-hooks --tables <host/game> --build <build id> --out <file.ll>
-                                       <name>=<site>[@<pc>[:<callee>]][/<ident>] ...";
+                                       <name>=<site>[@<pc>[:[<callee>]]][/<ident>] ...";
 
 const SVC_1: u32 = 0xd400_0021; // svc #1
 const NOP: u32 = 0xd503_201f;
@@ -47,6 +48,8 @@ struct Spec {
     name: String,
     site: String,
     pc: Option<u64>,
+    /// A replaced call: X30 set to its return address (`@<pc>:`), and `callee` told the callback when given.
+    call: bool,
     callee: Option<u64>,
     ident: Option<String>,
 }
@@ -65,18 +68,19 @@ fn spec(arg: &str) -> Result<Spec, String> {
         Some((s, a)) => (s, Some(a)),
         None => (rest, None),
     };
-    let (pc, callee) = match at {
-        None => (None, None),
+    let (pc, call, callee) = match at {
+        None => (None, false, None),
         Some(a) => match a.split_once(':') {
-            Some((p, c)) => (Some(hex(p)?), Some(hex(c)?)),
-            None => (Some(hex(a)?), None),
+            Some((p, "")) => (Some(hex(p)?), true, None),
+            Some((p, c)) => (Some(hex(p)?), true, Some(hex(c)?)),
+            None => (Some(hex(a)?), false, None),
         },
     };
     let ok = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
     if !ok(name) || ident.as_deref().is_some_and(|i| !ok(i)) {
         return Err(format!("{arg:?}: a name and an ident are C identifiers"));
     }
-    Ok(Spec { name: name.into(), site: site.into(), pc, callee, ident })
+    Ok(Spec { name: name.into(), site: site.into(), pc, call, callee, ident })
 }
 
 /// The words of one site's function from `a`, its functions (entry, instructions), its point and its answer's kind.
@@ -100,7 +104,7 @@ enum Answer {
     Replaced { call: bool },
 }
 
-fn shape(form: sites::Form, can_return: bool, rule: bool, a: u64, callee: Option<u64>) -> Shape {
+fn shape(form: sites::Form, can_return: bool, rule: bool, a: u64, call: bool, callee: Option<u64>) -> Shape {
     use sites::Form::*;
     let plain =
         |point| Shape { words: vec![NOP, RET], functions: vec![(a, 2)], point, label: None, answer: Answer::None };
@@ -132,7 +136,7 @@ fn shape(form: sites::Form, can_return: bool, rule: bool, a: u64, callee: Option
             label: Some(a + 8),
             answer: Answer::Taken,
         },
-        Replace if callee.is_some() => Shape {
+        Replace if call => Shape {
             words: vec![BL_16, RET, NOP, NOP, SVC_1, RET],
             functions: vec![(a, 2), (a + 16, 2)],
             point: Point::Replace { pc: a, callee },
@@ -202,10 +206,10 @@ fn module(tables: &Tables, build: &str, specs: &[Spec]) -> Result<String, String
         if !used.insert(a) {
             return Err(format!("{}: two functions at {a:#x}", s.name));
         }
-        if s.callee.is_some() && c.form != sites::Form::Replace {
-            return Err(format!("{}: a callee is for a replace site", s.site));
+        if s.call && c.form != sites::Form::Replace {
+            return Err(format!("{}: a call is for a replace site", s.site));
         }
-        let sh = shape(c.form, c.can_return, c.rule.is_some(), a, s.callee);
+        let sh = shape(c.form, c.can_return, c.rule.is_some(), a, s.call, s.callee);
         let hook = match &c.rule {
             None => Hook::Callback,
             Some(r) => Hook::Rule {
@@ -327,11 +331,14 @@ mod tests {
                 name: "hook_a".into(),
                 site: "frame.whole".into(),
                 pc: Some(0x80a9_ca98),
+                call: true,
                 callee: Some(0x80a9_d1c0),
                 ident: Some("other".into())
             }
         );
         assert_eq!(spec("h=s.t").unwrap().pc, None);
+        let blr = spec("h=s.t@80a9cb00:").unwrap();
+        assert_eq!((blr.pc, blr.call, blr.callee), (Some(0x80a9_cb00), true, None));
         assert!(spec("h-1=s").is_err() && spec("nosite").is_err() && spec("h=s@zz").is_err());
     }
 
@@ -342,12 +349,12 @@ mod tests {
 typedef struct { uint64_t x[32], pc; uint8_t n, z, c, v; int halted; uint64_t vreg[32][2]; uint8_t rest[864 - 784]; } Ctx;
 #define SITE(i) volatile uint8_t hos_site_on_##i; int (*volatile hos_site_fn_##i)(Ctx *);
 SITE(text_letterStep) SITE(opening_request) SITE(opening_timeline) SITE(camera_yawSpeed) SITE(movie_frameCount) SITE(movie_call)
-SITE(player_lifeHit) SITE(horse_jumpStep) SITE(camera_followYaw) SITE(physics_floorCarry)
+SITE(movie_blr) SITE(player_lifeHit) SITE(horse_jumpStep) SITE(camera_followYaw) SITE(physics_floorCarry)
 _Thread_local uint64_t hos_site_callee;
 volatile uint32_t hos_frame_seconds_bits;
 static int calls, answer; static uint64_t saw_lr, saw_callee;
 static int cb(Ctx *c) { calls++; saw_lr = c->x[30]; saw_callee = hos_site_callee; return answer; }
-int h_after(Ctx*), h_entry(Ctx*), h_ret(Ctx*), h_return(Ctx*), h_rep(Ctx*), h_call(Ctx*), h_before(Ctx*), h_branch(Ctx*), h_jump(Ctx*), h_allow(Ctx*), h_rule(Ctx*);
+int h_after(Ctx*), h_entry(Ctx*), h_ret(Ctx*), h_return(Ctx*), h_rep(Ctx*), h_call(Ctx*), h_blr(Ctx*), h_before(Ctx*), h_branch(Ctx*), h_jump(Ctx*), h_allow(Ctx*), h_rule(Ctx*);
 static int bad;
 #define CHECK(w, e) do { if (!(e)) { printf("FAIL %s\n", w); bad = 1; } } while (0)
 #define RUN(h, i, on, ans) (hos_site_on_##i = on, hos_site_fn_##i = cb, answer = ans, calls = 0, memset(&c, 0, sizeof c), c.x[30] = 7, h(&c))
@@ -364,6 +371,9 @@ int main(void) {
     CHECK("replace off", RUN(h_rep, movie_frameCount, 0, 0) == 0 && calls == 0 && c.x[30] == 7);
     CHECK("call on", RUN(h_call, movie_call, 1, 0) == 1 && calls == 1 && saw_lr == 0x80a9ca9c && saw_callee == 0x80a9d1c0 && c.x[30] == 0x80a9ca9c);
     CHECK("call off", RUN(h_call, movie_call, 0, 0) == 0 && calls == 0 && c.x[30] == 7);
+    hos_site_callee = 5;
+    CHECK("blr on", RUN(h_blr, movie_blr, 1, 0) == 1 && calls == 1 && saw_lr == 0x80a9cb04 && saw_callee == 5 && c.x[30] == 0x80a9cb04);
+    CHECK("blr off", RUN(h_blr, movie_blr, 0, 0) == 0 && calls == 0 && c.x[30] == 7);
     CHECK("before", RUN(h_before, player_lifeHit, 1, 0) == 0 && calls == 1);
     CHECK("branch yes", RUN(h_branch, horse_jumpStep, 1, 1) == 1 && calls == 1);
     CHECK("branch no", RUN(h_branch, horse_jumpStep, 1, 0) == 0);
@@ -402,6 +412,7 @@ int main(void) {
             "h_return=camera.yawSpeed",
             "h_rep=movie.frameCount",
             "h_call=movie.frameCount@0x80a9ca98:0x80a9d1c0/movie_call",
+            "h_blr=movie.frameCount@0x80a9cb00:/movie_blr",
             "h_before=player.lifeHit",
             "h_branch=horse.jumpStep",
             "h_jump=camera.followYaw",

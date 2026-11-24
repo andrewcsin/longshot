@@ -37,8 +37,12 @@ const GameSettingRow* row_now(const char* key) {
     const MkwVkHost* g = game_side();
     if (!g || !key) return nullptr;
     const int n = g->game_setting_count();
+    // (asked each present for a few keys: the place last found is tried first, then the whole list)
+    static thread_local int last = 0;
+    if (last < n)
+        if (const GameSettingRow* r = g->game_setting_row(last); r && r->key && !strcmp(r->key, key)) return r;
     for (int i = 0; i < n; i++)
-        if (const GameSettingRow* r = g->game_setting_row(i); r && r->key && !strcmp(r->key, key)) return r;
+        if (const GameSettingRow* r = g->game_setting_row(i); r && r->key && !strcmp(r->key, key)) return last = i, r;
     return nullptr;
 }
 

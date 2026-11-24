@@ -97,6 +97,28 @@ pub fn fnv32(data: &[u8]) -> u32 {
     data.iter().fold(0x811C_9DC5_u32, |h, &b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193))
 }
 
+/// The hash of a manifest mod's code files (`files`: name from its folder and bytes, in the order of the names'
+/// bytes), the one its acceptance keeps: with its `sites.toml` alone, `sha256:` and the hex of that file's SHA-256;
+/// with ExeFS patch files, of the SHA-256 over each file as its name's bytes, a 0 byte, its size (8 bytes,
+/// little-endian) and its bytes (the builder's `game_files::code_mods::code_hash`).
+#[must_use]
+pub fn code_hash(files: &[(String, Vec<u8>)]) -> String {
+    let digest = match files {
+        [(name, bytes)] if name == "sites.toml" => system::sha256(bytes),
+        _ => {
+            let mut all = Vec::new();
+            for (name, bytes) in files {
+                all.extend_from_slice(name.as_bytes());
+                all.push(0);
+                all.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
+                all.extend_from_slice(bytes);
+            }
+            system::sha256(&all)
+        }
+    };
+    format!("sha256:{}", system::hex(&digest))
+}
+
 /// A patch file's name: `.ips` or `.pchtxt`, in any case.
 fn patch_name(name: &str) -> bool {
     let l = name.to_ascii_lowercase();
@@ -551,6 +573,15 @@ impl Loader {
         &self.rows
     }
 
+    /// Whether the mod a switch of the build's table names ([`switch`]: `local/`'s name for a mod of the emulators'
+    /// layout, else a manifest mod's id) is on at this start: its patches' bytes are set then. A mod no longer in the
+    /// mods folder is off.
+    #[must_use]
+    pub fn switch_on(&self, name: &str) -> bool {
+        let row = self.row(&format!("local/{name}")).or_else(|| self.row(name).filter(|&i| self.rows[i].is_manifest()));
+        row.is_some_and(|i| self.rows[i].start_enabled && self.rows[i].held.is_none())
+    }
+
     fn row(&self, id: &str) -> Option<usize> {
         self.rows.iter().position(|r| r.id == id)
     }
@@ -695,13 +726,24 @@ impl Loader {
             text.lines().filter(|l| !l.starts_with('#') && l.contains('\t')).map(|l| l.split('\t').collect()).collect();
         let applies = |kind: &str| kind == "code" || kind == "data";
         let mut stale = 0;
+        // (a manifest mod's exefs/ is its code under the permission exefs: listed by the build under its id)
+        let manifest_exefs: Vec<String> = self
+            .rows
+            .iter()
+            .filter(|r| r.kind == (RowKind::Manifest { package: false }) && !r.system)
+            .filter(|r| self.manifest(&r.id).is_some_and(|m| m.permissions.iter().any(|p| p == "exefs")))
+            .map(|r| r.id.clone())
+            .collect();
         for r in &mut self.rows {
-            let RowKind::Files { exefs: true, .. } = r.kind else { continue };
+            let manifest = manifest_exefs.contains(&r.id);
+            if !matches!(r.kind, RowKind::Files { exefs: true, .. }) && !manifest {
+                continue;
+            }
             let dir = r.path.join("exefs");
             if disk.kind(&dir) != Some(EntryKind::Dir) {
                 continue; // (an exefs_patches set: the build does not take those)
             }
-            let name = r.id.strip_prefix("local/").unwrap_or(&r.id).to_owned();
+            let name = if manifest { r.id.clone() } else { r.id.strip_prefix("local/").unwrap_or(&r.id).to_owned() };
             let mut files: Vec<String> = disk
                 .list(&dir)
                 .unwrap_or_default()
@@ -718,7 +760,16 @@ impl Loader {
                 e.files += 1;
                 let line = lines.iter().find(|f| f.len() >= 4 && f[0] == name && f[1] == file && f[2] == hash);
                 let kind = line.map(|f| f[3]);
+                // (built in behind a switch: its bytes set at each start as its mod is then, no build needed)
+                let switched = line.and_then(|f| f.get(4)).is_some_and(|n| n.starts_with("switch "));
                 let said = match kind {
+                    Some(k) if switched && applies(k) => {
+                        if r.enabled {
+                            "built into the game behind a switch: on"
+                        } else {
+                            "built into the game behind a switch: off"
+                        }
+                    }
                     None if r.enabled => "not in the game yet: it is applied when the game is built again",
                     None => "not applied: its mod is off",
                     Some(k) if applies(k) => "built into the game",
@@ -730,7 +781,7 @@ impl Loader {
                     None => e.waiting += 1,
                     Some(k) if applies(k) => {
                         e.built += 1;
-                        if !r.enabled {
+                        if !r.enabled && !switched {
                             stale += 1;
                         }
                     }
@@ -749,8 +800,9 @@ impl Loader {
         }
         // (applied files whose mod is gone: their code stays in the game until it is built again)
         for f in &lines {
-            let named = self.rows.iter().any(|r| r.id.strip_prefix("local/") == Some(f[0]));
-            if !named && f.len() >= 4 && applies(f[3]) {
+            let named = self.rows.iter().any(|r| r.id.strip_prefix("local/") == Some(f[0]) || r.id == f[0]);
+            let switched = f.get(4).is_some_and(|n| n.starts_with("switch "));
+            if !named && !switched && f.len() >= 4 && applies(f[3]) {
                 stale += 1;
             }
         }
@@ -761,47 +813,108 @@ impl Loader {
         }
     }
 
-    /// Each manifest mod's own hook sites (its `sites.toml`), its code as an ExeFS patch is (docs: `unsafe.md`): hashed,
-    /// held back until the player accepts its warning (the hash kept as its `"accepted"` in the trust file), then held
-    /// back whole until the game's build has its sites as they are now (the build's `mod_sites.txt` names the mod with
-    /// this hash). A system mod's are Longshot's own: never asked.
+    /// Each manifest mod's own code, as an ExeFS patch is (docs: `unsafe.md`): its hook sites (its `sites.toml`) and,
+    /// when its `mod.json` asks for `exefs`, its `exefs/` patch files ([`Loader::code_files`]). Hashed
+    /// ([`code_hash`]), held back until the player accepts its warning (the hash kept as its `"accepted"` in the trust
+    /// file), then held back whole until the game's build has its code as it is now: its sites in the build's
+    /// `mod_sites.txt` with this hash, and each patch file in `exefs_patches.txt` under its id with its bytes' hash. A
+    /// build that could not place its sites (not found in this game, or left out with why) holds it with the build's
+    /// reason. A system mod's code is Longshot's own: never asked.
     fn code_status(&mut self) {
-        let text = self
-            .cfg
-            .disk
-            .read(&self.cfg.game_dir.join(MOD_SITES_LIST), crate::services::hooks::HOOKS_LIST_MAX)
-            .map(|b| String::from_utf8_lossy(&b).into_owned())
-            .unwrap_or_default();
-        let built: Vec<(&str, &str)> = text
-            .lines()
-            .filter(|l| !l.starts_with('#'))
-            .filter_map(|l| {
-                let mut f = l.split('\t');
-                Some((f.next()?, f.next()?))
-            })
-            .collect();
+        let read = |name: &str, max: usize| {
+            self.cfg
+                .disk
+                .read(&self.cfg.game_dir.join(name), max)
+                .map(|b| String::from_utf8_lossy(&b).into_owned())
+                .unwrap_or_default()
+        };
+        let sites_text = read(MOD_SITES_LIST, crate::services::hooks::HOOKS_LIST_MAX);
+        let exefs_text = read(EXEFS_LIST, NOTE_MAX);
+        let built: Vec<Vec<&str>> =
+            sites_text.lines().filter(|l| !l.starts_with('#')).map(|l| l.split('\t').collect()).collect();
+        let patched: Vec<Vec<&str>> =
+            exefs_text.lines().filter(|l| !l.starts_with('#')).map(|l| l.split('\t').collect()).collect();
         for i in 0..self.rows.len() {
             if !matches!(self.rows[i].kind, RowKind::Manifest { .. }) || self.rows[i].system {
                 continue;
             }
-            let Some(bytes) = self.sites_toml(i) else { continue };
-            let hash = format!("sha256:{}", system::hex(&system::sha256(&bytes)));
+            let files = self.code_files(i);
+            if files.is_empty() {
+                continue;
+            }
+            let hash = code_hash(&files);
             let id = self.rows[i].id.clone();
             let accepted =
                 self.trust.entry(&id).and_then(|e| e.string("accepted")).flatten().is_some_and(|a| a == hash);
-            let in_build = built.iter().any(|&(owner, h)| owner == id && h == hash);
+            let mine: Vec<&Vec<&str>> = built.iter().filter(|f| f.len() >= 4 && f[0] == id && f[1] == hash).collect();
+            let has_sites = files.iter().any(|(n, _)| n == "sites.toml");
+            let sites_in = !has_sites || !mine.is_empty();
+            let patches_in = files.iter().filter(|(n, _)| n.starts_with("exefs/")).all(|(n, b)| {
+                let (file, fnv) = (&n[6..], format!("{:08x}", fnv32(b)));
+                patched.iter().any(|f| f.len() >= 4 && f[0] == id && f[1] == file && f[2] == fnv)
+            });
+            // (the build's reason, for a mod whose sites it was given and could not place, or left out whole)
+            let left = mine
+                .iter()
+                .find(|f| f[2] == "*" || f.last().is_some_and(|n| !n.is_empty()))
+                .map(|f| (f[2] == "*", f.last().map_or("", |n| n.trim()).to_owned()));
             let r = &mut self.rows[i];
             // (its code is the start's: its switch never takes effect while the game runs)
             r.fixed = true;
             r.asks = !accepted;
-            r.waits_build = accepted && !in_build;
+            r.waits_build = accepted && !(sites_in && patches_in);
             if r.asks {
-                r.held = Some("its own hook sites change the game's code: it waits for the player to accept its warning in the Mods tab".into());
+                r.held = Some("its own code changes the game's code: it waits for the player to accept its warning in the Mods tab".into());
             } else if r.waits_build {
                 r.held = Some(WAITS_BUILD.into());
+            } else if let Some((whole, note)) = left {
+                r.held = Some(if whole {
+                    format!("the last build left its own hook sites out: {note}")
+                } else {
+                    format!("not available for your game version: {note}")
+                });
             }
             r.code_hash = Some(hash);
         }
+    }
+
+    /// A manifest mod's code files, by name from its folder in the order of their bytes: its `sites.toml` (from its
+    /// folder or its package), and when its `mod.json` asks for `exefs`, its folder's `exefs/*.ips` and `*.pchtxt`
+    /// (the builder's `game_files::code_mods::code_files`). A file that cannot be read is left out, so the hash
+    /// differs from any the player accepted.
+    fn code_files(&self, i: usize) -> Vec<(String, Vec<u8>)> {
+        let mut out = Vec::new();
+        if let Some(bytes) = self.sites_toml(i) {
+            out.push(("sites.toml".to_owned(), bytes));
+        }
+        let r = &self.rows[i];
+        let exefs = self.manifest(&r.id).is_some_and(|m| m.permissions.iter().any(|p| p == "exefs"));
+        if exefs && r.kind == (RowKind::Manifest { package: false }) {
+            let dir = r.path.join("exefs");
+            for name in self.exefs_names(&dir) {
+                if let Ok(bytes) = self.cfg.disk.read(&dir.join(&name), EXEFS_FILE_MAX) {
+                    out.push((format!("exefs/{name}"), bytes));
+                }
+            }
+        }
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
+    }
+
+    /// The patch files (`.ips`, `.pchtxt`) of an `exefs` folder, by name.
+    fn exefs_names(&self, dir: &Path) -> Vec<String> {
+        let mut files: Vec<String> = self
+            .cfg
+            .disk
+            .list(dir)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|e| e.kind == EntryKind::File)
+            .filter_map(|e| e.name)
+            .filter(|n| patch_name(n))
+            .collect();
+        files.sort();
+        files
     }
 
     /// A manifest mod's `sites.toml`, from its folder or its package; `None` when it has none.
@@ -1052,6 +1165,11 @@ impl Loader {
     /// not run.
     pub fn start(&mut self, main: &MainThread, services: &mut Services) {
         self.scan();
+        // (the build's list of the mods' own sites: their slots, for longshot/hooks)
+        if self.rows.iter().any(|r| r.code_hash.is_some()) {
+            let n = services.sites_read(&self.cfg.game_dir.join(MOD_SITES_LIST));
+            log(&format!("mods: the build's list of the mods' own hook sites: {n} line(s)"));
+        }
         for i in 0..self.rows.len() {
             if !self.rows[i].is_manifest() {
                 continue;
@@ -1095,7 +1213,8 @@ impl Loader {
                 // tier's, behind its own grant)
                 if exefs || cheats {
                     log(&format!(
-                        "mods: {rel}: its exefs patches and cheats are not applied: a folder with mod.json brings no code that way"
+                        "mods: {rel}: a folder with mod.json: its cheats are not run, and its exefs patches are its own code, \
+                         built in only when its mod.json asks for exefs and the player accepted its warning"
                     ));
                 }
                 let broken =

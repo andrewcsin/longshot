@@ -107,4 +107,150 @@ with tempfile.TemporaryDirectory() as top:
         assert make_game.lift_share_key(str(exefs_b), str(b), str(out_b), dict(env(b, out_b), A64_HOT_CHUNK="")) != share_a
         (b / "image" / "chunks.txt").write_text("80002000\n")   # (other boundaries: another lift)
         assert make_game.lift_share_key(str(exefs_b), str(b), str(out_b), env(b, out_b)) != share_a
+
+        # (Python patch version parity on lift_share_key; minor version still invalidates)
+        with mock.patch.object(make_game.sys, "version", "3.14.6 (tags/v3.14.6:aaa)"), \
+                mock.patch.object(make_game.sys, "version_info", (3, 14, 6, "final", 0)):
+            s_3146 = make_game.lift_share_key(str(exefs_a), str(a), str(out_a), env(a, out_a))
+        with mock.patch.object(make_game.sys, "version", "3.14.7 (tags/v3.14.7:bbb)"), \
+                mock.patch.object(make_game.sys, "version_info", (3, 14, 7, "final", 0)):
+            s_3147 = make_game.lift_share_key(str(exefs_a), str(a), str(out_a), env(a, out_a))
+        with mock.patch.object(make_game.sys, "version", "3.13.9 (tags/v3.13.9:ccc)"), \
+                mock.patch.object(make_game.sys, "version_info", (3, 13, 9, "final", 0)):
+            s_3139 = make_game.lift_share_key(str(exefs_a), str(a), str(out_a), env(a, out_a))
+        assert s_3146 == s_3147, "Python patch versions must share lift-store snapshots"
+        assert s_3146 != s_3139, "Python minor versions must not share lift-store snapshots"
+
+        # (fresh worktree fallback: an incremental worktree's snapshot with chunks.txt + hot_pieces.txt is reused by a fresh
+        # worktree that has neither file yet, while another incremental worktree with its own boundaries keeps its exact match,
+        # and any real input change still misses)
+        fstore = top / "fresh_fallback_store"
+        inc = top / "inc_src" / "work"
+        lifted(inc, chunk="80005000", body=b"void f_80005000(void) {\n}\n")
+        (inc / "exefs").mkdir()
+        (inc / "exefs" / "main").write_bytes(b"NSO0 one")
+        (inc / "hot_funcs.txt").write_text("80001000\n")
+        inc_out = top / "inc_src" / "game"
+        inc_share = make_game.lift_share_key(str(inc / "exefs"), str(inc), str(inc_out), env(inc, inc_out))
+        inc_inputs = make_game.lift_share_key(str(inc / "exefs"), str(inc), str(inc_out), env(inc, inc_out), False)
+        assert lift_store.save(str(fstore), inc_share, str(inc), inputs=inc_inputs)
+
+        fresh = top / "fresh_dst" / "work"
+        (fresh / "exefs").mkdir(parents=True)
+        (fresh / "exefs" / "main").write_bytes(b"NSO0 one")
+        (fresh / "hot_funcs.txt").write_text("80001000\n")
+        fresh_out = top / "fresh_dst" / "game"
+        fresh_share = make_game.lift_share_key(str(fresh / "exefs"), str(fresh), str(fresh_out), env(fresh, fresh_out))
+        fresh_inputs = make_game.lift_share_key(str(fresh / "exefs"), str(fresh), str(fresh_out), env(fresh, fresh_out), False)
+        assert fresh_share != inc_share   # (fresh lacks chunks.txt & hot_pieces.txt)
+        assert fresh_inputs == inc_inputs
+        # (a fresh worktree with changed inputs must never hit the fallback)
+        bad_inputs = make_game.lift_share_key(str(fresh / "exefs"), str(fresh), str(fresh_out),
+                                              dict(env(fresh, fresh_out), A64_HOT_CHUNK=""), False)
+        assert bad_inputs != inc_inputs
+        assert not lift_store.restore_any(str(fstore), fresh_share, str(fresh), inputs=bad_inputs)
+        # (a fresh worktree with matching inputs restores the incremental snapshot's C, image, chunks.txt and hot_pieces.txt)
+        assert lift_store.restore_any(str(fstore), fresh_share, str(fresh), inputs=fresh_inputs) == inc_share
+        assert (fresh / "sa" / "gen" / "code_000.c").read_bytes() == b"void f_80005000(void) {\n}\n"
+        assert (fresh / "image" / "chunks.txt").read_text() == "80005000\n"
+        assert (fresh / "image" / "hot_pieces.txt").read_text() == "f_80001000 0\n"
+
+        # (an incremental worktree with its own chunks.txt must NOT take a fallback snapshot with other boundaries)
+        other_inc = top / "other_inc" / "work"
+        (other_inc / "exefs").mkdir(parents=True)
+        (other_inc / "exefs" / "main").write_bytes(b"NSO0 one")
+        (other_inc / "hot_funcs.txt").write_text("80001000\n")
+        (other_inc / "image").mkdir(parents=True)
+        (other_inc / "image" / "chunks.txt").write_text("80009999\n")
+        other_out = top / "other_inc" / "game"
+        other_share = make_game.lift_share_key(str(other_inc / "exefs"), str(other_inc), str(other_out), env(other_inc, other_out))
+        other_inputs = make_game.lift_share_key(str(other_inc / "exefs"), str(other_inc), str(other_out), env(other_inc, other_out), False)
+        assert other_inputs == inc_inputs
+        assert not lift_store.restore_any(str(fstore), other_share, str(other_inc), inputs=other_inputs)
+        assert (other_inc / "image" / "chunks.txt").read_text() == "80009999\n"
+
+        # (a damaged fallback snapshot is forgotten and skipped in favor of an older healthy matching snapshot; a corrupt
+        # non-UTF-8 inputs.txt is ignored without crashing)
+        corrupt = fstore / "corrupt_inputs"
+        corrupt.mkdir()
+        (corrupt / lift_store.INPUTS).write_bytes(b"\xff\xfe\x00bad")
+        dmg = top / "dmg_src" / "work"
+        lifted(dmg, chunk="80006000", body=b"void f_80006000(void) {\n")   # (cut short)
+        assert lift_store.save(str(fstore), "newer_damaged", str(dmg), inputs=inc_inputs)
+        now2 = time.time()
+        os.utime(fstore / inc_share, (now2 - 120, now2 - 120))
+        os.utime(fstore / "newer_damaged", (now2 - 10, now2 - 10))
+        fresh2 = top / "fresh_dst2" / "work"
+        fresh2.mkdir(parents=True)
+        assert lift_store.restore_any(str(fstore), "missing_key", str(fresh2),
+                                      bad=lambda: make_game.lifted_cut_short(str(fresh2 / "sa" / "gen")),
+                                      inputs=inc_inputs) == inc_share
+        assert not (fstore / "newer_damaged").exists()
+        assert (fresh2 / "sa" / "gen" / "code_000.c").read_bytes() == b"void f_80005000(void) {\n}\n"
+
+        # (make_game.translate() end-to-end: incremental worktree saves to lift-store -> fresh worktree restores without
+        # running lift.py -> incremental worktree with different chunks.txt still lifts its own)
+        import ast
+        import contextlib
+        import io
+        tree = ast.parse((ROOT / "nx2" / "make_game.py").read_text(encoding="utf-8"))
+        main_fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "main")
+        tr_fn, = [n for n in ast.walk(main_fn) if isinstance(n, ast.FunctionDef) and n.name == "translate"]
+        outer = ast.parse("def outer(work, gen_dir, exefs, out, env, key, kept_lift):\n    translate()\n    return key\n").body[0]
+        outer.body.insert(0, tr_fn)
+        space = {}
+        exec(compile(ast.fix_missing_locations(ast.Module([outer], [])), str(ROOT / "nx2" / "make_game.py"), "exec"),
+             vars(make_game), space)
+        run_translate = space["outer"]
+
+        e2e_store = top / "e2e_lifts"
+        lifted_by = []
+
+        def run_e2e(work_dir, chunk_in=None, expect_lift=True):
+            gen_d, img_d = work_dir / "sa" / "gen", work_dir / "sa" / "image"
+            (work_dir / "exefs").mkdir(parents=True, exist_ok=True)
+            (work_dir / "exefs" / "main").write_bytes(b"NSO0 one")
+            (work_dir / "hot_funcs.txt").write_text("80001000\n")
+            if chunk_in is not None:
+                (work_dir / "image").mkdir(parents=True, exist_ok=True)
+                (work_dir / "image" / "chunks.txt").write_text(chunk_in + "\n")
+                (work_dir / "image" / "hot_pieces.txt").write_text("f_80001000 0\n")
+            out_d = work_dir.parent / (work_dir.name + "_out")
+            e = env(work_dir, out_d)
+            k = make_game.lift_key(str(work_dir / "exefs"), str(work_dir), e)
+
+            def fake_run(cmd, env_arg, on_line=None):
+                assert expect_lift, "fresh worktree unexpectedly ran lift.py instead of restoring from lift-store"
+                lifted_by.append(work_dir.name)
+                gen_d.mkdir(parents=True, exist_ok=True)
+                img_d.mkdir(parents=True, exist_ok=True)
+                (work_dir / "image").mkdir(parents=True, exist_ok=True)
+                (gen_d / "code_000.c").write_bytes(b"void f_80001000(void) {\n}\n")
+                (gen_d / "a64_table.c").write_text("int t;\n")
+                (img_d / "image.bin").write_bytes(b"\0" * 32)
+                if chunk_in is not None:
+                    (work_dir / "image" / "chunks.txt").write_text(chunk_in + "\n")
+                    (work_dir / "image" / "hot_pieces.txt").write_text("f_80001000 0\n")
+                return 0
+
+            buf = io.StringIO()
+            with mock.patch.dict(os.environ, {"LONGSHOT_LIFT_STORE": str(e2e_store)}), \
+                    mock.patch.multiple(make_game, run=fake_run, lift_progress=lambda w: None), \
+                    contextlib.redirect_stdout(buf):
+                end_key = run_translate(str(work_dir), str(gen_d), str(work_dir / "exefs"), str(out_d), e, k, [])
+            return end_key, buf.getvalue()
+
+        w_inc1 = top / "e2e" / "inc1"
+        run_e2e(w_inc1, chunk_in="80007777", expect_lift=True)
+        assert lifted_by == ["inc1"]
+        w_fresh1 = top / "e2e" / "fresh1"
+        end_k, msg = run_e2e(w_fresh1, chunk_in=None, expect_lift=False)
+        assert lifted_by == ["inc1"], "fresh1 should reuse inc1 snapshot without lifting"
+        assert "another work folder: its translation is copied" in msg
+        assert (w_fresh1 / "image" / "chunks.txt").read_text() == "80007777\n"
+        assert make_game.lifted_before(str(w_fresh1), end_k)
+        w_inc2 = top / "e2e" / "inc2"
+        run_e2e(w_inc2, chunk_in="80008888", expect_lift=True)
+        assert lifted_by == ["inc1", "inc2"], "incremental worktree with its own chunks.txt must not take fallback"
+        assert (w_inc2 / "image" / "chunks.txt").read_text() == "80008888\n"
 print("ok: a translation reused across work folders only when everything the lift reads matches")

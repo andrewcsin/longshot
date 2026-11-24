@@ -33,6 +33,18 @@ def main():
         with mock.patch.dict(os.environ, {k: v for k, v in os.environ.items() if not k.startswith(("A64_", "OOT_", "RX_"))}, clear=True):
             key = make_game.lift_key(str(exefs), str(work), env)
             check("the same inputs give the same key", key == make_game.lift_key(str(exefs), str(work), dict(env)))
+            # (Python patch versions in the same major.minor produce identical lifted C and AST dumps; minor changes still invalidate)
+            with mock.patch.object(make_game.sys, "version", "3.14.6 (tags/v3.14.6:aaa) [MSC v.1944]"), \
+                    mock.patch.object(make_game.sys, "version_info", (3, 14, 6, "final", 0)):
+                k_3146 = make_game.lift_key(str(exefs), str(work), env)
+            with mock.patch.object(make_game.sys, "version", "3.14.7 (tags/v3.14.7:bbb) [MSC v.1944]"), \
+                    mock.patch.object(make_game.sys, "version_info", (3, 14, 7, "final", 0)):
+                k_3147 = make_game.lift_key(str(exefs), str(work), env)
+            with mock.patch.object(make_game.sys, "version", "3.13.9 (tags/v3.13.9:ccc) [MSC v.1944]"), \
+                    mock.patch.object(make_game.sys, "version_info", (3, 13, 9, "final", 0)):
+                k_3139 = make_game.lift_key(str(exefs), str(work), env)
+            check("a Python patch version bump keeps the lift key", k_3146 == k_3147)
+            check("a Python minor version change invalidates the lift key", k_3146 != k_3139)
             (exefs / "main").write_bytes(b"NSO0 two")
             check("another game module changes the key", make_game.lift_key(str(exefs), str(work), env) != key)
             (exefs / "main").write_bytes(b"NSO0 one")

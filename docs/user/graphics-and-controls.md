@@ -172,6 +172,7 @@ after a restart, only on some GPUs or builds, only while HDR is on, or set for y
 | | Menu shortcut | Insert or F1; F1 only; Insert, F1 or Esc | Insert, F1 or Esc |
 | | Controller menu button | None, Home, Back left (GL), Back right (GR) | Home |
 | | Compact menu key | Right Shift, Right Ctrl | Right Shift |
+| | Command palette key | None, F2 to F9 (opens the commands your mods offer, the Mods tab's Commands page, while you play; Esc or B closes it) | None |
 | NFC | NFC tag | The tag files of your NFC folder, by their names | The first |
 | | Tap tag | Holds the chosen tag to the game's reader | |
 | | Remove tag | Takes it off the reader | |

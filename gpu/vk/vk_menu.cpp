@@ -2553,6 +2553,7 @@ std::string mods_view_id;       // (the mod whose page, or Permissions, is open:
 bool mods_page_shown = false;   // (its own settings page is shown in the rows' place)
 float mods_page_scroll = 0;     // (its scroll, virtual px)
 bool mods_listening = false;    // (a keybind's line waits for a key)
+bool mods_palette_overlay = false;   // (the Commands page was opened by the command palette's key in play: Back closes the menu)
 enum { MOD_INFO_VERSION, MOD_INFO_STATE, MOD_INFO_HAS, MOD_INFO_CODE, MOD_INFO_NOTES, MOD_INFO_N };   // (the 'i' lines, in their order)
 constexpr int kModDebugKey = -2;   // ('v''s sub for the row's debug page key: the setting "$debugKey")
 bool mods_has_page(const char* id);    // (below: vk_modui.h's modui_has_settings)
@@ -2779,7 +2780,7 @@ void mods_select(const ModLine& l) {
 /// Page `view` shown, of the mod id ("" the list), its first line selected
 void mods_go(int view, const std::string& id) {
     mods_view = id.empty() ? MODS_LIST : view, mods_view_id = id;
-    mods_page_shown = false, mods_listening = false, mods_off_confirm.clear();
+    mods_page_shown = false, mods_listening = false, mods_off_confirm.clear(), mods_palette_overlay = false;
     mods_sel = 0, mods_sel_known = false;
 }
 /// Back (Esc, the pad's back button, a right click: menu_tick): the mod put down, a keybind's wait or a mod's own settings
@@ -2791,6 +2792,8 @@ bool mods_back() {
     const std::string id = mods_view_id;
     const int i = mod_row_of(m, id);
     if (mods_view == MODS_PERMS) return mods_go(MODS_PAGE, id), mods_select({'p', i}), true;
+    if (mods_view == MODS_COMMANDS && mods_palette_overlay)   // (the palette opened by its key, over play: Back closes it)
+        return mods_go(MODS_LIST, ""), false;
     if (mods_view >= MODS_KEYS) {   // (a page across mods: to the list, on the line that opened it)
         const char opener = mods_view == MODS_KEYS ? 'K' : mods_view == MODS_COMMANDS ? 'C' : 'U';
         return mods_go(MODS_LIST, ""), mods_select({opener, 0}), true;
@@ -2917,6 +2920,18 @@ int64_t mods_now_ns() { return prof_now(); }
 struct LongshotKey {
     std::string label, key, where;
 };
+/// The command palette's key (the Command palette key row, opts.palette_key): its virtual-key code, 0 none
+int palette_key_vk() { return opts.palette_key >= 1 && opts.palette_key <= 8 ? VK_F2 + opts.palette_key - 1 : 0; }
+/// (longshot) The command palette's key, the menu closed: the menu opens on the Mods tab's Commands page, over play, and
+/// Back closes it again (mods_back). With no command offered, the key does nothing
+void mods_palette_key() {
+    const int vk = palette_key_vk();
+    if (!vk || open_now.load(std::memory_order_relaxed) || !host->take_key_press || modui_owns_text() || !host->take_key_press(vk)) return;
+    const GameModsSnapshot* m = mods_now(false);
+    if (!m || m->ncommands <= 0) return;
+    mods_go(MODS_LIST, ""), mods_view = MODS_COMMANDS, mods_palette_overlay = true;
+    cur_tab = TAB_MODS, page = 0, listening = 0, open_now = true, menu_refresh = true;
+}
 std::vector<LongshotKey> longshot_keys() {
     std::vector<LongshotKey> out;
     auto add = [&](const char* label, int vk, const char* where) {
@@ -2926,6 +2941,7 @@ std::vector<LongshotKey> longshot_keys() {
     if (opts.menu_shortcut != 1) add("Open the menu", VK_INSERT, "the Controls tab's Menu shortcut row");
     add("Open the menu", VK_F1, "always: the menu is one key away");
     if (opts.menu_shortcut == 2) add("Open the menu", VK_ESCAPE, "the Controls tab's Menu shortcut row");
+    add("Open the command palette", palette_key_vk(), "the Controls tab's Command palette key row");
     for (int i = 0; host && host->binding && i < kControls; i++)
         for (int slot = 0; slot < 2; slot++) add(controls[i].name, host->binding(HOS_BIND_KEY, controls[i].button, slot), "the Controls page");
     return out;
@@ -6719,7 +6735,8 @@ void menu_tick() {
         if (moved) pad_last = false;
         if (!mouse) ptr.pressed = 0, ptr.wheel = 0;
     }
-    if (mods_present()) mods_debug_keys();    // (longshot: a mod's debug page by its key, the Open debug page row's)
+    if (mods_present()) mods_debug_keys(), mods_palette_key();   // (longshot: a mod's debug page by its key, the Open debug page
+                                                                 // row's; the command palette by its key)
     {   // (longshot) the permission prompt (the game side's GameModsSnapshot.prompt): a mod asks, and the menu opens on it, over
         // everything; Not now (the default) or Allow, by the player's own keys, mouse and controller, nothing else
         const GameModPrompt* pr = can_mods() ? mods_prompt(mods_now(false)) : nullptr;
@@ -7210,7 +7227,7 @@ void menu_tick() {
             changed = true;
         }
         if (!tab_shown(cur_tab)) cur_tab = TAB_GRAPHICS;   // (the Mods tab, its mods gone: never, as the list is the start's)
-        if (cur_tab != TAB_MODS) mods_grab = -1;
+        if (cur_tab != TAB_MODS) mods_grab = -1, mods_palette_overlay = false;
         if (cur_tab == TAB_MODS) {   // (the Mods tab: its own lines, draw_mods)
             if (pending) pending = nullptr, changed = true;   // (a Restart or Quit waiting for its second press: not on this tab)
             if (!mods_page_shown) mods_tick(press, changed);

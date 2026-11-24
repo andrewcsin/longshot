@@ -1,5 +1,5 @@
 // The Insert menu's own settings (#1633): how large it is (on the Gameplay tab) and the keys and button that open it
-// (on the Controls tab, after the bindings).
+// (on the Controls tab, after the bindings), and the key that opens the mods' command palette in play.
 #include "menu_module.h"
 
 #include <string>
@@ -25,6 +25,10 @@ const char* tx_menu_shortcut(int v) {
 const char* tx_compact_menu_key(int v) {
     static const char* const names[] = {"Right Shift", "Right Ctrl"};
     return names[std::clamp(v, 0, 1)];
+}
+const char* tx_palette_key(int v) {
+    static const char* const names[] = {"None", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9"};
+    return names[std::clamp(v, 0, 8)];
 }
 const char* tx_pad_menu(int v) {
     static const char* t[] = {"None", "Home", "Back left (GL)", "Back right (GR)"};
@@ -74,7 +78,16 @@ MENU_MODULE(menu_settings) {
               .value = &opts.compact_menu_key,
               .lo = 0, .hi = 1,
               .preset_exempt = true,
-              .text = [](int v) { return std::string(tx_compact_menu_key(v)); }}, menu::after("@Controls").order(120));
+              .text = [](int v) { return std::string(tx_compact_menu_key(v)); }}, menu::after("@Controls").order(120))
+        .row({.key = "command_palette_key",
+              .label = "Command palette key",
+              .help = "A key that opens the command palette while you play: the commands your mods offer (the Mods tab's "
+                      "Commands page), over the game. Esc or B closes it. None leaves every key to the game and the mods; the "
+                      "Mods tab still has the palette.",
+              .value = &opts.palette_key,
+              .lo = 0, .hi = 8,
+              .preset_exempt = true,
+              .text = [](int v) { return std::string(tx_palette_key(v)); }}, menu::after("@Controls").order(130));
 }
 
 } // namespace mkwvk

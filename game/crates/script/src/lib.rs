@@ -46,6 +46,6 @@ pub mod watchdog;
 pub mod worker;
 
 pub use engine::{Deadline, Engine, EngineError, Fault, FaultKind, HeapStats, InterruptHandle, Limits, Runtime, RuntimeHost};
-pub use host::{QuickJsHost, TestPoll};
+pub use host::{QuickJsHost, ReportPoll, TestPoll};
 pub use natives::{NATIVES, NativeGroup, NativeSpec};
 pub use runtime::{HostHooks, InspectNumbers, ModStats, QjsRuntime, QuickJs, ServiceHooks};

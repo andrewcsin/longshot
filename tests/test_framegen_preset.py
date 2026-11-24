@@ -58,6 +58,7 @@ Options opts;
 bool debug_warning = false;
 int debug_warning_choice = 0;
 void sync_transition_autosave() {}
+void menu_game_set(const char*, int) {}   // (a preset's Shadow resolution, the game side's setting: not what this checks)
 bool menu_refresh = false;
 
 /* TABS */

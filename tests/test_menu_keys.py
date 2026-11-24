@@ -428,6 +428,15 @@ static bool gpu_card_missing;
 static bool can_bind() { return host && host->binding; }
 static void logf(const char*, ...) {}
 static void apply_sprint_layout(bool) {}
+// (the game side, game/game.h: its settings, of which Sprint's is read here, and the options file's lines it keeps; the
+// keys it is handed as the file is read are noted)
+static int game_sprint;
+static int cheat_setting(const char* key) { return std::strcmp(key, "sprint") == 0 ? game_sprint : 0; }
+static std::vector<std::string> game_keys_read;
+static void menu_game_options_load(const char* key, const char*) { game_keys_read.push_back(key); }
+static bool menu_game_options_has(const char*) { return false; }
+static const char* menu_game_options_key(int) { return nullptr; }
+static std::string menu_game_options_value(const char*) { return {}; }
 // SAVE
 static void reset_controls() {
     // RESET_CONTROLS
@@ -466,8 +475,10 @@ static void test_saved() {
     loaded_as(2, SAVED_VERSION, "toggle_r=1\ntoggle_zl=0\ntoggle_a=9\ntoggle_move_up=1\ntoggle_plus=1\ntoggle_minus=1\ntoggle_walk=1\n");
     CHECK(opts.hold_toggle == (1 << HOS_SW_R));
     CHECK(input_option(HOS_OPT_HOLD_TOGGLE) == opts.hold_toggle);
-    CHECK(Options{}.walk_mode == 0 && Options{}.walk_speed == 45);
-    CHECK(opts.walk_mode == 0 && opts.walk_speed == 45);   // toggle_walk is not a Walk mode setting
+    // (toggle_walk is not a Walk mode setting, the sprint-walk system mod's walk_mode: the game side is handed the line by
+    // its own key, never as walk_mode)
+    CHECK(std::find(game_keys_read.begin(), game_keys_read.end(), std::string("toggle_walk")) != game_keys_read.end());
+    CHECK(std::find(game_keys_read.begin(), game_keys_read.end(), std::string("walk_mode")) == game_keys_read.end());
     loaded_as(2, SAVED_VERSION, "toggle_r=1\ntoggle_r=0\n");
     CHECK(opts.hold_toggle == 0);
     loaded_as(2, SAVED_VERSION, "toggle_sprint=4294967297\n");

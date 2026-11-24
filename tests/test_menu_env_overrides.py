@@ -63,7 +63,7 @@ FIXTURE = r"""
 #include "hos_wide_size.h"   // (host/: the output sizes the menu accepts, hos_output_size_valid)
 #include "display_modes.h"   // (gpu/vk/: the sizes the Output resolution offers)
 #include "vk_fsr4.h"
-#include "../../game/options.h"   // (the game's option ids: HOS_OPT_SKIP_OPENING, whose row is the game's)
+#include "../../game/options.h"   // (the game's option ids)
 using namespace mkwvk;
 namespace mkwvk {
 int fsr4_model_env() {
@@ -82,9 +82,11 @@ bool host_screen_size(uint32_t*, uint32_t*) { return false; }
 std::string monitor_shape() { return {}; }
 int ultrawide_read = 1, aspect_started = -1;
 bool aspect_follows_host(int) { return false; }
-// (the game's rows' values, game/menu/rows.c: Skip opening's alone is read by the overrides, HOS_SKIP_OPENING)
-static int skip_opening_value;
-int* menu_game_value(int id) { return id == HOS_OPT_SKIP_OPENING ? &skip_opening_value : nullptr; }
+// (the game side's lines of the options file, game/game.h game_options_*: one key of its own, which save() writes once
+// from the game side and never keeps from the file's old lines)
+bool menu_game_options_has(const char* key) { return std::strcmp(key, "skip_opening") == 0; }
+const char* menu_game_options_key(int i) { return i == 0 ? "skip_opening" : nullptr; }
+std::string menu_game_options_value(const char*) { return "1"; }
 #ifdef _WIN32
 static int setenv(const char* name, const char* value, int) { return _putenv_s(name, value); }
 #endif
@@ -152,7 +154,7 @@ int main(int argc, char** argv) {
     setenv("HOS_DISPLAY_MODES", "1920x1080,2560x1440", 1);   // (the screen's sizes: the game's own, these, 16:9's common ones)
     FILE* initial = std::fopen(ini_file.c_str(), "w");
     CHECK(initial);
-    std::fputs("pad_a=1,17\nkey_a=69,0\ntoggle_a=1\n", initial);
+    std::fputs("pad_a=1,17\nkey_a=69,0\ntoggle_a=1\nskip_opening=0\n", initial);
     std::fclose(initial);
     // The player's own: pace off, Per frame, 75%, Bilinear, 3x, a size of their own
     opts.pace = 0, opts.realtime = 0, opts.resolution = 2, opts.upscale = 0, opts.framegen = 3;
@@ -179,6 +181,7 @@ int main(int argc, char** argv) {
     CHECK(has("sharpness=40\n"));
     CHECK(has("fsr4_model=0\n"));
     CHECK(has("pad_a=1,17\n") && has("key_a=69,0\n") && has("toggle_a=1\n"));
+    CHECK(has("skip_opening=1\n") && !has("skip_opening=0\n"));   // (the game side's line, written once)
     CHECK(has("frame_pacing=0\n"));
     CHECK(has("game_speed=0\n"));
     CHECK(has("resolution=2\n"));

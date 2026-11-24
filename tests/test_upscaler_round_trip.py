@@ -79,6 +79,12 @@ std::mutex options_save_mu;
 bool debug_warning = false;
 int debug_warning_choice = 0;
 void sync_transition_autosave() {}
+// (the game side, game/game.h: a preset's Shadow resolution and the options file's game lines; none here)
+void menu_game_set(const char*, int) {}
+void menu_game_options_load(const char*, const char*) {}
+bool menu_game_options_has(const char*) { return false; }
+const char* menu_game_options_key(int) { return nullptr; }
+std::string menu_game_options_value(const char*) { return {}; }
 std::atomic<int> grass_distance_now{0};   // (vk_menu.cpp: the Grass distance row's value for the renderer)
 
 /* TABS */

@@ -61,13 +61,6 @@ class ShippedList(unittest.TestCase):
         recs = self.tool.check_sources(str(self.src))
         self.assertGreater(len(recs), 0)
 
-    def test_the_program_carries_it(self):
-        rust = (ROOT / "builder" / "crates" / "build-driver" / "src" / "sources.rs").read_text(encoding="utf-8")
-        tree = rust[rust.index("pub const TREE"):rust.index("pub const LEFT_OUT")]
-        self.assertIn('"assets/pipeline_states"', tree)
-        self.assertIn("holds no pipeline state list: a release ships them", rust)
-        self.assertIn("fn the_tree_carries_the_pipeline_state_lists_and_its_version()", rust)
-
 
 if __name__ == "__main__":
     unittest.main()

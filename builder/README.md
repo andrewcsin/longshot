@@ -34,6 +34,7 @@ Each has a README: what it does, its main parts, what it uses, the rules it keep
 | [build-compile](crates/build-compile/README.md) | The compile: units, keys, the object store, the scheduler, the links |
 | [build-assets](crates/build-assets/README.md) | The finish's assets: texts, button prompts, shader list, pipeline lists, icons |
 | [build-driver](crates/build-driver/README.md) | The driver: the stages in order, the work folder, the stores, the game folder |
+| [steam](crates/steam/README.md) | Longshot as a non-Steam game in Steam's library: `shortcuts.vdf`, the tile's id and art |
 | [longshot-builder](crates/longshot-builder/README.md) | The command the launcher runs, and `dev`: the lifter's own commands, for developers |
 | [synthetic-game](crates/synthetic-game/README.md) | The builder end to end on a synthetic game |
 | [rt](rt/README.md) | The runtime (C) the lifted code and the host share |
@@ -54,6 +55,7 @@ graph TD
         build_compile[build-compile]
         build_assets[build-assets]
         game_files[game-files]
+        steam
         build_core[build-core]
     end
     subgraph lifter
@@ -71,6 +73,8 @@ graph TD
     end
 
     longshot_builder --> build_driver
+    longshot_builder --> steam
+    steam --> build_core
     synthetic_game -.-> build_driver
     synthetic_game -.->|testkit| game_files
 

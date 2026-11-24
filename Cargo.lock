@@ -315,6 +315,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sites",
+ "steam",
 ]
 
 [[package]]
@@ -519,6 +520,15 @@ dependencies = [
  "image",
  "thiserror",
  "toml",
+]
+
+[[package]]
+name = "steam"
+version = "0.1.0"
+dependencies = [
+ "build-core",
+ "crc32fast",
+ "thiserror",
 ]
 
 [[package]]

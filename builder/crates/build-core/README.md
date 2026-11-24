@@ -15,13 +15,15 @@ keys and the work folder's lock. It sits under every builder crate and holds no 
 - [`src/fsx.rs`](src/fsx.rs): `write_atomic`, `write_if_changed`, copies and links safe against a stopped run, a full
   disk or another program in the folder.
 - [`src/key.rs`](src/key.rs): `Key`, fed named parts in a fixed order, and `fingerprint`, the short form the log prints.
-- [`src/lock.rs`](src/lock.rs): one build at a time in a work folder, and in a game folder.
+- [`src/lock.rs`](src/lock.rs): one build at a time in a work folder, and in a game folder; one game per profile
+  (`ProfileLock`, play's).
 - [`src/res.rs`](src/res.rs): Windows `.res` and `.ico` files, as the builder writes them.
-- [`src/sys.rs`](src/sys.rs): what only the system can tell (the memory free, a process tree), and `stay_awake`.
+- [`src/sys.rs`](src/sys.rs): what only the system can tell (the memory free, a process tree, the registry, the
+  programs running), `stay_awake`, and a game's window brought to the front.
 
 ## Used by / uses
 
-Used by `game-files`, `image`, `lift`, `build-compile`, `build-assets`, `build-driver` and
+Used by `game-files`, `image`, `lift`, `build-compile`, `build-assets`, `build-driver`, `steam` and
 `longshot-builder` (and `synthetic-game`'s test). Uses serde, serde_json, sha1_smol, thiserror; windows-sys on Windows.
 
 ## Rules it keeps

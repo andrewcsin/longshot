@@ -42,7 +42,7 @@ pub const LOG: &str = "logs/longshot_update.log";
 const TITLE: &str = "Longshot";
 
 /// The builder's commands: under a play name, a first word that is none of these starts the game with it.
-const COMMANDS: [&str; 19] = [
+const COMMANDS: [&str; 20] = [
     "build",
     "update",
     "check",
@@ -57,6 +57,7 @@ const COMMANDS: [&str; 19] = [
     "stamps",
     "dev",
     "play",
+    "steam-shortcut",
     "panic-test",
     "--version",
     "--help",

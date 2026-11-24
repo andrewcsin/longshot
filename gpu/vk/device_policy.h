@@ -441,8 +441,8 @@ struct DevicePolicy {
     // B580 froze 248-409 s at an area's first visit one at a time). Site (intel_compiles.h, vk_menu.cpp), step 4
     bool intel_side_by_side_auto = false;
     // AMD: FSR 4's passes tuned as the library makes them (an RX 6700 XT, 8.97 -> 4.04 ms; Radeon 860M INT8 Lite,
-    // 6.81 -> 4.66 ms on Adrenalin 26.10.1). RX_VK_FSR4_TUNE can only turn it off: it rewrites AMD's shaders for AMD's
-    // GPUs. Read (vk_fsr4.cpp tune::on)
+    // 6.74 -> 4.49 ms at 1680x1048 67% render scale on Adrenalin 26.10.1). RX_VK_FSR4_TUNE can only turn it off: it
+    // rewrites AMD's shaders for AMD's GPUs. Read (vk_fsr4.cpp tune::on)
     bool fsr4_tune = false;
     // AMD's older Windows shader compiler (RDNA 1 and 2, as nan_bits): copy Function-scope constant weight arrays into a
     // tail appended to the library's ScratchBuffer (6.85 -> 4.50 ms on an RX 6700 XT). On AMD's Windows LLPC compiler

@@ -399,6 +399,12 @@ bool on() {
 /// create_compute_pipelines pass through. cmd_dispatch is not gated: an older Auto context's tail is still served
 void suppress(bool on) { suppressed.store(on, std::memory_order_relaxed); }
 void set_lite(bool on) { lite_context.store(on, std::memory_order_relaxed); }
+/// Start of a new context creation: clear `cur` so the new context's shaders never bind against an older live context's Big
+/// buffer (which remains alive in `bigs` for in-flight dispatches until `temporal_later` destroys it)
+void begin_context() {
+    std::lock_guard lk(mu);
+    cur = 0;
+}
 /// What the system can still commit: Windows' commit charge left (RAM and page file), Linux's available memory and free swap.
 /// True when unknown
 bool build_headroom(uint64_t* avail, uint64_t want = kBuildHeadroom) {
@@ -665,7 +671,7 @@ VKAPI_ATTR VkResult VKAPI_CALL create_shader_module(VkDevice d, const VkShaderMo
                      entry.c_str(), tail.size());
             } else {
                 logf("vk: AMD FSR 4: %s: its constant arrays left as they were (the tail is full)", entry.c_str());
-                mod.kind |= 4;
+                if (!lane_dep) mod.kind |= 4;
             }
         } else if (candidate && !lane_dep && fsr4_tune::has_const_arrays(code, words)) {
             mod.kind |= 4;
@@ -984,7 +990,8 @@ VKAPI_ATTR VkResult VKAPI_CALL create_compute_pipelines(VkDevice d, VkPipelineCa
         // version keeps the previous unroller for the wave64 layers only. Passes without tables gain nothing: pass 3, 0.07 ms
         // either way. A tail-rewritten pipeline requires its plain twin; a direct-unroll pipeline (kind & 4, no tail) already
         // runs AMD's own shader until the unrolled one arrives. No specialization or extra pNext structures beyond a lane count)
-        if (!(kind[i] & (2 | 4)) || !code[i] || ((kind[i] & 2) && !has_plain) || (!expanded_unroll && !(kind[i] & 1)) ||
+        if (!(kind[i] & (2 | 4)) || !code[i] || ((kind[i] & 2) && !has_plain) ||
+            (!expanded_unroll && (!(kind[i] & 1) || !fsr4_tune::is_layer_pass(entry[i]))) ||
             !simple_stage[i] || closing || ci[i].stage.pSpecializationInfo || lanes[i].pNext || ci[i].pNext) continue;
         // (copies of its layouts, made now while the library's are alive: identically defined, so compatible with its sets)
         LayoutCopy lc;
@@ -1333,6 +1340,7 @@ std::shared_ptr<Context> make_context(uint32_t w, uint32_t h, bool hdr, Fsr4Mode
     const bool suppress = !tune::on();
     tune::suppress(suppress);
     tune::set_lite(is_lite_model);
+    tune::begin_context();
     fsr4_models::set_model(select_lite ? fsr4_models::SELECT_LITE : fsr4_models::SELECT_AUTO);
     c->tuned = tune::on() && !suppress;
     c->backend.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_VK;
@@ -1372,6 +1380,7 @@ std::shared_ptr<Context> make_context(uint32_t w, uint32_t h, bool hdr, Fsr4Mode
         const bool auto_suppress = !tune::on();
         tune::suppress(auto_suppress);
         tune::set_lite(auto_lite);
+        tune::begin_context();
         fsr4_models::set_model(fsr4_models::SELECT_AUTO);
         c->tuned = tune::on() && !auto_suppress;
         r = fsr4_models::create_attempt(c->context, (ffxReturnCode_t)FFX_API_RETURN_OK, create, destroy);

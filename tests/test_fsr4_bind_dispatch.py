@@ -6,7 +6,7 @@ file and built against recording stand-ins for the driver's calls:
 - create_compute_pipelines -> build_unrolled: a wave64 layer arrives at the pipeline-creation callback with 64 lanes,
   the postpass is queued and arrives with its requested 32 lanes, and a pass with no subgroup-size requirement keeps
   a null pNext and preserves ALLOW_VARYING_SUBGROUP_SIZE_BIT;
-- two-tier headroom: compact folded shaders (<= kCompactUnrollWords) request kCompactHeadroom (1 GiB), while larger
+- two-tier headroom: compact folded shaders (<= kCompactUnrollWords) request kCompactHeadroom (256 MiB), while larger
   shaders still require kBuildHeadroom (8 GiB);
 - worker dispatch isolation: build_unrolled calls worker_fn.* exclusively (never real_csm/real_dsm/real_dp);
 - handle reuse cancellation: a stale job whose pipeline was destroyed (even after the driver reuses the same handle
@@ -118,6 +118,7 @@ std::atomic<bool> suppressed{false};
 static bool on() { return mock_tune_on; }
 static void suppress(bool v) { suppressed.store(v, std::memory_order_relaxed); }
 static void set_lite(bool v) { lite_context.store(v, std::memory_order_relaxed); }
+/* BEGIN_CONTEXT */
 
 static VkPipeline make_plain(const Plain&) { return plains_made++, kOwn; }
 
@@ -561,6 +562,66 @@ int main() {
         CHECK(suppressed.load() && !auto_off.tuned);
     }
 
+    // 9. Auto -> Lite model switch on RDNA 1/2 (arrays_to_buffer_on=true): begin_context() clears cur so Lite's smaller
+    //    (<= 64 MiB) buffer never binds Lite's shaders against the prior live Auto context's > 64 MiB Big tail.
+    {
+        bigs.clear(), big_of.clear(), cur = 0, next_gen = 1, modules.clear();
+        arrays_to_buffer_on = true;
+        postpass_wave64 = false;
+        suppressed = false;
+        set_lite(false);
+        VkBufferCreateInfo abci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+        abci.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+        abci.size = 128ull << 20;
+        VkBuffer auto_big = VK_NULL_HANDLE;
+        CHECK(create_buffer(dev.device, &abci, nullptr, &auto_big) == VK_SUCCESS);
+        CHECK(cur == 1 && bigs.count(1) == 1 && bigs[1].tail.empty());
+        const size_t tail_before = bigs[1].tail.size();
+        // Switch Auto -> Lite before Context 1 is destroyed (as prepare() does before release()/temporal_later):
+        const MockContext lite_ctx = eval_make_context_tune(true, false, FSR4_MODEL_LITE, fsr4_models::MODEL_INT8);
+        CHECK(!suppressed.load() && lite_ctx.tuned && cur == 0 && bigs.count(1) == 1);
+        abci.size = 24ull << 20;
+        VkBuffer lite_buf = VK_NULL_HANDLE;
+        CHECK(create_buffer(dev.device, &abci, nullptr, &lite_buf) == VK_SUCCESS);
+        CHECK(cur == 0 && bigs.count(1) == 1);
+        const VkShaderModule lm_p2 = make_mod(kPass2Spv, sizeof kPass2Spv);
+        const VkShaderModule lm_post = make_mod(kPostpassSpv, sizeof kPostpassSpv);
+        CHECK(modules.count(lm_p2) == 1 && (modules[lm_p2].kind & 2) == 0 && (modules[lm_p2].kind & 4) != 0);
+        CHECK(modules.count(lm_post) == 1 && (modules[lm_post].kind & 2) == 0 && (modules[lm_post].kind & 4) != 0);
+        CHECK(bigs[1].tail.size() == tail_before);
+    }
+
+    // 10. Non-4.1.2 (expanded_unroll=false) with postpass_wave64=true: postpass gets Wave64 (kind=1|4) but must NOT be
+    //     sent to spirv_unroll_legacy (legacy unroller is for network layers only).
+    {
+        bigs.clear(), big_of.clear(), cur = 0, modules.clear(), tail_pipes.clear(), better.clear(), pending_token.clear();
+        tail_count = 0, better_count = 0;
+        own_pipes.clear(), sync_pipes.clear();
+        arrays_to_buffer_on = false;
+        postpass_wave64 = true;
+        set_lite(true);
+        expanded_unroll = false;
+        compact_builds = true;
+        suppressed = false;
+        const VkShaderModule np_post = make_mod(kPostpassSpv, sizeof kPostpassSpv);
+        CHECK(modules.count(np_post) == 1 && (modules[np_post].kind & 1) != 0 && (modules[np_post].kind & 4) != 0);
+        VkPipelineShaderStageRequiredSubgroupSizeCreateInfo nsg{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO};
+        nsg.requiredSubgroupSize = 32;
+        VkComputePipelineCreateInfo nci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+        nci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+        nci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+        nci.stage.module = np_post;
+        nci.stage.pName = "fsr4_model_test_postpass";
+        nci.stage.pNext = &nsg;
+        nci.layout = pl_lay;
+        const int wc_before = worker_csm_calls;
+        VkPipeline np_pipe = VK_NULL_HANDLE;
+        CHECK(create_compute_pipelines(dev.device, VK_NULL_HANDLE, 1, &nci, nullptr, &np_pipe) == VK_SUCCESS);
+        wait_jobs();
+        CHECK(worker_csm_calls == wc_before && own_pipes.empty() && pending_token.count(np_pipe) == 0 && better.count(np_pipe) == 0);
+        CHECK(sync_pipes.size() == 1 && sync_pipes[0].req_lanes == 64);
+    }
+
     return fails ? 1 : 0;
 }
 '''
@@ -655,6 +716,7 @@ def main():
             .replace("/* JOBS */", block(tune, "struct Jobs {") + ";")
             .replace("/* JOBS_FN */", block(tune, "Jobs& jobs()"))
             .replace("/* CONSTS */", consts)
+            .replace("/* BEGIN_CONTEXT */", block(tune, "void begin_context("))
             .replace("/* BUFFER_HOOKS */", buffer_hooks)
             .replace("/* MODULE_HOOKS */", module_hooks)
             .replace("/* LAYOUT_HELPERS */", layout_helpers)

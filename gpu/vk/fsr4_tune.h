@@ -107,11 +107,11 @@ inline bool has_const_arrays(const uint32_t* code, size_t words) {
     for (const Ins& x : ins) {
         switch (x.op) {
         case 21: if (x.n == 4 && w(x, 2) == 32 && w(x, 3) == 0) t_uint = w(x, 1); break;
-        case 28: arr_elem[w(x, 1)] = w(x, 2); break;
-        case 32: ptr[w(x, 1)] = {w(x, 2), w(x, 3)}; break;
+        case 28: if (x.n >= 3) arr_elem[w(x, 1)] = w(x, 2); break;
+        case 32: if (x.n >= 4) ptr[w(x, 1)] = {w(x, 2), w(x, 3)}; break;
         case 43: if (x.n == 4) uconst[w(x, 2)] = w(x, 3); break;
-        case 44: composite[w(x, 2)].assign(&code[x.at + 3], &code[x.at + x.n]); break;
-        case 59: var_type[w(x, 2)] = w(x, 1); break;
+        case 44: if (x.n >= 3) composite[w(x, 2)].assign(&code[x.at + 3], &code[x.at + x.n]); break;
+        case 59: if (x.n >= 3) var_type[w(x, 2)] = w(x, 1); break;
         }
     }
     if (!t_uint) return false;
@@ -125,14 +125,14 @@ inline bool has_const_arrays(const uint32_t* code, size_t words) {
     }
     if (cand.empty()) return false;
     for (const Ins& x : ins)
-        if (x.op == 62 && cand.count(w(x, 1))) {
+        if (x.op == 62 && x.n >= 3 && cand.count(w(x, 1))) {
             const uint32_t v = w(x, 1), c = composite.count(w(x, 2)) ? w(x, 2) : 0;
             cand[v] = stores[v]++ == 0 || cand[v] == c ? c : 0;
         }
     std::unordered_map<uint32_t, uint32_t> chain_var;
     std::unordered_set<uint32_t> bad;
     for (const Ins& x : ins)
-        if (x.op == 65 && cand.count(w(x, 3))) {
+        if (x.op == 65 && x.n >= 4 && cand.count(w(x, 3))) {
             auto p = ptr.find(w(x, 1));
             if (x.n != 5 || p == ptr.end() || p->second.first != 7 || p->second.second != t_uint) bad.insert(w(x, 3));
             else chain_var[w(x, 2)] = w(x, 3);

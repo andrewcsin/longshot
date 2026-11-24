@@ -5,6 +5,10 @@ entries merged into it. On made-up tables, no game data:
 
 - merge_restbl, cut out of host/prompts.c: the mod's entries with the prompts' larger ones and those it lacks, hashed and
   named, sorted as the game's; tables it cannot merge refused (not a RESTBL, a wrong length, other name fields, out of order).
+- the game's table with the font's entry raised (#1109, #1192: a table not the game's crashed the start), as own_sizes makes
+  it: hos_prompts_font_entry, cut out of host/prompts.c over a made-up game folder, and host/restbl.c's parse, raise and
+  write: the entry grows by what the prompts' font is larger than the game's, stays when it has room, and no font of the
+  prompts' or of the game's raises nothing.
 
 What the game is served for the size table, the font and a mod's file (and the documented file-mod example of
 docs/dev/reference/mods.md) was checked here over game/mods.c's RomFS index; that index is the game side's Rust now
@@ -178,6 +182,80 @@ def merge_checks(cc, src, tmp):
     print("ok: merge_restbl: the larger entry of each file, entries of one side kept, sorted; 7 unmergeable tables refused")
 
 
+FONT_HARNESS = r"""
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "restbl.h"
+#define MAX_PATH 4096
+#define FONT_ROMFS "Font2/Scalable/External.Nin_Ounce_NVN2.bfotf.zs"
+static const char *dir_given;
+static uint64_t game_font;   /* (the RomFS's font, decompressed: 0 none) */
+static int game_dir(char *out, size_t cap) { snprintf(out, cap, "%s/", dir_given); return 1; }
+static int hos_romfs_ready(void) { return 1; }
+static uint64_t hos_zs_romfs_content_size(const char *rel) { return strcmp(rel, FONT_ROMFS) ? 0 : game_font; }
+@FONT_ENTRY@
+static uint8_t buf[1 << 16];
+int main(int argc, char **argv) {   /* dir game-font table-in table-out: the font's entry before and after */
+    if (argc != 5) return 2;
+    dir_given = argv[1], game_font = strtoull(argv[2], NULL, 10);
+    FILE *f = fopen(argv[3], "rb");
+    const size_t n = fread(buf, 1, sizeof buf, f);
+    fclose(f);
+    Restbl *t = restbl_parse(buf, n);
+    char key[256];
+    uint32_t entry = 0;
+    if (!t || !restbl_get(t, restbl_key(FONT_ROMFS, key, sizeof key), &entry)) { puts("no entry"); return 0; }
+    const uint32_t need = hos_prompts_font_entry(entry);
+    size_t wn = 0;
+    uint8_t *w = need && need != entry && restbl_raise(t, key, need) ? restbl_write(t, &wn) : NULL;
+    if (w) { f = fopen(argv[4], "wb"); fwrite(w, 1, wn, f); fclose(f); free(w); }
+    printf("%u %u\n", entry, need);
+    restbl_free(t);
+    return 0;
+}
+"""
+
+
+def font_entry_checks(cc, src, tmp):
+    harness = FONT_HARNESS.replace("@FONT_ENTRY@", block(src, "uint32_t hos_prompts_font_entry("))
+    c, exe = tmp / "font.c", tmp / ("font.exe" if os.name == "nt" else "font")
+    c.write_text(harness, encoding="utf-8")
+    # (gcc's -Wformat-truncation sees the host's paths cut at their cap, as the host means them to be: not this check's)
+    quiet = ["-Wno-format-truncation"] if "gcc" in Path(cc).name else []
+    subprocess.run([cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", *quiet, "-I", str(ROOT / "host"),
+                    str(c), str(ROOT / "host" / "restbl.c"), "-o", str(exe)], check=True)
+    game = tmp / "game"
+    (game / "prompts").mkdir(parents=True, exist_ok=True)
+    table_in, table_out = tmp / "t.in", tmp / "t.out"
+
+    def run(ours, game_font, font_entry):
+        ours_path = game / "prompts" / "External.bfotf"
+        if ours is None:
+            ours_path.unlink(missing_ok=True)
+        else:
+            ours_path.write_bytes(bytes(ours))
+        table_out.unlink(missing_ok=True)
+        table_in.write_bytes(restbl(sorted([(0x10, 100), (FONT_CRC, font_entry), (0xFFFFFFF0, 7)])))
+        out = subprocess.run([str(exe), str(game), str(game_font), str(table_in), str(table_out)], check=True,
+                             capture_output=True, text=True).stdout.split()
+        raised = table_out.read_bytes() if table_out.exists() else None
+        return [int(x) for x in out], raised
+
+    # (the prompts' font 400 bytes, the game's 300, its entry 360: the entry grows by 100, and nothing else changes)
+    (before, need), raised = run(400, 300, 360)
+    check((before, need) == (360, 460), "the font's entry for a larger font: %d, not 460" % need)
+    check(raised == restbl(sorted([(0x10, 100), (FONT_CRC, 460), (0xFFFFFFF0, 7)])), "the table written with it raised")
+    (_, need), raised = run(250, 300, 360)
+    check(need == 360 and raised is None, "a font that fits the game's entry raises nothing")
+    (_, need), raised = run(None, 300, 360)
+    check(need == 0 and raised is None, "no prompts' font: none served, nothing raised")
+    (_, need), raised = run(400, 0, 360)
+    check(need == 0 and raised is None, "no font in the RomFS: nothing raised")
+    print("ok: the game's size table with the prompts' font entry raised by what it needs, and only then")
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--cc", default="gcc")
@@ -186,6 +264,7 @@ def main():
     src = (a.source / "prompts.c").read_text(encoding="utf-8")
     with tempfile.TemporaryDirectory(prefix="mods-size-table-") as tmp:
         merge_checks(a.cc, src, Path(tmp))
+        font_entry_checks(a.cc, src, Path(tmp))
 
 
 if __name__ == "__main__":

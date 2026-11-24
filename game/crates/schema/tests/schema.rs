@@ -275,6 +275,15 @@ fn a_schema_whose_guides_are_not_there_loads() {
     assert!(!repo.root.join("assets/modding/docs").exists());
     let s = repo.load().expect("the schema loads without the modding docs");
     assert!(s.modules.iter().any(|m| m.guide.as_deref() == Some("ui.md")));
+    // (schema-gen checks them)
+    assert_eq!(
+        s.check_guides(&repo.root).unwrap_err().to_string(),
+        "api.toml [[module]] longshot/ui: guide assets/modding/docs/ui.md is missing"
+    );
+    let docs = repo.root.join("assets/modding/docs");
+    std::fs::create_dir_all(&docs).unwrap();
+    std::fs::write(docs.join("ui.md"), "").unwrap();
+    s.check_guides(&repo.root).unwrap();
 }
 
 #[test]
@@ -485,6 +494,7 @@ fn repository() -> PathBuf {
 #[test]
 fn the_repositorys_schema_loads_and_makes_every_output() {
     let s = Schema::load(&repository()).unwrap();
+    s.check_guides(&repository()).unwrap();
     assert_eq!(s.version, "0.1");
     assert_eq!(s.namespaces[0].name, "longshot");
     assert!(s.function("game.flags.get").is_some());

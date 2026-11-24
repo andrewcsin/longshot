@@ -668,6 +668,7 @@ static void *net_thread(void *arg) {
 BROKER_FN int net_channel(int c) {
     if (c != game_channel) return -BROKER_E_POLICY;   /* (the crash window's helper has no network to ask for) */
 #if !BROKER_HAS_NET
+    (void)net_serving;
     return -BROKER_E_NONE;   /* (no engine in this build) */
 #else
     int expect = 0;

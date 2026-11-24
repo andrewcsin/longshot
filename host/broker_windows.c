@@ -383,6 +383,7 @@ static void reply_handle(HANDLE c, uint16_t type, HANDLE in_client) {
     reply(c, type, BROKER_OK, v, 8);
 }
 
+#if BROKER_HAS_NET
 /* A connected pair of pipe ends, the second for the client: a pipe of a name no one else knows, one instance, its DACL the
    default (this user's), connected here at once. message: message mode (a channel), else bytes */
 static int pipe_pair(HANDLE *mine, HANDLE *theirs, int message, DWORD bytes) {
@@ -412,7 +413,6 @@ static HANDLE give(Client *cl, HANDLE h) {
 }
 
 /* ---- mods' network ---- */
-#if BROKER_HAS_NET
 static DWORD WINAPI net_thread(void *arg) {
     broker_net_serve_handle(arg);   /* (until the game closes its end: host/broker_net.c; it closes this one) */
     InterlockedDecrement(&live_net);
@@ -421,7 +421,7 @@ static DWORD WINAPI net_thread(void *arg) {
 #endif
 static int net_channel(Client *cl, HANDLE *in_client) {
 #if !BROKER_HAS_NET
-    (void)cl, (void)in_client;
+    (void)cl, (void)in_client, (void)live_net;
     return BROKER_E_NONE;   /* (no engine in this build) */
 #else
     if (InterlockedIncrement(&live_net) > 1) return InterlockedDecrement(&live_net), BROKER_E_BUSY;

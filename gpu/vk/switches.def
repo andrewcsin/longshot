@@ -261,7 +261,7 @@ SW(HOS_WAIT_LOG, diag, bool, "off", "Every 5 s, event waits by guest caller and 
 SW(HOS_WAIT_WHO, diag, string, "off", "For the named thread, logs the events it waits on and who signals them.")
 SW(HOS_WAIT_WHO_LR, diag, string, "every caller", "Narrows HOS_WAIT_WHO to waits from one guest caller (hex return address).")
 SW(HOS_WAKE_LAT, diag, bool, "off", "Every 5 s, per thread: how event and queue waits were met and the signal-to-running latency.")
-SW(HOS_WATCH, diag, string, "off", "Sets CPU data breakpoints on up to 4 guest addresses listed in the named file, when it exists.")
+SW(HOS_WATCH, diag, string, "off", "Sets CPU data breakpoints on up to 4 guest addresses listed in the named file, when it exists. Needs HOS_SANDBOX=0: the sandbox refuses perf_event_open.")
 SW(HOS_WEB_SPIN_SLEEP, kill, bool, "web build: sleeps use a timed wait, then a short spin", "=1 spins the whole sleep, as before.")
 SW(HOS_WIDE_KEEP, diag, string, "the renderer's keep mask (the Ultrawide menus row)", "A hex mask (bits 0 to 4) forced over the renderer's choice of which menus stay 16:9 on a wide screen; bit 4, the system overlay's screen, then also stands at Extended.")
 SW(HOS_WIDE_MAX_PX, tune, float, "5120 x 2160 pixels (11059200)", "Sets the most pixels a widescreen picture may take.")

@@ -32,6 +32,7 @@ void hos_tracy_start(void) {
 #include "game/flags.h"   /* (the game's flags: Link's age, the map, the songs, the Discord status's numbers) */
 #include "game_layout.h"
 #include "options_path.h"
+#include "longshot_exit.h"   /* (the rebuild exit code and the hand-over to a version folder's builder) */
 #include "prepare_args.h"   /* (the supervised --prepare-shaders run's arguments) */
 #include "hos_wide_size.h"   /* (the widescreen picture's size, shared with the Insert menu) */
 #include "ws_floor.h"        /* (the game's memory kept in RAM: HOS_WS_FLOOR_MB) */
@@ -62,6 +63,7 @@ const char *hos_version(void);   /* (host/version.c: the one file builder/crates
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/syscall.h>
+#include <sys/stat.h>   /* (hand_over: the builder a regular file) */
 #endif
 #include "hos_atomic_file.h"   /* (the files the saves' move copies, saves-moved.txt and the stand-ins' clean-up: whole or not at all) */
 /* (linux) the separator of the paths the executable's folder is joined with */
@@ -2203,6 +2205,54 @@ static int narrow_paths_ok(int argc, char **argv) {
     return 0;
 }
 
+#endif
+
+/* (longshot) The game started by itself in a version folder's game folder (<version>/builds/<build>/, the builder two
+   folders up) hands over to the builder, which checks the folder, updates it when it must and starts the game with the
+   default profile (host/longshot_exit.h, docs/dev/reference/build.md "The game started by itself"): Linux, the
+   process becomes the builder; Windows, the builder is started and this process ends. Returns when there is nothing to
+   hand over to (a developer's folder, a game the builder started) or the builder could not be started */
+static int hand_over_is_file(const char *path) {
+#ifdef _WIN32
+    const DWORD a = GetFileAttributesA(path);
+    return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
+#else
+    struct stat st;
+    return !stat(path, &st) && S_ISREG(st.st_mode);
+#endif
+}
+static void hand_over(int argc, char **argv) {
+    static char game[HOS_PATH_CAP], builder[HOS_PATH_CAP];
+    const DWORD n = hos_game_path_a(game, HOS_PATH_CAP);
+    if (!n || n >= HOS_PATH_CAP ||
+        !longshot_handover(game, getenv(LONGSHOT_STARTED_BY), argc, argv, hand_over_is_file, LONGSHOT_BUILDER_NAME,
+                           builder, sizeof builder))
+        return;
+#ifdef _WIN32
+    static wchar_t wbuilder[HOS_PATH_CAP];
+    if (!MultiByteToWideChar(CP_UTF8, 0, builder, -1, wbuilder, HOS_PATH_CAP)) return;
+    const wchar_t *tail = longshot_cmdline_tail(GetCommandLineW());
+    const size_t len = wcslen(wbuilder) + wcslen(tail) + 16;
+    wchar_t *cmd = (wchar_t *)malloc(len * sizeof *cmd);   /* (CreateProcessW may write into it) */
+    if (!cmd) return;
+    swprintf(cmd, len, L"\"%ls\" play -- %ls", wbuilder, tail);
+    STARTUPINFOW si;
+    PROCESS_INFORMATION pi;
+    memset(&si, 0, sizeof si), si.cb = sizeof si;
+    if (CreateProcessW(wbuilder, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
+        CloseHandle(pi.hThread), CloseHandle(pi.hProcess);
+        ExitProcess(0);
+    }
+    free(cmd);
+#else
+    char **v = longshot_handover_argv(builder, argc, argv);
+    if (v) execv(builder, v);
+    free(v);
+#endif
+    fprintf(stderr, "longshot: %s could not be started: the game starts by itself\n", builder);
+}
+
+#ifdef _WIN32
 int main(int argc, char **argv) {
 #else
 static int game_main(int argc, char **argv) {
@@ -2217,6 +2267,7 @@ static int game_main(int argc, char **argv) {
     hos_tracy_start();   /* (LONGSHOT_TRACY: the profiler's client, in the game alone: host/hos_tracy.h) */
 #endif
     if (!narrow_paths_ok(argc, argv)) return 1;
+    hand_over(argc, argv);   /* (started by itself in a version folder: the builder's to start, host/longshot_exit.h) */
     hos_game_layout();   /* (the game folder's cache/ and logs/, before anything writes there: host/game_layout.c) */
     {
         void hos_relaunch_keep_env(void);   /* (host/hos_relaunch.c: the environment before the file's lines, for a restart) */
@@ -2380,6 +2431,12 @@ static int game_main(int argc, char **argv) {
         hos_discord_start();
     }
 #endif
+    {   /* (longshot) started by the builder with a profile: its saves/ is the user folder (no move to the per-user place), unless
+           --user named one (host/longshot_exit.h) */
+        static char profile_saves[HOS_PATH_CAP];
+        if (!hos_user_dir && longshot_profile_saves(getenv(LONGSHOT_PROFILE), SEP, profile_saves, sizeof profile_saves))
+            hos_user_dir = profile_saves;
+    }
     static char beside_image[HOS_PATH_CAP], beside_romfs[HOS_PATH_CAP], beside_user[HOS_PATH_CAP];
     if (!image) {   /* (longshot) started with nothing, as a game is: everything beside the executable (the builder's folder) */
         char dir[HOS_PATH_CAP];
@@ -2674,6 +2731,7 @@ int main(int argc, char **argv) {
         const int helper = hos_crash_helper_main(argc, argv);
         if (helper >= 0) return helper;
     }
+    hand_over(argc, argv);   /* (started by itself in a version folder: the builder's to start, host/longshot_exit.h) */
 #ifdef TRACY_ENABLE
     hos_tracy_start();   /* (LONGSHOT_TRACY: the profiler's client, in the game alone: host/hos_tracy.h) */
 #endif

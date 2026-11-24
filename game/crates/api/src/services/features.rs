@@ -115,8 +115,8 @@ fn named(name: &str, kind: FeatureKind, audio_groups: bool) -> bool {
         "actors.despawn" => oot::spawn::features().despawn && actors_have(Actors::LIST),
         "camera" | "camera.state" | "camera.state.fov" | "camera.override" => state_has(st::MODE),
         "audio.setGroupVolume" | "audio.duck" => audio_groups,
-        "net" | "net.connect" | "net.fetch" => host_sys::net::available(),
-        "ipc" | "ipc.connect" => host_sys::net::available(),
+        "net" | "net.connect" | "net.fetch" => host_sys::net::available(host_sys::net::Kind::WebSocket),
+        "ipc" | "ipc.connect" => host_sys::net::available(host_sys::net::Kind::Ipc),
         // (a namespace or a module the lists above do not name: here when one of its members is)
         _ if matches!(kind, FeatureKind::Namespace | FeatureKind::Module) => {
             let prefix = format!("{name}.");

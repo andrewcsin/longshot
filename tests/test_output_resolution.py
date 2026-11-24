@@ -389,7 +389,7 @@ int main() {
             (work / "longshot_options.ini").write_text(   # (saved None: no output_res= line, a new install)
                 ("" if saved is None else f"output_res={saved}\n") + f"handheld_profile={handheld}\n", encoding="ascii")
             env = os.environ.copy()
-            for key in ("HOS_OUTPUT_RES", "HOS_HANDHELD", "HOS_RT_POOL_MB"):
+            for key in ("HOS_OUTPUT_RES", "HOS_HANDHELD", "HOS_RT_POOL_MB", "HOS_SHADOW_RES"):
                 env.pop(key, None)
             if override is not None:
                 env["HOS_OUTPUT_RES"] = override

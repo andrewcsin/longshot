@@ -6,11 +6,12 @@
 // and takes its input, for vk_menu.cpp's page 6 (progress_page_draw, progress_page_input). What it asks of vk_menu.cpp
 // (the banner, the column, the mouse's map, the Inventory editor's counts) is menu_page.h's.
 //
-// The first line searches: Confirm (or a click) gives it the keyboard, and the lines are then the ones whose words or game
-// name hold every word typed, from every group and list as if all were open; Back clears it. A scroll bar beside the lines
-// says where they are, and while a group or list runs past the top its line (and the place it is in) stays pinned there,
-// a click on it folding it. Everything else (the flags no group takes) is in lists by kind (categories: places, people,
-// Navi's hints, ...), and a group lists last the flags of its maps its switch leaves as they are (rooms, fights, records).
+// The first line searches: Confirm (or a click) gives it the keyboard, and the lines are then the ones whose words or
+// game name hold every word typed, from every group and list as if all were open; Back clears it. A scroll bar beside
+// the lines says where they are, and while a group or list runs past the top its line (and the place it is in) stays
+// pinned there, a click on it folding it. The bar drags, and a click on its track takes the lines there. Everything
+// else (the flags no group takes) is in lists by kind (categories: places, people, Navi's hints, ...), and a group
+// lists last the flags of its maps its switch leaves as they are (rooms, fights, records).
 //
 // Up and Down a line, Q and E the previous or next group (from inside one, its own line first); on a group, Confirm
 // does it all (or undoes it, when done) and Right and Left open and fold it; on a line, Confirm turns it over and Left
@@ -35,6 +36,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -65,6 +67,11 @@ std::vector<Cell> cells;   // (by line, for the mouse)
 std::vector<char> open_groups;   // (a group folded open: the groups, then the overworld's chests, the areas, the rest)
 int choice = 0, first_line = 0, rows_shown = 1;
 bool asking = false;             // (leaving with changes: keep them or put them back)
+struct Bar {   // (the scroll bar as last drawn, for the mouse: dragged, or a click on its track)
+    float x = 0, top = 0, bottom = 0, reach = 0;   // (reach: how far either side of it a press takes it)
+    bool drag = false, hover = false;
+    float grab = 0;   // (where on the thumb it was taken, from its top)
+} scroll;
 unsigned seen_version = ~0u;
 
 bool is_open(int k) { return k >= 0 && k < (int)open_groups.size() && open_groups[k]; }
@@ -733,6 +740,37 @@ void draw_detail(ui::Ctx& c, const ProgressCatalog* cat, const Line* l, float x0
     }
 }
 
+/// the mouse on the scroll bar: a press on it or near it takes it (on the thumb, held where it was taken; on the track,
+/// the thumb's middle to the cursor), and while the button is held the lines follow, the choice kept among the lines shown
+/// (under the at most 2 pinned). Whether the bar has the mouse now
+bool scroll_bar_mouse(bool mouse, const MkwVkPointer& ptr, int mx, int my, bool& changed) {
+    const int n = (int)lines.size();
+    const float span = scroll.bottom - scroll.top;
+    const bool usable = mouse && n > rows_shown && span > 0;
+    const bool hover = usable && std::abs((float)mx - scroll.x) <= scroll.reach && my >= scroll.top - scroll.reach &&
+                       my <= scroll.bottom + scroll.reach;
+    if (hover != scroll.hover) scroll.hover = hover, changed = true;
+    if (!usable || !(ptr.held & HOS_MOUSE_LEFT)) {
+        if (scroll.drag) scroll.drag = false, changed = true;
+        if (!usable || !(ptr.pressed & HOS_MOUSE_LEFT)) return false;   // (a press and its release within one tick: still a click)
+    }
+    const float t0 = scroll.top + span * first_line / n, t1 = scroll.top + span * (first_line + rows_shown) / n;
+    if ((ptr.pressed & HOS_MOUSE_LEFT) && hover) scroll.drag = true, scroll.grab = my >= t0 && my <= t1 ? my - t0 : (t1 - t0) * .5f;
+    if (!scroll.drag) return false;
+    const int to = std::clamp((int)std::lround((my - scroll.grab - scroll.top) * n / span), 0, std::max(0, n - rows_shown));
+    const int lo = to, hi = std::min(n - 1, std::max(to, to + rows_shown - 3));
+    if (to != first_line || choice < lo || choice > hi) {
+        first_line = to, choice = std::clamp(choice, lo, hi), changed = true;
+        const LineKind k = lines[choice].kind;
+        if (k == kHeading || k == kSubhead || k == kNote) {   // (on a line that is no choice: the next that is, else the one before)
+            const int next = step_line(choice, 1);
+            choice = next > choice && next <= hi ? next : step_line(choice, -1);
+        }
+    }
+    if (!(ptr.held & HOS_MOUSE_LEFT)) scroll.drag = false;
+    return true;
+}
+
 /// leaving with changes: the question, over the page
 void draw_question(ui::Ctx& c, int pending) {
     const float s = c.s, w = std::min(c.w - 2 * c.safe, 620 * s), h = 190 * s;
@@ -915,7 +953,13 @@ void progress_page_draw(ui::Ctx& c) {
         c.d->AddLine(ImVec2(left, ly), ImVec2(right, ly), ui::alpha(ui::kGoldHi, 0.45f), 1.5f * s);
     }
     c.d->PopClipRect();
-    page_scroll_bar(c, right + 16 * s, y, y + rows_shown * pitch - 4 * s, (int)lines.size(), rows_shown, (float)first_line);
+    scroll.x = right + 16 * s, scroll.top = y, scroll.bottom = y + rows_shown * pitch - 4 * s, scroll.reach = 12 * s;
+    page_scroll_bar(c, scroll.x, scroll.top, scroll.bottom, nlines, rows_shown, (float)first_line);
+    if ((scroll.hover || scroll.drag) && nlines > rows_shown) {   // (under the mouse: its thumb wider, to take)
+        const float span = scroll.bottom - scroll.top, t0 = scroll.top + span * first_line / nlines,
+                    t1 = scroll.top + span * (first_line + rows_shown) / nlines;
+        c.d->AddRectFilled(ImVec2(scroll.x - 4 * s, t0), ImVec2(scroll.x + 4 * s, t1), scroll.drag ? ui::kGoldHi : ui::kAccent, 3 * s);
+    }
     draw_detail(c, cat, choice < (int)lines.size() ? &lines[choice] : nullptr, left - 8 * s, right + 8 * s, bottom + 8 * s,
                 bottom + 8 * s + detail_h);
     if (asking) {
@@ -965,9 +1009,10 @@ bool progress_page_input(const bool* press, bool tab_left, bool tab_right, bool 
         return keep || back;
     }
     bool back = press[5];
+    const bool on_bar = scroll_bar_mouse(mouse, ptr, mx, my, changed);
     if (mouse) {
         const menu_hit::Hit hit = hits.at((float)mx, (float)my);
-        if ((ptr.pressed & HOS_MOUSE_LEFT) && hit.part == menu_hit::kListLine && hit.index >= 0 && hit.index < (int)lines.size()) {
+        if ((ptr.pressed & HOS_MOUSE_LEFT) && !on_bar && hit.part == menu_hit::kListLine && hit.index >= 0 && hit.index < (int)lines.size()) {
             const Line& l = lines[hit.index];
             const Cell cell = hit.index < (int)cells.size() ? cells[hit.index] : Cell{};
             const int part = cell.parts && hit.side && cell.x1 > cell.x0

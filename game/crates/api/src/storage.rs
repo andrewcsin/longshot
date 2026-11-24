@@ -1086,6 +1086,12 @@ impl Storage {
         self.notes.shared.watching.store(true, Ordering::Relaxed);
     }
 
+    /// The game's save notes wanted from now on, with no store open: the undo journal follows the saves' moments for
+    /// every mod (a mod that only writes flags has no store, and its writes are kept when a save takes them).
+    pub fn watch(&self, _main: &MainThread) {
+        self.notes.shared.watching.store(true, Ordering::Relaxed);
+    }
+
     /// At the acquire phase, before the mods' frame event: the title screen seen (`on_title`: the game's state says
     /// so, `None` when the game cannot tell), the notes acted on (the journal following the save's moments), and the
     /// global and profile data quiet for a second handed to the writer.

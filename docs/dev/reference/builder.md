@@ -526,7 +526,10 @@ python -I tests/test_lifter_semantics.py --cargo cargo --cxx clang++    #  tools
   and on its text. `LIFTER_WORDS=<n>` sets the words per group (40000 by default; 400000 has been run).
 - `tests/test_lifter_semantics.py` runs every instruction the semantics cover against Unicorn: random words of every
   integer, memory and system group, each lifted as a function of its own (through the passes too), compiled and run
-  from random registers, flags and memory, all compared after. Its docstring lists what it leaves out and why.
+  from random registers, flags and memory, all compared after; then fixed edge states (SDIV of the most negative number
+  by -1, signed-edge CMP and CCMP, TBL and EXT at their index edges), and random sequences of covered words lifted as
+  one function (`dev words --seq`), so that each word's result feeds the next. Its docstring lists what it leaves out
+  and why.
 - `crates/synthetic-game/tests/end_to_end.rs` builds a synthetic game end to end (`cargo test --release -p
   synthetic-game -- --ignored`; `LONGSHOT_E2E=1` makes a missing AArch64 clang or lld a failure, not a skip): its own
   program (`game/main.S`: integer, float and memory work, indirect calls, an `svc`, a call into the host that reads the

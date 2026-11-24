@@ -243,7 +243,7 @@ Everything that runs at a site is one chain (`game_sites::chain`): handlers oute
 and its subscribers (`chain::subscribe`, in order: the engine first, then the services, then the mods by load order),
 of which one answers. A Rust callback is a `fn(&mut SiteCx) -> i32` (or a shared closure, a mod's, let go after the
 grace below); the host's own C features on sites are `Handler::C`. The C functions below (`hos_site_set`,
-`hos_site_add`, `hos_site_next`, `hos_site_subscribe` ...) stay, over the same runtime, for that C. Handlers chain
+`hos_site_add`, `hos_site_next` ...) stay, over the same runtime, for that C. Handlers chain
 around the core with `chain::add(site, priority, handler)` (`hos_site_add(name, fn, priority)` from C), as MixinExtras'
 wrap handlers do where a replacement would shut every other out:
 

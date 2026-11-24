@@ -208,8 +208,22 @@ impl Image {
                 self.modules[mi].nso.symbols.iter().map(|s| (s.name.clone(), s.is_weak())).collect();
             let relocs = std::mem::take(&mut self.modules[mi].nso.relocs);
             for r in &relocs {
+                // (each word inside its own module: a damaged NSO's offset past its end is refused, never written
+                // over the next module)
+                let module_len = self.modules[mi].nso.image.len() as u64;
+                if r.offset.checked_add(8).is_none_or(|end| end > module_len) {
+                    return Err(Error::format(
+                        &name,
+                        format!(
+                            "a relocation at {:#x} is outside the module ({module_len:#x} bytes): it is damaged",
+                            r.offset
+                        ),
+                    ));
+                }
                 let v = match r.kind {
-                    RelocKind::Relative => base.wrapping_add_signed(r.addend),
+                    RelocKind::Relative => base.checked_add_signed(r.addend).ok_or_else(|| {
+                        Error::format(&name, format!("a relative relocation at {:#x} past the address space", r.offset))
+                    })?,
                     RelocKind::Abs64 | RelocKind::GlobDat | RelocKind::JumpSlot => {
                         let sym = self.modules[mi].nso.symbol_of(r).map(|s| s.name.clone()).ok_or_else(|| {
                             Error::format(&name, format!("a symbol relocation at {:#x} without a symbol", r.offset))
@@ -224,8 +238,8 @@ impl Image {
                         ));
                     }
                 };
-                let at = (base + r.offset - self.base) as usize;
-                let slot = self.mem.get_mut(at..at + 8).ok_or_else(|| {
+                let at = base.checked_add(r.offset).and_then(|a| a.checked_sub(self.base)).map(|a| a as usize);
+                let slot = at.and_then(|at| self.mem.get_mut(at..at.checked_add(8)?)).ok_or_else(|| {
                     Error::format(&name, format!("a relocation at {:#x} is outside the image", r.offset))
                 })?;
                 slot.copy_from_slice(&v.to_le_bytes());
@@ -498,6 +512,25 @@ mod tests {
         assert!(back.in_code(CODE_39BIT + 0x1000) && !back.in_code(CODE_39BIT + 0x1100));
         assert_eq!(back.hooks().len(), 2);
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_relocation_outside_its_own_module_refuses_the_image() {
+        // (past its end, into the next module's first page; at the very end of the address space: refused, not written
+        // and no overflow)
+        for off in [0xffcu64, 0x1000, u64::MAX - 3] {
+            let mut rtld = module("rtld");
+            rtld.relocs[0].offset = off;
+            let got = Image::build(vec![rtld, module("main")], &[], &Options::default());
+            assert!(
+                matches!(&got, Err(Error::Format { detail, .. }) if detail.contains("outside the module")),
+                "{off:#x}: {got:?}"
+            );
+        }
+        let mut far = module("main");
+        let relative = far.relocs.iter().position(|r| r.kind == RelocKind::Relative).unwrap();
+        far.relocs[relative].addend = i64::MIN;
+        assert!(Image::build(vec![far], &[], &Options::default()).is_err(), "a relative address below 0");
     }
 
     #[test]

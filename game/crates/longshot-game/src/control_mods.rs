@@ -10,7 +10,7 @@
 //! | `cmd` | Request | Answer |
 //! |---|---|---|
 //! | `mods` | | `{"dev", "mods": [{id, name, version, state, why, system, canReload, canRestart, faults, lastFault}], "prompt"}` |
-//! | `mod_reload` | `mod` | `{"code": "refused", "why"}`: hot reload is not in this build |
+//! | `mod_reload` | `mod` | `{}` when queued (the reload is made at the next frame's end), or `{"code": "refused", "why"}`: no such mod, no folder script mod, or 32 waiting |
 //! | `mod_logs` | `mod`, `lines` | `{"mod", "lines": [{level, text}]}` |
 //! | `mod_restart`, `mod_test` (`filter`), `mod_eval` (`code`) | `mod` | `{"ticket"}`, or `{"code", "why"}` |
 //! | `mod_job` | `ticket` | `{"state": "waiting"}`, the job's reply with `"state": "done"`, or `{"code", "why"}` |
@@ -22,10 +22,11 @@
 //! and no permission of the unsafe tier granted it.
 
 use std::collections::BTreeMap;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use api::ModId;
 use api::loader::{ControlRow, Loader, State};
+use api::watch::Watch;
 use api::services::{LogLevel, Services};
 use game_sites::MainThread;
 use script::QuickJsHost;
@@ -80,6 +81,9 @@ struct Shared {
     jobs: Vec<Job>,
     next_ticket: i32,
 }
+
+/// Hot reload's watch, given by the first frame: `mod_reload` asks it from the bridge's thread.
+static WATCH: OnceLock<Arc<Watch>> = OnceLock::new();
 
 static SHARED: Mutex<Shared> = Mutex::new(Shared { list: None, logs: BTreeMap::new(), jobs: Vec::new(), next_ticket: 0 });
 
@@ -141,7 +145,7 @@ pub fn request(text: &str) -> Option<J> {
     let id = req.get("mod").and_then(J::as_str).unwrap_or("");
     Some(match cmd {
         "mods" => lock().list.clone().unwrap_or_else(|| refusal("busy", "the mods have not been listed yet")),
-        "mod_reload" => refusal("refused", format!("{id} cannot be reloaded: hot reload is not in this build")),
+        "mod_reload" => reload(id),
         "mod_logs" => {
             let n = req.get("lines").and_then(J::as_u64).map_or(LOG_LINES, |n| usize::try_from(n).unwrap_or(LOG_LINES));
             let g = lock();
@@ -173,6 +177,20 @@ pub fn request(text: &str) -> Option<J> {
         }
         _ => return None,
     })
+}
+
+/// `mod_reload`: a folder script mod's reload asked of the watch (`Watch::request`), made at the next frame's end.
+fn reload(id: &str) -> J {
+    if id.is_empty() || id.len() >= 136 {
+        return refusal("bad_request", "mod: a mod's id");
+    }
+    let Some(watch) = WATCH.get() else { return refusal("busy", "the mods have not been listed yet") };
+    let known = lock().logs.contains_key(id);
+    match watch.request(id) {
+        Ok(()) => json!({}),
+        Err(_) if !known => refusal("refused", format!("no mod {id} in this game")),
+        Err(e) => refusal("refused", e.to_string()),
+    }
 }
 
 fn ask(kind: Kind, id: &str, arg: Option<String>) -> Result<i32, (String, String)> {
@@ -278,6 +296,9 @@ impl Jobs {
     /// The acquire phase's step: the jobs asked for started, those running looked at, those dropped let go, and the
     /// list and the lines published every [`LIST_EVERY`] frames.
     pub fn frame(&mut self, main: &MainThread, frame: u64, services: &mut Services, loader: &mut Loader, scripts: &mut QuickJsHost) {
+        if WATCH.get().is_none() {
+            let _ = WATCH.set(loader.watch());
+        }
         let work: Vec<(i32, JobState)> = {
             let mut g = lock();
             g.jobs
@@ -525,6 +546,18 @@ mod tests {
         crate::runtime::set_dev_mode(true);
         let r = request(r#"{"cmd":"mod_restart","mod":""}"#).unwrap();
         assert_eq!(r["code"], "bad_request");
+    }
+
+    #[test]
+    fn a_reload_is_asked_of_the_watch() {
+        let w = Watch::new(api::watch::Mode::Off);
+        w.script("me/hud", Some(std::path::Path::new("/g/mods/me/hud")), Some("main.js"));
+        assert!(WATCH.set(Arc::clone(&w)).is_ok(), "only this test gives the bridge a watch");
+        assert_eq!(request(r#"{"cmd":"mod_reload","mod":"me/hud"}"#).unwrap(), json!({}));
+        let r = request(r#"{"cmd":"mod_reload","mod":"me/pack"}"#).unwrap();
+        assert_eq!(r["code"], "refused");
+        assert_eq!(r["why"], "no mod me/pack in this game");
+        assert_eq!(request(r#"{"cmd":"mod_reload","mod":""}"#).unwrap()["code"], "bad_request");
     }
 
     #[test]

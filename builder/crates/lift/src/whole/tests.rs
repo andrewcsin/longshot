@@ -225,6 +225,31 @@ fn an_unchanged_lift_is_skipped_and_a_change_rewrites_its_units() {
 }
 
 #[test]
+fn a_plain_lift_after_an_instrumented_one_lifts_every_unit_again() {
+    let dir = scratch("instrumented");
+    let mut o = options(&dir);
+    o.profiling = Profiling::Generate;
+    let generated = run(&o, &quiet()).unwrap();
+    let unit = |u: &Listed| std::fs::read_to_string(o.gen_dir.join(format!("{}.ll", u.name))).unwrap();
+    assert!(generated.units.iter().all(|u| unit(u).contains("@lsp.counts")), "every unit instrumented");
+    // (the same gen/, the profile off: no unit, nor its content key and so its object, is kept from the instrumented
+    // lift)
+    o.profiling = Profiling::Off;
+    let plain = run(&o, &quiet()).unwrap();
+    assert_eq!((plain.how, plain.units_lifted), (How::Lifted, 2));
+    for u in &plain.units {
+        assert!(!unit(u).contains("@lsp."), "{} still instrumented", u.name);
+        let before = generated.units.iter().find(|g| g.name == u.name).unwrap();
+        assert_ne!(u.key, before.key, "{}: the unit key of the instrumented lift", u.name);
+    }
+    // (and back: an instrumented lift writes them all again)
+    o.profiling = Profiling::Generate;
+    let again = run(&o, &quiet()).unwrap();
+    assert!(again.units.iter().all(|u| unit(u).contains("@lsp.counts")));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn without_the_texts_kept_a_unit_s_text_is_made_when_asked_the_same_as_its_file() {
     let dir = scratch("texts");
     let kept = options(&dir);

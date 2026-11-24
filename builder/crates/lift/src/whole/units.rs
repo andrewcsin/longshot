@@ -11,8 +11,9 @@
 //! other unit keeps its functions, its name (`lifted_<first entry>.ll`) and its text.
 //!
 //! **Keyed.** Each unit has a key made before it is lifted ([`Unit::key`]): the lift's base key (the lifter, the
-//! image, the options) and, for each of its functions, its entry, its edits and its profile counts. A unit whose key
-//! is the one `units.txt` gives for it, and whose file is there with its size, is not lifted again.
+//! options, whether the units are instrumented) and, for each of its functions, its entry, its edits and its profile
+//! counts. A unit whose key is the one `units.txt` gives for it, and whose file is there with its size, is not lifted
+//! again.
 
 use build_core::key::Key;
 use std::collections::{BTreeMap, BTreeSet};

@@ -253,7 +253,7 @@ what is lifted and compiled again follows the function, unit, object and link ke
 flowchart TD
     whole["the lift's key (gen/lift.key): the lifter's sources, the edits' data,<br/>image.bin and image.json, the options, the site tables,<br/>the host sources it reads, main.npdm, the guest profile"]
     fn["a function's key: its words, labels and tables, where its code goes,<br/>its edits' key (FunctionEdits::key), its profile counts"]
-    base["the lifter's sources and the IR options"]
+    base["the lifter's sources, the IR options,<br/>whether the units are instrumented"]
     unitk["a unit's key (units.txt)"]
     text["the unit's text, by its content hash (units.txt)"]
     obj["an object's key: the key scheme, the compiler's identity,<br/>the flags, the source's content, every header it read"]

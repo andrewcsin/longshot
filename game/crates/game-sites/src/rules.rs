@@ -115,6 +115,16 @@ fn retire_old(i: usize, old: *mut c_void) {
     retire::reclaim();
 }
 
+/// The table published for a rule now, as the hooks read it, lent to `f` (`None`: the rule off). For a fake game
+/// (the feature `fake`: `Longshot.exe mod test`), which plays the hooks; `T` must be the type it was published as.
+#[cfg(feature = "fake")]
+pub fn with_published<T: RuleTable, R>(id: TableId, f: impl FnOnce(Option<&T>) -> R) -> R {
+    let p = TABLES[id.0].at.load(Ordering::SeqCst);
+    // SAFETY: the table was published as a `T` (the caller's contract) and stays alive while it is the live one: it is
+    // retired only when replaced, and a fake game publishes and reads on one thread, so nothing replaces it during `f`.
+    f(unsafe { p.cast::<T>().as_ref() })
+}
+
 /// A table the host's C allocated (`hos_table_publish`): published as `publish` does, freed with the host's free.
 pub(crate) fn publish_host(id: TableId, table: *const c_void) {
     let t = &TABLES[id.0];

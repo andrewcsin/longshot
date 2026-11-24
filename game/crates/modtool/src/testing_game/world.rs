@@ -22,6 +22,8 @@ const BASE: u64 = 0x10_0000_0000;
 pub const FLAGS: u32 = 1024;
 /// A container's table's slots (twice the flags: a probe ends soon).
 const SLOTS: u32 = 2 * FLAGS;
+/// The places a fake game can have checked.
+const BOOL64: u32 = 256;
 /// A String64 flag's text: 63 bytes and its NUL.
 const TEXT: u64 = 64;
 /// Nanoseconds of one frame of the fake game (60 a second).
@@ -115,10 +117,15 @@ pub struct World {
     pub position: [f32; 3],
     /// The frames stepped.
     pub frame: u64,
+    /// GameDataMgr's Bool64bitKey entries (the places checked, by their placement's id), and how many are used.
+    bool64: u64,
+    bool64_used: u32,
     /// The actors a test placed, by its key, in the order placed.
     actors: Vec<(String, Actor)>,
     /// The next actor's serial (the game's own number for an actor, never reused).
     serial: u32,
+    /// The writes the game made to the actors (`game.actorWrites`): each its key and the fields written.
+    pub actor_writes: Vec<serde_json::Value>,
 }
 
 /// An actor a test placed, in the game's memory.
@@ -151,6 +158,11 @@ pub struct ActorSpec {
     pub rotation: Option<[f64; 3]>,
     /// Its scale.
     pub scale: Option<[f32; 3]>,
+    /// Shown (`Some(None)`: it has no model).
+    pub visible: Option<Option<bool>>,
+    /// It has a character controller (moved, turned and pushed by the game's methods); a new actor has one unless
+    /// `Some(false)`.
+    pub movable: Option<bool>,
 }
 
 /// Each new world's clock starts here, a day later than the one before in this process: oot keeps Link's last update
@@ -179,6 +191,9 @@ impl World {
             frame: 0,
             actors: Vec::new(),
             serial: 1,
+            actor_writes: Vec::new(),
+            bool64: 0,
+            bool64_used: 0,
         };
         // (every hook site of the game's build placed, so a feature is here when the fake game has what it reads)
         host_sys::fake::set_build("fake", oot::layout::queries::BUILD);
@@ -219,6 +234,7 @@ impl World {
         let holder = self.alloc(8);
         host_sys::fake::write_u64(holder, mgr);
         self.global(Location::flags_manager, holder);
+        self.make_bool64(mgr);
         for kind in [FlagKind::Bool, FlagKind::Int, FlagKind::Float, FlagKind::Text] {
             let c = kind.container();
             let entries = self.alloc(u64::from(FLAGS) * c.stride);
@@ -240,6 +256,42 @@ impl World {
         locations::set(loc, at);
     }
 
+    /// The Bool64bitKey container: a fixed number of entries (a size that changes reads as a save loaded), unused
+    /// ones with no id.
+    fn make_bool64(&mut self, mgr: u64) {
+        let entries = self.alloc(u64::from(BOOL64) * lf::BOOL64_STRIDE);
+        host_sys::fake::write_u32(mgr + lf::BOOL64_AT, BOOL64);
+        host_sys::fake::write_u64(mgr + lf::BOOL64_AT + 8, entries);
+        self.bool64 = entries;
+    }
+
+    /// A place checked (a chest opened, a heart taken): its placement's Bool64bitKey flag set, as the game sets it;
+    /// `resets` a flag the game clears by itself. `false` when the container is full.
+    pub fn check_place(&mut self, id: u64, resets: bool) -> bool {
+        let stride = lf::BOOL64_STRIDE;
+        let mut at = None;
+        for i in 0..self.bool64_used {
+            let e = self.bool64 + u64::from(i) * stride;
+            let b = host_sys::fake::read(e + lf::BOOL64_ID, 8);
+            if u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]) == id {
+                at = Some(e);
+            }
+        }
+        let e = match at {
+            Some(e) => e,
+            None if self.bool64_used < BOOL64 => {
+                let e = self.bool64 + u64::from(self.bool64_used) * stride;
+                self.bool64_used += 1;
+                host_sys::fake::write_u64(e + lf::BOOL64_ID, id);
+                e
+            }
+            None => return false,
+        };
+        host_sys::fake::write(e + oot::layout::items::BOOL64_RESETS as u64, &[u8::from(resets)]);
+        host_sys::fake::write(e + lf::BOOL64_VALUE, &[1]);
+        true
+    }
+
     fn make_link(&mut self) {
         // (his class's vtable, his components, his movement pointing back at him: oot::player::is_link; GameActor's
         // update, which the actors' list is made from, and the life apply, by which an actor's life is read)
@@ -247,6 +299,10 @@ impl World {
         locations::set(Location::actors_vtable, vtable);
         self.function(Location::actors_update);
         self.function(Location::rules_lifeApply);
+        // (a character controller's methods: what moves, turns and pushes an actor, compared at its vtable's slots)
+        self.function(Location::actors_cctChangePosition);
+        self.function(Location::actors_cctChangeRotation);
+        self.function(Location::actors_cctSetVelocity);
         let link = self.alloc(0x1000);
         let components = self.alloc(0x400);
         let movement = self.alloc(0x100);
@@ -541,6 +597,19 @@ impl World {
         if let Some(s) = spec.scale {
             host_sys::fake::write(a.address + la::SCALE.offset(), &floats(&s));
         }
+        if let Some(v) = spec.visible {
+            let m = match v {
+                Some(_) => self.alloc(la::MODEL_DIRTY.offset() + 8),
+                None => 0,
+            };
+            host_sys::fake::write_u64(a.components + la::MODEL.offset(), m);
+            if let Some(shown) = v {
+                host_sys::fake::write(m + la::MODEL_SHOWN.offset(), &[u8::from(shown)]);
+            }
+        }
+        if spec.movable == Some(false) {
+            host_sys::fake::write_u64(a.components + la::CONTROLLER_CHAIN[0], 0);
+        }
     }
 
     /// A new GameActor: its page, its components, its file's name (empty), no rotation, scale 1, its serial.
@@ -557,6 +626,22 @@ impl World {
         host_sys::fake::write(address + la::SCALE.offset(), &floats(&[1.0, 1.0, 1.0]));
         host_sys::fake::write_u32(address + la::SERIAL.offset(), self.serial);
         self.serial += 1;
+        // (its character controller, down the chain from its components, its vtable's slots the game's methods)
+        let mut at = components;
+        for off in la::CONTROLLER_CHAIN {
+            let next = self.alloc(0x100);
+            host_sys::fake::write_u64(at + off, next);
+            at = next;
+        }
+        let vtable = self.alloc(VTABLE);
+        host_sys::fake::write_u64(at, vtable);
+        for (slot, loc) in [
+            (la::CCT_CHANGE_POSITION_SLOT, Location::actors_cctChangePosition),
+            (la::CCT_CHANGE_ROTATION_SLOT, Location::actors_cctChangeRotation),
+            (la::CCT_SET_VELOCITY_SLOT, Location::actors_cctSetVelocity),
+        ] {
+            host_sys::fake::write_u64(vtable + slot, loc.addr());
+        }
         Actor { address, components, life, max, here: true }
     }
 
@@ -601,6 +686,55 @@ impl World {
         true
     }
 
+    /// One write made the game's way, as far as the fake game keeps the actor: its life, place, rotation and shown
+    /// written, a hit taken from its life, a push recorded; and noted for `game.actorWrites`.
+    fn make_write(&mut self, key: &str, a: &Actor, e: &oot::actors::WriteEntry) {
+        use oot::actors::WriteKinds as K;
+        let has = |k: K| e.what & k.bits() == k.bits();
+        let mut rec = serde_json::Map::new();
+        rec.insert("key".into(), key.into());
+        let v3 = |v: &[f32; 3]| serde_json::json!({ "x": v[0], "y": v[1], "z": v[2] });
+        if has(K::LIFE) {
+            let max = Self::param(a.max).unwrap_or(i32::MAX).max(1);
+            let life = e.value.clamp(1, max);
+            host_sys::fake::write(a.life + la::LIFE_PARAM_VALUE.offset(), &life.to_le_bytes());
+            rec.insert("life".into(), life.into());
+        }
+        if has(K::DAMAGE) {
+            let now = Self::param(a.life).unwrap_or(0);
+            let life = now.saturating_sub(e.damage).max(0);
+            host_sys::fake::write(a.life + la::LIFE_PARAM_VALUE.offset(), &life.to_le_bytes());
+            rec.insert("damage".into(), e.damage.into());
+        }
+        if has(K::POS) {
+            host_sys::fake::write(a.address + la::POS.offset(), &floats(&e.pos));
+            rec.insert("position".into(), v3(&e.pos));
+        }
+        if has(K::ROT) {
+            host_sys::fake::write(a.address + la::ROT.offset(), &floats(&e.rot));
+            if let Some(r) = oot::actors::rotation_to_angles(&e.rot) {
+                rec.insert("rotation".into(), serde_json::json!({ "yaw": r.yaw, "pitch": r.pitch, "roll": r.roll }));
+            }
+        }
+        if has(K::VEL) {
+            rec.insert("velocity".into(), v3(&e.vel));
+        }
+        if has(K::SHOWN) {
+            let b = host_sys::fake::read(a.components + la::MODEL.offset(), 8);
+            let m = u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]);
+            if m != 0 {
+                host_sys::fake::write(m + la::MODEL_SHOWN.offset(), &[u8::from(e.shown != 0)]);
+            }
+            rec.insert("visible".into(), (e.shown != 0).into());
+        }
+        self.actor_writes.push(serde_json::Value::Object(rec));
+    }
+
+    fn param(p: u64) -> Option<i32> {
+        let v = host_sys::fake::read(p + la::LIFE_PARAM_VALUE.offset(), 4);
+        Some(i32::from_le_bytes([v[0], v[1], v[2], v[3]]))
+    }
+
     /// A frame of `dt` seconds, before the mods' phase: the clock moved on, and Link's update (while he plays).
     pub fn frame(&mut self, dt: f64) {
         self.frame += 1;
@@ -615,6 +749,18 @@ impl World {
             for (_, a) in &self.actors {
                 if a.here {
                     oot::actors::fake_update(a.address);
+                }
+            }
+            // (each actor's update makes the writes published for it: the site actors.write, played here)
+            let actors: Vec<(String, Actor)> = self.actors.iter().filter(|(_, a)| a.here).cloned().collect();
+            for (key, a) in actors {
+                let mut made = Vec::new();
+                oot::actors::fake_writes(a.address, &mut |e| {
+                    made.push(*e);
+                    true
+                });
+                for e in made {
+                    self.make_write(&key, &a, &e);
                 }
             }
         }

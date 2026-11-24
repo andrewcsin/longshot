@@ -281,7 +281,11 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
                 let n = |k: &str| v.get(k).and_then(J::as_f64).unwrap_or(0.0);
                 [n("yaw"), n("pitch"), n("roll")]
             });
+            let visible = s.get("visible").map(J::as_bool);
+            let movable = s.get("movable").and_then(J::as_bool);
             let spec = ActorSpec {
+                visible,
+                movable,
                 type_name: text("type"),
                 file: text("file"),
                 life: life("life"),
@@ -291,6 +295,18 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
                 scale: vec3("scale"),
             };
             g.world.set_actor(key, &spec);
+            Ok(J::Null)
+        }
+        "actorWrites" => Ok(J::Array(g.world.actor_writes.clone())),
+        "checkPlace" => {
+            let id = str_of(&a["id"], "checkPlace(id): the placement id")?;
+            let n = u64::from_str_radix(id, 16)
+                .ok()
+                .filter(|_| id.len() == 16 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+                .ok_or("checkPlace(id): the placement id as 16 lower-case hex digits")?;
+            if !g.world.check_place(n, a["resets"].as_bool().unwrap_or(false)) {
+                return Err("checkPlace: the fake game holds 256 checked places".into());
+            }
             Ok(J::Null)
         }
         "removeActor" => {

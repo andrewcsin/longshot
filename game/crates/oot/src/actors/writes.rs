@@ -632,6 +632,23 @@ pub fn site_writes(g: &mut GuestCtx<'_>, table: &WriteTable, actor: u64) {
     }
 }
 
+/// The site `actors.write` as a fake game reaches it (the feature `fake`): the writes of the table for `actor`, each
+/// taken by its ticket and handed to `made`, the fake game's own way of making it (`false`: dropped).
+#[cfg(feature = "fake")]
+pub fn fake_site_writes(table: &WriteTable, actor: u64, made: &mut dyn FnMut(&WriteEntry) -> bool) {
+    let entries = table.entries();
+    let lo = entries.partition_point(|e| e.actor < actor);
+    for e in entries[lo..].iter().take_while(|e| e.actor == actor) {
+        let Some(ticket) = table.tickets.0.get(e.ticket as usize) else { continue };
+        let want = (table.epoch << 2) | T_WAITING;
+        if ticket.compare_exchange(want, (table.epoch << 2) | T_TAKEN, Ordering::AcqRel, Ordering::Relaxed).is_err() {
+            continue;
+        }
+        let ok = has_actor_vtable(actor) && ptr(actor, layout::COMPONENTS) == Some(e.components) && made(e);
+        ticket.store((table.epoch << 2) | if ok { T_MADE } else { T_DROPPED }, Ordering::Release);
+    }
+}
+
 /// One write made: when it is still the actor it was queued for (its class, and its components where they were:
 /// another actor in a deleted one's memory has others), each field the game's own way; made when every field asked
 /// for was.

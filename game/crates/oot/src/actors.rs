@@ -771,6 +771,18 @@ pub fn fake_update(actor: u64) {
     }
 }
 
+/// The site `actors.write` as a fake game reaches it (the feature `fake`): the frame's published writes for `actor`
+/// handed to `made`, the fake game's way of making each (`false`: dropped).
+#[cfg(feature = "fake")]
+pub fn fake_writes(actor: u64, made: &mut dyn FnMut(&WriteEntry) -> bool) {
+    let Some(id) = game_sites::TableId::by_name(writes::TABLE) else { return };
+    game_sites::rules::with_published::<WriteTable, _>(id, |t| {
+        if let Some(t) = t {
+            writes::fake_site_writes(t, actor, made);
+        }
+    });
+}
+
 /// The site `actors.update`, found once (`None`: this host has none, and the list stays empty).
 fn update_site() -> Option<SiteId> {
     static SITE: OnceLock<Option<SiteId>> = OnceLock::new();

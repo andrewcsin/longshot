@@ -633,6 +633,11 @@
         call("setActor", { key, spec: actor });
         return self();
       },
+      get actorWrites() { return call("actorWrites"); },
+      checkPlace(id, { resets = false } = {}) {
+        call("checkPlace", { id, resets });
+        return self();
+      },
       removeActor(key) {
         call("removeActor", key);
         return self();

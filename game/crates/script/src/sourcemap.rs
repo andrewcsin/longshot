@@ -444,6 +444,30 @@ mod tests {
     }
 
     #[test]
+    fn a_maps_numbers_past_i32_are_dropped_not_added() {
+        // (+/////D is i32::MAX: the second one passes it)
+        let mut m = SourceMaps::default();
+        let map = r#"{"version":3,"sources":["src/main.ts"],"mappings":"+/////D,+/////D;AAAA"}"#;
+        m.put("me/x", "src/main.ts", map);
+        assert_eq!(m.map_text(Path::new("/none"), "me/x", "at f (/src/main.ts:1:1)", 480), None);
+        // (a source line of i32::MAX: shown 1-based all the same)
+        let mut m = SourceMaps::default();
+        m.put("me/x", "src/main.ts", r#"{"version":3,"sources":["src/main.ts"],"mappings":"AA+/////DA"}"#);
+        let r = m.map_text(Path::new("/none"), "me/x", "at f (/src/main.ts:1:1)", 480);
+        assert_eq!(r.as_deref(), Some("at f (src/main.ts:2147483648:1)"));
+    }
+
+    #[test]
+    fn a_comment_after_a_wide_character_is_read_by_its_bytes() {
+        let dir = std::env::temp_dir().join(format!("longshot-sourcemap-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("main.js"), "let s = '\u{20ac}\u{20ac}sourceMappingURL=x';\n").unwrap();
+        let mut m = SourceMaps::default();
+        assert_eq!(m.map_text(&dir, "me/x", "at f (/main.js:1:1)", 480), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn an_index_map_is_left_out() {
         let mut f = SrcFile::default();
         assert!(parse_into(r#"{"version":3,"sections":[]}"#, "", &mut f).unwrap_err().contains("index map"));

@@ -732,7 +732,8 @@ pub fn read_addresses(path: &Path) -> BTreeMap<String, String> {
 // ---- the build record
 
 /// The record a build leaves in the game folder (`longshot_build.json`): what `longshot-builder update` builds it again
-/// from.
+/// from, and the mods its code was built with (`"mods"`), which the builder compares the mods with before it starts the
+/// game.
 pub const RECORD_FILE: &str = "longshot_build.json";
 /// The record's names in a game folder an earlier development builder made (`longshot_builder.json`, then for a while
 /// `longshot.json`, a name the game folder's record no longer has): read in this order
@@ -762,6 +763,10 @@ pub struct Record {
     /// earlier builder (whose `longshot_version.txt` had a `features=` line, which `info` reads then).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub features: Vec<String>,
+    /// The mods whose code the build took ([`game_files::code_mods::stamp`]): what the game compares the mods with
+    /// when it starts. `None` in a record of an earlier builder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mods: Option<mods_stamp::Stamp>,
 }
 
 /// The stamp of a game folder's last build for a profile (the record's `stamp`): each part a string compared whole.
@@ -788,6 +793,7 @@ impl Record {
             upscalers: upscalers.to_vec(),
             stamp: None,
             features: Vec::new(),
+            mods: None,
         }
     }
 

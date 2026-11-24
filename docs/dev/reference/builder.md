@@ -158,10 +158,31 @@ when its fast check says the folder is out of date ([play](build.md#play-the-ver
 | `language.txt`, `longshot_options.ini` | The game's language; the shader preparation's level (`compile_shaders=`) when `--compile-shaders` was given |
 | `longshot_version.txt` | The release (`version=`), the sources' fingerprint (`source=`), the report addresses, the shader caches' stamps. What the game can do (the tree's `game/features.txt`: `profile`) is in the build record, and a launcher asks `longshot-builder info` for it (its `capabilities.game`), never a version. A folder built before still has a `features=` line here, which `info` reads |
 | `exefs_patches.txt` | The mods' ExeFS patches applied, and those refused (the Mods tab reads it) |
-| `longshot_build.json` | The record, one file written whole: what `update` rebuilds from and, built for a profile, the stamp play's fast check compares (`stamp`: [play](build.md#play-the-version-folder-and-the-profile)) (`longshot_builder.json` or `longshot.json` in a folder an earlier development builder made, read when `longshot_build.json` is missing and replaced by it at the next write); and its `files`, what the last finish copied in (each file's SHA-256 and stat, written at the swap, then `longshot_version.txt`'s and `exefs_patches.txt`'s: a file the builder put there and nobody changed is its own to replace or remove, and what `longshot-builder verify` checks the folder against, [the build](build.md#verify-a-game-folder); `romfs/` when a build linked a dump's in). A folder an earlier builder made keeps that note apart, in `.longshot_installed.json`: read while the record has no `files`, and merged into it (the file removed) at the next write. A name in the note outside the folder (absolute, `..`) is not read |
+| `longshot_build.json` | The record, one file written whole: what `update` rebuilds from, the mods' stamp (below) and, built for a profile, the stamp play's fast check compares (`stamp`: [play](build.md#play-the-version-folder-and-the-profile)) (`longshot_builder.json` or `longshot.json` in a folder an earlier development builder made, read when `longshot_build.json` is missing and replaced by it at the next write); and its `files`, what the last finish copied in (each file's SHA-256 and stat, written at the swap, then `longshot_version.txt`'s and `exefs_patches.txt`'s: a file the builder put there and nobody changed is its own to replace or remove, and what `longshot-builder verify` checks the folder against, [the build](build.md#verify-a-game-folder); `romfs/` when a build linked a dump's in). A folder an earlier builder made keeps that note apart, in `.longshot_installed.json`: read while the record has no `files`, and merged into it (the file removed) at the next write. A name in the note outside the folder (absolute, `..`) is not read |
 | `.longshot-builder.lock`, `.longshot_romfs.json` | One build at a time into this folder; the rules and the .nup the romfs index was made by |
 | `licenses/` | The licences of the vendored code the game folder carries |
 | `sdk/tools/` | The SDK's mod tools: mod-tools' `bin/`, `lib/` and `package.json` from the tree (`assets/modding/packages/mod-tools`), which the game's `longshot mod` runs ([`build-driver/src/sdk.rs`](../../../builder/crates/build-driver/src/sdk.rs)). Copied in by their bytes like the rest; one the tools no longer have is taken out |
+
+**The mods' stamp.** The record's `"mods"` says which mods' code the build took, so the builder can tell before it
+starts the game whether the mods still match the build (the game makes the same stamp from its own read:
+`api::loader`'s `Loader::mods_stamp`; one compute for both, the crate `mods-stamp`):
+
+```json
+"mods": {"v": 1, "hash": "<sha256 hex>", "mods": [{"id": "a/code", "code_hash": "sha256:...", "parts": ["patches", "sites"]}], "trust": "<sha256 hex>"}
+```
+
+- `mods`: each mod whose code the build takes, in `mods.json`'s order (the mods it does not name after it, by id in
+  lower case): a manifest mod whose code the player accepted as it is now (`code_hash`, the hash its acceptance keeps),
+  and a mod of the emulators' layout with ExeFS patches or code modules (`local/<folder>`, its `exefs/` files hashed
+  by the same rule). `parts`, sorted: `sites` (its `sites.toml`, on or off), `patches` (when it is on, or the build made
+  it a switch: `exefs_switch.txt`), `subsdk` (when it is on). A mod with no part taken is left out.
+- `hash`: SHA-256 (hex) of `longshot mods stamp 1\n` and a line a mod, `<id>\t<code_hash>\t<parts, comma between>\n`.
+- `trust`: SHA-256 (hex) of a line a manifest mod in the list, `<id>\t<accepted hash>\n`, sorted by id.
+
+`game_files::code_mods::current_stamp(game, user, env)` is the stamp now; `mods_stamp::compare(built, now)` says what
+needs a build: a mod added or removed, its code or its parts changed, its place moved among the mods with `patches` or
+`subsdk` (a mod's own sites are placed apart), or the accepted set changed. A mod of data only switched, a sites mod
+switched, or mods of sites alone moved, is no change. A record of an earlier builder has no stamp.
 
 There is no `romfs` folder: the game reads its romfs from the .nup. A game folder built from an unpacked dump (a
 developer's) has its `romfs` hard-linked in instead, and no index. What the game writes at run time (`cache/`,

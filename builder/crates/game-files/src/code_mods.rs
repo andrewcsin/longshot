@@ -325,6 +325,70 @@ pub fn ordered(cx: &Context, choices: &Choices, log: &mut dyn FnMut(String)) -> 
     mods
 }
 
+/// The mods' stamp for the game folder's record (`mods-stamp`, the game's own compute: `api::loader`'s
+/// `Loader::mods_stamp`): every mod with code the build finds in `cx`, manifest mods ([`ordered`]: a package's
+/// `sites.toml` alone, as the game reads a package's code) and mods of the emulators' layout (their `exefs/` patch
+/// files and code modules), with the list's order and switches, the acceptances and the switch table `switches`
+/// (`exefs_switch.txt`'s text, empty for none) the build made.
+pub fn stamp(cx: &Context, switches: &str) -> mods_stamp::Stamp {
+    let choices = Choices::read(cx, &mut |_| {});
+    let mut found = Vec::new();
+    for m in ordered(cx, &choices, &mut |_| {}) {
+        let mut files = code_files(&m);
+        if m.package.is_some() {
+            files.retain(|f| f == SITES);
+        }
+        let accepted = choices.accepted.iter().find(|(id, _)| *id == m.id).map(|(_, h)| h.clone());
+        found.push(mods_stamp::Found {
+            id: m.id,
+            manifest: true,
+            code_hash: code_hash(&m.path, &files),
+            files,
+            accepted,
+        });
+    }
+    for (name, path) in patches::find_mods(&mods_root(cx)) {
+        if path.join("mod.json").is_file() {
+            continue;
+        }
+        let mut files: Vec<String> = patches::patch_files(&path).into_iter().map(|f| format!("exefs/{f}")).collect();
+        files.extend(
+            crate::modules::NAMES.iter().filter(|n| path.join("exefs").join(n).is_file()).map(|n| format!("exefs/{n}")),
+        );
+        if files.is_empty() {
+            continue;
+        }
+        files.sort();
+        found.push(mods_stamp::Found {
+            id: format!("local/{name}"),
+            manifest: false,
+            code_hash: code_hash(&path, &files),
+            files,
+            accepted: None,
+        });
+    }
+    let switched = mods_stamp::switch_mods(switches);
+    mods_stamp::stamp(
+        &found,
+        mods_stamp::Choices { list: &choices.order, switches: &switched, broken: !choices.broken.is_empty() },
+    )
+}
+
+/// The mods' stamp now, for game folder `game` started with user folder `user` and the environment `get`
+/// (`HOS_MODS`, `HOS_OPTIONS_FILE`): [`stamp`] with the switch table the folder's last build made. The builder's one
+/// call before it starts the game: `mods_stamp::compare` of the build record's stamp with this says what needs an
+/// update first (nothing: the game is up to date with the mods).
+pub fn current_stamp(game: &Path, user: Option<&Path>, get: impl Fn(&str) -> Option<String>) -> mods_stamp::Stamp {
+    let cx = Context::new(game, user, get);
+    let table = game.join(crate::switches::FILE);
+    let small = std::fs::metadata(&table).is_ok_and(|m| m.len() <= SWITCH_TABLE_MAX);
+    let text = if small { std::fs::read_to_string(&table).unwrap_or_default() } else { String::new() };
+    stamp(&cx, &text)
+}
+
+/// The most bytes of the switch table [`current_stamp`] reads (the game's `api::loader::switch::FILE_MAX`).
+const SWITCH_TABLE_MAX: u64 = 64 << 20;
+
 /// A mod's place among the mods with patches: its place in the list, 0 for one of the emulators' layout (1 for a
 /// manifest mod), its place in its own kind's order.
 type Place = (usize, u8, usize);

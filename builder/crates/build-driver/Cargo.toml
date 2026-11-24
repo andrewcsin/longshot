@@ -14,6 +14,8 @@ game-files.workspace = true
 image.workspace = true
 launcher-profile.workspace = true
 lift.workspace = true
+# (the record's "mods": the stamp the game checks its build against)
+mods-stamp.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

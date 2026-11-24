@@ -689,6 +689,9 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
     let mut record = Record::new(&release, &o.game, &o.upscalers);
     record.stamp = o.stamp.clone();
     record.features = folder::features(&features);
+    // (the mods whose code is in this build, as the game will compare them at its start)
+    let cx = game_files::patches::Context::new(&p.out, o.user.as_deref(), env);
+    record.mods = Some(game_files::code_mods::stamp(&cx, &patches.switches));
     record.write(&p.out)?;
     r.progress(1.0);
     clock.done("finish");

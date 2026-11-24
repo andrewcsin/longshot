@@ -10,8 +10,9 @@
 //
 //   native  the host's part (host/modapi/ui.h modui_js_define): commit(ops) -> bool, onEvents(fn), and when the host has
 //           them requestFlush(fn) (fn called once at the end of this frame's update round) and settings
-//           ({get(id), set(id, value), onChange(fn)}: longshot/settings' get and set, and fn subscribed to its changed
-//           event, called with its payload { id, by } or, from an older host, the id); without requestFlush a batch is
+//           ({get(id), set(id, value), onChange(fn), spec(id)}: longshot/settings' get and set, fn subscribed to its
+//           changed event, called with its payload { id, by } or, from an older host, the id, and a declared setting's
+//           description as JSON text for <SettingRow>, "null" for an id mod.json does not declare); without requestFlush a batch is
 //           committed from a promise job; project(x, y, z) -> { x, y, visible, depth } or null (ui.project's: the host's
 //           projection of this frame's view) and actorRef(v) -> [id, generation] or null (an Actor handle's, for a World's at)
 //   api     { game, longshot, permissions }: the mod's own (frozen) objects of the modules "longshot/game", "longshot"
@@ -1312,6 +1313,84 @@
   }
   internal(ButtonPrompt, "ButtonPrompt");
 
+  /** SettingRow: one of the mod's declared settings (mod.json "settings", by its id) as the standard row (spec 11.5): its
+   *  label and the input its type takes, bound to its value as useSetting binds it, so a custom page keeps the rows the
+   *  generated page and the launcher show. A toggle is a Toggle, a choice a Choice, a slider a Slider, a keybind a
+   *  Keybind; a number, a text and a color a TextInput whose Enter sets it (a value that is not one of the setting's
+   *  leaves it as it was). Its other props are the input's layout. The setting's description comes from the game
+   *  (native.settings.spec(id): JSON, null for an id mod.json does not declare) */
+  function SettingRow(props) {
+    const id = props.id;
+    if (typeof id !== "string")
+      throw new TypeErrorC("<SettingRow> needs the id of one of the mod's declared settings (mod.json \"settings\")");
+    const s = hasOwn.call(native, "settings") ? native.settings : undefined;
+    if (!s || typeof s.spec !== "function")
+      throw new L.NotAvailableError("<SettingRow>: this build has no declared settings' rows for mods (spec 11.5)", {});
+    const [value, set] = useSetting(id);   // (an id mod.json does not declare: its UnknownNameError, as get's)
+    const spec = useMemo(() => JSONC.parse(s.spec(id)), [id]);
+    const [draft, setDraft] = useState(null);   // (a text field's typing, until its Enter)
+    if (spec === null || typeof spec !== "object")
+      throw new TypeErrorC("<SettingRow id=\"" + id + "\">: mod.json declares no setting \"" + id + "\"");
+    const p = {};
+    for (const k of keysOf(props))
+      if (k !== "id")
+        p[k] = props[k];
+    p.label = spec.label;
+    const typed = (parse, hidden) => {
+      p.value = draft !== null ? draft : hidden || value === null || value === undefined ? "" : StringC(value);
+      p.onChange = (t) => setDraft(t);
+      p.onSubmit = (t) => {
+        setDraft(null);
+        const v = parse(t);
+        if (v === undefined)
+          return;
+        try {
+          set(v);
+        } catch (e) {
+          // (not one of its values: the row shows the value it keeps)
+        }
+      };
+      return element(E.TextInput, p, null);
+    };
+    switch (spec.type) {
+      case "toggle":
+        p.value = value === true;
+        p.onChange = (v) => set(!!v);
+        return element(E.Toggle, p, null);
+      case "choice":
+        p.options = spec.options;
+        p.value = typeof value === "number" ? value : 0;
+        p.onChange = (i) => set(i);
+        return element(E.Choice, p, null);
+      case "slider":
+        p.value = typeof value === "number" ? value : spec.min;
+        p.min = spec.min, p.max = spec.max, p.step = spec.step;
+        if (spec.unit !== null && spec.unit !== undefined)
+          p.unit = spec.unit;
+        p.onChange = (v) => set(v);
+        return element(E.Slider, p, null);
+      case "keybind":
+        p.value = value !== null && typeof value === "object" && typeof value.key === "string" ? value.key : "";
+        p.onChange = (k) => set({ key: k === "" ? null : k, pad: value !== null && typeof value === "object" ? value.pad : null });
+        return element(E.Keybind, p, null);
+      case "number":
+        return typed((t) => {
+          const n = +t;
+          return t.trim() !== "" && n === n && n !== Infinity && n !== -Infinity ? n : undefined;
+        });
+      case "color":
+        p.maxLength = 7;
+        return typed((t) => t);
+      default:   // (a text: a secret's value is never shown, its field starts empty)
+        if (typeof spec.maxLength === "number")
+          p.maxLength = spec.maxLength;
+        if (spec.secret && value)
+          p.placeholder = "(set)";
+        return typed((t) => t, !!spec.secret);
+    }
+  }
+  internal(SettingRow, "SettingRow");
+
   /** Tabs: `selected` and onChange(index) as the other inputs; without `selected` it keeps the tab itself */
   function Tabs(props) {
     const [own, setOwn] = useState(0);
@@ -1675,7 +1754,7 @@
     Text: E.Text, Image: E.Image, Icon: E.Icon, Badge: E.Badge, Progress: E.Progress, ButtonPrompt,
     Canvas,
     Button: E.Button, Toggle: E.Toggle, Choice: E.Choice, Slider: E.Slider, TextInput: E.TextInput,
-    Keybind: E.Keybind, List,
+    Keybind: E.Keybind, List, SettingRow,
     Hud: E.Hud, Window: E.Window, SettingsPage: E.SettingsPage, DebugPage: E.DebugPage, World, Slot,
     hideGameHud, project,
   };

@@ -395,4 +395,3 @@ A native system mod draws through the same batches: `ModApi::ui_commit(ops)` (th
 - `World` is UI over the picture, depth-tested at its point (`occlude`), scaled to its `metres` when it has them; with
   `occlude="depth"` it is drawn in the scene by the world layer, cut by a wall's edge ([World drawing](world.md)). A
   fixed orientation (not `billboard`) is not built.
-- `<SettingRow>` (spec 11.5): a settings page lays out its own rows from the input elements.

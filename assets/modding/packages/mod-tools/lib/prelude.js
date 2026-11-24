@@ -615,6 +615,9 @@
         onChange(fn) {
           return modules["longshot/settings"].changed.on(fn);
         },
+        spec(id) {   // (<SettingRow>'s description of a declared setting: script::natives' setting_spec_json)
+          return ask("uiSettingSpec", String(id), "");
+        },
       })),
     });
     // (the game's HUD hidden: only where the fake game is told the game can, as the host gives it only where it can)

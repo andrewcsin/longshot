@@ -131,6 +131,20 @@ export default {
     assert.equal(game.ui.find({ type: "Toggle" }).props.value, false);
   },
 
+  "SettingRow draws a declared setting as its standard row, bound to its value": async (game, assert) => {
+    await start(game, "settingrows");
+    const toggle = game.ui.find({ type: "Toggle", label: "Loud" });
+    assert.equal(toggle.props.value, false);
+    game.ui.change(toggle, true);
+    await game.frames(1);
+    assert.equal(game.setting("loud"), true);
+    assert.equal(game.ui.find({ type: "Toggle", label: "Loud" }).props.value, true);
+    game.setSetting("loud", false);
+    await game.frames(1);
+    assert.equal(game.ui.find({ type: "Toggle", label: "Loud" }).props.value, false);
+    assert.equal(game.ui.find({ type: "TextInput", label: "Case" }).props.value, "settingrows");
+  },
+
   "a slot is filled by a mount on it, after its own children": async (game, assert) => {
     await start(game, "slots");
     await game.frames(1);   // (the fill is mounted by an effect, after the first batch: it shows a frame later)

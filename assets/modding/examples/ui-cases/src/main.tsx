@@ -1,10 +1,11 @@
 // UI cases: a test mod for longshot/ui's reconciler, never to be published. Each case is a small tree, chosen by the
 // setting "case" (a test sets it before the mod starts), that its tests in test/ drive through the fake game: keys,
-// effects, a component that throws, hooks out of order, useFrame, useGame and its equality, settings, slots, a refused batch.
+// effects, a component that throws, hooks out of order, useFrame, useGame and its equality, settings and their rows, slots,
+// a refused batch.
 // TSX, compiled by the game as it loads it.
 
-import { Badge, Button, Canvas, Column, Hud, Icon, Image, List, Row, SettingsPage, Slot, Text, TextInput, Toggle, Window,
-  mount, project, useEffect, useFrame, useGame, useRef, useSetting, useState } from "longshot/ui";
+import { Badge, Button, Canvas, Column, Hud, Icon, Image, List, Row, SettingRow, SettingsPage, Slot, Text, TextInput, Toggle,
+  Window, mount, project, useEffect, useFrame, useGame, useRef, useSetting, useState } from "longshot/ui";
 import type { Component, Projected as ProjectedPoint, UiNode } from "longshot/ui";
 import player from "longshot/player";
 import log from "longshot/log";
@@ -109,6 +110,11 @@ function Rupees() {
 function Settings() {
   const [loud, setLoud] = useSetting("loud");
   return <SettingsPage><Toggle label="Loud" value={loud} onChange={setLoud} /></SettingsPage>;
+}
+
+// the declared settings as their standard rows: <SettingRow>, bound as useSetting binds them
+function SettingRows() {
+  return <SettingsPage><SettingRow id="loud" /><SettingRow id="case" /></SettingsPage>;
 }
 
 function Slots() {
@@ -245,7 +251,8 @@ function Projected() {
 }
 
 const CASES: { readonly [name: string]: Component } = { keys: Keys, idle: Idle, effects: Effects, throws: Throws,
-  order: Order, frame: Ticker, game: Rupees, purse: Purse, tens: Tens, hang: Hang, settings: Settings, slots: Slots,
+  order: Order, frame: Ticker, game: Rupees, purse: Purse, tens: Tens, hang: Hang, settings: Settings, settingrows: SettingRows,
+  slots: Slots,
   chat: Chat, refused: Refused, canvas: Drawing, pictures: Pictures, many: Many, huds: Huds, project: Projected };
 
 function Pick() {

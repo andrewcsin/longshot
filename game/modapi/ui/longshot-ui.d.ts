@@ -287,6 +287,16 @@ declare module "longshot/ui" {
     onChange?: (key: string) => void;
   }
   export function Keybind(props: KeybindProps): UiNode;
+  export interface SettingRowProps extends LayoutProps, InputProps {
+    /** A setting mod.json's "settings" declares (with `longshot-mod types`, one of its ids). */
+    id: string;
+  }
+  /** One of the mod's declared settings as the standard row (spec 11.5): its label and the input its type takes, bound
+   *  to its value as useSetting is. A toggle is a Toggle, a choice a Choice, a slider a Slider, a keybind a Keybind; a
+   *  number, a text and a color a TextInput that sets it on Enter (a value that is not one of the setting's leaves it as
+   *  it was; a secret's value is never shown). For a custom SettingsPage that keeps the rows the generated page and the
+   *  launcher show. An id mod.json does not declare is UnknownNameError. */
+  export function SettingRow(props: SettingRowProps): UiNode;
   export interface ListProps<T> extends LayoutProps, BoxProps, InputProps {
     items: readonly T[];
     /** Each item's key (default its index): give one, so an item keeps its state when the list changes. */

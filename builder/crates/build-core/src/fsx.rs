@@ -264,6 +264,46 @@ pub fn copy_tree(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
+/// How many names (hard links) the file `p` has, at least 1; links are not followed. 1 when it can't be read.
+pub fn link_count(p: &Path, m: &fs::Metadata) -> u64 {
+    #[cfg(unix)]
+    {
+        let _ = p;
+        std::os::unix::fs::MetadataExt::nlink(m).max(1)
+    }
+    #[cfg(windows)]
+    #[allow(unsafe_code)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{
+            BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+            GetFileInformationByHandle,
+        };
+        let _ = m;
+        // (no access asked: reading the information needs none, and a file another program has open still opens)
+        let Ok(f) = fs::OpenOptions::new()
+            .access_mode(0)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(p)
+        else {
+            return 1;
+        };
+        // SAFETY: BY_HANDLE_FILE_INFORMATION is plain data, valid all zero.
+        let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+        // SAFETY: the handle is the open file's, and info is a BY_HANDLE_FILE_INFORMATION to fill.
+        if unsafe { GetFileInformationByHandle(f.as_raw_handle() as _, &mut info) } == 0 {
+            return 1;
+        }
+        u64::from(info.nNumberOfLinks).max(1)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (p, m);
+        1
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

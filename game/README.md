@@ -63,6 +63,12 @@ these sources (`builder/crates/build-compile/src/rust.rs`: `longshot-rs/`, `crat
 read). A developer's build, whose checkout has no prebuilt library, runs cargo every time (quick once built): mise.toml's
 Rust, with its Windows target (`x86_64-pc-windows-gnullvm`).
 
+A build with no prebuilt library for its sources (a player's whose tree was changed, a fallback) compiles it with cargo
+(`--locked`, the `game` profile): 189 crates, 115 of them oxc's, which its first build fetches from the network
+(crates.io, and github.com for oxc's crates at the compiler's release tag, `[patch.crates-io]` in `Cargo.toml`); later
+builds use cargo's copies. From an empty target folder with the crates fetched it took 23 s on a 12-thread share of a
+Ryzen 9 7900X (2026-11-24); a PC with no network and no fetched crates cannot make it.
+
 ## The game side in Rust
 
 Everything about Ocarina of Time rather than about the Switch lives here: the hook sites and what runs at them, the

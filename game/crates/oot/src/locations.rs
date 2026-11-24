@@ -1,11 +1,15 @@
 //! The named locations: a function or a datum of the game's by its name, its guest address in this build.
 //!
-//! Each supported game build's `locations.toml` (beside its sites, `[[location]]`) gives the address of each name
-//! below; the lift checks every one a build names (a function the lift found, a datum in main's data) and writes their
-//! addresses into the build's tables, which the host hands over (`hos_locations_resolved`). A build that does not name
-//! one has 0 for it, and what needs it is off there: [`Location::func`] is `None`, and a datum's reads are refused
-//! (nothing below the guest's first megabyte is read). No address of the game's is written in the game side's code for
-//! these. (This is the C's `host/game/locations.c` and `locations.def`; docs/dev/reference/hooks.md#named-locations.)
+//! Each supported game build's `locations.toml` (`game/sites/<build id>/`, its `[[location]]` tables beside its sites)
+//! gives the address of each name below; the lift checks every one a build names (a function the lift found, a datum
+//! in main's data, a name of this list: builder/crates/sites, `named`) and writes them into `gen/locations.c`, the
+//! host's `hos_locations_resolved`. A build that does not name one has 0 for it, and what needs it is off there:
+//! [`Location::func`] is `None`, and a datum's reads are refused (nothing below the guest's first megabyte is read). No
+//! address of the game's is written in the game side's code for these. (This is the C's `host/game/locations.c` and
+//! `locations.def`; docs/dev/reference/hooks.md#named-locations.)
+//!
+//! The builder reads the list below by its lines (`<ident> = "<name>",`, the ident the name with each dot an
+//! underscore): keep one a line.
 //!
 //! The table is read once, at the first ask; after that each ask is a load.
 
@@ -287,6 +291,10 @@ mod tests {
         names.sort_unstable();
         names.dedup();
         assert_eq!(names.len(), COUNT);
+        // (the builder checks a build's names against this list by the ident: the name with each dot an underscore)
+        for l in Location::ALL {
+            assert_eq!(format!("{l:?}"), l.name().replace('.', "_"));
+        }
     }
 
     #[test]

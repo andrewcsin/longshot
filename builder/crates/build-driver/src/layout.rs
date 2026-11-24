@@ -150,8 +150,9 @@ pub fn prune_work(works: &Path, current: &Path, record: &str) -> Vec<String> {
         if out.as_os_str().is_empty() || out.join(record).is_file() || !old || (!parent_there && !long_unused) {
             continue;
         }
-        // (moved aside while it is held, so a build starting in it meanwhile waits on the lock and then finds no
-        // folder, which it makes again, never one being removed under it; then removed at leisure. Windows refuses
+        // (moved aside while it is held, so a build starting in it meanwhile is refused by the lock (try_lock:
+        // `work_folder_busy`, never a wait), or, once it is moved, finds no folder and makes it again, never one being
+        // removed under it; then removed at leisure. Windows refuses
         // to move a folder with the lock's file open in it: there it is emptied while held, and moved aside once let
         // go, which fails, so nothing is removed, if a build took it in the moment between)
         let Ok(lock) = build_core::lock::WorkLock::take(&dir) else { continue };

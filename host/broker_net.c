@@ -1320,8 +1320,10 @@ static void conn_connected(Conn *c) {   /* (a WebSocket's handshake done: from n
     unlock(&c->e->lk);
 }
 
-static void curl_common(CURL *h, Conn *c, const char *url, const char *host, int port, const char *addr,
-                        struct curl_slist **resolve, const char *protocol, char *err) {
+/* 1, or 0 when the address could not be pinned (out of memory): the connection is then not made, never left to libcurl's own
+   lookup, which the address rule did not check */
+static int curl_common(CURL *h, Conn *c, const char *url, const char *host, int port, const char *addr,
+                       struct curl_slist **resolve, const char *protocol, char *err) {
     C.easy_setopt(h, O_URL, url);
     C.easy_setopt(h, O_OPENSOCKETFUNCTION, on_open_socket);
     C.easy_setopt(h, O_OPENSOCKETDATA, c);
@@ -1334,10 +1336,8 @@ static void curl_common(CURL *h, Conn *c, const char *url, const char *host, int
     C.easy_setopt(h, O_REDIR_PROTOCOLS_STR, protocol);
     C.easy_setopt(h, O_ERRORBUFFER, err);
     char entry[400];
-    if (bnet_resolve_entry(host, port, addr, entry, sizeof entry)) {
-        *resolve = C.slist_append(NULL, entry);
-        C.easy_setopt(h, O_RESOLVE, *resolve);
-    }
+    if (!bnet_resolve_entry(host, port, addr, entry, sizeof entry) || !(*resolve = C.slist_append(NULL, entry))) return 0;
+    return C.easy_setopt(h, O_RESOLVE, *resolve) == E_OK;
 }
 
 typedef struct {
@@ -1412,7 +1412,12 @@ static void fetch_main(void *arg) {
         err[0] = 0;
         heads_reset(&x->h);
         x->b.n = 0, x->b.over = 0;
-        curl_common(h, c, url, host, port, addr, &resolve, "https", err);
+        if (!curl_common(h, c, url, host, port, addr, &resolve, "https", err)) {
+            C.easy_cleanup(h);
+            C.slist_free_all(resolve);
+            result = BNET_E_FAILED, snprintf(why, sizeof why, "out of memory");
+            break;
+        }
         C.easy_setopt(h, O_TIMEOUT_MS, (long)(deadline - now));
         C.easy_setopt(h, O_HEADERFUNCTION, on_header);
         C.easy_setopt(h, O_HEADERDATA, x);
@@ -1511,7 +1516,11 @@ static void ws_main(void *arg) {
         goto done;
     }
     x->c = c;
-    curl_common(h, c, c->url, host, port, addr, &resolve, "wss", err);
+    if (!curl_common(h, c, c->url, host, port, addr, &resolve, "wss", err)) {
+        result = BNET_E_FAILED, snprintf(why, sizeof why, "out of memory");
+        send_opened(e, c->id, result, 0, c->url, NULL, NULL);
+        goto done;
+    }
     const long timeout = (long)(c->timeout_ms ? c->timeout_ms : 30000);
     C.easy_setopt(h, O_CONNECT_ONLY, 2L);
     C.easy_setopt(h, O_CONNECTTIMEOUT_MS, timeout);

@@ -1207,3 +1207,7 @@ pub fn link_prepare(
     }
     Ok(Some(exe))
 }
+
+#[cfg(test)]
+#[path = "exe_resources_tests.rs"]
+mod exe_resources_tests;

@@ -45,7 +45,6 @@ from pathlib import Path
 import random
 import shutil
 import re
-import struct
 import subprocess
 import sys
 import tempfile
@@ -60,17 +59,10 @@ LIST_MAX = 1 << int(re.search(r"MODS_LIST_MAX = 1 << (\d+)", (ROOT / "host" / "m
 
 
 def manifest_res(path):
-    """The game's manifest as the .res the builder links into the exe (builder/crates/build-compile/src/generated/res.rs:
-    its MANIFEST, as RT_MANIFEST 1 after a .res's empty first entry)"""
-    rs = (ROOT / "builder" / "crates" / "build-compile" / "src" / "generated" / "res.rs").read_text(encoding="utf-8")
-    manifest = re.search(r'pub const MANIFEST: &str = r#"(.*?)"#;', rs, re.S).group(1).encode("utf-8")
-
-    def entry(kind, name, data, flags, language):
-        head = struct.pack("<II", len(data), 32) + struct.pack("<HHHH", 0xFFFF, kind, 0xFFFF, name)
-        return head + struct.pack("<IHHII", 0, flags, language, 0, 0) + data + b"\0" * (-len(data) & 3)
-    path.write_bytes(entry(0, 0, b"", 0, 0) + entry(24, 1, manifest, 0x1030, 0x0409))
+    """The game's manifest as the .res the builder links into the exe (build-compile's manifest_res example), at path"""
+    subprocess.run([BUILDER.cargo, "run", "-q", "-p", "build-compile", "--example", "manifest_res", "--", str(path)],
+                   cwd=ROOT / "builder", check=True, timeout=1800)
     return str(path)
-
 
 
 HOS_H = ("#pragma once\n#include <stddef.h>\n#include <stdint.h>\nvoid hos_log(const char *f, ...);\n"

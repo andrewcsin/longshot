@@ -359,6 +359,24 @@ impl Host for Player<'_> {
     }
 }
 
+/// The one mod format: the mods left in an emulator's layout in profile `profile`'s `mods/`, said at each start until
+/// they are imported (`Longshot.exe mod import`): a `mod_needs_import` warning event (`--output json`,
+/// `recomplauncher`), stderr, and a message box that does not wait with `--output user`. The game and its build leave
+/// them out.
+fn mods_need_import(profile: &Path) {
+    let mods = play::mods(profile);
+    let old = game_files::mod_layout::needing_import(&mods);
+    if old.is_empty() {
+        return;
+    }
+    let text = game_files::mod_layout::import_text(&mods, &old);
+    let format = crate::output::chosen().format();
+    if format != Format::Text {
+        build_core::report::Reporter::stdout(format).warn("mod_needs_import", text.clone());
+    }
+    say(&text, false, false);
+}
+
 /// A process's exit status as a number: its code; on Linux 128 and the signal that ended it, as a shell says.
 fn exit_status(s: std::process::ExitStatus) -> i32 {
     #[cfg(unix)]
@@ -411,6 +429,7 @@ pub fn run(exe: &Path, args: &[String], run_build: RunBuild, release: Option<&st
             return status;
         }
     };
+    mods_need_import(&profile);
     // (a crash record of an earlier run nobody showed: shown first)
     for folder in crate::after::game_folders(&version) {
         crate::after::at_start(&crate::after::paths(&folder, &profile));

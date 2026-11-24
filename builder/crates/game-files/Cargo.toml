@@ -1,6 +1,6 @@
 [package]
 name = "game-files"
-description = "The player's game files: the .nup read and unpacked, the code modules loaded, the dump checked, the mods' ExeFS patches, the game's title, the disk"
+description = "The player's game files: the .nup read and unpacked, the code modules loaded, the dump checked, the mods' ExeFS patches and layout, the game's title, the disk"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

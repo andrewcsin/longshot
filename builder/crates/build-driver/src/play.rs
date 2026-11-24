@@ -10,6 +10,7 @@
 //!                                            kept; the game reads its `start_slot`
 //! <profile>/settings.ini                     the game's settings ([`settings`])
 //! <profile>/saves/                           the saves alone: save/, save-work/ ([`saves`])
+//! <profile>/mods/                            its mods, manifest mods alone ([`mods`])
 //! ```
 //!
 //! The game takes the last three from `LONGSHOT_PROFILE` (host/longshot_profile.h), and from nowhere else (a
@@ -40,6 +41,8 @@ pub const PROFILE: &str = "profile";
 pub const SAVES: &str = launcher_profile::SAVES;
 /// The profile's settings file (host/longshot_profile.h's `longshot_profile_settings`).
 pub const SETTINGS: &str = launcher_profile::SETTINGS;
+/// The profile's mods folder: manifest mods alone (docs/dev/reference/mods.md).
+pub const MODS: &str = launcher_profile::MODS;
 /// The variable the game is given its profile in (absolute).
 pub const PROFILE_VAR: &str = launcher_profile::SWITCH;
 /// The game's exit status when it needs building again (the Mods tab turned on a mod with code): the builder that
@@ -226,6 +229,11 @@ pub fn saves(profile: &Path) -> PathBuf {
 /// The settings file of profile `profile`: its `settings.ini`.
 pub fn settings(profile: &Path) -> PathBuf {
     profile.join(SETTINGS)
+}
+
+/// The mods folder of profile `profile`: its `mods/`.
+pub fn mods(profile: &Path) -> PathBuf {
+    profile.join(MODS)
 }
 
 /// Whether folder `dir` has a save: a `save/` folder with something in it.
@@ -418,8 +426,8 @@ pub fn check(
 }
 
 /// The options of the build of profile `p` (at `profile`) in the version folder at `version` by builder `builder`:
-/// the profile's copy and upscalers; its game folder ([`game_folder`]); the profile's folder as where the mods' list
-/// is (`mods.json`, beside the game's settings file, its `settings.ini`); the licences this PC accepted for the folder, its language (an update, when it was built
+/// the profile's copy and upscalers; its game folder ([`game_folder`]); the profile, whose manifest mods the build
+/// takes (BuildOptions::profile); the licences this PC accepted for the folder, its language (an update, when it was built
 /// before: crate::build::update_options); the stamp it records.
 pub fn options(version: &Path, profile: &Path, p: &Profile, builder: &str) -> Result<BuildOptions> {
     let stamp = stamp(version, profile, p, builder);
@@ -443,7 +451,7 @@ pub fn options(version: &Path, profile: &Path, p: &Profile, builder: &str) -> Re
         Err(_) => BuildOptions::new(game, crate::layout::game_folder(&folder)),
     };
     o.upscalers = p.upscalers.clone();
-    o.user = Some(std::path::absolute(profile).unwrap_or_else(|_| profile.to_path_buf()));
+    o.profile = Some(std::path::absolute(profile).unwrap_or_else(|_| profile.to_path_buf()));
     o.stamp = Some(stamp);
     Ok(o)
 }
@@ -710,7 +718,7 @@ mod tests {
         );
         assert_eq!(o.out, crate::layout::game_folder(&d.join("builds/default")));
         assert_eq!((o.upscalers.as_slice(), o.update), (&[Upscaler::Fsr4][..], false));
-        assert_eq!(o.user, Some(std::path::absolute(&prof).unwrap()), "the mods' list beside the profile's settings");
+        assert_eq!(o.profile, Some(std::path::absolute(&prof).unwrap()), "the profile's mods");
         assert_eq!(o.stamp, Some(stamp(&d, &prof, &p, "b1")));
         // (built before: an update of it, a record's older keys (a user folder, a launcher) ignored)
         let folder = game_folder(&d, None);
@@ -720,7 +728,7 @@ mod tests {
         let o = options(&d, &prof, &p, "b1").unwrap();
         assert!(o.update);
         assert_eq!(o.upscalers, [Upscaler::Fsr4], "the profile's, not the record's");
-        assert_eq!(o.user, Some(std::path::absolute(&prof).unwrap()), "the profile's, not a record's");
+        assert_eq!(o.profile, Some(std::path::absolute(&prof).unwrap()), "the profile's, not a record's");
         // (no copy: said)
         p.game = None;
         assert_eq!(options(&d, &prof, &p, "b1").unwrap_err().code(), "profile_unreadable");

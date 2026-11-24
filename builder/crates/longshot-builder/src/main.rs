@@ -63,7 +63,7 @@ mod steam_cmd;
 const USAGE: &str =
     "usage: longshot-builder build --game <file.nup | dump folder> --out <folder> [--work <dir>] [--store <dir>]
                             [--root <tools>] [--jobs N] [--language <code>] [--upscaler dlss,fsr4,xess|none]
-                            [--compile-shaders most|all] [--no-prepare-shaders] [--user <folder>] [--log <file>]
+                            [--compile-shaders most|all] [--no-prepare-shaders] [--log <file>]
                             [--accept-licenses nvidia,amd,intel]
                             [--guest-profile <file> | generate]
        longshot-builder build --profile <dir> [--game <file.nup | dump folder>] [the same options]
@@ -74,7 +74,7 @@ const USAGE: &str =
                             [--accept-licenses ..]
        longshot-builder update --profile <dir> [the same options]
        longshot-builder check --game <file.nup | dump folder>
-       longshot-builder image --game <...> --work <dir> [--out <folder>] [--user <folder>] [--root <tools>]
+       longshot-builder image --game <...> --work <dir> [--out <folder>] [--root <tools>]
        longshot-builder index --game <file.nup | dump folder> --out <folder>
        longshot-builder lift --work <dir> [--root <tools>] [--store <dir>] [--jobs N]
        longshot-builder compile --work <dir> [--root <tools>] [--store <dir>] [--jobs N] [--upscaler ..]
@@ -122,7 +122,6 @@ struct Args {
     work: Option<PathBuf>,
     store: Option<PathBuf>,
     root: Option<PathBuf>,
-    user: Option<PathBuf>,
     log: Option<PathBuf>,
     jobs: Option<usize>,
     /// `--output`: how it speaks (output.rs).
@@ -189,7 +188,6 @@ fn parse(args: &[String]) -> std::result::Result<Args, Usage> {
             "--work" => a.work = Some(value()?.into()),
             "--store" => a.store = Some(value()?.into()),
             "--root" => a.root = Some(value()?.into()),
-            "--user" => a.user = Some(value()?.into()),
             "--log" => a.log = Some(value()?.into()),
             "--jobs" => {
                 a.jobs = build_core::jobs::requested(Some(&value()?))
@@ -283,8 +281,8 @@ fn parse(args: &[String]) -> std::result::Result<Args, Usage> {
         |what: &Option<PathBuf>, name: &str| what.is_none().then(|| Usage(format!("{} needs {name}", a.command)));
     let profile = a.profile.is_some();
     let missing = match a.command.as_str() {
-        "build" | "update" if profile && (a.out.is_some() || a.folder.is_some() || a.user.is_some()) => {
-            Some(Usage(format!("{}: --profile or a game folder (and --user), not both", a.command)))
+        "build" | "update" if profile && (a.out.is_some() || a.folder.is_some()) => {
+            Some(Usage(format!("{}: --profile or a game folder, not both", a.command)))
         }
         "build" | "update" if profile => None,
         "build" => need(&a.game, "--game").or_else(|| need(&a.out, "--out")),
@@ -397,8 +395,6 @@ fn build_options(a: &Args, builder: &str, version: &Path) -> Result<BuildOptions
         let game = GameSource::from_path(a.game.as_deref().unwrap_or(Path::new("")))?;
         let mut o = BuildOptions::new(game, a.out.clone().unwrap_or_default());
         o.language = a.language.clone();
-        // (absolute, as the record keeps it: an update runs from anywhere)
-        o.user = a.user.as_ref().map(|u| std::path::absolute(u).unwrap_or_else(|_| u.clone()));
         o
     };
     if let Some(u) = &a.upscalers {
@@ -588,7 +584,7 @@ fn run(a: &Args, r: &Reporter) -> Result<bool> {
         "index" => build::index_only(&game()?, a.out.as_deref().unwrap_or(Path::new(".")), &st, r)?,
         "image" => {
             let p = dev_places(a)?;
-            build::read_only(&game()?, &p.root, &p.work, &p.out, a.user.as_deref(), &st, r)?;
+            build::read_only(&game()?, &p.root, &p.work, &p.out, None, &st, r)?;
         }
         "lift" => {
             let p = dev_places(a)?;
@@ -1116,7 +1112,7 @@ mod tests {
         assert!(args("update --profile /p").is_ok());
         assert!(args("update /g").is_ok());
         assert!(args("build --profile /p --out o").is_err(), "one or the other");
-        assert!(args("build --profile /p --user u").is_err(), "the profile's saves are the user folder");
+        assert!(args("build --profile /p --user u").is_err(), "no --user: the mods are the profile's");
         assert!(args("update /g --profile /p").is_err());
         assert!(args("index --game g --out o --profile /p").is_err(), "a build's or an update's");
         assert!(args("build --profile /p --launcher recomplauncher=/r").is_err(), "the builder knows no launcher");

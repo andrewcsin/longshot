@@ -446,7 +446,7 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
         });
         let rest = (|| -> Result<_> {
             let tables = p.root.join("host").join("game");
-            let patches = st.game.patches(&p.work.exefs, &p.out, o.user.as_deref(), &tables, r)?;
+            let patches = st.game.patches(&p.work.exefs, o.profile.as_deref(), &tables, r)?;
             if patches.applied > 0 {
                 r.log(format!("the mods' ExeFS patches: {} files applied", patches.applied));
             }
@@ -704,7 +704,8 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
     Ok(Built { folder: p.out.clone(), exe, seconds: (total, compile_seconds, previous) })
 }
 
-/// The options of an update of game folder `out`: its record's game and upscalers (the mods' list: `--user`'s, else where the game last read it).
+/// The options of an update of game folder `out`: its record's game and upscalers (no profile: its mods are given again
+/// by play or `update --profile`).
 /// The licenses are the ones accepted on this PC for this folder ([`folder::Accepted::here`]): a record copied from
 /// elsewhere, or written by hand, accepts none.
 pub fn update_options(out: &Path) -> Result<BuildOptions> {
@@ -733,13 +734,13 @@ pub fn check(game: &GameSource, st: &Stages, r: &Reporter) -> Result<bool> {
 
 // ---- one stage at a time (developers)
 
-/// The read stage alone: the exefs and the image into the work folder `work` (the mods read from `out`'s).
+/// The read stage alone: the exefs and the image into the work folder `work` (the mods: `profile`'s).
 pub fn read_only(
     game: &GameSource,
     root: &Path,
     work: &Work,
     out: &Path,
-    user: Option<&Path>,
+    profile: Option<&Path>,
     st: &Stages,
     r: &Reporter,
 ) -> Result<()> {
@@ -749,7 +750,7 @@ pub fn read_only(
     r.stage(Stage::Read, "Reading your game files");
     std::fs::create_dir_all(out).at(out)?;
     st.game.read_exefs(game, &work.exefs, &work.finish(), r)?;
-    let patches = st.game.patches(&work.exefs, out, user, &root.join("host/game"), r)?;
+    let patches = st.game.patches(&work.exefs, profile, &root.join("host/game"), r)?;
     st.game.image(&work.exefs, &patches, &crate::hle::for_exefs(root, &work.exefs, r)?, &work.image, r)?;
     r.progress(1.0);
     Ok(())

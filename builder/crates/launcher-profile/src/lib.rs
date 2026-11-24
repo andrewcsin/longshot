@@ -9,6 +9,8 @@
 //!                        upscalers, the save slot it starts on ([`Profile`]); every key it does not know kept
 //!   settings.ini         the game's settings (longshot_options.ini's lines)
 //!   saves/               the saves alone: save/<uid>/slot_NN/, save-work/
+//!   mods/                its mods, manifest mods alone (a folder with mod.json each; one in an emulator's layout is
+//!                        imported first: `Longshot.exe mod import`)
 //! ```
 //!
 //! What is here: [`Profile`], `profile.json` read and written keeping every key it does not know as it is, in its
@@ -32,6 +34,8 @@ pub const FILE: &str = "profile.json";
 pub const SETTINGS: &str = "settings.ini";
 /// The saves' folder: `save/` and `save-work/` alone (host/longshot_profile.h's `longshot_profile_saves`).
 pub const SAVES: &str = "saves";
+/// The mods' folder: manifest mods alone (docs/dev/reference/mods.md).
+pub const MODS: &str = "mods";
 
 /// A profile's folder and the paths in it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -69,6 +73,12 @@ impl Layout {
     #[must_use]
     pub fn saves(&self) -> PathBuf {
         self.dir.join(SAVES)
+    }
+
+    /// `mods/`.
+    #[must_use]
+    pub fn mods(&self) -> PathBuf {
+        self.dir.join(MODS)
     }
 
     /// `profile.json` read ([`Profile::read`]).

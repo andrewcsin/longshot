@@ -139,7 +139,7 @@ administrator) and copies in every file whose bytes are not the new build's, so 
 leaves the folder whole.
 
 `longshot-builder update <game folder>` is the same build from the folder's `longshot_build.json`: its game, its
-upscalers (the mods' list: `--user`'s, else where the game last read it); its language is kept. The program players start runs it for a profile
+upscalers; its language is kept (the mods: the profile's, given again by play or `update --profile`). The program players start runs it for a profile
 when its fast check says the folder is out of date ([play](build.md#play-the-version-folder-and-the-profile)). A folder this builder did not build is refused (`not_built_here`).
 
 ### The game folder

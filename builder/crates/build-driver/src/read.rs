@@ -5,13 +5,20 @@ use crate::stages::{Check, Disk, GameFiles, GameRead, Patches, RomfsDir, RomfsPl
 use build_core::report::Reporter;
 use build_core::{Error, IoContext, Result, fsx};
 use game_files::nup::{self, Nup, Part};
-use game_files::{checks, disk, nso, patches, romfs, title};
+use game_files::{checks, disk, mod_layout, nso, patches, romfs, title};
 use std::collections::BTreeSet;
 use std::path::Path;
 
 /// The read stage.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ReadStage;
+
+/// The manifest mods of `profile` whose ExeFS patches a build takes (name, folder, on), in their order: the Mod API's
+/// layer reads them (their `mod.json`, the profile's `mods` and trust); this builder has none of its own, as
+/// [`crate::play::mods_stamp`] has no stamp. The extension point of the Mod API stack.
+pub fn manifest_mods(_profile: Option<&Path>) -> Vec<patches::Mod> {
+    Vec::new()
+}
 
 impl GameFiles for ReadStage {
     fn check(&self, game: &GameSource) -> Result<Check> {
@@ -34,10 +41,16 @@ impl GameFiles for ReadStage {
         read_exefs_of(game, exefs, staging, r, &[checks::SUPPORTED_BUILD])
     }
 
-    fn patches(&self, exefs: &Path, out: &Path, user: Option<&Path>, tables: &Path, r: &Reporter) -> Result<Patches> {
+    fn patches(&self, exefs: &Path, profile: Option<&Path>, tables: &Path, r: &Reporter) -> Result<Patches> {
         let main = nso::Nso::load(&exefs.join("main"))?;
-        let cx = patches::Context::new(out, user, crate::env);
-        let mut files = patches::collect(&main, &cx, &mut |l| r.log(l))?;
+        // (the one mod format: a mod left in the emulators' layout in the profile's mods/ is said, never read)
+        if let Some(mods) = profile.map(crate::play::mods) {
+            let old = mod_layout::needing_import(&mods);
+            if !old.is_empty() {
+                r.warn("mod_needs_import", mod_layout::import_text(&mods, &old));
+            }
+        }
+        let mut files = patches::collect(&main, &manifest_mods(profile), &mut |l| r.log(l))?;
         if !files.is_empty() {
             crate::clashes::refuse(&main, &sites::Tables::new(tables), &mut files)?;
         }

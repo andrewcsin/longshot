@@ -43,7 +43,7 @@ _Static_assert(offsetof(GuestContext, vreg) == 272 && offsetof(GuestContext, fpc
                sizeof(GuestContext) == 864, "the lifted code's context layout");
 
 /* Every context parameter the lifted code may call through: none keeps the pointer past the call, as the IR's
-   `nocapture` says. */
+   `nocapture` says (but recomp_sj_push's, whose context's address finds its slots: the IR says `captures(address)`). */
 #ifndef A64_NOESC
 #if defined(__clang__)
 #define A64_NOESC __attribute__((noescape))
@@ -123,7 +123,7 @@ void a64_unimplemented(Ctx *A64_NOESC c, const char *sym, int *seen);   /* an im
 /* setjmp in lifted code (host/hos_setjmp.c): a call of a function that calls __setjmp pushes a slot with its setjmp
    return addresses, takes a host setjmp on it, and runs the owner's code from the return address a guest longjmp
    came back to */
-void **recomp_sj_push(Ctx *A64_NOESC c, uint64_t r0, uint64_t r1, uint64_t r2, uint64_t r3);
+void **recomp_sj_push(Ctx *c, uint64_t r0, uint64_t r1, uint64_t r2, uint64_t r3);
 uint64_t recomp_sj_target(void **slot);
 void recomp_sj_pop(void **slot);
 

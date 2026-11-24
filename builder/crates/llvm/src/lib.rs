@@ -139,7 +139,8 @@ const RUNTIME: &[(&str, &str)] = &[
     ("recomp_stxp", "declare i32 @recomp_stxp(ptr nocapture, i64, i32, i64, i64)"),
     ("recomp_clrex", "declare void @recomp_clrex(ptr nocapture)"),
     ("recomp_cntpct", "declare i64 @recomp_cntpct(ptr nocapture)"),
-    ("recomp_sj_push", "declare ptr @recomp_sj_push(ptr nocapture, i64, i64, i64, i64)"),
+    // (host/hos_setjmp.c keeps the context's address, to find its slots by: compared, never read through)
+    ("recomp_sj_push", "declare ptr @recomp_sj_push(ptr captures(address), i64, i64, i64, i64)"),
     ("recomp_sj_setjmp", "declare i32 @recomp_sj_setjmp(ptr) returns_twice"),
     ("recomp_sj_target", "declare i64 @recomp_sj_target(ptr)"),
     ("recomp_sj_pop", "declare void @recomp_sj_pop(ptr)"),

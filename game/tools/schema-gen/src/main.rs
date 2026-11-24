@@ -62,7 +62,7 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let s = match Schema::load(&args.root) {
+    let s = match Schema::load(&args.root).and_then(|s| s.check_guides(&args.root).map(|()| s)) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("schema-gen: the schema: {e}");

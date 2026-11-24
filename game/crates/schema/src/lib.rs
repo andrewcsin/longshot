@@ -32,9 +32,15 @@ pub use model::*;
 pub use ty::{Type, UnitOf};
 
 impl Schema {
-    /// Reads and checks the schema of the repository at `root` (`root/game/modapi/schema/*.toml`), and the files it
-    /// names (the shipped JavaScript, its declarations, the guides).
+    /// Reads and checks the schema of the repository at `root` (`root/game/modapi/schema/*.toml`), and the files a
+    /// build needs of what it names (the shipped JavaScript, its declarations).
     pub fn load(root: &Path) -> Result<Self, SchemaError> {
         load::load(root)
+    }
+
+    /// Checks that each shipped JavaScript module's guide page is in the repository at `root`'s modding docs:
+    /// schema-gen's, as a build (a player's fallback build has no docs) never reads them.
+    pub fn check_guides(&self, root: &Path) -> Result<(), SchemaError> {
+        load::check_guides(self, root)
     }
 }

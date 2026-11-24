@@ -686,10 +686,9 @@ pub(crate) fn load(root: &Path) -> Result<Schema, SchemaError> {
                 return fail(at, format!("feature '{f}' is not dotted lowerCamelCase"));
             }
         }
-        if let (Some(js), Some(types), Some(guide)) = (&m.js, &m.types, &m.guide) {
-            if !root.join(paths::DOCS_DIR).join(guide).is_file() {
-                return fail(at, format!("guide {}/{guide} is missing", paths::DOCS_DIR));
-            }
+        // (a module's guide page is checked by schema-gen, Schema::check_guides: a build reads no docs, and a
+        // player's fallback build has none)
+        if let (Some(js), Some(types), Some(_)) = (&m.js, &m.types, &m.guide) {
             if m.reserved {
                 return fail(at, "a module is reserved or implemented (`js`), not both");
             }
@@ -1834,4 +1833,19 @@ fn load_writes(d: &Table, records: &[Record], namespaces: &[Namespace], version:
         }
     }
     Ok(out)
+}
+
+/// Each shipped JavaScript module's guide page is in the modding docs (`Schema::check_guides`).
+pub(crate) fn check_guides(s: &Schema, root: &Path) -> Result<(), SchemaError> {
+    for m in &s.modules {
+        if let Some(guide) = &m.guide
+            && !root.join(paths::DOCS_DIR).join(guide).is_file()
+        {
+            return fail(
+                format!("api.toml [[module]] {}", m.name),
+                format!("guide {}/{guide} is missing", paths::DOCS_DIR),
+            );
+        }
+    }
+    Ok(())
 }

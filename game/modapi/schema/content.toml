@@ -1,7 +1,8 @@
 # The module "longshot/content": the content stage (Modding API spec 6.2, "a script registers patch operations during a
 # prepare stage"). A mod's "content" module runs once when the game starts, before the game reads its first file, and
 # declares what the mod adds: items, actors, models, placements, texts, flags. Its output is data: the host makes new packs and
-# typed patches of it on the player's own copy of the game (host/modapi/content.c, host/mod_content.c), cached by content.
+# typed patches of it on the player's own copy of the game (api::services::content over content::plan), cached by
+# content.
 # What the game defines and how sure each part is: docs/dev/reference/content.md; for authors: docs/modding/content.md.
 
 [namespace]

@@ -1,5 +1,5 @@
-# rules.falls: the damage Link takes from a fall (ScaleRule, types.toml; host/modapi/rules.c over host/game/rules.h).
-# Applied in C where the game works out a fall's damage (the inline site rules.fall).
+# rules.falls: the damage Link takes from a fall (ScaleRule, types.toml; api::services::rules over oot::rules).
+# Applied where the game works out a fall's damage (the inline site rules.fall).
 
 [namespace]
 name = "rules.falls"

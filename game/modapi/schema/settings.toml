@@ -1,5 +1,5 @@
 # The module "longshot/settings": a mod's declared settings (Modding API spec 11.5), as mod.json's "settings" declares them
-# (docs/modding/manifest.md; the types and rules: docs/modding/settings.md). Host: host/modapi/settings.c; the fake game:
+# (docs/modding/manifest.md; the types and rules: docs/modding/settings.md). Game side: api::settings; the fake game:
 # assets/modding/packages/mod-tools/lib/fake-game.js. The values live in the mod's storage (each setting's scope), and the player
 # sets them in the mod's page of the Mods tab, or the launcher, without the game.
 

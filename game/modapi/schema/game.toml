@@ -54,7 +54,7 @@ reads within the frame see its state and writes take effect by the next frame.""
 
 # ---- the game's moments (docs/modding/game-events.md): each seen at the frame's serial point after it happened, as the
 # actors' and the items' are, and nothing of them read while no running mod listens (parity gate 5). Orders from 20:
-# after every event the frame had before them (host/modapi/loader.c; docs/modding/api-schema.md "The frame's order") ----
+# after every event the frame had before them (api::services' Services::frame; docs/modding/api-schema.md "The frame's order") ----
 
 [[event]]
 name = "mapLoading"

@@ -1,5 +1,5 @@
 # The module "longshot/world": questions about the game's world itself (spec 9's longshot/world), and travel through it. A
-# ray against the game's own collision first (host/modapi/world.c over host/game/rays.c): asked at the serial point, cast
+# ray against the game's own collision first (api::services::world over oot::rays): asked at the serial point, cast
 # on the physics step's own thread after its step (never from the main thread: the step can wait on jobs the main thread
 # runs while it holds the world's lock), answered at the next serial point. Preview: has("world.ray") is false in the game
 # until a run has shown the cast (docs/dev/reference/world.md).
@@ -28,8 +28,8 @@ returns = { type = "value", async = true, doc = "Where it hit (a RayHit), or nul
 ts = "ray(from: Vec3, to: Vec3): Promise<RayHit | null>"
 throws = ["LimitError"]
 
-# Travel (host/modapi/travel.c over the host's own map change, host/hos_main.c oot_teleport: the event request the game's
-# entrances send, built by the host, as the Debug tab's Teleport and Switch age and the control bridge's travel do). The
+# Travel (api::services::world over Longshot's own map change, oot::travel: the event request the game's
+# entrances send, built by Longshot, as the Debug tab's Teleport and Switch age and the control bridge's travel do). The
 # destinations are the host's own table of the game's maps (the Debug tab's), names only.
 [[function]]
 name = "destinations"
@@ -59,7 +59,7 @@ ts = "travel(map: string): Promise<{ done: boolean; map: string | null; why: str
 throws = ["UnknownNameError"]
 unknown_name = { list = "maps", param = "map" }
 
-# The world's state by name (host/modapi/worldstate.c over the game's own flags: docs/dev/reference/world.md, "The
+# The world's state by name (api::services::world over the game's own flags: docs/dev/reference/world.md, "The
 # world's state"): for a randomizer's settings (an open forest, the Door of Time, the card, the gate, the trials, Ganon's
 # boss key). Each name is a few of the game's saved flags, set through the game's setter; names only, no values of the
 # game's files.

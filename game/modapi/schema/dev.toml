@@ -1,6 +1,7 @@
 # The module "longshot/dev": what helps while a mod is being made (Modding API spec 7.6, 13): values kept across a hot
-# reload, and the event before one. Host: host/modapi/watch.c (the folders watched and the reload itself, for every
-# player), host/modapi/dev.c (keep, dev mode); the fake game: assets/modding/packages/mod-tools/lib/fake-game.js (game.hotReload). docs/modding/dev.md.
+# reload, and the event before one. Game side: api::watch (the folders watched, for every player) and
+# api::loader's Loader::reload (the reload itself), api::services::dev (keep, dev mode); the fake game:
+# assets/modding/packages/mod-tools/lib/fake-game.js (game.hotReload). docs/modding/dev.md.
 
 [namespace]
 name = "dev"

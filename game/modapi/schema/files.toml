@@ -1,6 +1,6 @@
-# The module "longshot/files": the mod's own files, read-only, by path. Host: host/modapi/files.c (the path rules, the
+# The module "longshot/files": the mod's own files, read-only, by path. Game side: api::services::files (the path rules, the
 # reader thread whose reads settle text, bytes and json, the sync reads of a worker and the content module, list, exists
-# and size) over host/modapi/loader.c's reader (modrt_read_file: inside the mod's folder, never through a link). The
+# and size) over the disk's read_inside (api::disk: inside the mod's folder, never through a link). The
 # fake game: lib/fake-files.js. docs/modding/data-files.md is the guide.
 
 [namespace]

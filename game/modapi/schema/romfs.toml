@@ -1,6 +1,7 @@
-# The module "longshot/romfs": the game's own files, raw game data (spec 6.1, 12.5). Host: host/modapi/memory.c over the
-# RomFS layers (host/romfs_layers.c hos_romfs_resolve: the file the game is served) and the game's RomFS folder; the fake
-# game: lib/fake-game.js game.romfs. A mod holding romfs.read holds no net: or session permission (host/mod_manifest.c).
+# The module "longshot/romfs": the game's own files, raw game data (spec 6.1, 12.5). Game side: api::services::memory
+# over the RomFS layers (content::layers, through longshot-game::hosts::Served: the file the game is served) and the
+# game's RomFS folder; the fake game: lib/fake-game.js game.romfs. A mod holding romfs.read holds no net: or session
+# permission (api::manifest).
 
 [namespace]
 name = "romfs"

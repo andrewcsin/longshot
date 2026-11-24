@@ -1,8 +1,9 @@
 # The Longshot modding API's schema, its root file. Everything a mod's script can import, call, hear or be refused is
-# declared in this folder, and modapi/generate.py makes the host's C bindings, longshot.d.ts, the reference, the
-# permission table and the fake game's copy of the schema from it (docs/modding/api-schema.md). Edit here, then run
+# declared in this folder. The schema crate (game/crates/schema) makes the API's Rust bindings from it at each build
+# of game/crates/api, and schema-gen (game/tools/schema-gen) writes longshot.d.ts, the reference, the permission table
+# and the fake game's copy of the schema (docs/modding/api-schema.md). Edit here, then run
 #
-#     python -I modapi/generate.py
+#     cargo run -p schema-gen
 #
 # and commit the schema and what it generated together. The format is described in docs/modding/api-schema.md#the-schema.
 # Nothing here comes from the game: names and meanings are written by hand, and there are no addresses.
@@ -98,7 +99,7 @@ doc = "The camera (spec 9.10): its view each frame, and a view a mod sets in its
 
 [[module]]
 name = "longshot/rules"
-doc = """Data rules (spec 8.2): values a mod sets ahead of time that the game applies in C on its own threads, never a \
+doc = """Data rules (spec 8.2): values a mod sets ahead of time that the game applies on its own threads, never a \
 script call on a hot path: what Link takes, what the other actors take, what a placement (a chest) gives, what a shop asks, and what a pickup heals, a fall does and a rupee gain adds."""
 
 [[module]]
@@ -357,8 +358,8 @@ reporting; any call can throw it. (Not the interpreter's own InternalError, whic
 time looks like, and which a mod cannot catch.)"""
 
 # ---- structured values ----
-# A `value` parameter or result that is not log's parts (storage's values). The C bindings check its JSON text against
-# these (longshot_api.h's LSAPI_VALUE_DEPTH and LSAPI_VALUE_BYTES), the fake game its value.
+# A `value` parameter or result that is not log's parts (storage's values). The bindings check its JSON text against
+# these (api::value's VALUE_DEPTH and VALUE_BYTES), the fake game its value.
 
 [value]
 depth = 64
@@ -419,7 +420,7 @@ risk = "high"
 told = "Can make characters, enemies and things appear in your game, and take away the ones it made"
 since = "0.1"
 # What it allows: longshot/actors' spawn and remove, the game's own create and delete made from Link's update
-# (host/game/spawn.h, taken from co-op's #68). Apart from actors.write: a mod that only moves or heals actors does not
+# (oot::spawn, taken from co-op's #68). Apart from actors.write: a mod that only moves or heals actors does not
 # gain the power to add them. It changes the world everyone in a room plays in, so a mod with it is not "local".
 
 [[permission]]
@@ -428,7 +429,7 @@ risk = "high"
 told = "Can take away characters, enemies and things that are in your game"
 since = "0.1"
 # What it allows: longshot/actors' despawn, the game's own delete (OneShotGenericDeleteThisActor's, from Link's update:
-# host/game/spawn.h) of an actor of the game's, and whether a placed one comes back (OneShotActorChangeIsRespawn's).
+# oot::spawn) of an actor of the game's, and whether a placed one comes back (OneShotActorChangeIsRespawn's).
 # Apart from actors.spawn, which takes away only what the mod made. It changes the world everyone in a room plays in,
 # so a mod with it is not "local".
 
@@ -467,7 +468,7 @@ told = "Can add new items, characters and places to your game"
 since = "0.1"
 # (spec 6.2, 12.4.) What it allows: longshot/content in the mod's content module. What it adds is made on this PC from
 # the player's own game files and the mod's own; a new item or placement can change what is saved (docs/modding/content.md).
-# A skin's images (and a model's PNG textures) are decoded and encoded on this PC as untrusted input (host/png_decode.c's
+# A skin's images (and a model's PNG textures) are decoded and encoded on this PC as untrusted input (content::assets'
 # checks, at most 4096 a side), into files kept in modcache/ that never leave it (docs/modding/assets.md).
 
 [[permission]]
@@ -502,7 +503,8 @@ since = "0.1"
 # puts on the game's sub mixes (host/nn_audio.c); never the game's audio itself, which no script hears. Low: the player's
 # Volume still applies, and the mod's stop gives every group back.
 
-# The surfaces of longshot/ui (spec 11.6), checked by the host when a mod mounts a tree there (host/modapi/ui.c, mount):
+# The surfaces of longshot/ui (spec 11.6), checked by the game when a mod mounts a tree there (the UI's
+# service, api::services::ui, still to port: game/DESIGN.md, "Still to port", 3):
 # JavaScript the host ships, so no schema member names them.
 
 [[permission]]
@@ -510,28 +512,28 @@ name = "ui.hud"
 risk = "low"
 told = "Can draw on your screen over the game"
 since = "0.1"
-host = "longshot/ui's mount() of a Hud or a World (host/modapi/ui.c)"
+host = "longshot/ui's mount() of a Hud or a World (api::services::ui)"
 
 [[permission]]
 name = "ui.window"
 risk = "low"
 told = "Can open its own windows"
 since = "0.1"
-host = "longshot/ui's mount() of a Window (host/modapi/ui.c)"
+host = "longshot/ui's mount() of a Window (api::services::ui)"
 
 [[permission]]
 name = "ui.settings"
 risk = "low"
 told = "Can show its own page in the Mods tab"
 since = "0.1"
-host = "longshot/ui's mount() of a SettingsPage or a DebugPage (host/modapi/ui.c)"
+host = "longshot/ui's mount() of a SettingsPage or a DebugPage (api::services::ui)"
 
 [[permission]]
 name = "gfx.world"
 risk = "low"
 told = "Can draw its own shapes and labels in the game's world"
 since = "0.1"
-# (spec 10.1, 12.4.) Low, as ui.hud: what it adds is drawing, as data the host checks and caps (host/modapi/gfx_world.c)
+# (spec 10.1, 12.4.) Low, as ui.hud: what it adds is drawing, as data the game checks and caps (api::services::gfx)
 # and the renderer's own pipeline draws (gpu/vk/vk_world_layer.cpp); no shader of the mod's, and nothing read back
 # (docs/modding/world.md).
 
@@ -552,7 +554,7 @@ told = "Can talk to <origin>"
 since = "0.1"
 off_pc = true
 # (spec 9.4, 12.4.) One permission per origin the manifest's `net` declares (net:wss://ap.example.org:38281); the player
-# grants each. The C side keeps a mod's granted origins beside its bits (host/modapi/net.c).
+# grants each. The game keeps a mod's granted origins beside its other permissions (api::perms).
 
 [[permission]]
 name = "net:*"
@@ -571,7 +573,8 @@ off_pc = true
 # System-only permissions (docs/modding/system-mods.md): held only by a system mod, one that ships with Longshot and is
 # installed by its build (game/mods/, the game folder's system_mods/), and granted to it without a prompt. A mod the
 # player installs that lists one is refused before it starts (its row says why), whatever its manifest claims. Checked by
-# the host in longshot/mods (host/modapi/inspect.c).
+# the loader (api::loader) and by longshot/mods' members that need one (api::services::inspect, still to port:
+# game/DESIGN.md, "Still to port", 3).
 
 [[permission]]
 name = "mods.inspect"
@@ -588,7 +591,7 @@ since = "0.1"
 system = true
 
 # ---- the unsafe tier (spec 8.3, 12.4, 12.5; docs/modding/unsafe.md) ----
-# Raw game data (romfs.read, memory.read) is never held with net: or session (host/mod_manifest.c refuses the manifest).
+# Raw game data (romfs.read, memory.read) is never held with net: or session (api::manifest refuses the manifest).
 
 [[permission]]
 name = "romfs.read"
@@ -609,7 +612,8 @@ told = "Can change the running game's memory directly, which can run any code on
 since = "0.1"
 # (Worded as the removed native mods' was, audit M6: it amounts to native code. The lifted game follows guest pointers into host memory
 # unchecked (host/hos.h: "GP alone wraps around to any host address"), so a pointer a mod writes, which the game then
-# uses, makes the game's own code read and write anywhere in the process. memory.c checks only the write itself.)
+# uses, makes the game's own code read and write anywhere in the process. api::services::memory checks only the write
+# itself.)
 
 [[permission]]
 name = "hooks.unsafe"
@@ -638,12 +642,12 @@ host = "system/discord's setActivity and clearActivity, each a guard() of longsh
 # (After ipc, so no permission's number moved.) Another mod's lines in the status are shown on the player's Discord
 # profile, under their name: so the player is asked, as for any way off the PC, and the Discord status's own "Let mods
 # set my Discord status" (modsMaySet) is off until the player turns it on. A way off the PC for spec 12.5 too (off_pc):
-# never held with raw game data (host/mod_manifest.c), and a mod with raw game data never calls one that holds it
-# (host/modapi/together.c modtogether_has_net). Its pictures are an art asset's key only, never a link Discord fetches.
+# never held with raw game data (api::manifest), and a mod with raw game data never calls one that holds it
+# (api::services::together's has_net). Its pictures are an art asset's key only, never a link Discord fetches.
 
-# (longshot) The six that host/mod_manifest.c took in mod.json before they were here, so a mod asked for them and the player
+# (longshot) The six that the manifest reader took in mod.json before they were here, so a mod asked for them and the player
 # was never told: now each is prompted with its words and risk as any other, and the reader takes this list and no other
-# (LSAPI_PERMISSION_NAMES; tests/test_mod_manifest.py). After discord.status, so no permission's number moved. Their tiers
+# (api::bindings::PERMISSION_NAMES, read by api::manifest). After discord.status, so no permission's number moved. Their tiers
 # are docs/modding/manifest.md's rows.
 
 [[permission]]
@@ -651,7 +655,7 @@ name = "gfx.textures"
 risk = "low"
 told = "Can change how the game looks with its own pictures"
 since = "0.1"
-host = "a texture pack's textures/ and recipe.json (host/texture_packs.c, host/modapi/recipes.c)"
+host = "a texture pack's textures/ and recipe.json (the texture packs' and recipes' code, not yet in the Rust game side)"
 # A texture pack: it changes how the game looks, and nothing else (docs/modding/textures.md).
 
 [[permission]]
@@ -668,15 +672,15 @@ risk = "medium"
 told = "Can send messages to the players in your room"
 since = "0.1"
 off_pc = true
-host = "none yet: host/mod_manifest.c takes it and counts it a way off the PC"
-# (spec 12.4.) Messages with the players of a room: not built yet. A way off the PC for spec 12.5 (host/mod_manifest.c).
+host = "none yet: the manifest reader (api::manifest) takes it and counts it a way off the PC"
+# (spec 12.4.) Messages with the players of a room: not built yet. A way off the PC for spec 12.5 (api::manifest).
 
 [[permission]]
 name = "save.flags"
 risk = "high"
 told = "Can change what your game saves and how"
 since = "0.1"
-host = "content.flag's saved bool64 flags and a patch's (host/modapi/content.c: mod_content_allow_saved)"
+host = "content.flag's saved bool64 flags and a patch's (api::services::content's content_begin, over content::plan's allow_saved)"
 # (spec 12.4.) Flags of the game's own save: its first user is content.flag's `saved: true` on a bool64 flag (a
 # placement's done flag), and content.patch's bool64 flags ops: a key put in the sorted Bool64bitKey list, no offset of the
 # save moved (docs/dev/reference/content.md#new-flags-in-the-games-list). Saved flags of the other kinds, which move the
@@ -688,7 +692,7 @@ name = "romfs.provide"
 risk = "high"
 told = "Can make game files while the game runs"
 since = "0.1"
-host = "none yet: host/mod_manifest.c takes it"
+host = "none yet: the manifest reader (api::manifest) takes it"
 # (spec 12.4.) Game files a mod makes at run time: not built yet.
 
 [[permission]]
@@ -696,6 +700,6 @@ name = "exefs"
 risk = "unsafe"
 told = "Changes the game's own code. Full access to the running game: only for mods you trust"
 since = "0.1"
-host = "none yet: host/mod_manifest.c takes it, and a manifest mod's exefs/ is not applied"
+host = "none yet: the manifest reader (api::manifest) takes it, and a manifest mod's exefs/ is not applied"
 # (spec 12.4.) A manifest mod's exefs/ patches: not applied yet (docs/modding/manifest.md); of the unsafe tier, so its
-# grant is the trust file's (host/mods_trust.c).
+# grant is the trust file's (api::loader::trust).

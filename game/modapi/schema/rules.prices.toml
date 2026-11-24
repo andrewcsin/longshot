@@ -1,5 +1,5 @@
-# rules.prices: what a shop asks for an item (PriceRule, types.toml; host/modapi/rules.c over host/game/rewards.h).
-# Applied in C where the game reads a shop's entry's price as it sets the shop's offers up (the inline sites rules.price
+# rules.prices: what a shop asks for an item (PriceRule, types.toml; api::services::rules over oot::rewards).
+# Applied where the game reads a shop's entry's price as it sets the shop's offers up (the inline sites rules.price
 # and rules.priceOther, after the two calls of the price's reader), under the claim items.prices: one mod's table at a
 # time.
 

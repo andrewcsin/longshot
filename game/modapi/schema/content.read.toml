@@ -1,6 +1,7 @@
 # content.read (longshot/content's `read`): facts from the game's data as the mods left it (spec 9.3's content.read): a
 # row of one of the game's tables by its key, a text by its label, an actor's display name. Read on the host's reader
-# thread from the files the RomFS layers serve after the mods' changes (host/modapi/content_read.c over host/mod_read.c),
+# thread from the files the RomFS layers serve after the mods' changes (api::services::content over content::read; the
+# reader is longshot-game::reader),
 # each file read once a start and kept; every call answers with a Promise. Docs: docs/modding/content.md#reading-the-games-data,
 # docs/dev/reference/content.md#reading-the-merged-data. The fake game: lib/fake-content.js (game.contentData).
 

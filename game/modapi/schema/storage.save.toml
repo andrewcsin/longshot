@@ -1,5 +1,5 @@
 # storage.save: the mod's data with the save slot. A Store (types.toml), with the slot and its event;
-# host/modapi/storage.c; docs/modding/storage.md.
+# api::storage; docs/modding/storage.md.
 
 [namespace]
 name = "storage.save"

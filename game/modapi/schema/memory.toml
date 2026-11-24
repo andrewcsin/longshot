@@ -1,5 +1,6 @@
 # The module "longshot/memory": the running game's memory by address, the unsafe tier (spec 8.3, 12.4). Host:
-# host/modapi/memory.c over host/hos_mem.c's map (hos_mem_region) and the image's segments (gen/hos_image.c's hos_region_*);
+# api::services::memory over the host's map (longshot-game::hosts::Memory: host/hos_mem.c's hos_mem_region, and the main
+# module's image, its code and what follows);
 # the fake game: lib/fake-game.js game.memory. docs/modding/unsafe.md is the guide.
 
 [namespace]

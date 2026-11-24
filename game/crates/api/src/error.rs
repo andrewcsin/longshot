@@ -178,6 +178,18 @@ impl ApiError {
     pub fn host(message: impl Into<String>) -> Self {
         Self::new(ErrorClass::Host, message)
     }
+
+    /// A `ModCallError`: a call to `callee`'s export failed for `reason` (`not-running`, `no-export`, `value`,
+    /// `threw`, `refused`).
+    pub fn mod_call(callee: &str, reason: &str, message: impl Into<String>) -> Self {
+        Self::new(ErrorClass::ModCall, message).with_field(0, callee).with_field(1, reason)
+    }
+
+    /// A `NetError`: a connection or a request for `url` failed for `reason` (`refused`, `address`, `redirect`,
+    /// `failed`, `timeout`, `limit`, `not-text`, `unavailable`).
+    pub fn net(url: &str, reason: &str, message: impl Into<String>) -> Self {
+        Self::new(ErrorClass::Net, message).with_field(0, url).with_field(1, reason)
+    }
 }
 
 /// What an API call returns.

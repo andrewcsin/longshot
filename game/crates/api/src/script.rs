@@ -3,9 +3,10 @@
 
 use game_sites::MainThread;
 
-use crate::call::ModId;
+use crate::call::{HeapCharge, ModId};
+use crate::error::ApiError;
 use crate::services::Services;
-use crate::value::{CallbackId, Handle, Value};
+use crate::value::{CallbackId, Handle, Json, Value};
 
 /// A script mod the loader starts: its id, its folder and its entry module, and its manifest's text.
 #[derive(Debug, Clone)]
@@ -96,4 +97,83 @@ pub trait ScriptHost {
     fn deliver(&mut self, main: &MainThread, services: &mut Services, id: &ModId, kind: &str, args: &[Value]) {
         let _ = (main, services, id, kind, args);
     }
+
+    // ---- the together step: calls, answers and deliveries across two runtimes on one thread ----
+    //
+    // The together service holds no borrow of its own across these (game/DESIGN.md "Still to port", 1).
+
+    /// What is left of a mod's budget for what it asks of other mods: min(`CALLBACK_NS`, `MOD_FRAME_FAULT_NS` - its
+    /// frame's time), 0 when spent (or when it is not running).
+    fn caller_left_ns(&self, id: &ModId) -> i64 {
+        let _ = id;
+        0
+    }
+
+    /// An export called in the callee's runtime, under `budget_ns`, with `caller` set; its time moved from the
+    /// callee's frame to the caller's, and a fault for time or memory (in the call or in its answer's conversion, at
+    /// least 1 ms left for that) charged to the caller ("a call of another mod's export").
+    fn export_call(&mut self, main: &MainThread, services: &mut Services, call: &ExportCall<'_>) -> ExportOutcome {
+        let _ = (main, services, call);
+        ExportOutcome::NotRunning
+    }
+
+    /// A promise of `id`'s settled now (a `Value::Json` parsed in its runtime, `Value::Bytes` made a `Uint8Array`),
+    /// its reactions run under the callback budget. `false`: `id` is not running.
+    fn settle_now(
+        &mut self,
+        main: &MainThread,
+        services: &mut Services,
+        id: &ModId,
+        promise: u64,
+        result: Result<Value, ApiError>,
+    ) -> bool {
+        let _ = (main, services, id, promise, result);
+        false
+    }
+
+    /// `ns` of CPU time moved onto `id`'s frame (what the step spent on its behalf: an emit's copies).
+    fn charge_ns(&mut self, id: &ModId, ns: i64) {
+        let _ = (id, ns);
+    }
+
+    /// `bytes` counted against a running mod's heap (an answer queued for it), `None` when they do not fit or the mod
+    /// is not running.
+    fn heap_charge(&self, id: &ModId, bytes: usize) -> Option<HeapCharge> {
+        let _ = (id, bytes);
+        None
+    }
+
+    /// What every running mod's workers posted, and their faults and exits, delivered (the together step's).
+    fn workers(&mut self, main: &MainThread, services: &mut Services) {
+        let _ = (main, services);
+    }
+}
+
+/// One export's call, as the together step hands it to the engine.
+#[derive(Debug, Clone, Copy)]
+pub struct ExportCall<'a> {
+    /// The mod that calls (`longshot/mods` `caller()` while the export runs).
+    pub caller: &'a ModId,
+    /// The mod whose export it is.
+    pub callee: &'a ModId,
+    /// The export's name.
+    pub name: &'a str,
+    /// The arguments, a JSON array (at most 16).
+    pub args: &'a Json,
+    /// Names the call while its answer is a pending promise: its reactions answer through
+    /// [`Services::together_answer`] with it.
+    pub key: u64,
+    /// The caller's budget for it ([`ScriptHost::caller_left_ns`]).
+    pub budget_ns: i64,
+}
+
+/// What an export's call came to.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ExportOutcome {
+    /// It answered now: its value as JSON, or the error the caller's promise is rejected with.
+    Answered(Result<Json, ApiError>),
+    /// It answered with a promise still pending: its reactions answer with the call's key.
+    Pending,
+    /// The callee is not running.
+    NotRunning,
 }

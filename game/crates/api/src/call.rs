@@ -1,5 +1,6 @@
 //! A call into the API: who makes it, from where, and what the engine lends the service for it.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use game_sites::MainThread;
@@ -123,7 +124,83 @@ impl Settlements {
     }
 }
 
-/// What the engine running the call lends the service: making the call's promise, calling back the script.
+/// The bytes a mod's runtimes use, and the most they may: every allocation of its interpreter, and of its workers'
+/// interpreters, is charged to one counter against one limit; what the host keeps for a mod outside them (a worker's
+/// queued messages, a call to another mod waiting) is charged to the same counter. Atomic: any thread charges it.
+#[derive(Debug)]
+pub struct HeapCounter {
+    used: AtomicUsize,
+    limit: usize,
+}
+
+impl HeapCounter {
+    /// A counter at zero with `limit` bytes to give.
+    #[must_use]
+    pub fn new(limit: usize) -> Arc<Self> {
+        Arc::new(Self { used: AtomicUsize::new(0), limit })
+    }
+
+    /// `n` more bytes charged: `true`, or `false` (nothing charged) when they would pass the limit.
+    pub fn charge(&self, n: usize) -> bool {
+        if n > usize::MAX / 2 {
+            return false;
+        }
+        let now = self.used.fetch_add(n, Ordering::Relaxed).wrapping_add(n);
+        if now >= n && now <= self.limit {
+            return true;
+        }
+        self.used.fetch_sub(n, Ordering::Relaxed);
+        false
+    }
+
+    /// `n` bytes given back.
+    pub fn uncharge(&self, n: usize) {
+        self.used.fetch_sub(n, Ordering::Relaxed);
+    }
+
+    /// The bytes in use now.
+    #[must_use]
+    pub fn used(&self) -> usize {
+        self.used.load(Ordering::Relaxed)
+    }
+
+    /// The most bytes it gives.
+    #[must_use]
+    pub fn limit(&self) -> usize {
+        self.limit
+    }
+}
+
+/// Bytes charged to a mod's heap for what the host keeps of it (a call's arguments, an answer, an event's data
+/// waiting in the together service): given back when dropped, from any thread.
+#[derive(Debug)]
+#[must_use = "dropping it gives the bytes back at once"]
+pub struct HeapCharge {
+    counter: Arc<HeapCounter>,
+    bytes: usize,
+}
+
+impl HeapCharge {
+    /// `bytes` charged to `counter`: `None` when they do not fit.
+    pub fn take(counter: &Arc<HeapCounter>, bytes: usize) -> Option<Self> {
+        counter.charge(bytes).then(|| Self { counter: Arc::clone(counter), bytes })
+    }
+
+    /// How many bytes it holds.
+    #[must_use]
+    pub fn bytes(&self) -> usize {
+        self.bytes
+    }
+}
+
+impl Drop for HeapCharge {
+    fn drop(&mut self) {
+        self.counter.uncharge(self.bytes);
+    }
+}
+
+/// What the engine running the call lends the service: making the call's promise, calling back the script, its
+/// mod's heap and faults.
 pub trait CallHost {
     /// The promise of the running asynchronous call (one per call).
     fn promise(&mut self) -> Promise;
@@ -133,6 +210,11 @@ pub trait CallHost {
     fn keep(&mut self, cb: CallbackId);
     /// Lets a kept callback go: it is never called again.
     fn release(&mut self, cb: CallbackId);
+    /// `bytes` counted against the calling mod's heap, `None` when they do not fit: what a service keeps of the call
+    /// past it (a call's arguments, an event's data), given back when the charge is dropped.
+    fn charge(&mut self, bytes: usize) -> Option<HeapCharge>;
+    /// A fault of the calling mod's (`at` where, `what` happened), counted as a thrown error is, without throwing.
+    fn fault(&mut self, at: &str, what: &str);
 }
 
 /// One call into the API.
@@ -163,5 +245,33 @@ impl<'a> CallCx<'a> {
     /// The main thread's token: `ContextError` when the call is not on it.
     pub fn main(&self) -> ApiResult<&'a MainThread> {
         self.main.ok_or_else(|| ApiError::context(format!("this call is for the mod's own script, not its {}", self.context.name())))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_charge_past_the_limit_is_refused_and_leaves_nothing() {
+        let h = HeapCounter::new(100);
+        assert!(h.charge(60));
+        assert!(!h.charge(41));
+        assert_eq!(h.used(), 60);
+        assert!(h.charge(40));
+        assert_eq!(h.used(), 100);
+        h.uncharge(100);
+        assert_eq!(h.used(), 0);
+        assert!(!h.charge(usize::MAX));
+    }
+
+    #[test]
+    fn a_heap_charge_gives_its_bytes_back_when_dropped() {
+        let h = HeapCounter::new(100);
+        let c = HeapCharge::take(&h, 70).expect("fits");
+        assert_eq!((c.bytes(), h.used()), (70, 70));
+        assert!(HeapCharge::take(&h, 31).is_none());
+        drop(c);
+        assert_eq!(h.used(), 0);
     }
 }

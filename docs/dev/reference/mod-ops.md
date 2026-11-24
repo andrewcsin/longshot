@@ -1,0 +1,162 @@
+# The mod operations
+
+Everything that manages mods (sources, browsing, the store, installs, a profile's mods, trust) is in the builder, in
+the crate [`modtool`](../../../game/crates/modtool), so the game, the launcher and a person at a terminal all use one
+implementation. This page is the contract between them: every operation, its arguments, its result and its errors.
+
+> Status: a draft. The ops are being built in the `modtool` crate; names and shapes here are the agreed ones, details
+> may still move until the pull request lands. Each change to this page goes with the code that makes it true.
+
+## Three front ends, one dispatcher
+
+| Front end | Transport | Who it is |
+|---|---|---|
+| The game | The builder's channel: an inherited pipe named in `LONGSHOT_BUILDER_CHANNEL` | Untrusted ([the game's limits](#what-the-game-may-not-do)) |
+| The launcher | `Longshot.exe mod serve`: the same JSON lines over stdin and stdout, one long-lived process | The player's |
+| A person, a script | `Longshot.exe mod <command> ... [--output json]`: one operation per run | The player's |
+
+All three reach the same dispatcher (`modtool::modhook::perform`). A command line is parsed into the same operation;
+with `--output json` it prints one document, `{"ok": true, "command": ..., "result": ..., "notes": [...]}` or
+`{"ok": false, "command": ..., "error": {"code": ..., "text": ...}, "notes": [...]}`, whose `result` is the
+operation's result below.
+
+## The protocol (the channel and `mod serve`)
+
+JSON lines, UTF-8, one object per line:
+
+- a request: `{"id": N, "op": "<name>", "args": {...}}`;
+- its answer: `{"id": N, "ok": true, "result": ...}` or `{"id": N, "ok": false, "code": "<code>", "text": "..."}`;
+- events, while a request runs or when something changed: `{"event": "<name>", ...}`.
+
+The channel starts with `{"op": "hello", "v": 1}`. A line over 1 MiB closes the transport; past the pending requests'
+cap the answer is `busy`. An op nobody knows is `unknown_op`; arguments an op does not take are `bad_args`.
+
+The builder (#2286) answers `hello`, `profile`, `restart_to_apply` and `cancel` itself, and holds the profile's edit
+lock (`<profile>/.longshot-edit.lock`): every write below is made under it.
+
+### Events
+
+| Event | Fields | When |
+|---|---|---|
+| `progress` | `id`, `text`, `done`, `total` (0: not known) | A long request's steps and downloads |
+| `done` | `id` | A request finished; its answer follows |
+| `profile_changed` | `code_changed` (bool) | The profile's mods changed (installed, removed, switched, trusted). With `code_changed`, the game offers Restart to apply |
+
+## The operations
+
+Arguments in *italics* are optional. "Game" says whether the game may send the op over its channel.
+
+### Sources
+
+| Op | Args | Result | Game |
+|---|---|---|---|
+| `sources` | *`refresh`* (bool) | `[{url, kind, name, key, mods, fetched, error}]`: each configured source in the player's order; `kind` `"repo"` or `"mod"`; `key` the repo's Ed25519 key (base64) or null; `fetched` the last fetch's time (RFC 3339) | yes |
+| `source_add` | `url`, *`path`*, *`accept_key`*, *`yes`* (bool) | `{url, kind, name, key, mods}`: what was found. Without `yes`, nothing is added (the person confirms the kind, then sends it again with `yes`) | no |
+| `source_remove` | `url` | `{}` | no |
+| `source_order` | `urls` (every source once) | the new `sources` list | no |
+
+A source is a git URL (a repo with `longshot-repo.json` at its root, or a single mod with `mod.json` at its root or at
+`path`) or an HTTPS URL (a `longshot-repo.json`, or an `.lsmod`). A repo's file is signed
+(`longshot-repo.json.sig`, Ed25519 over its bytes); a changed key is refused (`key_changed`) until `source_add` is sent
+again with `accept_key`. The repo format is in the modding spec's chapter 15.
+
+### Browsing
+
+| Op | Args | Result | Game |
+|---|---|---|---|
+| `search` | *`text`*, *`tags`* (all of them), *`sort`* (`"relevance"`, `"name"`, `"updated"`), *`page`* (from 0), *`per_page`* (≤ 100), *`source`* | `{total, page, mods: [Summary]}` | yes |
+| `details` | `id`, *`source`* | `Details` | yes |
+| `installed` | *`profile`* | `[{id, name, version, sha256, on, source, update}]`: `update` the newest release the mod's source has (`{version, sha256}`) or null | yes |
+| `check_updates` | *`refresh`* (bool) | `[{id, from, to: {version, sha256}, source}]` | yes |
+| `resolve` | `mods`: `[{id, version?}]` | `{order: [id], missing: [{id, needs, range}], conflicts: [{a, b, why}], api: [{id, wants}]}`: the load order and what keeps a set from loading (the loader's own rules) | yes |
+
+`Summary`: `{id, name, summary, tags, icon, source, from_repo, latest: {version, api, sha256}, installed, clash}`.
+`icon` is a local file (below) or null; `from_repo` false for a single-mod source ("not from a repo"); `clash` lists
+the other sources offering the same id (the player's source order decides which one is used).
+
+`Details`: `{id, name, summary, manifest, readme, icon, screenshots, source, from_repo, licences, vendored, versions}`:
+`readme` the text, `screenshots` local files, `licences` the mod's and its vendored packages', `vendored` each
+`{name, version, licence, sha256}`, `versions` each `{version, api, sha256, size, permissions, git, files,
+prerelease}`.
+
+**Media:** the builder downloads icons and screenshots into its cache, capped in size and pixels, and answers with
+local paths. The game draws them as opaque images and never fetches anything itself.
+
+### The store and the profile
+
+| Op | Args | Result | Game |
+|---|---|---|---|
+| `install` | `id`, `source`, `version`, `sha256` (the game: all four; the CLI: `id`, the rest optional, newest by default) | `{id, version, sha256, code}` | yes |
+| `update` | `id`, `source`, `version`, `sha256` (as `install`) | `{id, from, to, code}` | yes |
+| `remove` | `id`, *`all_profiles`* (bool; not from the game) | `{id, profiles}` | yes |
+| `set_mods` | `mods`: `[{id, on}]`, the profile's mods in their new order | the profile's mods | yes |
+| `request_trust` | `id` | `{accepted}` | yes |
+| `add_file` | `path`: a local `.lsmod`, zip or mod folder | `{id, version, path}`: copied into the profile's `mods/` | no |
+| `import` | `path`: a mod in the emulators' layout (bare `romfs/`, `exefs/`) | `{id, path}`: converted once into a manifest mod `local.<name>` in the profile's `mods/` | no |
+| `store_gc` | *`dry_run`* (bool) | `{removed: [{id, version}], freed}` | no |
+
+`mod show <id>[@version]` (the command line) lists a stored version's files, its source, hash and dates: the store's
+blobs have no names.
+
+### Where mods live
+
+- **Mods from sources** are in the builder's cache, like the lift store: `<cache>/mods/blobs/<h[..2]>/<sha256>` (each
+  file once, across versions and mods) and one record per version, `<cache>/mods/versions/<id>/<version>.json` (its
+  source, its content hash, each path's blob, installed and last used). Nothing is materialised as a folder: every
+  reader goes through the record. A cleared cache or a missing blob is fetched again by hash from the mod's source at
+  install, the fast check or Play; when the source no longer has that version, the player is told and offered the
+  newest, and nothing in the profile is deleted. The layout is in [the mod store](mod-store.md).
+- **Manual mods** are the profile's own: `<profile>/mods/<folder or .lsmod>`, edited by hand, read by path, hashed at
+  load for trust, never in the cache and never collected. `add_file` and `import` copy into it; a dev folder is
+  linked for a run by `mod run` (the play's `extra_mod_dirs`), not copied.
+- **A profile only points.** `profile.json`'s `mods` entries are `{"id", "version", "hash", "on"}` for a mod from a
+  source and `{"id", "path": "mods/<name>", "on"}` for a manual one, every other key kept. The same mod may be on at
+  one version in one profile and off, or at another, in the next; an update moves the pin, a rollback points back.
+- **`store_gc`** sweeps the cache alone: it keeps every version some profile pins, and each mod's previous version for
+  14 days after it was last pinned, then the blobs no kept record uses. It runs after updates.
+
+There is one mod format: an emulator mod is converted once by `import`; the loader, the stamp and the builder read
+manifest mods only.
+
+A mod's content hash is SHA-256 over `"<path>\n<the file's SHA-256>\n"` for each shipped file in the order of the
+paths' bytes (the system mods' tree hash). A release's `sha256` is that hash, so the bytes may come from git or a
+release file; git's SHA-1 is never what is trusted. The rebuild stamp is over content hashes too, so a pin moving
+rebuilds exactly what changed. Installs never run package code and never contact npm.
+
+`code` (bool) says whether the change touches a code mod (sites, ExeFS), which needs a build: the game offers Restart
+to apply.
+
+### Trust
+
+`request_trust` opens the builder's confirmation window (#2286's: title, body, facts, Accept and Decline, an input
+guard) with the mod's id and name, its source, its content hash and its permissions; on Accept the builder records the
+trust, on Decline nothing. Every front end asks this way: the game, the launcher and the command line never record
+trust themselves, and `set_mods` never changes a mod's `granted` list or the trust file.
+
+## What the game may not do
+
+The game is untrusted on its channel. Its requests are refused (`refused`) when they:
+
+- name a URL, or a source that is not configured (`install`, `update`, `search`, `details`);
+- leave out, or do not match, the release's `version` and `sha256` as the source lists them;
+- add, remove or reorder sources, `import`, `add_file`, `store_gc`, or remove from other profiles;
+- carry keys an op does not take (`set_mods` with `granted`, for one).
+
+Mods' own network stays with the broker ([broker-net](broker-net.md)); it is not an op here.
+
+## Errors
+
+| Code | Meaning |
+|---|---|
+| `unknown_op` | No such op |
+| `bad_args` | Arguments the op does not take |
+| `refused` | Not allowed for this caller |
+| `not_found` | No such mod, release or source |
+| `hash_mismatch` | Fetched content does not have the release's `sha256` |
+| `signature` | A repo file whose signature does not verify |
+| `key_changed` | A repo whose key changed; not used until accepted |
+| `network` | A fetch failed |
+| `cancelled` | Cancelled by `cancel` |
+| `busy` | Too many requests pending (the builder's) |
+| `mod_tooling_missing` | The op is not built in this builder |
+| `failed` | Anything else, with its text |

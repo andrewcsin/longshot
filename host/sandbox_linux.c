@@ -584,7 +584,7 @@ static int confined_already(const char *trust, const char **why) {
     return 1;
 }
 
-// doc: docs/dev/reference/architecture.md#the-process-sandbox
+// doc: docs/dev/reference/sandbox.md#what-is-confined
 int hos_sandbox_start(int argc, char **argv) {
     const char *value = getenv("HOS_SANDBOX");
     const int mode = sbx_mode_of(value);

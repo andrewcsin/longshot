@@ -703,7 +703,7 @@ static void inside(void) {
             "player's script mod is held (the game plays without it)", caps);
 }
 
-// doc: docs/dev/reference/architecture.md#the-process-sandbox
+// doc: docs/dev/reference/sandbox.md#windows
 int hos_sandbox_start(int argc, char **argv) {
     const char *value = getenv("HOS_SANDBOX");
     const int mode = sbx_mode_of(value);

@@ -589,7 +589,7 @@ impl Services {
         self.actors.get_mut().answering = any;
     }
 
-    fn hook_drop(&self, id: &ModId, cb: CallbackId) -> Option<LiveKey> {
+    fn actor_hook_drop(&self, id: &ModId, cb: CallbackId) -> Option<LiveKey> {
         let mut s = self.actors.borrow_mut();
         let i = s.hooks.iter().position(|h| &h.owner == id && h.cb == cb)?;
         Some(s.hooks.remove(i).live)
@@ -1116,7 +1116,7 @@ impl ActorsApi for Services {
         }
         let owner = id.clone();
         let live = self.live_add(main, &id, format!("an answer hook ({})", query.name()), move |s, _| {
-            s.hook_drop(&owner, r#fn);
+            s.actor_hook_drop(&owner, r#fn);
         });
         self.actors.borrow_mut().hooks.push(Hook { owner: id, cb: r#fn, query: q, filter: f, live });
         Ok(())

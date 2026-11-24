@@ -197,10 +197,16 @@ pub fn line_value(s: &SettingSpec, text: &str) -> Option<J> {
 }
 
 /// A setting's value published for site handlers on game threads: an atomic copy the service stores on each change.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Published<T> {
     bits: AtomicU64,
     _t: std::marker::PhantomData<fn() -> T>,
+}
+
+impl<T> Default for Published<T> {
+    fn default() -> Self {
+        Self { bits: AtomicU64::new(0), _t: std::marker::PhantomData }
+    }
 }
 
 /// A type a [`Published`] holds: whatever fits 64 bits.
@@ -540,7 +546,7 @@ impl Settings {
             }
             let Some(text) = self.options.line(key) else { continue };
             match line_value(s, &text) {
-                Some(v) if self.put(storage, id, m.version, s, false, Some(&v), true).is_ok() => host_sys::log::info(&format!(
+                Some(v) if self.put(storage, id, m.version, s, Kept::Mod, Some(&v), true).is_ok() => host_sys::log::info(&format!(
                     "mods: {id}: its setting {} takes the options file's {key}= once, as its first value",
                     s.id
                 )),
@@ -581,7 +587,7 @@ impl Settings {
             Some(Ok(v)) => Some(v),
             Some(Err(_)) => return false,
         };
-        match self.put(storage, id, m.version, &s, false, v.as_ref(), true) {
+        match self.put(storage, id, m.version, &s, Kept::Mod, v.as_ref(), true) {
             Err(e) => {
                 host_sys::log::warn(&format!("mods: {id}: the setting {key} was not changed: {}", e.message));
                 false

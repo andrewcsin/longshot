@@ -715,7 +715,7 @@ mod tests {
 
     #[test]
     fn prompts_are_capped_per_mod() {
-        let mut p = Perms::new();
+        let p = Perms::new();
         for i in 0..=PROMPTS_PER_MOD {
             let ask = BTreeSet::from([format!("p{i}")]);
             let r = p.lock().queue(PromptKind::Request, "a/b", ask, None);

@@ -499,10 +499,10 @@ mod tests {
         // (the deny list and the ranges are kept here as consts; the schema's own are generated into the bindings:
         //  the two must say the same)
         let mut deny: Vec<&str> = DENY.to_vec();
-        let mut gen: Vec<&str> = crate::bindings::FLAG_DENY.to_vec();
+        let mut generated: Vec<&str> = crate::bindings::FLAG_DENY.to_vec();
         deny.sort_unstable();
-        gen.sort_unstable();
-        assert_eq!(deny, gen);
+        generated.sort_unstable();
+        assert_eq!(deny, generated);
         assert_eq!(RANGES.len(), crate::bindings::FLAG_RANGES.len());
         for g in &crate::bindings::FLAG_RANGES {
             let r = range_of(g.flag).unwrap_or_else(|| panic!("{} has no range here", g.flag));

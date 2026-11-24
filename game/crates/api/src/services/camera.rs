@@ -274,7 +274,9 @@ impl Services {
             }
             h
         };
-        let key = self.live_add(main, &id, "a pause (game.pause)".into(), move |s, main| s.pause_give(main, &id, h));
+        let key = self.live_add(main, &id, "a pause (game.pause)".into(), move |s, main| {
+            s.pause_give(main, &id, h);
+        });
         if let Some(k) = self.camera.borrow_mut().pauses.get_mut(cx.mod_id, h) {
             *k = key;
         }

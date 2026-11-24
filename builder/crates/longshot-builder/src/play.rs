@@ -184,12 +184,40 @@ pub fn run(
             false,
             false,
         );
+    } else if shaders_to_prepare(&folder, &o) {
+        // (an update that only prepares the shaders again: a driver update, another GPU. Minutes, said)
+        say(
+            "Longshot is preparing the shaders for your graphics driver (a few minutes). The game starts by itself when \
+             it's done.",
+            false,
+            false,
+        );
     }
     if let Err(text) = run_build(&o, Format::Text) {
+        // (an update that failed leaves the folder's game as it was, whole (the swap puts in all or nothing): said,
+        // then played. A folder never built has none)
+        let program = game_program(&folder);
+        if game.is_none() && Record::read(&folder).is_ok() && program.is_file() {
+            say(&format!("{text}\n\nThe game wasn't updated: Longshot starts the version you had."), true, true);
+            return start(&program, &rest);
+        }
         say(&text, true, true);
         return FAILED;
     }
     start(&game_program(&folder), &rest)
+}
+
+/// Whether this update will prepare the shaders again (its key no longer the folder's: a driver update, another
+/// GPU), as the build's shader step decides it, with no Vulkan call.
+fn shaders_to_prepare(folder: &Path, o: &BuildOptions) -> bool {
+    let program = game_program(folder);
+    let windows = program.extension().is_some_and(|e| e == "exe");
+    let Some(dir) = program.parent() else { return false };
+    let level = o
+        .compile_shaders
+        .or_else(|| build_driver::folder::folder_compile_shaders(folder))
+        .unwrap_or(build_driver::CompileShaders::Most);
+    o.prepare_shaders && build_driver::shaders::would_prepare(dir, windows, level, build_driver::env)
 }
 
 /// Starts the game at `program` in its folder with `args`: its exit status (on Linux this process becomes the game).

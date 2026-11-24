@@ -364,10 +364,12 @@ no arguments. So the zip holds longshot-builder once, as `Longshot.exe` on Windo
   `update` quietly (a few seconds when nothing changed; the log in `Longshot/logs/longshot_update.log`), then starts
   `Longshot/longshot` in that folder with every argument it was given, and its exit status is the game's (on Linux the
   game replaces it). `--game <copy>` builds from that copy first, keeping the folder's upscalers. A folder never built,
-  with no copy given, exits 120; a build, an update or a start that failed exits 121. Both are said in a message box
-  (Windows; zenity or kdialog on Linux, when there), except in RecompLauncher's Big Picture mode, and `exit_codes`
-  explain them; `folders.logs` is the game folder's `logs/`. A long build (the first, or the first of a new release) is
-  said in a box that stays while it goes on.
+  with no copy given, exits 120; a build or a start that failed exits 121. An update that failed of a folder that has
+  its game says why and then starts the game it had (the swap puts in all of a build or none, so that game is whole).
+  Both are said in a message box (Windows; zenity or kdialog on Linux, when there), except in RecompLauncher's Big
+  Picture mode, and `exit_codes` explain them; `folders.logs` is the game folder's `logs/`. A long build (the first,
+  or the first of a new release) is said in a box that stays while it goes on, and so is an update that prepares the
+  shaders again (a driver update, another GPU: `shaders::would_prepare`).
 - **No console on Windows**: the zip's `Longshot.exe` is the full file with its PE subsystem made a windowed one's (2,
   not 3: `windowed` in `release_cmd.rs`), so nothing opens a console when it starts, and it gives what it starts (the
   compilers, the shader preparation) a hidden console of its own (build-core's `hidden_console`). Its standard handles

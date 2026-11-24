@@ -9,10 +9,11 @@
 //! - [`options`]: what a build is asked (the game, the folder, the player's choices);
 //! - [`layout`]: the per-user cache, a work folder per game folder, the stores every work folder shares;
 //! - [`folder`]: the game folder's checks, the files swapped in, its own files and its record for `update`;
+//! - [`play`]: the version folder players start Longshot from, a profile's profile.json, the fast check and play;
 //! - [`verify`]: a game folder checked against what the builder put there, and repaired;
 //! - [`times`], [`log`]: the builds' times and the run log.
 //!
-//! Everything it says goes through build-core's [`build_core::report::Reporter`]: JSON Lines with `--json`, text for
+//! Everything it says goes through build-core's [`build_core::report::Reporter`]: JSON Lines with `--output json`, text for
 //! a person otherwise (docs/dev/reference/build-events.md).
 
 pub mod assets;
@@ -24,6 +25,7 @@ pub mod layout;
 pub mod log;
 pub mod options;
 pub mod perf;
+pub mod play;
 pub mod read;
 pub mod redact;
 pub mod runtimes;

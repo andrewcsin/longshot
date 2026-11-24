@@ -96,9 +96,10 @@ python -I scripts/dev.py packs warm ../base-main --run "<command that plays {run
 python -I scripts/dev.py packs run [--tree <checkout>] -- <longshot-builder args>  # that checkout's longshot-builder, with the tree and the store
 ```
 
-- `dev.py packs --json <subcommand> ...` (or `LONGSHOT_BUILD_JSON=1`) runs longshot-builder with `--json`: its
+- `dev.py packs --json <subcommand> ...` (or `LONGSHOT_BUILD_JSON=1`) runs longshot-builder with `--output json`: its
   [events](reference/build-events.md) are stdout as it wrote them, error codes and all (what the Test Farm reads);
-  everything else goes to stderr.
+  everything else goes to stderr. Without it, dev.py runs longshot-builder with `--output text`: never a window or a
+  message box ([output](reference/build.md#output)).
 - `--game` is a .nup, or a dump folder with `romfs/` and `exefs/`. A pack is built in one work folder the base keeps,
   `<base>/pack-work`; its objects come from the store, so a pack compiles only what its change touched.
 
@@ -513,7 +514,7 @@ A change to the lifter, the compile flags, the shader preparation or `tools.lock
    `SHA256SUMS.sig` beside it). A build of your own: `longshot-builder dev release sources`, then `python -I
    scripts/longshot_builder.py build --sources <pack>` ([releases](reference/releases.md#tools)).
 3. Run `longshot-builder-<v>-<platform> build --game <your .nup> --out <new folder> --language en-US --compile-shaders
-   most --json`, keeping the events. Its first step unpacks what it carries (about 2 s), in the `tools` stage's time.
+   most --output json`, keeping the events. Its first step unpacks what it carries (about 2 s), in the `tools` stage's time.
 4. Read the times: each stage from its `stage` event to the next, the whole build and the compile from the `done`
    event (`seconds`, `compile_seconds`), the shader preparation from the `shaders` stage to the end. The work
    folder's `build_times.json` keeps each build's stages, and `build/compile_state.json` each unit's compile time.

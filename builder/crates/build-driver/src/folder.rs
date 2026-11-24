@@ -660,7 +660,7 @@ pub fn read_addresses(path: &Path) -> BTreeMap<String, String> {
 /// from.
 pub const RECORD_FILE: &str = "longshot_build.json";
 /// The record's names in a game folder an earlier development builder made (`longshot_builder.json`, then for a while
-/// `longshot.json`, which is now an instance's definition, beside the game folder: crate::instance): read in this order
+/// `longshot.json`, a name the game folder's record no longer has): read in this order
 /// when [`RECORD_FILE`] is missing, and removed when the record is next written (only one that is a record).
 pub const OLD_RECORD_FILES: [&str; 2] = ["longshot_builder.json", "longshot.json"];
 /// Every name the record of a game folder can have, the current one first.
@@ -689,6 +689,78 @@ pub struct Record {
     /// earlier builder (its first build now gives it one).
     #[serde(default)]
     pub id: String,
+    /// What play's fast check compares with now (crate::play::check): written by a build or an update for a profile
+    /// (play, `build`/`update --profile`); none from one without, which the next play updates again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stamp: Option<Stamp>,
+    /// The launcher that built the folder (`--launcher <kind>=<program>`), kept by an update: what the game opens to
+    /// change its mods. None: a build from a command line or by RecompLauncher's own program.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launcher: Option<Launcher>,
+}
+
+/// The stamp of a game folder's last build for a profile (the record's `stamp`): each part a string compared whole.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stamp {
+    /// The builder that made it: its release and source, or a developer's build's own (longshot-builder's main.rs).
+    pub builder: String,
+    /// The key of what of the profile decides the build: its copy and upscalers (crate::play::Profile::key).
+    pub profile: String,
+    /// The player's copy's size, time and file (crate::play::game_stamp).
+    pub game: String,
+    /// The mods that need a build, when the Mod API gives their stamp (crate::play::mods_stamp).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mods: Option<String>,
+}
+
+/// The launcher that built a game folder (`--launcher <kind>=<program>`; the record's `launcher`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Launcher {
+    /// Which launcher.
+    pub kind: LauncherKind,
+    /// Its program, absolute (where it was then: whoever starts it checks it is still there).
+    pub program: PathBuf,
+}
+
+/// The launchers a game folder can be built by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LauncherKind {
+    /// Longshot Launcher (LongshotLauncher): takes `--page <page> --game-folder <folder>`.
+    #[serde(rename = "longshot-launcher")]
+    LongshotLauncher,
+    /// RecompLauncher.
+    #[serde(rename = "recomplauncher")]
+    RecompLauncher,
+}
+
+impl LauncherKind {
+    /// Its name, in the record and on the command line.
+    pub fn name(self) -> &'static str {
+        match self {
+            LauncherKind::LongshotLauncher => "longshot-launcher",
+            LauncherKind::RecompLauncher => "recomplauncher",
+        }
+    }
+}
+
+impl Launcher {
+    /// `--launcher`'s value, `<kind>=<program>`: the kind one of [`LauncherKind`]'s names, the program made absolute
+    /// (from the current folder). The error's text otherwise.
+    pub fn parse(text: &str) -> std::result::Result<Launcher, String> {
+        let kinds = [LauncherKind::LongshotLauncher, LauncherKind::RecompLauncher];
+        let names = || kinds.iter().map(|k| k.name()).collect::<Vec<_>>().join(" or ");
+        let Some((kind, program)) = text.split_once('=') else {
+            return Err(format!("--launcher: {text:?} is not <kind>=<program> (the kind {})", names()));
+        };
+        let Some(kind) = kinds.into_iter().find(|k| k.name() == kind) else {
+            return Err(format!("--launcher: {kind:?} is not {}", names()));
+        };
+        if program.is_empty() {
+            return Err("--launcher: the launcher's program is missing after the =".into());
+        }
+        let program = PathBuf::from(program);
+        Ok(Launcher { program: std::path::absolute(&program).unwrap_or(program), kind })
+    }
 }
 
 /// A vendor's license accepted for the files of one pin.
@@ -838,6 +910,8 @@ impl Record {
             user: user.map(Path::to_path_buf),
             accepted: Vec::new(),
             id: String::new(),
+            stamp: None,
+            launcher: None,
         }
     }
 
@@ -1024,6 +1098,24 @@ mod tests {
     }
 
     #[test]
+    fn the_launcher_is_a_kind_and_its_program() {
+        let l = Launcher::parse("longshot-launcher=/opt/L/longshot-launcher").unwrap();
+        assert_eq!(l, Launcher { kind: LauncherKind::LongshotLauncher, program: "/opt/L/longshot-launcher".into() });
+        assert_eq!(Launcher::parse("recomplauncher=/i/R").unwrap().kind, LauncherKind::RecompLauncher);
+        let rel = Launcher::parse("recomplauncher=R.exe").unwrap();
+        assert!(rel.program.is_absolute() && rel.program.ends_with("R.exe"), "made absolute");
+        for bad in ["steam=/s", "longshot-launcher", "longshot-launcher=", "Recomplauncher=/x"] {
+            assert!(Launcher::parse(bad).unwrap_err().starts_with("--launcher"), "{bad}");
+        }
+        // (in the record, by its kind's name)
+        let mut rec = Record::new("v1", &GameSource::Nup("/g/x.nup".into()), &[], None);
+        rec.launcher = Some(l);
+        let json: serde_json::Value = serde_json::to_value(&rec).unwrap();
+        assert_eq!(json["launcher"]["kind"], "longshot-launcher");
+        assert!(serde_json::to_value(Record::new("v1", &rec.game, &[], None)).unwrap().get("launcher").is_none());
+    }
+
+    #[test]
     fn a_record_of_an_old_name_is_read_and_written_again_under_the_new_one() {
         assert_eq!(RECORD_FILE, "longshot_build.json");
         let d = scratch("record-old-name");
@@ -1046,7 +1138,7 @@ mod tests {
             std::fs::write(out.join(old), serde_json::to_vec(&older).unwrap()).unwrap();
             assert_eq!(Record::read(&out).unwrap().builder, "v1", "{old}");
         }
-        // (a longshot.json that is no record, an instance's definition: not read as one, and never removed)
+        // (a longshot.json that is no record (someone else's file): not read as one, and never removed)
         let _ = std::fs::remove_dir_all(&out);
         std::fs::create_dir_all(&out).unwrap();
         std::fs::write(out.join("longshot.json"), br#"{"v":1,"game":"/g/x.nup"}"#).unwrap();

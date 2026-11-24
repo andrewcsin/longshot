@@ -747,8 +747,8 @@ def test_env_upscalers():
 
 
 def test_json(d):
-    """`dev.py packs --json` (or LONGSHOT_BUILD_JSON=1): longshot-builder is run with --json and its event lines reach stdout
-    as it wrote them, this script's own lines going to stderr; without it, the text output is as it was"""
+    """`dev.py packs --json` (or LONGSHOT_BUILD_JSON=1): longshot-builder is run with --output json and its event lines reach
+    stdout as it wrote them, this script's own lines going to stderr; without it, with --output text (never a window)"""
     import subprocess
     if os.name == "nt":
         return
@@ -765,11 +765,11 @@ def test_json(d):
     lines = on.stdout.splitlines()
     check("one event line on stdout, as the builder wrote it: %r" % on.stdout,
           len(lines) == 1 and json.loads(lines[0])["code"] == "nup_moved")
-    check("the builder was asked for JSON", lines[0].rstrip('"}').endswith("--json"))
+    check("the builder was asked for JSON", lines[0].rstrip('"}').endswith("--output json"))
     check("this script's own lines on stderr", on.stderr.startswith("+ ") and "+ " not in on.stdout)
     off = run(False)
     check("without --json: the command line on stdout, the builder asked for text",
-          off.stdout.startswith("+ ") and "--json" not in off.stdout)
+          off.stdout.startswith("+ ") and "--output text" in off.stdout and "--output json" not in off.stdout)
     # (the switch: the option, or the variable)
     parsed = dev.parser().parse_args(["packs", "--json", "base", "x", "--game", "g"])
     check("--json parses before the subcommand", packs.json_wanted(parsed))

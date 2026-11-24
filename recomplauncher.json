@@ -24,6 +24,10 @@
     "program": [
       "Longshot.exe",
       "Longshot.x86_64"
+    ],
+    "args": [
+      "--profile",
+      "{config}/Longshot"
     ]
   },
   "prepare": {
@@ -35,12 +39,13 @@
       "build",
       "--game",
       "{input:game}",
-      "--out",
-      "{install}/Longshot",
-      "--progress-lines"
+      "--profile",
+      "{config}/Longshot",
+      "--output",
+      "recomplauncher"
     ],
     "done": [
-      "{install}/Longshot/longshot_build.json"
+      "{install}/builds/default/longshot_build.json"
     ],
     "label": "Building the game (10 to 20 minutes the first time)",
     "options": [
@@ -86,7 +91,7 @@
   },
   "exit_codes": {
     "120": "Longshot isn't built yet. Set it up with Easy Setup on the game's page, which builds it from your copy of the game.",
-    "121": "Longshot couldn't build or update the game, or start it. The reason is in Longshot/logs/longshot_update.log in the game's folder."
+    "121": "Longshot couldn't build or update the game, or start it. The reason is in builds/default/logs/longshot_update.log in the game's folder."
   },
   "config": [
     {
@@ -94,14 +99,14 @@
       "format": "ini",
       "file": [
         {
-          "path": "{install}/Longshot/longshot_options.ini"
+          "path": "{config}/Longshot/saves/longshot_options.ini"
         }
       ]
     }
   ],
   "saves": [
-    "{install}/Longshot/user/save",
-    "{install}/Longshot/user/mouse_sens.txt",
+    "{config}/Longshot/saves/save",
+    "{config}/Longshot/saves/mouse_sens.txt",
     "{local}/longshot/save",
     "{local}/longshot/mouse_sens.txt",
     "{config}/Longshot/save",
@@ -110,8 +115,8 @@
   "folders": {
     "saves": [
       {
-        "path": "{install}/Longshot/user/save",
-        "if": "{install}/Longshot/user/save"
+        "path": "{config}/Longshot/saves/save",
+        "if": "{config}/Longshot/saves/save"
       },
       {
         "path": "{local}/longshot/save",
@@ -122,17 +127,17 @@
         "if": "{config}/Longshot/save"
       },
       {
-        "path": "{install}/Longshot"
+        "path": "{config}/Longshot/saves"
       }
     ],
     "game": [
       {
-        "path": "{install}/Longshot"
+        "path": "{install}/builds/default"
       }
     ],
     "logs": [
       {
-        "path": "{install}/Longshot/logs"
+        "path": "{install}/builds/default/logs"
       }
     ]
   },

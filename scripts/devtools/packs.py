@@ -44,9 +44,10 @@ the runtime, so the game and the renderer always match (MKWVK_API_VERSION). Two 
 build one pack of both branches. base, pack, rt and warm hold DIR/dev_packs.busy while they run, so a second job on a base
 is refused. base.json, pack.json and a runtime's dev_packs.json are read by the Test Farm too.
 
---json (before the subcommand: dev.py packs --json base ...), or LONGSHOT_BUILD_JSON=1: longshot-builder runs with --json and
-its event lines (docs/dev/reference/build-events.md: an error's code among them) are this command's stdout as it wrote them;
-this script's own lines, cargo's and the game's go to stderr. Without it, the output is text as before.
+--json (before the subcommand: dev.py packs --json base ...), or LONGSHOT_BUILD_JSON=1: longshot-builder runs with --output
+json and its event lines (docs/dev/reference/build-events.md: an error's code among them) are this command's stdout as it wrote them;
+this script's own lines, cargo's and the game's go to stderr. Without it, longshot-builder runs with --output text: never a
+window or a message box (docs/dev/reference/build.md, "Output").
 """
 import argparse
 import hashlib
@@ -405,6 +406,15 @@ def replace_program(new, keep):
 # (`dev.py packs --json`, or LONGSHOT_BUILD_JSON=1: longshot-builder's events as JSON lines on stdout, as it writes them, for
 # the Test Farm to read its error codes; this script's own lines go to stderr then)
 JSON = False
+# (longshot-builder's commands that take --output: every one that builds, plays or says events)
+OUTPUT_COMMANDS = ("build", "update", "check", "image", "index", "lift", "compile", "prepare", "share", "sources",
+                   "perf-report", "stamps", "play", "verify")
+
+
+def output_args(json_events=None):
+    """longshot-builder's --output for dev tooling: json when its events are read (JSON, or json_events), else text, so
+    nothing a developer, a job or the Test Farm runs opens a window"""
+    return ["--output", "json" if (JSON if json_events is None else json_events) else "text"]
 
 
 def say(*args, **kw):
@@ -439,7 +449,7 @@ def folder_compile_level(game):
 
 
 def run_events(cmd, cwd):
-    """longshot-builder cmd (with --json) run in cwd, its events said as they come: on stdout as it wrote them with JSON,
+    """longshot-builder cmd (with --output json) run in cwd, its events said as they come: on stdout as it wrote them with JSON,
     else their text through say. Returns its exit status and the events read"""
     say("+ " + " ".join(cmd), flush=True)
     events = []
@@ -470,7 +480,7 @@ def prepare(game, program, required=True):
         why = "a Windows game built on Linux"
         say("the shaders were not prepared now (%s): the game prepares them at its first start" % why, flush=True)
         return why
-    cmd = [program, "prepare", game, "--compile-shaders", folder_compile_level(game) or "most", "--json"]
+    cmd = [program, "prepare", game, "--compile-shaders", folder_compile_level(game) or "most"] + output_args(True)
     try:
         code, events = run_events(cmd, game)
     except OSError as e:   # (longshot-builder could not start)
@@ -523,7 +533,7 @@ def longshot_builder(program, tree, b, work, game):
     run([program, "build", "--game", b["game_source"], "--out", game, "--work", work, "--store", store(), "--root", tree,
          "--language", b.get("language", "en-US"), "--upscaler", ",".join(upscalers) or "none", "--no-prepare-shaders"]
         + (["--accept-licenses", ",".join(licenses)] if licenses else []) + setting_flags(os.environ)
-        + (["--json"] if JSON else []), tree, events=True)
+        + output_args(), tree, events=True)
 
 
 def read_base(d):
@@ -1049,8 +1059,8 @@ def cmd_run(a):
         # --tree names another)
         env = build.environment(quiet=True, tree=tree)
         args += setting_flags(env, args)
-    if JSON and "--json" not in args:
-        args.append("--json")
+    if args[0] in OUTPUT_COMMANDS and not any(x == "--output" or x.startswith("--output=") for x in args):
+        args += output_args()
     say("+ " + " ".join([program] + args), flush=True)
     if args[0] in RUNS_IN_TREE:
         # (a build through the PC's job queue, `mise run build` and `build-dev` too; directly inside a job already)

@@ -47,7 +47,21 @@ When you report a problem, say the exact version: it's on the launcher's home pa
 Each version also ships a file for [RecompLauncher](https://recomplauncher.com)
 (`longshot-builder-<version>-<system>-recomplauncher.zip`). It only finds releases on GitHub, so for now add a downloaded
 one to it by hand. The game reads your `.nup` where it is: keep it there. The program to start is `Longshot.exe`
-(`Longshot.x86_64` on Linux): it brings the game up to date and starts it, so a shortcut or a Steam entry points there.
+(`Longshot.x86_64` on Linux): it brings the game up to date when it must and starts it, so a shortcut or a Steam entry
+points there.
+
+### The folder you start Longshot from
+
+Longshot's own folder (RecompLauncher's, or any folder you put a release's program in as `Longshot.exe` or
+`Longshot.x86_64`) holds the program you start, the game it builds in `builds/default/`, and its cache in `cache/`, so
+you can move or delete the whole folder. Your copy of the game and your saves are in your **profile**: `profile/`
+beside the program unless something starts it with `--profile <folder>` (RecompLauncher uses `%APPDATA%\Longshot`, or
+`~/.config/Longshot` on Linux). The first time, start the program with your copy, `Longshot.exe --game "D:\Games\Ocarina
+of Time.nup"` (RecompLauncher's Easy Setup does it for you); it builds the game (10 to 20
+minutes) and starts it. After that it starts the game at once, unless a new release, a new graphics driver or a moved
+copy of the game needs a build first. Starting `builds/default/longshot.exe` yourself does the same: it hands over to
+`Longshot.exe`. Your saves from before (the game folder's `user` folder, or `%APPDATA%\Longshot\save`,
+`~/.local/share/longshot/save`) are copied into the profile's `saves/` the first time, and kept where they were.
 ## Where the files go
 
 The build reads your game and never changes it.

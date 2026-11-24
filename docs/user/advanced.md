@@ -65,7 +65,10 @@ The switches worth knowing as a player are on the pages that need them ([common 
 ## Start the game from the command line
 
 The game itself is `longshot.exe` on Windows and `longshot` on Linux, in the game folder (in its `bin` folder, if an
-older version's builder made the folder).
+older version's builder made the folder). In Longshot's own folder (`builds/default/` beside `Longshot.exe`), starting
+the game hands over to `Longshot.exe`, which checks the game is up to date and starts it with your profile: start
+`Longshot.exe` there, with the game's arguments after `--` (`Longshot.exe -- --romfs D:\romfs`). An exit status of 122
+from the game asks `Longshot.exe` to build it again ([updates and saves](updates-and-saves.md#the-folder-you-start-longshot-from)).
 
 | Argument | What it does |
 |---|---|

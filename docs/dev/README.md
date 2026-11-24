@@ -20,7 +20,7 @@ How each part is implemented.
 | [The build](reference/build.md) | running `longshot-builder`: its commands and options, build switches, the compiler memory gate, the guest profile, build times, errors by code |
 | [The builder](reference/builder.md) | how `longshot-builder` works: its crates, the lift and its mid IR, units, gen/, the compile, the stores, the runtime, its checks |
 | [Shader preparation](reference/shader-preparation.md) | what a build's `--prepare-shaders` run does, its journal, the supervisor that starts it again past a shader the driver dies or hangs in |
-| [Builder events](reference/build-events.md) | what `longshot-builder --json` tells a launcher: the events, the error codes, the exit status |
+| [Builder events](reference/build-events.md) | what `longshot-builder --output json` tells a launcher: the events, the error codes, the exit status |
 | [Switches](reference/switches.md) | how the game reads switches, the options file, and the switches developers use |
 | [Profiling](reference/profiling.md) | the profiling mode, frame trace, Tracy's zones, draw and performance statistics, the readers |
 | [Control bridge](reference/control-bridge.md) | driving a running game from tools and tests: the protocol and `longshot_ctl.py` |

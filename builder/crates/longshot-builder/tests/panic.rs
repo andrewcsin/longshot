@@ -10,7 +10,7 @@ use std::path::Path;
 
 fn run(home: &Path, log: &Path, after_done: bool) -> (Option<i32>, String) {
     let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_longshot-builder"));
-    c.args(["panic-test", "--json", "--log"]).arg(log).env("HOME", home).env("USERPROFILE", home);
+    c.args(["panic-test", "--output", "json", "--log"]).arg(log).env("HOME", home).env("USERPROFILE", home);
     if after_done {
         c.args(["--game", "x"]);
     }

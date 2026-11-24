@@ -64,10 +64,11 @@ candidate tag (`vX.Y.Z-rc.N`) is on no channel.
 
 ### What the version protects
 
-The public surface is the command line of `longshot-builder`, `longshot-builder --json`'s events and
+The public surface is the command line of `longshot-builder`, `longshot-builder --output json`'s events and
 error codes ([builder events](build-events.md)), the `RX_` and `HOS_` switches, `longshot_options.ini`,
 `longshot_env.txt`, the files a build writes into a game folder (`language.txt`, `longshot_version.txt`,
-`longshot_build.json`, `longshot_romfs.idx`), saves, the release files' names, the manifest's format, `SHA256SUMS` and the format of
+`longshot_build.json`, `longshot_romfs.idx`), the version folder's layout (`builds/`, `cache/`, `profile/`), the keys of
+`profile.json` the builder reads (`game`, `upscalers`), the game's exit status 122 (a build asked for), saves, the release files' names, the manifest's format, `SHA256SUMS` and the format of
 `longshot_log.txt`. C sources and internal headers are not an API.
 
 ### Where the version shows
@@ -282,7 +283,7 @@ nothing of the player's PC stands in for them, not even its own `RX_CPM` or `LON
 into a checkout the same way (`mise run tools`, or `cargo run --release -p longshot-builder -- dev tools install .
 --system linux-x64`: `tools/`, git-ignored), or lets `dev.py` install
 them into its `tools-store/`, shared by every checkout (named with `LONGSHOT_OWN_TOOLS=1`). `longshot-builder stamps
-[--json]` prints the compiler's stamp (of the compiler, sysroot and `cpm` lines) and the shader translator's, which a
+[--output json]` prints the compiler's stamp (of the compiler, sysroot and `cpm` lines) and the shader translator's, which a
 launcher keys shader caches by (the [`stamps` event](build-events.md#the-events)); a build writes both into the game
 folder's `longshot_version.txt`.
 
@@ -359,50 +360,61 @@ player adds the zip to it by hand.
 RecompLauncher's [Recomp Standards](https://github.com/elripalda/RecompLauncher/blob/main/docs/DEVELOPERS.md#recomp-standards)
 ask for one program, the one players start, that builds the game when it must and then runs it, and that is not named
 a builder: with Easy Setup off, and from a shortcut or a Steam entry, RecompLauncher starts the release's program with
-no arguments. So the zip holds longshot-builder once, as `Longshot.exe` on Windows and `Longshot.x86_64` on Linux (not
-`Longshot`: that is the game folder's name beside it), and `start` and `prepare` both run it:
+its `start` arguments. So the zip holds longshot-builder once, as `Longshot.exe` on Windows and `Longshot.x86_64` on
+Linux, and `start` and `prepare` both run it. The install folder is a version folder
+([play](build.md#play-the-version-folder-and-the-profile)), and the player's profile is `{config}/Longshot`
+(`%APPDATA%\Longshot` on Windows, where the game kept its saves before; `~/.config/Longshot` on Linux):
 
-| In the install | What it is |
+| Where | What it is |
 |---|---|
-| `Longshot.exe` / `Longshot.x86_64` | longshot-builder: the program players start, and the build step |
-| `recomplauncher.json` | this profile |
-| `Longshot/` | the game folder the build makes: the game (`longshot`, `longshot.exe`), its record, `user/`, `logs/` |
+| `{install}/Longshot.exe` / `Longshot.x86_64` | longshot-builder: the program players start, and the build step |
+| `{install}/recomplauncher.json` | this profile of RecompLauncher's |
+| `{install}/builds/default/` | the game folder the build makes: the game (`longshot`, `longshot.exe`), its record, `logs/` |
+| `{install}/cache/` | the builder's cache (tools, work folders, stores), the version folder's own |
+| `{config}/Longshot/profile.json` | the player's profile: the copy (`game`) and the upscalers, beside the Mod API's keys |
+| `{config}/Longshot/saves/` | the game's user folder (from `LONGSHOT_PROFILE`): `save/`, `longshot_options.ini`, `mouse_sens.txt` |
 
-- **Play** (`start`, no arguments): by those names and no command, longshot-builder plays (`src/play.rs`, or
-  `longshot-builder play` by any name). It finds `Longshot/` beside itself; when the folder has its record, it runs
-  `update` quietly (a few seconds when nothing changed; the log in `Longshot/logs/longshot_update.log`), then starts
-  `Longshot/longshot` in that folder with every argument it was given, and its exit status is the game's (on Linux the
-  game replaces it). `--game <copy>` builds from that copy first, keeping the folder's upscalers. A folder never built,
-  with no copy given, exits 120; a build or a start that failed exits 121. An update that failed of a folder that has
-  its game says why and then starts the game it had (the swap puts in all of a build or none, so that game is whole).
-  Both are said in a message box (Windows; zenity or kdialog on Linux, when there), except in RecompLauncher's Big
-  Picture mode, and `exit_codes` explain them; `folders.logs` is the game folder's `logs/`. A long build (the first,
-  or the first of a new release) is said in a box that stays while it goes on, and so is an update that prepares the
-  shaders again (a driver update, another GPU: `shaders::would_prepare`).
+- **Play** (`start`: `Longshot.exe --profile {config}/Longshot`): longshot-builder plays (`src/play.rs`,
+  `build_driver::play`): the fast check, `update` only when it says so (the log in
+  `builds/default/logs/longshot_update.log`), then `builds/default/longshot` with every other argument and
+  `LONGSHOT_PROFILE` in its environment (the game's saves folder is the profile's `saves/`). It waits for the game and its exit status is the game's; the game's
+  122 (it needs a build) is an update and a new start. A profile with no copy and none chosen exits 120; a build or a
+  start that failed exits 121. An update that failed of a folder that has its game says why and then starts the game it
+  had (the swap puts in all of a build or none, so that game is whole). Both are said in a message box (Windows; zenity
+  or kdialog on Linux, when there) when the output is `user` (never in RecompLauncher's Big Picture mode:
+  [output](build.md#output)), and `exit_codes` explain them; `folders.logs` is the game folder's `logs/`.
+  RecompLauncher's placeholders are taken in `start.args` as in `prepare.args`; should a
+  RecompLauncher take none there, `start` with no arguments still plays, with `profile/` beside the program.
 - **No console on Windows**: the zip's `Longshot.exe` is the full file with its PE subsystem made a windowed one's (2,
   not 3: `windowed` in `release_cmd.rs`), so nothing opens a console when it starts, and it gives what it starts (the
-  compilers, the shader preparation) a hidden console of its own (build-core's `hidden_console`). Its standard handles
-  stay the ones it was given, so `prepare`'s lines still reach RecompLauncher and the game, given none, writes its log
-  file. That one field is all that differs from the full file.
+  compilers, the shader preparation) a hidden console of its own (build-core's `hidden_console`). Started from a
+  console (a developer's terminal), it joins that one instead (`AttachConsole(ATTACH_PARENT_PROCESS)`), so what it says
+  shows there. Its standard handles stay the ones it was given, so `prepare`'s lines still reach RecompLauncher and the
+  game, given none, writes its log file. That one field is all that differs from the full file. The release's main
+  file (`longshot-builder-<v>-windows-x64.exe`) stays a console program: developers, CI and a launcher reading `--output json`
+  run it as one, and a console program's start waits in a terminal while a windowed one's returns at once. A launcher
+  that makes a version folder players start puts the windowed `Longshot.exe` there: the RecompLauncher zip's, or the
+  main file with that one field (2 bytes at the PE header's offset + 92) set to 2.
 - **The game files** are its input `game`: the .nup (or a dump's folder), checked by its build ID. The game reads the
   .nup where it is, so it must stay there; nothing of it is copied, and there is no `keeps_copy`.
-- **The build** (`prepare`) is `Longshot.exe build --game <copy> --out <install>/Longshot --progress-lines` (a builder
-  command, so by that name too it builds):
-  RecompLauncher reads `progress <0..1> <the step>` and `error <text>` lines on stdout (`--progress-lines`, build-core's
+- **The build** (`prepare`) is `Longshot.exe build --game <copy> --profile {config}/Longshot --output recomplauncher` (a builder
+  command, so by that name too it builds): the profile's `profile.json` written (its copy and upscalers), then
+  `{install}/builds/default` built with the stamp the fast check compares.
+  RecompLauncher reads `progress <0..1> <the step>` and `error <text>` lines on stdout (`--output recomplauncher`, build-core's
   `Format::Lines`; the build to 0.9 of the bar, the shader preparation the rest), and every other line is the log's.
-  The work folder and the stores are longshot-builder's own per-user cache (`~/.cache/longshot-builder`, or
-  `--cache`), shared with every other game folder on the PC. A build of a folder it built before keeps what did
+  The work folder and the stores are in the version folder's `cache/` (the program carries its pack: [where things
+  are](build.md#where-things-are)). A build of a folder it built before keeps what did
   not change, as `update` does. The ticks add `--upscaler dlss` with `--accept-licenses nvidia`, and `--upscaler xess`
   with `--accept-licenses intel` on Windows: longshot-builder fetches those files itself. The build is finished when
-  the folder has its record, `longshot_build.json` (`done`).
-- **Saves** are the save folders only, `<user>/save` and the mouse sensitivity, on both systems, never the whole data
-  folder: on Linux, `~/.local/share/longshot` also holds the NFC tags, NVIDIA's files and the save backups.
+  the folder has its record, `builds/default/longshot_build.json` (`done`).
+- **Saves** are the save folders only, the profile's `saves/save` and the mouse sensitivity, and the places the game
+  kept them before (`{local}/longshot`, `{config}/Longshot`), never the whole data folder: on Linux, `~/.local/share/longshot` also holds the NFC tags, NVIDIA's files and the save backups.
 - RecompLauncher builds the game again whenever the release it installed changes, so the file ships as it is, with
   nothing stamped per release. It needs RecompLauncher 0.90 Beta 68 or newer (an input's `check`).
 
 What its format cannot say: where the program comes from (RecompLauncher installs the zip it was given: there is no
 download of a release's program by its checksum, nor a delta), and a structured event stream (it reads the lines above,
-not `--json`'s events).
+not `--output json`'s events).
 
 ## One-time setup
 

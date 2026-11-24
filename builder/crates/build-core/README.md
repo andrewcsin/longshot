@@ -6,7 +6,7 @@ keys and the work folder's lock. It sits under every builder crate and holds no 
 
 ## Main parts
 
-- [`src/report.rs`](src/report.rs): `Event`, `Reporter` (shared by every worker), `Format`: JSON Lines with `--json`,
+- [`src/report.rs`](src/report.rs): `Event`, `Reporter` (shared by every worker), `Format`: JSON Lines with `--output json`,
   text for a person otherwise; `VERSION`, the events' `"v"`.
 - [`src/error.rs`](src/error.rs): `Error` (`Error::Player`: the sentence a player reads with a stable code; or a plain
   error with its cause), `IoContext`, `Result`.
@@ -26,7 +26,7 @@ Used by `game-files`, `image`, `lift`, `build-compile`, `build-assets`, `build-d
 
 ## Rules it keeps
 
-- **The events are a launcher's contract.** With `--json` stdout carries the events and nothing else, each line whole
+- **The events are a launcher's contract.** With `--output json` stdout carries the events and nothing else, each line whole
   and flushed at once, from any thread. An error's and a warning's `code` is stable; a change an older reader would
   misread raises `VERSION`. Every event and code a launcher reads is listed in
   [build-events.md](../../../docs/dev/reference/build-events.md).

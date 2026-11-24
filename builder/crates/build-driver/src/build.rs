@@ -145,12 +145,14 @@ pub fn compile_options(p: &Places, upscalers: &[Upscaler], ngx: Option<&Path>) -
     Ok(c)
 }
 
-/// What a link's failure says when its objects are what failed: a symbol no object has (an object of another version,
-/// a lifted file another lift left), or an object the linker can't read (damaged, of another format). Any other
+/// What a link's failure says when its objects are what failed: a symbol no object has, or one two objects have (an
+/// object of another version, a lifted file another lift left), or an object the linker can't read (damaged, of another format). Any other
 /// failure (the linker killed, out of memory, a full disk, a file another program held) says nothing of the objects.
 pub fn objects_at_fault(said: &str) -> bool {
-    const SAYS: [&str; 13] = [
+    const SAYS: [&str; 15] = [
         "undefined symbol",
+        "duplicate symbol",
+        "multiple definition",
         "undefined reference",
         "unresolved external",
         "unknown file type",
@@ -358,7 +360,9 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
             .filter(|u| runtimes::vendors(&[*u], windows, own).iter().any(|v| !o.licenses.contains(v)))
             .collect();
         for u in &dropped {
-            let v = runtimes::vendors(&[*u], windows, own)[0];
+            // (the vendor whose license is the one missing: an upscaler of two vendors names the right one)
+            let vendors = runtimes::vendors(&[*u], windows, own);
+            let v = vendors.iter().copied().find(|v| !o.licenses.contains(v)).unwrap_or(vendors[0]);
             r.warn(
                 "upscaler_dropped",
                 format!(
@@ -877,6 +881,8 @@ mod tests {
         assert!(objects_at_fault("ld.lld: error: undefined symbol: f_80000020"));
         assert!(objects_at_fault("lld-link: error: obj/a.o: is not a COFF file"));
         assert!(objects_at_fault("ld.lld: error: obj/lifted_3.o: file is too short"));
+        assert!(objects_at_fault("ld.lld: error: duplicate symbol: f_80000020"));
+        assert!(objects_at_fault("obj/a.o: multiple definition of `f_80000020'; obj/b.o: first defined here"));
         assert!(!objects_at_fault("clang: error: unable to execute command: Killed"));
         assert!(!objects_at_fault("ld.lld: error: failed to write output 'longshot': No space left on device"));
         assert!(!objects_at_fault("clang: error: linker command failed due to signal (use -v to see invocation)"));

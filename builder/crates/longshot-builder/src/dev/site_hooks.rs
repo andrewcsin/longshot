@@ -404,7 +404,7 @@ int main(void) {
         if !(cfg!(target_arch = "x86_64") && cfg!(target_os = "linux")) {
             return;
         }
-        let tables = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../host/game");
+        let tables = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../game");
         let specs: Vec<Spec> = [
             "h_after=text.letterStep",
             "h_entry=opening.request",

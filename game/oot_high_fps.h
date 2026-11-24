@@ -237,7 +237,7 @@ static inline float oot_takeoff_rest_speed(float vy, float vy0, float step0, flo
 }
 
 /* A driven body's target with last update's shortfall carried. st: the last target given, the game's then, its body and Link's
-   update count then; body: the body (its guest address); update: Link's update count now (host/hos_main.c counts them);
+   update count then; body: the body (its guest address); update: Link's update count now (game/oot_tools.c counts them);
    driven: 1 for Link's body driven to a target above a 60 fps cap on a frame under a 60 fps one (0: the game's target is left
    as it is; the next driven call then comes after a gap); at: the body's position now; target: the game's (the position plus
    this frame's move), changed in place.

@@ -162,7 +162,7 @@ static int tell_more(void) {   /* (the first 60 failures logged) */
 }
 /* The CPU allocations tried again: the call's return address, what the log calls it, its name in the counts, and which of
    HOS_GPU_ALLOC_TEST_FAIL's numbers refuses it (1: the two buffers', 2: the others'). Each is a hook site of
-   host/game/sites.toml, in this order: heap.cpuAlloc, heap.cpuAllocOther, heap.objectAlloc, heap.objectBuffer,
+   game/sites/sites.toml, in this order: heap.cpuAlloc, heap.cpuAllocOther, heap.objectAlloc, heap.objectBuffer,
    heap.objectBufferOther, heap.blockBuffer, heap.blockObject */
 static const struct { uint64_t lr; const char *what, *name; int kind; } SITES[] = {
     {0x80456910ULL, "model buffer", "model buffer (0x8045690c)", 1},     /* f_804566e0: its MatBlock's +200 */
@@ -335,7 +335,7 @@ void hos_oot_heap_retry(Ctx *c, uint64_t heap, uint64_t size, uint64_t align, ui
         return;
     }
     char where[160];
-    const int say = tell();
+    const int say = tell_more();
     if (say) {
         describe(c, heap, where, sizeof where);
         hos_log("oot: %s, %#llx bytes from %s, failed (lr %#llx)", what, (unsigned long long)size, where,

@@ -19,6 +19,7 @@ uint8_t *fake_base;   /* (a64_config.h's A64_HOST_BASE: guest address a is fake_
 static uint8_t *memory;
 static int percent;
 static int rust_stores;   /* (the Rust's writes of guest memory, through the host: it makes none) */
+static int rust_outside;  /* (the Rust's reads outside the made-up memory: where the C's would crash, a null followed) */
 
 int rx_option(int id, int otherwise) { return id == HOS_OPT_FOV ? percent : otherwise; }
 
@@ -28,6 +29,7 @@ uint64_t hos_guest_load(Ctx *c, uint64_t a, unsigned size) {
     (void)c;
     uint64_t v = 0;
     if (a >= BASE && a + size <= BASE + SIZE) memcpy(&v, memory + (a - BASE), size);
+    else rust_outside++;
     return v;
 }
 void hos_guest_store(Ctx *c, uint64_t a, unsigned size, uint64_t v) {
@@ -48,10 +50,14 @@ void hos_oot_fov(Ctx *c, uint64_t camera);     /* (the Rust) */
 static void put64(uint64_t a, uint64_t v) { memcpy(memory + (a - BASE), &v, 8); }
 static void put32(uint64_t a, uint32_t v) { memcpy(memory + (a - BASE), &v, 4); }
 
-enum { OK, NULL_CAMERA, NULL_VIEWS, WRONG_VTABLE, OTHER_CAMERA, NO_CAMERAS, EVENT, NULL_MANAGER, KINDS };
+enum {
+    OK, NULL_CAMERA, NULL_VIEWS, WRONG_VTABLE, OTHER_CAMERA, NO_CAMERAS, EVENT, NULL_MANAGER, NULL_MANAGER_OBJECT,
+    NULL_CAMERA_LIST, NULL_MAIN_CAMERA, NO_EVENT_MGR, NULL_EVENT_MGR_OBJECT, KINDS
+};
 static const char *const kind_name[KINDS] = {"the gameplay view", "a null camera", "no views", "the wrong vtable",
                                              "another camera's view", "CameraMgr with no camera", "an event running",
-                                             "no CameraMgr"};
+                                             "no CameraMgr", "CameraMgr's slot holding null", "a null camera list",
+                                             "a null first camera", "no EventMgr", "EventMgr's slot holding null"};
 
 /* The guest memory of a case of this kind; its camera's address. Every word a case reads is written here each time (no
    case leaves one behind for the next), so the memory needs no clearing between cases. */
@@ -60,18 +66,19 @@ static uint64_t world(int kind) {
     const uint64_t camera = 0x85000400, view = 0x85000500, other_view = 0x85000600, views = 0x85000700;
     const uint64_t event_holder = 0x85000800, events = 0x85000900;
     put64(0x84ca6bc0, kind == NULL_MANAGER ? 0 : holder);
-    put64(holder, manager);
+    put64(holder, kind == NULL_MANAGER_OBJECT ? 0 : manager);
     put32(manager + 32, kind == NO_CAMERAS ? 0 : 1);
-    put64(manager + 40, cameras);
-    put64(cameras, main_camera);
+    put64(manager + 40, kind == NULL_CAMERA_LIST ? 0 : cameras);
+    put64(cameras, kind == NULL_MAIN_CAMERA ? 0 : main_camera);
     put64(main_camera + 120, kind == OTHER_CAMERA ? other_view : view);
     put64(camera + 0x18, kind == NULL_VIEWS ? 0 : views);
     put64(views + 8, view);
     put64(view, kind == WRONG_VTABLE ? 0x84c18a90ULL : 0x84c18a88ULL);
     put64(other_view, 0x84c18a88ULL);
-    put64(0x84c9e090, event_holder);
-    put64(event_holder, events);
-    put64(events + 104, kind == EVENT ? 1 : 0);
+    put64(0x84c9e090, kind == NO_EVENT_MGR ? 0 : event_holder);
+    put64(event_holder, kind == NULL_EVENT_MGR_OBJECT ? 0 : events);
+    /* (with no EventMgr the C applies the angle: an event word left set behind it must not count) */
+    put64(events + 104, kind == EVENT || kind == NO_EVENT_MGR || kind == NULL_EVENT_MGR_OBJECT ? 1 : 0);
     return kind == NULL_CAMERA ? 0 : camera;
 }
 
@@ -109,15 +116,16 @@ static void run(int kind, int pct, float angle, uint64_t high) {
     const int c_wrote = changed();
     world(kind);
     rust_stores = 0;
+    rust_outside = 0;
     hos_oot_fov(&b, camera);
     const int rust_wrote = rust_stores != 0 || changed();
     cases++;
-    if (memcmp(a.vreg[0], b.vreg[0], 16) || c_wrote || rust_wrote || memcmp(&a, &b, sizeof a)) {
+    if (memcmp(a.vreg[0], b.vreg[0], 16) || c_wrote || rust_wrote || rust_outside || memcmp(&a, &b, sizeof a)) {
         if (mismatches++ < 20)
-            printf("MISMATCH: %s, %d%%, angle %a: C v0 %016llx:%016llx, Rust v0 %016llx:%016llx%s%s\n", kind_name[kind], pct,
+            printf("MISMATCH: %s, %d%%, angle %a: C v0 %016llx:%016llx, Rust v0 %016llx:%016llx%s%s%s\n", kind_name[kind], pct,
                    (double)angle, (unsigned long long)a.vreg[0][1], (unsigned long long)a.vreg[0][0],
                    (unsigned long long)b.vreg[0][1], (unsigned long long)b.vreg[0][0], c_wrote ? ", the C wrote memory" : "",
-                   rust_wrote ? ", the Rust wrote memory" : "");
+                   rust_wrote ? ", the Rust wrote memory" : "", rust_outside ? ", the Rust read outside memory" : "");
     }
 }
 

@@ -252,7 +252,7 @@ def option_ids():
     if any(i >= base for i in ids):
         raise SystemExit("vk_replay.cpp: an option id is among the cheat items'")
     users = []
-    for folder in ("host", "gpu"):
+    for folder in ("host", "gpu", "game"):
         for path in (ROOT / folder).rglob("*.c*"):
             text = path.read_text(encoding="utf-8", errors="replace")
             if re.search(r"\brx_option(_set)?\(\s*9\s*,", text):

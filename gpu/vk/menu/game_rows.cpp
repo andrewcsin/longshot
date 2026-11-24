@@ -5,6 +5,7 @@
 // game_menu_rows; the checks, built with MENU_LAYOUT_ONLY, link game/menu/ and ask it directly.
 #include "menu_module.h"
 
+#include <atomic>
 #include <mutex>
 #include <string>
 
@@ -20,15 +21,20 @@ const GameMenuRow* rows_of_game = nullptr;
 int rows_count = 0;
 
 /// The game's rows, and their values at their defaults, once (before the menu reads the options file, or the option
-/// callback answers one)
+/// callback answers one). Asked before mkwvk_init gave the host, it takes nothing and is asked again later.
 void game_rows_once() {
-    static std::once_flag once;
-    std::call_once(once, [] {
+    static std::atomic<bool> done{false};
+    static std::mutex m;
+    if (done.load(std::memory_order_acquire)) return;
+    std::lock_guard<std::mutex> lock(m);
+    if (done.load(std::memory_order_relaxed)) return;
+    {
         int n = 0;
 #ifdef MENU_LAYOUT_ONLY
         const GameMenuRow* rows = game_menu_rows(&n);
 #else
-        const GameMenuRow* rows = host && host->game_menu_rows ? host->game_menu_rows(&n) : nullptr;
+        if (!host) return;
+        const GameMenuRow* rows = host->game_menu_rows ? host->game_menu_rows(&n) : nullptr;
 #endif
         rows_of_game = rows, rows_count = rows ? n : 0;
         for (int i = 0; i < rows_count; i++) {
@@ -42,7 +48,8 @@ void game_rows_once() {
             row_of[r.option] = &r;
             values[r.option] = r.default_value;
         }
-    });
+    }
+    done.store(true, std::memory_order_release);
 }
 
 menu::Place place_of(const GameMenuRow& r) {
@@ -91,7 +98,8 @@ MENU_MODULE(game) {
         if (r.kind != GAME_MENU_TOGGLE) {
             const GameMenuRow* row = &r;
             s.text = [row](int v) {
-                if (row->choices) return std::string(row->choices[std::clamp(v, row->lo, row->hi) - row->lo]);
+                // (a value out of range: the first choice, as the module's tx_ functions gave)
+                if (row->choices) return std::string(row->choices[v < row->lo || v > row->hi ? 0 : v - row->lo]);
                 if (row->default_text && v == row->default_value) return std::string(row->default_text);
                 return row->text == GAME_MENU_TEXT_PERCENT ? menu_text::percent(v) : std::to_string(v);
             };

@@ -31,7 +31,7 @@ site) and `longshot-builder` (`dev sites`). Uses `a64`, `cfg`, `image`, thiserro
 
 - **A hook is never placed by guess**: a signature, anchor or fingerprint found nowhere or more than once stops the
   lift naming the site (a signature found nowhere names its nearest misses).
-- A fault in a table stops with the file, the site and the rule, in the words `nx2/hooks.py` uses.
+- A fault in a table stops with the file, the site and the rule.
 - Every site has its line in `game/sites.def`, and every rule's value is there, or the lift stops (it would not
   link).
 - Nothing here matches lifted text: it reads instruction words and the plan only.

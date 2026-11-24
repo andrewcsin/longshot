@@ -3,7 +3,8 @@
    tests/test_game_boundary.py checks both, and game/README.md says what belongs on which side.
 
    Each hook is a plain C function, called where the host called the game's code before it moved to game/. Names that
-   were Ocarina of Time's (hos_oot_*) are generic here (game_*): the host and the renderer name no oot_ symbol. A table of
+   said Ocarina of Time (hos_oot_*) are generic here (game_*), so the host and the renderer name no oot_ symbol; the
+   game's other hooks keep the hos_ names they had (hos_cheats_frame, hos_mod_info, hos_sprint_input, ...). A table of
    function pointers is only where the host keeps one already (the control bridge's HosControlGame, host/control.h).
    C and C++. */
 #ifndef LONGSHOT_GAME_GAME_H

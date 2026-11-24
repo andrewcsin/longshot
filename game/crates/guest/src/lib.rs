@@ -5,7 +5,7 @@
 //! A read or a write of guest memory goes through the host's functions (host/game_guest.c), which are the lift's own
 //! readers and writers (`recomp_load*`, `recomp_store*`): a store marks its pages, as the lifted code's do, so the
 //! renderer's captures and the write watch see it. Before it, the address is checked: not null, aligned for its type,
-//! and inside the guest window. A check that fails gives `None`, as the C's tests of a pointer before it follows it did.
+//! and inside the guest window. A check that fails gives `None` (the C tested a pointer for null alone before it followed it).
 //!
 //! A word other threads change at the same time (the SDK's sync objects' state) goes through [`atomic`] instead:
 //! [`GuestPtr::atomic`] gives a [`GuestAtomicU32`] or [`GuestAtomicU64`], worked on in place, every write marked.

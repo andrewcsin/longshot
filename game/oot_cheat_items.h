@@ -1,5 +1,5 @@
 /* (OoT debug cheats) the inventory editor's items, shared by the menu (gpu/vk/vk_menu.cpp) and the game side
-   (host/hos_main.c). OOT_SECTION starts a heading in the menu list; OOT_ITEM(label, pouch content name, kind):
+   (game/oot_tools.c). OOT_SECTION starts a heading in the menu list; OOT_ITEM(label, pouch content name, kind):
    kind 0 an item Link has or not (Enter unlocks / relocks), 1 a quantity (Left / Right change it).
    Pouch names come from the game's own event flows and actor packs (work/oot-teleport-research.md, "Inventory").
    The names marked (guess) are the likeliest of two spellings; the log's "inventory probe" line shows both. */

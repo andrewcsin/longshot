@@ -161,7 +161,7 @@ def source_checks():
         raise SystemExit("vk_menu.cpp: the tab strip has no Audio title")
     for name in ("HOS_OPT_VOLUME", "HOS_OPT_MUTE_BACKGROUND"):
         users = []
-        for folder in ("host", "gpu"):
+        for folder in ("host", "gpu", "game"):
             for path in (ROOT / folder).rglob("*.c*"):
                 text = path.read_text(encoding="utf-8", errors="replace")
                 if re.search(r"\brx_option(_set)?\(\s*(%s|%d)\s*," % (name, value[name]), text):

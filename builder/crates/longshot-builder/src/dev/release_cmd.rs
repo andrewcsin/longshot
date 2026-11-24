@@ -217,12 +217,16 @@ fn objects_line(out: &str) -> Option<(String, String)> {
     })
 }
 
-/// The dry run's line saying the tree carries a prebuilt `liblongshot_rs.a` of its own Rust sources (build-compile).
+/// The dry run's line about the game's Rust (build-compile), printed when the tree it reads has it.
+const RUST_LINE: &str = "dry run: the game's Rust: ";
+/// That line when the tree carries a prebuilt `liblongshot_rs.a` of its own Rust sources.
 const RUST_PREBUILT: &str = "dry run: the game's Rust: prebuilt for its sources";
 
-/// What a dry run's two outputs (without and with AMD FSR 4) must show; the first thing wrong. `rust`: the tree has the
-/// game's Rust (`longshot-rs`), whose prebuilt library it must carry, or a player's build would need cargo.
+/// What a dry run's two outputs (without and with AMD FSR 4) must show; the first thing wrong. The game's Rust
+/// (`longshot-rs`) must be prebuilt for its sources, or a player's build would need cargo: in both runs when either
+/// speaks of it (the tree the dry run read has it), or when `rust` (the checkout it runs in has it).
 fn check_dry_runs(none: &str, fsr4: &str, rust: bool) -> Result<(), String> {
+    let rust = rust || none.contains(RUST_LINE) || fsr4.contains(RUST_LINE);
     for (up, out) in [("none", none), ("fsr4", fsr4)] {
         if rust && !out.contains(RUST_PREBUILT) {
             return Err(format!(
@@ -315,7 +319,8 @@ fn dry_run_cmd(a: &Args) -> Result<(), String> {
         }
         outs.push(String::from_utf8_lossy(&o.stdout).into_owned());
     }
-    // (the tree it reads: --root, else the checkout it runs in, as the release does)
+    // (the tree it reads: --root, else the checkout it runs in, as the release does; a --clean run without --root
+    // reads the tree it carries, whose Rust its own lines show)
     let rust = Path::new(root.unwrap_or(".")).join("longshot-rs").join("Cargo.toml").is_file();
     check_dry_runs(&outs[0], &outs[1], rust)?;
     say("the dry runs passed".into());
@@ -574,6 +579,13 @@ mod tests {
         let rust_fsr = format!("{rust}with AMD FSR 4\n");
         assert_eq!(check_dry_runs(&rust, &rust_fsr, true), Ok(()));
         assert!(check_dry_runs(&rust, &fsr, true).is_err(), "prebuilt in one run only");
+        // (the tree the dry run read had the Rust, though the checkout it ran in did not: still checked)
+        assert!(check_dry_runs(&rust, &fsr, false).is_err(), "prebuilt in one run only, Rust unseen in the checkout");
+        let cargo =
+            format!("{good}dry run: the game's Rust: no prebuilt library of its sources: cargo would build it\n");
+        let cargo_fsr = format!("{cargo}with AMD FSR 4\n");
+        assert!(check_dry_runs(&cargo, &cargo_fsr, false).is_err(), "cargo would build it");
+        assert!(check_dry_runs(&rust, &cargo_fsr, false).is_err(), "cargo would build it in one run");
     }
 
     #[test]

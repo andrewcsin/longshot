@@ -150,12 +150,15 @@ pub fn library(
         return Ok(Some(lib));
     }
     let cargo = cargo.map(Path::to_path_buf).or_else(|| crate::toolchain::which("cargo"));
-    let Some(cargo) = cargo else {
+    // (the root Cargo.toml's workspace holds the builder's crates too: a player's tree, which carries no builder/,
+    // cannot be built by cargo, with or without it)
+    let (Some(cargo), true) = (cargo, root.join("builder").is_dir()) else {
         return Err(Error::player(
             "rust_missing",
             format!(
-                "The game's Rust (longshot-rs) has no prebuilt library for these sources ({}), and there is no cargo to build \
-                 it: install Rust (mise install), or set LONGSHOT_CARGO.",
+                "The game's Rust (longshot-rs) has no prebuilt library for these sources ({}), and nothing here to build \
+                 it with: in a checkout, install Rust (mise install) or set LONGSHOT_CARGO; a release's tree carries the \
+                 library, so take its sources again.",
                 &key[..12]
             ),
         ));
@@ -171,10 +174,16 @@ pub fn library(
         .at(&cargo)?;
     if !out.status.success() {
         let said = String::from_utf8_lossy(&out.stderr);
-        return Err(Error::tool(
-            "cargo build -p longshot-rs",
-            said.lines().rev().take(30).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n"),
-        ));
+        let mut tail = said.lines().rev().take(30).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");
+        // (the target's standard library missing: rustup's toolchain has only its host's; mise.toml's lists the game's)
+        if said.contains("can't find crate for `core`") || said.contains("can't find crate for `std`") {
+            tail.push_str(&format!(
+                "\n(the Rust target {} is not installed: mise install, or rustup target add {})",
+                target.triple(),
+                target.triple()
+            ));
+        }
+        return Err(Error::tool("cargo build -p longshot-rs", tail));
     }
     let lib = target_dir.join(target.triple()).join("game").join(target.library());
     if !lib.is_file() {

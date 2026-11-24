@@ -1,7 +1,7 @@
 """Game-free FOV hook, camera ownership, live changes and menu wiring.
 
 Compile the helper with the hook site camera.lens (after the camera update's load of its vertical angle,
-game/sites/sites.toml), its callback from game/oot_sites.c and its hook as the lifted code runs it (tests/sitetable.py), against
+game/sites/sites.toml), its callback from game/oot_sites.c and its hook as the lift lowers it (tests/sitehooks.py), against
 authored camera objects. No dump, lifted code or game assets are needed. The helper is the C that game/crates/oot/src/fov.rs
 replaced (tests/fixtures/oot_fov.c): tests/test_oot_fov_rust.py checks the Rust does what it does, case for case.
 """

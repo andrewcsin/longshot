@@ -51,7 +51,14 @@ extern volatile int hos_scene_rgba16f;
 extern volatile uint32_t hos_fixed_scale_bits;
 extern volatile uint64_t hos_res_module;
 extern volatile float hos_text_scale;
+extern volatile float hos_camera_scale;   /* the Insert menu's Camera speed, 1.0 as shipped */
+extern volatile int hos_fixed_resolution, hos_dynres_runs;
+extern volatile uint64_t hos_wide_out, hos_wide_scene;   /* (host/hos_main.c: the wide screen's picture sizes) */
+extern volatile float hos_wide_ratio, hos_wide_squeeze, hos_wide_margin;
 extern volatile uint32_t hos_wide_keep_mask;
+#ifndef __cplusplus
+extern _Thread_local int64_t hos_slept_ns[2];   /* the FPS counter's Breakdown: the guest's sleeps (host/hos_thread.c) */
+#endif
 uint32_t hos_frame_whole(uint64_t at, uint32_t amount_bits);
 uint32_t hos_frame_whole_times(uint64_t at, uint32_t amount_bits, uint32_t times);
 uint32_t hos_loop_step(uint64_t at, uint32_t step_bits, uint32_t start_bits, uint32_t end_bits);
@@ -63,6 +70,7 @@ const char *hos_version(void);          /* (host/version.c) */
 
 /* ---- input (host/nn_hid.c, host/display.c, host/mouse_native.c) */
 extern volatile uint64_t hos_hid_buttons;
+extern volatile int hos_oc_wait, hos_oc_last_kind;   /* the ocarina's note controls */
 extern volatile unsigned hos_oc_beat;
 void hos_hid_tap(const char *presses);
 void hos_hid_stick(int lx, int ly, int rx, int ry, int hold_ms);
@@ -76,6 +84,7 @@ void hos_mouse_game_menu_gone(void);
 int hos_mouse_game_pointer(int *x, int *y, int *w, int *h, uint32_t *pressed, int *wheel);
 int hos_mouse_wheel_take(void);
 int hos_disable_camera_centering(void);
+void hos_mouse_camera(uint64_t cam);   /* the native mouse look, at the player camera's update */
 
 /* ---- the input recordings (host/input_movie.c) */
 void hos_input_movie_menu(int kind, uint64_t screen, uint64_t button, const char *key);
@@ -86,14 +95,17 @@ int hos_input_movie_action(int live, int *dropped);
 void hos_input_movie_action_taken(int a);
 int hos_input_movie_active(void);
 int hos_input_movie_link(const float pos[3], float to[3]);
+int64_t hos_input_movie_time(HosMovieTime *t, int64_t wall_ns);   /* a clock that keeps a recording's time */
 
 /* ---- files, the zstd streams and the button prompts (host/nn_fs.c, host/zs.c, host/hos_zstd.c, host/prompts.c, host/hos_mem.c) */
+const char *hos_saves_root(void);   /* where the saves are kept: HOS_SAVE_DIR's folder, else the player's (host/save_dir.h) */
 HANDLE hos_fs_open_read(const char *path);
 const char *hos_fs_romfs_rel(const char *path);
 int hos_fs_resolve_read(const char *guest, char *path, size_t cap);
 uint8_t *hos_zs_read(const char *path, size_t *n, size_t limit);
 uint64_t hos_zs_content_size(const char *path);
 uint8_t *hos_zs_read_romfs(const char *rel, size_t *n, size_t limit);
+uint8_t *hos_zs_read_romfs_named(const char *rel, size_t *n, size_t limit, const char *named);
 uint64_t hos_zs_romfs_content_size(const char *rel);
 int hos_zs_write(const char *path, const uint8_t *data, size_t n);
 int hos_zstd_stream(Ctx *c);
@@ -104,6 +116,9 @@ void hos_prompts_text_draw(uint64_t box);
 void hos_prompts_text_layout(uint64_t box);
 void hos_prompts_glyph(uint64_t slot);
 int hos_mem_mapped(uint64_t addr, uint64_t n);
+
+/* ---- main's image (gen/image.c, the lift's; hos.h has its build id) */
+extern const uint64_t hos_main_base, hos_main_size, hos_main_code_end;
 
 /* ---- guest memory for the game's Rust (host/game_guest.c: game/crates/guest calls these, a64.h's are inline) */
 uint64_t hos_guest_end(void);                                       /* the guest window's end: an address below it is in it */

@@ -1,6 +1,6 @@
 /* The game's flags (flags.h): GameDataMgr's typed containers, read from guest memory with every access bounded.
 
-   The one reader of them: the Debug tab's tools and the map line (host/hos_main.c), the control bridge's samples and
+   The one reader of them: the Debug tab's tools and the map line (game/oot_tools.c), the control bridge's samples and
    their changes scan (game/oot_state_tap.c), the boss heart containers (game/oot_heart_containers.c) and the Voice
    Language option (game/oot_voice.c) all come here. Before, hos_main.c called the game's own getters (f_8022d9c0 for a
    Bool, f_80cd0ea0 for a String64) from Link's update, with a second copy of the layout for its writes, and

@@ -3,7 +3,7 @@
    Frame rate cap above 60, the cloth's time below 60 fps and its solves above 60: the lifted f_80435300, f_83373400,
    f_838ceb80, f_838cfc10, f_82c59eb0, f_80159dc0, f_8015d490, f_838baa40, f_81b3aa48, f_81b47080, f_832b2af0, f_832b2dc0,
    f_804f5030 and f_80b97d10 call these
-   (hook sites, game/sites/sites.toml through game/oot_sites.c; host/hos_main.c gives Link's
+   (hook sites, game/sites/sites.toml through game/oot_sites.c; game/oot_tools.c gives Link's
    body);
    game/oot_high_fps.h has why and the logic.
    HOS_FPS_LOG (on, by the switches' rule: =0 is off): what they do, every 600 calls. */
@@ -243,7 +243,7 @@ static volatile uint32_t link_updates;   /* (Link's updates, counted there: a ca
 static OotDriveCarry drive_carry;        /* (under drive_lock) */
 static SRWLOCK drive_lock = SRWLOCK_INIT;
 
-/* Link's update (host/hos_main.c, hos_oot_lift_player): his components (actor +624); their +0x50, +0x20, +0x10, +8 is his
+/* Link's update (game/oot_tools.c, hos_oot_lift_player): his components (actor +624); their +0x50, +0x20, +0x10, +8 is his
    physics character, whose +0x20 is his rigid body. Each pointer is checked to be in guest memory. The count of his updates
    goes first, whatever the walk finds */
 void hos_oot_note_link(uint64_t components) {

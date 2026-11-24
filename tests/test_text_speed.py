@@ -62,7 +62,7 @@ def main():
           "text.letterStep is not after f_80b1e140+0x74 (the letter count's load)")
     check({"x19:ptr:anim", "w9:u32:letters", "s0:f32:time"} <= set(site.args), "the site does not name what the callback reads")
     check(site.shape == "data" and site.thread == "worker", "text.letterStep is not a data rule reachable off the serial thread")
-    check(hooks.host_sites().get("text_letterStep") == "text.letterStep", "game/sites.def has no slot for text.letterStep")
+    check(host_sites().get("text_letterStep") == "text.letterStep", "game/sites.def has no slot for text.letterStep")
     sites_def = (ROOT / "game" / "sites.def").read_text(encoding="utf-8")
     check('HOS_SITE_ENGINE(text_letterStep, "text.letterStep", hos_text_letter_step)' in sites_def,
           "the engine does not subscribe hos_text_letter_step to the site")

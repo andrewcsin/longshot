@@ -1,4 +1,4 @@
-/* (tests/test_oot_fov_rust.py's fixture: game/oot_fov.c as it was before game/crates/oot/src/fov.rs replaced it, kept to
+/* (tests/test_oot_fov_rust.py's fixture: host/oot_fov.c as it was before game/crates/oot/src/fov.rs replaced it, kept to
    check the Rust against, never built into the game. Only its include changed: the check's own header in place of
    game_host.h, and the function is renamed by the check's -D.) */
 /* The Insert menu's Field of view, as a percentage of the game's current vertical

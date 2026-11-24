@@ -7,7 +7,7 @@
    game can start) and is logged.
 
    The presses are the host's, in host/nn_hid.c's input script syntax (hos_hid_tap), added to whatever the player and a
-   test's script do, and they stop as soon as the player is running (host/hos_main.c: the lifted player's movement) or after
+   test's script do, and they stop as soon as the player is running (game/oot_tools.c: the lifted player's movement) or after
    120 s. When they come:
 
    - The hook path (the supported build): the game says when it waits. Its title sequence waits for a button of the title
@@ -47,9 +47,9 @@
 
 extern const char *hos_saves_root(void);   /* (host/nn_fs.c: the profile's saves/, else the user folder) */
 extern void hos_log(const char *fmt, ...);
-extern int64_t hos_now_ns(void);   /* (host/hos_main.c) */
+extern int64_t hos_now_ns(void);   /* (host/hos_thread.c) */
 extern int rx_option(int id, int otherwise);   /* (host/rx_backend.c) */
-extern int hos_oot_player_seen(void);   /* (host/hos_main.c) */
+extern int hos_oot_player_seen(void);   /* (game/oot_tools.c) */
 extern int hos_oot_loading(void);       /* (game/oot_tools.c: the game is loading a map) */
 extern void hos_hid_tap(const char *presses);   /* (host/nn_hid.c) */
 extern int hos_oot_button_wait_sites(void);   /* (game/oot_sites.c: this build has menu.buttonWait's two sites) */

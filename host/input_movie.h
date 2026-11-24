@@ -56,7 +56,7 @@
          Link's position after his K-th update since the start, the I-th of frame F (written when he moved): the run's
          fingerprint; a replay compares its own update (F, I) with the last mark at or before it, exactly
      {"f":F,"cmd":"action","a":A}
-         a Debug tools action the game took at Link's update in frame F (host/hos_main.c oot_update_player_cheats: from
+         a Debug tools action the game took at Link's update in frame F (game/oot_tools.c oot_update_player_cheats: from
          the Insert menu, HOS_INPUT_LIVE's !cheat or the control bridge): 2 Mark, 3 Return, 100-123 the hour, 200-348 a
          pouch, 999 the age, 1000 + i a teleport, 3000 + an item's edit. A replay takes the live ones no more and gives
          these at their frame

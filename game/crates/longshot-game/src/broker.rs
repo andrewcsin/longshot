@@ -59,7 +59,7 @@ pub fn trust_record(path: &Path, payload: &[u8]) -> (c_int, String) {
         return (2, "no trust file was named at the start".into());
     }
     let text = match std::fs::read(path) {
-        Ok(t) if t.len() >= api::loader::list::LIST_MAX => return (2, "the trust file is too large to be a list".into()),
+        Ok(t) if t.len() >= api::loader::list::LIST_MAX => return (2, "the trust file is too large for a list".into()),
         Ok(t) => Some(t),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(_) => return (2, "the trust file cannot be read".into()),

@@ -464,6 +464,7 @@ dependencies = [
  "build-core",
  "game-files",
  "image 0.1.0",
+ "launcher-profile",
  "lift",
  "ruzstd",
  "serde",
@@ -2305,6 +2306,14 @@ dependencies = [
  "euclid",
  "polycool",
  "smallvec",
+]
+
+[[package]]
+name = "launcher-profile"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -12,6 +12,7 @@ build-compile.workspace = true
 build-core.workspace = true
 game-files.workspace = true
 image.workspace = true
+launcher-profile.workspace = true
 lift.workspace = true
 serde.workspace = true
 serde_json.workspace = true

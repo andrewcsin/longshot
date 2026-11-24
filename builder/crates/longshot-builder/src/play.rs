@@ -517,25 +517,25 @@ mod tests {
         // (--game: written, a new profile's keys with it)
         let p = profile_for(&prof, Some(&nup), Some(&[Upscaler::Fsr4]), &none).unwrap();
         assert_eq!((p.game.as_deref(), p.upscalers.as_slice()), (Some(nup.as_path()), &[Upscaler::Fsr4][..]));
-        assert_eq!(p.other["name"], "Default");
+        assert_eq!(p.file.name().as_deref(), Some("Default"));
         assert_eq!(Profile::read(&prof).unwrap(), Some(p.clone()));
         // (there: read as it is, the picker not asked)
         let never = || -> Option<PathBuf> { panic!("not asked") };
         assert_eq!(profile_for(&prof, None, None, &never).unwrap(), p);
         // (--game again: the copy changed, the rest kept)
         let mut q = p.clone();
-        q.other.insert("name".into(), "Ann".into());
+        q.file.set_string("name", Some("Ann"));
         q.write(&prof).unwrap();
         let other = d.join("Other.nup");
         std::fs::write(&other, b"nup").unwrap();
         let r = profile_for(&prof, Some(&other), None, &none).unwrap();
         assert_eq!((r.game.as_deref(), r.upscalers.as_slice()), (Some(other.as_path()), &[Upscaler::Fsr4][..]));
-        assert_eq!(r.other["name"], "Ann");
+        assert_eq!(r.file.name().as_deref(), Some("Ann"));
         // (a profile of the Mod API's with no copy: the picker's, the rest kept)
         std::fs::write(prof.join(play::PROFILE_FILE), r#"{"v":1,"name":"Bo","mods":[]}"#).unwrap();
         let chosen = || Some(nup.clone());
         let s = profile_for(&prof, None, None, &chosen).unwrap();
-        assert_eq!((s.game.as_deref(), s.other["name"].as_str()), (Some(nup.as_path()), Some("Bo")));
+        assert_eq!((s.game.as_deref(), s.file.name().as_deref()), (Some(nup.as_path()), Some("Bo")));
         // (a copy that is not one: said, nothing written)
         std::fs::remove_file(prof.join(play::PROFILE_FILE)).unwrap();
         let (status, _) = profile_for(&prof, Some(&d.join("missing.nup")), None, &none).unwrap_err();

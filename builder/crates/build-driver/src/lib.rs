@@ -55,6 +55,12 @@ pub fn env(name: &str) -> Option<String> {
     flag.or_else(|| std::env::var(name).ok())
 }
 
+/// [`env`] as the system has it: a value that is not Unicode (a home folder's name on Linux) is kept, not dropped.
+pub fn env_os(name: &str) -> Option<std::ffi::OsString> {
+    let flag = FLAGS.lock().unwrap_or_else(|p| p.into_inner()).get(name).cloned();
+    flag.map(Into::into).or_else(|| std::env::var_os(name))
+}
+
 /// The SHA-256 of a file, lower-case hex, and its size: the one helper the vendors' files, the tools' archives and the
 /// game folder's pinned files are checked with.
 pub fn sha256_file(path: &std::path::Path) -> std::result::Result<(String, u64), String> {

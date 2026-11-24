@@ -43,7 +43,7 @@ impl Places {
     pub fn of(o: &BuildOptions) -> Result<Places> {
         let root = layout::tree_root(o.root.as_deref(), env)?;
         let out = std::path::absolute(&o.out).at(&o.out)?;
-        let cache = layout::cache_root(env);
+        let cache = layout::cache_root(crate::env_os);
         let work = o.work.clone().unwrap_or_else(|| layout::default_work(&cache, &out));
         let work = Work::at(std::path::absolute(&work).unwrap_or(work));
         let stores = Stores { root: layout::store_root(o.store.as_deref(), &cache, env) };
@@ -354,7 +354,7 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
         &o.upscalers,
         env_settings.windows,
         env_settings.ngx_sdk.as_deref(),
-        &layout::cache_root(env),
+        &layout::cache_root(crate::env_os),
         &p.out,
         r,
     )?;
@@ -576,7 +576,7 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
     let mut record = Record::new(&release, &o.game, &o.upscalers, o.user.as_deref());
     record.accepted = folder::Accepted::of(&o.licenses);
     record.write(&p.out)?;
-    folder::Accepted::note_here(&layout::cache_root(env), &p.out, &record.accepted);
+    folder::Accepted::note_here(&layout::cache_root(crate::env_os), &p.out, &record.accepted);
     // (the store's own clean-up: objects no build used for two weeks, then the oldest past 8 GB)
     let store = build_compile::store::Store::open(&p.stores.compile());
     let (removed, freed) =
@@ -600,7 +600,7 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
         },
     );
     // (a work folder of the cache's own: those beside it; one named with --work is the developer's to keep)
-    let works = layout::cache_root(env).join("work");
+    let works = layout::cache_root(crate::env_os).join("work");
     let gone = if p.work.dir.parent() == Some(works.as_path()) {
         layout::prune_work(&works, &p.work.dir, folder::RECORD_FILE)
     } else {
@@ -643,7 +643,7 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
 /// The licenses are the ones accepted on this PC for this folder ([`folder::Accepted::here`]): a record copied from
 /// elsewhere, or written by hand, accepts none.
 pub fn update_options(out: &Path) -> Result<BuildOptions> {
-    update_options_in(out, &layout::cache_root(env))
+    update_options_in(out, &layout::cache_root(crate::env_os))
 }
 
 /// [`update_options`] with the per-user cache given (the tests).

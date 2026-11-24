@@ -43,7 +43,7 @@ sequenceDiagram
     end
 ```
 
-A command line it does not take is exit status 2, said on stderr with no event.
+A command line it does not take (an argument that is not valid Unicode among them) is exit status 2, said on stderr, and with `--json` as an `error` event too (`usage`).
 
 ## The events
 
@@ -93,7 +93,7 @@ code the builder can say is in this table, and only those (`build-driver/tests/c
 | Where | Codes |
 |---|---|
 | The builder's own failures | `io`, `tool_failed`, `bad_data`, `internal_error` (the builder stopped on a bug of its own: the text names the log) |
-| The command line, the tools | `bad_jobs`, `bad_language`, `bad_upscaler`, `bad_compile_shaders`, `tools_incomplete`, `stage_not_ready` |
+| The command line, the tools | `usage` (exit status 2), `bad_jobs`, `bad_language`, `bad_upscaler`, `bad_compile_shaders`, `tools_incomplete`, `stage_not_ready` |
 | The game files | `game_not_found`, `game_folder_incomplete`, `no_game_files`, `no_romfs`, `nup_missing`, `not_a_nup`, `nup_incomplete`, `nup_unreadable`, `nup_locked`, `nup_drive_error`, `nup_unsafe_path`, `nup_path_not_unicode`, `no_such_title`, `nup_moved`, `not_the_same_nup` (`index` given another .nup than the folder's, to point it at), `not_a_module`, `unsupported_build`, `romfs_incomplete`, `dump_damaged`, `dump_has_links`, `dump_unreadable`, `extraction_link` |
 | The folders | `work_folder_busy`, `game_folder_busy` (another build is writing the same game folder), `game_folder_not_writable`, `game_folder_overlaps`, `game_files_overlap` (the game or work folder is the game files' or inside them, or they are inside it), `not_built_here` (an update of a folder this builder did not build), `stage_failed`, `game_running`, `disk_full`, `drive_error` |
 | The upscalers' vendor files | `license_not_accepted` (a vendor's license not accepted for its files' pin: an update asks again after the builder moves to a new pin), `bad_license`, `download_failed` |
@@ -105,4 +105,4 @@ code the builder can say is in this table, and only those (`build-driver/tests/c
 
 0: done (`check`: the supported build). 1: stopped, said by the `error` event (`check`: another build, said by the
 `check` event; `prepare`: the shaders were not prepared, said by the `shaders_not_prepared` warning). 2: a command
-line it does not take, said on stderr.
+line it does not take, said on stderr (and with `--json` as a `usage` error event).

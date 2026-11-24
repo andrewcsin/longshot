@@ -28,9 +28,17 @@
 use build_core::{Error, Result};
 use std::path::{Path, PathBuf};
 
-/// The per-user cache: `LONGSHOT_CACHE`, else the system's cache folder's `longshot-builder`.
-pub fn cache_root(get: impl Fn(&str) -> Option<String>) -> PathBuf {
-    let set = |k: &str| get(k).map(|v| v.trim().to_string()).filter(|v| !v.is_empty()).map(PathBuf::from);
+/// The per-user cache: `LONGSHOT_CACHE`, else the system's cache folder's `longshot-builder`. `get` gives each
+/// variable as the system has it ([`crate::env_os`]: a home folder whose name is not Unicode is still one).
+pub fn cache_root<S: Into<std::ffi::OsString>>(get: impl Fn(&str) -> Option<S>) -> PathBuf {
+    let set = |k: &str| {
+        let v: std::ffi::OsString = get(k)?.into();
+        let v = match v.to_str() {
+            Some(s) => s.trim().into(),
+            None => v,
+        };
+        (!v.is_empty()).then(|| PathBuf::from(v))
+    };
     if let Some(p) = set("LONGSHOT_CACHE") {
         return p;
     }
@@ -206,7 +214,7 @@ pub fn tree_root(given: Option<&Path>, get: impl Fn(&str) -> Option<String>) -> 
     }
     let carried = crate::sources::embedded();
     if !carried.is_empty() {
-        return Ok(crate::sources::unpack(carried, &cache_root(&get))?.dir);
+        return Ok(crate::sources::unpack(carried, &cache_root(crate::env_os))?.dir);
     }
     let exe = std::env::current_exe().ok().and_then(|e| std::fs::canonicalize(e).ok());
     if let Some(found) = exe.as_deref().and_then(|e| e.ancestors().skip(1).find(|d| is_tree(d))) {
@@ -265,6 +273,14 @@ mod tests {
         assert!(a.starts_with(cache.join("work")) && a.file_name().unwrap().to_string_lossy().starts_with("Longshot-"));
         assert_eq!(store_root(None, &cache, |_| None), cache.join("store"));
         assert_eq!(store_root(None, &cache, |_| Some("/s".into())), Path::new("/s"));
-        assert_eq!(cache_root(|k| (k == "LONGSHOT_CACHE").then(|| "/c".into())), Path::new("/c"));
+        assert_eq!(cache_root(|k| (k == "LONGSHOT_CACHE").then(|| "/c".to_string())), Path::new("/c"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStringExt;
+            // (a home folder whose name is not UTF-8: still the cache's place)
+            let home = std::ffi::OsString::from_vec(b"/home/\xffp".to_vec());
+            let cache = cache_root(|k| (k == "HOME").then(|| home.clone()));
+            assert_eq!(cache, Path::new(&home).join(".cache/longshot-builder"));
+        }
     }
 }

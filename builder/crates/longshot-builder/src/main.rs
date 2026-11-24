@@ -275,7 +275,8 @@ fn build_options(a: &Args) -> Result<BuildOptions> {
         let game = GameSource::from_path(a.game.as_deref().unwrap_or(Path::new("")))?;
         let mut o = BuildOptions::new(game, a.out.clone().unwrap_or_default());
         o.language = a.language.clone();
-        o.user = a.user.clone();
+        // (absolute, as the record keeps it: an update runs from anywhere)
+        o.user = a.user.as_ref().map(|u| std::path::absolute(u).unwrap_or_else(|_| u.clone()));
         o
     };
     if let Some(u) = &a.upscalers {
@@ -317,7 +318,7 @@ fn run_build(o: &BuildOptions, format: Format) -> std::result::Result<(), String
 /// The places of a developer's one-stage command in `--work`.
 fn dev_places(a: &Args) -> Result<Places> {
     let root = layout::tree_root(a.root.as_deref(), env)?;
-    let cache = layout::cache_root(env);
+    let cache = layout::cache_root(build_driver::env_os);
     let work = a.work.clone().unwrap_or_default();
     let work = Work::at(std::path::absolute(&work).unwrap_or(work));
     let stores = Stores { root: layout::store_root(a.store.as_deref(), &cache, env) };
@@ -369,7 +370,7 @@ fn run(a: &Args, r: &Reporter) -> Result<bool> {
                     "This longshot-builder carries no sources (a developer's build): it builds from --root <checkout>.",
                 ));
             }
-            let u = build_driver::sources::unpack(carried, &layout::cache_root(env))?;
+            let u = build_driver::sources::unpack(carried, &layout::cache_root(build_driver::env_os))?;
             r.log(format!(
                 "sources: {} ({} files, {} MB carried, tree {}, {} folders unpacked now)",
                 u.dir.display(),
@@ -499,6 +500,23 @@ fn on_panic(format: Format, logs: Vec<PathBuf>) {
     });
 }
 
+/// The command line as text, or why not: an argument that is not Unicode (a path of another encoding on Linux, which
+/// the builder can't name in its events) is a command line it does not take.
+fn unicode_args(args: impl Iterator<Item = std::ffi::OsString>) -> std::result::Result<Vec<String>, String> {
+    args.map(|a| a.into_string().map_err(|a| format!("an argument is not valid Unicode: {}", a.to_string_lossy())))
+        .collect()
+}
+
+/// A command line it does not take: said on stderr with the usage, and as an `error` event (`usage`) with `--json`,
+/// so a launcher reading the events sees why; exit status 2.
+fn usage_error(why: String, json: bool) -> ExitCode {
+    eprintln!("longshot-builder: {why}\n{USAGE}");
+    if json {
+        Reporter::stdout(Format::Json).send(Event::Error { code: "usage", text: format!("longshot-builder: {why}") });
+    }
+    ExitCode::from(2)
+}
+
 /// The sources this program carries (build.rs: `LONGSHOT_SOURCES`).
 mod carried {
     include!(concat!(env!("OUT_DIR"), "/sources.rs"));
@@ -516,7 +534,10 @@ fn main() -> ExitCode {
     // (Windows: RecompLauncher's Longshot.exe is a windowed program, release_cmd.rs: what it starts opens no window)
     build_core::hidden_console();
     build_driver::sources::set_embedded(carried::SOURCES);
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<String> = match unicode_args(std::env::args_os().skip(1)) {
+        Ok(a) => a,
+        Err(why) => return usage_error(why, std::env::args_os().any(|a| a == "--json")),
+    };
     let exe = std::env::current_exe().unwrap_or_default();
     if let Some(game_args) = play::wanted(&exe, &args) {
         let release = build_driver::sources::carried_release(carried::SOURCES).map(|(release, _)| release);
@@ -537,17 +558,14 @@ fn main() -> ExitCode {
     }
     let a = match parse(&args) {
         Ok(a) => a,
-        Err(Usage(why)) => {
-            eprintln!("longshot-builder: {why}\n{USAGE}");
-            return ExitCode::from(2);
-        }
+        Err(Usage(why)) => return usage_error(why, args.iter().any(|a| a == "--json")),
     };
     for (var, value) in &a.flags {
         build_driver::set_flag(var, value);
     }
     // (the first run of a release unpacks what it carries before anything: said, so a launcher shows it)
     if !matches!(a.command.as_str(), "sources")
-        && build_driver::sources::unpacks_now(carried::SOURCES, &layout::cache_root(env))
+        && build_driver::sources::unpacks_now(carried::SOURCES, &layout::cache_root(build_driver::env_os))
         && !carried::SOURCES.is_empty()
     {
         Reporter::stdout(format(&a)).stage(Stage::Tools, "Unpacking the builder's tools (once for this release)");
@@ -573,6 +591,15 @@ mod tests {
 
     fn args(s: &str) -> std::result::Result<Args, Usage> {
         parse(&s.split_whitespace().map(String::from).collect::<Vec<_>>())
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn an_argument_that_is_not_unicode_is_a_usage_error() {
+        use std::os::unix::ffi::OsStringExt;
+        let bad = vec!["build".into(), "--out".into(), std::ffi::OsString::from_vec(b"/g/\xff".to_vec())];
+        assert!(unicode_args(bad.into_iter()).unwrap_err().contains("not valid Unicode"));
+        assert_eq!(unicode_args(["build".into()].into_iter()).unwrap(), ["build"]);
     }
 
     #[test]

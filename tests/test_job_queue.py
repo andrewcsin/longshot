@@ -356,7 +356,7 @@ class RealQueue(unittest.TestCase):
             env = dict(os.environ, LONGSHOT_QUEUE_DIR=os.path.join(d, "q"), LONGSHOT_QUEUE_STATE=os.path.join(d, "s"),
                        LONGSHOT_QUEUE_SCOPE="0", LONGSHOT_QUEUE_MIN_FREE_GB="0", LONGSHOT_QUEUE_MAX_PRESSURE="100",
                        LONGSHOT_QUEUE_MAX_SWAP_GB="100000")
-            for k in ("LONGSHOT_JOB",):
+            for k in q.JOB_MARKERS:   # (every marker: one left makes the queue run the jobs directly, as inside a job)
                 env.pop(k, None)
             marks = os.path.join(d, "marks")
             cmd = lambda n: [sys.executable, "-I", SCRIPT, "queue", "run", n, "--mode", mode, "--",
@@ -507,7 +507,7 @@ class WindowsTree(unittest.TestCase):
         self.env = dict(os.environ, LONGSHOT_QUEUE_DIR=os.path.join(self.d, "q"), LONGSHOT_QUEUE_STATE=os.path.join(self.d, "s"),
                         LONGSHOT_QUEUE_SCOPE="0", LONGSHOT_QUEUE_MIN_FREE_GB="0", LONGSHOT_QUEUE_MAX_PRESSURE="100",
                         LONGSHOT_QUEUE_MAX_SWAP_GB="100000")
-        for k in ("LONGSHOT_JOB",):
+        for k in q.JOB_MARKERS:   # (every marker: one left makes the queue run the jobs directly, as inside a job)
             self.env.pop(k, None)
         self.pidfile = os.path.join(self.d, "grandchild")
         self.grand = None

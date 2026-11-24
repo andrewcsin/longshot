@@ -159,16 +159,20 @@ static int entries_sane(const HosRomfsIndex *ix, uint64_t nup_size) {
         prev = name, prev_n = name_n;
     }
     /* (entries at one offset are one file's: a stand-in shares its frame whole. Two of other sizes, lengths or codecs
-       there would read one's bytes as the other's) */
+       there would read one's bytes as the other's. Empty files read nothing and may be anywhere: left out of the sort,
+       so one between two others at their offset hides no pair. builder/crates/game-files/src/romfs.rs's `refused` makes
+       these very checks at build time) */
     uint32_t *at = (uint32_t *)malloc(sizeof *at * (ix->count ? ix->count : 1));
     if (!at) return 0;
-    for (uint32_t k = 0; k < ix->count; k++) at[k] = k;
+    uint32_t sized = 0;
+    for (uint32_t k = 0; k < ix->count; k++)
+        if (rd64(ix->table + (size_t)k * ENTRY + 8)) at[sized++] = k;
     sorting = ix;
-    qsort(at, ix->count, sizeof *at, by_offset);
+    qsort(at, sized, sizeof *at, by_offset);
     int ok = 1;
-    for (uint32_t k = 1; ok && k < ix->count; k++) {
+    for (uint32_t k = 1; ok && k < sized; k++) {
         const uint8_t *a = ix->table + (size_t)at[k - 1] * ENTRY, *b = ix->table + (size_t)at[k] * ENTRY;
-        if (rd64(a + 8) && rd64(b + 8) && rd64(a) == rd64(b) && (memcmp(a + 8, b + 8, 16) || a[30] != b[30])) ok = 0;
+        if (rd64(a) == rd64(b) && (memcmp(a + 8, b + 8, 16) || a[30] != b[30])) ok = 0;
     }
     free(at);
     return ok;

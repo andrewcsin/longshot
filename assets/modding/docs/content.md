@@ -204,8 +204,9 @@ a copy of the copied item's) and its texts: `name` (its `_Name`), `description` 
 pause menu's and the get box's description) and `getMessage` (its `_GetMessage`; the name when left out), in the
 `ActorMsg/PouchContent.msbt` of every language.
 
-A new item has **no slot of its own in the pause menu's grid**: the grid is the game's (a layout), and an item it shows is
-one of the game's. Items that need no slot (rupees, an item a script reads with `items.held`) are what works today.
+A new item has **no slot of its own in the pause menu's grid**. For a rupee or another item that a script reads with
+`items.held`, a selector row is optional. To equip a usable item in the native L shortcut, follow
+[A usable item in the L menu](api-guide.md#a-usable-item-in-the-l-menu).
 
 ## Models
 

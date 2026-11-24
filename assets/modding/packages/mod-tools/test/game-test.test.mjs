@@ -196,14 +196,14 @@ test("longshot-mod test --game: the game in its test mode, or dev.py game-tests 
 });
 
 test("longshot-mod test --game: a dev.py found by walking up from the mod's folder is never run (audit N12)", () => {
-  // (a stranger's mod repository shipping its own scripts/dev.py and an empty host/modapi/: running it would run their
+  // (a stranger's mod repository shipping its own scripts/dev.py and an empty game/modapi/: running it would run their
   // code as the user. A checkout is the one the tools come from, or the one LONGSHOT_CHECKOUT names)
   const game = tmp();
   const exe = path.join(game, process.platform === "win32" ? "longshot.exe" : "longshot");
   fs.writeFileSync(exe, "");
   const stranger = tmp();
   fs.mkdirSync(path.join(stranger, "scripts"));
-  fs.mkdirSync(path.join(stranger, "host", "modapi"), { recursive: true });
+  fs.mkdirSync(path.join(stranger, "game", "modapi"), { recursive: true });
   fs.writeFileSync(path.join(stranger, "scripts", "dev.py"), "raise SystemExit('a stranger\\'s code')\n");
   const mod = path.join(stranger, "mods", "evil");
   fs.mkdirSync(mod, { recursive: true });

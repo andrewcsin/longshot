@@ -19,7 +19,7 @@ use std::ptr;
 use std::sync::atomic::{AtomicPtr, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use api::services::host::UiSink;
+use api::services::host::{CapturedPixels, UiSink};
 use api::services::ui::snapshot::{self as s, Snapshot};
 use api::services::ui::{EVENTS, TEXT_BYTES, UiEvent};
 
@@ -167,6 +167,20 @@ pub struct MkwVkUiMod {
     pub name: *const c_char,
 }
 
+/// `MkwVkUiCapture` (11).
+#[repr(C)]
+#[allow(missing_docs)]
+#[derive(Debug, Clone, Copy)]
+pub struct MkwVkUiCapture {
+    pub id: u32,
+    pub w: u32,
+    pub h: u32,
+    pub x: f32,
+    pub y: f32,
+    pub cw: f32,
+    pub ch: f32,
+}
+
 /// `MkwVkUiSnapshot`.
 #[repr(C)]
 #[allow(missing_docs)]
@@ -183,6 +197,8 @@ pub struct MkwVkUiSnapshot {
     pub mods: *const MkwVkUiMod,
     pub nimages: u32,
     pub images: *const MkwVkUiImage,
+    pub ncaptures: u32,
+    pub captures: *const MkwVkUiCapture,
 }
 
 /// `MkwVkUiEvent`.
@@ -209,6 +225,7 @@ struct Block {
     _surfaces: Vec<MkwVkUiSurface>,
     _mods: Vec<MkwVkUiMod>,
     _images: Vec<MkwVkUiImage>,
+    _captures: Vec<MkwVkUiCapture>,
     _lists: Vec<MkwVkUiDrawList>,
     _cmds: Vec<Vec<MkwVkUiDrawCmd>>,
     _options: Vec<*const c_char>,
@@ -430,6 +447,11 @@ fn block(t: Arc<Snapshot>) -> Box<Block> {
             rgba: i.rgba.as_ref().map_or(ptr::null(), |p| p.as_ptr()),
         })
         .collect();
+    let captures: Vec<MkwVkUiCapture> = t
+        .captures
+        .iter()
+        .map(|c| MkwVkUiCapture { id: c.id, w: c.w, h: c.h, x: c.rect[0], y: c.rect[1], cw: c.rect[2], ch: c.rect[3] })
+        .collect();
     let snap = MkwVkUiSnapshot {
         version: s::SNAPSHOT_VERSION,
         nnodes: len32(nodes.len()),
@@ -442,6 +464,8 @@ fn block(t: Arc<Snapshot>) -> Box<Block> {
         mods: mods.as_ptr(),
         nimages: len32(images.len()),
         images: images.as_ptr(),
+        ncaptures: len32(captures.len()),
+        captures: if captures.is_empty() { ptr::null() } else { captures.as_ptr() },
     };
     Box::new(Block {
         next: ptr::null_mut(),
@@ -450,6 +474,7 @@ fn block(t: Arc<Snapshot>) -> Box<Block> {
         _surfaces: surfaces,
         _mods: mods,
         _images: images,
+        _captures: captures,
         _lists: lists,
         _cmds: cmds,
         _options: options,
@@ -525,6 +550,22 @@ struct Posted {
 
 static POSTED: Mutex<Posted> = Mutex::new(Posted { events: Vec::new(), dropped: 0 });
 
+/// Thumbnails the renderer took and the game side has not yet (`MKWVK_UI_EVENT_CAPTURED`), at most this many; more are
+/// dropped (their asks then fail by their wait).
+const CAPTURED_WAITING: usize = 8;
+static CAPTURED: Mutex<Vec<CapturedPixels>> = Mutex::new(Vec::new());
+
+/// A thumbnail's answer as the game side keeps it: its pixels when they are a whole picture of 1 to 256 a side.
+fn captured_of(e: &MkwVkUiEvent, text: Option<&[u8]>) -> CapturedPixels {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let (w, h) = (e.a as u32, e.b as u32);
+    let whole = e.value_kind == s::value::PIXELS
+        && (1.0..=256.0).contains(&e.a)
+        && (1.0..=256.0).contains(&e.b)
+        && text.is_some_and(|t| t.len() == (w as usize) * (h as usize) * 4);
+    CapturedPixels { id: e.node, pixels: whole.then(|| (w, h, text.unwrap_or_default().to_vec())) }
+}
+
 /// An event as the game side keeps it: `None` for one that is not an event (a kind past the list, a pointer's kind
 /// that is not one of its four words).
 fn event_of(e: &MkwVkUiEvent, text: Option<&[u8]>) -> Option<UiEvent> {
@@ -560,6 +601,13 @@ pub unsafe extern "C" fn game_ui_post(event: *const MkwVkUiEvent) {
         // SAFETY: the caller's contract: text_len bytes at text.
         unsafe { std::slice::from_raw_parts(e.text.cast::<u8>(), e.text_len as usize) }
     });
+    if e.kind == s::event::CAPTURED {
+        let mut c = CAPTURED.lock().unwrap_or_else(PoisonError::into_inner);
+        if c.len() < CAPTURED_WAITING {
+            c.push(captured_of(e, text));
+        }
+        return;
+    }
     let Some(ev) = event_of(e, text) else { return };
     let mut g = POSTED.lock().unwrap_or_else(PoisonError::into_inner);
     if g.events.len() >= EVENTS {
@@ -585,6 +633,10 @@ impl UiSink for Sink {
     fn dropped(&self) -> u64 {
         POSTED.lock().unwrap_or_else(PoisonError::into_inner).dropped
     }
+
+    fn take_captured(&self) -> Vec<CapturedPixels> {
+        std::mem::take(&mut *CAPTURED.lock().unwrap_or_else(PoisonError::into_inner))
+    }
 }
 
 #[cfg(test)]
@@ -592,7 +644,7 @@ mod tests {
     use super::*;
     use std::mem::{offset_of, size_of};
 
-    /// The header's sizes and offsets (`gpu/vk/modui_snapshot.h`, version 10, a 64-bit target), which
+    /// The header's sizes and offsets (`gpu/vk/modui_snapshot.h`, version 11, a 64-bit target), which
     /// `host/rx_backend.c` checks on the C side with `_Static_assert`s of the same numbers.
     #[test]
     fn the_blocks_layout_is_the_headers() {
@@ -623,7 +675,10 @@ mod tests {
         assert_eq!(offset_of!(MkwVkUiSurface, fullscreen), 92);
         assert_eq!(offset_of!(MkwVkUiSurface, node), 96);
         assert_eq!(size_of::<MkwVkUiMod>(), 24);
-        assert_eq!(size_of::<MkwVkUiSnapshot>(), 72);
+        assert_eq!(size_of::<MkwVkUiSnapshot>(), 88);
+        assert_eq!(offset_of!(MkwVkUiSnapshot, ncaptures), 72);
+        assert_eq!(offset_of!(MkwVkUiSnapshot, captures), 80);
+        assert_eq!(size_of::<MkwVkUiCapture>(), 28);
         assert_eq!(offset_of!(MkwVkUiSnapshot, serial), 16);
         assert_eq!(offset_of!(MkwVkUiSnapshot, nodes), 32);
         assert_eq!(offset_of!(MkwVkUiSnapshot, nimages), 56);
@@ -658,10 +713,14 @@ mod tests {
             }],
             mods: vec![ModEntry { serial: 1, id: Arc::from("system/area-names"), name: Arc::from("Area names") }],
             images: Vec::new(),
+            captures: vec![s::CaptureAsk { id: 4, w: 64, h: 32, rect: [0.0, 0.5, 1.0, 0.5] }],
         });
         let blk = block(t);
         let snap = &blk.snap;
-        assert_eq!((snap.version, snap.nnodes, snap.nsurfaces, snap.nmods), (10, 1, 1, 1));
+        assert_eq!((snap.version, snap.nnodes, snap.nsurfaces, snap.nmods), (11, 1, 1, 1));
+        // SAFETY: the block's own captures, alive while it is.
+        let c = unsafe { &*snap.captures };
+        assert_eq!((snap.ncaptures, c.id, c.w, c.h, c.y), (1, 4, 64, 32, 0.5));
         // SAFETY: the block's own arrays and strings, alive while it is.
         unsafe {
             let n = &*snap.nodes;
@@ -692,5 +751,26 @@ mod tests {
         assert!(event_of(&MkwVkUiEvent { kind: 0, ..e }, None).is_none());
         let t = MkwVkUiEvent { kind: s::event::CHANGE, value_kind: s::value::TEXT, ..e };
         assert_eq!(event_of(&t, Some(b"hi")).unwrap().text.as_deref(), Some("hi"));
+    }
+
+    #[test]
+    fn a_thumbnails_answer_is_whole_or_none() {
+        let e = MkwVkUiEvent {
+            mod_: 0,
+            node: 9,
+            kind: s::event::CAPTURED,
+            value_kind: s::value::PIXELS,
+            a: 2.0,
+            b: 1.0,
+            text: ptr::null(),
+            text_len: 0,
+        };
+        assert_eq!(captured_of(&e, Some(&[1; 8])).pixels, Some((2, 1, vec![1; 8])));
+        assert_eq!(captured_of(&e, Some(&[1; 7])).pixels, None, "short");
+        assert_eq!(captured_of(&MkwVkUiEvent { a: 300.0, ..e }, Some(&[1; 300 * 4])).pixels, None, "too wide");
+        assert_eq!(
+            captured_of(&MkwVkUiEvent { value_kind: s::value::NONE, ..e }, None),
+            CapturedPixels { id: 9, pixels: None }
+        );
     }
 }

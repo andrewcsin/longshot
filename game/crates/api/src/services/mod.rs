@@ -41,6 +41,7 @@ pub mod actors;
 pub mod audio;
 pub mod audio_mix;
 pub mod camera;
+pub mod capture;
 pub mod content;
 mod dev;
 pub mod features;
@@ -144,6 +145,9 @@ pub struct Services {
     audio: RefCell<audio::AudioService>,
     together: RefCell<together::TogetherService>,
     shared: RefCell<shared::SharedService>,
+    capture: RefCell<capture::CaptureService>,
+    /// `<user>/modstore/captures`: the mods' saved thumbnails (`capture.rs`), outside every folder a mod reads.
+    captures_root: PathBuf,
     net: RefCell<net::NetService>,
     /// The mods' UI.
     pub(crate) ui: RefCell<ui::UiService>,
@@ -164,6 +168,7 @@ impl Services {
     #[must_use]
     pub fn new(cfg: ServicesConfig) -> Self {
         let items_file = cfg.storage_root.parent().map(|user| user.join(items::JOURNAL_NAME));
+        let captures_root = cfg.storage_root.join("captures");
         let storage = Storage::new(StorageConfig {
             disk: Arc::clone(&cfg.disk),
             root: cfg.storage_root,
@@ -201,6 +206,7 @@ impl Services {
             audio: RefCell::default(),
             together: RefCell::default(),
             shared: RefCell::default(),
+            capture: RefCell::default(),
             net: RefCell::default(),
             ui: RefCell::default(),
             inspect: RefCell::default(),
@@ -209,6 +215,7 @@ impl Services {
             native_sites: RefCell::default(),
             saves: RefCell::default(),
             disk: Arc::clone(&cfg.disk),
+            captures_root,
         }
     }
 

@@ -200,7 +200,7 @@ fn named(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn) -> boo
 
 /// The host's own services, in every build: `Some(true)`; `None` for one the game decides.
 fn host_own(name: &str) -> Option<bool> {
-    const OWN: [&str; 21] = [
+    const OWN: [&str; 22] = [
         "log",
         "game",
         "game.frame",
@@ -222,8 +222,9 @@ fn host_own(name: &str) -> Option<bool> {
         "input",
         "ui",
         "audio",
+        "capture",
     ];
-    const OWN_PREFIXES: [&str; 16] = [
+    const OWN_PREFIXES: [&str; 17] = [
         "log.",
         "settings.",
         "permissions.",
@@ -240,6 +241,7 @@ fn host_own(name: &str) -> Option<bool> {
         "input.",
         "ui.",
         "audio.",
+        "capture.",
     ];
     if name == "has" || OWN.contains(&name) {
         return Some(true);

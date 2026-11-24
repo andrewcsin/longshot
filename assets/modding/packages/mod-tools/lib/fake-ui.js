@@ -257,6 +257,8 @@ function propsBytes(props) {
 
 /** Why path is no src an Image (or a Canvas's image) may have, or null (ui_images.c modui_image_path_ok) */
 export function imagePathProblem(p) {
+  if (typeof p === "string" && p.startsWith("capture:"))   // (a thumbnail's src: longshot/capture)
+    return /^capture:[0-9]{1,20}$/.test(p) ? null : `"${p.slice(0, 40)}" is not a thumbnail's src`;
   const n = bytes(p);
   if (!n || n > CAPS.imagePath)
     return "an image's src is a path of 1 to 256 bytes in the mod's folder";
@@ -724,7 +726,9 @@ export class FakeUi {
     for (const src of used) {
       if (this._images.has(src))
         continue;
-      let im = this._modDir ? readImage(this._modDir, src) : { state: "failed", why: "the mod has no folder to read it from" };
+      // (a thumbnail: its pixels are the game's, given by the capture fake; the mod's PNGs from its folder)
+      let im = src.startsWith("capture:") ? (this._captured?.(src) ?? { state: "failed", why: "no such thumbnail" })
+        : this._modDir ? readImage(this._modDir, src) : { state: "failed", why: "the mod has no folder to read it from" };
       if (im.state === "ready" && total + im.bytes > CAPS.imagesBytes)
         im = { state: "failed", why: `the mod's images would come to ${total + im.bytes} bytes decoded, over the `
           + `${CAPS.imagesBytes} a mod's may (16 MiB)` };

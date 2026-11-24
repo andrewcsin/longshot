@@ -16,7 +16,7 @@
 extern "C" {
 #endif
 
-#define MKWVK_UI_SNAPSHOT_VERSION 10  /* (2: World roots, MkwVkUiSurface's world fields and MkwVkUiSnapshot.layout;
+#define MKWVK_UI_SNAPSHOT_VERSION 11  /* (2: World roots, MkwVkUiSurface's world fields and MkwVkUiSnapshot.layout;
                                          3: MkwVkUiSurface.occlude and MKWVK_UI_EVENT_OCCLUDED;
                                          4: images, icons and canvases' draw lists;
                                          5: MkwVkUiSurface.billboard and metres_px;
@@ -30,7 +30,10 @@ extern "C" {
                                             MkwVkUiSurface.node, MKWVK_UI_WANT_OPEN, MKWVK_UI_EVENT_OPEN): a surface the
                                             player opens, from the Mods tab or by its key, listed while closed so that
                                             the menu can offer it. All of it new in the Modding API's pull request, as
-                                            MKWVK_API_VERSION 42 is: no released host has another) */
+                                            MKWVK_API_VERSION 42 is: no released host has another;
+                                         11: the thumbnails asked of the picture (MkwVkUiSnapshot.captures,
+                                            MkwVkUiCapture) and their answer (MKWVK_UI_EVENT_CAPTURED,
+                                            MKWVK_UI_VALUE_PIXELS), longshot/capture) */
 
 /* The closed list of elements (spec 11.4): layout, content, input, surfaces. Their names in ui.c's table, in this order */
 enum {
@@ -222,6 +225,18 @@ typedef struct MkwVkUiMod {
                                  this snapshot has the same name: windows' title bars */
 } MkwVkUiMod;
 
+/* (11) A thumbnail the game side asks of the picture (longshot/capture: game/crates/api services/capture.rs): the part of
+   the picture the player sees, the scene under the game's overlays (the Insert menu's and every mod's UI left out), scaled
+   to w x h. Listed in each snapshot until it is answered: the renderer copies it once (by id, at a later present: vk_replay.cpp
+   thumb_ask) and posts MKWVK_UI_EVENT_CAPTURED with its pixels (value MKWVK_UI_VALUE_PIXELS: a its width, b its height, text
+   its RGBA8 rows top first, text_len w * h * 4 bytes), or with MKWVK_UI_VALUE_NONE when it could not; node is its id. A
+   renderer without it answers none: the game side gives up after a few seconds */
+typedef struct MkwVkUiCapture {
+    uint32_t id;              /* the ask's, never reused in a run */
+    uint32_t w, h;            /* pixels, 16 to 256 each */
+    float x, y, cw, ch;       /* the part: fractions of the picture's width and height, from its top left */
+} MkwVkUiCapture;
+
 typedef struct MkwVkUiSnapshot {
     uint32_t version;         /* MKWVK_UI_SNAPSHOT_VERSION */
     uint32_t nnodes, nsurfaces, nmods;
@@ -235,6 +250,8 @@ typedef struct MkwVkUiSnapshot {
     const MkwVkUiMod *mods;           /* in load order */
     uint32_t nimages;
     const MkwVkUiImage *images;       /* the images its nodes and draw lists name, each once */
+    uint32_t ncaptures;               /* (11) the thumbnails asked for and not answered yet */
+    const MkwVkUiCapture *captures;
 } MkwVkUiSnapshot;
 
 /* An event of the renderer's, for the mod that owns the node: copied by ui_post before it returns. OCCLUDED is the host's
@@ -247,9 +264,9 @@ typedef struct MkwVkUiSnapshot {
    opens it and the mod hears it (onOpen); CLOSE on an open one, as on a window, closes it (onClose) */
 enum { MKWVK_UI_EVENT_PRESS = 1, MKWVK_UI_EVENT_CHANGE, MKWVK_UI_EVENT_SUBMIT, MKWVK_UI_EVENT_FOCUS, MKWVK_UI_EVENT_BLUR,
        MKWVK_UI_EVENT_CLOSE, MKWVK_UI_EVENT_LAYOUT, MKWVK_UI_EVENT_OCCLUDED, MKWVK_UI_EVENT_MOVE, MKWVK_UI_EVENT_RESIZE,
-       MKWVK_UI_EVENT_POINTER, MKWVK_UI_EVENT_OPEN, MKWVK_UI_EVENT_COUNT };
+       MKWVK_UI_EVENT_POINTER, MKWVK_UI_EVENT_OPEN, MKWVK_UI_EVENT_CAPTURED, MKWVK_UI_EVENT_COUNT };
 enum { MKWVK_UI_VALUE_NONE, MKWVK_UI_VALUE_NUMBER, MKWVK_UI_VALUE_BOOL, MKWVK_UI_VALUE_TEXT, MKWVK_UI_VALUE_SIZE,
-       MKWVK_UI_VALUE_POINT, MKWVK_UI_VALUE_POINTER };
+       MKWVK_UI_VALUE_POINT, MKWVK_UI_VALUE_POINTER, MKWVK_UI_VALUE_PIXELS };
 typedef struct MkwVkUiEvent {
     uint32_t mod;             /* MkwVkUiMod.serial */
     uint32_t node;            /* MkwVkUiNode.id */
@@ -257,7 +274,7 @@ typedef struct MkwVkUiEvent {
     uint8_t value_kind;       /* MKWVK_UI_VALUE_*: number (a, an index too), bool (a != 0), text, size (a wide, b high), point
                                  (a, b), pointer (a, b and the text) */
     double a, b;
-    const char *text;         /* MKWVK_UI_VALUE_TEXT, _POINTER: UTF-8, text_len bytes */
+    const char *text;         /* MKWVK_UI_VALUE_TEXT, _POINTER: UTF-8, text_len bytes; (11) _PIXELS: RGBA8 */
     uint32_t text_len;
 } MkwVkUiEvent;
 

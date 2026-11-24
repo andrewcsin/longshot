@@ -391,6 +391,16 @@ pub trait InPlace: Send + Sync {
     fn visit(&self, row: usize, visit: &mut super::hooks::HookVisit) -> Option<game_sites::modsite::Answer>;
 }
 
+/// A thumbnail of the picture the renderer took (`MKWVK_UI_EVENT_CAPTURED`): its ask's id, and its width, height and
+/// RGBA8 pixels, or `None` when it could not.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CapturedPixels {
+    /// The ask's id (`MkwVkUiCapture.id`).
+    pub id: u32,
+    /// Its pixels.
+    pub pixels: Option<(u32, u32, Vec<u8>)>,
+}
+
 /// Where the mods' UI goes (`longshot-game::ui`, the renderer's `game_ui_snapshot` and `game_ui_post`).
 pub trait UiSink: Send + Sync {
     /// The newest snapshot, in place of the last (the renderer takes it at its next present).
@@ -400,6 +410,10 @@ pub trait UiSink: Send + Sync {
     /// Events dropped so far (more than `ui::EVENTS` waiting), all told.
     fn dropped(&self) -> u64 {
         0
+    }
+    /// The thumbnails the renderer took since the last call (`longshot/capture`), in the order they came.
+    fn take_captured(&self) -> Vec<CapturedPixels> {
+        Vec::new()
     }
 }
 

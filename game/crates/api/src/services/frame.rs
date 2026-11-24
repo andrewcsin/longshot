@@ -49,7 +49,9 @@ impl Services {
         // (the answers settled since the last frame handed to their scripts)
         scripts.settle(main, self);
         let f = Frame { frame: self.frame_no(), dt }.to_value();
-        // (each mod's UI events of the last frame to its onEvents, before the frame event)
+        // (the thumbnails the renderer took since; then each mod's UI events of the last frame to its onEvents, before
+        // the frame event)
+        self.capture_frame();
         self.ui_frame_begin(main, scripts);
         self.fire_all(main, scripts, EventId::GameFrame, &f);
         self.text_shown_step(main, scripts);
@@ -250,6 +252,12 @@ impl ApiServices for Services {
         self
     }
     fn duck(&self) -> &dyn bindings::DuckApi {
+        self
+    }
+    fn capture(&self) -> &dyn bindings::CaptureApi {
+        self
+    }
+    fn thumbnail(&self) -> &dyn bindings::ThumbnailApi {
         self
     }
 }

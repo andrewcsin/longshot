@@ -9,7 +9,7 @@
 use std::sync::Arc;
 
 /// `MKWVK_UI_SNAPSHOT_VERSION`: the layout of the block the renderer reads.
-pub const SNAPSHOT_VERSION: u32 = 10;
+pub const SNAPSHOT_VERSION: u32 = 11;
 
 /// `MKWVK_UI_ALIGN_*`: a container's children across its axis (and a HUD root's anchor, a Text's lines).
 pub mod align {
@@ -192,8 +192,10 @@ pub mod event {
     pub const POINTER: u8 = 11;
     /// A debug page opened by the player.
     pub const OPEN: u8 = 12;
+    /// (11) The host's own: a thumbnail of the picture, its pixels or none (`longshot/capture`); never a mod's event.
+    pub const CAPTURED: u8 = 13;
     /// One past the last.
-    pub const COUNT: u8 = 13;
+    pub const COUNT: u8 = 14;
 }
 
 /// `MKWVK_UI_VALUE_*`: what an event's value is.
@@ -212,6 +214,8 @@ pub mod value {
     pub const POINT: u8 = 5;
     /// A pointer: `a`, `b` and its kind as the text.
     pub const POINTER: u8 = 6;
+    /// (11) A thumbnail's pixels: `a` wide, `b` high, the text its RGBA8 rows.
+    pub const PIXELS: u8 = 7;
 }
 
 /// The built-in icons' names (`MKWVK_UI_ICON_NAMES`), in the order of their numbers.
@@ -480,6 +484,19 @@ pub struct DrawList {
     pub images: Vec<u32>,
 }
 
+/// (11) A thumbnail asked of the picture (`MkwVkUiCapture`): listed until the renderer answers it.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct CaptureAsk {
+    /// The ask's id, never used again in a run.
+    pub id: u32,
+    /// Its width in pixels.
+    pub w: u32,
+    /// Its height.
+    pub h: u32,
+    /// The part of the picture: x, y, width, height as fractions of the picture's.
+    pub rect: [f32; 4],
+}
+
 /// One snapshot of every mod's UI (`MkwVkUiSnapshot`): built once, never changed.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Snapshot {
@@ -496,4 +513,6 @@ pub struct Snapshot {
     pub mods: Vec<ModEntry>,
     /// The images its nodes and draw lists name, each once.
     pub images: Vec<Image>,
+    /// (11) The thumbnails asked for and not answered yet.
+    pub captures: Vec<CaptureAsk>,
 }

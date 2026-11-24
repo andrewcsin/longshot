@@ -236,6 +236,27 @@ void post(uint64_t key, int kind, int value_kind = MKWVK_UI_VALUE_NONE, double a
     host->ui_post(&e);
 }
 
+/// (11) The thumbnails the game side asks of the picture (longshot/capture), each handed to the present's copy once, by its
+/// id (ids only grow); the copy's answer posted as MKWVK_UI_EVENT_CAPTURED with its pixels, or without them when it could
+/// not be made (vk_replay.cpp thumb_ask)
+uint32_t thumb_sent = 0;
+void thumb_done(uint32_t id, const uint8_t* rgba, uint32_t w, uint32_t h) {
+    if (!host || host->version < 52 || !host->ui_post) return;
+    MkwVkUiEvent e{};
+    e.node = id, e.kind = MKWVK_UI_EVENT_CAPTURED;
+    if (rgba) e.value_kind = MKWVK_UI_VALUE_PIXELS, e.a = w, e.b = h, e.text = (const char*)rgba, e.text_len = w * h * 4;
+    host->ui_post(&e);
+}
+void thumbs_tick() {
+    for (uint32_t i = 0; i < snap->ncaptures && snap->captures; i++) {
+        const MkwVkUiCapture& c = snap->captures[i];
+        if (c.id <= thumb_sent) continue;
+        thumb_sent = c.id;
+        if (!thumb_ask(c.id, c.x, c.y, c.cw, c.ch, std::min(c.w, kThumbSide), std::min(c.h, kThumbSide), thumb_done))
+            thumb_done(c.id, nullptr, 0, 0);
+    }
+}
+
 /// Once a present (modui_tick): the World roots drawn that ask for the depth test handed to the recording (world_depth_publish:
 /// none, and nothing is copied), the newest copy the GPU has done read into their shares, and the host told each root that
 /// went behind the scene or came out (MKWVK_UI_EVENT_OCCLUDED, for its "mods: world:" line). Without a snapshot: none
@@ -1343,6 +1364,7 @@ void modui_tick() {
     }
     // (a snapshot of moved World points only has the last one's trees: the same nodes at the same indexes)
     if (snap->layout != snap_serial) snap_serial = snap->layout, adopt();
+    thumbs_tick();   // (the thumbnails asked for: copied at a later present)
     occlusion_tick();   // (the World roots' depth test: what to copy at the next upscale, what the last copy said)
     if (!focus_win.empty() && (!window_surface(focus_win) || closing.count(focus_win))) focus_window("");
     const bool menu_open = menu_is_open();

@@ -33,7 +33,7 @@ import { compileFile, helperSource, isModuleFile, isTypeScript, isTypeScriptMod,
 import { FakeUi } from "./fake-ui.js";
 import { ACTOR_WRITES_PER_MOD, ANSWER_ACTORS, ANSWER_HOOKS_PER_MOD, ATTACH_PER_MOD, SPAWN_PER_MOD, SPAWN_RATE, ApiError, REWARDS_PER_MOD, REWARD_HANDLES, RULES_PER_MOD, SKIPS_PER_MOD, SKIP_HANDLES, WRITES, applyRules, checkReward, placementId,
   PRICE_HANDLES, PRICES_PER_MOD, checkPrice, SCALE_HANDLES, SCALES_PER_MOD, BOTTLE_HANDLES, BOTTLES_PER_MOD,
-  checkRule, constants as constantValues, events as eventPayloads, itemName, services } from "./services.js";
+  checkRule, capturedImage, constants as constantValues, events as eventPayloads, itemName, services } from "./services.js";
 import { FakeStorage, readSaveFlags } from "./storage.js";
 import { DEFAULT_ROMFS, FakeContentData, FakeContentStage, flagHash } from "./fake-content.js";
 import { canonical, readSettings, valueProblem } from "./settings.js";
@@ -2622,6 +2622,7 @@ export class FakeGame {
   // and the actors' list, as host/modapi/ui.c world_resolve places them
   _newUi() {
     const ui = new FakeUi(this.manifest.id, (p) => this.granted.has(p), { modDir: this.modDir });
+    ui._captured = (src) => capturedImage(this, src);
     ui._world = {
       project: (p) => this.camera.project(p),
       gameHudShown: () => this._gameHudShown,

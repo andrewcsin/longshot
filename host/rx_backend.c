@@ -542,7 +542,7 @@ static const MkwVkHost vk_host = {
 };
 
 /* The mods' UI block as the game side's Rust writes it (game/crates/longshot-game/src/ui.rs, whose layout test holds
-   the same numbers): a 64-bit target's sizes of gpu/vk/modui_snapshot.h version 10 */
+   the same numbers): a 64-bit target's sizes of gpu/vk/modui_snapshot.h version 11 */
 #if UINTPTR_MAX == 0xFFFFFFFFFFFFFFFFu
 _Static_assert(sizeof(MkwVkUiImage) == 24 && sizeof(MkwVkUiDrawCmd) == 52 && sizeof(MkwVkUiDrawList) == 40,
                "the mods' UI block: the game side's Rust mirrors these");
@@ -550,8 +550,10 @@ _Static_assert(sizeof(MkwVkUiNode) == 232 && offsetof(MkwVkUiNode, value) == 88 
                "the mods' UI block: the game side's Rust mirrors these");
 _Static_assert(sizeof(MkwVkUiSurface) == 104 && offsetof(MkwVkUiSurface, node) == 96 && sizeof(MkwVkUiMod) == 24,
                "the mods' UI block: the game side's Rust mirrors these");
-_Static_assert(sizeof(MkwVkUiSnapshot) == 72 && sizeof(MkwVkUiEvent) == 48 && offsetof(MkwVkUiEvent, text) == 32,
+_Static_assert(sizeof(MkwVkUiSnapshot) == 88 && sizeof(MkwVkUiEvent) == 48 && offsetof(MkwVkUiEvent, text) == 32,
                "the mods' UI block: the game side's Rust mirrors these");
+_Static_assert(sizeof(MkwVkUiCapture) == 28 && offsetof(MkwVkUiSnapshot, ncaptures) == 72 &&
+               offsetof(MkwVkUiSnapshot, captures) == 80, "the mods' UI block: the game side's Rust mirrors these");
 #endif
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */

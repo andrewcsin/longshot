@@ -16,6 +16,94 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+// ---- longshot/capture's fake (the caps of game/crates/api services/capture.rs) ----
+
+export const THUMB_CAPS = Object.freeze({ held: 16, pending: 4, sideMin: 16, sideMax: 256, side: 128, saved: 64 });
+
+function thumbs(game) {
+  if (!game._thumbs)
+    game._thumbs = new Map(), game._thumbNext = 0;
+  return game._thumbs;
+}
+function thumbsSaved(game) {
+  if (!game.thumbnailsSaved)
+    game.thumbnailsSaved = new Map();
+  return game.thumbnailsSaved;
+}
+function thumbName(name) {
+  if (typeof name !== "string" || !/^[a-z0-9_-]{1,64}$/.test(name))
+    throw new ApiError("ArgumentError", `"${String(name).slice(0, 40)}" is not a thumbnail's name: 1 to 64 of a-z, 0-9, '_' and '-'`);
+  return name;
+}
+/** A thumbnail as it is at this frame: a pending one is taken the frame after it was asked */
+function thumb(game, id, what) {
+  const t = thumbs(game).get(id);
+  if (!t)
+    throw new ApiError("StaleHandleError", `Thumbnail.${what}(): the thumbnail was released`);
+  if (t.state === "pending" && game.frame > t.askedAt) {
+    if (game.captureFails)
+      t.state = "failed", t.failure = "the renderer could not copy the picture";
+    else
+      t.state = "ready";
+  }
+  return t;
+}
+function thumbAdd(game, t) {
+  const all = thumbs(game);
+  if (all.size >= THUMB_CAPS.held)
+    throw new ApiError("LimitError", `a mod holds at most ${THUMB_CAPS.held} thumbnails: release one first`);
+  const id = ++game._thumbNext;
+  all.set(id, { src: `capture:${id}`, failure: "", askedAt: game.frame, ...t });
+  return id;
+}
+function thumbAsk(game, options) {
+  const r = options.rect ?? {}, s = options.size ?? {};
+  const x = r.x ?? 0, y = r.y ?? 0, w = r.width ?? 1 - x, h = r.height ?? 1 - y;
+  const inside = (v) => Number.isFinite(v) && v >= 0 && v <= 1;
+  if (![x, y, w, h].every(inside) || w < 0.01 || h < 0.01 || x + w > 1.0001 || y + h > 1.0001)
+    throw new ApiError("ArgumentError", "a thumbnail's rect is a part of the picture: x, y, width and height from 0 to 1, "
+      + "within it, at least 0.01 each way");
+  const side = (v) => {
+    const n = v ?? THUMB_CAPS.side;
+    if (!Number.isInteger(n) || n < THUMB_CAPS.sideMin || n > THUMB_CAPS.sideMax)
+      throw new ApiError("ArgumentError", `a thumbnail's size is ${THUMB_CAPS.sideMin} to ${THUMB_CAPS.sideMax} pixels each way, not ${n}`);
+    return n;
+  };
+  const width = side(s.width), height = side(s.height);
+  const pending = [...thumbs(game).values()].filter((t) => t.state === "pending").length;
+  if (pending >= THUMB_CAPS.pending)
+    throw new ApiError("LimitError", `a mod has at most ${THUMB_CAPS.pending} thumbnails waiting for the picture: wait for one to be taken`);
+  return thumbAdd(game, { state: "pending", width, height });
+}
+function thumbLoad(game, name) {
+  const kept = thumbsSaved(game).get(thumbName(name));
+  if (!kept)
+    throw new ApiError("NotFoundError", `the mod saved no thumbnail "${name}"`);
+  return thumbAdd(game, { state: "ready", width: kept.width, height: kept.height });
+}
+function thumbSave(game, id, name) {
+  const t = thumb(game, id, "save");
+  thumbName(name);
+  if (t.state !== "ready")
+    throw new ApiError("ContextError", "the thumbnail is not taken: save it once its state() is ready");
+  const saved = thumbsSaved(game);
+  if (saved.size >= THUMB_CAPS.saved && !saved.has(name))
+    throw new ApiError("LimitError", `a mod keeps at most ${THUMB_CAPS.saved} thumbnails: remove one first`);
+  saved.set(name, { width: t.width, height: t.height });
+}
+/** A thumbnail's src as the mod's UI shows it (lib/fake-ui.js): ready with its size, loading or failed */
+export function capturedImage(game, src) {
+  const t = [...thumbs(game).entries()].find(([, x]) => x.src === src);
+  if (!t)
+    return { state: "failed", why: "the mod has no thumbnail of that src (released, or another mod's)" };
+  const now = thumb(game, t[0], "src");
+  if (now.state === "pending")
+    return { state: "loading" };
+  if (now.state === "failed")
+    return { state: "failed", why: now.failure };
+  return { state: "ready", width: now.width, height: now.height, bytes: now.width * now.height * 4 };
+}
+
 export class ApiError extends Error {
   /**
    * An error a script sees as the API's class of that name (one of the schema's errors), with its fields.
@@ -364,6 +452,19 @@ export const services = {
   "voice.setPitch": (game, id, pitch) => game.audio._set(id, "pitch", pitch, 0.25, 4),
   "voice.moveTo": (game, id, position) => game.audio._moveTo(id, position),
   "voice.setEffects": (game, id, effects) => game.audio._setEffects(id, effects),
+
+  // longshot/capture (as game/crates/api services/capture.rs): the fake game has no picture, so a thumbnail is taken at
+  // the frame after it was asked as a grey picture of its size (game.captureFails = true: it fails instead); one saved is
+  // kept in game.thumbnailsSaved (name -> {width, height}). No pixel ever reaches the mod, as in the game
+  "capture.thumbnail": (game, options = {}) => thumbAsk(game, options),
+  "capture.load": (game, name) => thumbLoad(game, name),
+  "capture.saved": (game) => [...thumbsSaved(game).keys()].sort(),
+  "capture.remove": (game, name) => thumbsSaved(game).delete(thumbName(name)),
+  "thumbnail.src": (game, id) => thumb(game, id, "src").src,
+  "thumbnail.state": (game, id) => thumb(game, id, "state").state,
+  "thumbnail.failure": (game, id) => thumb(game, id, "failure").failure,
+  "thumbnail.save": (game, id, name) => thumbSave(game, id, name),
+  "thumbnail.release": (game, id) => { thumbs(game).delete(id); },
 
   // the mod's own files (lib/fake-files.js, as host/modapi/files.c): the reads of its script settle at the next frame; a
   // worker's and the content module's sync ones read at the call (game: the mod's FakeGame, or its worker)

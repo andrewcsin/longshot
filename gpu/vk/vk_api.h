@@ -420,7 +420,7 @@ typedef struct MkwVkHost {
     int (*game_options_has)(const char *key);
     int (*game_cheat_action)(int code);
     const GamePassList *(*game_post_passes)(void);
-    /* (version 50, longshot) what the renderer asks the process sandbox's broker for, every run being confined (host/broker.c,
+    /* (version 51, longshot) what the renderer asks the process sandbox's broker for, every run being confined (host/broker.c,
        host/broker_windows.c; docs/dev/reference/sandbox.md#the-broker), each -1 when no broker serves the game (HOS_SANDBOX=0,
        or a run the system could not confine: the renderer then does it itself, as before). broker_perf_send: a performance
        summary's file (path, UTF-8) posted to longshot_version.txt's perf_reports= address: the HTTP status, 0 no answer.

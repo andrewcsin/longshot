@@ -532,7 +532,7 @@ static const MkwVkHost vk_host = {
     game_settings_generation, game_setting_count, game_setting_row, game_setting_get, game_setting_set, game_setting_text,
     game_setting_hint, game_options_load, game_options_key, game_options_value, game_options_has, game_cheat_action,
     game_post_passes,
-    hos_broker_perf_send, hos_broker_save_download, hos_broker_open,   /* (version 50, longshot: the sandbox's broker, host/broker.h) */
+    hos_broker_perf_send, hos_broker_save_download, hos_broker_open,   /* (version 51, longshot: the sandbox's broker, host/broker.h) */
 };
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */

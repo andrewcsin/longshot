@@ -227,21 +227,106 @@ int hos_romfs_stat(const char *rel, uint64_t *size) {
     return folder_path(rel, path, sizeof path) ? os_stat(path, size) : 0;
 }
 
-/* ---- any case, in a folder: each part the folder's own entry of that name, its letters folded (ASCII) */
-static int same_folded(const char *a, const char *b, size_t n) {
-    for (size_t i = 0; i < n; i++) {
+/* ---- any case, in a folder: each part the folder's own entry of that name, its letters folded (ASCII). Each folder of
+   the romfs folder is listed once a start and its names kept, sorted folded (host/mods.c asks for every file of every
+   mod: listing a folder each time was its files times the folder's size) */
+static int compare_folded(const char *a, size_t an, const char *b, size_t bn) {
+    for (size_t i = 0; i < an && i < bn; i++) {
         const int x = hos_romfs_fold((unsigned char)a[i]), y = hos_romfs_fold((unsigned char)b[i]);
-        if (x != y || !a[i]) return 0;
+        if (x != y) return x - y;
     }
-    return !a[n];
+    return (an > bn) - (an < bn);
 }
-typedef struct { const char *part; size_t n; char found[CAP]; int exact; } CaseHunt;
-static void hunt(void *arg, const char *name, int is_dir, uint64_t size) {
+typedef struct { char *dir; char **names; size_t n, cap; } Listing;   /* (names: NULL n 0 for a folder that cannot be listed) */
+static Listing *listings;   /* (open addressing by the folder's path, listings_cap a power of two, at most half full) */
+static size_t nlistings, listings_cap;
+#ifdef _WIN32
+static SRWLOCK listings_lock = SRWLOCK_INIT;
+#define LIST_LOCK() AcquireSRWLockExclusive(&listings_lock)
+#define LIST_UNLOCK() ReleaseSRWLockExclusive(&listings_lock)
+#else
+static pthread_mutex_t listings_lock = PTHREAD_MUTEX_INITIALIZER;
+#define LIST_LOCK() pthread_mutex_lock(&listings_lock)
+#define LIST_UNLOCK() pthread_mutex_unlock(&listings_lock)
+#endif
+static size_t dir_hash(const char *s) {
+    size_t h = 1469598103934665603ull & (size_t)-1;
+    while (*s) h = (h ^ (unsigned char)*s++) * (size_t)1099511628211ull;
+    return h;
+}
+static char *dup_text(const char *s) {   /* (strdup, which Windows' C library calls _strdup) */
+    const size_t n = strlen(s) + 1;
+    char *d = (char *)malloc(n);
+    return d ? (char *)memcpy(d, s, n) : NULL;
+}
+static void collect_name(void *arg, const char *name, int is_dir, uint64_t size) {
     (void)is_dir, (void)size;
-    CaseHunt *h = (CaseHunt *)arg;
-    if (h->exact || !same_folded(name, h->part, h->n)) return;
-    snprintf(h->found, sizeof h->found, "%s", name);
-    h->exact = strlen(name) == h->n && !memcmp(name, h->part, h->n);   /* (the very spelling wins over another case) */
+    Listing *l = (Listing *)arg;
+    if (l->n == l->cap) {
+        char **grown = (char **)realloc(l->names, sizeof *grown * (l->cap ? l->cap * 2 : 16));
+        if (!grown) return;
+        l->names = grown, l->cap = l->cap ? l->cap * 2 : 16;
+    }
+    if ((l->names[l->n] = dup_text(name))) l->n++;
+}
+static int by_folded_name(const void *a, const void *b) {
+    const char *x = *(char *const *)a, *y = *(char *const *)b;
+    const int c = compare_folded(x, strlen(x), y, strlen(y));
+    return c ? c : strcmp(x, y);
+}
+/* (under the lock) dir's listing, listed the first time it is asked for; NULL when there is no room for it */
+static const Listing *listing_of(const char *dir) {
+    if (2 * (nlistings + 1) > listings_cap) {
+        const size_t cap = listings_cap ? listings_cap * 2 : 256;
+        Listing *grown = (Listing *)calloc(cap, sizeof *grown);
+        if (!grown) return NULL;
+        for (size_t i = 0; i < listings_cap; i++)
+            if (listings[i].dir) {
+                size_t k = dir_hash(listings[i].dir) & (cap - 1);
+                while (grown[k].dir) k = (k + 1) & (cap - 1);
+                grown[k] = listings[i];
+            }
+        free(listings);
+        listings = grown, listings_cap = cap;
+    }
+    size_t k = dir_hash(dir) & (listings_cap - 1);
+    for (; listings[k].dir; k = (k + 1) & (listings_cap - 1))
+        if (!strcmp(listings[k].dir, dir)) return &listings[k];
+    Listing l = {dup_text(dir), NULL, 0, 0};
+    if (!l.dir) return NULL;
+    if (os_list(dir, collect_name, &l) < 0) {
+        for (size_t i = 0; i < l.n; i++) free(l.names[i]);
+        free(l.names);
+        l.names = NULL, l.n = 0;
+    }
+    if (l.n) qsort(l.names, l.n, sizeof *l.names, by_folded_name);
+    listings[k] = l;
+    nlistings++;
+    return &listings[k];
+}
+/* the entry of dir named part (n bytes) in any case, into found: the very spelling when there is one, else another;
+   0 when none */
+static int folder_entry(const char *dir, const char *part, size_t n, char *found, size_t cap) {
+    LIST_LOCK();
+    const Listing *l = listing_of(dir);
+    size_t lo = 0, hi = l ? l->n : 0;
+    while (lo < hi) {   /* (the first name not below part, folded) */
+        const size_t mid = lo + (hi - lo) / 2;
+        if (compare_folded(l->names[mid], strlen(l->names[mid]), part, n) < 0) lo = mid + 1;
+        else hi = mid;
+    }
+    const char *pick = NULL;
+    for (size_t i = lo; l && i < l->n && !compare_folded(l->names[i], strlen(l->names[i]), part, n); i++) {
+        if (!pick) pick = l->names[i];
+        if (strlen(l->names[i]) == n && !memcmp(l->names[i], part, n)) {
+            pick = l->names[i];
+            break;
+        }
+    }
+    const int ok = pick && strlen(pick) < cap;
+    if (ok) memcpy(found, pick, strlen(pick) + 1);
+    LIST_UNLOCK();
+    return ok;
 }
 
 int hos_romfs_case(const char *rel, char *out, size_t cap) {
@@ -254,15 +339,15 @@ int hos_romfs_case(const char *rel, char *out, size_t cap) {
         if (!*p) break;
         const char *end = p;
         while (*end && *end != '/' && *end != '\\') end++;
-        CaseHunt h = {p, (size_t)(end - p), "", 0};
-        if (os_list(dir, hunt, &h) < 0 || !h.found[0]) return 0;
+        char found[CAP];
+        if (!folder_entry(dir, p, (size_t)(end - p), found, sizeof found)) return 0;
         size_t dn = strlen(dir), sn = strlen(spelled);
-        const size_t fn = strlen(h.found);
+        const size_t fn = strlen(found);
         if (dn + 1 + fn >= sizeof dir || sn + 1 + fn >= sizeof spelled) return 0;
         dir[dn++] = SEP;
-        memcpy(dir + dn, h.found, fn + 1);
+        memcpy(dir + dn, found, fn + 1);
         if (sn) spelled[sn++] = '/';
-        memcpy(spelled + sn, h.found, fn + 1);
+        memcpy(spelled + sn, found, fn + 1);
         p = end;
     }
     if (!os_stat(dir, NULL) || strlen(spelled) >= cap) return 0;

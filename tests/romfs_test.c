@@ -136,7 +136,7 @@ int main(int argc, char **argv) {
         names[count++] = strdup(line);
     }
     if (list) fclose(list);
-    char beside[64];   /* (the index beside image.bin: either separator, the last one; a path that does not fit refused) */
+    char beside[64], spelled_late[256];   /* (the index beside image.bin: either separator, the last one; a path that does not fit refused) */
     if (!hos_romfs_index_beside("C:\\Games\\Oot/x\\image.bin", beside, sizeof beside) || strcmp(beside, "C:\\Games\\Oot/x\\longshot_romfs.idx") ||
         !hos_romfs_index_beside("/g/image.bin", beside, sizeof beside) || strcmp(beside, "/g/longshot_romfs.idx") ||
         !hos_romfs_index_beside("image.bin", beside, sizeof beside) || strcmp(beside, "longshot_romfs.idx") ||
@@ -191,6 +191,15 @@ int main(int argc, char **argv) {
         free(from_folder);
         free(from_index[i]);
     }
+    /* (a folder of the romfs folder listed once a start, for hos_romfs_case: a file put there after is not found by
+       it, though it is there; host/mods.c asks for every file of every mod) */
+    char late[2048];
+    snprintf(late, sizeof late, "%s/Pack/late.txt", root);
+    FILE *lf = fopen(late, "wb");
+    if (lf) fclose(lf);
+    if (!lf || hos_romfs_stat("Pack/late.txt", NULL) != 1 || hos_romfs_case("pack/LATE.txt", spelled_late, sizeof spelled_late))
+        failed("a folder listed once", "Pack/late.txt");
+    remove(late);
     if (failures == 0) printf("ok %d files\n", count);
     return failures ? 1 : 0;
 }

@@ -315,8 +315,8 @@ def builder(tree, keep):
     with common.Lock(target + ".lock", waiting="dev.py: another checkout builds longshot-builder: waiting for it"):
         cmd = [cargo(), "build", "--release", "--locked", "-p", "longshot-builder"]
         say("+ " + " ".join(cmd), flush=True)
-        rc = jobqueue.run("longshot-builder", "build", cmd, environ=dict(os.environ, CARGO_TARGET_DIR=target, LONGSHOT_HEAVY="cargo"),
-                          cwd=os.path.join(tree, "builder"), desc="longshot-builder of %s" % os.path.basename(tree))
+        rc = build_job("longshot-builder", cmd, dict(os.environ, CARGO_TARGET_DIR=target, LONGSHOT_HEAVY="cargo"),
+                       os.path.join(tree, "builder"), "longshot-builder of %s" % os.path.basename(tree), to_stderr=True)
         if rc:
             sys.exit("cargo build -p longshot-builder failed (exit status %d)" % rc)
         built = os.path.join(target, "release", "longshot-builder" + (".exe" if os.name == "nt" else ""))
@@ -324,6 +324,37 @@ def builder(tree, keep):
         shutil.copy2(built, keep + ".new")
         replace_program(keep + ".new", keep)
     return keep
+
+
+# (`dev.py packs --no-queue`: every build of this command runs directly, as LONGSHOT_QUEUE=0 asks)
+NO_QUEUE = False
+
+
+def why_direct(environ):
+    """Why a build here runs directly rather than as a job of the PC's queue, or None (queued): inside a job already (it
+    holds what this needs), --no-queue or LONGSHOT_QUEUE=0, the Test Farm's (Beanstalk: LONGSHOT_BUILD, its own program,
+    with LONGSHOT_BUILD_JSON=1, in a sandbox of its own), or a queue this process can't write"""
+    if jobqueue.inside_job(os.environ) or jobqueue.inside_job(environ):
+        return "inside a job"
+    if NO_QUEUE:
+        return "--no-queue"
+    if environ.get("LONGSHOT_QUEUE", "").strip() == "0":
+        return "LONGSHOT_QUEUE=0"
+    if environ.get("LONGSHOT_BUILD") and environ.get("LONGSHOT_BUILD_JSON", "").strip() == "1":
+        return "the Test Farm's (LONGSHOT_BUILD with LONGSHOT_BUILD_JSON=1)"
+    if not jobqueue.writable(environ):
+        return "the job queue can't be written here"
+    return None
+
+
+def build_job(name, cmd, environ, cwd, desc, to_stderr=False):
+    """cmd, a build, as a job of the PC's queue (mode build), or directly when why_direct says so; its exit status.
+    to_stderr: its stdout goes to stderr when it runs directly with JSON (cargo's, never longshot-builder's events)"""
+    why = why_direct(environ)
+    if why is None:
+        return jobqueue.run(name, "build", cmd, environ=environ, cwd=cwd, desc=desc)
+    print("dev.py packs: %s runs directly (%s)" % (name, why), file=sys.stderr, flush=True)
+    return subprocess.call(cmd, cwd=cwd, env=environ, stdout=sys.stderr if JSON and to_stderr else None)
 
 
 def replace_program(new, keep):
@@ -921,11 +952,15 @@ class Busy:
 
 def add_commands(sub):
     """`dev.py packs`' subcommands"""
-    ap = sub.add_parser("packs", help="a base folder you name and its packs, without the queue (the Test Farm's)",
+    ap = sub.add_parser("packs", help="a base folder you name and its packs (the Test Farm's: its builds run directly there)",
                         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--json", action="store_true",
                     help="longshot-builder's events as JSON lines on stdout (the Test Farm's), this script's own lines on "
                          "stderr; also LONGSHOT_BUILD_JSON=1")
+    ap.add_argument("--no-queue", action="store_true",
+                    help="its builds (longshot-builder's compile, packs run's) run directly, not as jobs of the PC's queue; "
+                         "also LONGSHOT_QUEUE=0. Directly anyway inside a job, for the Test Farm (LONGSHOT_BUILD with "
+                         "LONGSHOT_BUILD_JSON=1) and where the queue can't be written")
     ps = ap.add_subparsers(dest="what", required=True)
     s = ps.add_parser("base", help="build a checkout's commit as a base")
     s.add_argument("dir")
@@ -987,14 +1022,15 @@ def cmd_run(a):
     say("+ " + " ".join([program] + args), flush=True)
     if args[0] in RUNS_IN_TREE:
         # (a build through the PC's job queue, `mise run build` and `build-dev` too; directly inside a job already)
-        return jobqueue.run("longshot-builder-" + args[0], "build", [program] + args, environ=dict(env), cwd=tree,
-                            desc="longshot-builder %s of %s" % (args[0], os.path.basename(tree)))
+        return build_job("longshot-builder-" + args[0], [program] + args, dict(env), tree,
+                         "longshot-builder %s of %s" % (args[0], os.path.basename(tree)))
     return subprocess.run([program] + args, cwd=tree, env=env).returncode
 
 
 def command(a):
-    global JSON
+    global JSON, NO_QUEUE
     JSON = json_wanted(a)
+    NO_QUEUE = bool(getattr(a, "no_queue", False))
     if a.what == "run":
         return cmd_run(a)
     with Busy(os.path.abspath(a.dir), a.what):

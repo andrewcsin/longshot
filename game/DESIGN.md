@@ -38,7 +38,7 @@ runtime is `game-sites`, since the builder has a crate `sites` already: the tabl
 | Crate | Path | Owns | `unsafe` |
 |---|---|---|---|
 | `guest` | `game/crates/guest` | `GuestCtx` (a guest thread's registers, borrowed for one call), `GuestPtr<T>` (a checked guest address of a `Pod` type), `GuestAddr`, vector registers. The only crate that touches guest memory. | yes, each block with `// SAFETY:` |
-| `host-sys` | `game/crates/host-sys` | The FFI to `host/game_host.h`: raw `extern "C"` declarations by the header's names, the `Ctx` layout, and thin safe wrappers (log, options, clocks, input, keys and input movies, the menus' mouse, RomFS and `.zs` reads, named locations, the host's features and C site callbacks on game sites, guest ranges, words and marks, a read that cannot fault, system-region allocations, word waits and virtual cores, folders and switches), each with a `fake` branch for tests. The mods' controller (its watch, presses, rumble and pointer capture: `hos_pad_*`, `hos_pointer_*`, `hos_rumble_mod`). What the header has no function for yet (the network engine, the folder watch: "Still to port" below) answers as a host without it. | yes, FFI only |
+| `host-sys` | `game/crates/host-sys` | The FFI to `host/game_host.h`: raw `extern "C"` declarations by the header's names, the `Ctx` layout, and thin safe wrappers (log, options, clocks, input, keys and input movies, the menus' mouse, RomFS and `.zs` reads, named locations, the host's features and C site callbacks on game sites, guest ranges, words and marks, a read that cannot fault, system-region allocations, word waits and virtual cores, folders and switches, the mods' network engine, the run's switches set and its quit), each with a `fake` branch for tests. The mods' controller (its watch, presses, rumble and pointer capture: `hos_pad_*`, `hos_pointer_*`, `hos_rumble_mod`). What the header has no function for yet (the folder watch: "Still to port" below) answers as a host without it. | yes, FFI only |
 | `oot` | `game/crates/oot` | The game itself, typed: named addresses and field offsets, `#[repr(C)]` mirrors of the game's structs, `game_call` bindings, and the game services the API reads through (flags, actors, items, camera, pad, player, state, texts, pause, spawn, attach, rays, rewards, watch). Also the core fixes. No raw offset outside `oot::layout`. | no |
 | `game-sites` | `game/crates/game-sites` | The hook-site runtime: each site's flag and slot (exported to the lifted code), handler chains, data-rule values and tables, outcome sites, retiring and reclaiming, the frame phases and the `MainThread` token. | yes: exports read by the lifted code |
 | `api` | `game/crates/api` | The mod API: the `Mod` trait, the value model, the bindings generated from the schema, every service, permissions, the undo journal, storage, settings, events, claims, the mod registry and loader. | no |
@@ -308,6 +308,20 @@ What the parts share:
 
 ### 1. Mod-to-mod exports and calls
 
+*Ported* (`api::services::together`, `script::export`, `script::natives`, `script::modules`), as below but for these
+departures, each for the reason given: `ScriptHost` also gains `heap_charge(id, bytes)` (an answer queued is charged to
+its caller's heap, as `together.c`'s `q_charge` did, and the service has no heap of its own to reach) and `workers`
+(the step delivers the workers' messages, which `QuickJsHost` had only as an inherent method); `together_answer` takes
+the answer's `HeapCharge` as a third argument (the reaction that answers runs in the callee's runtime, which finds the
+caller's heap; the service cannot); `import_ok` takes the importer's `Context` (the worker's and the content module's
+refusals are the service's, as the rest); `HeapCounter` moved from `script` into `api::call` (`HeapCharge` holds one,
+and `api` does not depend on `script`); a `mod:` module is `ModuleKind::Own` (the qjs layer's name for a synthetic
+module with no `default`). A native member's object or list argument is a structured value (`Value::Json`, a list's
+trailing `undefined`s left out); one the adapter refused reaches the service as `Value::Text` with why, which the
+service refuses in its own words (`ModCallError` `value` for a call, `ArgumentError` for an event or an entry).
+`netLimits`, `ipcLimits` and `ipcPid` are the engine's own members, as `caller`: a worker's together source reads them
+when it is made, with no services.
+
 `api::services::together` (`together.rs`), its state `TogetherService` in `Services::together`
 (`RefCell`, main thread):
 
@@ -429,6 +443,12 @@ Names: an event's or registry's own part is a lower-case letter, then letters an
 `actors`. A mod's registry exists once it adds to it or watches it (`ArgumentError` "no such registry" before).
 
 ### 2. The together step's network and IPC
+
+*Ported* (`api::services::net`, `host_sys::net`, `host/net_link.c`, `host/broker_net.c`), as below. The IPC endpoint
+grammar and match are `host/ipc_endpoint.h`'s, ported into `manifest::permission` (`ipc_pattern_ok`,
+`ipc_endpoint_check`, `ipc_endpoint_matches`), with `headers_ok` and `method_ok` beside `origin_of`: the manifest
+reader, the service and the engine agree. `hos_net_finish` (`host/net_link.c`, host-internal) is what
+`hos_close_finish` calls to close the link and wait for the engine.
 
 `api::services::net` (`net.rs`): the game's side of `longshot/net` and `longshot/ipc`, over the host's engine.
 `NetService` in `Services::net` (main thread):
@@ -1062,6 +1082,13 @@ Each entry: what the C did, and why it was wrong. Behaviour players see is other
     the mod runtime's loader wrote the same file on the main thread, each from a list of its own. One list, the
     loader's, takes the menu's edits by id and writes the file on the main thread at the next frame.
 
+45. **A `mod:` import's function threw for more than 16 arguments** (`n_import_fn`'s `modrt_throw`) instead of
+    answering a promise, so a caller awaiting it got an exception at the call. Every refusal of a call is its promise
+    rejected.
+46. **`registry(name).changed.on()` with a name that is no registry's returned an exception with none pending**
+    (`n_reg_watch`: `on && !reg` gave `JS_EXCEPTION` when `registry_ok` refused the name, before any throw). It is an
+    `ArgumentError`.
+
 Further entries are added by the commit that fixes them.
 
 Ported, not fixed here: #2272's self-review fixes, which #2286's head has in C, keep their behaviour in the Rust:
@@ -1157,7 +1184,9 @@ hooks generic names (`hos_oot_state` is `game_state`). The Rust exports those na
 | `gpu/vk/fx_spirv.h` (`fx_spirv_check`, `fx_spirv_source`), as the host's check | `longshot-game::spirv` (the renderer keeps its header for its own check) |
 | `host/modapi/audio.c`, `audio_mix.c/h`, `audio_groups.c/h` | `api::services::audio` (ported from untested C) |
 | `host/modapi/ui.c/h`, `ui_images.c/h` | `api::services::ui`, `longshot-game::ui` (Still to port, 3) |
-| `host/modapi/together.c/h`, `net.c`, `inspect.c` | `api::services::{together,net,inspect}` (Still to port, 1 to 3); the engine, `host/broker_net.c`, the host's |
+| `host/modapi/together.c/h`, `net.c` | `api::services::{together,net}`; the engine's side `script::{export,natives,modules}` |
+| `host/modapi/inspect.c` | `api::services::inspect` (Still to port, 3) |
+| `host/broker_net.c`, `broker_net.h`, `broker_net_frame.h`, `ipc_endpoint.h` | the host's, unchanged but `game_system_ipc` (`longshot-game::net`); the game side's link `host/net_link.c` (`hos_net_*`), bound by `host_sys::net` |
 | `host/modapi/control_mods.c` | `longshot-game::control_mods` (`game_control_mods`, one JSON request and answer) |
 | `host/modapi/files.c`, `content.c`, `content_read.c` | `api::services::{files,content}` over `content`; `content_read.c`'s reader thread's reads in `longshot-game::reader` |
 | `host/modapi/audio_mix.c`'s `modaudio_mix` call in `nn_audio.c` | `game_audio_mix` (`longshot-game::hosts`) over `api::services::audio_mix::Mixer` |

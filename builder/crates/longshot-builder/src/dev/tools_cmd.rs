@@ -12,7 +12,8 @@
 //! add <name> <version> <archive> [--dest <folder>] [--prefix <folder>] [--system <s>] [--no-upload]
 //!                                  an archive uploaded to the store and written into the lock in place of the tool's
 //!                                  line (dest: tools/<name>); --no-upload: the line only (a pull request's)
-//! missing                          each line whose copy the store lacks, as "<name> <system>"
+//! missing                          each line whose copy the store lacks, as "<name> <system>"; an error (status 1)
+//!                                  when the store can't be asked, or the sysroot is missing (uploaded by hand)
 //! publish <name> <archive> [--system <s>] [--check-only]
 //!                                  an archive made again from the pins put in the store, only when its SHA-256 and
 //!                                  size are its line's (the release, as BeanTools)
@@ -26,7 +27,7 @@
 
 use build_driver::tools::archive;
 use build_driver::tools::lock::{self, SYSTEMS, Tool};
-use build_driver::tools::store;
+use build_driver::tools::store::{self, InStore};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -134,9 +135,12 @@ fn check(tools: &[Tool], require: Option<&[String]>) -> bool {
     let gone: Vec<String> = tools
         .iter()
         .filter_map(|t| match store::exists(t) {
-            (true, Some(size), Some(sha)) if size == t.size && sha == t.sha256 => None,
-            (true, size, sha) => Some(format!("{} ({}): {size:?} bytes, SHA-256 {sha:?}", t.name, t.system)),
-            _ => Some(format!("{} ({}): not there", t.name, t.system)),
+            InStore::There { size: Some(size), sha256: Some(sha) } if size == t.size && sha == t.sha256 => None,
+            InStore::There { size, sha256 } => {
+                Some(format!("{} ({}): {size:?} bytes, SHA-256 {sha256:?}", t.name, t.system))
+            }
+            InStore::Missing => Some(format!("{} ({}): not there", t.name, t.system)),
+            InStore::Unreached(why) => Some(format!("{} ({}): the store could not be asked ({why})", t.name, t.system)),
         })
         .collect();
     if !gone.is_empty() {
@@ -147,6 +151,35 @@ fn check(tools: &[Tool], require: Option<&[String]>) -> bool {
         return false;
     }
     true
+}
+
+/// `missing`: each line whose copy the store lacks, as "<name> <system>" (what tools-make makes again from its pins).
+/// Not an answer when the store could not be asked (a line unreached is not called missing: the release would
+/// make and upload it again), and a missing line that can't be made the same twice (the sysroot: tools.lock,
+/// scripts/linux/deps.sh) is refused: its author uploads it by hand. Either is an error, exit status 1.
+fn missing(tools: &[Tool], exists: impl Fn(&Tool) -> InStore) -> Result<bool, String> {
+    let mut lines = Vec::new();
+    for t in tools.iter().filter(|t| t.urls.get(..2) == Some(&t.store_urls()[..])) {
+        match exists(t) {
+            InStore::There { .. } => {}
+            InStore::Missing if t.name == "sysroot" => {
+                return Err(format!(
+                    "sysroot ({}) is not in Longshot's store, and it can't be made the same twice: upload it by hand \
+                     (`longshot-builder dev tools add sysroot ...` with RELEASE_TOKEN; docs/dev/reference/releases.md, \
+                     Bumping a tool)",
+                    t.system
+                ));
+            }
+            InStore::Missing => lines.push(format!("{} {}", t.name, t.system)),
+            InStore::Unreached(why) => {
+                return Err(format!("Longshot's store could not be asked about {} ({}): {why}", t.name, t.system));
+            }
+        }
+    }
+    for l in lines {
+        println!("{l}");
+    }
+    Ok(true)
 }
 
 fn run_parsed(a: &Args) -> Result<bool, String> {
@@ -174,13 +207,7 @@ fn run_parsed(a: &Args) -> Result<bool, String> {
                 .unwrap_or_else(|| lock_path.parent().unwrap_or(Path::new(".")).join("build-tools-cache"));
             archive::install(Path::new(&a.words[1]), &chosen, &cache, &store::download)?;
         }
-        "missing" => {
-            for t in &tools {
-                if t.urls.get(..2) == Some(&t.store_urls()[..]) && !store::exists(t).0 {
-                    println!("{} {}", t.name, t.system);
-                }
-            }
-        }
+        "missing" => return missing(&tools, store::exists),
         "publish" => {
             let t = lock::named(&tools, &a.words[1], system)?;
             let archive_path = Path::new(&a.words[2]);
@@ -266,6 +293,27 @@ mod tests {
         assert!(args("publish sdl a.tar.zst --check-only --system windows-x64").unwrap().check_only);
         assert!(args("add n 1 a.tar.zst --no-upload").unwrap().no_upload);
         assert!(args("repack x").is_err());
+    }
+
+    #[test]
+    fn missing_is_no_answer_when_the_store_is_not_reached_and_refuses_a_missing_sysroot() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tools.lock");
+        let tools = lock::load(&path).unwrap();
+        assert!(missing(&tools, |_| InStore::There { size: None, sha256: None }).unwrap());
+        assert!(
+            missing(&tools, |t| if t.name == "sysroot" {
+                InStore::There { size: None, sha256: None }
+            } else {
+                InStore::Missing
+            })
+            .unwrap()
+        );
+        let unreached = missing(&tools, |_| InStore::Unreached("not reached".into())).unwrap_err();
+        assert!(unreached.contains("could not be asked"), "{unreached}");
+        let sysroot = missing(&tools, |t| {
+            if t.name == "sysroot" { InStore::Missing } else { InStore::There { size: None, sha256: None } }
+        });
+        assert!(sysroot.unwrap_err().contains("upload it by hand"));
     }
 
     #[test]

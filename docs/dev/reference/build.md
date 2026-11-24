@@ -121,9 +121,10 @@ mode); otherwise `text` (`longshot-builder/src/output.rs`, `decide`). dev.py alw
 `--output json` where it reads the events.
 
 `user` goes through one seam, `UserUi` (`longshot-builder/src/progress.rs`: a step's sentence and how far the build is,
-an error, the end), fed by the build's own events (the whole build's fraction; the shader preparation's own). Its one
-implementation now says each step and percent on stderr and an error in the system's message box (Windows; zenity or
-kdialog on Linux, when there); the builder's own windows come behind it.
+an error, the end), fed by the build's own events (the whole build's fraction; the shader preparation's own). Its
+implementation is the builder's own windows (`builder/crates/ui`: Slint on its software renderer, styled like the
+launcher): the progress window once a build has gone on for a moment, the error window. Where no window can open, each
+step and percent and the error go on stderr.
 
 ### One stage at a time
 
@@ -300,7 +301,7 @@ be allowed to read the version folder.
 building or running, for the version folder it is in and the profile (`--profile`, else `profile/` beside it), and
 says a plain fix for each (`longshot-builder/src/doctor.rs`). It changes no setting; the folders' check makes one empty
 file in each folder and removes it. With `--output json` it is one `doctor` event ([events](build-events.md#the-events));
-with `text` or `user` its lines (`user`: text for now; the builder's windows come later). Exit status 0 when no check
+with `text` or `user` its lines (`user`: the same text; doctor has no window). Exit status 0 when no check
 failed, 1 when one did.
 
 | Check | What it looks at |

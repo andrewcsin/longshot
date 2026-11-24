@@ -216,6 +216,27 @@ pub fn entry_path(game_dir: &Path, sdk_env: Option<&str>) -> PathBuf {
     }
 }
 
+/// The SDK's folder for mod-tools' entry (`entry`, a `lib/game-cli.js`): the folder above `tools/` in a game's SDK
+/// (`<game>/sdk/tools/lib/game-cli.js`: `<game>/sdk`); in a checkout (`assets/modding/packages/mod-tools/lib/...`)
+/// `assets/modding`, which the tools read as an SDK there; else the package's own folder.
+#[must_use]
+pub fn sdk_root(entry: &Path) -> PathBuf {
+    let package = entry.parent().and_then(Path::parent).unwrap_or_else(|| Path::new(""));
+    let named = |p: &Path, name: &str| p.file_name().and_then(|n| n.to_str()) == Some(name);
+    let above = |p: &Path| p.parent().filter(|q| !q.as_os_str().is_empty()).map(Path::to_path_buf);
+    if named(package, "tools")
+        && let Some(sdk) = above(package)
+    {
+        return sdk;
+    }
+    if let Some(packages) = package.parent().filter(|p| named(p, "packages"))
+        && let Some(modding) = above(packages)
+    {
+        return modding;
+    }
+    package.to_path_buf()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -273,6 +294,14 @@ mod tests {
         assert_eq!(entry_path(game, None), Path::new("/g/sdk/tools/lib/game-cli.js"));
         assert_eq!(entry_path(game, Some("")), Path::new("/g/sdk/tools/lib/game-cli.js"));
         assert_eq!(entry_path(game, Some("/nowhere/sdk")), Path::new("/nowhere/sdk/tools/lib/game-cli.js"));
+    }
+
+    #[test]
+    fn the_sdks_folder_is_above_its_tools() {
+        assert_eq!(sdk_root(Path::new("/g/sdk/tools/lib/game-cli.js")), Path::new("/g/sdk"));
+        let checkout = Path::new("/c/assets/modding/packages/mod-tools/lib/game-cli.js");
+        assert_eq!(sdk_root(checkout), Path::new("/c/assets/modding"));
+        assert_eq!(sdk_root(Path::new("/t/x/lib/game-cli.js")), Path::new("/t/x"));
     }
 
     #[test]

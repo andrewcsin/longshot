@@ -4,11 +4,12 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::time::Instant;
 
+use super::fence::{self, Fence, Op};
 use super::{ToolError, ToolHost, host, natives, paths};
 use crate::heap::HeapCounter;
 use crate::qjs::{Context, Hooks, Job, JsResult, ModuleDef, ModuleKind, PromiseState, Val};
@@ -68,9 +69,32 @@ pub(super) struct Tool {
     pub exit: Cell<Option<i32>>,
     /// The control bridge's connections.
     pub socks: RefCell<Vec<Option<natives::Sock>>>,
+    /// The folders the command may touch ([`fence`]): open until it confines itself.
+    pub fence: RefCell<Fence>,
+    /// The SDK's folder, resolved: what the tools load before the mod's code can run.
+    pub sdk_root: PathBuf,
+    /// The run's scratch folder (`os.tmpdir()`), and whether it was made.
+    pub scratch: PathBuf,
+    /// Whether the scratch folder was made (it is removed at the run's end).
+    pub scratch_made: Cell<bool>,
 }
 
 impl Tool {
+    /// `path` checked against the command's folders for `op` (`follow`: a link at its end followed): the path to work
+    /// on, or the refusal thrown (`ERR_ACCESS_DENIED`, naming `syscall`).
+    pub(super) fn fenced(&self, cx: &Context, path: &str, op: Op, follow: bool, syscall: &str) -> JsResult<PathBuf> {
+        let cwd = std::env::current_dir().unwrap_or_default();
+        let checked = self.fence.borrow().check(&cwd, Path::new(path), op, follow);
+        checked.map_err(|e| natives::throw_fence(cx, &e, path, op, syscall))
+    }
+
+    /// The command confined to its default (the current folder, the mod's) when it has not confined itself: the mod's
+    /// code may run from here on.
+    pub(super) fn seal_default(&self) {
+        let cwd = std::env::current_dir().unwrap_or_default();
+        self.fence.borrow_mut().seal_default(&cwd);
+    }
+
     /// The index of the realm `cx` is, `None` for the tools' own context (or a context the tool does not know).
     fn realm_of(&self, cx: &Context) -> Option<usize> {
         self.realms.borrow().iter().position(|r| r.as_ref().is_some_and(|r| r.cx.same(cx)))
@@ -96,7 +120,16 @@ impl Tool {
         if let Some(sub) = name.strip_prefix("node:") {
             return node_module(cx, name, sub);
         }
-        let bytes = std::fs::read(name).map_err(|_| cx.throw_reference(&format!("cannot find module '{name}'")))?;
+        // (a module outside the SDK is the mod's code, or code it chose: the command is confined before it runs)
+        let path = Path::new(name);
+        if !self.fence.borrow().is_sealed() && path.is_absolute() && path.is_file() {
+            let real = fence::resolve(Path::new("/"), path, true).unwrap_or_else(|_| path.to_path_buf());
+            if !fence::within(&real, &self.sdk_root) {
+                self.seal_default();
+            }
+        }
+        let file = self.fenced(cx, name, Op::Read, true, "import")?;
+        let bytes = std::fs::read(&file).map_err(|_| cx.throw_reference(&format!("cannot find module '{name}'")))?;
         let mut text = String::from_utf8_lossy(&bytes).into_owned();
         if is_json(cx, attributes)? {
             let value = cx.parse_json(&text, name)?;
@@ -264,6 +297,12 @@ pub fn run_entry(
         return Err(ToolError::NoMemory);
     }
     cx.allow_dynamic_import();
+    // (always the command's besides its own folders: the SDK, read only, and the run's scratch folder)
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let sdk = paths::sdk_root(entry);
+    let sdk_root = fence::resolve(&cwd, &sdk, true).unwrap_or_else(|_| sdk.clone());
+    let scratch = scratch_path();
+    let fence = Fence::new(&cwd, &[(sdk, false), (scratch.clone(), true)]);
     let tool = Rc::new_cyclic(|me| Tool {
         me: me.clone(),
         cx: cx.clone(),
@@ -275,17 +314,41 @@ pub fn run_entry(
         timed_out: Cell::new(false),
         exit: Cell::new(None),
         socks: RefCell::new(Vec::new()),
+        fence: RefCell::new(fence),
+        sdk_root,
+        scratch,
+        scratch_made: Cell::new(false),
     });
     let hooks: Rc<dyn Hooks> = tool.clone();
     cx.set_hooks(Rc::downgrade(&hooks));
     cx.use_attribute_normalizer();
     let code = run_loop(&tool, &cx, entry, first);
+    if tool.scratch_made.get() {
+        let _ = std::fs::remove_dir_all(&tool.scratch);
+    }
     // (nothing freed: the process ends with the command, and a module a command left half-run is not freed: the C's
     //  choice. The test harness runs many in one process, and their leaks are a test's)
     std::mem::forget(hooks);
     std::mem::forget(tool);
     std::mem::forget(cx);
     Ok(code)
+}
+
+/// The run's scratch folder: `longshot-mod-<pid>-<random>` in the system's temp folder (made when first asked for).
+fn scratch_path() -> PathBuf {
+    let tag = sys_random_hex();
+    std::env::temp_dir().join(format!("longshot-mod-{}-{tag}", std::process::id()))
+}
+
+/// Eight random hex digits (the clock's nanoseconds when the system gives no random bytes).
+fn sys_random_hex() -> String {
+    match super::sys::random_bytes(4) {
+        Ok(b) => b.iter().map(|x| format!("{x:02x}")).collect(),
+        Err(_) => {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+            format!("{:08x}", now.map_or(0, |d| d.subsec_nanos()))
+        }
+    }
 }
 
 fn run_loop(tool: &Rc<Tool>, cx: &Context, entry: &Path, first: usize) -> i32 {

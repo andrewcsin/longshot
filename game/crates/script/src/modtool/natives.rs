@@ -5,13 +5,20 @@
 //! Paths and text are UTF-8. A refusal of the system is an `Error` with Node's `.code` (`ENOENT`, `EEXIST`, `ENOTDIR`,
 //! `EISDIR`, `EACCES`, `EPERM`, `ENOTEMPTY`, `EINVAL`, `ECONNREFUSED`, else `EIO`), `.errno`, `.syscall` and `.path`, so
 //! the tools' `catch (e) { if (e.code === "ENOENT") ... }` works as in Node.
+//!
+//! Each file native works only inside the command's folders once it is confined ([`super::fence`]): a path outside is
+//! an `Error` whose `.code` is `ERR_ACCESS_DENIED` (Node's permission model's), `.reason` the refusal's stable code
+//! (`modtool.fence.outside`, `.dotdot`, `.link`, `.loop`), `.permission` `FileSystemRead` or `FileSystemWrite` and
+//! `.resource` the path. `confine(write, read)` confines it, once; `confined()` says to what; `tmpdir()` is the run's
+//! scratch folder, inside it always.
 
 use std::io::{self, BufRead, IsTerminal, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::rc::Rc;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
+use super::fence::{FenceError, Op};
 use super::state::Tool;
 use super::sys;
 use crate::qjs::sys::JS_PROP_C_W_E;
@@ -203,6 +210,26 @@ pub(super) fn throw_coded(cx: &Context, message: &str, code: &str) -> Thrown {
     }
 }
 
+/// A refusal of the command's folders thrown as Node's permission model throws one (`ERR_ACCESS_DENIED`), with the
+/// refusal's own code as `.reason`.
+pub(super) fn throw_fence(cx: &Context, e: &FenceError, path: &str, op: Op, syscall: &str) -> Thrown {
+    let made = (|| -> JsResult<Val> {
+        let err = cx.new_error()?;
+        set(cx, &err, "message", cx.string(&e.to_string())?)?;
+        set(cx, &err, "code", cx.string("ERR_ACCESS_DENIED")?)?;
+        set(cx, &err, "reason", cx.string(e.code())?)?;
+        set(cx, &err, "permission", cx.string(if op.writes() { "FileSystemWrite" } else { "FileSystemRead" })?)?;
+        set(cx, &err, "resource", cx.string(path)?)?;
+        set(cx, &err, "syscall", cx.string(syscall)?)?;
+        set(cx, &err, "path", cx.string(path)?)?;
+        Ok(err)
+    })();
+    match made {
+        Ok(v) => cx.throw(v),
+        Err(t) => t,
+    }
+}
+
 /// A path as Node writes it: Windows' verbatim prefix (`\\?\C:\...`, what canonicalize gives) taken off.
 #[must_use]
 pub(super) fn plain_path(p: &Path) -> String {
@@ -216,19 +243,21 @@ pub(super) fn plain_path(p: &Path) -> String {
 
 // ---- the file system ----
 
-fn read_file(_: &Rc<Tool>, cx: &Context, args: &[Val]) -> JsResult<Val> {
+fn read_file(tool: &Rc<Tool>, cx: &Context, args: &[Val]) -> JsResult<Val> {
     let path = str_arg(cx, args, 0, "readFile")?;
-    match std::fs::read(&path) {
+    let file = tool.fenced(cx, &path, Op::Read, true, "open")?;
+    match std::fs::read(&file) {
         Ok(b) => cx.array_buffer(&b),
         Err(e) => Err(throw_io(cx, &e, "open", Some(&path))),
     }
 }
 
-fn write_file(_: &Rc<Tool>, cx: &Context, args: &[Val]) -> JsResult<Val> {
+fn write_file(tool: &Rc<Tool>, cx: &Context, args: &[Val]) -> JsResult<Val> {
     let path = str_arg(cx, args, 0, "writeFile")?;
+    let file = tool.fenced(cx, &path, Op::Write, true, "open")?;
     let data = bytes_of(cx, &arg(cx, args, 1), "writeFile: data")?;
     let append = cx.to_bool(&arg(cx, args, 2))?;
-    let opened = std::fs::OpenOptions::new().write(true).create(true).append(append).truncate(!append).open(&path);
+    let opened = std::fs::OpenOptions::new().write(true).create(true).append(append).truncate(!append).open(&file);
     let written = opened.and_then(|mut f| f.write_all(&data).and_then(|()| f.flush()));
     match written {
         Ok(()) => Ok(cx.undefined()),
@@ -237,10 +266,11 @@ fn write_file(_: &Rc<Tool>, cx: &Context, args: &[Val]) -> JsResult<Val> {
 }
 
 /// `{type: "file" | "dir" | "link" | "other", size, mtimeMs, mode}`, or `null` when there is nothing at the path.
-fn stat(_: &Rc<Tool>, cx: &Context, args: &[Val]) -> JsResult<Val> {
+fn stat(tool: &Rc<Tool>, cx: &Context, args: &[Val]) -> JsResult<Val> {
     let path = str_arg(cx, args, 0, "stat")?;
     let follow = !args.get(1).is_some_and(|v| !cx.is_undefined(v)) || cx.to_bool(&args[1])?;
-    let meta = if follow { std::fs::metadata(&path) } else { std::fs::symlink_metadata(&path) };
+    let file = tool.fenced(cx, &path, Op::Look, follow, if follow { "stat" } else { "lstat" })?;
+    let meta = if follow { std::fs::metadata(&file) } else { std::fs::symlink_metadata(&file) };
     let Ok(m) = meta else { return Ok(cx.null()) };
     let ty = if m.file_type().is_symlink() {
         "link"
@@ -267,9 +297,10 @@ fn stat(_: &Rc<Tool>, cx: &Context, args: &[Val]) -> JsResult<Val> {
     Ok(o)
 }
 
-fn readdir(_: &Rc<Tool>, cx: &Context, args: &[Val]) -> JsResult<Val> {
+fn readdir(tool: &Rc<Tool>, cx: &Context, args: &[Val]) -> JsResult<Val> {
     let path = str_arg(cx, args, 0, "readdir")?;
-    let names = std::fs::read_dir(&path)
+    let dir = tool.fenced(cx, &path, Op::Read, true, "scandir")?;
+    let names = std::fs::read_dir(&dir)
         .and_then(|d| d.map(|e| e.map(|e| e.file_name().to_string_lossy().into_owned())).collect::<io::Result<Vec<_>>>());
     match names {
         Ok(n) => string_array(cx, n),
@@ -277,50 +308,118 @@ fn readdir(_: &Rc<Tool>, cx: &Context, args: &[Val]) -> JsResult<Val> {
     }
 }
 
-fn path_op(cx: &Context, args: &[Val], what: &str, op: fn(&str) -> io::Result<()>) -> JsResult<Val> {
+/// One path's call, checked for `op` (`follow`: a link at its end followed), its error Node's naming `what`.
+fn path_op(
+    tool: &Tool,
+    cx: &Context,
+    args: &[Val],
+    what: &str,
+    op: Op,
+    follow: bool,
+    call: fn(&Path) -> io::Result<()>,
+) -> JsResult<Val> {
     let path = str_arg(cx, args, 0, what)?;
-    match op(&path) {
+    let file = tool.fenced(cx, &path, op, follow, what)?;
+    match call(&file) {
         Ok(()) => Ok(cx.undefined()),
         Err(e) => Err(throw_io(cx, &e, what, Some(&path))),
     }
 }
 
-fn mkdir(_: &Rc<Tool>, cx: &Context, args: &[Val]) -> JsResult<Val> {
-    path_op(cx, args, "mkdir", |p| std::fs::create_dir(p))
+fn mkdir(tool: &Rc<Tool>, cx: &Context, args: &[Val]) -> JsResult<Val> {
+    path_op(tool, cx, args, "mkdir", Op::MakeDir, false, |p| std::fs::create_dir(p))
 }
-fn rmdir(_: &Rc<Tool>, cx: &Context, args: &[Val]) -> JsResult<Val> {
-    path_op(cx, args, "rmdir", |p| std::fs::remove_dir(p))
+fn rmdir(tool: &Rc<Tool>, cx: &Context, args: &[Val]) -> JsResult<Val> {
+    path_op(tool, cx, args, "rmdir", Op::Write, false, |p| std::fs::remove_dir(p))
 }
-fn unlink(_: &Rc<Tool>, cx: &Context, args: &[Val]) -> JsResult<Val> {
-    path_op(cx, args, "unlink", |p| std::fs::remove_file(p))
+fn unlink(tool: &Rc<Tool>, cx: &Context, args: &[Val]) -> JsResult<Val> {
+    path_op(tool, cx, args, "unlink", Op::Write, false, |p| std::fs::remove_file(p))
 }
-fn chdir(_: &Rc<Tool>, cx: &Context, args: &[Val]) -> JsResult<Val> {
-    path_op(cx, args, "chdir", |p| std::env::set_current_dir(p))
+fn chdir(tool: &Rc<Tool>, cx: &Context, args: &[Val]) -> JsResult<Val> {
+    path_op(tool, cx, args, "chdir", Op::Read, true, |p| std::env::set_current_dir(p))
 }
 
-fn two_op(cx: &Context, args: &[Val], what: &str, op: fn(&str, &str) -> io::Result<()>) -> JsResult<Val> {
+/// Two paths' call: the first checked for `a` (`follow_a`), the second for writing (`follow_b`).
+fn two_op(
+    tool: &Tool,
+    cx: &Context,
+    args: &[Val],
+    what: &str,
+    (a_op, follow_a, follow_b): (Op, bool, bool),
+    call: fn(&Path, &Path) -> io::Result<()>,
+) -> JsResult<Val> {
     let a = str_arg(cx, args, 0, what)?;
     let b = str_arg(cx, args, 1, what)?;
-    match op(&a, &b) {
+    let from = tool.fenced(cx, &a, a_op, follow_a, what)?;
+    let to = tool.fenced(cx, &b, Op::Write, follow_b, what)?;
+    match call(&from, &to) {
         Ok(()) => Ok(cx.undefined()),
         Err(e) => Err(throw_io(cx, &e, what, Some(&a))),
     }
 }
 
-fn rename(_: &Rc<Tool>, cx: &Context, args: &[Val]) -> JsResult<Val> {
-    two_op(cx, args, "rename", |a, b| std::fs::rename(a, b))
+fn rename(tool: &Rc<Tool>, cx: &Context, args: &[Val]) -> JsResult<Val> {
+    two_op(tool, cx, args, "rename", (Op::Write, false, false), |a, b| std::fs::rename(a, b))
 }
-fn copy_file(_: &Rc<Tool>, cx: &Context, args: &[Val]) -> JsResult<Val> {
+fn copy_file(tool: &Rc<Tool>, cx: &Context, args: &[Val]) -> JsResult<Val> {
     // (the bytes and the permissions, as the C's copy did)
-    two_op(cx, args, "copyfile", |a, b| std::fs::copy(a, b).map(|_| ()))
+    two_op(tool, cx, args, "copyfile", (Op::Read, true, true), |a, b| std::fs::copy(a, b).map(|_| ()))
 }
 
-fn realpath(_: &Rc<Tool>, cx: &Context, args: &[Val]) -> JsResult<Val> {
+fn realpath(tool: &Rc<Tool>, cx: &Context, args: &[Val]) -> JsResult<Val> {
     let path = str_arg(cx, args, 0, "realpath")?;
-    match std::fs::canonicalize(&path) {
+    let file = tool.fenced(cx, &path, Op::Read, true, "realpath")?;
+    match std::fs::canonicalize(&file) {
         Ok(p) => cx.string(&plain_path(&p)),
         Err(e) => Err(throw_io(cx, &e, "realpath", Some(&path))),
     }
+}
+
+/// confine(write, read): the command confined to these folders (each a path; `write`'s read and written, `read`'s
+/// read only), besides the SDK's and the scratch folder: once, before the mod's code runs. A second call, or a folder
+/// that is the file system's root, is refused (an Error whose `.code` is the refusal's: `modtool.fence.sealed`,
+/// `modtool.fence.too_wide`).
+fn confine(tool: &Rc<Tool>, cx: &Context, args: &[Val]) -> JsResult<Val> {
+    let paths = |v: Vec<String>| v.into_iter().map(PathBuf::from).collect::<Vec<_>>();
+    let write = paths(strings_of(cx, &arg(cx, args, 0))?);
+    let read = paths(strings_of(cx, &arg(cx, args, 1))?);
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let sealed = tool.fence.borrow_mut().seal(&cwd, &write, &read);
+    sealed.map_err(|e| throw_coded(cx, &e.to_string(), e.code()))?;
+    Ok(cx.undefined())
+}
+
+/// confined(): `null` while the command is not confined; else its folders, `[[path, writable], ...]` (resolved).
+fn confined(tool: &Rc<Tool>, cx: &Context, _: &[Val]) -> JsResult<Val> {
+    let fence = tool.fence.borrow();
+    if !fence.is_sealed() {
+        return Ok(cx.null());
+    }
+    let a = cx.new_array()?;
+    for (i, r) in fence.roots().enumerate() {
+        let pair = cx.new_array()?;
+        cx.define_index(&pair, 0, cx.string(&plain_path(&r.path))?, JS_PROP_C_W_E)?;
+        cx.define_index(&pair, 1, cx.bool(r.write), JS_PROP_C_W_E)?;
+        cx.define_index(&a, i as u32, pair, JS_PROP_C_W_E)?;
+    }
+    Ok(a)
+}
+
+/// tmpdir(): the run's scratch folder (`<system temp>/longshot-mod-<pid>-<random>`, this user's alone), made at the
+/// first call and removed with what is in it at the command's end; inside the command's folders always.
+fn tmpdir(tool: &Rc<Tool>, cx: &Context, _: &[Val]) -> JsResult<Val> {
+    if !tool.scratch_made.get() {
+        let made = std::fs::create_dir_all(&tool.scratch);
+        #[cfg(unix)]
+        let made = made.and_then(|()| {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&tool.scratch, std::fs::Permissions::from_mode(0o700))
+        });
+        let shown = plain_path(&tool.scratch);
+        made.map_err(|e| throw_io(cx, &e, "mkdtemp", Some(&shown)))?;
+        tool.scratch_made.set(true);
+    }
+    cx.string(&plain_path(&tool.scratch))
 }
 
 fn cwd(_: &Rc<Tool>, cx: &Context, _: &[Val]) -> JsResult<Val> {
@@ -614,13 +713,14 @@ fn spawn_sync(_: &Rc<Tool>, cx: &Context, args: &[Val]) -> JsResult<Val> {
 
 /// spawnDetached(file, args, cwd, env, log): the process started on its own (its own process group, no window of
 /// ours), its output into the file `log` names (or nowhere); its pid.
-fn spawn_detached(_: &Rc<Tool>, cx: &Context, args: &[Val]) -> JsResult<Val> {
+fn spawn_detached(tool: &Rc<Tool>, cx: &Context, args: &[Val]) -> JsResult<Val> {
     let (file, mut cmd) = command_of(cx, args, "spawn")?;
     let log = if args.get(4).is_some_and(|v| cx.is_string(v)) { Some(cx.to_string_lossy(&args[4])?) } else { None };
     cmd.stdin(Stdio::null());
     match &log {
         Some(path) => {
-            let f = std::fs::File::create(path).map_err(|e| throw_io(cx, &e, "open", Some(path)))?;
+            let at = tool.fenced(cx, path, Op::Write, true, "open")?;
+            let f = std::fs::File::create(&at).map_err(|e| throw_io(cx, &e, "open", Some(path)))?;
             let g = f.try_clone().map_err(|e| throw_io(cx, &e, "open", Some(path)))?;
             cmd.stdout(f).stderr(g);
         }
@@ -762,6 +862,9 @@ const NATIVES: &[(&str, i32, Native)] = &[
     ("rename", 2, rename),
     ("copyFile", 2, copy_file),
     ("realpath", 1, realpath),
+    ("confine", 2, confine),
+    ("confined", 0, confined),
+    ("tmpdir", 0, tmpdir),
     ("cwd", 0, cwd),
     ("utf8Encode", 1, utf8_encode),
     ("utf8Decode", 1, utf8_decode),

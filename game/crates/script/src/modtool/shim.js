@@ -8,7 +8,7 @@
 //                       and fs.promises (readFile writeFile appendFile mkdir readdir stat lstat rm rename copyFile access)
 //   node:path           posix and win32: resolve normalize join relative dirname basename extname isAbsolute parse format
 //                       sep delimiter toNamespacedPath
-//   node:os             platform homedir tmpdir hostname arch type EOL
+//   node:os             platform homedir tmpdir (the run's scratch folder) hostname arch type EOL
 //   node:zlib           deflateRawSync inflateRawSync deflateSync inflateSync gzipSync gunzipSync crc32
 //                       zstdDecompressSync (with { dictionary })
 //   node:crypto         createHash("sha256") randomBytes randomUUID
@@ -918,7 +918,8 @@ for (const [name, sync] of [["readFile", "readFileSync"], ["writeFile", "writeFi
 const os = {
   platform: () => sys.platform,
   homedir: () => sys.homedir,
-  tmpdir: () => sys.tmpdir,
+  // (the run's own scratch folder in the system's temp folder: the one temp folder a confined command may use)
+  tmpdir: () => N.tmpdir(),
   hostname: () => sys.hostname,
   arch: () => sys.arch,
   type: () => (win ? "Windows_NT" : "Linux"),

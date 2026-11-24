@@ -218,3 +218,56 @@ fn a_missing_node_module_is_said() {
     let dir = sdk("missing", cli, &[]);
     assert_eq!(run(&dir, &[]), 0);
 }
+
+/// A folder of its own for one test outside its SDK: `mod/` and `outside/` (with a `secret` file) in it.
+fn places(test: &str) -> PathBuf {
+    let base = std::env::temp_dir().join(format!("longshot-modtool-places-{test}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(base.join("mod")).unwrap();
+    std::fs::create_dir_all(base.join("outside")).unwrap();
+    std::fs::write(base.join("outside").join("secret"), b"x").unwrap();
+    base
+}
+
+#[test]
+fn a_confined_command_touches_its_own_folders_alone() {
+    let body = r#"
+      const os = (await import("node:os")).default;
+      const N = globalThis.__longshotNatives.native;
+      const [base] = argv;
+      const mod = path.join(base, "mod"), out = path.join(base, "outside");
+      const refused = (f, reason) => {
+        try { f(); check(false, `not refused (${reason})`); }
+        catch (e) {
+          check(e.code === "ERR_ACCESS_DENIED" && e.reason === reason, `${reason}: ${e.code} ${e.reason} ${e.message}`);
+        }
+      };
+      check(N.confined() === null, "open until it confines itself");
+      check(fs.readFileSync(path.join(out, "secret"), "utf8") === "x", "open: anything");
+      N.confine([mod], []);
+      check(N.confined().some(([p, w]) => p.endsWith("mod") && w), "the mod's folder, written");
+      fs.writeFileSync(path.join(mod, "a.txt"), "hi");
+      check(fs.readFileSync(path.join(mod, "a.txt"), "utf8") === "hi", "the mod's folder read back");
+      fs.mkdirSync(path.join(mod, "deep", "er"), { recursive: true });
+      check(fs.statSync(path.join(mod, "deep", "er")).isDirectory(), "mkdir -p in it");
+      refused(() => fs.readFileSync(path.join(out, "secret")), "modtool.fence.outside");
+      refused(() => fs.writeFileSync(path.join(mod, "..", "outside", "x"), "x"), "modtool.fence.dotdot");
+      refused(() => fs.readdirSync(out), "modtool.fence.outside");
+      check(!fs.existsSync(path.join(out, "secret")), "existsSync: false for what it may not see");
+      if (fs.lstatSync(path.join(mod, "link"), { throwIfNoEntry: false }))
+        refused(() => fs.readFileSync(path.join(mod, "link", "secret")), "modtool.fence.link");
+      const tmp = os.tmpdir();
+      fs.writeFileSync(path.join(tmp, "scratch.txt"), "t");
+      check(fs.readFileSync(path.join(tmp, "scratch.txt"), "utf8") === "t", "the run's scratch folder");
+      try { N.confine([out], []); check(false, "confined twice"); }
+      catch (e) { check(e.code === "modtool.fence.sealed", `a second confine: ${e.code}`); }
+      refused(() => fs.readFileSync(path.join(out, "secret")), "modtool.fence.outside");
+    "#;
+    let base = places("confined");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(base.join("outside"), base.join("mod").join("link")).unwrap();
+    let dir = sdk("confined", &checks(body), &[]);
+    let at = base.to_string_lossy().into_owned();
+    assert_eq!(run(&dir, &[at.as_str()]), 0);
+    let _ = std::fs::remove_dir_all(&base);
+}

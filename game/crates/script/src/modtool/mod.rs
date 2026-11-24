@@ -19,10 +19,14 @@
 //! own with a stack the interpreter's limit fits in, and a JavaScript exception or a refusal of a native is a JavaScript
 //! error: nothing panics across the FFI.
 //!
-//! The file natives do the one operation their name says on the path they are given, as Node's do: the tool runs the
-//! commands its user types, with that user's rights, like Node itself (there is no sandbox to keep a command to its
-//! mod's folder: `dev` writes into the game's `mods/`, `new` into the game folder, `data` where `--out` says).
+//! The file natives do the one operation their name says on the path they are given, as Node's do, inside the folders
+//! the command needs ([`fence`]): `lib/game-cli.js` confines each command once, before any of the mod's code runs, to
+//! the mod's folder and those the command names on purpose (`new`'s target, `data --out`'s file, `dev`'s copy in the
+//! game's `mods/`, the game folder it reads), with the SDK's own files (read only) and the run's scratch folder in the
+//! system's temp folder; a path outside them, or one that reaches outside through `..` or a link, is refused with
+//! `ERR_ACCESS_DENIED`. The processes a command starts (tsc, zstd, the game) are not confined.
 
+pub mod fence;
 mod host;
 mod natives;
 pub mod paths;

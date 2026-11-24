@@ -3,6 +3,7 @@
 //! [`crate::cheats`].)
 
 use core::ffi::{c_char, c_int};
+use oot::debug::{self, movie, movie::Knob};
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
@@ -96,16 +97,54 @@ fn legacy_keys() -> &'static BTreeMap<u16, String> {
     })
 }
 
-/// A setting's value now by its old number (`HOS_OPT_*`), for an input movie's recording of it: 1 with `*value` (as
-/// `game_setting_get` reads it), 0 no such setting.
+/// The Debug knob an input movie names by its old number (host/input_movie.c's `MOVIE_OPTION_IDS`), `None` for
+/// another.
+fn movie_knob(legacy_id: c_int) -> Option<Knob> {
+    use sysmod_cheats::settings::legacy;
+    match u16::try_from(legacy_id).ok()? {
+        legacy::HEARTS => Some(Knob::Hearts),
+        legacy::FLIGHT => Some(Knob::Flight),
+        legacy::CAMERA => Some(Knob::Camera),
+        legacy::SPEED => Some(Knob::Speed),
+        sysmod_damage::settings::DAMAGE_TAKEN_LEGACY => Some(Knob::Damage),
+        _ => None,
+    }
+}
+
+/// A Debug knob's value as the old renderer answered its number (`menu_heart_protection`, `menu_player_flight`,
+/// `menu_free_camera`, `menu_link_speed`, `menu_damage_taken`): a replay's while it holds it, else the game's now.
+fn knob_value(knob: Knob) -> c_int {
+    if let Some(v) = movie::get(knob) {
+        return v;
+    }
+    let tools = debug::tools_on();
+    match knob {
+        Knob::Hearts => c_int::from(debug::hearts_protected()),
+        Knob::Flight if tools => c_int::from(debug::flight()),
+        Knob::Flight => -1,
+        Knob::Camera => c_int::from(debug::free_camera()),
+        Knob::Speed => debug::speed_percent(),
+        Knob::Damage if tools => crate::menu::get(sysmod_damage::settings::DAMAGE_TAKEN).unwrap_or(1),
+        Knob::Damage => 1, // (Normal while the tools are off)
+    }
+}
+
+/// A setting's value now by its old number (`HOS_OPT_*`), for an input movie's recording of it: 1 with `*value`, 0 no
+/// such setting. The Debug rows a movie holds are answered as the old renderer answered them ([`knob_value`]), so an
+/// old recording and a new one hold the same values; another as `game_setting_get` reads it.
 ///
 /// # Safety
 ///
 /// `value` null or writable for one `int`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn game_movie_setting_value(legacy_id: c_int, value: *mut c_int) -> c_int {
-    let Some(key) = u16::try_from(legacy_id).ok().and_then(|n| legacy_keys().get(&n)) else { return 0 };
-    let Some(v) = crate::menu::get(key) else { return 0 };
+    let v = if let Some(knob) = movie_knob(legacy_id) {
+        knob_value(knob)
+    } else {
+        let Some(key) = u16::try_from(legacy_id).ok().and_then(|n| legacy_keys().get(&n)) else { return 0 };
+        let Some(v) = crate::menu::get(key) else { return 0 };
+        v
+    };
     if !value.is_null() {
         // SAFETY: the caller's contract: one int.
         unsafe { *value = v };
@@ -113,13 +152,19 @@ pub unsafe extern "C" fn game_movie_setting_value(legacy_id: c_int, value: *mut 
     1
 }
 
-/// A setting a movie recorded by its old number (`HOS_OPT_*`), set by key as the menu sets it (at the next acquire
-/// phase): 1 set, 0 no such setting.
+/// A setting a movie recorded by its old number (`HOS_OPT_*`): 1 set, 0 no such setting. The Debug rows it holds
+/// are given to the game as the knobs' values for the rest of the run (`oot::debug::movie`), over the rows, without
+/// touching the player's settings or asking for the replaying run's Debug tools, as the old replay answered them;
+/// another is set by key as the menu sets it (at the next acquire phase).
 #[unsafe(no_mangle)]
 pub extern "C" fn game_movie_setting(legacy_id: c_int, value: c_int) -> c_int {
     // (the old option 34 is the Cheats mod's command, not a setting)
     if u16::try_from(legacy_id).ok().and_then(sysmod_cheats::command::by_legacy_id).is_some() {
         return crate::cheats::game_cheat_action(value);
+    }
+    if let Some(knob) = movie_knob(legacy_id) {
+        movie::set(knob, Some(value));
+        return 1;
     }
     let Some(key) = u16::try_from(legacy_id).ok().and_then(|n| legacy_keys().get(&n)) else { return 0 };
     c_int::from(crate::menu::set(key, value))
@@ -170,5 +215,7 @@ mod tests {
         assert_eq!([32, 33, 35, 36, 55].map(value), [Some(1), Some(1), Some(1), Some(200), Some(3)]);
         assert_eq!(game_movie_setting(33, -1), 1);
         assert_eq!(value(33), Some(-1), "flight off as the old renderer answered it with the tools off");
+        movie::clear();
+        assert_eq!(value(36), Some(100), "the replay gone: the row's again");
     }
 }

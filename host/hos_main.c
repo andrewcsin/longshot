@@ -1172,8 +1172,9 @@ static int game_main(int argc, char **argv) {
 #ifndef __EMSCRIPTEN__
     {   /* (longshot) what the process sandbox did before the log was open (host/sandbox_linux.c, host/sandbox_windows.c), and
            the game side told whether this run is confined: a player's script mod starts only when files and the network both
-           are, and on Linux the local services too (Landlock ABI 9: host/sandbox.h hos_sandbox_lets_scripts; game/game.h
-           game_set_confined; HOS_SANDBOX=0, the player's own choice, lets them start unconfined) */
+           are, and on Linux the local services too (Landlock ABI 9, or below it the private folders: host/sandbox.h
+           hos_sandbox_lets_scripts, hos_sandbox_held_why for why not; game/game.h game_set_confined; HOS_SANDBOX=0, the
+           player's own choice, lets them start unconfined) */
         hos_sandbox_log();
         game_set_confined(hos_sandbox_lets_scripts());
     }

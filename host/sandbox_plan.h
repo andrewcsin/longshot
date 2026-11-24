@@ -93,17 +93,21 @@ typedef struct {
     uint64_t net;            /* TCP: handled with no rule, so no TCP bind or connect at all */
     uint64_t scoped;         /* signals (from ABI 6) and abstract UNIX sockets (from ABI 9) kept inside the sandbox */
     uint32_t restrict_flags; /* SBX_RESTRICT_TSYNC from ABI 8 */
+    int private_folders;     /* (below ABI 9) the private folders hide /run, /tmp and $XDG_RUNTIME_DIR: sbx_private_* below */
 } SbxAbiPlan;
 
-/* Abstract sockets are scoped from ABI 9 only, though the kernel has the scope from 6: below 9 the session bus and every
-   pathname socket are open anyway, so the scope would close little and break obs-vkcapture (its abstract socket) and X11's
-   abstract address for nothing. From 9, with pathname sockets closed, it closes the abstract ones too */
-static inline SbxAbiPlan sbx_abi_plan(int abi) {
+/* Abstract sockets are scoped from ABI 9, or from 6 when the private folders are in place: with pathname sockets open
+   (below 9, no private folders) the scope would close little and break obs-vkcapture (its abstract socket) for nothing.
+   Where the session bus and the user's other pathname sockets are out of reach (ABI 9's RESOLVE_UNIX, or the private
+   folders), the abstract ones are closed too: an old session's bus may be an abstract socket. X11's abstract address is
+   one of them: Xlib and xcb fall back to /tmp/.X11-unix's socket, which the rules give */
+static inline SbxAbiPlan sbx_abi_plan_for(int abi, int private_folders) {
     SbxAbiPlan p;
     memset(&p, 0, sizeof p);
     if (abi < 1) return p;
     if (abi > SBX_ABI_KNOWN) abi = SBX_ABI_KNOWN;
     p.abi = abi;
+    p.private_folders = private_folders && abi < 9;
     p.fs = (1ull << 13) - 1;   /* (ABI 1: EXECUTE to MAKE_SYM) */
     if (abi >= 2) p.fs |= SBX_FS_REFER;
     if (abi >= 3) p.fs |= SBX_FS_TRUNCATE;
@@ -112,16 +116,23 @@ static inline SbxAbiPlan sbx_abi_plan(int abi) {
     if (abi >= 6) p.scoped |= SBX_SCOPE_SIGNAL;
     if (abi >= 8) p.restrict_flags |= SBX_RESTRICT_TSYNC;
     if (abi >= 9) p.fs |= SBX_FS_RESOLVE_UNIX, p.scoped |= SBX_SCOPE_ABSTRACT_UNIX;
+    if (abi >= 6 && p.private_folders) p.scoped |= SBX_SCOPE_ABSTRACT_UNIX;
     return p;
 }
+/* The plan with no private folders */
+static inline SbxAbiPlan sbx_abi_plan(int abi) { return sbx_abi_plan_for(abi, 0); }
 
 /* Whether a player's script mod may start: files and the network both confined (fs: Landlock held; net: the seccomp filter
-   held) and, from ABI 9, the local services closed too. Below 9 every pathname socket is open: the session bus, and through
-   it systemd --user's StartTransientUnit, would run a program unconfined for a script that took the game over, so a
-   player's script waits for ABI 9 (kernel 7.1) or HOS_SANDBOX=0, the player's own choice (host/hos_main.c tells the game
-   side, game/game.h game_set_confined). Mods of files alone and the system mods load either way */
+   held) and the local services out of reach: from ABI 9 by Landlock (RESOLVE_UNIX), below it by the private folders
+   (private_folders: the mount namespace in place and the session bus behind it, sbx_private_* below). With neither, every
+   pathname socket is open: the session bus, and through it systemd --user's StartTransientUnit, would run a program
+   unconfined for a script that took the game over, so a player's script waits (the log and hos_sandbox_held_why say why
+   and how to let the namespace be made), or HOS_SANDBOX=0, the player's own choice (host/hos_main.c tells the game side,
+   game/game.h game_set_confined). Mods of files alone and the system mods load either way */
 #define SBX_ABI_SCRIPTS 9
-static inline int sbx_lets_scripts(int fs, int net, int abi) { return fs && net && abi >= SBX_ABI_SCRIPTS; }
+static inline int sbx_lets_scripts(int fs, int net, int abi, int private_folders) {
+    return fs && net && (abi >= SBX_ABI_SCRIPTS || (abi >= 1 && private_folders));
+}
 
 /* What stays open on this ABI, one item a call (i from 0; NULL past the last): first what an older Landlock leaves, then
    what no ABI closes. The seccomp filter is there whatever the ABI, so a new socket other than a UNIX or netlink one is
@@ -134,9 +145,16 @@ static inline const char *sbx_abi_open(const SbxAbiPlan *p, int i) {
     if (p->abi < 4) open[n++] = "TCP through a socket the game was handed already open (no TCP rights before ABI 4)";
     if (p->abi < 5) open[n++] = "ioctls on the devices the game may open (no IOCTL_DEV before ABI 5)";
     if (p->abi < 6) open[n++] = "signals to the user's other processes (no signal scope before ABI 6)";
-    if (p->abi < 9) open[n++] = "pathname UNIX sockets: the session bus, the system bus and any other local service of the user's "
-                                "(ssh-agent, gpg-agent, a container engine), and abstract ones (no RESOLVE_UNIX before ABI 9): a "
-                                "way out through a service that runs unconfined, so a player's script mods are held";
+    if (p->abi >= 1 && p->abi < 9 && p->private_folders) {
+        open[n++] = "pathname UNIX sockets outside /run, /tmp and $XDG_RUNTIME_DIR, which the private folders do not hide (one "
+                    "in the home folder: an ssh ControlMaster's, gpg-agent's when there is no runtime folder; no RESOLVE_UNIX "
+                    "before ABI 9)";
+        if (p->abi < 6) open[n++] = "abstract UNIX sockets (no scope before ABI 6): X11's, an old session's IBus";
+    } else if (p->abi < 9) {
+        open[n++] = "pathname UNIX sockets: the session bus, the system bus and any other local service of the user's "
+                    "(ssh-agent, gpg-agent, a container engine), and abstract ones (no RESOLVE_UNIX before ABI 9): a "
+                    "way out through a service that runs unconfined, so a player's script mods are held";
+    }
     /* (open on every ABI: what the window and the sound need is a way into an unconfined server) */
     open[n++] = "the X11 server, when the game draws through X11: XTEST can type and click into the user's other windows, "
                 "and another window's picture can be read";
@@ -320,7 +338,7 @@ typedef struct {
     const char *game_dir;                     /* the game folder (hos_game_path_a's folder) */
     const char *exe_dir;                      /* the executable's own folder (game/bin in the installed layout) */
     const char *user_dirs[4];                 /* the user folders: their sbx_user_subdirs written, themselves listed */
-    const char *save_dir;                     /* HOS_SAVE_DIR's folder (host/save_dir.h): its save/ and save-work/ written,
+    const char *save_dir;                     /* the profile's saves/ (host/save_dir.h): its save/ and save-work/ written,
                                                  itself listed; NULL when the saves are the user folder's */
     const char *writable_files[SBX_LIST_MAX]; /* single files written in place: the settings, mods.json, the items journal, language.txt */
     const char *read_only[SBX_LIST_MAX];      /* --romfs, the image, HOS_ENV_FILE, HOS_MODS, the DLSS folder, Steam's, ... */
@@ -464,10 +482,10 @@ static inline int sbx_rules_build(const SbxInput *in, uint64_t handled, SbxRule 
         for (int k = 0; k < SBX_USER_SUBDIRS; k++) sbx_add_in(&r, in->user_dirs[i], sbx_user_subdirs[k], SBX_RW, "the saves and the game's data");
     }
     if (in->save_dir && *in->save_dir) {   /* (a launcher profile's saves: the same rights as the user folder's save tree) */
-        sbx_add(&r, in->save_dir, SBX_FS_READ_DIR, "the save folder (HOS_SAVE_DIR), listed");
-        sbx_add_in(&r, in->save_dir, "save", SBX_RW, "the saves (HOS_SAVE_DIR)");
-        sbx_add_in(&r, in->save_dir, "save-work", SBX_RW, "the saves' work copies (HOS_SAVE_DIR)");
-        sbx_add_in(&r, in->save_dir, "modstore", SBX_RW, "the mods' per-save data (HOS_SAVE_DIR)");
+        sbx_add(&r, in->save_dir, SBX_FS_READ_DIR, "the save folder (the profile's saves/), listed");
+        sbx_add_in(&r, in->save_dir, "save", SBX_RW, "the saves (the profile's saves/)");
+        sbx_add_in(&r, in->save_dir, "save-work", SBX_RW, "the saves' work copies (the profile's saves/)");
+        sbx_add_in(&r, in->save_dir, "modstore", SBX_RW, "the mods' per-save data (the profile's saves/)");
     }
     for (int i = 0; i < SBX_LIST_MAX; i++) sbx_add(&r, in->writable_files[i], SBX_FILE_RW, "a file of the game's, written in place");
     for (int i = 0; i < SBX_LIST_MAX; i++) sbx_add(&r, in->read_only[i], SBX_RX, "a file or folder the game was pointed at");
@@ -547,4 +565,241 @@ static inline int sbx_rules_allow(const SbxRule *rules, int n, const char *path,
             have |= rules[i].access;
     }
     return (have & access) == access;
+}
+
+/* ---- the private folders: below Landlock ABI 9, the session bus and the user's other local services hidden ----
+   Landlock has no right for a pathname socket before ABI 9 (RESOLVE_UNIX), so on an older kernel the game would reach
+   every socket of the user's: the session bus, systemd --user, the system bus, tmux, ssh-agent, a container engine. As
+   Flatpak and bubblewrap do, the game then makes a user and mount namespace of its own before Landlock and seccomp
+   (host/sandbox_private.h applies it), and mounts a private tmpfs over the folders those sockets live in: /run (the user's
+   /run/user/<uid>, the system bus, the system's services), /tmp (X11's folder, tmux's, ssh-agent's, an emacs server's) and
+   $XDG_RUNTIME_DIR where it is under neither. Into them it binds back only what the rules name there: the Wayland, PipeWire
+   and PulseAudio sockets, X11's folder, the broker's filter of the session bus, udev's database, the system log, the
+   control bridge's folder, Steam's runtime, the game's own TMPDIR; the session bus itself is not among them. What the rules
+   name is all Landlock lets the game read there anyway (from ABI 1), so the game sees no less of those folders than before,
+   only no socket it was not given. A process with a thread already running cannot join a user namespace: then, and where
+   the system refuses user namespaces (Ubuntu's AppArmor restriction, kernel.unprivileged_userns_clone=0,
+   user.max_user_namespaces=0, a Flatpak), a player's script waits as before and sbx_private_why says why and what lets it */
+#define SBX_HIDDEN_MAX 4
+#define SBX_PRIVATE_SOURCE "longshot-private"   /* (the tmpfs's source in /proc/self/mountinfo: how a restart knows it) */
+
+/* Whether path is dir or below it (whole paths, no trailing slash but the root's) */
+static inline int sbx_under(const char *path, const char *dir) {
+    if (!path || !dir || !*dir) return 0;
+    size_t k = strlen(dir);
+    while (k > 1 && dir[k - 1] == '/') k--;
+    if (k == 1 && dir[0] == '/') return path[0] == '/';
+    return !strncmp(path, dir, k) && (path[k] == 0 || path[k] == '/');
+}
+
+/* The folders hidden, into out (SBX_HIDDEN_MAX): /run and /tmp, and $XDG_RUNTIME_DIR when it is whole and under neither.
+   Their count */
+static inline int sbx_hidden_dirs(const char *runtime_dir, const char **out) {
+    int n = 0;
+    out[n++] = "/run";
+    out[n++] = "/tmp";
+    if (runtime_dir && runtime_dir[0] == '/' && runtime_dir[1] && !strstr(runtime_dir, "/../") && !sbx_under(runtime_dir, "/run") &&
+        !sbx_under(runtime_dir, "/tmp"))
+        out[n++] = runtime_dir;
+    return n;
+}
+
+/* The paths bound back into the hidden folders, from paths (the rules' and the working folder; NULL ones skipped): each
+   under a hidden folder and not the folder itself, sorted (so a folder comes before what is in it), none under another one
+   kept (that folder's bind brings it), none twice. Into out (cap), their count; a list that does not fit is cut (the caller
+   then refuses the whole: a socket left out could be the window's) and *cut set */
+static inline int sbx_private_binds(const char *const *paths, int n, const char *const *hidden, int nh, const char **out, int cap,
+                                    int *cut) {
+    int k = 0;
+    if (cut) *cut = 0;
+    for (int i = 0; i < n; i++) {
+        const char *p = paths[i];
+        if (!p || p[0] != '/' || strstr(p, "/../") || strstr(p, "/./")) continue;
+        int in = 0;
+        for (int h = 0; h < nh; h++) in |= sbx_under(p, hidden[h]) && strcmp(p, hidden[h]);
+        if (!in) continue;
+        int dup = 0;
+        for (int j = 0; j < k; j++) dup |= !strcmp(out[j], p);
+        if (dup) continue;
+        if (k >= cap) {
+            if (cut) *cut = 1;
+            continue;
+        }
+        int at = k++;   /* (insertion, sorted) */
+        while (at > 0 && strcmp(out[at - 1], p) > 0) out[at] = out[at - 1], at--;
+        out[at] = p;
+    }
+    int m = 0;   /* (what is under a path kept before it dropped) */
+    for (int i = 0; i < k; i++) {
+        int covered = 0;
+        for (int j = 0; j < m; j++) covered |= sbx_under(out[i], out[j]);
+        if (!covered) out[m++] = out[i];
+    }
+    return m;
+}
+
+/* Where the session bus's address (DBUS_SESSION_BUS_ADDRESS, as the session set it before the broker's filter replaced it)
+   leaves the bus once the folders are hidden: SBX_BUS_HIDDEN (no address, whose default is $XDG_RUNTIME_DIR/bus; a path in
+   a hidden folder; TCP, which seccomp refuses), SBX_BUS_ABSTRACT (an abstract socket: closed only by Landlock's scope, ABI
+   6), SBX_BUS_ELSEWHERE (a path outside them, or a way this does not know: still reachable) */
+enum { SBX_BUS_HIDDEN = 0, SBX_BUS_ABSTRACT = 1, SBX_BUS_ELSEWHERE = 2 };
+static inline int sbx_hex(char c) {
+    return c >= '0' && c <= '9' ? c - '0' : (c | 32) >= 'a' && (c | 32) <= 'f' ? (c | 32) - 'a' + 10 : -1;
+}
+static inline int sbx_bus_reach(const char *address, const char *const *hidden, int nh) {
+    if (!address || !*address) return SBX_BUS_HIDDEN;
+    int worst = SBX_BUS_HIDDEN;
+    for (const char *e = address; *e;) {   /* (each address of the list, ';' between them: the client tries each) */
+        const size_t len = strcspn(e, ";");
+        char one[1024];
+        if (len >= sizeof one) return SBX_BUS_ELSEWHERE;
+        memcpy(one, e, len);
+        one[len] = 0;
+        e += len + (e[len] == ';');
+        if (!len) continue;
+        int got = SBX_BUS_ELSEWHERE;
+        if (!strncmp(one, "tcp:", 4) || !strncmp(one, "nonce-tcp:", 10)) got = SBX_BUS_HIDDEN;
+        else if (!strncmp(one, "unix:", 5)) {
+            for (const char *kv = one + 5; *kv;) {
+                const size_t kl = strcspn(kv, ",");
+                if (!strncmp(kv, "abstract=", 9)) got = SBX_BUS_ABSTRACT;
+                else if (!strncmp(kv, "path=", 5)) {   /* (the value unescaped: %XX) */
+                    char path[1024];
+                    size_t o = 0;
+                    for (size_t i = 5; i < kl && o + 1 < sizeof path; i++) {
+                        const int hi = i + 2 < kl ? sbx_hex(kv[i + 1]) : -1, lo = i + 2 < kl ? sbx_hex(kv[i + 2]) : -1;
+                        if (kv[i] == '%' && hi >= 0 && lo >= 0) path[o++] = (char)(hi * 16 + lo), i += 2;
+                        else path[o++] = kv[i];
+                    }
+                    path[o] = 0;
+                    int in = 0;
+                    for (int h = 0; h < nh; h++) in |= sbx_under(path, hidden[h]) && strcmp(path, hidden[h]);
+                    got = in && !strstr(path, "/../") ? SBX_BUS_HIDDEN : SBX_BUS_ELSEWHERE;
+                }
+                kv += kl + (kv[kl] == ',');
+            }
+        }
+        if (got > worst) worst = got;
+    }
+    return worst;
+}
+
+/* Whether /proc/self/mountinfo's text has the private folders' tmpfs on top at dir: its last mount there (the one on top)
+   a tmpfs whose source is SBX_PRIVATE_SOURCE. Only a process with CAP_SYS_ADMIN in its mount namespace's user namespace
+   mounts, which a confined game never has (no namespace of its own, seccomp; its capabilities dropped): a restart reads
+   from it that the run before made the private folders */
+static inline int sbx_mountinfo_private(const char *text, const char *dir) {
+    int top = 0;
+    for (const char *line = text; line && *line;) {
+        const char *end = strchr(line, '\n');
+        const size_t len = end ? (size_t)(end - line) : strlen(line);
+        /* id parent major:minor root mount-point options [optional...] - fstype source super-options */
+        const char *f = line, *point = NULL;
+        size_t point_n = 0;
+        for (int field = 0; field < 5 && f < line + len; field++) {
+            const char *sp = memchr(f, ' ', (size_t)(line + len - f));
+            if (!sp) break;
+            if (field == 4) point = f, point_n = (size_t)(sp - f);
+            f = sp + 1;
+        }
+        char mp[SBX_PATH_MAX];
+        size_t o = 0;
+        for (size_t i = 0; point && i < point_n && o + 1 < sizeof mp; i++) {   /* (octal escapes: \040 a space) */
+            if (point[i] == '\\' && i + 3 < point_n && point[i + 1] >= '0' && point[i + 1] <= '3')
+                mp[o++] = (char)((point[i + 1] - '0') * 64 + (point[i + 2] - '0') * 8 + (point[i + 3] - '0')), i += 3;
+            else mp[o++] = point[i];
+        }
+        mp[o] = 0;
+        if (point && !strcmp(mp, dir)) {
+            const char *dash = NULL;
+            for (const char *q = f; q + 2 < line + len; q++)
+                if (q[0] == '-' && q[1] == ' ' && q[-1] == ' ') {
+                    dash = q;
+                    break;
+                }
+            top = 0;
+            if (dash) {
+                const char *fs = dash + 2;
+                const size_t sl = strlen(SBX_PRIVATE_SOURCE);
+                top = (size_t)(line + len - fs) > 6 + sl && !strncmp(fs, "tmpfs ", 6) && !strncmp(fs + 6, SBX_PRIVATE_SOURCE, sl) &&
+                      (fs[6 + sl] == ' ' || fs + 6 + sl == line + len);
+            }
+        }
+        line = end ? end + 1 : NULL;
+    }
+    return top;
+}
+
+/* What became of the private folders */
+enum {
+    SBX_PRIVATE_OK = 0,           /* in place (made now, or by the run before a restart) */
+    SBX_PRIVATE_NOT_NEEDED = 1,   /* ABI 9 or later (Landlock closes the sockets), or no Landlock (files open: held anyway) */
+    SBX_PRIVATE_BUS_ELSEWHERE = 2,/* the session bus's address is a path outside the hidden folders */
+    SBX_PRIVATE_BUS_ABSTRACT = 3, /* the session bus is an abstract socket, and no scope closes those below ABI 6 */
+    SBX_PRIVATE_ROOT = 4,         /* the game runs as root */
+    SBX_PRIVATE_THREADS = 5,      /* a thread was already running: a user namespace takes a process alone */
+    SBX_PRIVATE_USERNS = 6,       /* unshare(CLONE_NEWUSER) refused (err) */
+    SBX_PRIVATE_STEP = 7,         /* a step in the new namespace failed (step, err): the process left as it was */
+    SBX_PRIVATE_JOIN = 8,         /* joining the namespace made failed (step, err) */
+    SBX_PRIVATE_PLAN = 9,         /* too many paths to bind back, or one too long */
+    SBX_PRIVATE_RESTART = 10,     /* a restart over a confined run that had none: a confined process cannot make them */
+};
+typedef struct {
+    int status, err;            /* (err: an errno) */
+    const char *step;           /* (STEP, JOIN: which) */
+    int threads;                /* (THREADS) how many were running */
+    int apparmor_restrict;      /* kernel.apparmor_restrict_unprivileged_userns: 1 Ubuntu's restriction on, 0 off, -1 none */
+    int userns_clone;           /* kernel.unprivileged_userns_clone (Debian's, older kernels): 0 off, -1 none */
+    long max_userns;            /* user.max_user_namespaces, -1 unread */
+    int flatpak;                /* /.flatpak-info: the game runs in a Flatpak, whose own sandbox refuses user namespaces */
+    const char *exe;            /* the executable, for an AppArmor profile */
+} SbxPrivate;
+
+/* Why a player's script mod is held for the private folders, and what lets it run, into out (cap): the log's line and the
+   Mods tab's (hos_sandbox_held_why). Only for a status other than OK and NOT_NEEDED */
+static inline void sbx_private_why(const SbxPrivate *p, int abi, char *out, size_t cap) {
+    char what[640] = "";
+    const int refused = p->status == SBX_PRIVATE_USERNS ||
+                        (p->status == SBX_PRIVATE_STEP && (p->err == SBX_EPERM || p->err == SBX_EACCES));
+    if (p->status == SBX_PRIVATE_BUS_ELSEWHERE)
+        snprintf(what, sizeof what, "the session bus's address (DBUS_SESSION_BUS_ADDRESS) names a socket outside /run, /tmp and "
+                 "$XDG_RUNTIME_DIR, which the private folders do not hide");
+    else if (p->status == SBX_PRIVATE_BUS_ABSTRACT)
+        snprintf(what, sizeof what, "the session bus is an abstract socket, which Landlock closes from ABI 6 only (kernel 6.12)");
+    else if (p->status == SBX_PRIVATE_ROOT)
+        snprintf(what, sizeof what, "the game runs as root: run it as your own user");
+    else if (p->status == SBX_PRIVATE_THREADS)
+        snprintf(what, sizeof what, "%d threads were already running when the sandbox started (a library in LD_PRELOAD started "
+                 "them), and a user namespace takes a process alone", p->threads);
+    else if (p->status == SBX_PRIVATE_RESTART)
+        snprintf(what, sizeof what, "the run before this restart did not make them (its log says why), and a confined process "
+                 "cannot make them any more: quit the game and start it again");
+    else if (p->status == SBX_PRIVATE_PLAN)
+        snprintf(what, sizeof what, "too many folders and sockets to bind back into them, or a path too long");
+    else if (refused && p->flatpak)
+        snprintf(what, sizeof what, "user namespaces are refused inside a Flatpak (its own sandbox): run Longshot outside it");
+    else if (refused && p->apparmor_restrict == 1)
+        snprintf(what, sizeof what, "user namespaces are refused by Ubuntu's AppArmor restriction "
+                 "(kernel.apparmor_restrict_unprivileged_userns=1). To let Longshot make one, give %s an AppArmor profile "
+                 "with \"userns,\" (docs/dev/reference/sandbox.md#the-private-folders), or turn the restriction off: "
+                 "sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0", p->exe && *p->exe ? p->exe : "the game's executable");
+    else if (refused && p->userns_clone == 0)
+        snprintf(what, sizeof what, "user namespaces are turned off (kernel.unprivileged_userns_clone=0). To turn them on: sudo "
+                 "sysctl kernel.unprivileged_userns_clone=1 (and the same line in /etc/sysctl.d/ to keep it)");
+    else if ((p->status == SBX_PRIVATE_USERNS || p->status == SBX_PRIVATE_STEP) && (p->max_userns == 0 || p->err == 28 /* ENOSPC */))
+        snprintf(what, sizeof what, "user namespaces are turned off (user.max_user_namespaces=%ld). To turn them on: sudo sysctl "
+                 "user.max_user_namespaces=10000 (and the same line in /etc/sysctl.d/ to keep it)", p->max_userns < 0 ? 0 : p->max_userns);
+    else if (p->status == SBX_PRIVATE_USERNS)
+        snprintf(what, sizeof what, "the system refused a user namespace (%s%d: a container or a security policy that blocks "
+                 "them)", "errno ", p->err);
+    else if (p->status == SBX_PRIVATE_STEP || p->status == SBX_PRIVATE_JOIN)
+        snprintf(what, sizeof what, "a step of the private folders failed (%s: errno %d)%s", p->step ? p->step : "?", p->err,
+                 p->status == SBX_PRIVATE_JOIN && p->step && !strcmp(p->step, "join the mount namespace")
+                     ? "; the game is left in a user namespace of its own user alone, which reaches nothing more"
+                     : "; the game is left as it was");
+    else snprintf(what, sizeof what, "the private folders were not made");
+    snprintf(out, cap, "a player's script mod is held (the game plays without it): Landlock ABI %d leaves the session bus and "
+             "the user's other local services reachable, and the private folders that would hide them are not in place: %s. "
+             "Landlock ABI %d (kernel 7.1) closes them without it; HOS_SANDBOX=0 runs script mods unconfined, the player's "
+             "own choice", abi, what, SBX_ABI_SCRIPTS);
 }

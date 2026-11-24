@@ -12,7 +12,7 @@ the first phase 0 too and after a phase 0 that held the job.
 Solver: the game cuts frame step * n + 0.001 to its solver steps (n a 60 fps frame: 8 at 60 fps, 3 or 4 at 120 as the step
 wanders; with n = 4, 0 above 240). With the frames' own time and a step under 1 it is rounded up (10% leeway for the frame time's
 jitter) and at least 1, never under the game's; a step of 1 or more, or no frame time (a cap of 60), keeps the game's count. The
-two places are after sites on the cut (fcvtzs w1, s0); each is built as the lifted code runs it (tests/sitetable.py) and, side by side, with the text
+two places are after sites on the cut (fcvtzs w1, s0); each is built with its hook as the lift lowers it (tests/sitehooks.py) and, side by side, with the text
 patch's line it replaced (OLD_SOLVER): the same registers for every input.
 
 Music manager: its update (f_83373400, game::Bgm) runs inside the gated job but reads the step (+16) and the seconds (+24) from the
@@ -30,13 +30,13 @@ and frames run through the gate: a bit set for one frame is handled once, whethe
 at 120 and 240 fps and at a cap of 60.
 
 The sites replaced text patches (nx2/oot_patches.py patch_sound_job, patch_bgm_time, patch_bgm_flags and patch_solver_steps,
-deleted): the job and the update are each built with the emitted hooks and, side by side, with the patches' lines as main had
+deleted): the job and the update are each built with the lowered hooks and, side by side, with the patches' lines as main had
 them (OLD_*), over stand-ins that log every call to the host: the same registers, the same calls with the same arguments.
 
-python -I -B tests/test_high_fps_fixes.py
+python -I -B tests/test_high_fps_fixes.py [--cc clang] [--cargo cargo]
 """
+import argparse
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -46,7 +46,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))   # (python -I leaves the check's own folder off the path)
 from srccut import block  # noqa: E402
-from sitecheck import site, callback, engine_fn, hooks, slot  # noqa: E402
+from sitecheck import site, callback, engine_fn, slot  # noqa: E402
+import sitehooks  # noqa: E402
+
+RUN_ALL_ARGS = ["--cc", "{clang}", "--cargo", "{cargo}"]
+
+CC = "clang"
 
 FIXTURE = r"""
 #include "oot_high_fps.h"
@@ -167,11 +172,11 @@ FLAG_SITES = (("music.changeFlags", 0x280), ("music.changeFlags1", 0x3c0), ("mus
 
 
 def after(text, line, *sites):
-    """text with each site's hook, as the lifted code runs it (tests/sitetable.py), after the next place of line (one site a place, in order)"""
+    """text with each site's hook, as the lift lowers it (tests/sitehooks.py), after the next place of line (one site a place, in order)"""
     at = 0
     for x in sites:
         at = text.index(line, at) + len(line)
-        hook = hooks.line(x) + "\n"
+        hook = sitehooks.line(x) + "\n"
         text, at = text[:at] + hook + text[at:], at + len(hook)
     return text
 
@@ -400,9 +405,7 @@ uint32_t hos_oot_solver_steps(uint32_t game, uint32_t scaled_bits, uint32_t per_
     return game * 7u + (scaled_bits >> 3) + per_frame_bits * 3u;
 }
 @CALLBACK@
-static volatile uint8_t hos_site_on_physics_solverSteps = 1;
-static int (*volatile hos_site_fn_physics_solverSteps)(Ctx *) = hos_site_solver_steps;
-static void hooked(Ctx *c) {
+@SLOT@static void hooked(Ctx *c) {
 @HOOKED@}
 static void patched(Ctx *c) {
 @PATCHED@}
@@ -492,9 +495,7 @@ int main(void) {
 
 class HighFpsTests(unittest.TestCase):
     def test_gate_and_steps(self):
-        compiler = shutil.which("gcc") or shutil.which("clang")
-        if not compiler:
-            self.skipTest("no C compiler")
+        compiler = CC
         with tempfile.TemporaryDirectory(prefix="longshot-high-fps-") as tmp:
             tmp = Path(tmp)
             (tmp / "t.c").write_text(FIXTURE, encoding="utf-8")
@@ -508,16 +509,14 @@ class HighFpsTests(unittest.TestCase):
     def test_as_the_text_patches(self):
         """the job and the update with the emitted hooks, and with the patches' lines, over stand-ins that log each call to the
         host and answer from what they were given: the same registers and the same calls"""
-        compiler = shutil.which("gcc") or shutil.which("clang")
-        if not compiler:
-            self.skipTest("no C compiler")
+        compiler = CC
         gate, step = sound_sites()
         update, time, flags = music_sites()
-        job_new = hooks.splice_entry(after(SOUND_HEAD + SOUND_BODY, STEP_LOAD, step), 0x80435300, hooks.line(gate))
+        job_new = sitehooks.splice_entry(after(SOUND_HEAD + SOUND_BODY, STEP_LOAD, step), 0x80435300, sitehooks.line(gate))
         job_old = (SOUND_HEAD + OLD_GATE + SOUND_BODY.replace(STEP_LOAD, OLD_STEP_LOAD)).replace("f_80435300", "old_80435300")
         bgm = "void f_83373400(Ctx *__restrict A64_NOESC c) {\n" + BGM_LOADS + (FLAGS_READ + "    seen(c);\n") * 4 + "}\n"
-        bgm_new = hooks.splice_entry(after(after(bgm, BGM_LOADS.split("\n")[1] + "\n", time), FLAGS_READ, *flags),
-                                     0x83373400, hooks.line(update))
+        bgm_new = sitehooks.splice_entry(after(after(bgm, BGM_LOADS.split("\n")[1] + "\n", time), FLAGS_READ, *flags),
+                                         0x83373400, sitehooks.line(update))
         bgm_old = bgm.replace(BGM_LOADS, OLD_BGM_LOADS).replace(FLAGS_READ, OLD_FLAGS_READ).replace(
             "c) {\n", "c) {\n" + OLD_BGM_HEAD, 1).replace("f_83373400", "old_83373400")
         names = ("int hos_site_sound_job(", "int hos_site_sound_job_step(", "int hos_site_music_update(",
@@ -530,15 +529,13 @@ class HighFpsTests(unittest.TestCase):
             (tmp / "side.c").write_text(program, encoding="utf-8")
             binary = tmp / "side.exe"
             build = subprocess.run([compiler, "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-O1", str(tmp / "side.c"),
-                                    "-o", str(binary)], text=True, capture_output=True)
+                                    *sitehooks.objects(tmp, program), "-o", str(binary)], text=True, capture_output=True)
             self.assertEqual(build.returncode, 0, build.stderr)
             run = subprocess.run([str(binary)], text=True, capture_output=True, timeout=30)
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
 
     def test_music_manager_clock(self):
-        compiler = shutil.which("gcc") or shutil.which("clang")
-        if not compiler:
-            self.skipTest("no C compiler")
+        compiler = CC
         time = music_sites()[1]
         hooked = after(LIFTED_BGM, BGM_LOADS.split("\n")[1] + "\n", time)
         host = (ROOT / "host" / "oot_high_fps.c").read_text(encoding="utf-8")
@@ -549,7 +546,7 @@ class HighFpsTests(unittest.TestCase):
             (tmp / "bgm.c").write_text(program, encoding="utf-8")
             binary = tmp / "bgm.exe"
             build = subprocess.run([compiler, "-std=gnu11", "-Wall", "-O1", "-I", str(ROOT / "host"), str(tmp / "bgm.c"),
-                                    "-o", str(binary), "-lm"], text=True, capture_output=True)
+                                    *sitehooks.objects(tmp, program), "-o", str(binary), "-lm"], text=True, capture_output=True)
             self.assertEqual(build.returncode, 0, build.stderr)
             run = subprocess.run([str(binary)], text=True, capture_output=True, timeout=30)
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
@@ -563,11 +560,9 @@ class HighFpsTests(unittest.TestCase):
             self.assertAlmostEqual(float(seconds), 1.0, delta=0.01, msg="%s: %s of the real seconds" % (what, seconds))
 
     def test_music_manager_flags(self):
-        compiler = shutil.which("gcc") or shutil.which("clang")
-        if not compiler:
-            self.skipTest("no C compiler")
+        compiler = CC
         update, _, flags = music_sites()
-        hooked = hooks.splice_entry(after(LIFTED_BGM_FLAGS, FLAGS_READ, *flags), 0x83373400, hooks.line(update))
+        hooked = sitehooks.splice_entry(after(LIFTED_BGM_FLAGS, FLAGS_READ, *flags), 0x83373400, sitehooks.line(update))
         host = (ROOT / "host" / "oot_high_fps.c").read_text(encoding="utf-8")
         program = (FLAGS_RUNTIME + host_file_for_test(host) + "\n" + callback("int hos_site_music_update(") + "\n"
                    + callback("int hos_site_music_change_flags(") + "\n" + slot(update) + "".join(slot(x) for x in flags)
@@ -577,7 +572,7 @@ class HighFpsTests(unittest.TestCase):
             (tmp / "flags.c").write_text(program, encoding="utf-8")
             binary = tmp / "flags.exe"
             build = subprocess.run([compiler, "-std=gnu11", "-Wall", "-Wno-unused-function", "-O1", "-I", str(ROOT / "host"),
-                                    str(tmp / "flags.c"), "-o", str(binary), "-lm"], text=True, capture_output=True)
+                                    str(tmp / "flags.c"), *sitehooks.objects(tmp, program), "-o", str(binary), "-lm"], text=True, capture_output=True)
             self.assertEqual(build.returncode, 0, build.stderr)
             run = subprocess.run([str(binary)], text=True, capture_output=True, timeout=30)
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
@@ -594,24 +589,28 @@ class HighFpsTests(unittest.TestCase):
     def test_solver_sites(self):
         sites = [site("physics.solverSteps", "f_838ceb80", "after", 0x74),
                  site("physics.solverStepsOther", "f_838cfc10", "after", 0x110)]
-        compiler = shutil.which("gcc") or shutil.which("clang")
-        if not compiler:
-            self.skipTest("no C compiler")
-        for x in sites:   # (the second site's flag and slot under the first's names: the same callback)
+        compiler = CC
+        for x in sites:   # (each site's own flag and slot, holding the one callback)
             self.assertEqual(engine_fn(x), "hos_site_solver_steps", "%s's host/game/sites.def line calls another callback"
                              % x.name)
-            line = hooks.line(x).replace(x.ident, "physics_solverSteps")
-            code = (SOLVER_SIDE.replace("@CALLBACK@", callback("int hos_site_solver_steps("))
+            line = sitehooks.line(x)
+            code = (SOLVER_SIDE.replace("@CALLBACK@", callback("int hos_site_solver_steps(")).replace("@SLOT@", slot(x))
                     .replace("@HOOKED@", CUT + line + "\n" + STORE).replace("@PATCHED@", CUT + OLD_SOLVER + STORE))
             with tempfile.TemporaryDirectory(prefix="longshot-solver-") as tmp:
                 tmp = Path(tmp)
                 (tmp / "s.c").write_text(code, encoding="utf-8")
-                build = subprocess.run([compiler, "-std=gnu11", "-Wall", "-Wextra", "-Werror", str(tmp / "s.c"), "-o",
-                                        str(tmp / "s.exe")], text=True, capture_output=True)
+                build = subprocess.run([compiler, "-std=gnu11", "-Wall", "-Wextra", "-Werror", str(tmp / "s.c"),
+                                        *sitehooks.objects(tmp, code), "-o", str(tmp / "s.exe")], text=True, capture_output=True)
                 self.assertEqual(build.returncode, 0, build.stderr)
                 run = subprocess.run([str(tmp / "s.exe")], text=True, capture_output=True, timeout=30)
                 self.assertEqual(run.returncode, 0, x.name + ": " + run.stdout + run.stderr)
 
 
 if __name__ == "__main__":
-    raise SystemExit(unittest.main(verbosity=1))
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--cc", default="clang")
+    ap.add_argument("--cargo")
+    args, rest = ap.parse_known_args()
+    CC = args.cc
+    sitehooks.use(args.cc, args.cargo)
+    raise SystemExit(unittest.main(argv=[sys.argv[0]] + rest, verbosity=1))

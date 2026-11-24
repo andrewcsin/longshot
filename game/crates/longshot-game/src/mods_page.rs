@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use api::loader::{Edit, PageStatus, TabHandle, TabRow, TabSnapshot};
 use api::manifest::{SettingScope, SettingType};
 use api::perms::{PermissionRow, PromptKind, PromptView};
+use api::services::shared::{ArgKind, CommandArg, HudPlace, REGION_NAMES, SharedView};
 use api::settings::SettingRow;
 use api::settings::service::DEBUG_KEY;
 
@@ -224,6 +225,92 @@ pub struct GameModRow {
     pub permissions: *const GameModPermission,
 }
 
+/// `game.h`'s `GameModKeybind`: one binding of the Keybinds page.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct GameModKeybind {
+    /// The mod's id.
+    pub mod_id: *const c_char,
+    /// Its keybind setting's id (`setting`), or its registry entry's.
+    pub action: *const c_char,
+    /// What it does.
+    pub label: *const c_char,
+    /// The key, `""` none.
+    pub key: *const c_char,
+    /// The controller's button or chord, `""` none.
+    pub pad: *const c_char,
+    /// A keybind setting: rebound by `game_mod_setting_set(mod_id, action, ...)`.
+    pub setting: c_int,
+    /// The bindings it clashes with: how many.
+    pub nclashes: c_int,
+    /// Their places in the list.
+    pub clashes: *const c_int,
+}
+
+/// `game.h`'s `GameModCommandArg`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct GameModCommandArg {
+    /// Its name (the key of the arguments' object).
+    pub name: *const c_char,
+    /// What the palette calls it.
+    pub label: *const c_char,
+    /// `GAME_ARG_*`: 0 toggle, 1 choice, 2 number, 3 text.
+    pub kind: c_int,
+    /// A choice's options: how many.
+    pub noptions: c_int,
+    /// Its options.
+    pub options: *const *const c_char,
+    /// A number's lowest, highest and step (0 any).
+    pub min: f64,
+    /// Likewise.
+    pub max: f64,
+    /// Likewise.
+    pub step: f64,
+    /// Its default: a toggle's on, a number, a choice's index (in `number`), a text's.
+    pub on: c_int,
+    /// Likewise.
+    pub number: f64,
+    /// Likewise.
+    pub text: *const c_char,
+}
+
+/// `game.h`'s `GameModCommand`: one command of the palette.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct GameModCommand {
+    /// The mod's id.
+    pub mod_id: *const c_char,
+    /// Its id.
+    pub id: *const c_char,
+    /// What the palette calls it.
+    pub label: *const c_char,
+    /// More about it, `""` none.
+    pub help: *const c_char,
+    /// Its arguments: how many.
+    pub nargs: c_int,
+    /// Its arguments.
+    pub args: *const GameModCommandArg,
+}
+
+/// `game.h`'s `GameModHudRoot`: one of a mod's HUD roots on the HUD page.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct GameModHudRoot {
+    /// The mod's id.
+    pub mod_id: *const c_char,
+    /// Its key among the mod's roots (what the edit names).
+    pub key: *const c_char,
+    /// What the page calls it.
+    pub label: *const c_char,
+    /// The mod's own region (`MKWVK_UI_REGION_*`).
+    pub region: c_int,
+    /// The region the player moved it to, -1 none.
+    pub moved_to: c_int,
+    /// The player hid it.
+    pub hidden: c_int,
+}
+
 /// `game.h`'s `GameModsSnapshot`: the tab whole.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
@@ -246,6 +333,20 @@ pub struct GameModsSnapshot {
     pub has_prompt: c_int,
     /// That prompt, drawn above everything.
     pub prompt: GameModPrompt,
+    /// The Keybinds page: how many bindings.
+    pub nkeybinds: c_int,
+    /// The bindings, in load order, with their clashes.
+    pub keybinds: *const GameModKeybind,
+    /// The Commands page (the palette): how many commands.
+    pub ncommands: c_int,
+    /// The commands, in load order.
+    pub commands: *const GameModCommand,
+    /// The HUD page: how many roots.
+    pub nhud: c_int,
+    /// The mods' HUD roots, in load order.
+    pub hud: *const GameModHudRoot,
+    /// Entries of Longshot's registries left out as malformed.
+    pub shared_refused: c_int,
 }
 
 const NULL: *const c_char = core::ptr::null();
@@ -339,6 +440,10 @@ struct Arena {
     ints: Vec<Vec<c_int>>,
     settings: Vec<Vec<GameModSetting>>,
     permissions: Vec<Vec<GameModPermission>>,
+    keybinds: Vec<GameModKeybind>,
+    args: Vec<Vec<GameModCommandArg>>,
+    commands: Vec<GameModCommand>,
+    hud: Vec<GameModHudRoot>,
 }
 
 impl Arena {
@@ -500,6 +605,77 @@ impl Arena {
         out
     }
 
+    /// The Keybinds, Commands and HUD pages' lists, kept: their arrays are the arena's (each built once).
+    fn shared(&mut self, v: &SharedView) {
+        for b in &v.keybinds {
+            let clashes: Vec<c_int> = b.clashes.iter().map(|&i| count(i)).collect();
+            let k = GameModKeybind {
+                mod_id: self.s(&b.mod_id),
+                action: self.s(&b.action),
+                label: self.s(&b.label),
+                key: self.s(b.key.as_deref().unwrap_or("")),
+                pad: self.s(b.pad.as_deref().unwrap_or("")),
+                setting: flag(b.setting),
+                nclashes: count(clashes.len()),
+                clashes: self.ints(clashes),
+            };
+            self.keybinds.push(k);
+        }
+        for c in &v.commands {
+            let args: Vec<GameModCommandArg> = c.args.iter().map(|a| self.arg(a)).collect();
+            let (nargs, at) = (count(args.len()), if args.is_empty() { core::ptr::null() } else { args.as_ptr() });
+            self.args.push(args);
+            let cmd = GameModCommand {
+                mod_id: self.s(&c.mod_id),
+                id: self.s(&c.id),
+                label: self.s(&c.label),
+                help: self.s(&c.help),
+                nargs,
+                args: at,
+            };
+            self.commands.push(cmd);
+        }
+        for h in &v.hud {
+            let root = GameModHudRoot {
+                mod_id: self.s(&h.mod_id),
+                key: self.s(&h.key),
+                label: self.s(&h.label),
+                region: c_int::from(h.region),
+                moved_to: h.place.region.map_or(-1, c_int::from),
+                hidden: flag(h.place.hidden),
+            };
+            self.hud.push(root);
+        }
+    }
+
+    fn arg(&mut self, a: &CommandArg) -> GameModCommandArg {
+        let mut out = GameModCommandArg {
+            name: self.s(&a.name),
+            label: self.s(&a.label),
+            kind: 0,
+            noptions: 0,
+            options: core::ptr::null(),
+            min: 0.0,
+            max: 0.0,
+            step: 0.0,
+            on: flag(a.default.as_bool().unwrap_or(false)),
+            number: a.default.as_f64().unwrap_or(0.0),
+            text: self.s(a.default.as_str().unwrap_or("")),
+        };
+        match &a.kind {
+            ArgKind::Toggle => {}
+            ArgKind::Choice(options) => {
+                out.kind = 1;
+                (out.noptions, out.options) = self.list(options);
+                let at = options.iter().position(|o| Some(o.as_str()) == a.default.as_str()).unwrap_or(0);
+                out.number = f64::from(count(at));
+            }
+            ArgKind::Number { min, max, step } => (out.kind, out.min, out.max, out.step) = (2, *min, *max, *step),
+            ArgKind::Text => out.kind = 3,
+        }
+        out
+    }
+
     fn prompt(&mut self, p: &PromptView) -> GameModPrompt {
         let (count, names) = self.list(p.asked.iter().map(|a| a.name.as_str()));
         let (_, told) = self.list(p.asked.iter().map(|a| a.told));
@@ -538,6 +714,7 @@ impl Block {
         let mut arena = Arena::default();
         let rows: Vec<GameModRow> = source.rows.iter().map(|r| arena.row(r, times)).collect();
         let prompt = source.prompt.as_ref().map(|p| arena.prompt(p));
+        arena.shared(&source.shared);
         let snapshot = GameModsSnapshot {
             serial,
             edits: source.edits,
@@ -548,7 +725,25 @@ impl Block {
             rows: if rows.is_empty() { core::ptr::null() } else { rows.as_ptr() },
             has_prompt: flag(prompt.is_some()),
             prompt: prompt.unwrap_or(GameModPrompt::empty()),
+            nkeybinds: 0,
+            keybinds: core::ptr::null(),
+            ncommands: 0,
+            commands: core::ptr::null(),
+            nhud: 0,
+            hud: core::ptr::null(),
+            shared_refused: count(source.shared.refused),
         };
+        let mut snapshot = snapshot;
+        let list = |n: usize| (count(n), n > 0);
+        if let (n, true) = list(arena.keybinds.len()) {
+            (snapshot.nkeybinds, snapshot.keybinds) = (n, arena.keybinds.as_ptr());
+        }
+        if let (n, true) = list(arena.commands.len()) {
+            (snapshot.ncommands, snapshot.commands) = (n, arena.commands.as_ptr());
+        }
+        if let (n, true) = list(arena.hud.len()) {
+            (snapshot.nhud, snapshot.hud) = (n, arena.hud.as_ptr());
+        }
         Box::new(Block { snapshot, _rows: rows, _arena: arena, source })
     }
 }
@@ -672,8 +867,33 @@ pub fn setting_ok(snap: &TabSnapshot, id: &str, key: &str, json: Option<&str>) -
     }
 }
 
+/// `game_mod_setting_set`'s key for a command of the palette run: its JSON `{ "id": <command>, "args": {...} }`.
+pub const COMMAND_KEY: &str = "$command";
+/// Its key for one of the mod's HUD roots moved or hidden: `{ "key": <root>, "region": <name> | null, "hidden": bool }`.
+pub const HUD_KEY: &str = "$hud";
+
+/// The Commands or HUD page's edit a `game_mod_setting_set` of [`COMMAND_KEY`] or [`HUD_KEY`] makes (checked again
+/// on the main thread), `None` when its JSON is not one.
+#[must_use]
+pub fn shared_edit(id: &str, key: &str, json: Option<&str>) -> Option<Edit> {
+    let v: serde_json::Value = serde_json::from_str(json?).ok()?;
+    let o = v.as_object()?;
+    let text = |k: &str| o.get(k).and_then(serde_json::Value::as_str).map(str::to_owned);
+    if key == COMMAND_KEY {
+        let args = o.get("args").cloned().unwrap_or(serde_json::Value::Null);
+        return Some(Edit::Command { id: id.to_owned(), command: text("id")?, args: args.to_string() });
+    }
+    let region = match o.get("region") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(r) => Some(u8::try_from(REGION_NAMES.iter().position(|n| Some(*n) == r.as_str())?).ok()?),
+    };
+    let hidden = o.get("hidden").and_then(serde_json::Value::as_bool).unwrap_or(false);
+    Some(Edit::Hud { id: id.to_owned(), key: text("key")?, place: HudPlace { region, hidden } })
+}
+
 /// A mod's setting's new value as JSON (null: its default again): 1 queued, 0 not one of its values (or not a
 /// setting it has, or not editable now). Its debug key's row is key `$debugKey`.
+/// [`COMMAND_KEY`] runs a command of the palette and [`HUD_KEY`] moves a HUD root (the Commands and HUD pages).
 ///
 /// # Safety
 ///
@@ -690,6 +910,15 @@ pub unsafe extern "C" fn game_mod_setting_set(id: *const c_char, key: *const c_c
         Some(j)
     };
     let Some(t) = tab() else { return 0 };
+    if key == COMMAND_KEY || key == HUD_KEY {
+        return match shared_edit(id, key, json) {
+            Some(e) => {
+                t.edit(e);
+                1
+            }
+            None => 0,
+        };
+    }
     if !setting_ok(&t.snapshot(false), id, key, json) {
         return 0;
     }
@@ -807,6 +1036,43 @@ mod tests {
             changed: 9,
             list_bad: false,
             unsaved: true,
+            shared: shared(),
+        }
+    }
+
+    fn shared() -> SharedView {
+        use api::services::shared::{Command, HudRoot, KeyBinding};
+        let b = |m: &str, a: &str, key: &str, clashes: Vec<usize>| KeyBinding {
+            mod_id: m.into(),
+            action: a.into(),
+            label: format!("The {a}"),
+            key: Some(key.into()),
+            pad: None,
+            setting: true,
+            clashes,
+        };
+        SharedView {
+            keybinds: vec![b("a/hud", "open", "F2", vec![1]), b("b/map", "map", "F2", vec![0])],
+            commands: vec![Command {
+                mod_id: "a/hud".into(),
+                id: "spawn".into(),
+                label: "Spawn".into(),
+                help: String::new(),
+                args: vec![CommandArg {
+                    name: "kind".into(),
+                    label: "Kind".into(),
+                    kind: ArgKind::Choice(vec!["Octorok".into(), "Keese".into()]),
+                    default: serde_json::json!("Keese"),
+                }],
+            }],
+            hud: vec![HudRoot {
+                mod_id: "a/hud".into(),
+                key: "#1".into(),
+                label: "HUD".into(),
+                region: 1,
+                place: HudPlace { region: Some(8), hidden: true },
+            }],
+            refused: 2,
         }
     }
 
@@ -845,6 +1111,42 @@ mod tests {
         assert_eq!((c.has_prompt, c.prompt.serial, c.prompt.kind, c.prompt.count), (1, 7, 1, 1));
         // SAFETY: count risks.
         assert_eq!(unsafe { *c.prompt.risks }, 2);
+    }
+
+    #[test]
+    fn the_shared_pages_become_the_c_block() {
+        let b = Block::build(Arc::new(snapshot()), 1, &FrameTimes::new());
+        let c = &b.snapshot;
+        assert_eq!((c.nkeybinds, c.ncommands, c.nhud, c.shared_refused), (2, 1, 1, 2));
+        // SAFETY: nkeybinds bindings, each nclashes places.
+        let keys = unsafe { core::slice::from_raw_parts(c.keybinds, 2) };
+        assert_eq!((s(keys[1].mod_id), s(keys[1].key), keys[1].nclashes), ("b/map".into(), "F2".into(), 1));
+        // SAFETY: as above.
+        assert_eq!(unsafe { *keys[1].clashes }, 0);
+        // SAFETY: ncommands commands, nargs arguments.
+        let cmd = unsafe { &*c.commands };
+        assert_eq!((s(cmd.id), cmd.nargs), ("spawn".into(), 1));
+        // SAFETY: as above.
+        let arg = unsafe { &*cmd.args };
+        assert_eq!((arg.kind, arg.noptions, arg.number), (1, 2, 1.0), "a choice, its default the second");
+        // SAFETY: nhud roots.
+        let hud = unsafe { &*c.hud };
+        assert_eq!((s(hud.key), hud.region, hud.moved_to, hud.hidden), ("#1".into(), 1, 8, 1));
+    }
+
+    #[test]
+    fn the_shared_pages_edits_are_read_from_their_json() {
+        assert_eq!(
+            shared_edit("a/b", COMMAND_KEY, Some(r#"{"id":"spawn","args":{"n":2}}"#)),
+            Some(Edit::Command { id: "a/b".into(), command: "spawn".into(), args: r#"{"n":2}"#.into() })
+        );
+        assert_eq!(shared_edit("a/b", COMMAND_KEY, Some(r#"{"args":{}}"#)), None);
+        assert_eq!(
+            shared_edit("a/b", HUD_KEY, Some(r##"{"key":"#1","region":"bottom","hidden":false}"##)),
+            Some(Edit::Hud { id: "a/b".into(), key: "#1".into(), place: HudPlace { region: Some(7), hidden: false } })
+        );
+        assert_eq!(shared_edit("a/b", HUD_KEY, Some(r##"{"key":"#1","region":"nowhere"}"##)), None);
+        assert_eq!(shared_edit("a/b", HUD_KEY, None), None);
     }
 
     #[test]

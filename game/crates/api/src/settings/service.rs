@@ -631,6 +631,12 @@ impl Settings {
         m: &ModManifest,
         key: &str,
     ) -> ApiResult<String> {
+        self.value(storage, id, m, key)
+    }
+
+    /// A declared setting's value as JSON text, read off the main thread: the content stage's `settings.get` (its
+    /// module runs before the game; a setting of scope `save` reads its default there, no save being loaded).
+    pub fn value(&self, storage: &Storage, id: &str, m: &ModManifest, key: &str) -> ApiResult<String> {
         let (_, s) = m.setting(key).ok_or_else(|| unknown(key))?;
         Ok(setting::json_of(s, &self.run_value(storage, id, m.version, s, Kept::Mod)))
     }

@@ -171,7 +171,8 @@ pub fn find_packages(root: &Path) -> Vec<(String, PathBuf)> {
 }
 
 /// A manifest mod's code files, names from its folder in the order of their bytes: its `sites.toml`, and the
-/// `.ips` and `.pchtxt` files of its `exefs/` folder when it holds [`EXEFS`].
+/// `.ips` and `.pchtxt` files and code modules (`subsdk0` .. `subsdk9`) of its `exefs/` folder when it holds
+/// [`EXEFS`].
 pub fn code_files(m: &ManifestMod) -> Vec<String> {
     let mut names = Vec::new();
     if m.path.join(SITES).is_file() {
@@ -179,6 +180,13 @@ pub fn code_files(m: &ManifestMod) -> Vec<String> {
     }
     if m.holds(EXEFS) {
         names.extend(patches::patch_files(&m.path).into_iter().map(|f| format!("exefs/{f}")));
+        // (its code modules too: crate::modules)
+        names.extend(
+            crate::modules::NAMES
+                .iter()
+                .filter(|n| m.path.join("exefs").join(n).is_file())
+                .map(|n| format!("exefs/{n}")),
+        );
     }
     names.sort();
     names
@@ -338,7 +346,7 @@ pub fn with_manifest_exefs(
         .map(|(i, m)| ((choices.place(&format!("local/{}", m.0)).0, 0, i), m))
         .collect();
     for (i, m) in ordered(cx, &choices, &mut *log).into_iter().enumerate() {
-        if patches::patch_files(&m.path).is_empty() {
+        if patches::patch_files(&m.path).is_empty() && !crate::modules::has_modules(&m.path) {
             continue;
         }
         if !m.holds(EXEFS) {

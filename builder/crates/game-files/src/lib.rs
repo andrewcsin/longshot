@@ -18,6 +18,7 @@ pub mod code_mods;
 pub mod disk;
 mod le;
 pub mod mod_layout;
+pub mod modules;
 pub mod nso;
 pub mod nup;
 pub mod patches;

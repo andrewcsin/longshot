@@ -1227,3 +1227,27 @@ fn a_manifest_mods_exefs_is_its_code_under_the_permission_exefs() {
     assert!(!row.asks && !row.build, "built in as it is");
     assert_eq!(l.rows()[0].exefs.as_ref().map(|e| e.built), Some(1));
 }
+
+#[test]
+fn a_mods_code_modules_are_built_in_wait_or_are_left_out_as_the_build_says() {
+    let disk = Arc::new(MemDisk::new());
+    disk.put("/g/mods/fps/exefs/subsdk0", "AAAA");
+    disk.put("/g/mods/fps/exefs/subsdk1", "BBBB");
+    disk.put("/g/mods/fps/exefs/subsdk2", "CCCC");
+    disk.put(
+        "/g/exefs_modules.txt",
+        format!(
+            "# test\nfps\tsubsdk0\t{:08x}\tbuilt\t\nfps\tsubsdk1\t{:08x}\tleft\tit writes instructions\n",
+            fnv32(b"AAAA"),
+            fnv32(b"BBBB")
+        ),
+    );
+    let mut l = Loader::new(config(&disk, Vec::new()));
+    l.scan();
+    let fps = &l.rows()[l.row("local/fps").unwrap()];
+    let states: Vec<ModuleBuilt> = fps.modules.iter().map(|m| m.state).collect();
+    assert_eq!(states, [ModuleBuilt::Built, ModuleBuilt::Left, ModuleBuilt::Waits]);
+    let note = modules_note(&fps.modules, true);
+    assert!(note.contains("subsdk0: built in") && note.contains("subsdk1: left out: it writes instructions"), "{note}");
+    assert!(note.contains("subsdk2: waits for a build"), "{note}");
+}

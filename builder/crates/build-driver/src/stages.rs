@@ -46,6 +46,8 @@ pub struct Patches {
     pub applied: usize,
     /// The switch table the game folder keeps (`exefs_switch.txt`, `game_files::switches`); empty: no switch.
     pub switches: String,
+    /// The mods' code module files (`game_files::modules`), each built in or left out.
+    pub modules: Vec<game_files::modules::ModuleFile>,
 }
 
 /// How the romfs was placed for the game.

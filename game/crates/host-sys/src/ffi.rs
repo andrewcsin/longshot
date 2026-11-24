@@ -197,6 +197,11 @@ unsafe extern "C" {
     /// host/zs.c: a host file read and decoded whole (with the game's zstd dictionaries), at most `limit` bytes decoded
     /// (malloc'd, freed with `hos_free`; `*n` its size); null when none, larger, or not zstd.
     pub fn hos_zs_read(path: *const c_char, n: *mut usize, limit: usize) -> *mut u8;
+    /// host/zs.c: the size a host `.zs` file decodes to, as its frame says (4 times its bytes when the frame does not
+    /// say, its bytes when it is no frame); 0 when there is no such file.
+    pub fn hos_zs_content_size(path: *const c_char) -> u64;
+    /// host/zs.c: `n` bytes written as a zstd frame of raw blocks beside `path`, then moved over it: 1, or 0.
+    pub fn hos_zs_write(path: *const c_char, data: *const u8, n: usize) -> c_int;
     /// host/nn_fs.c: the save folder's host path into `out`, held until `hos_fs_save_end`: 1, or 0 before the game
     /// mounted it.
     pub fn hos_fs_save_root(out: *mut c_char, cap: usize) -> c_int;
@@ -311,6 +316,11 @@ unsafe extern "C" {
     /// A `.zs` file of the RomFS read and decoded whole (with the game's dictionaries), at most `limit` bytes decoded
     /// (malloc'd, freed with [`hos_free`]; `*n` its size); null when none, larger, or not zstd.
     pub fn hos_zs_read_romfs(rel: *const c_char, n: *mut usize, limit: usize) -> *mut u8;
+    /// The size a `.zs` file of the RomFS decodes to, as its frame says; 0 when there is none.
+    pub fn hos_zs_romfs_content_size(rel: *const c_char) -> u64;
+    /// `rel`'s spelling in the RomFS (a file or a folder), its letters in any case, into `out` (`cap` bytes): 1 with
+    /// it; 0 when there is none.
+    pub fn hos_romfs_case(rel: *const c_char, out: *mut c_char, cap: usize) -> c_int;
 
     // ---- files (host/nn_fs.c, host/game_host.c) ----
 
@@ -327,6 +337,9 @@ unsafe extern "C" {
     /// The button prompts' file for a RomFS path by its key (lower case, '/'), written into `out` (`cap` bytes, UTF-8,
     /// NUL-ended): 1 with one, 0 none. `mod_file`: a mod's file for the path (UTF-8), or null.
     pub fn hos_prompts_romfs(key: *const c_char, mod_file: *const c_char, out: *mut c_char, cap: usize) -> c_int;
+    /// The entry the button prompts' font needs in a size table whose entry for the game's font is `entry`: `entry`
+    /// when that fits, 0 when no prompts' font is served.
+    pub fn hos_prompts_font_entry(entry: u32) -> u32;
 }
 
 /// The mouse in the game's own menus (host/display.c): Windows only, as the game's menus' mouse is (game/oot_menu.c

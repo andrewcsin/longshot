@@ -1863,6 +1863,43 @@ pub mod romfs {
         }
     }
 
+    /// The size a `.zs` file decodes to, as its frame says; 0 when there is none. The stand-in host's RomFS files are
+    /// taken as decoded already.
+    #[must_use]
+    pub fn zs_content_size(rel: &str) -> u64 {
+        #[cfg(not(feature = "fake"))]
+        {
+            let r = crate::c_string(rel);
+            // SAFETY: a NUL-terminated path; the host reads the frame's head.
+            unsafe { crate::ffi::hos_zs_romfs_content_size(r.as_ptr()) }
+        }
+        #[cfg(feature = "fake")]
+        {
+            crate::fake::romfs_get(rel).map_or(0, |b| b.len() as u64)
+        }
+    }
+
+    /// A path's spelling in the RomFS (a file or a folder), its letters in any case (a mod's path in another case
+    /// than the game's), `None` when there is none.
+    #[must_use]
+    pub fn case(rel: &str) -> Option<String> {
+        #[cfg(not(feature = "fake"))]
+        {
+            let r = crate::c_string(rel);
+            let mut out = vec![0 as core::ffi::c_char; 4096];
+            // SAFETY: a NUL-terminated path and a buffer of out.len() bytes.
+            if unsafe { crate::ffi::hos_romfs_case(r.as_ptr(), out.as_mut_ptr(), out.len()) } == 0 {
+                return None;
+            }
+            // SAFETY: the host wrote a NUL-terminated path into out (zeroed, so it ends anyway).
+            Some(unsafe { core::ffi::CStr::from_ptr(out.as_ptr()) }.to_string_lossy().into_owned())
+        }
+        #[cfg(feature = "fake")]
+        {
+            crate::fake::romfs_get(rel).map(|_| rel.to_owned())
+        }
+    }
+
     /// The entries of a folder, `None` when there is no such folder.
     #[must_use]
     pub fn list(rel: &str) -> Option<Vec<Entry>> {
@@ -1920,6 +1957,42 @@ pub mod files {
         {
             let _ = limit;
             std::fs::read(path).ok()
+        }
+    }
+
+    /// The size a host `.zs` file decodes to, as its frame says (4 times its bytes when the frame does not say, its
+    /// bytes when it is no frame); 0 when there is no such file.
+    #[must_use]
+    pub fn zs_content_size(path: &Path) -> u64 {
+        #[cfg(not(feature = "fake"))]
+        {
+            let p = crate::c_string(&path.to_string_lossy());
+            // SAFETY: a NUL-terminated path; the host reads the file's head.
+            unsafe { crate::ffi::hos_zs_content_size(p.as_ptr()) }
+        }
+        #[cfg(feature = "fake")]
+        {
+            crate::fake::written(path)
+                .map(|b| b.len() as u64)
+                .or_else(|| std::fs::metadata(path).ok().map(|m| m.len()))
+                .unwrap_or(0)
+        }
+    }
+
+    /// `data` written as a zstd frame (raw blocks, which the game's decoder reads without its dictionaries) whole or
+    /// not at all: `true` when written.
+    #[must_use]
+    pub fn zs_write(path: &Path, data: &[u8]) -> bool {
+        #[cfg(not(feature = "fake"))]
+        {
+            let p = crate::c_string(&path.to_string_lossy());
+            // SAFETY: a NUL-terminated path and a slice that outlives the call.
+            unsafe { crate::ffi::hos_zs_write(p.as_ptr(), data.as_ptr(), data.len()) != 0 }
+        }
+        #[cfg(feature = "fake")]
+        {
+            crate::fake::write_file(path, data);
+            true
         }
     }
 
@@ -2108,6 +2181,21 @@ fn host_str(p: *const c_char) -> Option<String> {
 /// The button prompts' files, which the host builds.
 pub mod prompts {
     use std::path::{Path, PathBuf};
+
+    /// The entry the prompts' font needs in a size table whose entry for the game's font is `entry`: `entry` when
+    /// that fits, 0 when no prompts' font is served. The stand-in host's: `entry`.
+    #[must_use]
+    pub fn font_entry(entry: u32) -> u32 {
+        #[cfg(not(feature = "fake"))]
+        {
+            // SAFETY: a value call; the host reads its own files.
+            unsafe { crate::ffi::hos_prompts_font_entry(entry) }
+        }
+        #[cfg(feature = "fake")]
+        {
+            entry
+        }
+    }
 
     /// The prompts' file for a RomFS path by its key (lower case, '/'), `None` when they replace none. `mod_file`: a
     /// mod's file for the path: the prompts give way to it, but for the size table, which gets their entries merged in.

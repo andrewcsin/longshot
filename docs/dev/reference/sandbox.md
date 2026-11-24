@@ -227,10 +227,13 @@ again (`SetNamedSecurityInfoW`; the confined game cannot grant itself anything).
 
 Nothing at or above your own folders is ever granted (the profile, `%APPDATA%`, `%LOCALAPPDATA%`, Windows, Program Files,
 ProgramData, a drive's root), and nothing on a network share. A grant there already is left as it is; one added is
-written to the user folder's `sandbox_grants.txt`, which the container cannot change. `longshot.exe --sandbox-revoke
-[--user <folder>]` takes back every grant that file lists and deletes the container's profile: the launcher runs it at
-uninstall, or when the player turns the sandbox off. The first start walks the game folder once to set its grant (a few
-seconds on a slow disk); later starts find it there.
+written to `%LOCALAPPDATA%\Longshot\sandbox\sandbox_grants.txt`, one record for every game and user folder of the PC's.
+No grant reaches that folder or one above it (a switch that would name one is not granted, and the log says so), so the
+container can neither change the record nor remove it. `longshot.exe --sandbox-revoke` takes back every grant it lists
+and deletes the container's profile: the launcher runs it at uninstall, or when the player turns the sandbox off. It
+takes back only the container's own ACEs (its SID comes from its name, `Longshot.Game`, never from the record), leaves a
+folder with none of them as it is, and never touches a path at or above the folders above. The first start walks the game
+folder once to set its grant (a few seconds on a slow disk); later starts find it there.
 
 `TMP` and `TEMP` are the user folder's `temp\` for the confined game (your own `%TEMP%` is not granted).
 

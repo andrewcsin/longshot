@@ -238,7 +238,8 @@ impl Disk for OsDisk {
         let Ok(mut f) = std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(path) else {
             return false;
         };
-        f.write_all(data).is_ok() && f.flush().is_ok() && f.set_len(data.len() as u64).is_ok()
+        // (on the disk before it says written: the trust file holds the player's answers)
+        f.write_all(data).is_ok() && f.flush().is_ok() && f.set_len(data.len() as u64).is_ok() && f.sync_all().is_ok()
     }
 
     fn rename(&self, from: &Path, to: &Path) -> bool {

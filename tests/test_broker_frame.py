@@ -101,6 +101,8 @@ int game_manifest_net(const char *text, size_t len, const char *id, int system, 
 }
 char *game_package_manifest(const char *path) { (void)path; return NULL; }
 void game_free(void *p) { free(p); }
+/* (host/broker_net.c's: the build's system mods' ipc patterns; none here) */
+int game_system_ipc(int i, const char **pattern) { (void)i, (void)pattern; return 0; }
 static char last_run[8192];
 static int runs;
 pid_t hos_broker_test_run(const char *path, char *const *argv, int in, int out) {
@@ -594,7 +596,7 @@ def main():
         env = {k: v for k, v in os.environ.items() if not k.startswith("XDG_")}
         env["HOME"] = str(tmp / "home")
         out = subprocess.run([str(exe), str(game)], capture_output=True, text=True, timeout=60, env=env)
-    # (version 50: the broker's three functions last in MkwVkHost, and in host/rx_backend.c's vk_host, which fills it by
+    # (version 51: the broker's three functions last in MkwVkHost, and in host/rx_backend.c's vk_host, which fills it by
     #  position)
     api = (ROOT / "gpu/vk/vk_api.h").read_text(encoding="utf-8")
     host = api[api.index("typedef struct MkwVkHost {"):api.index("} MkwVkHost;")]
@@ -607,8 +609,8 @@ def main():
     names = [v.strip() for v in table.split(",") if re.fullmatch(r"\w+", v.strip())]
     if names[-3:] != ["hos_broker_perf_send", "hos_broker_save_download", "hos_broker_open"]:
         raise SystemExit("FAIL: host/rx_backend.c: vk_host does not end with the broker's three (%r)" % names[-4:])
-    for f, needs in (("gpu/vk/perf_report.cpp", "host->version >= 50 && host->broker_perf_send"),
-                     ("gpu/vk/menu/pipeline_list.cpp", "host->version >= 50 && host->broker_save_download && host->broker_open")):
+    for f, needs in (("gpu/vk/perf_report.cpp", "host->version >= 51 && host->broker_perf_send"),
+                     ("gpu/vk/menu/pipeline_list.cpp", "host->version >= 51 && host->broker_save_download && host->broker_open")):
         if needs not in (ROOT / f).read_text(encoding="utf-8"):
             raise SystemExit("FAIL: %s does not ask the broker first (%s)" % (f, needs))
     # (the type 3 stays reserved: no message has it, and neither broker serves it or says it does)

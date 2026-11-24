@@ -87,6 +87,8 @@ static int fake_execvp(const char *file, char *const argv[]) {
 }
 #define execve fake_execve
 #define execvp fake_execvp
+/* (host/broker.c's: no broker's channel here, so the environment goes on as it is) */
+char **hos_broker_exec_env(char **envp) { return envp; }
 
 /* (main's has none: the check then runs as main's game did, with nothing kept) */
 void hos_relaunch_keep_env(void) __attribute__((weak));

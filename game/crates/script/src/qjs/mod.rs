@@ -391,8 +391,11 @@ unsafe extern "C" fn closure_trampoline(
 ) -> sys::JSValue {
     // SAFETY: the closure runs inside its context.
     let Some(c) = (unsafe { context_of(cx) }) else {
-        // SAFETY: an exception value is a constant.
-        return unsafe { sys::lsq_exception() };
+        // (a function of a context disposed since: an error thrown, never an exception with nothing pending)
+        // SAFETY: cx is the live context the call runs in; the message is NUL-terminated.
+        return unsafe {
+            sys::lsq_throw_reference(cx, c"this context was disposed: its functions do nothing".as_ptr())
+        };
     };
     // SAFETY: opaque is the Box<Box<NativeFn>> made by new_function, alive until the function object's finalizer.
     let f = unsafe { &*opaque.cast::<Box<NativeFn>>() };

@@ -102,9 +102,37 @@ mouse.moved.on(({ dx, dy }) => {        // mouse look: a pointer capture's movem
   is the rig's near plane (null: the game's) and `game.camera.view.drivesPlayerFacing` its `drivePlayerFacing`, and `game.removed.add("camera.override.near")` makes a build without it. `collide` is there once the test gives
   `game.allowRay(cast)` a world to cast against (the fake casts at once, with no frame of delay).
 
-Not in this version (spec 9.10): `bone` (an eye on a bone of Link's model, as his head) and hiding a part of Link's
-model. Each needs something of the game Longshot cannot reach yet; `offset` above Link's feet stands in
-for his head, and `near` keeps the inside of it from being drawn.
+### Following an actor, or a bone
+
+`view.follow(actor)` (or `camera.follow(view, actor)`) puts the eye on any actor in Link's place: its feet plus the
+rig's `offset`, turned with its facing, worked out where the game builds its view. `setOffset` moves it, `setPosition`
+is a `ContextError`. It returns false for an actor the list does not have now; once the actor is gone the game's own
+view is drawn until you follow another or release. It needs `actors.read` to have the actor (the recipe below also `actors.spawn` and `actors.write`); `has("camera.follow")`.
+
+A view on a **bone** (Link's head, for a first-person view) is an actor on that bone, followed:
+
+```js
+import { attach, list, setVisible, spawn } from "longshot/actors";
+import camera from "longshot/camera";
+
+const link = list({ type: "Player" })[0];
+const key = await spawn({ type: "Obj_Pot", position: link.position });   // any small actor, made over a few frames
+const anchor = key && list({ key })[0]?.actor;
+if (anchor) {
+  setVisible(anchor, false);
+  attach(anchor, link.actor, { bone: "Head", mode: "position" });       // the game moves it with the head
+  const view = camera.override({ look: "input", offset: { x: 0, y: 0.05, z: 0.1 }, near: 0.2, drivePlayerFacing: true });
+  view.follow(anchor);
+}
+```
+
+The anchor is placed by the game's own model bind at its update, so the view is a frame behind the bone. Pick an
+anchor with no collision of its own that matters (`actors.attach` says why a breakable one may break).
+
+Not in this version (spec 9.10): a rig's own `bone` (a bone's place read where the game builds the view, with no
+frame of delay) and hiding a part of Link's model. Each needs something of the game Longshot cannot reach yet; the
+anchor above stands in for the first, and an eye inside the head with `near` about 0.2 keeps the inside of it from
+being drawn for the second.
 
 ## Pausing the game and hiding the HUD
 

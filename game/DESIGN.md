@@ -1173,6 +1173,11 @@ page).
   "left out" line show. Revisit after #2286 and the new IR settle.
 - **Mods' glTF models are lit by one fixed light from above** (`shaders/model.frag`'s `kLight`) where the spec's 10.1
   asks for the scene's sun: use the game's sun direction once the renderer exposes it.
+- **A camera rig on a bone's own matrix.** Today a rig follows a bone through a hidden actor attached to it
+  (`camera.follow`, a frame behind the bone); a true bone-matrix site needs the bone matrices' layout and a site after
+  the skeleton's update.
+- **Hiding Link's head for a first-person eye.** Only the whole model's shown byte is known, not its parts; a rig's
+  `near` around 0.2 m with the eye inside the head stands in.
 
 ## Errors
 

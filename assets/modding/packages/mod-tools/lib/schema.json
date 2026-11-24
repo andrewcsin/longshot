@@ -1,6 +1,6 @@
 {
  "generated": "game/tools/schema-gen from game/modapi/schema/*.toml; do not edit",
- "schemaSha256": "148c5762e7dfeafbd58bbbab4b1a3698654488de5a4f3dc36101184027019a35",
+ "schemaSha256": "5720ba1748cad67254fe934da7698d3f7df0498ac4cd90d77841c5632d39df2f",
  "version": "0.1",
  "modules": [
   {
@@ -803,6 +803,10 @@
   {
    "name": "camera",
    "kind": "namespace"
+  },
+  {
+   "name": "camera.follow",
+   "kind": "function"
   },
   {
    "name": "camera.override",
@@ -2387,7 +2391,12 @@
     }
    ],
    "events": [],
-   "methods": [],
+   "methods": [
+    {
+     "name": "follow",
+     "path": "camera.follow"
+    }
+   ],
    "dispose": null
   },
   {
@@ -9775,6 +9784,58 @@
      "interface": null,
      "handle": null,
      "method": null,
+     "dispose": false
+    },
+    {
+     "name": "follow",
+     "path": "camera.follow",
+     "permission": "camera.write",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "camera.follow",
+     "params": [
+      {
+       "name": "view",
+       "type": {
+        "kind": "handle",
+        "name": "CameraOverride"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      },
+      {
+       "name": "actor",
+       "type": {
+        "kind": "handle",
+        "name": "Actor"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      }
+     ],
+     "returns": {
+      "kind": "bool"
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError",
+      "StaleHandleError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": "CameraOverride",
      "dispose": false
     }
    ],

@@ -341,7 +341,10 @@ export class FakeCamera {
     // Link not in play draws the game's view. No blend: the fake draws the rig's view at once)
     let position = { ...o.position }, pivot = o.target;
     if (o.rig.attach === "player") {
-      const p = this._game._player;
+      // (the actor it follows in Link's place, while the list has it; gone: the game's view)
+      const fw = o.rig.follow;
+      const a = fw ? this._game._actorList.find((x) => x.id === fw.id && x.generation === fw.generation) : null;
+      const p = fw ? (a ? { position: a.position, facing: a.rotation?.yaw ?? 0 } : null) : this._game._player;
       if (!p?.position)
         return { ...structuredClone(this._view), fov: o.fov ?? this._view.fov, overridden: true, near: o.rig.near,
           drivesPlayerFacing: o.rig.drivePlayerFacing };
@@ -476,6 +479,17 @@ export class FakeCamera {
     const e = this.view.position, t = o.target;
     const dx = t.x - e.x, dy = t.y - e.y, dz = t.z - e.z;
     return { yaw: wrap180((Math.atan2(dx, dz) * 180) / Math.PI), pitch: (Math.atan2(dy, Math.hypot(dx, dz)) * 180) / Math.PI };
+  }
+
+  /** camera.follow: the override's eye on a listed actor in Link's place, as api's camera service makes it */
+  _follow(view, actor) {
+    const o = this._live_(typeof view === "object" && view !== null ? view.id : view, "follow");
+    const a = this._game._actorList.find((x) => x.id === actor.id && x.generation === actor.generation);
+    if (!a)
+      return false;
+    o.rig.attach = "player";
+    o.rig.follow = { id: a.id, generation: a.generation };
+    return true;
   }
 
   _live_(id, method) {

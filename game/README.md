@@ -155,16 +155,20 @@ What stands in for something not in this tree yet, or binds what will move:
   not record the mod-owned ids' table the spec names (mod-owned ids are derived the same on every PC, `content.md`),
   and the items' grant queue is still one a mod, not one a slot. `storage.profile` stays the mod list's
   (`HOS_MODS_LIST`), not the save profile's.
-- Camera rigs (`oot::camera::View`) have no `bone`, and no part of Link's model hidden: a bone's place needs the
-  model's bone matrices (no layout for them, and no site after the skeleton's update), and a part's visibility the
-  model's parts (only the whole model's shown byte is known). `collide` cannot cast at the view site (the query takes
-  the physics world's lock, which the step holds while it waits on job batches, `oot::rays`): the main thread asks a
-  ray from the pivot to the eye each frame through `oot::rays` and the view site keeps the eye within the last
-  answer's reach, a frame or two late; absent while `world.ray` is (Preview). `drivePlayerFacing` writes the player camera's yaw (+0x1a4, the field `host/mouse_native.c` turns)
-  at `camera.update`, in place of the mouse look that frame; the view's yaw less the camera's is taken from the
-  game's own views (a multiple of 90 degrees), not assumed. A view on Link is his feet plus an offset turned by his facing. A rig's `near` is written into the
-  gameplay projection at `camera.lens` (x20 there, sead's `PerspectiveProjection`: `oot::layout::camera`), read from
-  the code and not seen in a run.
+- Camera rigs (`oot::camera::View`): a view on Link is his feet plus an offset turned by his facing, and
+  `camera.follow` puts it on any actor the same way (its address published, checked each update with
+  `actors::is_game_actor`; gone once the actors' list drops it). Later: a true bone site. A rig on a bone goes through
+  a hidden actor bound to the bone (`actors.attach`) and followed, a frame behind the bone; reading the model's bone
+  matrices at a site after the skeleton's update needs their layout and that site, neither known yet. Left over: hiding
+  a part of Link's model (his head, for first person) needs the model's parts (only the whole model's shown byte is
+  known); a rig's `near` past the head stands in. `collide` cannot cast at the view site (the query takes the physics
+  world's lock, which the step holds while it waits on job batches, `oot::rays`): the main thread asks a ray from the
+  pivot to the eye each frame through `oot::rays` and the view site keeps the eye within the last answer's reach, a
+  frame or two late; absent while `world.ray` is (Preview). `drivePlayerFacing` writes the player camera's yaw
+  (+0x1a4, the field `host/mouse_native.c` turns) at `camera.update`, in place of the mouse look that frame; the
+  view's yaw less the camera's is taken from the game's own views (a multiple of 90 degrees), not assumed. A rig's
+  `near` is written into the gameplay projection at `camera.lens` (x20 there, sead's `PerspectiveProjection`:
+  `oot::layout::camera`), read from the code and not seen in a run.
 - The unsafe tier is built and checked without the game, not yet played: a mod's `sites.toml` placed by the lift
   (`sites::modsites`, `gen/mod_sites.txt` into the game folder, read at the start), a manifest mod's `exefs/` under
   `exefs`, `vslot` sites (`game_sites::vslot`, a host call's thunk in the slot; no site of the supported build's table

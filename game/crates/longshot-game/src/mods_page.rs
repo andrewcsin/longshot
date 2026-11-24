@@ -349,6 +349,17 @@ pub struct GameModsSnapshot {
     pub hud: *const GameModHudRoot,
     /// Entries of Longshot's registries left out as malformed.
     pub shared_refused: c_int,
+    /// Changed paths the map loaded, offering its reload (the list's first line); 0 none.
+    pub reload_paths: u32,
+    /// A reload of the map is under way.
+    pub reload_busy: c_int,
+    /// The last reload's failure, `""` none.
+    pub reload_why: *const c_char,
+    /// This start is a Safe start, no mods but Longshot's `always` ones: 0 not, 1 set for the game (`HOS_NO_MODS`, a
+    /// restart keeps it), 2 the tab's, asked for this start alone ([`crate::safe_start`]).
+    pub safe_start: c_int,
+    /// How many mods on have code that waits for a build: a restart goes through the builder.
+    pub nrebuild: c_int,
 }
 
 const NULL: *const c_char = core::ptr::null();
@@ -735,6 +746,15 @@ impl Block {
             nhud: 0,
             hud: core::ptr::null(),
             shared_refused: count(source.shared.refused),
+            reload_paths: source.reload.paths,
+            reload_busy: flag(source.reload.busy),
+            reload_why: arena.s(&source.reload.why),
+            safe_start: match (source.safe_start, crate::safe_start::taken()) {
+                (false, _) => 0,
+                (true, false) => 1,
+                (true, true) => 2,
+            },
+            nrebuild: count(source.rebuild.len()),
         };
         let mut snapshot = snapshot;
         let list = |n: usize| (count(n), n > 0);
@@ -828,8 +848,13 @@ unsafe fn text<'a>(p: *const c_char) -> Option<&'a str> {
     unsafe { CStr::from_ptr(p) }.to_str().ok()
 }
 
+/// `game_mod_edit`'s op for the reload of the map (the list's first line; no row: its id is not read).
+pub const OP_RELOAD_MAP: c_int = 6;
+/// Its op for Safe start at the next start, once (the list's Safe start, before the menu's restart; no row).
+pub const OP_SAFE_START: c_int = 7;
+
 /// The edit `game_mod_edit`'s op names: 0 off, 1 on, 2 up a place, 3 down a place, 4 accept its code's warning, 5
-/// start again; `None` for another op.
+/// start again; `None` for another op (the tab's own, [`OP_RELOAD_MAP`] and [`OP_SAFE_START`], are no row's edit).
 #[must_use]
 pub fn edit_of(id: &str, op: c_int) -> Option<Edit> {
     let id = id.to_owned();
@@ -842,13 +867,30 @@ pub fn edit_of(id: &str, op: c_int) -> Option<Edit> {
     })
 }
 
-/// An edit of a row, queued for the next acquire phase (the menu's thread): op as [`edit_of`] says.
+/// An edit of a row, queued for the next acquire phase (the menu's thread): op as [`edit_of`] says. The tab's own
+/// actions are made at once, from any thread: [`OP_RELOAD_MAP`] asks for the reload of the map (made at the next frame;
+/// nothing when none is offered or one is under way), [`OP_SAFE_START`] asks for a Safe start at the next start, once.
 ///
 /// # Safety
 ///
 /// `id` must be null or NUL-terminated.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn game_mod_edit(id: *const c_char, op: c_int) {
+    match op {
+        OP_RELOAD_MAP => {
+            if api::services::reload::RELOAD.now() {
+                host_sys::log::info("mods: the Mods tab reloads the map");
+            }
+            return;
+        }
+        OP_SAFE_START => {
+            if crate::safe_start::ask() {
+                host_sys::log::info("mods: the Mods tab asks for a Safe start at the next start");
+            }
+            return;
+        }
+        _ => {}
+    }
     // SAFETY: the caller's contract.
     let Some(id) = (unsafe { text(id) }) else { return };
     if let (Some(t), Some(e)) = (tab(), edit_of(id, op)) {
@@ -1038,10 +1080,12 @@ mod tests {
                 asked: vec![Asked { name: "net:example.org".into(), told: "talks to example.org", risk: "high" }],
             }),
             changed: 9,
-            rebuild: Vec::new(),
+            rebuild: vec!["local/fps".into()],
             list_bad: false,
             unsaved: true,
             shared: shared(),
+            reload: api::services::reload::Offer { paths: 2, busy: false, why: "not in a destination".into() },
+            safe_start: true,
         }
     }
 
@@ -1093,6 +1137,8 @@ mod tests {
         let b = Block::build(Arc::new(snapshot()), 3, &times);
         let c = &b.snapshot;
         assert_eq!((c.serial, c.edits, c.changed, c.list_bad, c.unsaved, c.count), (3, 4, 9, 0, 1, 2));
+        assert_eq!((c.reload_paths, c.reload_busy, s(c.reload_why)), (2, 0, "not in a destination".into()));
+        assert_eq!((c.safe_start, c.nrebuild), (1, 1));
         // SAFETY: count rows, the block's own.
         let rows = unsafe { core::slice::from_raw_parts(c.rows, 2) };
         assert_eq!(s(rows[0].id), "a/hud");
@@ -1165,7 +1211,8 @@ mod tests {
         assert_eq!(edit_of("a/b", 3), Some(Edit::Move { id: "a/b".into(), up: false }));
         assert_eq!(edit_of("a/b", 4), Some(Edit::Accept { id: "a/b".into() }));
         assert_eq!(edit_of("a/b", 5), Some(Edit::Restart { id: "a/b".into() }));
-        assert_eq!(edit_of("a/b", 6), None);
+        assert_eq!(edit_of("a/b", OP_RELOAD_MAP), None, "the tab's own: no row's edit");
+        assert_eq!(edit_of("a/b", OP_SAFE_START), None);
     }
 
     #[test]

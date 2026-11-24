@@ -47,6 +47,7 @@ pub mod reader;
 pub mod rebuild;
 pub mod romfs;
 pub mod runtime;
+pub mod safe_start;
 pub mod spirv;
 pub mod switches;
 pub mod sysmods;

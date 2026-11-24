@@ -40,8 +40,12 @@ of its own.
 ## Turn a mod off
 
 Open Longshot's menu in the game (<kbd>F1</kbd>) and go to the **Mods** tab (it is there when you have mods). It
-lists your mods, each On or Off: Left and Right switch the selected one. The change applies at the next start, and
-closing the menu offers the restart.
+lists your mods, each On or Off: Left and Right switch the selected one. The change applies at the next start: the
+list's first lines then include **Restart now**, and closing the menu offers the restart too.
+
+**Safe start**, the list's last line, starts the game again with none of your mods (only Longshot's own), once: for a
+mod that keeps the game from playing. Your list is kept as it is, and the start after it has your mods again (in the
+Safe start, the same line restarts the game with them).
 
 With the game closed you can also rename a mod's folder so that it starts with `_` or `-`, for example
 `_02-new-music`. Everything inside it is then left out, and the mod is not on the tab. Remove the `_` to bring it
@@ -56,8 +60,8 @@ carried over: every mod starts on, in the order of the mods' paths. Set them aga
 
 ## When two mods change the same file
 
-The one lower in the Mods tab's list wins. On the tab, Enter picks the selected mod up and Up and Down move it; the
-new order applies at the next start. Until you move something, the list is in the order of the mods' paths inside
+The one lower in the Mods tab's list wins. On a mod's page (Enter on its line), **Move in the list** picks it up, and Up
+and Down move it; the new order applies at the next start. Until you move something, the list is in the order of the mods' paths inside
 `mods`, ignoring case, so numbering the folders (`01-...`, `02-...`) still sets it: here `02-new-music` wins over
 `01-hd-textures` for any file they both have. Files that only one mod has are used either way, and the tab says
 how many of a mod's files a lower mod takes.
@@ -129,7 +133,8 @@ after its patches change.
 A patch made for another version of the game is left out, and the tab says so.
 
 **Cheats** in a mod's `cheats` folder (Atmosphere's text format) are listed on the mod's page in the Mods tab (Enter on
-its line), under **Cheats**, and switched there, at once. Cheats that change the game's code are not supported and are listed as such.
+its line), under **Cheats**, and switched there, at once. Cheats that change the game's code are not supported and are
+listed as such.
 
 ## What doesn't work
 

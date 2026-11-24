@@ -241,12 +241,19 @@ typedef struct GameModsSnapshot {
     int ncommands; const GameModCommand *commands;   /* the Commands page: the palette */
     int nhud; const GameModHudRoot *hud;             /* the HUD page */
     int shared_refused;                        /* entries of those registries left out as malformed */
+    uint32_t reload_paths;                     /* changed paths the map loaded: the list offers its reload (op 6); 0 none */
+    int reload_busy; const char *reload_why;   /* a reload under way; the last one's failure, "" none */
+    int safe_start;                            /* a Safe start (no mods but Longshot's "always" ones): 0 not, 1 set for the
+                                                  game (HOS_NO_MODS: a restart keeps it), 2 the tab's (op 7), this start's */
+    int nrebuild;                              /* mods on whose code waits for a build: a restart goes through the builder */
 } GameModsSnapshot;
 /* The newest rows (reading 1: the tab is open, its rows built again each frame while it is). The renderer's menu
    thread, one caller */
 const GameModsSnapshot *game_mods_snapshot(int reading);
 /* An edit, queued for the next acquire phase (the menu's thread): op 0 off, 1 on, 2 up a place, 3 down a place, 4
-   accept its code's warning, 5 start again (a mod stopped or failed) */
+   accept its code's warning, 5 start again (a mod stopped or failed). The tab's own, made at once (id not read): op 6
+   reloads the map (made at the next frame, when one is offered), 7 asks for a Safe start at the next start, once (the
+   menu then restarts the game) */
 void game_mod_edit(const char *id, int op);
 /* A mod's setting's new value as JSON (NULL: its default again): 1 queued, 0 not one of its values. Its debug key's
    row is key "$debugKey"; GAME_MOD_COMMAND_KEY runs a command of the palette and GAME_MOD_HUD_KEY moves a HUD root (their

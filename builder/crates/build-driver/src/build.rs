@@ -145,10 +145,35 @@ pub fn compile_options(p: &Places, upscalers: &[Upscaler], ngx: Option<&Path>) -
     Ok(c)
 }
 
+/// What a link's failure says when its objects are what failed: a symbol no object has (an object of another version,
+/// a lifted file another lift left), or an object the linker can't read (damaged, of another format). Any other
+/// failure (the linker killed, out of memory, a full disk, a file another program held) says nothing of the objects.
+pub fn objects_at_fault(said: &str) -> bool {
+    const SAYS: [&str; 13] = [
+        "undefined symbol",
+        "undefined reference",
+        "unresolved external",
+        "unknown file type",
+        "file format not recognized",
+        "not an object",
+        "invalid object",
+        "is not a coff file",
+        "truncated",
+        "malformed",
+        "corrupt",
+        "file is too short",
+        "invalid data",
+    ];
+    let said = said.to_ascii_lowercase();
+    SAYS.iter().any(|s| said.contains(s))
+}
+
 /// What a failed compile leaves for the next build, so it does not fail the same way at every try: the renderer's
 /// objects go when its link failed (a cached one may be what failed); a unit of the lift that did not compile is lifted
-/// again; when the game did not link, the lift's key and the game's objects go (an object of another version, a
-/// lifted file another lift left). A tree source that did not compile keeps everything: a typo in host/ costs no lift.
+/// again; when the game did not link for its objects' sake ([`objects_at_fault`]), the lift's key and the game's
+/// objects go (an object of another version, a lifted file another lift left), and for any other reason (the linker
+/// killed, a full disk) everything stays and the next build links again. A tree source that did not compile keeps
+/// everything: a typo in host/ costs no lift.
 fn after_failure(f: &Failure, p: &Places, r: &Reporter) {
     let store = build_compile::store::Store::open(&p.stores.compile());
     let obj = p.work.build.join("obj");
@@ -176,6 +201,9 @@ fn after_failure(f: &Failure, p: &Places, r: &Reporter) {
                 let _ = std::fs::remove_file(p.work.gen_dir.join(name));
             }
             r.log(format!("the lift's {} did not compile: the next build lifts them again", lifted.join(", ")));
+        }
+        Stopped::GameLink if !objects_at_fault(&f.text) => {
+            r.log("the game did not link, not for its objects' sake: the next build keeps the lift and the objects, and links again");
         }
         Stopped::GameLink => {
             store.forget(&f.objects);
@@ -251,6 +279,18 @@ fn finished_files(
         }
     }
     Ok((files, game_dir.join(exe_name)))
+}
+
+/// The early shader preparation stopped when the build ends before its shader step (any error on the way out of
+/// [`build`]): its game killed and its thread joined, not left running beside a build that is over.
+struct StopEarly(Option<std::sync::Arc<shaders::Early>>);
+
+impl Drop for StopEarly {
+    fn drop(&mut self) {
+        if let Some(e) = &self.0 {
+            e.stop();
+        }
+    }
 }
 
 /// A stage's seconds, noted.
@@ -331,6 +371,9 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
     // (the shaders prepared beside the compile, from the renderer's early link, when the folder's caches are made
     // from nothing: shaders.rs Early)
     let level = o.compile_shaders.or_else(|| folder::folder_compile_shaders(&p.out)).unwrap_or(CompileShaders::Most);
+    // (one memory gate for the build: the compile's jobs and the shader preparation beside them)
+    let gate = std::sync::Arc::new(build_core::memory::Gate::from_env());
+    compile_opts.gate = Some(gate.clone());
     let early = shaders::Early::new(
         o.prepare_shaders,
         windows,
@@ -342,7 +385,9 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
         &p.root,
         level,
         p.jobs,
+        &gate,
     );
+    let _stop_early = StopEarly(early.clone());
     compile_opts.early = early.as_ref().map(shaders::renderer_hook);
     let (lifted, compiled, romfs, made) = std::thread::scope(|s| -> Result<_> {
         // (the romfs's index, then the finish's assets from it (texts, prompts, shader list, pipeline lists, icon):
@@ -563,10 +608,10 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
             shaders::not_prepared(r, why);
         }
         None => match early.as_ref().and_then(|e| e.finish(r)) {
-            Some(true) => shaders::remember(&p.out, level, env),
+            Some(true) => shaders::remember(&p.out, windows, level, env),
             Some(false) => {}
             None => {
-                shaders::prepare_unless_kept(&exe, exe.parent().unwrap_or(&p.out), level, p.jobs, env, r);
+                shaders::prepare_unless_kept(&exe, exe.parent().unwrap_or(&p.out), windows, level, p.jobs, env, r);
             }
         },
     }
@@ -713,5 +758,20 @@ pub fn compile_only(
             after_failure(&f, p, r);
             Err(f.error())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_link_forgets_the_objects_only_when_they_are_what_failed() {
+        assert!(objects_at_fault("ld.lld: error: undefined symbol: f_80000020"));
+        assert!(objects_at_fault("lld-link: error: obj/a.o: is not a COFF file"));
+        assert!(objects_at_fault("ld.lld: error: obj/lifted_3.o: file is too short"));
+        assert!(!objects_at_fault("clang: error: unable to execute command: Killed"));
+        assert!(!objects_at_fault("ld.lld: error: failed to write output 'longshot': No space left on device"));
+        assert!(!objects_at_fault("clang: error: linker command failed due to signal (use -v to see invocation)"));
     }
 }

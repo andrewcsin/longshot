@@ -75,8 +75,9 @@ flowchart TD
    unit's text made as its compile starts, given to clang on its standard input), then the two links. A failure leaves
    the next build what it needs not to fail the same way: the renderer's objects dropped after its link failed, the
    lift's key dropped after a lifted unit did not compile (its text is made again), the game's objects and the lift's
-   key dropped after the game's link failed. A tree source that did not compile keeps everything: a typo in `host/`
-   costs no lift.
+   key dropped after the game's link failed on them (an undefined symbol, an object it can't read:
+   `build::objects_at_fault`); a link that failed otherwise (the linker killed, a full disk) keeps everything and the
+   next build links again. A tree source that did not compile keeps everything: a typo in `host/` costs no lift.
 5. **Finish** (`finish`): the new files (the game, the renderer, their libraries, the vendors' files, the assets from
    `finish/`) copied in as `<name>.new`, then swapped in together: each old file moved aside as `<name>.old`, the new
    one renamed in, and on the first that fails (a running game's file on Windows: `game_running`) every step undone, so
@@ -90,7 +91,8 @@ flowchart TD
    `LONGSHOT_NO_PREPARE`, or a Windows game built on Linux leave the work to the game's first start
    (`shaders_not_prepared`). The build's times are taken before this step, so they stay comparable.
    It runs only when its key changed (`cache/longshot_prepared_key.txt`, written when a preparation gets to its end): the
-   SHA-1s of `longshot_vk.so`, `longshot_shaders.bin` and `longshot_pipeline_states_shipped.bin` (taken again only for
+   SHA-1s of the renderer (`longshot_vk.so`, a Windows game's `longshot_vk.dll`), `longshot_shaders.bin` and
+   `longshot_pipeline_states_shipped.bin` (taken again only for
    a file whose size or write time moved), the Compile shaders level, and the drivers, read with no Vulkan call. On
    Linux: each Vulkan driver manifest and its library's size and time, NVIDIA's version, the GPUs' vendor and device,
    the switches that move the caches. On Windows, from the registry: the loader's driver list and each display
@@ -101,18 +103,24 @@ flowchart TD
    When the game folder's caches are made from nothing (a first build, or its `cache/` deleted; Linux), the
    preparation starts beside the compile instead (`shaders::Early`): the renderer's units and the preparation's
    driver's go first, both are linked as soon as they are compiled, and once the finish's assets are made the driver
-   runs in `<work>/prepare/` (the assets, the renderer and the fetched files linked in) after the memory gate has room
-   for it (9.5 GB). The driver is the game's executable without the lifted game (`build_compile::link_prepare`: the
+   runs in `<work>/prepare/` (the assets, the renderer and the fetched files linked in) once the build's memory gate,
+   the compile's own, has room for it (9.5 GB, at most `LONGSHOT_MEM_LIMIT_GB`) beside the compilers running, or no
+   compiler is in it: one limit holds both, and the compile keeps its floor while the preparation runs. The driver is the game's executable without the lifted game (`build_compile::link_prepare`: the
    host and the lift's runtime, the lifted game's few symbols the host names stood in for), named `longshot` as the
    game is, since NVIDIA's driver files its shader cache by the program's name; `--prepare-shaders` returns before the
    image and the OS layer, so it runs the game's own code for this. Its lines wait until this step, so its progress
    never shows as the compile's; from the step on they are said as they come while the build waits for its end
-   ([events](build-events.md)). Its `cache/` is moved into the game folder's at this step. `LONGSHOT_PREPARE_EARLY=0`: after the finish, as before.
+   ([events](build-events.md)). Its `cache/` is moved into the game folder's at this step, each entry put beside its
+   place first (renamed, or copied when the work folder is on another drive) and only then swapped for the old one;
+   one that can't be moved leaves the preparation to run in the game folder now, as without it. A build that stops
+   before this step (an error in the compile or the finish) stops the preparation with it: its game killed, its
+   staging folder removed. `LONGSHOT_PREPARE_EARLY=0`: after the finish, as before.
 
 A build stopped in the swap itself (the PC lost power: the swap takes milliseconds) can leave some files of each
 build, a `<name>.old` whose `<name>` is missing, or a `<name>.new` never swapped in. The next build's finish first
 puts each such `.old` back where its file is missing, removes the other `.old` and `.new` files (on Windows one a
-running game holds is removed at the PC's restart) and copies in every file whose bytes are not the new build's, so it
+running game holds stays until a build finds it free: Windows removes a file at the PC's restart only for an
+administrator) and copies in every file whose bytes are not the new build's, so it
 leaves the folder whole.
 
 `longshot-builder update <game folder>` is the same build from the folder's `longshot_builder.json`: its game, its
@@ -342,7 +350,17 @@ recompiler, sirit, Dear ImGui, ReShade's FX compiler and zbic's zstd. `cargo run
   line.
 - **The scheduler** (`schedule.rs`) runs up to `--jobs` compilers, the costliest first, each started when the
   [memory gate](build.md#the-compiler-memory-gate) lets its estimated peak in. When the first waiting job does not fit,
-  the next that does starts, so the CPUs stay busy while a big one waits.
+  the next that does starts, so the CPUs stay busy while a big one waits. A compile still running after an hour
+  (`compile::UNIT_LIMIT`: the slowest units take minutes) is a compiler that hangs: it is stopped, and the build stops
+  naming its unit (`compile_failed`).
+- **The compiler's environment** holds nothing a key does not: every run of clang (a compile, a link, a probe:
+  `toolchain::clang`) is started without `CCC_OVERRIDE_OPTIONS`, `COMPILER_PATH`, `LIBRARY_PATH`, `CPATH`,
+  `C_INCLUDE_PATH`, `CPLUS_INCLUDE_PATH` and `SDKROOT`, which would change an object without changing its flags.
+- **No program a build starts outlives it** (`build_core::child`): the compilers, the linkers, the shader
+  preparation, zstd and curl. On Linux each is killed when the builder's thread that started it ends
+  (`PR_SET_PDEATHSIG`); on Windows each is put in a job object the builder holds, which Windows ends with the builder
+  (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`), and opens no console window (`CREATE_NO_WINDOW`). A build stopped from
+  outside (a closed window, a launcher's Cancel, a crash) leaves no compiler running.
 - **The links** are skipped when nothing they read changed. An unchanged rebuild compiles nothing and links nothing. The
   game's link orders its functions by the guest profile's call graph with lld's hfsort, not its default cdsort: cdsort
   took 10.6 s of an 11.4 s link with the profile, every relink, and hfsort 0.9 s in all. In play the two are the same

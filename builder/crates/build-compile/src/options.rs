@@ -232,6 +232,10 @@ pub struct Options {
     /// Told as soon as the renderer and the shader preparation's driver are linked, while the game's units still
     /// compile (their units go first): the driver starts the preparation then.
     pub early: Option<EarlyRenderer>,
+    /// The build's memory gate, shared with what runs beside the compile (the shader preparation), so one
+    /// `LONGSHOT_MEM_LIMIT_GB` holds them all; `None`: the compile's own, from the environment. Unused when the
+    /// switches turn the gate off (`LONGSHOT_MEM_GATE=0`).
+    pub gate: Option<std::sync::Arc<build_core::memory::Gate>>,
 }
 
 /// What is told the renderer is ready before the game is: its module and the preparation's driver (lib.rs
@@ -285,6 +289,7 @@ impl Options {
             settings,
             ir_text: None,
             early: None,
+            gate: None,
         }
     }
 

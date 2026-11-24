@@ -448,9 +448,10 @@ fn write_files(m: &Member<'_>, dir: &Path) -> Result<u64> {
 
 /// The tree a player's build reads, as tracked: the game's sources, the third-party code it compiles and the licences
 /// the game folder gets, the assets the finish makes its files from.
-pub const TREE: [&str; 11] = [
+pub const TREE: [&str; 12] = [
     "host",
     "gpu",
+    "game/features.txt",
     "third_party",
     "assets/profiles",
     "assets/pipeline_states",

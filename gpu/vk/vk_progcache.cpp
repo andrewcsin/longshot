@@ -241,16 +241,20 @@ void disk_init() {
         // it names; the records past it (written by a build without the index, or after a run that ended between the two
         // writes) are read as before. Anything else: all of them read as before, and the index written again)
         const std::string idx_path = path.substr(0, path.size() - 4) + ".idx";
-        // (a folder with no program cache of this translator: the store's copy, when a preparation left one)
-        if (store_on && !cache_of_stamp(path, magic, stamp) && cache_of_stamp(seed_path(false, stamp), magic, stamp)) {
-            std::error_code ec;
-            const auto size = std::filesystem::file_size(std::filesystem::path(seed_path(false, stamp)), ec);
-            if (copy_whole(seed_path(false, stamp), path)) {
-                if (!copy_whole(seed_path(true, stamp), idx_path)) remove(idx_path.c_str());   // (then read without one)
-                logf("vk: program cache %s: begun from the shader store's copy, %lld KB (what a preparation of this translator "
-                     "made, in another game folder or before)", path.c_str(), (long long)(ec ? 0 : size >> 10));
-            }
-        }
+        // (a folder with no program cache of this translator: the store's copy, when a preparation left one. Under the store's
+        // lock, as program_cache_publish writes it: the copy and its index both of one preparation, never one of another
+        // Longshot's that replaced them between the two)
+        if (store_on && !cache_of_stamp(path, magic, stamp))
+            store.with_lock([&] {
+                if (!cache_of_stamp(seed_path(false, stamp), magic, stamp)) return;
+                std::error_code ec;
+                const auto size = std::filesystem::file_size(std::filesystem::path(seed_path(false, stamp)), ec);
+                if (copy_whole(seed_path(false, stamp), path)) {
+                    if (!copy_whole(seed_path(true, stamp), idx_path)) remove(idx_path.c_str());   // (then read without one)
+                    logf("vk: program cache %s: begun from the shader store's copy, %lld KB (what a preparation of this "
+                         "translator made, in another game folder or before)", path.c_str(), (long long)(ec ? 0 : size >> 10));
+                }
+            });
         std::vector<std::pair<uint64_t, DiskRecord>> order;   // (every record, in the file's order: for the index)
         bool idx_whole = false;   // (the index named every record, and nothing more)
         int64_t good = 0, whole = 0;
@@ -964,7 +968,8 @@ void program_cache_publish() {
     if (disk_idx) fflush(disk_idx);
     const uint64_t stamp = program_cache_stamp();
     const std::string idx_path = disk_path.substr(0, disk_path.size() - 4) + ".idx";
-    const bool ok = copy_whole(disk_path, seed_path(false, stamp)) && copy_whole(idx_path, seed_path(true, stamp));
+    bool ok = false;   // (under the store's lock: disk_init reads the copy and its index as one)
+    store.with_lock([&] { ok = copy_whole(disk_path, seed_path(false, stamp)) && copy_whole(idx_path, seed_path(true, stamp)); });
     logf("vk: program cache: %s the shader store, for the next game folder (%s)", ok ? "copied into" : "not copied into",
          seed_path(false, stamp).c_str());
 }

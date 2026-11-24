@@ -47,7 +47,7 @@ runtime is `game-sites`, since the builder has a crate `sites` already: the tabl
 | `schema` | `game/crates/schema` | The API's schema (`game/modapi/schema/*.toml`) read and checked, and every output made from it: the Rust bindings (used by `api`'s `build.rs`), `longshot.d.ts`, `reference.md`, `permissions.md`, `schema.json`, the guide's generated blocks. | no |
 | `mod-format` | `game/crates/mod-format` | `longshot mod format`: a mod's JavaScript and TypeScript formatted with oxc's formatter, in the game binary. | no |
 | `schema-gen` | `game/tools/schema-gen` | The dev tool that writes the schema's outputs into the repository (`--check` compares). Replaces `modapi/generate.py`. | no |
-| `longshot-game` | `game/crates/longshot-game` | `game/game.h`'s functions, `extern "C"`: start-up (the loader's scan), the frame, input hooks, the control bridge, the input movie's hooks, menu rows, the Mods tab's rows and edits, the options file's game lines, post-process passes, the world layer, the mods' audio mix and its Ogg Vorbis decoder, the readers the sandbox's broker process asks for (`broker`: manifests, packages, the trust file). Wires the crates together (the services' host parts, the loader's packages, `content.read`'s reader, the effects' SPIR-V check) and registers the native system mods. | yes: exports |
+| `longshot-game` | `game/crates/longshot-game` | `game/game.h`'s functions, `extern "C"`: start-up (the loader's scan), the frame, input hooks, the control bridge, the input movie's hooks, menu rows, the Mods tab's rows and edits, the options file's game lines, post-process passes, the world layer, the mods' UI (`game_ui_snapshot`, `game_ui_post`), the mods' audio mix and its Ogg Vorbis decoder, the readers the sandbox's broker process asks for (`broker`: manifests, packages, the trust file). Wires the crates together (the services' host parts, the loader's packages, `content.read`'s reader, the effects' SPIR-V check) and registers the native system mods. | yes: exports |
 | `longshot-rs` | `longshot-rs/` | The one staticlib linked into the game binary. Depends on `longshot-game`; later on the host's and renderer's crates. | no |
 | system mods | `game/mods/<name>` | One crate (or TypeScript folder) a mod. | no |
 
@@ -641,6 +641,39 @@ Its state:
   (§4). An id the loader has no row of is `ArgumentError`; a reload of what is not a folder script mod is refused with
   why.
 
+*Built:* `api::services::ui` (`mod.rs`, `tree.rs`, `ops.rs`, `props.rs`, `canvas.rs`, `images.rs`, `snapshot.rs`,
+`tests.rs`), `api::services::inspect`, `longshot-game::{ui,inspect}`, the natives in `script::NATIVES`, and the renderer's
+`vk_modui.cpp`, `modui_layout.*`, `modui_icons.*`, `modui_snapshot.h` from the branch (`MkwVkHost` version 52's `ui_snapshot`
+and `ui_post`, after the Mods tab's and the cheats' members). Where it differs from the design above:
+
+- *Changed from the C:* a batch is read by `api::json` with `mod.json`'s rules (64 deep, a key twice refused, strict
+  numbers) and `MEMBERS` values an array, as `mod_json_parse_members` read it; a refusal's words are the C's.
+- *Changed from the C:* the images' references are counted again after each batch (the images the tree's nodes and
+  draw lists name), not held one by one; a refused batch lets go of the images it made the same way. The image's state a
+  snapshot shows still changes only at `ui_frame_end`. The decoding thread reads through `Disk::read_inside` (no link
+  below the mod's folder) and decodes with `content::assets::png::decode_rgba`.
+- *Changed from the C:* a block's strings are in one pool (each NUL-terminated); its arrays are allocations of their own,
+  and the typed snapshot it was made from (an `Arc`) keeps the canvases' points and texts and the images' pixels.
+- *Changed from the C:* a mod's grants are read at each build, so a grant taken back hides its mounts at the next
+  snapshot with no `modui_permissions_changed` call.
+- A UI native's array or object argument crosses as its JSON text (`JSON.stringify`, the engine's: up to the batch's
+  1 MiB, past `VALUE_BYTES`); any native's function argument is a callback slot the call lets go unless the service keeps
+  it (`CallHost::keep`). `CallHost` grows `fault(at, what)` (a refused batch); `ScriptHost` grows `call_kept_long`
+  (the first flush's 50 ms, its time not the frame's).
+- A native mod draws through `ModApi::ui_commit(ops)` (the same batch, its grants; a refusal is its `ArgumentError`) and
+  reads the game's state through `ModApi::game_state()`. The Area names system mod's banner is built on them.
+- The log's rings (`LogRings`) replace the log service's own 200 kept lines: one set, shared with the workers' services and
+  the engine's `InspectLog`, read by `logs()` and the control bridge. *Fixed on the way:* an eval's reply counted the
+  mod's lines by the ring's length, so with a full ring it showed none of the lines the eval wrote; they are counted by
+  how many were ever pushed (`LogRings::count`, `lines_since`).
+- `reload(id)` queues `ControlAsk::Reload`; `longshot-game::inspect::reload` is its call point, marked `JOIN(hot reload)`,
+  which logs that hot reload is not in this build until `Watch::request` lands there.
+- Not in this tree yet, so answered as absent by `gpu/vk/modui_world_off.cpp`: the World roots' depth test and the world
+  layer's labels (`vk_world_depth.cpp`, `vk_world_layer.cpp`): a World root is drawn over the picture, never hidden by the
+  scene. The window's thread does not take `MKWVK_UI_RECT_MSG` yet (`host/display.c`), and the Mods tab draws no script
+  mod's settings or debug page yet (Still to port, 9): `menu_mod_keys` and `menu_mods_debug_closed` answer as a tab
+  without them.
+
 ### 4. Hot reload and settling in parts
 
 **The watch.** `api::watch` (`watch.rs`), from `host/modapi/watch.c`. `HOS_MODS_WATCH` stays a switch (an A/B one,
@@ -1212,6 +1245,10 @@ Each entry: what the C did, and why it was wrong. Behaviour players see is other
     destroyed the runtime without telling the next reap, so the loader never ran `Services::mod_stopped` for it (its
     journal, claims, timers and subscriptions' services stayed). The reap tells it, as the trait says.
 
+51. **An eval's reply lost the lines it wrote once the mod's log was full** (the control bridge's `mod_eval`): the lines
+    after the eval's start were taken by the kept list's length, which stops growing at its cap. They are counted by how
+    many lines the mod ever wrote.
+
 Further entries are added by the commit that fixes them.
 
 Ported, not fixed here: #2272's self-review fixes, which #2286's head has in C, keep their behaviour in the Rust:
@@ -1271,7 +1308,7 @@ hooks generic names (`hos_oot_state` is `game_state`). The Rust exports those na
 | `game/oot_heart_containers.c/h` | `mods/heart-containers` |
 | `game/oot_shadow.c`, `oot_shadow_fit.c` | `mods/shadows` |
 | `game/oot_voice.c` | `mods/voice-language` |
-| `game/oot_area_names.c/h` | `mods/area-names` |
+| `game/oot_area_names.c/h` | `mods/area-names` (and its banner, new: the place's name at the top of the screen on entering an area, through `longshot/ui`) |
 | `game/discord_activity.c/h`, `discord_rpc.c` | the `discord` script system mod (`game/mods/discord`), which already did this over `longshot/ipc` |
 | `game/texts.c` | `content::texts` (the console's wording made the PC's) |
 | `game/game_layout.c/h` | `longshot-game::layout` |
@@ -1308,9 +1345,9 @@ hooks generic names (`hos_oot_state` is `game_state`). The Rust exports those na
 | `host/modapi/audio.c`, `audio_mix.c/h`, `audio_groups.c/h` | `api::services::audio`, `api::services::audio_mix` (`decode`: the WAV reader; `ring`: a streamed voice's ring; `groups`) (ported from untested C) |
 | `host/audio_dsp.h` (the mod API branch's: the biquad, the low pass and the reverb the mods' bus shares with `nn_audio.c`) | `api::services::audio_mix::dsp` (the mods' side; `nn_audio.c` keeps its own) |
 | `third_party/stb_vorbis` (the mods' Ogg Vorbis) | `longshot-game::hosts::Ogg` over `lewton` |
-| `host/modapi/ui.c/h`, `ui_images.c/h` | `api::services::ui`, `longshot-game::ui` (Still to port, 3) |
+| `host/modapi/ui.c/h`, `ui_images.c/h` | `api::services::ui`, `longshot-game::ui` |
 | `host/modapi/together.c/h`, `net.c` | `api::services::{together,net}`; the engine's side `script::{export,natives,modules}` |
-| `host/modapi/inspect.c` | `api::services::inspect` (Still to port, 3) |
+| `host/modapi/inspect.c` | `api::services::inspect`, `longshot-game::inspect` |
 | `host/broker_net.c`, `broker_net.h`, `broker_net_frame.h`, `ipc_endpoint.h` | the host's, unchanged but `game_system_ipc` (`longshot-game::net`); the game side's link `host/net_link.c` (`hos_net_*`), bound by `host_sys::net` |
 | `host/modapi/control_mods.c` | `longshot-game::control_mods` (`game_control_mods`, one JSON request and answer) |
 | `host/modapi/files.c`, `content.c`, `content_read.c` | `api::services::{files,content}` over `content`; `content_read.c`'s reader thread's reads in `longshot-game::reader` |

@@ -160,6 +160,10 @@ def check_wiring(c):
            "if (depth && in_scene(k)) continue;" in occ and "depth ? (uint8_t)MKWVK_UI_OCCLUDE_HIDE : sf.occlude" in occ)
     frag_ok = "min(s.rgb / s.a, vec3(1.0))" in frag and "(v_flags & 128u) == 0u" in frag
     c.true("shaders: a label's texel unmultiplied, made linear unless the atlas is sRGB (world_layer.h label_texel)", frag_ok)
+    # the game side
+    hosts = (ROOT / "game/crates/longshot-game/src/hosts.rs").read_text(encoding="utf-8")
+    c.true("game side: the renderer is said to draw the world layer (has(\"gfx.world\") true)",
+           "Drawn { prompts: true, effects: true, world: true }" in hosts)
 
 
 def main():

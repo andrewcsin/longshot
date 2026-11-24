@@ -1197,7 +1197,10 @@ mod tests {
             ExitCode::from(77)
         };
         let exe = Path::new("/v/longshot-builder");
-        let status = mod_cmd(exe, &["--profile".into(), "/p/ann".into(), "init".into(), "--x".into()], &hook);
+        // (--output text: this run's output is decided once for the whole test process, so it is named, never taken from
+        // a desktop's environment)
+        let line: Vec<String> = "--output text --profile /p/ann init --x".split(' ').map(String::from).collect();
+        let status = mod_cmd(exe, &line, &hook);
         assert_eq!(format!("{status:?}"), format!("{:?}", ExitCode::from(77)));
         let (args, profile, version, _) = seen.take().expect("the hook was called");
         assert_eq!(args, ["init", "--x"].map(std::ffi::OsString::from));

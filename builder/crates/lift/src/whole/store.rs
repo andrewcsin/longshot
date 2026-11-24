@@ -307,7 +307,17 @@ mod tests {
         assert_eq!(gone, ["old", "mid"]);
         assert_eq!(lifts(&store), ["held", "new"]);
         drop(held);
-        let gone = prune(&store, "x", SystemTime::now(), WINDOW, 0).unwrap();
+        // (a lock is an open file description: a test running beside this one that forks (the compiler tests) gives a
+        // child a copy of it for the moments before its exec, so the lock lets go a few microseconds after the drop,
+        // not at it: tried again until then)
+        let mut gone = Vec::new();
+        for _ in 0..200 {
+            gone = prune(&store, "x", SystemTime::now(), WINDOW, 0).unwrap();
+            if !gone.is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         assert_eq!(gone, ["held"]);
         assert!(!store.join("held.use").exists(), "its mark goes with it");
         let _ = std::fs::remove_dir_all(&d);

@@ -13,6 +13,9 @@ callback. Checked here, game-free:
     tried, with other bits in the rest of v0: the patch's C is kept below as main had it;
   - the menu reaches hos_text_scale as before.
 
+Transition check: main's text-patch C kept here as the oracle shows the sites do what it did; remove it once a
+deliberate behaviour change needs it.
+
 python -I -B tests/test_text_speed.py [--cc gcc]
 """
 import argparse

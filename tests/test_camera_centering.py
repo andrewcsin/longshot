@@ -8,6 +8,9 @@ Checked here, game-free: the site is the jump at f_80644c80+0x2590 (the b.ne's f
 label) to +0xe58 (L_80645ad8), and a block with the hook as the lift lowers it (tests/sitehooks.py) and one with the patch's line, run side by side with the row
 off and on, take the same way and leave the same registers.
 
+Transition check: main's text-patch C kept here as the oracle shows the sites do what it did; remove it once a
+deliberate behaviour change needs it.
+
 python -I -B tests/test_camera_centering.py [--cc clang] [--cargo cargo]
 """
 import argparse

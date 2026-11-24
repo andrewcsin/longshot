@@ -14,6 +14,9 @@ off): they must fail there, or the test checks nothing. And each of the three pl
 had it, from contexts of random registers and memory: the same context (every register, s8 and s0 among them) and the same
 memory after. No game files or lifted function body are used.
 
+Transition check: main's text-patch C kept here as the oracle shows the sites do what it did; remove it once a
+deliberate behaviour change needs it.
+
 python -I -B tests/test_loop_step.py [--cc clang] [--cargo cargo]
 """
 import argparse

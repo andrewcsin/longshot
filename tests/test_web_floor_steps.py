@@ -8,6 +8,9 @@ run a step. Each floor needs its own carry, and the clamp and non-carry path sta
 unchanged. A long pause cannot leave whole steps queued behind the clamp.
 No game files or lifted function body are used.
 
+Transition check: main's text-patch C kept here as the oracle shows the sites do what it did; remove it once a
+deliberate behaviour change needs it.
+
 python -I -B tests/test_web_floor_steps.py [--cc clang] [--cargo cargo]
 """
 import argparse

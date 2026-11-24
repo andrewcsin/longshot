@@ -25,6 +25,9 @@ same registers and memory. A wait told the wrong word, or a wake told the wrong 
 a broken callback must fail). Each sleep site has guards elsewhere in its function (the loop head's loads and the masks'
 slot its wait is told), so a build that moved them does not resolve.
 
+Transition check: main's text-patch C kept here as the oracle shows the sites do what it did; remove it once a
+deliberate behaviour change needs it.
+
 python -I -B tests/test_oot_barrier.py [--cc clang] [--cargo cargo]
 """
 import argparse

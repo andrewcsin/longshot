@@ -7,6 +7,9 @@ stays as the game left it. The callback and the text patch it replaced (kept bel
 registers: the callback through each site's hook as the lift lowers it (tests/sitehooks.py), its flag on (off, the
 register is the game's).
 
+Transition check: main's text-patch C kept here as the oracle shows the sites do what it did; remove it once a
+deliberate behaviour change needs it.
+
 python -I -B tests/test_camera_speed.py [--cc clang] [--cargo cargo]
 """
 import argparse

@@ -13,6 +13,9 @@ what main's C spliced after the same instructions did (nx2/oot_wide.py, deleted 
   arguments, in order) must be the same after each.
 No game files, image or lifted code are used.
 
+Transition check: main's text-patch C kept here as the oracle shows the sites do what it did; remove it once a
+deliberate behaviour change needs it.
+
 python -I -B tests/test_wide_sites.py [--cc clang] [--cargo cargo]
 """
 import argparse

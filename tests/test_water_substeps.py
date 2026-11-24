@@ -13,6 +13,9 @@ replaced, and compiles each with host/nn_vi.c's own entry points cut out of it, 
 and 30 fps. (A lift is translated again whenever the site table changes: no lift patched by an earlier build is met.) Needs
 clang and cargo.
 
+Transition check: main's text-patch C kept here as the oracle shows the sites do what it did; remove it once a
+deliberate behaviour change needs it.
+
 python -I -B tests/test_water_substeps.py [--cc clang] [--cargo cargo]
 """
 import argparse

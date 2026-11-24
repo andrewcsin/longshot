@@ -10,6 +10,9 @@ sets hos_step_probe); Uncapped (frame_rate_cap=6) is a cap of 1000, whose frames
 back its own limiter, rate and step. At a cap of 60 the bits stay 0 and the lifted code runs as shipped. The rule as the lift lowers it (tests/sitehooks.py) runs here after a divide
 as the lift writes it, and against the text patch it replaced (kept below as main had it).
 
+Transition check: main's text-patch C kept here as the oracle shows the sites do what it did; remove it once a
+deliberate behaviour change needs it.
+
 python -I -B tests/test_frame_rate_cap_step.py [--cc clang] [--cargo cargo]
 """
 import argparse

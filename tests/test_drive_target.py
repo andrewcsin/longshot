@@ -39,6 +39,9 @@ the body update; a stand-in physics moves the body by the measured share of the 
   (the_drive_target_sites_are_each_found_once_at_their_copy).
 No game files or lifted function body are used.
 
+Transition check: main's text-patch C kept here as the oracle shows the sites do what it did; remove it once a
+deliberate behaviour change needs it.
+
 python -I -B tests/test_drive_target.py [--cc clang] [--cargo cargo]
 """
 import argparse

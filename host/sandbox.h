@@ -24,7 +24,8 @@ int hos_sandbox_network_closed(void);
    game_set_confined) */
 int hos_sandbox_lets_scripts(void);
 /* (once hos_sandbox_start has run) why a player's script mod is held, for the Mods tab: what was not confined and what lets
-   it (a sysctl, an AppArmor profile, a newer kernel); "" when one may start */
+   it (a sysctl, an AppArmor profile, a newer kernel); "" when one may start. host/hos_main.c hands it to the game side
+   (game/game.h game_set_held_why), whose Mods tab and log say it */
 const char *hos_sandbox_held_why(void);
 #ifdef _WIN32
 /* (Windows, any time: before hos_sandbox_start too) whether this process runs inside an AppContainer: the confined game the

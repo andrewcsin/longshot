@@ -208,6 +208,7 @@ pub fn loader_config(game_dir: &Path, hosts: &Hosts) -> LoaderConfig {
         own_list: own_options || named.is_some(),
         switch: paths::switch,
         confined,
+        held_why: crate::host::held_why,
     }
 }
 

@@ -26,6 +26,31 @@ pub extern "C" fn game_set_confined(on: c_int) {
     CONFINED.store(on != 0, Ordering::Relaxed);
 }
 
+static HELD_WHY: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+/// Why a player's script mod is held, as the host's sandbox said it (`game_set_held_why`); empty when it said none.
+#[must_use]
+pub fn held_why() -> String {
+    HELD_WHY.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+}
+
+/// Why a player's script mod is held, from the host's sandbox (`hos_sandbox_held_why`): copied, at most 1 KB; NULL or
+/// "" for none. Any thread.
+///
+/// # Safety
+/// `why` is NULL or a NUL-terminated string readable for the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn game_set_held_why(why: *const std::ffi::c_char) {
+    let text = if why.is_null() {
+        String::new()
+    } else {
+        // SAFETY: the caller's NUL-terminated string, read for the call.
+        let s = unsafe { std::ffi::CStr::from_ptr(why) }.to_string_lossy();
+        s.chars().take(1024).collect()
+    };
+    *HELD_WHY.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = text;
+}
+
 /// A host file read and decoded whole (a `.zs` file of a mod's layer), at most `limit` bytes.
 #[must_use]
 pub fn zs_read_file(path: &Path, limit: usize) -> Option<Vec<u8>> {

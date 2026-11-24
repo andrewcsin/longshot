@@ -270,12 +270,10 @@ mod tests {
              [[location]]\nname = \"a.unread\"\ndata = 0x80010000\n",
         )
         .unwrap();
-        let list: BTreeMap<String, String> = ["a.fn", "a.gone", "a.datum", "a.code"]
-            .iter()
-            .map(|n| (ident(n), (*n).to_string()))
-            .collect();
-        let data = [0x8000_8000..0x8002_0000];
-        let bad = check_named(&locs, &|a| a == 0x8000_1000, &data, Some(&list));
+        let list: BTreeMap<String, String> =
+            ["a.fn", "a.gone", "a.datum", "a.code"].iter().map(|n| (ident(n), (*n).to_string())).collect();
+        let data = 0x8000_8000..0x8002_0000;
+        let bad = check_named(&locs, &|a| a == 0x8000_1000, std::slice::from_ref(&data), Some(&list));
         assert_eq!(bad.len(), 3, "{bad:?}");
         assert!(bad[0].contains("a.gone") && bad[0].contains("not a function the lift found"));
         assert!(bad[1].contains("a.code") && bad[1].contains("not in main's data"));

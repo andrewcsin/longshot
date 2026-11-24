@@ -71,8 +71,8 @@ fn with<R>(f: impl FnOnce(&mut Host) -> R) -> R {
 
 pub mod net;
 mod run;
-pub(crate) use run::{set_quit, switch_set};
 pub use run::quit_code;
+pub(crate) use run::{set_quit, switch_set};
 
 /// Empties this thread's stand-in: no memory, no log, the clock at 0, no network engine, no quit asked.
 pub fn reset() {
@@ -210,7 +210,7 @@ pub(crate) fn own_ctx() -> *mut Ctx {
 /// `expected` already, else `false` (as a time run out). An unmapped word is no word: `false`.
 pub(crate) fn wait32(addr: u64, expected: u32, ms: Option<u32>) -> bool {
     let _ = ms;
-    if addr % 4 != 0 {
+    if !addr.is_multiple_of(4) {
         return false;
     }
     let Some(p) = range(addr, 4) else { return false };
@@ -744,7 +744,7 @@ mod tests {
         let a = crate::mem::sys_alloc(0x18, 16).unwrap();
         let b = crate::mem::sys_alloc(8, 0x100).unwrap();
         assert_eq!(a, SYS_BASE);
-        assert!(b >= a + 0x18 && b % 0x100 == 0);
+        assert!(b >= a + 0x18 && b.is_multiple_of(0x100));
         assert!(range(b, 8).is_some());
         set_sys_fail(true);
         assert_eq!(crate::mem::sys_alloc(8, 8), None);

@@ -55,12 +55,29 @@ def check(cond, why):
         raise SystemExit("FAIL: " + why)
 
 
+SAVES = set()   # (the folders host/nn_fs.c writes in the saves' folder, hos_saves_root(): HOS_SAVE_DIR's when set)
+
+
+def save_dir_rules():
+    """HOS_SAVE_DIR's folder (host/save_dir.h): the sandbox grants it every folder host/nn_fs.c writes there, on both
+    systems, and nothing else"""
+    check(SAVES == {"save", "save-work"}, "host/nn_fs.c's folders in the saves' folder are not save/ and save-work/: %s" % sorted(SAVES))
+    linux = (ROOT / "host/sandbox_plan.h").read_text(encoding="utf-8")
+    granted = set(re.findall(r'sbx_add_in\(&r, in->save_dir, "([^"]+)", SBX_RW,', linux))
+    check(granted == SAVES, "Linux: HOS_SAVE_DIR's rules (host/sandbox_plan.h) grant %s, host/nn_fs.c writes %s" % (sorted(granted), sorted(SAVES)))
+    win = (ROOT / "host/sandbox_win_plan.h").read_text(encoding="utf-8")
+    granted = set(re.findall(r'sbxw_add_in\(p, in, saves, "([^"]+)", SBXW_WRITE, 1,', win))
+    check(granted == SAVES, "Windows: HOS_SAVE_DIR's grants (host/sandbox_win_plan.h) are %s, host/nn_fs.c writes %s" % (sorted(granted), sorted(SAVES)))
+
+
 def nn_fs_folders():
     """The top folders host/nn_fs.c writes in the user folder (hos_user_dir), from its source"""
     src = (ROOT / "host/nn_fs.c").read_text(encoding="utf-8")
     found = set()
-    for call in re.finditer(r'snprintf\(\s*\w+\s*,[^;]*?"%s\\\\([A-Za-z0-9_.-]+)[^"]*"\s*,\s*hos_user_dir\b', src, re.S):
+    for call in re.finditer(r'snprintf\(\s*\w+\s*,[^;]*?"%s\\\\([A-Za-z0-9_.-]+)[^"]*"\s*,\s*(hos_user_dir\b|hos_saves_root\(\))', src, re.S):
         found.add(call.group(1))
+        if call.group(2) != "hos_user_dir":
+            SAVES.add(call.group(1))
     for call in re.finditer(r'\buser_mount\(\s*[^,;]+,\s*"([A-Za-z0-9_.-]+)"\s*\)', src):
         found.add(call.group(1))
     check({"save", "save-work", "cache", "temp"} <= found,
@@ -113,6 +130,7 @@ def main():
     parser.add_argument("--cc", default="gcc")
     args = parser.parse_args()
     folders = nn_fs_folders()
+    save_dir_rules()
     linux(args.cc, folders)
     windows(folders)
     docs(folders)

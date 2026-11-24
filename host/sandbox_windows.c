@@ -58,6 +58,7 @@
 #include "hos_atomic_file.h"
 #include "options_path.h"
 #include "romfs_index.h"   /* (hos_romfs_index_nup_of: the player's .nup the RomFS is read from in place) */
+#include "save_dir.h"
 #include "sandbox_win_plan.h"
 
 #ifndef PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES   /* (winbase.h has it from _WIN32_WINNT 0x0602; the game runs on 10 and 11) */
@@ -592,6 +593,7 @@ static int relaunch(int argc, char **argv, const char *game, const char **why) {
     SbxwInput in;
     memset(&in, 0, sizeof in);
     in.game_dir = game, in.user_dir = f.user;
+    in.save_dir = hos_save_dir_chosen();   /* (HOS_SAVE_DIR: chosen and made before this, hos_main.c main) */
     in.options_file = if_there(options), in.mods_list = if_there(mods_list), in.mods_trust = trust[0] ? if_there(trust) : NULL;
     in.mods_dir = is_dir(mods_root(game)) ? mods_root(game) : NULL;
     in.romfs = is_dir(f.romfs) ? f.romfs : NULL;

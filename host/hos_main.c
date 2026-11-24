@@ -484,6 +484,18 @@ static int saves_rename(const char *from, const char *to) {
     return 1;
 }
 static const char *saves_dir(const char *beside);
+/* (longshot) Whether the command line names --user <folder>, which game_main takes later: the save folder is chosen before
+   the process sandbox (hos_save_dir_choose, once), and a --user named there wins over a profile's saves/ (host/save_dir.h),
+   so hos_user_named is set first, as game_main's own parse sets it */
+static void user_named_early(int argc, char **argv) {
+    for (int i = 1; i + 1 < argc; i++) {
+        if (!strcmp(argv[i], "--user")) {
+            hos_user_named = 1;
+            return;
+        }
+        if (!strcmp(argv[i], "--romfs") || !strcmp(argv[i], "--compile-shaders") || hos_prepare_arg_switch(argv[i])) i++;
+    }
+}
 /* (longshot, linux) The user folder chosen before the process sandbox (host/sandbox_linux.c), as game_main would choose it for
    a game started with nothing beside its image.bin: saves_dir's, whose move of an older build's user/ into
    $XDG_DATA_HOME/longshot must run before the sandbox (the confined game may write the folders inside that folder, never the
@@ -1037,6 +1049,8 @@ static int game_main(int argc, char **argv) {
        connects to the broker (0). HOS_SANDBOX=strict that cannot confine ends the start here (-1). Not for the builder's
        preparation, which runs no game; HOS_SANDBOX=0 turns it off */
     {
+        user_named_early(argc, argv);
+        (void)hos_save_dir_choose();   /* (the save folder made before its rule: game_main refuses an unusable one) */
         const int sandbox = hos_sandbox_start(argc, argv);
         if (sandbox < 0) return 1;
         if (sandbox > 0) return hos_sandbox_exit_code();
@@ -1524,6 +1538,8 @@ int main(int argc, char **argv) {
        HOS_SANDBOX=0 turns it off; HOS_SANDBOX=strict that cannot confine ends the start here */
     if (!prepare_shaders) {
         user_dir_early(argc, argv);
+        user_named_early(argc, argv);
+        (void)hos_save_dir_choose();   /* (the save folder made before its rule: game_main refuses an unusable one) */
         if (hos_sandbox_start(argc, argv) < 0) return 1;
     }
 #endif

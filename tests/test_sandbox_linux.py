@@ -141,6 +141,8 @@ APPLY_DRIVER = r"""
 int hos_sandbox_start(int argc, char **argv);
 const char *hos_sandbox_said(void);
 const char *hos_user_dir;   /* (host/nn_fs.c's: the user folder main() chose before the sandbox, T_USER_DIR here) */
+/* (host/nn_fs.c's: HOS_SAVE_DIR's folder, chosen and made before the sandbox; T_SAVE_DIR here, made by the case) */
+const char *hos_save_dir_chosen(void) { return getenv("T_SAVE_DIR") && *getenv("T_SAVE_DIR") ? getenv("T_SAVE_DIR") : NULL; }
 int hos_sandbox_confined(void);
 int hos_sandbox_network_closed(void);
 
@@ -617,6 +619,24 @@ def test_apply(cc, tmp_root):
     case = fresh()
     rules, said, info, (home, user, game, run_dir) = apply(exe, case, no_user=True, extra={"T_OPTIONS": str(case / "game/longshot_options.ini")})
     check(allowed(rules, str(game / "user/save/x")) & (W | FS_MAKE_REG) == W | FS_MAKE_REG, "no folder chosen: the game folder's user/")
+    # HOS_SAVE_DIR (a launcher profile's saves, host/save_dir.h): its save/ and save-work/ written as the user folder's,
+    # the folder itself listed and not written, nothing beside it; the user folder's own rules kept
+    case = fresh()
+    profile = case / "home/.local/share/longshot/launcher/profiles/two/saves"
+    for sub in ("save", "save-work"):
+        (profile / sub).mkdir(parents=True)
+    rules, said, info, (home, user, game, run_dir) = apply(exe, case, extra={"T_SAVE_DIR": str(profile)})
+    for path in (profile / "save/5a3c9e1f0b7d24680000000000000001/slot_00/progress.sav", profile / "save-work/x.journal"):
+        check(allowed(rules, str(path)) & (W | FS_MAKE_REG) == W | FS_MAKE_REG, "HOS_SAVE_DIR: the game writes %s" % path)
+    check(allowed(rules, str(profile)) & FS_READ_DIR and not allowed(rules, str(profile / "new.txt")) & (W | FS_MAKE_REG),
+          "HOS_SAVE_DIR: the folder listed, not written")
+    check(not allowed(rules, str(profile.parent / "other/save/x")) & (W | FS_MAKE_REG) and
+          not allowed(rules, str(profile.parent.parent / "one/saves/save/x")) & (W | FS_MAKE_REG),
+          "HOS_SAVE_DIR: another profile's saves are not written")
+    check(any("HOS_SAVE_DIR" in s for s in said), "HOS_SAVE_DIR: the log names its rules")
+    rules, said, info, (home, user, game, run_dir) = apply(exe, fresh())
+    check(not any("HOS_SAVE_DIR" in s for s in said), "HOS_SAVE_DIR unset: no rule of it")
+
     # HOS_MODS_LIST (the launcher's list for an instance): that file is the one read and written in place, not the game
     # folder's; made when it is not there
     case = fresh()

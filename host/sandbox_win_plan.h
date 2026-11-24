@@ -122,6 +122,7 @@ typedef struct {
 typedef struct {
     const char *game_dir;        /* the game folder (bin\'s parent when the exe is in bin\: hos_game_path_w's) */
     const char *user_dir;        /* the user folder: --user, else the game folder's user\ */
+    const char *save_dir;        /* HOS_SAVE_DIR's folder (host/save_dir.h): its save\ and save-work\ written; NULL none */
     const char *options_file;    /* the settings file (host/options_path.c), written in place */
     const char *mods_list;       /* mods.json: HOS_MODS_LIST's, else beside HOS_OPTIONS_FILE's settings, else the game folder's
                                     (the game side's loader, game/crates/api/src/loader list_path) */
@@ -244,6 +245,15 @@ static inline int sbxw_plan(const SbxwInput *in, SbxwPlan *p) {
             sbxw_add_in(p, in, user, sbxw_user_subdirs[i], SBXW_WRITE, 1, "the user folder's");
     } else if (in->user_dir) {
         sbxw_drop(p, in->user_dir, "the user folder is not a drive's whole path");
+    }
+    char saves[SBXW_PATH_MAX];
+    if (in->save_dir && *in->save_dir && sbxw_path_norm(in->save_dir, saves, sizeof saves)) {
+        /* (a launcher profile's saves: listed, and written in its save tree alone, as the user folder's) */
+        if (!sbxw_under(saves, game)) sbxw_add(p, in, saves, SBXW_FILE_READ, 0, "the save folder (HOS_SAVE_DIR, listed)");
+        sbxw_add_in(p, in, saves, "save", SBXW_WRITE, 1, "the save folder's (HOS_SAVE_DIR)");
+        sbxw_add_in(p, in, saves, "save-work", SBXW_WRITE, 1, "the save folder's (HOS_SAVE_DIR)");
+    } else if (in->save_dir && *in->save_dir) {
+        sbxw_drop(p, in->save_dir, "the save folder is not a drive's whole path");
     }
     sbxw_add(p, in, in->options_file, SBXW_FILE_RW, 0, "the settings file, written in place");
     sbxw_add(p, in, in->mods_list, SBXW_FILE_RW, 0, "mods.json, written in place");

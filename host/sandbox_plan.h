@@ -252,6 +252,8 @@ typedef struct {
     const char *game_dir;                     /* the game folder (hos_game_path_a's folder) */
     const char *exe_dir;                      /* the executable's own folder (game/bin in the installed layout) */
     const char *user_dirs[4];                 /* the user folders: their sbx_user_subdirs written, themselves listed */
+    const char *save_dir;                     /* HOS_SAVE_DIR's folder (host/save_dir.h): its save/ and save-work/ written,
+                                                 itself listed; NULL when the saves are the user folder's */
     const char *writable_files[SBX_LIST_MAX]; /* single files written in place: the settings, mods.json, the items journal, language.txt */
     const char *read_only[SBX_LIST_MAX];      /* --romfs, the image, HOS_ENV_FILE, HOS_MODS, the DLSS folder, Steam's, ... */
     const char *nup;                          /* the player's .nup the RomFS is read from in place (the index's), read alone */
@@ -388,6 +390,11 @@ static inline int sbx_rules_build(const SbxInput *in, uint64_t handled, SbxRule 
         if (!in->user_dirs[i] || !*in->user_dirs[i]) continue;
         sbx_add(&r, in->user_dirs[i], SBX_FS_READ_DIR, "the user folder, listed (the launcher's launcher/ in it is not read)");
         for (int k = 0; k < SBX_USER_SUBDIRS; k++) sbx_add_in(&r, in->user_dirs[i], sbx_user_subdirs[k], SBX_RW, "the saves and the game's data");
+    }
+    if (in->save_dir && *in->save_dir) {   /* (a launcher profile's saves: the same rights as the user folder's save tree) */
+        sbx_add(&r, in->save_dir, SBX_FS_READ_DIR, "the save folder (HOS_SAVE_DIR), listed");
+        sbx_add_in(&r, in->save_dir, "save", SBX_RW, "the saves (HOS_SAVE_DIR)");
+        sbx_add_in(&r, in->save_dir, "save-work", SBX_RW, "the saves' work copies (HOS_SAVE_DIR)");
     }
     for (int i = 0; i < SBX_LIST_MAX; i++) sbx_add(&r, in->writable_files[i], SBX_FILE_RW, "a file of the game's, written in place");
     for (int i = 0; i < SBX_LIST_MAX; i++) sbx_add(&r, in->read_only[i], SBX_RX, "a file or folder the game was pointed at");

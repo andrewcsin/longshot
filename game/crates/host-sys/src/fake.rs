@@ -498,7 +498,12 @@ pub fn set_dir(which: crate::paths::Dir, path: &Path) {
 }
 
 pub(crate) fn dir(which: crate::paths::Dir) -> Option<PathBuf> {
-    with(|h| h.dirs.get(&which).cloned())
+    // (the saves' folder is the user folder's unless a test gives it one, as the host's HOS_SAVE_DIR unset)
+    with(|h| {
+        h.dirs.get(&which).cloned().or_else(|| {
+            (which == crate::paths::Dir::Saves).then(|| h.dirs.get(&crate::paths::Dir::User).cloned()).flatten()
+        })
+    })
 }
 
 /// Sets an environment switch.

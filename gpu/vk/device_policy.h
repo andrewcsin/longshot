@@ -298,9 +298,8 @@ struct DevicePolicy {
     // copy to floor(w/4) x floor(h/4) blocks per layer, leaving the right and bottom edge blocks zeroed (pure black) even
     // with explicit bufferRowLength/bufferImageHeight (#2006, #2015). Splitting non-4-aligned multi-layer copies into one
     // VkBufferImageCopy region per layer inside the same call uses the single-layer copy path at zero measurable cost while
-    // keeping 8-layer decode/encode runs intact; enabled across AMD's Windows driver (matching bc_small_runs) so untested
-    // AMD Windows generations (RDNA 1, RDNA 3, GCN) cannot regress #2006. RX_VK_BC_COPY_PER_LAYER. Read
-    // (vk_texture.cpp bc_encode_into)
+    // keeping a run of layers one dispatch; enabled across AMD's Windows driver so untested AMD Windows generations
+    // (RDNA 1, RDNA 3, GCN) cannot regress #2006. RX_VK_BC_COPY_PER_LAYER. Read (vk_texture.cpp bc3_regions)
     bool bc_copy_per_layer = false;
     // AMD's and Intel's drivers and the mobile ones Eden runs on: gathers nudged by 1/512 of a texel, so that the four
     // texels a gather picks match Maxwell's at texel edges (emit_spirv_image.cpp ImageGatherSubpixelOffset, Eden's, which
@@ -478,13 +477,6 @@ struct DevicePolicy {
     // NVIDIA's own cache is warm and programs load at create (pcache_load.h decides with those). RX_VK_PCACHE_LOAD. Site
     // (vk_draw.cpp pcache_load_off), step 4
     bool pcache_small_pc = false;
-    // RADV, NVIDIA's driver, and AMD's Windows driver: an ASTC array kept as BC re-encodes its levels of 1024 or less 8
-    // layers a run, through the small scratch (vk_texture.cpp bc_small_layers; 51 ms an array at one layer a run, 15 at 8,
-    // on an RX 9070 XT, RADV). On AMD's Windows driver, bc_copy_per_layer splits non-4-aligned multi-layer mip-tail copies
-    // so Hyrule Field's dark grid lines (#2006, #2107, #2110) no longer occur while keeping 8-layer runs and
-    // RX_VK_BC_LEVELS mip grouping. Unchecked drivers (AMDVLK, Intel's, NVK and the rest) stay at one layer a run.
-    // RX_VK_BC_SMALL_LAYERS (1-8, read at the site; set, it replaces this). Read (vk_texture.cpp bc_small_layers)
-    bool bc_small_runs = false;
 
     // ---- sizes ----
     // The hardware half of the smaller top levels (policy_rule::small_vram_textures); the site adds Minimum's settings.
@@ -644,7 +636,6 @@ inline DevicePolicy device_policy(const DeviceFacts& f) {
     p.readback_late_newest = f.handheld();
     p.acquire_ahead = true;   // (every driver; not under frame generation or FIFO: vk_replay.cpp acquire_ahead_wanted)
     p.pcache_small_pc = !f.windows && f.driver_id == VK_DRIVER_ID_NVIDIA_PROPRIETARY && (f.ram >> 20) && (f.ram >> 20) <= 20480;
-    p.bc_small_runs = f.radv() || f.driver_id == VK_DRIVER_ID_NVIDIA_PROPRIETARY || f.amd_win();
 
     // sizes
     p.small_vram_textures = small_vram_textures(allowed, integrated, f.ram);
@@ -871,7 +862,6 @@ template <class Line> void device_policy_log(const DevicePolicy& p, const Device
         l.flag("readback_late_newest", p.readback_late_newest);
         l.flag("acquire_ahead", p.acquire_ahead, p.set(Sw::acquire_ahead));
         l.flag("pcache_small_pc", p.pcache_small_pc);
-        l.flag("bc_small_runs", p.bc_small_runs);
         line(l.text);
     }
     {

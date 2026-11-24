@@ -44,7 +44,7 @@ int main() {
     moved.add(blocks.data(), 4095), moved.add(blocks.data() + 4095, blocks.size() - 4095);
     expect(moved.h != split.h, "where the pieces are cut is part of the hash (each piece's length goes in)");
 
-    const astc_reuse::Shape s{8, 1024, 1024, 1, 11, 1, 0, 0x8c, 0x30005, true, false};
+    const astc_reuse::Shape s{8, 1024, 1024, 1, 11, 1, 0, 0x8c, 0x30005, true};
     astc_reuse::Shape t = s;
     expect(s == t, "the same shape");
     t.levels = 10;
@@ -55,8 +55,6 @@ int main() {
     expect(!(s == t), "top levels left out");
     t = s, t.layout = 0x30004;
     expect(!(s == t), "another storage layout");
-    t = s, t.bc_resized = true;
-    expect(!(s == t), "a resized BC image (AMD)");
 
     astc_reuse::Freed<Tex> freed;
     Tex a{s}, b{s}, c{s};

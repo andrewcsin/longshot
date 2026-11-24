@@ -179,7 +179,7 @@ def crt(glslang_path=None, check=False):
 # ---- host: gpu/vk/host_shaders/*_comp_spv.h ----
 
 HOST_DIR = ROOT / "gpu/vk/host_shaders"
-HOST_SHADERS = ("astc_decoder", "bc3_encoder", "bc7_encoder", "bc_encoder", "block_linear_unswizzle_2d")
+HOST_SHADERS = ("astc_decoder", "bc3_encoder", "block_linear_unswizzle_2d")
 # (longshot) A shader built again from another's source with defines: (its name, the source's name, the defines). Its header's
 # opening comment is the source's header's, then a line saying which build it is
 HOST_VARIANTS = (

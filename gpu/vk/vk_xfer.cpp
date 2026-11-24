@@ -313,10 +313,6 @@ void copy_t2t(VkCommandBuffer cmd, NvnState& st, const nvn_p_copy_tt& p) {
         if (d.tex->bc && same_size) {
             done = texture_copy_into_bc(cmd, s.tex, s.level, s.layer, s.x, s.y, d.tex, d.level, d.layer, d.x, d.y, s.w, s.h,
                                         s.layers);
-        } else if (s.tex->bc && !d.tex->bc && s.tex->bc_resized) {   // (longshot-amd: its texels are not the game's)
-            static int logged;
-            if (logged++ < 8)
-                logf("vk: a copy out of resized BC3 texture %#llx left out", (unsigned long long)s.tex->gpu);
         } else if (s.tex->bc && !d.tex->bc) {   // (decompressed by a blit)
             VkFormatProperties fp{};
             vkGetPhysicalDeviceFormatProperties(dev.physical, s.tex->format, &fp);

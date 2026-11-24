@@ -49,15 +49,14 @@ struct Hasher {
 };
 
 // What has to match besides the blocks for one image to stand for another: the image the decode made (its format, size,
-// levels, layers, the top levels left out, BC3 or RGBA8, resized for AMD) and the storage it was decoded from (NVN format,
+// levels, layers, the top levels left out, BC3 or RGBA8) and the storage it was decoded from (NVN format,
 // the key's layout)
 struct Shape {
     uint32_t format, width, height, depth, levels, layers, skip, nvn_format, layout;
-    bool bc, bc_resized;
+    bool bc;
     bool operator==(const Shape& o) const {
         return format == o.format && width == o.width && height == o.height && depth == o.depth && levels == o.levels &&
-               layers == o.layers && skip == o.skip && nvn_format == o.nvn_format && layout == o.layout && bc == o.bc &&
-               bc_resized == o.bc_resized;
+               layers == o.layers && skip == o.skip && nvn_format == o.nvn_format && layout == o.layout && bc == o.bc;
     }
 };
 

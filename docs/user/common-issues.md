@@ -188,7 +188,7 @@ Without mesh shaders, Longshot draws through its compute fallback, which leaves 
 ### AMD: blocky textures, solid rectangles in the sky, or dark courtyard surfaces
 
 1. **Turn on ASTC as RGBA8:** open the menu (<kbd>F1</kbd>), go to the **Debug** tab, and under **Developer** turn on
-   **ASTC as RGBA8**. Restart the game. It keeps those textures as decoded RGBA8 instead of re-encoding them.
+   **ASTC as RGBA8**. Restart the game. It keeps those textures as decoded RGBA8 instead of converting them to BC3.
 2. **Watch the memory.** It can use much more graphics memory, and stalls when the card runs out. To undo it, turn the
    row off and restart.
 

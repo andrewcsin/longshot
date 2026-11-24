@@ -107,7 +107,9 @@ static void WaitForSingleObject(HANDLE h, unsigned timeout) {
     require(h == &game_token && timeout == INFINITE, "changed game-thread wait");
     ++waited;
 }
+static void hand_over(int, char**) {}   // (host/hos_main.c: started by itself in a version folder, the builder's to start)
 static void load_longshot_env() {}
+static void profile_start_slot() {}   // (host/hos_main.c: the profile's start_slot as HOS_START_SLOT)
 static void hos_game_layout() {}   // (host/game_layout.c: the game folder's cache/ and logs/)
 static void hos_options_choose(int, char**) {}   // (host/options_path.c: the settings file, in the user folder)
 static void driver_cache_room() {}   // (host/hos_main.c: the drivers' shader caches' size, #2033)

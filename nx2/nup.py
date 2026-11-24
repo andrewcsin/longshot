@@ -112,6 +112,7 @@ class Nup:
             self.f.close()
             raise ValueError("truncated NUP header")
         if h[:4] != b"NUP\x01":
+            self.f.close()
             raise SystemExit("%s: not a NUP package (magic %r)" % (path, h[:4]))
         self.file_size = struct.unpack_from("<Q", h, 0x40)[0]
         self.toc_offset, self.toc_size = struct.unpack_from("<QQ", h, 8)
@@ -128,10 +129,12 @@ class Nup:
                 raise
             self.f.seek(0x80)
         if self.file_size and have < self.file_size:
+            self.f.close()
             raise SystemExit("the .nup file is incomplete: it is %d MB, its header says %d MB. Download or copy it again "
                              "(wait for the download to finish) and check that the drive had room" % (have >> 20, self.file_size >> 20))
         t = self.f.read(0x30)
         if t[:4] != b"TOC\x01":
+            self.f.close()
             raise SystemExit("%s: no TOC at 0x80" % path)
         nt, nd, nf, soff, ssz = struct.unpack_from("<IQQQQ", t, 4)
         self.nd, self.nf = nd, nf

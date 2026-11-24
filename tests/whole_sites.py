@@ -1,13 +1,13 @@
 """The counters cut to whole frames (the hook sites frame.whole*, host/game/sites.toml; host/oot_sites.c's callbacks over
-host/nn_vi.c's hos_frame_whole) for the checks that compile authored lifted functions with them. Standard library and
-tests/sitecheck.py only.
+host/nn_vi.c's hos_frame_whole) for the checks that compile authored lifted functions with them. Standard library,
+tests/sitecheck.py and tests/sitehooks.py only.
 
     sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
     from whole_sites import hook_whole, old_whole, SITES, cut
 
 hook_whole(text): text (a lifted file: '#include "a64.h"' and functions) with each site's cut, in its function, wrapped in the
-replace site's hook as the lifted code runs it (tests/sitetable.py), and the callbacks (cut from host/oot_sites.c), their flags (on) and slots after the
-include: (the text, how many cuts were hooked). A function the text does not have is left out; a cut not found exactly once in
+replace site's hook as the lift lowers it (tests/sitehooks.py: the check links sitehooks.objects(tmp, its C)), and the
+callbacks (cut from host/oot_sites.c), their flags (on) and slots after the include: (the text, how many cuts were hooked). A function the text does not have is left out; a cut not found exactly once in
 its function (with the lines around it the site's signature stands for) is left as it is. old_whole(text): the same with the
 text patch's line in place of each cut, as nx2/oot_patches.py patch_whole_frames made it on main, for a side-by-side check.
 Neither declares hos_frame_whole or hos_frame_whole_times beyond a prototype: the check gives them.
@@ -16,7 +16,8 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from sitecheck import site, callback, slot, engine_fn, hooks  # noqa: E402
+import sitehooks  # noqa: E402
+from sitecheck import site, callback, slot, engine_fn  # noqa: E402
 
 __all__ = ["SITES", "cut", "hook_whole", "old_whole"]
 
@@ -80,7 +81,7 @@ def hook_whole(text):
     def make(row):
         x = site(row[0], row[1], "replace")
         sites[x.name] = x
-        return hooks.line(x) + "\n" + cut(row[2], row[3]) + hooks.REPLACE_END + "\n"
+        return sitehooks.line(x) + "\n" + cut(row[2], row[3]) + sitehooks.REPLACE_END + "\n"
 
     text, done = _each(text, make)
     if not done:

@@ -1,11 +1,11 @@
 """The camera's two near-plane clearance inputs retain the game's 16:9 shape (issue 1703).
 
 The hook sites wide.clearance and wide.clearanceFollow (host/oot_wide_sites.c), after the two loads main's widescreen C
-went after, are compiled as the lifted code runs them (tests/sitetable.py) with authored registers. Matching picture ratios become 16:9;
+went after, are compiled as the lift lowers them (tests/sitehooks.py) with authored registers. Matching picture ratios become 16:9;
 other values and every other register stay unchanged. With A64_CAMERA_DIAGNOSTICS=1 in the game's environment the sites
 count and, while camera-clearance.trace is there, log their hits. No game image, lifted code or GPU is used.
 
-python -I -B tests/test_oot_camera_clearance.py [--cc gcc]
+python -I -B tests/test_oot_camera_clearance.py [--cc clang] [--cargo cargo]
 """
 import argparse
 import os
@@ -14,10 +14,12 @@ import subprocess
 import sys
 import tempfile
 
+RUN_ALL_ARGS = ["--cc", "{clang}", "--cargo", "{cargo}"]
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
 from widesites import hook, site  # noqa: E402
-from compiler_command import compiler_command  # noqa: E402
+import sitehooks  # noqa: E402
 from run_all import bundled_mingw  # noqa: E402
 
 # Authored from Arm ARM LDR SIMD/FP unsigned-immediate fields: size=10,
@@ -149,12 +151,14 @@ int main(void) {
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cc")
+    parser.add_argument("--cargo")
     args = parser.parse_args()
     cc = args.cc
     if not cc:
         bundled_mingw()   # (Windows: the clone's llvm-mingw on PATH's place, as the build has it)
         mingw = os.environ.get("LONGSHOT_MINGW")
-        cc = (os.path.join(mingw, "bin", "clang.exe") if mingw else None) or compiler_command("CC", "clang", "gcc", "cc")[0]
+        cc = (os.path.join(mingw, "bin", "clang.exe") if mingw else None) or "clang"
+    sitehooks.use(cc, args.cargo)
     flags = []
     if os.name == "nt":
         flags.append("-D_CRT_SECURE_NO_WARNINGS")
@@ -178,7 +182,8 @@ def main():
             env = {k: v for k, v in os.environ.items() if k != "A64_CAMERA_DIAGNOSTICS"}
             if enabled:
                 env["A64_CAMERA_DIAGNOSTICS"] = "1"
-            for command, cwd in (([cc, *flags, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", str(source), "-o", str(executable)], None),
+            for command, cwd in (([cc, *flags, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", str(source),
+                                  *sitehooks.objects(temporary, fixture), "-o", str(executable)], None),
                                  ([str(executable)], folder)):
                 run = subprocess.run(command, cwd=cwd, creationflags=creationflags, capture_output=True, text=True,
                                      encoding="utf-8", errors="replace", timeout=30, env=env)

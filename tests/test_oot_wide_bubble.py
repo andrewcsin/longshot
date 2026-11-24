@@ -5,9 +5,9 @@ y * 1080 in s1 (main+0x20c2b0..0x20c2c8, then stp s0, s1 to the bubble). Its scr
 the hook site wide.hud scales across by hos_ui_qx and up by hos_ui_qy (0: the game's own, a 16:9 picture), so the
 anchor has to be divided by them, or the bubble is pulled toward the middle of a wider screen. This runs those seven
 instructions in C with the hook site wide.bubble's hook after the last (its callback from host/oot_wide_sites.c), as the
-lift writes it, and draws the anchor through the scaled projection. No game or image is used.
+lift lowers it (tests/sitehooks.py), and draws the anchor through the scaled projection. No game or image is used.
 
-python -I -B tests/test_oot_wide_bubble.py [--cc gcc]
+python -I -B tests/test_oot_wide_bubble.py [--cc clang] [--cargo cargo]
 """
 import argparse
 import os
@@ -16,11 +16,12 @@ import subprocess
 import sys
 import tempfile
 
-RUN_ALL_ARGS = ["--cc", "gcc"]
+RUN_ALL_ARGS = ["--cc", "{clang}", "--cargo", "{cargo}"]
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))   # (python -I leaves the check's own folder off the path)
 from widesites import hook, site  # noqa: E402
+import sitehooks  # noqa: E402
 
 MAIN = 0x80020000
 
@@ -85,8 +86,10 @@ int main(void) {
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cc", default="gcc")
+    parser.add_argument("--cc", default="clang")
+    parser.add_argument("--cargo")
     args = parser.parse_args()
+    sitehooks.use(args.cc, args.cargo)
     x = site("wide.bubble")
     off = int(x.function[2:], 16) + x.offset - MAIN
     word = dict((o, w) for o, w, _ in STEPS)[0x20c2c8]
@@ -101,9 +104,11 @@ def main():
     with tempfile.TemporaryDirectory(prefix="oot-wide-bubble-") as temporary:
         folder = Path(temporary)
         source = folder / "fixture.c"
-        source.write_text(FIXTURE.replace("AFTER_C", after).replace("STEPS_C", steps), encoding="utf-8")
+        text = FIXTURE.replace("AFTER_C", after).replace("STEPS_C", steps)
+        source.write_text(text, encoding="utf-8")
         executable = folder / "fixture.exe"
-        for command in ([args.cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", str(source), "-o", str(executable)],
+        for command in ([args.cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", str(source),
+                         *sitehooks.objects(temporary, text), "-o", str(executable)],
                         [str(executable)]):
             result = subprocess.run(command, creationflags=flags, capture_output=True, text=True,
                                     encoding="utf-8", errors="replace", timeout=30)

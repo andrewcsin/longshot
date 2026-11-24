@@ -4,8 +4,8 @@ what main's C spliced after the same instructions did (nx2/oot_wide.py, deleted 
 - Each site is at the instruction main's C went after (main offset + 0x80020000, an after site, its host slot), and its
   signature holds that instruction's word as main checked it.
 - Differential: main's after-texts, kept below verbatim as nx2/oot_wide.py at a2dc5385 wrote them (wide.movie's as
-  d2c9f7cc, #2358, left it: movies at 16:9 on narrower pictures too) (MAIN_SITES), and each site's hook as the lifted
-  code runs it (tests/sitetable.py) with its callback (host/oot_wide_sites.c, compiled whole) run on the same contexts:
+  d2c9f7cc, #2358, left it: movies at 16:9 on narrower pictures too) (MAIN_SITES), and each site's hook as the lift
+  lowers it (tests/sitehooks.py) with its callback (host/oot_wide_sites.c, compiled whole) run on the same contexts:
   thousands of each, every register and lane drawn from pools that reach every branch (16:9 and near it, the UI
   projection's 2/3840 and 2/2160, the save picture's 0, 0, 543, 306, the kept screens' vtables, ratios of 0, 16:9, 21:9,
   32:9, 4:3, 16:10 and -1, scales 0, 1 and others, the flags on and off), with guest memory and the host's values drawn the
@@ -13,7 +13,7 @@ what main's C spliced after the same instructions did (nx2/oot_wide.py, deleted 
   arguments, in order) must be the same after each.
 No game files, image or lifted code are used.
 
-python -I -B tests/test_wide_sites.py [--cc gcc]
+python -I -B tests/test_wide_sites.py [--cc clang] [--cargo cargo]
 """
 import argparse
 import os
@@ -23,10 +23,11 @@ import sys
 import tempfile
 from pathlib import Path
 
-RUN_ALL_ARGS = ["--cc", "gcc"]
+RUN_ALL_ARGS = ["--cc", "{clang}", "--cargo", "{cargo}"]
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))   # (python -I leaves the check's own folder off the path)
-from sitecheck import BUILD, check, hooks, site, slot  # noqa: E402
+from sitecheck import BUILD, check, load, site, slot  # noqa: E402
+import sitehooks  # noqa: E402
 
 MAIN = 0x80020000
 # (main's after-texts, nx2/oot_wide.py at a2dc5385 (wide.movie's at d2c9f7cc, #2358), verbatim: the site that replaced it,
@@ -224,10 +225,12 @@ int main(void) {
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cc", default="gcc")
+    parser.add_argument("--cc", default="clang")
+    parser.add_argument("--cargo")
     args = parser.parse_args()
+    sitehooks.use(args.cc, args.cargo)
     sites = []
-    table = {s.name: s for s in hooks.load(BUILD)}
+    table = {s.name: s for s in load(BUILD)}
     for name, off, word, _ in MAIN_SITES:
         pc = MAIN + off
         check(name in table, "the table has no site %s" % name)
@@ -242,7 +245,7 @@ def main():
     keep = re.findall(r"#define WIDE_KEEP_\w+ (0x[0-9a-f]+ULL)", host)
     check(len(keep) == 5, "host/oot_wide_sites.c does not name the five kept screens")
     old = "".join("static void old_%d(Ctx *c) {\n    (void)c;\n%s\n}\n" % (i, text) for i, (_, _, _, text) in enumerate(MAIN_SITES))
-    new = "".join("static void new_%d(Ctx *c) {\n%s\n}\n" % (i, hooks.line(x)) for i, x in enumerate(sites))
+    new = "".join("static void new_%d(Ctx *c) {\n%s\n}\n" % (i, sitehooks.line(x)) for i, x in enumerate(sites))
     source = (FIXTURE.replace("@CALLBACKS@", host).replace("@SLOTS@", "".join(slot(x) for x in sites))
               .replace("@OLD@", old).replace("@NEW@", new).replace("KEEP_VTABLES", ", ".join(keep))
               .replace("@OLD_LIST@", ", ".join("old_%d" % i for i in range(len(sites))))
@@ -252,7 +255,7 @@ def main():
         src, exe = Path(directory) / "wide.c", Path(directory) / "wide.exe"
         src.write_text(source, encoding="utf-8")
         subprocess.run([args.cc, "-std=gnu11", "-O1", "-ffp-contract=off", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
-                        str(src), "-o", str(exe)], check=True)
+                        str(src), *sitehooks.objects(directory, source), "-o", str(exe)], check=True)
         env = {k: v for k, v in os.environ.items() if k != "A64_CAMERA_DIAGNOSTICS"}
         run = subprocess.run([str(exe)], text=True, capture_output=True, timeout=120, env=env)
         print(run.stdout, end="")

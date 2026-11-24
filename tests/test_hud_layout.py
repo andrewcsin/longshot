@@ -11,7 +11,7 @@ screen where the HUD's canvas is wider than the screen (16:10 and narrower) it m
 choices stay on it (Longshot #1050). The text box's button guide is the HUD's. At 16:9 nothing changes. The UI projection's
 site scales every screen not kept whole.
 
-python -I -B tests/test_hud_layout.py [--cc gcc]
+python -I -B tests/test_hud_layout.py [--cc clang] [--cargo cargo]
 """
 import argparse
 import subprocess
@@ -19,11 +19,12 @@ import sys
 import tempfile
 from pathlib import Path
 
-RUN_ALL_ARGS = ["--cc", "gcc"]
+RUN_ALL_ARGS = ["--cc", "{clang}", "--cargo", "{cargo}"]
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
 from widesites import hook  # noqa: E402
+import sitehooks  # noqa: E402
 from test_wide_ui import FIXTURE_HEAD  # noqa: E402
 
 FIXTURE_MAIN = r'''
@@ -456,7 +457,7 @@ def build_run(cc, src, tag):
         exe = Path(tmp) / (tag + (".exe" if sys.platform == "win32" else ""))
         c.write_text(src, encoding="utf-8")
         built = subprocess.run([cc, "-std=c11", "-O1", "-include", ENV_ON_H, "-Wall", "-Wno-unused-function", "-o", str(exe), str(c),
-                                "-lm"],
+                                *sitehooks.objects(tmp, src), "-lm"],
                                capture_output=True, text=True)
         check(built.returncode == 0, tag + " did not compile:\n" + built.stdout + built.stderr)
         run = subprocess.run([str(exe)], capture_output=True, text=True)
@@ -466,8 +467,10 @@ def build_run(cc, src, tag):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--cc", default="gcc")
+    p.add_argument("--cc", default="clang")
+    p.add_argument("--cargo")
     a = p.parse_args()
+    sitehooks.use(a.cc, a.cargo)
 
     host = (ROOT / "host" / "hos_wide_ui.c").read_text(encoding="utf-8")
     backend = (ROOT / "host" / "rx_backend.c").read_text(encoding="utf-8")
@@ -479,7 +482,7 @@ def main():
     body = body.replace(decl, "", 1)
     build_run(a.cc, FIXTURE_HEAD + body + FIXTURE_MAIN, "plan")
 
-    # (the UI projection's site, wide.hud, as the lift calls it: its callback from host/oot_wide_sites.c, the kept screens'
+    # (the UI projection's site, wide.hud, as the lift lowers it (tests/sitehooks.py): its callback from host/oot_wide_sites.c, the kept screens'
     # vtables its address names)
     defs, line = hook("wide.hud")
     site = (SITE_MAIN.replace("SITE", line).replace("FADES", "WIDE_KEEP_EVENT_FADE").replace("LOADING", "WIDE_KEEP_LOADING_FADE"))

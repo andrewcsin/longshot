@@ -10,12 +10,13 @@ as the step (carry), hos_frame_whole adds the amount to the counter's own remain
 give 0. Without it, the amount is cut as the game cuts it (60 fps as before). The water renderer (f_800672e0) runs its ripple
 simulation (int)step times a frame the same way, its remainder kept per water object: forty surfaces stepped in turn each still
 count their 60 frames a second (its substeps are carried rather than its frames: tests/test_water_substeps.py). Each site is a
-replace site on its cut (fcvtzs or fcvtzu of s0); the seven are built with their hooks as the lifted code runs them (tests/sitetable.py) and, side by
+replace site on its cut (fcvtzs or fcvtzu of s0); the seven are built with their hooks as the lift lowers them (tests/sitehooks.py) and, side by
 side, with the text patch's lines they replaced (nx2/oot_patches.py patch_whole_frames on main), over stand-ins that log each
 call to the host: the same registers and the same calls; with a site's flag off, the game's own cut.
 
-python -I -B tests/test_frame_whole.py
+python -I -B tests/test_frame_whole.py [--cc clang] [--cargo cargo]
 """
+import argparse
 import shutil
 import subprocess
 import sys
@@ -27,6 +28,11 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves this folder off the path)
 from sitecheck import site  # noqa: E402
 from whole_sites import SITES, cut, hook_whole, old_whole  # noqa: E402
+import sitehooks  # noqa: E402
+
+RUN_ALL_ARGS = ["--cc", "{clang}", "--cargo", "{cargo}"]
+
+CC = "clang"
 
 FIXTURE = r"""
 #include "frame_whole.h"
@@ -133,7 +139,7 @@ int main(void) {
 
 class FrameWholeTests(unittest.TestCase):
     def test_counter_keeps_counting_under_one(self):
-        compiler = shutil.which("gcc") or shutil.which("clang")
+        compiler = shutil.which(CC)
         if not compiler:
             self.skipTest("no C compiler")
         with tempfile.TemporaryDirectory(prefix="longshot-frame-whole-") as tmp:
@@ -153,7 +159,7 @@ class FrameWholeTests(unittest.TestCase):
         self.assertEqual(hook_whole('#include "a64.h"\n' + FUNCTIONS)[1], len(SITES))
 
     def test_as_the_text_patch(self):
-        compiler = shutil.which("gcc") or shutil.which("clang")
+        compiler = shutil.which(CC)
         if not compiler:
             self.skipTest("no C compiler")
         lifted = '#include "a64.h"\n' + FUNCTIONS
@@ -173,8 +179,9 @@ class FrameWholeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="longshot-frame-whole-") as tmp:
             tmp = Path(tmp)
             (tmp / "side.c").write_text(code, encoding="utf-8")
-            build = subprocess.run([compiler, "-std=gnu11", "-Wall", "-Wextra", "-Werror", str(tmp / "side.c"), "-o",
-                                    str(tmp / "side.exe")], text=True, capture_output=True)
+            build = subprocess.run([compiler, "-std=gnu11", "-Wall", "-Wextra", "-Werror", str(tmp / "side.c"),
+                                    *sitehooks.objects(tmp, code), "-o", str(tmp / "side.exe")], text=True,
+                                   capture_output=True)
             self.assertEqual(build.returncode, 0, build.stderr)
             run = subprocess.run([str(tmp / "side.exe")], text=True, capture_output=True, timeout=30)
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
@@ -193,4 +200,10 @@ class FrameWholeTests(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    raise SystemExit(unittest.main(verbosity=1))
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--cc", default="clang")
+    ap.add_argument("--cargo")
+    args, rest = ap.parse_known_args()
+    CC = args.cc
+    sitehooks.use(args.cc, args.cargo)
+    raise SystemExit(unittest.main(argv=[sys.argv[0]] + rest, verbosity=1))

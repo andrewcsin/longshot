@@ -20,7 +20,7 @@
 //! once that count is seen at zero, so a handler that was removed is let go only after no hook can still run it.
 
 use core::ffi::{c_int, c_void};
-use std::sync::atomic::{AtomicPtr, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use guest::GuestCtx;
@@ -527,6 +527,29 @@ pub fn remove_then(handle: HandlerHandle, then: Box<dyn FnOnce() + Send>) -> boo
     remove_inner(handle, Some(then))
 }
 
+/// What a removed handler leaves behind until no hook can be in its site's chain any more: the readers seen at zero
+/// after the removal, at the next reclaim (the acquire phase). What the handler used (a `Handler::Shared`'s state) goes
+/// with the chain that held it then; the guard says when that has happened.
+#[derive(Debug, Clone)]
+pub struct Retired {
+    passed: Arc<AtomicBool>,
+}
+
+impl Retired {
+    /// Whether the grace period is over: no hook runs the handler now or later.
+    #[must_use]
+    pub fn passed(&self) -> bool {
+        self.passed.load(Ordering::Acquire)
+    }
+}
+
+/// [`remove`], with the handler's [`Retired`] guard: `None` when there was no such handler.
+pub fn remove_retired(handle: HandlerHandle) -> Option<Retired> {
+    let passed = Arc::new(AtomicBool::new(false));
+    let mark = Arc::clone(&passed);
+    remove_inner(handle, Some(Box::new(move || mark.store(true, Ordering::Release)))).then_some(Retired { passed })
+}
+
 fn remove_inner(handle: HandlerHandle, then: Option<Box<dyn FnOnce() + Send>>) -> bool {
     let mut g = registry();
     let reg = g.as_mut().expect("made by registry()");
@@ -583,6 +606,14 @@ pub fn answerer(site: SiteId) -> Option<String> {
 #[must_use]
 pub fn owner_is_engine(site: SiteId) -> bool {
     registry().as_ref().is_some_and(|r| r.sites[site.0].engine_owner && r.sites[site.0].owner.is_some())
+}
+
+/// A clash seen at run time (two mods' handlers answering in one chain, or a mod's answer over the game's own): told
+/// once a pair, as the core's own clashes are. `holder` answers, `refused` is outranked.
+pub fn report_clash(site: SiteId, holder: &str, refused: &str) {
+    let mut g = registry();
+    let reg = g.as_mut().expect("made by registry()");
+    clash(reg, site.0, holder, refused);
 }
 
 /// Who is told of each clash (once a pair).
@@ -710,6 +741,35 @@ mod tests {
         assert_eq!(run(s), 1);
         remove(h);
         set_owner(s, None).unwrap();
+    }
+
+    #[test]
+    fn a_removed_handlers_guard_passes_after_the_grace() {
+        let s = site("menu.update");
+        let h = add(s, 0, Handler::Fn(answer_one)).unwrap();
+        let g = remove_retired(h).expect("there was one");
+        assert!(remove_retired(h).is_none(), "once");
+        READERS[s.0].fetch_add(1, Ordering::SeqCst);
+        retire::reclaim();
+        assert!(!g.passed(), "a hook is still in the chain");
+        READERS[s.0].fetch_sub(1, Ordering::SeqCst);
+        retire::reclaim();
+        assert!(g.passed());
+    }
+
+    #[test]
+    fn a_clash_reported_at_run_time_is_told_once() {
+        static TOLD: AtomicI32 = AtomicI32::new(0);
+        fn told(site: SiteId, holder: &str, refused: &str) {
+            if site.name() == "text.boxLayout" && holder == "b/mod" && refused == "a/mod" {
+                TOLD.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        set_clash_handler(Some(told));
+        let s = site("text.boxLayout");
+        report_clash(s, "b/mod", "a/mod");
+        report_clash(s, "b/mod", "a/mod");
+        assert_eq!(TOLD.load(Ordering::SeqCst), 1);
     }
 
     #[test]

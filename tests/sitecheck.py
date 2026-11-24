@@ -58,7 +58,7 @@ def engine_fn(x):
 
 
 def slot(x, on=1):
-    return ("static volatile uint8_t hos_site_on_%s = %d;\nstatic int (*volatile hos_site_fn_%s)(Ctx *) = %s;\n"
+    return ("volatile uint8_t hos_site_on_%s = %d;\nint (*volatile hos_site_fn_%s)(Ctx *) = %s;\n"
             % (x.ident, on, x.ident, engine_fn(x)))
 
 

@@ -2,10 +2,10 @@
 jitter.viewRowY (host/game/sites.toml) are after the loads of a view's projection where the game fills the
 views' uniform buffers, and their callbacks (host/oot_sites.c) add the jitter to the loaded registers only (the third
 lane: P[0][2], P[1][2]), never to the game's memory, where the shadow cascades' fit and culling would see it too (#841:
-shadows flickered). The callbacks and the hooks as the lifted code runs them (tests/sitetable.py) are built with gcc against a stand-in context and
-run. No game or GPU needed.
+shadows flickered). The callbacks, with the hooks as the lift lowers them (tests/sitehooks.py: longshot-builder dev
+site-hooks, compiled by clang), are built against a stand-in context and run. No game or GPU needed.
 
-python -I -B tests/test_oot_jitter.py [--cc gcc]
+python -I -B tests/test_oot_jitter.py [--cc gcc] [--cargo cargo] [--clang clang]
 """
 import argparse
 import os
@@ -17,9 +17,12 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
-from sitecheck import callback, hooks, site, slot  # noqa: E402
+from sitecheck import callback, site, slot  # noqa: E402
+import sitehooks  # noqa: E402
 
 CC = "gcc"
+CARGO = None
+CLANG = None
 MAIN = 0x80020000
 # (each site: its name, where, the load's word as main's nx2/oot_jitter.py checked it, and the registers whose third lane gets
 # the jitter's x and y, -1 for a row not loaded there)
@@ -50,7 +53,8 @@ class SiteTests(unittest.TestCase):
         xs = sites()
         cases = ["#define A64_NOESC", callback("static void jitter_rows(")]
         for i, (x, marker) in enumerate(zip(xs, CALLBACKS)):
-            cases += [callback(marker), slot(x), "static void site%d(Ctx *c) {\n%s\n}" % (i, hooks.line(x))]
+            cases += [callback(marker), slot(x), sitehooks.decls("hook%d" % i),
+                      "static void site%d(Ctx *c) {\n%s\n}" % (i, sitehooks.stmt(x, "hook%d" % i))]
         runs = []
         for i, (_, _, _, xreg, yreg) in enumerate(SITES):
             for on in (1, 0):
@@ -59,7 +63,7 @@ class SiteTests(unittest.TestCase):
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
-typedef struct { uint64_t x[32]; uint64_t vreg[32][2]; } Ctx;
+typedef struct { uint64_t x[32], pc; uint8_t n, z, c, v; int halted; uint64_t vreg[32][2]; } Ctx;
 
 static int jitter_on;
 static uint64_t asked;
@@ -104,7 +108,8 @@ int main(void) {
             c = os.path.join(tmp, "sites.c")
             exe = os.path.join(tmp, "sites")
             Path(c).write_text(src)
-            subprocess.run([CC, "-std=c11", "-Wall", "-Werror", "-Wno-unused-function", c, "-o", exe], check=True)
+            obj = sitehooks.build(tmp, ["hook%d=%s" % (i, x.name) for i, x in enumerate(xs)], CARGO, CLANG)
+            subprocess.run([CC, "-std=c11", "-Wall", "-Werror", "-Wno-unused-function", c, obj, "-o", exe], check=True)
             r = subprocess.run([exe], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
@@ -112,6 +117,8 @@ int main(void) {
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--cc", default="gcc")
+    ap.add_argument("--cargo")
+    ap.add_argument("--clang")
     args, rest = ap.parse_known_args()
-    CC = args.cc
+    CC, CARGO, CLANG = args.cc, args.cargo, args.clang
     unittest.main(argv=[sys.argv[0]] + rest)

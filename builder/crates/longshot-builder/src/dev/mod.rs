@@ -4,6 +4,7 @@
 //! - `sites`: the build's hook sites, read, resolved and placed over the image's own discovery (sites_cmd.rs);
 //! - `lift`: the whole lift, from the image to gen/ (lift_cmd.rs, the `lift` crate's `whole`);
 //! - `profile`: a run's counts as a guest profile (profile_cmd.rs);
+//! - `site-hooks`: hook sites as the lift lowers them, each a function a C test calls (site_hooks.rs);
 //! - `words`: single instructions as functions, for the semantics check (words.rs);
 //! - `decode <hex word> ...`: each instruction word as the decoder sees it;
 //! - `tools`: tools.lock, the build tools the builder carries: check, install, add, missing, publish, make (tools_cmd.rs);
@@ -17,6 +18,7 @@ mod lift_cmd;
 mod profile_cmd;
 mod release_cmd;
 mod release_deltas;
+mod site_hooks;
 mod sites_cmd;
 mod tools_cmd;
 mod words;
@@ -31,6 +33,8 @@ const USAGE: &str = "usage: longshot-builder dev discover --image <dir>
                                  [--cold-unit-cost N] [--jobs N] [--store <dir>] [--force]
                                  [--json]
        longshot-builder dev profile --map <profile_map.txt> --raw <counts> ... [--into <profile>] --out <profile>
+       longshot-builder dev site-hooks --tables <host/game> --build <build id> --out <file.ll>
+                                       <name>=<site>[@<pc>[:<callee>]][/<ident>] ...
        longshot-builder dev words --in <file> --pc <hex> --out <file.ll> --list <file>
        longshot-builder dev decode <hex word> ...
        longshot-builder dev tools [--lock <file>] check|install|add|missing|publish|make ... (dev tools --help)
@@ -57,6 +61,7 @@ pub fn run(args: &[String]) -> ExitCode {
     match args.first().map(String::as_str) {
         Some("discover") => discover::run(&args[1..]),
         Some("sites") => sites_cmd::run(&args[1..]),
+        Some("site-hooks") => site_hooks::run(&args[1..]),
         Some("lift") => lift_cmd::run(&args[1..]),
         Some("words") => words::run(&args[1..]),
         Some("profile") => profile_cmd::run(&args[1..]),

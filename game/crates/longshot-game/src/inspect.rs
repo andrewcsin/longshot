@@ -24,8 +24,9 @@ fn state_name(s: State) -> &'static str {
     }
 }
 
+/// Nanoseconds as milliseconds.
 #[allow(clippy::cast_precision_loss)]
-fn ms(ns: i64) -> f64 {
+pub(crate) fn ms(ns: i64) -> f64 {
     ns as f64 / 1e6
 }
 

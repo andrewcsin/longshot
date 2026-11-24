@@ -70,7 +70,7 @@ static Entry *find(const char *key) {
 
 /* ---- the mods: the folders under root, in the list's order (a mod: a folder holding romfs, exefs or cheats) */
 typedef struct {
-    char path[MAX_PATH], name[MAX_PATH];
+    char path[HOS_PATH_CAP], name[HOS_PATH_CAP];
     int enabled, start_enabled;
     int romfs, exefs, cheats;               /* what it has */
     int files, replaced, added, overridden; /* its RomFS files; those the game has, those it has not; those a mod below takes */
@@ -81,7 +81,7 @@ typedef struct {
 } Mod;
 static Mod *mods;
 static int nmods, cap_mods;
-static char root_dir[MAX_PATH], state_path[MAX_PATH], cache_dir[MAX_PATH];
+static char root_dir[HOS_PATH_CAP], state_path[HOS_PATH_CAP], cache_dir[HOS_PATH_CAP];
 #define MODS_KEY_NONE 0xcbf29ce484222325ull   /* (state_key with no mods: FNV-1a's offset basis) */
 /* the order and the switches at the start: state_key. With no mods folder, or none in it, hos_mods_init returns before
    it takes it, so it starts as state_key's answer for no mods: else the menu counted "the mods" as changed at every
@@ -127,9 +127,9 @@ static Shipped *shipped;
 static int nshipped;
 static char sizes_rel[HOS_ROMFS_PATH];   /* the game's table, its RomFS path ("System/Resource/ResourceSizeTable...zs"), "" none */
 static char sizes_key[HOS_ROMFS_PATH];   /* the same, lower case */
-static char sizes_served[MAX_PATH];   /* the table served in the game's place: the merged one, or a mod's as it is (merge_failed) */
+static char sizes_served[HOS_PATH_CAP];   /* the table served in the game's place: the merged one, or a mod's as it is (merge_failed) */
 static int sizes_merged;              /* sizes_served is the merged table */
-static char sizes_fallback[MAX_PATH]; /* no merge: the last enabled mod's own table for this version, served as host/prompts.c makes it */
+static char sizes_fallback[HOS_PATH_CAP]; /* no merge: the last enabled mod's own table for this version, served as host/prompts.c makes it */
 static int is_sizes(const char *key) {   /* (any version's: lower case) */
     const size_t n = strlen(key);
     return !strncmp(key, "system/resource/resourcesizetable.", 34) && n > 14 && !strcmp(key + n - 14, ".rsizetable.zs");
@@ -155,7 +155,7 @@ static int index_romfs(const char *host_dir, const char *rel, int depth, int mod
             return 0;
         }
     }
-    char pat[MAX_PATH];
+    char pat[HOS_PATH_CAP];
     if ((size_t)snprintf(pat, sizeof pat, "%s\\*", host_dir) >= sizeof pat) {
         hos_log("mods: %s: its path is too long: left out", host_dir);
         return 0;
@@ -166,7 +166,7 @@ static int index_romfs(const char *host_dir, const char *rel, int depth, int mod
     int files = 0;
     do {
         if (!strcmp(fd.cFileName, ".") || !strcmp(fd.cFileName, "..")) continue;
-        char host[MAX_PATH], key[MAX_PATH], sub_rel[MAX_PATH];
+        char host[HOS_PATH_CAP], key[MAX_PATH], sub_rel[MAX_PATH];   /* (key, sub_rel: in the RomFS) */
         /* (a path that does not fit is left out, said: a cut one would serve another file, or none) */
         if ((size_t)snprintf(host, sizeof host, "%s\\%s", host_dir, fd.cFileName) >= sizeof host ||
             (size_t)snprintf(sub_rel, sizeof sub_rel, "%s%s%s", rel, *rel ? "/" : "", fd.cFileName) >= sizeof sub_rel) {
@@ -192,7 +192,7 @@ static int index_romfs(const char *host_dir, const char *rel, int depth, int mod
         if (is_dir) {
             files += index_romfs(host, sub_rel, depth + 1, mod);
         } else {
-            char game[MAX_PATH];
+            char game[HOS_PATH_CAP];
             if (game_file(sub_rel, game, sizeof game, NULL)) mods[mod].replaced++;
             else mods[mod].added++;
             files++;
@@ -208,7 +208,7 @@ static int dir_exists(const char *path) {
 }
 
 static void find_mods(const char *dir, const char *name, int depth) {
-    char probe[MAX_PATH];
+    char probe[HOS_PATH_CAP];
     snprintf(probe, sizeof probe, "%s\\romfs", dir);
     const int has_romfs = dir_exists(probe);
     snprintf(probe, sizeof probe, "%s\\exefs", dir);
@@ -219,14 +219,14 @@ static void find_mods(const char *dir, const char *name, int depth) {
         if (nmods == cap_mods) mods = (Mod *)realloc(mods, sizeof *mods * (size_t)(cap_mods = cap_mods ? cap_mods * 2 : 16));
         Mod *m = &mods[nmods++];
         memset(m, 0, sizeof *m);
-        snprintf(m->path, MAX_PATH, "%s", dir);
-        snprintf(m->name, MAX_PATH, "%s", name);
+        snprintf(m->path, sizeof m->path, "%s", dir);
+        snprintf(m->name, sizeof m->name, "%s", name);
         m->romfs = has_romfs, m->exefs = has_exefs, m->cheats = has_cheats;
         m->enabled = 1;
         return;
     }
     if (depth >= 4) return;
-    char pat[MAX_PATH];
+    char pat[HOS_PATH_CAP];
     snprintf(pat, sizeof pat, "%s\\*", dir);
     WIN32_FIND_DATAA fd;
     HANDLE f = FindFirstFileA(pat, &fd);
@@ -237,7 +237,7 @@ static void find_mods(const char *dir, const char *name, int depth) {
             hos_log("mods: %s\\%s is off (its name starts with %c)", dir, fd.cFileName, fd.cFileName[0]);
             continue;
         }
-        char sub[MAX_PATH], sub_name[MAX_PATH];
+        char sub[HOS_PATH_CAP], sub_name[HOS_PATH_CAP];
         snprintf(sub, sizeof sub, "%s\\%s", dir, fd.cFileName);
         snprintf(sub_name, sizeof sub_name, "%s%s%s", name, *name ? "/" : "", fd.cFileName);
         find_mods(sub, sub_name, depth + 1);
@@ -255,8 +255,8 @@ typedef struct { char *name; int enabled; } Synced;
 static Synced *synced;   /* the Mods tab's order and switches when the list was last read or written: what differs is this run's change */
 static int nsynced;
 static int list_bad, unsaved;           /* mods.json is not a list; the last change could not be written: the Mods tab says so (mod_text) */
-static char state_game_dir[MAX_PATH];   /* the game folder state_file was given: note_state_file's, after a write too */
-static char state_note[MAX_PATH];       /* modcache/mods_json.txt: where the list is, for the build (note_state_file) */
+static char state_game_dir[HOS_PATH_CAP];   /* the game folder state_file was given: note_state_file's, after a write too */
+static char state_note[HOS_PATH_CAP];       /* modcache/mods_json.txt: where the list is, for the build (note_state_file) */
 
 /* A file under limit bytes, a NUL after it, *len its length. NULL with *why: it cannot be opened or held (which may pass), or
    is too large (which does not) */
@@ -292,7 +292,7 @@ static int same_path(const char *a, const char *b) {
 /* text as the file at path, whole or not at all: written beside it and moved over it. Another program that has the file open
    (a launcher reading it, a scanner) stops the move on Windows for a moment: tried again for about a tenth of a second */
 static int write_file(const char *path, const char *text, size_t len) {
-    char tmp[MAX_PATH + 8];
+    char tmp[HOS_PATH_CAP + 8];
     snprintf(tmp, sizeof tmp, "%s.new", path);
     FILE *f = fopen(tmp, "wb");
     if (!f) return 0;
@@ -322,7 +322,7 @@ static void state_file(const char *game_dir) {
    file as it is, which is the list again when the game is started by itself). Only a file that is a list is carried */
 static void carry_state(const char *game_dir) {
     const char *own = getenv("HOS_OPTIONS_FILE"), *why = "";
-    char beside[MAX_PATH];
+    char beside[HOS_PATH_CAP];
     snprintf(beside, sizeof beside, "%smods.json", game_dir);
     if ((own && own[0]) || same_path(beside, state_path) || path_exists(state_path) || !path_exists(beside)) return;
     size_t len = 0;
@@ -361,7 +361,7 @@ static int mod_id(const char *name, char *out, size_t cap) {
 static void note_state_file(const char *game_dir) {
     const char *own = getenv("HOS_OPTIONS_FILE");
     if (own && own[0]) return;
-    char beside[MAX_PATH], path[MAX_PATH + 2];
+    char beside[HOS_PATH_CAP], path[HOS_PATH_CAP + 2];
     snprintf(beside, sizeof beside, "%smods.json", game_dir);
     if (same_path(beside, state_path) || !mods_list_utf8(state_path)) {   /* (the note is UTF-8, as the game's paths are) */
         remove(state_note);
@@ -434,7 +434,7 @@ static void read_state(void) {
         hos_log("mods: no list yet (%s): every mod is on, in the order of the folders' names", state_path);
     }
     free(text);
-    char (*ids)[MAX_PATH + 8] = malloc(sizeof *ids * (size_t)(nmods + 1));
+    char (*ids)[HOS_PATH_CAP + 8] = malloc(sizeof *ids * (size_t)(nmods + 1));
     for (int i = 0; ids && i < nmods; i++)
         if (!mod_id(mods[i].name, ids[i], sizeof ids[i]))
             hos_log("mods: %s: mods.json cannot name this folder (its name is not UTF-8 text), so the mod is on, after the named "
@@ -444,7 +444,7 @@ static void read_state(void) {
         for (int i = placed; i < nmods; i++) {
             if (!ids[i][0] || strcmp(ids[i], list.mods[e].id)) continue;
             Mod m = mods[i];
-            char id[MAX_PATH + 8];
+            char id[HOS_PATH_CAP + 8];
             memcpy(id, ids[i], sizeof id);
             memmove(&mods[placed + 1], &mods[placed], sizeof *mods * (size_t)(i - placed));
             memmove(&ids[placed + 1], &ids[placed], sizeof *ids * (size_t)(i - placed));
@@ -489,7 +489,7 @@ static int write_state(void) {
             unsaved = 1;
             return 0;
         } else {
-            char bad[MAX_PATH + 8];
+            char bad[HOS_PATH_CAP + 8];
             snprintf(bad, sizeof bad, "%s.bad", state_path);
             if (!MoveFileExA(state_path, bad, MOVEFILE_REPLACE_EXISTING)) {
                 hos_log("mods: %s is not a list of mods (%s) and cannot be kept aside as %s: left as it is, the change is "
@@ -503,7 +503,7 @@ static int write_state(void) {
         free(text);
     }
     const int old = list.nmods, moved = tab_moved();
-    char (*ids)[MAX_PATH + 8] = malloc(sizeof *ids * (size_t)(nmods + 1));
+    char (*ids)[HOS_PATH_CAP + 8] = malloc(sizeof *ids * (size_t)(nmods + 1));
     int *entry = (int *)malloc(sizeof *entry * (size_t)(nmods + 1));   /* each mod's entry in the file, -1 none */
     int *owner = (int *)malloc(sizeof *owner * (size_t)(old + 1));     /* each entry's mod, -1 one that is not there */
     ModsListMod *out = (ModsListMod *)calloc((size_t)(old + nmods) + 1, sizeof *out);
@@ -590,14 +590,14 @@ static int ends_ci(const char *s, const char *tail) {
 /* each ExeFS patch file of each mod against the build's list: applied (code, data), another game version's, unusable, or
    waiting for the next build; and the files the build applied that are no longer there as they were */
 static void exefs_status(const char *game_dir) {
-    char list_path[MAX_PATH];
+    char list_path[HOS_PATH_CAP];
     snprintf(list_path, sizeof list_path, "%sexefs_patches.txt", game_dir);
     char *built = read_text(list_path);
     int stale = 0;
     for (int i = 0; i < nmods; i++) {
         Mod *m = &mods[i];
         if (!m->exefs) continue;
-        char pat[MAX_PATH];
+        char pat[HOS_PATH_CAP];
         snprintf(pat, sizeof pat, "%s\\exefs\\*", m->path);
         WIN32_FIND_DATAA fd;
         HANDLE f = FindFirstFileA(pat, &fd);
@@ -605,7 +605,7 @@ static void exefs_status(const char *game_dir) {
         do {
             if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || !(ends_ci(fd.cFileName, ".ips") || ends_ci(fd.cFileName, ".pchtxt")))
                 continue;
-            char path[MAX_PATH], want[MAX_PATH + 64];
+            char path[HOS_PATH_CAP], want[HOS_PATH_CAP + 64];
             snprintf(path, sizeof path, "%s/exefs/%s", m->path, fd.cFileName);
             for (char *p = path; *p; p++) if (*p == '\\') *p = '/';
             int ok;
@@ -681,7 +681,7 @@ static int fit_sizes(void) {
     }
     uint32_t hos_prompts_font_entry(uint32_t entry);   /* prompts.c */
     uint32_t font_entry = 0, font_need = 0;
-    char font_key[MAX_PATH];
+    char font_key[HOS_PATH_CAP];
     restbl_key("Font2/Scalable/External.Nin_Ounce_NVN2.bfotf.zs", font_key, sizeof font_key);
     if (base && out && restbl_get(base, font_key, &font_entry) && (font_need = hos_prompts_font_entry(font_entry)) > font_entry)
         restbl_raise(out, font_key, font_need);
@@ -706,7 +706,7 @@ static int fit_sizes(void) {
             merged += restbl_merge(out, base, t);
         } else if (mods[shipped[s].mod].enabled) {   /* (another version's: the entries of its own mod's files) */
             for (size_t i = 0; i < table_cap; i++) {
-                char key[MAX_PATH];
+                char key[HOS_PATH_CAP];
                 uint32_t size;
                 if (table[i].key && !table[i].is_dir && table[i].mod == shipped[s].mod &&
                     restbl_get(t, restbl_key(table[i].rel, key, sizeof key), &size))
@@ -718,7 +718,7 @@ static int fit_sizes(void) {
     for (size_t i = 0; i < table_cap; i++) {   /* (each file a mod serves: the entry its size needs) */
         const Entry *e = &table[i];
         if (!e->key || e->is_dir) continue;
-        char key[MAX_PATH], game[MAX_PATH], host[MAX_PATH];
+        char key[HOS_PATH_CAP], game[HOS_PATH_CAP], host[HOS_PATH_CAP];
         restbl_key(e->rel, key, sizeof key);
         snprintf(host, sizeof host, "%s", e->host);
         for (char *p = host; *p; p++) if (*p == '\\') *p = '/';
@@ -728,7 +728,7 @@ static int fit_sizes(void) {
         uint64_t game_size = 0;
         if (game_file(e->rel, game, sizeof game, &game_size)) {
             if (!restbl_get(base, key, &entry)) {   /* (the mod's path in another case than the game's, or no entry at all) */
-                char cased[MAX_PATH];
+                char cased[HOS_PATH_CAP];
                 game_case(e->rel, cased, sizeof cased);
                 if (!strcmp(cased, e->rel) || !restbl_get(base, restbl_key(cased, key, sizeof key), &entry))
                     continue;   /* (the game sizes it without the table: streamed) */
@@ -783,7 +783,7 @@ static void mod_text(Mod *m);
 /* hos_main.c, once the image is loaded (image_path: unused; ExeFS patches are applied when the game is built) */
 void hos_mods_init(const char *image_path) {
     (void)image_path;
-    char game_dir[MAX_PATH];
+    char game_dir[HOS_PATH_CAP];
     hos_game_path_a(game_dir, sizeof game_dir);
     char *slash = (char *)last_sep(game_dir);
     if (!slash) return;
@@ -811,7 +811,7 @@ void hos_mods_init(const char *image_path) {
             continue;
         }
         if (m->romfs) {
-            char dir[MAX_PATH];
+            char dir[HOS_PATH_CAP];
             snprintf(dir, sizeof dir, "%s\\romfs", m->path);
             m->files = index_romfs(dir, "", 0, i);
         }
@@ -836,7 +836,7 @@ void hos_mods_init(const char *image_path) {
 
 /* nn_fs.c: the mod file for a RomFS path ("UI/x.zs", no mount, no leading slash), or 0 */
 int hos_mods_romfs(const char *rel, char *out, size_t cap) {
-    char key[MAX_PATH];
+    char key[HOS_PATH_CAP];
     snprintf(key, sizeof key, "%s", rel);
     lower_slash(key);
     int hos_prompts_romfs(const char *key, const char *mod, char *out, size_t cap);   /* prompts.c: the button prompts */
@@ -869,7 +869,7 @@ int hos_mods_romfs(const char *rel, char *out, size_t cap) {
 /* prompts.c: the mod file for this exact RomFS path, before the prompts' replacements. The size table: none when the
    merged one is served (it keeps the prompts' entries), else the last mod's own (sizes_fallback) */
 int hos_mods_file(const char *rel, char *out, size_t cap) {
-    char key[MAX_PATH];
+    char key[HOS_PATH_CAP];
     snprintf(key, sizeof key, "%s", rel);
     lower_slash(key);
     if (sizes_key[0] && !strcmp(key, sizes_key)) {
@@ -887,7 +887,7 @@ int hos_mods_file(const char *rel, char *out, size_t cap) {
    folder (base_dir, a host path; may not exist) does not have. Returns how many. */
 int hos_mods_dir_extras(const char *rel, int all, void (*fn)(void *, const char *, int, uint64_t), void *arg) {
     if (!table_n) return 0;
-    char prefix[MAX_PATH];
+    char prefix[HOS_PATH_CAP];
     snprintf(prefix, sizeof prefix, "%s", rel);
     lower_slash(prefix);
     size_t pn = strlen(prefix);

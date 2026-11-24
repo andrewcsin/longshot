@@ -19,6 +19,10 @@
 #include <string>
 
 namespace mkwvk {
+/// A path's bytes in the renderer's buffers: host/hos_paths.h's HOS_PATH_CAP (UTF-8 takes up to three bytes for each of
+/// MAX_PATH's UTF-16 units, and the manifest's longPathAware lets a path be longer still): never MAX_PATH, which cut the
+/// host's longer game folder paths short here
+constexpr DWORD kPathCap = 4096;
 inline DWORD game_module_path(char* buf, DWORD size) {
     DWORD n = GetModuleFileNameA(nullptr, buf, size);
     if (!n || n >= size) return n;
@@ -29,20 +33,29 @@ inline DWORD game_module_path(char* buf, DWORD size) {
     char* bin = dir;
     while (bin > buf && bin[-1] != '\\' && bin[-1] != '/') bin--;
     if (dir - bin != 3 || _strnicmp(bin, "bin", 3) != 0) return n;
-    char probe[MAX_PATH + 16];
+    const std::string probe = std::string(buf, (size_t)(bin - buf)) + "image.bin";
     const size_t root = (size_t)(bin - buf);
-    if (root + 10 >= sizeof probe) return n;
-    std::memcpy(probe, buf, root);
-    std::strcpy(probe + root, "image.bin");
-    if (GetFileAttributesA(probe) == INVALID_FILE_ATTRIBUTES) return n;
+    if (GetFileAttributesA(probe.c_str()) == INVALID_FILE_ATTRIBUTES) return n;
     std::memmove(buf + root, name, std::strlen(name) + 1);
     return (DWORD)std::strlen(buf);
 }
+/// game_module_path's path as a string, "" when it can't be told or does not fit kPathCap
+inline std::string game_module_string() {
+    std::string exe(kPathCap, '\0');
+    const DWORD n = game_module_path(exe.data(), kPathCap);
+    exe.resize(n && n < kPathCap ? n : 0);
+    return exe;
+}
+/// The executable's own path (GetModuleFileNameA: bin\ beside the launcher), "" when it can't be told or does not fit
+inline std::string exe_module_string() {
+    std::string exe(kPathCap, '\0');
+    const DWORD n = GetModuleFileNameA(nullptr, exe.data(), kPathCap);
+    exe.resize(n && n < kPathCap ? n : 0);
+    return exe;
+}
 /// The game folder, with its separator at the end
 inline std::string game_folder_path() {
-    char exe[MAX_PATH];
-    const DWORD n = game_module_path(exe, MAX_PATH);
-    const std::string path(exe, n < MAX_PATH ? n : 0);
+    const std::string path = game_module_string();
     return path.substr(0, path.find_last_of("\\/") + 1);
 }
 /// <game folder>/<sub>/<name>, the folder made when it is not there (the host makes it at its start; a tool may not have)
@@ -60,7 +73,7 @@ inline std::string log_path(const char* name) { return game_sub_path("logs", nam
 /// game folder's. vk_main.cpp. The build's compile_shaders= stays in the game folder's file (vk_draw.cpp compile_all)
 std::string options_path();
 /// The game folder as a path, game_module_path's rule. On Windows from GetModuleFileNameW: a folder with characters outside
-/// the ANSI code page, or longer than MAX_PATH, is still the right one (open it with std::filesystem or the streams)
+/// the ANSI code page, or longer than kPathCap, is still the right one (open it with std::filesystem or the streams)
 inline std::filesystem::path game_dir_path() {
 #ifdef _WIN32
     std::wstring exe(32768, L'\0');
@@ -73,9 +86,7 @@ inline std::filesystem::path game_dir_path() {
         dir = dir.parent_path();
     return dir;
 #else
-    char exe[MAX_PATH];
-    const DWORD n = game_module_path(exe, MAX_PATH);
-    return std::filesystem::path(std::string(exe, n)).parent_path();
+    return std::filesystem::path(game_module_string()).parent_path();
 #endif
 }
 }  // namespace mkwvk

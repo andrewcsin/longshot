@@ -36,12 +36,6 @@ pub struct Anchors {
     fold: bool,
 }
 
-impl Default for Anchors {
-    fn default() -> Anchors {
-        Anchors { list: Vec::new(), fold: cfg!(windows) }
-    }
-}
-
 /// A path's text as keys compare it: `/` separated, and on Windows, whose file names are not case sensitive (a
 /// depfile and a flag may spell one folder two ways), ASCII letters in lower case ([`fold`]).
 pub fn path_text(p: &Path) -> String {
@@ -57,10 +51,16 @@ pub fn fold(s: &str) -> String {
     s.to_ascii_lowercase()
 }
 
+impl Default for Anchors {
+    fn default() -> Anchors {
+        Anchors::new()
+    }
+}
+
 impl Anchors {
     /// No anchors, folders compared as this system's file names are (without regard to case on Windows).
     pub fn new() -> Anchors {
-        Anchors::default()
+        Anchors::folding(cfg!(windows))
     }
 
     /// No anchors, folders found without regard to (ASCII) case when `fold` (a test's other system).

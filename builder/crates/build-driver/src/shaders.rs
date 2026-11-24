@@ -845,6 +845,7 @@ mod tests {
     }
 
     /// A memory gate that lets everything in at once (a test's).
+    #[cfg(unix)]
     fn gate() -> std::sync::Arc<build_core::memory::Gate> {
         std::sync::Arc::new(build_core::memory::Gate::with_probes(0, None, 1, || None, |_| None))
     }

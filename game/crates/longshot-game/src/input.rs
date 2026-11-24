@@ -124,3 +124,51 @@ pub extern "C" fn game_movie_setting(legacy_id: c_int, value: c_int) -> c_int {
     let Some(key) = u16::try_from(legacy_id).ok().and_then(|n| legacy_keys().get(&n)) else { return 0 };
     c_int::from(crate::menu::set(key, value))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use oot::debug;
+
+    fn value(legacy_id: c_int) -> Option<c_int> {
+        let mut v = 0;
+        // SAFETY: test: a local int.
+        (unsafe { game_movie_setting_value(legacy_id, &raw mut v) } == 1).then_some(v)
+    }
+
+    /// An input movie names the Debug rows by their old numbers with the values the old renderer answered for them
+    /// (host/input_movie.c's MOVIE_OPTION_IDS): 36 Link's speed in percent, 32 and 33 -1 while untouched or the tools
+    /// off. A replay holds them for the run, whatever the replaying run's rows and Debug tools; a recording takes
+    /// them as the game has them. (One test: the knobs are the process's.)
+    #[test]
+    fn an_old_movies_debug_rows_are_its_values_for_the_run() {
+        debug::set_tools_on(false);
+        debug::set_heart_protection(false);
+        debug::set_flight(false);
+        debug::set_free_camera(false);
+        debug::set_speed_percent(100);
+        // (every recording's first frame has the five)
+        assert_eq!(game_movie_setting(36, 100), 1);
+        assert_eq!(debug::speed_percent(), 100, "36 is a percent: 100 is Link's own speed, not the 3x choice");
+        assert_eq!(game_movie_setting(32, -1), 1);
+        assert!(!debug::hearts_protected(), "-1: heart protection untouched, the run's own");
+        assert_eq!(game_movie_setting(33, -1), 1);
+        assert!(!debug::flight(), "-1: the tools were off, no flight");
+        assert_eq!(game_movie_setting(35, 0), 1);
+        assert_eq!(game_movie_setting(55, 1), 1);
+        // (and later frames' changes, the replaying run's tools still off)
+        assert_eq!(game_movie_setting(36, 200), 1);
+        assert_eq!(debug::speed_percent(), 200);
+        assert_eq!(game_movie_setting(33, 1), 1);
+        assert!(debug::flight());
+        assert_eq!(game_movie_setting(35, 1), 1);
+        assert!(debug::free_camera());
+        assert_eq!(game_movie_setting(32, 1), 1);
+        assert!(debug::hearts_protected());
+        assert_eq!(game_movie_setting(55, 3), 1);
+        // (what a recording of this run takes: the same values back, so the replay's own recording matches it)
+        assert_eq!([32, 33, 35, 36, 55].map(value), [Some(1), Some(1), Some(1), Some(200), Some(3)]);
+        assert_eq!(game_movie_setting(33, -1), 1);
+        assert_eq!(value(33), Some(-1), "flight off as the old renderer answered it with the tools off");
+    }
+}

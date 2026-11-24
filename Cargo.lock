@@ -125,6 +125,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "crash"
+version = "0.1.0"
+dependencies = [
+ "build-core",
+ "crc32fast",
+ "flate2",
+ "windows-sys",
+]
+
+[[package]]
 name = "crc"
 version = "3.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

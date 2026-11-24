@@ -29,6 +29,14 @@ pub(crate) fn delete_at_restart(path: &std::path::Path) -> bool {
     imp::delete_at_restart(path)
 }
 
+/// This process, and every process it starts from now on, at a low priority, so the PC stays usable while it compiles
+/// (`from-source`'s compile of a builder): Linux, a nice of 10 (the calling thread's, which the threads and
+/// processes it starts inherit: call it first); Windows, the below-normal priority class, which the processes it
+/// starts inherit. Whether it was lowered.
+pub fn lower_priority() -> bool {
+    imp::lower_priority()
+}
+
 /// A child's command tied to the builder before it starts ([`crate::child`]): Linux, killed when the thread that
 /// starts it ends; Windows, no console window of its own.
 pub(crate) fn tie(cmd: &mut std::process::Command) {
@@ -226,6 +234,18 @@ mod imp {
 
     pub(super) fn stay_awake() {}
 
+    #[cfg(target_os = "linux")]
+    #[allow(unsafe_code)]
+    pub(super) fn lower_priority() -> bool {
+        // SAFETY: a plain system call on this thread (who 0: the caller), no memory passed.
+        unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, 10) == 0 }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub(super) fn lower_priority() -> bool {
+        false
+    }
+
     pub(super) fn delete_at_restart(_path: &std::path::Path) -> bool {
         false
     }
@@ -366,6 +386,12 @@ mod imp {
     pub(super) fn tree_resident(_pid: u32) -> Option<u64> {
         // (not told: the gate then counts a running job's whole need as still to come, the careful side)
         None
+    }
+
+    pub(super) fn lower_priority() -> bool {
+        use windows_sys::Win32::System::Threading::{BELOW_NORMAL_PRIORITY_CLASS, SetPriorityClass};
+        // SAFETY: a plain call on this process's own pseudo handle.
+        unsafe { SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS) != 0 }
     }
 
     pub(super) fn stay_awake() {

@@ -206,14 +206,19 @@ pub fn pack(folder: &Path, out: &Path) -> Result<(String, u64), String> {
     Ok((sha, size))
 }
 
-/// One entry of a tar stream, its data unread.
-struct Entry {
-    name: String,
-    kind: u8,
-    #[cfg_attr(not(unix), expect(dead_code, reason = "only unix keeps a file's mode"))]
-    mode: u32,
-    size: u64,
-    link: String,
+/// One entry of a tar stream, its data unread ([`Reader::data`], [`Reader::skip`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    /// Its path as the archive names it (GNU's long name or pax's `path` taken in).
+    pub name: String,
+    /// Its type flag: `b'0'` a file (a NUL flag read as one), `b'5'` a folder, `b'2'` a symbolic link, ...
+    pub kind: u8,
+    /// Its mode bits.
+    pub mode: u32,
+    /// Its data's size.
+    pub size: u64,
+    /// A link's target.
+    pub link: String,
 }
 
 fn field_str(b: &[u8]) -> String {
@@ -230,17 +235,59 @@ fn field_num(b: &[u8]) -> Result<u64, String> {
     if s.is_empty() { Ok(0) } else { u64::from_str_radix(s, 8).map_err(|_| format!("a bad number in a header: {s:?}")) }
 }
 
-/// A tar stream's entries: GNU's long names and links and pax's `path` and `linkpath` taken in.
-struct Reader<R: Read> {
-    r: R,
+/// The records of a pax header's data (`<its length> <key>=<value>\n` each), in order. A length that does not cover
+/// its own digits and space, or runs past the data, is refused, never read past.
+fn pax_records(data: &[u8]) -> Result<Vec<(String, String)>, String> {
+    let text = String::from_utf8_lossy(data).into_owned();
+    let mut rest = text.as_str();
+    let mut out = Vec::new();
+    while let Some((len, _)) = rest.split_once(' ') {
+        let n: usize = len.parse().map_err(|_| "a bad pax header".to_string())?;
+        let rec = rest.get(..n).filter(|_| n > len.len() + 1).ok_or("a bad pax header")?;
+        let kv = rec.get(len.len() + 1..).ok_or("a bad pax header")?.trim_end_matches('\n');
+        if let Some((k, v)) = kv.split_once('=') {
+            out.push((k.to_string(), v.to_string()));
+        }
+        rest = &rest[n..];
+    }
+    Ok(out)
+}
+
+/// A tar stream's entries: GNU's long names and links and pax's `path` and `linkpath` taken in; pax's global
+/// records (git archive's `comment`, the commit) kept in [`Reader::globals`].
+pub struct Reader<R: Read> {
+    /// The stream, at the next header or at the current entry's data.
+    pub r: R,
+    /// The pax global header's records read so far (`g` entries), in order.
+    pub globals: Vec<(String, String)>,
 }
 
 impl<R: Read> Reader<R> {
-    fn data(&mut self, size: u64) -> Result<Vec<u8>, String> {
+    /// A reader of the tar stream `r`.
+    pub fn new(r: R) -> Reader<R> {
+        Reader { r, globals: Vec::new() }
+    }
+
+    /// The current entry's data (`size` bytes: [`Entry::size`]), read whole, and its padding skipped.
+    pub fn data(&mut self, size: u64) -> Result<Vec<u8>, String> {
         let mut v = vec![0u8; usize::try_from(size).map_err(|_| "a header's size".to_string())?];
         self.r.read_exact(&mut v).map_err(|e| e.to_string())?;
         self.skip_pad(size)?;
         Ok(v)
+    }
+
+    /// The current entry's data (`size` bytes) copied into `out`, and its padding skipped.
+    pub fn copy_to(&mut self, size: u64, out: &mut impl Write) -> Result<(), String> {
+        let got = std::io::copy(&mut (&mut self.r).take(size), out).map_err(|e| e.to_string())?;
+        if got != size {
+            return Err("cut short".into());
+        }
+        self.skip_pad(size)
+    }
+
+    /// The current entry's data (`size` bytes) passed over, with its padding.
+    pub fn skip(&mut self, size: u64) -> Result<(), String> {
+        self.copy_to(size, &mut std::io::sink())
     }
 
     fn skip_pad(&mut self, size: u64) -> Result<(), String> {
@@ -250,7 +297,8 @@ impl<R: Read> Reader<R> {
     }
 
     /// The next entry, or none at the end (the first block of zeros).
-    fn next(&mut self) -> Result<Option<Entry>, String> {
+    #[allow(clippy::should_implement_trait, reason = "fallible: not an Iterator's next")]
+    pub fn next(&mut self) -> Result<Option<Entry>, String> {
         let (mut long_name, mut long_link) = (None, None);
         loop {
             let mut h = [0u8; BLOCK];
@@ -273,27 +321,17 @@ impl<R: Read> Reader<R> {
                 b'L' => long_name = Some(field_str(&self.data(size)?)),
                 b'K' => long_link = Some(field_str(&self.data(size)?)),
                 b'x' => {
-                    let data = self.data(size)?;
-                    let text = String::from_utf8_lossy(&data).into_owned();
-                    let mut rest = text.as_str();
-                    while let Some((len, _)) = rest.split_once(' ') {
-                        // (a record is "<its length> <key>=<value>\n": a length that does not cover its own digits
-                        // and space, or runs past the data, is refused, never read past)
-                        let n: usize = len.parse().map_err(|_| "a bad pax header".to_string())?;
-                        let rec = rest.get(..n).filter(|_| n > len.len() + 1).ok_or("a bad pax header")?;
-                        let kv = rec.get(len.len() + 1..).ok_or("a bad pax header")?.trim_end_matches('\n');
-                        if let Some((k, v)) = kv.split_once('=') {
-                            match k {
-                                "path" => long_name = Some(v.to_string()),
-                                "linkpath" => long_link = Some(v.to_string()),
-                                _ => {}
-                            }
+                    for (k, v) in pax_records(&self.data(size)?)? {
+                        match k.as_str() {
+                            "path" => long_name = Some(v),
+                            "linkpath" => long_link = Some(v),
+                            _ => {}
                         }
-                        rest = &rest[n..];
                     }
                 }
                 b'g' => {
-                    self.data(size)?;
+                    let records = pax_records(&self.data(size)?)?;
+                    self.globals.extend(records);
                 }
                 _ => {
                     let mut name = field_str(&h[0..100]);
@@ -350,7 +388,7 @@ fn unpack_into(archive: &Path, lead: &str, tmp: &Path) -> Result<u64, String> {
     )
     .map_err(|e| format!("zstd did not start: {e}"))?;
     let out = z.stdout.take().ok_or("zstd's output")?;
-    let mut t = Reader { r: std::io::BufReader::with_capacity(1 << 20, out) };
+    let mut t = Reader::new(std::io::BufReader::with_capacity(1 << 20, out));
     let read = (|| -> Result<u64, String> {
         let mut n = 0;
         while let Some(m) = t.next().map_err(at)? {
@@ -521,7 +559,7 @@ mod tests {
             tar.extend_from_slice(rec);
             tar.resize(tar.len().div_ceil(BLOCK) * BLOCK, 0);
             tar.extend(header(b"a", 0o644, 0, b'0', b""));
-            let mut r = Reader { r: std::io::Cursor::new(tar) };
+            let mut r = Reader::new(std::io::Cursor::new(tar));
             assert!(r.next().is_err(), "{:?}", String::from_utf8_lossy(rec));
         }
         let rec = b"11 path=ab\n";
@@ -529,7 +567,7 @@ mod tests {
         tar.extend_from_slice(rec);
         tar.resize(tar.len().div_ceil(BLOCK) * BLOCK, 0);
         tar.extend(header(b"a", 0o644, 0, b'0', b""));
-        assert_eq!(Reader { r: std::io::Cursor::new(tar) }.next().unwrap().unwrap().name, "ab");
+        assert_eq!(Reader::new(std::io::Cursor::new(tar)).next().unwrap().unwrap().name, "ab");
     }
 
     #[test]

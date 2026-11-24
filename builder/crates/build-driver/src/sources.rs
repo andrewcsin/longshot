@@ -312,8 +312,8 @@ fn last_used(d: &Path) -> Option<std::time::SystemTime> {
 
 /// The folders under `parent` beside `current` let go when no use is recent: within each group (`group` of a folder's
 /// name) the [`KEEP`] used last stay, and any used within [`UNUSED_FOR`]. A half unpacked folder (`.part-`) a day old
-/// goes too (a stopped unpack's). Nothing here stops a build.
-fn prune(parent: &Path, current: &[PathBuf], group: impl Fn(&str) -> String) {
+/// goes too (a stopped unpack's). Nothing here stops a build. (`from-source`'s Rust toolchains are kept so too.)
+pub fn prune(parent: &Path, current: &[PathBuf], group: impl Fn(&str) -> String) {
     let now = std::time::SystemTime::now();
     let age = |t: Option<std::time::SystemTime>| t.and_then(|t| now.duration_since(t).ok()).unwrap_or_default();
     let Ok(entries) = std::fs::read_dir(parent) else { return };
@@ -343,7 +343,9 @@ fn prune(parent: &Path, current: &[PathBuf], group: impl Fn(&str) -> String) {
 }
 
 /// `from`'s files under `to`: hard links (a copy where the drive refuses one), its symbolic links as links.
-fn link_dir(from: &Path, to: &Path) -> Result<()> {
+/// The files of folder `from` placed at `to` (made when missing), each hard-linked where it can be, else copied, its
+/// relative symbolic links kept as links (a carried tool into the unpacked tree; `from-source`'s tools into its source).
+pub fn link_dir(from: &Path, to: &Path) -> Result<()> {
     std::fs::create_dir_all(to).at(to)?;
     for e in std::fs::read_dir(from).at(from)? {
         let e = e.at(from)?;
@@ -529,6 +531,24 @@ pub fn tracked(root: &Path, paths: &[&str]) -> std::result::Result<Vec<String>, 
     Ok(files)
 }
 
+/// Every file of the folder at `root` under `paths` (each a folder or a file), relative with `/`, sorted: [`tracked`]'s
+/// list for a folder that is no checkout, a commit's archive unpacked (`from-source`), whose files are all tracked.
+pub fn listed(root: &Path, paths: &[&str]) -> std::result::Result<Vec<String>, String> {
+    let mut files = Vec::new();
+    for p in paths {
+        let full = root.join(p);
+        if full.is_file() {
+            files.push(p.to_string());
+        } else if full.is_dir() {
+            for rel in fsx::files_under(&full).map_err(|e| e.to_string())? {
+                files.push(format!("{p}/{}", rel.to_string_lossy().replace('\\', "/")));
+            }
+        }
+    }
+    files.sort();
+    Ok(files)
+}
+
 /// Every file under `folder` (links to files followed, a link to a folder not walked): (relative path with `/`, path).
 fn files_under(folder: &Path) -> std::result::Result<Vec<(String, PathBuf)>, String> {
     Ok(crate::tools::archive::entries(folder)?.into_iter().filter(|(_, p)| p.is_file()).collect())
@@ -549,13 +569,25 @@ pub fn tree_entries(
     objects: Option<&Path>,
     add: &[String],
 ) -> std::result::Result<Vec<Entry>, String> {
+    tree_entries_leaving(root, tracked, version, objects, add, &LEFT_OUT)
+}
+
+/// [`tree_entries`] with another list of what is left out than [`LEFT_OUT`] (`from-source`: the source's own).
+pub fn tree_entries_leaving(
+    root: &Path,
+    tracked: &[String],
+    version: &str,
+    objects: Option<&Path>,
+    add: &[String],
+    left_out: &[&str],
+) -> std::result::Result<Vec<Entry>, String> {
     let mut all: BTreeMap<String, Entry> = BTreeMap::new();
     let mut put = |path: String, mode: u8, body: Body| {
         all.insert(path.clone(), Entry { path, mode, body });
     };
     for rel in tracked {
         let full = root.join(rel);
-        if LEFT_OUT.iter().any(|l| rel.starts_with(l)) || !full.is_file() {
+        if left_out.iter().any(|l| rel.starts_with(l)) || !full.is_file() {
             continue;
         }
         put(rel.clone(), u8::from(executable_file(&full)), Body::File(full));
@@ -689,6 +721,35 @@ pub fn compress(raw: &[u8]) -> std::result::Result<Vec<u8>, String> {
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
         return Err(format!("zstd failed: {}", &err[err.len().saturating_sub(300)..]));
+    }
+    fed.map_err(|_| "zstd's input".to_string())?.map_err(|e| format!("zstd's input: {e}"))?;
+    Ok(out.stdout)
+}
+
+/// `raw` as one zstd frame, quickly: the zstd program at `-3` when this PC has one, else ruzstd's fastest level (no
+/// program needed). A pack for this PC alone (`from-source`'s), never a release's: its bytes are not [`compress`]'s.
+pub fn compress_fast(raw: &[u8]) -> std::result::Result<Vec<u8>, String> {
+    use std::process::Stdio;
+    let Ok(zstd) = crate::tools::archive::zstd() else {
+        return Ok(ruzstd::encoding::compress_to_vec(raw, ruzstd::encoding::CompressionLevel::Fastest));
+    };
+    let mut child = build_core::child::spawn(
+        build_core::child::command(zstd)
+            .args(["-3", "-T0", "-q", "-c", "--check"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()),
+    )
+    .map_err(|e| format!("zstd did not start: {e}"))?;
+    let mut stdin = child.stdin.take().ok_or("zstd's input")?;
+    let (fed, out) = std::thread::scope(|s| {
+        let feed = s.spawn(move || stdin.write_all(raw));
+        let out = child.wait_with_output();
+        (feed.join(), out)
+    });
+    let out = out.map_err(|e| format!("zstd: {e}"))?;
+    if !out.status.success() {
+        return Err("zstd failed".into());
     }
     fed.map_err(|_| "zstd's input".to_string())?.map_err(|e| format!("zstd's input: {e}"))?;
     Ok(out.stdout)

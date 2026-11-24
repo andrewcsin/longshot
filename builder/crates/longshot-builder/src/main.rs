@@ -16,6 +16,9 @@
 //! longshot-builder steam-shortcut [--profile <dir>] [--name <text>] [--remove] [--quit-steam]
 //!                                                     (Longshot as a non-Steam game in Steam's library: steam_cmd.rs)
 //! longshot-builder doctor [--profile <dir>]           (what on this PC could stop Longshot, each with its fix: doctor.rs)
+//! longshot-builder from-source (--archive <file> | --commit <40 hex> [--url <base>]) --out <version folder>
+//!                              [--name <version>] [--jobs N]
+//!                                                     (a version folder made from a commit's source: from_source/)
 //! longshot-builder play [--profile <dir>] [--game <file.nup | dump folder>] [--upscaler ..] [--] [game arguments]
 //!                                                     (the profile's game folder updated when needed, the game started)
 //! ```
@@ -43,6 +46,7 @@ use std::process::ExitCode;
 mod after;
 mod dev;
 mod doctor;
+mod from_source;
 mod output;
 mod play;
 mod progress;
@@ -78,6 +82,10 @@ const USAGE: &str =
                             (this program added to Steam's library as a non-Steam game that plays the profile)
        longshot-builder doctor [--profile <dir>]
                             (what on this PC could stop Longshot building or running, each with its fix)
+       longshot-builder from-source (--archive <file> | --commit <40 hex> [--url <base>]) --out <version folder>
+                            [--name <version>] [--jobs N]
+                            (a version folder made from a commit's source: the source's Rust, crates and tools
+                            downloaded and checked, its builder compiled with what a release's carries)
        longshot-builder play [--profile <dir>] [--game <file.nup | dump folder>] [--upscaler ..] [--] [game args]
                             (the profile's game folder beside this program, builds/default, updated or built when the
                             fast check says so, then the game started with the profile (default: profile/ beside this
@@ -136,6 +144,12 @@ struct Args {
     quit_steam: bool,
     /// `doctor --vulkan-probe`: the process doctor asks Vulkan in (doctor.rs).
     vulkan_probe: bool,
+    /// `from-source --archive <file>`: the commit's archive, given.
+    archive: Option<PathBuf>,
+    /// `from-source --commit <40 hex>`: the commit.
+    commit: Option<String>,
+    /// `from-source --url <base>`: the repository its archive comes from.
+    url: Option<String>,
     /// The settings once given only as variables (docs/dev/reference/build.md, "Build switches"), by variable:
     /// `--cache` (LONGSHOT_CACHE), `--ngx-sdk` (LONGSHOT_NGX_SDK), `--builder-exe` (LONGSHOT_BUILDER_EXE).
     flags: Vec<(&'static str, String)>,
@@ -207,6 +221,26 @@ fn parse(args: &[String]) -> std::result::Result<Args, Usage> {
                 a.profile = Some(value()?.into())
             }
             "--name" if a.command == "steam-shortcut" => a.name = Some(value()?),
+            "--name" if a.command == "from-source" => {
+                let n = value()?;
+                if !from_source::name_ok(&n) {
+                    return Err(Usage(format!("--name {n:?}: 1 to 64 letters, digits, '.', '_' or '-'")));
+                }
+                a.name = Some(n)
+            }
+            "--archive" if a.command == "from-source" => a.archive = Some(value()?.into()),
+            "--commit" if a.command == "from-source" => {
+                let c = value()?;
+                if !from_source::source::is_commit(&c) {
+                    return Err(Usage(format!("--commit {c:?}: a commit's full hash, 40 hex digits")));
+                }
+                a.commit = Some(c.to_ascii_lowercase())
+            }
+            "--url" if a.command == "from-source" => {
+                let u = value()?;
+                from_source::source::archive_url(&u, &"0".repeat(40)).map_err(Usage)?;
+                a.url = Some(u)
+            }
             "--remove" if a.command == "steam-shortcut" => a.remove = true,
             "--quit-steam" if a.command == "steam-shortcut" => a.quit_steam = true,
             "--guest-profile" if a.command == "build" => a.guest_profile = Some(GuestProfile::parse(&value()?)),
@@ -254,6 +288,13 @@ fn parse(args: &[String]) -> std::result::Result<Args, Usage> {
         "stamps" => None,
         "steam-shortcut" => None,
         "doctor" => None,
+        "from-source" if a.archive.is_none() && a.commit.is_none() => {
+            Some(Usage("from-source needs --archive <file> or --commit <40 hex>".into()))
+        }
+        "from-source" if a.url.is_some() && a.archive.is_some() => {
+            Some(Usage("from-source: --url goes with --commit alone, not --archive".into()))
+        }
+        "from-source" => need(&a.out, "--out"),
         #[cfg(debug_assertions)]
         "panic-test" => None,
         "" => Some(Usage("a command is needed".into())),
@@ -488,6 +529,27 @@ fn doctor_cmd(a: &Args, exe: &Path) -> ExitCode {
     let unpack = !carried::SOURCES.is_empty() && build_driver::sources::unpacks_now(carried::SOURCES, &cache);
     let places = doctor::Places { version, cache, profile };
     if doctor::run(&places, exe, unpack, &Reporter::stdout(format(a))) { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+}
+
+/// `from-source` (from_source/): a version folder made from a commit's source, said as events. Exit status 0 done, 1
+/// not.
+fn from_source_cmd(a: &Args) -> ExitCode {
+    let r = Reporter::stdout(format(a));
+    let asked = from_source::Asked {
+        archive: a.archive.clone(),
+        commit: a.commit.clone(),
+        url: a.url.clone(),
+        out: a.out.clone().unwrap_or_default(),
+        name: a.name.clone(),
+        jobs: a.jobs,
+    };
+    match from_source::run(&asked, &r) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            say_error(&r, e, None);
+            ExitCode::FAILURE
+        }
+    }
 }
 
 /// The places of a developer's one-stage command in `--work`.
@@ -809,6 +871,10 @@ fn main() -> ExitCode {
     if a.command == "doctor" {
         return doctor_cmd(&a, &exe);
     }
+    if a.command == "from-source" {
+        on_panic(format(&a), vec![]);
+        return from_source_cmd(&a);
+    }
     on_panic(format(&a), a.log.iter().cloned().collect());
     let r = Reporter::stdout(format(&a));
     match run(&a, &r) {
@@ -930,6 +996,29 @@ mod tests {
         assert_eq!((d.profile.as_deref(), d.output), (Some(Path::new("/p")), Some(output::Output::Json)));
         assert!(args("doctor --vulkan-probe").ok().unwrap().vulkan_probe);
         assert!(args("build --game g --out o --vulkan-probe").is_err());
+        let c = "72beb786419f0123456789abcdef0123456789ab";
+        let f = args(&format!(
+            "from-source --commit {} --out v --name pr-2286-72beb786 --jobs 3 --output json",
+            c.to_uppercase()
+        ))
+        .ok()
+        .unwrap();
+        assert_eq!((f.commit.as_deref(), f.name.as_deref(), f.jobs), (Some(c), Some("pr-2286-72beb786"), Some(3)));
+        assert_eq!(f.out.as_deref(), Some(Path::new("v")));
+        let a = args("from-source --archive a.tar.gz --out v").ok().unwrap();
+        assert_eq!(a.archive.as_deref(), Some(Path::new("a.tar.gz")));
+        assert!(args(&format!("from-source --commit {c} --out v --url https://example.org/o/r")).is_ok());
+        for bad in [
+            "from-source --out v".to_string(),
+            format!("from-source --commit {c}"),
+            "from-source --commit 72beb786 --out v".into(),
+            format!("from-source --commit {c} --out v --url http://example.org/o/r"),
+            "from-source --archive a --url https://example.org/o/r --out v".into(),
+            format!("from-source --commit {c} --out v --name ../x"),
+            "build --game g --out o --commit 72beb786419f0123456789abcdef0123456789ab".into(),
+        ] {
+            assert!(args(&bad).is_err(), "{bad}");
+        }
     }
 
     /// Every command `parse` takes (its `missing` match's arms) and `main` answers itself is in play.rs's `COMMANDS`,

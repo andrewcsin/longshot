@@ -52,6 +52,20 @@ pub enum Stage {
     /// The shaders prepared by the built game (`longshot --prepare-shaders`), after the build's times: the build's own
     /// bar is full, and the step's `fraction` is its own.
     Shaders,
+    /// `from-source`: the commit's source, downloaded (or the archive given) and checked, unpacked into the cache. The
+    /// `from-source` steps share a bar of their own (the run's `overall`), not a build's.
+    Source,
+    /// `from-source`: the Rust the source pins, downloaded and checked part by part, installed once in the cache.
+    Rust,
+    /// `from-source`: the crates the source's Cargo.lock pins, from crates.io (cargo's own check of each).
+    Crates,
+    /// `from-source`: the build tools the source's tools.lock names (the running builder's own when they are the same).
+    SourceTools,
+    /// `from-source`: what the new builder carries made: RenHDrum's library, the third-party objects, the pack.
+    Pack,
+    /// `from-source`: the source's longshot-builder compiled with the pack inside (the release's profile), checked,
+    /// and the version folder written.
+    Builder,
 }
 
 impl Stage {
@@ -65,6 +79,13 @@ impl Stage {
             Stage::Compile => (0.26, 0.87),
             Stage::Finish => (0.87, 1.0),
             Stage::Shaders => (1.0, 1.0),
+            // (from-source's own bar: a cold run's usual shares, docs/dev/reference/build.md, "A builder from source")
+            Stage::Source => (0.0, 0.02),
+            Stage::Rust => (0.02, 0.08),
+            Stage::SourceTools => (0.08, 0.12),
+            Stage::Crates => (0.12, 0.15),
+            Stage::Pack => (0.15, 0.35),
+            Stage::Builder => (0.35, 1.0),
         }
     }
 }
@@ -252,6 +273,21 @@ pub enum Event {
         code: &'static str,
         /// The sentence for the player.
         text: String,
+    },
+    /// `longshot-builder from-source`'s answer: the version folder it made from a commit's source.
+    FromSource {
+        /// The version folder.
+        folder: String,
+        /// The program in it, the one players start (`Longshot.exe`, `Longshot.x86_64`).
+        program: String,
+        /// The commit it was built from (40 hex).
+        commit: String,
+        /// The version's name it carries (`--name`).
+        version: String,
+        /// Always false: a build of unreviewed source on this PC, signed by nobody.
+        signed: bool,
+        /// The bytes this run downloaded (the source, Rust, crates' archives, tools).
+        downloaded: u64,
     },
     /// The build is done.
     Done {
@@ -544,6 +580,9 @@ fn text_line(event: &Event, shown_percent: &mut i64, shown_eta: &mut u64) -> Opt
             None => format!("crash: {text}"),
         },
         Event::BuildReport { .. } => return None,
+        Event::FromSource { folder, program, commit, version, downloaded, .. } => {
+            format!("{version} (commit {commit}, unsigned): {program} in {folder}; {} MB downloaded", downloaded >> 20)
+        }
         Event::Error { text, .. } => format!("error: {text}"),
         Event::Done { folder, seconds, .. } => format!("done in {:.0} min: {folder}", seconds / 60.0),
     })

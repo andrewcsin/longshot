@@ -20,6 +20,7 @@ import { ApiError } from "./services.js";
 
 const BUTTONS = ["a", "b", "x", "y", "l", "r", "zl", "zr", "plus", "minus", "ls", "rs", "dpadLeft", "dpadUp",
   "dpadRight", "dpadDown"];
+const DEVICES = ["nintendo", "xbox", "ps4", "ps5", "steamDeck", "keyboard"];
 const PRESSES_A_FRAME = 64;
 const RUMBLES_A_SECOND = 10;
 
@@ -38,6 +39,8 @@ export class FakeInput {
     this._game = game;
     this._pad = zeroPad();
     this._connected = true;
+    this._device = "keyboard";
+    this._gyro = null;
     this._keys = new Set();
     this._pointer = { dx: 0, dy: 0 };
     this._actions = new Map();   // id -> { key, chord: [button], consume, held, live }
@@ -55,8 +58,18 @@ export class FakeInput {
 
   // ---- what a test scripts ----
 
-  /** What the player holds from now on: buttons by PadButton's names, sticks from -1 to 1. Left out: as it was. */
-  setPad({ buttons, left, right, connected } = {}) {
+  /** What the player holds from now on: buttons by PadButton's names, sticks from -1 to 1, the kind of controller
+   *  (a PadDevice: "keyboard" until set) and its motion ({ rate, accel }, each { x, y, z }; null: lying still, as
+   *  until set). Left out: as it was. */
+  setPad({ buttons, left, right, connected, device, gyro } = {}) {
+    if (device !== undefined) {
+      if (!DEVICES.includes(device))
+        throw new Error(`setPad: "${device}" is not a PadDevice (${DEVICES.join(", ")})`);
+      this._device = device;
+    }
+    if (gyro !== undefined)
+      this._gyro = gyro === null ? null
+        : { rate: { x: 0, y: 0, z: 0, ...gyro.rate }, accel: { x: 0, y: 0, z: -1, ...gyro.accel } };
     if (buttons)
       for (const [k, v] of Object.entries(buttons)) {
         if (!BUTTONS.includes(k))
@@ -117,7 +130,10 @@ export class FakeInput {
   // ---- the services (lib/services.js) ----
 
   _padState() {
-    return { frame: this._game.frame, connected: this._connected, ...copyPad(this._connected ? this._pad : zeroPad()) };
+    const gyro = this._connected && this._gyro
+      ? { rate: { ...this._gyro.rate }, accel: { ...this._gyro.accel } } : null;
+    return { frame: this._game.frame, connected: this._connected, ...copyPad(this._connected ? this._pad : zeroPad()),
+      device: this._device, gyro };
   }
 
   _action(setting, options) {

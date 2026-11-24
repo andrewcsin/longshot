@@ -117,6 +117,12 @@ reaches the host through `host/game_host.h`'s `hos_pad_*`, `hos_pointer_*` and `
   the captured mouse's motion, and the mod takes it at the Mouse sensitivity (`hos_pointer_motion`).
 - **Rumble.** `pad_sdl.c`'s poll plays a mod's level on both motors while it lasts, over the game's own, at the
   Vibration strength. Pads that RenHDrum plays (HD rumble, voice coils) keep the game's own.
+- **The gyro and the kind of controller** (`pad.state()`'s `gyro` and `device`), read once a frame at the acquire phase
+  while a mod reads the pad. `hos_pad_motion` (`nn_hid.c`) is the newest of `pad_sdl.c`'s readings by the rule
+  `GetSixAxisSensorStates` hands them out with (Motion controls on, a pad with a gyroscope, its motion counting now),
+  after the Motion rows; an input recording's motion is not looked at. `hos_pad_device` (`prompts.c`) is Auto's
+  button prompts face of the first controller (an XInput pad's the Xbox's, none the keyboard's), whatever the Button
+  prompts row shows. A filter cannot change either.
 
 ## Input recordings
 

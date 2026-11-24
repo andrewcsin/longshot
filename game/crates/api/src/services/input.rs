@@ -12,7 +12,8 @@ use game_sites::MainThread;
 
 use crate::bindings::{
     ActionApi, ActionEvent, ActionOptions, EventId, FilterId, HandleType, InputApi, InputPadApi, InputPointerApi,
-    PadButton, PadButtons, PadState, PointerCaptureApi, PointerMoved, PressOptions, RumbleOptions, Stick,
+    PadButton, PadButtons, PadDevice, PadGyro, PadState, PointerCaptureApi, PointerMoved, PressOptions, RumbleOptions,
+    Stick, Vec3,
 };
 use crate::call::{CallCx, ModId};
 use crate::error::{ApiError, ApiResult, ErrorClass};
@@ -61,12 +62,15 @@ struct Count {
     rumbles: u32,
 }
 
-/// The controller as the API reads it: buttons in `PadButton`'s order, sticks -1 to 1.
+/// The controller as the API reads it: buttons in `PadButton`'s order, sticks -1 to 1, and what a filter cannot change
+/// (the kind of controller, its motion).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 struct ApiPad {
     connected: bool,
     buttons: u32,
     stick: [f32; 4],
+    device: oot::pad::Device,
+    motion: Option<oot::pad::Motion>,
 }
 
 /// The input service's state.
@@ -182,7 +186,35 @@ fn buttons_bits(p: &PadButtons) -> u32 {
     all.iter().enumerate().fold(0, |acc, (i, on)| if *on { acc | 1 << i } else { acc })
 }
 
+fn device_of(d: oot::pad::Device) -> PadDevice {
+    match d {
+        oot::pad::Device::Switch => PadDevice::Nintendo,
+        oot::pad::Device::Xbox => PadDevice::Xbox,
+        oot::pad::Device::Ps4 => PadDevice::Ps4,
+        oot::pad::Device::Ps5 => PadDevice::Ps5,
+        oot::pad::Device::SteamDeck => PadDevice::SteamDeck,
+        oot::pad::Device::Keyboard => PadDevice::Keyboard,
+    }
+}
+
+/// The host's motion as the API's: turns a second as degrees a second; a reading that is no number, none.
+fn gyro_of(m: &oot::pad::Motion) -> Option<PadGyro> {
+    let v = |a: [f32; 3], scale: f64| Vec3 {
+        x: f64::from(a[0]) * scale,
+        y: f64::from(a[1]) * scale,
+        z: f64::from(a[2]) * scale,
+    };
+    m.accel
+        .iter()
+        .chain(&m.gyro)
+        .all(|x| x.is_finite())
+        .then(|| PadGyro { rate: v(m.gyro, 360.0), accel: v(m.accel, 1.0) })
+}
+
+/// The record a mod sees: the controller read (none: not watched, or not read yet: nothing held, and the kind of
+/// controller asked of the host).
 fn state_of(frame: i64, p: Option<ApiPad>) -> PadState {
+    let device = p.map_or_else(oot::pad::device, |p| p.device);
     let p = p.unwrap_or_default();
     PadState {
         frame,
@@ -190,6 +222,8 @@ fn state_of(frame: i64, p: Option<ApiPad>) -> PadState {
         buttons: buttons_record(p.buttons),
         left: Stick { x: f64::from(p.stick[0]), y: f64::from(p.stick[1]) },
         right: Stick { x: f64::from(p.stick[2]), y: f64::from(p.stick[3]) },
+        device: device_of(device),
+        gyro: p.motion.as_ref().and_then(gyro_of),
     }
 }
 
@@ -207,8 +241,13 @@ impl InputService {
             } else {
                 match oot::pad::last() {
                     oot::pad::PadRead::Read(p) => {
-                        self.pad_now =
-                            Some(ApiPad { connected: p.connected != 0, buttons: p.buttons & 0xffff, stick: p.stick });
+                        self.pad_now = Some(ApiPad {
+                            connected: p.connected != 0,
+                            buttons: p.buttons & 0xffff,
+                            stick: p.stick,
+                            device: oot::pad::device(),
+                            motion: oot::pad::motion(),
+                        });
                     }
                     oot::pad::PadRead::NotYet => self.pad_now = None,
                     oot::pad::PadRead::Torn => {}
@@ -354,11 +393,12 @@ impl Services {
                         connected: true,
                         buttons: buttons_bits(&d.buttons),
                         stick: [d.left.x as f32, d.left.y as f32, d.right.x as f32, d.right.y as f32],
+                        ..p
                     },
                     Err(_) => p,
                 },
                 // (cancelled: no button, the sticks at rest, the controller still there)
-                None => ApiPad { connected: p.connected, buttons: 0, stick: [0.0; 4] },
+                None => ApiPad { buttons: 0, stick: [0.0; 4], ..p },
             };
             // (a filter's mod stopped in this round: what it left is not the game's)
             let still = scripts.filter_subscribed(FilterId::InputPadIntercept as u16) > 0;
@@ -645,6 +685,54 @@ mod tests {
         assert_eq!(i.pad_read(3), Some(p), "torn: the last kept");
         fake::set_pad_torn(false);
         assert_eq!(i.pad_read(4), None, "none since watching began");
+    }
+
+    #[test]
+    fn the_state_has_the_kind_of_controller_and_its_motion_in_degrees() {
+        use host_sys::fake;
+        let s = services();
+        let mut i = s.input.borrow_mut();
+        // (not watched: no read, the kind still asked of the host; host 5 is the keyboard)
+        fake::set_pad_device(5);
+        let st = state_of(1, i.pad_read(1));
+        assert_eq!((st.device, st.gyro), (PadDevice::Keyboard, None));
+        i.pad_watching = true;
+        fake::set_pad(Some(host_sys::ffi::HosPad { connected: 1, buttons: 0, stick: [0; 4] }));
+        fake::set_pad_device(3);
+        fake::set_pad_motion(Some(oot::pad::Motion { accel: [0.0, 0.0, -1.0], gyro: [0.5, -0.25, 0.0] }));
+        let st = state_of(2, i.pad_read(2));
+        assert_eq!(st.device, PadDevice::Ps5);
+        let g = st.gyro.expect("motion");
+        assert_eq!((g.rate.x, g.rate.y, g.rate.z), (180.0, -90.0, 0.0), "turns a second as degrees");
+        assert_eq!((g.accel.x, g.accel.y, g.accel.z), (0.0, 0.0, -1.0), "G as it is");
+        // (a controller lying still, and a reading that is no number: none)
+        fake::set_pad_motion(None);
+        assert_eq!(state_of(3, i.pad_read(3)).gyro, None);
+        fake::set_pad_motion(Some(oot::pad::Motion { accel: [f32::NAN; 3], gyro: [0.0; 3] }));
+        assert_eq!(state_of(4, i.pad_read(4)).gyro, None);
+        // (every kind by the host's number, an unknown one the keyboard)
+        let kinds = [0, 1, 2, 3, 4, 5, 9].map(|n| device_of(oot::pad::Device::from_host(n)));
+        assert_eq!(
+            kinds,
+            [
+                PadDevice::Nintendo,
+                PadDevice::Xbox,
+                PadDevice::Ps4,
+                PadDevice::Ps5,
+                PadDevice::SteamDeck,
+                PadDevice::Keyboard,
+                PadDevice::Keyboard
+            ]
+        );
+    }
+
+    #[test]
+    fn a_filter_cannot_change_the_kind_of_controller_or_its_motion() {
+        let spec = crate::bindings::FILTERS
+            .iter()
+            .find(|f| matches!(f.id, FilterId::InputPadIntercept))
+            .expect("the pad's filter");
+        assert_eq!(spec.readonly, ["frame", "connected", "device", "gyro"]);
     }
 
     #[test]

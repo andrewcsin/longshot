@@ -17,7 +17,7 @@
 //! Buttons here are the API's order ([`Button`]); `host_sys::input` turns them into the controller's own bits. The
 //! sticks are -1 to 1 an axis, y up.
 
-pub use host_sys::input::{Pad, PadRead};
+pub use host_sys::input::{Device, Motion, Pad, PadRead};
 
 /// How long what [`set`] set holds without being set again (ns of the host's clock).
 pub const SET_LIVE_NS: i64 = 250_000_000;
@@ -106,6 +106,19 @@ pub fn watch(on: bool) {
 #[must_use]
 pub fn last() -> PadRead {
     host_sys::input::pad_read()
+}
+
+/// The controller's motion as the game is handed it now (`hos_pad_motion`), `None` while it is handed a controller
+/// lying still. Any thread.
+#[must_use]
+pub fn motion() -> Option<Motion> {
+    host_sys::input::pad_motion()
+}
+
+/// The kind of controller the player plays with (`hos_pad_device`). Any thread.
+#[must_use]
+pub fn device() -> Device {
+    host_sys::input::pad_device()
 }
 
 /// What the game reads from now on (`hos_pad_set`): `replace` in place of the player's read, all of it (a

@@ -62,6 +62,22 @@ update.on(() => {
 them included), **before** any mod's filter or press. Buttons are by `PadButton`'s names; sticks go from -1 to 1 with up and
 right positive. `connected` is false when the game sees no controller.
 
+```js
+const s = pad.state();
+if (s.device === "ps5") { /* show a DualSense's glyphs */ }
+if (s.gyro) yaw -= s.gyro.rate.z * dt;     // degrees a second about the controller's z (out of its face)
+```
+
+- `device` is the kind of controller the player plays with (`PadDevice`: `nintendo` (a Switch controller), `xbox`, `ps4`, `ps5`, `steamDeck`,
+  `keyboard`), as the game's own Auto button prompts tell it: the first controller's by its name and type, `keyboard` with
+  none. It is the device's kind, not the player's Button prompts setting. A controller the game does not know is `xbox`.
+- `gyro` is the controller's motion as the game is given it for aiming, or `null` while the game is given a controller
+  lying still: Motion controls off, no controller with a gyroscope, or the game's window behind another (unless the
+  player lets the controller count there). `rate` is how fast it turns, in degrees a second, and `accel` what it feels, in
+  G (lying face up and still, `{ x: 0, y: 0, z: -1 }`), both in the controller's own frame: `x` to its right, `y` away from
+  the player, `z` out of its face, after the player's Motion sensitivity and Invert motion settings. The fake game's
+  `game.input.setPad({ device, gyro })` sets both.
+
 ## Changing what the game reads: a filter
 
 ```js
@@ -76,7 +92,7 @@ pad.intercept((draft) => {
 
 - The filter runs once a game frame, after the frame's events, with a **draft**: the controller as the player holds it (or
   as the filter before it left it: filters chain in the mods' load order). What it leaves is what the game reads until the
-  next frame. `draft.frame` and `draft.connected` are fixed; no field can be added or removed, and a value of the wrong type
+  next frame. `draft.frame`, `draft.connected`, `draft.device` and `draft.gyro` are fixed; no field can be added or removed, and a value of the wrong type
   (a string for a stick) skips the filter for that frame and counts as a fault, as a throw does.
 - `draft.cancel()` gives the game nothing this frame: every button up, the sticks at rest. No later filter runs.
 - **A filter adds up to one frame of delay** to the controller while it is on (script runs only at the frame's serial point;

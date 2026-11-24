@@ -221,6 +221,15 @@ int hos_pointer_motion(double *dx, double *dy);
 /* (host/pad_sdl.c) A mod's rumble, strength 0 to 1 for ms (0 ends it), over the game's own, which resumes after it;
    played by the pads' poll at the Rumble strength row's scale */
 void hos_rumble_mod(double strength, int ms);
+/* (host/nn_hid.c) The motion the game is handed now (GetSixAxisSensorStates' newest reading), for the mods' pad state:
+   1 with the acceleration (G) and the angular velocity (turns a second) in the Switch's frame (x right, y away from the
+   player, z out of the face), after the player's Motion rows; 0 while the game is handed a controller lying still
+   (Motion controls off, no controller with a gyroscope, the window behind another). Any thread */
+int hos_pad_motion(float accel[3], float gyro[3]);
+/* (host/prompts.c) The kind of controller the player plays with, as Auto's button prompts tell it (HOS_PROMPT_*: 0 Switch,
+   1 Xbox, 2 PlayStation 4, 3 PlayStation 5, 4 Steam Deck, 5 keyboard): the first controller's, an XInput pad's the
+   Xbox's, else the keyboard's. Whatever the player's Button prompts row shows. Any thread */
+int hos_pad_device(void);
 
 /* ---- the run's switches, the quit and background threads (game/DESIGN.md "Still to port", 3 and 7) */
 /* (host/game_host.c) An environment switch set for the rest of the run (setenv; _putenv_s on Windows, UTF-8): the

@@ -1776,6 +1776,18 @@ HLE(_ZN2nn3hid22GetSixAxisSensorStatesEPNS0_18SixAxisSensorStateEiRKNS0_19SixAxi
     }
     RET(n);
 }
+/* (longshot) The mods' pad state's gyro (game_host.h): the newest live reading, by the rule GetSixAxisSensorStates hands
+   it out with (Motion controls on, a pad with a gyroscope, its motion counting now); an input recording's is not
+   looked at, as the mods see the player's controller, not a replay's */
+int hos_pad_motion(float accel[3], float gyro[3]) {
+    int hos_sdl_motion_history(HosMotionSample *out, int max);   /* pad_sdl.c */
+    HosMotionSample h;
+    if (!motion_counts(game_in_front(), getenv("HOS_INPUT_BACKGROUND"), rx_option(4, 0)) || hos_sdl_motion_history(&h, 1) != 1)
+        return 0;
+    memcpy(accel, h.st.accel, sizeof h.st.accel);
+    memcpy(gyro, h.st.gyro, sizeof h.st.gyro);
+    return 1;
+}
 HLE(_ZN2nn3hid25GetVibrationDeviceHandlesEPNS0_21VibrationDeviceHandleEiRKjNS_4util10BitFlagSetILi32ENS0_12NpadStyleTagEEE) {
     int n = (int)ARG(1) < 2 ? (int)ARG(1) : 2;
     for (int i = 0; i < n; i++) G32(ARG(0) + 4 * (uint64_t)i) = 3u | (G32(ARG(2)) & 0xFF) << 8 | (uint32_t)i << 16;

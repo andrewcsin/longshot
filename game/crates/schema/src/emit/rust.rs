@@ -268,7 +268,12 @@ fn arg_records(s: &Schema) -> BTreeSet<String> {
     while let Some(name) = todo.pop() {
         if let Some(r) = s.record(&name) {
             for f in &r.fields {
-                if let Type::Record(inner) = &f.ty
+                // (a record inside an optional or a list is read back too: PadState's gyro, `PadGyro?`)
+                let mut ty = &f.ty;
+                while let Type::Optional(t) | Type::List(t) = ty {
+                    ty = t;
+                }
+                if let Type::Record(inner) = ty
                     && wanted.insert(inner.clone())
                 {
                     todo.push(inner.clone());
@@ -897,6 +902,20 @@ fn record_from_value(o: &mut String, s: &Schema, r: &Record) {
                 let _ = writeln!(
                     o,
                     "                    {var} = Some(<{inner} as crate::value::FromValue>::from_value(x, &format!(\"{{what}}.{}\"))?);",
+                    f.name
+                );
+            }
+            // (a record or null: a draft's field the game fills and a filter leaves, `PadState.gyro`)
+            Type::Optional(of) if matches!(of.base(), Type::Record(_)) => {
+                let Type::Record(inner) = of.base() else { unreachable!("matched a record") };
+                let _ = writeln!(
+                    o,
+                    "                    if {var}.is_some() {{\n                        return Err(crate::error::ApiError::argument(format!(\"{{what}} has a field {} twice\")));\n                    }}",
+                    f.name
+                );
+                let _ = writeln!(
+                    o,
+                    "                    {var} = Some(match x {{ crate::value::Value::Null => None, x => Some(<{inner} as crate::value::FromValue>::from_value(x, &format!(\"{{what}}.{}\"))?) }});",
                     f.name
                 );
             }

@@ -308,6 +308,15 @@ fn build_cmd(a: &Args) -> ExitCode {
     if done.is_ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }
 
+/// Whether command `a` unpacks the sources the program carries (`layout::tree_root`, when no `--root` or
+/// `LONGSHOT_ROOT` names a tree): a build, an update, the stages that build from the tree, `stamps`, `perf-report`.
+/// Not `check`, `index`, `share`, `prepare` (which read no tree), nor `sources` (which says what it unpacked itself):
+/// a first `check` said "Unpacking the builder's tools" and unpacked nothing, and said it again at each run.
+fn unpacks_carried(a: &Args, get: impl Fn(&str) -> Option<String>) -> bool {
+    let named = a.root.is_some() || get("LONGSHOT_ROOT").is_some_and(|v| !v.trim().is_empty());
+    !named && matches!(a.command.as_str(), "build" | "update" | "image" | "lift" | "compile" | "stamps" | "perf-report")
+}
+
 /// A build or an update with options `o`, said in `format` on stdout and in the logs (the work folder's, `o.log`):
 /// the error's text when it stopped.
 fn run_build(o: &BuildOptions, format: Format) -> std::result::Result<(), String> {
@@ -615,7 +624,7 @@ fn main() -> ExitCode {
         build_driver::set_flag(var, value);
     }
     // (the first run of a release unpacks what it carries before anything: said, so a launcher shows it)
-    if !matches!(a.command.as_str(), "sources")
+    if unpacks_carried(&a, env)
         && build_driver::sources::unpacks_now(carried::SOURCES, &layout::cache_root(build_driver::env_os))
         && !carried::SOURCES.is_empty()
     {
@@ -658,6 +667,20 @@ mod tests {
         let bad = vec!["build".into(), "--out".into(), std::ffi::OsString::from_vec(b"/g/\xff".to_vec())];
         assert!(unicode_args(bad.into_iter()).unwrap_err().contains("not valid Unicode"));
         assert_eq!(unicode_args(["build".into()].into_iter()).unwrap(), ["build"]);
+    }
+
+    #[test]
+    fn only_a_command_that_reads_the_tree_says_it_unpacks_it() {
+        let none = |_: &str| None;
+        for line in ["build --game g.nup --out o", "update /g/L", "lift --work w", "compile --work w", "stamps"] {
+            assert!(unpacks_carried(&args(line).ok().unwrap(), none), "{line}");
+        }
+        for line in ["check --game g.nup", "index --game g.nup --out o", "sources", "prepare /g/L", "share /g/L"] {
+            assert!(!unpacks_carried(&args(line).ok().unwrap(), none), "{line}");
+        }
+        assert!(!unpacks_carried(&args("build --game g.nup --out o --root /src").ok().unwrap(), none), "--root");
+        let root = |k: &str| (k == "LONGSHOT_ROOT").then(|| "/src".to_string());
+        assert!(!unpacks_carried(&args("update /g/L").ok().unwrap(), root), "LONGSHOT_ROOT");
     }
 
     #[test]

@@ -44,7 +44,7 @@ _Static_assert(offsetof(GuestContext, vreg) == 272 && offsetof(GuestContext, fpc
                sizeof(GuestContext) == 864, "the lifted code's context layout");
 
 /* Every context parameter the lifted code may call through: none keeps the pointer past the call, as the IR's
-   `nocapture` says (but recomp_sj_push's, whose context's address finds its slots: the IR says `captures(address)`). */
+   `nocapture` says (but recomp_sj_push's, whose context's address finds its slots: the IR says nothing of it). */
 #ifndef A64_NOESC
 #if defined(__clang__)
 #define A64_NOESC __attribute__((noescape))

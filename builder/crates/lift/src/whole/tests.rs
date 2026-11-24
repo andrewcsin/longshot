@@ -391,7 +391,7 @@ fn a_call_of_a_setjmp_owner_takes_a_host_setjmp() {
     let text = m.finish();
     assert!(text.contains("call i32 @recomp_sj_setjmp(ptr") && text.contains("returns_twice"), "{text}");
     // (the host keeps the context's address, to find its slots by: not `nocapture`)
-    assert!(text.contains("declare ptr @recomp_sj_push(ptr captures(address), i64, i64, i64, i64)"), "{text}");
+    assert!(text.contains("declare ptr @recomp_sj_push(ptr, i64, i64, i64, i64)"), "{text}");
     if let Some(cc) = clang() {
         let path = dir.join("setjmp.ll");
         std::fs::write(&path, text).unwrap();

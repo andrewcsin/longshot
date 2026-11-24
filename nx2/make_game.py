@@ -2346,7 +2346,8 @@ def lift_key(exefs, work, env, planning=True, paths=None):
     import kit  # noqa: F401  (a64-kit on the path, for standalone)
     import standalone
     import entry_hooks
-    h = hashlib.sha1(sys.version.encode(), usedforsecurity=False)
+    # (major.minor: Python patch versions in the same series emit identical AST dumps and lifted C)
+    h = hashlib.sha1(("%d.%d" % sys.version_info[:2]).encode(), usedforsecurity=False)
     h.update(" ".join(sorted(standalone.implemented())).encode())
     h.update((" entry hooks: " + " ".join(entry_hooks.hooked_symbols())).encode())   # (spliced in the lift: nx2/entry_hooks.py)
     # (each file named from its own base: the exefs and the work folder may be on another drive than the source, which relpath refuses)
@@ -2389,13 +2390,13 @@ def lift_key(exefs, work, env, planning=True, paths=None):
     return h.hexdigest()
 
 
-def lift_share_key(exefs, work, out, env):
+def lift_share_key(exefs, work, out, env, planning=True):
     """(LONGSHOT_LIFT_STORE, nx2/lift_store.py) lift_key with the work and game folders' paths taken out of the lift's environment:
     the path variables (LIFT_PATH_ENV) are not in lift_key's at all, and this takes those folders out of any other value that
     names them. The files are hashed by their names in those folders already, and the lifted C holds no folder path, so two work
     folders with the same share key lift the same C"""
     w, o = os.path.abspath(work), os.path.abspath(out)
-    return lift_key(exefs, work, env, paths=lambda v: v.replace(w, "<work>").replace(o, "<out>"))
+    return lift_key(exefs, work, env, planning=planning, paths=lambda v: v.replace(w, "<work>").replace(o, "<out>"))
 
 
 def gen_print(gen):
@@ -3337,9 +3338,12 @@ def main(a=None):
                 # boundaries and hot pieces too, so its key is taken again after it)
                 lifts = _lift_store.root()
                 share = lift_share_key(exefs, work, out, env) if lifts else None
-                if share and _lift_store.restore(lifts, share, work, bad=lambda: lifted_damaged(gen_dir)):
+                share_inputs = lift_share_key(exefs, work, out, env, False) if lifts else None
+                restored = (_lift_store.restore_any(lifts, share, work, bad=lambda: lifted_damaged(gen_dir), inputs=share_inputs)
+                            if share else None)
+                if restored:
                     print("the game was translated with these tools in another work folder: its translation is copied (%s)" %
-                          os.path.join(lifts, share), flush=True)
+                          os.path.join(lifts, restored), flush=True)
                     key = lift_key(exefs, work, env)
                     write_lift_key(work, key)
                 else:
@@ -3360,7 +3364,7 @@ def main(a=None):
                     if lift_key(exefs, work, env, planning=False) == inputs:
                         key = after
                         if share and not lifted_damaged(gen_dir):   # (for other work folders: nx2/lift_store.py)
-                            _lift_store.save(lifts, share, work)
+                            _lift_store.save(lifts, share, work, inputs=share_inputs)
                     write_lift_key(work, key)
             cut, zero = lifted_cut_short(gen_dir), [] if checked or compiled_kept else lifted_zero_bytes(gen_dir)
             if not cut and not zero:

@@ -22,8 +22,14 @@ DIRS = (("sa", "gen"), ("sa", "image"))
 FILES = (("image", "chunks.txt"), ("image", "hot_pieces.txt"))
 SKIP = (".lift_key", "lifted_objects.txt", "lifted_objects.txt.new")   # (make_game.py LIFT_KEY and build.py's KEPT_LIST: not the lift's)
 MANIFEST = "snapshot.txt"
+INPUTS = "inputs.txt"   # (planning-free share key: allows a fresh work folder without chunks.txt/hot_pieces.txt to adopt an incremental snapshot)
 KEEP = 3
 RECENT_S = 3600
+
+
+def has_planning(work):
+    """Whether work already has any planning file of its own (image/chunks.txt or image/hot_pieces.txt)"""
+    return any(os.path.isfile(os.path.join(work, *parts)) for parts in FILES)
 
 
 def root():
@@ -65,8 +71,9 @@ def _entries(base):
     return out
 
 
-def save(store, name, work, keep=None):
-    """work's lift as the snapshot name. False when there was one already or it could not be written"""
+def save(store, name, work, keep=None, inputs=None):
+    """work's lift as the snapshot name (optionally tagged with its planning-free inputs key). False when there was one already or
+    it could not be written"""
     snap = os.path.join(store, name)
     if os.path.isdir(snap):
         return False
@@ -80,6 +87,9 @@ def save(store, name, work, keep=None):
             os.makedirs(os.path.dirname(dst), exist_ok=True)
             _clone(src, dst)
             listed.append("%d %s" % (os.path.getsize(dst), rel))
+        if inputs:
+            with open(os.path.join(tmp, INPUTS), "w", encoding="utf-8", newline="\n") as f:
+                f.write(inputs + "\n")
         with open(os.path.join(tmp, MANIFEST), "w", encoding="utf-8", newline="\n") as f:
             f.write("\n".join(listed) + "\n")
         os.rename(tmp, snap)
@@ -165,6 +175,49 @@ def restore(store, name, work, bad=None):
         print("the translation of another work folder could not be copied (%s): the game is translated here" % e, flush=True)
         return False
     return True
+
+
+def find_by_inputs(store, inputs):
+    """Names of snapshots in store whose planning-free inputs key matches inputs, newest first by last use"""
+    if not store or not inputs or not os.path.isdir(store):
+        return []
+    found = []
+    try:
+        entries = os.listdir(store)
+    except OSError:
+        return []
+    for name in entries:
+        if name.startswith("."):
+            continue
+        snap = os.path.join(store, name)
+        if not os.path.isdir(snap):
+            continue
+        try:
+            with open(os.path.join(snap, INPUTS), encoding="utf-8") as f:
+                tag = f.read().strip()
+            if tag != inputs:
+                continue
+            used = os.stat(snap).st_mtime
+        except (OSError, UnicodeDecodeError):
+            continue
+        found.append((used, name))
+    found.sort(reverse=True)
+    return [name for _, name in found]
+
+
+def restore_any(store, name, work, bad=None, inputs=None):
+    """Restore snapshot name; when absent and work is fresh (no planning files of its own), fall back to the newest matching
+    planning-free inputs snapshot in store. Returns the restored snapshot name, or None"""
+    if restore(store, name, work, bad=bad):
+        return name
+    if not inputs or has_planning(work):
+        return None
+    for cand in find_by_inputs(store, inputs):
+        if cand == name:
+            continue
+        if restore(store, cand, work, bad=bad):
+            return cand
+    return None
 
 
 def prune(store, keep=None, now=None):

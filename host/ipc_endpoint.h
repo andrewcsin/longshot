@@ -1,7 +1,8 @@
 /* (longshot) Local endpoints of longshot/ipc (assets/modding/docs/ipc.md): the grammar of the patterns a manifest's "ipc" declares
-   and of the endpoints a mod connects to, and whether one matches the other. Plain C, header only, no I/O: the manifest
-   reader (host/mod_manifest.c), the game's side (host/modapi/net.c) and the engine (host/broker_net.c, which checks again
-   whoever asks) all use these, so the three agree. tests/test_broker_net.py holds the vectors.
+   and of the endpoints a mod connects to, and whether one matches the other. Plain C, header only, no I/O: the engine
+   (host/broker_net.c, which checks again whoever asks) uses these; the game side's manifest reader and net service have
+   the same rules in Rust (game/crates/api/src/manifest/permission.rs ipc_pattern_check, ipc_endpoint_matches), which must
+   agree with them. tests/test_broker_net.py holds the vectors.
 
    A pattern is "unix:" and a path, or "pipe:" and a Windows named pipe's name, at most IPC_ENDPOINT_MAX bytes:
      - a path is absolute ("/tmp/x") or starts with one of the variables $XDG_RUNTIME_DIR, $TMPDIR and $HOME, then "/"

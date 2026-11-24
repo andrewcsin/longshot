@@ -7,13 +7,13 @@
      u16 flags  (0: anything else is refused, so a later version can use them)
      u32 length (the payload's, which must be exactly what follows)
    little-endian. A reply's payload starts with an i32 result (0 done, else a BROKER_E_*), then what the request asked for.
-   A file descriptor travels beside a message (SCM_RIGHTS), never in it: the payload of the crash report, a
-   new channel. A peer that sends a frame that breaks these rules loses its channel: the broker answers nothing more on it.
+   A file descriptor travels beside a message (SCM_RIGHTS), never in it: a file to send or save, a new
+   channel. A peer that sends a frame that breaks these rules loses its channel: the broker answers nothing more on it.
 
    Windows (host/broker_windows.c): a message is one message of a message-mode named pipe, framed the same. Nothing travels
    beside it, so what Linux hands beside a message goes another way: a channel the broker made is duplicated into
    the client's process (DuplicateHandle) and its value is the reply's data after the result, a u64 (broker_handle_put);
-   the crash report and a performance summary are named by their path, the request's payload, and the broker opens them as
+   a performance summary is named by its path, the request's payload, and the broker opens them as
    the client (impersonating it, so it reads only what the confined game could); a download is a file the client wrote in
    its own temp folder, named the same way after the request's show and name (broker_win_download_put); a child process
    connects to the pipe itself, by the name in LONGSHOT_BROKER_PIPE, so BROKER_CHANNEL is not served there. The session
@@ -21,28 +21,27 @@
 #pragma once
 
 #if defined(__linux__) && !defined(_GNU_SOURCE)
-#define _GNU_SOURCE   /* (struct ucred; the host is built with -D_GNU_SOURCE on Linux, and the tests too) */
+#define _GNU_SOURCE   /* (MSG_CMSG_CLOEXEC; the host is built with -D_GNU_SOURCE on Linux, and the tests too) */
 #endif
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
-#include "json_keys.h"
 
 #define BROKER_VERSION 1u
 #define BROKER_HEADER 8u
-#define BROKER_PAYLOAD_MAX (16u << 10)    /* (16 KiB: a URL, a path; a crash report goes as a file) */
+#define BROKER_PAYLOAD_MAX (16u << 10)    /* (16 KiB: a URL, a path; a file goes beside the message) */
 #define BROKER_REPLY 0x8000u
 #define BROKER_URL_MAX 4096u
 
 enum {
     BROKER_HELLO = 1,          /* u32 version -> u32 version, u32 what this broker does (1 << type for each type it takes) */
-    BROKER_CHANNEL = 2,        /* -> a new channel (fd), for a child process such as the crash window's helper */
+    BROKER_CHANNEL = 2,        /* -> a new channel (fd): the game's side channel, for the sends that wait on the network */
     /* 3: reserved, never reused (2026-11-20, mods/ipc: a relay of one program's local socket, which mods' local IPC on
        BROKER_NET_CHANNEL replaced; a broker answers it BROKER_E_FRAME) */
     BROKER_OPEN = 4,           /* a URL or a path -> opened in the browser or the file manager, when the rule allows it */
-    BROKER_CRASH_SEND = 5,     /* the report (fd, a plain file) -> i32 HTTP status, the answer's body */
-    BROKER_OWN_SCOPE = 6,      /* -> the caller (by its socket's credentials) and the broker into a systemd scope of their own */
+    /* 5, 6: retired, never reused (2026-11-24: a crash report's send and a systemd scope, the game's own crash window's,
+       whose reports went to the builder's; a broker answers them BROKER_E_FRAME) */
     BROKER_NET_CHANNEL = 7,    /* (the game's channel only, one at a time) -> a channel (fd; Windows: a handle) of mods' network
                                   engine, served by host/broker_net.c's broker_net_serve (broker_net_serve_handle) on a thread
                                   of the broker's (host/broker_net_frame.h, docs/dev/reference/broker-net.md) */
@@ -55,7 +54,8 @@ enum {
                                   opened when show (broker_download_reply_put) */
     BROKER_TRUST = 11,         /* (the game's channel only) "<id>\0<key>\0<value>\0" -> a narrowing of mods-trust.json
                                   kept (a grant taken back), which the confined game can read and not write; code accepted
-                                  and an unsafe grant added are refused (host/mods_trust.h mods_trust_record, audit N7) */
+                                  and an unsafe grant added are refused (game/game.h game_trust_record, the game side's
+                                  api::loader::trust::record, audit N7) */
     BROKER_TYPE_LAST = 11,
 };
 enum {
@@ -205,30 +205,10 @@ static inline int broker_curl_status(const char *out, size_t n, size_t *body_len
     return 0;
 }
 
-/* ---- whom and what the broker serves ---- */
-#define BROKER_SCOPES_MAX 4    /* systemd scopes made a run, at most */
-#define BROKER_TREE_DEPTH 8    /* how far up from a pid its parents are followed to find the game */
-/* Whether pid is the game (game_pid) or a process the game started (its child, grandchild...: the crash window's helper),
-   following parent_of (the parent's pid, 0 when not known) at most BROKER_TREE_DEPTH steps. Never pid 1 or the broker */
-static inline int broker_pid_in_tree(int pid, int game_pid, int self, int (*parent_of)(int pid, void *ctx), void *ctx) {
-    if (pid <= 1 || game_pid <= 1 || pid == self) return 0;
-    for (int i = 0, p = pid; i <= BROKER_TREE_DEPTH && p > 1; i++, p = parent_of(p, ctx))
-        if (p == game_pid) return 1;
-    return 0;
-}
-/* A crash report the broker would send: BROKER_OK or why not. regular: a plain file; size its bytes; address: the stamp has
-   one; busy: a send in flight; sends: how many went this run */
-#define BROKER_REPORT_MAX (8u << 20)
-#define BROKER_SENDS_MAX 3
-static inline int broker_report_allowed(int regular, long long size, int address, int busy, int sends) {
-    if (!regular || size <= 0 || (unsigned long long)size > BROKER_REPORT_MAX) return BROKER_E_POLICY;
-    if (!address) return BROKER_E_NONE;
-    if (busy || sends >= BROKER_SENDS_MAX) return BROKER_E_BUSY;
-    return BROKER_OK;
-}
-
-/* A performance summary the broker would send: as a crash report, but at most BROKER_PERF_MAX and BROKER_PERF_SENDS_MAX a run
-   (gpu/vk/perf_report.cpp keeps 48 waiting at most) */
+/* ---- what the broker sends ---- */
+/* A performance summary the broker would send: BROKER_OK or why not. regular: a plain file; size its bytes, at most
+   BROKER_PERF_MAX; address: the stamp has one; busy: a send in flight; sends: how many went this run, at most
+   BROKER_PERF_SENDS_MAX (gpu/vk/perf_report.cpp keeps 48 waiting at most) */
 #define BROKER_PERF_MAX (1u << 20)
 #define BROKER_PERF_SENDS_MAX 64
 static inline int broker_perf_allowed(int regular, long long size, int address, int busy, int sends) {
@@ -352,7 +332,7 @@ static inline int broker_win_path_allowed(const char *real, int is_dir, const ch
     return 0;
 }
 
-/* A path in a request's payload (Windows' crash report and performance summary): 1 with it NUL-terminated in out, 0 when it
+/* A path in a request's payload (Windows' performance summary): 1 with it NUL-terminated in out, 0 when it
    is not one (empty, cap bytes or more, or holding a NUL) */
 static inline int broker_win_path_take(const uint8_t *payload, size_t n, char *out, size_t cap) {
     if (!n || n >= cap || memchr(payload, 0, n)) return 0;
@@ -409,13 +389,11 @@ static inline int broker_download_reply_take(const uint8_t *data, size_t n, int 
 #include <unistd.h>
 /* One datagram from a SOCK_SEQPACKET channel into buf (cap >= BROKER_HEADER + BROKER_PAYLOAD_MAX + 1), with the fd beside it
    (*fd, -1 none; a second one, or anything but one fd, is closed and the frame refused): what broker_frame_parse says, or 1
-   when the peer has gone (end of file), 2 when there was nothing to read (EAGAIN, EINTR). pid (may be NULL): the sender's
-   process id as the kernel vouches for it (SCM_CREDENTIALS, on a socket with SO_PASSCRED), 0 when none came */
-static inline int broker_recv(int sock, uint8_t *buf, size_t cap, int replies, BrokerFrame *f, int *fd, int *pid) {
+   when the peer has gone (end of file), 2 when there was nothing to read (EAGAIN, EINTR) */
+static inline int broker_recv(int sock, uint8_t *buf, size_t cap, int replies, BrokerFrame *f, int *fd) {
     *fd = -1;
-    if (pid) *pid = 0;
     struct iovec io = {buf, cap};
-    union { struct cmsghdr h; char space[CMSG_SPACE(sizeof(int) * 4) + CMSG_SPACE(sizeof(struct ucred))]; } ctl;
+    union { struct cmsghdr h; char space[CMSG_SPACE(sizeof(int) * 4)]; } ctl;
     struct msghdr m;
     memset(&m, 0, sizeof m);
     m.msg_iov = &io, m.msg_iovlen = 1, m.msg_control = &ctl, m.msg_controllen = sizeof ctl;
@@ -423,12 +401,6 @@ static inline int broker_recv(int sock, uint8_t *buf, size_t cap, int replies, B
     if (n < 0) return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR ? 2 : 1;
     int fds = 0, bad = 0;
     for (struct cmsghdr *c = CMSG_FIRSTHDR(&m); c; c = CMSG_NXTHDR(&m, c)) {
-        if (c->cmsg_level == SOL_SOCKET && c->cmsg_type == SCM_CREDENTIALS && c->cmsg_len >= CMSG_LEN(sizeof(struct ucred))) {
-            struct ucred u;
-            memcpy(&u, CMSG_DATA(c), sizeof u);
-            if (pid) *pid = (int)u.pid;
-            continue;
-        }
         if (c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_RIGHTS) { bad = 1; continue; }
         const int count = (int)((c->cmsg_len - CMSG_LEN(0)) / sizeof(int));
         for (int i = 0; i < count; i++) {

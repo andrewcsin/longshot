@@ -7,8 +7,6 @@ running:
 - over a real SOCK_SEQPACKET socket pair: a frame with an fd beside it, a datagram larger than the buffer (MSG_TRUNC), two
   fds beside one frame (refused, both closed), a zero-length datagram with an fd (the channel done, the fd closed), the
   sender's pid vouched for by the kernel (SO_PASSCRED), the peer gone, and nothing to read;
-- host/json_keys.h: top-level keys decoded ("\\u0063md" is "cmd"), every malformed document refused (trailing text, a bad
-  escape, a lone surrogate, a control character, a leading zero, nesting too deep);
 - the type 3, a relay of one program's local socket until 2026-11-20 (mods' local IPC replaced it), reserved: named in no
   enum, served by neither broker, never reused;
 - what the broker opens: https links under its prefixes only (no dot segment, plain or encoded, and no encoded separator
@@ -222,43 +220,6 @@ static void socketpair_frames(void) {
     close(sv[0]);
     CHECK("the peer gone", broker_recv(sv[1], buf, sizeof buf, 0, &f, &fd, NULL) == 1);
     close(sv[1]);
-}
-
-static int top(const char *json) {
-    JsonKey k[8];
-    return json_top(json, strlen(json), k, 8);
-}
-static void json(void) {
-    JsonKey k[8];
-    CHECK("json object", top("{\"a\":1,\"b\":[1,2,{\"c\":null}],\"d\":\"x\"}") == 3);
-    CHECK("json empty object", top("{}") == 0 && top(" { } ") == 0);
-    CHECK("json escape decoded", json_top("{\"\\u0063md\":1}", 14, k, 8) == 1 && !strcmp(k[0].key, "cmd"));
-    CHECK("json surrogate pair", top("{\"\\ud83d\\ude00\":1}") == 1);
-    CHECK("json lone surrogate", top("{\"\\ud83d\":1}") == -1 && top("{\"\\ude00\":1}") == -1);
-    CHECK("json trailing text", top("{\"a\":1} x") == -1 && top("{\"a\":1}{}") == -1);
-    CHECK("json not an object", top("[1]") == -1 && top("\"a\"") == -1 && top("") == -1);
-    CHECK("json bad escape", top("{\"a\\q\":1}") == -1);
-    CHECK("json control character", top("{\"a\nb\":1}") == -1);
-    CHECK("json leading zero", top("{\"a\":01}") == -1 && top("{\"a\":-0.5e+3}") == 1);
-    CHECK("json trailing comma", top("{\"a\":1,}") == -1 && top("{\"a\":[1,]}") == -1);
-    CHECK("json unclosed", top("{\"a\":[1,2}") == -1 && top("{\"a\":\"x}") == -1);
-    char deep[200] = "{\"a\":";
-    for (int i = 0; i < 40; i++) strcat(deep, "[");
-    for (int i = 0; i < 40; i++) strcat(deep, "]");
-    strcat(deep, "}");
-    CHECK("json too deep", top(deep) == -1);
-    CHECK("json bom", top("\xEF\xBB\xBF{\"a\":1}") == 1);
-    int first = -1;
-    const char *twice = "{\"cmd\":1,\"cmd\":2}";
-    CHECK("json key twice", json_key_count(twice, strlen(twice), "cmd", k, 8, &first) == 2 && first == 0);
-    char longkey[160] = "{\"cmd";
-    for (int i = 0; i < 80; i++) strcat(longkey, "x");
-    strcat(longkey, "\":1}");
-    CHECK("json long key never equals", json_key_count(longkey, strlen(longkey), "cmd", k, 8, NULL) == 0 && k[0].long_key);
-    char many[600] = "{";
-    for (int i = 0; i < 20; i++) snprintf(many + strlen(many), sizeof many - strlen(many), "%s\"k%d\":1", i ? "," : "", i);
-    strcat(many, ",\"cmd\":2}");
-    CHECK("json more keys than looked at", json_key_count(many, strlen(many), "cmd", k, 8, NULL) == -1);
 }
 
 static void policy(void) {
@@ -568,7 +529,6 @@ int main(int argc, char **argv) {
     windows_messages();
     framing();
     socketpair_frames();
-    json();
     policy();
     tree();
     curl_status();

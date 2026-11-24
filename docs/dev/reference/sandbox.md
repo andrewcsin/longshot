@@ -304,8 +304,7 @@ and leaves something broken (a pad, a driver's cache) is what `HOS_SANDBOX=0` is
 
 ## For contributors
 
-- `host/sandbox_plan.h`: the decisions, plain C (whether, the ABI plan, the rules, the seccomp filter); `host/json_keys.h`,
-  the strict JSON reading the broker's checks use.
+- `host/sandbox_plan.h`: the decisions, plain C (whether, the ABI plan, the rules, the seccomp filter).
 - `host/sandbox_win_plan.h`: Windows' decisions, plain C (the relaunch, the grants and their record, the pipe's name and
   permissions, the confined game's environment); `host/sandbox_windows.c` applies them; `host/broker_windows.c` is the
   broker there and the client's side; `tests/test_sandbox_windows.py` builds the plan on any host and reads the sources.

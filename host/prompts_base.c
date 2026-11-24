@@ -55,7 +55,7 @@ int hos_prompts_base_at(const HosPromptsBase *b, uint64_t off, void *dst, uint64
     const uint8_t *p = b->runs;
     for (uint32_t r = 0; r < b->nruns; r++) {
         const uint64_t o = rd32(p), len = rd32(p + 4);
-        if (off >= o && off + n <= o + len) {
+        if (off >= o && n <= len && off - o <= len - n) {   /* (off + n would wrap for an off near 2^64) */
             memcpy(dst, p + 8 + (off - o), (size_t)n);
             return 1;
         }

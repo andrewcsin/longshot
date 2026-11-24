@@ -56,6 +56,8 @@ int main(int argc, char **argv) {
     }
     unsigned char one;
     if (hos_prompts_base_at(&base, base.size, &one, 1)) return 2;   /* (past the file: nothing) */
+    unsigned char two[2];
+    if (hos_prompts_base_at(&base, UINT64_MAX, two, 2) || hos_prompts_base_at(&base, 0, two, UINT64_MAX)) return 2;   /* (an end past 2^64: nothing) */
     qsort(runs, n, sizeof *runs, run_cmp);
     FILE *out = fopen(argv[4], "wb");
     HosPatch *p = out ? hos_patch_begin(out, &base, runs, n) : NULL;

@@ -6,9 +6,6 @@
 //! - [`crate::post::Sink`], [`crate::world::Sink`]: the post-process passes and the world layer, for the renderer;
 //! - [`Audio`]: the mods' mix goes out through `game_audio_mix`, which the host's mixer calls after its own frame;
 //! - [`crate::reader::RomfsReader`]: `content.read`.
-//!
-//! No sound decoder is given: the C decoded Ogg with stb_vorbis, which this tree does not have; WAV is decoded by the
-//! audio service itself, and an Ogg sound is refused with the decoder's absence as its reason.
 
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
@@ -129,6 +126,7 @@ pub fn hosts() -> Hosts {
         world: Some(Arc::new(crate::world::Sink)),
         audio: Some(Arc::new(Audio)),
         decode: None,
+        streams: None,
         reader: Some(Arc::new(crate::reader::RomfsReader::default())),
     }
 }

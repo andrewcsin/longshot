@@ -1,184 +1,104 @@
-//! The mods' sounds below the API (audio_mix.c, audio_groups.c; ported from untested C): their decoding, their voices
-//! and the mods' bus, mixed into the game's output after the game's own mix; and the game's own sound groups as the
-//! mods change them.
+//! The mods' sounds below the API (`audio_mix.c`, `audio_groups.c`, ported): their decoding, their voices and the
+//! mods' bus, mixed into the game's output after the game's own mix; and the game's own sound groups as the mods change
+//! them ([`groups`]).
 //!
 //! Three threads touch it, under one lock held only for a few entries at a time (never across a decode or a file
-//! read): the main thread (the API), the decoding thread (made at the first load, every mod's), and the host's mixer
-//! thread ([`Mixer::mix`], [`Mixer::groups_frame`]). With no voice, a mix is one atomic load.
+//! read):
 //!
-//! WAV (PCM 8, 16, 24, 32 bits, 32-bit float, extensible) is decoded here; Ogg Vorbis by the host's decoder
-//! ([`AudioDecode`]). Not ported: streaming (a `stream` sound is decoded whole, within the file limit).
+//! - **the main thread** (the API): loads, plays, a voice's parameters, its place each frame.
+//! - **the decoding thread** (`lsmod-audio`, made at the first load, every mod's): it decodes the files loaded whole
+//!   (WAV here, Ogg Vorbis by the host's [`AudioDecode`]) with no lock held, then hands the samples to the sound,
+//!   charging its mod's bytes. It also runs the streamed voices: a streamed sound keeps its file's bytes
+//!   (`Arc<[u8]>`, counted against its mod) and each of its voices gets a stream, a decoder of its own
+//!   ([`AudioStreams`]) and a ring of [`RING_MS`]. The thread opens them (a voice waits for its first block), tops
+//!   each ring up [`STREAM_BLOCK`] frames at a time with the decoder taken out of the table and no lock held, rewinds a
+//!   looping one at its end, and frees a stream whose voice has ended. With a stream live it wakes every 10 ms, and
+//!   when the mixer has used half a ring.
+//! - **the host's mixer thread** ([`Mixer::mix`], [`Mixer::groups_frame`]): each voice resampled once from its
+//!   sound's own rate by its pitch (linear, as the C), its gains ramped across the frame so a change does not click (a
+//!   stopped voice fades out over one), through its low pass and into its mod's reverb when it has them ([`dsp`]: the
+//!   game's mixer's filters), then the bus and the game's frame through one limiter. A streamed voice reads its ring by
+//!   the frame's number; a ring run dry gives silence and keeps its place (counted: [`Mixer::stream_underruns`]).
+//!   Nothing is allocated or freed there: a voice that ends is only marked so, and the main thread sweeps it.
+//!
+//! With no voice of any mod, no reverb ringing and the limiter at rest, a mix is one atomic load.
 
-use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{Sender, channel};
-use std::sync::{Arc, Mutex};
+pub mod decode;
+pub mod dsp;
+pub mod groups;
+mod ring;
 
-use super::host::AudioDecode;
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+pub use decode::{Pcm, RATE_MAX, RATE_MIN, decode_wav, to16, wav_down_to_two};
+pub use groups::{DUCKS, FADE_MAX as GROUP_FADE_MAX, GROUPS};
+
+use super::host::{AudioDecode, AudioStreams, StreamDecoder, StreamInfo};
+use dsp::{Biquad, ReverbParams};
+use ring::Ring;
 
 /// The output's rate.
 pub const RATE: u32 = 48_000;
 /// Sounds a mod holds at once.
 pub const SOUNDS_PER_MOD: usize = 64;
-/// Voices a mod plays at once.
+/// Voices a mod plays at once (or that wait for their sound).
 pub const VOICES_PER_MOD: usize = 32;
-/// Memory a mod's decoded sounds hold.
+/// Memory a mod's sounds hold: decoded 16-bit samples, and a streamed sound's file and its voices' rings.
 pub const BYTES_PER_MOD: usize = 32 << 20;
-/// One file's bytes.
+/// One file's bytes, decoded whole.
 pub const FILE_MAX: usize = 16 << 20;
+/// One streamed file's bytes (Ogg Vorbis: 10 minutes at 400 kbit/s).
+pub const STREAM_FILE_MAX: usize = 32 << 20;
+/// Voices of streamed sounds a mod plays at once.
+pub const STREAMS_PER_MOD: usize = 8;
+/// Voices of streamed sounds, every mod's.
+pub const STREAMS: usize = 64;
+/// A streamed voice's ring: this many milliseconds of its sound, decoded ahead.
+pub const RING_MS: u64 = 1500;
+/// Frames the decoding thread decodes into a ring at a time.
+pub const STREAM_BLOCK: usize = 4096;
+/// Every mod's sounds together.
+pub const SOUNDS: usize = 512;
 /// Every mod's voices.
 pub const VOICES: usize = 128;
-/// The bus's limiter: the peak it holds the sum under.
+/// Mods that hold sounds at once.
+pub const OWNERS: usize = 64;
+/// Files waiting to be decoded, every mod's.
+pub const QUEUE: usize = 64;
+/// The frames mixed in one block ([`Mixer::mix`] takes longer frames a block at a time).
+pub const FRAMES_MAX: usize = 1024;
+/// The bus's limiter: the peak it holds the sum under (-0.18 dBFS).
 pub const LIMIT: f32 = 0.98;
-/// Mods with a reverb at once.
+/// Mods with a reverb at once (each ~160 KB, made at its first voice with one, given back with the mod).
 pub const REVERBS: usize = 8;
-/// Ducks standing at once, every mod's.
-pub const DUCKS: usize = 32;
-/// Seconds a fade, an attack or a release may take.
-pub const GROUP_FADE_MAX: f64 = 30.0;
-/// The game's groups: music, effects, voices.
-pub const GROUPS: usize = 3;
+/// A voice's low pass's lowest cutoff, Hz.
+pub const LOWPASS_MIN: f64 = 20.0;
+/// Its highest.
+pub const LOWPASS_MAX: f64 = 20_000.0;
 
-/// A decoded sound: interleaved stereo floats at [`RATE`].
-#[derive(Debug, Clone, PartialEq)]
-pub struct Pcm {
-    /// The frames, interleaved left and right.
-    pub samples: Arc<[f32]>,
+/// How a file is to be decoded.
+#[derive(Clone)]
+pub enum Codec {
+    /// Whole, on the decoding thread: a WAV file here, an Ogg Vorbis one by the host's decoder (told apart by its
+    /// first bytes, `RIFF` or `OggS`, whatever its name).
+    Whole(Option<Arc<dyn AudioDecode>>),
+    /// Streamed: an Ogg Vorbis file kept as it is, each voice of it decoded as it plays.
+    Stream(Option<Arc<dyn AudioStreams>>),
 }
 
-impl Pcm {
-    fn frames(&self) -> usize {
-        self.samples.len() / 2
-    }
-}
-
-fn le16(b: &[u8], at: usize) -> Option<u16> {
-    Some(u16::from_le_bytes(b.get(at..at + 2)?.try_into().ok()?))
-}
-
-fn le32(b: &[u8], at: usize) -> Option<u32> {
-    Some(u32::from_le_bytes(b.get(at..at + 4)?.try_into().ok()?))
-}
-
-/// A WAV file's samples, as stereo floats at [`RATE`] (more than 2 channels mixed down to 2; resampled linearly).
-pub fn decode_wav(data: &[u8]) -> Result<Vec<f32>, String> {
-    if data.get(0..4) != Some(b"RIFF") || data.get(8..12) != Some(b"WAVE") {
-        return Err("not a WAV file".into());
-    }
-    let (mut fmt, mut body) = (None, None);
-    let mut at = 12;
-    while at + 8 <= data.len() {
-        let id = &data[at..at + 4];
-        let n = le32(data, at + 4).ok_or("a broken chunk")? as usize;
-        let chunk = data.get(at + 8..(at + 8).saturating_add(n).min(data.len())).ok_or("a broken chunk")?;
-        match id {
-            b"fmt " => fmt = Some(chunk),
-            b"data" => body = Some(chunk),
-            _ => {}
-        }
-        at = at + 8 + n + (n & 1);
-    }
-    let fmt = fmt.ok_or("no fmt chunk")?;
-    let body = body.ok_or("no data chunk")?;
-    let mut tag = le16(fmt, 0).ok_or("a short fmt chunk")?;
-    let channels = usize::from(le16(fmt, 2).ok_or("a short fmt chunk")?);
-    let rate = le32(fmt, 4).ok_or("a short fmt chunk")?;
-    let bits = le16(fmt, 14).ok_or("a short fmt chunk")?;
-    if tag == 0xFFFE {
-        tag = le16(fmt, 24).ok_or("a short extensible fmt chunk")?;
-    }
-    if channels == 0 || !(8000..=192_000).contains(&rate) {
-        return Err(format!("{channels} channels at {rate} Hz"));
-    }
-    let width = usize::from(bits / 8);
-    let read = |s: &[u8]| -> Option<f32> {
-        Some(match (tag, bits) {
-            (1, 8) => (f32::from(s[0]) - 128.0) / 128.0,
-            (1, 16) => f32::from(i16::from_le_bytes([s[0], s[1]])) / 32768.0,
-            (1, 24) => (i32::from_le_bytes([0, s[0], s[1], s[2]]) >> 8) as f32 / 8_388_608.0,
-            (1, 32) => i32::from_le_bytes([s[0], s[1], s[2], s[3]]) as f32 / 2_147_483_648.0,
-            (3, 32) => f32::from_le_bytes([s[0], s[1], s[2], s[3]]),
-            _ => return None,
-        })
-    };
-    if width == 0 || read(&[0; 4]).is_none() {
-        return Err(format!("a WAV of format {tag} and {bits} bits, which no mod's sound is"));
-    }
-    let frames = body.len() / (width * channels);
-    let mut stereo = Vec::with_capacity(frames * 2);
-    for f in 0..frames {
-        let s = |c: usize| read(&body[(f * channels + c) * width..]).unwrap_or(0.0);
-        let (l, r) = if channels == 1 {
-            (s(0), s(0))
-        } else {
-            // (more than 2 channels: the others mixed into both sides)
-            let (mut l, mut r) = (s(0), s(1));
-            for c in 2..channels {
-                l += s(c) * 0.5;
-                r += s(c) * 0.5;
-            }
-            (l, r)
-        };
-        stereo.push(l.clamp(-1.0, 1.0));
-        stereo.push(r.clamp(-1.0, 1.0));
-    }
-    Ok(resample(&stereo, rate))
-}
-
-/// Stereo frames at `rate` made [`RATE`]'s, by straight lines between samples.
-#[must_use]
-pub fn resample(stereo: &[f32], rate: u32) -> Vec<f32> {
-    if rate == RATE || stereo.len() < 4 {
-        return stereo.to_vec();
-    }
-    let n = stereo.len() / 2;
-    let out_n = (n as u64 * u64::from(RATE) / u64::from(rate)) as usize;
-    let step = f64::from(rate) / f64::from(RATE);
-    let mut out = Vec::with_capacity(out_n * 2);
-    for i in 0..out_n {
-        let x = i as f64 * step;
-        let k = (x as usize).min(n - 1);
-        let t = (x - k as f64) as f32;
-        let k2 = (k + 1).min(n - 1);
-        for c in 0..2 {
-            out.push(stereo[2 * k + c] * (1.0 - t) + stereo[2 * k2 + c] * t);
-        }
-    }
-    out
-}
-
-/// Where a sound at `at` is heard from a camera at `eye` looking at `target`: its gain (1 up to `near` metres, falling
-/// as near / distance beyond it, to 0 at `far`, faded over the last quarter before it) and its side (the sine of its
-/// angle off the view to the right).
-#[must_use]
-pub fn spatial(eye: [f64; 3], target: [f64; 3], at: [f64; 3], near: f64, far: f64) -> (f64, f64) {
-    let d = [at[0] - eye[0], at[1] - eye[1], at[2] - eye[2]];
-    let dist = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
-    let mut gain = if dist <= near { 1.0 } else { near / dist };
-    if dist >= far {
-        gain = 0.0;
-    } else if dist > far * 0.75 {
-        gain *= (far - dist) / (far * 0.25);
-    }
-    // (the view's right on the ground plane: forward x up)
-    let f = [target[0] - eye[0], 0.0, target[2] - eye[2]];
-    let fl = (f[0] * f[0] + f[2] * f[2]).sqrt();
-    let pan = if fl < 1e-9 || dist < 1e-9 {
-        0.0
-    } else {
-        let right = [-f[2] / fl, 0.0, f[0] / fl];
-        ((d[0] * right[0] + d[2] * right[2]) / dist).clamp(-1.0, 1.0)
-    };
-    (gain.clamp(0.0, 1.0), pan)
-}
-
-/// A sound's state.
+/// A sound's state, as the API tells it.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SoundState {
     /// Waiting for its decode.
     Loading,
-    /// Decoded.
-    Ready(Pcm),
+    /// Ready to play.
+    Ready {
+        /// Its length in seconds (`None`: a streamed file whose last page says none).
+        seconds: Option<f64>,
+    },
     /// Not decoded, and why.
     Failed(String),
 }
@@ -194,473 +114,1274 @@ pub struct Play {
     pub pitch: f64,
     /// Played again from the start at its end.
     pub looped: bool,
-    /// Placed in the world: its gain and side given each frame.
+    /// Placed in the world: its gain and side given each frame ([`Mixer::place`]; 1 and 0 until then).
     pub placed: bool,
-    /// Its low pass's cutoff, Hz; 0 none.
+    /// Its low pass's cutoff, Hz ([`LOWPASS_MIN`] to [`LOWPASS_MAX`]); 0 none.
     pub lowpass: f64,
-    /// Its mod's reverb's room, 0 to 1.
+    /// Its mod's reverb's room, 0 (small) to 1 (a hall).
     pub room: f64,
-    /// Its send to the reverb, 0 to 1 (0 none).
+    /// Its send to its mod's reverb, 0 to 1 (0 none).
     pub wet: f64,
+}
+
+impl Default for Play {
+    fn default() -> Self {
+        Self { volume: 1.0, pan: 0.0, pitch: 1.0, looped: false, placed: false, lowpass: 0.0, room: 0.5, wet: 0.0 }
+    }
+}
+
+/// One of a voice's parameters changed ([`Mixer::voice_set`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum VoiceSet {
+    /// Its volume, 0 to 2.
+    Volume(f64),
+    /// Its side, -1 to 1.
+    Pan(f64),
+    /// Its pitch, 0.25 to 4.
+    Pitch(f64),
+}
+
+// ---- the tables ----
+
+/// A streamed sound's file and how to open it.
+#[derive(Clone)]
+struct StreamFile {
+    file: Arc<[u8]>,
+    info: StreamInfo,
+    opener: Arc<dyn AudioStreams>,
+}
+
+enum Loaded {
+    Loading,
+    Pcm(Pcm),
+    Stream(StreamFile),
+    Failed(String),
+}
+
+struct Sound {
+    owner: String,
+    /// Its path in its mod's folder, for the log.
+    path: String,
+    /// Loaded streamed.
+    stream: bool,
+    loaded: Loaded,
+    /// The bytes charged to its owner.
+    bytes: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VState {
+    /// Its sound loads, or its stream's first block is not in yet.
+    Waiting,
+    Playing,
+    /// Stopped: faded out over the next frame, then ended.
+    Fading,
+    /// Ended: swept by the main thread.
+    Ended,
 }
 
 struct Voice {
     owner: String,
     sound: u64,
-    play: Play,
+    state: VState,
+    /// In its sound's frames.
     pos: f64,
-    place_gain: f64,
-    place_pan: f64,
-    ended: bool,
-    lp: [f32; 2],
+    volume: f32,
+    pan: f32,
+    pitch: f32,
+    looped: bool,
+    placed: bool,
+    place_gain: f32,
+    place_pan: f32,
+    /// The gains the last frame ended at.
+    cur: [f32; 2],
+    /// No frame yet: no ramp from silence.
+    fresh: bool,
+    stream: bool,
+    lowpass: f32,
+    lp: Biquad,
+    lp_z: [[f32; 2]; 2],
+    wet: f32,
 }
 
-struct Sound {
+impl Voice {
+    fn live(&self) -> bool {
+        self.state != VState::Ended
+    }
+
+    fn heard(&self) -> bool {
+        matches!(self.state, VState::Waiting | VState::Playing)
+    }
+
+    /// Its effects from now (a new low pass starts at rest; one it had keeps its state).
+    fn effects(&mut self, lowpass: f64, wet: f64) {
+        let cut = if lowpass > 0.0 { clampf(lowpass, LOWPASS_MIN, LOWPASS_MAX) } else { 0.0 };
+        if cut > 0.0 && self.lowpass <= 0.0 {
+            self.lp_z = [[0.0; 2]; 2];
+        }
+        self.lowpass = cut;
+        if cut > 0.0 {
+            self.lp = Biquad::lowpass(f64::from(cut), f64::from(RATE));
+        }
+        self.wet = clampf(wet, 0.0, 1.0);
+    }
+}
+
+/// A mod's reverb: [`dsp::Reverb`] at the room the last of its voices gave, its voices' sends summed into `send` each
+/// frame; it rings on after the last for its decay (the mixer's gate stays open for its tail).
+struct RevSlot {
+    dsp: dsp::Reverb,
+    room: f32,
+    send: [[f32; FRAMES_MAX]; 2],
+    /// Samples it rings on for.
+    tail: i64,
+    ringing: bool,
+}
+
+/// A reverb's parameters for its room (0 small, 1 a hall), wet only (its dry is the voices' own).
+fn room_params(room: f32) -> ReverbParams {
+    let room = f64::from(room);
+    ReverbParams {
+        room: 0.0,
+        room_hf: 0.0,
+        refl: -1000.0,
+        reverb: 0.0,
+        hf_ratio: 0.83,
+        diffusion: 100.0,
+        density: 100.0,
+        hf_ref: 5000.0,
+        dry: 0.0,
+        decay_ns: ((0.3 + 4.7 * room * room) * 1e9) as i64,
+        refl_delay_ns: ((0.005 + 0.025 * room) * 1e9) as i64,
+        late_delay_ns: ((0.01 + 0.03 * room) * 1e9) as i64,
+    }
+}
+
+impl RevSlot {
+    fn new() -> Box<Self> {
+        Box::new(Self {
+            dsp: dsp::Reverb::new(room_params(0.5)),
+            room: 0.5,
+            send: [[0.0; FRAMES_MAX]; 2],
+            tail: 0,
+            ringing: false,
+        })
+    }
+
+    fn set_room(&mut self, room: f64) {
+        self.room = clampf(room, 0.0, 1.0);
+        self.dsp.params = room_params(self.room);
+    }
+}
+
+struct Owner {
+    /// Its Sound volume, a gain 0 to 1.
+    volume: f32,
+    /// The bytes its sounds and rings hold.
+    bytes: usize,
+    reverb: Option<Box<RevSlot>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SPhase {
+    /// Waiting for its decoder and ring (the decoding thread makes them).
+    New,
+    Live,
+}
+
+/// A streamed voice's decoder and ring, by its voice's id.
+struct Stream {
     owner: String,
-    state: SoundState,
+    sound: u64,
+    looped: bool,
+    phase: SPhase,
+    /// Its file, from its sound once that is ready.
+    file: Option<StreamFile>,
+    /// Its decoder: taken out while the decoding thread works on it.
+    dec: Option<Box<dyn StreamDecoder>>,
+    /// The decoding thread works on it with the lock let go.
+    busy: bool,
+    ring: Option<Ring>,
+    /// Its ring's, charged to its owner.
     bytes: usize,
 }
 
-/// A small Schroeder reverb: four combs and two all-passes a side.
-struct Reverb {
-    combs: Vec<(Vec<f32>, usize)>,
-    alls: Vec<(Vec<f32>, usize)>,
-    room: f32,
+struct Job {
+    sound: u64,
+    /// The file's bytes, or why it could not be read.
+    bytes: Result<Vec<u8>, String>,
+    codec: Codec,
 }
 
-impl Reverb {
-    fn new(room: f64) -> Self {
-        let combs = [1557, 1617, 1491, 1422, 1580, 1640, 1514, 1445].iter().map(|n| (vec![0.0; *n], 0)).collect();
-        let alls = [556, 441, 579, 464].iter().map(|n| (vec![0.0; *n], 0)).collect();
-        Self { combs, alls, room: room as f32 }
-    }
+type Buf = [[f32; FRAMES_MAX]; 2];
 
-    fn process(&mut self, input: f32, side: usize) -> f32 {
-        let fb = 0.7 + 0.28 * self.room;
-        let mut out = 0.0;
-        for (buf, i) in self.combs.iter_mut().skip(side * 4).take(4) {
-            let y = buf[*i];
-            buf[*i] = input + y * fb;
-            *i = (*i + 1) % buf.len();
-            out += y;
-        }
-        for (buf, i) in self.alls.iter_mut().skip(side * 2).take(2) {
-            let y = buf[*i];
-            buf[*i] = out + y * 0.5;
-            *i = (*i + 1) % buf.len();
-            out = y - out * 0.5;
-        }
-        out * 0.25
-    }
+/// The mixer thread's own buffers, made once.
+struct Bufs {
+    bus: Buf,
+    voice: Buf,
+    wet: Buf,
 }
 
-#[derive(Default)]
-struct Groups {
-    gain: [f64; GROUPS],
-    target: [f64; GROUPS],
-    step: [f64; GROUPS],
-    ducks: BTreeMap<u32, (f64, f64, f64)>,
-    duck_gain: f64,
-    next_duck: u32,
-    release: f64,
-}
-
-#[derive(Default)]
 struct State {
+    owners: BTreeMap<String, Owner>,
     sounds: BTreeMap<u64, Sound>,
     voices: BTreeMap<u64, Voice>,
-    volumes: BTreeMap<String, f64>,
-    reverbs: BTreeMap<String, Reverb>,
+    streams: BTreeMap<u64, Stream>,
+    queue: VecDeque<Job>,
+    decoding: bool,
+    /// A stream wants the decoding thread now (a new one, a ring half used).
+    kick: bool,
+    thread: bool,
     next: u64,
-    limiter: f32,
-    groups: Groups,
+    bytes_cap: usize,
+    underruns: u64,
+    bufs: Box<Bufs>,
+}
+
+impl State {
+    fn id(&mut self) -> u64 {
+        self.next += 1;
+        self.next
+    }
+
+    /// Voices not ended, and reverbs ringing: the mixer's gate.
+    fn live(&self) -> usize {
+        self.voices.values().filter(|v| v.live()).count()
+            + self.owners.values().filter(|o| o.reverb.as_ref().is_some_and(|r| r.ringing)).count()
+    }
+
+    /// Whether the stream of voice `k` has no voice left.
+    fn orphan(&self, k: u64) -> bool {
+        !self.voices.get(&k).is_some_and(|v| v.live() && v.stream)
+    }
+
+    /// Bytes given back to an owner.
+    fn give_back(&mut self, owner: &str, bytes: usize) {
+        if let Some(o) = self.owners.get_mut(owner) {
+            o.bytes = o.bytes.saturating_sub(bytes);
+        }
+    }
+
+    /// A stream's entry taken out, its ring's bytes given back: what to free once the lock is let go.
+    fn stream_free(&mut self, k: u64) -> Option<Stream> {
+        let st = self.streams.remove(&k)?;
+        self.give_back(&st.owner, st.bytes);
+        Some(st)
+    }
+
+    /// The owner's reverb for a voice that sends `wet` to it at `room`: made of `spare` (taken) when it has none.
+    fn reverb_for(&mut self, owner: &str, room: f64, wet: f64, spare: &mut Option<Box<RevSlot>>) -> Result<(), String> {
+        // (a NaN is none too)
+        if wet.is_nan() || wet <= 0.0 {
+            return Ok(());
+        }
+        let others = self.owners.iter().filter(|(k, o)| k.as_str() != owner && o.reverb.is_some()).count();
+        let Some(o) = self.owners.get_mut(owner) else { return Err("the mod's audio is gone".into()) };
+        if o.reverb.is_none() {
+            if others >= REVERBS {
+                return Err(format!("{REVERBS} mods have a reverb already: no room for another's"));
+            }
+            o.reverb = Some(spare.take().unwrap_or_else(RevSlot::new));
+        }
+        if let Some(r) = o.reverb.as_mut() {
+            r.set_room(room);
+        }
+        Ok(())
+    }
+}
+
+/// `v` held to `[lo, hi]` (a NaN is `lo`), as an `f32`.
+fn clampf(v: f64, lo: f64, hi: f64) -> f32 {
+    (if v >= lo { v.min(hi) } else { lo }) as f32
+}
+
+struct Shared {
+    state: Mutex<State>,
+    work: Condvar,
+    /// Voices not ended and reverbs ringing (the mixer's gate).
+    live: AtomicUsize,
+    quit: AtomicBool,
+}
+
+impl Shared {
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn relive(&self, s: &State) {
+        self.live.store(s.live(), Ordering::Release);
+    }
 }
 
 /// The mods' mix: shared by the main thread, the decoding thread and the host's mixer thread.
 pub struct Mixer {
-    state: Mutex<State>,
-    voices: AtomicUsize,
+    shared: Arc<Shared>,
+    /// The limiter's gain, an `f32`'s bits (the mixer thread's own).
+    limiter: AtomicU32,
+    groups: Mutex<groups::Groups>,
     groups_on: AtomicBool,
-    decoder: Mutex<Option<Sender<(u64, Vec<u8>, bool)>>>,
 }
 
 impl Default for Mixer {
     fn default() -> Self {
-        let mut s = State { limiter: 1.0, ..State::default() };
-        s.groups.gain = [1.0; GROUPS];
-        s.groups.target = [1.0; GROUPS];
-        s.groups.duck_gain = 1.0;
-        Self { state: Mutex::new(s), voices: AtomicUsize::new(0), groups_on: AtomicBool::new(false), decoder: Mutex::new(None) }
+        let state = State {
+            owners: BTreeMap::new(),
+            sounds: BTreeMap::new(),
+            voices: BTreeMap::new(),
+            streams: BTreeMap::new(),
+            queue: VecDeque::new(),
+            decoding: false,
+            kick: false,
+            thread: false,
+            next: 0,
+            bytes_cap: BYTES_PER_MOD,
+            underruns: 0,
+            bufs: Box::new(Bufs {
+                bus: [[0.0; FRAMES_MAX]; 2],
+                voice: [[0.0; FRAMES_MAX]; 2],
+                wet: [[0.0; FRAMES_MAX]; 2],
+            }),
+        };
+        Self {
+            shared: Arc::new(Shared {
+                state: Mutex::new(state),
+                work: Condvar::new(),
+                live: AtomicUsize::new(0),
+                quit: AtomicBool::new(false),
+            }),
+            limiter: AtomicU32::new(1f32.to_bits()),
+            groups: Mutex::new(groups::Groups::default()),
+            groups_on: AtomicBool::new(false),
+        }
     }
 }
 
+impl Drop for Mixer {
+    fn drop(&mut self) {
+        // (the decoding thread holds the tables, not the mixer: told to end)
+        self.shared.quit.store(true, Ordering::Release);
+        let _held = self.shared.lock();
+        self.shared.work.notify_all();
+    }
+}
+
+fn warn(owner: &str, what: &str, why: &str) {
+    host_sys::log::warn(&format!("mods: {owner}: longshot/audio: {what}: {why}"));
+}
+
+// ---- the decoding thread ----
+
+/// A file decoded whole (told apart by its first bytes) within `left` bytes.
+fn decode_whole(bytes: &[u8], left: usize, decoder: Option<&dyn AudioDecode>) -> Result<Pcm, String> {
+    if bytes.starts_with(b"RIFF") {
+        return decode_wav(bytes, left);
+    }
+    if !bytes.starts_with(b"OggS") {
+        return Err("neither a WAV file (RIFF) nor an Ogg Vorbis file (OggS)".into());
+    }
+    let d = decoder.ok_or("no Ogg Vorbis decoder in this build")?;
+    let p = d.decode(bytes, left)?;
+    if !(1..=2).contains(&p.channels) || !(RATE_MIN..=RATE_MAX).contains(&p.rate) || p.frames() == 0 {
+        return Err(format!("an Ogg Vorbis file of {} channels at {} Hz and {} frames", p.channels, p.rate, p.frames()));
+    }
+    if p.bytes() > left {
+        return Err(format!("it decodes to {} bytes, more than the {left} the mod has left", p.bytes()));
+    }
+    Ok(p)
+}
+
+/// A streamed file checked within `left` bytes: kept, with what its decoder says it holds.
+fn stream_check(bytes: Vec<u8>, left: usize, opener: Option<&Arc<dyn AudioStreams>>) -> Result<StreamFile, String> {
+    if !bytes.starts_with(b"OggS") {
+        return Err("a streamed sound is an Ogg Vorbis file (OggS)".into());
+    }
+    if bytes.len() > left {
+        return Err(format!("its file is {} bytes, more than the {left} the mod has left", bytes.len()));
+    }
+    let opener = opener.ok_or("no Ogg Vorbis decoder in this build")?;
+    let file: Arc<[u8]> = bytes.into();
+    let info = opener.open(Arc::clone(&file))?.info();
+    if !(1..=2).contains(&info.channels) || !(RATE_MIN..=RATE_MAX).contains(&info.rate) {
+        return Err(format!(
+            "an Ogg Vorbis file of {} channels at {} Hz: 1 or 2 channels, {RATE_MIN} to {RATE_MAX} Hz",
+            info.channels, info.rate
+        ));
+    }
+    Ok(StreamFile { file, info, opener: Arc::clone(opener) })
+}
+
+/// One queued file decoded (or, streamed, checked and kept) with the lock let go, then handed to its sound under it.
+fn decode_job<'a>(sh: &'a Shared, g: MutexGuard<'a, State>, job: Job) -> MutexGuard<'a, State> {
+    // (what the mod has left of its bytes now: a decode past it is refused before its samples are made)
+    let owner = g.sounds.get(&job.sound).map(|s| s.owner.clone());
+    let left = owner.as_ref().and_then(|o| g.owners.get(o)).map_or(0, |o| g.bytes_cap.saturating_sub(o.bytes));
+    let cap = g.bytes_cap;
+    drop(g);
+    let Job { sound, bytes, codec } = job;
+    let made = match (&owner, bytes, codec) {
+        (None, _, _) => Err(String::new()),
+        (Some(_), Err(why), _) => Err(why),
+        (Some(_), Ok(bytes), Codec::Whole(d)) => decode_whole(&bytes, left, d.as_deref()).map(Loaded::Pcm),
+        (Some(_), Ok(bytes), Codec::Stream(o)) => stream_check(bytes, left, o.as_ref()).map(Loaded::Stream),
+    };
+    let mut g = sh.lock();
+    let mut drop_later = None;
+    let mut log = None;
+    let alive = owner.as_ref().is_some_and(|o| g.owners.contains_key(o)) && g.sounds.contains_key(&sound);
+    if let (true, Some(owner)) = (alive, owner) {
+        let size = match &made {
+            Ok(Loaded::Pcm(p)) => p.bytes(),
+            Ok(Loaded::Stream(f)) => f.file.len(),
+            _ => 0,
+        };
+        let held = g.owners.get(&owner).map_or(0, |o| o.bytes);
+        let loaded = match made {
+            Err(why) => Loaded::Failed(why),
+            Ok(l) if held + size > cap => {
+                // (another of its sounds came first)
+                drop_later = Some(l);
+                Loaded::Failed(format!("the mod holds {} MB of sound already", cap >> 20))
+            }
+            Ok(l) => {
+                if let Some(o) = g.owners.get_mut(&owner) {
+                    o.bytes += size;
+                }
+                l
+            }
+        };
+        if let Some(s) = g.sounds.get_mut(&sound) {
+            if let Loaded::Failed(why) = &loaded {
+                log = Some((owner, s.path.clone(), why.clone()));
+            } else {
+                s.bytes = size;
+            }
+            s.loaded = loaded;
+        }
+    } else {
+        // (released, or its mod gone, while it was decoded)
+        drop_later = made.ok();
+    }
+    g.decoding = false;
+    drop(g);
+    drop(drop_later);
+    if let Some((owner, path, why)) = log {
+        warn(&owner, &path, &why);
+    }
+    sh.lock()
+}
+
+/// A stream's voice ended (when it still has one) and its entry freed outside the lock; `why` logged.
+fn stream_end<'a>(sh: &'a Shared, mut g: MutexGuard<'a, State>, k: u64, why: Option<String>) -> MutexGuard<'a, State> {
+    if let Some(v) = g.voices.get_mut(&k)
+        && v.stream
+    {
+        v.state = VState::Ended;
+    }
+    let st = g.stream_free(k);
+    sh.relive(&g);
+    drop(g);
+    if let (Some(st), Some(why)) = (&st, why) {
+        warn(&st.owner, "a streamed voice", &why);
+    }
+    drop(st);
+    sh.lock()
+}
+
+/// A new stream's decoder and ring made; one that cannot have them (its sound failed or went, its decoder, the mod's
+/// memory) ends its voice.
+fn stream_open<'a>(sh: &'a Shared, mut g: MutexGuard<'a, State>, k: u64) -> MutexGuard<'a, State> {
+    let Some(sound) = g.streams.get(&k).filter(|st| st.file.is_none()).map(|st| st.sound) else {
+        return stream_open_file(sh, g, k);
+    };
+    // (its file, from its sound once that is ready: a voice played while its sound loads waits)
+    let file = match g.sounds.get(&sound).map(|s| &s.loaded) {
+        Some(Loaded::Loading) => return g,
+        Some(Loaded::Stream(f)) => Some(f.clone()),
+        _ => None,
+    };
+    let Some(file) = file else { return stream_end(sh, g, k, None) };
+    if let Some(st) = g.streams.get_mut(&k) {
+        st.file = Some(file);
+    }
+    stream_open_file(sh, g, k)
+}
+
+fn stream_open_file<'a>(sh: &'a Shared, mut g: MutexGuard<'a, State>, k: u64) -> MutexGuard<'a, State> {
+    let Some(st) = g.streams.get_mut(&k) else { return g };
+    let Some(file) = st.file.clone() else { return g };
+    st.busy = true;
+    drop(g);
+    let dec = file.opener.open(Arc::clone(&file.file));
+    let info = dec.as_ref().map_or(file.info, |d| d.info());
+    let bytes = Ring::bytes_for(info.channels, info.rate);
+    let ring = dec.is_ok().then(|| Ring::new(info.channels, info.rate));
+    let mut g = sh.lock();
+    let Some(st) = g.streams.get_mut(&k) else { return g };
+    st.busy = false;
+    let owner = st.owner.clone();
+    let held = g.owners.get(&owner).map(|o| o.bytes);
+    let why = match (&dec, held) {
+        (Err(e), _) => Some(format!("its decoder cannot be opened: {e}")),
+        (Ok(_), Some(held)) if held + bytes > g.bytes_cap => Some(format!(
+            "the mod holds {} MB of sound already: no room for a streamed voice's {} KB ring",
+            g.bytes_cap >> 20,
+            bytes >> 10
+        )),
+        _ => None,
+    };
+    if why.is_some() || held.is_none() || g.orphan(k) {
+        let g = stream_end(sh, g, k, why);
+        drop((dec, ring));
+        return g;
+    }
+    if let (Some(st), Ok(dec), Some(ring)) = (g.streams.get_mut(&k), dec, ring) {
+        st.dec = Some(dec);
+        st.ring = Some(ring);
+        st.bytes = bytes;
+        st.phase = SPhase::Live;
+    }
+    if let Some(o) = g.owners.get_mut(&owner) {
+        o.bytes += bytes;
+    }
+    g
+}
+
+/// A block decoded into a live stream's ring with the lock let go: whether it took one (more may fit).
+fn stream_fill<'a>(
+    sh: &'a Shared,
+    mut g: MutexGuard<'a, State>,
+    k: u64,
+    block: &mut Vec<i16>,
+) -> (MutexGuard<'a, State>, bool) {
+    let Some(st) = g.streams.get_mut(&k) else { return (g, false) };
+    let Some(want) = st.ring.as_ref().and_then(Ring::wants) else { return (g, false) };
+    let Some(mut dec) = st.dec.take() else { return (g, false) };
+    st.busy = true;
+    let looped = st.looped;
+    drop(g);
+    block.clear();
+    let mut got = dec.read(block, want).unwrap_or(0);
+    if got == 0 && looped && dec.rewind().is_ok() {
+        // (from the start again)
+        block.clear();
+        got = dec.read(block, want).unwrap_or(0);
+    }
+    let mut g = sh.lock();
+    let Some(st) = g.streams.get_mut(&k) else { return (g, false) };
+    st.busy = false;
+    st.dec = Some(dec);
+    if let Some(ring) = st.ring.as_mut() {
+        let n = (got.min(want) * ring.channels()).min(block.len());
+        ring.push(&block[..n]);
+        if got == 0 {
+            // (its end, or a loop whose start gives nothing: it ends there)
+            ring.end = Some(ring.wpos);
+        }
+    }
+    (g, got > 0)
+}
+
+/// Every stream seen to: new ones opened, live ones topped up, those whose voice ended freed.
+fn streams_service<'a>(sh: &'a Shared, mut g: MutexGuard<'a, State>, block: &mut Vec<i16>) -> MutexGuard<'a, State> {
+    let keys: Vec<u64> = g.streams.keys().copied().collect();
+    for k in keys {
+        let Some((busy, phase)) = g.streams.get(&k).map(|st| (st.busy, st.phase)) else { continue };
+        if busy {
+            continue;
+        }
+        if g.orphan(k) {
+            let st = g.stream_free(k);
+            drop(g);
+            drop(st);
+            g = sh.lock();
+            continue;
+        }
+        if phase == SPhase::New {
+            g = stream_open(sh, g, k);
+        }
+        for _ in 0..64 {
+            if g.orphan(k) || !g.streams.get(&k).is_some_and(|s| s.phase == SPhase::Live) {
+                break;
+            }
+            let (g2, more) = stream_fill(sh, g, k, block);
+            g = g2;
+            if !more {
+                break;
+            }
+        }
+    }
+    g
+}
+
+fn decode_main(sh: &Shared) {
+    let mut block = Vec::with_capacity(STREAM_BLOCK * 2);
+    let mut g = sh.lock();
+    loop {
+        // (with a stream live it wakes every 10 ms, and when the mixer has used half a ring; else only for a file)
+        while g.queue.is_empty() && g.streams.is_empty() && !sh.quit.load(Ordering::Acquire) {
+            g = sh.work.wait(g).unwrap_or_else(PoisonError::into_inner);
+        }
+        if g.queue.is_empty() && !g.kick && !sh.quit.load(Ordering::Acquire) {
+            g = sh.work.wait_timeout(g, Duration::from_millis(10)).unwrap_or_else(PoisonError::into_inner).0;
+        }
+        if sh.quit.load(Ordering::Acquire) {
+            return;
+        }
+        g.kick = false;
+        if let Some(job) = g.queue.pop_front() {
+            g.decoding = true;
+            g = decode_job(sh, g, job);
+        }
+        g = streams_service(sh, g, &mut block);
+    }
+}
+
+// ---- the mixer thread ----
+
+/// A voice's gains now: its volume, its mod's, its place's; its side by pan, its place's added. Mono: equal power,
+/// scaled so the middle is 1 on each side; stereo: a balance.
+fn gains_of(v: &Voice, channels: usize, owner_volume: f32) -> [f32; 2] {
+    let vol = if v.state == VState::Fading {
+        0.0
+    } else {
+        v.volume * owner_volume * if v.placed { v.place_gain } else { 1.0 }
+    };
+    let pan = (v.pan + if v.placed { v.place_pan } else { 0.0 }).clamp(-1.0, 1.0);
+    if channels == 1 {
+        let t = (pan + 1.0) * std::f32::consts::FRAC_PI_4;
+        let (l, r) = (std::f32::consts::SQRT_2 * t.cos(), std::f32::consts::SQRT_2 * t.sin());
+        [vol * l.min(1.0), vol * r.min(1.0)]
+    } else {
+        [vol * if pan > 0.0 { 1.0 - pan } else { 1.0 }, vol * if pan < 0.0 { 1.0 + pan } else { 1.0 }]
+    }
+}
+
+/// What a voice reads its frames from.
+enum Source<'a> {
+    Pcm(&'a Pcm),
+    Ring(&'a mut Ring),
+}
+
+/// One voice into `out` for `frames`: resampled by `step` (linear), its gains ramped from `v.cur` to `want`. Whether
+/// it reached its end. A ring run dry gives silence for the rest of the frame and keeps its place.
+fn mix_frames(
+    v: &mut Voice,
+    src: Source<'_>,
+    frames: usize,
+    step: f64,
+    want: [f32; 2],
+    out: &mut Buf,
+    underruns: &mut u64,
+) -> bool {
+    let cur = v.cur;
+    let mut pos = v.pos;
+    let mut ended = false;
+    let put = |out: &mut Buf, i: usize, pa: &[i16], pb: &[i16], t: f32| {
+        let k = (i + 1) as f32 / frames as f32;
+        let g = [cur[0] + (want[0] - cur[0]) * k, cur[1] + (want[1] - cur[1]) * k];
+        let lerp = |a: i16, b: i16| (f32::from(a) + (f32::from(b) - f32::from(a)) * t) * (1.0 / 32768.0);
+        if pa.len() == 1 {
+            let x = lerp(pa[0], pb[0]);
+            out[0][i] += x * g[0];
+            out[1][i] += x * g[1];
+        } else {
+            out[0][i] += lerp(pa[0], pb[0]) * g[0];
+            out[1][i] += lerp(pa[1], pb[1]) * g[1];
+        }
+    };
+    match src {
+        Source::Pcm(p) => {
+            let ch = usize::from(p.channels.max(1));
+            let n = p.frames();
+            for i in 0..frames {
+                if pos >= n as f64 {
+                    if !v.looped || n == 0 {
+                        ended = true;
+                        break;
+                    }
+                    pos %= n as f64;
+                }
+                let a = pos as usize;
+                let b = if a + 1 < n {
+                    a + 1
+                } else if v.looped {
+                    0
+                } else {
+                    a
+                };
+                let t = (pos - a as f64) as f32;
+                put(out, i, &p.samples[a * ch..(a + 1) * ch], &p.samples[b * ch..(b + 1) * ch], t);
+                pos += step;
+            }
+        }
+        Source::Ring(r) => {
+            for i in 0..frames {
+                let a = pos as u64;
+                if r.end.is_some_and(|e| a >= e) {
+                    ended = true;
+                    break;
+                }
+                let b = if r.end.is_some_and(|e| a + 1 >= e) { a } else { a + 1 };
+                if b >= r.wpos {
+                    // (not decoded yet: silence for the rest of the frame, its place kept)
+                    *underruns += 1;
+                    break;
+                }
+                let t = (pos - a as f64) as f32;
+                put(out, i, r.frame(a), r.frame(b), t);
+                pos += step;
+            }
+            r.need = pos as u64;
+        }
+    }
+    v.pos = pos;
+    ended
+}
+
 impl Mixer {
-    fn lock(&self) -> std::sync::MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.shared.lock()
     }
 
-    /// A mod's Sound volume (its settings row), a gain 0 to 1, from the next audio frame.
+    // ---- the mods ----
+
+    /// A mod's Sound volume (its settings row) changed: a gain 0 to 1, from the next audio frame. Nothing for a mod
+    /// that holds no sound (its first load takes it).
     pub fn set_volume(&self, owner: &str, volume: f64) {
-        self.lock().volumes.insert(owner.to_owned(), volume.clamp(0.0, 1.0));
+        if let Some(o) = self.lock().owners.get_mut(owner) {
+            o.volume = clampf(volume, 0.0, 1.0);
+        }
     }
 
-    /// What a mod holds now: sounds, voices, decoded bytes.
+    /// What a mod holds now: sounds, voices, bytes (decoded samples, streamed files, rings).
     #[must_use]
     pub fn usage(&self, owner: &str) -> (usize, usize, usize) {
         let s = self.lock();
-        let sounds: Vec<&Sound> = s.sounds.values().filter(|x| x.owner == owner).collect();
-        (sounds.len(), s.voices.values().filter(|v| v.owner == owner && !v.ended).count(), sounds.iter().map(|x| x.bytes).sum())
+        let sounds = s.sounds.values().filter(|x| x.owner == owner).count();
+        let voices = s.voices.values().filter(|v| v.owner == owner && v.live()).count();
+        (sounds, voices, s.owners.get(owner).map_or(0, |o| o.bytes))
     }
 
-    /// A file's bytes queued for decoding on the decoding thread: the sound's id.
-    pub fn load(self: &Arc<Self>, owner: &str, bytes: Vec<u8>, ogg: bool, decode: Option<Arc<dyn AudioDecode>>) -> Result<u64, String> {
-        let id = {
-            let mut s = self.lock();
-            if s.sounds.values().filter(|x| x.owner == owner).count() >= SOUNDS_PER_MOD {
-                return Err(format!("a mod holds at most {SOUNDS_PER_MOD} sounds at once: release one first"));
-            }
-            s.next += 1;
-            let id = s.next;
-            s.sounds.insert(id, Sound { owner: owner.to_owned(), state: SoundState::Loading, bytes: 0 });
-            id
-        };
-        let mut d = self.decoder.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if d.is_none() {
-            let (tx, rx) = channel::<(u64, Vec<u8>, bool)>();
-            let me = Arc::downgrade(self);
-            let host = decode.clone();
-            let made = std::thread::Builder::new().name("lsmod-audio".into()).spawn(move || {
-                for (id, bytes, ogg) in rx {
-                    let r = if ogg {
-                        host.as_ref().map_or_else(|| Err("no Ogg Vorbis decoder in this build".to_owned()), |h| h.decode(&bytes, RATE))
-                    } else {
-                        decode_wav(&bytes)
-                    };
-                    let Some(m) = me.upgrade() else { return };
-                    let mut s = m.lock();
-                    let owner = s.sounds.get(&id).map(|x| x.owner.clone());
-                    let Some(owner) = owner else { continue };
-                    let used: usize = s.sounds.values().filter(|x| x.owner == owner).map(|x| x.bytes).sum();
-                    let state = match r {
-                        Ok(samples) if used + samples.len() * 4 > BYTES_PER_MOD => {
-                            SoundState::Failed(format!("the mod's sounds would hold more than {} MB", BYTES_PER_MOD >> 20))
-                        }
-                        Ok(samples) => {
-                            if let Some(x) = s.sounds.get_mut(&id) {
-                                x.bytes = samples.len() * 4;
-                            }
-                            SoundState::Ready(Pcm { samples: samples.into() })
-                        }
-                        Err(why) => SoundState::Failed(why),
-                    };
-                    if let Some(x) = s.sounds.get_mut(&id) {
-                        x.state = state;
-                    }
-                }
-            });
+    /// Everything of a mod's given back: its voices stopped at once, its sounds' memory freed, its reverb gone (its
+    /// tail too), its queued decodes dropped. Its streams are freed by the decoding thread.
+    pub fn owner_gone(&self, owner: &str) {
+        let mut s = self.lock();
+        for v in s.voices.values_mut().filter(|v| v.owner == owner) {
+            v.state = VState::Ended;
+        }
+        let gone: Vec<u64> = s.sounds.iter().filter(|(_, x)| x.owner == owner).map(|(k, _)| *k).collect();
+        let sounds: Vec<Sound> = gone.iter().filter_map(|k| s.sounds.remove(k)).collect();
+        let (keep, jobs): (VecDeque<Job>, VecDeque<Job>) = s.queue.drain(..).partition(|j| !gone.contains(&j.sound));
+        s.queue = keep;
+        let o = s.owners.remove(owner);
+        s.voices.retain(|_, v| v.live());
+        self.shared.relive(&s);
+        drop(s);
+        drop((sounds, jobs, o));
+    }
+
+    // ---- sounds ----
+
+    /// A file's bytes (read by the API: at most [`FILE_MAX`], [`STREAM_FILE_MAX`] streamed; or why they could not be,
+    /// which the sound fails with) queued for the decoding thread: the sound's id, or why not (the mods using sound,
+    /// the mod's sounds, every mod's, the queue). `path` is for the log. `volume` is its mod's Sound volume, taken when
+    /// this is its first sound. Its state is [`SoundState::Loading`] until the thread is done with it.
+    pub fn load(
+        &self,
+        owner: &str,
+        path: &str,
+        volume: f64,
+        bytes: Result<Vec<u8>, String>,
+        codec: Codec,
+    ) -> Result<u64, String> {
+        let mut s = self.lock();
+        if !s.owners.contains_key(owner) && s.owners.len() >= OWNERS {
+            return Err(format!("{OWNERS} mods use longshot/audio already: no room for another"));
+        }
+        if s.sounds.values().filter(|x| x.owner == owner).count() >= SOUNDS_PER_MOD {
+            return Err(format!("a mod holds at most {SOUNDS_PER_MOD} sounds at once: release one first"));
+        }
+        if s.queue.len() >= QUEUE {
+            return Err(format!("{QUEUE} files wait to be decoded already (every mod's): load it a little later"));
+        }
+        if s.sounds.len() >= SOUNDS {
+            return Err(format!("the mods hold {SOUNDS} sounds together: no room for another"));
+        }
+        if !s.thread {
+            let sh = Arc::clone(&self.shared);
+            let made = std::thread::Builder::new()
+                .name("lsmod-audio".into())
+                .stack_size(1 << 20)
+                .spawn(move || decode_main(&sh));
             if made.is_err() {
-                return Err("the decoding thread could not be made".into());
+                return Err("the audio thread could not be started".into());
             }
-            *d = Some(tx);
+            s.thread = true;
         }
-        if let Some(tx) = d.as_ref() {
-            let _ = tx.send((id, bytes, ogg));
-        }
+        let volume = clampf(volume, 0.0, 1.0);
+        s.owners.entry(owner.to_owned()).or_insert_with(|| Owner { volume, bytes: 0, reverb: None });
+        let id = s.id();
+        let stream = matches!(codec, Codec::Stream(_));
+        let sound = Sound { owner: owner.to_owned(), path: path.to_owned(), stream, loaded: Loaded::Loading, bytes: 0 };
+        s.sounds.insert(id, sound);
+        s.queue.push_back(Job { sound: id, bytes, codec });
+        self.shared.work.notify_all();
         Ok(id)
     }
 
-    /// A sound's state; `None` once released.
+    /// A sound's state; `None` once released (or its mod gone).
     #[must_use]
     pub fn sound_state(&self, id: u64) -> Option<SoundState> {
-        self.lock().sounds.get(&id).map(|s| s.state.clone())
+        let s = self.lock();
+        Some(match &s.sounds.get(&id)?.loaded {
+            Loaded::Loading => SoundState::Loading,
+            Loaded::Pcm(p) => SoundState::Ready { seconds: Some(p.seconds()) },
+            Loaded::Stream(f) => SoundState::Ready {
+                seconds: f.info.frames.filter(|n| *n > 0).map(|n| n as f64 / f64::from(f.info.rate.max(1))),
+            },
+            Loaded::Failed(why) => SoundState::Failed(why.clone()),
+        })
     }
 
-    /// A sound released: its voices end, its memory is freed.
+    /// A sound released: its voices end, its memory is freed (now, or when its decode ends).
     pub fn sound_release(&self, id: u64) {
         let mut s = self.lock();
-        s.sounds.remove(&id);
+        let Some(x) = s.sounds.remove(&id) else { return };
+        s.give_back(&x.owner, x.bytes);
         for v in s.voices.values_mut().filter(|v| v.sound == id) {
-            v.ended = true;
+            v.state = VState::Ended;
         }
+        s.voices.retain(|_, v| v.live());
+        self.shared.relive(&s);
+        drop(s);
+        drop(x);
     }
 
-    /// A voice of a sound: its id; `Err` with why (limits, a reverb no room for).
+    // ---- voices ----
+
+    /// A voice of a sound: its id, or why not (the mod's voices or streamed voices, every mod's, a reverb no room
+    /// for). A sound that loads gets a voice that waits for it; one that failed, a voice that has ended. A voice of a
+    /// streamed sound waits until the decoding thread has made its decoder and ring and decoded its first block.
     pub fn play(&self, sound: u64, p: Play) -> Result<u64, String> {
+        // (a mod's reverb, made out of the lock in case this is its first voice with one: dropped when not used)
+        let mut spare = (p.wet > 0.0).then(RevSlot::new);
         let mut s = self.lock();
-        let Some(owner) = s.sounds.get(&sound).map(|x| x.owner.clone()) else { return Err("the sound was released".into()) };
-        s.voices.retain(|_, v| !v.ended);
+        let r = self.play_locked(&mut s, sound, p, &mut spare);
+        drop(s);
+        drop(spare);
+        r
+    }
+
+    fn play_locked(&self, s: &mut State, sound: u64, p: Play, spare: &mut Option<Box<RevSlot>>) -> Result<u64, String> {
+        let Some(x) = s.sounds.get(&sound) else { return Err("the sound was released".into()) };
+        let (owner, stream) = (x.owner.clone(), x.stream);
+        let ready = matches!(x.loaded, Loaded::Pcm(_) | Loaded::Stream(_));
+        if matches!(x.loaded, Loaded::Failed(_)) {
+            // (a voice that has ended: an id no entry has)
+            return Ok(s.id());
+        }
+        s.voices.retain(|_, v| v.live());
         if s.voices.values().filter(|v| v.owner == owner).count() >= VOICES_PER_MOD {
-            return Err(format!("a mod plays at most {VOICES_PER_MOD} voices at once"));
+            return Err(format!("a mod plays at most {VOICES_PER_MOD} voices at once: stop one first"));
         }
         if s.voices.len() >= VOICES {
-            return Err(format!("the mods play {VOICES} voices already"));
+            return Err(format!("the mods play {VOICES} voices together: no room for another"));
         }
-        if p.wet > 0.0 && !s.reverbs.contains_key(&owner) {
-            if s.reverbs.len() >= REVERBS {
-                return Err(format!("{REVERBS} mods have a reverb already"));
+        if stream {
+            let mine = s.streams.iter().filter(|(k, st)| st.owner == owner && !s.orphan(**k)).count();
+            if mine >= STREAMS_PER_MOD {
+                return Err(format!(
+                    "a mod plays at most {STREAMS_PER_MOD} voices of streamed sounds at once: stop one first"
+                ));
             }
-            s.reverbs.insert(owner.clone(), Reverb::new(p.room));
+            if s.streams.len() >= STREAMS {
+                return Err(format!("the mods play {STREAMS} streamed voices together: no room for another"));
+            }
         }
-        s.next += 1;
-        let id = s.next;
-        let failed = matches!(s.sounds.get(&sound).map(|x| &x.state), Some(SoundState::Failed(_)));
-        s.voices.insert(id, Voice { owner, sound, play: p, pos: 0.0, place_gain: 1.0, place_pan: 0.0, ended: failed, lp: [0.0; 2] });
-        self.voices.store(s.voices.len(), Ordering::Release);
+        s.reverb_for(&owner, p.room, p.wet, spare)?;
+        let id = s.id();
+        let mut v = Voice {
+            owner: owner.clone(),
+            sound,
+            state: if ready && !stream { VState::Playing } else { VState::Waiting },
+            pos: 0.0,
+            volume: clampf(p.volume, 0.0, 2.0),
+            pan: clampf(p.pan, -1.0, 1.0),
+            pitch: clampf(p.pitch, 0.25, 4.0),
+            looped: p.looped,
+            placed: p.placed,
+            place_gain: 1.0,
+            place_pan: 0.0,
+            cur: [0.0; 2],
+            fresh: true,
+            stream,
+            lowpass: 0.0,
+            lp: Biquad::default(),
+            lp_z: [[0.0; 2]; 2],
+            wet: 0.0,
+        };
+        v.effects(p.lowpass, p.wet);
+        s.voices.insert(id, v);
+        if stream {
+            let st = Stream {
+                owner,
+                sound,
+                looped: p.looped,
+                phase: SPhase::New,
+                file: None,
+                dec: None,
+                busy: false,
+                ring: None,
+                bytes: 0,
+            };
+            s.streams.insert(id, st);
+            s.kick = true;
+            self.shared.work.notify_all();
+        }
+        self.shared.relive(s);
         Ok(id)
     }
 
     /// Whether a voice plays (or waits for its sound).
     #[must_use]
     pub fn playing(&self, voice: u64) -> bool {
-        self.lock().voices.get(&voice).is_some_and(|v| !v.ended)
+        self.lock().voices.get(&voice).is_some_and(Voice::heard)
     }
 
-    /// A voice changed: `false` when it has ended.
-    pub fn voice_set(&self, voice: u64, f: impl FnOnce(&mut Play)) -> bool {
+    /// A voice's parameter changed, its gains ramped over the next audio frame: `false` when it has ended.
+    pub fn voice_set(&self, voice: u64, what: VoiceSet) -> bool {
         let mut s = self.lock();
-        let Some(v) = s.voices.get_mut(&voice).filter(|v| !v.ended) else { return false };
-        f(&mut v.play);
-        let (owner, wet, room) = (v.owner.clone(), v.play.wet, v.play.room);
-        if wet > 0.0 && !s.reverbs.contains_key(&owner) && s.reverbs.len() < REVERBS {
-            s.reverbs.insert(owner.clone(), Reverb::new(room));
-        }
-        if let Some(r) = s.reverbs.get_mut(&owner) {
-            r.room = room as f32;
+        let Some(v) = s.voices.get_mut(&voice).filter(|v| v.heard()) else { return false };
+        match what {
+            VoiceSet::Volume(x) => v.volume = clampf(x, 0.0, 2.0),
+            VoiceSet::Pan(x) => v.pan = clampf(x, -1.0, 1.0),
+            VoiceSet::Pitch(x) => v.pitch = clampf(x, 0.25, 4.0),
         }
         true
     }
 
-    /// A placed voice's gain and side from where it is.
+    /// A voice's effects from now (as [`Play`]'s `lowpass`, `room`, `wet`; the reverb's room its mod's from now):
+    /// `Ok(false)` when it has ended, `Err` when it asks for a reverb its mod cannot have ([`REVERBS`] mods have one).
+    pub fn voice_effects(&self, voice: u64, lowpass: f64, room: f64, wet: f64) -> Result<bool, String> {
+        let mut spare = (wet > 0.0).then(RevSlot::new);
+        let mut s = self.lock();
+        let Some(owner) = s.voices.get(&voice).filter(|v| v.heard()).map(|v| v.owner.clone()) else { return Ok(false) };
+        let r = s.reverb_for(&owner, room, wet, &mut spare);
+        if r.is_ok()
+            && let Some(v) = s.voices.get_mut(&voice)
+        {
+            v.effects(lowpass, wet);
+        }
+        drop(s);
+        drop(spare);
+        r.map(|()| true)
+    }
+
+    /// A voice's gain (0 to 1) and side (-1 to 1) from where it is (each frame); it is a placed voice from now on.
+    /// `false` when it has ended.
     pub fn place(&self, voice: u64, gain: f64, pan: f64) -> bool {
         let mut s = self.lock();
-        let Some(v) = s.voices.get_mut(&voice).filter(|v| !v.ended) else { return false };
-        v.place_gain = gain;
-        v.place_pan = pan;
+        let Some(v) = s.voices.get_mut(&voice).filter(|v| v.heard()) else { return false };
+        v.placed = true;
+        v.place_gain = clampf(gain, 0.0, 1.0);
+        v.place_pan = clampf(pan, -1.0, 1.0);
         true
     }
 
-    /// A voice stopped: `false` when it had ended.
+    /// A voice stopped, faded out over one audio frame: `false` when it had ended.
     pub fn stop(&self, voice: u64) -> bool {
         let mut s = self.lock();
-        let Some(v) = s.voices.get_mut(&voice).filter(|v| !v.ended) else { return false };
-        v.ended = true;
+        let Some(v) = s.voices.get_mut(&voice).filter(|v| v.heard()) else { return false };
+        // (nothing heard yet: nothing to fade)
+        v.state = if v.state == VState::Waiting { VState::Ended } else { VState::Fading };
+        self.shared.relive(&s);
         true
     }
 
-    /// Everything of a mod's given back: its voices stopped, its sounds freed, its reverb gone.
-    pub fn owner_gone(&self, owner: &str) {
-        let mut s = self.lock();
-        s.sounds.retain(|_, x| x.owner != owner);
-        s.voices.retain(|_, v| v.owner != owner);
-        s.reverbs.remove(owner);
-        self.voices.store(s.voices.len(), Ordering::Release);
-    }
+    // ---- the output ----
 
     /// The mods' voices mixed into the game's frames (interleaved 16-bit, `channels` a frame: the mods' bus goes to
-    /// the first two), each through its low pass and its mod's reverb, then the bus's limiter. With no voice: nothing.
+    /// the first two), each through its low pass and into its mod's reverb when it has them, then the bus and the
+    /// game's frame through one limiter (fast attack, ~50 ms release, the sum held under [`LIMIT`]): the game's own
+    /// samples are only scaled while the sum would pass it. At rest: one atomic load (and the limiter's).
     pub fn mix(&self, pcm: &mut [i16], channels: usize) {
-        if self.voices.load(Ordering::Acquire) == 0 || channels < 2 {
+        if channels < 2 {
             return;
         }
+        let at_rest = f32::from_bits(self.limiter.load(Ordering::Relaxed)) >= 1.0;
+        if self.shared.live.load(Ordering::Acquire) == 0 && at_rest {
+            return;
+        }
+        for block in pcm.chunks_mut(FRAMES_MAX * channels) {
+            self.mix_block(block, channels);
+        }
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn mix_block(&self, pcm: &mut [i16], channels: usize) {
         let frames = pcm.len() / channels;
-        let mut s = self.lock();
-        let mut bus = vec![0f32; frames * 2];
-        let mut sends: BTreeMap<String, Vec<f32>> = BTreeMap::new();
-        let State { sounds, voices, volumes, reverbs, limiter, .. } = &mut *s;
-        for v in voices.values_mut().filter(|v| !v.ended) {
-            let Some(Sound { state: SoundState::Ready(p), .. }) = sounds.get(&v.sound) else { continue };
-            let n = p.frames();
-            if n == 0 {
-                v.ended = true;
+        let mut g = self.lock();
+        let s = &mut *g;
+        let Bufs { bus, voice: vbuf, wet: wetbuf } = &mut *s.bufs;
+        for c in bus.iter_mut() {
+            c[..frames].fill(0.0);
+        }
+        let mut stream_wants = false;
+        for (vid, v) in &mut s.voices {
+            if !v.live() {
                 continue;
             }
-            let vol = volumes.get(&v.owner).copied().unwrap_or(1.0) * v.play.volume * if v.play.placed { v.place_gain } else { 1.0 };
-            let pan = if v.play.placed { (v.play.pan + v.place_pan).clamp(-1.0, 1.0) } else { v.play.pan };
-            let (gl, gr) = ((vol * (1.0 - pan).min(1.0)) as f32, (vol * (1.0 + pan).min(1.0)) as f32);
-            let a = if v.play.lowpass > 0.0 { (1.0 - (-2.0 * std::f64::consts::PI * v.play.lowpass / f64::from(RATE)).exp()) as f32 } else { 1.0 };
-            let send = (v.play.wet > 0.0).then(|| sends.entry(v.owner.clone()).or_insert_with(|| vec![0.0; frames * 2]));
-            let mut send = send;
-            for f in 0..frames {
-                let k = v.pos as usize;
-                if k >= n {
-                    if v.play.looped {
-                        v.pos -= n as f64;
-                    } else {
-                        v.ended = true;
-                        break;
+            let effects = v.lowpass > 0.0 || v.wet > 0.0;
+            if effects {
+                for c in vbuf.iter_mut() {
+                    c[..frames].fill(0.0);
+                }
+            }
+            let volume = s.owners.get(&v.owner).map_or(1.0, |o| o.volume);
+            let Some(sound) = s.sounds.get(&v.sound) else {
+                v.state = VState::Ended;
+                continue;
+            };
+            let mut stream = if v.stream { s.streams.get_mut(vid) } else { None };
+            if v.state == VState::Waiting {
+                let ready = match &sound.loaded {
+                    Loaded::Failed(_) => {
+                        v.state = VState::Ended;
+                        continue;
+                    }
+                    Loaded::Loading => false,
+                    Loaded::Pcm(_) => !v.stream,
+                    Loaded::Stream(_) => {
+                        stream.as_ref().and_then(|st| st.ring.as_ref()).is_some_and(|r| r.wpos > 0 || r.end.is_some())
+                    }
+                };
+                if !ready {
+                    continue;
+                }
+                v.state = VState::Playing;
+            }
+            let (src, rate, ch) = match (&sound.loaded, stream.as_mut().and_then(|st| st.ring.as_mut())) {
+                (Loaded::Pcm(p), None) if !v.stream => (Source::Pcm(p), p.rate, usize::from(p.channels)),
+                (Loaded::Stream(f), Some(r)) => (Source::Ring(r), f.info.rate, usize::from(f.info.channels)),
+                _ => {
+                    // (a streamed voice whose stream is gone: it ends)
+                    v.state = VState::Ended;
+                    continue;
+                }
+            };
+            let want = gains_of(v, ch, volume);
+            if v.fresh {
+                v.cur = want;
+                v.fresh = false;
+            }
+            let step = f64::from(rate) / f64::from(RATE) * f64::from(v.pitch);
+            let out = if effects { &mut *vbuf } else { &mut *bus };
+            let ended = mix_frames(v, src, frames, step, want, out, &mut s.underruns);
+            if stream.as_ref().and_then(|st| st.ring.as_ref()).is_some_and(Ring::half_used) {
+                stream_wants = true;
+            }
+            v.cur = want;
+            if ended || v.state == VState::Fading {
+                v.state = VState::Ended;
+            }
+            if !effects {
+                continue;
+            }
+            // (a voice with effects: through its low pass, into the bus, and its send into its mod's reverb)
+            if v.lowpass > 0.0 {
+                for (c, z) in vbuf.iter_mut().zip(v.lp_z.iter_mut()) {
+                    v.lp.run(&mut c[..frames], z);
+                }
+            }
+            for (b, x) in bus.iter_mut().zip(vbuf.iter()) {
+                for k in 0..frames {
+                    b[k] += x[k];
+                }
+            }
+            let rv = if v.wet > 0.0 { s.owners.get_mut(&v.owner).and_then(|o| o.reverb.as_deref_mut()) } else { None };
+            if let Some(rv) = rv {
+                for (sd, x) in rv.send.iter_mut().zip(vbuf.iter()) {
+                    for k in 0..frames {
+                        sd[k] += x[k] * v.wet;
                     }
                 }
-                let k = (v.pos as usize).min(n - 1);
-                let t = (v.pos - k as f64) as f32;
-                let k2 = if k + 1 < n { k + 1 } else if v.play.looped { 0 } else { k };
-                let mut out = [0f32; 2];
-                for (c, o) in out.iter_mut().enumerate() {
-                    let x = p.samples[2 * k + c] * (1.0 - t) + p.samples[2 * k2 + c] * t;
-                    v.lp[c] += a * (x - v.lp[c]);
-                    *o = v.lp[c];
-                }
-                bus[2 * f] += out[0] * gl;
-                bus[2 * f + 1] += out[1] * gr;
-                if let Some(sd) = send.as_deref_mut() {
-                    sd[2 * f] += out[0] * gl * v.play.wet as f32;
-                    sd[2 * f + 1] += out[1] * gr * v.play.wet as f32;
-                }
-                v.pos += v.play.pitch;
+                // (it rings on for its decay after this frame, and a little more)
+                rv.tail = rv.dsp.params.decay_ns * i64::from(RATE) / 1_000_000_000 + i64::from(RATE / 10);
+                rv.ringing = true;
             }
         }
-        for (owner, sd) in sends {
-            if let Some(r) = reverbs.get_mut(&owner) {
-                for f in 0..frames {
-                    bus[2 * f] += r.process(sd[2 * f], 0);
-                    bus[2 * f + 1] += r.process(sd[2 * f + 1], 1);
+        // (the mods' reverbs, wet, onto the bus)
+        for rv in s.owners.values_mut().filter_map(|o| o.reverb.as_deref_mut()) {
+            if !rv.ringing {
+                continue;
+            }
+            {
+                let [wl, wr] = &mut *wetbuf;
+                let [sl, sr] = &rv.send;
+                rv.dsp.process(
+                    &[Some(&sl[..frames]), Some(&sr[..frames])],
+                    &mut [Some(&mut wl[..frames]), Some(&mut wr[..frames])],
+                    frames,
+                );
+            }
+            for (b, w) in bus.iter_mut().zip(wetbuf.iter()) {
+                for i in 0..frames {
+                    b[i] += w[i];
                 }
             }
-        }
-        // (the sum held under the limit: fast attack, a ~50 ms release; the game's samples scaled only while it would pass)
-        let release = 1.0 - (-1.0 / (0.05 * RATE as f32)).exp();
-        for f in 0..frames {
-            let mut out = [0f32; 2];
-            for c in 0..2 {
-                out[c] = f32::from(pcm[f * channels + c]) / 32768.0 + bus[2 * f + c];
+            for c in &mut rv.send {
+                c[..frames].fill(0.0);
             }
-            let peak = out[0].abs().max(out[1].abs());
-            let want = if peak * *limiter > LIMIT { LIMIT / peak } else { 1.0 };
-            *limiter = if want < *limiter { want } else { *limiter + (want - *limiter) * release };
-            for c in 0..2 {
-                pcm[f * channels + c] = (out[c] * *limiter * 32768.0).clamp(-32768.0, 32767.0) as i16;
+            rv.tail -= frames as i64;
+            if rv.tail <= 0 {
+                // (rung out: at rest, its lines cleared, so its next sound starts from silence)
+                rv.ringing = false;
+                rv.dsp.clear();
             }
         }
-        voices.retain(|_, v| !v.ended);
-        self.voices.store(voices.len(), Ordering::Release);
+        if stream_wants {
+            s.kick = true;
+        }
+        // (the limiter over the sum: fast attack (the frame's own peak), ~50 ms release (0.0004 a sample at 48 kHz),
+        // one gain for every channel so the picture does not move)
+        let mut lim = f32::from_bits(self.limiter.load(Ordering::Relaxed));
+        let mut x = [0f32; 8];
+        let used = channels.min(8);
+        for (i, f) in pcm.chunks_exact_mut(channels).enumerate() {
+            let mut peak = 0f32;
+            for c in 0..used {
+                x[c] = f32::from(f[c]) / 32768.0 + if c < 2 { bus[c][i] } else { 0.0 };
+                peak = peak.max(x[c].abs());
+            }
+            let want = if peak > LIMIT { LIMIT / peak } else { 1.0 };
+            lim = if want < lim { want } else { lim + (want - lim) * 0.0004 };
+            // (snapped to rest within 0.05 %: a float's step near 1 stalls the rise short of it)
+            if lim > 0.9995 && want >= 1.0 {
+                lim = 1.0;
+            }
+            for c in 0..used {
+                // (at rest with a silent bus, the game's sample comes back as it was)
+                f[c] = (x[c] * lim * 32768.0).clamp(-32768.0, 32767.0).round_ties_even() as i16;
+            }
+        }
+        self.limiter.store(lim.to_bits(), Ordering::Relaxed);
+        self.shared.relive(s);
+        drop(g);
+        if stream_wants {
+            // (a ring half used: topped up now, not at the decoding thread's next tick)
+            self.shared.work.notify_all();
+        }
     }
 
     // ---- the game's groups ----
 
-    /// A group's gain (0 to 1) from now, reached over `fade` seconds.
+    fn groups(&self) -> MutexGuard<'_, groups::Groups> {
+        self.groups.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// A group's gain (0 to 1) from now, reached over `fade` seconds (0: within the next audio frame).
     pub fn group_set(&self, group: usize, gain: f64, fade: f64) {
-        let mut s = self.lock();
-        let g = &mut s.groups;
-        if group >= GROUPS {
-            return;
-        }
-        g.target[group] = gain.clamp(0.0, 1.0);
-        g.step[group] = if fade > 0.0 { (g.target[group] - g.gain[group]).abs() / (fade * f64::from(RATE)) } else { f64::INFINITY };
-        self.groups_on.store(true, Ordering::Release);
+        let mut g = self.groups();
+        g.set(group, gain, fade);
+        self.groups_on.store(g.active(), Ordering::Release);
     }
 
     /// The gain a group is asked to be at.
     #[must_use]
     pub fn group_target(&self, group: usize) -> f64 {
-        self.lock().groups.target.get(group).copied().unwrap_or(1.0)
+        self.groups().target(group)
     }
 
-    /// A duck: the music held at `gain` while it stands; its id, `None` when [`DUCKS`] stand.
+    /// A duck: the music held at `gain` while it stands, reached over `attack`; its id, `None` when [`DUCKS`] stand.
     pub fn duck_add(&self, gain: f64, attack: f64, release: f64) -> Option<u32> {
-        let mut s = self.lock();
-        let g = &mut s.groups;
-        if g.ducks.len() >= DUCKS {
-            return None;
-        }
-        g.next_duck = g.next_duck.wrapping_add(1).max(1);
-        g.ducks.insert(g.next_duck, (gain.clamp(0.0, 1.0), attack, release));
-        self.groups_on.store(true, Ordering::Release);
-        Some(g.next_duck)
+        let mut g = self.groups();
+        let id = g.duck_add(gain, attack, release);
+        self.groups_on.store(g.active(), Ordering::Release);
+        id
     }
 
-    /// A duck gone: the music comes back over its release.
+    /// A duck gone: the music comes back over its release when it was the lowest.
     pub fn duck_remove(&self, id: u32) {
-        let mut s = self.lock();
-        if let Some((_, _, r)) = s.groups.ducks.remove(&id) {
-            s.groups.release = r;
-        }
+        let mut g = self.groups();
+        g.duck_remove(id);
+        self.groups_on.store(g.active(), Ordering::Release);
     }
 
     /// An audio frame of `frames` samples at [`RATE`]: each group's gain at its start and at its end (the music's with
-    /// the ducks in it), the fades moved on. `None` when every group is at 1 and stays there.
+    /// the ducks in it), the fades moved on. `None` when every group is at 1 and stays there: one atomic load.
     pub fn groups_frame(&self, frames: usize) -> Option<([f32; GROUPS], [f32; GROUPS])> {
         if !self.groups_on.load(Ordering::Acquire) {
             return None;
         }
-        let mut s = self.lock();
-        let g = &mut s.groups;
-        let mut start = [0f32; GROUPS];
-        let mut end = [0f32; GROUPS];
-        let duck_want = g.ducks.values().map(|d| d.0).fold(1.0, f64::min);
-        let duck_time = if duck_want < g.duck_gain { g.ducks.values().map(|d| d.1).fold(0.0, f64::max) } else { g.release };
-        let duck_step = if duck_time > 0.0 { 1.0 / (duck_time * f64::from(RATE)) } else { f64::INFINITY };
-        for i in 0..GROUPS {
-            let duck = if i == 0 { g.duck_gain } else { 1.0 };
-            start[i] = (g.gain[i] * duck) as f32;
-            let d = g.target[i] - g.gain[i];
-            let mv = (g.step[i] * frames as f64).min(d.abs());
-            g.gain[i] += mv * d.signum();
-        }
-        let dd = duck_want - g.duck_gain;
-        g.duck_gain += (duck_step * frames as f64).min(dd.abs()) * dd.signum();
-        for i in 0..GROUPS {
-            let duck = if i == 0 { g.duck_gain } else { 1.0 };
-            end[i] = (g.gain[i] * duck) as f32;
-        }
-        let rest = g.ducks.is_empty() && (g.duck_gain - 1.0).abs() < 1e-9 && g.gain.iter().zip(&g.target).all(|(a, b)| (a - 1.0).abs() < 1e-9 && (b - 1.0).abs() < 1e-9);
-        if rest {
-            self.groups_on.store(false, Ordering::Release);
-        }
-        Some((start, end))
+        let mut g = self.groups();
+        let r = g.frame(frames);
+        self.groups_on.store(g.active(), Ordering::Release);
+        r
     }
+
+    // ---- for tests ----
+
+    /// Whether no file is queued or being decoded and no streamed voice waits for its decoder.
+    #[must_use]
+    pub fn idle(&self) -> bool {
+        let s = self.lock();
+        s.queue.is_empty() && !s.decoding && s.streams.values().all(|st| !st.busy && st.phase != SPhase::New)
+    }
+
+    /// Whether every streamed voice's ring is full (or holds its sound's end) and none waits for its decoder; when
+    /// not, the decoding thread is woken.
+    #[must_use]
+    pub fn streams_settled(&self) -> bool {
+        let mut s = self.lock();
+        let settled = s.streams.iter().all(|(k, st)| {
+            !st.busy && st.phase != SPhase::New && (s.orphan(*k) || st.ring.as_ref().is_none_or(Ring::settled))
+        });
+        if !settled {
+            s.kick = true;
+            self.shared.work.notify_all();
+        }
+        settled
+    }
+
+    /// How many times a streamed voice's ring ran dry.
+    #[must_use]
+    pub fn stream_underruns(&self) -> u64 {
+        self.lock().underruns
+    }
+
+    /// The memory a mod's sounds may hold ([`BYTES_PER_MOD`] unless a test sets it lower), from the next load.
+    pub fn set_bytes_cap(&self, bytes: usize) {
+        self.lock().bytes_cap = bytes;
+    }
+}
+
+/// Where a sound at `at` is heard from a camera at `eye` looking at `target` (metres; y is up): its gain, 1 up to
+/// `near` metres, falling as near / distance beyond it and to 0 at `far` (faded over the last quarter of the way from
+/// near to far), and its side, the sine of its angle off the view to the right (-1 left, 1 right; 0 ahead, behind or
+/// on the eye).
+#[must_use]
+pub fn spatial(eye: [f64; 3], target: [f64; 3], at: [f64; 3], near: f64, far: f64) -> (f64, f64) {
+    let near = if near > 0.0 { near } else { 0.1 };
+    // (a NaN far is twice near too)
+    let far = if far > near { far } else { near * 2.0 };
+    let d = [at[0] - eye[0], at[1] - eye[1], at[2] - eye[2]];
+    let dist = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+    let mut gain = if dist <= near { 1.0 } else { near / dist };
+    let fade_from = far - (far - near) * 0.25;
+    if dist >= far {
+        gain = 0.0;
+    } else if dist > fade_from {
+        gain *= (far - dist) / (far - fade_from);
+    }
+    // (the view's right is forward x up, flattened to the ground, so a camera looking down still pans)
+    let (rx, rz) = (-(target[2] - eye[2]), target[0] - eye[0]);
+    let rl = (rx * rx + rz * rz).sqrt();
+    if rl.is_nan() || rl <= 1e-9 || dist.is_nan() || dist <= 1e-6 {
+        return (gain, 0.0);
+    }
+    let pan = (d[0] * rx / rl + d[2] * rz / rl) / dist;
+    (gain, pan.clamp(-1.0, 1.0))
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn wav16(rate: u32, samples: &[i16]) -> Vec<u8> {
-        let mut b = Vec::new();
-        b.extend_from_slice(b"RIFF");
-        b.extend_from_slice(&(36 + samples.len() as u32 * 2).to_le_bytes());
-        b.extend_from_slice(b"WAVEfmt ");
-        b.extend_from_slice(&16u32.to_le_bytes());
-        b.extend_from_slice(&1u16.to_le_bytes());
-        b.extend_from_slice(&1u16.to_le_bytes());
-        b.extend_from_slice(&rate.to_le_bytes());
-        b.extend_from_slice(&(rate * 2).to_le_bytes());
-        b.extend_from_slice(&2u16.to_le_bytes());
-        b.extend_from_slice(&16u16.to_le_bytes());
-        b.extend_from_slice(b"data");
-        b.extend_from_slice(&(samples.len() as u32 * 2).to_le_bytes());
-        for s in samples {
-            b.extend_from_slice(&s.to_le_bytes());
-        }
-        b
-    }
-
-    #[test]
-    fn a_mono_wav_is_made_stereo_at_the_outputs_rate() {
-        let out = decode_wav(&wav16(48_000, &[16384, -16384])).unwrap();
-        assert_eq!(out, vec![0.5, 0.5, -0.5, -0.5]);
-        let up = decode_wav(&wav16(24_000, &[0; 100])).unwrap();
-        assert_eq!(up.len(), 400);
-        assert!(decode_wav(b"nope").is_err());
-    }
-
-    #[test]
-    fn a_sound_ahead_is_centred_and_far_ones_fade() {
-        let (g, p) = spatial([0.0; 3], [0.0, 0.0, 1.0], [0.0, 0.0, 1.0], 2.0, 50.0);
-        assert_eq!((g, p), (1.0, 0.0));
-        let (g, _) = spatial([0.0; 3], [0.0, 0.0, 1.0], [0.0, 0.0, 60.0], 2.0, 50.0);
-        assert_eq!(g, 0.0);
-        let (_, p) = spatial([0.0; 3], [0.0, 0.0, 1.0], [-1.0, 0.0, 0.0], 2.0, 50.0);
-        assert!(p.abs() > 0.99);
-    }
-
-    #[test]
-    fn no_voice_leaves_the_games_frames_as_they_are() {
-        let m = Mixer::default();
-        let mut pcm = [100i16, -100, 7, 8];
-        m.mix(&mut pcm, 2);
-        assert_eq!(pcm, [100, -100, 7, 8]);
-        assert!(m.groups_frame(240).is_none());
-        m.group_set(0, 0.5, 0.0);
-        let (_, end) = m.groups_frame(240).unwrap();
-        assert!((end[0] - 0.5).abs() < 1e-6);
-    }
-}
+mod tests;

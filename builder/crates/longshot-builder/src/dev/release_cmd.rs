@@ -379,7 +379,7 @@ pub fn stored_zip(files: &[(&str, &[u8], u32)]) -> Vec<u8> {
 /// RecompLauncher, a shortcut or Steam it then opens no console window, and what it starts shares a hidden one
 /// (build-core's `hidden_console`); its output still reaches whoever reads its stdout (RecompLauncher's prepare). That
 /// one field changes: the image carries no signature, and Windows checks no checksum of a program.
-fn windowed(mut exe: Vec<u8>) -> Result<Vec<u8>, String> {
+pub(crate) fn windowed(mut exe: Vec<u8>) -> Result<Vec<u8>, String> {
     let u16_at = |b: &[u8], i: usize| b.get(i..i + 2).map(|s| u16::from_le_bytes([s[0], s[1]]));
     let pe = exe.get(0x3c..0x40).map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]) as usize);
     let pe = pe.filter(|&pe| exe.starts_with(b"MZ") && exe.get(pe..pe + 4) == Some(b"PE\0\0".as_slice()));

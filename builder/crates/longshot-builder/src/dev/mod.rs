@@ -16,7 +16,7 @@ use std::process::ExitCode;
 mod discover;
 mod lift_cmd;
 mod profile_cmd;
-mod release_cmd;
+pub(crate) mod release_cmd;
 mod release_deltas;
 mod site_hooks;
 mod sites_cmd;

@@ -79,7 +79,8 @@ pub const NATIVE_MODS: &[(&str, api::mods::ModCtor)] = &[
 static STARTED: AtomicBool = AtomicBool::new(false);
 
 /// The game side made: the core's engine callbacks installed on their sites, the host's parts worked out, the mods
-/// found (the loader's scan: the list, the resolve, the Mods tab's first rows) and their RomFS layers published, and
+/// found (the loader's scan: the list, the resolve, the Mods tab's first rows), their content modules run (the content
+/// stage) and their RomFS layers published with the files made of their parts (patches, member files, new packs), and
 /// the mod runtime's step added to the acquire phase (the runtime itself is made at its first run, on the game's main
 /// thread, and starts the mods the scan chose). Once, on the host's main thread, after the RomFS index is read and
 /// before the guest's first instruction, so the mods' files are served from the game's first read. 1, or 0 when it
@@ -99,7 +100,14 @@ pub extern "C" fn game_init() -> c_int {
     }
     let mut loader = api::loader::Loader::new(runtime::loader_config(&game_dir, &hosts));
     loader.scan();
-    loader.publish_layers(&content::layers::LAYERS, Some((&content::restbl::HostSizes, &game_dir.join("modcache"))));
+    // (the mods' content modules, before the layers: their outputs are served as the mods' own files)
+    let rom = content::merge::HostRom::new();
+    runtime::content_stage(&mut loader, &rom);
+    loader.publish_layers(
+        &content::layers::LAYERS,
+        Some(&rom),
+        Some((&content::restbl::HostSizes, &game_dir.join("modcache"))),
+    );
     mods_page::set_tab(loader.tab());
     runtime::prepare(runtime::Start { hosts, game_dir, loader });
     game_sites::phase::add(

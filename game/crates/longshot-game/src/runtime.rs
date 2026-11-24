@@ -218,22 +218,42 @@ fn save_storage_root() -> Option<PathBuf> {
     (Some(&saves) != paths::dir(Dir::User).as_ref()).then(|| saves.join("modstore"))
 }
 
-fn make(main: &MainThread, start: Start) -> Option<Runtime> {
-    let disk: Arc<dyn api::disk::Disk> = Arc::new(api::disk::OsDisk);
-    let options = crate::options::options();
+/// The services over the game's places: the mods' stores, the options file, the settings' switches. The runtime's,
+/// and the content stage's own.
+fn services_config() -> ServicesConfig {
     let user = paths::dir(Dir::User).unwrap_or_else(|| PathBuf::from("user"));
     let switches = system_table();
-    let services = Services::new(ServicesConfig {
-        disk: Arc::clone(&disk),
+    ServicesConfig {
+        disk: Arc::new(api::disk::OsDisk),
         storage_root: user.join("modstore"),
         save_storage_root: save_storage_root(),
         mods_list: paths::switch("HOS_MODS_LIST").filter(|s| !s.is_empty()),
         save_user: Box::new(crate::host::save_user),
-        options: Arc::clone(&options) as Arc<dyn api::settings::OptionsFile>,
+        options: crate::options::options() as Arc<dyn api::settings::OptionsFile>,
         setting_switch: Box::new(move |id, setting| {
             crate::mod_tests::setting_switch(id, setting).or_else(|| switches.setting_switch(id, setting))
         }),
-    });
+    }
+}
+
+/// The content stage, at `game_init` (the host's main thread, before the guest's first instruction): each loading
+/// mod's content module run in a runtime of its own, on services of the stage's own (`Loader::content_stage`). The
+/// declarations reach the runtime's services through the loader at its start. Nothing is made when no mod has a
+/// content module.
+pub fn content_stage(loader: &mut Loader, rom: &dyn content::merge::Rom) {
+    if !loader.has_content_modules() {
+        return;
+    }
+    let mut services = Services::new(services_config());
+    services.set_dev_mode(dev_mode());
+    let mut runner = script::ContentModules::new(script::NATIVES);
+    let n = loader.content_stage(&mut services, &mut runner, rom);
+    host_sys::log::info(&format!("game: the content stage ran ({n} mods' content added)"));
+}
+
+fn make(main: &MainThread, start: Start) -> Option<Runtime> {
+    let user = paths::dir(Dir::User).unwrap_or_else(|| PathBuf::from("user"));
+    let services = Services::new(services_config());
     services.set_hosts(start.hosts);
     crate::hosts::set_mixer(services.audio_mixer());
     services.set_dev_mode(dev_mode());

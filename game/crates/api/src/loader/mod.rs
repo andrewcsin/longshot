@@ -29,6 +29,7 @@
 
 pub mod list;
 pub mod resolve;
+pub mod stage;
 pub mod switch;
 pub mod tab;
 pub mod trust;
@@ -314,6 +315,8 @@ pub struct Row {
     pub root: Option<PathBuf>,
     /// The grants it started with.
     pub start_grants: Grants,
+    /// Its content stage's outputs (`modcache/content/<key>/`), served as its own files.
+    pub content_out: Option<PathBuf>,
     /// Its ExeFS patch files against the build's list (a mod of the emulators' layout with an `exefs` folder).
     pub exefs: Option<Exefs>,
     /// The hash of its own hook sites (`sha256:` and the hex of its `sites.toml`), a manifest mod that has them.
@@ -359,6 +362,7 @@ impl Row {
             switch_on: enabled,
             root: None,
             start_grants: Grants::default(),
+            content_out: None,
             exefs: None,
             code_hash: None,
             asks: false,
@@ -428,6 +432,8 @@ pub struct Loader {
     scanned: bool,
     /// The order and the switches at the start ([`Loader::changed`] compares with it).
     start_key: u64,
+    /// The content stage's declarations, each mod's, for the runtime's services ([`Loader::start`]).
+    content_kept: Vec<(ModId, content::plan::Content)>,
 }
 
 /// Why a mod with its own hook sites is held back while the game's build does not have them as they are now.
@@ -498,6 +504,7 @@ impl Loader {
             reload_key_was: false,
             scanned: false,
             start_key: KEY_NONE,
+            content_kept: Vec::new(),
         }
     }
 
@@ -812,33 +819,102 @@ impl Loader {
     }
 
     /// The start's RomFS layers (`content::layers`), published whole before the game's first open: each mod that
-    /// loads with a `romfs` folder is a layer, in the list's order (a mod lower in it wins a file two mods have), its
-    /// files and folders added. Links are left out (a mod's files are its own folder's; two links back up made the C's
-    /// walk endless). A package that loads with RomFS files is unpacked into the cache first (its folder is the one its
-    /// start uses then). Nothing is published when no mod has RomFS files. How many files were added. After
-    /// [`Loader::scan`]; `game_init` publishes [`content::layers::LAYERS`], tests a table of their own.
+    /// loads with files to serve is a layer, in the list's order (a mod lower in it wins a file two mods have). A
+    /// layer's files are its content stage's outputs (their `romfs/`, [`Loader::content_stage`]) and then its own
+    /// `romfs` folder's files and folders; a folder named as an archive (its name ends in `.zs`) holds member files
+    /// instead. Links are left out (a mod's files are its own folder's; two links back up made the C's walk endless).
+    /// A package that loads with RomFS or patch files is unpacked into the cache first (its folder is the one its
+    /// start uses then). Nothing is published when no mod has files. How many files were added. After
+    /// [`Loader::scan`] (and the content stage); `game_init` publishes [`content::layers::LAYERS`], tests a table of
+    /// their own.
     ///
-    /// With `sizes` (the host's sizes and the cache folder), the resource size table is fitted to the files served
-    /// ([`content::layers::Builder::fit_sizes`]) before the table is published.
+    /// With `rom` (the player's game and the host's files), the merged-file step ([`content::merge`]) makes the files
+    /// of the layers' parts and serves them in the place of the files they are made of: each layer's member files, its
+    /// typed patches (its `patches/` folder and its stage's), its stage's new packs. Without it the parts are not
+    /// applied. With `sizes` (the host's sizes and the cache folder), the resource size table is then fitted to the
+    /// files served ([`content::layers::Builder::fit_sizes`]) before the table is published.
     pub fn publish_layers(
         &mut self,
         layers: &content::layers::Layers,
+        rom: Option<&dyn content::merge::Rom>,
         sizes: Option<(&dyn content::restbl::SizeHost, &std::path::Path)>,
     ) -> usize {
         let mut b = layers.builder();
         let disk = Arc::clone(&self.cfg.disk);
+        let mut parts = content::merge::Parts::default();
+        // (each layer's mod, by its number: 0 is the game)
+        let mut names: Vec<String> = vec!["the game".to_owned()];
         let (mut files, mut layer) = (0, 0);
         for i in 0..self.rows.len() {
             if !self.loads(&self.rows[i].id) {
                 continue;
             }
-            let Some(root) = self.romfs_root(i) else { continue };
+            let out = self.rows[i].content_out.clone();
+            let base = self.files_root(i);
+            let romfs = base.as_ref().map(|b| b.join("romfs")).filter(|d| disk.kind(d) == Some(EntryKind::Dir));
+            let patches = base.as_ref().map(|b| b.join("patches")).filter(|d| disk.kind(d) == Some(EntryKind::Dir));
+            if out.is_none() && romfs.is_none() && patches.is_none() {
+                continue;
+            }
             layer += 1;
-            let n = add_tree(disk.as_ref(), &mut b, &root, "", layer, 0);
-            log(&format!("mods: {}: {n} RomFS files", self.rows[i].id));
+            names.push(self.rows[i].id.clone());
+            let mut n = 0;
+            let had = (parts.patches.len(), parts.members.len());
+            if let Some(out) = &out {
+                // (its content stage's outputs, as its own files: its own romfs folder's after them win a path)
+                let r = out.join("romfs");
+                if disk.kind(&r) == Some(EntryKind::Dir) {
+                    n += add_tree(disk.as_ref(), &mut b, &r, "", layer, 0, &mut parts.members);
+                }
+                let p = out.join("patches");
+                if disk.kind(&p) == Some(EntryKind::Dir) {
+                    add_patches(disk.as_ref(), &p, "content/patches", layer, 0, &mut parts.patches);
+                }
+                let mut specs: Vec<String> = disk
+                    .list(&out.join("packs"))
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|e| e.kind == EntryKind::File)
+                    .filter_map(|e| e.name)
+                    .filter(|n| n.ends_with(".txt"))
+                    .collect();
+                specs.sort();
+                for spec in specs {
+                    parts.packs.push(content::merge::NewPack {
+                        layer,
+                        spec: out.join("packs").join(spec),
+                        dir: out.clone(),
+                    });
+                }
+            }
+            if let Some(root) = &romfs {
+                n += add_tree(disk.as_ref(), &mut b, root, "", layer, 0, &mut parts.members);
+            }
+            if let Some(p) = &patches {
+                add_patches(disk.as_ref(), p, "patches", layer, 0, &mut parts.patches);
+            }
+            let (np, nm) = (parts.patches.len() - had.0, parts.members.len() - had.1);
+            log(&format!(
+                "mods: {}: {n} RomFS files{}{}",
+                self.rows[i].id,
+                if nm > 0 { format!(", {nm} member files") } else { String::new() },
+                if np > 0 { format!(", {np} typed patches") } else { String::new() }
+            ));
             files += n;
         }
         if layer > 0 {
+            match rom {
+                Some(rom) => {
+                    let name = |l: usize| names.get(l).cloned().unwrap_or_default();
+                    content::merge::merge(&mut b, &parts, rom, &self.cfg.cache_dir, &name);
+                }
+                None if !parts.is_empty() => {
+                    warn(
+                        "mods: the mods' member files and typed patches are not applied: this run reads no game files",
+                    );
+                }
+                None => {}
+            }
             if let Some((host, cache_dir)) = sizes {
                 b.fit_sizes(host, cache_dir);
             }
@@ -847,37 +923,36 @@ impl Loader {
         files
     }
 
-    /// The `romfs` folder a loading row serves, `None` when it has none.
-    fn romfs_root(&mut self, i: usize) -> Option<PathBuf> {
-        let base = match self.rows[i].kind {
-            RowKind::Files { romfs: true, .. } => self.rows[i].path.clone(),
-            RowKind::Files { .. } | RowKind::NativeSystem(_) => return None,
+    /// The folder a loading row's files are served from (its `romfs` and `patches` folders are in it), `None` when it
+    /// has none. A package with RomFS or patch files is unpacked into the cache.
+    fn files_root(&mut self, i: usize) -> Option<PathBuf> {
+        match self.rows[i].kind {
+            RowKind::Files { .. } => Some(self.rows[i].path.clone()),
+            RowKind::NativeSystem(_) => None,
             RowKind::Manifest { .. } | RowKind::ScriptSystem => {
                 let c = self.rows[i].chosen?;
                 if !self.found[c].package {
-                    self.found[c].path.clone()
+                    Some(self.found[c].path.clone())
                 } else if let Some(root) = self.rows[i].root.clone() {
-                    root
+                    Some(root)
                 } else {
                     let p = self.cfg.packages.open(&self.found[c].path).ok()?;
-                    if !p.names().iter().any(|n| n.starts_with("romfs/")) {
+                    if !p.names().iter().any(|n| n.starts_with("romfs/") || n.starts_with("patches/")) {
                         return None;
                     }
                     match self.unpack(c) {
                         Ok(root) => {
                             self.rows[i].root = Some(root.clone());
-                            root
+                            Some(root)
                         }
                         Err(why) => {
                             warn(&format!("mods: {}: its RomFS files are not served: {why}", self.rows[i].id));
-                            return None;
+                            None
                         }
                     }
                 }
             }
-        };
-        let dir = base.join("romfs");
-        (self.cfg.disk.kind(&dir) == Some(EntryKind::Dir)).then_some(dir)
+        }
     }
 
     /// The start's part that needs the services, at the first acquire phase: each manifest mod's settings declared (a
@@ -900,6 +975,10 @@ impl Loader {
             let system = self.rows[i].system;
             services.perms.get_mut().listed(&id, self.rows[i].listed_granted.as_deref(), system);
             services.set_manifest(&ModId::new(id.as_str()), self.manifest(&id));
+        }
+        // (the content stage's declarations, made at game_init on its own services: the session's names)
+        for (id, c) in &self.content_kept {
+            services.content_added(id, c.clone());
         }
         let mut pending: Vec<usize> = (0..self.rows.len())
             .filter(|&i| self.rows[i].state == State::Pending && self.rows[i].chosen.is_some())
@@ -2888,7 +2967,9 @@ impl Loader {
 }
 
 /// Every file and folder under `dir` added to the table being built as layer `layer`'s (`rel`: `dir`'s RomFS path,
-/// `""` for the `romfs` folder itself), by name order, links left out: how many files.
+/// `""` for the `romfs` folder itself), by name order, links left out: how many files. A folder named as an archive
+/// (its name ends in `.zs`, any case) is not a folder of the RomFS: its files are members of that archive, by their
+/// path inside it ([`content::merge::MemberFile`], into `members`).
 fn add_tree(
     disk: &dyn Disk,
     b: &mut content::layers::Builder<'_>,
@@ -2896,6 +2977,7 @@ fn add_tree(
     rel: &str,
     layer: usize,
     depth: usize,
+    members: &mut Vec<content::merge::MemberFile>,
 ) -> usize {
     if depth > ROMFS_DEPTH {
         return 0;
@@ -2906,12 +2988,15 @@ fn add_tree(
     for e in entries {
         let Some(name) = e.name else { continue };
         let host = dir.join(&name);
-        let path = if rel.is_empty() { name } else { format!("{rel}/{name}") };
+        let path = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
         let key = content::layers::key(&path);
         match e.kind {
+            EntryKind::Dir if name.len() > 3 && name.as_bytes()[name.len() - 3..].eq_ignore_ascii_case(b".zs") => {
+                add_members(disk, &host, &path, "", layer, 0, members);
+            }
             EntryKind::Dir => {
                 b.add(&key, &host, &path, 0, 0, true, layer);
-                n += add_tree(disk, b, &host, &path, layer, depth + 1);
+                n += add_tree(disk, b, &host, &path, layer, depth + 1, members);
             }
             EntryKind::File => {
                 let (size, mtime) = disk.meta(&host).unwrap_or((0, 0));
@@ -2922,6 +3007,66 @@ fn add_tree(
         }
     }
     n
+}
+
+/// The member files under `dir`, a mod's folder named as the archive `archive` (`member`: `dir`'s path inside it),
+/// links left out.
+fn add_members(
+    disk: &dyn Disk,
+    dir: &Path,
+    archive: &str,
+    member: &str,
+    layer: usize,
+    depth: usize,
+    out: &mut Vec<content::merge::MemberFile>,
+) {
+    if depth > ROMFS_DEPTH {
+        return;
+    }
+    let Some(mut entries) = disk.list(dir) else { return };
+    entries.sort_by(|x, y| x.name.cmp(&y.name));
+    for e in entries {
+        let Some(name) = e.name else { continue };
+        let sub = if member.is_empty() { name.clone() } else { format!("{member}/{name}") };
+        match e.kind {
+            EntryKind::Dir => add_members(disk, &dir.join(&name), archive, &sub, layer, depth + 1, out),
+            EntryKind::File => out.push(content::merge::MemberFile {
+                layer,
+                archive: archive.to_owned(),
+                member: sub,
+                host: dir.join(&name),
+            }),
+            EntryKind::Other => {}
+        }
+    }
+}
+
+/// The typed patch files under `dir` (`*.json`, at any depth, links and `.` names left out) as layer `layer`'s, each
+/// named by its path in the mod's folder (`rel`: `dir`'s).
+fn add_patches(
+    disk: &dyn Disk,
+    dir: &Path,
+    rel: &str,
+    layer: usize,
+    depth: usize,
+    out: &mut Vec<content::merge::PatchFile>,
+) {
+    if depth > 16 {
+        return;
+    }
+    let Some(mut entries) = disk.list(dir) else { return };
+    entries.sort_by(|x, y| x.name.cmp(&y.name));
+    for e in entries {
+        let Some(name) = e.name.filter(|n| !n.starts_with('.')) else { continue };
+        let sub = format!("{rel}/{name}");
+        match e.kind {
+            EntryKind::Dir => add_patches(disk, &dir.join(&name), &sub, layer, depth + 1, out),
+            EntryKind::File if name.to_ascii_lowercase().ends_with(".json") => {
+                out.push(content::merge::PatchFile { layer, name: sub, host: dir.join(&name) });
+            }
+            _ => {}
+        }
+    }
 }
 
 /// What of a mod's ExeFS patches is not used, and why (the Mods tab's note, `game/mods.c`'s `mod_text`), each sentence

@@ -1,12 +1,17 @@
 //! `longshot/content` (content.c, content_read.c): the content stage's declarations, the names they gave, and
 //! `content.read`, the game's data as the mods left it.
 //!
-//! **The stage.** A mod's content module is to run once while the game starts, before the game opens its first file
-//! ([`Services::content_begin`], the module run, [`Services::content_end`]); nothing in the game drives it yet
-//! (game/README.md, Stand-ins), so these are reached by tests alone. Its calls declare what the
-//! mod adds into a `content::plan::Content`; the loader makes the outputs from it. Every mod's declarations are kept for
-//! the session ([`Services::content_added`]), so `items.grant("owner/name:id")`, `actors.list` and the others resolve a
-//! mod's own names ([`Services::content_resolve`]).
+//! **The stage.** A mod's content module runs once while the game starts, before the game opens its first file: the
+//! loader drives it at `game_init` (`crate::loader::Loader::content_stage`, on services of the stage's own):
+//! [`Services::content_begin`], the module run in the content context, [`Services::content_end`] (or
+//! [`Services::content_abort`] when it fails). Its calls declare what the mod adds into a `content::plan::Content`; the
+//! loader makes the outputs from it, and a later start with the same files takes the plan from the cache instead of
+//! running the module ([`Services::content_added`]). Every mod's declarations are given to the runtime's services at
+//! the first acquire phase (`Loader::start`, [`Services::content_added`]) and kept for the session, so
+//! `items.grant("owner/name:id")`, `actors.list` and the others resolve a mod's own names
+//! ([`Services::content_resolve`]), `longshot/behaviour` finds the components a new actor's scripts name
+//! ([`Services::content_scripts`]), and the stage's declarations are features (`has()`) from then on. A saved flag is
+//! declared only by a mod that holds `save.flags` (`allow_saved`).
 //!
 //! **Reads.** A call checks its names and queues the read; the reader thread ("lsmod-read", made at the first call)
 //! reads through the host's [`ContentReader`] and settles the Promise, which the script sees at a later frame. At most
@@ -164,9 +169,20 @@ impl Services {
         Some(c)
     }
 
-    /// A mod's declarations kept for the session's names (one whose plan came from the cache, its module not run).
+    /// A mod's declarations kept for the session's names (one whose plan came from the cache, its module not run; and
+    /// at the first acquire phase, every stage's for the runtime's services).
     pub fn content_added(&self, id: &ModId, c: content::plan::Content) {
         self.content.borrow_mut().added.insert(id.clone(), c);
+    }
+
+    /// The running stage ends with nothing kept: its module failed.
+    pub fn content_abort(&self) {
+        self.content.borrow_mut().running = None;
+    }
+
+    /// A mod's declarations let go: its outputs could not be made, so nothing of its content is in the game.
+    pub fn content_forget(&self, id: &ModId) {
+        self.content.borrow_mut().added.remove(id);
     }
 
     /// The `[type, component]` pairs of a mod's content declarations (content.actor's `scripts`): each new actor's

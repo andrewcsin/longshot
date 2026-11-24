@@ -47,19 +47,21 @@ impl Services {
 
 /// The names of the features this game build has, given whether the audio mix knows the game's groups and what the
 /// renderer draws: what the loader's resolve is given at the start, before the services are made (`Hosts::audio`'s
-/// `groups_known`, `Hosts::drawn`).
+/// `groups_known`, `Hosts::drawn`). The content stage's declarations are among them: the game runs every loading
+/// mod's content module at the start (`Loader::content_stage`), so a manifest that requires one is met.
 #[must_use]
 pub fn present(audio_groups: bool, drawn: Drawn) -> Vec<String> {
     Feature::ALL
         .iter()
-        .filter(|f| !is_stage_declaration(f.name()) && named(f.name(), f.kind(), audio_groups, drawn))
+        .filter(|f| named(f.name(), f.kind(), audio_groups, drawn))
         .map(|f| f.name().to_owned())
         .collect()
 }
 
 /// A content stage's declaration (`content.item`, `content.patch`, ...; not `content.read`, the game's data, read
-/// without a stage). Present once a content stage has begun this session: the game does not run mods' content modules
-/// yet (game/README.md, Stand-ins), so a manifest's `requires` of one is not met and `has()` answers no.
+/// without a stage). `has()` answers yes once a content stage has begun this session (one runs now, or one's
+/// declarations were added: the game runs the stage at the start, `Loader::content_stage`); in a session where no mod
+/// had content, no.
 fn is_stage_declaration(name: &str) -> bool {
     name.starts_with("content.") && name != "content.read" && !name.starts_with("content.read.")
 }
@@ -292,7 +294,13 @@ mod tests {
     fn a_content_declaration_is_absent_until_a_stage_begins() {
         assert!(is_stage_declaration("content.item") && is_stage_declaration("content.patch"));
         assert!(!is_stage_declaration("content.read") && !is_stage_declaration("content.read.row"));
-        assert!(!present(false, Drawn::default()).iter().any(|n| n == "content.item"), "not at the loader's resolve");
+        assert!(present(false, Drawn::default()).iter().any(|n| n == "content.item"), "the game runs the stage");
+        let services = Services::for_tests(std::sync::Arc::new(crate::disk::MemDisk::new()));
+        let item = Feature::ALL.iter().find(|f| f.name() == "content.item").unwrap();
+        assert!(!services.feature(*item), "no stage began");
+        let id = crate::call::ModId::new("me/a");
+        services.content_added(&id, content::plan::Content::new("me/a", "en"));
+        assert!(services.feature(*item), "a stage's declarations were added");
     }
 
     #[test]

@@ -64,11 +64,42 @@ fn drawn_for(name: &str, drawn: Drawn) -> bool {
     }
 }
 
+/// The hook sites a feature works through, any one of them enough (a feature its build's site table places none of
+/// is absent: its functions may be in the build, but no hook calls them). Empty: it needs none of these.
+fn sites_of(name: &str) -> &'static [&'static str] {
+    let member = |prefix: &str| name == prefix || name.starts_with(prefix) && name[prefix.len()..].starts_with('.');
+    match name {
+        _ if member("rules.damageTaken") || member("rules.damageDealt") => &["rules.lifeHit"],
+        _ if member("rules.actorLife") => &["rules.lifeInitMax", "rules.lifeInit"],
+        _ if member("rules.heals") => &["rules.heal"],
+        _ if member("rules.falls") => &["rules.fall"],
+        _ if member("rules.rupees") => &["rules.rupees"],
+        _ if member("rules.rewards") => &["rewards.drop", "rewards.dropOther", "rewards.gift"],
+        _ if member("rules.prices") => &["rules.price", "rules.priceOther"],
+        _ if member("rules.bottles") => &["rules.bottle"],
+        "actors.setLife" | "actors.damage" | "actors.setPosition" | "actors.setRotation" | "actors.setVelocity"
+        | "actors.setVisible" => &["actors.write"],
+        "actors.attach" | "actors.detach" | "actors.attached" => &["actors.bind"],
+        "actors.answer" => &["actors.answers.isDead", "actors.answers.isThrown", "actors.answers.isPutAway"],
+        "actors.light" => &["actors.lights"],
+        // (the spawner works from Link's update, player.update: not the actors' own site)
+        "actors.spawn" | "actors.remove" | "actors.despawn" => &[],
+        _ if member("actors") => &["actors.update"],
+        "items.checked" | "items.grant" | "items.pending" | "items.remove" => &["items.pouchAdd"],
+        "items.granted" => &["items.pouchAdded"],
+        _ => &[],
+    }
+}
+
 /// Whether the feature of that name and kind is here (`audio_groups`: the audio mix knows the game's groups;
 /// `drawn`: what the renderer draws).
 fn named(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn) -> bool {
     use oot::state::field as st;
     if PREVIEW_ABSENT.contains(&name) || !drawn_for(name, drawn) {
+        return false;
+    }
+    let sites = sites_of(name);
+    if !sites.is_empty() && !sites.iter().any(|s| game_sites::placed(s)) {
         return false;
     }
     if let Some(own) = host_own(name) {
@@ -228,6 +259,20 @@ mod tests {
 
     /// What the renderer does not draw in this build is absent, so `has()` says so and the calls throw
     /// NotAvailableError rather than wait for ever: a mod's shader effects, the world layer, the permission prompt.
+    /// A member whose hook sites the build's site table does not place is absent, whatever functions the build has:
+    /// the stand-in's build has no site table.
+    #[test]
+    fn a_member_whose_sites_are_not_placed_is_absent() {
+        host_sys::fake::reset();
+        host_sys::fake::set_build("t", "00112233445566778899aabbccddeeff00112233");
+        assert_eq!(sites_of("rules.heals.add"), ["rules.heal"]);
+        assert_eq!(sites_of("actors.setLife"), ["actors.write"]);
+        assert!(sites_of("actors.spawn").is_empty() && sites_of("log.info").is_empty());
+        for name in ["rules.heals", "rules.damageTaken.add", "actors.setLife", "actors.list", "items.grant"] {
+            assert!(!named(name, FeatureKind::Function, false, Drawn::default()), "{name}");
+        }
+    }
+
     #[test]
     fn what_no_renderer_draws_is_absent() {
         let services = Services::for_tests(std::sync::Arc::new(crate::disk::MemDisk::new()));

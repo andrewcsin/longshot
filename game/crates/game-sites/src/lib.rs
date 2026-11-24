@@ -40,6 +40,32 @@ pub use table::{CSiteFn, Form, SITE_COUNT, SiteForm};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct SiteId(pub(crate) usize);
 
+/// Whether this game build's site table (`game/sites/<build id>/locations.toml`) places the site `name`: the lift put
+/// its hook in. A site a build does not place never runs, whatever functions the build has; a feature that needs one
+/// is absent there.
+#[must_use]
+pub fn placed(name: &str) -> bool {
+    placed_here().is_some_and(|names| names.binary_search(&name).is_ok())
+}
+
+/// This build's placed sites, sorted; `None` for a build with no site table. Looked up once a run (every API call
+/// asks it through `has()`); the stand-in host's build can change between tests, so there it is looked up each time.
+fn placed_here() -> Option<&'static [&'static str]> {
+    let find = || {
+        let build = host_sys::info::build_id();
+        table::PLACED.iter().find(|(b, _)| b.eq_ignore_ascii_case(&build)).map(|(_, names)| *names)
+    };
+    #[cfg(not(feature = "fake"))]
+    {
+        static HERE: std::sync::OnceLock<Option<&'static [&'static str]>> = std::sync::OnceLock::new();
+        *HERE.get_or_init(find)
+    }
+    #[cfg(feature = "fake")]
+    {
+        find()
+    }
+}
+
 impl SiteId {
     /// The site of that name (`"text.letterStep"`), `None` when the host has none (another game build's).
     #[must_use]

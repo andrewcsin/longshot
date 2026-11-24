@@ -213,7 +213,7 @@ impl GuestPtr<u32> {
     }
 }
 
-impl<T> GuestPtr<GuestPtr<T>> {
+impl<T: 'static> GuestPtr<GuestPtr<T>> {
     /// The pointer stored at the address, followed: `None` when it is null.
     pub fn read_non_null(self) -> Result<Option<GuestPtr<T>>, GuestError> {
         Ok(self.read()?.non_null())

@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 /// One line of sites.def.
 enum Line {
     Site { ident: String, name: String, engine: Option<String> },
-    Value { ident: String, name: String, ty: String, symbol: String },
+    Value { name: String, ty: String, symbol: String },
     Table { ident: String, name: String, symbol: String },
     Outcome { name: String },
 }
@@ -59,8 +59,8 @@ fn parse_def(text: &str) -> Vec<Line> {
             ("HOS_SITE_ENGINE", [ident, name, f]) => {
                 Line::Site { ident: ident.clone(), name: name.clone(), engine: Some(f.clone()) }
             }
-            ("HOS_VALUE", [ident, name, ty, symbol]) => {
-                Line::Value { ident: ident.clone(), name: name.clone(), ty: ty.clone(), symbol: symbol.clone() }
+            ("HOS_VALUE", [_ident, name, ty, symbol]) => {
+                Line::Value { name: name.clone(), ty: ty.clone(), symbol: symbol.clone() }
             }
             ("HOS_TABLE", [ident, name, symbol]) => {
                 Line::Table { ident: ident.clone(), name: name.clone(), symbol: symbol.clone() }
@@ -203,7 +203,7 @@ fn main() {
     let mut vals = String::new();
     let mut nv = 0usize;
     for l in &lines {
-        let Line::Value { ident: _, name, ty, symbol } = l else { continue };
+        let Line::Value { name, ty, symbol } = l else { continue };
         let at = rust_int(ty);
         let i = nv;
         nv += 1;

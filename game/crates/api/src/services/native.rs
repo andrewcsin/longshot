@@ -20,13 +20,13 @@ use crate::journal::Live;
 use super::{LogLevel, ModApi, Services};
 
 /// The `HidNpadButton` bit of each button, in the API's order (A, B, X, Y, L, R, ZL, ZR, Plus, Minus, the left
-/// stick's press, the right's, the d-pad's left, up, right, down).
-pub const HID_BITS: [u32; 16] = [0, 1, 2, 3, 6, 7, 8, 9, 10, 11, 4, 5, 12, 13, 14, 15];
+/// stick's press, the right's, the d-pad's left, up, right, down): the host's map, `host_sys::input`'s.
+pub const HID_BITS: [u32; 16] = host_sys::input::HID_BITS;
 
 /// A pad's buttons in the API's order as `HidNpadButton` bits.
 #[must_use]
 pub fn hid_buttons(api: u32) -> u64 {
-    HID_BITS.iter().enumerate().filter(|(i, _)| api & (1 << i) != 0).fold(0, |acc, (_, b)| acc | 1 << b)
+    u64::from(host_sys::input::hid_from_api(api))
 }
 
 /// What the loader tells the services at its start, for the native mods.

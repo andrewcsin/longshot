@@ -12,10 +12,10 @@
 //!   [`press`], [`press_set`];
 //! - the mouse's movement taken from the game's mouse look while a mod captures the pointer: [`pointer_hold`].
 //!
-//! With nothing watched, set or pressed (no mod uses input), the host's read costs one load.
+//! With nothing watched, set or pressed (no mod uses input), the host's read costs one load (host/pad_mods.c).
 //!
-//! Buttons here are the API's order ([`Button`]); the host turns them into the controller's own bits. The sticks are
-//! -1 to 1 an axis, y up.
+//! Buttons here are the API's order ([`Button`]); `host_sys::input` turns them into the controller's own bits. The
+//! sticks are -1 to 1 an axis, y up.
 
 pub use host_sys::input::{Pad, PadRead};
 
@@ -96,19 +96,19 @@ impl Button {
     }
 }
 
-/// Records (`true`) or stops recording what the player holds at each read (`game_pad_watch`).
+/// Records (`true`) or stops recording what the player holds at each read (`hos_pad_watch`).
 pub fn watch(on: bool) {
     host_sys::input::pad_watch(on);
 }
 
-/// The player's controller at the game's last read since watching, before any mod (`game_pad_last`): read, not read
+/// The player's controller at the game's last read since watching, before any mod (`hos_pad_last`): read, not read
 /// yet, or torn by reads on other threads (the caller keeps what it had).
 #[must_use]
 pub fn last() -> PadRead {
     host_sys::input::pad_read()
 }
 
-/// What the game reads from now on (`game_pad_set`): `replace` in place of the player's read, all of it (a
+/// What the game reads from now on (`hos_pad_set`): `replace` in place of the player's read, all of it (a
 /// replacement is a connected controller; its sticks are held to -1 to 1, a stick that is no number read as 0), and
 /// the buttons in `consume` taken away either way. `None` and 0: the player's own.
 pub fn set(replace: Option<&Pad>, consume: u32) {
@@ -122,19 +122,19 @@ fn stick_value(v: f32) -> f32 {
 }
 
 /// A button held for the game until `until_ns` (the host's clock), added to what it reads after the replacement: the
-/// later of this and what it was held until (`game_pad_press`).
+/// later of this and what it was held until (`hos_pad_press`).
 pub fn press(button: Button, until_ns: i64) {
     host_sys::input::pad_press(button as u32, until_ns, false);
 }
 
 /// A button held for the game until exactly `until_ns` (0 or before: not held), as when a mod stops
-/// (`game_pad_press_set`).
+/// (`hos_pad_press_set`).
 pub fn press_set(button: Button, until_ns: i64) {
     host_sys::input::pad_press(button as u32, until_ns.max(0), true);
 }
 
 /// A mod takes the mouse's movement (`input.pointer.capture`): the game's mouse look leaves it while held
-/// (`game_pointer_hold`).
+/// (`hos_pointer_hold`).
 pub fn pointer_hold(on: bool) {
     host_sys::input::pointer_hold(on);
 }
@@ -187,8 +187,10 @@ mod tests {
         fake::reset();
         let p = Pad { connected: 0, buttons: 0x1_0003, stick: [2.0, -3.0, f32::NAN, 0.5] };
         set(Some(&p), Button::B.bit());
+        // (the host's record: the HID's bits, A and B being 0 and 1 there too, and sticks of +-32767)
         let (pad, consume) = fake::published_pad().expect("published");
-        assert_eq!(pad, Some(Pad { connected: 1, buttons: 0x3, stick: [1.0, -1.0, 0.0, 0.5] }));
+        let host = host_sys::ffi::HosPad { connected: 1, buttons: 0x3, stick: [32767, -32767, 0, 16383] };
+        assert_eq!(pad, Some(host));
         assert_eq!(consume, 2);
         set(None, 0);
         assert_eq!(fake::published_pad(), Some((None, 0)), "the player's own back");

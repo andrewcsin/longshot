@@ -8,8 +8,8 @@
 //! buffers, a log kept in memory, a clock the test sets), for game-free tests. The game never builds with it.
 //!
 //! [`ffi`] binds `host/game_host.h` by its own names: every declaration is a function or global the host defines.
-//! What the header has no function for (the mod API's network engine, its controller watch, rumble and pointer
-//! capture) has no declaration: the wrappers below answer as a host without it would, and say so.
+//! What the header has no function for (the mod API's network engine) has no declaration: the wrappers below answer
+//! as a host without it would, and say so.
 #![allow(unsafe_code)]
 
 pub mod ctx;
@@ -1003,11 +1003,62 @@ pub mod options {
 
 /// The controller, the keyboard and the mouse, as the game sees them.
 ///
-/// The mod API's controller watch (the pad as the game read it, a mod's replacement and presses), its rumble and its
-/// pointer capture are not in `host/game_host.h`: the host has none of them yet. Until it does, [`pad_read`] never has
-/// a read, [`pad_publish`] and [`pad_press`] change nothing the game reads, [`rumble`] is felt nowhere and
-/// [`pointer_take`] has no movement; the stand-in host (`fake`) keeps what they were given, for tests.
+/// The mods' controller (the pad as the game read it, a mod's replacement and presses, its rumble and its pointer
+/// capture) is `host/game_host.h`'s `hos_pad_*`, `hos_pointer_*` and `hos_rumble_mod` (host/pad_mods.c,
+/// host/pad_sdl.c). The host has buttons by the HID's bits and sticks of -32767 to 32767; [`Pad`] is the API's: its
+/// buttons in the API's order ([`HID_BITS`] maps them) and its sticks -1 to 1.
 pub mod input {
+    use crate::ffi::HosPad;
+
+    /// The HID's bit of each button, in the API's order (A, B, X, Y, L, R, ZL, ZR, Plus, Minus, the left stick's
+    /// press, the right's, the d-pad's left, up, right, down): the bits of `host/game_host.h`'s `HosPad`.
+    pub const HID_BITS: [u32; 16] = [0, 1, 2, 3, 6, 7, 8, 9, 10, 11, 4, 5, 12, 13, 14, 15];
+
+    /// How far an axis of the host's sticks reads, either way.
+    const STICK_MAX: f32 = 32767.0;
+
+    /// Buttons in the API's order as the HID's bits (bits past the 16 buttons dropped).
+    #[must_use]
+    pub fn hid_from_api(api: u32) -> u32 {
+        HID_BITS.iter().enumerate().filter(|&(i, _)| api >> i & 1 != 0).fold(0, |acc, (_, &b)| acc | 1 << b)
+    }
+
+    /// The HID's button bits in the API's order (bits past the 16 buttons dropped).
+    #[must_use]
+    pub fn api_from_hid(hid: u32) -> u32 {
+        HID_BITS.iter().enumerate().filter(|&(_, &b)| hid >> b & 1 != 0).fold(0, |acc, (i, _)| acc | 1 << i)
+    }
+
+    /// An axis of the host's sticks as the API's, -1 to 1.
+    #[allow(clippy::cast_precision_loss)] // (at most 32768 either way: exact in an f32)
+    fn axis_from_host(v: i32) -> f32 {
+        (v as f32 / STICK_MAX).clamp(-1.0, 1.0)
+    }
+
+    /// An axis of the API's as the host's: held to -1 to 1, a value that is no number at rest.
+    #[allow(clippy::cast_possible_truncation)] // (held to +-32767 first)
+    fn axis_to_host(v: f32) -> i32 {
+        if v.is_nan() { 0 } else { (v.clamp(-1.0, 1.0) * STICK_MAX) as i32 }
+    }
+
+    /// The host's record as the API's.
+    fn pad_from_host(p: &HosPad) -> Pad {
+        Pad {
+            connected: i32::from(p.connected != 0),
+            buttons: api_from_hid(p.buttons),
+            stick: p.stick.map(axis_from_host),
+        }
+    }
+
+    /// The API's record as the host's.
+    fn pad_to_host(p: &Pad) -> HosPad {
+        HosPad {
+            connected: i32::from(p.connected != 0),
+            buttons: hid_from_api(p.buttons),
+            stick: p.stick.map(axis_to_host),
+        }
+    }
+
     /// The controller as the game reads it, as the mod API gives it.
     #[repr(C)]
     #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -1043,40 +1094,70 @@ pub mod input {
         crate::fake::tap(presses);
     }
 
-    /// Starts or stops recording what the player holds each time the game reads the controller. (The host has no
-    /// such watch yet: nothing is recorded.)
+    /// Starts or stops recording what the player holds each time the game reads the controller (`hos_pad_watch`).
+    /// Stopping forgets the last read.
     pub fn pad_watch(on: bool) {
-        let _ = on;
+        #[cfg(not(feature = "fake"))]
+        // SAFETY: a value call; the host stores atomics.
+        unsafe {
+            crate::ffi::hos_pad_watch(i32::from(on));
+        }
+        #[cfg(feature = "fake")]
+        crate::fake::pad_watch(on);
     }
 
-    /// The player's controller as the game last read it, before any mod. (The host has no such watch yet: never
-    /// read, [`PadRead::NotYet`].)
+    /// The player's controller as the game last read it, before any mod (`hos_pad_last`), in the API's button order
+    /// and with sticks of -1 to 1.
     #[must_use]
     pub fn pad_read() -> PadRead {
+        let mut raw = HosPad::default();
         #[cfg(not(feature = "fake"))]
-        {
-            PadRead::NotYet
-        }
+        // SAFETY: raw is a local the host writes whole.
+        let r = unsafe { crate::ffi::hos_pad_last(&raw mut raw) };
         #[cfg(feature = "fake")]
-        {
-            crate::fake::pad().map_or(PadRead::NotYet, PadRead::Read)
+        let r = crate::fake::pad_last(&mut raw);
+        match r {
+            1 => PadRead::Read(pad_from_host(&raw)),
+            0 => PadRead::NotYet,
+            _ => PadRead::Torn,
         }
     }
 
-    /// What the game reads until the next call: `pad` in place of the player's when given, and the buttons in
-    /// `consume` taken away either way. `None` and 0 give the game its own read back. (The host takes no
-    /// replacement yet: the game reads the player's.)
+    /// What the game reads until the next call (`hos_pad_set`): `pad` in place of the player's when given, and the
+    /// buttons in `consume` (the API's order) taken away either way. `None` and 0 give the game its own read back.
+    /// What is set lapses 250 ms after it was set, so the caller sets it again each frame while it wants it.
     pub fn pad_publish(pad: Option<&Pad>, consume: u32) {
+        let raw = pad.map(pad_to_host);
+        let consume = hid_from_api(consume);
         #[cfg(not(feature = "fake"))]
-        let _ = (pad, consume);
+        {
+            let at = raw.as_ref().map_or(core::ptr::null(), core::ptr::from_ref);
+            // SAFETY: at is null or points to a local the host copies before it returns.
+            unsafe { crate::ffi::hos_pad_set(i32::from(raw.is_some()), at, consume) }
+        }
         #[cfg(feature = "fake")]
-        crate::fake::pad_publish(pad.copied(), consume);
+        crate::fake::pad_set(raw, consume);
     }
 
-    /// A button held for the game until `until_ns` (the host's clock): added to what it had, or set to exactly
-    /// that when `exact` (0: let go). (The host takes no such press yet.)
+    /// A button (by the API's order) held for the game until `until_ns` (the host's clock): the later of this and
+    /// what it had (`hos_pad_press`), or exactly that when `exact` (0 or before: let go; `hos_pad_press_set`). A
+    /// number past the last button does nothing.
     pub fn pad_press(button: u32, until_ns: i64, exact: bool) {
-        let _ = (button, until_ns, exact);
+        let Some(&bit) = HID_BITS.get(button as usize) else { return };
+        let until_ns = if exact { until_ns.max(0) } else { until_ns };
+        #[cfg(not(feature = "fake"))]
+        // SAFETY: a value call; the host checks the bit and stores atomics.
+        unsafe {
+            #[allow(clippy::cast_possible_wrap)] // (a bit number, 0 to 15)
+            let bit = bit as i32;
+            if exact {
+                crate::ffi::hos_pad_press_set(bit, until_ns);
+            } else {
+                crate::ffi::hos_pad_press(bit, until_ns);
+            }
+        }
+        #[cfg(feature = "fake")]
+        crate::fake::pad_press(bit, until_ns, exact);
     }
 
     /// The Windows virtual key of a key's name as a keybind gives it (`"F6"`, `"A"`, `"Num1"`, `"Space"`, `"PageUp"`),
@@ -1173,17 +1254,31 @@ pub mod input {
         }
     }
 
-    /// A rumble on the player's controller, strength 0 to 1, for `ms` (0 ends one). (The host takes none from the game
-    /// side yet: nothing is felt.)
+    /// A rumble on the player's controller, strength 0 to 1 (held there; a value that is no number is none), for
+    /// `ms` (0 or less ends one), over the game's own, which resumes after it (`hos_rumble_mod`).
     pub fn rumble(strength: f64, ms: i32) {
-        let _ = (strength, ms);
+        let strength = if strength.is_nan() { 0.0 } else { strength.clamp(0.0, 1.0) };
+        let ms = ms.max(0);
+        #[cfg(not(feature = "fake"))]
+        // SAFETY: a value call; the host stores one atomic word.
+        unsafe {
+            crate::ffi::hos_rumble_mod(strength, ms);
+        }
+        #[cfg(feature = "fake")]
+        crate::fake::rumble(strength, ms);
     }
 
-    /// The mouse's movement since the last call, when a mod's capture holds it. (The host has no capture for the game
-    /// side yet: `None`.)
+    /// The mouse's movement since the last call, the menu's sensitivity applied, while the window captures the mouse
+    /// (`hos_pointer_take`); `None` while it does not (what moved meanwhile is dropped).
     #[must_use]
     pub fn pointer_take() -> Option<(f64, f64)> {
-        None
+        let (mut dx, mut dy) = (0.0, 0.0);
+        #[cfg(not(feature = "fake"))]
+        // SAFETY: dx and dy are locals.
+        let captured = unsafe { crate::ffi::hos_pointer_take(&raw mut dx, &raw mut dy) } != 0;
+        #[cfg(feature = "fake")]
+        let captured = crate::fake::pointer_take(&mut dx, &mut dy);
+        captured.then_some((dx, dy))
     }
 
     /// The Debug tools' flight input: its axes as signed 16-bit fields, right from bit 0, forward from 16, up from 32.
@@ -1267,10 +1362,114 @@ pub mod input {
         crate::fake::input_event(crate::fake::InputEvent::ClearToggles);
     }
 
-    /// A mod's pointer capture holds the mouse (`true`), or gives it back to the game's mouse look. (The host has no
-    /// capture for the game side yet: the mouse look keeps it.)
+    /// A mod's pointer capture holds the mouse (`true`): the game's mouse look leaves its movement, for
+    /// [`pointer_take`]; or gives it back (`hos_pointer_hold`).
     pub fn pointer_hold(on: bool) {
-        let _ = on;
+        #[cfg(not(feature = "fake"))]
+        // SAFETY: a value call; the host stores a flag.
+        unsafe {
+            crate::ffi::hos_pointer_hold(i32::from(on));
+        }
+        #[cfg(feature = "fake")]
+        crate::fake::pointer_hold(on);
+    }
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn buttons_map_both_ways() {
+            assert_eq!(hid_from_api(1), 1, "A is bit 0 either way");
+            // (L and R: API 4 and 5, HID 6 and 7; the sticks' presses: API 10 and 11, HID 4 and 5)
+            assert_eq!(hid_from_api(1 << 4 | 1 << 5), 1 << 6 | 1 << 7);
+            assert_eq!(hid_from_api(1 << 10 | 1 << 11), 1 << 4 | 1 << 5);
+            assert_eq!(hid_from_api(1 << 15), 1 << 15);
+            assert_eq!(hid_from_api(1 << 16), 0, "no button past the sixteenth");
+            assert_eq!(api_from_hid(1 << 20), 0, "the stick directions' bits are none of the buttons");
+            for b in 0..16 {
+                assert_eq!(api_from_hid(hid_from_api(1 << b)), 1 << b);
+            }
+            assert_eq!(api_from_hid(0xffff), 0xffff);
+        }
+
+        #[test]
+        fn sticks_scale_and_hold_in_range() {
+            assert_eq!(axis_to_host(1.0), 32767);
+            assert_eq!(axis_to_host(-2.0), -32767);
+            assert_eq!(axis_to_host(f32::NAN), 0);
+            assert_eq!(axis_to_host(0.5), 16383);
+            assert!((axis_from_host(32767) - 1.0).abs() < f32::EPSILON);
+            assert!((axis_from_host(-32768) + 1.0).abs() < f32::EPSILON, "the HID's -32768 held to -1");
+            assert!((axis_from_host(16384) - 0.5).abs() < 1e-4);
+        }
+
+        #[cfg(feature = "fake")]
+        #[test]
+        fn the_players_read_comes_back_in_the_apis_order() {
+            use crate::fake;
+            fake::reset();
+            assert_eq!(pad_read(), PadRead::NotYet);
+            pad_watch(true);
+            assert!(fake::pad_watching());
+            fake::set_pad(Some(HosPad { connected: 1, buttons: 1 << 6 | 1 << 4, stick: [32767, 0, -32767, 0] }));
+            let PadRead::Read(p) = pad_read() else { panic!("a read") };
+            assert_eq!(p.connected, 1);
+            assert_eq!(p.buttons, 1 << 4 | 1 << 10, "L and the left stick's press");
+            assert_eq!(p.stick, [1.0, 0.0, -1.0, 0.0]);
+            fake::set_pad_torn(true);
+            assert_eq!(pad_read(), PadRead::Torn);
+            fake::set_pad_torn(false);
+            pad_watch(false);
+            assert_eq!(pad_read(), PadRead::NotYet, "stopping forgets the last read");
+        }
+
+        #[cfg(feature = "fake")]
+        #[test]
+        fn a_replacement_and_its_consumed_buttons_reach_the_host_as_hid_bits() {
+            use crate::fake;
+            fake::reset();
+            let p = Pad { connected: 1, buttons: 1 << 5, stick: [0.5, -1.0, 0.0, 0.0] };
+            pad_publish(Some(&p), 1 << 11);
+            let (pad, consume) = fake::published_pad().expect("set");
+            assert_eq!(pad, Some(HosPad { connected: 1, buttons: 1 << 7, stick: [16383, -32767, 0, 0] }));
+            assert_eq!(consume, 1 << 5, "the right stick's press");
+            pad_publish(None, 0);
+            assert_eq!(fake::published_pad(), Some((None, 0)));
+        }
+
+        #[cfg(feature = "fake")]
+        #[test]
+        fn presses_go_to_the_buttons_hid_bit() {
+            use crate::fake;
+            fake::reset();
+            pad_press(4, 500, false); // (L: HID bit 6)
+            pad_press(4, 300, false);
+            assert_eq!(fake::pad_presses()[6], 500, "the later end kept");
+            pad_press(4, 300, true);
+            assert_eq!(fake::pad_presses()[6], 300, "set to exactly that");
+            pad_press(4, -5, true);
+            assert_eq!(fake::pad_presses()[6], 0, "let go");
+            pad_press(16, 500, false);
+            assert_eq!(fake::pad_presses(), [0; 16], "no button past the last");
+        }
+
+        #[cfg(feature = "fake")]
+        #[test]
+        fn the_pointer_and_rumble_reach_the_host() {
+            use crate::fake;
+            fake::reset();
+            assert_eq!(pointer_take(), None, "the window does not capture the mouse");
+            fake::set_pointer(Some((3.0, -2.0)));
+            pointer_hold(true);
+            assert!(fake::pointer_held());
+            assert_eq!(pointer_take(), Some((3.0, -2.0)));
+            assert_eq!(pointer_take(), Some((0.0, 0.0)), "taken once");
+            pointer_hold(false);
+            assert!(!fake::pointer_held());
+            rumble(1.5, 200);
+            rumble(f64::NAN, -1);
+            assert_eq!(fake::rumbles(), vec![(1.0, 200), (0.0, 0)]);
+        }
     }
 }
 

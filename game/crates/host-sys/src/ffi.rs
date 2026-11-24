@@ -2,8 +2,8 @@
 //! `input_movie.h`, `control.h`, and the lift's `a64.h`) that the game side calls, by their own names and signatures.
 //!
 //! Each declaration here is a function or a global the host defines; nothing is a stand-in. What the header has no
-//! function for (the mod API's network engine, its controller watch and rumble, its pointer capture) has no
-//! declaration either: the safe wrappers in the crate's root say so and answer as a host without it would.
+//! function for (the mod API's network engine) has no declaration either: the safe wrappers in the crate's root say so
+//! and answer as a host without it would.
 //!
 //! Every function here may be called from any thread unless its comment says otherwise. None of them unwinds.
 
@@ -366,3 +366,42 @@ unsafe extern "C" {
     pub fn hos_site_fixed_scale_flags(c: *mut Ctx) -> c_int;
 }
 
+
+/// The controller as the game reads it, for the mods (`HosPad` of `host/game_host.h`): the HID's button bits (A 0, B 1,
+/// X 2, Y 3, LS 4, RS 5, L 6, R 7, ZL 8, ZR 9, Plus 10, Minus 11, Left 12, Up 13, Right 14, Down 15) and the sticks,
+/// -32767 to 32767 an axis, y up.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct HosPad {
+    /// 1 when a controller is connected.
+    pub connected: i32,
+    /// The buttons held, the HID's bits.
+    pub buttons: u32,
+    /// Left x, left y, right x, right y.
+    pub stick: [i32; 4],
+}
+
+const _: () = assert!(core::mem::size_of::<HosPad>() == 24);
+
+/// The mods' controller (host/pad_mods.c, host/pad_sdl.c): the main thread's (the acquire phase), unless a line says
+/// otherwise.
+unsafe extern "C" {
+    /// Records (1) or stops recording (0) the player's read at each read of the game's, before any mod.
+    pub fn hos_pad_watch(on: c_int);
+    /// That read: 1 with `*out`, 0 none since watching began, -1 every copy torn (keep the last).
+    pub fn hos_pad_last(out: *mut HosPad) -> c_int;
+    /// What the game reads from now on: `*pad` in place of the player's when `replace`, the `consume` buttons kept
+    /// from it either way; `replace` 0 and `consume` 0 give the player's own back. Lapses 250 ms after it was set.
+    pub fn hos_pad_set(replace: c_int, pad: *const HosPad, consume: u32);
+    /// A button (its HID bit) held for the game until `until_ns` (`hos_now_ns`'s clock), the later of this and what
+    /// it had.
+    pub fn hos_pad_press(button: c_int, until_ns: i64);
+    /// A button held for the game until exactly `until_ns` (0: let go).
+    pub fn hos_pad_press_set(button: c_int, until_ns: i64);
+    /// A mod takes the mouse's movement (1): the mouse look leaves it while held.
+    pub fn hos_pointer_hold(on: c_int);
+    /// The mouse's movement since the last call, the sensitivity applied: 1 while the window captures the mouse.
+    pub fn hos_pointer_take(dx: *mut c_double, dy: *mut c_double) -> c_int;
+    /// A mod's rumble, strength 0 to 1 for `ms` (0 ends it), over the game's own.
+    pub fn hos_rumble_mod(strength: c_double, ms: c_int);
+}

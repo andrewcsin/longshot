@@ -1019,6 +1019,12 @@ static int game_main(int argc, char **argv) {
     load_longshot_env();
     profile_start_slot();   /* (the profile's start_slot as HOS_START_SLOT, after the file, which may set it) */
     hos_profiling_env();   /* (HOS_PROFILE=1, host/profiling.c: after the file, which may set it) */
+    {   /* (longshot) the game's test mode's switches (--mod-tests <folder>, or HOS_MOD_TESTS) and --mod-dev, before the
+           options file, the sandbox and the mods are looked at (game/game.h game_start_args): -1 goes on, else the run
+           did not start and this is its exit code */
+        const int code = game_start_args(argc, argv);
+        if (code >= 0) return code;
+    }
 #endif
     /* (the settings file, the profile's: chosen before the renderer reads it; Linux's main chose it already:
        host/options_path.c) */
@@ -1494,6 +1500,12 @@ int main(int argc, char **argv) {
     load_longshot_env();
     profile_start_slot();   /* (the profile's start_slot as HOS_START_SLOT, after the file, which may set it) */
     hos_profiling_env();   /* (HOS_PROFILE=1, host/profiling.c: after the file, which may set it) */
+    {   /* (longshot) the game's test mode's switches (--mod-tests <folder>, or HOS_MOD_TESTS) and --mod-dev, before the
+           options file, the sandbox and the mods are looked at (game/game.h game_start_args): -1 goes on, else the run
+           did not start and this is its exit code */
+        const int code = game_start_args(argc, argv);
+        if (code >= 0) return code;
+    }
     hos_options_choose();   /* (host/options_path.c) */
     driver_cache_room();
     driver_cache_folder();

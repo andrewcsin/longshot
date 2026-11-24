@@ -41,6 +41,12 @@ void hos_game_layout_log(void);             /* what it moved or made, once the l
    line is not the tools' (the game starts). `mod` runs the SDK's mod-tools in QuickJS (game/DESIGN.md "Node is optional
    for mods") */
 int game_mod_tool(int argc, char **argv);
+/* The start's own arguments, after game_mod_tool returned -1 and before the options file, the sandbox and the mods are
+   looked at: --mod-tests <folder> (else HOS_MOD_TESTS) sets the switches the rest of the start follows for the game's
+   test mode (HOS_MOD_TESTS made whole, HOS_MODS, HOS_MOD_TESTS_ONLY, HOS_MODS_LIST, HOS_MOD_TESTS_PLAYER_LIST; the
+   results' folder made and emptied), and --mod-dev dev mode. -1: the game starts; else the run did not start (a path
+   too long: said on stderr) and this is the exit code. The host's main thread, before any other thread */
+int game_start_args(int argc, char **argv);
 /* longshot mod format: the mod at dir's JavaScript and TypeScript formatted (check 1: nothing written), its lines on the
    standard output and error: the command's exit code */
 int game_mod_format(const char *dir, int check);

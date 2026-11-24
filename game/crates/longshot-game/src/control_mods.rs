@@ -373,6 +373,9 @@ fn run(main: &MainThread, j: &mut Job, services: &mut Services, loader: &mut Loa
                 let what = if j.kind == Kind::Eval { "eval" } else { "a live test run" };
                 return failed("refused", format!("{what} refused: {} is {}, not running", j.id, row_state(&r)));
             }
+            Kind::Test if crate::mod_tests::on() => {
+                return failed("refused", "a live test run refused: the game runs its test mode (--mod-tests): its own runs only");
+            }
             Kind::Test => {
                 services.perms.get_mut().started(&format!("tests:{}", j.id), api::perms::Grants::from_names(script::testing::RUNNER_GRANTS.iter().copied()));
                 if let Err(why) = scripts.start_tests(main, services, &id, &r.root, j.arg.as_deref(), crate::runtime::test_hooks()) {

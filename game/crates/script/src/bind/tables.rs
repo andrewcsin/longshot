@@ -44,7 +44,9 @@ pub(crate) struct FnDesc {
     pub path: &'static str,
     pub ns: Option<usize>,
     pub name: &'static str,
+    #[allow(dead_code, reason = "the schema's record of the function; its generated thunk checks the permission itself")]
     pub permission: Option<Permission>,
+    #[allow(dead_code, reason = "the schema's record of the function; its generated thunk checks the feature itself")]
     pub feature: Option<Feature>,
     pub cache_frame: bool,
     pub is_async: bool,
@@ -102,6 +104,7 @@ pub(crate) struct EvDesc {
 /// One filter (a draft of a record handed to each subscriber in turn).
 #[derive(Clone)]
 pub(crate) struct FiDesc {
+    #[allow(dead_code, reason = "the schema's record of the filter; its messages name it by its namespace and name")]
     pub path: &'static str,
     pub ns: usize,
     pub name: &'static str,
@@ -144,8 +147,6 @@ pub(crate) struct Tables {
     pub consts: Vec<ConstDesc>,
     /// The error classes as the prelude takes them: "LongshotError|ArgumentError:|PermissionError:permission|...".
     pub error_spec: String,
-    /// Each class's fields, by `ErrorClass::code() - 1`.
-    pub error_fields: Vec<&'static [&'static str]>,
     /// The API version ("0.1").
     pub version: &'static str,
 }
@@ -154,11 +155,6 @@ impl Tables {
     /// The module of that specifier.
     pub fn module(&self, name: &str) -> Option<&ModDesc> {
         self.modules.iter().find(|m| m.name == name)
-    }
-
-    /// The fields of an error class.
-    pub fn fields_of(&self, class: ErrorClass) -> &'static [&'static str] {
-        self.error_fields.get(usize::from(class.code()) - 1).copied().unwrap_or(&[])
     }
 
     /// The "module member" text a message names a namespace's member by: "longshot/game flags.get".
@@ -262,7 +258,6 @@ fn from_bindings() -> Tables {
             },
         })
         .collect();
-    let error_fields = ErrorClass::ALL.iter().map(|c| b::error_fields(*c)).collect();
     Tables {
         fns,
         ns,
@@ -272,7 +267,6 @@ fn from_bindings() -> Tables {
         handles,
         consts,
         error_spec: error_spec(b::ERROR_BASE, &|c| b::error_fields(c)),
-        error_fields,
         version: b::API_VERSION,
     }
 }
@@ -316,32 +310,10 @@ pub(crate) mod fake {
             handles: vec![HandleDesc { name: "Thing" }],
             consts: vec![ConstDesc { ns: 0, name: "API_VERSION", value: ConstValue::Str("0.1") }],
             error_spec: error_spec("LongshotError", &fields),
-            error_fields: ErrorClass::ALL.iter().map(|c| fields(*c)).collect(),
             version: "0.1",
         }))
     }
 
-    /// A function of namespace "t".
-    pub(crate) fn function(name: &'static str, path: &'static str, call: Thunk) -> FnDesc {
-        FnDesc {
-            path,
-            ns: Some(1),
-            name,
-            permission: None,
-            feature: None,
-            cache_frame: false,
-            is_async: false,
-            callback_arg: None,
-            subscribes: false,
-            handle: None,
-            result_handle: None,
-            method: None,
-            dispose: false,
-            json_args: 0,
-            record_args: 0,
-            call,
-        }
-    }
 }
 
 #[cfg(test)]

@@ -342,11 +342,6 @@ pub(crate) fn js_module(m: &ModState, name: &str, src: &str, path: &'static str)
     Err(cx.throw_reference(&format!("import \"{name}\": Longshot's JavaScript for it does not make it (a bug in Longshot)")))
 }
 
-/// A compiled module's value as a module, for the loader.
-pub(crate) fn def_of(m: &ModState, v: &Val) -> JsResult<ModuleDef> {
-    m.cx.module_def(v).ok_or(Thrown)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

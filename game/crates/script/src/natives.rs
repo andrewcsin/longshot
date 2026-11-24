@@ -441,28 +441,6 @@ pub(crate) fn import_function(m: &ModState, id: &str, name: &str) -> JsResult<Va
     })
 }
 
-/// A native call that is not a script's: no callback, no promise handed out (one asked for settles nothing: id 0).
-#[cfg(test)]
-struct NoHost<'a> {
-    settlements: &'a std::sync::Arc<api::call::Settlements>,
-}
-
-#[cfg(test)]
-impl api::call::CallHost for NoHost<'_> {
-    fn promise(&mut self) -> api::Promise {
-        self.settlements.promise(0)
-    }
-    fn call_now(&mut self, _cb: api::CallbackId) -> ApiResult<Value> {
-        Err(ApiError::host("a native member has no callback"))
-    }
-    fn keep(&mut self, _cb: api::CallbackId) {}
-    fn release(&mut self, _cb: api::CallbackId) {}
-    fn charge(&mut self, _bytes: usize) -> Option<api::call::HeapCharge> {
-        None
-    }
-    fn fault(&mut self, _at: &str, _what: &str) {}
-}
-
 /// The UI's `native.settings`: `longshot/settings`' `get` and `set`, and `onChange(fn)` over its `changed` event.
 fn define_settings(m: &ModState, native: &Val) -> JsResult<()> {
     let cx = &m.cx;

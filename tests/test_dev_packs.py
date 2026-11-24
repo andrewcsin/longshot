@@ -409,14 +409,18 @@ def test_rt_refresh(d):
     check("an older runtime's unknown file goes", not (rt / "stale-from-an-old-pack.bin").exists())
     check("...its caches and saves stay", (rt / "cache" / "longshot_programs.bin").read_bytes() == b"grown in play" and
           (rt / "user" / "save0.bin").exists())
-    # (the base moved: what the runtime's game made for the old one is dropped, the base's caches taken instead)
+    # (the base moved, its translator the same: the runtime's warm caches stay)
     made = json.loads((rt / "dev_packs.json").read_text())
     made["base"] = "0" * 40
     (rt / "dev_packs.json").write_text(json.dumps(made))
     write(game / "cache" / "longshot_programs.idx", b"the base's")
     packs_main(["rt", str(base_dir), str(rt)])
     grown = rt / "cache" / "longshot_programs.bin"
-    check("a moved base's caches are dropped", not grown.exists() or grown.read_bytes() != b"grown in play")
+    check("a moved base with the same translator keeps the caches", grown.read_bytes() == b"grown in play")
+    # (the translator changed: what the runtime's game made for the old one is dropped, the base's caches taken instead)
+    write(game / "longshot_version.txt", b"release=x\ntranslator_stamp=another\n")
+    packs_main(["rt", str(base_dir), str(rt)])
+    check("a new translator's caches are dropped", not grown.exists() or grown.read_bytes() != b"grown in play")
     check("...the base's taken", (rt / "cache" / "longshot_programs.idx").read_bytes() == b"the base's")
     check("...the saves stay", (rt / "user" / "save0.bin").exists())
     write(d / "not-a-runtime" / "precious.txt", b"mine")
@@ -782,6 +786,100 @@ def argparse_namespace(**kw):
     return argparse.Namespace(**kw)
 
 
+def test_builder_lock_not_held_across_the_queue(d):
+    """packs.builder never holds the cargo target's lock while it waits for a queue slot: a running job that builds
+    longshot-builder itself (inside the job: directly, under that lock) would wait for the lock while this waited for that
+    job's slot. Queued, the job it asks for takes the lock itself (`dev.py packs builder`); run directly, the compile
+    holds it"""
+    from devtools import jobqueue
+    saved_env = {k: os.environ.get(k) for k in ("LONGSHOT_DEV_HOME", "LONGSHOT_CARGO", "LONGSHOT_BUILD")}
+    saved = packs.why_direct, jobqueue.run
+    os.environ["LONGSHOT_DEV_HOME"] = str(d / "home")
+    os.environ.pop("LONGSHOT_BUILD", None)
+    (d / "home" / "cargo").mkdir(parents=True)
+    lock = common.dev_path("cargo") + ".lock"
+    tree, keep = d / "tree", d / "keep" / "longshot-builder"
+    (tree / "builder").mkdir(parents=True)
+    asked = []
+
+    def fake_run(name, mode, cmd, environ=None, cwd=None, desc=None, **kw):
+        try:
+            with common.Lock(lock, wait=False):
+                held = False
+        except BlockingIOError:
+            held = True
+        asked.append((name, mode, cmd, held))
+        return 0
+
+    # (a cargo that says whether the lock was held while it ran, and leaves a program where cargo puts it)
+    cargo = d / "cargo.py"
+    cargo.write_text(
+        "import fcntl, os, sys\n"
+        "f = open(%r, 'a+')\n"
+        "try:\n    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB); held = 'free'\n"
+        "except OSError:\n    held = 'held'\n"
+        "out = os.path.join(os.environ['CARGO_TARGET_DIR'], 'release')\n"
+        "os.makedirs(out, exist_ok=True)\n"
+        "open(os.path.join(out, 'longshot-builder'), 'w').write(held)\n" % lock, encoding="utf-8")
+    cargo_sh = d / "cargo"
+    cargo_sh.write_text("#!/bin/sh\nexec %s %s \"$@\"\n" % (sys.executable, cargo), encoding="utf-8")
+    cargo_sh.chmod(0o755)
+    os.environ["LONGSHOT_CARGO"] = str(cargo_sh)
+    try:
+        packs.why_direct, jobqueue.run = (lambda environ: None), fake_run
+        check("queued: the program's place", packs.builder(str(tree), str(keep)) == str(keep))
+        check("queued: one job (%s)" % asked, len(asked) == 1 and asked[0][1] == "build")
+        check("the lock is not held while the job waits for its slot", not asked[0][3])
+        cmd = asked[0][2]
+        check("the job is dev.py packs builder for the tree and the program (%s)" % cmd,
+              cmd[2].endswith(os.path.join("scripts", "dev.py")) and cmd[3:] == ["packs", "builder", "--tree", str(tree), "--keep", str(keep)])
+        if os.name != "nt":
+            # (the job itself, or a build inside a job: directly, under the lock)
+            packs.why_direct = lambda environ: "inside a job"
+            with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+                packs.builder(str(tree), str(keep))
+            check("run directly, the compile holds the lock", keep.read_text() == "held")
+            check("and lets it go", not os.path.exists(str(keep) + ".new"))
+            with common.Lock(lock, wait=False):
+                pass
+    finally:
+        packs.why_direct, jobqueue.run = saved
+        for k, v in saved_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+
+def test_run_other_commands_get_the_dev_folders(d):
+    """`dev.py packs run -- <a command that is no build>` (stamps, check, prepare...) runs longshot-builder with the
+    development folder's builder-cache/ and builder-data/ too, never the player's cache and data folders"""
+    if os.name == "nt":
+        return
+    saved = {k: os.environ.get(k) for k in ("LONGSHOT_DEV_HOME", "LONGSHOT_BUILD", "LONGSHOT_CACHE", "LONGSHOT_DATA")}
+    seen = d / "seen.txt"
+    program = d / "longshot-builder"
+    program.write_text('#!/bin/sh\nprintf "%%s\\n%%s\\n" "$LONGSHOT_CACHE" "$LONGSHOT_DATA" > %s\n' % seen, encoding="utf-8")
+    program.chmod(0o755)
+    try:
+        os.environ["LONGSHOT_DEV_HOME"] = str(d / "home")
+        os.environ["LONGSHOT_BUILD"] = str(program)
+        os.environ.pop("LONGSHOT_CACHE", None)
+        os.environ.pop("LONGSHOT_DATA", None)
+        with contextlib.redirect_stdout(io.StringIO()):
+            rc = packs_main(["run", "--tree", str(d), "--", "stamps"])
+        check("packs run's status (%s)" % rc, rc == 0)
+        cache, data = seen.read_text(encoding="utf-8").splitlines()
+        check("the development folder's cache and data (%s, %s)" % (cache, data),
+              cache == common.dev_path("builder-cache") and data == common.dev_path("builder-data"))
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+
 def main():
     test_env_upscalers()
     test_setting_flags()
@@ -795,7 +893,8 @@ def main():
         for name, t in (("mc", test_module_changed), ("pf", test_pack_folders), ("rt", test_generated_and_runtime),
                         ("guard", test_guards), ("inside", test_resolves_inside), ("outputs", test_outputs_before_prepare), ("prepare", test_prepare_outcomes), ("seed", test_seed), ("warm", test_warm), ("busy", test_busy), ("hidden", test_busy_folders_above_hidden),
                         ("stamp", test_stamp_matches_build), ("format", test_cache_format), ("clone", test_clone),
-                        ("refresh", test_rt_refresh), ("json", test_json)):
+                        ("refresh", test_rt_refresh), ("json", test_json), ("cargo-lock", test_builder_lock_not_held_across_the_queue),
+                        ("run-env", test_run_other_commands_get_the_dev_folders)):
             (d / name).mkdir()
             t(d / name)
     print("test_dev_packs: ok")

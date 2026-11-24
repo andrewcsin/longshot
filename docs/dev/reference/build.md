@@ -380,7 +380,11 @@ part; `dev.py paths <part>` prints one, for scripts.
 (into `cargo/`, or takes `LONGSHOT_BUILD`, a ready-made one), and runs it with the tree, the store and its `work/` folder
 as its `--work` unless you give one. `mise run build-dev` is `packs run -- compile`. Both the compile of
 `longshot-builder` and its build, update, lift or compile are jobs of the PC's queue (mode `build`), run directly when
-they are inside a job already (`dev.py base`, `pack`, `vk`).
+they are inside a job already (`dev.py base`, `pack`, `vk`), with `--no-queue` or `LONGSHOT_QUEUE=0`, for the Test Farm
+(`LONGSHOT_BUILD` with `LONGSHOT_BUILD_JSON=1`) and where the queue can't be written (`why_direct` in
+`scripts/devtools/packs.py`). The compile of `longshot-builder` takes the shared `cargo/` folder's lock only once its job
+runs, never while it waits for a slot. Every `packs run` command, not only a build, gets the development folder's
+`builder-cache/` and `builder-data/`.
 
 The queue's tickets are in `$XDG_RUNTIME_DIR/longshot-queue` (Windows: `%LOCALAPPDATA%\Longshot\queue\tickets`).
 Tooling's sign-in and chat files stay in `~/.config/longshot` (`%APPDATA%\Longshot`). A checkout keeps its own
@@ -390,8 +394,8 @@ development folder's `builder/` is the build tools' folder of the `dev.py` befor
 is there, and you delete it once no checkout of yours is that old (it holds downloads only). `dev.py bases --prune` lists
 what nothing reads any more, with its size: an older `dev.py`'s bases, `builder/`, `stores/` (the objects and lifts
 before `store/`) and `~/.cache/longshot-objects` and `-lifts` (`%LOCALAPPDATA%\Longshot\objects`, `lifts`); `--prune
---yes` removes them, with no job in the queue. A runtime made again over a base that moved, or whose build's shader
-translator changed, drops its game caches and takes the base's. The Test Farm sets its stores
+--yes` removes them, with no job in the queue. A runtime made again over a build whose shader translator changed (its
+`translator_stamp`) drops its game caches and takes the base's; over a base that only moved, it keeps them. The Test Farm sets its stores
 and `HOME` itself.
 
 ## Tools

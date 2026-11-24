@@ -257,19 +257,15 @@ fn summary(removed: &[(String, PathBuf, u64)]) -> String {
 
 /// A file's share of its bytes: the whole for a file of one link, else its part of the links (the rest are another
 /// entry's: a work folder's object and the store's).
-fn share(m: &std::fs::Metadata) -> u64 {
-    #[cfg(unix)]
-    let links = std::os::unix::fs::MetadataExt::nlink(m).max(1);
-    #[cfg(not(unix))]
-    let links = 1;
-    m.len() / links
+fn share(p: &Path, m: &std::fs::Metadata) -> u64 {
+    m.len() / build_core::fsx::link_count(p, m)
 }
 
 /// The bytes under `p` (a file's, or a folder's files'), each by its [`share`]; links are not followed.
 pub fn bytes_of(p: &Path) -> u64 {
     let Ok(m) = std::fs::symlink_metadata(p) else { return 0 };
     if !m.is_dir() {
-        return share(&m);
+        return share(p, &m);
     }
     std::fs::read_dir(p).into_iter().flatten().flatten().map(|e| bytes_of(&e.path())).sum()
 }
@@ -341,7 +337,7 @@ impl Kind for Objects {
         for sub in children(&objects) {
             for f in children(&sub) {
                 let Ok(m) = std::fs::symlink_metadata(&f) else { continue };
-                let mut e = Entry::new(f.clone(), share(&m), m.modified().unwrap_or(SystemTime::UNIX_EPOCH));
+                let mut e = Entry::new(f.clone(), share(&f, &m), m.modified().unwrap_or(SystemTime::UNIX_EPOCH));
                 e.stale = f.to_string_lossy().ends_with(".tmp");
                 out.push(e);
             }

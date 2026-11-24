@@ -8,7 +8,9 @@
 //! stays valid until the next call (the contract), and one call later still.
 
 use core::ffi::{CStr, c_char, c_int};
+use std::collections::BTreeMap;
 use std::ffi::CString;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use api::loader::{Edit, PageStatus, TabHandle, TabRow, TabSnapshot};
@@ -432,7 +434,7 @@ impl Arena {
         }
     }
 
-    fn row(&mut self, r: &TabRow) -> GameModRow {
+    fn row(&mut self, r: &TabRow, times: &FrameTimes) -> GameModRow {
         let (ndependents, dependents) = self.list(&r.dependents);
         let mut out = GameModRow {
             id: self.s(&r.id),
@@ -475,6 +477,12 @@ impl Arena {
             live: flag(p.live),
             can_restart: flag(p.can_restart),
         };
+        // (a running script's time, as the runtime's last frame left it: 0 for one not running or not measured yet)
+        if p.status == PageStatus::Running
+            && let Some(&(last, avg)) = times.get(&p.id)
+        {
+            (out.page.frame_ms, out.page.frame_avg_ms) = (last, avg);
+        }
         if let Some(d) = p.debug_key.as_ref().and_then(|d| self.setting(d)) {
             out.has_debug_key = 1;
             out.debug_key = d;
@@ -526,9 +534,9 @@ struct Block {
 unsafe impl Send for Block {}
 
 impl Block {
-    fn build(source: Arc<TabSnapshot>, serial: u64) -> Box<Block> {
+    fn build(source: Arc<TabSnapshot>, serial: u64, times: &FrameTimes) -> Box<Block> {
         let mut arena = Arena::default();
-        let rows: Vec<GameModRow> = source.rows.iter().map(|r| arena.row(r)).collect();
+        let rows: Vec<GameModRow> = source.rows.iter().map(|r| arena.row(r, times)).collect();
         let prompt = source.prompt.as_ref().map(|p| arena.prompt(p));
         let snapshot = GameModsSnapshot {
             serial,
@@ -543,6 +551,25 @@ impl Block {
         };
         Box::new(Block { snapshot, _rows: rows, _arena: arena, source })
     }
+}
+
+/// Each running script mod's time in the last frame and its running average, in ms, by its id.
+pub type FrameTimes = BTreeMap<String, (f64, f64)>;
+
+/// The scripts' times the runtime published last (its acquire phase, while the tab is read), and whether the tab was
+/// read since the last publish (so a closed tab costs the runtime nothing).
+static TIMES: Mutex<FrameTimes> = Mutex::new(BTreeMap::new());
+static TIMES_WANTED: AtomicBool = AtomicBool::new(false);
+
+/// Whether the Mods tab was read since the last call: the runtime's frame then publishes the scripts' times
+/// ([`set_frame_times`]). The main thread.
+pub fn frame_times_wanted() -> bool {
+    TIMES_WANTED.swap(false, Ordering::Relaxed)
+}
+
+/// The scripts' times now, from the runtime's stats (`script::ModStats`): the next snapshot's pages show them.
+pub fn set_frame_times(times: FrameTimes) {
+    *TIMES.lock().unwrap_or_else(PoisonError::into_inner) = times;
 }
 
 /// The newest block and the one before it.
@@ -574,12 +601,16 @@ fn latest(reading: bool) -> Arc<TabSnapshot> {
 /// menu thread, one caller; every string and array stays valid until the next call.
 #[unsafe(no_mangle)]
 pub extern "C" fn game_mods_snapshot(reading: c_int) -> *const GameModsSnapshot {
+    if reading != 0 {
+        TIMES_WANTED.store(true, Ordering::Relaxed);
+    }
     let source = latest(reading != 0);
     let mut b = BLOCKS.lock().unwrap_or_else(PoisonError::into_inner);
     let fresh = b.now.as_ref().is_some_and(|n| Arc::ptr_eq(&n.source, &source));
     if !fresh {
         b.serial += 1;
-        let block = Block::build(source, b.serial);
+        let times = TIMES.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let block = Block::build(source, b.serial, &times);
         let was = b.now.replace(block);
         b.before = was;
     }
@@ -787,7 +818,8 @@ mod tests {
 
     #[test]
     fn a_snapshot_becomes_the_c_block() {
-        let b = Block::build(Arc::new(snapshot()), 3);
+        let times = FrameTimes::from([("a/hud".to_owned(), (1.25, 0.5))]);
+        let b = Block::build(Arc::new(snapshot()), 3, &times);
         let c = &b.snapshot;
         assert_eq!((c.serial, c.edits, c.changed, c.list_bad, c.unsaved, c.count), (3, 4, 9, 0, 1, 2));
         // SAFETY: count rows, the block's own.
@@ -799,6 +831,7 @@ mod tests {
         assert_eq!(s(unsafe { *rows[0].dependents }), "Map");
         let page = &rows[0].page;
         assert_eq!((page.status, page.running, page.settings, page.permissions), (2, 1, 3, 1));
+        assert!((page.frame_ms - 1.25).abs() < 1e-9 && (page.frame_avg_ms - 0.5).abs() < 1e-9, "its script's times");
         // SAFETY: nsettings rows.
         let settings = unsafe { core::slice::from_raw_parts(rows[0].settings, 3) };
         assert_eq!((settings[0].kind, settings[0].has_max), (2, 1));
@@ -833,5 +866,18 @@ mod tests {
         assert!(!setting_ok(&snap, "a/hud", "slot", Some("false")), "not editable now");
         assert!(!setting_ok(&snap, "a/hud", "nothing", None));
         assert!(!setting_ok(&snap, "local/fps", "speed", None), "no page");
+    }
+
+    #[test]
+    fn a_page_not_running_has_no_frame_time() {
+        let mut snap = snapshot();
+        if let Some(p) = snap.rows[0].page.as_mut() {
+            p.status = PageStatus::Stopped;
+        }
+        let times = FrameTimes::from([("a/hud".to_owned(), (1.25, 0.5))]);
+        let b = Block::build(Arc::new(snap), 1, &times);
+        // SAFETY: the block's own first row.
+        let page = unsafe { &(*b.snapshot.rows).page };
+        assert_eq!((page.frame_ms, page.frame_avg_ms), (0.0, 0.0));
     }
 }

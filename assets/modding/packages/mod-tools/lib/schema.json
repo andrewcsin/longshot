@@ -1,6 +1,6 @@
 {
- "generated": "modapi/generate.py from modapi/schema/*.toml; do not edit",
- "schemaSha256": "8e383b1c98f5784c1cfd2e382f61b212c30cf42f32389a7e0fdf3e6159b643d5",
+ "generated": "game/tools/schema-gen from game/modapi/schema/*.toml; do not edit",
+ "schemaSha256": "376e054ddb23c349acb6dffccd11121565bbda664daf0bb534d3a184f97e54b5",
  "version": "0.1",
  "modules": [
   {
@@ -153,13 +153,6 @@
   {
    "name": "longshot/hooks",
    "namespace": "hooks",
-   "reserved": false,
-   "js": false,
-   "source": null
-  },
-  {
-   "name": "longshot/native",
-   "namespace": "native",
    "reserved": false,
    "js": false,
    "source": null
@@ -487,7 +480,7 @@
    "risk": "low",
    "told": "Can draw on your screen over the game",
    "since": "0.1",
-   "host": "longshot/ui's mount() of a Hud or a World (host/modapi/ui.c)",
+   "host": "longshot/ui's mount() of a Hud or a World (api::services::ui)",
    "system": false
   },
   {
@@ -495,7 +488,7 @@
    "risk": "low",
    "told": "Can open its own windows",
    "since": "0.1",
-   "host": "longshot/ui's mount() of a Window (host/modapi/ui.c)",
+   "host": "longshot/ui's mount() of a Window (api::services::ui)",
    "system": false
   },
   {
@@ -503,7 +496,7 @@
    "risk": "low",
    "told": "Can show its own page in the Mods tab",
    "since": "0.1",
-   "host": "longshot/ui's mount() of a SettingsPage or a DebugPage (host/modapi/ui.c)",
+   "host": "longshot/ui's mount() of a SettingsPage or a DebugPage (api::services::ui)",
    "system": false
   },
   {
@@ -595,14 +588,6 @@
    "system": false
   },
   {
-   "name": "native",
-   "risk": "unsafe",
-   "told": "Runs its own compiled code on your PC, as you, with full access to your files, your network and the game: only for mods whose source you trust",
-   "since": "0.1",
-   "host": "the build compiles the mod's native/ folder (nx2/native_mods.py) and the game loads it (host/modapi/native.c)",
-   "system": false
-  },
-  {
    "name": "ipc",
    "risk": "unsafe",
    "told": "Can talk to other programs on this PC through the local sockets or pipes it names",
@@ -615,7 +600,7 @@
    "risk": "medium",
    "told": "Can change your Discord status, which your Discord friends see",
    "since": "0.1",
-   "host": "system/discord's setActivity and clearActivity, each a guard() of longshot/mods (assets/modding/system/discord/src/main.ts)",
+   "host": "system/discord's setActivity and clearActivity, each a guard() of longshot/mods (game/mods/discord/src/main.ts)",
    "system": false
   },
   {
@@ -623,7 +608,7 @@
    "risk": "low",
    "told": "Can change how the game looks with its own pictures",
    "since": "0.1",
-   "host": "a texture pack's textures/ and recipe.json (host/texture_packs.c, host/modapi/recipes.c)",
+   "host": "a texture pack's textures/ and recipe.json (the texture packs' and recipes' code, not yet in the Rust game side)",
    "system": false
   },
   {
@@ -639,7 +624,7 @@
    "risk": "medium",
    "told": "Can send messages to the players in your room",
    "since": "0.1",
-   "host": "none yet: host/mod_manifest.c takes it and counts it a way off the PC",
+   "host": "none yet: the manifest reader (api::manifest) takes it and counts it a way off the PC",
    "system": false
   },
   {
@@ -647,7 +632,7 @@
    "risk": "high",
    "told": "Can change what your game saves and how",
    "since": "0.1",
-   "host": "content.flag's saved bool64 flags and a patch's (host/modapi/content.c: mod_content_allow_saved)",
+   "host": "content.flag's saved bool64 flags and a patch's (api::services::content's content_begin, over content::plan's allow_saved)",
    "system": false
   },
   {
@@ -655,7 +640,7 @@
    "risk": "high",
    "told": "Can make game files while the game runs",
    "since": "0.1",
-   "host": "none yet: host/mod_manifest.c takes it",
+   "host": "none yet: the manifest reader (api::manifest) takes it",
    "system": false
   },
   {
@@ -663,7 +648,7 @@
    "risk": "unsafe",
    "told": "Changes the game's own code. Full access to the running game: only for mods you trust",
    "since": "0.1",
-   "host": "none yet: host/mod_manifest.c takes it, and a manifest mod's exefs/ is not applied",
+   "host": "none yet: the manifest reader (api::manifest) takes it, and a manifest mod's exefs/ is not applied",
    "system": false
   }
  ],
@@ -1195,14 +1180,6 @@
   {
    "name": "mods",
    "kind": "module"
-  },
-  {
-   "name": "native",
-   "kind": "namespace"
-  },
-  {
-   "name": "native.call",
-   "kind": "function"
   },
   {
    "name": "net",
@@ -11283,68 +11260,6 @@
       "PermissionError",
       "NotAvailableError",
       "UnknownNameError"
-     ],
-     "interface": null,
-     "handle": null,
-     "method": null,
-     "dispose": false
-    }
-   ],
-   "filters": [],
-   "events": []
-  },
-  {
-   "name": "native",
-   "module": "longshot/native",
-   "parent": null,
-   "member": "native",
-   "implements": null,
-   "constants": [],
-   "functions": [
-    {
-     "name": "call",
-     "path": "native.call",
-     "permission": "none",
-     "contexts": [
-      "mod"
-     ],
-     "feature": "native.call",
-     "params": [
-      {
-       "name": "name",
-       "type": {
-        "kind": "string"
-       },
-       "variadic": false,
-       "structured": false,
-       "record": null,
-       "optional": false
-      },
-      {
-       "name": "args",
-       "type": {
-        "kind": "value"
-       },
-       "variadic": false,
-       "structured": true,
-       "record": null,
-       "optional": false
-      }
-     ],
-     "returns": {
-      "kind": "value"
-     },
-     "async": false,
-     "callback": null,
-     "subscribes": false,
-     "cache": null,
-     "unknownName": null,
-     "throws": [
-      "ArgumentError",
-      "ContextError",
-      "NotAvailableError",
-      "ModCallError",
-      "LimitError"
      ],
      "interface": null,
      "handle": null,

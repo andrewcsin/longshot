@@ -122,9 +122,9 @@ typedef struct {
 typedef struct {
     const char *game_dir;        /* the game folder (bin\'s parent when the exe is in bin\: hos_game_path_w's) */
     const char *user_dir;        /* the user folder: --user, else the game folder's user\ */
-    const char *save_dir;        /* HOS_SAVE_DIR's folder (host/save_dir.h): its save\ and save-work\ written; NULL none */
+    const char *save_dir;        /* the profile's saves folder (host/save_dir.h): its save\ and save-work\ written; NULL none */
     const char *options_file;    /* the settings file (host/options_path.c), written in place */
-    const char *mods_list;       /* mods.json: HOS_MODS_LIST's, else beside HOS_OPTIONS_FILE's settings, else the game folder's
+    const char *mods_list;       /* the list of mods: HOS_MODS_LIST's (a profile's profile.json), else the game folder's mods.json
                                     (the game side's loader, game/crates/api/src/loader list_path) */
     const char *mods_trust;      /* mods-trust.json beside it (game/crates/api/src/loader/trust.rs): read, never written (the
                                     broker keeps it) */
@@ -139,6 +139,7 @@ typedef struct {
     const char *dlss_dirs[2];    /* DLSS's runtime: %LOCALAPPDATA%\Longshot\ngx and RX_VK_DLSS_DIR, read */
     const char *never[8];        /* folders never granted, nor anything above them: the profile, %APPDATA%, %LOCALAPPDATA%,
                                     %USERPROFILE%, the Windows folder, Program Files... (NULL ends the list) */
+    const char *record_dir;      /* the grants' record's folder (sbxw_record_dir): never granted, nor anything above it */
     const char *extra_read[4];   /* other files the game reads, given whole: HOS_ENV_FILE, SDL_GAMECONTROLLERCONFIG_FILE */
 } SbxwInput;
 
@@ -176,6 +177,11 @@ static inline void sbxw_add(SbxwPlan *p, const SbxwInput *in, const char *path, 
             sbxw_drop(p, norm, "the player's own folder, or one above it");
             return;
         }
+    }
+    char rec[SBXW_PATH_MAX];
+    if (in->record_dir && sbxw_path_norm(in->record_dir, rec, sizeof rec) && sbxw_under(rec, norm)) {
+        sbxw_drop(p, norm, "the grants' record's folder, or one above it (the container must never write the record)");
+        return;
     }
     const int file = sbxw_access_is_file(access);
     for (int i = 0; i < p->n; i++) {
@@ -223,7 +229,7 @@ static const char *const sbxw_driver_caches[] = {"NVIDIA\\DXCache", "NVIDIA\\GLC
 /* The plan: the game folder read; its own folders, the user folder's and the drivers' caches written; the four files written in
    place (the settings, mods.json, the mods' items journal, language.txt); mods-trust.json read alone; what the game reads from
    elsewhere (an image, a RomFS folder, the player's .nup, mods given by HOS_MODS). The user folder itself is not written:
-   the launcher keeps its own launcher\ there (and this plan's record), which the game neither reads nor writes. 1 when it has
+   the launcher keeps its own launcher\ there, which the game neither reads nor writes. 1 when it has
    the game folder's grant (without it there is nothing to confine the game to) */
 static inline int sbxw_plan(const SbxwInput *in, SbxwPlan *p) {
     memset(p, 0, sizeof *p);
@@ -249,10 +255,10 @@ static inline int sbxw_plan(const SbxwInput *in, SbxwPlan *p) {
     char saves[SBXW_PATH_MAX];
     if (in->save_dir && *in->save_dir && sbxw_path_norm(in->save_dir, saves, sizeof saves)) {
         /* (a launcher profile's saves: listed, and written in its save tree alone, as the user folder's) */
-        if (!sbxw_under(saves, game)) sbxw_add(p, in, saves, SBXW_FILE_READ, 0, "the save folder (HOS_SAVE_DIR, listed)");
-        sbxw_add_in(p, in, saves, "save", SBXW_WRITE, 1, "the save folder's (HOS_SAVE_DIR)");
-        sbxw_add_in(p, in, saves, "save-work", SBXW_WRITE, 1, "the save folder's (HOS_SAVE_DIR)");
-        sbxw_add_in(p, in, saves, "modstore", SBXW_WRITE, 1, "the mods' per-save data (HOS_SAVE_DIR)");
+        if (!sbxw_under(saves, game)) sbxw_add(p, in, saves, SBXW_FILE_READ, 0, "the save folder (the profile's saves, listed)");
+        sbxw_add_in(p, in, saves, "save", SBXW_WRITE, 1, "the save folder's (the profile's saves)");
+        sbxw_add_in(p, in, saves, "save-work", SBXW_WRITE, 1, "the save folder's (the profile's saves)");
+        sbxw_add_in(p, in, saves, "modstore", SBXW_WRITE, 1, "the mods' per-save data (the profile's saves)");
     } else if (in->save_dir && *in->save_dir) {
         sbxw_drop(p, in->save_dir, "the save folder is not a drive's whole path");
     }
@@ -277,22 +283,32 @@ static inline int sbxw_plan(const SbxwInput *in, SbxwPlan *p) {
 }
 
 /* ---- the record of the grants ----
-   The outer process writes the grants it added (not the ones that were there already) to the user folder's
-   sandbox_grants.txt, which the container cannot write (the user folder itself is not granted). `longshot --sandbox-revoke`
-   (the launcher's, at uninstall or when the player turns the sandbox off) takes each back and removes the file:
-     # longshot sandbox grants 1
-     sid<TAB>S-1-15-2-...
+   The outer process writes the grants it added (not the ones that were there already) to sandbox_grants.txt in
+   %LOCALAPPDATA%\Longshot\sandbox (sbxw_record_dir): a folder of this PC's, as the ACLs are (not %APPDATA%, which may
+   roam), that no plan grants, nor anything above it (SbxwInput.record_dir), so the container can neither change nor
+   remove the record. One record serves every user folder and game folder of the player's. `longshot --sandbox-revoke`
+   (the launcher's, at uninstall or when the player turns the sandbox off) takes each grant back and removes the file:
+     # longshot sandbox grants 2
      grant<TAB><access name><TAB><path>
-   A line that is not one of these, a second sid, a path the plan's form refuses, or more than SBXW_GRANTS_MAX * 4 grants
-   makes the record unreadable: nothing is taken back from it (a hand-made record cannot name a folder to change) */
-#define SBXW_RECORD_HEAD "# longshot sandbox grants 1\n"
+   It names no SID: the one taken back is the container's, derived from its name, so a record cannot name another (ALL
+   APPLICATION PACKAGES', another app's). A line that is not one of these, a path the plan's form refuses, or more than
+   SBXW_GRANTS_MAX * 4 grants makes the record unreadable: nothing is taken back from it. A path at or above a folder of the
+   never list is dropped before anything is taken back (sbxw_record_keep), as the plan never grants one */
+#define SBXW_RECORD_HEAD "# longshot sandbox grants 2\n"
 #define SBXW_SID_MAX 192
 #define SBXW_RECORD_MAX (SBXW_GRANTS_MAX * 4)
 typedef struct {
-    char sid[SBXW_SID_MAX];
     struct { char path[SBXW_PATH_MAX]; int access; } g[SBXW_RECORD_MAX];
     int n;
 } SbxwRecord;
+/* the record's folder, %LOCALAPPDATA%\Longshot\sandbox, in the plan's form: 1, or 0 when local_appdata is none or not a
+   drive's whole path */
+static inline int sbxw_record_dir(const char *local_appdata, char *out, size_t cap) {
+    char base[SBXW_PATH_MAX], joined[SBXW_PATH_MAX];
+    if (!local_appdata || !*local_appdata || !sbxw_path_norm(local_appdata, base, sizeof base)) return 0;
+    const int n = snprintf(joined, sizeof joined, "%s%sLongshot\\sandbox", base, base[strlen(base) - 1] == '\\' ? "" : "\\");
+    return n > 0 && (size_t)n < sizeof joined && sbxw_path_norm(joined, out, cap);
+}
 /* whether s is an AppContainer SID's text: S-1-15-2- and then numbers and dashes only */
 static inline int sbxw_sid_ok(const char *s, size_t n) {
     if (n < 10 || n >= SBXW_SID_MAX || strncmp(s, "S-1-15-2-", 9)) return 0;
@@ -302,12 +318,11 @@ static inline int sbxw_sid_ok(const char *s, size_t n) {
 }
 /* r into out: its length, 0 when it does not fit */
 static inline size_t sbxw_record_write(const SbxwRecord *r, char *out, size_t cap) {
-    size_t k = 0;
-    int w = snprintf(out, cap, SBXW_RECORD_HEAD "sid\t%s\n", r->sid);
-    if (w < 0 || (size_t)w >= cap) return 0;
-    k = (size_t)w;
+    size_t k = sizeof SBXW_RECORD_HEAD - 1;
+    if (k >= cap) return 0;
+    memcpy(out, SBXW_RECORD_HEAD, k + 1);
     for (int i = 0; i < r->n; i++) {
-        w = snprintf(out + k, cap - k, "grant\t%s\t%s\n", sbxw_access_name(r->g[i].access), r->g[i].path);
+        const int w = snprintf(out + k, cap - k, "grant\t%s\t%s\n", sbxw_access_name(r->g[i].access), r->g[i].path);
         if (w < 0 || (size_t)w >= cap - k) return 0;
         k += (size_t)w;
     }
@@ -326,12 +341,6 @@ static inline int sbxw_record_read(const char *text, size_t n, SbxwRecord *r) {
         const size_t len = (size_t)(end - line);
         at += len + 1;
         if (len && line[len - 1] == '\r') return 0;
-        if (len > 4 && !memcmp(line, "sid\t", 4)) {
-            if (r->sid[0] || !sbxw_sid_ok(line + 4, len - 4)) return 0;
-            memcpy(r->sid, line + 4, len - 4);
-            r->sid[len - 4] = 0;
-            continue;
-        }
         if (len < 7 || memcmp(line, "grant\t", 6) || r->n >= SBXW_RECORD_MAX) return 0;
         const char *name = line + 6, *tab = (const char *)memchr(name, '\t', len - 6);
         if (!tab) return 0;
@@ -346,7 +355,23 @@ static inline int sbxw_record_read(const char *text, size_t n, SbxwRecord *r) {
             return 0;
         r->g[r->n++].access = access;
     }
-    return r->sid[0] != 0;
+    return 1;
+}
+/* r's grants at or above a folder of never (NULL-ended: the profile, %APPDATA%, %LOCALAPPDATA%, the Windows folder, the
+   record's own folder...) dropped, as sbxw_add never grants one: how many were */
+static inline int sbxw_record_keep(SbxwRecord *r, const char *const *never) {
+    int k = 0;
+    for (int i = 0; i < r->n; i++) {
+        int above = 0;
+        for (int v = 0; never && never[v] && !above; v++) {
+            char nv[SBXW_PATH_MAX];
+            above = sbxw_path_norm(never[v], nv, sizeof nv) && sbxw_under(nv, r->g[i].path);
+        }
+        if (!above) r->g[k++] = r->g[i];
+    }
+    const int dropped = r->n - k;
+    r->n = k;
+    return dropped;
 }
 
 /* ---- the broker's pipe ----

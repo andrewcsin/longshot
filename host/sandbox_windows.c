@@ -16,9 +16,10 @@
    - Files: the container's SID is granted, by an ACE this process adds with SetNamedSecurityInfoW (the confined game cannot
      grant itself anything), read on the game folder, write on the game's own folders, the user folder's, the drivers' shader
      caches and the NFC tags', and write in place on the settings file, mods.json, the mods' items journal and language.txt
-     (host/sandbox_win_plan.h has the list and its rules). An ACE there already is left; one added is written to the user folder's
-     sandbox_grants.txt, and `longshot --sandbox-revoke [--user <folder>]` (for the launcher, at uninstall or when the player
-     turns the sandbox off) takes those back and deletes the profile.
+     (host/sandbox_win_plan.h has the list and its rules). An ACE there already is left; one added is written to
+     %LOCALAPPDATA%\Longshot\sandbox\sandbox_grants.txt (a folder no grant reaches, so the container cannot change the
+     record), and `longshot --sandbox-revoke` (for the launcher, at uninstall or when the player turns the sandbox off) takes
+     those back from the container's SID, derived from its name, and deletes the profile.
    - A failure at any step (no userenv.dll, a folder on a drive with no ACLs such as exFAT, a folder this user may not change
      the ACL of, the pipe, the job, the process) leaves the game unconfined, as it would have been, with a line in its log
      saying which; HOS_SANDBOX=strict ends the start instead.
@@ -326,12 +327,20 @@ static int grant(const char *path, int access, PSID sid, DWORD *err) {
     free(w);
     return result;
 }
+/* the container's ACEs on path taken back. Its DACL is rewritten only when it holds an ACE of the container's own (not
+   inherited): a path the record names that never had one is left exactly as it is */
 static int revoke(const char *path, PSID sid) {
     wchar_t *w = wide_of(path);
     PACL old = NULL, next = NULL;
     PSECURITY_DESCRIPTOR sd = NULL;
     DWORD r = w ? GetNamedSecurityInfoW(w, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, &old, NULL, &sd) : ERROR_INVALID_NAME;
-    if (r == ERROR_SUCCESS) {
+    int ours = 0;
+    for (DWORD i = 0; r == ERROR_SUCCESS && old && i < old->AceCount && !ours; i++) {
+        ACCESS_ALLOWED_ACE *ace = NULL;
+        if (!GetAce(old, i, (void **)&ace) || ace->Header.AceType != ACCESS_ALLOWED_ACE_TYPE || (ace->Header.AceFlags & INHERITED_ACE)) continue;
+        ours = EqualSid((PSID)&ace->SidStart, sid) != 0;
+    }
+    if (r == ERROR_SUCCESS && ours) {
         EXPLICIT_ACCESS_W ea;
         memset(&ea, 0, sizeof ea);
         ea.grfAccessMode = REVOKE_ACCESS;
@@ -394,34 +403,60 @@ static void prepare_file(const char *path, const char *carry, int (*worth)(const
 static const char *if_there(const char *p) { return exists(p) ? p : NULL; }
 
 /* ---- the record ---- */
-static void record_grants(const char *user, const char *sid, const SbxwPlan *plan, const int *added) {
-    const char *path = user ? keep("%s\\" RECORD_NAME, user) : NULL;
-    if (!path) return;
+/* the folders never granted, nor anything above them (the plan's and a record's never list): the player's own folders,
+   Windows', Program Files, ProgramData, and the record's folder; NULL-ended in out (cap at least 10) */
+static void never_of(const char *record_dir, const char **out, int cap) {
+    static const char *const names[] = {"USERPROFILE", "APPDATA", "LOCALAPPDATA", "SystemRoot", "ProgramFiles", "ProgramFiles(x86)",
+                                        "ProgramData", "PUBLIC"};
+    int n = 0;
+    for (size_t i = 0; i < sizeof names / sizeof *names && n + 2 < cap; i++)
+        if (env(names[i])) out[n++] = env(names[i]);
+    if (record_dir && n + 1 < cap) out[n++] = record_dir;
+    out[n] = NULL;
+}
+/* the record's file in %LOCALAPPDATA%\Longshot\sandbox (sbxw_record_dir), its folder in *dir: NULL when there is none */
+static const char *record_path(const char **dir) {
+    char d[SBXW_PATH_MAX];
+    *dir = NULL;
+    if (!sbxw_record_dir(env("LOCALAPPDATA"), d, sizeof d)) return NULL;
+    *dir = keep("%s", d);
+    return *dir ? keep("%s\\" RECORD_NAME, d) : NULL;
+}
+static void record_grants(const char *dir, const char *path, const SbxwPlan *plan, const int *added) {
+    if (!dir || !path) {
+        say("sandbox: no %%LOCALAPPDATA%% to record the grants in: --sandbox-revoke will not know them");
+        return;
+    }
     static SbxwRecord r;
     size_t n = 0;
     char *text = read_small(path, 1 << 20, &n);
-    if (!text || !sbxw_record_read(text, n, &r) || strcmp(r.sid, sid)) memset(&r, 0, sizeof r);
+    if (!text || !sbxw_record_read(text, n, &r)) memset(&r, 0, sizeof r);
     free(text);
-    snprintf(r.sid, sizeof r.sid, "%s", sid);
     int more = 0;
     for (int i = 0; i < plan->n; i++) {
         if (!added[i]) continue;
         int have = 0;
         for (int k = 0; k < r.n && !have; k++) have = r.g[k].access == plan->g[i].access && sbxw_same(r.g[k].path, plan->g[i].path);
-        if (have || r.n >= SBXW_RECORD_MAX) continue;
+        if (have) continue;
+        if (r.n >= SBXW_RECORD_MAX) {
+            say("sandbox: the grants' record is full: %s is not in it, and --sandbox-revoke will not take it back", plan->g[i].path);
+            continue;
+        }
         snprintf(r.g[r.n].path, SBXW_PATH_MAX, "%s", plan->g[i].path);
         r.g[r.n++].access = plan->g[i].access;
         more = 1;
     }
     if (!more) return;
+    make_dirs(dir);
     static char out[SBXW_RECORD_MAX * (SBXW_PATH_MAX + 32) + 512];
     const size_t len = sbxw_record_write(&r, out, sizeof out);
     if (!len || !hos_atomic_write(path, out, len)) say("sandbox: the grants could not be recorded in %s: --sandbox-revoke will not know them", path);
 }
-/* `longshot --sandbox-revoke [--user <folder>]`: the grants the record lists taken back, the profile deleted. 0 done, 1 some
-   could not be, 2 no record */
-static int revoke_all(const char *user) {
-    const char *path = user ? keep("%s\\" RECORD_NAME, user) : NULL;
+/* `longshot --sandbox-revoke`: the grants the record lists taken back from the container (its SID derived from its name,
+   never taken from the record), but what the never list holds; the record and the profile deleted. 0 done, 1 some could not
+   be, 2 no record */
+static int revoke_all(void) {
+    const char *dir = NULL, *path = record_path(&dir);
     static SbxwRecord r;
     size_t n = 0;
     char *text = path ? read_small(path, 1 << 20, &n) : NULL;
@@ -431,21 +466,25 @@ static int revoke_all(const char *user) {
         printf("@@sandbox no record of grants%s%s\n", path ? " in " : "", path ? path : "");
         return 2;
     }
+    const char *never[12];
+    never_of(dir, never, 12);
+    const int skipped = sbxw_record_keep(&r, never);
+    HMODULE m = userenv();
+    DeriveSidFn derive = m ? (DeriveSidFn)(void *)GetProcAddress(m, "DeriveAppContainerSidFromAppContainerName") : NULL;
     PSID sid = NULL;
-    if (!ConvertStringSidToSidA(r.sid, &sid)) return printf("@@sandbox the record's SID is not one\n"), 1;
+    if (!derive || FAILED(derive(CONTAINER_NAME, &sid))) return printf("@@sandbox the AppContainer's SID could not be had\n"), 1;
     int failed = 0;
     for (int i = 0; i < r.n; i++)
         if (!revoke(r.g[i].path, sid)) failed++, printf("@@sandbox could not take back %s\n", r.g[i].path);
-    LocalFree(sid);
+    FreeSid(sid);
     if (!failed) {
         wchar_t *w = wide_of(path);
         if (w) DeleteFileW(w);
         free(w);
-        HMODULE m = userenv();
         DeleteProfileFn del = m ? (DeleteProfileFn)(void *)GetProcAddress(m, "DeleteAppContainerProfile") : NULL;
         if (del) del(CONTAINER_NAME);
     }
-    printf("@@sandbox %d grants taken back, %d not\n", r.n - failed, failed);
+    printf("@@sandbox %d grants taken back, %d not, %d left (at or above the player's own folders)\n", r.n - failed, failed, skipped);
     return failed ? 1 : 0;
 }
 
@@ -619,11 +658,11 @@ static int relaunch(int argc, char **argv, const char *game, const char **why) {
     const char *ngx = env("LOCALAPPDATA") ? keep("%s\\Longshot\\ngx", env("LOCALAPPDATA")) : NULL;
     in.dlss_dirs[0] = is_dir(ngx) ? ngx : NULL;
     in.dlss_dirs[1] = is_dir(whole(env("RX_VK_DLSS_DIR"))) ? whole(env("RX_VK_DLSS_DIR")) : NULL;
-    static const char *const never[] = {"USERPROFILE", "APPDATA", "LOCALAPPDATA", "SystemRoot", "ProgramFiles", "ProgramFiles(x86)",
-                                        "ProgramData", "PUBLIC"};
-    int nv = 0;
-    for (size_t i = 0; i < sizeof never / sizeof *never && nv < 8; i++)
-        if (env(never[i])) in.never[nv++] = env(never[i]);
+    const char *record_dir = NULL, *record = record_path(&record_dir);
+    const char *never[12];
+    never_of(NULL, never, 12);
+    for (int i = 0; i < 8 && never[i]; i++) in.never[i] = never[i];
+    in.record_dir = record_dir;   /* (no grant at or above the record: the container never changes it) */
     in.extra_read[0] = if_there(whole(env("HOS_ENV_FILE")));
     in.extra_read[1] = if_there(whole(env("SDL_GAMECONTROLLERCONFIG_FILE")));
     static SbxwPlan plan;
@@ -654,9 +693,9 @@ static int relaunch(int argc, char **argv, const char *game, const char **why) {
             *why = reason, failed = 1;
         }
     }
-    record_grants(f.user, sid_text, &plan, added);   /* (what was added is recorded, a start that failed half way too) */
+    record_grants(record_dir, record, &plan, added);   /* (what was added is recorded, a start that failed half way too) */
     if (failed) goto done;
-    if (fresh) say("sandbox: %d grants added this start, recorded in the user folder's " RECORD_NAME " (longshot --sandbox-revoke takes them back)", fresh);
+    if (fresh && record) say("sandbox: %d grants added this start, recorded in %s (longshot --sandbox-revoke takes them back)", fresh, record);
 
     /* the broker's pipe, before the game: it connects at its first instructions */
     char name[SBXW_PIPE_MAX];
@@ -731,12 +770,9 @@ int hos_sandbox_start(int argc, char **argv) {
     if (g <= 1 || !utf8_into(wgame, game, sizeof game)) snprintf(game, sizeof game, ".");
     const int contained = in_app_container();
     switch (sbxw_decide(mode, contained, prepare, revoke_run)) {
-    case SBXW_REVOKE: {
-        Found f;
-        found_of(argc - 1, argv + 1, game, &f);
-        exit_code = revoke_all(f.user);
+    case SBXW_REVOKE:   /* (a --user after it is taken and left: the record is the PC's, not a user folder's) */
+        exit_code = revoke_all();
         return 1;
-    }
     case SBXW_INSIDE: inside(); return 0;
     case SBXW_RUN:
         if (prepare) return 0;

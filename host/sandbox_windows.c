@@ -80,6 +80,11 @@ static size_t said_n;
 int hos_sandbox_confined(void) { return confined; }
 int hos_sandbox_network_closed(void) { return network_closed; }
 int hos_sandbox_lets_scripts(void) { return confined && network_closed; }   /* (a container reaches no other process's service) */
+const char *hos_sandbox_held_why(void) {
+    return confined && network_closed ? ""
+                                      : "a player's script mod is held (the game plays without it): it runs only in the "
+                                        "AppContainer, which this run is not in (the log's sandbox lines say why)";
+}
 int hos_sandbox_exit_code(void) { return exit_code; }
 
 static void say(const char *fmt, ...) {

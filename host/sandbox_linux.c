@@ -8,6 +8,11 @@
    longshot_env.txt. What it did decides whether a player's script mod may start (game/game.h game_set_confined: files and
    the network both confined).
 
+   Below Landlock ABI 9 (no right for a pathname socket) it first hides the session bus and the user's other local services
+   behind private folders: a user and mount namespace of its own whose /run, /tmp and $XDG_RUNTIME_DIR hold only what the
+   rules name there (host/sandbox_private.h, host/sandbox_plan.h sbx_private_*). Where the system refuses that, a player's
+   script mod is held, and the log and hos_sandbox_held_why say why and how to let it.
+
    hos_sandbox_start runs in main() before SDL, the sound or Vulkan start a thread: Landlock and seccomp bind the calling
    thread and the threads it starts after, so a thread already running would stay outside. On ABI 8 Landlock's TSYNC (and
    seccomp's own TSYNC on every kernel) covers every thread anyway. It never breaks a start: when Landlock is missing or a rule
@@ -23,6 +28,7 @@
 #ifdef __linux__
 #include "hos_paths.h"   /* (hos_game_path_a: the game folder as everything else finds it; windows.h from host/posix) */
 #include "sandbox_plan.h"
+#include "sandbox_private.h"   /* (the private folders below ABI 9: sbxp_enter) */
 #include "broker.h"
 #include "dbus_proxy.h"   /* (dbp_address_of: the filter's socket as DBUS_SESSION_BUS_ADDRESS) */
 #include "options_path.h"
@@ -79,15 +85,27 @@ long sbx_test_syscall(long nr, ...);
 int sbx_test_prctl(int op, unsigned long arg);
 int sbx_test_socket(int domain, int type, int protocol);
 int sbx_test_open(const char *path, int flags);
+void sbx_test_private(const char *const *hidden, int nh, const char *const *binds, int nb, SbxPrivate *out);
+int sbx_test_tasks(void);
+const char *sbx_test_proc(const char *path);   /* (/proc/self/mountinfo and /proc/sys's files: the test's own) */
 #define SBX_SYSCALL sbx_test_syscall
 #define SBX_PRCTL(op, arg) sbx_test_prctl(op, arg)
 #define SBX_SOCKET sbx_test_socket
 #define SBX_OPEN sbx_test_open
+#define SBX_PRIVATE_ENTER sbx_test_private
+#define SBX_TASKS sbx_test_tasks
+#define SBX_PROCFILE(path) sbx_test_proc(path)
+unsigned sbx_test_euid(void);
+#define SBX_EUID sbx_test_euid
 #else
 #define SBX_SYSCALL syscall
 #define SBX_PRCTL(op, arg) prctl(op, arg, 0, 0, 0)
 #define SBX_SOCKET socket
 #define SBX_OPEN open
+#define SBX_PRIVATE_ENTER sbxp_enter
+#define SBX_TASKS task_count
+#define SBX_PROCFILE(path) (path)
+#define SBX_EUID geteuid
 #endif
 
 void hos_language_txt_ensure(void);   /* (host/nn_applet.c) */
@@ -101,6 +119,8 @@ struct sbx_fprog { unsigned short len; SbxBpf *filter; };
 static char said[32 << 10];
 static size_t said_n;
 static int confined, network_closed, lets_scripts;
+static SbxPrivate priv;          /* what became of the private folders (below ABI 9) */
+static char held_why[2048];      /* why a player's script mod is held, "" when it is not: hos_sandbox_held_why */
 
 static void say(const char *fmt, ...) {
     if (said_n >= sizeof said - 2) return;
@@ -117,6 +137,7 @@ static void say(const char *fmt, ...) {
 int hos_sandbox_confined(void) { return confined; }
 int hos_sandbox_network_closed(void) { return network_closed; }
 int hos_sandbox_lets_scripts(void) { return lets_scripts; }
+const char *hos_sandbox_held_why(void) { return lets_scripts ? "" : held_why; }
 #ifdef HOS_SANDBOX_TEST
 const char *hos_sandbox_said(void) { return said; }
 #endif
@@ -552,12 +573,109 @@ static int apply_landlock(const SbxAbiPlan *plan, const SbxInput *in, int thread
     return 1;
 }
 
-/* (files and the network confined, Landlock older than ABI 9) why a player's script mod is held: sbx_lets_scripts */
-static void say_scripts_held(int abi) {
-    say("sandbox: a player's script mod is held (the game plays without it): Landlock ABI %d leaves the session bus and the "
-        "user's other local services reachable (ABI %d, kernel 7.1, closes them), and a script that took the game over could "
-        "ask one (systemd --user) to run a program unconfined. HOS_SANDBOX=0 runs script mods unconfined, the player's own "
-        "choice", abi, SBX_ABI_SCRIPTS);
+/* why a player's script mod is held, into held_why and the log: files or the network not confined, else the private
+   folders not in place below ABI 9 (sbx_lets_scripts, sbx_private_why) */
+static void say_scripts_held(int fs, int net, int abi) {
+    if (!fs || !net)
+        snprintf(held_why, sizeof held_why, "a player's script mod is held (the game plays without it): it runs only with files "
+                 "and the network both confined, and %s (the log's sandbox lines say why)",
+                 !fs && !net ? "neither is" : !fs ? "files are not" : "the network is not");
+    else sbx_private_why(&priv, abi, held_why, sizeof held_why);
+    say("sandbox: %s", held_why);
+}
+
+static int read_sysctl(const char *name, long *v) {   /* (a /proc/sys file's number) */
+    char path[128], text[32];
+    snprintf(path, sizeof path, "/proc/sys/%s", name);
+    FILE *f = fopen(SBX_PROCFILE(path), "r");
+    if (!f) return 0;
+    const int ok = fgets(text, sizeof text, f) != NULL;
+    fclose(f);
+    char *end;
+    *v = ok ? strtol(text, &end, 10) : 0;
+    return ok && end != text;
+}
+/* whether every hidden folder there has the private folders' tmpfs on top (a restart: the run before made them) */
+static int private_already(const char *const *hidden, int nh) {
+    size_t n = 0;
+    char *text = read_small(SBX_PROCFILE("/proc/self/mountinfo"), 4u << 20, &n);
+    if (!text) return 0;
+    int all = 1, any = 0;
+    for (int h = 0; h < nh; h++)
+        if (is_dir(hidden[h])) any = 1, all &= sbx_mountinfo_private(text, hidden[h]);
+    free(text);
+    return any && all;
+}
+
+/* The private folders (below Landlock ABI 9): the session bus and the user's other local services hidden by a user and
+   mount namespace of the game's own, before Landlock and seccomp (host/sandbox_private.h). bus: DBUS_SESSION_BUS_ADDRESS
+   as the session set it. may_make 0: a restart already confined, which can only find what the run before made. Into priv */
+static void private_folders(int abi, const SbxInput *in, const char *bus, int may_make) {
+    memset(&priv, 0, sizeof priv);
+    long v;
+    priv.apparmor_restrict = read_sysctl("kernel/apparmor_restrict_unprivileged_userns", &v) ? (int)v : -1;
+    priv.userns_clone = read_sysctl("kernel/unprivileged_userns_clone", &v) ? (int)v : -1;
+    priv.max_userns = read_sysctl("user/max_user_namespaces", &v) ? v : -1;
+    priv.flatpak = exists("/.flatpak-info");
+    static char exe[PATH_MAX];
+    const ssize_t e = readlink("/proc/self/exe", exe, sizeof exe - 1);
+    exe[e > 0 ? e : 0] = 0;
+    priv.exe = exe;
+    if (abi < 1 || abi >= SBX_ABI_SCRIPTS) {
+        priv.status = SBX_PRIVATE_NOT_NEEDED;
+        return;
+    }
+    const char *hidden[SBX_HIDDEN_MAX];
+    const int nh = sbx_hidden_dirs(in ? in->xdg_runtime_dir : env("XDG_RUNTIME_DIR"), hidden);
+    if (private_already(hidden, nh)) {   /* (a restart: the namespace came through execve, its capabilities did not) */
+        priv.status = SBX_PRIVATE_OK;
+        say("sandbox: the private folders are those the run before this restart made");
+        return;
+    }
+    if (!may_make) {
+        priv.status = SBX_PRIVATE_RESTART;
+        return;
+    }
+    const int reach = sbx_bus_reach(bus, hidden, nh);
+    if (reach == SBX_BUS_ELSEWHERE || (reach == SBX_BUS_ABSTRACT && abi < 6)) {
+        priv.status = reach == SBX_BUS_ELSEWHERE ? SBX_PRIVATE_BUS_ELSEWHERE : SBX_PRIVATE_BUS_ABSTRACT;
+        return;
+    }
+    if (SBX_EUID() == 0) {
+        priv.status = SBX_PRIVATE_ROOT;
+        return;
+    }
+    const int threads = SBX_TASKS();
+    if (threads != 1) {
+        priv.status = SBX_PRIVATE_THREADS, priv.threads = threads;
+        return;
+    }
+    /* what to bind back: every path the rules name (with every right, the sockets' too, whatever this ABI handles), where
+       each leads when it is a link from outside them (/dev/log to /run/systemd/journal's socket), and the working folder:
+       those in a hidden folder */
+    static SbxRule all[256];
+    static char real[256][PATH_MAX];
+    static const char *paths[2 * 256 + 1], *binds[192];
+    int dropped = 0, cut = 0, np = 0;
+    const int n = sbx_rules_build(in, ~0ull, all, (int)(sizeof all / sizeof *all), &dropped);
+    for (int i = 0; i < n; i++) {
+        paths[np++] = all[i].path;
+        if (realpath(all[i].path, real[i]) && strcmp(real[i], all[i].path)) paths[np++] = real[i];
+    }
+    char cwd[PATH_MAX];
+    paths[np++] = getcwd(cwd, sizeof cwd);
+    const int nb = sbx_private_binds(paths, np, hidden, nh, binds, (int)(sizeof binds / sizeof *binds), &cut);
+    if (dropped || cut) {
+        priv.status = SBX_PRIVATE_PLAN;
+        return;
+    }
+    SBX_PRIVATE_ENTER(hidden, nh, binds, nb, &priv);
+    if (priv.status != SBX_PRIVATE_OK) return;
+    char list[256] = "";
+    for (int h = 0; h < nh; h++) snprintf(list + strlen(list), sizeof list - strlen(list), "%s%s", h ? ", " : "", hidden[h]);
+    say("sandbox: the private folders: %s hidden (a user and mount namespace of the game's own), %d paths bound back into "
+        "them; the session bus and the user's other local services there are out of reach", list, nb);
+    for (int i = 0; i < nb; i++) say("sandbox: bound back %s", binds[i]);
 }
 
 static int apply_seccomp(int threads) {
@@ -666,10 +784,11 @@ int hos_sandbox_start(int argc, char **argv) {
         const char *why = "";
         if (confined_already(trust, &why)) {
             confined = network_closed = 1;
-            lets_scripts = sbx_lets_scripts(1, 1, plan.abi);   /* (the same kernel: the run before had this ABI) */
+            private_folders(plan.abi, NULL, NULL, 0);   /* (the same kernel: the run before had this ABI) */
+            lets_scripts = sbx_lets_scripts(1, 1, plan.abi, priv.status == SBX_PRIVATE_OK);
             say("sandbox: confined by the run before this restart (the kernel refuses the network and a write of the trust "
                 "file; its broker goes on serving this one)");
-            if (!lets_scripts) say_scripts_held(plan.abi);
+            if (!lets_scripts) say_scripts_held(1, 1, plan.abi);
             return 0;
         }
         say("sandbox: the run before this restart did not confine this process whole (%s): it confines itself, the "
@@ -691,7 +810,8 @@ int hos_sandbox_start(int argc, char **argv) {
     /* the session bus through the broker's filter (host/broker_dbus.c): the libraries that look for the bus (SDL's
        screensaver inhibit, gamemode) find the filter's socket, the one socket of a bus the rules give (set before any thread:
        setenv is not safe with others running) */
-    static char bus[256], bus_address[1024];
+    static char bus[256], bus_address[1024], bus_before[1024];
+    snprintf(bus_before, sizeof bus_before, "%s", env("DBUS_SESSION_BUS_ADDRESS") ? env("DBUS_SESSION_BUS_ADDRESS") : "");
     if (broker && hos_broker_dbus_proxy(bus, sizeof bus) == 1 && dbp_address_of(bus, bus_address, sizeof bus_address)) {
         setenv("DBUS_SESSION_BUS_ADDRESS", bus_address, 1);
         in.dbus_proxy = bus;
@@ -787,23 +907,27 @@ int hos_sandbox_start(int argc, char **argv) {
     runtime_entries(&in);
     dev_nodes(&in);
 
-    const int fs = plan.abi >= 1 ? apply_landlock(&plan, &in, threads) : 0;
+    /* (below ABI 9: the private folders, before Landlock and seccomp, which refuses any namespace after) */
+    private_folders(plan.abi, &in, bus_before, 1);
+    const int hidden = priv.status == SBX_PRIVATE_OK;
+    if (hidden && !in.dbus_proxy && env("DBUS_SESSION_BUS_ADDRESS")) {   /* (it names a socket hidden now: no bus at all) */
+        unsetenv("DBUS_SESSION_BUS_ADDRESS");
+        say("sandbox: no session bus (DBUS_SESSION_BUS_ADDRESS unset): the broker has no filter of it, and the real one is hidden");
+    }
+    const SbxAbiPlan confine = sbx_abi_plan_for(plan.abi, hidden);
+    const int fs = confine.abi >= 1 ? apply_landlock(&confine, &in, threads) : 0;
     if (plan.abi < 1) say("sandbox: no Landlock in this kernel (%s): files and folders are not confined", abi_raw < 0 ? strerror(abi_err) : "ABI 0");
     const int net = apply_seccomp(threads);
-    confined = fs, network_closed = net, lets_scripts = sbx_lets_scripts(fs, net, plan.abi);
+    confined = fs, network_closed = net, lets_scripts = sbx_lets_scripts(fs, net, plan.abi, hidden);
     if (mode == SBX_MODE_STRICT && (!fs || !net)) {
         fprintf(stderr, "%s", said);
         fprintf(stderr, "sandbox: HOS_SANDBOX=strict and the game could not be confined whole: it does not start\n");
         return -1;
     }
-    for (int i = 0; sbx_abi_open(&plan, i); i++) say("sandbox: stays open on this kernel: %s", sbx_abi_open(&plan, i));
+    for (int i = 0; sbx_abi_open(&confine, i); i++) say("sandbox: stays open on this kernel: %s", sbx_abi_open(&confine, i));
     say("sandbox: %s (HOS_SANDBOX=0 turns it off, for debugging; docs/dev/reference/sandbox.md)",
         fs && net ? "confined" : fs ? "files confined, the network open" : net ? "the network closed, files open" : "not confined");
-    if (!fs || !net)   /* (host/hos_main.c hos_sandbox_lets_scripts: both, or none of a player's scripts) */
-        say("sandbox: a player's script mod is held (the game plays without it): it runs only with files and the network "
-            "both confined, and %s", !fs && !net ? "neither is" : !fs ? "files are not" : "the network is not");
-    else if (!lets_scripts)
-        say_scripts_held(plan.abi);
+    if (!lets_scripts) say_scripts_held(fs, net, plan.abi);   /* (host/hos_main.c hos_sandbox_lets_scripts) */
     return 0;
 }
 #else

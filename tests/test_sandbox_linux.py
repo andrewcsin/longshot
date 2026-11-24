@@ -23,10 +23,18 @@ kernel call:
   on ABI 8 and the fallback when refused, a refused socket rule skipped alone, a restart's broker meaning no second layer
   only when the kernel says the run before confined the process whole (else it confines itself again), and the folders made
   before their rules;
+- the private folders below ABI 9 (host/sandbox_plan.h sbx_private_*): which folders are hidden, which paths are bound back
+  into them from a given environment (XDG_RUNTIME_DIR, WAYLAND_DISPLAY, PULSE_SERVER, PIPEWIRE_REMOTE, the runtime folder's
+  names, missing ones), where the session bus's address leaves the bus, /proc/self/mountinfo read for a restart, the
+  gate (sbx_lets_scripts) for every combination and the held reason's text (AppArmor, the sysctls, threads, a Flatpak);
+  sandbox_linux.c's order (broker, private folders, Landlock, seccomp) and its fallbacks over a stand-in; and, when the
+  system lets this test make a user namespace, host/sandbox_private.h for real in a child process over folders of the
+  test's own (a socket bound back reachable, one not bound gone, a link made again, the capabilities dropped, a failing
+  step leaving the process as it was; the test's own view untouched);
 - host/hos_main.c tells the game side whether a player's script may start (game_set_confined: files and the network both
-  confined, never one of the two, and on Linux Landlock ABI 9 or later, which closes the session bus; below it, held with
-  the log saying why, a restart's too), and the game side's own reading of HOS_SANDBOX=0 (game/crates/longshot-game/src/runtime.rs) takes the
-  words host/sandbox_plan.h's sbx_mode_of takes as off, and no other;
+  confined, never one of the two, and on Linux the local services out of reach: Landlock ABI 9 or later, or the private
+  folders below it; else held with the log saying why, a restart's too), and the game side's own reading of HOS_SANDBOX=0
+  (game/crates/longshot-game/src/runtime.rs) takes the words host/sandbox_plan.h's sbx_mode_of takes as off, and no other;
 - in the source: the broker's main before the mod tool and the crash helper in main(), the user folder chosen and the
   sandbox started before SDL's first thread, HOS_SANDBOX refused from longshot_env.txt, its row in gpu/vk/switches.def.
 
@@ -95,6 +103,44 @@ static void rules(int abi, int nvidia, int steam) {
     for (int i = 0; i < n; i++) printf("rule %llu %s\n", (unsigned long long)out[i].access, out[i].path);
 }
 
+static const char *envor(const char *name) { return getenv(name) && *getenv(name) ? getenv(name) : NULL; }
+
+/* the private folders' binds for an environment: T_RT (XDG_RUNTIME_DIR), WAYLAND_DISPLAY, PULSE_SERVER, PIPEWIRE_REMOTE,
+   XAUTHORITY, T_ENTRIES (the runtime folder's names, ','), T_PROXY (the broker's filter), T_CONTROL, T_CWD */
+static void binds(void) {
+    SbxInput in;
+    memset(&in, 0, sizeof in);
+    in.home = "/home/p";
+    in.xdg_config_home = "/home/p/.config";
+    in.xdg_runtime_dir = envor("T_RT");
+    in.game_dir = "/home/p/Games/Longshot";
+    in.writable[0] = "/tmp/longshot-1000";
+    in.read_only[0] = "/run/host";
+    in.read_only[1] = "/run/pressure-vessel";
+    in.wayland_display = envor("WAYLAND_DISPLAY");
+    in.pulse_server = envor("PULSE_SERVER");
+    in.pipewire_remote = envor("PIPEWIRE_REMOTE");
+    in.xauthority = envor("XAUTHORITY");
+    in.dbus_proxy = envor("T_PROXY");
+    in.control_dir = envor("T_CONTROL");
+    static char names[1024];
+    snprintf(names, sizeof names, "%s", envor("T_ENTRIES") ? envor("T_ENTRIES") : "");
+    int k = 0;
+    for (char *t = strtok(names, ","); t && k < 63; t = strtok(NULL, ",")) in.runtime_entries[k++] = t;
+    static SbxRule all[256];
+    int dropped = 0, cut = 0;
+    const int n = sbx_rules_build(&in, ~0ull, all, 256, &dropped);
+    static const char *paths[257], *out[192];
+    for (int i = 0; i < n; i++) paths[i] = all[i].path;
+    paths[n] = envor("T_CWD");
+    const char *hidden[SBX_HIDDEN_MAX];
+    const int nh = sbx_hidden_dirs(in.xdg_runtime_dir, hidden);
+    for (int h = 0; h < nh; h++) printf("hidden %s\n", hidden[h]);
+    const int m = sbx_private_binds(paths, n + 1, hidden, nh, out, 192, &cut);
+    printf("dropped %d cut %d\n", dropped, cut);
+    for (int i = 0; i < m; i++) printf("bind %s\n", out[i]);
+}
+
 int main(int argc, char **argv) {
     if (argc < 2) return 2;
     if (!strcmp(argv[1], "abi")) {
@@ -103,7 +149,37 @@ int main(int argc, char **argv) {
             printf("abi %d %d %llu %llu %llu %u\n", abi, p.abi, (unsigned long long)p.fs, (unsigned long long)p.net,
                    (unsigned long long)p.scoped, p.restrict_flags);
             for (int i = 0; sbx_abi_open(&p, i); i++) printf("open %d %s\n", abi, sbx_abi_open(&p, i));
+            const SbxAbiPlan q = sbx_abi_plan_for(abi, 1);
+            printf("private %d %llu %llu %d\n", abi, (unsigned long long)q.fs, (unsigned long long)q.scoped, q.private_folders);
+            for (int i = 0; sbx_abi_open(&q, i); i++) printf("popen %d %s\n", abi, sbx_abi_open(&q, i));
         }
+    } else if (!strcmp(argv[1], "binds")) {
+        binds();
+    } else if (!strcmp(argv[1], "bus")) {
+        const char *hidden[SBX_HIDDEN_MAX];
+        const int nh = sbx_hidden_dirs(envor("T_RT"), hidden);
+        for (int i = 2; i < argc; i++) printf("bus %d %s\n", sbx_bus_reach(*argv[i] == '-' ? NULL : argv[i], hidden, nh), argv[i]);
+    } else if (!strcmp(argv[1], "gate")) {
+        for (int fs = 0; fs < 2; fs++)
+            for (int net = 0; net < 2; net++)
+                for (int abi = -1; abi <= 11; abi++)
+                    for (int pf = 0; pf < 2; pf++) printf("gate %d %d %d %d %d\n", fs, net, abi, pf, sbx_lets_scripts(fs, net, abi, pf));
+    } else if (!strcmp(argv[1], "why")) {   /* why status err apparmor userns_clone max_userns flatpak threads */
+        SbxPrivate p;
+        memset(&p, 0, sizeof p);
+        p.status = atoi(argv[2]), p.err = atoi(argv[3]), p.apparmor_restrict = atoi(argv[4]), p.userns_clone = atoi(argv[5]);
+        p.max_userns = atol(argv[6]), p.flatpak = atoi(argv[7]), p.threads = atoi(argv[8]);
+        p.step = "tmpfs on /run", p.exe = "/home/p/Games/Longshot/bin/longshot";
+        char out[2048];
+        sbx_private_why(&p, 7, out, sizeof out);
+        printf("why %s\n", out);
+    } else if (!strcmp(argv[1], "mountinfo")) {   /* mountinfo <file> <dir>... */
+        FILE *f = fopen(argv[2], "rb");
+        static char text[65536];
+        const size_t n = f ? fread(text, 1, sizeof text - 1, f) : 0;
+        if (f) fclose(f);
+        text[n] = 0;
+        for (int i = 3; i < argc; i++) printf("mounted %d %s\n", sbx_mountinfo_private(text, argv[i]), argv[i]);
     } else if (!strcmp(argv[1], "rules")) {
         rules(atoi(argv[2]), atoi(argv[3]), argc > 4 ? atoi(argv[4]) : 0);
     } else if (!strcmp(argv[1], "bpf")) {
@@ -142,8 +218,10 @@ APPLY_DRIVER = r"""
 #include <sys/stat.h>
 #include <unistd.h>
 #include <windows.h>   /* (host/posix's: DWORD, GetModuleFileNameA) */
+#include "sandbox_plan.h"   /* (SbxPrivate, for the private folders' stand-in) */
 
 int hos_sandbox_start(int argc, char **argv);
+const char *hos_sandbox_held_why(void);
 const char *hos_sandbox_said(void);
 const char *hos_user_dir;   /* (host/nn_fs.c's: the user folder main() chose before the sandbox, T_USER_DIR here) */
 /* (host/nn_fs.c's: HOS_SAVE_DIR's folder, chosen and made before the sandbox; T_SAVE_DIR here, made by the case) */
@@ -201,6 +279,28 @@ int sbx_test_open(const char *path, int flags) {
     return open(path, flags);
 }
 
+/* (the private folders, host/sandbox_private.h's sbxp_enter: T_PRIVATE ok made; step:<errno> a step failed; <errno> or
+   unset, unshare refused (EPERM: a system that blocks user namespaces). Each call and the paths to bind back printed) */
+void sbx_test_private(const char *const *hidden, int nh, const char *const *binds, int nb, SbxPrivate *out) {
+    printf("private");
+    for (int i = 0; i < nh; i++) printf(" %s", hidden[i]);
+    printf("\n");
+    for (int i = 0; i < nb; i++) printf("bind %s\n", binds[i]);
+    const char *t = getenv("T_PRIVATE");
+    out->status = SBX_PRIVATE_USERNS, out->err = t ? atoi(t) : 1, out->step = "unshare";
+    if (t && !strcmp(t, "ok")) out->status = SBX_PRIVATE_OK, out->err = 0, out->step = "";
+    else if (t && !strncmp(t, "step:", 5)) out->status = SBX_PRIVATE_STEP, out->err = atoi(t + 5), out->step = "tmpfs on /run";
+}
+int sbx_test_tasks(void) { return getenv("T_THREADS") ? atoi(getenv("T_THREADS")) : 1; }
+unsigned sbx_test_euid(void) { return getenv("T_EUID") ? (unsigned)atoi(getenv("T_EUID")) : 1000u; }
+/* (T_MOUNTINFO: the restart's /proc/self/mountinfo; T_PROC_SYS: a folder standing in for /proc/sys; else none there) */
+const char *sbx_test_proc(const char *path) {
+    static char p[4096];
+    if (!strcmp(path, "/proc/self/mountinfo")) return getenv("T_MOUNTINFO") ? getenv("T_MOUNTINFO") : "/nonexistent/mountinfo";
+    if (!strncmp(path, "/proc/sys/", 10) && getenv("T_PROC_SYS")) return snprintf(p, sizeof p, "%s/%s", getenv("T_PROC_SYS"), path + 10), p;
+    return "/nonexistent/sys";
+}
+
 struct attr { uint64_t fs, net, scoped; };
 struct beneath { uint64_t access; int32_t fd; } __attribute__((packed));
 static uint64_t handled;
@@ -248,6 +348,7 @@ int main(int argc, char **argv) {
     const int r = hos_sandbox_start(argc, argv);
     printf("result %d confined %d net %d\n", r, hos_sandbox_confined(), hos_sandbox_network_closed());
     printf("scripts %d\n", hos_sandbox_lets_scripts());
+    printf("held %s\n", hos_sandbox_held_why());
     printf("mesa %s\n", getenv("MESA_SHADER_CACHE_DIR") ? getenv("MESA_SHADER_CACHE_DIR") : "-");
     printf("dbus %s\n", getenv("DBUS_SESSION_BUS_ADDRESS") ? getenv("DBUS_SESSION_BUS_ADDRESS") : "-");
     for (const char *s = hos_sandbox_said(); *s;) {
@@ -256,6 +357,104 @@ int main(int argc, char **argv) {
         if (!e) break;
         s = e + 1;
     }
+    return 0;
+}
+"""
+
+# host/sandbox_private.h for real, in this driver's own process (a child of the test's): <root> holds h/ (the folder hidden)
+# and out/ (outside it). Prints what the process sees after each step; the test's own view is never in the namespace
+PRIVATE_DRIVER = r"""
+#define _GNU_SOURCE
+#define SBXP_TEST
+#include "sandbox_private.h"
+#include <sys/un.h>
+
+static char root[2048];
+static const char *at(const char *rel) {
+    static char p[8][4096];
+    static int k;
+    k = (k + 1) % 8;
+    snprintf(p[k], sizeof p[k], "%s/%s", root, rel);
+    return p[k];
+}
+static int listener(const char *path) {
+    const int s = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    struct sockaddr_un a = {.sun_family = AF_UNIX};
+    snprintf(a.sun_path, sizeof a.sun_path, "%s", path);
+    unlink(path);
+    if (s < 0 || bind(s, (struct sockaddr *)&a, sizeof a) || listen(s, 4)) return -1;
+    return s;
+}
+static int reach(const char *path) {
+    const int s = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    struct sockaddr_un a = {.sun_family = AF_UNIX};
+    snprintf(a.sun_path, sizeof a.sun_path, "%s", path);
+    const int ok = s >= 0 && connect(s, (struct sockaddr *)&a, sizeof a) == 0;
+    if (s >= 0) close(s);
+    return ok;
+}
+static void ns(char *out, size_t cap) {
+    const ssize_t n = readlink("/proc/self/ns/user", out, cap - 1);
+    out[n > 0 ? n : 0] = 0;
+}
+static int caps_zero(void) {
+    FILE *f = fopen("/proc/self/status", "r");
+    char line[256];
+    int zero = 0;
+    while (f && fgets(line, sizeof line, f))
+        if (!strncmp(line, "CapEff:", 7)) zero = strtoull(line + 7, NULL, 16) == 0;
+    if (f) fclose(f);
+    return zero;
+}
+
+int main(int argc, char **argv) {
+    if (argc < 2) return 2;
+    snprintf(root, sizeof root, "%s", argv[1]);
+    const int keep = listener(at("h/run/keep.sock")), drop = listener(at("h/run/drop.sock"));
+    if (keep < 0 || drop < 0) return printf("setup socket\n"), 3;
+    const char *hidden[] = {at("h")};
+    const char *binds[] = {at("h/run/keep.sock"), at("h/sub/dir"), at("h/link/o.txt"), at("h/inner/dir/f.txt"), at("h/missing")};
+    char before[128], after[128];
+    ns(before, sizeof before);
+    if (chdir(at("h/sub/dir"))) return printf("setup cwd\n"), 3;
+    SbxPrivate r;
+    /* a step that fails in the child: the process as it was */
+    memset(&r, 0, sizeof r);
+    sbxp_fail_at = "bind";
+    sbxp_enter(hidden, 1, binds, 5, &r);
+    ns(after, sizeof after);
+    printf("failed %d %s\n", r.status, r.step ? r.step : "");
+    if (r.status == SBX_PRIVATE_USERNS || (r.status == SBX_PRIVATE_STEP && (r.err == EPERM || r.err == EACCES)))
+        return printf("skip %d %s errno %d\n", r.status, r.step ? r.step : "", r.err), 0;
+    printf("same %d\n", !strcmp(before, after) && reach(at("h/run/drop.sock")));
+    /* the namespace made and joined */
+    memset(&r, 0, sizeof r);
+    sbxp_fail_at = NULL;
+    sbxp_enter(hidden, 1, binds, 5, &r);
+    printf("status %d %s errno %d\n", r.status, r.step ? r.step : "", r.err);
+    if (r.status != SBX_PRIVATE_OK) return 0;
+    ns(after, sizeof after);
+    char cwd[4096], text[4096] = "";
+    printf("joined %d\n", strcmp(before, after) != 0);
+    printf("keep %d\n", reach(at("h/run/keep.sock")));
+    printf("drop %d\n", reach(at("h/run/drop.sock")) || access(at("h/run/drop.sock"), F_OK) == 0);
+    printf("secret %d\n", access(at("h/secret.txt"), F_OK) == 0);
+    printf("dir %d\n", access(at("h/sub/dir/f.txt"), R_OK) == 0 && access(at("h/sub/other.txt"), F_OK) != 0);
+    const ssize_t t = readlink(at("h/link"), text, sizeof text - 1);
+    text[t > 0 ? t : 0] = 0;
+    printf("link %s %d\n", text, access(at("h/link/o.txt"), R_OK) == 0);
+    printf("inner %d\n", access(at("h/inner/dir/f.txt"), R_OK) == 0);
+    printf("cwd %d\n", getcwd(cwd, sizeof cwd) && !strcmp(cwd, at("h/sub/dir")));
+    printf("uid %d\n", getuid() == (uid_t)atoi(argv[2]) && getgid() == (gid_t)atoi(argv[3]));
+    printf("caps %d\n", caps_zero());
+    printf("umount %d\n", umount2(at("h"), MNT_DETACH) != 0 && errno == EPERM);
+    printf("mount %d\n", mount("x", at("h/sub"), "tmpfs", 0, NULL) != 0 && errno == EPERM);
+    FILE *f = fopen("/proc/self/mountinfo", "r");
+    static char mi[1 << 20];
+    const size_t n = f ? fread(mi, 1, sizeof mi - 1, f) : 0;
+    if (f) fclose(f);
+    mi[n] = 0;
+    printf("mountinfo %d\n", sbx_mountinfo_private(mi, at("h")));
     return 0;
 }
 """
@@ -369,6 +568,127 @@ def test_abi(exe):
         for always in ("XTEST", "PulseAudio", "PipeWire", "GPU"):
             check(always in texts, "%s said open on every ABI (%d)" % (always, abi))
     check(any("Landlock is not in this kernel" in t for t in opened[0]), "no Landlock is said")
+    # (the private folders: abstract sockets scoped from ABI 6 with them, as ABI 9 does without; nothing else changed; what
+    # stays open said without the session bus)
+    private, popened = {}, {}
+    for line in run(exe, "abi"):
+        word, rest = line.split(" ", 1)
+        if word == "private":
+            abi, fs, scoped, flag = map(int, rest.split())
+            private[abi] = (fs, scoped, flag)
+        elif word == "popen":
+            abi, text = rest.split(" ", 1)
+            popened.setdefault(int(abi), []).append(text)
+    for abi in range(-1, 12):
+        fs, scoped, flag = private[abi]
+        check(fs == plans[abi][1], "the private folders change no file right (%d)" % abi)
+        check(flag == (1 <= abi < 9), "the private folders are a plan's below ABI 9 only (%d)" % abi)
+        check(bool(scoped & 1) == (abi >= 6), "with the private folders, abstract sockets scoped from ABI 6 (%d)" % abi)
+        check(bool(scoped & 2) == (abi >= 6), "signals scoped from ABI 6 (%d)" % abi)
+    for abi in range(1, 9):
+        texts = " | ".join(popened.get(abi, []))
+        check("session bus" not in texts and "private folders do not hide" in texts, "with them, the bus not said open (%d)" % abi)
+        check(("abstract UNIX sockets" in texts) == (abi < 6), "abstract sockets said open below ABI 6 only (%d)" % abi)
+
+
+def test_private_plan(exe, tmp):
+    """The private folders' plan (host/sandbox_plan.h sbx_private_*): the folders hidden, the paths bound back into them for a
+    given environment, the session bus's address, the gate, the held reason, a restart's reading of mountinfo"""
+    def plan(**env):
+        base = {k: v for k, v in os.environ.items() if k not in ("WAYLAND_DISPLAY", "PULSE_SERVER", "PIPEWIRE_REMOTE",
+                                                                  "XAUTHORITY") and not k.startswith("T_")}
+        base.update({k: v for k, v in env.items() if v is not None})
+        out = run(exe, "binds", env=base)
+        hidden = [line.split(" ", 1)[1] for line in out if line.startswith("hidden ")]
+        binds = [line.split(" ", 1)[1] for line in out if line.startswith("bind ")]
+        check("dropped 0 cut 0" in out, "no path dropped or cut: %r" % out)
+        return hidden, binds
+    rt = "/run/user/1000"
+    desktop = dict(T_RT=rt, WAYLAND_DISPLAY="wayland-1", T_ENTRIES="bus,wayland-0,wayland-0.lock,wayland-1,wayland-1.lock,"
+                   "pipewire-0,pipewire-0-manager,pulse,discord-ipc-0,systemd,gnupg,gamescope-0,gamescope-0.lock",
+                   T_PROXY=rt + "/longshot-bus-42/bus", XAUTHORITY=rt + "/xauth_abc", T_CONTROL=rt + "/ctl", T_CWD="/home/p/Games/Longshot")
+    hidden, binds = plan(**desktop)
+    check(hidden == ["/run", "/tmp"], "/run and /tmp hidden, the runtime folder with /run (%r)" % hidden)
+    for kept in ("wayland-0", "wayland-1", "pipewire-0", "pulse", "gamescope-0", "longshot-bus-42/bus", "xauth_abc", "ctl"):
+        check(rt + "/" + kept in binds, "%s bound back (%r)" % (kept, binds))
+    for gone in ("bus", "wayland-0.lock", "pipewire-0-manager", "discord-ipc-0", "systemd", "gnupg", "longshot-bus-42"):
+        check(rt + "/" + gone not in binds, "%s not bound back" % gone)
+    for kept in ("/tmp/.X11-unix", "/tmp/longshot-1000", "/run/udev", "/run/host", "/run/pressure-vessel",
+                 "/run/nvidia-persistenced/socket"):
+        check(kept in binds, "%s bound back" % kept)
+    check(not any(b.startswith(("/home", "/usr", "/dev")) for b in binds), "nothing outside the hidden folders bound (%r)" % binds)
+    check(not any(b in ("/run", "/tmp", rt) for b in binds), "a hidden folder itself never bound")
+    check(binds == sorted(binds) and not any(b != a and b.startswith(a + "/") for a in binds for b in binds),
+          "sorted, none under another one bound")
+    # (PipeWire and PulseAudio named by the environment, as Steam's runtime names them; a socket elsewhere is not hidden)
+    _, binds = plan(T_RT=rt, PIPEWIRE_REMOTE="pipewire-1", PULSE_SERVER="unix:/run/pressure-vessel/pulse/native",
+                    T_ENTRIES="pipewire-0,pipewire-1,pulse")
+    check(rt + "/pipewire-1" in binds and rt + "/pipewire-0" not in binds, "PIPEWIRE_REMOTE's name bound, not pipewire-0")
+    check("/run/pressure-vessel" in binds and rt + "/pulse" in binds, "PULSE_SERVER's socket (under /run/pressure-vessel) bound")
+    _, binds = plan(T_RT=rt, PIPEWIRE_REMOTE=rt + "/pw-abs", WAYLAND_DISPLAY=rt + "/wl-abs", T_ENTRIES="")
+    check(rt + "/pw-abs" in binds and rt + "/wl-abs" in binds, "whole paths in PIPEWIRE_REMOTE and WAYLAND_DISPLAY bound")
+    # (missing ones: no WAYLAND_DISPLAY, no runtime folder: X11's folder and what /run holds of the system, nothing else)
+    hidden, binds = plan(T_ENTRIES="wayland-0")
+    check(hidden == ["/run", "/tmp"] and not any(b.startswith("/run/user") for b in binds) and "/tmp/.X11-unix" in binds,
+          "no XDG_RUNTIME_DIR: nothing of a runtime folder (%r)" % binds)
+    hidden, binds = plan(T_RT="/var/run-elsewhere/1000", T_ENTRIES="wayland-0,bus")
+    check(hidden == ["/run", "/tmp", "/var/run-elsewhere/1000"] and "/var/run-elsewhere/1000/wayland-0" in binds and
+          "/var/run-elsewhere/1000/bus" not in binds, "a runtime folder outside /run and /tmp hidden too (%r)" % hidden)
+    _, binds = plan(T_RT=rt, T_ENTRIES="wayland-0", T_CWD=rt + "/work")
+    check(rt + "/work" in binds, "a working folder in a hidden folder bound back")
+
+    # where the session bus's address leaves it (0 hidden, 1 abstract, 2 elsewhere)
+    addrs = {"-": 0, "unix:path=/run/user/1000/bus": 0, "unix:path=%2frun%2fuser%2f1000%2fbus": 0,
+             "unix:path=/run/user/1000/bus,guid=0123": 0, "unix:abstract=/tmp/dbus-AbC,guid=1": 1,
+             "unix:path=/home/p/.dbus-bus": 2, "unix:path=/run/user/1000/bus;unix:path=/home/p/b": 2,
+             "tcp:host=localhost,port=1": 0, "autolaunch:": 2, "unix:path=/run/../home/p/bus": 2, "unix:path=/run": 2,
+             "unix:path=/tmp/dbus-x": 0, "unix:path=/runx/bus": 2}
+    got = {line.split(" ", 2)[2]: int(line.split(" ", 2)[1]) for line in run(exe, "bus", *addrs, env={**os.environ, "T_RT": rt})}
+    check(got == addrs, "the session bus's addresses: %r" % {k: v for k, v in got.items() if addrs[k] != v})
+
+    # the gate: files and the network both, and ABI 9 or the private folders (with some Landlock); never either alone
+    for line in run(exe, "gate"):
+        fs, net, abi, pf, lets = map(int, line.split()[1:])
+        want = fs and net and (abi >= 9 or (abi >= 1 and pf))
+        check(lets == bool(want), "the gate for files %d, network %d, ABI %d, private folders %d: %d" % (fs, net, abi, pf, lets))
+
+    # the held reason: why, and what lets it
+    def why(status, err=1, apparmor=-1, clone=-1, maxns=-1, flatpak=0, threads=0):
+        return run(exe, "why", status, err, apparmor, clone, maxns, flatpak, threads)[0].split(" ", 1)[1]
+    USERNS, STEP, THREADS, BUS_ELSEWHERE, BUS_ABSTRACT, ROOT, RESTART = 6, 7, 5, 2, 3, 4, 10
+    t = why(USERNS, apparmor=1)
+    check("AppArmor" in t and "apparmor_restrict_unprivileged_userns" in t and "userns," in t and
+          "/home/p/Games/Longshot/bin/longshot" in t, "Ubuntu's AppArmor restriction named, with its profile and the sysctl: %s" % t)
+    t = why(STEP, err=1, apparmor=1)
+    check("AppArmor" in t, "AppArmor's refusal at a mount (unshare allowed, no capability in it) named too: %s" % t)
+    t = why(USERNS, clone=0)
+    check("kernel.unprivileged_userns_clone=1" in t, "Debian's switch named: %s" % t)
+    t = why(USERNS, err=28, maxns=0)
+    check("user.max_user_namespaces" in t, "user.max_user_namespaces named: %s" % t)
+    check("Flatpak" in why(USERNS, flatpak=1, apparmor=1), "a Flatpak named first")
+    check("3 threads" in why(THREADS, threads=3), "threads already running named")
+    check("DBUS_SESSION_BUS_ADDRESS" in why(BUS_ELSEWHERE) and "abstract" in why(BUS_ABSTRACT) and "root" in why(ROOT) and
+          "restart" in why(RESTART), "the bus elsewhere, an abstract bus, root and a restart named")
+    t = why(STEP, err=5)
+    check("tmpfs on /run" in t and "left as it was" in t, "a failed step named, the game left as it was: %s" % t)
+    for st in (USERNS, STEP, THREADS, BUS_ELSEWHERE):
+        t = why(st, apparmor=1)
+        check(t.startswith("a player's script mod is held") and "ABI 9 (kernel 7.1)" in t and "HOS_SANDBOX=0" in t,
+              "every reason says ABI 9 and HOS_SANDBOX=0 too: %s" % t)
+
+    # a restart's look at /proc/self/mountinfo: the private tmpfs on top of the folder, nothing else
+    info = tmp / "mountinfo"
+    info.write_text("22 1 0:21 / /run rw,nosuid,nodev shared:5 - tmpfs tmpfs rw,mode=755\n"
+                    "23 1 0:22 / /tmp rw shared:6 - tmpfs tmpfs rw\n"
+                    "90 22 0:50 / /run rw,nosuid,nodev - tmpfs longshot-private rw,mode=755,uid=1000\n"
+                    "91 23 0:51 / /tmp rw - tmpfs longshot-private rw\n"
+                    "92 91 0:52 / /tmp rw - tmpfs other rw\n"
+                    "93 1 0:53 / /mnt/with\\040space rw - tmpfs longshot-private rw\n"
+                    "94 1 0:54 / /srv rw - ext4 longshot-private rw\n", encoding="utf-8")
+    got = {line.split(" ", 2)[2]: int(line.split(" ", 2)[1])
+           for line in run(exe, "mountinfo", info, "/run", "/tmp", "/mnt/with space", "/srv", "/opt")}
+    check(got == {"/run": 1, "/tmp": 0, "/mnt/with space": 1, "/srv": 0, "/opt": 0},
+          "mountinfo: the private tmpfs on top only (another mount over it, another type, none): %r" % got)
 
 
 def test_rules(exe):
@@ -522,9 +842,11 @@ def apply(exe, tmp, abi=9, sandbox=None, extra=None, no_user=False, **kw):
         env["HOS_SANDBOX"] = sandbox
     env.update(extra or {})
     out = run(exe, *(() if no_user else ("--user", str(user))), env=env)
-    rules, said, info = [], [], {"restrict": [], "seccomp": [], "broker": [], "dbus": [], "trust": [], "scripts": [], "mesa": []}
+    rules, said, info = [], [], {"restrict": [], "seccomp": [], "broker": [], "dbus": [], "trust": [], "scripts": [], "mesa": [],
+                                 "ruleset": [], "private": [], "bind": [], "held": [], "order": []}
     for line in out:
         word, _, rest = line.partition(" ")
+        info["order"].append(word)
         if word == "rule":
             acc, path = rest.split(" ", 1)
             rules.append((int(acc), path))
@@ -651,6 +973,60 @@ def test_apply(cc, tmp_root):
     check(info["scripts"] == ["1"] and not any("script mod is held" in s for s in said), "ABI 9: a player's script may start")
     rules, said, info, _ = apply(exe, fresh(), abi=11)
     check(info["scripts"] == ["1"], "a newer ABI than 9: a player's script may start")
+    check(not info["private"] and info["held"] == [""], "ABI 9 and later: no private folders (Landlock closes the sockets)")
+
+    # the private folders below ABI 9 (host/sandbox_private.h; here the stand-in): after the broker, before Landlock and
+    # seccomp; the Wayland socket bound back, the real bus not; a player's script may start; abstract sockets scoped
+    rules, said, info, (home, user, game, run_dir) = apply(exe, fresh(), abi=7, extra={"T_PRIVATE": "ok"})
+    order = info["order"]
+    check("private" in order and order.index("broker") < order.index("private") < order.index("ruleset") <
+          order.index("restrict") < order.index("seccomp"), "the order: broker, private folders, Landlock, seccomp (%r)" % order[:12])
+    check(info["private"][0].split()[:2] == ["/run", "/tmp"], "/run and /tmp hidden (%r)" % info["private"])
+    check(str(run_dir / "wayland-0") in info["bind"] and str(run_dir / "bus") not in info["bind"],
+          "the Wayland socket bound back, the session bus not (%r)" % info["bind"])
+    check(info["scripts"] == ["1"] and info["held"] == [""] and info["result"] == "0 confined 1 net 1",
+          "ABI 7 with the private folders: a player's script may start (%r %r)" % (info["scripts"], info["held"]))
+    check(int(info["ruleset"][0].split()[2]) == 3, "ABI 7 with them: signals and abstract sockets scoped (%r)" % info["ruleset"])
+    check(any("the private folders:" in s for s in said) and any(s.startswith("sandbox: bound back ") for s in said) and
+          not any("script mod is held" in s for s in said), "the log names the private folders and what was bound back")
+    # (DBUS_SESSION_BUS_ADDRESS: no filter of the broker's, so unset; with one, pointed at it and its socket bound back)
+    case = fresh()   # (the bus in the case's runtime folder: hidden whether the test's folders are in /tmp or not)
+    rules, said, info, (home, user, game, run_dir) = apply(exe, case, abi=7, extra={
+        "T_PRIVATE": "ok", "DBUS_SESSION_BUS_ADDRESS": "unix:path=" + str(case / "run/bus")})
+    check(info["dbus"] == ["-"] and info["scripts"] == ["1"], "private, no filter: the session bus's address unset (%r)" % info["dbus"])
+    case = fresh()
+    (case / "run/longshot-bus-9").mkdir(parents=True)
+    proxy = case / "run/longshot-bus-9/bus"
+    rules, said, info, (home, user, game, run_dir) = apply(exe, case, abi=7, extra={
+        "T_PRIVATE": "ok", "T_DBUS": str(proxy), "DBUS_SESSION_BUS_ADDRESS": "unix:path=" + str(case / "run/bus")})
+    check(info["dbus"] == ["unix:path=" + str(proxy)] and str(proxy) in info["bind"] and info["scripts"] == ["1"],
+          "private with the broker's filter: pointed at it, its socket bound back (%r)" % info["bind"])
+    # (the system refuses: held, the log and the Mods tab's text say why; Landlock and seccomp as before, no abstract scope)
+    rules, said, info, _ = apply(exe, fresh(), abi=7)
+    check(info["private"] and info["scripts"] == ["0"] and info["result"] == "0 confined 1 net 1" and
+          int(info["ruleset"][0].split()[2]) == 2 and info["held"][0].startswith("a player's script mod is held") and
+          any(info["held"][0] in s for s in said), "refused: held, confined as before, the reason given (%r)" % info["held"])
+    case = fresh()
+    (case / "sys/kernel").mkdir(parents=True)
+    (case / "sys/kernel/apparmor_restrict_unprivileged_userns").write_text("1\n", encoding="utf-8")
+    rules, said, info, _ = apply(exe, case, abi=7, extra={"T_PROC_SYS": str(case / "sys"), "T_PRIVATE": "step:1"})
+    check(info["scripts"] == ["0"] and "AppArmor" in info["held"][0] and "userns," in info["held"][0],
+          "Ubuntu's AppArmor restriction: the reason and the profile named (%r)" % info["held"])
+    rules, said, info, _ = apply(exe, fresh(), abi=7, extra={"T_THREADS": "3", "T_PRIVATE": "ok"})
+    check(not info["private"] and info["scripts"] == ["0"] and "3 threads" in info["held"][0],
+          "threads already running: no namespace tried, held, said (%r)" % info["held"])
+    rules, said, info, _ = apply(exe, fresh(), abi=7, extra={"T_EUID": "0", "T_PRIVATE": "ok"})
+    check(not info["private"] and info["scripts"] == ["0"] and "root" in info["held"][0], "root: no namespace, held")
+    rules, said, info, _ = apply(exe, fresh(), abi=7, extra={"T_PRIVATE": "ok", "DBUS_SESSION_BUS_ADDRESS": "unix:path=/home/p/.bus"})
+    check(not info["private"] and info["scripts"] == ["0"] and "DBUS_SESSION_BUS_ADDRESS" in info["held"][0],
+          "a bus outside the hidden folders: no namespace, held (%r)" % info["held"])
+    rules, said, info, _ = apply(exe, fresh(), abi=5, extra={"T_PRIVATE": "ok", "DBUS_SESSION_BUS_ADDRESS": "unix:abstract=/tmp/dbus-x"})
+    check(not info["private"] and info["scripts"] == ["0"] and "abstract" in info["held"][0], "an abstract bus below ABI 6: held")
+    rules, said, info, _ = apply(exe, fresh(), abi=6, extra={"T_PRIVATE": "ok", "DBUS_SESSION_BUS_ADDRESS": "unix:abstract=/tmp/dbus-x"})
+    check(info["private"] and info["scripts"] == ["1"] and int(info["ruleset"][0].split()[2]) == 3 and info["dbus"] == ["-"],
+          "an abstract bus from ABI 6: the private folders and the scope close it")
+    rules, said, info, _ = apply(exe, fresh(), abi=0, extra={"T_PRIVATE": "ok"})
+    check(not info["private"] and info["scripts"] == ["0"], "no Landlock: no private folders (files open: held anyway)")
     rules, said, info, _ = apply(exe, fresh(), abi=8, extra={"T_REFUSE_TSYNC": "1"})
     check(info["restrict"] == ["8", "0"] and info["result"] == "0 confined 1 net 1", "TSYNC refused: this thread, still confined")
     # seccomp refused (a container's own filter, an arch with none): files confined, the network open, and the log says a
@@ -722,8 +1098,22 @@ def test_apply(cc, tmp_root):
     check(not rules and not info["restrict"] and info["result"] == "0 confined 1 net 1" and info["scripts"] == ["1"],
           "a restart over a run confined whole: no second layer (%s)" % info.get("result"))
     rules, said, info, _ = apply(exe, fresh(), abi=7, trust=True, extra={"T_ADOPTED": "1", "T_KERNEL_CONFINED": "1"})
-    check(not rules and info["result"] == "0 confined 1 net 1" and info["scripts"] == ["0"],
-          "a restart over a run confined whole on ABI 7: a player's script still held (%r)" % info["scripts"])
+    check(not rules and info["result"] == "0 confined 1 net 1" and info["scripts"] == ["0"] and not info["private"] and
+          "restart" in info["held"][0], "a restart over a run confined whole on ABI 7 with no private folders: held (%r)" % info["held"])
+    def private_mounts(case):   # (the hidden folders with the private tmpfs on top: /run, /tmp, and the case's runtime folder)
+        mounts = case / "mountinfo"
+        mounts.write_text("".join("%d 1 0:%d / %s rw - tmpfs longshot-private rw\n" % (90 + i, 50 + i, d)
+                                  for i, d in enumerate(("/run", "/tmp", str(case / "run")))), encoding="utf-8")
+        return str(mounts)
+    case = fresh()
+    rules, said, info, _ = apply(exe, case, abi=7, trust=True, extra={"T_ADOPTED": "1", "T_KERNEL_CONFINED": "1",
+                                                                     "T_MOUNTINFO": private_mounts(case)})
+    check(not rules and not info["private"] and info["scripts"] == ["1"],
+          "a restart over a run confined whole whose private folders are in place (mountinfo): a player's script may start")
+    case = fresh()
+    rules, said, info, _ = apply(exe, case, abi=7, trust=True, extra={"T_ADOPTED": "1", "T_MOUNTINFO": private_mounts(case)})
+    check(rules and not info["private"] and info["scripts"] == ["1"] and int(info["ruleset"][0].split()[2]) == 3,
+          "a restart that confines itself again over the private folders kept: none made again, scope kept")
     rules, said, info, _ = apply(exe, fresh(), trust=True, extra={"T_ADOPTED": "1"})
     check(rules and info["restrict"] == ["8"] and info["seccomp"] == ["1"] and info["result"] == "0 confined 1 net 1",
           "a restart over a run that was not confined: it confines itself again (%s, %d rules)" % (info.get("result"), len(rules)))
@@ -736,6 +1126,41 @@ def test_apply(cc, tmp_root):
     check(info["result"].startswith("-1"), "HOS_SANDBOX=strict without Landlock refuses to start")
 
 
+def test_private_real(cc, tmp):
+    """host/sandbox_private.h for real when the system lets this test make a user namespace (else said and skipped): a child
+    process (the driver) joins the private folders made over a folder of the test's own. A socket bound back is reachable,
+    one not bound is gone; a folder bound back keeps its files; a link is made again; the working folder kept; the ids the
+    same; no capability left (no mount, no unmount); a step failing in the helper leaves the process as it was. The test's
+    own view of the folder is the same afterwards"""
+    root = tmp / "private"
+    for d in ("h/run", "h/sub/dir", "h/inner/dir", "out"):
+        (root / d).mkdir(parents=True)
+    (root / "h/secret.txt").write_text("s", encoding="utf-8")
+    (root / "h/sub/dir/f.txt").write_text("f", encoding="utf-8")
+    (root / "h/sub/other.txt").write_text("o", encoding="utf-8")
+    (root / "h/inner/dir/f.txt").write_text("f", encoding="utf-8")
+    (root / "out/o.txt").write_text("o", encoding="utf-8")
+    (root / "h/link").symlink_to(root / "out")
+    src, exe = tmp / "private_driver.c", tmp / "private_driver"
+    src.write_text(PRIVATE_DRIVER, encoding="utf-8")
+    subprocess.run([cc, "-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror", "-I", str(ROOT / "host"), str(src), "-o", str(exe)],
+                   check=True, timeout=120)
+    out = run(exe, root, os.getuid(), os.getgid())
+    got = dict(line.split(" ", 1) for line in out)
+    if "skip" in got:
+        print("test_sandbox_linux: the real private folders skipped: this system refuses a user namespace here (%s)" % got["skip"])
+        return
+    check(got.get("same") == "1" and got.get("failed", "").startswith("7 bind"),
+          "a step failing in the helper: the process as it was (%r)" % out)
+    check(got.get("status", "").startswith("0 "), "the private folders made: %r" % out)
+    want = {"joined": "1", "keep": "1", "drop": "0", "secret": "0", "dir": "1", "inner": "1", "cwd": "1", "uid": "1",
+            "caps": "1", "umount": "1", "mount": "1", "mountinfo": "1"}
+    check(all(got.get(k) == v for k, v in want.items()), "inside them: %r" % {k: got.get(k) for k in want})
+    check(got.get("link") == "%s 1" % (root / "out"), "the link made again, its target outside read (%r)" % got.get("link"))
+    for path in ("h/secret.txt", "h/sub/other.txt", "h/run/drop.sock", "h/run/keep.sock", "h/link"):
+        check(os.path.lexists(root / path), "the test's own view untouched: %s there" % path)
+
+
 def test_game_told():
     """host/hos_main.c tells the game side what the sandbox did, once its log is open: files and the network both confined
     (never one of the two). And the game side's own HOS_SANDBOX=0 (game/crates/longshot-game/src/runtime.rs confined) takes
@@ -745,8 +1170,11 @@ def test_game_told():
     told = "game_set_confined(hos_sandbox_lets_scripts());"
     check(told in main, "host/hos_main.c does not tell the game side whether a player's script may start: %s" % told)
     linux = (ROOT / "host/sandbox_linux.c").read_text(encoding="utf-8")
-    check("lets_scripts = sbx_lets_scripts(fs, net, plan.abi)" in linux, "Linux: files, the network and ABI 9's local services")
+    check("lets_scripts = sbx_lets_scripts(fs, net, plan.abi, hidden)" in linux,
+          "Linux: files, the network and the local services (ABI 9, or the private folders)")
     windows = (ROOT / "host/sandbox_windows.c").read_text(encoding="utf-8")
+    check("const char *hos_sandbox_held_why(void) { return lets_scripts ? \"\" : held_why; }" in linux and
+          "const char *hos_sandbox_held_why(void) {" in windows, "the held reason given on both")
     check("int hos_sandbox_lets_scripts(void) { return confined && network_closed; }" in windows,
           "Windows: the container and no capability, never one of the two")
     banner = between(main, '    hos_log("run_id: %s", hos_report_run_id());', "    removed_switch_notes();")
@@ -783,8 +1211,9 @@ def test_source():
           "if (other && *other && env_sandbox_own(s)) {" in block(main, "static void load_longshot_env(void) {"),
           "the sandbox's switches come from the real environment only, never longshot_env.txt or HOS_ENV_FILE's file")
     plan = (ROOT / "host/sandbox_linux.c").read_text(encoding="utf-8")
-    check(plan.index("hos_broker_launch(game)") < plan.index("apply_landlock(&plan, &in, threads)") < plan.index("apply_seccomp(threads)"),
-          "the broker is started before the process is confined")
+    check(plan.index("hos_broker_launch(game)") < plan.index("private_folders(plan.abi, &in, bus_before, 1);") <
+          plan.index("apply_landlock(&confine, &in, threads)") < plan.index("apply_seccomp(threads)"),
+          "the broker is started before the process is confined; the private folders before Landlock and seccomp")
     table = (ROOT / "gpu/vk/switches.def").read_text(encoding="utf-8")
     check("SW(HOS_SANDBOX, kill, enum," in table, "HOS_SANDBOX has its row")
 
@@ -803,11 +1232,14 @@ def main():
         test_abi(exe)
         test_rules(exe)
         test_bpf(exe)
+        test_private_plan(exe, tmp)
         test_apply(args.cc, tmp)
+        test_private_real(args.cc, tmp)
         test_game_told()
     test_source()
     print("PASS: HOS_SANDBOX and when it confines (every run but with it off), the Landlock plan per ABI, the rules, the seccomp "
-          "filter, sandbox_linux.c over a stand-in kernel, the game side told, the order in main()")
+          "filter, the private folders' plan and gate, sandbox_linux.c over a stand-in kernel, the game side told, the order "
+          "in main()")
 
 
 if __name__ == "__main__":

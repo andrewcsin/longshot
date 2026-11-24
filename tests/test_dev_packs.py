@@ -853,25 +853,23 @@ def test_builder_lock_not_held_across_the_queue(d):
 
 def test_run_other_commands_get_the_dev_folders(d):
     """`dev.py packs run -- <a command that is no build>` (stamps, check, prepare...) runs longshot-builder with the
-    development folder's builder-cache/ and builder-data/ too, never the player's cache and data folders"""
+    development folder's builder-cache/ too, never the player's cache"""
     if os.name == "nt":
         return
-    saved = {k: os.environ.get(k) for k in ("LONGSHOT_DEV_HOME", "LONGSHOT_BUILD", "LONGSHOT_CACHE", "LONGSHOT_DATA")}
+    saved = {k: os.environ.get(k) for k in ("LONGSHOT_DEV_HOME", "LONGSHOT_BUILD", "LONGSHOT_CACHE")}
     seen = d / "seen.txt"
     program = d / "longshot-builder"
-    program.write_text('#!/bin/sh\nprintf "%%s\\n%%s\\n" "$LONGSHOT_CACHE" "$LONGSHOT_DATA" > %s\n' % seen, encoding="utf-8")
+    program.write_text('#!/bin/sh\nprintf "%%s\\n" "$LONGSHOT_CACHE" > %s\n' % seen, encoding="utf-8")
     program.chmod(0o755)
     try:
         os.environ["LONGSHOT_DEV_HOME"] = str(d / "home")
         os.environ["LONGSHOT_BUILD"] = str(program)
         os.environ.pop("LONGSHOT_CACHE", None)
-        os.environ.pop("LONGSHOT_DATA", None)
         with contextlib.redirect_stdout(io.StringIO()):
             rc = packs_main(["run", "--tree", str(d), "--", "stamps"])
         check("packs run's status (%s)" % rc, rc == 0)
-        cache, data = seen.read_text(encoding="utf-8").splitlines()
-        check("the development folder's cache and data (%s, %s)" % (cache, data),
-              cache == common.dev_path("builder-cache") and data == common.dev_path("builder-data"))
+        cache, = seen.read_text(encoding="utf-8").splitlines()
+        check("the development folder's cache (%s)" % cache, cache == common.dev_path("builder-cache"))
     finally:
         for k, v in saved.items():
             if v is None:

@@ -4,8 +4,10 @@
 //! file comes from its vendor's GitHub repository at one pinned commit, checked against its SHA-256, and is kept in the
 //! per-user cache (`<cache>/runtimes/<sha256>-<name>`) for every later build; nothing is downloaded until the vendor's
 //! license is accepted (`--accept-licenses nvidia,amd,intel`, which a launcher passes once the player said yes to the
-//! terms [`Vendor::notice`] names). The pins are the ones the launchers show the licenses of (LongshotLauncher's
-//! SettingsStepViewModel.cs names the same commits).
+//! terms [`Vendor::notice`] names). A build for a profile keeps what was accepted in its profile.json (`"licenses"`:
+//! each vendor's name and the pin it was accepted for, crate::play::Profile); a build for no profile takes them for
+//! that run only. A pin that moves asks again. The pins are the ones the launchers show the licenses of
+//! (LongshotLauncher's SettingsStepViewModel.cs names the same commits).
 //!
 //! A developer's `LONGSHOT_NGX_SDK` is used as it is, and nothing of NVIDIA's is downloaded. FSR 4 on Linux needs no
 //! download: the player's own Vulkan FSR 4 library is loaded (gpu/vk/vk_fsr4.cpp); Intel publishes no XeSS library for
@@ -39,6 +41,14 @@ const FSR_REPO: (&str, &str) = ("GPUOpen-LibrariesAndSDKs/FidelityFX-SDK", "7539
 const XESS_REPO: (&str, &str) = ("intel/xess", "de0fb9c1c510661c571164e1418ceca8101dab69");
 
 impl Vendor {
+    /// Every vendor.
+    pub const ALL: [Vendor; 3] = [Vendor::Nvidia, Vendor::Amd, Vendor::Intel];
+
+    /// The vendor of a name ([`Vendor::name`]), `None` for one this builder does not know.
+    pub fn of_name(name: &str) -> Option<Vendor> {
+        Vendor::ALL.into_iter().find(|v| v.name() == name)
+    }
+
     /// Its name on the command line.
     pub fn name(self) -> &'static str {
         match self {

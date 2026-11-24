@@ -29,7 +29,7 @@ checkout's own builder/ (docs/dev/developing.md, *Test a change against a base*)
     dev.py packs run [--tree T] -- ARGS...
         longshot-builder of the checkout T (default this one) with ARGS: its build, update, lift or compile with T as its
         --root and the PC's stores as its --store, in T's own work folder of the development folder's work/, unless ARGS
-        name others, with the development folder's builder-cache/ and builder-data/ as its cache and data folders, as a
+        name others, with the development folder's builder-cache/ as its cache, as a
         job of the PC's queue (what `dev.py game`, `vk` and `mise run build` run).
     dev.py packs warm DIR --run "CMD with {runtime}" [--run ...]
         Play a runtime with no pack once per command (split as a POSIX shell would), copy the caches play made or grew
@@ -1048,11 +1048,10 @@ def cmd_run(a):
         args += ["--work", common.work_dir(tree)]
     # (a build, an update, a lift or a compile gets the build's environment, as dev.py base/pack/rt give theirs: the
     # tools' variables, the NGX SDK, dev_build.json's "env" and the store; `mise run build` and `build-dev` come here)
-    # (every command, a check, stamps, prepare or index too: the development folder's builder-cache/ and builder-data/,
+    # (every command, a check, stamps, prepare or index too: the development folder's builder-cache/,
     # never the player's, as the build's environment below sets them)
     env = dict(os.environ)
     env.setdefault("LONGSHOT_CACHE", common.dev_path("builder-cache"))
-    env.setdefault("LONGSHOT_DATA", common.dev_path("builder-data"))
     if args[0] in RUNS_IN_TREE:
         from . import build
         # (the tools of the tree's own tools.lock, which its builder reads with --root tree: not this checkout's when

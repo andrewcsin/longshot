@@ -52,27 +52,6 @@ pub fn cache_root<S: Into<std::ffi::OsString>>(get: impl Fn(&str) -> Option<S>) 
         .join("longshot-builder")
 }
 
-/// The per-user data folder: what must outlive a clean-up of the cache (the licenses a player accepted):
-/// `LONGSHOT_DATA`, else `%LOCALAPPDATA%\Longshot\Builder-data` on Windows, `$XDG_DATA_HOME/longshot-builder` or
-/// `~/.local/share/longshot-builder` elsewhere. Never the cache, which a launcher's Storage page or a player empties.
-pub fn data_root<S: Into<std::ffi::OsString>>(get: impl Fn(&str) -> Option<S>) -> PathBuf {
-    let set = |k: &str| {
-        let v: std::ffi::OsString = get(k)?.into();
-        (!v.is_empty()).then(|| PathBuf::from(v))
-    };
-    if let Some(p) = set("LONGSHOT_DATA") {
-        return p;
-    }
-    if cfg!(windows) {
-        let base = set("LOCALAPPDATA").or_else(|| set("USERPROFILE").map(|h| h.join("AppData").join("Local")));
-        return base.unwrap_or_else(|| PathBuf::from(".")).join("Longshot").join("Builder-data");
-    }
-    set("XDG_DATA_HOME")
-        .or_else(|| set("HOME").map(|h| h.join(".local").join("share")))
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("longshot-builder")
-}
-
 /// A game folder's place as every command takes it: absolute, and on Linux with its links resolved (as far as it
 /// exists), so a launcher's `--out` through a link and the program's own folder (`play`: its resolved path) are one
 /// folder, with one work folder.

@@ -21,8 +21,9 @@
 //! Playing ([`play`]): the profile's profile.json read, then the fast check ([`check`], a stamp the last build for a
 //! profile left in the game folder's record against now), an update only when that says so, then the game, given the
 //! profile (`LONGSHOT_PROFILE`: the game takes its saves, settings and start slot from it, and the Mod API's its mods), started
-//! again after an update whenever it asked for one over its channel and exited normally (a few times in a row at most). The licences are never
-//! the profile's: they stay this PC's note ([`crate::folder::Accepted`]).
+//! again after an update whenever it asked for one over its channel and exited normally (a few times in a row at most).
+//! The vendors' licences the player accepted are the profile's (`"licenses"`, each for the pin it was accepted for:
+//! [`Profile::licenses`]): an update downloads a vendor's files only when the profile accepted them at this builder's pin.
 
 use crate::folder::{Record, Stamp};
 use crate::{BuildOptions, GameSource, Upscaler, build};
@@ -60,8 +61,8 @@ pub const MAX_RESTARTS: u32 = 3;
 pub struct Profile {
     /// The player's copy: a .nup file, or a dump folder (`romfs/` and `exefs/`). Relative: to the profile folder.
     pub game: Option<PathBuf>,
-    /// The upscalers built in (`dlss`, `fsr4`, `xess`). One whose vendor's licence was not accepted on this PC
-    /// (`--accept-licenses`) is left out of an update, said.
+    /// The upscalers built in (`dlss`, `fsr4`, `xess`). One whose vendor's licence the profile has not accepted at
+    /// this builder's pin ([`Profile::licenses`]) is left out of an update, said.
     pub upscalers: Vec<Upscaler>,
     /// The file as it was read (or made), every key in it: [`Profile::write`] puts the copy and the upscalers above
     /// into it when they changed.
@@ -179,6 +180,24 @@ impl Profile {
     pub fn write(&self, dir: &Path) -> Result<()> {
         let path = dir.join(PROFILE_FILE);
         self.synced()?.write(&path).map_err(|e| Error::io(&path, e))
+    }
+
+    /// The vendors whose licences the profile accepted for the files this builder downloads (`"licenses"`, each
+    /// vendor's at its pin: [`crate::runtimes::Vendor::pin`]). One accepted for an earlier pin is asked again.
+    pub fn licenses(&self) -> Vec<crate::runtimes::Vendor> {
+        let file = self.file.licenses();
+        crate::runtimes::Vendor::ALL.into_iter().filter(|v| file.get(v.name()).is_some_and(|p| p == v.pin())).collect()
+    }
+
+    /// `vendors`' licences accepted, each for this builder's pin (`--accept-licenses` for a profile), in the file
+    /// once it is written ([`Profile::write`]).
+    pub fn accept(&mut self, vendors: &[crate::runtimes::Vendor]) {
+        let file = self.file.licenses();
+        for v in vendors {
+            if file.get(v.name()).is_none_or(|p| p != v.pin()) {
+                self.file.set_license(v.name(), v.pin());
+            }
+        }
     }
 
     /// The player's copy, for profile folder `dir`.
@@ -423,8 +442,8 @@ pub fn check(
 
 /// The options of the build of profile `p` (at `profile`) in the version folder at `version` by builder `builder`:
 /// the profile's copy and upscalers; its game folder ([`game_folder`]); the profile, whose manifest mods the build
-/// takes (BuildOptions::profile); the licences this PC accepted for the folder, its language (an update, when it was built
-/// before: crate::build::update_options); the stamp it records.
+/// takes (BuildOptions::profile); the licences the profile accepted ([`Profile::licenses`]); its language (an update,
+/// when it was built before: crate::build::update_options); the stamp it records.
 pub fn options(version: &Path, profile: &Path, p: &Profile, builder: &str) -> Result<BuildOptions> {
     let stamp = stamp(version, profile, p, builder);
     let folder = game_folder(version, stamp.mods.as_deref());
@@ -447,6 +466,7 @@ pub fn options(version: &Path, profile: &Path, p: &Profile, builder: &str) -> Re
         Err(_) => BuildOptions::new(game, crate::layout::game_folder(&folder)),
     };
     o.upscalers = p.upscalers.clone();
+    o.licenses = p.licenses();
     o.profile = Some(std::path::absolute(profile).unwrap_or_else(|_| profile.to_path_buf()));
     o.stamp = Some(stamp);
     Ok(o)
@@ -617,11 +637,19 @@ mod tests {
         // (a new one: the Mod API's two keys and the copy)
         let n = Profile::new("/g.nup".into());
         assert_eq!(n.file.to_text(), "{\n  \"v\": 1,\n  \"name\": \"Default\",\n  \"game\": \"/g.nup\"\n}\n");
-        // (no licence in it is ever read: a key of that name is one it does not know)
+        // (the licences: each vendor's at this builder's pin counts; one of an earlier pin is asked again)
+        use crate::runtimes::Vendor;
         let mut with = back.clone();
-        with.file.put("accepted", launcher_profile::RawValue::from_string(r#"["nvidia"]"#.into()).unwrap());
+        assert!(with.licenses().is_empty());
+        with.file.set_license("amd", "an earlier pin");
+        with.accept(&[Vendor::Nvidia]);
         with.write(&d).unwrap();
-        assert_eq!(Profile::read(&d).unwrap().unwrap().file.raw("accepted").unwrap().get(), r#"["nvidia"]"#);
+        let read = Profile::read(&d).unwrap().unwrap();
+        assert_eq!(read.licenses(), [Vendor::Nvidia]);
+        assert_eq!(read.file.licenses().get("nvidia").map(String::as_str), Some(Vendor::Nvidia.pin()));
+        let mut again = read.clone();
+        again.accept(&[Vendor::Nvidia]);
+        assert_eq!(again.file, read.file, "accepted already: the file as it was");
         // (no upscalers: the key gone, as before)
         let mut none = with.clone();
         none.upscalers.clear();

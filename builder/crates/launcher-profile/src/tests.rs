@@ -118,6 +118,22 @@ fn written_whole_and_read_back() {
 }
 
 #[test]
+fn licences_are_set_in_place_and_keep_what_they_do_not_know() {
+    let mut p = Profile::parse(r#"{"v": 1, "licenses": {"acme": "p0", "amd": 3}, "name": "Ana"}"#).unwrap();
+    assert_eq!(p.licenses().into_iter().collect::<Vec<_>>(), [("acme".to_string(), "p0".to_string())], "text only");
+    p.set_license("nvidia", "pin1");
+    p.set_license("nvidia", "pin2");
+    let again = Profile::parse(&p.to_text()).unwrap();
+    assert_eq!(again.keys().collect::<Vec<_>>(), ["v", "licenses", "name"], "in its place");
+    let l = again.licenses();
+    assert_eq!((l.get("nvidia").map(String::as_str), l.get("acme").map(String::as_str)), (Some("pin2"), Some("p0")));
+    assert!(again.raw("licenses").unwrap().get().contains(r#""amd":3"#), "a value it can't read kept");
+    let mut q = Profile::new();
+    q.set_license("intel", "x");
+    assert_eq!(q.licenses().len(), 1);
+}
+
+#[test]
 fn the_layout() {
     let l = Layout::new("/p/ana");
     assert!(l.dir().is_absolute());

@@ -445,9 +445,6 @@ own builder, compiled with the pack inside.
                                after a build)
     lifts/<key>/               whole lifts, hard-linked; .lock while one is saved, pruned or taken; <key>.use held
                                (shared) by each build using that lift
-<data>/                        LONGSHOT_DATA, else %LOCALAPPDATA%\Longshot\Builder-data, else $XDG_DATA_HOME/longshot-builder
-                               or ~/.local/share/longshot-builder: what a clean-up of the cache must not take
-  licenses/<id>.json           the licenses the player accepted for the game folder of record id <id>, and its place
 ```
 
 A work folder per game folder, so two game folders never wait on each other's lock or undo each other's lift. The
@@ -465,8 +462,7 @@ switch a lift again (about 5 s, and the units that changed compiled again). A li
 files a lift left unchanged are links of the last one's. Each is saved, pruned or taken holding the store's lock, a
 save under a name of its own (`<key>.<pid>.part`; one a stopped save left goes at the next). The builder
 removes a work folder only when its game folder is gone (above): a game folder's own is what makes an update take
-seconds. After a build it also lets go of the vendor files no pin names any more, the license notes of game folders
-gone for a month, the object store's earlier layouts, and, in its own cache (not a launcher's `--cache`), by name,
+seconds. After a build it also lets go of the vendor files no pin names any more, the object store's earlier layouts, and, in its own cache (not a launcher's `--cache`), by name,
 what the builders before it left: `sa/`, `objcache/`, `exefs/` and `image/` beside `work/`, and
 `~/.cache/longshot-builder-windows` (Windows: `%LOCALAPPDATA%\LongshotBuilder`), saying what it freed. Deleting a
 work folder (or the whole cache) is always safe; the next build is a first build.

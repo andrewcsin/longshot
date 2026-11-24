@@ -87,6 +87,7 @@ const USAGE: &str =
        longshot-builder perf-report <game folder> [--send | --tick on|off [--keep-sent on|off]]
        longshot-builder stamps [--root <tools>]
        longshot-builder verify --out <folder> [--repair] [--work <dir>] [--store <dir>] [--root <tools>] [--jobs N]
+                            [--profile <dir>] [--accept-licenses ..]   (the licences of a repair's update)
        longshot-builder steam-shortcut [--profile <dir>] [--name <text>] [--remove] [--quit-steam]
                             (this program added to Steam's library as a non-Steam game that plays the profile)
        longshot-builder doctor [--profile <dir>]
@@ -234,7 +235,9 @@ fn parse(args: &[String]) -> std::result::Result<Args, Usage> {
             }
             "--third-party-objects" if a.command == "compile" => a.third_party_objects = Some(value()?.into()),
             "--vulkan-probe" if a.command == "doctor" => a.vulkan_probe = true,
-            "--profile" if matches!(a.command.as_str(), "build" | "update" | "steam-shortcut" | "doctor") => {
+            "--profile"
+                if matches!(a.command.as_str(), "build" | "update" | "steam-shortcut" | "doctor" | "verify") =>
+            {
                 a.profile = Some(value()?.into())
             }
             "--name" if a.command == "steam-shortcut" => a.name = Some(value()?),
@@ -386,7 +389,7 @@ fn build_options(a: &Args, builder: &str, version: &Path) -> Result<BuildOptions
         if let Some(g) = &a.game {
             GameSource::from_path(g)?;
         }
-        let p = play::profile_for(&dir, a.game.as_deref(), a.upscalers.as_deref(), &|| None)
+        let p = play::profile_for(&dir, a.game.as_deref(), a.upscalers.as_deref(), a.licenses.as_deref(), &|| None)
             .map_err(|(_, text)| Error::player("profile_unreadable", text))?;
         let mut o = build_driver::play::options(version, &dir, &p, builder)?;
         // (a build: as asked, its language among it; an update: the folder's kept)
@@ -404,8 +407,11 @@ fn build_options(a: &Args, builder: &str, version: &Path) -> Result<BuildOptions
     if let Some(u) = &a.upscalers {
         o.upscalers = u.clone(); // (an update given --upscaler changes the folder's)
     }
-    if let Some(l) = &a.licenses {
-        o.licenses = l.clone();
+    // (a profile's are in its file now, these among them; a build for no profile takes them for this run only)
+    for v in a.licenses.iter().flatten() {
+        if !o.licenses.contains(v) {
+            o.licenses.push(*v);
+        }
     }
     (o.work, o.store, o.root, o.jobs, o.log) = (a.work.clone(), a.store.clone(), a.root.clone(), a.jobs, a.log.clone());
     o.compile_shaders = a.compile_shaders;
@@ -485,6 +491,16 @@ fn verify_cmd(a: &Args) -> ExitCode {
                 let mut o = build::update_options(&out).map_err(fail)?;
                 (o.work, o.store, o.root, o.jobs, o.log) =
                     (a.work.clone(), a.store.clone(), a.root.clone(), a.jobs, a.log.clone());
+                // (the licences: the profile's (--profile), and --accept-licenses' for this run)
+                if let Some(dir) = &a.profile {
+                    let p = build_driver::play::Profile::read(dir).map_err(fail)?.unwrap_or_default();
+                    o.licenses = p.licenses();
+                }
+                for v in a.licenses.iter().flatten() {
+                    if !o.licenses.contains(v) {
+                        o.licenses.push(*v);
+                    }
+                }
                 o.prepare_shaders = !a.no_prepare;
                 run_build(&o, format(a), None)?;
                 let after = verify::verify(&out, jobs).map_err(fail)?;

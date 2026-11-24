@@ -24,7 +24,7 @@
 
 mod sha;
 
-pub use sha::{hex, sha256, tree_hash};
+pub use sha::{hex, sha256, tree_hash, tree_hash_of_digests};
 
 use serde::{Deserialize, Serialize};
 

@@ -403,6 +403,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "blobstore"
+version = "0.1.0"
+dependencies = [
+ "build-core",
+ "sha2",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "block-buffer"
 version = "0.10.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2919,11 +2928,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "mod-store"
+version = "0.1.0"
+dependencies = [
+ "blobstore",
+ "build-core",
+ "content",
+ "mods-stamp",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "mods-stamp"
 version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "modtool"
+version = "0.1.0"
+dependencies = [
+ "api",
+ "content",
+ "mod-format",
+ "mods-stamp",
+ "script",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

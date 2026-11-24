@@ -108,6 +108,18 @@ impl Default for Limits {
     }
 }
 
+/// A file's path in a mod checked by the rules an archive's entry name keeps (the module's list: no absolute path, no
+/// `..`, no `\\` or `:`, no device or short name, ...), with the default limits: the path with its case folded, which
+/// two files of one mod must not share, or why it is refused. A folder's name (ending in `/`) is refused: this is for
+/// files. The mod store's readers check every path they are given with it (`mod-store`).
+pub fn check_file_name(name: &str) -> Result<String, ArchiveError> {
+    let checked = names::check_path(name, &Limits::default())?;
+    if checked.folder {
+        return Err(ArchiveError::EmptyPart { name: name.to_owned() });
+    }
+    Ok(checked.key)
+}
+
 /// What is wrong with one entry (an [`ArchiveError::Entry`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum EntryProblem {

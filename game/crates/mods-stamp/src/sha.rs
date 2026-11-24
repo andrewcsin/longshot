@@ -132,13 +132,21 @@ pub fn hex(b: &[u8]) -> String {
 /// a repo's release (the `modtool` crate).
 #[must_use]
 pub fn tree_hash<'a>(files: impl IntoIterator<Item = (&'a str, &'a [u8])>) -> String {
-    let mut each: Vec<(&str, String)> = files.into_iter().map(|(rel, data)| (rel, hex(&sha256(data)))).collect();
+    let each: Vec<(&str, String)> = files.into_iter().map(|(rel, data)| (rel, hex(&sha256(data)))).collect();
+    tree_hash_of_digests(each.iter().map(|(r, d)| (*r, d.as_str())))
+}
+
+/// [`tree_hash`] from each file's SHA-256 (lower-case hex) instead of its bytes: for a store that hashed each file as
+/// it wrote it (`mod-store`).
+#[must_use]
+pub fn tree_hash_of_digests<'a>(files: impl IntoIterator<Item = (&'a str, &'a str)>) -> String {
+    let mut each: Vec<(&str, &str)> = files.into_iter().collect();
     each.sort_unstable_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
     let mut list = String::new();
     for (rel, digest) in each {
         list.push_str(rel);
         list.push('\n');
-        list.push_str(&digest);
+        list.push_str(digest);
         list.push('\n');
     }
     hex(&sha256(list.as_bytes()))

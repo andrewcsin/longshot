@@ -5,6 +5,7 @@
 resolver = "3"
 members = [
     "builder/crates/a64",
+    "builder/crates/blobstore",
     "builder/crates/build-assets",
     "builder/crates/build-core",
     "builder/crates/build-compile",
@@ -39,6 +40,7 @@ members = [
     "game/crates/mod-format",
     "game/crates/mods-stamp",
     "game/crates/profile-mods",
+    "game/crates/mod-store",
     "game/crates/modtool",
     "game/crates/longshot-game",
     "game/tools/schema-gen",
@@ -69,6 +71,7 @@ rust-version = "1.99"
 
 [workspace.dependencies]
 a64 = { path = "builder/crates/a64" }
+blobstore = { path = "builder/crates/blobstore" }
 build-assets = { path = "builder/crates/build-assets" }
 build-core = { path = "builder/crates/build-core" }
 build-compile = { path = "builder/crates/build-compile" }
@@ -101,6 +104,7 @@ longshot-game = { path = "game/crates/longshot-game" }
 mod-format = { path = "game/crates/mod-format" }
 mods-stamp = { path = "game/crates/mods-stamp" }
 profile-mods = { path = "game/crates/profile-mods" }
+mod-store = { path = "game/crates/mod-store" }
 modtool = { path = "game/crates/modtool" }
 # (the native system mods, for longshot-game's list)
 sysmod-area-names = { path = "game/mods/area-names" }

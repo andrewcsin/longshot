@@ -695,6 +695,19 @@ def say(text):
     common.say("queue", text, err=True)
 
 
+def writable(environ=None):
+    """Whether this process can write the queue's tickets (queue_dir): not in a sandbox that hides them (the Test Farm's)"""
+    try:
+        qdir = queue_dir(settings(dict(os.environ if environ is None else environ)))
+        os.makedirs(qdir, exist_ok=True)
+        probe = os.path.join(qdir, ".probe.%d" % os.getpid())
+        open(probe, "w").close()
+        os.remove(probe)
+        return True
+    except (OSError, KeyError, ValueError):
+        return False
+
+
 def inside_job(environ):
     """The job a process runs under, or None"""
     if environ.get("LONGSHOT_JOB"):

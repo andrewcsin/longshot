@@ -203,6 +203,34 @@ class Linux(OnSystem):
         # (longshot-builder's per-user cache: the development folder's, never the player's ~/.cache/longshot-builder)
         self.assertEqual(env.get("LONGSHOT_CACHE"), common.dev_path("builder-cache"))
 
+    def test_the_queue_only_when_usable_and_wanted(self):
+        """packs' builds (longshot-builder's compile, packs run's) are queue jobs only outside a job, unasked otherwise,
+        and where the queue can be written: the Test Farm's (Beanstalk: LONGSHOT_BUILD, LONGSHOT_STORE, LONGSHOT_CACHE,
+        LONGSHOT_BUILD_JSON=1, in a sandbox with no queue) always runs directly"""
+        os.environ["LONGSHOT_QUEUE_DIR"] = os.path.join(self.tmp, "queue-tickets")
+        self.assertIsNone(packs.why_direct(dict(os.environ)))
+        farm = dict(os.environ, LONGSHOT_BUILD="/farm/longshot-builder", LONGSHOT_STORE="/farm/store",
+                    LONGSHOT_CACHE="/farm/cache", LONGSHOT_BUILD_JSON="1")
+        self.assertIn("Test Farm", packs.why_direct(farm))
+        self.assertEqual(packs.why_direct(dict(os.environ, LONGSHOT_QUEUE="0")), "LONGSHOT_QUEUE=0")
+        self.assertEqual(packs.why_direct(dict(os.environ, LONGSHOT_JOB="7")), "inside a job")
+        with mock.patch.object(packs, "NO_QUEUE", True):
+            self.assertEqual(packs.why_direct(dict(os.environ)), "--no-queue")
+        with mock.patch.object(jobqueue, "writable", return_value=False):
+            self.assertIn("can't be written", packs.why_direct(dict(os.environ)))
+        # (the farm's packs run: directly, never a ticket; a developer's: a job)
+        for environ, queued in ((farm, False), (dict(os.environ), True)):
+            with mock.patch.object(jobqueue, "run", return_value=0) as run, \
+                    mock.patch.object(packs.subprocess, "call", return_value=0) as call, \
+                    contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(packs.build_job("lb", ["x"], environ, self.tmp, "d"), 0)
+            self.assertEqual((run.called, call.called), (queued, not queued))
+        # (a queue folder this process can't write: no exit, only False)
+        os.environ["LONGSHOT_QUEUE_DIR"] = os.path.join(self.tmp, "a-file", "tickets")
+        with open(os.path.join(self.tmp, "a-file"), "w"):
+            pass
+        self.assertFalse(jobqueue.writable())
+
     def test_a_work_folder_per_checkout(self):
         a, b = os.path.join(self.tmp, "one", "Longshot"), os.path.join(self.tmp, "two", "Longshot")
         self.assertNotEqual(common.work_dir(a), common.work_dir(b))
@@ -337,6 +365,8 @@ class Both(unittest.TestCase):
         self.assertEqual((a.what, a.dir, a.game, a.tree, a.seed, a.upscaler), ("base", "b", "g.nup", "t", "s", "fsr4"))
         a = p.parse_args(["packs", "run", "--tree", "t"])
         self.assertEqual((a.what, a.tree, a.takes_command), ("run", "t", True))
+        self.assertTrue(p.parse_args(["packs", "--no-queue", "run"]).no_queue)
+        self.assertFalse(p.parse_args(["packs", "run"]).no_queue)
         a = p.parse_args(["packs", "pack", "b", "pr", "--tree", "t"])
         self.assertEqual((a.what, a.dir, a.name, a.tree), ("pack", "b", "pr", "t"))
         for packs_given in ([], ["pr"]):

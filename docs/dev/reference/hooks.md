@@ -428,6 +428,36 @@ if (hos_site_on_text_letterStep) hos_site_fn_text_letterStep(c);    /* the state
 | `game/sites.def has no HOS_SITE line` | the host has no flag and slot for the site | add the line |
 | `vslot sites ... not implemented yet` | | take the site out for now |
 
+## Named locations
+
+The game side's Rust that calls one of the game's functions or reads one of its data (a global's slot, a vtable it
+compares, a string it hands the game) names it, and each build's locations file says where it is in that build, beside
+its sites:
+
+```toml
+# game/sites/<build id>/locations.toml
+[[location]]
+name = "items.pouchAdd"      # (a function: the lift checks it is one it found)
+function = "f_8xxxxxxx"
+
+[[location]]
+name = "flags.manager"       # (a datum: the lift checks it lies in main's data, outside its code)
+data = 0x8xxxxxxx
+```
+
+| Key | What |
+|---|---|
+| `name` | dot-separated words, as a site's; its line in `game/crates/oot/src/locations.rs`'s `locations!` list is `<ident> = "<name>"` (the ident is the name with dots made underscores) |
+| `function` | the function's name in this build, `f_` and its address: one the lift found |
+| `data` | the datum's guest address in this build: in main's module, outside its `.text` |
+
+One of `function` and `data`, nothing else. The Rust reads each through `oot::locations::Location` (`.addr()`,
+`.func()`). The lift checks every location a build names (`builder/crates/sites` `named`): one the game's list does not
+have, a function the lift did not find or a datum in main's code stops it, naming each, as a signature not found does;
+the addresses go into `gen/locations.c` (`hos_locations_resolved`, written for every build: none, NULL). A build that
+does not name a location has 0 for it, so what needs it is off there. Struct offsets are not locations: they stay in
+`oot::layout`, beside what reads them.
+
 ## Adding a site
 
 1. Find the function and the point, and the instructions there: `gen/functions.txt` in your work folder names each

@@ -11,10 +11,11 @@ RomFS with a synthetic RESTBL table and synthetic .zs files: no game data) and m
 - mods.json (tests/test_mods_list.py has the file's other rules, on Windows too): the menu's moves and switches written
   at once, the next start's order and switches read from it (a
   mod switched off serves nothing), "changed since the start" is 0 when moved back;
-- ExeFS patch files against the build's exefs_patches.txt: built in, or waiting for the next build;
+- ExeFS patch files against the build's exefs_patches.txt: built in, or waiting for the next build (the list is the
+  builder's own, game-files' list_text through its mods example, so a change of its lines' shape fails here);
 - with no mods folder nothing is served and nothing is written.
 
-python -I -B tests/test_mods_sizes.py [--cc gcc]
+python -I -B tests/test_mods_sizes.py --cargo cargo [--cc gcc]
 """
 import argparse
 import json
@@ -25,6 +26,8 @@ import sys
 import tempfile
 import zlib
 from pathlib import Path
+
+RUN_ALL_ARGS = ["--cargo", "{cargo}"]
 
 ROOT = Path(__file__).resolve().parents[1]
 ZSTD = ROOT / "third_party/zstd/lib"
@@ -150,6 +153,7 @@ int main(int argc, char **argv) {
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--cc", default="gcc")
+    p.add_argument("--cargo", required=True, help="builds game-files' mods example, which writes exefs_patches.txt")
     a = p.parse_args()
     if os.name == "nt" or sys.platform == "darwin":
         print("SKIP: the posix layer's checks run on Linux")
@@ -242,10 +246,11 @@ int hos_texts_romfs(const char *key, const char *mod, char *out, size_t cap) { (
         put(m / "02-second/romfs" / TABLE, raw_frame(restbl({"Other/C.byml": 9000, "Tex/B.bntx": 100})))
         put(m / "03-added/romfs/New/D.bgyml.zs", raw_frame(bytes(700)))
         put(m / "-off/romfs/Model/A.bfres.zs", raw_frame(bytes(99999)))       # (off by its name: never seen)
-        h = 0x811C9DC5
-        for b in b"@nsobid-00\n":
-            h = ((h ^ b) * 0x01000193) & 0xFFFFFFFF
-        (game / "exefs_patches.txt").write_text("# list\n01-first\tbuilt.pchtxt\t%08x\tcode\t\n" % h, encoding="utf-8")
+        # (the list as the builder writes it: built.pchtxt applied as code, new.ips not in it)
+        listed = subprocess.run([a.cargo, "run", "-q", "--release", "-p", "game-files", "--example", "mods", "--",
+                                 "exefs-list", "01-first", str(m / "01-first/exefs/built.pchtxt"), "code", ""],
+                                cwd=ROOT, capture_output=True, check=True).stdout
+        (game / "exefs_patches.txt").write_bytes(listed)
 
         def run(mode, root):
             r = subprocess.run([str(exe), str(root), mode], capture_output=True, text=True, timeout=60)

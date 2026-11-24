@@ -3,12 +3,16 @@
 //! ```text
 //! cargo run -p game-files --example mods -- order <game folder> [--user <folder>]   (HOS_MODS, HOS_OPTIONS_FILE read)
 //! cargo run -p game-files --example mods -- parse <file> ...
+//! cargo run -p game-files --example mods -- exefs-list <mod> <patch file> <kind> <note> ...
 //! ```
 //!
 //! `order` prints one JSON object: `{"list": <the list file>, "mods": [[name, on], ...], "log": [lines]}`. `parse`
 //! prints a line of JSON for each file: `{"mods": [[id, on], ...]}`, or `{"error": why}` when it is not a list.
+//! `exefs-list` prints the `exefs_patches.txt` a build writes for these files, four words each: its mod, its path, its
+//! kind (the list's word: code, data, other, ...) and its note ("" for none), its mod on: for tests/test_mods_sizes.py,
+//! whose game reads it.
 
-use game_files::patches::{Context, mod_order, parse_list};
+use game_files::patches::{Context, Kind, PatchFile, fnv32, list_text, mod_order, parse_list};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -39,11 +43,33 @@ fn main() -> ExitCode {
             }
             ExitCode::SUCCESS
         }
+        Some("exefs-list") if args.len() % 4 == 1 => {
+            let mut files = Vec::new();
+            for f in args[1..].chunks(4) {
+                let path = Path::new(&f[1]);
+                let Ok(kind) = serde_json::from_value::<Kind>(serde_json::json!(f[2])) else { return usage() };
+                let Ok(raw) = std::fs::read(path) else { return usage() };
+                files.push(PatchFile {
+                    mod_name: f[0].clone(),
+                    file: path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+                    hash: format!("{:08x}", fnv32(&raw)),
+                    kind,
+                    note: f[3].clone(),
+                    on: true,
+                    writes: Vec::new(),
+                });
+            }
+            print!("{}", list_text(&files));
+            ExitCode::SUCCESS
+        }
         _ => usage(),
     }
 }
 
 fn usage() -> ExitCode {
-    eprintln!("usage: mods order <game folder> [--user <folder>] | mods parse <file> ...");
+    eprintln!(
+        "usage: mods order <game folder> [--user <folder>] | mods parse <file> ... | mods exefs-list <mod> <file> <kind> \
+         <note> ..."
+    );
     ExitCode::from(2)
 }

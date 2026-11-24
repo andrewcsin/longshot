@@ -127,6 +127,7 @@ impl<'g> SiteCx<'g, '_> {
     }
 
     /// In a handler: the rest of the chain (the next handlers, then the core), and its answer. In the core: 0.
+    #[allow(clippy::should_implement_trait, reason = "a hook chain's next(), as every mod calls it; not an iterator")]
     pub fn next(&mut self) -> i32 {
         if self.at >= self.chain.wraps.len() {
             return 0;

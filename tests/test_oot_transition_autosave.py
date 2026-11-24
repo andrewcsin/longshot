@@ -24,6 +24,9 @@ static uint64_t recomp_load64(Ctx *c, uint64_t address) {
 static int env_on(const char *name) { (void)name; return 0; }
 #define hos_log(...) ((void)0)
 
+static int pending;   /* (the Progress page's changes neither kept nor put back) */
+int hos_progress_pending(void) { return pending; }
+
 int rx_option(int option, int fallback) {
     assert(option == HOS_OPT_TRANSITION_AUTOSAVE && fallback == 1);
     return autosave;
@@ -54,6 +57,16 @@ int main(void) {
         check(wrapper, 0x80bc7864ULL, 2, 1, 0);
         check(0x83296490ULL, 0x80bc7864ULL, 2, 0, 0);
     }
+    /* (the Progress page's changes not kept yet: a map change's autosave waits, Autosave on or off; nothing else does) */
+    pending = 1;
+    for (autosave = 0; autosave <= 1; ++autosave) {
+        check(wrapper, 0x80bc7710ULL, 6, 0, 1);
+        check(wrapper, 0x80bc7864ULL, 2, 0, 1);
+        check(wrapper, 0x832a9764ULL, 1, 0, 1);
+        check(wrapper, 0x80bc7864ULL, 1, 0, 0);
+        check(wrapper, 0x80bc7864ULL, 2, 1, 0);
+        check(0x83296490ULL, 0x80bc7864ULL, 2, 0, 0);
+    }
     return 0;
 }
 '''
@@ -73,7 +86,8 @@ def main():
         source.write_text(option + "\n" + FIXTURE.replace("// HOOK", hook), encoding="utf-8")
         subprocess.run([args.cc, "-std=c11", "-Wall", "-Wextra", "-Werror", str(source), "-o", str(binary)], check=True)
         subprocess.run([str(binary)], check=True)
-    print("PASS: all known transition requests respect the toggle and unrelated requests pass through")
+    print("PASS: all known transition requests respect the toggle and the Progress page's changes not kept yet, "
+          "and unrelated requests pass through")
 
 
 if __name__ == "__main__":

@@ -95,6 +95,14 @@ static STARTED: AtomicBool = AtomicBool::new(false);
 /// was made before.
 #[unsafe(no_mangle)]
 pub extern "C" fn game_init() -> c_int {
+    if host_sys::FAKE {
+        // (a check build's staticlib, the stand-in host unified in: it would run the game on no host at all)
+        eprintln!(
+            "longshot: this game side was built with host-sys's stand-in host (the feature `fake`, unified in by a \
+             workspace-wide cargo command): it cannot run the game. Build it alone: cargo build -p longshot-rs"
+        );
+        std::process::abort();
+    }
     if STARTED.swap(true, Ordering::AcqRel) {
         return 0;
     }

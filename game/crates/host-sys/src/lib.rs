@@ -11,6 +11,13 @@
 //! Every wrapper below is over a function the header declares.
 #![allow(unsafe_code)]
 
+/// Whether this build has the stand-in host (the feature `fake`): every call answered in memory, no host's C reached.
+/// Cargo turns a feature on for every crate of one invocation, so a check of the whole workspace (`cargo clippy
+/// --workspace`, `cargo test --workspace`) builds the game's crates with it, through `modtool`. A binary that links the
+/// game must never have it on: `longshot-game`'s `game_init` refuses to start with it. Build the game (`cargo build -p
+/// longshot-rs`) and the builder in separate cargo invocations, never together.
+pub const FAKE: bool = cfg!(feature = "fake");
+
 pub mod ctx;
 #[cfg(feature = "fake")]
 pub mod fake;

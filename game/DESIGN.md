@@ -32,7 +32,9 @@ A system mod is either native (a Rust crate implementing `api::Mod`) or a script
 
 ## The crates
 
-One Cargo workspace at the repository's root. One staticlib, `longshot-rs`; everything else is an `rlib`. (The hook-site
+One Cargo workspace at the repository's root. One staticlib, `longshot-rs`; everything else is an `rlib`. The game and the builder are built in separate cargo invocations, never together (`cargo build -p longshot-rs`
+alone): the builder's `mod test` links `modtool`, which turns on host-sys's stand-in host (`fake`), and Cargo would turn
+it on for the game too. `host_sys::FAKE` says which a build has, and `game_init` refuses to start a game built with it. (The hook-site
 runtime is `game-sites`, since the builder has a crate `sites` already: the tables' reader.)
 
 | Crate | Path | Owns | `unsafe` |

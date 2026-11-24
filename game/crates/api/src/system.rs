@@ -415,6 +415,28 @@ mod tests {
     use super::*;
     use crate::disk::MemDisk;
 
+    /// The builder installs a script system mod's shipped files (the schema crate's pick, build-driver's
+    /// system_mod_files) and the table was hashed by the schema crate; the game hashes the installed folder with its
+    /// own code here. The two must agree on every system mod of the tree, or the game refuses its own mods.
+    #[test]
+    fn the_games_hash_of_an_installed_system_mod_is_the_tables() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let out = Path::new(env!("OUT_DIR")).join("system-mods-installed");
+        let _ = std::fs::remove_dir_all(&out);
+        for m in built::SYSTEM_MODS.iter() {
+            let src = root.join("game/mods").join(m.name);
+            let dst = out.join(m.name);
+            for rel in schema::system_mods::shipped_files(&src).unwrap() {
+                let to = rel.split('/').fold(dst.clone(), |p, part| p.join(part));
+                std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+                std::fs::copy(rel.split('/').fold(src.clone(), |p, part| p.join(part)), &to).unwrap();
+            }
+            let (got, _) = tree_hash(&crate::disk::OsDisk, &dst, false).unwrap();
+            assert_eq!(got, m.sha256, "system_mods/{}: the game's hash of the installed files", m.name);
+        }
+        let _ = std::fs::remove_dir_all(&out);
+    }
+
     #[test]
     fn sha256_vectors() {
         assert_eq!(hex(&sha256(b"")), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");

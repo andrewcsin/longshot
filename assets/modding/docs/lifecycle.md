@@ -41,12 +41,11 @@ These still take effect at the **next start**, and the Mods tab says "Takes effe
 
 Nothing in `mod.json` asks for one or the other: it follows from what the mod has.
 
-One more case waits for a restart: a script mod turned on in a game that started with **no** script mod on. Such a game
-runs outside the [sandbox](../../../docs/dev/reference/sandbox.md) (it is asked for only when a script mod of the player's is on at
-the start; the built-in Discord status does not count), so the mod's row says "restart the game to start it (it runs
-confined)", and it starts at the next start. The same goes for a content module (its script runs too); a mod of files
-alone loads. A game that started with a script mod on, or with the
-sandbox turned off (`HOS_SANDBOX=0`), starts it at once.
+Every game confines itself at its start ([the sandbox](../../../docs/dev/reference/sandbox.md)), and a player's script mod
+starts only in a confined game. One that the system could not confine (a kernel without Landlock, a Windows drive with no
+permissions to grant: the log's `sandbox:` lines say which) holds a script mod turned on instead: its row says "the game is
+not confined: a script mod waits", and so does a content module's (its script runs too); a mod of files alone loads.
+With the sandbox turned off (`HOS_SANDBOX=0`) every script mod starts, unconfined.
 
 ## What happens when it is turned off
 

@@ -2121,11 +2121,11 @@ impl Loader {
                 if runs && !r.system && !(self.cfg.confined)() {
                     if !r.confine_wait {
                         warn(&format!(
-                            "mods: {}: turned on while the game runs, not started: the game was not confined at its start (no script mod was on), so it starts at the next start, confined",
+                            "mods: {}: turned on while the game runs, not started: the game is not confined (its sandbox could not confine it: the log's sandbox lines say why), and a player's script runs only in a confined game, or with HOS_SANDBOX=0",
                             r.id
                         ));
                         self.rows[i].confine_wait = true;
-                        self.rows[i].set(State::Cannot, "restart the game to start it (it runs confined)");
+                        self.rows[i].set(State::Cannot, "the game is not confined: a script mod waits (the log's sandbox lines say why)");
                     }
                     continue;
                 }

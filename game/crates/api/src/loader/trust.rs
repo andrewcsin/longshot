@@ -1,5 +1,5 @@
 //! `mods-trust.json`: what the player said yes to that would let a mod's code run as the player, kept where the
-//! confined game cannot write it (`docs/dev/reference/mods.md#the-trust-file`).
+//! confined game cannot write it (`docs/dev/reference/sandbox.md#the-trust-file`).
 //!
 //! ```json
 //! { "mods": [ { "id": "<the mod's id>", "accepted": "sha256:<64 hex>", "granted": ["memory.write"] }, ... ] }

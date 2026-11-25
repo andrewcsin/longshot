@@ -342,6 +342,9 @@ impl Clock {
 pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<Built> {
     let mut clock = Clock::new();
     build_core::stay_awake(); // (a build is the best part of an hour, and sleep stopped it)
+    // (before anything is made: Longshot's runtime is built at x86-64-v3 alone, so an older CPU is refused at once,
+    // not after the lift)
+    build_compile::toolchain::check_cpu(&build_compile::Settings::from_env(), build_compile::toolchain::cpu_has_v3())?;
     // (before anything is made: a refused place gets no folder and no lock file)
     folder::check_places(
         &p.out,

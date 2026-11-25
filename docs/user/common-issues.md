@@ -77,8 +77,9 @@ download is genuine.
 
 1. **Let the launcher run as a program.** In your file manager, open its **Properties** and turn on "Allow executing
    file as program", or run `chmod +x LongshotLauncher-*-x86_64.AppImage`.
-2. **Check your system.** Linux needs glibc 2.35 or newer (Ubuntu 22.04, Debian 12 or newer). A CPU without AVX2
-   builds and plays too: the game and its renderer are built for your processor.
+2. **Check your system.** Linux needs glibc 2.35 or newer (Ubuntu 22.04, Debian 12 or newer). The processor must
+   be x86-64-v3 (AVX2: about 2013 or newer); on an older one the build stops at once with "this CPU is older than
+   Longshot needs".
 
 [Search Linux reports](https://longshot.magicbean.dev/progress/#problem-search?q=linux)
 

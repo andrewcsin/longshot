@@ -6,9 +6,10 @@ builtin-*.h files quickjs.c includes (Array.fromAsync and the Iterator.zip helpe
 and LICENSE. MIT license (LICENSE).
 
 Longshot's own, beside upstream's files (local: below; none of upstream's is changed): longshot_quickjs.c, the
-interpreter's translation unit as nx2/build.py compiles it, which includes quickjs.c whole and adds one function after it,
-longshot_qjs_poll_soon (the interpreter asks its interrupt handler at its next step: it stores 0 into the context's step
-count, which only quickjs.c's own layout reaches). Built in place of quickjs.c.
+interpreter's translation unit as nx2/build.py compiles it, which includes quickjs.c whole and adds two functions after
+it that only quickjs.c's own layout reaches: longshot_qjs_poll_soon (the interpreter asks its interrupt handler at its next
+step: it stores 0 into the context's step count) and longshot_qjs_poll_every (it asks again after a given number of steps,
+for the site runtime's fine budget). Built in place of quickjs.c.
 
 Not taken: quickjs-libc (the std and os modules: files, processes, timers), qjs and qjsc, the tests and the build files.
 The modding API spec (sections 7.2 and 12.3) gives a mod's script the language and `longshot` only.
@@ -38,4 +39,4 @@ upstream-sha256: 28bcd89aa3683fd2a946537e5ce3f11cc46b5cbf3383c7561aaef3df5ff9f1d
 upstream-root: quickjs-0.18.0
 local: longshot_quickjs.c
 
-tree-sha256: 6cb4d2601caf8de9492d7500e564e9d5abba480670e427865396bcb9d382c8f7
+tree-sha256: 95f9e4d25451c9a64fc7c7d46c7ee002c3ab1a8ddb123711aee636d4f82882e8

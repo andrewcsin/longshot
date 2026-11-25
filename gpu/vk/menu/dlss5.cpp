@@ -4,7 +4,7 @@
 // nvngx_dlssnr.dll found in one of the folders NGX searches (the game's ngx folder, LOCALAPPDATA's Longshot/ngx or
 // RX_VK_DLSS_DIR; the player puts it there, Longshot neither ships nor downloads it), an NVIDIA GPU, a build with DLSS, and
 // a temporal Upscaler (DLSS, DLAA or FSR). With none of that there is no row and no line (no heading of their own either: the
-// menu draws a section's title over rows all hidden). The rows are the Bloodborne PC port's DLSS 5 rows; the Longshot preset
+// menu draws a section's title over rows all hidden). The rows are the Bloodborne PC port's DLSS 5 rows; the Default preset
 // holds them as tuned in the game (menu/dlss5.h), and a row moved by hand makes the preset row say Custom. The rows past the first show while DLSS 5
 // is On (the preset, the page's row and the page's rows). The parts that ask the renderer are fenced from a layout-only
 // build (MENU_LAYOUT_ONLY, MENU_HOOK).
@@ -62,15 +62,15 @@ bool offered() { return dlss5_offered() && upscaler_rows::supports_nr(upscaler()
 bool tuning() { return offered() && opts.dlss5 != 0; }
 
 int preset_ui = 0;   // (the DLSS 5 preset row: unsaved, synced from the rows it sets)
-bool is_longshot() {
-    const Dlss5Preset& p = kDlss5Longshot;
+bool is_default() {
+    const Dlss5Preset& p = kDlss5Default;
     return opts.dlss5_resolution == p.resolution && opts.dlss5_detail == p.detail && opts.dlss5_colour == p.colour &&
            opts.dlss5_style == p.style && opts.dlss5_strengths == p.strengths && opts.dlss5_intensity == p.intensity &&
            opts.dlss5_local_structure == p.local_structure && opts.dlss5_local_tone == p.local_tone &&
            opts.dlss5_skin == p.skin && opts.dlss5_auto_mask == p.auto_mask && opts.dlss5_highlight == p.highlight;
 }
-void apply_longshot() {
-    const Dlss5Preset& p = kDlss5Longshot;
+void apply_default() {
+    const Dlss5Preset& p = kDlss5Default;
     opts.dlss5_resolution = p.resolution, opts.dlss5_detail = p.detail, opts.dlss5_colour = p.colour;
     opts.dlss5_style = p.style, opts.dlss5_strengths = p.strengths, opts.dlss5_intensity = p.intensity;
     opts.dlss5_local_structure = p.local_structure, opts.dlss5_local_tone = p.local_tone, opts.dlss5_skin = p.skin;
@@ -153,20 +153,20 @@ MENU_MODULE(dlss5) {
               }}, menu::after("sharpness"))
         .row({.key = "dlss5_preset",
               .label = "DLSS 5 preset",
-              .help = "Longshot: our settings for every row of the DLSS 5 settings page, tuned in the game. Custom shows once you "
-                      "change one of them; choose Longshot to put them all back.",
+              .help = "Default: our settings for every row of the DLSS 5 settings page, tuned in the game. Custom shows once you "
+                      "change one of them; choose Default to put them all back.",
               .value = &preset_ui,
               .lo = 0, .hi = 1,
-              .choices = {"Longshot", "Custom"},
+              .choices = {"Default", "Custom"},
               .preset_exempt = true,
               .shown = tuning,
-              .step_fn = [](int, int) { return 0; },   // (Custom is what the rows hold, never chosen: either way is Longshot)
+              .step_fn = [](int, int) { return 0; },   // (Custom is what the rows hold, never chosen: either way is Default)
               .on_change = [](int v) {
-                  if (v == 0) apply_longshot();
+                  if (v == 0) apply_default();
                   publish();
               },
               .unsaved = true,
-              .sync = [] { return is_longshot() ? 0 : 1; }}, menu::after("dlss5"))
+              .sync = [] { return is_default() ? 0 : 1; }}, menu::after("dlss5"))
         .row({.key = "@DLSS 5 settings",
               .label = "DLSS 5 settings",
               .help = "Opens the DLSS 5 page: model resolution, detail and colour strength, style, the model's strengths, the "

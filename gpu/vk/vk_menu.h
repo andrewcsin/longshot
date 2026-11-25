@@ -53,7 +53,7 @@ struct Options {
                               // (vk_temporal.cpp pre_bloom_wanted; DLAA only). Saved as dlss_pre_bloom; RX_VK_DLSS_PRE_BLOOM over it
     int sharpness = 0;    // 0 to 100
     // (longshot) DLSS 5, NVIDIA's neural rendering after the upscaler (gpu/vk/menu/dlss5.cpp: its rows, shown only with NVIDIA's
-    // nvngx_dlssnr.dll found; vk_dlss.cpp dlss_nr_chain). Its values at first are the Longshot preset's (menu/dlss5.h);
+    // nvngx_dlssnr.dll found; vk_dlss.cpp dlss_nr_chain). Its values at first are the Default preset's (menu/dlss5.h);
     // a row that shows 0 to 2 holds hundredths
     int dlss5 = 0;                     // Off, On (RX_VK_DLSS_NR over it)
     int dlss5_resolution = 65;         // the model's working size: 25 to 100 % of the picture, in fives

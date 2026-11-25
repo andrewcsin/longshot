@@ -27,11 +27,11 @@ Without them there is no DLSS 5 row and no message. Turn **DLSS 5** On: **DLSS 5
 **DLSS 5 settings** opens a page with the tuning rows below (Back returns to Graphics). The DLSS 5 row's line says what
 the model does now, or why it does not run.
 
-The rows are the DLSS 5 rows of the Bloodborne PC port. **DLSS 5 preset** is **Longshot**: the values below, tuned in
+The rows are the DLSS 5 rows of the Bloodborne PC port. **DLSS 5 preset** is **Default**: the values below, tuned in
 the game (Kokiri Forest, an RTX 5090 at 5120x2160 with DLAA). Change a row and the preset says **Custom**; choose
-**Longshot** to put all of them back.
+**Default** to put all of them back.
 
-| Row (DLSS 5 settings page) | What it does | Longshot |
+| Row (DLSS 5 settings page) | What it does | Default |
 |---|---|---|
 | Model resolution | The size the model works at, as a share of the picture. Lower is much faster: the model sees an averaged copy and only its edit is scaled back up | 65% |
 | Detail strength | How far the picture moves toward the model's: 0 the upscaler's alone, 1 the model's, above 1 further still | 1.64 |

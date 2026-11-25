@@ -5,7 +5,7 @@
   DLSS 5 settings page; the page holds the tuning rows in the Bloodborne port's order;
 - no DLL, no rows: every row is hidden while the renderer says DLSS 5 cannot run here (no nvngx_dlssnr.dll found, not
   NVIDIA, no DLSS in the build) or the Upscaler is not DLSS, DLAA or FSR; with it, the On row shows, and the rest while On;
-- the Longshot preset: the options' defaults are its values, the preset row says Longshot with them and Custom once any
+- the Default preset: the options' defaults are its values, the preset row says Default with them and Custom once any
   row is moved, and choosing Longshot puts every row back;
 - the rows' steps, ends, texts and locks (the four strengths wait for Model strengths at Applied), the Quality preset
   leaving them alone, and the sliders that make the model again committing on release;
@@ -88,8 +88,8 @@ int main() {
         CHECK(row("dlss5").shown() == ur::supports_nr(up));
         for (const char* k : keys) CHECK(row(k).shown() == ur::supports_nr(up));
     }
-    // the Longshot preset: the options' defaults, the preset row's Longshot
-    const Dlss5Preset& p = kDlss5Longshot;
+    // the Default preset: the options' defaults, the preset row's Default
+    const Dlss5Preset& p = kDlss5Default;
     const Options fresh{};
     CHECK(fresh.dlss5 == 0 && fresh.dlss5_resolution == p.resolution && fresh.dlss5_detail == p.detail &&
           fresh.dlss5_colour == p.colour && fresh.dlss5_style == p.style && fresh.dlss5_strengths == p.strengths &&
@@ -102,7 +102,7 @@ int main() {
     const menu::Setting& preset = row("dlss5_preset");
     CHECK(preset.unsaved && preset.sync && preset.on_change && preset.step_fn);
     CHECK(preset.sync() == 0 && preset.text == nullptr && preset.choices.size() == 2);
-    CHECK(!std::strcmp(preset.choices[0], "Longshot") && !std::strcmp(preset.choices[1], "Custom"));
+    CHECK(!std::strcmp(preset.choices[0], "Default") && !std::strcmp(preset.choices[1], "Custom"));
     // a row moved by hand, any of them, one step: Custom; choosing the preset (either way) puts every row back
     for (const char* k : keys) {
         const menu::Setting& s = row(k);
@@ -245,7 +245,7 @@ def main():
             failed.append("publish: " + out.stdout + out.stderr)
     if failed:
         raise SystemExit("FAIL:\n" + "\n".join(failed))
-    print("PASS: the DLSS 5 rows: their place, no DLL no rows, the Longshot preset and Custom, steps, texts, locks, "
+    print("PASS: the DLSS 5 rows: their place, no DLL no rows, the Default preset and Custom, steps, texts, locks, "
           "what reaches the renderer")
 
 

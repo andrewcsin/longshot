@@ -6,6 +6,7 @@ must remain present in every translated table. No game, no compiler.
 Run with: python -I tests/test_menu_i18n.py
 """
 from pathlib import Path
+import json
 import re
 import sys
 import unittest
@@ -56,6 +57,14 @@ class MenuI18nTests(unittest.TestCase):
         # its own: their labels, help, choices and hints, as game/mods/*/src writes them, a Rust string's line breaks joined)
         for path in sorted((ROOT / "game" / "mods").glob("*/src/*.rs")):
             self.menu.update(c_strings(re.sub(r"\\\n\s*", "", path.read_text(encoding="utf-8"))))
+        # (and a built-in Rust mod's settings as its mod.json declares them)
+        for path in sorted((ROOT / "game" / "mods").glob("*/mod.json")):
+            manifest = json.loads(path.read_text(encoding="utf-8"))
+            if "rust" not in manifest:
+                continue
+            for s in manifest.get("settings", []):
+                self.menu.update(t for t in (s.get("label"), s.get("help"), s.get("native", {}).get("defaultText")) if t)
+                self.menu.update(s.get("options", []) + [h for h in s.get("native", {}).get("hints", []) if h])
         runtime = set()
         for name in ("fx_runtime.cpp", "fx_preset.cpp"):
             runtime.update(c_strings((VK / "reshade" / name).read_text(encoding="utf-8")))

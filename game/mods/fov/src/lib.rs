@@ -14,10 +14,10 @@
 
 pub mod settings;
 
-use std::borrow::Cow;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
-use api::mods::{Enabled, Manifest, Mod, ModCx, ModError};
+use api::manifest::native;
+use api::mods::{Manifest, Mod, ModCx, ModError};
 use api::settings::Published;
 use guest::GuestCtx;
 
@@ -26,20 +26,15 @@ pub const ID: &str = "system/fov";
 /// The site it handles.
 pub const LENS: &str = "camera.lens";
 
+/// The mod's manifest: its `mod.json`, read once.
+static MANIFEST: LazyLock<Manifest> = LazyLock::new(|| {
+    native::parse(include_str!("../mod.json")).expect("game/mods/fov/mod.json is a built-in mod's manifest").manifest
+});
+
 /// The mod's manifest.
 #[must_use]
 pub fn manifest() -> Manifest {
-    Manifest {
-        id: Cow::Borrowed(ID),
-        name: Cow::Borrowed("Field of view"),
-        version: Cow::Borrowed("1.0.0"),
-        permissions: Cow::Borrowed(&["hooks.unsafe"]),
-        sites: Cow::Borrowed(&[LENS]),
-        settings: Cow::Owned(settings::settings()),
-        enabled: Enabled::Always,
-        required: false,
-        legacy_switch: None,
-    }
+    MANIFEST.clone()
 }
 
 /// The lens of one camera update (`hos_oot_fov`): the Field of view row's value as it is now.
@@ -109,6 +104,15 @@ mod tests {
             assert!(!site.is_outcome(), "{s} takes handlers");
         }
         assert!(m.permissions.contains(&"hooks.unsafe"));
+    }
+
+    #[test]
+    fn its_mod_json_parses_and_its_keys_are_the_codes() {
+        let n = native::parse(include_str!("../mod.json")).unwrap();
+        assert_eq!(n.rust, env!("CARGO_PKG_NAME"));
+        assert_eq!(n.manifest.id, ID);
+        assert_eq!(n.manifest.sites.as_ref(), [LENS]);
+        assert_eq!(native::keys(&n.manifest), [settings::FIELD_OF_VIEW]);
     }
 
     #[test]

@@ -11,6 +11,7 @@ their cases are the Rust tests' (sysmods::fov's world tests).
 
 python -I -B tests/test_oot_fov.py
 """
+import json
 import re
 import sys
 import unittest
@@ -49,7 +50,8 @@ class FieldOfViewTests(unittest.TestCase):
                       "the core's lens is not the row the mod hands down (100 % without it)")
         fov = read("game/mods/fov/src/lib.rs")
         self.assertIn('pub const LENS: &str = "camera.lens";', fov)
-        self.assertIn("sites: Cow::Borrowed(&[LENS])", fov, "the Field of view mod does not name camera.lens among its sites")
+        manifest = json.loads(read("game/mods/fov/mod.json"))
+        self.assertEqual(manifest["sites"], ["camera.lens"], "the Field of view mod does not name camera.lens among its sites")
         self.assertIn("oot::sysmods::fov::lens(g, settings::percent(row))", fov)
         self.assertIn("oot::sysmods::fov::with_row(", fov, "the mod hands its row down the chain")
         oot = read("game/crates/oot/src/lib.rs")
@@ -59,10 +61,11 @@ class FieldOfViewTests(unittest.TestCase):
     def test_the_setting_keeps_the_rows_key_range_and_id(self):
         s = read("game/mods/fov/src/settings.rs")
         self.assertIn('pub const FIELD_OF_VIEW: &str = "field_of_view";', s)
-        self.assertIn("pub const FIELD_OF_VIEW_LEGACY: u16 = 51;", s)
-        self.assertIn("SettingKind::Slider { lo: 50, hi: 150, step: 5 }", s)
-        self.assertIn("default: SettingValue::Int(ORIGINAL)", s)
         self.assertIn("pub const ORIGINAL: i64 = 100;", s)
+        (row,) = json.loads(read("game/mods/fov/mod.json"))["settings"]
+        self.assertEqual((row["id"], row["type"], row["min"], row["max"], row["step"], row["default"]),
+                         ("field_of_view", "slider", 50, 150, 5, 100))
+        self.assertEqual((row["native"]["store"], row["native"]["legacyId"]), ("options", 51))
         frozen = read("tests/test_menu_ini_keys.py")
         self.assertTrue(re.search(r'"field_of_view"', frozen), "field_of_view is not in test_menu_ini_keys.py's FROZEN")
 

@@ -1,4 +1,5 @@
-//! Text speed and Text size: the hook site `text.letterStep` (host/oot_text_step.c, host/oot_text_size.c).
+//! Text speed and Text size: the hook site `text.letterStep`, the mod's own (`sites.toml`), its handler put on it by
+//! name at the mod's start.
 //!
 //! f_80b1e140 steps a text pane's letter animation, the LetterAnimControl (x19) of the panes with "LetterAnimOn" user
 //! data (dialogue, Navi, signs). The site is after it loads the pane's letter count (w9); with letters the game goes
@@ -20,7 +21,7 @@
 
 use guest::GuestCtx;
 
-use oot::layout::sysmods::text as layout;
+use crate::layout;
 
 /// A Text size choice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -150,7 +151,7 @@ impl PaneSizes {
         *self = Self::new();
     }
 
-    /// Text size on a LetterAnimControl's pane (`hos_oot_text_pane`): its wrapper's two scale fields made the game's
+    /// Text size on a LetterAnimControl's pane: its wrapper's two scale fields made the game's
     /// own value times `size`'s scale. Nothing for a pane not set up yet.
     pub fn scale_pane(&mut self, anim: u64, size: TextSize) {
         let s = size.scale();
@@ -172,7 +173,7 @@ impl PaneSizes {
     }
 }
 
-/// `text.letterStep`'s logic (`hos_text_letter_step`): with letters (w9 not 0), the step's time in s0 times
+/// `text.letterStep`'s logic: with letters (w9 not 0), the step's time in s0 times
 /// `speed` (Text speed's scale, 1 as shipped), and Text size on the control's pane (x19). An after site: its answer is
 /// not read.
 pub fn letter_step(g: &mut GuestCtx<'_>, speed: f32, size: TextSize, panes: &mut PaneSizes) {

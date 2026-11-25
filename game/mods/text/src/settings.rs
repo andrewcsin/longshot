@@ -1,18 +1,18 @@
-//! Text speed's and Text size's rows (`gpu/vk/menu/gameplay.cpp`) as settings, declared in the mod's `mod.json`: the
+//! Text speed's and Text size's rows (once `gpu/vk/menu/gameplay.cpp`'s) as settings, declared in the mod's `mod.json`: the
 //! same keys, labels, help, choices and places on the Gameplay tab, kept in the options file, and the old option
-//! numbers input movies name them by (Text speed 5, `rx_option(5, 0)` in `host/nn_vi.c`; Text size 10,
-//! `HOS_OPT_TEXT_SIZE`). Here: their keys and what the site takes of their values.
+//! numbers input movies name them by (Text speed 5, Text size 10: the renderer's option ids they had). Here: their keys
+//! and what the site takes of their values.
 
 /// Text speed's key (`longshot_options.ini`).
 pub const TEXT_SPEED: &str = "text_speed";
 /// Text size's key.
 pub const TEXT_SIZE: &str = "text_size";
 
-/// What a step's time is multiplied by at Instant: a page at once, one frame a pause (`host/nn_vi.c`'s 1e6).
+/// What a step's time is multiplied by at Instant: a page at once, one frame a pause (the C's 1e6).
 pub const INSTANT: f32 = 1e6;
 
-/// The scale of Text speed's choice: 1 for Normal and anything below it, 2 and 4, and [`INSTANT`] from 3 up (as
-/// `host/nn_vi.c`'s `text_scale` read the row).
+/// The scale of Text speed's choice: 1 for Normal and anything below it, 2 and 4, and [`INSTANT`] from 3 up (as the
+/// C's `text_scale` read the row).
 #[must_use]
 pub fn speed_scale(choice: i64) -> f32 {
     match choice {

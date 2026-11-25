@@ -1,5 +1,5 @@
 //! Text speed and size, a system mod: how fast the letters of dialogue, Navi and signs appear, and how large they are
-//! drawn (ported from `host/oot_text_step.c`, `host/oot_text_size.c` and Text speed's scale in `host/nn_vi.c`).
+//! drawn (first written in C, as `game/oot_text_step.c` and `game/oot_text_size.c`).
 //!
 //! Both work at one hook site, `text.letterStep`, where the game steps a text pane's letter animation
 //! ([`hooks::letter_step`], this mod's own site: `sites.toml`):
@@ -8,10 +8,13 @@
 //! - **Text size** scales the pane's text: each scaled field keeps the game's own value
 //!   ([`hooks::PaneSizes`]), so Original gives it back.
 //!
-//! The settings are read on the game's threads through published values; the handler is the journal's, so turning
-//! the mod off takes it off the site and the game steps its text as shipped.
+//! Everything of the feature is in this folder: the site's definition (`sites.toml`, its slot made from it), its
+//! handler ([`hooks`]), put on the site by its name at the start, and the game's registers and fields it reads
+//! ([`layout`]). The settings are read on the game's threads through published values; the handler is the journal's,
+//! so turning the mod off takes it off the site and the game steps its text as shipped.
 
 pub mod hooks;
+pub mod layout;
 pub mod settings;
 
 use std::sync::{Arc, Mutex, PoisonError};
@@ -26,7 +29,7 @@ pub const ID: &str = "system/text";
 /// The site it handles.
 pub const LETTER_STEP: &str = "text.letterStep";
 
-/// One step of a text pane's letters (`hos_text_letter_step`): Text speed's and Text size's rows as they are now,
+/// One step of a text pane's letters: Text speed's and Text size's rows as they are now,
 /// and the panes' kept sizes, behind their lock (the steps run on the game's threads, one pane at a time).
 pub fn step(g: &mut GuestCtx<'_>, speed: i64, size: i64, panes: &Mutex<PaneSizes>) {
     let size = TextSize::from_choice(settings::choice(size));
@@ -73,7 +76,7 @@ mod tests {
         let m = manifest();
         assert_eq!(m.id, ID);
         for s in m.sites.iter() {
-            let site = SiteId::by_name(s).expect("in game/sites.def");
+            let site = SiteId::by_name(s).expect("a site of game-sites, its slot made from sites.toml");
             assert!(!site.is_outcome(), "{s} takes handlers");
         }
         assert!(m.permissions.contains(&"hooks.unsafe"));

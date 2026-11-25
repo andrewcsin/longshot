@@ -1,6 +1,6 @@
 // The Insert menu's Game speed row (#1633), on the Gameplay tab: how the game keeps time below 60 fps (host/nn_vi.c, option
 // 0; the Quality presets set it). The tab's rows of the game itself (Field of view, Text speed and size, Skip title screen,
-// Skip opening, Discord status) are the game's: game/menu/rows.c, added by game_rows.cpp.
+// Skip opening, Discord status) are its system mods' settings, added by game_rows.cpp.
 #include "menu_module.h"
 
 #include <string>

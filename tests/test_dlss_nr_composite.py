@@ -121,7 +121,9 @@ int main() {
 
 
 def main():
-    p=argparse.ArgumentParser(); p.add_argument('--cxx',default='g++'); args=p.parse_args()
+    p=argparse.ArgumentParser()
+    p.add_argument('--cxx',default='g++')
+    args=p.parse_args()
     source=(ROOT/'gpu/vk/vk_dlss.cpp').read_text(encoding='utf-8')
     shader=(ROOT/'gpu/vk/shaders/dlss_nr_composite.comp').read_text(encoding='utf-8')
     target=r'''
@@ -251,10 +253,15 @@ int main() {
     failed=[]
     with tempfile.TemporaryDirectory(prefix='nr-composite-') as tmp:
         for name,fixture in [('target',target),('sampling',sampling),('blend',blend)]:
-            cpp=Path(tmp)/(name+'.cpp');exe=Path(tmp)/(name+'.exe');cpp.write_text(fixture,encoding='utf-8')
+            cpp=Path(tmp)/(name+'.cpp')
+            exe=Path(tmp)/(name+'.exe')
+            cpp.write_text(fixture,encoding='utf-8')
             subprocess.run([args.cxx,'-std=c++20','-Wall','-Wextra','-Werror','-Wno-unused-function',str(cpp),'-o',str(exe)],check=True)
             completed=subprocess.run([str(exe)],capture_output=True,text=True,timeout=10)
-            if completed.returncode: failed.append(name);print(completed.stdout+completed.stderr)
+            if completed.returncode:
+                failed.append(name)
+                print(completed.stdout+completed.stderr)
     assert not failed, 'NR composite regressions: '+', '.join(failed)
     print('PASS: actual composite target and push constants, bounds-checked Original sampling at different extents, the blend')
-if __name__=='__main__':main()
+if __name__=='__main__':
+    main()

@@ -5,7 +5,6 @@ import argparse
 from pathlib import Path
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from srccut import block, between
 
 import subprocess
 import tempfile

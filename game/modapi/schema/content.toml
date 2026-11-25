@@ -116,7 +116,7 @@ export type ContentItem = ContentActor & {
    *  `{ file, shadow }` (the shadow's own image). Preview (docs/modding/content.md#a-slot-and-an-icon-in-the-pause-menu). */
   readonly icon?: string | { readonly file: string; readonly shadow?: string };
   /** Share the named actor's pause slot, or assign an independent mod-local slot ID.
-   *  An independent item has an L-menu row. Its + menu button appears when the layout supplies its pane. */
+   *  An independent item has a Quick Select Items row. Its + menu button appears when the layout supplies its pane. */
   readonly slot?: { readonly with: string; readonly id?: never } | { readonly id: string; readonly with?: never };
 };
 export type ContentModel = {

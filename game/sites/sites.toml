@@ -2458,7 +2458,7 @@ builds.e0f3ccfa = { fn = "f_833dd5a0", offset = 0x114, to = 0x154 }
 
 [[site]]
 name = "items.shortcutOrder"
-doc = "Order independent tiles in the completed L-menu list before it is unlocked"
+doc = "Order independent tiles in the completed Quick Select Items list before it is unlocked"
 at = "before"
 shape = "data"
 thread = "worker"

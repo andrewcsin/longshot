@@ -314,7 +314,7 @@ a map the build's list does not have), `ClaimError`, `StaleHandleError`, `LimitE
 [the error table](scripting.md#errors). A refusal that only means "not now" is not an error: `player.set()` outside play
 returns `false`. `HostError` is a bug in Longshot, not in your mod: report it.
 
-## A usable item in the L menu
+## A usable item in Quick Select Items
 
 To try the selector on a build with `items.registerUsable`, create a folder mod with
 `longshot mod new signal-stone`. In its `mod.json`, keep the generated script entry, add
@@ -339,7 +339,7 @@ const actor = item({
 log.info(actor);
 ```
 
-The slot declaration adds the L-menu row. Prepare independent ownership and icon textures for your game build
+The slot declaration adds the Quick Select Items row. Prepare independent ownership and icon textures for your game build
 using the actor name returned above. For mod ID `local/signal-stone` it is `Item_M9f6ca3e9_SignalStone`.
 Use that generated name in game data and `:SignalStone` in script calls. [How game names are formed](content.md#names-ids-and-game-names).
 
@@ -385,8 +385,9 @@ update.on(() => {
 
 Run `longshot mod check` from the mod's folder, then `longshot mod run`. Enable the mod in **F1 → Mods**,
 allow its requested permissions, and restart with the mod enabled so the content and patches load. On an adult
-save with the Hookshot, open L and sort by type. Select Signal Stone with A. Its icon and **7** should appear
-on the equipped HUD. Reopen L and press A without moving the stick. The same item should stay equipped.
+save with the Hookshot, open **Quick Select Items** with **L** or **R** (the default controls) and sort by type. Select Signal Stone with A.
+Its icon and **7** should appear on the equipped HUD. Reopen Quick Select Items and press A without moving the stick.
+The same item should stay equipped.
 Preview the Hookshot and press B to keep the stone. Confirm the Hookshot with A, release the triggers and use
 it normally. If the new row is missing, check the patch log and verify `held(":SignalStone")` becomes positive
 in play before diagnosing the selector.

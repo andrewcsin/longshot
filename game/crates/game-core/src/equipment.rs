@@ -115,6 +115,30 @@ pub fn set_count(owner: &str, name: &str, count: i32) -> bool {
     }
     true
 }
+/// Confirm an item in the fake game's selector; a native selection clears the custom item.
+#[cfg(feature = "fake")]
+pub fn select_for_test(owner: &str, name: Option<&str>) -> bool {
+    let mut r = registry();
+    let slot = match name {
+        None => None,
+        Some(name) => {
+            let Some(i) = r.find(name.as_bytes()).filter(|&i| r.items[i].as_ref().is_some_and(|v| v.owner == owner)) else { return false };
+            Some(i)
+        }
+    };
+    r.select(slot);
+    true
+}
+
+/// The tile state supplied to the fake game's UI.
+#[cfg(feature = "fake")]
+pub fn display_for_test(owner: &str, name: &str) -> Option<(i32, bool)> {
+    let r = registry();
+    let i = r.find(name.as_bytes())?;
+    let item = r.items[i].as_ref()?;
+    (item.owner == owner).then_some((item.count, r.equipped == Some(i)))
+}
+
 /// Release registrations and return input to the game when a mod stops.
 pub fn drop_owner(owner: &str) {
     let mut r = registry();

@@ -698,6 +698,7 @@ struct PadHost {
     torn: bool,
     set: Option<(Option<HosPad>, u32)>,
     presses: [i64; 16],
+    item_use: u8,
     pointer_held: bool,
     pointer: Option<(f64, f64)>,
     rumbles: Vec<(f64, i32)>,
@@ -783,6 +784,20 @@ pub(crate) fn pad_press(bit: u32, until_ns: i64, exact: bool) {
         let at = &mut h.pad.presses[bit as usize];
         *at = if exact { until_ns.max(0) } else { (*at).max(until_ns) };
     });
+}
+
+pub(crate) fn set_item_use(selected: bool) {
+    with(|h| h.pad.item_use = if selected { 1 } else { 2 });
+}
+
+/// Apply the native item-trigger reservation, including waiting for both buttons to be released.
+pub fn filter_item_use(raw: u32, buttons: u32) -> u32 {
+    with(|h| {
+        if h.pad.item_use == 0 { return buttons; }
+        let triggers = (1 << 8) | (1 << 9);
+        if h.pad.item_use == 2 && (raw | buttons) & triggers == 0 { h.pad.item_use = 0; }
+        buttons & !triggers
+    })
 }
 
 /// Until when each button is held for the game (`hos_pad_press`), by its HID bit; 0 not held.

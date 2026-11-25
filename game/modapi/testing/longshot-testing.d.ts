@@ -771,6 +771,10 @@ declare module "longshot/testing" {
     giftCountFor(item: string, where?: { map?: string | null; giver?: string | null }, count?: number): number;
     /** The mod's grants (items.grant) as the game's queue keeps them. */
     readonly grants: readonly GrantRecord[];
+    /** Confirm a Quick Select Items choice. Null selects native equipment. */
+    selectUsable(item: string | null, options?: { cancel?: boolean }): this;
+    /** Count and selection supplied by the item, or null if it is unregistered. */
+    usableDisplay(item: string): {count: number; selected: boolean} | null;
     /** An actor in the game's tree (a key of the test's): spawned at the next frame's poll, changed fields after. */
     setActor(key: string, actor?: FakeActorSpec): this;
     /** The actor is gone from the game: the next frame's poll reports it removed. */

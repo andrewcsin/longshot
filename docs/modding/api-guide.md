@@ -317,7 +317,7 @@ returns `false`. `HostError` is a bug in Longshot, not in your mod: report it.
 ## A usable item in Quick Select Items
 
 To try the selector on a build with `items.registerUsable`, create a folder mod with
-`longshot mod new signal-stone`. In its `mod.json`, keep the generated script entry, add
+`Longshot.exe mod init signal-stone`. In its `mod.json`, keep the generated script entry, add
 `"content": "src/content.ts"`, set `"multiplayer": "all"` and include `content.add`, `state.read`,
 `items.grant`, `items.read` and `input.write` in `permissions`. See [Getting started](getting-started.md).
 
@@ -383,7 +383,7 @@ update.on(() => {
 });
 ```
 
-Run `longshot mod check` from the mod's folder, then `longshot mod run`. Enable the mod in **F1 → Mods**,
+Run `Longshot.exe mod check` from the mod's folder, then `Longshot.exe mod run`. Enable the mod in **F1 → Mods**,
 allow its requested permissions, and restart with the mod enabled so the content and patches load. On an adult
 save with the Hookshot, open **Quick Select Items** with **L** or **R** (the default controls) and sort by type. Select Signal Stone with A.
 Its icon and **7** should appear on the equipped HUD. Reopen Quick Select Items and press A without moving the stick.

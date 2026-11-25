@@ -986,6 +986,11 @@
         return self();
       },
       get rulesPublished() { return call("rulesPublished"); },
+      selectUsable(item, { cancel = false } = {}) {
+        if (!cancel) call("selectUsable", item);
+        return self();
+      },
+      usableDisplay(item) { return call("usableDisplay", item); },
       get grants() { return call("grants"); },
       get content() { return call("content"); },
       /** The game's data content.read answers from (tables, texts by archive code, components, maps, language) */

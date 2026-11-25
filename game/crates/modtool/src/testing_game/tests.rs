@@ -111,6 +111,62 @@ fn the_filter_keeps_the_tests_whose_name_holds_it() {
 }
 
 #[test]
+fn custom_equipment_uses_the_mods_content_and_native_selection_state() {
+    use ::content::byml::{Dict, Document, Node};
+    let mut donor = Dict::new();
+    donor.insert("ActorShort", Node::String(b"Item_Test".to_vec()));
+    let mut row = Dict::new();
+    row.insert("BtnName", Node::String(b"Pa_Original".to_vec()));
+    row.insert("Actor", Node::Array(vec![Node::Dict(donor)]));
+    let mut table = Dict::new();
+    table.insert("ItemArray", Node::Array(vec![Node::Dict(row)]));
+    let bytes = Document { big_endian: false, version: 7, root: Some(Node::Dict(table)) }.write().unwrap();
+    let s = a_mod("usable-items", r#"
+import {registerUsable, isSelected, setUsableCount} from "longshot/items";
+import {update} from "longshot/game";
+import log from "longshot/log";
+registerUsable(":First");
+setUsableCount(":First", 7);
+registerUsable(":First");
+update.on(() => log.info(String(isSelected(":First"))));
+"#, &r#"export default { selection: async (game, assert) => {
+    game.romfs.add("UI/Pouch/PouchTable/PouchTable.game__ui__PouchTable.bgyml", BYTES);
+    await game.frames(1);
+    assert.equal(game.content.error, null);
+    const rows = game.content.outputs["patches/pouch.json"].ops;
+    assert.deepEqual(rows.map(r => r.path), ["ItemArray/-", "ItemArray/-"]);
+    assert.ok(rows[0].value.BtnName !== rows[1].value.BtnName);
+    assert.deepEqual(rows.map(r => r.value.Actor[0].ActorShort), [game.content.names.First, game.content.names.Second]);
+    assert.deepEqual(game.usableDisplay(":First"), {count: 7, selected: false});
+    game.selectUsable(":First", {cancel: true});
+    assert.equal(game.usableDisplay(":First").selected, false);
+    game.selectUsable(":First");
+    game.input.setPad({buttons: {zl: true, zr: true}});
+    await game.frames(1);
+    assert.equal(game.logs.at(-1).text, "true");
+    assert.equal(game.input.gameReads.buttons.zr, false);
+    game.selectUsable(null);
+    assert.equal(game.input.gameReads.buttons.zl, false);
+    game.input.setPad({buttons: {zl: false, zr: false}});
+    await game.frames(1);
+    game.input.setPad({buttons: {zr: true}});
+    assert.equal(game.input.gameReads.buttons.zr, true);
+    game.selectUsable(":First");
+    game.revoke("input.write");
+    await game.frames(1);
+    assert.equal(game.usableDisplay(":First"), null);
+} }"#.replace("BYTES", &serde_json::to_string(&bytes).unwrap()));
+    s.write("mod.json", MANIFEST.replace("\"state.read\", \"ui.hud\"", "\"state.read\", \"items.read\", \"input.write\", \"content.add\"")
+        .replace("\"settings\":", "\"content\": \"src/content.js\", \"multiplayer\": \"all\", \"settings\":"));
+    s.write("src/content.js", r#"
+import {item} from "longshot/content";
+for (const id of ["First", "Second"]) item({id, from: "Item_Test", slot: {id}});
+"#);
+    let r = run_dir(&s, None);
+    assert_eq!(status_of(&r, "selection").status, Status::Passed, "{r:#?}");
+}
+
+#[test]
 fn a_test_that_throws_and_one_skipped() {
     let s = a_mod(
         "throws",

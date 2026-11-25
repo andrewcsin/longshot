@@ -1,4 +1,4 @@
-# Graphics guide image: source review against 2c4516b8
+# Graphics guide image: source review against 6b76485a
 
 Retain `settings-graphics.png` after reviewing the six recorded UI-source inputs that #2503 (DLSS 5) changes since the
 review at `e78aa33d`, the five inputs it adds and the fixture's six new stand-ins. The PNG, its dimensions and SHA-256,
@@ -19,7 +19,7 @@ New in the list, the fixture's compiler-found inputs on this branch:
 
 | Source | Retention decision |
 |---|---|
-| `gpu/vk/menu/dlss5.cpp`, `gpu/vk/menu/dlss5.h` | Three Graphics rows after Sharpness (DLSS 5, DLSS 5 preset, DLSS 5 settings) and the DLSS 5 settings page's rows. DLSS 5 shows only where NVIDIA's `nvngx_dlssnr.dll` is found and DLSS 5 can run after the Upscaler; the other two only while it is On. The fixture has no DLSS 5 file, like a PC without it, so none shows; Sharpness is still followed by the Frame generation and latency section. |
+| `gpu/vk/menu/dlss5.cpp`, `gpu/vk/menu/dlss5.h` | Three Graphics rows after Sharpness (DLSS 5, DLSS 5 preset, DLSS 5 settings) and the DLSS 5 settings page's rows, each help text starting with `[EXPERIMENTAL]`. DLSS 5 shows only where NVIDIA's `nvngx_dlssnr.dll` is found and DLSS 5 can run after the Upscaler; the other two only while it is On. The fixture has no DLSS 5 file, like a PC without it, so none shows; Sharpness is still followed by the Frame generation and latency section. |
 | `gpu/vk/dlss_nr_settings.h`, `gpu/vk/dlss_nr_support.h`, `gpu/vk/nr_metrics.h` | DLSS 5's settings, its reasons not to run and its FPS-counter numbers, included through `vk_dlss.h`. No row of their own. |
 
 `scripts/screenshots/menu.cpp` gains stand-ins for the six DLSS 5 calls the menu now makes (`dlss_nr_offered()` false,
@@ -32,6 +32,6 @@ The pictured Graphics rows (`Quality preset`, `Aspect ratio`, `Output resolution
 defaults, help and order, the tab strip and the keyboard footer are unchanged. No fresh rendering, pixel comparison,
 game run or new capture is claimed.
 
-The review revision in `manifest.json` (`sha256:2c4516b8...`) is the SHA-256 of the sorted `<path> <sha256>` lines
+The review revision in `manifest.json` (`sha256:6b76485a...`) is the SHA-256 of the sorted `<path> <sha256>` lines
 (UTF-8, final newline) for all 142 entries in `reviewed_source.files`; the formula gives the earlier `sha256:55485e13...`
 review's revision from its own entries. `fixture_files` records the changed `menu.cpp`.

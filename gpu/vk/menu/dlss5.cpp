@@ -135,9 +135,9 @@ MENU_MODULE(dlss5) {
     menu::tab("graphics")
         .row({.key = "dlss5",
               .label = "DLSS 5",
-              .help = "NVIDIA's DLSS 5 model adds detail to faces, skin and surfaces after the upscaler, before the HUD. Costs a "
-                      "lot of GPU time. Needs NVIDIA's nvngx_dlssnr.dll in the game's ngx folder: Longshot does not include or "
-                      "download it. Applies at once.",
+              .help = "[EXPERIMENTAL] NVIDIA's DLSS 5 model adds detail to faces, skin and surfaces after the "
+                      "upscaler, before the HUD. Costs a lot of GPU time. Needs NVIDIA's nvngx_dlssnr.dll in the "
+                      "game's ngx folder: Longshot does not include or download it. Applies at once.",
               .kind = menu::Kind::Toggle,
               .value = &opts.dlss5,
               .lo = 0, .hi = 1,
@@ -153,8 +153,8 @@ MENU_MODULE(dlss5) {
               }}, menu::after("sharpness"))
         .row({.key = "dlss5_preset",
               .label = "DLSS 5 preset",
-              .help = "Default: our settings for every row of the DLSS 5 settings page, tuned in the game. Custom shows once you "
-                      "change one of them; choose Default to put them all back.",
+              .help = "[EXPERIMENTAL] Default: our settings for every row of the DLSS 5 settings page, tuned in the "
+                      "game. Custom shows once you change one of them; choose Default to put them all back.",
               .value = &preset_ui,
               .lo = 0, .hi = 1,
               .choices = {"Default", "Custom"},
@@ -169,8 +169,8 @@ MENU_MODULE(dlss5) {
               .sync = [] { return is_default() ? 0 : 1; }}, menu::after("dlss5"))
         .row({.key = "@DLSS 5 settings",
               .label = "DLSS 5 settings",
-              .help = "Opens the DLSS 5 page: model resolution, detail and colour strength, style, the model's strengths, the "
-                      "skin mask and the highlight guard.",
+              .help = "[EXPERIMENTAL] Opens the DLSS 5 page: model resolution, detail and colour strength, style, the "
+                      "model's strengths, the skin mask and the highlight guard.",
               .kind = menu::Kind::Page,
               .opens = "dlss5_settings",
               .shown = tuning}, menu::after("dlss5_preset"));
@@ -178,9 +178,10 @@ MENU_MODULE(dlss5) {
     menu::page("dlss5_settings")   // (the core makes the page and names it: vk_menu.cpp kTabIds, kTabLabels)
         .row({.key = "dlss5_resolution",
               .label = "Model resolution",
-              .help = "The size the model works at, as a share of the picture. Lower is much faster: the model sees an averaged "
-                      "copy of the picture and only its edit is scaled back up, so the picture keeps its own sharpness while the "
-                      "model's fine detail softens. 100% is the whole picture. Makes the model again (a moment).",
+              .help = "[EXPERIMENTAL] The size the model works at, as a share of the picture. Lower is much faster: "
+                      "the model sees an averaged copy of the picture and only its edit is scaled back up, so the "
+                      "picture keeps its own sharpness while the model's fine detail softens. 100% is the whole "
+                      "picture. Makes the model again (a moment).",
               .kind = menu::Kind::Slider,
               .value = &opts.dlss5_resolution,
               .lo = 25, .hi = 100, .step = 5,
@@ -191,8 +192,8 @@ MENU_MODULE(dlss5) {
               .commit_on_release = true}, menu::order(10))
         .row({.key = "dlss5_detail",
               .label = "Detail strength",
-              .help = "How far the picture moves toward the model's: 0 is the upscaler's alone, 1 the model's picture, above 1 "
-                      "further still. Applies at once.",
+              .help = "[EXPERIMENTAL] How far the picture moves toward the model's: 0 is the upscaler's alone, 1 the "
+                      "model's picture, above 1 further still. Applies at once.",
               .kind = menu::Kind::Slider,
               .value = &opts.dlss5_detail,
               .lo = 0, .hi = 200, .step = 2,
@@ -202,8 +203,8 @@ MENU_MODULE(dlss5) {
               .on_change = changed}, menu::order(20))
         .row({.key = "dlss5_colour",
               .label = "Colour strength",
-              .help = "0 keeps the game's own colour and takes only the model's light; 1 takes its colour too; above 1 more "
-                      "saturated (it can flicker). Applies at once.",
+              .help = "[EXPERIMENTAL] 0 keeps the game's own colour and takes only the model's light; 1 takes its "
+                      "colour too; above 1 more saturated (it can flicker). Applies at once.",
               .kind = menu::Kind::Slider,
               .value = &opts.dlss5_colour,
               .lo = 0, .hi = 200, .step = 2,
@@ -213,8 +214,8 @@ MENU_MODULE(dlss5) {
               .on_change = changed}, menu::order(30))
         .row({.key = "dlss5_style",
               .label = "Style",
-              .help = "Standard: the strongest, it can look stylised. Natural: gentler, closer to the game's skin tones. "
-                      "Cinematic: less shine, a film-like look. Makes the model again (a moment).",
+              .help = "[EXPERIMENTAL] Standard: the strongest, it can look stylised. Natural: gentler, closer to the "
+                      "game's skin tones. Cinematic: less shine, a film-like look. Makes the model again (a moment).",
               .value = &opts.dlss5_style,
               .lo = 0, .hi = 2,
               .choices = {"Standard", "Natural", "Cinematic"},
@@ -223,9 +224,10 @@ MENU_MODULE(dlss5) {
               .on_change = changed}, menu::order(40))
         .row({.key = "dlss5_strengths",
               .label = "Model strengths",
-              .help = "Whether the intensity, local structure, local tone and skin structure below reach the model. As in "
-                      "OptiScaler: as the OptiScaler DLSS-NR fork gave them on Vulkan, which was not at all, so the model's own. "
-                      "Model defaults: NVIDIA's own values. Applied: the values below. Makes the model again.",
+              .help = "[EXPERIMENTAL] Whether the intensity, local structure, local tone and skin structure below "
+                      "reach the model. As in OptiScaler: as the OptiScaler DLSS-NR fork gave them on Vulkan, which "
+                      "was not at all, so the model's own. Model defaults: NVIDIA's own values. Applied: the values "
+                      "below. Makes the model again.",
               .value = &opts.dlss5_strengths,
               .lo = 0, .hi = 2,
               .choices = {"As in OptiScaler", "Model defaults", "Applied"},
@@ -234,7 +236,7 @@ MENU_MODULE(dlss5) {
               .on_change = changed}, menu::order(50))
         .row({.key = "dlss5_intensity",
               .label = "Intensity",
-              .help = "The model's own strength (NVIDIA's default 1). Makes the model again.",
+              .help = "[EXPERIMENTAL] The model's own strength (NVIDIA's default 1). Makes the model again.",
               .kind = menu::Kind::Slider,
               .value = &opts.dlss5_intensity,
               .lo = 0, .hi = 200, .step = 2,
@@ -246,7 +248,7 @@ MENU_MODULE(dlss5) {
               .commit_on_release = true}, menu::order(60))
         .row({.key = "dlss5_local_structure",
               .label = "Local structure",
-              .help = "Fine structure the model adds (NVIDIA's default 1). Makes the model again.",
+              .help = "[EXPERIMENTAL] Fine structure the model adds (NVIDIA's default 1). Makes the model again.",
               .kind = menu::Kind::Slider,
               .value = &opts.dlss5_local_structure,
               .lo = 0, .hi = 200, .step = 2,
@@ -258,7 +260,8 @@ MENU_MODULE(dlss5) {
               .commit_on_release = true}, menu::order(70))
         .row({.key = "dlss5_local_tone",
               .label = "Local tone",
-              .help = "Local contrast and shading the model adds (NVIDIA's default 1). Makes the model again.",
+              .help = "[EXPERIMENTAL] Local contrast and shading the model adds (NVIDIA's default 1). Makes the model "
+                      "again.",
               .kind = menu::Kind::Slider,
               .value = &opts.dlss5_local_tone,
               .lo = 0, .hi = 200, .step = 2,
@@ -270,7 +273,8 @@ MENU_MODULE(dlss5) {
               .commit_on_release = true}, menu::order(80))
         .row({.key = "dlss5_skin",
               .label = "Skin structure",
-              .help = "Structure on skin: Follows local structure, or 0 and above to set skin on its own. Makes the model again.",
+              .help = "[EXPERIMENTAL] Structure on skin: Follows local structure, or 0 and above to set skin on its "
+                      "own. Makes the model again.",
               .kind = menu::Kind::Slider,
               .value = &opts.dlss5_skin,
               .lo = -100, .hi = 200, .step = 2,
@@ -284,7 +288,7 @@ MENU_MODULE(dlss5) {
               .slider_value = skin_slider_value}, menu::order(90))
         .row({.key = "dlss5_auto_mask",
               .label = "Automatic skin mask",
-              .help = "The model finds skin by itself to treat it apart. Makes the model again.",
+              .help = "[EXPERIMENTAL] The model finds skin by itself to treat it apart. Makes the model again.",
               .kind = menu::Kind::Toggle,
               .value = &opts.dlss5_auto_mask,
               .lo = 0, .hi = 1,
@@ -293,8 +297,8 @@ MENU_MODULE(dlss5) {
               .on_change = changed}, menu::order(100))
         .row({.key = "dlss5_highlight",
               .label = "Highlight guard",
-              .help = "The most the model may brighten or darken a pixel, as a multiple: keeps bright lights from breaking up. "
-                      "Applies at once.",
+              .help = "[EXPERIMENTAL] The most the model may brighten or darken a pixel, as a multiple: keeps bright "
+                      "lights from breaking up. Applies at once.",
               .kind = menu::Kind::Slider,
               .value = &opts.dlss5_highlight,
               .lo = 10, .hi = 80, .step = 1,

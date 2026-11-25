@@ -967,7 +967,7 @@
       },
       "reviewed_source": {
         "repository": "https://git.magicbean.dev/MagicBeanDev/Longshot",
-        "revision": "sha256:2c4516b83187f2cb53120a90a30a445e01188227d95ceea44c3170dd9bbcf71d",
+        "revision": "sha256:6b76485a6688314565984b08feea65521019a38ba324e24204d420e4975f9122",
         "files": {
           "assets/longshot.png": "9186c5ea9c3c5d4b22725d3dbffd4eb81a8965f66cebbcfa1c492423b9defb2b",
           "gpu/render/nvn_api.h": "f40e44b4b63aa20892399547167d367a652c1ed0793ca4a0f9299a8988289b82",
@@ -1004,7 +1004,7 @@
           "gpu/vk/menu/discord.cpp": "a6345920ea6b085f67f7ed6311ef2c8750a90253c76664b5b7d70f10cff5d6fe",
           "gpu/vk/menu/display.cpp": "1479ad524b475abf47992d51a8a508ae8690b63cdc4fb9720aa9178af94f68bd",
           "gpu/vk/menu/display.h": "ef1c8c1583e1e98ee5edf3374b5538093b71dad017a259b36957ad2d7b2bc707",
-          "gpu/vk/menu/dlss5.cpp": "a08ecf8cd381f7d225752ecb8a0ad8c77ad13ef9a030aa257acf7556c61395f9",
+          "gpu/vk/menu/dlss5.cpp": "6df4714f5913562a041dccc8315149072349642774ef61ae6bf36bb408ab90f6",
           "gpu/vk/menu/dlss5.h": "1dbb4b852d09c8233d8d47956dc5ef676bbb9d882d7928dfd6c2fa2bee9ea4b2",
           "gpu/vk/menu/fps_counter.cpp": "7dbf640936e3d8c8c4937684eaf592cf3a01d47c6e2233d0783b4ce15a686b8a",
           "gpu/vk/menu/framegen.cpp": "6a66e753eeaacce80fc8d17a8bb46a21acb092542c2c40f62e2f725c1cce00d5",
@@ -1135,7 +1135,7 @@
         "contains_save_data": false,
         "contains_private_paths": false,
         "font_source": "Bundled Libertinus Sans Regular/Bold and Serif Semibold; third_party/fonts/libertinus/OFL.txt.",
-        "notes": "Recaptured with the maintained UI-only helper from main 8aa5ab87 plus the website fix e78aa33d (nightly-798), after 31 recorded UI-source inputs changed. Visually compared with the 124e4a4d image: #2383 replaced the Render resolution row's Auto (dynamic) with a Dynamic resolution Off/On row in the pictured Resolution and upscaling group, so the old image no longer matched. Every other pictured label, value, the Quality preset help and the navigation are unchanged. The PNG is copied unchanged from the helper output; capture and reviewed sources are the helper's compiler-discovered inputs (137 files). No game run, live GPU check or official-binary capture is claimed. Retained at 2c4516b8 (#2503, DLSS 5) after reviewing its six changed UI-source inputs, the five it adds and its six fixture stand-ins: its three Graphics rows (DLSS 5, DLSS 5 preset, DLSS 5 settings), after Sharpness, show only where NVIDIA's nvngx_dlssnr.dll is found, which the fixture, like a PC without the file, has not; its settings page is not a tab of the strip. The pictured rows, values, help, tab strip and footer are unchanged; the PNG and capture provenance are kept. See source-review-2c4516b8.md. No fresh rendering, pixel comparison or capture is claimed."
+        "notes": "Recaptured with the maintained UI-only helper from main 8aa5ab87 plus the website fix e78aa33d (nightly-798), after 31 recorded UI-source inputs changed. Visually compared with the 124e4a4d image: #2383 replaced the Render resolution row's Auto (dynamic) with a Dynamic resolution Off/On row in the pictured Resolution and upscaling group, so the old image no longer matched. Every other pictured label, value, the Quality preset help and the navigation are unchanged. The PNG is copied unchanged from the helper output; capture and reviewed sources are the helper's compiler-discovered inputs (137 files). No game run, live GPU check or official-binary capture is claimed. Retained at 6b76485a (#2503, DLSS 5) after reviewing its six changed UI-source inputs, the five it adds and its six fixture stand-ins: its three Graphics rows (DLSS 5, DLSS 5 preset, DLSS 5 settings), after Sharpness, show only where NVIDIA's nvngx_dlssnr.dll is found, which the fixture, like a PC without the file, has not; its settings page is not a tab of the strip. The pictured rows, values, help, tab strip and footer are unchanged; the PNG and capture provenance are kept. See source-review-6b76485a.md. No fresh rendering, pixel comparison or capture is claimed."
       }
     },
     {

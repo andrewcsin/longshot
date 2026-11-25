@@ -1,0 +1,1329 @@
+//! Everything the UI thread does, synchronously: the main thread's changes applied ([`Core::apply`]), and once a
+//! present ([`Core::tick`]) the input acted on, what changed laid out and painted, and the frame assembled. The tests
+//! and `mod test` drive it directly; [`crate::thread::UiThread`] runs it on its own thread.
+//!
+//! **What an idle tree costs.** A root is laid out and painted again only when it changed (its tree, a style or
+//! state of its nodes, the screen), and its draw list is kept until then; a present with no change and no input
+//! returns `None` (the renderer draws its last frame again, uploading nothing).
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
+
+use crate::atlas::Atlas;
+use crate::doc::{ImageRef, ModDoc};
+use crate::draw::{DrawList, Frame, ImageInfo, Texture};
+use crate::events::{Event, Kind as Ev, Payload};
+use crate::input::{Input, OutputC, button, flag, nav as navb, out, vk};
+use crate::layout::{self, LayoutCx, RootLayout, TITLE_BAR, TextCache};
+use crate::nav::{self, Dir, Item};
+use crate::ops::{Change, Kind, Surface, want};
+use crate::paint::{self, Hit, PaintCx, Painted};
+use crate::style::{Direction, Theme, state};
+use crate::text::{EditOutcome, Editor, Fonts};
+use crate::widgets::{Drag, Key, Place, Widgets, choice_value, key_name, slider_value};
+
+/// What the main thread sends the UI thread.
+#[derive(Debug, Clone)]
+pub enum Msg {
+    /// A batch a mod committed and the main thread kept.
+    Batch {
+        /// The mod's UI's serial.
+        mod_serial: u32,
+        /// Its name (its windows' title bars).
+        name: Arc<str>,
+        /// What changed.
+        changes: Vec<Change>,
+    },
+    /// A mod's UI gone (it stopped).
+    Gone(u32),
+    /// An image a mod's tree names is ready.
+    Image {
+        /// The mod's.
+        mod_serial: u32,
+        /// Its src.
+        src: Arc<str>,
+        /// Its id, never used again in a run.
+        id: u32,
+        /// Texels across.
+        width: u32,
+        /// Down.
+        height: u32,
+        /// RGBA8, straight alpha, sRGB-encoded.
+        rgba: Arc<[u8]>,
+    },
+    /// An image no longer named.
+    ImageGone {
+        /// The mod's.
+        mod_serial: u32,
+        /// Its src.
+        src: Arc<str>,
+    },
+    /// The Menu theme (0 Modern dark, 1 Classic).
+    Theme(i32),
+    /// A font for the fallbacks.
+    Font(Vec<u8>),
+    /// The game hides its HUD (the mods' HUD roots hide with it).
+    HudHidden(bool),
+}
+
+#[derive(Debug, Default)]
+struct Root {
+    surface: Option<Surface>,
+    /// Its taffy tree, kept between layouts.
+    tree: layout::RootTree,
+    layout: RootLayout,
+    painted: Painted,
+    /// Where its top-left is, virtual px.
+    at: [f32; 2],
+    dirty: bool,
+    shown: bool,
+}
+
+#[derive(Debug)]
+struct Img {
+    width: u32,
+    height: u32,
+    rgba: Arc<[u8]>,
+    uploaded: bool,
+    users: u32,
+}
+
+/// The UI, synchronous.
+pub struct Core {
+    theme: Theme,
+    fonts: Fonts,
+    atlas: Atlas,
+    texts: TextCache,
+    mods: BTreeMap<u32, ModDoc>,
+    roots: HashMap<Key, Root>,
+    /// Windows front last.
+    z: Vec<Key>,
+    window_focus: Option<Key>,
+    focus: Option<Key>,
+    ring: bool,
+    hover: Option<Key>,
+    press: Option<Key>,
+    editor: Option<(Key, Editor, Arc<str>)>,
+    widgets: Widgets,
+    events: Vec<Event>,
+    /// Events dropped past the cap.
+    pub dropped: u64,
+    images: BTreeMap<u32, Img>,
+    image_drops: Vec<u32>,
+    size: [u32; 2],
+    scale: f32,
+    screen: [f32; 2],
+    serial: u64,
+    hud_hidden: bool,
+    last: Input,
+    caret_t: f32,
+    out: OutputC,
+    cascade: u32,
+    want_focus: Vec<Key>,
+    /// Layouts and paints done (the metrics).
+    pub work: Work,
+}
+
+/// What a tick did, for the metrics and the tests.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Work {
+    /// Roots laid out.
+    pub layouts: u64,
+    /// Roots painted.
+    pub paints: u64,
+    /// Frames made.
+    pub frames: u64,
+    /// Ticks that changed nothing.
+    pub idle: u64,
+}
+
+impl Default for Core {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// The virtual screen for a target of `w` x `h` px: px per virtual px, and its size (1080 high, wider on wide
+/// screens; 1920 wide, taller on narrow ones), as the old UI's `screen_for`.
+#[must_use]
+pub fn screen_for(w: u32, h: u32) -> (f32, [f32; 2]) {
+    #[allow(clippy::cast_precision_loss)]
+    let (w, h) = (w.max(1) as f32, h.max(1) as f32);
+    let scale = if w / h >= 16.0 / 9.0 { h / 1080.0 } else { w / 1920.0 };
+    (scale, [w / scale, h / scale])
+}
+
+fn inside(r: [f32; 4], p: [f32; 2]) -> bool {
+    p[0] >= r[0] && p[0] < r[2] && p[1] >= r[1] && p[1] < r[3]
+}
+
+impl Core {
+    /// An empty UI, the Modern dark theme, the bundled fonts.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            theme: Theme::default(),
+            fonts: Fonts::new(),
+            atlas: Atlas::new(),
+            texts: TextCache::new(),
+            mods: BTreeMap::new(),
+            roots: HashMap::new(),
+            z: Vec::new(),
+            window_focus: None,
+            focus: None,
+            ring: false,
+            hover: None,
+            press: None,
+            editor: None,
+            widgets: Widgets::default(),
+            events: Vec::new(),
+            dropped: 0,
+            images: BTreeMap::new(),
+            image_drops: Vec::new(),
+            size: [0, 0],
+            scale: 1.0,
+            screen: [1920.0, 1080.0],
+            serial: 0,
+            hud_hidden: false,
+            last: Input::default(),
+            caret_t: 0.0,
+            out: OutputC::default(),
+            cascade: 0,
+            want_focus: Vec::new(),
+            work: Work::default(),
+        }
+    }
+
+    /// The fonts (the metrics add the system's).
+    pub fn fonts(&mut self) -> &mut Fonts {
+        &mut self.fonts
+    }
+
+    /// The atlas (the metrics read its size).
+    #[must_use]
+    pub fn atlas(&self) -> &Atlas {
+        &self.atlas
+    }
+
+    /// What the UI asks of the renderer, as of the last tick.
+    #[must_use]
+    pub fn output(&self) -> OutputC {
+        self.out
+    }
+
+    /// The events posted since the last call.
+    pub fn take_events(&mut self) -> Vec<Event> {
+        std::mem::take(&mut self.events)
+    }
+
+    fn post(&mut self, mod_serial: u32, node: u32, kind: Ev, payload: Payload) {
+        if self.events.len() >= crate::caps::EVENTS {
+            self.dropped += 1;
+            return;
+        }
+        self.events.push(Event { mod_serial, node, kind, payload });
+    }
+
+    fn props_want(&self, k: Key, w: u32) -> bool {
+        self.mods.get(&k.0).and_then(|m| m.nodes.get(&k.1)).is_some_and(|n| n.props.want & w != 0)
+    }
+
+    fn post_if(&mut self, k: Key, w: u32, kind: Ev, payload: Payload) {
+        if self.props_want(k, w) {
+            self.post(k.0, k.1, kind, payload);
+        }
+    }
+
+    fn dirty_root_of(&mut self, k: Key) {
+        if let Some(m) = self.mods.get_mut(&k.0) {
+            m.touch(k.1);
+        }
+    }
+
+    /// One message of the main thread's.
+    pub fn apply(&mut self, m: Msg) {
+        match m {
+            Msg::Batch { mod_serial, name, changes } => {
+                let doc = self.mods.entry(mod_serial).or_insert_with(|| ModDoc::new(mod_serial, Arc::clone(&name)));
+                doc.name = name;
+                for c in changes {
+                    match &c {
+                        Change::Mount(id, Surface::Window { focus }) => {
+                            let k = (mod_serial, *id);
+                            self.widgets.closed.remove(&k);
+                            self.z.retain(|x| *x != k);
+                            self.z.push(k);
+                            if *focus {
+                                self.want_focus.push(k);
+                            }
+                        }
+                        Change::Mount(id, _) => {
+                            self.widgets.closed.remove(&(mod_serial, *id));
+                        }
+                        Change::Unmount(id) | Change::Remove(id) => {
+                            let k = (mod_serial, *id);
+                            self.z.retain(|x| *x != k);
+                            if self.window_focus == Some(k) {
+                                self.window_focus = None;
+                            }
+                        }
+                        Change::Reset => {
+                            self.z.retain(|x| x.0 != mod_serial);
+                            if self.window_focus.is_some_and(|k| k.0 == mod_serial) {
+                                self.window_focus = None;
+                            }
+                        }
+                        _ => {}
+                    }
+                    doc.apply(c);
+                }
+            }
+            Msg::Gone(s) => {
+                self.mods.remove(&s);
+                self.roots.retain(|k, _| k.0 != s);
+                self.texts.retain(|k, _| k.0 != s);
+                self.z.retain(|k| k.0 != s);
+                self.widgets.forget_mod(s);
+                for k in [&mut self.window_focus, &mut self.focus, &mut self.hover, &mut self.press] {
+                    if k.is_some_and(|x| x.0 == s) {
+                        *k = None;
+                    }
+                }
+                if self.editor.as_ref().is_some_and(|(k, _, _)| k.0 == s) {
+                    self.editor = None;
+                }
+                self.serial += 1;
+            }
+            Msg::Image { mod_serial, src, id, width, height, rgba } => {
+                let img =
+                    self.images.entry(id).or_insert_with(|| Img { width, height, rgba, uploaded: false, users: 0 });
+                img.users += 1;
+                if let Some(d) = self.mods.get_mut(&mod_serial) {
+                    d.images.insert(src, ImageRef { id, width, height });
+                    d.all_dirty = true;
+                }
+            }
+            Msg::ImageGone { mod_serial, src } => {
+                if let Some(r) = self.mods.get_mut(&mod_serial).and_then(|d| d.images.remove(&src))
+                    && let Some(img) = self.images.get_mut(&r.id)
+                {
+                    img.users = img.users.saturating_sub(1);
+                    if img.users == 0 {
+                        self.images.remove(&r.id);
+                        self.image_drops.push(r.id);
+                    }
+                }
+            }
+            Msg::Theme(n) => {
+                let generation = self.theme.generation + 1;
+                self.theme = Theme::by_number(n, generation);
+                for d in self.mods.values_mut() {
+                    d.all_dirty = true;
+                }
+            }
+            Msg::Font(bytes) => {
+                self.fonts.add(bytes);
+                self.texts.clear();
+                for d in self.mods.values_mut() {
+                    d.all_dirty = true;
+                }
+            }
+            Msg::HudHidden(h) => {
+                if h != self.hud_hidden {
+                    self.hud_hidden = h;
+                    self.serial += 1;
+                }
+            }
+        }
+    }
+
+    /// The box of a node as last laid out: x, y, width, height, virtual px of the screen (for `mod test`).
+    #[must_use]
+    pub fn layout_of(&self, mod_serial: u32, id: u32) -> Option<[f32; 4]> {
+        for (k, r) in &self.roots {
+            if k.0 != mod_serial || !r.shown {
+                continue;
+            }
+            if let Some(i) = r.layout.index.get(&id) {
+                let l = r.layout.nodes.get(*i)?;
+                return Some([r.at[0] + l.rect[0], r.at[1] + l.rect[1], l.rect[2], l.rect[3]]);
+            }
+        }
+        None
+    }
+
+    /// The window with the focus, and the control with it.
+    #[must_use]
+    pub fn focused(&self) -> (Option<Key>, Option<Key>) {
+        (self.window_focus, self.focus)
+    }
+
+    /// One present: the input acted on, what changed laid out and painted; a new frame, or `None` when the last one
+    /// stands.
+    #[allow(clippy::too_many_lines)]
+    pub fn tick(&mut self, input: &Input, w: u32, h: u32) -> Option<Frame> {
+        if [w, h] != self.size {
+            self.size = [w, h];
+            let (scale, screen) = screen_for(w, h);
+            self.scale = scale;
+            self.screen = screen;
+            for d in self.mods.values_mut() {
+                d.all_dirty = true;
+            }
+        }
+        let before = (self.hover, self.focus, self.press, self.window_focus, self.serial);
+        if !input.has(flag::MENU_OPEN) {
+            self.input(input);
+        }
+        self.caret_t += input.dt.max(0.0);
+        let blink_was = self.caret_on_at(self.caret_t - input.dt.max(0.0));
+        if self.editor.is_some() && blink_was != self.caret_on() {
+            if let Some(k) = self.editor.as_ref().map(|e| e.0) {
+                self.dirty_root_of(k);
+            }
+        }
+        let after = (self.hover, self.focus, self.press, self.window_focus, self.serial);
+        if before != after {
+            // (a state moved: the roots it is in are laid out again, its style may change their sizes)
+            for k in [before.0, before.1, before.2, after.0, after.1, after.2].into_iter().flatten() {
+                self.dirty_root_of(k);
+            }
+            for k in [before.3, after.3].into_iter().flatten() {
+                self.dirty_root_of(k);
+            }
+        }
+        // (the roots shown, in order: HUD roots by mod and mount, then windows back to front)
+        let mut order: Vec<Key> = Vec::new();
+        for (s, d) in &self.mods {
+            for r in &d.roots {
+                let surf = d.nodes.get(r).and_then(|n| n.mount);
+                if let Some(Surface::Hud { alone, .. }) = surf
+                    && (!self.hud_hidden || alone)
+                {
+                    order.push((*s, *r));
+                }
+            }
+        }
+        for k in &self.z {
+            if !self.widgets.closed.get(k).copied().unwrap_or(false)
+                && self.mods.get(&k.0).is_some_and(|d| d.roots.contains(&k.1))
+            {
+                order.push(*k);
+            }
+        }
+        // (which are dirty)
+        let mut dirty: Vec<Key> = Vec::new();
+        for (s, d) in &mut self.mods {
+            let all = std::mem::take(&mut d.all_dirty);
+            for r in &d.roots {
+                if all || d.dirty.contains(r) {
+                    dirty.push((*s, *r));
+                }
+            }
+            d.dirty.clear();
+        }
+        for k in &order {
+            let r = self.roots.entry(*k).or_default();
+            if !r.shown {
+                r.dirty = true;
+            }
+        }
+        for k in &dirty {
+            self.roots.entry(*k).or_default().dirty = true;
+        }
+        self.roots.retain(|k, _| order.contains(k));
+        for r in self.roots.values_mut() {
+            r.shown = true;
+        }
+        let any_dirty = self.roots.values().any(|r| r.dirty);
+        let shown_changed =
+            before.4 != after.4 || self.image_drops.iter().len() > 0 || self.images.values().any(|i| !i.uploaded);
+        if !any_dirty && !shown_changed && self.serial_frame_ok() {
+            self.work.idle += 1;
+            self.finish_output(input);
+            self.last = input.clone();
+            return None;
+        }
+        // (the pages every kept list draws from are this frame's too)
+        self.atlas.begin_frame();
+        for r in self.roots.values() {
+            if !r.dirty {
+                for t in &r.painted.list.textures {
+                    if let Texture::Page(p) = t {
+                        self.atlas.touch(*p);
+                    }
+                }
+            }
+        }
+        let mut cascade = self.cascade;
+        let mut hud_stack: HashMap<u8, f32> = HashMap::new();
+        for k in &order {
+            let Some(r) = self.roots.get(k) else { continue };
+            let surface = self.mods.get(&k.0).and_then(|d| d.nodes.get(&k.1)).and_then(|n| n.mount);
+            let was_dirty = r.dirty;
+            if was_dirty {
+                self.relayout(*k, surface, &mut cascade);
+            }
+            // (HUD roots of a region stacked)
+            if let Some(Surface::Hud { region, .. }) = surface
+                && let Some(r) = self.roots.get_mut(k)
+            {
+                let size = r.layout.size;
+                let m = 24.0;
+                let col = f32::from(region % 3);
+                let row = region / 3;
+                let x = m + (self.screen[0] - 2.0 * m - size[0]) * col * 0.5;
+                let used = hud_stack.entry(region).or_insert(0.0);
+                let y = match row {
+                    0 => m + *used,
+                    1 => (self.screen[1] - size[1]) * 0.5 + *used,
+                    _ => self.screen[1] - m - size[1] - *used,
+                };
+                *used += size[1] + 12.0;
+                if r.at != [x, y] {
+                    r.at = [x, y];
+                    r.dirty = true;
+                }
+            }
+            if self.roots.get(k).is_some_and(|r| r.dirty) {
+                self.repaint(*k);
+            }
+        }
+        self.cascade = cascade;
+        // (an evicted page a kept list still draws from: those roots painted again)
+        let (pages, dropped_pages) = self.atlas.take();
+        if !dropped_pages.is_empty() {
+            let again: Vec<Key> = self
+                .roots
+                .iter()
+                .filter(|(_, r)| {
+                    r.painted.list.textures.iter().any(|t| matches!(t, Texture::Page(p) if dropped_pages.contains(p)))
+                })
+                .map(|(k, _)| *k)
+                .collect();
+            for k in again {
+                self.repaint(k);
+            }
+        }
+        let (mut pages, dropped_pages) = if dropped_pages.is_empty() {
+            (pages, dropped_pages)
+        } else {
+            let (more, also) = self.atlas.take();
+            let mut p = pages;
+            for m in more {
+                if let Some(x) = p.iter_mut().find(|x| x.id == m.id) {
+                    *x = m;
+                } else {
+                    p.push(m);
+                }
+            }
+            let mut d = dropped_pages;
+            d.extend(also);
+            (p, d)
+        };
+        pages.retain(|p| !dropped_pages.contains(&p.id));
+        self.events_after_paint();
+        // (the frame)
+        self.serial += 1;
+        let mut f = Frame { width: w, height: h, serial: self.serial, ..Frame::default() };
+        f.list = DrawList::new();
+        for k in &order {
+            if let Some(r) = self.roots.get(k) {
+                f.push_list(&r.painted.list);
+            }
+        }
+        f.pages = pages;
+        f.dropped_pages = dropped_pages;
+        for (id, img) in &mut self.images {
+            f.images.push(ImageInfo {
+                id: *id,
+                width: img.width,
+                height: img.height,
+                fresh: if img.uploaded { None } else { Some(Arc::clone(&img.rgba)) },
+            });
+            img.uploaded = true;
+        }
+        f.dropped_images = std::mem::take(&mut self.image_drops);
+        self.work.frames += 1;
+        self.finish_output(input);
+        self.last = input.clone();
+        Some(f)
+    }
+
+    fn serial_frame_ok(&self) -> bool {
+        self.work.frames > 0
+    }
+
+    fn caret_on_at(&self, t: f32) -> bool {
+        let _ = self;
+        (t * 2.0).floor().rem_euclid(2.0) < 1.0
+    }
+
+    fn caret_on(&self) -> bool {
+        self.caret_on_at(self.caret_t)
+    }
+
+    fn finish_output(&mut self, input: &Input) {
+        let mut f = 0;
+        let over = self.window_at(input.pointer).is_some();
+        if over && input.has(flag::POINTER_IN) {
+            f |= out::POINTER_OVER;
+        }
+        if let Some(k) = self.window_focus {
+            let pass = self.mods.get(&k.0).and_then(|d| d.nodes.get(&k.1)).is_some_and(|n| n.props.pass_input);
+            f |= if pass { out::PASS_INPUT } else { out::FOCUS };
+        }
+        let mut ime = [0.0; 4];
+        if let Some((k, e, _)) = &self.editor {
+            f |= out::TEXT | out::ANIMATING;
+            if let Some(h) = self.hit(*k) {
+                let c = e.caret_rect();
+                let s = self.scale;
+                ime = [h.rect[0] + c[0] * s, h.rect[1] + c[1] * s, h.rect[0] + c[2] * s, h.rect[1] + c[3] * s];
+            }
+        }
+        if self.widgets.drag.is_some() {
+            f |= out::ANIMATING;
+        }
+        self.out = OutputC { flags: f, pad: 0, ime_rect: ime };
+    }
+
+    fn relayout(&mut self, k: Key, surface: Option<Surface>, cascade: &mut u32) {
+        let Some(doc) = self.mods.get_mut(&k.0) else { return };
+        let serial = doc.serial;
+        let hover = self.hover;
+        let focus = if self.window_focus.is_some() { self.focus } else { None };
+        let press = self.press;
+        let widgets = &self.widgets;
+        let state = move |id: u32| {
+            let key = (serial, id);
+            let mut s = 0;
+            if hover == Some(key) {
+                s |= state::HOVER;
+            }
+            if focus == Some(key) {
+                s |= state::FOCUS;
+            }
+            if press == Some(key) {
+                s |= state::PRESS;
+            }
+            s
+        };
+        let tab = |id: u32, p: &crate::ops::NodeProps| widgets.tab_of((serial, id), p);
+        let mut cx = LayoutCx {
+            theme: &self.theme,
+            fonts: &mut self.fonts,
+            texts: &mut self.texts,
+            scale: self.scale,
+            state: &state,
+            tab: &tab,
+        };
+        let rt = &mut self.roots.entry(k).or_default().tree;
+        let lay = layout::layout_root(doc, k.1, [None, None], &mut cx, rt);
+        self.work.layouts += 1;
+        let at = match surface {
+            Some(Surface::Window { .. }) => {
+                let p = doc.nodes.get(&k.1).map(|n| Arc::clone(&n.props));
+                let size = lay.size;
+                let place = self.widgets.places.get(&k).copied();
+                let mut at = [(self.screen[0] - size[0]) * 0.5, (self.screen[1] - size[1]) * 0.5];
+                if let Some(p) = &p {
+                    if let Some(d) = p.dock {
+                        let rtl = lay.nodes.first().is_some_and(|n| n.inh.direction == Direction::Rtl);
+                        at = match (d, rtl) {
+                            (crate::ops::Dock::Top, _) => [at[0], 24.0],
+                            (crate::ops::Dock::Bottom, _) => [at[0], self.screen[1] - size[1] - 24.0],
+                            (crate::ops::Dock::Start, false) | (crate::ops::Dock::End, true) => [24.0, at[1]],
+                            _ => [self.screen[0] - size[0] - 24.0, at[1]],
+                        };
+                    } else if p.x.is_some() || p.y.is_some() {
+                        at = [p.x.unwrap_or(at[0]), p.y.unwrap_or(at[1])];
+                    } else {
+                        let slot = self.roots.get(&k).map_or_else(
+                            || {
+                                *cascade = (*cascade + 1) % 6;
+                                *cascade
+                            },
+                            |_| 0,
+                        );
+                        #[allow(clippy::cast_precision_loss)]
+                        let off = slot as f32 * 40.0;
+                        at = [at[0] + off, at[1] + off];
+                    }
+                    if let Some(pl) = place
+                        && pl.against == [p.x, p.y, p.width, p.height]
+                    {
+                        at = [pl.x, pl.y];
+                    }
+                }
+                [
+                    at[0].clamp(0.0, (self.screen[0] - 80.0).max(0.0)),
+                    at[1].clamp(0.0, (self.screen[1] - TITLE_BAR).max(0.0)),
+                ]
+            }
+            _ => self.roots.get(&k).map_or([0.0, 0.0], |r| r.at),
+        };
+        let r = self.roots.entry(k).or_default();
+        r.layout = lay;
+        r.at = at;
+        r.surface = surface;
+    }
+
+    fn repaint(&mut self, k: Key) {
+        let Some(doc) = self.mods.get(&k.0) else { return };
+        let Some(r) = self.roots.get(&k) else { return };
+        let s = self.scale;
+        let focus = self.focus.filter(|f| f.0 == k.0 && self.window_focus == Some(k)).map(|f| (f.1, self.ring));
+        let caret_on = self.caret_on();
+        let editor = match &mut self.editor {
+            Some((ek, e, _)) if ek.0 == k.0 => Some((ek.1, e)),
+            _ => None,
+        };
+        let title = match r.surface {
+            Some(Surface::Window { .. }) => {
+                let t = doc.nodes.get(&k.1).and_then(|n| n.props.title.clone());
+                Some(match t {
+                    Some(t) => format!("{}: {t}", doc.name),
+                    None => doc.name.to_string(),
+                })
+            }
+            _ => None,
+        };
+        let mut cx = PaintCx {
+            theme: &self.theme,
+            fonts: &mut self.fonts,
+            atlas: &mut self.atlas,
+            texts: &mut self.texts,
+            scale: s,
+            origin: [r.at[0] * s, r.at[1] * s],
+            widgets: &self.widgets,
+            focus,
+            editor,
+            caret_on,
+            glyphs: self.last.glyphs,
+            title,
+        };
+        let painted = paint::paint_root(&r.layout, doc, &mut cx);
+        self.work.paints += 1;
+        if let Some(r) = self.roots.get_mut(&k) {
+            r.painted = painted;
+            r.dirty = false;
+        }
+        // (a window that asked for the focus as it opened takes it now it has controls)
+        if let Some(i) = self.want_focus.iter().position(|w| *w == k) {
+            self.want_focus.remove(i);
+            self.window_focus = Some(k);
+            let first = self.roots.get(&k).and_then(|r| {
+                let hits = &r.painted.hits;
+                hits.iter()
+                    .find(|h| h.props.auto_focus && h.kind.focusable())
+                    .or_else(|| hits.iter().find(|h| h.kind.focusable() && !h.props.disabled))
+                    .map(|h| h.id)
+            });
+            if let Some(id) = first {
+                self.set_focus(Some((k.0, id)));
+            }
+        }
+    }
+
+    fn events_after_paint(&mut self) {
+        let mut posts = Vec::new();
+        for (k, r) in &self.roots {
+            for (id, size) in &r.painted.sizes {
+                let key = (k.0, *id);
+                if self.widgets.sizes.get(&key) != Some(size) {
+                    posts.push((key, Ev::Layout, Payload::Size(size[0], size[1]), Some(*size), None));
+                }
+            }
+            for (id, f, l) in &r.painted.ranges {
+                let key = (k.0, *id);
+                if self.widgets.range.get(&key) != Some(&(*f, *l)) {
+                    posts.push((key, Ev::Range, Payload::Range(*f, *l), None, Some((*f, *l))));
+                }
+            }
+        }
+        for (key, kind, p, size, range) in posts {
+            if let Some(sz) = size {
+                self.widgets.sizes.insert(key, sz);
+                self.post_if(key, want::LAYOUT, kind, p);
+            } else if let Some(rg) = range {
+                self.widgets.range.insert(key, rg);
+                self.post_if(key, want::RANGE, kind, p);
+            }
+        }
+    }
+
+    // ---- input ----
+
+    fn window_frame(&self, k: Key) -> Option<[f32; 4]> {
+        let r = self.roots.get(&k)?;
+        let s = self.scale;
+        Some([r.at[0] * s, r.at[1] * s, (r.at[0] + r.layout.size[0]) * s, (r.at[1] + r.layout.size[1]) * s])
+    }
+
+    fn window_at(&self, p: [f32; 2]) -> Option<Key> {
+        self.z.iter().rev().copied().find(|k| {
+            !self.widgets.closed.get(k).copied().unwrap_or(false) && self.window_frame(*k).is_some_and(|f| inside(f, p))
+        })
+    }
+
+    fn hit(&self, k: Key) -> Option<&Hit> {
+        self.roots.iter().filter(|(rk, _)| rk.0 == k.0).find_map(|(_, r)| r.painted.hits.iter().find(|h| h.id == k.1))
+    }
+
+    fn hits_of(&self, w: Key) -> Vec<Hit> {
+        self.roots.get(&w).map(|r| r.painted.hits.clone()).unwrap_or_default()
+    }
+
+    fn top_hit(&self, w: Key, p: [f32; 2], pred: &dyn Fn(&Hit) -> bool) -> Option<Hit> {
+        self.roots.get(&w)?.painted.hits.iter().rev().find(|h| pred(h) && inside(h.visible, p)).cloned()
+    }
+
+    fn set_focus(&mut self, to: Option<Key>) {
+        if self.focus == to {
+            return;
+        }
+        if let Some(was) = self.focus {
+            self.post_if(was, want::BLUR, Ev::Blur, Payload::None);
+            self.dirty_root_of(was);
+        }
+        self.focus = to;
+        if let Some(now) = to {
+            self.post_if(now, want::FOCUS, Ev::Focus, Payload::None);
+            self.dirty_root_of(now);
+            self.reveal(now);
+        }
+    }
+
+    /// The focused control kept in view in its Scrolls (the least scroll that shows it).
+    fn reveal(&mut self, k: Key) {
+        let Some(h) = self.hit(k).cloned() else { return };
+        let s = self.scale;
+        for sc in &h.scrollers {
+            let sk = (k.0, *sc);
+            let Some(view) = self.hit(sk).map(|x| x.visible) else { continue };
+            let d = nav::reveal_delta(h.rect[1], h.rect[3] - h.rect[1], view[1], view[3] - view[1]) / s;
+            if d != 0.0 {
+                let o = self.widgets.scroll.entry(sk).or_insert([0.0; 2]);
+                o[1] = (o[1] + d).max(0.0);
+                self.dirty_root_of(sk);
+            }
+        }
+    }
+
+    fn scroll_by(&mut self, k: Key, dy: f32) {
+        let ext = self.roots.values().flat_map(|r| r.painted.extents.iter()).find(|e| e.0 == k.1).map(|e| (e.1, e.2));
+        let most = ext.map_or(f32::INFINITY, |(view, content)| (content[1] - view[1]).max(0.0));
+        let o = self.widgets.scroll.entry(k).or_insert([0.0; 2]);
+        let next = (o[1] + dy).clamp(0.0, most);
+        if (next - o[1]).abs() > f32::EPSILON {
+            o[1] = next;
+            self.dirty_root_of(k);
+        }
+    }
+
+    fn close_window(&mut self, w: Key) {
+        self.widgets.closed.insert(w, true);
+        self.post(w.0, w.1, Ev::Close, Payload::None);
+        if self.window_focus == Some(w) {
+            self.window_focus = None;
+        }
+        self.editor = None;
+        self.widgets.listening = None;
+        self.serial += 1;
+    }
+
+    fn end_edit(&mut self, keep: bool) {
+        if let Some((k, e, before)) = self.editor.take() {
+            if !keep {
+                self.post_if(k, want::CHANGE, Ev::Change, Payload::Text(before.to_string()));
+            }
+            let _ = e;
+            self.dirty_root_of(k);
+        }
+    }
+
+    fn begin_edit(&mut self, k: Key) {
+        let Some(n) = self.mods.get(&k.0).and_then(|d| d.nodes.get(&k.1)) else { return };
+        if n.props.disabled {
+            return;
+        }
+        let text: Arc<str> = n.props.text.clone().unwrap_or_else(|| Arc::from(""));
+        let lay = self.roots.values().find_map(|r| r.layout.index.get(&k.1).and_then(|i| r.layout.nodes.get(*i)));
+        let ts = lay.map_or_else(
+            || crate::text::TextStyle { wrap: false, ..crate::text::TextStyle::default() },
+            |l| layout::text_style(&l.inh, &n.props),
+        );
+        let multiline = n.props.multiline;
+        let width = lay.map(|l| l.rect[2] - 24.0);
+        let max = n.props.max_length.and_then(|m| usize::try_from(m).ok());
+        let mut e = Editor::new(&mut self.fonts, &text, &crate::text::TextStyle { wrap: multiline, ..ts }, self.scale);
+        e.set_multiline(multiline);
+        e.set_max_length(max);
+        e.set_width(&mut self.fonts, if multiline { width } else { None });
+        self.editor = Some((k, e, text));
+        self.caret_t = 0.0;
+        self.dirty_root_of(k);
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn input(&mut self, inp: &Input) {
+        let p = inp.pointer;
+        let s = self.scale;
+        if inp.has(flag::OLD_FOCUS) {
+            return;
+        }
+        // (the pointer: hover, drags, presses)
+        if inp.pointer != self.last.pointer || inp.pressed != 0 || inp.released != 0 {
+            self.ring = false;
+        }
+        let over_window = self.window_at(p);
+        let hover = over_window
+            .and_then(|w| self.top_hit(w, p, &|h| h.kind.focusable() && !h.props.disabled))
+            .map(|h| (w_of(over_window), h.id));
+        self.hover = hover.map(|(w, id)| (w.0, id));
+        match self.widgets.drag {
+            Some(Drag::Move(k, grab)) => {
+                let pl = self.widgets.places.entry(k).or_default();
+                pl.x = (p[0] - grab[0]) / s;
+                pl.y = (p[1] - grab[1]) / s;
+                if let Some(n) = self.mods.get(&k.0).and_then(|d| d.nodes.get(&k.1)) {
+                    pl.against = [n.props.x, n.props.y, n.props.width, n.props.height];
+                }
+                if let Some(r) = self.roots.get_mut(&k) {
+                    r.at = [pl.x, pl.y];
+                    r.dirty = true;
+                }
+            }
+            Some(Drag::Slider(k)) => {
+                if let (Some(h), Some(n)) = (
+                    self.hit(k).cloned(),
+                    self.mods.get(&k.0).and_then(|d| d.nodes.get(&k.1)).map(|n| Arc::clone(&n.props)),
+                ) {
+                    let rtl = false;
+                    let share = f64::from(((p[0] - h.rect[0]) / (h.rect[2] - h.rect[0]).max(1.0)).clamp(0.0, 1.0));
+                    let v = slider_value(&n, n.value, 0, Some(if rtl { 1.0 - share } else { share }));
+                    if n.commit_on_release {
+                        self.widgets.pending.insert(k, v);
+                        self.dirty_root_of(k);
+                    } else if (v - n.value).abs() > f64::EPSILON {
+                        self.post_if(k, want::CHANGE, Ev::Change, Payload::Number(v));
+                    }
+                }
+            }
+            _ => {}
+        }
+        if inp.pressed & button::LEFT != 0 {
+            match over_window {
+                Some(w) => {
+                    self.z.retain(|x| *x != w);
+                    self.z.push(w);
+                    self.window_focus = Some(w);
+                    let frame = self.window_frame(w).unwrap_or_default();
+                    let bar = [frame[0], frame[1], frame[2], frame[1] + TITLE_BAR * s];
+                    let close = [frame[2] - TITLE_BAR * s, frame[1], frame[2], bar[3]];
+                    let grip = [frame[2] - 28.0 * s, frame[3] - 28.0 * s, frame[2], frame[3]];
+                    let resizable =
+                        self.mods.get(&w.0).and_then(|d| d.nodes.get(&w.1)).is_some_and(|n| n.props.resizable);
+                    if inside(close, p) {
+                        self.close_window(w);
+                    } else if inside(bar, p) {
+                        self.widgets.drag = Some(Drag::Move(w, [p[0] - frame[0], p[1] - frame[1]]));
+                    } else if resizable && inside(grip, p) {
+                        self.widgets.drag = Some(Drag::Resize(w, p));
+                    } else if let Some(h) = self.top_hit(w, p, &|h| h.kind.focusable() || h.kind == Kind::Canvas) {
+                        let k = (w.0, h.id);
+                        if h.kind == Kind::Canvas {
+                            if h.props.want & want::POINTER != 0 {
+                                self.post(
+                                    k.0,
+                                    k.1,
+                                    Ev::Pointer,
+                                    Payload::Pointer((p[0] - h.rect[0]) / s, (p[1] - h.rect[1]) / s, "down"),
+                                );
+                            }
+                        } else if !h.props.disabled {
+                            self.press = Some(k);
+                            if self.editor.as_ref().is_some_and(|e| e.0 != k) {
+                                self.end_edit(true);
+                            }
+                            self.set_focus(Some(k));
+                            match h.kind {
+                                Kind::Slider => self.widgets.drag = Some(Drag::Slider(k)),
+                                Kind::TextInput => {
+                                    if self.editor.is_none() {
+                                        self.begin_edit(k);
+                                    }
+                                    let fonts = &mut self.fonts;
+                                    if let Some((_, e, _)) = &mut self.editor {
+                                        e.click(
+                                            fonts,
+                                            (p[0] - h.rect[0]) / s - 12.0,
+                                            (p[1] - h.rect[1]) / s,
+                                            inp.has(flag::SHIFT),
+                                        );
+                                    }
+                                }
+                                Kind::Keybind => self.widgets.listening = Some(k),
+                                Kind::Choice => {
+                                    let left = p[0] < (h.rect[0] + h.rect[2]) * 0.5;
+                                    let v = choice_value(&h.props, if left { -1 } else { 1 });
+                                    self.post_if(k, want::CHANGE, Ev::Change, Payload::Number(v));
+                                }
+                                Kind::Tabs => {
+                                    let n = h.props.options.len().max(1);
+                                    #[allow(
+                                        clippy::cast_precision_loss,
+                                        clippy::cast_possible_truncation,
+                                        clippy::cast_sign_loss
+                                    )]
+                                    let t = (((p[0] - h.rect[0]) / (h.rect[2] - h.rect[0]).max(1.0)) * n as f32) as u32;
+                                    self.choose_tab(k, &h, t);
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+                None => {
+                    // (a click outside every window gives the input back to the game; the windows stay open)
+                    self.window_focus = None;
+                    self.end_edit(true);
+                }
+            }
+        }
+        if inp.released & button::LEFT != 0 {
+            if let Some(k) = self.press.take() {
+                let still = self.hit(k).is_some_and(|h| inside(h.visible, p));
+                let kind = self.mods.get(&k.0).and_then(|d| d.nodes.get(&k.1)).map(|n| n.kind);
+                if still && kind == Some(Kind::Pressable) {
+                    self.post_if(k, want::PRESS, Ev::Press, Payload::None);
+                }
+            }
+            match self.widgets.drag.take() {
+                Some(Drag::Move(k, _)) => {
+                    if let Some(pl) = self.widgets.places.get(&k).copied() {
+                        self.post_if(k, want::MOVE, Ev::Move, Payload::Point(pl.x, pl.y));
+                    }
+                }
+                Some(Drag::Resize(k, _)) => {
+                    if let Some(r) = self.roots.get(&k) {
+                        let size = r.layout.size;
+                        self.post_if(k, want::RESIZE, Ev::Resize, Payload::Size(size[0], size[1] - TITLE_BAR));
+                    }
+                }
+                Some(Drag::Slider(k)) => {
+                    if let Some(v) = self.widgets.pending.remove(&k) {
+                        self.post_if(k, want::CHANGE, Ev::Change, Payload::Number(v));
+                        self.dirty_root_of(k);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if inp.wheel[1] != 0.0 {
+            if let Some(w) = over_window
+                && let Some(h) = self.top_hit(w, p, &|h| matches!(h.kind, Kind::Scroll | Kind::List))
+            {
+                self.scroll_by((w.0, h.id), -inp.wheel[1] * 48.0);
+            }
+        }
+        // (the keys and the controller: only for the window with the focus)
+        let Some(w) = self.window_focus else { return };
+        let pass = self.mods.get(&w.0).and_then(|d| d.nodes.get(&w.1)).is_some_and(|n| n.props.pass_input);
+        if pass {
+            return;
+        }
+        if inp.nav != 0 {
+            self.ring = true;
+        }
+        // (a Keybind waiting takes the first key)
+        if let Some(k) = self.widgets.listening {
+            if inp.nav & navb::BACK != 0 {
+                self.widgets.listening = None;
+                self.dirty_root_of(k);
+                return;
+            }
+            if let Some(name) = inp.keys.iter().filter(|v| **v != vk::ESCAPE).find_map(|v| key_name(*v)) {
+                self.widgets.listening = None;
+                self.post_if(k, want::CHANGE, Ev::Change, Payload::Text(name));
+                self.dirty_root_of(k);
+            }
+            return;
+        }
+        // (a text being typed takes the keys and the text)
+        if let Some(k) = self.editor.as_ref().map(|e| e.0) {
+            if inp.nav & navb::BACK != 0 {
+                self.end_edit(false);
+                return;
+            }
+            let mut changed = false;
+            let mut submit = false;
+            let fonts = &mut self.fonts;
+            if let Some((_, e, _)) = &mut self.editor {
+                for key in &inp.keys {
+                    match e.key(fonts, *key, inp.has(flag::SHIFT), inp.has(flag::CTRL)) {
+                        EditOutcome::Changed => changed = true,
+                        EditOutcome::Submit => submit = true,
+                        _ => {}
+                    }
+                }
+                if !inp.text.is_empty() {
+                    e.insert(fonts, &inp.text);
+                    changed = true;
+                }
+                if inp.compose != self.last.compose {
+                    if inp.compose.is_empty() {
+                        e.clear_compose(fonts);
+                    } else {
+                        e.set_compose(fonts, &inp.compose, inp.compose_caret);
+                    }
+                }
+            }
+            let text = self.editor.as_ref().map(|e| e.1.text().to_string()).unwrap_or_default();
+            if changed {
+                self.post_if(k, want::CHANGE, Ev::Change, Payload::Text(text.clone()));
+                self.caret_t = 0.0;
+            }
+            if changed || inp.compose != self.last.compose || !inp.keys.is_empty() {
+                self.dirty_root_of(k);
+            }
+            if submit {
+                self.post_if(k, want::SUBMIT, Ev::Submit, Payload::Text(text));
+                self.end_edit(true);
+            }
+            return;
+        }
+        if inp.nav & navb::BACK != 0 {
+            self.close_window(w);
+            return;
+        }
+        let hits = self.hits_of(w);
+        let cur = self.focus.filter(|f| f.0 == w.0).and_then(|f| hits.iter().find(|h| h.id == f.1)).cloned();
+        let rtl = cur.as_ref().and_then(|h| {
+            self.roots
+                .get(&w)
+                .and_then(|r| r.layout.index.get(&h.id).and_then(|i| r.layout.nodes.get(*i)))
+                .map(|l| l.inh.direction == Direction::Rtl)
+        }) == Some(true);
+        let lr = |b: u32| -> i32 {
+            let d = if b & navb::LEFT != 0 {
+                -1
+            } else if b & navb::RIGHT != 0 {
+                1
+            } else {
+                0
+            };
+            if rtl { -d } else { d }
+        };
+        if let Some(h) = &cur {
+            let k = (w.0, h.id);
+            let p = Arc::clone(&h.props);
+            let horiz = lr(inp.nav);
+            match h.kind {
+                Kind::Slider if horiz != 0 => {
+                    let v = slider_value(&p, p.value, horiz, None);
+                    self.post_if(k, want::CHANGE, Ev::Change, Payload::Number(v));
+                    return;
+                }
+                Kind::Choice if horiz != 0 => {
+                    self.post_if(k, want::CHANGE, Ev::Change, Payload::Number(choice_value(&p, horiz)));
+                    return;
+                }
+                Kind::Tabs if horiz != 0 => {
+                    let t = self.widgets.tab_of(k, &p);
+                    let n = u32::try_from(p.options.len()).unwrap_or(1).max(1);
+                    let next = if horiz < 0 { (t + n - 1) % n } else { (t + 1) % n };
+                    self.choose_tab(k, h, next);
+                    return;
+                }
+                Kind::List if inp.nav & (navb::UP | navb::DOWN) != 0 => {
+                    let step = if inp.nav & navb::UP != 0 { -1 } else { 1 };
+                    let sel = self.widgets.selected_of(k, &p);
+                    if let Some(n) = nav::list_step(sel, p.count, step) {
+                        self.widgets.list.insert(k, (n, p.selected_index));
+                        self.post_if(k, want::CHANGE, Ev::Change, Payload::Number(f64::from(n)));
+                        // (the item reached scrolled into view, whether it is rendered yet or not)
+                        let view = h.rect[3] - h.rect[1];
+                        #[allow(clippy::cast_precision_loss)]
+                        let top = n as f32 * p.item_size * s;
+                        let off = self.widgets.scroll.get(&k).map_or(0.0, |o| o[1]) * s;
+                        let d = nav::reveal_delta(top, p.item_size * s, off, view) / s;
+                        if d != 0.0 {
+                            self.scroll_by(k, d);
+                        }
+                        self.dirty_root_of(k);
+                        return;
+                    }
+                }
+                _ => {}
+            }
+            if inp.nav & navb::CONFIRM != 0 {
+                match h.kind {
+                    Kind::Pressable => self.post_if(k, want::PRESS, Ev::Press, Payload::None),
+                    Kind::List => {
+                        if let Some(n) = self.widgets.selected_of(k, &p) {
+                            self.post_if(k, want::PRESS, Ev::Press, Payload::Number(f64::from(n)));
+                        }
+                    }
+                    Kind::TextInput => self.begin_edit(k),
+                    Kind::Keybind => {
+                        self.widgets.listening = Some(k);
+                        self.dirty_root_of(k);
+                    }
+                    Kind::Choice => self.post_if(k, want::CHANGE, Ev::Change, Payload::Number(choice_value(&p, 1))),
+                    _ => {}
+                }
+                return;
+            }
+            if inp.nav & navb::RESET != 0 {
+                self.post_if(k, want::RESET, Ev::Reset, Payload::None);
+                return;
+            }
+        }
+        if inp.nav & (navb::TAB_PREV | navb::TAB_NEXT) != 0
+            && let Some(t) = hits.iter().find(|h| h.kind == Kind::Tabs)
+        {
+            let k = (w.0, t.id);
+            let cur = self.widgets.tab_of(k, &t.props);
+            let n = u32::try_from(t.props.options.len()).unwrap_or(1).max(1);
+            let next = if inp.nav & navb::TAB_PREV != 0 { (cur + n - 1) % n } else { (cur + 1) % n };
+            let t = t.clone();
+            self.choose_tab(k, &t, next);
+            return;
+        }
+        let dir = if inp.nav & navb::UP != 0 {
+            Some(Dir::Up)
+        } else if inp.nav & navb::DOWN != 0 {
+            Some(Dir::Down)
+        } else if inp.nav & navb::LEFT != 0 {
+            Some(Dir::Left)
+        } else if inp.nav & navb::RIGHT != 0 {
+            Some(Dir::Right)
+        } else {
+            None
+        };
+        if let Some(dir) = dir {
+            let focusable: Vec<&Hit> =
+                hits.iter().filter(|h| h.kind.focusable() && !h.props.disabled || h.kind == Kind::List).collect();
+            let items: Vec<Item> = focusable
+                .iter()
+                .map(|h| Item { rect: h.rect, shown: h.visible[2] > h.visible[0] && h.visible[3] > h.visible[1] })
+                .collect();
+            let at = cur.as_ref().and_then(|c| focusable.iter().position(|h| h.id == c.id));
+            if let Some(to) = nav::nav_focus(&items, at, dir).and_then(|i| focusable.get(i)) {
+                let id = to.id;
+                self.set_focus(Some((w.0, id)));
+            }
+        }
+    }
+
+    fn choose_tab(&mut self, k: Key, h: &Hit, t: u32) {
+        let n = u32::try_from(h.props.options.len()).unwrap_or(0);
+        if t >= n {
+            return;
+        }
+        if h.props.selected_index.is_none() {
+            self.widgets.tab.insert(k, t);
+            self.dirty_root_of(k);
+        }
+        self.post_if(k, want::CHANGE, Ev::Change, Payload::Number(f64::from(t)));
+    }
+
+    /// Every mod's mounted trees as plain data, for `mod test` (`game.ui2.tree()`): `[{mod, root, surface, node}]`,
+    /// each node `{id, kind, text?, children}`.
+    #[must_use]
+    pub fn tree(&self) -> serde_json::Value {
+        fn node(d: &ModDoc, id: u32, depth: usize) -> serde_json::Value {
+            let Some(n) = d.nodes.get(&id) else { return serde_json::Value::Null };
+            let mut o = serde_json::Map::new();
+            o.insert("id".into(), id.into());
+            o.insert("kind".into(), n.kind.name().into());
+            if n.kind == Kind::Text {
+                o.insert("text".into(), (*n.text).into());
+            }
+            if let Some(t) = &n.props.text {
+                o.insert("value".into(), (**t).into());
+            }
+            if depth < crate::caps::DEPTH {
+                let kids: Vec<serde_json::Value> = n.children.iter().map(|c| node(d, *c, depth + 1)).collect();
+                o.insert("children".into(), kids.into());
+            }
+            o.into()
+        }
+        let mut out = Vec::new();
+        for (s, d) in &self.mods {
+            for r in &d.roots {
+                let surface = match d.nodes.get(r).and_then(|n| n.mount) {
+                    Some(Surface::Hud { .. }) => "hud",
+                    Some(Surface::Window { .. }) => "window",
+                    Some(Surface::Settings) => "settings",
+                    Some(Surface::Debug) => "debug",
+                    None => continue,
+                };
+                let closed = self.widgets.closed.get(&(*s, *r)).copied().unwrap_or(false);
+                out.push(serde_json::json!({ "mod": s, "root": r, "surface": surface, "closed": closed,
+                    "node": node(d, *r, 1) }));
+            }
+        }
+        out.into()
+    }
+
+    /// The node a test names: by id, or the first Text whose text is `text` (or holds it), then the nearest control
+    /// it is inside (for `press`).
+    #[must_use]
+    pub fn find(&self, text: &str) -> Option<Key> {
+        for (s, d) in &self.mods {
+            let mut ids: Vec<&u32> = d.nodes.keys().collect();
+            ids.sort_unstable();
+            for id in ids {
+                let n = &d.nodes[id];
+                if n.kind == Kind::Text && (&*n.text == text || n.text.contains(text)) {
+                    let mut at = *id;
+                    let mut steps = 0;
+                    while let Some(x) = d.nodes.get(&at) {
+                        if x.kind.focusable() || steps > crate::caps::DEPTH {
+                            return Some((*s, at));
+                        }
+                        if x.parent == 0 {
+                            break;
+                        }
+                        at = x.parent;
+                        steps += 1;
+                    }
+                    return Some((*s, *id));
+                }
+            }
+        }
+        None
+    }
+
+    /// Where a node was drawn, target px (its middle), for a test's click.
+    #[must_use]
+    pub fn middle_of(&self, k: Key) -> Option<[f32; 2]> {
+        if let Some(h) = self.hit(k) {
+            return Some([(h.rect[0] + h.rect[2]) * 0.5, (h.rect[1] + h.rect[3]) * 0.5]);
+        }
+        let r = self.layout_of(k.0, k.1)?;
+        Some([(r[0] + r[2] * 0.5) * self.scale, (r[1] + r[3] * 0.5) * self.scale])
+    }
+
+    /// The input of a present with nothing pressed, for the tests: the pointer at `p`.
+    #[must_use]
+    pub fn pointer_input(p: [f32; 2]) -> Input {
+        Input { flags: flag::POINTER_IN, pointer: p, ..Input::default() }
+    }
+
+    /// A place a window was dragged to, as the player left it (the tests).
+    #[must_use]
+    pub fn place_of(&self, k: Key) -> Option<Place> {
+        self.widgets.places.get(&k).copied()
+    }
+}
+
+fn w_of(w: Option<Key>) -> Key {
+    w.unwrap_or((0, 0))
+}
+
+#[cfg(test)]
+mod tests;

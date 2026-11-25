@@ -1,0 +1,406 @@
+//! A mod's tree as the main thread keeps it: enough to check a batch whole (ids, kinds, links, props, mounts, styles
+//! and every cap) and to tell the UI thread what was kept. A batch is applied to a copy, which replaces the tree only
+//! when every op held; so a refused batch changes nothing, and the UI thread never sees it.
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
+
+use serde_json::Value;
+
+use crate::canvas::{self, CanvasList};
+use crate::caps;
+use crate::ops::{self, Change, Kind, NodeProps, Op, Refused, Surface};
+use crate::style;
+
+/// What the mod holds of the UI's permissions.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Grants {
+    /// `ui.hud`.
+    pub hud: bool,
+    /// `ui.window`.
+    pub window: bool,
+    /// `ui.settings`: its settings page and debug page.
+    pub settings: bool,
+}
+
+impl Grants {
+    fn allows(self, s: Surface) -> bool {
+        match s {
+            Surface::Hud { .. } => self.hud,
+            Surface::Window { .. } => self.window,
+            Surface::Settings | Surface::Debug => self.settings,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct Node {
+    kind: Kind,
+    parent: u32,
+    children: Vec<u32>,
+    props: Arc<NodeProps>,
+    mount: Option<Surface>,
+    draw: Option<Arc<CanvasList>>,
+}
+
+/// A mod's tree, the main thread's.
+#[derive(Debug, Clone, Default)]
+pub struct Shadow {
+    nodes: HashMap<u32, Node>,
+    styles: HashSet<u32>,
+}
+
+type R<T = ()> = Result<T, String>;
+
+impl Shadow {
+    /// Nodes it has.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.nodes.len()
+    }
+
+    /// None.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.nodes.is_empty()
+    }
+
+    /// Its roots mounted and their surfaces.
+    pub fn mounts(&self) -> impl Iterator<Item = (u32, Surface)> + '_ {
+        self.nodes.iter().filter_map(|(id, n)| n.mount.map(|m| (*id, m)))
+    }
+
+    /// The image files its Images and canvases name.
+    #[must_use]
+    pub fn srcs(&self) -> BTreeSet<Arc<str>> {
+        let mut out = BTreeSet::new();
+        for n in self.nodes.values() {
+            if let Some(s) = &n.props.src {
+                out.insert(Arc::clone(s));
+            }
+            if let Some(d) = &n.draw {
+                out.extend(d.images().map(Arc::from));
+            }
+        }
+        out
+    }
+
+    /// A batch (its JSON) applied whole with the mod's grants now: the changes to tell the UI thread, or why it was
+    /// refused (nothing changed). `src` checks an Image's path.
+    pub fn commit(&mut self, batch: &Value, grants: Grants, src: &dyn Fn(&str) -> R) -> Result<Vec<Change>, Refused> {
+        let list = ops::parse(batch)?;
+        let mut next = self.clone();
+        let mut gone = HashSet::new();
+        let mut out = Vec::with_capacity(list.len());
+        for (at, op) in list.iter().enumerate() {
+            next.apply(op, grants, src, &mut gone, &mut out).map_err(|why| Refused { at, op: op.name(), why })?;
+        }
+        *self = next;
+        Ok(out)
+    }
+
+    fn get(&self, id: u32) -> R<&Node> {
+        self.nodes.get(&id).ok_or_else(|| format!("there is no node {id}"))
+    }
+
+    fn depth_above(&self, mut id: u32) -> usize {
+        let mut d = 0;
+        while let Some(n) = self.nodes.get(&id) {
+            d += 1;
+            if n.parent == 0 || d > caps::DEPTH {
+                break;
+            }
+            id = n.parent;
+        }
+        d
+    }
+
+    fn height(&self, id: u32) -> usize {
+        let mut most = 0;
+        let mut stack = vec![(id, 1usize)];
+        while let Some((x, d)) = stack.pop() {
+            most = most.max(d);
+            if d > caps::DEPTH {
+                break;
+            }
+            if let Some(n) = self.nodes.get(&x) {
+                stack.extend(n.children.iter().map(|c| (*c, d + 1)));
+            }
+        }
+        most
+    }
+
+    fn subtree(&self, id: u32) -> Vec<u32> {
+        let mut out = Vec::new();
+        let mut stack = vec![id];
+        while let Some(x) = stack.pop() {
+            out.push(x);
+            if let Some(n) = self.nodes.get(&x) {
+                stack.extend(n.children.iter().copied());
+            }
+        }
+        out
+    }
+
+    fn unlink(&mut self, id: u32) {
+        let parent = self.nodes.get(&id).map_or(0, |n| n.parent);
+        if let Some(p) = self.nodes.get_mut(&parent) {
+            p.children.retain(|c| *c != id);
+        }
+        if let Some(n) = self.nodes.get_mut(&id) {
+            n.parent = 0;
+        }
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn apply(
+        &mut self,
+        op: &Op<'_>,
+        grants: Grants,
+        src: &dyn Fn(&str) -> R,
+        gone: &mut HashSet<u32>,
+        out: &mut Vec<Change>,
+    ) -> R {
+        match *op {
+            Op::Style(sid, def) => {
+                if self.styles.contains(&sid) {
+                    return Err(format!("style {sid} is defined already: a style never changes (define another)"));
+                }
+                if self.styles.len() >= caps::STYLES {
+                    return Err(format!("a mod defines at most {} styles", caps::STYLES));
+                }
+                let bytes = serde_json::to_string(def).map_or(usize::MAX, |s| s.len());
+                if bytes > caps::STYLE_BYTES {
+                    return Err(format!("a style's definition is at most {} bytes of JSON", caps::STYLE_BYTES));
+                }
+                let d = style::parse_def(def)?;
+                self.styles.insert(sid);
+                out.push(Change::Style(sid, Arc::new(d)));
+            }
+            Op::Create(id, kind, props) => {
+                if self.nodes.contains_key(&id) {
+                    return Err(format!("node {id} is there already"));
+                }
+                if gone.contains(&id) {
+                    return Err(format!("node {id} was removed in this batch: its id is free from the next"));
+                }
+                if self.nodes.len() >= caps::NODES {
+                    return Err(format!("a mod has at most {} nodes", caps::NODES));
+                }
+                let mut p = NodeProps::default();
+                if let Some(o) = props {
+                    p.apply(kind, o, src)?;
+                }
+                let p = Arc::new(p);
+                self.nodes.insert(
+                    id,
+                    Node { kind, parent: 0, children: Vec::new(), props: Arc::clone(&p), mount: None, draw: None },
+                );
+                out.push(Change::Create(id, kind, p));
+            }
+            Op::Set(id, props) => {
+                let n = self.get(id)?;
+                let mut p = (*n.props).clone();
+                p.apply(n.kind, props, src)?;
+                let p = Arc::new(p);
+                if let Some(n) = self.nodes.get_mut(&id) {
+                    n.props = Arc::clone(&p);
+                }
+                out.push(Change::Props(id, p));
+            }
+            Op::Text(id, t) => {
+                if self.get(id)?.kind != Kind::Text {
+                    return Err(format!("node {id} is no Text"));
+                }
+                out.push(Change::Text(id, Arc::from(t)));
+            }
+            Op::Insert { parent, id, before } => {
+                let pk = self.get(parent)?.kind;
+                if !pk.has_children() {
+                    return Err(format!("a {} holds no children", pk.name()));
+                }
+                if self.get(id)?.mount.is_some() {
+                    return Err(format!("node {id} is a mounted root: unmount it first"));
+                }
+                // (no cycle: parent is not id nor under it)
+                let mut up = parent;
+                while up != 0 {
+                    if up == id {
+                        return Err(format!("node {id} would be inside itself"));
+                    }
+                    up = self.nodes.get(&up).map_or(0, |n| n.parent);
+                }
+                if before != 0 {
+                    if before == id {
+                        return Err("a node goes before another, not before itself".into());
+                    }
+                    if self.get(before)?.parent != parent {
+                        return Err(format!("node {before} is no child of {parent}"));
+                    }
+                }
+                if self.depth_above(parent) + self.height(id) > caps::DEPTH {
+                    return Err(format!("a tree is at most {} deep", caps::DEPTH));
+                }
+                self.unlink(id);
+                if let Some(n) = self.nodes.get_mut(&id) {
+                    n.parent = parent;
+                }
+                if let Some(p) = self.nodes.get_mut(&parent) {
+                    let at = if before == 0 { None } else { p.children.iter().position(|c| *c == before) };
+                    match at {
+                        Some(i) => p.children.insert(i, id),
+                        None => p.children.push(id),
+                    }
+                }
+                out.push(Change::Insert { parent, id, before });
+            }
+            Op::Remove(id) => {
+                self.get(id)?;
+                self.unlink(id);
+                for x in self.subtree(id) {
+                    self.nodes.remove(&x);
+                    gone.insert(x);
+                }
+                out.push(Change::Remove(id));
+            }
+            Op::Reset => {
+                gone.extend(self.nodes.keys().copied());
+                self.nodes.clear();
+                self.styles.clear();
+                out.push(Change::Reset);
+            }
+            Op::Mount(id, surface) => {
+                if !grants.allows(surface) {
+                    return Err(format!(
+                        "a {} root needs the permission \"{}\"",
+                        surface_name(surface),
+                        surface.permission()
+                    ));
+                }
+                let n = self.get(id)?;
+                if n.parent != 0 {
+                    return Err(format!("node {id} is inside another: only a root is mounted"));
+                }
+                if matches!(surface, Surface::Window { .. }) && n.kind != Kind::Window {
+                    return Err("a window's root is a Window".into());
+                }
+                let count = |f: &dyn Fn(Surface) -> bool| self.mounts().filter(|(m, s)| *m != id && f(*s)).count();
+                let (most, many) = match surface {
+                    Surface::Window { .. } => (caps::WINDOWS, count(&|s| matches!(s, Surface::Window { .. }))),
+                    Surface::Hud { .. } => (caps::HUD_ROOTS, count(&|s| matches!(s, Surface::Hud { .. }))),
+                    Surface::Settings => (1, count(&|s| s == Surface::Settings)),
+                    Surface::Debug => (1, count(&|s| s == Surface::Debug)),
+                };
+                if many >= most {
+                    return Err(format!("a mod has at most {most} {} mounted", surface_name(surface)));
+                }
+                if let Some(n) = self.nodes.get_mut(&id) {
+                    n.mount = Some(surface);
+                }
+                out.push(Change::Mount(id, surface));
+            }
+            Op::Unmount(id) => {
+                if self.get(id)?.mount.is_none() {
+                    return Err(format!("node {id} is not mounted"));
+                }
+                if let Some(n) = self.nodes.get_mut(&id) {
+                    n.mount = None;
+                }
+                out.push(Change::Unmount(id));
+            }
+            Op::Draw(id, cmds) => {
+                if self.get(id)?.kind != Kind::Canvas {
+                    return Err(format!("node {id} is no Canvas"));
+                }
+                let list = Arc::new(canvas::parse(cmds)?);
+                for s in list.images() {
+                    src(s).map_err(|e| format!("an image's src: {e}"))?;
+                }
+                if let Some(n) = self.nodes.get_mut(&id) {
+                    n.draw = Some(Arc::clone(&list));
+                }
+                out.push(Change::Draw(id, list));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn surface_name(s: Surface) -> &'static str {
+    match s {
+        Surface::Hud { .. } => "HUD",
+        Surface::Window { .. } => "window",
+        Surface::Settings => "settings page",
+        Surface::Debug => "debug page",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    const ALL: Grants = Grants { hud: true, window: true, settings: true };
+
+    fn ok(_: &str) -> R {
+        Ok(())
+    }
+
+    #[test]
+    fn a_batch_is_kept_whole_or_not_at_all() {
+        let mut s = Shadow::default();
+        let ch = s
+            .commit(
+                &json!([
+                    ["create", 1, "Box", null],
+                    ["create", 2, "Text", null],
+                    ["insert", 1, 2, 0],
+                    ["text", 2, "hi"],
+                    ["mount", 1, "hud", null]
+                ]),
+                ALL,
+                &ok,
+            )
+            .unwrap();
+        assert_eq!(ch.len(), 5);
+        assert_eq!(s.len(), 2);
+        let e = s.commit(&json!([["create", 3, "Box", null], ["insert", 2, 3, 0]]), ALL, &ok).unwrap_err();
+        assert_eq!(e.at, 1);
+        assert!(e.why.contains("holds no children"));
+        assert_eq!(s.len(), 2, "the refused batch made nothing");
+    }
+
+    #[test]
+    fn cycles_mounts_and_permissions_are_refused() {
+        let mut s = Shadow::default();
+        s.commit(&json!([["create", 1, "Box", null], ["create", 2, "Box", null], ["insert", 1, 2, 0]]), ALL, &ok)
+            .unwrap();
+        assert!(s.commit(&json!([["insert", 2, 1, 0]]), ALL, &ok).unwrap_err().why.contains("inside itself"));
+        assert!(s.commit(&json!([["mount", 2, "hud", null]]), ALL, &ok).unwrap_err().why.contains("only a root"));
+        assert!(s.commit(&json!([["mount", 1, "window", null]]), ALL, &ok).unwrap_err().why.contains("is a Window"));
+        let none = Grants::default();
+        assert!(s.commit(&json!([["mount", 1, "hud", null]]), none, &ok).unwrap_err().why.contains("\"ui.hud\""));
+    }
+
+    #[test]
+    fn an_id_removed_is_free_only_in_a_later_batch_and_styles_never_change() {
+        let mut s = Shadow::default();
+        s.commit(&json!([["create", 1, "Box", null], ["style", 7, {"padding": 4}]]), ALL, &ok).unwrap();
+        assert!(s.commit(&json!([["remove", 1], ["create", 1, "Box", null]]), ALL, &ok).is_err());
+        s.commit(&json!([["remove", 1]]), ALL, &ok).unwrap();
+        s.commit(&json!([["create", 1, "Box", null]]), ALL, &ok).unwrap();
+        assert!(s.commit(&json!([["style", 7, {"padding": 8}]]), ALL, &ok).unwrap_err().why.contains("never changes"));
+    }
+
+    #[test]
+    fn depth_is_capped() {
+        let mut s = Shadow::default();
+        let mut ops = vec![json!(["create", 1, "Box", null])];
+        for i in 2..=caps::DEPTH + 1 {
+            ops.push(json!(["create", i, "Box", null]));
+            ops.push(json!(["insert", i - 1, i, 0]));
+        }
+        let e = s.commit(&Value::Array(ops), ALL, &ok).unwrap_err();
+        assert!(e.why.contains("deep"));
+    }
+}

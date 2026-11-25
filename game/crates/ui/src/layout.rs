@@ -1,0 +1,467 @@
+//! A root laid out by taffy 0.16: its nodes' resolved styles made taffy's (logical made physical by the node's
+//! direction), the behaviour primitives' own sizes, a Text measured by parley, and the result as boxes in virtual px
+//! from the root's top-left (scrolling is the painter's: [`crate::paint`]).
+//!
+//! A root is laid out again only when it changed (its mod's tree, a state that moves a style, the screen's size): an
+//! idle tree costs nothing here.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use taffy::prelude::*;
+use taffy::style::Overflow;
+use taffy::tree::{LayoutInput, LayoutOutput};
+
+use crate::doc::ModDoc;
+use crate::ops::{Kind, NodeProps};
+use crate::style::{self, Computed, Direction, Inherited, Theme};
+use crate::text::{self, Fonts, TextLayout, TextStyle};
+
+/// A window's title bar, virtual px (the old UI's `kTitleBar`).
+pub const TITLE_BAR: f32 = 54.0;
+/// A Tabs' strip of titles.
+pub const TAB_STRIP: f32 = 52.0;
+/// An input's row.
+pub const ROW: f32 = 60.0;
+/// An input's width with no room given (the menu's column).
+pub const INPUT_W: f32 = 540.0;
+/// A window's width when it gives none.
+pub const WINDOW_W: f32 = 720.0;
+/// A window's padding when its style gives none.
+pub const WINDOW_PAD: f32 = 24.0;
+
+/// A Text's shaped layout, kept while its text, its style and the scale are the same.
+#[derive(Debug)]
+pub struct TextEntry {
+    /// Its text.
+    pub text: Arc<str>,
+    /// Its style.
+    pub style: TextStyle,
+    /// The scale it was shaped at.
+    pub scale: f32,
+    /// The layout.
+    pub layout: TextLayout,
+}
+
+/// The Texts' layouts by (mod serial, node id).
+pub type TextCache = HashMap<(u32, u32), TextEntry>;
+
+/// One node laid out.
+#[derive(Debug, Clone)]
+pub struct Laid {
+    /// The mod's id of it.
+    pub id: u32,
+    /// Its kind.
+    pub kind: Kind,
+    /// Its parent's index in [`RootLayout::nodes`] (`usize::MAX`: the root).
+    pub parent: usize,
+    /// Its box: x, y, width, height, virtual px from the root's top-left, not scrolled.
+    pub rect: [f32; 4],
+    /// Its content's size (a Scroll's, a List's: what scrolls).
+    pub content: [f32; 2],
+    /// Its border's widths as laid out: left, right, top, bottom, virtual px.
+    pub border: [f32; 4],
+    /// Its padding as laid out, likewise.
+    pub padding: [f32; 4],
+    /// Its style, resolved.
+    pub computed: Arc<Computed>,
+    /// What it inherited.
+    pub inh: Inherited,
+    /// Its state bits as laid out.
+    pub state: u8,
+    /// Its props.
+    pub props: Arc<NodeProps>,
+}
+
+/// A root laid out: its nodes, parents before children.
+#[derive(Debug, Clone, Default)]
+pub struct RootLayout {
+    /// The nodes, in paint order.
+    pub nodes: Vec<Laid>,
+    /// Each node's index by id.
+    pub index: HashMap<u32, usize>,
+    /// The root's size.
+    pub size: [f32; 2],
+}
+
+/// What a layout reads besides the tree.
+pub struct LayoutCx<'a> {
+    /// The theme.
+    pub theme: &'a Theme,
+    /// The fonts.
+    pub fonts: &'a mut Fonts,
+    /// The Texts' layouts.
+    pub texts: &'a mut TextCache,
+    /// Target px per virtual px.
+    pub scale: f32,
+    /// A node's state bits (hover, focus, press, selected; disabled comes from its props).
+    pub state: &'a dyn Fn(u32) -> u8,
+    /// The tab a Tabs shows.
+    pub tab: &'a dyn Fn(u32, &NodeProps) -> u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Measure {
+    Text(u32),
+    Fixed(f32, f32),
+}
+
+/// A resolved style as taffy lays a node of `kind` out with it: its own `Style`, the direction it inherits, and the
+/// primitives' own needs (what scrolls overflows, a window's padding when it gives none).
+#[must_use]
+pub fn taffy_style(c: &Computed, rtl: bool, kind: Kind) -> Style {
+    let mut s = c.layout.clone();
+    s.direction = if rtl { taffy::style::Direction::Rtl } else { taffy::style::Direction::Ltr };
+    s.scrollbar_width = 0.0;
+    match kind {
+        Kind::Scroll | Kind::List => s.overflow = taffy::geometry::Point { x: Overflow::Scroll, y: Overflow::Scroll },
+        Kind::Window if s.padding == Rect::zero() => {
+            s.padding = Rect {
+                left: length(WINDOW_PAD),
+                right: length(WINDOW_PAD),
+                top: length(WINDOW_PAD),
+                bottom: length(WINDOW_PAD),
+            };
+        }
+        _ => {}
+    }
+    s
+}
+
+/// A Text's style from what it inherited (parley's properties, as `text::layout` takes them).
+#[must_use]
+pub fn text_style(inh: &Inherited, props: &NodeProps) -> TextStyle {
+    let rtl = inh.direction == Direction::Rtl;
+    TextStyle {
+        size: inh.font_size,
+        weight: inh.font_weight,
+        line_height: inh.line_height,
+        align: match inh.align {
+            parley::Alignment::Start => text::TextAlign::Start,
+            parley::Alignment::End => text::TextAlign::End,
+            parley::Alignment::Center => text::TextAlign::Center,
+            parley::Alignment::Justify => text::TextAlign::Justify,
+            parley::Alignment::Left => {
+                if rtl {
+                    text::TextAlign::End
+                } else {
+                    text::TextAlign::Start
+                }
+            }
+            parley::Alignment::Right => {
+                if rtl {
+                    text::TextAlign::Start
+                } else {
+                    text::TextAlign::End
+                }
+            }
+        },
+        wrap: inh.wrap,
+        rtl,
+        max_lines: props.max_lines,
+        italic: inh.italic,
+        letter_spacing: inh.letter_spacing,
+        word_spacing: inh.word_spacing,
+    }
+}
+
+/// A root's taffy tree, kept between layouts (bevy_ui's way): each layout walks the root's nodes and gives taffy only what
+/// changed (a node's style, its measure, its children), so taffy's caches keep every clean subtree's sizes and a change
+/// lays out only the path from it to the root.
+pub struct RootTree {
+    tree: TaffyTree<Measure>,
+    ids: HashMap<u32, NodeId>,
+    /// Styles given to taffy since it was made, and those it already had (the metrics).
+    pub styles_set: u64,
+}
+
+impl Default for RootTree {
+    fn default() -> Self {
+        Self { tree: TaffyTree::new(), ids: HashMap::new(), styles_set: 0 }
+    }
+}
+
+impl std::fmt::Debug for RootTree {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RootTree").field("nodes", &self.ids.len()).field("styles_set", &self.styles_set).finish()
+    }
+}
+
+/// What a parent asks of a child's place.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Placed {
+    /// As its style says.
+    Own,
+    /// Not laid out (a Tabs' panel not shown).
+    Hidden,
+    /// A List's item: at `top`, `height` high, across the List whole.
+    Item(f32, f32),
+}
+
+struct Build<'d, 'c, 'x, 'r> {
+    doc: &'d mut ModDoc,
+    cx: &'c mut LayoutCx<'x>,
+    rt: &'r mut RootTree,
+    seen: std::collections::HashSet<u32>,
+    order: Vec<Item>,
+}
+
+struct Item {
+    nid: NodeId,
+    id: u32,
+    kind: Kind,
+    parent: usize,
+    computed: Arc<Computed>,
+    inh: Inherited,
+    state: u8,
+    props: Arc<NodeProps>,
+}
+
+impl Build<'_, '_, '_, '_> {
+    #[allow(clippy::too_many_lines)]
+    fn node(
+        &mut self,
+        id: u32,
+        parent: usize,
+        inh: &Inherited,
+        up: u8,
+        depth: usize,
+        placed: Placed,
+    ) -> Option<NodeId> {
+        let n = self.doc.nodes.get(&id)?.clone();
+        let theme = self.cx.theme;
+        let disabled = if n.props.disabled { style::state::DISABLED } else { 0 };
+        let selected = if n.props.selected { style::state::SELECTED } else { 0 };
+        // (a node inside a Pressable is in its states too: its state blocks apply through it)
+        let state = (self.cx.state)(id) | disabled | selected | up;
+        let down = if n.kind == Kind::Pressable { state } else { up };
+        let empty: Arc<[u32]> = Arc::from([]);
+        let ids = n.props.style.clone().unwrap_or(empty);
+        let computed = self.doc.styles.resolve(&ids, state, theme);
+        let mine = inh.child(&computed);
+        let rtl = mine.direction == Direction::Rtl;
+        let mut s = taffy_style(&computed, rtl, n.kind);
+        let at = self.order.len();
+        let p = &n.props;
+        let mut measure = None;
+        match n.kind {
+            Kind::Text => {
+                let ts = text_style(&mine, p);
+                let key = (self.doc.serial, id);
+                let scale = self.cx.scale;
+                let fresh = self
+                    .cx
+                    .texts
+                    .get(&key)
+                    .is_none_or(|e| e.text != n.text || e.style != ts || (e.scale - scale).abs() > f32::EPSILON);
+                if fresh {
+                    let layout = text::layout(self.cx.fonts, &n.text, &ts, scale);
+                    self.cx.texts.insert(key, TextEntry { text: Arc::clone(&n.text), style: ts, scale, layout });
+                    if let Some(nid) = self.rt.ids.get(&id) {
+                        let _ = self.rt.tree.mark_dirty(*nid); // (its measure's answer changed)
+                    }
+                }
+                measure = Some(Measure::Text(id));
+            }
+            Kind::Image => {
+                let (w, h) = p
+                    .src
+                    .as_ref()
+                    .and_then(|s| self.doc.images.get(s))
+                    .map_or((64.0, 64.0), |i| (u16_f32(i.width), u16_f32(i.height)));
+                if s.aspect_ratio.is_none() && h > 0.0 {
+                    s.aspect_ratio = Some(w / h);
+                }
+                measure = Some(Measure::Fixed(w, h));
+            }
+            Kind::Icon => measure = Some(Measure::Fixed(mine.font_size, mine.font_size)),
+            Kind::Slider | Kind::Choice | Kind::Keybind | Kind::TextInput => {
+                let h = if p.multiline { 3.0 * ROW } else { ROW };
+                measure = Some(Measure::Fixed(INPUT_W, h));
+            }
+            Kind::ButtonPrompt => measure = Some(Measure::Fixed(mine.font_size * 1.6, mine.font_size * 1.5)),
+            Kind::Canvas => measure = Some(Measure::Fixed(0.0, 0.0)),
+            Kind::Window => {
+                s.padding.top = top_plus(&s, TITLE_BAR);
+                if s.size.width.is_auto() {
+                    s.size.width = Dimension::length(p.width.unwrap_or(WINDOW_W));
+                }
+                if s.size.height.is_auto()
+                    && let Some(h) = p.height
+                {
+                    s.size.height = Dimension::length(h + TITLE_BAR);
+                }
+            }
+            Kind::Tabs => s.padding.top = top_plus(&s, TAB_STRIP),
+            Kind::List => {
+                if s.size.height.is_auto() {
+                    #[allow(clippy::cast_precision_loss)]
+                    let all = p.count as f32 * p.item_size;
+                    s.size.height = Dimension::length(all.min(480.0));
+                }
+            }
+            _ => {}
+        }
+        match placed {
+            Placed::Own => {}
+            Placed::Hidden => s.display = Display::None,
+            Placed::Item(top, h) => {
+                s.position = Position::Absolute;
+                s.inset = Rect { top: length(top), left: length(0.0), right: length(0.0), bottom: auto() };
+                s.size.height = Dimension::length(h);
+            }
+        }
+        self.seen.insert(id);
+        let me = if let Some(&nid) = self.rt.ids.get(&id) {
+            if self.rt.tree.style(nid).ok() != Some(&s) {
+                self.rt.styles_set += 1;
+                let _ = self.rt.tree.set_style(nid, s);
+            }
+            if self.rt.tree.get_node_context(nid).copied() != measure {
+                let _ = self.rt.tree.set_node_context(nid, measure);
+            }
+            nid
+        } else {
+            self.rt.styles_set += 1;
+            let nid = match measure {
+                Some(m) => self.rt.tree.new_leaf_with_context(s, m).ok()?,
+                None => self.rt.tree.new_leaf(s).ok()?,
+            };
+            self.rt.ids.insert(id, nid);
+            nid
+        };
+        self.order.push(Item {
+            nid: me,
+            id,
+            kind: n.kind,
+            parent,
+            computed: Arc::clone(&computed),
+            inh: mine,
+            state,
+            props: Arc::clone(&n.props),
+        });
+        if n.kind.has_children() && depth < crate::caps::DEPTH {
+            let shown = if n.kind == Kind::Tabs { Some((self.cx.tab)(id, p)) } else { None };
+            let mut kids = Vec::with_capacity(n.children.len());
+            for (k, c) in n.children.iter().enumerate() {
+                let place = if let Some(t) = shown {
+                    if usize::try_from(t).ok() == Some(k) { Placed::Own } else { Placed::Hidden }
+                } else if n.kind == Kind::List {
+                    // (item `first + k` at its place along the list, across it whole)
+                    #[allow(clippy::cast_precision_loss)]
+                    let top = (p.first as f32 + k as f32) * p.item_size;
+                    Placed::Item(top, p.item_size)
+                } else {
+                    Placed::Own
+                };
+                let Some(cn) = self.node(*c, at, &mine, down, depth + 1, place) else { continue };
+                kids.push(cn);
+            }
+            if self.rt.tree.children(me).ok().as_deref() != Some(&kids[..]) {
+                let _ = self.rt.tree.set_children(me, &kids);
+            }
+        } else if self.rt.tree.child_count(me) > 0 {
+            let _ = self.rt.tree.set_children(me, &[]);
+        }
+        Some(me)
+    }
+}
+
+/// A node's top padding with `v` more above it: a window's title bar, a Tabs' strip.
+fn top_plus(s: &Style, v: f32) -> LengthPercentage {
+    let top = match s.padding.top.expand() {
+        taffy::style::ExpandedLengthPercentage::Length(px) => px,
+        _ => 0.0,
+    };
+    LengthPercentage::length(top + v)
+}
+
+#[allow(clippy::cast_precision_loss)]
+fn u16_f32(v: u32) -> f32 {
+    v as f32
+}
+
+/// The root `root` of `doc` laid out with `avail` of room (virtual px; `None`: as large as it wants).
+pub fn layout_root(
+    doc: &mut ModDoc,
+    root: u32,
+    avail: [Option<f32>; 2],
+    cx: &mut LayoutCx<'_>,
+    rt: &mut RootTree,
+) -> RootLayout {
+    let inh = Inherited::root(cx.theme);
+    let serial = doc.serial;
+    let mut b = Build { doc, cx, rt, seen: std::collections::HashSet::new(), order: Vec::new() };
+    let Some(top) = b.node(root, usize::MAX, &inh, 0, 1, Placed::Own) else {
+        return RootLayout::default();
+    };
+    let room = |a: Option<f32>| a.map_or(AvailableSpace::MaxContent, AvailableSpace::Definite);
+    let space = Size { width: room(avail[0]), height: room(avail[1]) };
+    let Build { order, cx, rt, seen, .. } = b;
+    // (what is no longer in the root let go of)
+    let tree = &mut rt.tree;
+    rt.ids.retain(|id, nid| {
+        let keep = seen.contains(id);
+        if !keep {
+            let _ = tree.remove(*nid);
+        }
+        keep
+    });
+    let texts = &mut *cx.texts;
+    let measure = |input: LayoutInput, _: NodeId, ctx: Option<&mut Measure>, style: &Style| -> LayoutOutput {
+        let m = ctx.copied();
+        taffy::compute_leaf_layout(
+            input,
+            style,
+            |_, _| 0.0,
+            |known, avail| match m {
+                Some(Measure::Fixed(w, h)) => {
+                    Size { width: known.width.unwrap_or(w), height: known.height.unwrap_or(h) }
+                }
+                Some(Measure::Text(id)) => {
+                    let Some(e) = texts.get_mut(&(serial, id)) else { return Size::ZERO };
+                    let max = known.width.or(match avail.width {
+                        AvailableSpace::Definite(w) => Some(w),
+                        AvailableSpace::MinContent => Some(0.0),
+                        AvailableSpace::MaxContent => None,
+                    });
+                    e.layout.break_lines(max);
+                    let (w, h) = e.layout.size();
+                    Size { width: known.width.unwrap_or(w), height: known.height.unwrap_or(h) }
+                }
+                None => Size::ZERO,
+            },
+        )
+    };
+    if tree.compute_layout_with_measure(top, space, measure).is_err() {
+        return RootLayout::default();
+    }
+    let mut out = RootLayout { nodes: Vec::with_capacity(order.len()), index: HashMap::new(), size: [0.0; 2] };
+    for it in order {
+        let l = tree.layout(it.nid).cloned().unwrap_or_default();
+        let (px, py) = if it.parent == usize::MAX {
+            (0.0, 0.0)
+        } else {
+            out.nodes.get(it.parent).map_or((0.0, 0.0), |p| (p.rect[0], p.rect[1]))
+        };
+        let overflow = l.scrollable_overflow_rect.rect();
+        out.index.insert(it.id, out.nodes.len());
+        out.nodes.push(Laid {
+            id: it.id,
+            kind: it.kind,
+            parent: it.parent,
+            rect: [px + l.location.x, py + l.location.y, l.size.width, l.size.height],
+            content: [overflow.right.max(l.size.width), overflow.bottom.max(l.size.height)],
+            border: [l.border.left, l.border.right, l.border.top, l.border.bottom],
+            padding: [l.padding.left, l.padding.right, l.padding.top, l.padding.bottom],
+            computed: it.computed,
+            inh: it.inh,
+            state: it.state,
+            props: it.props,
+        });
+    }
+    if let Some(r) = out.nodes.first() {
+        out.size = [r.rect[2], r.rect[3]];
+    }
+    out
+}

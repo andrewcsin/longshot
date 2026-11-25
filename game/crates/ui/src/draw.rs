@@ -1,0 +1,547 @@
+//! The draw list: the renderer contract (`gpu/vk/ui2_draw.h`, `docs/dev/reference/ui2-draw-list.md`).
+//!
+//! A [`Frame`] is everything a renderer needs to draw the mods' UI for one present, in the target's own pixels: quads
+//! (rounded rects with fills, borders and shadows, glyphs, images), triangle meshes (a Canvas's paths, their edges
+//! anti-aliased by a fringe), clips, and the batches that say what to draw in which order with which texture. Beside
+//! them, what changed of the textures since the last frame the renderer took: the glyph atlas's pages (their dirty
+//! rects, with the pixels) and the images (new ones with their pixels, and those let go).
+//!
+//! Every type here is `#[repr(C)]` and has the same layout as its C twin; [`VERSION`] changes with any of them. A
+//! frame never changes once made and owns everything it points to: the renderer reads it until it asks for the next.
+//!
+//! **Colours** are linear light (Rec. 709 primaries), premultiplied by alpha, 1.0 the paper white: the renderer
+//! encodes them for its target (sRGB, or scaled to the paper white's nits for HDR).
+
+/// `MKW_UI2_VERSION`: the layout of every struct below.
+pub const VERSION: u32 = 1;
+
+/// A quad's kind (`MKW_UI2_QUAD_*`).
+pub mod quad {
+    /// A rounded rect: its fill, and its border inside its edge (`border_width` wide, `border_color`).
+    pub const SHAPE: u32 = 0;
+    /// A rounded rect's shadow: its fill blurred by a Gaussian of `blur` (sigma, px), drawn with an erf.
+    pub const SHADOW: u32 = 1;
+    /// A glyph's coverage: the texture's red (an R8 page) times `color`.
+    pub const MASK: u32 = 2;
+    /// A picture (an image, a colour glyph): the texture's RGBA (sampled linear, then premultiplied) times `color`, cut
+    /// to the radii.
+    pub const IMAGE: u32 = 3;
+}
+
+/// A batch's kind (`MKW_UI2_BATCH_*`).
+pub mod batch {
+    /// `count` quads from `first`, instanced: each is a [`super::Quad`] drawn as a box of two triangles.
+    pub const QUADS: u32 = 0;
+    /// `count` indices from `first` into the vertices: triangles of [`super::Vertex`].
+    pub const MESH: u32 = 1;
+}
+
+/// A texture of a batch (`MkwUi2Batch.texture`): 0 none, an atlas page's id with [`PAGE_BIT`], else an image's id.
+pub const PAGE_BIT: u32 = 1 << 31;
+
+/// An atlas page's format (`MKW_UI2_FORMAT_*`).
+pub mod format {
+    /// One byte a texel: coverage (glyph masks).
+    pub const R8: u32 = 1;
+    /// Four: RGBA, straight alpha, sRGB-encoded bytes the renderer samples as linear and premultiplies (colour glyphs,
+    /// emoji).
+    pub const RGBA8: u32 = 2;
+}
+
+/// One quad (`MkwUi2Quad`, 96 bytes).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Quad {
+    /// Its box, pixels: left, top, right, bottom. A shadow's box is the shape's; the renderer grows it by 3 sigma.
+    pub rect: [f32; 4],
+    /// The texture's part drawn over the box, in texels' fractions: u0, v0, u1, v1 (MASK, IMAGE).
+    pub uv: [f32; 4],
+    /// Its fill (SHAPE, SHADOW), or what the texture is multiplied by (MASK, IMAGE).
+    pub color: [f32; 4],
+    /// Its border's colour (SHAPE).
+    pub border_color: [f32; 4],
+    /// Its corners' radii, pixels: top-left, top-right, bottom-right, bottom-left.
+    pub radii: [f32; 4],
+    /// Its border's width, pixels, inside its box (SHAPE; 0 none).
+    pub border_width: f32,
+    /// A shadow's sigma, pixels (SHADOW).
+    pub blur: f32,
+    /// [`quad`].
+    pub kind: u32,
+    /// The clip it is cut to: an index into [`Frame::clips`] (0: the whole target).
+    pub clip: u32,
+}
+
+/// One vertex of a mesh (`MkwUi2Vertex`, 24 bytes): its place and its colour (the fringe's outer vertices at 0).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Vertex {
+    /// Pixels.
+    pub pos: [f32; 2],
+    /// Linear, premultiplied.
+    pub color: [f32; 4],
+}
+
+/// A clip (`MkwUi2Clip`, 48 bytes): what a quad or a mesh shows of itself. A pixel shows when it is inside `rect` and
+/// inside the rounded rect `round` with `radii` (both pixels; clip 0 is the whole target, all zero).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Clip {
+    /// The intersection of every clip it is inside: left, top, right, bottom (a scissor).
+    pub rect: [f32; 4],
+    /// The innermost rounded clip: left, top, right, bottom (equal to `rect` when it has no radii).
+    pub round: [f32; 4],
+    /// Its corners: top-left, top-right, bottom-right, bottom-left.
+    pub radii: [f32; 4],
+}
+
+/// One batch (`MkwUi2Batch`): drawn in the order given, each over the last.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Batch {
+    /// [`batch`].
+    pub kind: u32,
+    /// [`PAGE_BIT`]: 0, a page, or an image.
+    pub texture: u32,
+    /// Its first quad, or index.
+    pub first: u32,
+    /// How many.
+    pub count: u32,
+    /// A mesh's clip (a quad carries its own).
+    pub clip: u32,
+}
+
+/// An atlas page as the frame lists it (`MkwUi2Page`): every page live, and the part of it that changed.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Page {
+    /// Its id (with [`PAGE_BIT`] in a batch's texture). An id is never given to another page while the renderer may
+    /// hold it: a page let go is listed in [`Frame::dropped_pages`] first.
+    pub id: u32,
+    /// [`format`].
+    pub format: u32,
+    /// Texels across.
+    pub width: u32,
+    /// Texels down.
+    pub height: u32,
+    /// What changed since the last frame the renderer took: x, y, width, height (width 0: nothing).
+    pub dirty: [u32; 4],
+    /// The dirty rect's texels, rows top first, `dirty[2] * bytes a texel` a row (null with no dirty rect). The page
+    /// is new to the renderer when its dirty rect is the whole page and `fresh` is 1.
+    pub pixels: *const u8,
+    /// 1: made since the last frame taken (create the texture), 0: known.
+    pub fresh: u32,
+    /// Reserved, 0.
+    pub pad: u32,
+}
+
+/// An image as the frame lists it (`MkwUi2Image`): every image live.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Image {
+    /// Its id (a batch's texture), never 0 and never with [`PAGE_BIT`], never used again in a run.
+    pub id: u32,
+    /// Texels across.
+    pub width: u32,
+    /// Texels down.
+    pub height: u32,
+    /// 1: new since the last frame taken (upload `rgba`), 0: known (`rgba` null).
+    pub fresh: u32,
+    /// `width * height * 4` bytes, RGBA8, straight alpha, sRGB-encoded, rows top first (fresh only).
+    pub rgba: *const u8,
+}
+
+/// One frame of the mods' UI (`MkwUi2Frame`): the renderer's from `game_ui2_present` until its next call. Its pointers
+/// first, then their counts.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct FrameC {
+    /// [`VERSION`].
+    pub version: u32,
+    /// The target it was laid out for, pixels.
+    pub width: u32,
+    /// Likewise.
+    pub height: u32,
+    /// 1: the lists are those of the last frame taken (what the renderer uploaded for them may be drawn again), 0: new.
+    pub same: u32,
+    /// Changes with every new list.
+    pub serial: u64,
+    /// The quads.
+    pub quads: *const Quad,
+    /// The meshes' vertices.
+    pub vertices: *const Vertex,
+    /// The meshes' indices into `vertices`.
+    pub indices: *const u32,
+    /// The clips, clip 0 the whole target.
+    pub clips: *const Clip,
+    /// The batches, in order.
+    pub batches: *const Batch,
+    /// The pages live.
+    pub pages: *const Page,
+    /// Pages let go since the last frame taken: destroy their textures once no present in flight samples them.
+    pub dropped_pages: *const u32,
+    /// The images live.
+    pub images: *const Image,
+    /// Images let go since the last frame taken.
+    pub dropped_images: *const u32,
+    /// How many quads.
+    pub nquads: u32,
+    /// Vertices.
+    pub nvertices: u32,
+    /// Indices.
+    pub nindices: u32,
+    /// Clips.
+    pub nclips: u32,
+    /// Batches.
+    pub nbatches: u32,
+    /// Pages.
+    pub npages: u32,
+    /// Pages let go.
+    pub ndropped_pages: u32,
+    /// Images.
+    pub nimages: u32,
+    /// Images let go.
+    pub ndropped_images: u32,
+    /// Reserved, 0.
+    pub pad: u32,
+}
+
+/// A texture a quad or a mesh samples.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Texture {
+    /// None: a shape, a shadow, a mesh.
+    #[default]
+    None,
+    /// An atlas page, by id.
+    Page(u32),
+    /// An image, by id.
+    Image(u32),
+}
+
+impl Texture {
+    /// Its number in [`Batch::texture`].
+    #[must_use]
+    pub fn code(self) -> u32 {
+        match self {
+            Texture::None => 0,
+            Texture::Page(p) => PAGE_BIT | p,
+            Texture::Image(i) => i,
+        }
+    }
+}
+
+/// A part of a draw list: one root's, cached until the root changes. Its clips are its own (0 the whole target);
+/// [`Frame::push_list`] renumbers them.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DrawList {
+    /// Quads.
+    pub quads: Vec<Quad>,
+    /// Mesh vertices.
+    pub vertices: Vec<Vertex>,
+    /// Mesh indices, into `vertices`.
+    pub indices: Vec<u32>,
+    /// Clips, the first the whole target.
+    pub clips: Vec<Clip>,
+    /// Batches.
+    pub batches: Vec<Batch>,
+    /// The pages and images it samples (so the frame keeps them).
+    pub textures: Vec<Texture>,
+}
+
+impl DrawList {
+    /// An empty list (its clip 0 the whole target).
+    #[must_use]
+    pub fn new() -> Self {
+        Self { clips: vec![Clip::default()], ..Self::default() }
+    }
+
+    /// Nothing is drawn.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.batches.is_empty()
+    }
+
+    /// A clip added: the rounded rect `round` with `radii`, inside `parent` (an index of this list's). Its index.
+    pub fn clip(&mut self, parent: u32, round: [f32; 4], radii: [f32; 4]) -> u32 {
+        let p = self.clips.get(parent as usize).copied().unwrap_or_default();
+        let rect = if parent == 0 { round } else { intersect(p.rect, round) };
+        let rounded = radii.iter().any(|r| *r > 0.0);
+        let c = if rounded || parent == 0 {
+            Clip { rect, round: if rounded { round } else { rect }, radii }
+        } else {
+            // (a square clip inside a rounded one keeps the rounded one's corners: what of it bites still bites)
+            Clip { rect, round: p.round, radii: p.radii }
+        };
+        let i = u32::try_from(self.clips.len()).unwrap_or(u32::MAX);
+        self.clips.push(c);
+        i
+    }
+
+    /// A quad drawn with `texture`.
+    pub fn quad(&mut self, q: Quad, texture: Texture) {
+        let at = u32::try_from(self.quads.len()).unwrap_or(u32::MAX);
+        self.quads.push(q);
+        if texture != Texture::None && !self.textures.contains(&texture) {
+            self.textures.push(texture);
+        }
+        if let Some(b) = self.batches.last_mut()
+            && b.kind == batch::QUADS
+            && (texture == Texture::None || b.texture == 0 || b.texture == texture.code())
+        {
+            if texture != Texture::None {
+                b.texture = texture.code();
+            }
+            b.count += 1;
+            return;
+        }
+        self.batches.push(Batch { kind: batch::QUADS, texture: texture.code(), first: at, count: 1, clip: 0 });
+    }
+
+    /// Triangles: `vertices` and `indices` into them, cut to `clip`.
+    pub fn mesh(&mut self, vertices: &[Vertex], indices: &[u32], clip: u32) {
+        if indices.is_empty() {
+            return;
+        }
+        let base = u32::try_from(self.vertices.len()).unwrap_or(u32::MAX);
+        let first = u32::try_from(self.indices.len()).unwrap_or(u32::MAX);
+        self.vertices.extend_from_slice(vertices);
+        self.indices.extend(indices.iter().map(|i| i.saturating_add(base)));
+        let count = u32::try_from(indices.len()).unwrap_or(u32::MAX);
+        if let Some(b) = self.batches.last_mut()
+            && b.kind == batch::MESH
+            && b.clip == clip
+            && b.first + b.count == first
+        {
+            b.count += count;
+            return;
+        }
+        self.batches.push(Batch { kind: batch::MESH, texture: 0, first, count, clip });
+    }
+}
+
+/// `a` and `b` (left, top, right, bottom) intersected; empty when they miss.
+#[must_use]
+pub fn intersect(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    let l = a[0].max(b[0]);
+    let t = a[1].max(b[1]);
+    let r = a[2].min(b[2]).max(l);
+    let bt = a[3].min(b[3]).max(t);
+    [l, t, r, bt]
+}
+
+/// A page of the atlas as a frame has it: what [`Page`] says, with its dirty texels by value.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PageInfo {
+    /// [`Page::id`].
+    pub id: u32,
+    /// [`format`].
+    pub format: u32,
+    /// Texels across.
+    pub width: u32,
+    /// Texels down.
+    pub height: u32,
+    /// What changed since the last frame taken: x, y, width, height (width 0: nothing).
+    pub dirty: [u32; 4],
+    /// The dirty rect's texels, tightly packed.
+    pub pixels: Vec<u8>,
+    /// New since the last frame taken.
+    pub fresh: bool,
+}
+
+/// An image as a frame has it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ImageInfo {
+    /// [`Image::id`].
+    pub id: u32,
+    /// Texels across.
+    pub width: u32,
+    /// Texels down.
+    pub height: u32,
+    /// Its pixels when new since the last frame taken (RGBA8, straight alpha, sRGB-encoded).
+    pub fresh: Option<std::sync::Arc<[u8]>>,
+}
+
+/// A whole frame: every root's list, and what changed of the textures. Plain data the UI thread makes and hands over
+/// whole; [`Frame::view`] gives the renderer its C view.
+#[derive(Debug, Clone, Default)]
+pub struct Frame {
+    /// The target, pixels.
+    pub width: u32,
+    /// Likewise.
+    pub height: u32,
+    /// Its lists' serial.
+    pub serial: u64,
+    /// The lists are those of the last frame taken.
+    pub same: bool,
+    /// Every root's list, one after another.
+    pub list: DrawList,
+    /// The pages live, with their dirty rects.
+    pub pages: Vec<PageInfo>,
+    /// Pages let go since the last frame taken.
+    pub dropped_pages: Vec<u32>,
+    /// The images live.
+    pub images: Vec<ImageInfo>,
+    /// Images let go since the last frame taken.
+    pub dropped_images: Vec<u32>,
+}
+
+/// A frame's C view: [`FrameC`] and the arrays it points to that are not the frame's own. Valid while the frame it
+/// was made from lives unchanged; the presenting thread keeps the two together.
+#[derive(Debug)]
+pub struct FrameView {
+    /// The block the renderer reads.
+    pub c: FrameC,
+    // (the arrays `c.pages` and `c.images` point into: held, never read here)
+    #[allow(dead_code)]
+    pages: Vec<Page>,
+    #[allow(dead_code)]
+    images: Vec<Image>,
+}
+
+impl FrameView {
+    /// `c`'s address, for the renderer.
+    #[must_use]
+    pub fn as_ptr(&self) -> *const FrameC {
+        &raw const self.c
+    }
+}
+
+impl Frame {
+    /// A root's list appended, its clips and indices renumbered.
+    pub fn push_list(&mut self, l: &DrawList) {
+        if self.list.clips.is_empty() {
+            self.list.clips.push(Clip::default());
+        }
+        let clip0 = u32::try_from(self.list.clips.len()).unwrap_or(u32::MAX) - 1;
+        let quad0 = u32::try_from(self.list.quads.len()).unwrap_or(u32::MAX);
+        let vert0 = u32::try_from(self.list.vertices.len()).unwrap_or(u32::MAX);
+        let idx0 = u32::try_from(self.list.indices.len()).unwrap_or(u32::MAX);
+        let re = |c: u32| if c == 0 { 0 } else { c.saturating_add(clip0) };
+        self.list.clips.extend(l.clips.iter().skip(1).copied());
+        self.list.quads.extend(l.quads.iter().map(|q| Quad { clip: re(q.clip), ..*q }));
+        self.list.vertices.extend_from_slice(&l.vertices);
+        self.list.indices.extend(l.indices.iter().map(|i| i.saturating_add(vert0)));
+        for b in &l.batches {
+            let first = b.first.saturating_add(if b.kind == batch::QUADS { quad0 } else { idx0 });
+            self.list.batches.push(Batch { first, clip: re(b.clip), ..*b });
+        }
+        for t in &l.textures {
+            if !self.list.textures.contains(t) {
+                self.list.textures.push(*t);
+            }
+        }
+    }
+
+    /// The C view of it: valid while `self` lives and is not changed.
+    #[must_use]
+    pub fn view(&self) -> FrameView {
+        let n = |len: usize| u32::try_from(len).unwrap_or(u32::MAX);
+        let pages: Vec<Page> = self
+            .pages
+            .iter()
+            .map(|p| Page {
+                id: p.id,
+                format: p.format,
+                width: p.width,
+                height: p.height,
+                dirty: p.dirty,
+                pixels: if p.dirty[2] == 0 { std::ptr::null() } else { p.pixels.as_ptr() },
+                fresh: u32::from(p.fresh),
+                pad: 0,
+            })
+            .collect();
+        let images: Vec<Image> = self
+            .images
+            .iter()
+            .map(|i| Image {
+                id: i.id,
+                width: i.width,
+                height: i.height,
+                fresh: u32::from(i.fresh.is_some()),
+                rgba: i.fresh.as_ref().map_or(std::ptr::null(), |p| p.as_ptr()),
+            })
+            .collect();
+        let c = FrameC {
+            version: VERSION,
+            width: self.width,
+            height: self.height,
+            same: u32::from(self.same),
+            serial: self.serial,
+            quads: self.list.quads.as_ptr(),
+            vertices: self.list.vertices.as_ptr(),
+            indices: self.list.indices.as_ptr(),
+            clips: self.list.clips.as_ptr(),
+            batches: self.list.batches.as_ptr(),
+            pages: pages.as_ptr(),
+            dropped_pages: self.dropped_pages.as_ptr(),
+            images: images.as_ptr(),
+            dropped_images: self.dropped_images.as_ptr(),
+            nquads: n(self.list.quads.len()),
+            nvertices: n(self.list.vertices.len()),
+            nindices: n(self.list.indices.len()),
+            nclips: n(self.list.clips.len()),
+            nbatches: n(self.list.batches.len()),
+            npages: n(pages.len()),
+            ndropped_pages: n(self.dropped_pages.len()),
+            nimages: n(images.len()),
+            ndropped_images: n(self.dropped_images.len()),
+            pad: 0,
+        };
+        FrameView { c, pages, images }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_c_twins_keep_their_sizes() {
+        assert_eq!(size_of::<Quad>(), 96);
+        assert_eq!(size_of::<Vertex>(), 24);
+        assert_eq!(size_of::<Clip>(), 48);
+        assert_eq!(size_of::<Batch>(), 20);
+        assert_eq!(size_of::<Page>(), 48);
+        assert_eq!(size_of::<Image>(), 24);
+        assert_eq!(size_of::<FrameC>(), 24 + 9 * 8 + 10 * 4);
+    }
+
+    #[test]
+    fn quads_share_a_batch_until_their_textures_differ() {
+        let mut l = DrawList::new();
+        l.quad(Quad::default(), Texture::None);
+        l.quad(Quad { kind: quad::MASK, ..Quad::default() }, Texture::Page(1));
+        l.quad(Quad::default(), Texture::None);
+        l.quad(Quad { kind: quad::MASK, ..Quad::default() }, Texture::Page(2));
+        assert_eq!(l.batches.len(), 2);
+        assert_eq!((l.batches[0].count, l.batches[0].texture), (3, PAGE_BIT | 1));
+        assert_eq!((l.batches[1].first, l.batches[1].texture), (3, PAGE_BIT | 2));
+    }
+
+    #[test]
+    fn a_list_pushed_into_a_frame_has_its_clips_and_indices_moved() {
+        let mut a = DrawList::new();
+        let c = a.clip(0, [0.0, 0.0, 10.0, 10.0], [0.0; 4]);
+        a.quad(Quad { clip: c, ..Quad::default() }, Texture::None);
+        a.mesh(&[Vertex::default(); 3], &[0, 1, 2], c);
+        let mut f = Frame::default();
+        f.push_list(&a);
+        f.push_list(&a);
+        assert_eq!(f.list.clips.len(), 3);
+        assert_eq!(f.list.quads[1].clip, 2);
+        assert_eq!(&f.list.indices[3..], &[3, 4, 5]);
+        assert_eq!(f.list.batches[3].clip, 2);
+        assert_eq!(f.list.batches[3].first, 3);
+    }
+
+    #[test]
+    fn a_square_clip_inside_a_rounded_one_keeps_its_corners() {
+        let mut l = DrawList::new();
+        let r = l.clip(0, [0.0, 0.0, 100.0, 100.0], [8.0; 4]);
+        let s = l.clip(r, [50.0, -10.0, 200.0, 50.0], [0.0; 4]);
+        let c = l.clips[s as usize];
+        assert_eq!(c.rect, [50.0, 0.0, 100.0, 50.0]);
+        assert_eq!(c.radii, [8.0; 4]);
+        assert_eq!(c.round, [0.0, 0.0, 100.0, 100.0]);
+    }
+}

@@ -44,6 +44,7 @@ members = [
     "game/crates/mod-store",
     "game/crates/modtool",
     "game/crates/longshot-game",
+    "game/crates/ui",
     "game/tools/schema-gen",
     # (the native system mods: one crate each, game/mods/<name>; the TypeScript ones beside them are no crates)
     "game/mods/cheats",
@@ -103,6 +104,7 @@ mods-stamp = { path = "game/crates/mods-stamp" }
 profile-mods = { path = "game/crates/profile-mods" }
 mod-store = { path = "game/crates/mod-store" }
 modtool = { path = "game/crates/modtool" }
+game-ui = { path = "game/crates/ui" }
 # (the native system mods, for longshot-game's list)
 sysmod-cheats = { path = "game/mods/cheats" }
 sysmod-damage = { path = "game/mods/damage" }
@@ -178,6 +180,13 @@ cc = "=1.2.41"
 # (longshot-game: the mods' Ogg Vorbis sounds, decoded whole and streamed a packet at a time; pure, safe Rust, no C,
 # game/DESIGN.md "Libraries")
 lewton = "=0.10.2"
+# (game-ui, the mods' UI spike behind LONGSHOT_UI2, game/crates/ui/DESIGN.md: taffy's flexbox and grid; parley's text
+# layout with its complex scripts (HarfRust's shaping, ICU's segmenting); swash's glyph rasteriser; lyon's tessellator
+# for Canvas paths)
+taffy = { version = "=0.16.0", default-features = false, features = ["std", "taffy_tree", "flexbox", "grid", "block_layout", "content_size"] }
+parley = { version = "=0.13.0", default-features = false, features = ["std"] }
+swash = { version = "=0.2.10", default-features = false, features = ["std", "scale", "render"] }
+lyon_tessellation = "=1.0.20"
 
 [workspace.lints.rust]
 # (deny, not forbid: build-core/src/sys.rs's Windows module (Win32), build-core/src/vulkan.rs (the Vulkan loader's queries,
